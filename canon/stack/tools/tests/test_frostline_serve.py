@@ -208,7 +208,6 @@ class C1Mcp(unittest.TestCase):
     @unittest.skipUnless(os.getenv('FROSTLINE_TEST_GORU'), 'requires a built frostline-goru worker')
     def test_typed_execute_keeps_the_http_token_scope_and_device(self) -> None:
         import frostline_code_mode as code
-        import frostline_mcp as MCP
         import frostline_run as RUN
         from frostline_serve import McpSession
 
@@ -221,16 +220,16 @@ class C1Mcp(unittest.TestCase):
                     calls.append(argv)
                     return {'ok': True, 'frozen': False}
 
-                def invoke(argv: list[str], input_data: bytes | None) -> subprocess.CompletedProcess[bytes]:
-                    assert input_data is not None
-                    dev = argv[argv.index('--device') + 1]
-                    result = RUN.run_script(
-                        input_data.decode(), cli, device=dev, token_policy=session.rec, journal=False,
-                        policy_file=root / 'policy', goru_bin=os.environ['FROSTLINE_TEST_GORU'],
-                    )
-                    return subprocess.CompletedProcess(argv, int(not result['ok']), json.dumps(result).encode())
-
-                return MCP.request(msg, invoke, session.device)
+                # a fake `frostline mcp` child (the Go front): execute runs the script on the session's device under its token
+                if msg.get('method') != 'tools/call':
+                    return {'jsonrpc': '2.0', 'id': msg.get('id'), 'result': {}}
+                args = msg['params']['arguments']
+                result = RUN.run_script(
+                    args['script'], cli, device=args.get('device') or session.device, token_policy=session.rec, journal=False,
+                    policy_file=root / 'policy', goru_bin=os.environ['FROSTLINE_TEST_GORU'],
+                )
+                return {'jsonrpc': '2.0', 'id': msg['id'],
+                        'result': {'content': [{'type': 'text', 'text': json.dumps(result)}], 'isError': not result['ok']}}
 
             with mock.patch.object(S.McpSession, 'send', send), mock.patch.object(RUN, 'artifact_root', return_value=root):
                 token = box.token('typed', ['drive'], ['d1'])
@@ -1557,21 +1556,6 @@ def out_of(ans: dict[str, Any]) -> dict[str, Any]:
 
 def tool_call(b: Box, t: str, sid: str, n: str, name: str, args: dict[str, Any]):
     return mcp(b, t, {'jsonrpc': '2.0', 'id': n, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}}, sid)[1]
-
-
-def tooling_mcp():
-    """serve's MCP table with the tooling tools: this tree's, or FROSTLINE_SERVE_TEST_TREE's (None: neither has them)"""
-    if TREE:
-        saved, sys.argv = sys.argv, ['frostline-mcp']
-        try:
-            sp = importlib.util.spec_from_file_location('frostline_mcp_tree', Path(TREE) / 'canon/stack/tools/frostline_mcp.py')
-            m = importlib.util.module_from_spec(sp)
-            sp.loader.exec_module(m)
-        finally:
-            sys.argv = saved
-        return m
-    m = S.mcp_module()
-    return m if any(t[0] == 'look' for t in m.TOOLS) else None
 
 
 class ToolingVerbs(unittest.TestCase):

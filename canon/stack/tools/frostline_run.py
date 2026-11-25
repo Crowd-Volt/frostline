@@ -81,6 +81,61 @@ CLOCK_MIN_INTERVAL_S = 0.0005   # a run's clock readings are paced to 2000 a sec
 NO_IMAGE_CHANNEL = 'no-image-channel'   # image_reason when the caller cannot receive images (a plain `frostline run`)
 
 
+# Agent check files (verbs.json code_mode.check_files): read where the caller runs, by `frostline run FILE` (the Go MCP
+# server has its own reader, canon/go/api/mcp/tools.go agentFile, with the same contract).
+CHECK_FILES = json.loads(Path(__file__).with_name('verbs.json').read_text())['code_mode']['check_files']
+
+
+class AgentFileError(Exception):
+    """a check file on the agent's side that cannot be sent: a typed failure with the exact fix"""
+
+    def __init__(self, error: str, message: str, next_step: str | None = None, **fields: object) -> None:
+        super().__init__(message)
+        self.record = dict(ok=False, error=error, message=message, **fields, **({'next': next_step} if next_step else {}))
+
+
+def agent_file(path: object, contract: dict[str, Any] = CHECK_FILES) -> dict[str, str]:
+    """read a check file where the agent is: {script, lang, source}. The laptop client (canon/remote/frostline) keeps the same
+    contract for agents behind it (a test compares the two); the Frostline machine never opens a path named by a remote agent."""
+    if not isinstance(path, str) or not path.strip() or len(path) > 1024 or '\0' in path:
+        raise AgentFileError('usage', 'file must be a path on your machine, up to 1024 characters')
+    shown = path[:200]
+    suffix = os.path.splitext(path)[1].lower()
+    kinds = contract['kinds']
+    if suffix not in kinds:
+        raise AgentFileError('file-kind', f'{shown} is not a check file: name it .ts or .js (a script) or .yaml (a Maestro flow)',
+                             'save the check as checks/NAME.ts, then call execute({file: ...}) again', path=shown, kinds=sorted(kinds))
+    limit = contract['max_bytes']
+    try:
+        fd = os.open(os.path.expanduser(path), os.O_RDONLY | os.O_NONBLOCK | getattr(os, 'O_CLOEXEC', 0))
+    except FileNotFoundError:
+        raise AgentFileError('file-not-found', f"no file {shown} on the agent's machine (where you call execute from)",
+                             f'save the check at {shown} first (your Write tool), then call execute({{file: {json.dumps(shown)}}}) again',
+                             path=shown, where='agent') from None
+    except OSError as error:
+        raise AgentFileError('file-not-text', f"cannot read {shown} on the agent's machine: {error.strerror or error}",
+                             path=shown, where='agent') from None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise AgentFileError('file-not-text', f'{shown} is not a regular file', path=shown, where='agent')
+        data = os.read(fd, limit + 1)
+        while len(data) <= limit and (chunk := os.read(fd, limit + 1 - len(data))):
+            data += chunk
+    finally:
+        os.close(fd)
+    if len(data) > limit:
+        raise AgentFileError('file-too-large', f'{shown} is larger than {limit >> 10} KiB',
+                             'split the check into smaller files', path=shown, limit=limit)
+    try:
+        script = data.decode('utf-8')
+    except UnicodeError:
+        raise AgentFileError('file-not-text', f'{shown} is not UTF-8 text', path=shown, where='agent') from None
+    if not script.strip():
+        raise AgentFileError('file-not-text', f'{shown} is empty', 'write the check into it, then call again', path=shown)
+    return {'script': script, 'lang': kinds[suffix], 'source': os.path.basename(path)[:120]}
+
+
 class MalformedCall(ValueError):
     """A frame the prelude never sends: an unknown operation or device path, a bad envelope, a watch or artifacts action that is
     neither of its two. A guest sending it is not using the API, so the run ends."""

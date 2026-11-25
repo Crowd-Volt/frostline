@@ -166,7 +166,6 @@ class ExtensionDispatch(unittest.TestCase):
         from frostline_commands.host import Host
         from frostline_commands.host_reads import doctor
         from frostline_human import help_lines
-        from frostline_mcp import call_tool
 
         shipped = self.executable(self.prefix / 'libexec/frostline')
         shipped.parent.chmod(0o755)
@@ -206,9 +205,6 @@ class ExtensionDispatch(unittest.TestCase):
             self.assertIsNone(EXT.replacement(['up', 'MyApp', '--', '--old-flag']))
             query = {'query': 'local packager'}
             self.assertEqual(search(query)['items'], [])
-            reply = call_tool('search', query, None, None)
-            self.assertFalse(reply['isError'])
-            self.assertEqual(json.loads(reply['content'][0]['text'])['items'], [])
             host = Host({
                 'read_session': lambda: None, 'CFG': object(), 'visible_session': lambda _: None,
                 '_doctor_shared_cache': lambda: {'check_status': 'fail', 'note': 'cache failed', 'next': 'retry cache'},

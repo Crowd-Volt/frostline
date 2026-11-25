@@ -8,7 +8,6 @@ from pathlib import Path
 from unittest import mock
 
 import frostline_code_mode as code
-import frostline_mcp as mcp
 import frostline_run as run
 import frostline_serve as serve
 from frostline_commands import capture, up, up_effects
@@ -19,7 +18,7 @@ from test_motion import clamp, export, samples
 
 class TypedDiscovery(unittest.TestCase):
     def test_inline_signatures_and_namespace_index(self) -> None:
-        execute = mcp.listed_tools()[0]["description"].splitlines()
+        execute = code.execute_description().splitlines()
         self.assertEqual(
             [line for line in execute if line.startswith("d.") and ":" in line],
             [row["signature"] for row in code.entries() if row["path"].count(".") == 1],

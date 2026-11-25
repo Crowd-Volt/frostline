@@ -13,7 +13,6 @@ os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 
 import frostline_client as client
 import frostline_code_mode as code  # noqa: E402
-import frostline_mcp as mcp
 import frostline_run as run
 import generate_fl_types as generate
 
@@ -53,12 +52,8 @@ class RunTypes(unittest.TestCase):
         self.assertIn('// Advanced\n  /** Check whether the frame', docs)
         self.assertIn('// Advanced\n  /** Remove a named app-data snapshot', docs)
 
-    def test_cli_and_mcp_return_the_same_declaration(self):
+    def test_cli_returns_the_declaration(self):
+        # The MCP resource frostline://run/fl.d.ts is served by the Go front (canon/go/api/mcp).
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(client.run_as_caller(['run', '--types'], False, True), 0)
         self.assertEqual(output.getvalue(), run.typescript_declaration())
-
-        resources = mcp.request({'id': 1, 'method': 'resources/list'})['result']['resources']
-        self.assertEqual([resource['uri'] for resource in resources], ['frostline://run/fl.d.ts', 'frostline://artifacts'])
-        answer = mcp.request({'id': 2, 'method': 'resources/read', 'params': {'uri': resources[0]['uri']}})
-        self.assertEqual(answer['result']['contents'][0]['text'], output.getvalue())

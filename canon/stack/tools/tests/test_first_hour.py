@@ -22,14 +22,17 @@ _spec.loader.exec_module(DC)
 _argv = sys.argv
 sys.argv = ['frostline']
 import frostline_cliux as CU   # noqa: E402
-import frostline_mcp as M      # noqa: E402
 import frostline_report as FR  # noqa: E402
 sys.argv = _argv
 
 
+# The execute tool's arguments, as the Go front serves them (recorded list; ruling 34).
+EXECUTE_ARGS = set(next(t for t in json.loads((Path(__file__).resolve().parents[3] / 'go/cli/codemode/testdata/mcp-tools.json').read_text())
+                       if t['name'] == 'execute')['inputSchema']['properties'])
+
+
 class FirstHour(unittest.TestCase):
     def test_every_step_is_a_real_tool_call_and_a_command_that_parses(self):
-        {n: s for n, _, s in M.TOOLS}
         cli = DC.CLI()
         self.assertGreaterEqual(len(CU.FIRST_HOUR), 10)
         for st in CU.FIRST_HOUR:
@@ -37,7 +40,8 @@ class FirstHour(unittest.TestCase):
             self.assertEqual(DC.internal_words(st['goal'] + ' ' + st['ok_when']), [])
             if 'tool' in st:
                 self.assertEqual(st['tool'], 'execute')
-                self.assertEqual(M.run_input(st['arguments'])[0][:2], ['run', '-'])
+                self.assertIn('script', st['arguments'])
+                self.assertLessEqual(set(st['arguments']), EXECUTE_ARGS)
         self.assertEqual(DC.internal_words(' '.join(CU.FIRST_HOUR_RULES)), [])
 
 

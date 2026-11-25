@@ -1,0 +1,306 @@
+{
+ "sessions": {
+  "artifacts": {
+   "responses": [
+    "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"contents\":[{\"mimeType\":\"application/json\",\"text\":\"{\\\"ok\\\":true,\\\"artifacts\\\":[],\\\"next\\\":null}\",\"uri\":\"frostline://artifacts\"}]}}",
+    "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"contents\":[{\"mimeType\":\"application/json\",\"text\":\"{\\\"ok\\\":true,\\\"artifacts\\\":[{\\\"id\\\":\\\"x\\\",\\\"bytes\\\":1.5}],\\\"next\\\":\\\"y\\\"}\",\"uri\":\"frostline://artifacts?cursor=0123456789abcdef0123456789abcdef\\u0026limit=5\"}]}}",
+    "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{\"contents\":[{\"blob\":\"AAAA\",\"mimeType\":\"application/octet-stream\",\"uri\":\"frostline://artifacts/0123456789abcdef0123456789abcdef?offset=0\\u0026length=10\"}]}}",
+    "{\"error\":{\"code\":-32002,\"message\":\"no such artifact\"},\"id\":4,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32002,\"message\":\"resource not found\"},\"id\":5,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32002,\"message\":\"resource not found\"},\"id\":6,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32002,\"message\":\"resource not found\"},\"id\":7,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32002,\"message\":\"resource not found\"},\"id\":8,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32002,\"message\":\"resource not found\"},\"id\":9,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32002,\"message\":\"resource not found\"},\"id\":10,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32002,\"message\":\"resource not found\"},\"id\":11,\"jsonrpc\":\"2.0\"}"
+   ],
+   "calls": [
+    {
+     "stdin": null,
+     "argv": [
+      "--json",
+      "artifacts",
+      "list"
+     ]
+    },
+    {
+     "stdin": null,
+     "argv": [
+      "--json",
+      "artifacts",
+      "list",
+      "--cursor=0123456789abcdef0123456789abcdef",
+      "--limit=5"
+     ]
+    },
+    {
+     "stdin": null,
+     "argv": [
+      "--json",
+      "artifacts",
+      "read",
+      "0123456789abcdef0123456789abcdef",
+      "--offset=0",
+      "--length=10"
+     ]
+    },
+    {
+     "stdin": null,
+     "argv": [
+      "--json",
+      "artifacts",
+      "read",
+      "0123456789abcdef0123456789abcdef"
+     ]
+    }
+   ]
+  },
+  "client-files": {
+   "responses": [
+    "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-resolved\\\",\\\"message\\\":\\\"this Frostline machine does not open paths on your machine, and the client that started it did not send the file\\\",\\\"next\\\":\\\"update the laptop client (frostline client), then call again\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":true}\",\"type\":\"text\"}],\"isError\":false}}",
+    "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"source must be a file name\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":4,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":true}\",\"type\":\"text\"}],\"isError\":false}}",
+    "{\"id\":5,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"execute needs a non-empty script or a file\\\"}\",\"type\":\"text\"}],\"isError\":true}}"
+   ],
+   "calls": [
+    {
+     "stdin": "x",
+     "argv": [
+      "--json",
+      "run",
+      "-",
+      "--lang",
+      "flow",
+      "--mcp-images",
+      "--source=a.ts"
+     ]
+    },
+    {
+     "stdin": "x",
+     "argv": [
+      "--json",
+      "run",
+      "-",
+      "--lang",
+      "js",
+      "--mcp-images",
+      "--wait=0"
+     ]
+    }
+   ]
+  },
+  "execute": {
+   "responses": [
+    "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":true,\\\"result\\\":1.0,\\\"trace\\\":[],\\\"next\\\":\\\"d.look()\\\"}\",\"type\":\"text\"},{\"data\":\"AAAA\",\"mimeType\":\"image/png\",\"type\":\"image\"}],\"isError\":false}}",
+    "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":true}\",\"type\":\"text\"}],\"isError\":false}}",
+    "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"message\\\":\\\"café\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":4,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"member-cli\\\",\\\"message\\\":\\\"frostline run returned no JSON result\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":5,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"member-cli\\\",\\\"message\\\":\\\"frostline run returned no result object\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":6,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"timeout\\\",\\\"message\\\":\\\"frostline run timed out\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"execute needs a non-empty script or a file\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":8,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"execute needs script (inline code) or file (a check file on your machine)\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":9,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"device must be a name\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":10,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"--device auto is for up; name the device\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":11,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"device must match [0-9A-Za-z][0-9A-Za-z-]{0,15}: at most 16 characters (got 4), starting with an ASCII letter or digit; the rest may also include hyphens\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":12,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"timeout must be between 0.5 and 600.0\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":13,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"out_tokens must be between 256 and 20000\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":14,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"lang must be js or ts\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":15,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"timeout must be between 0.5 and 600.0\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":16,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"unexpected tool argument\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":17,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":true}\",\"type\":\"text\"}],\"isError\":false}}",
+    "{\"id\":18,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"unexpected tool argument\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":19,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"unexpected tool argument\\\"}\",\"type\":\"text\"}],\"isError\":true}}"
+   ],
+   "calls": [
+    {
+     "stdin": "return 1",
+     "argv": [
+      "--json",
+      "--device",
+      "sim-1",
+      "run",
+      "-",
+      "--lang",
+      "js",
+      "--mcp-images"
+     ]
+    },
+    {
+     "stdin": "return 1",
+     "argv": [
+      "--json",
+      "--device",
+      "other",
+      "run",
+      "-",
+      "--lang",
+      "ts",
+      "--mcp-images",
+      "--timeout=30",
+      "--wait=0",
+      "--out-tokens=512"
+     ]
+    },
+    {
+     "stdin": "x",
+     "argv": [
+      "--json",
+      "--device",
+      "sim-1",
+      "run",
+      "-",
+      "--lang",
+      "js",
+      "--mcp-images"
+     ]
+    },
+    {
+     "stdin": "x",
+     "argv": [
+      "--json",
+      "--device",
+      "sim-1",
+      "run",
+      "-",
+      "--lang",
+      "js",
+      "--mcp-images"
+     ]
+    },
+    {
+     "stdin": "x",
+     "argv": [
+      "--json",
+      "--device",
+      "sim-1",
+      "run",
+      "-",
+      "--lang",
+      "js",
+      "--mcp-images"
+     ]
+    },
+    {
+     "stdin": "x",
+     "argv": [
+      "--json",
+      "--device",
+      "sim-1",
+      "run",
+      "-",
+      "--lang",
+      "js",
+      "--mcp-images"
+     ]
+    },
+    {
+     "stdin": "x",
+     "argv": [
+      "--json",
+      "--device",
+      "sim-1",
+      "run",
+      "-",
+      "--lang",
+      "js",
+      "--mcp-images",
+      "--timeout=10.0"
+     ]
+    }
+   ]
+  },
+  "files": {
+   "responses": [
+    "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":true}\",\"type\":\"text\"}],\"isError\":false}}",
+    "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":true}\",\"type\":\"text\"}],\"isError\":false}}",
+    "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-text\\\",\\\"message\\\":\\\"{DIR}/empty.js is empty\\\",\\\"path\\\":\\\"{DIR}/empty.js\\\",\\\"next\\\":\\\"write the check into it, then call again\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":4,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-text\\\",\\\"message\\\":\\\"{DIR}/bin.js is not UTF-8 text\\\",\\\"path\\\":\\\"{DIR}/bin.js\\\",\\\"where\\\":\\\"agent\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":5,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-too-large\\\",\\\"message\\\":\\\"{DIR}/large.ts is larger than 64 KiB\\\",\\\"path\\\":\\\"{DIR}/large.ts\\\",\\\"limit\\\":65536,\\\"next\\\":\\\"split the check into smaller files\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":6,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-kind\\\",\\\"message\\\":\\\"{DIR}/notes.txt is not a check file: name it .ts or .js (a script) or .yaml (a Maestro flow)\\\",\\\"path\\\":\\\"{DIR}/notes.txt\\\",\\\"kinds\\\":[\\\".js\\\",\\\".ts\\\",\\\".yaml\\\",\\\".yml\\\"],\\\"next\\\":\\\"save the check as checks/NAME.ts, then call execute({file: ...}) again\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":7,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-found\\\",\\\"message\\\":\\\"no file {DIR}/missing.ts on the agent's machine (where you call execute from)\\\",\\\"path\\\":\\\"{DIR}/missing.ts\\\",\\\"where\\\":\\\"agent\\\",\\\"next\\\":\\\"save the check at {DIR}/missing.ts first (your Write tool), then call execute({file: \\\\\\\"{DIR}/missing.ts\\\\\\\"}) again\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":8,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-kind\\\",\\\"message\\\":\\\"{DIR}/sub.ts/ is not a check file: name it .ts or .js (a script) or .yaml (a Maestro flow)\\\",\\\"path\\\":\\\"{DIR}/sub.ts/\\\",\\\"kinds\\\":[\\\".js\\\",\\\".ts\\\",\\\".yaml\\\",\\\".yml\\\"],\\\"next\\\":\\\"save the check as checks/NAME.ts, then call execute({file: ...}) again\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":9,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"execute takes script or file, not both (its extension sets the kind)\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":10,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"file must be a path on your machine, up to 1024 characters\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":11,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-kind\\\",\\\"message\\\":\\\"{DIR}/.ts is not a check file: name it .ts or .js (a script) or .yaml (a Maestro flow)\\\",\\\"path\\\":\\\"{DIR}/.ts\\\",\\\"kinds\\\":[\\\".js\\\",\\\".ts\\\",\\\".yaml\\\",\\\".yml\\\"],\\\"next\\\":\\\"save the check as checks/NAME.ts, then call execute({file: ...}) again\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":12,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-kind\\\",\\\"message\\\":\\\"{DIR} is not a check file: name it .ts or .js (a script) or .yaml (a Maestro flow)\\\",\\\"path\\\":\\\"{DIR}\\\",\\\"kinds\\\":[\\\".js\\\",\\\".ts\\\",\\\".yaml\\\",\\\".yml\\\"],\\\"next\\\":\\\"save the check as checks/NAME.ts, then call execute({file: ...}) again\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":13,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-text\\\",\\\"message\\\":\\\"{DIR}/pipe.ts is not a regular file\\\",\\\"path\\\":\\\"{DIR}/pipe.ts\\\",\\\"where\\\":\\\"agent\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":14,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-text\\\",\\\"message\\\":\\\"{DIR}/folder.ts is not a regular file\\\",\\\"path\\\":\\\"{DIR}/folder.ts\\\",\\\"where\\\":\\\"agent\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":15,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":true}\",\"type\":\"text\"}],\"isError\":false}}",
+    "{\"id\":16,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-text\\\",\\\"message\\\":\\\"cannot read {DIR}/locked.ts on the agent's machine: Permission denied\\\",\\\"path\\\":\\\"{DIR}/locked.ts\\\",\\\"where\\\":\\\"agent\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":17,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"file-not-found\\\",\\\"message\\\":\\\"no file ~/no-such-frostline-check.ts on the agent's machine (where you call execute from)\\\",\\\"path\\\":\\\"~/no-such-frostline-check.ts\\\",\\\"where\\\":\\\"agent\\\",\\\"next\\\":\\\"save the check at ~/no-such-frostline-check.ts first (your Write tool), then call execute({file: \\\\\\\"~/no-such-frostline-check.ts\\\\\\\"}) again\\\"}\",\"type\":\"text\"}],\"isError\":true}}"
+   ],
+   "calls": [
+    {
+     "stdin": "await d.look()\n",
+     "argv": [
+      "--json",
+      "run",
+      "-",
+      "--lang",
+      "ts",
+      "--mcp-images",
+      "--source=check.ts"
+     ]
+    },
+    {
+     "stdin": "appId: x\n---\n- launchApp\n",
+     "argv": [
+      "--json",
+      "run",
+      "-",
+      "--lang",
+      "flow",
+      "--mcp-images",
+      "--source=flow.yaml",
+      "--timeout=5"
+     ]
+    },
+    {
+     "stdin": "await d.look()\n",
+     "argv": [
+      "--json",
+      "run",
+      "-",
+      "--lang",
+      "ts",
+      "--mcp-images",
+      "--source=link.ts"
+     ]
+    }
+   ]
+  },
+  "protocol": {
+   "responses": [
+    "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"capabilities\":{\"resources\":{},\"tools\":{\"listChanged\":false}},\"instructions\":\"Use execute to drive your device with JavaScript or TypeScript. The script is an async function body: return a value to print it. d.* calls are synchronous and throw an error that names the fix. To keep a check, save it as a file on your machine and run that file: execute({file: PATH}). search returns each operation with its TypeScript declaration; frostline://run/fl.d.ts has them all. Read frostline://artifacts for retained files from this caller’s runs. Read the result before issuing another call. d.look({image: true}) attaches PNG images. A scope refusal returns ok: false and error: scope. The script can handle it and continue.\",\"protocolVersion\":\"2025-06-18\",\"serverInfo\":{\"name\":\"frostline\",\"version\":\"dev\"}}}",
+    "{\"id\":\"a\",\"jsonrpc\":\"2.0\",\"result\":{\"capabilities\":{\"resources\":{},\"tools\":{\"listChanged\":false}},\"instructions\":\"Use execute to drive your device with JavaScript or TypeScript. The script is an async function body: return a value to print it. d.* calls are synchronous and throw an error that names the fix. To keep a check, save it as a file on your machine and run that file: execute({file: PATH}). search returns each operation with its TypeScript declaration; frostline://run/fl.d.ts has them all. Read frostline://artifacts for retained files from this caller’s runs. Read the result before issuing another call. d.look({image: true}) attaches PNG images. A scope refusal returns ok: false and error: scope. The script can handle it and continue.\",\"protocolVersion\":\"2025-11-25\",\"serverInfo\":{\"name\":\"frostline\",\"version\":\"dev\"}}}",
+    "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{}}",
+    "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{\"resources\":[{\"description\":\"Frostline JavaScript and TypeScript declarations\",\"mimeType\":\"text/plain\",\"name\":\"fl.d.ts\",\"uri\":\"frostline://run/fl.d.ts\"},{\"description\":\"Caller-owned artifact handles. Read frostline://artifacts/ID?offset=0\\u0026length=65536 for one byte range.\",\"mimeType\":\"application/json\",\"name\":\"artifacts\",\"uri\":\"frostline://artifacts\"}]}}",
+    "{\"id\":4,\"jsonrpc\":\"2.0\",\"result\":{\"resourceTemplates\":[{\"mimeType\":\"application/octet-stream\",\"name\":\"artifact-range\",\"uriTemplate\":\"frostline://artifacts/{id}{?offset,length}\"}]}}",
+    "{\"id\":5,\"jsonrpc\":\"2.0\",\"result\":{\"contents\":[{\"mimeType\":\"text/plain\",\"text\":\"{FL.D.TS}\",\"uri\":\"frostline://run/fl.d.ts\"}]}}",
+    "{\"id\":6,\"jsonrpc\":\"2.0\",\"result\":{\"tools\":\"{TOOLS}\"}}",
+    "{\"error\":{\"code\":-32601,\"message\":\"method not found\"},\"id\":7,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32602,\"message\":\"params must be an object\"},\"id\":8,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32700,\"message\":\"parse error\"},\"id\":null,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32700,\"message\":\"parse error\"},\"id\":null,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32600,\"message\":\"invalid request\"},\"id\":null,\"jsonrpc\":\"2.0\"}",
+    "{\"id\":9,\"jsonrpc\":\"2.0\",\"result\":{}}",
+    "{\"error\":{\"code\":-32700,\"message\":\"parse error\"},\"id\":null,\"jsonrpc\":\"2.0\"}",
+    "{\"error\":{\"code\":-32602,\"message\":\"arguments must be an object\"},\"id\":10,\"jsonrpc\":\"2.0\"}"
+   ],
+   "calls": []
+  },
+  "search": {
+   "responses": [
+    "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{SEARCH}\",\"type\":\"text\"}],\"isError\":false}}",
+    "{\"id\":2,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{SEARCH}\",\"type\":\"text\"}],\"isError\":false}}",
+    "{\"id\":3,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"limit must be an integer from 1 to 50\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":4,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"unexpected tool argument\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":5,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{\\\"ok\\\":false,\\\"error\\\":\\\"usage\\\",\\\"message\\\":\\\"use execute or search\\\"}\",\"type\":\"text\"}],\"isError\":true}}",
+    "{\"id\":6,\"jsonrpc\":\"2.0\",\"result\":{\"content\":[{\"text\":\"{SEARCH}\",\"type\":\"text\"}],\"isError\":false}}"
+   ],
+   "calls": []
+  }
+ },
+ "version": "dev"
+}

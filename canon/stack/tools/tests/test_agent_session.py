@@ -30,7 +30,6 @@ def _load(name):
 
 
 C = _load('frostline_client_main')
-import frostline_mcp as M  # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -43,12 +42,6 @@ class Base(unittest.TestCase):
         self.addCleanup(patcher.stop)
         os.environ.pop(SES.ENV, None)
         os.environ.pop('FROSTLINE_DEVICE', None)
-
-    def run_cli(self, fn, *args):
-        buf = io.StringIO()
-        with redirect_stdout(buf):
-            rc = fn(*args)
-        return rc, buf.getvalue()
 
 
 class Records(Base):
@@ -98,26 +91,22 @@ class Records(Base):
 
 
 class DefaultDevice(Base):
+    # The `use` and `session` verbs (their words, output and refusals) are the Go front's (canon/go/cli/session,
+    # canon/go/cmd/frostline session tests); the session's default device that the Python client reads is held here.
+
     def test_there_is_no_default_device_without_a_session(self):
         self.assertIsNone(C.read_default_device())
         self.assertFalse(C.write_default_device('d2'))
-        rc, out = self.run_cli(C.use_as_caller, ['use', 'd2'], True)
-        self.assertEqual(rc, 2)
-        self.assertIn('no agent session', json.loads(out)['message'])
-        self.assertIn('session start', json.loads(out)['next'])
 
-    def test_with_a_session_the_default_is_its_device_and_use_changes_and_restores_it(self):
+    def test_with_a_session_the_default_is_its_device_and_writing_changes_and_restores_it(self):
         os.environ[SES.ENV] = 'abc12345'
         self.assertEqual(C.read_default_device(), 'a-abc12345')
-        rc, out = self.run_cli(C.use_as_caller, ['use', 'bob-2'], True)
-        self.assertEqual((rc, json.loads(out)['default_device']), (0, 'bob-2'))
+        self.assertTrue(C.write_default_device('bob-2'))
         self.assertEqual(C.read_default_device(), 'bob-2')
-        rc, out = self.run_cli(C.use_as_caller, ['use'], True)
-        self.assertEqual(json.loads(out)['default_device'], 'bob-2')
-        rc, out = self.run_cli(C.use_as_caller, ['use', '--clear'], True)
-        self.assertEqual(json.loads(out)['default_device'], 'a-abc12345')
-        for bad in (['use', 'auto'], ['use', '../x'], ['use', 'a', 'b']):
-            self.assertEqual(self.run_cli(C.use_as_caller, bad, True)[0], 2, bad)
+        self.assertTrue(C.clear_default_device())
+        self.assertEqual(C.read_default_device(), 'a-abc12345')
+        for bad in ('auto', '../x'):
+            self.assertFalse(C.write_default_device(bad), bad)
         self.assertEqual(C.read_default_device(), 'a-abc12345')
 
     def test_two_sessions_of_one_account_never_share_a_default(self):
@@ -168,95 +157,6 @@ class DefaultDevice(Base):
                 C.main()
         self.assertEqual(ex.exception.code, 2)
         ran.assert_not_called()
-
-
-class SessionVerb(Base):
-    def test_start_prints_the_line_that_makes_a_shell_the_session_and_list_shows_it(self):
-        rc, out = self.run_cli(C.session_as_caller, ['session', 'start', '--name', 'lane1'], True)
-        o = json.loads(out)
-        self.assertEqual((rc, o['session'], o['device'], o['export']), (0, 'lane1', 'a-lane1', 'export FROSTLINE_SESSION=lane1'))
-        rc, plain = self.run_cli(C.session_as_caller, ['session', 'start'], False)
-        self.assertRegex(plain.strip(), r'^export FROSTLINE_SESSION=[0-9a-f]{8}$')
-        rc, out = self.run_cli(C.session_as_caller, ['session', 'list'], True)
-        rows = json.loads(out)['sessions']
-        self.assertEqual(len(rows), 2)
-        self.assertIn('lane1', {r['id'] for r in rows})
-        self.assertIsNone(json.loads(out)['session'])
-        os.environ[SES.ENV] = 'lane1'
-        rc, out = self.run_cli(C.session_as_caller, ['session'], True)
-        self.assertEqual((json.loads(out)['session'], json.loads(out)['device']), ('lane1', 'a-lane1'))
-
-    def test_end_removes_the_record_and_names_the_device_to_stop(self):
-        SES.start('gone1')
-        with mock.patch.object(SES, 'teardown', return_value=(0, ['api'], {'ok': True})) as tear:
-            rc, out = self.run_cli(C.session_as_caller, ['session', 'end', 'gone1'], True)
-        o = json.loads(out)
-        self.assertEqual((rc, o['ended'], o['device'], o['stopped']), (0, 'gone1', 'a-gone1', ['api']))
-        self.assertEqual(tear.call_args.args[0]['id'], 'gone1')
-        self.assertNotIn('started_before', tear.call_args.kwargs)   # REVIEW-1286 F3: a person's end means what runs there now
-        self.assertIsNone(SES.read('gone1'))
-        rc, out = self.run_cli(C.session_as_caller, ['session', 'end', 'gone1'], True)
-        self.assertEqual(rc, 2)
-
-    def test_bad_words(self):
-        for argv in (['session', 'start', '--bogus'], ['session', 'start', '--name', '../x'], ['session', 'start', '--grace', '1'],
-                     ['session', 'start', '--grace', 'x'], ['session', 'frob']):
-            with self.subTest(argv=argv):
-                rc, out = self.run_cli(C.session_as_caller, argv, True)
-                self.assertEqual(rc, 2)
-                self.assertEqual(json.loads(out)['error'], 'usage')
-
-
-class McpConnection(Base):
-    def test_the_words_for_the_session_are_taken_out_before_the_server_sees_them(self):
-        argv, opts = C.take_session_args(['mcp', '--session', 'abc', '--keep', '--grace=30', '--name', 'n1', '--list-tools'])
-        self.assertEqual(argv, ['mcp', '--list-tools'])
-        self.assertEqual(opts, {'session': 'abc', 'keep': True, 'grace': '30', 'name': 'n1'})
-        self.assertEqual(C.take_session_args(['status']), (['status'], {}))
-
-    def test_a_connection_is_a_session_with_a_device_and_tells_the_agent(self):
-        sent, started = [], []
-
-        def fake_serve(invoke, stdin, stdout, device, instructions, files="local"):
-            rec = SES.read(os.environ[SES.ENV])
-            self.assertIn(rec['id'], instructions)
-            sent.append((device(), rec['device'], rec))
-            with mock.patch.object(C.subprocess, 'run') as child:
-                invoke(['devices'])
-            self.assertEqual(child.call_args.kwargs['env']['FROSTLINE_MCP_CHILD'], '1')
-
-        with mock.patch.object(M, 'serve', fake_serve), mock.patch.object(C, 'dispatch_argv', lambda p, i: p), mock.patch.object(C, 'env_for', lambda j: {}), \
-                mock.patch.object(C, 'DEVICE_ARG', None), \
-                mock.patch.object(SES, 'ensure_keeper', lambda sid, client: started.append((sid, client))):
-            rc = C.mcp_staged(['mcp'], False, False)
-            self.assertEqual(rc, 0)
-            device, saved, info = sent[0]
-            self.assertRegex(device, r'^a-[0-9a-f]{8}$')
-            self.assertEqual((saved, info['device']), (device, device))
-            self.assertEqual(info['id'], os.environ[SES.ENV])
-            self.assertEqual(SES.read(info['id'])['pid'], os.getpid())
-            left = SES.read(info['id'])
-            self.assertEqual(left['left_pid'], os.getpid())
-            self.assertIsInstance(left['left_at'], float)
-            first = info['id']
-            self.assertEqual(started, [(first, os.path.abspath(C.ENTRY))])   # one keeper for the session, started by its connection
-            os.environ.pop(SES.ENV)
-            C.mcp_staged(['mcp'], False, False)
-            self.assertNotEqual(sent[1][2]['id'], first)   # another connection is another session
-            os.environ.pop(SES.ENV)
-            C.mcp_staged(['mcp', '--session', first], False, False)
-            self.assertEqual(sent[2][2]['id'], first)    # a reconnect names it
-            os.environ.pop(SES.ENV)
-            self.assertEqual(C.mcp_staged(['mcp', '--session', 'bad name'], False, False), 2)
-            os.environ.pop(SES.ENV, None)
-            count = len(started)
-            C.mcp_staged(['mcp', '--keep'], False, False)
-            self.assertEqual(len(started), count)         # --keep: no keeper, the device stays until `frostline session end`
-            self.assertTrue(SES.read(sent[-1][2]['id'])['keep'])
-            os.environ.pop(SES.ENV, None)
-            with mock.patch.object(SES, 'ensure_keeper', side_effect=RuntimeError('no job table')), mock.patch('sys.stderr', new=io.StringIO()) as err:
-                self.assertEqual(C.mcp_staged(['mcp'], False, False), 0)   # a connection without a keeper still works, and says so
-            self.assertIn('no keeper for session', err.getvalue())
 
 
 class ServiceSide(unittest.TestCase):

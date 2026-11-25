@@ -30,7 +30,7 @@ PARSER_VERBS = frozenset("""
     trust type ui-tree up use wait wait-for wait-home wait-stable watch
 """.split())
 LAPTOP_VERBS = frozenset('context control dev exec flb job project push recipe restart-app svc'.split())
-SHIPPED_WORKFLOWS = frozenset(("compare", "explore", "session", "use"))
+SHIPPED_WORKFLOWS = frozenset(("compare", "explore"))
 NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
 MANIFEST_SUFFIX = '.ext.json'
 MAX_MANIFEST_BYTES = 4096

@@ -3,25 +3,18 @@
   "aliases": [],
   "impl": "legacy",
   "manifest": {
-    "parser": "frostline.parser",
+    "parser": "go:cmd/frostline/session.go:sessionEnd",
     "json": "global",
-    "human": "frostline_client_main.session_as_caller",
+    "human": "go:cmd/frostline/session.go:sessionEnd",
     "mcp": {},
     "guard": {
       "device_gate": "owner",
       "shared_box": "member",
       "stdin": false,
-      "default_deadline_s": 300,
-      "caller_handler": "session_as_caller"
+      "default_deadline_s": 300
     },
     "kit": [
-      "frostline.py",
-      "frostline_client_main.py",
-      "frostline_core.py",
-      "frostline_guard.py",
-      "frostline_human.py",
-      "frostline_parser.py",
-      "frostline_session.py"
+      "frostline-front"
     ],
     "policy": [
       "session",

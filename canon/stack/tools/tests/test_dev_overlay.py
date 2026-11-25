@@ -15,7 +15,6 @@ import tempfile
 import time
 import unittest
 from argparse import Namespace
-from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any, Literal, overload
@@ -677,18 +676,11 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         self.assertEqual(p.returncode, 2)
         self.assertIn("disabled on team hosts, including --solo", p.stderr)
 
-    def test_mcp_execute_refuses_overlay_inputs_before_dispatch(self) -> None:
-        mcp = module("overlay_test_mcp", TOOLS / "frostline_mcp.py")
-        engine = Mock()
-        for key in ("dev_overlay", "--dev-overlay", "--dev-overlay=/unused"):
-            with self.subTest(key=key):
-                reply = mcp.call_tool(
-                    "execute", {"script": "return 0", key: "/unused"}, None, engine
-                )
-                self.assertTrue(reply["isError"])
-                self.assertIn("unexpected tool argument", reply["content"][0]["text"])
-        engine.assert_not_called()
+    def test_code_mode_broker_refuses_overlay_inputs_before_dispatch(self) -> None:
+        # MCP execute's own argument check (an unexpected dev_overlay key) is the Go front's (canon/go/api/mcp).
+        import frostline_run as RUN
 
+        engine = Mock()
         requests = [
             ({"op": "up", "args": {"app": "--dev-overlay"}}, "added app alias"),
             ({"op": "up", "args": {"app": "--dev-overlay=/unused"}}, "added app alias"),
@@ -700,26 +692,10 @@ runpy.run_path(sys.argv[0], run_name='__main__')
         ]
         for request, error in requests:
             with self.subTest(request=request):
-                broker = mcp.RUN.Broker(engine, run_id="overlay-fixture", journal=False)
-
-                def invoke(
-                    argv: list[str],
-                    *,
-                    input_data: bytes,
-                    handle: Callable[[dict[str, Any]], dict[str, Any]] = broker.handle,
-                    request: dict[str, Any] = request,
-                ) -> SimpleNamespace:
-                    self.assertEqual(
-                        argv, ["--json", "run", "-", "--lang", "js", "--mcp-images"]
-                    )
-                    self.assertEqual(input_data, b"return 0")
-                    return SimpleNamespace(
-                        stdout=json.dumps(handle(request)), returncode=2
-                    )
-
-                reply = mcp.call_tool("execute", {"script": "return 0"}, None, invoke)
-                self.assertTrue(reply["isError"])
-                self.assertIn(error, reply["content"][0]["text"])
+                broker = RUN.Broker(engine, run_id="overlay-fixture", journal=False)
+                reply = broker.handle(request)
+                self.assertIs(reply.get("ok"), False, reply)
+                self.assertIn(error, json.dumps(reply, ensure_ascii=False))
                 engine.assert_not_called()
 
     def test_remote_refuses_both_local_flag_spellings(self) -> None:

@@ -1,0 +1,1 @@
+{"ok":true,"cmd":"mcp --list-tools","count":2,"bytes":"{BYTES}","instructions_bytes":640,"schema_sha256":"{SHA256}","server":"{SERVER}","tools":"{SIZES}"}

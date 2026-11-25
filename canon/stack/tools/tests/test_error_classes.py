@@ -281,19 +281,6 @@ class Limits(unittest.TestCase):
         self.assertNotIn('time_left', F.status_limits({'state': 'ended'}))
 
 
-class ListTools(unittest.TestCase):
-    def test_count_bytes_and_a_stable_hash(self):
-        import frostline_mcp as M
-        r = M.list_tools_report()
-        self.assertEqual((r['ok'], r['count']), (True, len(M.CORE_TOOLS)))
-        self.assertEqual(r['bytes'], sum(r['tools'].values()))
-        self.assertEqual(len(r['schema_sha256']), 64)
-        self.assertEqual(M.list_tools_report()['schema_sha256'], r['schema_sha256'])
-        out = __import__('subprocess').run([sys.executable, '-B', str(HERE / 'frostline_mcp.py'), '--list-tools'], capture_output=True, text=True,
-                                          env=dict(os.environ), stdin=__import__('subprocess').DEVNULL)
-        self.assertEqual(json.loads(out.stdout)['schema_sha256'], r['schema_sha256'])
-
-
 class FormerlyGeneric(unittest.TestCase):
     """the sites that said only `error` now say what failed, with the number or name that matters, and what to run"""
 

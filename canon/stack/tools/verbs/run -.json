@@ -32,7 +32,6 @@
       "frostline_human.py",
       "frostline_look.py",
       "frostline_lookdiff.py",
-      "frostline_mcp.py",
       "frostline_mcpimg.py",
       "frostline_net_probe.py",
       "frostline_parser.py",

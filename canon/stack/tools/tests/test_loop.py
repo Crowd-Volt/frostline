@@ -27,7 +27,6 @@ _spec.loader.exec_module(DC)
 _argv = sys.argv
 sys.argv = ['frostline']
 import frostline_cliux as CU   # noqa: E402
-import frostline_mcp as M      # noqa: E402
 import frostline_project as P  # noqa: E402
 sys.argv = _argv
 _cspec = importlib.util.spec_from_file_location('frostline_client_loop', TOOLS_DIR / 'frostline_client_main.py')
@@ -40,6 +39,11 @@ def recipe(folder, name, text):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / name).write_text(text)
     return folder / name
+
+
+# The execute tool's arguments, as the Go front serves them (recorded list; ruling 34).
+EXECUTE_ARGS = set(next(t for t in json.loads((Path(__file__).resolve().parents[3] / 'go/cli/codemode/testdata/mcp-tools.json').read_text())
+                       if t['name'] == 'execute')['inputSchema']['properties'])
 
 
 class LoopText(unittest.TestCase):
@@ -58,7 +62,8 @@ class LoopText(unittest.TestCase):
     def test_the_forms_use_code_mode(self):
         for form in CU.LOOP_FORMS:
             self.assertEqual(form['tool'], 'execute')
-            self.assertEqual(M.run_input(form['arguments'])[0][:2], ['run', '-'])
+            self.assertIn('script', form['arguments'])
+            self.assertLessEqual(set(form['arguments']), EXECUTE_ARGS)
 
     def test_the_example_flow_is_a_flow_the_cli_accepts(self):
         d = scratch_dir(prefix='fl-loop-ex-')

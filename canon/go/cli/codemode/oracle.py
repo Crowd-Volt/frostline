@@ -8,7 +8,6 @@ TOOLS = Path(__file__).resolve().parents[3] / "stack" / "tools"
 sys.path.insert(0, str(TOOLS))
 
 import frostline_code_mode as CODE  # noqa: E402
-import frostline_mcp as MCP  # noqa: E402
 import frostline_run as RUN  # noqa: E402
 
 QUERIES = [
@@ -36,10 +35,7 @@ def main():
         CODE.kit_capabilities = lambda caps=caps: caps
         print(json.dumps({"kind": "surface", "caps": list(caps), "entries": list(CODE.entries()),
                           "execute": CODE.execute_description(), "types": CODE.render_types(MANIFEST, caps),
-                          "prelude": RUN.goru_prelude(started_ms=1700000000123.9),
-                          "tools_mcp": MCP.dumps(MCP.listed_tools()),
-                          "tools_sorted": json.dumps(MCP.listed_tools(), sort_keys=True, separators=(",", ":")),
-                          "tool_sizes": {t["name"]: len(MCP.dumps(t).encode()) for t in MCP.listed_tools()}}))
+                          "prelude": RUN.goru_prelude(started_ms=1700000000123.9)}))
         for raw in SEARCHES:
             try:
                 page = CODE.search(json.loads(raw))

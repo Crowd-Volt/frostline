@@ -16,7 +16,6 @@ from unittest import mock
 
 import frostline_artifacts as art
 import frostline_client_main as client
-import frostline_mcp as mcp
 import frostline_run as run
 import frostline_serve as serve
 import frostline_serve_policy as auth
@@ -148,7 +147,7 @@ class RunArtifactTests(unittest.TestCase):
             "usage",
         )
 
-    def test_snapshot_is_delivered_via_cli_and_mcp_resource(self) -> None:
+    def test_snapshot_is_delivered_via_the_caller_artifacts_verb(self) -> None:
         broker = self.broker(self.alice, "snapshot-script")
         snapshot = broker.handle({"op": "snapshot", "args": {}})
         item = snapshot["artifact"]
@@ -174,19 +173,19 @@ class RunArtifactTests(unittest.TestCase):
                 rc = client.artifacts_as_caller(argv[2:])
             return SimpleNamespace(stdout=buffer.getvalue().encode(), returncode=rc)
 
-        response = mcp.request(
-            {"id": 1, "method": "resources/read", "params": {"uri": art.MANIFEST_URI}},
-            invoke,
-        )
+        # The MCP resources frostline://artifacts[/ID] (Go front) call these two caller verbs.
+        listed = invoke(["--json", "artifacts", "list"])
+        self.assertEqual(listed.returncode, 0)
         self.assertEqual(
-            json.loads(response["result"]["contents"][0]["text"])["artifacts"], [item]
+            json.loads(listed.stdout.splitlines()[-1])["artifacts"], [item]
         )
-        uri = art.MANIFEST_URI + "/" + item["id"] + "?offset=4&length=8"
-        response = mcp.request(
-            {"id": 2, "method": "resources/read", "params": {"uri": uri}}, invoke
+        read = invoke(
+            ["--json", "artifacts", "read", item["id"], "--offset=4", "--length=8"]
         )
+        self.assertEqual(read.returncode, 0)
         self.assertEqual(
-            base64.b64decode(response["result"]["contents"][0]["blob"]), b"snapshot"
+            base64.b64decode(json.loads(read.stdout.splitlines()[-1])["data_b64"]),
+            b"snapshot",
         )
         self.assertEqual(
             art.cli(root, ["read", item["id"], "--offset=4", "--length=8"])["next"], 12

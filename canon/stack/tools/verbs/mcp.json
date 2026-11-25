@@ -3,9 +3,9 @@
   "aliases": [],
   "impl": "legacy",
   "manifest": {
-    "parser": "frostline_mcp.main",
+    "parser": "go:cmd/frostline/mcp.go:routeMCP",
     "json": "protocol",
-    "human": "frostline_mcp.main",
+    "human": "go:cmd/frostline/mcp.go:routeMCP",
     "mcp": {
       "search": "core"
     },
@@ -16,12 +16,7 @@
       "default_deadline_s": 300
     },
     "kit": [
-      "frostline.py",
-      "frostline_core.py",
-      "frostline_guard.py",
-      "frostline_human.py",
-      "frostline_mcp.py",
-      "frostline_parser.py"
+      "frostline-front"
     ],
     "policy": [
       "mcp",

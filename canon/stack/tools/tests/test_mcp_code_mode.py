@@ -1,13 +1,12 @@
-"""Verify the stdio result, device scope, and image budgets through code mode."""
+"""Verify the run result, device scope, and image budgets through code mode. The MCP server itself (protocol, tool list,
+execute argument checks) is the Go front's (canon/go/api/mcp, canon/go/cmd/frostline)."""
 
-import ast
 import base64
 import contextlib
 import io
 import json
 import os
 import random
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -18,7 +17,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
-import frostline_mcp as MCP
+import frostline_code_mode as CODE
 import frostline_record as RECORD
 import frostline_run as RUN
 import test_goru_containment as containment
@@ -26,75 +25,26 @@ import test_goru_containment as containment
 _worker = containment._worker
 
 
-def record(answer: dict[str, Any]) -> dict[str, Any]:
-    return json.loads(answer["content"][0]["text"])
-
-
-def call(
-    name: str,
-    args: dict[str, Any],
-    invoke: Callable[..., subprocess.CompletedProcess[bytes] | SimpleNamespace]
-    | None = None,
+def execute(
+    script: str,
+    invoke: Callable[..., subprocess.CompletedProcess[bytes] | SimpleNamespace],
+    device: str = "d2",
 ) -> dict[str, Any]:
-    return MCP.request(
-        {"id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}},
-        invoke,
-        "d2",
-    )["result"]
+    """the one `frostline run -` call an MCP execute makes (the Go front's), and its JSON result"""
+    reply = invoke(
+        ["--json", "--device", device, "run", "-", "--lang", "js", "--mcp-images"],
+        input_data=script.encode(),
+    )
+    out = json.loads(reply.stdout.splitlines()[-1])
+    if reply.returncode:
+        out["ok"] = False
+    return out
 
 
-class Protocol(unittest.TestCase):
-    def test_only_code_mode_and_types_are_discoverable(self) -> None:
-        stdin = io.BytesIO(
-            b'{"id":1,"method":"tools/list"}\n{"id":2,"method":"resources/list"}\n'
-        )
-        stdout = io.BytesIO()
-        MCP.serve(mock.Mock(), stdin, stdout, lambda: None)
-        tools, resources = map(json.loads, stdout.getvalue().splitlines())
+class Search(unittest.TestCase):
+    def test_search_finds_an_operation_by_name(self) -> None:
         self.assertEqual(
-            [tool["name"] for tool in tools["result"]["tools"]], ["execute", "search"]
-        )
-        self.assertEqual(
-            resources["result"]["resources"],
-            [MCP.RUN_TYPES_RESOURCE, MCP.ARTIFACT_RESOURCE],
-        )
-        self.assertEqual(record(call("look", {}))["error"], "usage")
-        self.assertEqual(
-            record(call("search", {"query": "rotate"}))["items"][0]["path"],
-            "d.device.rotate",
-        )
-
-    def test_validates_arguments_before_invoking_member(self) -> None:
-        invoke = mock.Mock()
-        for extra in (
-            {"device": "auto"},
-            {"device": "../d"},
-            {"lang": "py"},
-            {"timeout": float("inf")},
-            {"out_tokens": "256"},
-            {"wait": True},
-            {"argv": []},
-            {"scopes": ["admin"]},
-        ):
-            with self.subTest(extra=extra):
-                result = call("execute", {"script": "console.log(1)", **extra}, invoke)
-                self.assertEqual(record(result)["error"], "usage")
-        invoke.assert_not_called()
-
-    def test_child_owns_the_device_and_receives_source_over_stdin(self) -> None:
-        invoke = mock.Mock(
-            return_value=SimpleNamespace(
-                stdout=b'{"ok":true,"calls":0}\n', returncode=0
-            )
-        )
-        self.assertTrue(
-            record(
-                call("execute", {"lang": "ts", "script": "const x: number = 1"}, invoke)
-            )["ok"]
-        )
-        invoke.assert_called_once_with(
-            ["--json", "--device", "d2", "run", "-", "--lang", "ts", "--mcp-images"],
-            input_data=b"const x: number = 1",
+            CODE.search({"query": "rotate"})["items"][0]["path"], "d.device.rotate"
         )
 
 
@@ -263,31 +213,28 @@ class WorkerPictures(unittest.TestCase):
                 stdout=json.dumps(out).encode(), returncode=int(not out["ok"])
             )
 
-        answer = call(
-            "execute",
-            {
-                "script": """
+        metadata = execute(
+            """
             const attached = [];
             for (let i = 0; i < 4; i++) {
                 try { attached.push(d.look({image: true}).image_attached); } catch (e) { attached.push(e.code); }
             }
             attached.push(d.look().ok);
             console.log(JSON.stringify(attached));
-        """
-            },
+        """,
             invoke,
         )
-        metadata = record(answer)
-        self.assertFalse(answer["isError"], metadata)
+        # the MCP front sends these as image blocks after the text
+        images = metadata.pop("_images", [])
+        self.assertTrue(metadata["ok"], metadata)
         self.assertEqual(
             json.loads(metadata["stdout"]), [True, True, True, "image-budget", True]
         )
-        self.assertNotIn("_images", metadata)
         self.assertEqual(
             [("--inline-png" in argv) for argv in calls], [True, True, True, False]
         )
-        self.assertEqual(len(answer["content"]), 4)
-        for block in answer["content"][1:]:
+        self.assertEqual(len(images), 3)
+        for block in images:
             self.assertEqual((block["type"], block["mimeType"]), ("image", "image/png"))
             self.assertEqual(base64.b64decode(block["data"]), png)
 
@@ -429,10 +376,8 @@ class WorkerPictures(unittest.TestCase):
                     with mock.patch.dict(
                         os.environ, {auth.MCP_AUTH_ENV: json.dumps(token)}
                     ):
-                        reply = call(
-                            "execute",
-                            {
-                                "script": """
+                        receipt = execute(
+                            """
                             const outcome = call => { try { return call().ok; } catch (e) { return e.code; } };
                             return [
                                 () => d.up("settings"), () => d.frame.status(),
@@ -440,107 +385,17 @@ class WorkerPictures(unittest.TestCase):
                                 () => d.device.trustAddRoot({certificate: "input/test.pem"}), () => d.down(),
                             ].map(outcome);
                         """,
-                            },
                             invoke,
                         )
-                    receipt = record(reply)
                     self.assertTrue(receipt["ok"], receipt)
                     self.assertEqual(json.loads(receipt["stdout"]), expected)
                     self.assertEqual(commands, calls)
             token.update({"scopes": ["drive"], "devices": ["d3"]})
             commands.clear()
             with mock.patch.dict(os.environ, {auth.MCP_AUTH_ENV: json.dumps(token)}):
-                rejected = record(
-                    call(
-                        "execute",
-                        {"script": "d.status()", "device": "d3"},
-                        invoke,
-                    )
-                )
+                rejected = execute("d.status()", invoke, device="d3")
             self.assertEqual(rejected["error"], "permission")
             self.assertEqual(commands, [])
-
-    def test_packaged_file_list_can_search_and_execute_using_the_member_entry(
-        self,
-    ) -> None:
-        kit = Path(
-            self.enterContext(tempfile.TemporaryDirectory(prefix="fl-packaged-"))
-        )
-        tools = kit / "stack" / "tools"
-        tools.mkdir(parents=True)
-        original = Path(MCP.__file__).parent
-        spec = ast.parse((original.parent / "kit" / "make_kit412.py").read_text())
-        files = next(
-            ast.literal_eval(node.value)
-            for node in spec.body
-            if isinstance(node, ast.Assign)
-            and any(getattr(t, "id", None) == "TOOLS" for t in node.targets)
-        )
-        for name in files:
-            if (original / name).is_file():
-                shutil.copy2(original / name, tools / name)
-            elif name == "frostline-goru":
-                worker = _worker()
-                assert worker is not None
-                shutil.copy2(worker, tools / name)
-                shutil.copy2(Path(str(worker) + ".sha256"), tools / (name + ".sha256"))
-        requests = [
-            {"id": 1, "method": "tools/list"},
-            {
-                "id": 2,
-                "method": "resources/read",
-                "params": {"uri": MCP.RUN_TYPES_RESOURCE["uri"]},
-            },
-            {
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "search",
-                    "arguments": {"namespace": "frame", "limit": 2},
-                },
-            },
-            {
-                "id": 4,
-                "method": "tools/call",
-                "params": {
-                    "name": "execute",
-                    "arguments": {
-                        "script": 'return search({namespace: "frame", limit: 2})'
-                    },
-                },
-            },
-        ]
-        env = dict(
-            os.environ,
-            FROSTLINE_HOME=str(kit),
-            FROSTLINE_STATE=str(kit / "state"),
-            PYTHONPATH="",
-        )
-        proc = subprocess.run(
-            [sys.executable, "-B", str(tools / "frostline_mcp.py")],
-            input="".join(json.dumps(req) + "\n" for req in requests),
-            text=True,
-            capture_output=True,
-            env=env,
-            timeout=30,
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        listed, types, search, execute = [
-            json.loads(line)["result"] for line in proc.stdout.splitlines()
-        ]
-        self.assertEqual({x["name"] for x in listed["tools"]}, {"execute", "search"})
-        self.assertIn(
-            "readonly frame: FrostlineFrameNamespace", types["contents"][0]["text"]
-        )
-        self.assertNotIn("d." + "verb", types["contents"][0]["text"])
-        self.assertFalse(search["isError"])
-        self.assertTrue(record(execute)["ok"], execute)
-        self.assertEqual(json.loads(record(execute)["stdout"]), record(search))
-        self.assertEqual(
-            [row["path"] for row in record(search)["items"]],
-            ["d.frame.freeze", "d.frame.step"],
-        )
-        self.assertEqual(record(search)["next"], 2)
 
     def test_scoped_execute_permits_owned_device_flow_and_resumes_after_refusals(
         self,
@@ -565,10 +420,8 @@ class WorkerPictures(unittest.TestCase):
                 stdout=json.dumps(result).encode(), returncode=int(not result["ok"])
             )
 
-        answer = call(
-            "execute",
-            {
-                "script": """
+        result = execute(
+            """
             const up = d.up({app: 'Settings'});
             const look = d.look();
             let denied;
@@ -577,11 +430,9 @@ class WorkerPictures(unittest.TestCase):
             const tap = d.tap({x: 10, y: 20});
             const down = d.down();
             console.log(JSON.stringify([up.ok, look.ok, denied, tap.ok, down.ok]));
-        """
-            },
+        """,
             invoke,
         )
-        result = record(answer)
         self.assertTrue(result["ok"], result)
         up, look, denial, tap, down = json.loads(result["stdout"])
         self.assertTrue(all([up, look, tap, down]))

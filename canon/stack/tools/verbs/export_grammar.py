@@ -188,17 +188,30 @@ def capture(parser: argparse.ArgumentParser, *_args: object, **_kwargs: object) 
     raise CapturedParser(parser)
 
 
+def mcp_options(argv: list[str]) -> argparse.Namespace:
+    """The `frostline mcp` grammar. The Go front serves MCP (canon/go/cmd/frostline/mcp.go); this keeps the catalog's
+    parser for it, as frostline_mcp.options declared it."""
+    parser = argparse.ArgumentParser(prog="frostline mcp")
+    parser.add_argument("--device")
+    parser.add_argument("--list-tools", action="store_true")
+    parser.add_argument(
+        "--client-files",
+        action="store_true",
+        help="the laptop client started this server and sends check files as text; a file path is refused",
+    )
+    return parser.parse_args(argv)
+
+
 def separate_parsers() -> Iterator[tuple[str, argparse.ArgumentParser]]:
     import frostline_core
     import frostline_exec
-    import frostline_mcp
     import frostline_setup
     import frostline_skill
     import frostline_update
 
     entry_points = {
         "exec": lambda: frostline_exec.parse([]),
-        "mcp": lambda: frostline_mcp.options([]),
+        "mcp": lambda: mcp_options([]),
         "setup": lambda: frostline_setup.main([]),
         "skill": lambda: frostline_skill.run([]),
         "test --headless": lambda: frostline_exec.test_main([], frostline_core),

@@ -26,7 +26,7 @@
   frostline back [--timeout S]                             tap the visible back control (+ edge swipe if the pop stalls)
   frostline flow FILE.yaml [--output DIR] [--dry-run]       run a Maestro-format flow (subset; docs/agent/SKILL.md)
   frostline relaunch [--clear-state] [--timeout S]                         native app relaunch: app, DisplayHost chain, darlingserver re-spawned; rest kept
-  frostline mcp                                            MCP server on stdio (tools/frostline_mcp.py; docs/agent/SKILL.md)
+  frostline mcp                                            MCP server on stdio (the Go front; docs/agent/SKILL.md)
   frostline doctor [RUN] [--stdout]                        compatibility report of a run (tools/frostline_doctor.py)
   frostline devices                                        every device's session and CPU budget (lab 4 L4-0097/L4-0100)
   frostline bench [--quick] [--app NAME] [--budgets FILE]  time launch, start-up, ui-tree, screenshot and tap; pass or fail against the budgets
@@ -18173,15 +18173,10 @@ def main(*, session_limit=None, headless_tree=None):
         if argv[1:2] == ['--connect']:
             print(H.mcp_install_line())
             sys.exit(0)
-        mcp = Path(CLI_FILE).resolve().with_name('frostline_mcp.py')
-        if argv[1:2] == ['call']:
-            from frostline_mcp_member import one_shot
-
-            server = [sys.executable, '-B', str(mcp)]
-            if _DEV_ARG:
-                server += ['--device', _DEV_ARG]
-            sys.exit(one_shot(server, os.environ, argv[2:], sys.stdout.buffer))
-        os.execv(sys.executable, [sys.executable, '-B', str(mcp)] + sys.argv[2:])
+        # Ruling 34: the Go front serves MCP as the member; the service account never does.
+        emit({'ok': False, 'cmd': 'mcp', 'error': 'usage', 'message': 'run frostline mcp from your own account',
+              'next': 'frostline mcp'})
+        sys.exit(EXIT['usage'])
     if argv[:1] == ['bench'] and not CU.help_requested(argv[1:]):   # tooling lane: the performance census's user-space part (frostline_bench.py)
         import frostline_bench
         sys.exit(frostline_bench.main(argv[1:], [sys.executable, '-B', str(Path(CLI_FILE).resolve())], json_out=not HUMAN))

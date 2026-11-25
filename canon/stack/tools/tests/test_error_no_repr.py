@@ -2,7 +2,6 @@
 through cli") once). No error an agent can see is an exception name and a repr, or the bare words "failed" / "Service failed". Each of the
 three is a test, the formatters are tested for every common exception type, and a static check keeps repr(e) out of message fields.
 Run: python3 -m unittest canon/stack/tools/tests/test_error_texts.py"""
-import importlib.util
 import os
 import re
 import sys
@@ -22,13 +21,6 @@ import frostline_core as F  # noqa: E402
 import frostline_errors as ERR  # noqa: E402
 
 BARE = re.compile(r"^\s*(\w+\.)*\w*(Error|Exception|Exit)\(|^\s*(Service )?failed\.?\s*$", re.I)
-
-
-def load_mcp():
-    spec = importlib.util.spec_from_file_location('frostline_mcp_errtxt', HERE / 'frostline_mcp.py')
-    mcp = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mcp)
-    return mcp
 
 
 class Texts(unittest.TestCase):
@@ -55,7 +47,7 @@ class Texts(unittest.TestCase):
 
     def test_no_message_field_is_filled_with_a_repr(self):
         pattern = re.compile(r"""['"]message['"]\s*:\s*repr\(|message\s*=\s*repr\(""")
-        for name in ('frostline.py', 'frostline_mcp.py', 'frostline_client.py', 'frostline_client_main.py', 'frostline_serve.py', 'frostline_mcp_member.py'):
+        for name in ('frostline.py', 'frostline_client.py', 'frostline_client_main.py', 'frostline_serve.py'):
             text = (HERE / name).read_text()
             self.assertIsNone(pattern.search(text), '%s fills an error message with repr(): use ERR.unexpected or str(e)' % name)
 

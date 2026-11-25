@@ -5,29 +5,28 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"slices"
+	"strings"
 	"testing"
 )
 
 // oracleLine is one rendering of the Python modules this package replaces.
 type oracleLine struct {
-	Page        *json.RawMessage `json:"page"`
-	Kind        string           `json:"kind"`
-	Text        string           `json:"text"`
-	Execute     string           `json:"execute"`
-	Types       string           `json:"types"`
-	Prelude     string           `json:"prelude"`
-	Args        string           `json:"args"`
-	Default     string           `json:"default"`
-	MCP         string           `json:"mcp"`
-	Body        string           `json:"body"`
-	ToolsMCP    string           `json:"tools_mcp"`
-	ToolsSorted string           `json:"tools_sorted"`
-	ToolSizes   map[string]int   `json:"tool_sizes"`
-	Error       string           `json:"error"`
-	Caps        []Capability     `json:"caps"`
-	Entries     []Entry          `json:"entries"`
+	Page    *json.RawMessage `json:"page"`
+	Kind    string           `json:"kind"`
+	Text    string           `json:"text"`
+	Execute string           `json:"execute"`
+	Types   string           `json:"types"`
+	Prelude string           `json:"prelude"`
+	Args    string           `json:"args"`
+	Default string           `json:"default"`
+	MCP     string           `json:"mcp"`
+	Body    string           `json:"body"`
+	Error   string           `json:"error"`
+	Caps    []Capability     `json:"caps"`
+	Entries []Entry          `json:"entries"`
 }
 
 // TestPythonParity checks that the Go surface renders exactly what frostline_code_mode.py and frostline_run.py render
@@ -79,17 +78,6 @@ func TestPythonParity(t *testing.T) {
 			}
 			if got := surface.Types(); got != line.Types {
 				t.Errorf("caps %v: types differ:\n%s", line.Caps, firstDifference(got, line.Types))
-			}
-			if got := surface.MCPToolsJSON(JSONStyle{Compact: true}); got != line.ToolsMCP {
-				t.Errorf("caps %v: MCP tools differ:\n%s", line.Caps, firstDifference(got, line.ToolsMCP))
-			}
-			if got := surface.MCPToolsJSON(JSONStyle{Compact: true, ASCII: true, SortKeys: true}); got != line.ToolsSorted {
-				t.Errorf("caps %v: sorted MCP tools differ:\n%s", line.Caps, firstDifference(got, line.ToolsSorted))
-			}
-			for name, size := range line.ToolSizes {
-				if got := len(surface.MCPToolJSON(name, JSONStyle{Compact: true})); got != size {
-					t.Errorf("caps %v: tool %s is %d bytes, Python %d", line.Caps, name, got, size)
-				}
 			}
 			if got := surface.Prelude(1700000000123); got != line.Prelude {
 				t.Errorf("caps %v: prelude differs:\n%s", line.Caps, firstDifference(got, line.Prelude))
@@ -162,4 +150,40 @@ func clip(s string, start int) string {
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+// TestMCPToolsMatchTheRecordedPythonList compares the MCP tool list with frostline_mcp.listed_tools() as recorded
+// before the Python server was deleted. The execute description and the namespace enum follow the catalog; they are
+// placeholders in the recording and checked against frostline_code_mode by TestPythonParity.
+func TestMCPToolsMatchTheRecordedPythonList(t *testing.T) {
+	for _, recording := range []struct {
+		file  string
+		style JSONStyle
+	}{
+		{"testdata/mcp-tools.json", JSONStyle{Compact: true}},
+		// The --list-tools schema hash is taken over this form (json.dumps sort_keys, ensure_ascii).
+		{"testdata/mcp-tools-sorted.json", JSONStyle{Compact: true, ASCII: true, SortKeys: true}},
+	} {
+		recorded, err := os.ReadFile(recording.file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, caps := range [][]Capability{nil, {"network-tape"}} {
+			surface, err := Load(caps)
+			if err != nil {
+				t.Fatal(err)
+			}
+			quoted := make([]string, 0, len(surface.Namespaces()))
+			for _, namespace := range surface.Namespaces() {
+				quoted = append(quoted, Quote(namespace, recording.style.ASCII))
+			}
+			want := strings.NewReplacer(
+				`"{EXECUTE}"`, Quote(surface.ExecuteDescription(), recording.style.ASCII),
+				`"{NAMESPACES}"`, "["+strings.Join(quoted, ",")+"]",
+			).Replace(strings.TrimSuffix(string(recorded), "\n"))
+			if got := surface.MCPToolsJSON(recording.style); got != want {
+				t.Fatalf("%s caps %v: MCP tools differ from the recorded Python list:\n%s", recording.file, caps, firstDifference(got, want))
+			}
+		}
+	}
 }

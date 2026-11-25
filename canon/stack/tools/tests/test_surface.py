@@ -30,7 +30,7 @@ _spec.loader.exec_module(DC)
 _argv = sys.argv
 sys.argv = ['frostline']
 import frostline_cliux as CU   # noqa: E402
-import frostline_mcp as M      # noqa: E402
+import frostline_code_mode as CODE  # noqa: E402
 import frostline_skill as SK   # noqa: E402
 sys.argv = _argv
 
@@ -110,13 +110,30 @@ class Verbs(unittest.TestCase):
 
 
 class McpTools(unittest.TestCase):
-
+    # The MCP server, its tool schemas and instructions are the Go front's (canon/go/api/mcp); the execute
+    # description it serves is still written here.
 
     def test_no_internal_words(self):
-        for name, desc, schema in M.TOOLS:
-            for s in [desc] + list(strings(schema)):
-                self.assertEqual(DC.internal_words(s), [], '%s: %s' % (name, s[:160]))
-        self.assertEqual(DC.internal_words(M.INSTRUCTIONS), [])
+        self.assertEqual(DC.internal_words(CODE.execute_description()), [])
+
+    def test_go_mcp_text_has_no_internal_words(self) -> None:
+        """Every string literal of the Go MCP server, its tool schemas and the front's `mcp` help reaches agents: the
+        same internal-word rule as the docs, and no lab app names (the kit's old check on frostline_mcp.py)."""
+        go = Path(__file__).resolve().parents[3] / 'go'
+        files = sorted((go / 'api/mcp').glob('*.go')) + [go / 'cli/codemode/mcptools.go', go / 'cmd/frostline/mcp.go']
+        literal = re.compile(r'"((?:[^"\\\n]|\\.)*)"|`([^`]*)`')
+        checked = 0
+        for path in files:
+            if path.name.endswith('_test.go'):
+                continue
+            for match in literal.finditer(path.read_text()):
+                text = match.group(1) if match.group(1) is not None else match.group(2)
+                if text.startswith(('json:', 'frostline/', 'golang.org/', '^')) or '\\d' in text:
+                    continue   # struct tags, import paths and regular expressions never reach an agent
+                checked += 1
+                self.assertEqual(DC.internal_words(text), [], f'{path.name}: {text[:160]}')
+                self.assertIsNone(re.search(r'(?i)demoapp|demoorb', text), f'{path.name}: {text[:160]}')
+        self.assertGreater(checked, 100)
 
 
 

@@ -22,9 +22,6 @@ spec = importlib.util.spec_from_file_location('fl_wff', HERE / 'frostline_core.p
 fl = importlib.util.module_from_spec(spec)
 sys.argv = ['frostline']
 spec.loader.exec_module(fl)
-mspec = importlib.util.spec_from_file_location('fl_wff_mcp', HERE / 'frostline_mcp.py')
-mcp = importlib.util.module_from_spec(mspec)
-mspec.loader.exec_module(mcp)
 
 TRACE_NEXT = 'frostline wait-for "Development Build" --gone --timeout 360   (longer), or frostline screenshot to see why'
 TITLE, WHY = 'Error loading app', 'Failed to connect to http://127.0.0.1:18471'

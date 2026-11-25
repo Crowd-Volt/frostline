@@ -1,8 +1,8 @@
 """Slice A: a check file saved where the agent is runs as itself, by its text.
 
-Covers the resolver contract shared by the box (frostline_mcp.agent_file) and the laptop client (canon/remote/frostline), the MCP
-execute({file}) route in both server modes, the client's MCP line filter and `run FILE`, the typed flow header error and the code-mode
-typed path for staged flows."""
+Covers the resolver contract shared by the box (frostline_run.agent_file, behind `frostline run FILE`) and the laptop client
+(canon/remote/frostline), the client's MCP line filter and `run FILE`, the typed flow header error and the code-mode typed path for
+staged flows. MCP execute({file}) in both server modes is the Go front's (canon/go/api/mcp)."""
 
 import importlib.machinery
 import importlib.util
@@ -13,7 +13,6 @@ import subprocess
 import sys
 import textwrap
 import unittest
-from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -25,7 +24,6 @@ os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-agent-checks-"))
 
 import frostline_core as F  # noqa: E402
-import frostline_mcp as MCP  # noqa: E402
 import frostline_run as RUN  # noqa: E402
 
 CLIENT_SRC = HERE.parents[1] / "remote" / "frostline"
@@ -40,41 +38,10 @@ _loader.exec_module(C)
 CHECK_TS = 'd.tap({label: "Notes"});\nd.wait({label: "(untitled)", timeout: 10});\n'
 
 
-def call(
-    args: dict, invoke: Callable | None = None, files: str = "local"
-) -> tuple[dict, dict]:
-    answer = MCP.request(
-        {
-            "id": 7,
-            "method": "tools/call",
-            "params": {"name": "execute", "arguments": args},
-        },
-        invoke,
-        None,
-        files=files,
-    )
-    return json.loads(answer["result"]["content"][0]["text"]), answer
-
-
-def recorder(reply: dict | None = None) -> tuple[Callable, list]:
-    seen = []
-
-    def invoke(argv: list, input_data: bytes | None = None) -> SimpleNamespace:
-        seen.append((argv, input_data))
-        return SimpleNamespace(
-            returncode=0,
-            stdout=json.dumps(
-                reply or {"ok": True, "cmd": "run", "kind": "script"}
-            ).encode(),
-        )
-
-    return invoke, seen
-
-
 def box_record(path: str) -> dict:
     try:
-        return MCP.agent_file(path)
-    except MCP.AgentFileError as error:
+        return RUN.agent_file(path)
+    except RUN.AgentFileError as error:
         return error.record
 
 
@@ -97,14 +64,14 @@ class Resolver(unittest.TestCase):
 
     def test_kinds_text_and_name(self) -> None:
         self.assertEqual(
-            MCP.agent_file(self.write("checks/a.ts", CHECK_TS)),
+            RUN.agent_file(self.write("checks/a.ts", CHECK_TS)),
             {"script": CHECK_TS, "lang": "ts", "source": "a.ts"},
         )
         self.assertEqual(
-            MCP.agent_file(self.write("b.yaml", "appId: x\n---\n- back\n"))["lang"],
+            RUN.agent_file(self.write("b.yaml", "appId: x\n---\n- back\n"))["lang"],
             "flow",
         )
-        self.assertEqual(MCP.agent_file(self.write("c.JS", "d.look();"))["lang"], "js")
+        self.assertEqual(RUN.agent_file(self.write("c.JS", "d.look();"))["lang"], "js")
 
     def test_typed_failures_name_the_side_and_the_fix(self) -> None:
         missing = str(self.d / "checks" / "signin.ts")
@@ -158,91 +125,6 @@ class Resolver(unittest.TestCase):
             self.assertEqual(box, client, path)
             if "error" in box:
                 self.assertIn(box["error"], contract["errors"] + ["usage"])
-
-
-class ExecuteFile(unittest.TestCase):
-    def setUp(self) -> None:
-        self.d = Path(scratch_dir(self.addCleanup))
-        self.ts = self.d / "check.ts"
-        self.ts.write_text(CHECK_TS)
-
-    def test_local_server_reads_the_file_and_runs_its_text(self) -> None:
-        invoke, seen = recorder()
-        rec, _ = call({"file": str(self.ts)}, invoke)
-        self.assertTrue(rec["ok"])
-        argv, data = seen[0]
-        self.assertEqual(
-            argv[-6:], ["run", "-", "--lang", "ts", "--mcp-images", "--source=check.ts"]
-        )
-        self.assertEqual(data, CHECK_TS.encode())
-        self.assertNotIn(
-            str(self.d), " ".join(argv)
-        )  # the box gets text and a name, never the path
-
-    def test_flow_file_runs_as_flow_kind(self) -> None:
-        flow = self.d / "signin.yaml"
-        flow.write_text("appId: dev.example.app\n---\n- back\n")
-        invoke, seen = recorder()
-        call({"file": str(flow)}, invoke)
-        self.assertEqual(
-            seen[0][0][-6:],
-            ["run", "-", "--lang", "flow", "--mcp-images", "--source=signin.yaml"],
-        )
-
-    def test_missing_file_is_typed_and_never_unsupported(self) -> None:
-        invoke, seen = recorder()
-        rec, answer = call({"file": "/work/checks/check.ts"}, invoke)
-        self.assertEqual(
-            (rec["error"], rec["where"], rec["path"]),
-            ("file-not-found", "agent", "/work/checks/check.ts"),
-        )
-        self.assertTrue(answer["result"]["isError"])
-        self.assertEqual(seen, [])
-
-    def test_client_files_server_never_opens_a_path(self) -> None:
-        invoke, seen = recorder()
-        rec, _ = call({"file": str(self.ts)}, invoke, files="client")
-        self.assertEqual(rec["error"], "file-not-resolved")
-        self.assertEqual(seen, [])
-        rec, _ = call(
-            {"script": CHECK_TS, "lang": "ts", "source": "check.ts"},
-            invoke,
-            files="client",
-        )  # what the client sends
-        self.assertTrue(rec["ok"])
-        self.assertIn("--source=check.ts", seen[0][0])
-
-    def test_argument_rules(self) -> None:
-        invoke, seen = recorder()
-        self.assertEqual(
-            call({"file": str(self.ts), "script": "x"}, invoke)[0]["error"], "usage"
-        )
-        self.assertEqual(
-            call({"file": str(self.ts), "lang": "js"}, invoke)[0]["error"], "usage"
-        )
-        self.assertEqual(call({}, invoke)[0]["error"], "usage")
-        self.assertEqual(
-            call({"script": "x", "source": "a.ts"}, invoke)[0]["error"], "usage"
-        )  # source comes only from a file
-        self.assertEqual(seen, [])
-        schema = next(s for n, _, s in MCP.TOOLS if n == "execute")
-        self.assertIn("file", schema["properties"])
-        self.assertEqual(schema["required"], [])
-
-    def test_cli_and_mcp_send_the_same_run_call(self) -> None:
-        """A4: `frostline run FILE` from the laptop and execute({file}) reach the box as the same `run -` call."""
-        invoke, seen = recorder()
-        call({"file": str(self.ts)}, invoke)
-        mcp_argv = [x for x in seen[0][0] if x not in ("--json", "--mcp-images")]
-        runs = []
-        t = SimpleNamespace(
-            run=lambda argv, stdin=None, **_: (
-                runs.append((argv, stdin)) or SimpleNamespace(returncode=0)
-            )
-        )
-        self.assertEqual(C.run_remote(t, [], [str(self.ts)]), 0)
-        self.assertEqual(runs[0][0], mcp_argv)
-        self.assertEqual(runs[0][1], seen[0][1])
 
 
 class ClientRun(unittest.TestCase):

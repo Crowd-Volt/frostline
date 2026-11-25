@@ -289,9 +289,8 @@ class Cli(unittest.TestCase):
             self.raw = frame((0, 0, 0))
             self.assertEqual(self.look()['image_reason'], 'blank')
 
-    def test_broker_returns_fixture_crop_and_diff_as_mcp_images(self):
+    def test_broker_returns_fixture_crop_and_diff_as_images(self):
         import frostline_lookdiff as LD
-        import frostline_mcp as MCP
         import frostline_run as RUN
 
         def cli(argv, _run_id):
@@ -323,9 +322,8 @@ class Cli(unittest.TestCase):
             self.assertEqual(handle['kind'], 'screenshot')
             retained = call('artifacts', action='read', id=handle['id'])
             self.assertTrue(base64.b64decode(retained['data_b64']).startswith(b'\x89PNG'))
-        blocks = MCP.tool_result({'ok': True}, broker.images)['content']
-        self.assertEqual([b['type'] for b in blocks], ['text', 'image', 'image', 'image'])
-        self.assertEqual([LD.decode_png(base64.b64decode(b['data']))[:2] for b in blocks[1:]],
+        self.assertEqual([b['type'] for b in broker.images], ['image', 'image', 'image'])
+        self.assertEqual([LD.decode_png(base64.b64decode(b['data']))[:2] for b in broker.images],
                          [(4, 6), (W, H), (84, 90)])
 
     def test_failed_expectation_attaches_inline_without_broker_artifacts(self) -> None:

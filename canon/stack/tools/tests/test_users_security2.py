@@ -4,7 +4,6 @@ SUDO_USER naming a member, the member's stage roots given by T_STAGE).
 Run: python3 -m unittest canon/stack/tools/tests/test_users_security2.py"""
 import argparse
 import ctypes
-import importlib.util
 import json
 import os
 import runpy
@@ -25,19 +24,6 @@ sys.path.insert(0, str(HERE / 'tests'))
 sys.dont_write_bytecode = True
 import frostline_users as U  # noqa: E402
 from test_users_security import FCL, StateCase, cli  # noqa: E402
-
-_kit = tempfile.TemporaryDirectory()
-
-
-def mcp_module():
-    """frostline_mcp, loaded against an empty kit (as test_mcp_tools does)"""
-    (Path(_kit.name) / 'stack').mkdir(exist_ok=True)
-    (Path(_kit.name) / 'stack/KIT-FILES.json').write_text(json.dumps({'release': 'canon4.36'}))
-    with mock.patch.dict(os.environ, {'FROSTLINE_HOME': _kit.name, 'FROSTLINE_STATE': _kit.name}):
-        spec = importlib.util.spec_from_file_location('frostline_mcp_s2', HERE / 'frostline_mcp.py')
-        m = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(m)
-    return m
 
 
 class StageCase(StateCase):

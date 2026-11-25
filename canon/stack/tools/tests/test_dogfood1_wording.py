@@ -19,29 +19,16 @@ os.environ.setdefault('FROSTLINE_HOME', str(TOOLS_DIR.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-df1w-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
+import frostline_code_mode as CODE  # noqa: E402
 import frostline_human as H  # noqa: E402
-import frostline_mcp as M  # noqa: E402
 
 INTERNAL = re.compile(r'\blab \d|\bL4-\d|\bC\d{3}\b|canon4|LAUNCH\.lock|DisplayHost|darlingserver|\bDarling\b|on this host|this box')
 
 
-def texts(x):
-    if isinstance(x, dict):
-        for k, v in x.items():
-            if k == 'description' and isinstance(v, str):
-                yield v
-            else:
-                yield from texts(v)
-    elif isinstance(x, list):
-        for v in x:
-            yield from texts(v)
-
-
 class Wording(unittest.TestCase):
     def test_no_internal_words(self):
-        for name, desc, schema in M.TOOLS:
-            for s in [desc] + list(texts(schema)):
-                self.assertIsNone(INTERNAL.search(s), '%s: %s' % (name, s[:120]))
+        # The MCP tool schemas are the Go front's (canon/go/api/mcp); the execute description is still written here.
+        self.assertIsNone(INTERNAL.search(CODE.execute_description()))
 
 
 

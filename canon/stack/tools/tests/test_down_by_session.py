@@ -12,7 +12,6 @@ acts only on the session it read first (F4). Every stop asked is kept, with who 
 Each test drives the real `_cmd_down` of frostline.py against a scratch device folder; the callers' subprocess is routed to it.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_down_by_session"""
 import argparse
-import io
 import json
 import os
 import subprocess
@@ -20,7 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import ExitStack, redirect_stdout
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
@@ -337,31 +336,18 @@ class Keeper(unittest.TestCase):
         refused = box.requests('next-up')
         self.assertLess(refused[0]['addressed']['started_before'], stamps['next_up'])
 
-    def test_F3_session_end_stops_what_runs_on_the_sessions_device_even_with_a_stale_gone_at(self):
+    def test_F3_session_end_teardown_stops_what_runs_on_the_sessions_device_even_with_a_stale_gone_at(self):
         """REVIEW-1286 F3: gone_at from a disconnect earlier in the grace; the agent came back as a CLI caller and started a session
-        on its device; `frostline session end` reported success, deleted the record and left that device up"""
-        import frostline_client_main as FCL
+        on its device; `frostline session end` reported success, deleted the record and left that device up. The `session end`
+        verb is the Go front's (canon/go/cmd/frostline session tests); its teardown, without a started-before bound, is this one."""
         box = self.box
         SES.start('s1', kind='mcp', pid=os.getpid())
         SES.update('s1', gone_at=1000.0)
         box.publish('a-s1', 'live', t_up=1010.0)
-        with redirect_stdout(io.StringIO()) as out:
-            rc = FCL.session_as_caller(['session', 'end', 's1'], True)
-        self.assertEqual(rc, 0, out.getvalue())
+        rc, stopped, answer = SES.teardown(SES.read('s1'), '/client', why='session end: agent session s1')
+        self.assertEqual(rc, 0, answer)
         self.assertEqual(box.record('a-s1')['state'], 'ended')
-        self.assertIsNone(SES.read('s1'))
         self.assertTrue(box.record('a-s1')['stop_by']['why'].startswith('session end'))
-
-    def test_F3_session_end_whose_down_failed_keeps_the_session_and_says_so(self):
-        import frostline_client_main as FCL
-        SES.start('s2', kind='cli')
-        failed = subprocess.CompletedProcess([], 1, (json.dumps({'ok': False, 'error': 'timeout', 'message': 'still tearing down'}) + '\n').encode(), b'')
-        with mock.patch.object(SES.subprocess, 'run', lambda argv, **kw: failed), redirect_stdout(io.StringIO()) as out, \
-                mock.patch.object(sys, 'stderr', io.StringIO()):
-            rc = FCL.session_as_caller(['session', 'end', 's2'], True)
-        self.assertEqual(rc, 1)
-        self.assertFalse(json.loads(out.getvalue())['ok'])
-        self.assertIsNotNone(SES.read('s2'), 'the session record went while its device is still up')
 
     def test_F5a_the_keeper_leaves_the_services_and_data_of_a_session_that_superseded_its_own(self):
         """REVIEW-1286 F5a: the keeper's down reads A (began before the connection left) and waits; A ends and B publishes; down

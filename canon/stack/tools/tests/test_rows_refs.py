@@ -27,7 +27,6 @@ def _load(name):
 
 
 F = _load('frostline_core')
-M = _load('frostline_mcp')
 
 
 SAMPLE_NODES = [

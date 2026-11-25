@@ -170,8 +170,11 @@ sys.exit(handler(argv, human != "1", **kwargs))
 
 func runPythonSession(t *testing.T, state, self, log string, step sessionStep) observed {
 	t.Helper()
-	tools, _ := filepath.Abs("../../../stack/tools")
-	extensions, _ := filepath.Abs("../../../stack/extensions")
+	stack, _ := filepath.Abs("../../../stack")
+	if root := os.Getenv("FROSTLINE_SESSION_ORACLE_STACK"); root != "" {
+		stack = root
+	}
+	tools, extensions := filepath.Join(stack, "tools"), filepath.Join(stack, "extensions")
 	human := "0"
 	if step.human {
 		human = "1"
@@ -196,63 +199,110 @@ func runPythonSession(t *testing.T, state, self, log string, step sessionStep) o
 	return observed{JSON: parseJSONLines(stdout.String()), Stdout: stdout.String(), Stderr: stderr.String(), Code: code}
 }
 
-// TestSessionPythonParity drives the Go front and the Python workflow it replaces through the same steps, each in its
-// own state folder, and compares exit codes, JSON, human text, stderr, the records and what teardown ran.
-func TestSessionPythonParity(t *testing.T) {
-	if _, err := exec.LookPath("python3"); err != nil {
-		t.Skip("Python supplied by the CLI check environment")
-	}
-	goState, pyState := t.TempDir(), t.TempDir()
-	goSelf, goLog := writeFakeDown(t)
-	pySelf, pyLog := writeFakeDown(t)
-	var goAnon, pyAnon string
-	resolve := func(step sessionStep, id string) sessionStep {
-		args := make([]string, len(step.args))
-		for i, arg := range step.args {
-			args[i] = strings.ReplaceAll(arg, anonymousID, id)
-		}
-		step.args = args
-		return step
-	}
+// sessionRun is one runtime's pass through sessionSteps: every step's observation, the teardown commands and the
+// records left, with the anonymous id masked and creation times dropped.
+type sessionRun struct {
+	Records map[string]any `json:"records"`
+	Down    string         `json:"down"`
+	Steps   []observed     `json:"steps"`
+}
+
+func runSteps(t *testing.T, run func(state, self, log string, step sessionStep) observed) sessionRun {
+	t.Helper()
+	state := t.TempDir()
+	self, log := writeFakeDown(t)
+	var anon string
+	result := sessionRun{Records: map[string]any{}}
 	for _, step := range sessionSteps() {
-		got := runGoSession(t, goState, goSelf, goLog, resolve(step, goAnon))
-		want := runPythonSession(t, pyState, pySelf, pyLog, resolve(step, pyAnon))
-		if len(step.args) == 4 && step.args[1] == "start" && step.args[2] == "--grace" && len(got.JSON) == 1 && len(want.JSON) == 1 {
-			goAnon, _ = got.JSON[0]["session"].(string)
-			pyAnon, _ = want.JSON[0]["session"].(string)
+		resolved := step
+		resolved.args = make([]string, len(step.args))
+		for i, arg := range step.args {
+			resolved.args[i] = strings.ReplaceAll(arg, anonymousID, anon)
 		}
-		got, want = maskID(got, goAnon), maskID(want, pyAnon)
-		if got.Code != want.Code {
-			t.Errorf("%v: exit %d, Python %d (stderr %q / %q)", step.args, got.Code, want.Code, got.Stderr, want.Stderr)
+		got := run(state, self, log, resolved)
+		if len(step.args) == 4 && step.args[1] == "start" && step.args[2] == "--grace" && len(got.JSON) == 1 {
+			anon, _ = got.JSON[0]["session"].(string)
 		}
-		if !reflect.DeepEqual(got.JSON, want.JSON) {
-			t.Errorf("%v: JSON\n go: %v\n py: %v", step.args, got.JSON, want.JSON)
-		}
-		if step.human && got.Stdout != want.Stdout {
-			t.Errorf("%v: human text\n go: %q\n py: %q", step.args, got.Stdout, want.Stdout)
-		}
-		if got.Stderr != want.Stderr {
-			t.Errorf("%v: stderr\n go: %q\n py: %q", step.args, got.Stderr, want.Stderr)
-		}
+		result.Steps = append(result.Steps, maskID(got, anon))
 	}
-	goDown, _ := os.ReadFile(goLog) // #nosec G304 -- test file
-	pyDown, _ := os.ReadFile(pyLog) // #nosec G304 -- test file
-	goDown = bytes.ReplaceAll(goDown, []byte(goAnon), []byte(anonymousID))
-	pyDown = bytes.ReplaceAll(pyDown, []byte(pyAnon), []byte(anonymousID))
-	if !bytes.Equal(goDown, pyDown) || !bytes.Contains(goDown, []byte(`"data", "clear"`)) || !strings.Contains(string(goDown), `"down"`) {
-		t.Errorf("teardown calls differ:\n go: %s\n py: %s", goDown, pyDown)
+	down, _ := os.ReadFile(log) // #nosec G304 -- test file
+	if anon != "" {
+		down = bytes.ReplaceAll(down, []byte(anon), []byte(anonymousID))
 	}
+	result.Down = string(down)
 	for _, name := range []string{"lane1.json", "kept1.json", "fresh2.json"} {
-		a, aErr := os.ReadFile(filepath.Join(goState, "frostline", "sessions", name)) // #nosec G304 -- test file
-		b, bErr := os.ReadFile(filepath.Join(pyState, "frostline", "sessions", name)) // #nosec G304 -- test file
-		if (aErr == nil) != (bErr == nil) {
-			t.Errorf("%s: present in Go %t, Python %t", name, aErr == nil, bErr == nil)
+		data, err := os.ReadFile(filepath.Join(state, "frostline", "sessions", name)) // #nosec G304 -- test file
+		if err != nil {
+			result.Records[name] = nil
 			continue
 		}
-		var left, right map[string]any
-		if aErr == nil && (json.Unmarshal(a, &left) != nil || json.Unmarshal(b, &right) != nil || !reflect.DeepEqual(volatile(left), volatile(right))) {
-			t.Errorf("%s: records differ\n go: %s\n py: %s", name, a, b)
+		var record map[string]any
+		if json.Unmarshal(data, &record) != nil {
+			t.Fatalf("%s: unreadable record %s", name, data)
 		}
+		result.Records[name] = volatile(record)
+	}
+	return result
+}
+
+// sessionGolden is what the Python session/use workflow did for sessionSteps, recorded before it was deleted
+// (FROSTLINE_RECORD_SESSION_GOLDEN=1 with FROSTLINE_SESSION_ORACLE_STACK naming a canon/stack that still has it).
+const sessionGolden = "testdata/python-session.json"
+
+// TestSessionPythonParity drives the Go front through the same steps the Python workflow was recorded on and
+// compares exit codes, JSON, human text, stderr, the records and what teardown ran.
+func TestSessionPythonParity(t *testing.T) {
+	var want sessionRun
+	if os.Getenv("FROSTLINE_RECORD_SESSION_GOLDEN") == "1" {
+		if os.Getenv("FROSTLINE_SESSION_ORACLE_STACK") == "" {
+			t.Fatal("recording needs FROSTLINE_SESSION_ORACLE_STACK: a canon/stack that still has the Python session workflow")
+		}
+		want = runSteps(t, func(state, self, log string, step sessionStep) observed {
+			return runPythonSession(t, state, self, log, step)
+		})
+		data, err := json.MarshalIndent(want, "", " ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(sessionGolden, append(data, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		data, err := os.ReadFile(sessionGolden)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &want); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := runSteps(t, func(state, self, log string, step sessionStep) observed {
+		return runGoSession(t, state, self, log, step)
+	})
+	steps := sessionSteps()
+	if len(got.Steps) != len(want.Steps) {
+		t.Fatalf("%d steps, golden %d", len(got.Steps), len(want.Steps))
+	}
+	for i, step := range steps {
+		g, w := got.Steps[i], want.Steps[i]
+		if g.Code != w.Code {
+			t.Errorf("%v: exit %d, Python %d (stderr %q / %q)", step.args, g.Code, w.Code, g.Stderr, w.Stderr)
+		}
+		if !reflect.DeepEqual(g.JSON, w.JSON) {
+			t.Errorf("%v: JSON\n go: %v\n py: %v", step.args, g.JSON, w.JSON)
+		}
+		if step.human && g.Stdout != w.Stdout {
+			t.Errorf("%v: human text\n go: %q\n py: %q", step.args, g.Stdout, w.Stdout)
+		}
+		if g.Stderr != w.Stderr {
+			t.Errorf("%v: stderr\n go: %q\n py: %q", step.args, g.Stderr, w.Stderr)
+		}
+	}
+	if got.Down != want.Down || !strings.Contains(got.Down, `"data", "clear"`) || !strings.Contains(got.Down, `"down"`) {
+		t.Errorf("teardown calls differ:\n go: %s\n py: %s", got.Down, want.Down)
+	}
+	if !reflect.DeepEqual(got.Records, want.Records) {
+		t.Errorf("records differ:\n go: %v\n py: %v", got.Records, want.Records)
 	}
 }
 

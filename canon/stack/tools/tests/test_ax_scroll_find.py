@@ -2,11 +2,8 @@
 and `ui-tree --all` (MCP ui_tree all) is the explicit way to read every element.
 Run: python3 -m unittest canon/stack/tools/tests/test_ax_scroll_find.py"""
 import argparse
-import importlib.util
-import json
 import os
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,21 +17,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-axscroll-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
-
-_kit = tempfile.TemporaryDirectory()
-(Path(_kit.name) / 'stack').mkdir()
-(Path(_kit.name) / 'stack/KIT-FILES.json').write_text(json.dumps({'release': 'canon4.37'}))
-_saved = {k: os.environ.get(k) for k in ('FROSTLINE_HOME', 'FROSTLINE_STATE')}
-os.environ['FROSTLINE_HOME'] = _kit.name
-os.environ['FROSTLINE_STATE'] = _kit.name
-_spec = importlib.util.spec_from_file_location('frostline_mcp_axscroll', HERE / 'frostline_mcp.py')
-mcp = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(mcp)
-for _k, _v in _saved.items():
-    if _v is None:
-        os.environ.pop(_k, None)
-    else:
-        os.environ[_k] = _v
 
 
 def node(label, y=300):

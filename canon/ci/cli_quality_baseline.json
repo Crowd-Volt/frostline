@@ -490,22 +490,6 @@
     "ty:import-not-found": 2,
     "ty:missing-union-attribute": 1
   },
-  "canon/stack/tools/frostline_mcp.py": {
-    "ruff:ANN001": 46,
-    "ruff:ANN003": 1,
-    "ruff:ANN201": 20,
-    "ruff:ANN202": 1,
-    "ruff:ANN204": 1,
-    "ruff:I001": 1,
-    "ruff:UP031": 10,
-    "ruff:unformatted": 1
-  },
-  "canon/stack/tools/frostline_mcp_member.py": {
-    "ruff:ANN001": 7,
-    "ruff:ANN201": 1,
-    "ruff:ANN202": 1,
-    "ruff:unformatted": 1
-  },
   "canon/stack/tools/frostline_mcpimg.py": {
     "ruff:ANN001": 23,
     "ruff:ANN201": 10,
