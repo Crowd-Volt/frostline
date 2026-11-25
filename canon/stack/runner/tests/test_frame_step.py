@@ -448,12 +448,76 @@ class TakeTests(Base):
         Late.busy_until = time.monotonic() + 0.4
         reply, _ = self.take({'frames': 2, 'quiet_budget_ms': 50}, cls=Late, rid='s')
         self.assertTrue(reply['ok'], reply)
-        self.assertNotIn('start_busy', reply)
-        self.assertEqual(reply['busy_steps'], 0)
+        self.assertNotIn('start_busy', reply, reply)
+        self.assertEqual(reply['busy_steps'], 0, reply)
         Late.busy_until = time.monotonic() + 3600
-        reply, _ = self.take({'frames': 1, 'quiet_budget_ms': 20, 'start_quiet_s': 0.1, 'warmup_max': 3}, cls=Late, rid='s2',
+        # warmup_max 3 ended the take with "no paced link parked within 3 warm-up steps" when the box was slow (ok false, no start_busy)
+        reply, _ = self.take({'frames': 1, 'quiet_budget_ms': 20, 'start_quiet_s': 0.1, 'warmup_max': 100}, cls=Late, rid='s2',
                              dh=FakeDisplayHost(self.frames, self.path))
-        self.assertTrue(reply['start_busy'])
+        self.assertTrue(reply.get('start_busy'), reply)
+
+    def test_a_stall_between_the_time_stamp_and_the_counter_read_does_not_make_a_busy_device_quiet(self):
+        """the CPU counter of a device that uses a whole core, read with a 50 ms stall after the time stamp at the first sample of
+        every quiet check (a loaded box): the span then held less CPU than it should and the check reported quiet, so a take
+        that must wait out a busy device started on it ('start_busy' missing, seen at host load 70). Each sample is now timed
+        around its read and a slow read is taken again."""
+        class Stalled(QuietFrameStep):
+            first = False
+
+            def _quiet(self):
+                self.first = True   # the first counter read of this check stalls
+                return super()._quiet()
+
+            def _device_cpu_us(self):
+                if self.first:
+                    self.first = False
+                    t = time.monotonic()
+                    time.sleep(0.05)
+                    return int(t * 1e6) + 50_000 if time.monotonic() < self.busy_until else 1000   # the value is 50 ms later than t
+                return super()._device_cpu_us()
+        Stalled.busy_until = time.monotonic() + 3600
+        reply, _ = self.take({'frames': 1, 'quiet_budget_ms': 20, 'start_quiet_s': 0.1, 'warmup_max': 100}, cls=Stalled, rid='st',
+                             dh=FakeDisplayHost(self.frames, self.path))
+        self.assertTrue(reply['ok'], reply)
+        self.assertTrue(reply.get('start_busy'), reply)
+
+    def test_a_counter_that_goes_away_during_a_quiet_check_is_unmeasured_not_a_crash(self):
+        """the device's CPU counter read as None after the first sample of a check (its cgroup ended), and again for the sample
+        that restarts a window after a D-state wait: the check treats it as it treats a first sample with no counter (quiet, no CPU
+        figure), where it used to subtract None ("TypeError ... NoneType")"""
+        class Vanishing(QuietFrameStep):
+            began = 0.0
+            saw_d = False
+            mode = 'mid'
+
+            def _quiet(self):
+                self.began = time.monotonic()
+                return super()._quiet()
+
+            def _device_cpu_us(self):
+                # 'mid': the counter is gone from the sample at which the span first reaches a whole window (the old check
+                # compared only then, so an earlier None went unnoticed)
+                if self.mode == 'mid' and time.monotonic() - self.began >= self.quiet_s:
+                    return None
+                if self.mode == 'restart' and self.saw_d:
+                    self.saw_d = False
+                    return None
+                return super()._device_cpu_us()
+
+            def _dthreads(self):
+                found = super()._dthreads()
+                self.saw_d = self.saw_d or bool(found)
+                return found
+        Vanishing.busy_until = 0.0
+        reply, _ = self.take({'frames': 2, 'post_quiet': False}, cls=Vanishing, rid='v1')
+        self.assertTrue(reply['ok'], reply)
+
+        class Restart(Vanishing):
+            mode = 'restart'
+            stall_step, stall_s = 1, 0.12
+        reply, _ = self.take({'frames': 3, 'post_quiet': False}, cls=Restart, rid='v2')
+        self.assertTrue(reply['ok'], reply)
+        self.assertEqual(reply['d_steps'], 1, reply)   # the D-state wait ran: the restart sample was the one that came back None
 
     def test_input_waiting_at_the_gate_goes_out_after_the_quiet_step_then_the_step_settles_again(self):
         """lab 3 v181 input gate: an injector waiting at B_k is let through only after the step is quiet, and up to B_k"""
