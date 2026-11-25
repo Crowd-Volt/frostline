@@ -121,6 +121,17 @@ func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[s
 			rows[i].Impl = service.ImplGo
 		}
 	}
+	if native["_blob"] != nil { // the production row: impl go, member, stdin
+		prod, err := service.ManifestFromSchema(catalog())
+		if err != nil || prod == nil {
+			t.Fatalf("catalog manifest: %v", err)
+		}
+		row, ok := prod.Lookup("_blob")
+		if !ok {
+			t.Fatal("no _blob row in the catalog")
+		}
+		rows = append(rows, row)
+	}
 	verbs := service.NewManifest(rows, nil)
 	keep, err := service.ParseEnvKeep([]byte(`["FROSTLINE_DEVICE","FROSTLINE_CHILD_ENV_*","NO_COLOR"]`))
 	must(t, err)

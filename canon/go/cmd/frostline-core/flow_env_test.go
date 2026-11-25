@@ -136,8 +136,8 @@ func TestSocketFlowEnvPreservesTypedSecretsAndDefaultAdmission(t *testing.T) {
 	c := call("flow", "d0", `{"file":"/caller/steps.yaml","dry_run":true}`, nil)
 	c.FlowEnv = map[string]string{"NAME": secret}
 	refused := newBox(t, false, time.Second)
-	reply := roundTrip(t, refused.sock, c)
-	if reply.accepted || reply.exit == nil || reply.exit.Code == 0 || strings.Contains(reply.errText+reply.out, secret) {
+	got := roundTrip(t, refused.sock, c)
+	if got.accepted || got.exit == nil || got.exit.Code == 0 || strings.Contains(got.errText+got.out, secret) {
 		t.Fatal("unavailable flow accepted or disclosed its secret")
 	}
 	received := make(chan map[string]string, 1)
@@ -147,8 +147,8 @@ func TestSocketFlowEnvPreservesTypedSecretsAndDefaultAdmission(t *testing.T) {
 			return service.Outcome{}
 		},
 	})
-	reply = roundTrip(t, allowed.sock, c)
-	if !reply.accepted || reply.exit == nil || reply.exit.Code != 0 {
+	got = roundTrip(t, allowed.sock, c)
+	if !got.accepted || got.exit == nil || got.exit.Code != 0 {
 		t.Fatal("test flow handler did not finish")
 	}
 	select {

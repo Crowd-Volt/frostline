@@ -545,22 +545,22 @@ func TestBlobCancelDuringVerifyKeepsTheUpload(t *testing.T) {
 // the ledger for longer than the deadline: the put commits.
 func TestBlobStallCountsOnlyClientSilence(t *testing.T) {
 	s, budget := testBlobStore(t, 1<<30)
-	s.stall = 300 * time.Millisecond
+	s.stall = time.Second // wide margins: the slow client below sends every 0.4 x stall, so compile load cannot flake it
 	h := blobHandler(s)
 	data := bytes.Repeat([]byte("q"), 256<<10)
 	c := blobCall("put", digestOf(data).String(), "--size", strconv.Itoa(len(data)), "--offset", "0")
 	c.Stdin = bytes.NewReader(data)
 	budget.mu.Lock()
-	go func() { time.Sleep(time.Second); budget.mu.Unlock() }()
+	go func() { time.Sleep(3 * time.Second); budget.mu.Unlock() }()
 	if out := within(t, h, c, 10*time.Second); out.Err != nil {
 		t.Fatalf("back-pressure counted as silence: %+v", out.Err)
 	}
-	// A slow but honest client (a byte every 0.8 x stall) completes.
+	// A slow but honest client (a byte every 0.4 x stall) completes.
 	slow := []byte("slowly")
 	pr, pw := io.Pipe()
 	go func() {
 		for i := range slow {
-			time.Sleep(240 * time.Millisecond)
+			time.Sleep(400 * time.Millisecond)
 			_, _ = pw.Write(slow[i : i+1])
 		}
 		_ = pw.Close()

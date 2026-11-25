@@ -568,7 +568,7 @@ SHOT = Command[ShotArgs, Host, Result | None](
 class BlobArgs:
     action: str | None = flag(
         None, "action"
-    )  # stat | put | get; frostline-core's handler checks it
+    )  # stat | put | get | need | assemble; frostline-core's handler checks it
     sha: str | None = flag(None, "sha")
     size: int | None = flag(None, "--size", convert=int)
     offset: int | None = flag(None, "--offset", convert=int)

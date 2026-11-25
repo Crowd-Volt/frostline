@@ -17,6 +17,8 @@ import (
 //	_blob stat SHA                        → {"state","offset","size"}
 //	_blob put SHA --size N --offset O     the request's bytes on stdin (at most 8 MiB) → the durable state
 //	_blob get SHA                         the committed blob as a read-only artifact descriptor
+//	_blob need MANIFEST                   → {"missing":[i...]}: file entries whose blobs the store lacks (rev 2.5)
+//	_blob assemble MANIFEST               → {"sha","size"}: the manifest's tree as a new committed tar blob
 //
 // Serve runs it as the member, so the store is always the peer's own: no argument names an owner.
 func blobHandler(store *blobStore) service.Handler {
@@ -45,6 +47,25 @@ func blobHandler(store *blobStore) service.Handler {
 				return blobRefusal(putErr)
 			}
 			return blobResult(st)
+		case "need":
+			missing, needErr := store.need(ctx, uid, req.digest)
+			if needErr != nil {
+				return blobRefusal(needErr)
+			}
+			body, _ := json.Marshal(struct { //nolint:errchkjson // integers always encode
+				Missing []int `json:"missing"`
+			}{missing})
+			return service.Outcome{Code: 0, Started: true, Result: body}
+		case "assemble":
+			out, size, asmErr := store.assemble(ctx, c.Principal.Account, uid, req.digest)
+			if asmErr != nil {
+				return blobRefusal(asmErr)
+			}
+			body, _ := json.Marshal(struct { //nolint:errchkjson // strings and integers always encode
+				SHA  string `json:"sha"`
+				Size int64  `json:"size"`
+			}{out.String(), size})
+			return service.Outcome{Code: 0, Started: true, Result: body}
 		default: // get
 			f, openErr := store.open(uid, req.digest)
 			if openErr != nil {
@@ -113,7 +134,7 @@ func parseBlobArgs(argv []string) (blobRequest, error) {
 			return req, errBlobInput
 		}
 		req.size, req.offset = size, offset
-	case "stat", "get":
+	case "stat", "get", "need", "assemble":
 		if len(flags) != 0 {
 			return req, errBlobInput
 		}
@@ -137,7 +158,7 @@ func blobRefusal(err error) service.Outcome {
 	kind, code, message, effect := "", wire.CodeUsage, err.Error(), wire.EffectNone
 	var written writtenError
 	if errors.As(err, &written) {
-		effect = wire.EffectUnknown // bytes of this request became durable before the refusal
+		effect = wire.EffectUnknown // the request changed the store before the refusal
 	}
 	switch {
 	case errors.Is(err, errBlobMissing):

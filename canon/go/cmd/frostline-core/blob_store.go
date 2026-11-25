@@ -27,10 +27,11 @@ import (
 //
 // Layout: $STATE/core-io/blob-<uid>/ (0700, the service account), holding
 //   - <sha256>             a committed blob, 0400, its content verified;
-//   - <sha256>.<size>.part a partial upload of a declared total; its length is the durable offset.
+//   - <sha256>.<size>.part a partial upload of a declared total; its length is the durable offset;
+//   - <nonce>.<size>.asm   a bundle assembly in progress (blob_assemble.go), held under its lock.
 //
-// The directory is the ledger: a partial is charged at its declared total from admission until it commits or is reaped,
-// across core restarts and serve crashes. Committed blobs are charged at their size.
+// The directory is the ledger: a partial or an assembly is charged at its declared total from admission until it commits
+// or is reaped, across core restarts and serve crashes. Committed blobs are charged at their size.
 //
 // Bounds (rev 2.4): one blob is at most blobMaxBytes, the core's archive cap, so every accepted blob is usable. A member's
 // store keeps at most blobUIDBytes of unpinned blobs: a blob uploaded or used within blobPinTTL is pinned (a call's
@@ -64,7 +65,8 @@ var (
 	errBlobStore    = errors.New("the blob store is not private to the service account")
 )
 
-// writtenError marks a refusal returned after bytes of the request were made durable: its effect is not none.
+// writtenError marks a refusal returned after the request changed the store (bytes made durable, or a corrupt blob
+// dropped): its effect is not none.
 type writtenError struct{ error }
 
 func (w writtenError) Unwrap() error { return w.error }
@@ -105,10 +107,17 @@ func (s blobState) state() string {
 type blobStore struct {
 	budget     *archiveBudget
 	now        func() time.Time
+	assembled  map[assembledKey]blobDigest // a manifest's last assembled output, reused while it is committed
 	state      string
 	uidBytes   uint64
 	uidEntries int
 	stall      time.Duration
+	mu         sync.Mutex // guards assembled
+}
+
+type assembledKey struct {
+	manifest blobDigest
+	uid      uint32
 }
 
 func newBlobStore(state string, budget *archiveBudget) *blobStore {
@@ -344,7 +353,7 @@ func (s *blobStore) admit(ctx context.Context, account string, uid uint32, dir s
 	if err != nil {
 		return err
 	}
-	if evictErr := s.evict(dir, bytesOf(size)); evictErr != nil {
+	if evictErr := s.evict(dir, bytesOf(size), nil); evictErr != nil {
 		return evictErr
 	}
 	if spaceErr := b.checkSpace(ctx, s.state, account, uid, block, archiveUsage{bytes: bytesOf(size) + block, inodes: 1}); spaceErr != nil {
@@ -536,7 +545,7 @@ type blobEntry struct {
 // one more entry fits its cap. Pinned blobs are never evicted; when they alone exceed the share the upload is still
 // admitted, charged to the archive share by checkSpace. Too many entries even after eviction is a space refusal. Open
 // descriptors keep an evicted blob readable for a call already holding it.
-func (s *blobStore) evict(dir string, incoming uint64) error {
+func (s *blobStore) evict(dir string, incoming uint64, keep map[blobDigest]bool) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("list blob store: %w", err)
@@ -545,7 +554,8 @@ func (s *blobStore) evict(dir string, incoming uint64) error {
 	used, count := incoming, len(entries)+1
 	now := s.now()
 	for _, e := range entries {
-		if _, perr := parseBlobDigest(e.Name()); perr != nil {
+		d, perr := parseBlobDigest(e.Name())
+		if perr != nil {
 			// Partials are never evicted, but one idle past the TTL is reaped here, so it does not hold the entry cap
 			// against its own member until some other admission's scan reaps it.
 			if _, _, isPart := parsePart(e.Name()); isPart {
@@ -561,8 +571,8 @@ func (s *blobStore) evict(dir string, incoming uint64) error {
 		if infoErr != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		if now.Sub(info.ModTime()) <= blobPinTTL {
-			continue // pinned: uploaded or used within the hour
+		if now.Sub(info.ModTime()) <= blobPinTTL || keep[d] {
+			continue // pinned (uploaded or used within the hour), or an input of the admission itself
 		}
 		used += bytesOf(info.Size())
 		unpinned = append(unpinned, blobEntry{path: filepath.Join(dir, e.Name()), size: info.Size(), mtime: info.ModTime()})
@@ -688,6 +698,10 @@ func scanEntries(ctx context.Context, dir string, entries []fs.DirEntry, block u
 		}
 		name := e.Name()
 		d, size, isPart := parsePart(name)
+		if asmSize, isAsm := parseAsm(name); isAsm {
+			m.chargeAssembly(dir, e, asmSize, block)
+			continue
+		}
 		if !isPart {
 			if _, perr := parseBlobDigest(name); perr != nil {
 				continue // an empty blob's commit in flight (.empty-*), never charged: it holds no bytes
@@ -728,6 +742,22 @@ func scanEntries(ctx context.Context, dir string, entries []fs.DirEntry, block u
 		m.owner = m.owner.plus(archiveUsage{bytes: roundUp(bytesOf(size), block) + block, inodes: 1})
 	}
 	return m, nil
+}
+
+// chargeAssembly charges an assembly in progress at its admitted size, like a partial upload. An assembly nobody holds
+// locked was left by a crash (assembly does not resume) and is reaped at once.
+func (m *memberBlobs) chargeAssembly(dir string, e fs.DirEntry, size int64, block uint64) {
+	info, err := e.Info()
+	if err != nil || !info.Mode().IsRegular() {
+		return // committed or removed meanwhile
+	}
+	if removeUnlocked(filepath.Join(dir, e.Name())) == nil {
+		return
+	}
+	m.entries++
+	m.complete = m.complete.plus(archiveUsage{bytes: roundUp(bytesOf(info.Size()), block) + block, inodes: 1})
+	m.active = m.active.plus(archiveUsage{bytes: roundUp(bytesOf(size-info.Size()), block)})
+	m.owner = m.owner.plus(archiveUsage{bytes: roundUp(bytesOf(size), block) + block, inodes: 1})
 }
 
 func (m *memberBlobs) chargeCommitted(size int64, block uint64) {
