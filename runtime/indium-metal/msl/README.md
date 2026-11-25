@@ -48,13 +48,34 @@ flmslc.py serve <cache>                          (host process, outside the app)
   6 llvm-as-19, make-metallib.py (Indium's MTLB writer, 0BSD)
 ```
 
-- **The cache** is keyed by the source and macros only, so a library compiles once per cache directory, ever. Put
-  the compiler version in the directory name (`<state>/tmp/flmsl-<flmslc sha>`) so a compiler change starts a fresh
+- **The cache** is keyed by the source and macros only, so a library compiles once per cache directory, ever. The
+  compiler version is in the directory name (`$FROSTLINE_STATE/flmsl/<receipt>`), so a compiler change starts a fresh
   cache. Errors are cached too (`<key>.err`, the source beside it as `<key>.metal`); delete them to retry.
-- **Where the cache lives:** the app process is confined twice. The simulator sandbox refuses writes outside the
-  container (EACCES, NSCocoaError 513, M), and the launch's Landlock boundary allows only the state's `tmp/` and the run
-  directory (Linux EACCES, M). The layer therefore reads and writes the cache with the host's libc through `_elfcalls`
-  (as it loads the Vulkan loader) and the cache must be under `$FROSTLINE_STATE/tmp/`.
+- **Where the cache lives, and who may write it:** flmslc runs as the launch user outside the guest's Landlock domain,
+  and the app runs as the same host user, so nothing the guest can write may steer flmslc. The cache is host space outside
+  every guest write root; the guest reads results there (Landlock limits writes only) through the host's libc and
+  `_elfcalls` (the simulator sandbox refuses the container's outside, EACCES, M), and may write only `req/`, which run.py
+  `--msl-cache` grants after checking that the cache and `req/` are real directories the launch user owns. flmslc treats
+  every request as untrusted: a regular file (no link, FIFO or device) of at most 16 MiB, `{source, macros}` with identifier
+  macro names, whose file name is the key of its contents (else dropped, and no result is written). Every write goes through
+  a pinned descriptor of the cache with `O_EXCL|O_NOFOLLOW` and a rename. Compiler scratch is `<cache>/tmp`.
+- **Nothing a request does stops the service** (review #1514 F1/F2). A request is read once, removed from `req/` before it
+  is parsed or compiled (a request that crashes or hangs a compile is never replayed by a later service), then parsed
+  (strict UTF-8, `json.loads`) and compiled in a forked worker: its own process group, `RLIMIT_AS` 4 GiB, 60 s of wall time
+  per compiler step and 150 s per request (then the whole group is killed), and a Landlock domain that may read only `/usr`,
+  the toolchain's own prefixes, this folder, the kit plugin's folder and the request scratch, write only `<cache>/tmp`, and
+  (where the kernel's Landlock has them) open no TCP connection, signal no process and reach no abstract unix socket outside
+  it. The service reads at most one library of 64 MiB from it (a larger library is a compile error).
+  `#include` may name only a regular file in `stub-include/` or the prelude's folder (the preprocessor's dependency list is
+  checked; no directive may be left after preprocessing), so a FIFO, `/dev/zero` or a host file is refused. Every
+  exception per request and every failed result or log write is logged and skipped.
+- **Only compile errors are cached.** A clean non-zero exit of a compiler step (or a parse error of ours) writes `.err`;
+  a step killed by a signal, a timeout, out of memory, a full disk or a missing tool writes nothing, so the next request
+  for that source compiles again. A request named by its own key whose macro names are not identifiers gets a fast `.err`.
+- **The pass plugin** loads only from the kit: `KIT/prebuilt-native/flmsl-plugin-<src12>-<machine>/` (built at kit build
+  time by `kit_native_prebuilt.py`, with `meta.json`). Every directory from `/` down and the file are root-owned and not
+  group/other-writable, and the file's SHA-256 matches `meta.json`, whose `source_sha256` names this `flmsl-plugin.cpp`.
+  Never built into, or read from, the cache. `FLMSL_PLUGIN` is for the developer CLI (`flmslc.py compile`) only.
 - **`half` is computed as `float`.** MSL lets half vectors mix with float scalars (`half4 * opacity`); clang's vector
   rules refuse it. Stage I/O typed `half` becomes `float` in the interface (Iridium widens half there anyway). Buffers
   that hold `half` would need a storage type: not handled (MapLibre's buffers are float).
@@ -72,20 +93,20 @@ flmslc.py serve <cache>                          (host process, outside the app)
 
 | file | what |
 |---|---|
-| `flmslc.py` | the driver: `compile IN OUT [-D K=V]`, `serve CACHE` |
+| `flmslc.py` | the driver: `compile IN OUT [-D K=V]`, `serve CACHE --plugin SO` |
 | `gen_prelude.py` → `metal_prelude.h` | our MSL standard-library subset: vector types and constructors, `metal::` math as `air.*` intrinsics (declared with asm labels), matrices, `texture2d`, `sampler`, constexpr samplers. Written from the MSL specification's function list |
 | `flmsl-plugin.cpp` | opt plugin: `flmsl-infer-as` (InferAddressSpaces with flat space 4: Ubuntu's LLVM 19 has no SPIR-V target to name it), `flmsl-ptr-offsets` (a phi/select of device pointers becomes byte offsets from their base; MapLibre's `upper_bound` iterates with device pointers and Iridium cannot type a pointer phi) |
 | `stub-include/` | the empty `<metal_stdlib>` and `<simd/simd.h>` for step 1 |
 | `make-metallib.py` | Indium's `test/air-ops/make-metallib.py` (Darling Developers, 0BSD), unchanged |
 
 Build the plugin: `clang++-19 -shared -fPIC -O2 $(llvm-config-19 --cxxflags) flmsl-plugin.cpp -o flmsl-plugin.so`.
-Host packages: `clang-19`, `llvm-19` (opt, llvm-link, llvm-as), `llvm-19-dev` for the plugin build.
+Host packages: `clang-19`, `llvm-19` (opt, llvm-link, llvm-as); the kit build host also needs `llvm-19-dev` for the plugin.
 
 ## Remaining work to full MapLibre (I; agent-days)
 
 | # | item | days |
 |---|---|---|
-| 1 | ship form: done in lab 3 v46 (L3-0268, `flmsl_service.py`): with `--variant indiummetal` an installed kit's launch worker runs `flmslc serve` on `$FROSTLINE_STATE/tmp/flmsl-<receipt>` for the session and passes `FROSTLINE_INDIUM_MSL_CACHE`; the plugin is built once into that directory; `frostline selftest` reports `indium_metal.msl_source_compilation` | done |
+| 1 | ship form: done in lab 3 v46 (L3-0268, `flmsl_service.py`): with `--variant indiummetal` an installed kit's launch worker runs `flmslc serve` on `$FROSTLINE_STATE/flmsl/<receipt>` for the session and run.py passes `FROSTLINE_INDIUM_MSL_CACHE`; the plugin comes from the kit; `frostline selftest` reports `indium_metal.msl_source_compilation` | done |
 | 2 | a real-style test: MapProbe43 covers background/fill/line/circle; symbols (text, icons), raster, hillshade, fill-extrusion, heatmap need a style with glyphs/sprites/raster tiles served locally, then fix what draws wrong | 2–3 |
 | 3 | the two coverage failures (byte-sliced locals in Iridium; nothing for the `half(float4)` variant unless seen) | 0.5 |
 | 4 | `half` in buffers (a storage type distinct from the compute type), `packed_*` types, bool vectors, `texture2d_array`/cube/depth methods, `read`/`write` access textures, threadgroup memory and kernel builtins beyond `thread_position_in_grid` | 2–3 |
@@ -94,12 +115,13 @@ Host packages: `clang-19`, `llvm-19` (opt, llvm-link, llvm-as), `llvm-19-dev` fo
 
 ## Ship form (lab 3 v46, L3-0268)
 
-- `flmsl_service.py` (0BSD): `check` (clang-19, opt-19, llvm-link-19, llvm-as-19, clang++-19, llvm-config-19), `receipt` (12 hex of
-  SHA-256 over flmslc.py, the prelude, the stubs, the plugin source and make-metallib.py), `cache_dir`
-  (`$FROSTLINE_STATE/tmp/flmsl-<receipt>`: a compiler change starts a fresh cache), `ensure_plugin` (built once into the cache
-  directory), `start`/`stop` (own process group; SIGTERM, then SIGKILL after 5 s).
-- `canon/stack/runner/launch.py`, installed kits, variant `indiummetal`: when `check` passes, the plan carries `flmsl` and the
-  app child gets `FROSTLINE_INDIUM_MSL_CACHE` (a host path); the launch worker starts the service before the runner and stops it
+- `flmsl_service.py` (0BSD): `check` (clang-19, opt-19, llvm-link-19, llvm-as-19 and the verified kit plugin), `receipt` (12
+  hex of SHA-256 over flmslc.py, the prelude, the stubs, the plugin source and make-metallib.py), `cache_dir`
+  (`$FROSTLINE_STATE/flmsl/<receipt>`), `ensure_cache` (the cache, `req/` and `tmp/`: 0700 directories of the launch user,
+  never followed links), `kit_plugin` (see above), `start`/`stop` (own process group; SIGTERM, then SIGKILL after 5 s).
+- `canon/stack/runner/launch.py`, installed kits, variant `indiummetal`: when `check` passes, launch.py makes the cache
+  (`ensure_cache`), the plan carries `flmsl` and run.py `--msl-cache` grants `req/` and gives the app child
+  `FROSTLINE_INDIUM_MSL_CACHE` (a host path); the launch worker starts the service before the runner and stops it
   when the runner ends, whatever happened. Missing tools: one line on stderr, and the layer refuses `newLibraryWithSource:` as in v43.
 - `frostline selftest`: `indium_metal.msl_source_compilation` = the `check` result. Opt-in only; nothing changes without the variant.
 - Lab 3 v46 (M): `flmsl_service.py serve-once` built the plugin and compiled a probe library (16.7 s cold, 552 ms for the library);

@@ -117,9 +117,11 @@ class BlockingWaits(unittest.TestCase):
                 except OSError:
                     pass
 
-    def test_flmslc_serve_idles_with_inotify_and_quarantines_malformed_json_without_busy_loop(self):
+    def test_flmslc_serve_idles_with_inotify_and_drops_malformed_json_without_busy_loop(self):
         with tempfile.TemporaryDirectory() as td:
-            p = subprocess.Popen([sys.executable, '-B', str(REPO / 'runtime/indium-metal/msl/flmslc.py'), 'serve', td],
+            os.chmod(td, 0o700)
+            p = subprocess.Popen([sys.executable, '-B', str(REPO / 'runtime/indium-metal/msl/flmslc.py'), 'serve', td,
+                                  '--plugin', '/nonexistent/flmsl-plugin.so'],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 time.sleep(0.25)
@@ -127,13 +129,14 @@ class BlockingWaits(unittest.TestCase):
                 time.sleep(1.2)
                 v1 = _vcs(p.pid)
                 self.assertLessEqual(v1 - v0, 3, 'flmslc serve woke %d times in 1.2s while idle' % (v1 - v0))
-                # Drop a malformed request: must be quarantined with .err and NOT busy-loop
-                bad = Path(td) / 'req' / 'deadbeef.json'
+                # A malformed request (untrusted input): consumed, no result written for it, and NOT a busy loop
+                key = 'de' * 32
+                bad = Path(td) / 'req' / (key + '.json')
                 bad.write_text('{not valid json')
                 time.sleep(0.3)
-                self.assertFalse(bad.exists(), 'malformed request was not consumed/quarantined')
-                self.assertTrue((Path(td) / 'deadbeef.err').is_file())
-                self.assertTrue((Path(td) / 'deadbeef.bad.json').is_file())
+                self.assertFalse(bad.exists(), 'malformed request was not consumed')
+                self.assertFalse((Path(td) / (key + '.err')).exists())
+                self.assertIn('BADREQ', (Path(td) / 'serve.log').read_text())
                 st0 = Path('/proc/%d/stat' % p.pid).read_text().rsplit(')', 1)[-1].split()
                 t0 = int(st0[11]) + int(st0[12])
                 time.sleep(1.0)
@@ -168,9 +171,10 @@ class BlockingWaits(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         with tempfile.TemporaryDirectory() as td:
+            os.chmod(td, 0o700)
             req = Path(td) / 'req'
-            req.mkdir()
-            (req / 'k1.json').write_text(json.dumps({'source': 'kernel void f() {}'}))
+            req.mkdir(mode=0o700)
+            (req / (mod.request_key('kernel void f() {}', {}) + '.json')).write_text(json.dumps({'source': 'kernel void f() {}'}))
             compiles = []
             waits = []
 
@@ -194,10 +198,13 @@ class BlockingWaits(unittest.TestCase):
 
             with mock.patch.object(mod, '_load_watch_module', return_value=FakeWM()), \
                     mock.patch.object(mod, 'compile_msl', side_effect=lambda *a, **k: (compiles.append(1), (b'LIB', {}, []))[1]), \
-                    mock.patch.object(mod.os, 'unlink', side_effect=PermissionError('denied')):
+                    mock.patch.object(mod.os, 'unlink', side_effect=PermissionError('denied')), \
+                    mock.patch.dict(os.environ), mock.patch.object(mod.tempfile, 'tempdir', None):
                 with self.assertRaises(StopIteration):
-                    mod.serve(td)
-            self.assertEqual(len(compiles), 1, 'retained request recompiled without waiting')
+                    mod.serve(td, '/kit/flmsl-plugin.so')
+            # #1514 F1: a request is removed before it is compiled; one that cannot be removed is never compiled (a later
+            # service would replay it) and is skipped until it changes, without a busy loop
+            self.assertEqual(len(compiles), 0, 'a request that could not be claimed was compiled')
             self.assertEqual(len(waits), 1)
 
     def test_install_sh_fails_install_on_custody_refresh_error(self):

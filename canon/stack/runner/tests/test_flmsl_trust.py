@@ -1,0 +1,989 @@
+"""flmslc trust boundary (security: the MSL compiler runs outside the guest's Landlock domain, as the guest's own host user).
+
+Pool tests, no compiler needed (compile_msl is replaced where a request is served):
+- flmsl_service.kit_plugin: only the kit's root-owned copy whose digest matches meta.json; a plugin planted in the cache, a
+  link, a foreign owner, a writable directory, a wrong digest or source are refused; start() never names the cache's plugin
+  and never passes FLMSL_* through;
+- flmsl_service.ensure_cache: STATE/flmsl/<receipt>/{req,tmp} are private real directories; a planted link is refused and
+  nothing is created through it;
+- flmslc serve: requests are untrusted (no link, FIFO or oversize file; identifier macros; name = key of the contents, else
+  dropped with no result); results go through a pinned cache descriptor with O_EXCL|O_NOFOLLOW, so a link in the cache
+  cannot redirect a write; compiler scratch is CACHE/tmp;
+- run.py msl_request_folder: the grant is refused for a link or a foreign directory anywhere from STATE/flmsl to req/, and
+  without the guest write guard; source_guard.checked_output refuses a grant through a non-root link.
+"""
+import errno
+import hashlib
+import importlib.util
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[3]
+MSL = ROOT / 'runtime/indium-metal/msl'
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+FS = _load('flmsl_service_under_test', MSL / 'flmsl_service.py')
+FC = _load('flmslc_under_test', MSL / 'flmslc.py')
+SG = _load('source_guard_under_test', ROOT / 'runtime/arm-cpu-query/source_guard.py')
+SG_INFRA = ROOT / 'canon/infra/runtime-verdict10/arm-cpu-query/source_guard.py'
+UID = os.getuid()
+ME = (0, UID)   # the tests' stand-in for root: the files are this user's
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+class Tmp(unittest.TestCase):
+    def setUp(self):
+        self.old_umask = os.umask(0o022)
+        self.td = Path(tempfile.mkdtemp(prefix='flt-'))
+        os.chmod(self.td, 0o755)
+
+    def tearDown(self):
+        os.umask(self.old_umask)
+        subprocess.run(['rm', '-rf', '--', str(self.td)], check=False)
+
+
+class KitPlugin(Tmp):
+    PLUGIN = b'\x7fELF fake plugin'
+
+    def setUp(self):
+        super().setUp()
+        # The pool's temp folders (/tmp/fpc-*/wN) are not a root-owned chain; only the directories ABOVE this test's folder are
+        # taken as trusted here. Every directory inside the test kit still goes through the real check.
+        above, p = set(), self.td.parent
+        while True:
+            st = os.stat(p)
+            above.add((st.st_dev, st.st_ino))
+            if p == p.parent:
+                break
+            p = p.parent
+        real = FS._trusted_dir
+        patcher = mock.patch.object(FS, '_trusted_dir', side_effect=lambda st, owners: (st.st_dev, st.st_ino) in above or real(st, owners))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def kit(self, plugin=PLUGIN, meta=None):
+        home = self.td / 'kit'
+        d = home / 'prebuilt-native' / FS.plugin_dir_name(MSL)
+        d.mkdir(parents=True)
+        for p in (home, home / 'prebuilt-native', d):
+            os.chmod(p, 0o755)
+        (d / 'flmsl-plugin.so').write_bytes(plugin)
+        doc = {'step': 'flmsl-plugin', 'source_sha256': sha((MSL / 'flmsl-plugin.cpp').read_bytes()), 'sha256': sha(plugin)}
+        doc.update(meta or {})
+        (d / 'meta.json').write_text(json.dumps(doc))
+        for f in ('flmsl-plugin.so', 'meta.json'):
+            os.chmod(d / f, 0o644)
+        return home, d
+
+    def test_the_kit_plugin_is_accepted(self):
+        home, d = self.kit()
+        self.assertEqual(FS.kit_plugin(home, MSL, owners=ME), str(d.resolve() / 'flmsl-plugin.so'))
+
+    def test_a_plugin_the_launch_user_owns_is_refused(self):
+        home, _ = self.kit()
+        with self.assertRaises(FS.Refused):
+            FS.kit_plugin(home, MSL)   # root only: the guest runs as this user
+
+    def test_a_directory_of_another_owner_is_untrusted(self):
+        st, real = os.stat(self.td), FS._trusted_dir_real
+        self.assertTrue(real(st, ME))
+        self.assertFalse(real(st, (0,)) if UID else real(st, (12345,)))
+
+    def test_wrong_digest_or_source_is_refused(self):
+        home, d = self.kit(meta={'sha256': '0' * 64})
+        with self.assertRaisesRegex(FS.Refused, 'digest'):
+            FS.kit_plugin(home, MSL, owners=ME)
+        (d / 'meta.json').write_text(json.dumps({'step': 'flmsl-plugin', 'source_sha256': '1' * 64, 'sha256': sha(self.PLUGIN)}))
+        with self.assertRaisesRegex(FS.Refused, 'source'):
+            FS.kit_plugin(home, MSL, owners=ME)
+
+    def test_a_linked_plugin_file_is_refused(self):
+        home, d = self.kit()
+        real = self.td / 'elsewhere.so'
+        real.write_bytes(self.PLUGIN)
+        os.unlink(d / 'flmsl-plugin.so')
+        os.symlink(real, d / 'flmsl-plugin.so')
+        with self.assertRaises(FS.Refused):
+            FS.kit_plugin(home, MSL, owners=ME)
+
+    def test_writable_directory_or_file_is_refused(self):
+        home, d = self.kit()
+        os.chmod(d, 0o775)
+        with self.assertRaisesRegex(FS.Refused, 'untrusted directory'):
+            FS.kit_plugin(home, MSL, owners=ME)
+        os.chmod(d, 0o755)
+        os.chmod(d / 'flmsl-plugin.so', 0o664)
+        with self.assertRaisesRegex(FS.Refused, 'untrusted kit file'):
+            FS.kit_plugin(home, MSL, owners=ME)
+
+    def test_start_never_uses_a_plugin_planted_in_the_cache(self):
+        home, d = self.kit()
+        state = self.td / 'state'
+        state.mkdir(mode=0o755)
+        cache = FS.ensure_cache(state, FS.cache_dir(state, MSL))
+        planted = cache / 'flmsl-plugin.so'
+        planted.write_bytes(b'guest code')
+        seen = {}
+
+        def popen(argv, env, **kw):
+            seen.update(argv=argv, env=env)
+            return mock.Mock()
+        with mock.patch.dict(os.environ, {'FLMSL_PLUGIN': str(planted), 'FLMSL_OPT': '/tmp/evil-opt'}), \
+                mock.patch.object(FS, 'kit_plugin', side_effect=lambda h, m, owners=(0,): FS.__dict__['_real_kit_plugin'](h, m, owners=ME)), \
+                mock.patch.object(FS.subprocess, 'Popen', side_effect=popen):
+            FS.start(MSL, state, home)
+        argv, env = seen['argv'], seen['env']
+        self.assertEqual(argv[argv.index('--plugin') + 1], str(d.resolve() / 'flmsl-plugin.so'))
+        self.assertNotIn(str(planted), ' '.join(argv))
+        self.assertFalse([k for k in env if k.startswith('FLMSL_')])
+        self.assertEqual(env['TMPDIR'], str(cache / 'tmp'))
+
+    def test_start_refuses_without_the_kit_plugin(self):
+        state = self.td / 'state'
+        state.mkdir(mode=0o755)
+        with mock.patch.object(FS.subprocess, 'Popen') as popen, self.assertRaises(FS.Refused):
+            FS.start(MSL, state, self.td / 'nokit')
+        popen.assert_not_called()
+
+    def test_check_reports_the_missing_plugin(self):
+        r = FS.check(MSL, self.td / 'nokit')
+        self.assertFalse(r['usable'])
+        self.assertIn('plugin', r['hint'] if not r['missing'] else r['plugin'])
+
+
+FS._real_kit_plugin = FS.kit_plugin
+FS._trusted_dir_real = FS._trusted_dir
+
+
+class Cache(Tmp):
+    def state(self):
+        s = self.td / 'state'
+        s.mkdir(mode=0o755)
+        return s
+
+    def test_cache_is_made_private_under_state_flmsl(self):
+        s = self.state()
+        cache = FS.ensure_cache(s, FS.cache_dir(s, MSL))
+        self.assertEqual(cache.parent, s / 'flmsl')
+        for p in (s / 'flmsl', cache, cache / 'req', cache / 'tmp'):
+            st = os.lstat(p)
+            self.assertTrue(stat.S_ISDIR(st.st_mode))
+            self.assertEqual(stat.S_IMODE(st.st_mode), 0o700)
+        self.assertNotIn('tmp', FS.cache_dir(s, MSL).relative_to(s).parts[:1])   # not in the guest's STATE/tmp
+
+    def test_planted_links_are_refused_and_nothing_is_made_through_them(self):
+        for where in ('flmsl', 'receipt', 'req'):
+            s = self.state()
+            cache = FS.cache_dir(s, MSL)
+            target = self.td / ('target-' + where)
+            target.mkdir()
+            if where == 'flmsl':
+                os.symlink(target, s / 'flmsl')
+            else:
+                (s / 'flmsl').mkdir(mode=0o700)
+                if where == 'receipt':
+                    os.symlink(target, cache)
+                else:
+                    cache.mkdir(mode=0o700)
+                    os.symlink(target, cache / 'req')
+            with self.assertRaises(OSError, msg=where):
+                FS.ensure_cache(s, cache)
+            self.assertEqual(list(target.iterdir()), [], where)
+            subprocess.run(['rm', '-rf', '--', str(s)], check=True)
+
+    def test_a_shared_directory_is_refused(self):
+        s = self.state()
+        cache = FS.cache_dir(s, MSL)
+        (s / 'flmsl').mkdir(mode=0o700)
+        cache.mkdir()
+        os.chmod(cache, 0o777)
+        with self.assertRaises(FS.Refused):
+            FS.ensure_cache(s, cache)
+
+    def test_the_cache_must_be_state_flmsl_receipt(self):
+        s = self.state()
+        for bad in (s / 'tmp' / ('flmsl-' + FS.receipt(MSL)), s / 'flmsl' / 'x' / FS.receipt(MSL), s / 'flmsl' / '..'):
+            with self.assertRaises(FS.Refused):
+                FS.ensure_cache(s, bad)
+
+
+def request(source, macros=None):
+    macros = macros or {}
+    return FC.request_key(source, macros), json.dumps({'source': source, 'macros': macros})
+
+
+class Requests(Tmp):
+    def req(self):
+        r = self.td / 'req'
+        r.mkdir(mode=0o700, exist_ok=True)
+        return os.open(r, os.O_RDONLY | os.O_DIRECTORY)
+
+    def test_the_layers_key_is_recomputed(self):
+        # FLIndiumMetal.mm fl_msl_key: sha256(source + "\n<k>=<v>" for sorted k)
+        self.assertEqual(FC.request_key('src', {'B': '2', 'A': '1'}), sha(b'src\nA=1\nB=2'))
+        self.assertEqual(FS.request_key('src', {'B': '2', 'A': '1'}), FC.request_key('src', {'B': '2', 'A': '1'}))
+        fd = self.req()
+        try:
+            key, body = request('kernel void f() {}', {'N': '4'})
+            (self.td / 'req' / (key + '.json')).write_text(body)
+            self.assertEqual(FC.read_request(fd, key + '.json'), (key, 'kernel void f() {}', {'N': '4'}))
+        finally:
+            os.close(fd)
+
+    def test_a_request_under_another_key_is_refused(self):
+        fd = self.req()
+        try:
+            key, body = request('kernel void f() {}')
+            other = request('kernel void g() {}')[0]
+            (self.td / 'req' / (other + '.json')).write_text(body)
+            with self.assertRaisesRegex(ValueError, 'key'):
+                FC.read_request(fd, other + '.json')
+        finally:
+            os.close(fd)
+
+    def test_link_fifo_oversize_and_bad_macros_are_refused(self):
+        fd = self.req()
+        try:
+            key, body = request('kernel void f() {}')
+            outside = self.td / 'outside.json'
+            outside.write_text(body)
+            os.symlink(outside, self.td / 'req' / (key + '.json'))
+            with self.assertRaises(OSError) as e:
+                FC.read_request(fd, key + '.json')
+            self.assertEqual(e.exception.errno, errno.ELOOP)
+            os.unlink(self.td / 'req' / (key + '.json'))
+            os.mkfifo(self.td / 'req' / (key + '.json'))
+            old = signal.signal(signal.SIGALRM, lambda *a: (_ for _ in ()).throw(TimeoutError('FIFO open blocked')))
+            signal.alarm(5)
+            try:
+                with self.assertRaisesRegex(ValueError, 'regular'):
+                    FC.read_request(fd, key + '.json')
+            finally:
+                signal.alarm(0)
+                signal.signal(signal.SIGALRM, old)
+            os.unlink(self.td / 'req' / (key + '.json'))
+            big = 'x' * (FC.MAX_REQUEST + 1)
+            bkey, bbody = request(big)
+            (self.td / 'req' / (bkey + '.json')).write_text(bbody)
+            with self.assertRaisesRegex(ValueError, 'bytes'):
+                FC.read_request(fd, bkey + '.json')
+            real_fstat = os.fstat
+            with mock.patch.object(FC.os, 'fstat', side_effect=lambda f: os.stat_result((stat.S_IFREG | 0o644,) + tuple(real_fstat(f))[1:6] + (10,) + tuple(real_fstat(f))[7:])):
+                with self.assertRaisesRegex(ValueError, 'larger'):   # grew after fstat: the read is capped too
+                    FC.read_request(fd, bkey + '.json')
+            for macros in ({'-fplugin=/x.so': '1'}, {'A': 1}, ['A']):
+                src = 'kernel void f() {}'
+                mkey = FC.request_key(src, macros) if isinstance(macros, dict) and all(isinstance(v, str) for v in macros.values()) else key
+                (self.td / 'req' / (mkey + '.json')).write_text(json.dumps({'source': src, 'macros': macros}))
+                with self.assertRaisesRegex(ValueError, 'macros', msg=repr(macros)):
+                    FC.read_request(fd, mkey + '.json')
+            with self.assertRaisesRegex(ValueError, 'name'):
+                FC.read_request(fd, '../x.json')
+        finally:
+            os.close(fd)
+
+
+def _fake_compile_record(entry):
+    """In the compile worker (Landlock: writes only CACHE/tmp): one JSON line per compile in CACHE/tmp/compiles.jsonl."""
+    with open(os.path.join(FC.tempfile.gettempdir(), 'compiles.jsonl'), 'a') as f:
+        f.write(json.dumps(entry) + '\n')
+
+
+class Serve(Tmp):
+    """serve() for real on a temporary cache, one scan (the watch's wait ends it), compile_msl replaced. The replacement runs
+    in the real compile worker (fork, limits, Landlock), so it records what it saw in CACHE/tmp/compiles.jsonl."""
+
+    def cache(self):
+        c = self.td / 'cache'
+        c.mkdir(mode=0o700)
+        (c / 'req').mkdir(mode=0o700)
+        return c
+
+    def serve(self, cache, compile_result=None, compile_error=None, compile_fn=None, extra=()):
+        class Stop(Exception):
+            pass
+
+        class FakeWatch:
+            def drain(self):
+                return False, False
+
+            def wait(self, **kw):
+                raise Stop()
+
+            def close(self):
+                pass
+
+        class FakeWM:
+            IN_CREATE, IN_MOVED_TO = 0x100, 0x80
+
+            def PathWatch(self, targets):
+                return FakeWatch()
+
+        def fake_compile(src, macros=None, **kw):
+            req = os.path.join(os.path.dirname(FC.tempfile.gettempdir()), 'req')
+            _fake_compile_record({'src': src, 'macros': macros, 'tmp': FC.tempfile.gettempdir(), 'limited': FC.LIMITED,
+                                  'claimed': not any(os.path.lexists(os.path.join(req, n)) for n in [FC.request_key(src, macros or {}) + '.json'])})
+            if compile_fn:
+                return compile_fn(src, macros)
+            if compile_error:
+                raise FC.CompileError(compile_error)
+            return compile_result or b'MTLB', {}, []
+        with mock.patch.object(FC, '_load_watch_module', return_value=FakeWM()), \
+                mock.patch.object(FC, 'compile_msl', side_effect=fake_compile), mock.patch.dict(os.environ), \
+                mock.patch.object(FC.tempfile, 'tempdir', None):
+            for e in extra:
+                e.start()
+            try:
+                FC.serve(str(cache), '/kit/flmsl-plugin.so')
+            except Stop:
+                rec = cache / 'tmp' / 'compiles.jsonl'
+                return [json.loads(l) for l in rec.read_text().splitlines()] if rec.exists() else []
+            finally:
+                for e in extra:
+                    e.stop()
+        raise AssertionError('serve returned')
+
+    def results(self, c):
+        return sorted(p.name for p in c.iterdir() if p.name not in ('req', 'tmp', 'serve.log'))
+
+    def test_a_valid_request_compiles_in_the_cache_scratch(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        compiles = self.serve(c)
+        self.assertEqual(compiles[0]['tmp'], str(c / 'tmp'))
+        self.assertTrue(compiles[0]['limited'])
+        self.assertEqual(FC.PLUGIN, '/kit/flmsl-plugin.so')
+        self.assertEqual((c / (key + '.metallib')).read_bytes(), b'MTLB')
+        self.assertFalse((c / 'req' / (key + '.json')).exists())
+
+    def test_a_link_in_the_cache_cannot_redirect_a_result_write(self):
+        c = self.cache()
+        key, body = request('kernel void f() { bad }')
+        (c / 'req' / (key + '.json')).write_text(body)
+        victims = {}
+        for ext in ('.metal', '.macros.json', '.err'):
+            v = self.td / ('victim' + ext)
+            v.write_text('host file')
+            os.symlink(v, c / (key + ext))
+            victims[ext] = v
+        os.symlink(self.td / 'victim-tmp', c / ('.%s.metal.%d.tmp' % (key, os.getpid())))
+        self.serve(c, compile_error='expected failure')
+        for ext, v in victims.items():
+            self.assertEqual(v.read_text(), 'host file', ext)
+            self.assertFalse((c / (key + ext)).is_symlink(), ext)
+        self.assertEqual((c / (key + '.metal')).read_text(), 'kernel void f() { bad }')
+        self.assertEqual((c / (key + '.err')).read_text(), 'expected failure')
+        self.assertFalse((self.td / 'victim-tmp').exists())
+
+    def test_an_untrusted_request_is_dropped_without_a_result(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        other = request('kernel void g() {}')[0]
+        (c / 'req' / (other + '.json')).write_text(body)
+        outside = self.td / 'outside.json'
+        outside.write_text(body)
+        os.symlink(outside, c / 'req' / (key + '.json'))
+        (c / 'req' / ('%s.json.123.tmp' % key)).write_text('partial')
+        compiles = self.serve(c)
+        self.assertEqual(compiles, [])
+        self.assertEqual(self.results(c), [])
+        self.assertEqual(sorted(p.name for p in (c / 'req').iterdir()), ['%s.json.123.tmp' % key])
+        self.assertEqual(outside.read_text(), body)
+        self.assertIn('BADREQ', (c / 'serve.log').read_text())
+
+    def test_serve_refuses_a_linked_or_shared_cache(self):
+        c = self.cache()
+        link = self.td / 'link'
+        os.symlink(c, link)
+        with self.assertRaises(OSError):
+            self.serve(link)
+        os.chmod(c, 0o777)
+        with self.assertRaises(PermissionError):
+            self.serve(c)
+
+    def test_serve_takes_the_plugin_only_as_an_argument(self):
+        with mock.patch.object(FC, 'serve') as serve:
+            FC.main(['serve', '/c', '--plugin', '/kit/p.so'])
+            serve.assert_called_once_with('/c', '/kit/p.so')
+            serve.reset_mock()
+            with self.assertRaises(SystemExit):
+                FC.main(['serve', '/c'])
+            serve.assert_not_called()
+
+
+class Hostile(Serve):
+    """Review #1514 F1/F2/N1/N5: nothing a request does stops the service, replays into a later service, runs without limits
+    or reads outside the toolchain."""
+
+    def two(self, c, first_name, first_body):
+        (c / 'req' / first_name).write_text(first_body)
+        key, body = request('kernel void ok() {}')
+        (c / 'req' / ('f' * 64 + '.json')).write_text('x')   # sorted after: the scan goes on past the hostile one
+        (c / 'req' / (key + '.json')).write_text(body)
+        return key
+
+    def test_a_nested_json_request_under_a_name_that_is_not_its_key_does_not_stop_the_service(self):
+        c = self.cache()
+        name = '0' * 64 + '.json'
+        key = self.two(c, name, '[' * 200000)
+        compiles = self.serve(c)
+        self.assertEqual([x['src'] for x in compiles], ['kernel void ok() {}'])
+        self.assertTrue((c / (key + '.metallib')).exists())
+        self.assertEqual(sorted(p.name for p in (c / 'req').iterdir()), [], 'every request is claimed, the hostile one too')
+        self.assertNotIn(name[:64] + '.err', self.results(c))
+        self.assertIn('BADREQ 0000000000000000', (c / 'serve.log').read_text())
+
+    def test_a_name_that_is_not_a_request_is_left_alone_and_nothing_is_compiled_for_it(self):
+        c = self.cache()
+        for name in ('junk.json', 'A' * 64 + '.json', '0' * 63 + '.json', '0' * 64 + '.json.tmp'):
+            (c / 'req' / name).write_text('[' * 200000)
+        self.assertEqual(self.serve(c), [])
+        self.assertEqual(self.results(c), [])
+        self.assertEqual(len(list((c / 'req').iterdir())), 4)
+
+    def test_the_request_is_strict_utf8_json(self):
+        src = 'kernel void f() {}'
+        key = FC.request_key(src, {})
+        body = json.dumps({'source': src, 'macros': {}})
+        self.assertEqual(FC.parse_request(key + '.json', body.encode())[1], src)
+        for bad in (body.encode('utf-16'), body.encode('utf-16-le'), body.encode('utf-32'), b'\xff' + body.encode()):
+            with self.assertRaises(ValueError):   # UnicodeDecodeError is a ValueError
+                FC.parse_request(key + '.json', bad)
+        with self.assertRaises(RecursionError):   # the caller (the compile worker) catches it per request
+            FC.parse_request(key + '.json', b'[' * 200000)
+
+    def test_a_pathological_request_of_16_mib_is_refused_within_a_second_or_two(self):
+        """Review #1514 r2 R1: the old depth pre-pass was quadratic on unterminated strings (~1 h at 1 MiB)."""
+        n = FC.MAX_REQUEST
+        shapes = {'escaped quotes': b'\\"' * (n // 2), 'one open string': b'"' + b'\\"' * (n // 2 - 1), 'brackets': b'[' * n,
+                  'quotes': b'"' * n, 'string of brackets': b'"' + b'[' * (n - 1)}
+        for label, data in shapes.items():
+            with self.subTest(shape=label):
+                self.assertLessEqual(len(data), n)
+                c = self.cache()
+                name = '2' * 64 + '.json'
+                (c / 'req' / name).write_bytes(data)
+                t0 = time.monotonic()
+                self.assertEqual(self.serve(c), [])
+                took = time.monotonic() - t0
+                self.assertLess(took, 3.0, label)
+                self.assertFalse((c / 'req' / name).exists())
+                self.assertEqual(self.results(c), [])
+                self.assertIn('BADREQ 2222222222222222', (c / 'serve.log').read_text())
+                subprocess.run(['rm', '-rf', str(c)], check=True)
+
+    def test_the_request_is_parsed_in_the_worker_not_the_service(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        real = FC.parse_request
+
+        def watched(name, data):
+            _fake_compile_record({'parse_pid': os.getpid(), 'limited': FC.LIMITED})
+            return real(name, data)
+        compiles = self.serve(c, extra=[mock.patch.object(FC, 'parse_request', side_effect=watched)])
+        self.assertNotEqual(compiles[0]['parse_pid'], os.getpid())
+        self.assertTrue(compiles[0]['limited'])
+        self.assertTrue((c / (key + '.metallib')).exists())
+
+    def test_a_parser_crash_is_caught_and_the_request_is_gone(self):
+        c = self.cache()
+        name = '1' * 64 + '.json'
+        key = self.two(c, name, '[' * 200000)
+        self.serve(c)
+        self.assertTrue((c / (key + '.metallib')).exists())
+        self.assertFalse((c / 'req' / name).exists())
+        self.assertIn("BADREQ 1111111111111111 'RecursionError", (c / 'serve.log').read_text())   # caught per request, in the worker
+
+    def test_bad_macro_names_under_the_requests_own_key_get_an_err(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}', {'1bad': 'x'})
+        (c / 'req' / (key + '.json')).write_text(body)
+        self.assertEqual(self.serve(c), [])
+        self.assertEqual(self.results(c), [key + '.err'])
+
+    def test_a_library_larger_than_the_cap_is_a_compile_error(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}', {'N': '1'})
+        (c / 'req' / (key + '.json')).write_text(body)
+        self.serve(c, compile_result=b'M' * 5000, extra=[mock.patch.object(FC, 'MAX_LIBRARY', 4096)])
+        self.assertEqual(self.results(c), [key + '.err', key + '.macros.json', key + '.metal'])
+        self.assertIn('larger than 4096', (c / (key + '.err')).read_text())
+        self.assertEqual((c / (key + '.metal')).read_text(), 'kernel void f() {}')
+        self.assertEqual(json.loads((c / (key + '.macros.json')).read_text()), {'N': '1'})
+
+    def test_the_service_reads_at_most_the_output_cap_from_the_worker(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        self.serve(c, compile_result=b'M' * 50000, extra=[mock.patch.object(FC, 'MAX_WORKER_OUTPUT', 4096)])
+        self.assertEqual(self.results(c), [])
+        self.assertIn('more than 4096 bytes', (c / 'serve.log').read_text())
+
+    def test_a_worker_answer_for_another_key_is_not_written(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        real = FC.parse_request
+        self.serve(c, extra=[mock.patch.object(FC, 'parse_request', side_effect=lambda n, d: ('e' * 64,) + real(n, d)[1:])])
+        self.assertEqual(self.results(c), [])
+        self.assertIn('another key', (c / 'serve.log').read_text())
+
+    def test_the_request_is_claimed_before_it_is_compiled(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        compiles = self.serve(c, compile_error='x')
+        self.assertTrue(compiles[0]['claimed'], 'a crash or hang mid-compile must not be replayed by a later service')
+
+    def test_a_failed_result_write_is_logged_not_fatal(self):
+        c = self.cache()
+        bad, body = request('kernel void a() {}')
+        (c / 'req' / (bad + '.json')).write_text(body)
+        good, body = request('kernel void b() {}')
+        (c / 'req' / (good + '.json')).write_text(body)
+        real = FC._write_at
+
+        def full(dir_fd, name, data):
+            if name.startswith(bad):
+                raise OSError(errno.ENOSPC, 'No space left on device')
+            return real(dir_fd, name, data)
+        self.serve(c, extra=[mock.patch.object(FC, '_write_at', side_effect=full)])
+        self.assertEqual(self.results(c), [good + '.metallib'])
+        self.assertIn('WRITEFAIL ' + bad[:16], (c / 'serve.log').read_text())
+
+    def test_a_crash_while_reading_or_forking_is_not_fatal(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        self.serve(c, extra=[mock.patch.object(FC, 'read_request_bytes', side_effect=MemoryError('x'))])
+        self.assertFalse((c / 'req' / (key + '.json')).exists())
+        self.assertIn('BADREQ ' + key[:16], (c / 'serve.log').read_text())   # caught per request, not by the loop
+        (c / 'req' / (key + '.json')).write_text(body)
+        self.serve(c, extra=[mock.patch.object(FC, '_compile_isolated', side_effect=OSError(errno.EAGAIN, 'fork'))])
+        self.assertFalse((c / 'req' / (key + '.json')).exists())
+        self.assertEqual(self.results(c), [])
+        self.assertIn('TRANSIENT ' + key[:16], (c / 'serve.log').read_text())
+
+    def test_a_request_another_service_claimed_first_is_not_compiled_twice(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        real = os.unlink
+
+        def race(name, dir_fd=None):   # the other service on this cache unlinks it between our read and our claim
+            real(name, dir_fd=dir_fd)
+            raise FileNotFoundError(errno.ENOENT, 'gone', name)
+        self.assertEqual(self.serve(c, extra=[mock.patch.object(FC.os, 'unlink', side_effect=race)]), [])
+        self.assertEqual(self.results(c), [])
+        self.assertIn('TAKEN ' + key[:16], (c / 'serve.log').read_text())
+
+    def test_a_failed_log_write_is_not_fatal(self):
+        class Full:
+            def write(self, text):
+                raise OSError(errno.ENOSPC, 'No space left on device')
+        FC._log(Full(), 'x')
+
+    def test_a_crash_inside_the_loop_skips_the_request(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        self.serve(c, extra=[mock.patch.object(FC, 'serve_one', side_effect=MemoryError())])
+        self.assertFalse((c / 'req' / (key + '.json')).exists())
+        self.assertIn('ERROR', (c / 'serve.log').read_text())
+
+    def test_a_transient_failure_caches_no_err(self):
+        for exc in (FC.Transient('step timed out'), MemoryError(), OSError(errno.ENOSPC, 'full'), RuntimeError('killed')):
+            with self.subTest(exc=type(exc).__name__):
+                c = self.cache()
+                key, body = request('kernel void f() {}')
+                (c / 'req' / (key + '.json')).write_text(body)
+
+                def boom(src, macros, exc=exc):
+                    raise exc
+                self.serve(c, compile_fn=boom)
+                self.assertEqual(self.results(c), [])
+                self.assertIn('TRANSIENT ' + key[:16], (c / 'serve.log').read_text())
+                subprocess.run(['rm', '-rf', str(c)], check=True)
+
+    def test_a_step_killed_by_a_signal_or_out_of_memory_is_transient_and_an_exit_1_is_a_compile_error(self):
+        with self.assertRaises(FC.Transient):
+            FC.run([sys.executable, '-c', 'import os, signal; os.kill(os.getpid(), signal.SIGKILL)'])
+        with self.assertRaises(FC.Transient):
+            FC.run([sys.executable, '-c', 'import sys; sys.stderr.write("LLVM ERROR: out of memory"); sys.exit(1)'])
+        with self.assertRaises(FC.CompileError) as e:
+            FC.run([sys.executable, '-c', 'import sys; sys.stderr.write("error: x"); sys.exit(1)'])
+        self.assertNotIsInstance(e.exception, FC.Transient)
+        with self.assertRaises(FC.Transient):
+            FC.run([str(self.td / 'missing-tool')])
+
+    def test_bad_macros_under_its_own_key_get_a_fast_err_and_under_another_key_nothing(self):
+        c = self.cache()
+        src, macros = 'kernel void f() {}', {'1BAD': '1'}
+        key = FC.request_key(src, macros)
+        (c / 'req' / (key + '.json')).write_text(json.dumps({'source': src, 'macros': macros}))
+        other = '2' * 64
+        (c / 'req' / (other + '.json')).write_text(json.dumps({'source': src, 'macros': macros}))
+        self.assertEqual(self.serve(c), [])
+        self.assertEqual(self.results(c), [key + '.err'])
+
+    # ---- the compile worker's limits (F2)
+    def test_a_step_has_a_wall_timeout_and_its_process_group_is_killed(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        pidfile = c / 'tmp' / 'grandchild.pid'
+
+        def slow(src, macros):
+            FC.run([sys.executable, '-c', 'import os, sys, time\nif os.fork() == 0:\n    open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(60)\ntime.sleep(60)', str(pidfile)])
+            return b'MTLB', {}, []
+        t0 = time.monotonic()
+        self.serve(c, compile_fn=slow, extra=[mock.patch.object(FC, 'STEP_TIMEOUT', 2), mock.patch.object(FC, 'REQUEST_TIMEOUT', 15)])
+        self.assertLess(time.monotonic() - t0, 12)
+        self.assertEqual(self.results(c), [])
+        self.assertIn('timed out after 2 s', (c / 'serve.log').read_text())
+        pid = int(pidfile.read_text())
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail('a step\'s child outlived the request')
+
+    def test_a_request_has_a_wall_timeout_for_the_python_passes_too(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+
+        def spin(src, macros):
+            while True:
+                pass
+        t0 = time.monotonic()
+        self.serve(c, compile_fn=spin, extra=[mock.patch.object(FC, 'REQUEST_TIMEOUT', 2)])
+        self.assertLess(time.monotonic() - t0, 20)
+        self.assertEqual(self.results(c), [])
+        self.assertIn('request timed out', (c / 'serve.log').read_text())
+
+    def test_the_worker_has_a_memory_limit(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+
+        def hog(src, macros):
+            import mmap, resource
+            _fake_compile_record({'as': resource.getrlimit(resource.RLIMIT_AS)[0]})
+            mmap.mmap(-1, 3 << 30)   # lazily backed: only the limit can refuse it
+            return b'MTLB', {}, []
+        compiles = self.serve(c, compile_fn=hog, extra=[mock.patch.object(FC, 'STEP_MEMORY', 2 << 30)])
+        self.assertEqual(compiles[-1]['as'], 2 << 30)
+        self.assertEqual(self.results(c), [])
+        self.assertIn('TRANSIENT', (c / 'serve.log').read_text())
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Landlock')
+    def test_the_worker_reads_only_the_toolchain_and_writes_only_the_scratch(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        os.mkfifo(self.td / 'fifo')
+        (self.td / 'secret').write_text('host file')
+
+        def probe(src, macros):
+            seen = {}
+            for name, path, flags in [('fifo', self.td / 'fifo', os.O_RDONLY | os.O_NONBLOCK), ('zero', '/dev/zero', os.O_RDONLY),
+                                      ('secret', self.td / 'secret', os.O_RDONLY), ('write-outside', self.td / 'new', os.O_WRONLY | os.O_CREAT),
+                                      ('result', c / 'planted.metallib', os.O_WRONLY | os.O_CREAT),
+                                      ('request', c / 'req' / 'x', os.O_WRONLY | os.O_CREAT),
+                                      ('toolchain', sys.executable, os.O_RDONLY), ('stubs', os.path.join(FC.STUBS, 'metal_stdlib'), os.O_RDONLY),
+                                      ('scratch', c / 'tmp' / 'w', os.O_WRONLY | os.O_CREAT), ('null', '/dev/null', os.O_WRONLY)]:
+                try:
+                    os.close(os.open(path, flags | os.O_CLOEXEC, 0o600))
+                    seen[name] = 'ok'
+                except OSError as e:
+                    seen[name] = errno.errorcode[e.errno]
+            _fake_compile_record({'seen': seen})
+            return b'MTLB', {}, []
+        compiles = self.serve(c, compile_fn=probe)
+        self.assertEqual(compiles[-1]['seen'], {'fifo': 'EACCES', 'zero': 'EACCES', 'secret': 'EACCES', 'write-outside': 'EACCES',
+                                                'result': 'EACCES', 'request': 'EACCES', 'toolchain': 'ok', 'stubs': 'ok',
+                                                'scratch': 'ok', 'null': 'ok'})
+        self.assertFalse((self.td / 'new').exists())
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Landlock')
+    def test_the_worker_has_no_network_and_no_signal_or_abstract_socket_outside(self):
+        import ctypes, socket
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.syscall.restype = ctypes.c_long
+        abi = libc.syscall(ctypes.c_long(444), None, ctypes.c_size_t(0), ctypes.c_uint(1))
+        if abi < 4:
+            self.skipTest('Landlock ABI %d has no network rules' % abi)
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+        tcp = socket.socket()
+        tcp.bind(('127.0.0.1', 0))
+        tcp.listen(1)
+        abstract = socket.socket(socket.AF_UNIX)
+        abstract.bind('\0flmslc-test-%d' % os.getpid())
+        abstract.listen(1)
+        self.addCleanup(tcp.close)
+        self.addCleanup(abstract.close)
+        service = os.getpid()
+
+        def probe(src, macros):
+            seen = {}
+            for label, family, addr in (('tcp', socket.AF_INET, tcp.getsockname()), ('abstract', socket.AF_UNIX, abstract.getsockname())):
+                s = socket.socket(family)
+                try:
+                    s.connect(addr)
+                    seen[label] = 'ok'
+                except OSError as e:
+                    seen[label] = errno.errorcode[e.errno]
+                finally:
+                    s.close()
+            try:
+                os.kill(service, 0)
+                seen['signal'] = 'ok'
+            except OSError as e:
+                seen['signal'] = errno.errorcode[e.errno]
+            _fake_compile_record({'seen': seen})
+            return b'MTLB', {}, []
+        compiles = self.serve(c, compile_fn=probe)
+        self.assertEqual(compiles[-1]['seen']['tcp'], 'EACCES')
+        if abi >= 6:
+            self.assertEqual(compiles[-1]['seen']['abstract'], 'EPERM')
+            self.assertEqual(compiles[-1]['seen']['signal'], 'EPERM')
+
+    def test_the_worker_runs_with_the_include_check_and_step_limits(self):
+        c = self.cache()
+        key, body = request('kernel void f() {}')
+        (c / 'req' / (key + '.json')).write_text(body)
+
+        def look(src, macros):
+            _fake_compile_record({'roots': [os.path.realpath(r) for r in FC.INCLUDE_ROOTS], 'limited': FC.LIMITED})
+            return b'MTLB', {}, []
+        compiles = self.serve(c, compile_fn=look)
+        self.assertEqual(compiles[-1], {'roots': [os.path.realpath(FC.STUBS), os.path.realpath(os.path.dirname(FC.PRELUDE))], 'limited': True})
+
+    # ---- #include (F2): the preprocessor's dependency list and the directives left after preprocessing
+    def test_an_include_of_a_fifo_a_device_or_a_host_file_is_refused(self):
+        work = self.td / 'w'
+        work.mkdir()
+        (work / 'in.metal').write_text('x')
+        os.mkfifo(self.td / 'fifo')
+        (self.td / 'host.h').write_text('x')
+        stub = os.path.join(FC.STUBS, 'metal_stdlib')
+        with mock.patch.object(FC, 'INCLUDE_ROOTS', (FC.STUBS,)):
+            for bad in (str(self.td / 'fifo'), '/dev/zero', str(self.td / 'host.h'), '/usr/include/stdio.h', FC.STUBS):
+                with self.subTest(bad=bad):
+                    (work / 'pre.d').write_text('in.o: %s/in.metal %s \\\n  %s\n' % (work, stub, bad.replace(' ', '\\ ')))
+                    with self.assertRaisesRegex(FC.CompileError, 'refused'):
+                        FC.check_includes(str(work / 'pre.d'), str(work))
+            (work / 'pre.d').write_text('in.o: %s/in.metal \\\n  %s\n' % (work, stub))
+            FC.check_includes(str(work / 'pre.d'), str(work))
+        with mock.patch.object(FC, 'INCLUDE_ROOTS', (str(self.td),)):   # under a root but not a regular file
+            (work / 'pre.d').write_text('in.o: %s\n' % (self.td / 'fifo'))
+            with self.assertRaisesRegex(FC.CompileError, 'refused'):
+                FC.check_includes(str(work / 'pre.d'), str(work))
+            (work / 'pre.d').write_text('in.o: %s/in.metal\n' % work)
+            (work / 'pre.d').unlink()
+            with self.assertRaisesRegex(FC.CompileError, 'no dependency list'):
+                FC.check_includes(str(work / 'pre.d'), str(work))
+
+    def test_an_include_directive_made_by_macro_expansion_is_refused(self):
+        for text in ('a;\n# include "/dev/zero"\n', '%:include <x>\n', '  #  import "y"\n', '#embed "/dev/zero"\n', '#\\\ninclude "z"\n'):
+            with self.subTest(text=text), self.assertRaisesRegex(FC.CompileError, 'refused'):
+                FC.refuse_include_directives(text)
+        FC.refuse_include_directives('#pragma clang diagnostic push\nint include = 1;\n')
+
+
+@unittest.skipUnless(__import__('shutil').which('clang-19'), 'needs clang-19 (lab 5): runs the real preprocessor in the worker')
+class HostileClang(Tmp):
+    """The real clang-19 preprocessor in the real compile worker: a FIFO, /dev/zero and a slow source end quickly."""
+
+    def compile(self, src, **limits):
+        scratch = self.td / 'tmp'
+        scratch.mkdir(mode=0o700, exist_ok=True)
+        with mock.patch.multiple(FC, **limits) if limits else mock.patch.object(FC, 'STEP_TIMEOUT', FC.STEP_TIMEOUT), \
+                mock.patch.object(FC.tempfile, 'tempdir', str(scratch)):
+            t0 = time.monotonic()
+            key, body = request(src)
+            r = FC._compile_isolated(key + '.json', body.encode(), str(scratch))
+            return r, time.monotonic() - t0
+
+    def test_a_fifo_include_is_refused_without_blocking(self):
+        os.mkfifo(self.td / 'x.fifo')
+        (status, msg, _), took = self.compile('#include "%s"\nkernel void f() {}\n' % (self.td / 'x.fifo'))
+        self.assertEqual(status, 'error', msg)
+        self.assertLess(took, 30)
+
+    def test_a_dev_zero_include_is_refused(self):
+        (status, msg, _), took = self.compile('#include "/dev/zero"\nkernel void f() {}\n')
+        self.assertEqual(status, 'error', msg)
+        self.assertLess(took, 30)
+
+    def test_a_host_file_include_is_refused(self):
+        (self.td / 'host.h').write_text('int x;\n')
+        (status, msg, _), _ = self.compile('#include "%s"\nkernel void f() {}\n' % (self.td / 'host.h'))
+        self.assertEqual(status, 'error', msg)
+        (status, msg, _), _ = self.compile('#include "/usr/lib/os-release"\nkernel void f() {}\n')
+        self.assertEqual(status, 'error', msg)
+        self.assertIn('refused', msg)
+
+    def test_a_macro_made_include_is_refused(self):
+        (status, msg, _), _ = self.compile('#define H # include "/dev/zero"\nH\nkernel void f() {}\n')
+        self.assertEqual(status, 'error', msg)
+        self.assertIn('refused', msg)
+
+    def test_a_slow_compile_times_out(self):
+        bomb = '#define A0(x) x x\n' + ''.join('#define A%d(x) A%d(A%d(x))\n' % (i, i - 1, i - 1) for i in range(1, 40)) + 'A39(int)\n'
+        (status, msg, _), took = self.compile(bomb, STEP_TIMEOUT=3, REQUEST_TIMEOUT=20)
+        self.assertEqual(status, 'transient', msg)
+        self.assertLess(took, 15)
+
+
+class Grant(Tmp):
+    @classmethod
+    def setUpClass(cls):
+        cls.runner = _load('runner_under_test_flmsl', ROOT / 'runtime/demoapp-launch/run.py')
+
+    def layout(self):
+        out = self.td / 'R'
+        cache = out / 'flmsl' / ('0123456789ab')
+        (cache / 'req').mkdir(parents=True)
+        for p in (out / 'flmsl', cache, cache / 'req'):
+            os.chmod(p, 0o700)
+        return out, cache
+
+    def test_the_request_folder_is_granted(self):
+        out, cache = self.layout()
+        self.assertEqual(self.runner.msl_request_folder(cache, out), cache / 'req')
+
+    def test_a_link_anywhere_from_flmsl_to_req_is_refused(self):
+        for where in ('flmsl', 'cache', 'req'):
+            out, cache = self.layout()
+            (self.td / 'control').mkdir(exist_ok=True)
+            p = {'flmsl': out / 'flmsl', 'cache': cache, 'req': cache / 'req'}[where]
+            moved = self.td / ('moved-' + where)
+            os.rename(p, moved)
+            os.symlink(moved, p)
+            with self.assertRaises(SystemExit, msg=where):
+                self.runner.msl_request_folder(cache, out)
+            subprocess.run(['rm', '-rf', '--', str(out), str(moved)], check=True)
+
+    def test_a_foreign_or_shared_folder_or_another_place_is_refused(self):
+        out, cache = self.layout()
+        os.chmod(cache / 'req', 0o777)
+        with self.assertRaises(SystemExit):
+            self.runner.msl_request_folder(cache, out)
+        os.chmod(cache / 'req', 0o700)
+        with self.assertRaises(SystemExit):
+            self.runner.msl_request_folder(cache, out, uid=UID + 1)
+        other = out / 'tmp' / 'flmsl-0123456789ab'
+        (other / 'req').mkdir(parents=True)
+        for p in (out / 'tmp', other, other / 'req'):
+            os.chmod(p, 0o700)
+        os.symlink('tmp', out / 'flmsl2')
+        for bad in (other, out / 'flmsl' / 'x0123456789ab', out / 'flmsl' / 'ABCDEF012345'):
+            with self.assertRaisesRegex(SystemExit, 'must be', msg=str(bad)):
+                self.runner.msl_request_folder(bad, out)
+
+    def test_run_py_grants_req_only_with_the_guard_and_names_the_cache_for_the_layer(self):
+        src = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
+        self.assertIn("if not guard_guest_launch:\n            raise SystemExit('--msl-cache needs the guest write guard", src)
+        self.assertIn("msl_requests = msl_request_folder(args.msl_cache, workspace.output_root())", src)
+        self.assertIn("*(['--allow-output', str(msl_requests)] if msl_requests else []),", src)
+        self.assertEqual(src.count("FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_MSL_CACHE'"), 2)
+        launch = (ROOT / 'canon/stack/runner/launch.py').read_text()
+        self.assertIn("flags += ['--msl-cache', str(cache)]", launch)
+        self.assertNotIn('FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_MSL_CACHE', launch)
+
+
+class GuardLinks(Tmp):
+    def test_a_grant_through_a_user_link_is_refused(self):
+        real = self.td / 'control'
+        real.mkdir()
+        os.symlink(real, self.td / 'req')
+        with self.assertRaisesRegex(RuntimeError, 'link owned by uid'):
+            SG.checked_output(self.td / 'req')
+        sub = self.td / 'a'
+        sub.mkdir()
+        os.symlink(real, sub / 'b')
+        (real / 'c').mkdir()
+        with self.assertRaisesRegex(RuntimeError, 'link owned by uid'):
+            SG.checked_output(sub / 'b' / 'c')
+
+    def test_a_real_directory_and_root_links_are_accepted(self):
+        fd = SG.checked_output(self.td)
+        try:
+            self.assertTrue(os.path.samestat(os.fstat(fd), os.stat(self.td)))
+        finally:
+            os.close(fd)
+        root_links = [p for p in ('/bin', '/lib', '/sbin') if os.path.islink(p) and os.lstat(p).st_uid == 0]
+        if root_links:
+            os.close(SG.checked_output(root_links[0]))
+
+    def test_a_root_link_that_leads_through_a_user_link_is_refused(self):
+        real = self.td / 'real'
+        (real / 'sub').mkdir(parents=True)
+        os.symlink(real, self.td / 'userlink')
+        os.symlink(self.td / 'userlink' / 'sub', self.td / 'rootlink')
+        lstat = os.lstat
+
+        def as_root(p):
+            st = lstat(p)
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, 0) + tuple(st)[5:]) if str(p) == str(self.td / 'rootlink') else st
+        with mock.patch.object(SG.os, 'lstat', side_effect=as_root):
+            with self.assertRaisesRegex(RuntimeError, 'userlink is a link owned by uid'):
+                SG.checked_output(self.td / 'rootlink')
+            os.unlink(self.td / 'rootlink')
+            os.symlink('real/sub', self.td / 'rootlink')   # a relative root link to a real directory is followed
+            fd = SG.checked_output(self.td / 'rootlink')
+            try:
+                self.assertTrue(os.path.samestat(os.fstat(fd), os.stat(real / 'sub')))
+            finally:
+                os.close(fd)
+
+    def test_the_walk_refuses_a_link_swapped_in_after_resolution(self):
+        real = self.td / 'x'
+        os.symlink(self.td, real)
+        lstat = os.lstat
+        # resolution sees a directory (lstat answers for the parent), then the link is there for the descriptor walk
+        with mock.patch.object(SG.os, 'lstat', side_effect=lambda p: lstat(self.td) if str(p) == str(real) else lstat(p)):
+            with self.assertRaisesRegex(RuntimeError, 'not a link-free directory'):
+                SG.checked_output(real)
+
+    def test_restrict_puts_write_rules_only_on_checked_descriptors(self):
+        import inspect
+        src = inspect.getsource(SG.restrict)   # restrict() itself needs Linux arm64 with Landlock (lab 5 llprobe.py)
+        self.assertIn("fd=checked_output(path) if rights==write else os.open(path,os.O_PATH|os.O_CLOEXEC)", src)
+        self.assertNotIn('resolve(', src)
+
+    def test_the_kit_copy_matches(self):
+        self.assertEqual(SG_INFRA.read_bytes(), (ROOT / 'runtime/arm-cpu-query/source_guard.py').read_bytes())
+
+
+if __name__ == '__main__':
+    unittest.main()

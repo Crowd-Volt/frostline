@@ -2528,7 +2528,7 @@ def cmd_selftest(a):
         try:
             sys.path.insert(0, str(CANON.parent / 'frostline/runtime/indium-metal/msl'))
             import flmsl_service
-            msl = flmsl_service.check(CANON.parent / 'frostline/runtime/indium-metal/msl')
+            msl = flmsl_service.check(CANON.parent / 'frostline/runtime/indium-metal/msl', CANON.parent)
         except Exception as e:
             msl = {'usable': False, 'detail': repr(e)}
         return {'ok': True, 'provisioned': True, 'usable': p.returncode == 0 and not missing, 'missing_host_libraries': missing,

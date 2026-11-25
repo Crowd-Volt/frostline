@@ -15,7 +15,7 @@ import sys
 import time
 
 ROOT = Path(os.environ.get('ARM_RUNTIME_OUTPUT_ROOT') or '/run/ios-linux-lab-1000')   # canon4.10 P100: an installed box's state root
-GUARD_SHA = '46ef8c0dd4acdcf83f76055199f7e98a0a489bee98c89b57c65625c3798e39af'
+GUARD_SHA = '5940a8fcdc28e8b5e67cdc4851eea06ef28dd3343681a58462a9382513e7690c'
 
 
 

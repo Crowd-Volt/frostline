@@ -583,6 +583,8 @@ if _nh.exists():
     shutil.rmtree(_nh)
 for _rel in ('frostline/runtime/arm-dnssd', 'stack/tools'):
     shutil.copytree(STAGE / _rel, _nh / _rel, ignore=shutil.ignore_patterns('__pycache__'))
+(_nh / 'frostline/runtime/indium-metal/msl').mkdir(parents=True)   # the MSL compiler's pass plugin (flmsl_service.kit_plugin)
+shutil.copy2(STAGE / 'frostline/runtime/indium-metal/msl/flmsl-plugin.cpp', _nh / 'frostline/runtime/indium-metal/msl/flmsl-plugin.cpp')
 _kr = subprocess.run([sys.executable, '-B', str(_nh / 'stack/tools/kit_native_prebuilt.py'), '--home', str(_nh), '--twice',
                       '--dnssd-archive', str(_ar / 'mdns.tgz'), '--lzfse-archive', str(_ar / 'lzfse.tgz')], capture_output=True, text=True)
 assert _kr.returncode == 0, 'kit_native_prebuilt failed: ' + (_kr.stderr or _kr.stdout)[-800:]

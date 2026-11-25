@@ -4,7 +4,8 @@ clang only (Apache-2.0 WITH LLVM-exception) and our own prelude (gen_prelude.py)
 for the opt-in Indium layer through a source-hash cache. License: 0BSD (Frostline). No Apple file is read or produced.
 
   flmslc.py compile IN.metal OUT.metallib [-D NAME=VALUE ...]     one source
-  flmslc.py serve CACHE_DIR                                      compile requests the layer drops in CACHE_DIR/req
+  flmslc.py serve CACHE_DIR --plugin SO                          compile requests the layer drops in CACHE_DIR/req
+                                                                 (flmsl_service.py starts it with the kit's plugin)
 
 Pipeline (each step is a separate tool so the IR can be inspected; --keep keeps the work dir):
  1. clang -E with the caller's preprocessor macros (MTLCompileOptions.preprocessorMacros); <metal_stdlib> is an empty stub
@@ -19,7 +20,7 @@ Pipeline (each step is a separate tool so the IR can be inspected; --keep keeps 
  5. llvm-link + opt (internalize to the entry points, inline, flmsl-infer-as, O2), triple/datalayout set to AIR's.
  6. llvm-as-19 -> make-metallib.py (Indium's MTLB container writer).
 """
-import hashlib, json, os, re, shutil, subprocess, sys, tempfile, time
+import hashlib, json, os, re, resource, select, shutil, signal, stat, struct, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CLANG = os.environ.get('FLMSL_CLANG', 'clang-19')
@@ -45,11 +46,94 @@ class UnsupportedThreadgroupMemory(CompileError):
 
 
 
-def run(cmd, **kw):
-    p = subprocess.run(cmd, capture_output=True, text=True, **kw)
-    if p.returncode:
-        raise CompileError(' '.join(cmd[:2]) + ' failed:\n' + (p.stderr or p.stdout)[-6000:])
+class Transient(Exception):
+    """A failure that says nothing about the source (a step timed out, was killed or ran out of memory, the disk was full, a
+    tool is missing): serve() caches no .err for it, so a later request compiles again (review #1514 N1)."""
+
+
+# serve() runs each request in a worker (_compile_isolated) with these limits; the developer CLI (compile) runs unlimited
+STEP_TIMEOUT = 60           # seconds of wall time for one compiler step (clang, opt, llvm-link, ...)
+REQUEST_TIMEOUT = 150       # seconds of wall time for one whole request in the worker (the Python passes included)
+STEP_MEMORY = 4 << 30       # RLIMIT_AS of the worker and every compiler step it runs
+LIMITED = False             # set in the worker: run() applies STEP_TIMEOUT
+INCLUDE_ROOTS = None        # set in the worker: the only folders a source's #include may name (stub-include, the prelude's)
+_TRANSIENT_MARKS = ('PLEASE submit a bug report', 'LLVM ERROR: out of memory', 'std::bad_alloc', 'Cannot allocate memory',
+                    'No space left on device', 'Disk quota exceeded', 'MemoryError', 'Stack dump:')
+
+
+def run(cmd, check=True):
+    """One compiler step. In the service worker it has STEP_TIMEOUT of wall time (then it is killed); a step killed by a
+    signal or reporting a crash, out-of-memory or full disk is Transient, any other non-zero exit is a CompileError."""
+    try:
+        p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except OSError as e:
+        raise Transient('%s: %s' % (os.path.basename(cmd[0]), e.strerror)) from None
+    try:
+        out, err = p.communicate(timeout=STEP_TIMEOUT if LIMITED else None)
+    except subprocess.TimeoutExpired:
+        p.kill(); p.wait()   # its own children share the worker's process group, which the service kills afterwards
+        p.stdout.close(); p.stderr.close()
+        raise Transient('%s timed out after %d s' % (os.path.basename(cmd[0]), STEP_TIMEOUT)) from None
+    p = subprocess.CompletedProcess(cmd, p.returncode, out, err)
+    if p.returncode and check:
+        text = (p.stderr or p.stdout)[-6000:]
+        if p.returncode < 0 or any(m in text for m in _TRANSIENT_MARKS):
+            raise Transient(' '.join(cmd[:2]) + ' failed (%s):\n' % (('signal %d' % -p.returncode) if p.returncode < 0 else 'exit %d' % p.returncode) + text)
+        raise CompileError(' '.join(cmd[:2]) + ' failed:\n' + text)
     return p
+
+
+INCLUDE_DIRECTIVE = re.compile(r'^[ \t]*(?:#|%:|\?\?=)[ \t]*(?:include|include_next|import|embed)\b', re.M)
+
+
+def _dep_paths(text):
+    """The prerequisites of a make-style dependency file (clang -MD -MF)."""
+    text = re.sub(r'\\\r?\n', ' ', text)
+    target, _, deps = text.partition(': ')
+    out, cur, i = [], '', 0
+    while i < len(deps):
+        ch = deps[i]
+        if ch == '\\' and i + 1 < len(deps) and deps[i + 1] in ' #\\':
+            cur += deps[i + 1]; i += 2; continue
+        if ch == '$' and deps[i:i + 2] == '$$':
+            cur += '$'; i += 2; continue
+        if ch.isspace():
+            if cur:
+                out.append(cur); cur = ''
+        else:
+            cur += ch
+        i += 1
+    if cur:
+        out.append(cur)
+    return out
+
+
+def check_includes(deps_file, work):
+    """Every file the preprocessor read is a regular file under INCLUDE_ROOTS or the request's work folder: an #include of a
+    FIFO, a device or any other host file is refused (review #1514 F2). The worker's Landlock domain already stops the open;
+    this names the refusal and keeps the roots exact."""
+    roots = [os.path.realpath(r) for r in (*INCLUDE_ROOTS, work)]
+    try:
+        with open(deps_file) as f:
+            deps = _dep_paths(f.read())
+    except OSError:
+        raise CompileError('#include check: the preprocessor wrote no dependency list') from None
+    for d in deps:
+        real = os.path.realpath(os.path.join(work, d))
+        try:
+            regular = stat.S_ISREG(os.stat(real).st_mode)
+        except OSError:
+            regular = False
+        if not regular or not any(real == r or real.startswith(r + os.sep) for r in roots):
+            raise CompileError('#include of %r refused: only the Metal stub headers may be included' % d[-200:])
+
+
+def refuse_include_directives(text):
+    """The preprocessed text goes to clang a second time; a directive made by macro expansion (`#define H # include "x"`)
+    would be obeyed there, so none may be left."""
+    m = INCLUDE_DIRECTIVE.search(re.sub(r'\\\r?\n', '', text))
+    if m:
+        raise CompileError('#include refused: a preprocessing directive is left after preprocessing (%r)' % m.group(0).strip()[:80])
 
 
 # ---------------------------------------------------------------- types
@@ -318,7 +402,8 @@ def rewrite(src, entries):
 # spelling. No generated symbol name can collide with a user's identifier.
 # Inventory: llvmorg-19.1.1 TokenKinds.def/OpenCLImageTypes.def, classified in
 # C++17 vs OpenCL C++2021; include keywords newly enabled by -fms-extensions.
-_DIALECT_WORDS = json.load(open(os.path.join(HERE, 'dialect-keywords.json')))
+with open(os.path.join(HERE, 'dialect-keywords.json')) as _f:
+    _DIALECT_WORDS = json.load(_f)
 _DIALECT_WORDS = set(_DIALECT_WORDS['opencl']) | set(_DIALECT_WORDS['ms_extensions'])
 _DIALECT_TOKENS = re.compile(
     r'(?P<quoted>(?:u8|u|U|L)?R"(?P<delimiter>[^\s()\\]{0,16})\(.*?\)(?P=delimiter)"'
@@ -1325,7 +1410,7 @@ def drop_redefinitions(path, command):
     check = [a for a in command if a not in ('-S', '-emit-llvm')]
     at = check.index('-o'); del check[at:at + 2]
     check[1:1] = ['-fsyntax-only', '-ferror-limit=0']
-    r = subprocess.run(check, capture_output=True, text=True)
+    r = run(check, check=False)
     sites = sorted({(int(l), int(c)) for l, c in re.findall(re.escape(path) + r":(\d+):(\d+): error: redefinition of '\w+'", r.stderr)},
                    reverse=True)
     if not sites:
@@ -1388,8 +1473,12 @@ def compile_msl(src, macros=None, keep=None, object_only=False, standalone=None,
         for k, v in sorted((macros or {}).items()):
             dflags.append(f'-D{k}={v}' if v not in (None, '') else f'-D{k}')
         if options is None:
+            deps = ['-MD', '-MF', f'{w}/pre.d'] if INCLUDE_ROOTS is not None else []
             pre = run([CLANG, '-E', '-P', '-x', 'c++', '-std=c++17', '-nostdinc', '-I', STUBS, '-D__METAL_VERSION__=300',
-                       '-D__METAL__=1', *dflags, f'{w}/in.metal']).stdout
+                       '-D__METAL__=1', *deps, *dflags, f'{w}/in.metal']).stdout
+            if INCLUDE_ROOTS is not None:
+                check_includes(f'{w}/pre.d', w)
+                refuse_include_directives(pre)
         else:
             source_path = options.source_path or f'{w}/in.metal'
             if options.source_path and open(source_path).read() != src:
@@ -1607,79 +1696,405 @@ def _load_watch_module():
     return None
 
 
-def _quarantine_malformed(cache, req_path, key, reason, log):
-    """Consume/quarantine a malformed request so serve() never busy-loops on it and any waiting caller sees .err."""
-    try:
-        tmp = os.path.join(cache, f'.{key}.tmp')
-        with open(tmp, 'w') as ef:
-            ef.write('malformed request: ' + str(reason))
-        os.replace(tmp, os.path.join(cache, key + '.err'))
-    except OSError:
-        pass
-    quarantined = False
-    try:
-        os.replace(req_path, os.path.join(cache, key + '.bad.json'))
-        quarantined = True
-    except OSError:
+REQUEST_NAME = re.compile(r'([0-9a-f]{64})\.json')
+MACRO_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+MAX_REQUEST = 16 << 20   # bytes of one request file (ANGLE's largest WebGL programs are well under 1 MB of MSL)
+_DIR = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def request_key(source, macros):
+    """The layer's key (FLIndiumMetal.mm fl_msl_key): SHA-256 of the UTF-8 source, then "\n<name>=<value>" per macro, sorted."""
+    return hashlib.sha256(source.encode('utf-8') + b''.join(('\n%s=%s' % (k, macros[k])).encode('utf-8') for k in sorted(macros))).hexdigest()
+
+
+def _private_dir(name, dir_fd=None, create=False):
+    """A pinned descriptor for a real directory (never a followed link) that this user owns and nobody else may write."""
+    if create:
         try:
-            os.unlink(req_path)
-            quarantined = True
+            os.mkdir(name, 0o700, dir_fd=dir_fd)
+        except FileExistsError:
+            pass
+    fd = os.open(name, _DIR, dir_fd=dir_fd)
+    st = os.fstat(fd)
+    if st.st_uid != os.geteuid() or st.st_mode & 0o022:
+        os.close(fd)
+        raise PermissionError('%s: not a private directory of uid %d (owner %d, mode %o)' % (name, os.geteuid(), st.st_uid, st.st_mode & 0o7777))
+    return fd
+
+
+def _write_at(dir_fd, name, data):
+    """name in the pinned directory gets data: a fresh O_EXCL|O_NOFOLLOW temp file, then rename (which replaces a link, never
+    follows it)."""
+    tmp = '.%s.%d.tmp' % (name, os.getpid())
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+    try:
+        fd = os.open(tmp, flags, 0o644, dir_fd=dir_fd)
+    except FileExistsError:   # a leftover (or a planted link): removed, never written through
+        os.unlink(tmp, dir_fd=dir_fd)
+        fd = os.open(tmp, flags, 0o644, dir_fd=dir_fd)
+    try:
+        view = memoryview(data.encode() if isinstance(data, str) else data)
+        while view:
+            view = view[os.write(fd, view):]
+    except BaseException:
+        os.close(fd); os.unlink(tmp, dir_fd=dir_fd)
+        raise
+    os.close(fd)
+    os.rename(tmp, name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+
+
+MAX_LIBRARY = 64 << 20   # the largest compiled library a worker may hand the service (review #1514 r2): more is a compile error
+
+
+class BadMacros(ValueError):
+    """The request is named by its own key but a macro name is not an identifier: safe to answer with <key>.err."""
+
+
+def read_request_bytes(req_fd, name):
+    """The bytes of one request in the guest-writable req/ folder: a regular file (no link, FIFO or device) of at most
+    MAX_REQUEST bytes, read once through one descriptor."""
+    if not REQUEST_NAME.fullmatch(name):
+        raise ValueError('not a request name')
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=req_fd)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_REQUEST:
+            raise ValueError('not a regular file of at most %d bytes' % MAX_REQUEST)
+        chunks, left = [], MAX_REQUEST + 1
+        while left > 0:
+            b = os.read(fd, min(left, 1 << 20))
+            if not b:
+                break
+            chunks.append(b); left -= len(b)
+    finally:
+        os.close(fd)
+    data = b''.join(chunks)
+    if len(data) > MAX_REQUEST:
+        raise ValueError('request larger than %d bytes' % MAX_REQUEST)
+    return data
+
+
+def parse_request(name, data):
+    """Untrusted request bytes -> (key, source, macros): {"source": str, "macros": {identifier: str}} whose key is the file's
+    name. Raises ValueError (BadMacros when only a macro name is wrong) for anything else; RecursionError and MemoryError are
+    the caller's to catch. Strict UTF-8 (what the layer writes), then json.loads: both linear in the input. The service runs it
+    only in the compile worker, under its limits (_worker, review #1514 r2)."""
+    m = REQUEST_NAME.fullmatch(name)
+    if not m:
+        raise ValueError('not a request name')
+    r = json.loads(data.decode('utf-8'))
+    if not isinstance(r, dict) or not isinstance(r.get('source'), str):
+        raise ValueError('expected JSON object with string "source"')
+    macros = r.get('macros') or {}
+    if not isinstance(macros, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in macros.items()):
+        raise ValueError('"macros" must map identifiers to strings')
+    if request_key(r['source'], macros) != m.group(1):
+        raise ValueError('the request name is not the key of its source and macros')
+    if not all(MACRO_NAME.fullmatch(k) for k in macros):
+        raise BadMacros('"macros" must map identifiers to strings')
+    return m.group(1), r['source'], macros
+
+
+def read_request(req_fd, name):
+    """One request from the guest-writable req/ folder, as untrusted input. -> (key, source, macros)"""
+    return parse_request(name, read_request_bytes(req_fd, name))
+
+
+# ---------------------------------------------------------------- the service's compile worker (review #1514 F2)
+_LL_READ = (1 << 2) | (1 << 3)                       # LANDLOCK_ACCESS_FS_READ_FILE | READ_DIR
+_LL_WRITE = (1 << 1) | sum(1 << b for b in range(4, 13))   # WRITE_FILE, REMOVE_*, MAKE_* (ABI 1)
+
+
+def _landlock(reads, writes):
+    """Put this process (and everything it runs) in a Landlock domain that may read only under `reads` and write only under
+    `writes` (plus /dev/null). Linux asm-generic syscall numbers (the same on aarch64 and x86_64). Raises OSError."""
+    import ctypes
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+
+    def call(n, *args):
+        rc = libc.syscall(ctypes.c_long(n), *args)
+        if rc < 0:
+            e = ctypes.get_errno(); raise OSError(e, 'Landlock: ' + os.strerror(e))
+        return rc
+    abi = call(444, None, ctypes.c_size_t(0), ctypes.c_uint(1))
+    write = _LL_WRITE | ((1 << 13) if abi >= 2 else 0) | ((1 << 14) if abi >= 3 else 0)
+    handled = _LL_READ | write
+    # ABI 4: TCP bind and connect handled with no rule, so a compile has no network. ABI 6: scoped, so it can signal no process
+    # and reach no abstract unix socket outside its own domain (review #1514 r2; source_guard.py scopes the guest the same way).
+    fields = [handled] + ([(1 << 0) | (1 << 1)] if abi >= 4 else []) + ([(1 << 0) | (1 << 1)] if abi >= 6 else [])
+    attr = ctypes.create_string_buffer(struct.pack('=' + 'Q' * len(fields), *fields))
+    rules = call(444, ctypes.byref(attr), ctypes.c_size_t(8 * len(fields)), ctypes.c_uint(0))
+    try:
+        grants = [(p, _LL_READ) for p in reads] + [(p, _LL_READ | write) for p in writes] + [('/dev/null', (1 << 1) | (1 << 2))]
+        for path, rights in grants:
+            try:
+                fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+            except FileNotFoundError:
+                continue
+            try:
+                if not stat.S_ISDIR(os.fstat(fd).st_mode):
+                    rights &= (1 << 1) | (1 << 2) | ((1 << 14) if abi >= 3 else 0)   # file rules take file rights only
+                call(445, ctypes.c_int(rules), ctypes.c_uint(1), ctypes.byref(ctypes.create_string_buffer(struct.pack('=Qi', rights, fd))), ctypes.c_uint(0))
+            finally:
+                os.close(fd)
+        if libc.prctl(38, 1, 0, 0, 0):   # PR_SET_NO_NEW_PRIVS
+            e = ctypes.get_errno(); raise OSError(e, 'no_new_privs: ' + os.strerror(e))
+        call(446, ctypes.c_int(rules), ctypes.c_uint(0))
+    finally:
+        os.close(rules)
+    return abi
+
+
+def sandbox_roots(scratch):
+    """What a compile may read: the toolchain (system /usr, each tool's own install prefix, the dynamic loader cache), this
+    folder (stub headers, prelude, make-metallib.py), the kit plugin's folder and the request scratch. Nothing in /dev
+    (except /dev/null), /proc, the state, the guest's folders or the user's home. It may write only the scratch."""
+    reads = {'/usr', '/etc/ld.so.cache', HERE, os.path.dirname(os.path.abspath(PLUGIN))}
+    for tool in (CLANG, LLVM_LINK, OPT, LLVM_AS, 'llvm-nm-19', sys.executable):
+        found = shutil.which(tool)
+        if found:
+            reads.add(os.path.dirname(os.path.dirname(os.path.realpath(found))))
+    return sorted(reads), [scratch]
+
+
+def _worker(name, data, scratch, out_fd):
+    """In the forked worker: limits, Landlock, then the request is parsed (parse_request) and compiled, and one JSON header
+    line plus its payload goes to out_fd. Head status: ok (payload: the library), error (payload: the .metal and .macros.json
+    texts, sizes in the head, empty when larger than MAX_REQUEST together), badmacros, badreq (the request is refused),
+    transient (says nothing about the source)."""
+    global LIMITED, INCLUDE_ROOTS
+    payload = b''
+    try:
+        os.setpgid(0, 0)
+        resource.setrlimit(resource.RLIMIT_AS, (STEP_MEMORY, STEP_MEMORY))
+        resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+        resource.setrlimit(resource.RLIMIT_CPU, (REQUEST_TIMEOUT + 10, REQUEST_TIMEOUT + 10))
+        reads, writes = sandbox_roots(scratch)
+        _landlock(reads, writes)
+        LIMITED, INCLUDE_ROOTS = True, (STUBS, os.path.dirname(os.path.abspath(PRELUDE)))
+        try:
+            key, source, macros = parse_request(name, data)
+        except BadMacros as ex:
+            head = {'status': 'badmacros', 'message': str(ex)}
+        except Exception as ex:   # untrusted input: RecursionError, UnicodeDecodeError, JSON errors, a key that is not its name
+            head = {'status': 'badreq', 'message': '%s: %s' % (type(ex).__name__, str(ex)[:200])}
+        else:
+            try:
+                lib, t, ents = compile_msl(source, macros)
+                if len(lib) > MAX_LIBRARY:
+                    raise CompileError('the compiled library is larger than %d bytes' % MAX_LIBRARY)
+                payload = lib
+                head = {'status': 'ok', 'key': key, 'bytes': len(lib),
+                        't': {k: round(v * 1000) if isinstance(v, float) else v for k, v in t.items()}, 'entries': ents}
+            except CompileError as ex:
+                metal, mj = source.encode('utf-8', 'surrogatepass'), json.dumps(macros, sort_keys=True).encode()
+                payload = metal + mj if len(metal) + len(mj) <= MAX_REQUEST else b''
+                head = {'status': 'error', 'key': key, 'message': str(ex)[:65536],
+                        'sizes': [len(metal), len(mj)] if payload else [0, 0], 'source_bytes': len(source)}
+    except BaseException as ex:   # Transient, OSError, MemoryError, ...: says nothing about the source
+        payload, head = b'', {'status': 'transient', 'message': '%s: %s' % (type(ex).__name__, str(ex)[:4000])}
+    try:
+        view = memoryview(json.dumps(head).encode() + b'\n' + payload)
+        while view:
+            view = view[os.write(out_fd, view):]
+    finally:
+        os._exit(0)
+
+
+MAX_WORKER_OUTPUT = MAX_LIBRARY + MAX_REQUEST + (1 << 20)   # a payload and its head; more: the worker is killed (transient)
+
+
+def _compile_isolated(name, data, scratch, close=()):
+    """Parse and compile one untrusted request (NAME, its bytes DATA) in a forked worker: its own process group, RLIMIT_AS, a
+    Landlock domain that reads only the toolchain and writes only the scratch (no network, no signal or abstract socket
+    outside it), STEP_TIMEOUT per step and REQUEST_TIMEOUT in all (then the group is killed). The service reads at most
+    MAX_WORKER_OUTPUT from it. -> (status, payload, head): ('ok', lib bytes, head) | ('error', message, head; head['metal'] and
+    head['macros_json'] when sent) | ('badmacros' | 'badreq' | 'transient', message, head)"""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        os.close(r)
+        for fd in close:   # the service's cache, req/ and log descriptors stay with the service
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        _worker(name, data, scratch, w)
+    os.close(w)
+    chunks, got, deadline, timed_out, too_big = [], 0, time.monotonic() + REQUEST_TIMEOUT, False, False
+    try:
+        try:
+            os.setpgid(pid, pid)   # also done in the worker; whichever runs first
         except OSError:
             pass
-    log.write(f'{time.strftime("%FT%T")} BADREQ {key[:16]} {str(reason)[:200]!r} removed={quarantined}\n')
-    return quarantined
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                timed_out = True
+                break
+            ready, _, _ = select.select([r], [], [], left)
+            if ready:
+                b = os.read(r, min(1 << 20, MAX_WORKER_OUTPUT + 1 - got))
+                if not b:
+                    break
+                chunks.append(b)
+                got += len(b)
+                if got > MAX_WORKER_OUTPUT:
+                    too_big = True
+                    break
+    finally:
+        os.close(r)
+        try:
+            os.killpg(pid, signal.SIGKILL)   # the worker and any step it left behind
+        except OSError:
+            pass
+        _, status = os.waitpid(pid, 0)
+    if timed_out:
+        return 'transient', 'request timed out after %d s' % REQUEST_TIMEOUT, {}
+    if too_big:
+        return 'transient', 'the compile worker sent more than %d bytes' % MAX_WORKER_OUTPUT, {}
+    out = b''.join(chunks)
+    head_line, nl, payload = out.partition(b'\n')
+    try:
+        head = json.loads(head_line) if nl else None
+    except ValueError:
+        head = None
+    if not isinstance(head, dict) or head.get('status') not in ('ok', 'error', 'badmacros', 'badreq', 'transient'):
+        return 'transient', 'the compile worker ended without a result (wait status %d)' % status, {}
+    if head['status'] in ('ok', 'error') and head.get('key') != name[:64]:
+        return 'transient', 'the compile worker answered for another key', {}
+    if head['status'] == 'ok':
+        if head.get('bytes') != len(payload) or len(payload) > MAX_LIBRARY:
+            return 'transient', 'the compile worker sent %d of %s bytes' % (len(payload), head.get('bytes')), {}
+        return 'ok', payload, head
+    if head['status'] == 'error':
+        sizes = head.get('sizes')
+        if not (isinstance(sizes, list) and len(sizes) == 2 and all(isinstance(n, int) and n >= 0 for n in sizes) and sum(sizes) == len(payload)):
+            return 'transient', 'the compile worker sent a malformed error', {}
+        if sizes[0] or sizes[1]:
+            head['metal'], head['macros_json'] = payload[:sizes[0]], payload[sizes[0]:]
+    return head['status'], str(head.get('message')), head
 
 
-def serve(cache):
-    """compile CACHE/req/<key>.json {source, macros} -> CACHE/<key>.metallib (or <key>.err); atomic renames"""
-    req = os.path.join(cache, 'req')
-    os.makedirs(req, exist_ok=True)
-    log = open(os.path.join(cache, 'serve.log'), 'a', buffering=1)
-    log.write(f'{time.strftime("%FT%T")} serve pid={os.getpid()}\n')
+def _log(log, text):
+    """One serve.log line; a failed log write (full disk) never stops the service."""
+    try:
+        log.write(f'{time.strftime("%FT%T")} {text}\n')
+    except Exception:
+        pass
+
+
+def _results(cache_fd, log, key, files):
+    """Write each (name, data) through the pinned cache descriptor; the first failure is logged and the rest skipped (the
+    layer then waits and fails, and a later request retries), never fatal."""
+    for name, data in files:
+        try:
+            _write_at(cache_fd, name, data)
+        except Exception as ex:
+            _log(log, f'WRITEFAIL {key[:16]} {name[64:]} {str(ex)[:200]!r}')
+            return False
+    return True
+
+
+def _claim(req_fd, name):
+    """Remove a request from req/ before it is parsed or compiled, so a request that crashes or hangs a compile is never
+    replayed by a later service (review #1514 F1). False: it could not be removed (a directory). None: it was already gone
+    (another service on the same cache claimed it first; that one compiles it)."""
+    try:
+        os.unlink(name, dir_fd=req_fd)
+        return True
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return False
+
+
+def serve_one(cache_fd, req_fd, log, f, scratch):
+    """One request file. Never raises for anything the request does. -> True if it was claimed (removed from req/)."""
+    t0 = time.time()
+    try:
+        data = read_request_bytes(req_fd, f)
+    except Exception as ex:
+        claimed = _claim(req_fd, f)
+        _log(log, f'BADREQ {f[:16]} {str(ex)[:200]!r}')
+        return claimed is not False
+    claimed = _claim(req_fd, f)
+    if claimed is None:
+        _log(log, f'TAKEN {f[:16]} another service claimed it first')
+        return True
+    if not claimed:
+        _log(log, f'BADREQ {f[:16]} could not be removed')
+        return False
+    key = f[:64]
+    try:
+        status, payload, head = _compile_isolated(f, data, scratch, close=(cache_fd, req_fd, log.fileno()))
+    except Exception as ex:   # fork/pipe failure: the host is short of something, not the source's fault
+        status, payload, head = 'transient', '%s: %s' % (type(ex).__name__, ex), {}
+    ms = round((time.time() - t0) * 1000)
+    if status == 'ok':
+        if _results(cache_fd, log, key, [(key + '.metallib', payload)]):
+            _log(log, f'ok {key[:16]} {len(data)}B {len(payload)}B {json.dumps(head.get("t", {}))} {head.get("entries")}')
+    elif status == 'error':   # a compile error is a property of the source: cached, with what replays it offline
+        # lab 3 v115: and its macros, so `flmslc.py compile KEY.metal OUT -D ...` replays the failure offline
+        files = [(key + '.metal', head['metal']), (key + '.macros.json', head['macros_json'])] if 'metal' in head else []
+        if _results(cache_fd, log, key, files + [(key + '.err', payload)]):
+            _log(log, f'FAIL {key[:16]} {ms}ms {payload[:300]!r}')
+    elif status == 'badmacros':   # named by its own key: a fast failure for the layer, no poisoning of another key
+        _results(cache_fd, log, key, [(key + '.err', payload)])
+        _log(log, f'BADREQ {f[:16]} {payload[:200]!r}')
+    elif status == 'badreq':   # untrusted input: dropped, and no result is written for it
+        _log(log, f'BADREQ {f[:16]} {payload[:200]!r}')
+    else:   # killed, timed out, out of memory, disk full: no .err, so the next request for this source compiles again
+        _log(log, f'TRANSIENT {key[:16]} {ms}ms {payload[:300]!r}')
+    return True
+
+
+def serve(cache, plugin):
+    """compile CACHE/req/<key>.json {source, macros} -> CACHE/<key>.metallib (or <key>.err). CACHE is host-owned; only req/
+    is guest-writable (flmsl_service.py), so every request is untrusted: it is read once (read_request_bytes), removed from
+    req/ before it is parsed, then parsed (parse_request) and compiled in a limited, sandboxed worker (_compile_isolated).
+    Every write goes through a pinned descriptor of CACHE with O_NOFOLLOW (_write_at). Compiler scratch lives in CACHE/tmp.
+    Nothing a request does stops the service."""
+    global PLUGIN
+    PLUGIN = plugin
+    cache_fd = _private_dir(cache)
+    req_fd = _private_dir('req', cache_fd, create=True)
+    tmp_fd = _private_dir('tmp', cache_fd, create=True)
+    os.close(tmp_fd)
+    scratch = os.path.join(cache, 'tmp')
+    tempfile.tempdir = os.environ['TMPDIR'] = scratch
+    log_fd = os.open('serve.log', os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644, dir_fd=cache_fd)
+    log = os.fdopen(log_fd, 'a', buffering=1)
+    _log(log, f'serve pid={os.getpid()}')
     wm = _load_watch_module()
-    watch = wm.PathWatch([(req, wm.IN_CREATE | wm.IN_MOVED_TO)]) if wm is not None else None
+    watch = wm.PathWatch([(os.path.join(cache, 'req'), wm.IN_CREATE | wm.IN_MOVED_TO)]) if wm is not None else None
+    stuck = {}   # name -> inode of a request that could not be removed: skipped until it changes
     try:
         while True:
             if watch is not None:
                 watch.drain()
             try:
-                jobs = sorted(f for f in os.listdir(req) if f.endswith('.json'))
+                jobs = sorted(f for f in os.listdir(req_fd) if REQUEST_NAME.fullmatch(f))
             except OSError:
                 jobs = []
             processed = 0
             for f in jobs:
-                key = f[:-5]
-                p = os.path.join(req, f)
                 try:
-                    with open(p) as rf:
-                        r = json.load(rf)
-                    if not isinstance(r, dict) or not isinstance(r.get('source'), str):
-                        raise ValueError('expected JSON object with string "source"')
-                except Exception as ex:
-                    if _quarantine_malformed(cache, p, key, ex, log):
-                        processed += 1
-                    continue
-                t0 = time.time()
-                try:
-                    keep = os.path.join(cache, 'work', key) if os.environ.get('FLMSL_KEEP') else None
-                    if keep:
-                        os.makedirs(keep, exist_ok=True); json.dump(r, open(os.path.join(keep, 'request.json'), 'w'))
-                    lib, t, ents = compile_msl(r['source'], r.get('macros'), keep=keep)
-                    tmp = os.path.join(cache, f'.{key}.tmp')
-                    open(tmp, 'wb').write(lib); os.rename(tmp, os.path.join(cache, key + '.metallib'))
-                    log.write(f'{time.strftime("%FT%T")} ok {key[:16]} {len(r["source"])}B {len(lib)}B {json.dumps({k: round(v * 1000) if isinstance(v, float) else v for k, v in t.items()})} {ents}\n')
-                except Exception as ex:
-                    tmp = os.path.join(cache, f'.{key}.tmp')
-                    open(tmp, 'w').write(str(ex)); os.rename(tmp, os.path.join(cache, key + '.err'))
-                    open(os.path.join(cache, key + '.metal'), 'w').write(r['source'])
-                    # lab 3 v115: and its macros, so `flmslc.py compile KEY.metal OUT -D ...` replays the failure offline
-                    json.dump(r.get('macros') or {}, open(os.path.join(cache, key + '.macros.json'), 'w'), sort_keys=True)
-                    log.write(f'{time.strftime("%FT%T")} FAIL {key[:16]} {round((time.time() - t0) * 1000)}ms {str(ex)[:300]!r}\n')
-                try:
-                    os.unlink(p)
-                    processed += 1
+                    ino = os.stat(f, dir_fd=req_fd, follow_symlinks=False).st_ino
                 except OSError:
-                    pass
+                    continue
+                if stuck.get(f) == ino:
+                    continue
+                try:
+                    claimed = serve_one(cache_fd, req_fd, log, f, scratch)
+                except Exception as ex:   # a bug of ours: logged, the request skipped, the service goes on
+                    _log(log, f'ERROR {f[:16]} {type(ex).__name__}: {str(ex)[:200]!r}')
+                    claimed = _claim(req_fd, f) is not False
+                if claimed:
+                    processed += 1
+                else:
+                    stuck[f] = ino
             if processed > 0:
                 continue
             if watch is not None:
@@ -1689,6 +2104,9 @@ def serve(cache):
     finally:
         if watch is not None:
             watch.close()
+        log.close()
+        os.close(req_fd)
+        os.close(cache_fd)
 
 
 def main(a):
@@ -1706,8 +2124,8 @@ def main(a):
         lib, t, ents = compile_msl(src, macros, keep)
         open(a[2], 'wb').write(lib)
         print(json.dumps(dict(bytes=len(lib), ms={k: round(v * 1000) if isinstance(v, float) else v for k, v in t.items()}, entries=ents)))
-    elif a[:1] == ['serve']:
-        serve(a[1])
+    elif a[:1] == ['serve'] and len(a) == 4 and a[2] == '--plugin':
+        serve(a[1], a[3])   # flmsl_service.start: the kit's verified plugin, never FLMSL_PLUGIN
     else:
         sys.exit(__doc__)
 

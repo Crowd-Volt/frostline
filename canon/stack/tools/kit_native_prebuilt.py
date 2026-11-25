@@ -12,6 +12,11 @@ the results in the kit:
 
   KIT/prebuilt-dnssd/<kit_key>/   bin/mdnsd, build.json, template.json, step logs     (dnssd_reuse.py --kit-store)
   KIT/prebuilt-native/lzfse-<commit12>-<machine>/liblzfse-decode.so + meta.json        (frostline_stream.lzfse_library)
+  KIT/prebuilt-native/flmsl-plugin-<src12>-<machine>/flmsl-plugin.so + meta.json     (flmsl_service.kit_plugin)
+
+The MSL compiler's LLVM pass plugin is built here too, against the kit host's pinned LLVM 19 (install.sh LLVM_PIN): flmslc runs
+outside the guest's Landlock domain, so it loads the plugin only from the root-owned kit, checked against meta.json's digest,
+never from a directory the guest can write (it used to be built into the guest-writable MSL cache).
 
 DNS-SD paths are C-string constants. The template is built at fixed-length *slot* paths, the longest prefix whose socket path
 still fits sun_path (107 bytes): a launch writes its own shorter prefix into the slot padded with '/' (dnssd_reuse.relocate),
@@ -168,6 +173,36 @@ def build_lzfse(home, archive):
     return {'step': 'lzfse-decoder', 'sha256': meta['sha256'], 'path': str(dest.relative_to(home))}
 
 
+def build_flmsl_plugin(home: Path, twice: bool) -> dict:
+    src = home / 'frostline/runtime/indium-metal/msl/flmsl-plugin.cpp'
+    src_sha = sha(src)
+    dest = home / 'prebuilt-native' / f'flmsl-plugin-{src_sha[:12]}-{os.uname().machine}'
+    flags = subprocess.run(['llvm-config-19', '--cxxflags'], capture_output=True, text=True, check=True, timeout=30).stdout.split()
+    cxx = toolchain('clang++-19')
+    digests = []
+    for _ in range(2 if twice else 1):
+        tmp = Path(tempfile.mkdtemp(prefix='kitflmsl-'))
+        try:
+            shutil.copy2(src, tmp / 'flmsl-plugin.cpp')
+            # relative names (cwd = tmp), so no temp path lands in the library (reproducible kit)
+            subprocess.run([cxx['path'], '-shared', '-fPIC', '-O2', *flags, 'flmsl-plugin.cpp', '-o', 'flmsl-plugin.so'], check=True,
+                           capture_output=True, text=True, timeout=900, cwd=tmp, env=dict(os.environ, SOURCE_DATE_EPOCH=SOURCE_DATE_EPOCH, LC_ALL='C'))
+            digests.append(sha(tmp / 'flmsl-plugin.so'))
+            if dest.exists():
+                shutil.rmtree(dest)
+            dest.mkdir(parents=True)
+            shutil.copy2(tmp / 'flmsl-plugin.so', dest / 'flmsl-plugin.so')
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    assert len(set(digests)) == 1, 'two flmsl plugin kit builds differ'
+    llvm = subprocess.run(['llvm-config-19', '--version'], capture_output=True, text=True, check=True, timeout=30).stdout.strip()
+    meta = {'step': 'flmsl-plugin', 'source_sha256': src_sha, 'sha256': digests[0], 'llvm': llvm, 'cxx': cxx,
+            'argv': ['clang++-19', '-shared', '-fPIC', '-O2', '$(llvm-config-19 --cxxflags)', 'flmsl-plugin.cpp', '-o', 'flmsl-plugin.so'],
+            'glibc_min': glibc_min(dest / 'flmsl-plugin.so'), 'reproducible_twice': True if twice else None}
+    (dest / 'meta.json').write_text(json.dumps(meta, indent=2) + '\n')
+    return {'step': 'flmsl-plugin', 'sha256': meta['sha256'], 'llvm': llvm, 'path': str(dest.relative_to(home))}
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--home', type=Path, required=True, help='the kit tree (FROSTLINE_HOME layout)')
@@ -190,6 +225,7 @@ def main():
                 la = args.lzfse_archive or fetch(FS.LZFSE_SRC['url'], FS.LZFSE_SRC['sha256'], FS.LZFSE_SRC['bytes'], work / 'lzfse.tgz')
                 assert sha(la) == FS.LZFSE_SRC['sha256']
                 rows.append(build_lzfse(home, la))
+            rows.append(build_flmsl_plugin(home, args.twice))
         finally:
             shutil.rmtree(work, ignore_errors=True)
     print(json.dumps({'kit_native': rows}, indent=1))

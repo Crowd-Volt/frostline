@@ -142,7 +142,8 @@ def cmd_inventory(a):
             dns[:] = [d for d in dns if d not in PRUNE and not d.startswith('.revoked-')]
             # run-time shaders: the layer's flmsl caches (compiled libraries; sources only beside errors) and the
             # pass log's source dumps (<log>.src-<hash>.metal)
-            if base.startswith('flmsl-'):
+            # (#1514: the cache is $FROSTLINE_STATE/flmsl/<receipt>; tmp/flmsl-* are the old, guest-writable caches)
+            if base.startswith('flmsl-') or (os.path.basename(os.path.dirname(dp)) == 'flmsl' and re.fullmatch(r'[0-9a-f]{12}', base)):
                 for fn in fns:
                     p = os.path.join(dp, fn)
                     kind = 'metallib' if fn.endswith('.metallib') else 'msl' if fn.endswith('.metal') else None

@@ -784,9 +784,10 @@ def main():
     if not overlay_requested and ('indiummetal' in tokens or ut_indium) and 'noshadercache' not in tokens:   # C180: the target's caches too
         flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_CACHE=%s' % (FL_TMP / 'flindium-cache')]
     # lab 3 v46 L3-0268 (opt-in, with indiummetal; installed kits): MSL source compilation for -[MTLDevice
-    # newLibraryWithSource:]. The launch worker runs `flmslc.py serve` on $FROSTLINE_STATE/tmp/flmsl-<receipt> for the
-    # session (the app can only write under the state's tmp/) and the app child gets that directory. Without the host
-    # tools (clang-19, llvm-19, llvm-19-dev) the layer refuses the call as before and the launch says why.
+    # newLibraryWithSource:]. The launch worker runs `flmslc.py serve` on $FROSTLINE_STATE/flmsl/<receipt> for the session:
+    # host space outside every guest write root, made here (ensure_cache), with the kit's verified plugin. run.py --msl-cache
+    # grants the device its req/ folder only and gives the app child the directory. Without the host tools (clang-19, llvm-19)
+    # or the kit plugin the layer refuses the call as before and the launch says why.
     global FLMSL
     flmsl = None
     if not overlay_requested and ('indiummetal' in tokens or ut_indium) and INSTALLED:
@@ -794,10 +795,11 @@ def main():
         try:
             sys.path.insert(0, str(msl))
             import flmsl_service as FS
-            chk = FS.check(msl)
+            chk = FS.check(msl, FL_HOME)
             if chk.get('usable'):
-                flmsl = {'msl_dir': str(msl), 'state': str(FL_STATE), 'cache': str(FS.cache_dir(FL_STATE, msl)), 'receipt': chk['receipt']}
-                flags += ['--child-env=FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_MSL_CACHE=%s' % flmsl['cache']]   # canon4.21: run.py takes FROSTLINE_CHILD_ENV_<NAME> and sets <NAME> in the app child
+                cache = FS.ensure_cache(FL_STATE, FS.cache_dir(FL_STATE, msl))
+                flmsl = {'msl_dir': str(msl), 'state': str(FL_STATE), 'home': str(FL_HOME), 'cache': str(cache), 'receipt': chk['receipt']}
+                flags += ['--msl-cache', str(cache)]
             else:
                 print('frostline: indiummetal: MSL source compilation off (%s)' % (chk.get('hint') or chk.get('detail')), file=sys.stderr)
         except Exception as e:   # never fails the launch: the layer then refuses newLibraryWithSource: as in v43
@@ -2147,7 +2149,7 @@ try:
                 try:
                     sys.path.insert(0, plan['flmsl']['msl_dir'])
                     import flmsl_service as FS
-                    svc, _ = FS.start(plan['flmsl']['msl_dir'], plan['flmsl']['state'], log=str(RUN / 'flmsl.log'))
+                    svc, _ = FS.start(plan['flmsl']['msl_dir'], plan['flmsl']['state'], plan['flmsl']['home'], log=str(RUN / 'flmsl.log'))
                 except Exception as e:
                     (RUN / 'flmsl.log').write_text('flmsl service not started: %r\n' % (e,))
             try:
