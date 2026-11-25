@@ -354,6 +354,21 @@ def _record(
             "frostline record: {}".format(fit["warning"]), file=sys.stderr, flush=True
         )
     host.slowmo_check(a, s)  # lab 4 L4-0197
+    for path, copies in disk_use.items():
+        try:
+            free = REC._free_mb(path, strict=True)
+        except OSError as e:
+            raise host.Fail(
+                "permission", f"cannot check recording space under {path}: {e}"
+            ) from e
+        needed = copies * a.max_mb + REC.DISK_RESERVE_MB
+        if free < needed:
+            budget = "--max-mb" if copies == 1 else f"{copies} × --max-mb"
+            raise host.Fail(
+                "disk",
+                f"less than {budget} + 2 GB free under {path} ({free / 1e3:.1f} GB free, {needed / 1e3:.1f} GB needed)",
+                next="frostline gc --dry-run, or a smaller --max-mb, or another directory",
+            )
     host._stage_umask(out)
     if (
         a.video and not a.raw and not a.stop and not REC.ffmpeg()
@@ -375,21 +390,6 @@ def _record(
             path=str(out),
             next="frostline record /tmp/take ...   (a directory you and Frostline can both write)",
         ) from None
-    for path, copies in disk_use.items():
-        try:
-            free = REC._free_mb(path, strict=True)
-        except OSError as e:
-            raise host.Fail(
-                "permission", f"cannot check recording space under {path}: {e}"
-            ) from e
-        needed = copies * a.max_mb + REC.DISK_RESERVE_MB
-        if free < needed:
-            budget = "--max-mb" if copies == 1 else f"{copies} × --max-mb"
-            raise host.Fail(
-                "disk",
-                f"less than {budget} + 2 GB free under {path} ({free / 1e3:.1f} GB free, {needed / 1e3:.1f} GB needed)",
-                next="frostline gc --dry-run, or a smaller --max-mb, or another directory",
-            )
     if any(
         os.path.lexists(out / x)
         for x in (

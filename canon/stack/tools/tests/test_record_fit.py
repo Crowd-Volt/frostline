@@ -98,21 +98,22 @@ class Fit(unittest.TestCase):
         self.assertGreater(budget, 420)
         self.assertLessEqual(budget, 3500 - 2048)
 
-    def test_native_raw_preflight_accounts_for_both_copies_on_the_same_filesystem(self) -> None:
+    def test_native_raw_preflight_checks_peak_space_before_creating_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             scratch = root / 'state' / 'tmp'
             scratch.mkdir(parents=True)
-            out = root / 'take'
             session = {'id': 'take-session', 'frames': str(frames_dir(1))}
             real_stat = Path.stat
 
             class WorkerStarted(Exception):
                 pass
 
-            for same_disk in (True, False):
+            for layout, scratch_free in (('shared', 160_000), ('split', 130_000), ('small-scratch', 80_000)):
+                same_disk = layout == 'shared'
                 for automatic in (True, False):
-                    with self.subTest(same_disk=same_disk, automatic=automatic):
+                    with self.subTest(layout=layout, automatic=automatic):
+                        out = root / f'{layout}-{automatic}' / 'take'
                         argv = ['record', str(out), '--native', '--raw', '--scale', '1', '--fps', '30',
                                 '--seconds', str(REC.MAX_SECONDS), '--background']
                         if not automatic:
@@ -126,24 +127,32 @@ class Fit(unittest.TestCase):
                                 return SimpleNamespace(st_mode=result.st_mode, st_dev=result.st_dev + 1)
                             return result
 
+                        def statvfs(path: str, scratch_mb: int = scratch_free) -> SimpleNamespace:
+                            free = scratch_mb if Path(path) == scratch else 160_000
+                            return SimpleNamespace(f_bavail=free, f_frsize=1_000_000)
+
                         with (mock.patch.object(Path, 'stat', stat),
                               mock.patch.object(F, 'R', scratch.parent),
                               mock.patch.object(F, 'require_read', return_value=session),
-                              mock.patch.object(F.os, 'statvfs', return_value=SimpleNamespace(f_bavail=160_000, f_frsize=1_000_000)),
+                              mock.patch.object(F.os, 'statvfs', side_effect=statvfs),
                               mock.patch.object(F.subprocess, 'Popen', side_effect=WorkerStarted) as spawn):
-                            if same_disk:
-                                with self.assertRaises(F.Fail) as refused:
-                                    F.cmd_record(a, session=session)
-                                spawn.assert_not_called()
-                                if automatic:
-                                    self.assertLessEqual(a.max_mb * 2 + REC.DISK_RESERVE_MB, 160_000)
-                                    self.assertIn('native take is estimated to exceed', refused.exception.message)
-                                else:
-                                    self.assertIn('2 × --max-mb + 2 GB', refused.exception.message)
-                            else:
+                            if layout == 'split':
                                 with self.assertRaises(WorkerStarted):
                                     F.cmd_record(a, session=session)
                                 self.assertGreater(a.max_mb, 100_000)
+                            else:
+                                with self.assertRaises(F.Fail) as refused:
+                                    F.cmd_record(a, session=session)
+                                spawn.assert_not_called()
+                                self.assertFalse(out.parent.exists())
+                                if automatic:
+                                    copies = 2 if same_disk else 1
+                                    self.assertLessEqual(a.max_mb * copies + REC.DISK_RESERVE_MB, scratch_free)
+                                    self.assertIn('native take is estimated to exceed', refused.exception.message)
+                                elif same_disk:
+                                    self.assertIn('2 × --max-mb + 2 GB', refused.exception.message)
+                                else:
+                                    self.assertIn(str(scratch), refused.exception.message)
 
     def test_member_stage_budgets_the_copy_even_with_separate_service_scratch(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
