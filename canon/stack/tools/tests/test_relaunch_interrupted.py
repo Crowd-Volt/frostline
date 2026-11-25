@@ -1,0 +1,333 @@
+"""W2-observe soak (lab 6) and REVIEW-1586: a relaunch stopped at any point must leave a true record, never `relaunching` with
+nobody working on it, and never a pending request for the runner to carry out later. The real `relaunch` runs in a child
+process (parsed by the real parser, armed as main() arms it, run through the registry handler) against a fixture
+session; the test plays the runner: it takes the request, archives frames/ and starts a new app on cue."""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from collections.abc import Callable
+from pathlib import Path
+
+TOOLS = Path(__file__).resolve().parents[1]
+
+CHILD = r"""
+import json, os, sys, time
+from pathlib import Path
+d = Path(sys.argv[1])
+sys.path.insert(0, sys.argv[2])
+argv = json.loads(sys.argv[3])
+os.environ['FROSTLINE_HOME'] = str(Path(sys.argv[2]).parents[1])
+os.environ['FROSTLINE_STATE'] = str(d / 'state')
+sys.argv = ['frostline']
+sys.dont_write_bytecode = True
+import frostline_core as F
+from frostline_commands import lifecycle
+from frostline_commands.host import Host
+
+ctl, frames = d / 'control', d / 'app' / 'frames'
+ctl.mkdir(parents=True, exist_ok=True)
+frames.mkdir(parents=True, exist_ok=True)
+
+
+def number(name, default):
+    try:
+        return int((d / name).read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def control_write(cfd, name, body):
+    tmp = ctl / ('.' + name + '.tmp')
+    tmp.write_text(json.dumps(body))
+    os.rename(tmp, ctl / name)
+
+
+class Watch:   # the new generation never reaches home: the test stops the relaunch while it waits
+    def __init__(self, *a, **k):
+        self.first_ui, self.deferred_candidate, self.by = None, None, None
+
+    def _find(self):
+        pass
+
+    def ready(self):
+        return None
+
+    def poll(self):
+        pass
+
+    def poll_first(self):
+        return False
+
+    def interval(self):
+        return 0.05
+
+
+F.SESSION, F.STATE = d / 'session.json', d
+F.supervisor_alive = lambda s: not (d / 'supervisor-gone').exists()
+F.live_session = lambda need_ready=True: json.loads(F.SESSION.read_text())
+F.frames = lambda s: frames
+F.counter_path = lambda s, name: d / ('counter-' + name)
+F._generation = lambda fr: number('gen', 1)
+F.app_pid = lambda s: number('app-pid', 4242)
+F.expire_rows = lambda s: None
+F.frame_bytes = lambda s, **k: None
+F.context_id = lambda fr: None
+F._relaunch_stage = lambda s, a, **k: None
+F.ReadyWatch = F.HomeWatch = Watch
+F.control_dir = lambda app_run: (os.open(str(ctl), os.O_RDONLY), ctl)
+F.control_write = control_write
+ns = F.parser().parse_args(['relaunch', *argv])
+disarm = F.G.arm(ns.cmd, F.G.limit_s(ns, 1), True, ())   # as main() arms the caller's limit
+try:
+    lifecycle.RELAUNCH.handler(lifecycle.RELAUNCH.bind(ns), Host(vars(F), entry_file=F.CLI_FILE))
+except F.Fail as e:
+    print(json.dumps({'error': e.kind, 'message': e.message, 'next': e.extra.get('next')}), flush=True)
+    sys.exit(3)
+finally:
+    disarm()
+"""
+
+
+class RelaunchInterrupted(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.d = Path(self.tmp.name)
+        (self.d / "run").mkdir()
+        session = {
+            "id": "s1",
+            "state": "ready",
+            "app_run": str(self.d / "app"),
+            "run": str(self.d / "run"),
+            "supervisor_pid": os.getpid(),
+            "t_up": time.time() - 100,
+            "frames": str(self.d / "app" / "frames"),
+            "generation": 1,
+        }
+        (self.d / "session.json").write_text(json.dumps(session))
+        for name in ("plan", "text", "context"):
+            (self.d / ("counter-" + name)).write_text("7")
+
+    def record(self) -> dict:
+        return json.loads((self.d / "session.json").read_text())
+
+    def start(self, *argv: str) -> subprocess.Popen[str]:
+        child = subprocess.Popen(
+            [
+                sys.executable,
+                "-B",
+                "-c",
+                CHILD,
+                str(self.d),
+                str(TOOLS),
+                json.dumps(list(argv)),
+            ],
+            env=dict(os.environ, TMPDIR=str(self.d)),
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        self.addCleanup(lambda: child.poll() is None and child.kill())
+        return child
+
+    def wait_for(
+        self, child: subprocess.Popen[str], ready: Callable[[], bool], what: str
+    ) -> None:
+        end = time.time() + 30
+        while time.time() < end and child.poll() is None:
+            if ready():
+                return
+            time.sleep(0.02)
+        self.fail(f"{what}: {child.communicate(timeout=5)}")
+
+    def request(self) -> Path | None:
+        reqs = sorted((self.d / "control").glob("frostline-relaunch-*.req"))
+        return reqs[0] if reqs else None
+
+    def take(self, child: subprocess.Popen[str]) -> None:
+        """the runner: take the request (a rename, as relaunch_take does) and archive frames/"""
+        self.wait_for(child, lambda: self.request() is not None, "no request written")
+        req = self.request()
+        assert req is not None
+        os.rename(req, req.with_suffix(".taken"))
+        (self.d / "app" / "frames.g1").mkdir()
+
+    def stop(self, child: subprocess.Popen[str], *signums: int) -> None:
+        for signum in signums:
+            child.send_signal(signum)
+        child.communicate(timeout=2)  # the core's SIGKILL comes 2 s after its SIGINT
+
+    def test_p2_a_pending_request_is_withdrawn_and_the_session_is_ready(self) -> None:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=signum):
+                self.setUp()
+                child = self.start()
+                self.wait_for(
+                    child, lambda: self.request() is not None, "no request written"
+                )
+                self.stop(child, signum)
+                self.assertEqual(self.record()["state"], "ready")
+                self.assertIsNone(
+                    self.request(),
+                    "the runner could still carry out the stopped relaunch",
+                )
+                self.assertTrue(list((self.d / "control").glob("*.withdrawn")))
+
+    def test_p4_a_taken_request_with_no_new_app_is_reported_abandoned(self) -> None:
+        child = self.start()
+        self.take(child)
+        self.wait_for(
+            child,
+            lambda: not (self.d / "counter-plan").exists(),
+            "never reached the spawn wait",
+        )
+        self.stop(child, signal.SIGINT)
+        rec = self.record()
+        self.assertEqual(rec["state"], "relaunching")
+        self.assertEqual(rec["relaunch_abandoned"]["t0"], rec["relaunch_t0"])
+        self.assertIn("frames_archived", rec["relaunch_abandoned"]["phase"])
+
+    def test_p5_a_taken_request_with_a_new_app_alive_is_ready_on_the_new_generation(
+        self,
+    ) -> None:
+        child = self.start()
+        self.take(child)
+        (self.d / "gen").write_text("2")
+        (self.d / "app-pid").write_text("5555")
+        self.wait_for(
+            child,
+            lambda: not (self.d / "counter-plan").exists(),
+            "never reached the spawn wait",
+        )
+        time.sleep(0.3)  # into the home wait
+        self.stop(child, signal.SIGINT)
+        rec = self.record()
+        self.assertEqual((rec["state"], rec["generation"]), ("ready", 2))
+        self.assertIsNone(rec.get("relaunch_abandoned"))
+        self.assertFalse(
+            any(
+                (self.d / ("counter-" + n)).exists()
+                for n in ("plan", "text", "context")
+            )
+        )
+
+    def test_p3_taken_with_a_new_app_before_the_command_saw_it_clears_the_stale_counters(
+        self,
+    ) -> None:
+        # the runner took the request and the new app is up, but the command is still in its first wait (no archive seen):
+        # the settle does what the command would have done after the archive
+        child = self.start()
+        self.wait_for(child, lambda: self.request() is not None, "no request written")
+        req = self.request()
+        assert req is not None
+        os.rename(req, req.with_suffix(".taken"))
+        (self.d / "gen").write_text("2")
+        (self.d / "app-pid").write_text("5555")
+        time.sleep(0.2)
+        self.stop(child, signal.SIGINT)
+        rec = self.record()
+        self.assertEqual((rec["state"], rec["generation"]), ("ready", 2))
+        self.assertFalse(
+            any(
+                (self.d / ("counter-" + n)).exists()
+                for n in ("plan", "text", "context")
+            )
+        )
+
+    def test_a_new_relaunch_clears_an_earlier_abandoned_mark(self) -> None:
+        # REVIEW-1586 S4: the mark of an abandoned relaunch never outlives the next relaunch's own mark
+        rec = self.record()
+        abandoned = {"t0": 1.0, "phase": {}, "at": 2.0}
+        earlier = dict(
+            rec, state="relaunching", relaunch_t0=1.0, relaunch_abandoned=abandoned
+        )
+        (self.d / "session.json").write_text(json.dumps(earlier))
+        child = self.start()
+        self.wait_for(child, lambda: self.request() is not None, "no request written")
+        self.assertIsNone(self.record().get("relaunch_abandoned"))
+        self.stop(child, signal.SIGINT)
+        self.assertEqual(self.record()["state"], "ready")
+        self.assertIsNone(self.record().get("relaunch_abandoned"))
+
+    def test_the_callers_deadline_ends_the_spawn_wait_cleanly(self) -> None:
+        started = time.time()
+        child = self.start("--deadline", "7")
+        self.take(child)
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 3, err)
+        self.assertLess(time.time() - started, 7.0)
+        reply = json.loads(out.splitlines()[-1])
+        self.assertIn("caller's time limit", reply["message"])
+        self.assertIn(
+            "still switching generations", reply["message"]
+        )  # REVIEW-1586 S5: never "restored" here
+        self.assertTrue(reply["next"].startswith("frostline relaunch"), reply)
+        rec = self.record()
+        self.assertEqual(rec["state"], "relaunching")
+        self.assertIn("relaunch_abandoned", rec)
+
+    def test_the_callers_deadline_ends_the_home_wait_cleanly(self) -> None:
+        started = time.time()
+        child = self.start("--deadline", "7")
+        self.take(child)
+        (self.d / "gen").write_text("2")
+        (self.d / "app-pid").write_text("5555")
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 3, err)
+        self.assertLess(time.time() - started, 7.0)
+        reply = json.loads(out.splitlines()[-1])
+        self.assertIn("caller's time limit", reply["message"])
+        self.assertIn("the session state was restored", reply["message"])
+        self.assertEqual(
+            (self.record()["state"], self.record()["generation"]), ("ready", 2)
+        )
+
+    def test_a_stopped_relaunch_with_its_supervisor_gone_marks_the_session_failed(
+        self,
+    ) -> None:
+        child = self.start()
+        self.wait_for(child, lambda: self.request() is not None, "no request written")
+        (self.d / "supervisor-gone").write_text("")
+        self.stop(child, signal.SIGINT)
+        self.assertEqual(self.record()["state"], "failed")
+
+    def test_a_record_changed_by_someone_else_is_left_alone(self) -> None:
+        child = self.start()
+        self.wait_for(child, lambda: self.request() is not None, "no request written")
+        rec = self.record()
+        (self.d / "session.json").write_text(
+            json.dumps(dict(rec, state="stopping"))
+        )  # a down started meanwhile
+        self.stop(child, signal.SIGINT)
+        self.assertEqual(self.record()["state"], "stopping")
+
+    def test_two_signals_back_to_back_still_settle_the_record(self) -> None:
+        for _ in range(10):
+            self.setUp()
+            child = self.start()
+            self.wait_for(
+                child, lambda: self.request() is not None, "no request written"
+            )
+            self.stop(child, signal.SIGINT, signal.SIGTERM)
+            self.assertEqual(self.record()["state"], "ready")
+            self.assertIsNone(self.request())
+
+    def test_an_app_only_relaunch_stopped_before_the_swap_is_withdrawn(self) -> None:
+        child = self.start("--app-only")
+        self.wait_for(child, lambda: self.request() is not None, "no request written")
+        req = self.request()
+        assert req is not None
+        self.assertIn("-ao", req.name)
+        self.stop(child, signal.SIGINT)
+        self.assertEqual(self.record()["state"], "ready")
+        self.assertIsNone(self.request())
+
+
+if __name__ == "__main__":
+    unittest.main()

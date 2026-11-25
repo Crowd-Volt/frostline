@@ -165,6 +165,14 @@ def _secs(s):
     return ('%d s' % s) if float(s).is_integer() else ('%.1f s' % s)
 
 
+_ARMED_END = []   # the wall time the armed limit fires (one entry while armed)
+
+
+def armed_end() -> float | None:
+    """the wall time this command's armed limit fires, or None: a verb plans its own waits inside it (relaunch)"""
+    return _ARMED_END[-1] if _ARMED_END else None
+
+
 def arm(cmd, limit, given=False, waits=()):
     """raise Expired in the main thread after `limit` wall seconds (SIGALRM). Returns a disarm function."""
     if limit is None or not hasattr(signal, 'setitimer'):
@@ -177,6 +185,7 @@ def arm(cmd, limit, given=False, waits=()):
         signal.setitimer(signal.ITIMER_REAL, limit)
     except (ValueError, OSError):   # not the main thread
         return lambda: None
+    _ARMED_END.append(time.time() + limit)
 
     def disarm():
         try:
@@ -184,4 +193,5 @@ def arm(cmd, limit, given=False, waits=()):
             signal.signal(signal.SIGALRM, old)
         except (ValueError, OSError):
             pass
+        _ARMED_END.clear()
     return disarm

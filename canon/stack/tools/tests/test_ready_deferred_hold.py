@@ -699,6 +699,7 @@ class PresentedDeferredContent(unittest.TestCase):
                     Namespace(timeout=1, keep_all_state=True),
                     folder,
                     frames,
+                    lifecycle._RelaunchRun(session, frames),
                 )
                 phase = receipt["phases"]
                 assert isinstance(phase, dict)

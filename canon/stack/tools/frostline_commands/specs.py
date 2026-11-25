@@ -3226,6 +3226,8 @@ class RelaunchArgs:
     )
     _member_app_snapshot: str | None = None
     _core_registry_app: str | None = None
+    # the global --deadline (no flag of its own): relaunch plans its waits inside the caller's limit (REVIEW-1586 B3)
+    deadline: float | None = None
 
 
 RELAUNCH = Command[RelaunchArgs, Host, Result](

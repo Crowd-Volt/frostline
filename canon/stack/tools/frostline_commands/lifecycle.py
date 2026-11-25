@@ -9,10 +9,11 @@ import math
 import os
 import re
 import shutil
+import signal
 import sys
 from pathlib import Path
 from types import ModuleType
-from typing import Never
+from typing import Any, Never
 
 from .host import Host
 from .schema import Result
@@ -931,20 +932,214 @@ def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
             "Another relaunch of this app is in progress. Wait for it to finish (a few seconds), then try again.",
             next="frostline wait-stable",
         ) from None  # L4-0247
+    run = _RelaunchRun(s=s, fr=fr)
     try:
-        if getattr(a, "app_only", False):  # lab 4 L4-0141
-            return _relaunch_app_only(host, s, a, app_run, fr)
-        return _relaunch(host, s, a, app_run, fr)
+        with _relaunch_state_restored(host, run):
+            if getattr(a, "app_only", False):  # lab 4 L4-0141
+                return _relaunch_app_only(host, s, a, app_run, fr, run)
+            return _relaunch(host, s, a, app_run, fr, run)
     finally:
         os.close(lock_fd)
 
 
+# W2-observe soak (lab 6, 3 of 84): a relaunch killed at its caller's deadline left the record `relaunching` for good, and
+# the resident refuses every control call while it says so. Until the device worker applies GEN_READY itself (machine.py,
+# the Go relaunch port), the command settles the record on every way out (REVIEW-1586 r1/r2), and its own waits fit
+# inside the caller's limit.
+RELAUNCH_CLEANUP_S = 3.0  # what a stopped relaunch keeps of the caller's limit to settle the record (the runner's SIGKILL comes 2 s after SIGINT)
+RELAUNCH_COUNTERS = ("plan", "text", "context")
+
+
+class _RelaunchRun:
+    """what this relaunch did so far, for the settle on its way out: the relaunch_t0 it wrote, its request file, the app
+    and generation it started from"""
+
+    def __init__(self, s: dict, fr: Path) -> None:
+        self.s, self.fr = s, fr
+        self.t0: float | None = None
+        self.req: Path | None = None
+        self.old: int | None = None
+        self.gen: int | None = None
+        self.app_only = False
+        self.phase: dict = {}
+        self.taken: bool | None = (
+            None  # the first withdraw-or-take verdict; a settle retry reuses it
+        )
+
+
+def _taken(req: Path) -> bool:
+    """whether the runner took this request. Withdraws it when it did not: the runner's take is a rename too, so exactly
+    one side wins. A request that is neither pending nor taken was never written (or was withdrawn already)."""
+    try:
+        os.rename(req, req.with_suffix(".withdrawn"))
+    except FileNotFoundError:
+        return req.with_suffix(".taken").exists()
+    return False
+
+
+def _settle_relaunch(host: Host, run: _RelaunchRun) -> str | None:
+    """The record this relaunch marked `relaunching` and did not finish (REVIEW-1586 B1/B2):
+    - its request withdrawn, or never written: `ready`, or `failed` when the supervisor is gone;
+    - its request taken by the runner: `ready` with the new generation only when a new app process is alive; else it stays
+      `relaunching` with `relaunch_abandoned`, which the readers report with `next: frostline relaunch` (or `down`).
+    Written only over this call's own record (state and relaunch_t0 unchanged since it wrote them)."""
+    if run.t0 is None:
+        return None
+    cur = host.read_session_raw()
+    if not cur or cur.get("state") != "relaunching" or cur.get("relaunch_t0") != run.t0:
+        return None
+    expect = {"state": "relaunching", "relaunch_t0": run.t0}
+    if run.taken is None:
+        run.taken = run.req is not None and _taken(run.req)
+    alive = host.supervisor_alive(cur)
+    if not run.taken or not alive:
+        host.write_session(
+            dict(cur, state="ready" if alive else "failed"),
+            fields=("state",),
+            expect=expect,
+        )
+        return "ready" if alive else "failed"
+    new = host.app_pid(run.s)
+    if new not in (None, run.old):
+        fields = {"state": "ready"}
+        if not run.app_only:
+            fields["generation"] = host._generation(run.fr)
+        for name in RELAUNCH_COUNTERS if not run.app_only else ("text", "context"):
+            with contextlib.suppress(OSError):
+                host.counter_path(run.s, name).unlink()
+        host.write_session(dict(cur, **fields), fields=tuple(fields), expect=expect)
+        return "ready"
+    abandoned = {
+        "t0": run.t0,
+        "phase": dict(run.phase),
+        "at": round(host.time.time(), 3),
+    }
+    host.write_session(
+        dict(cur, relaunch_abandoned=abandoned),
+        fields=("relaunch_abandoned",),
+        expect=expect,
+    )
+    return "abandoned"
+
+
+class _RelaunchStopped(BaseException):
+    """SIGTERM while a relaunch runs: unwinds like SIGINT so the record is settled before the process ends"""
+
+
+_STOP_SIGNALS = (signal.SIGINT, signal.SIGTERM)
+_HELD_SIGNALS: list[int] = []
+
+
+def _hold_signal(signum: int, frame: object) -> None:
+    _HELD_SIGNALS.append(signum)
+
+
+def _settle_shielded(host: Host, run: _RelaunchRun) -> str | None:
+    """_settle_relaunch with SIGINT and SIGTERM held (recorded, not raised) while it runs; returns its outcome. A signal
+    already pending when the shield goes up still raises at the next bytecode; the settle then starts again, so a second
+    signal never skips it (REVIEW-1586 S1). The settle only writes over its own unchanged record and remembers whether the
+    runner took the request, so running it again is harmless. The caller is stopping already: a held signal is dropped."""
+    for _ in range(4):
+        previous: dict[int, Any] = {}
+        try:
+            with contextlib.suppress(ValueError):  # not the main thread: no shield
+                previous = {n: signal.getsignal(n) for n in _STOP_SIGNALS}
+                for n in _STOP_SIGNALS:
+                    signal.signal(n, _hold_signal)
+            return _settle_relaunch(host, run)
+        except (KeyboardInterrupt, _RelaunchStopped):
+            continue
+        finally:
+            for n, handler in previous.items():
+                signal.signal(n, handler)
+            _HELD_SIGNALS.clear()
+    return None
+
+
+@contextlib.contextmanager
+def _relaunch_state_restored(host: Host, run: _RelaunchRun):  # noqa: ANN202
+    def stop(signum: int, frame: object) -> None:
+        raise _RelaunchStopped(signum)
+
+    try:
+        previous = signal.signal(signal.SIGTERM, stop)
+    except ValueError:  # not the main thread
+        previous = None
+    try:
+        yield
+    finally:
+        try:
+            _settle_shielded(host, run)
+        finally:
+            if previous is not None:
+                signal.signal(signal.SIGTERM, previous)
+
+
+def _relaunch_budget_end(
+    host: Host, a: RelaunchArgs | argparse.Namespace
+) -> float | None:
+    """the wall time this relaunch's waits must end by, less the cleanup margin: the limit main() armed (the caller's
+    --deadline, or a run session's smaller limit), else the caller's --deadline from the command's start; None without one"""
+    try:
+        armed = host.G.armed_end()
+        if isinstance(armed, (int, float)):
+            return float(armed) - RELAUNCH_CLEANUP_S
+        limit = host.G.limit_s(a, host.session_time_scale())
+        start = host.T_START
+    except Exception:  # noqa: BLE001 - no caller limit
+        return None
+    if not isinstance(limit, (int, float)) or not isinstance(start, (int, float)):
+        return None
+    return float(start) + max(0.0, float(limit) - RELAUNCH_CLEANUP_S)
+
+
+def _until(end: float | None, deadline: float) -> float:
+    return deadline if end is None else min(deadline, end)
+
+
+def _left(host: Host, end: float | None, cap: float) -> float:
+    return cap if end is None else max(0.0, min(cap, end - host.time.time()))
+
+
+def _past(host: Host, end: float | None) -> bool:
+    return end is not None and host.time.time() >= end
+
+
+BUDGET_MSG = "the relaunch did not finish within the caller's time limit"
+ABANDONED_NEXT = "frostline relaunch   (or frostline down)"
+
+
+def _settled_fail(
+    host: Host, run: _RelaunchRun, kind: str, msg: str, phase: dict, out: dict
+) -> Never:
+    """settle the record, then fail with words that match what the settle left (REVIEW-1586 S5)"""
+    outcome = _settle_shielded(host, run)
+    if outcome == "abandoned":
+        raise host.Fail(
+            kind,
+            msg
+            + "; the runner is still switching generations and nothing confirmed the new one",
+            phases=phase,
+            next=ABANDONED_NEXT,
+            **{k: v for k, v in out.items() if k != "next"},
+        )
+    if msg == BUDGET_MSG:
+        msg += "; the session state was restored"
+    raise host.Fail(kind, msg, phases=phase, **out)
+
+
 def _relaunch(
-    host: Host, s: dict, a: RelaunchArgs | argparse.Namespace, app_run: Path, fr: Path
+    host: Host,
+    s: dict,
+    a: RelaunchArgs | argparse.Namespace,
+    app_run: Path,
+    fr: Path,
+    run: _RelaunchRun,
 ) -> Result:
     gen = host._generation(fr)
     old = host.app_pid(s)
     t0 = host.time.time()
+    end = _relaunch_budget_end(host, a)
     # lab 4 L4-0140: restage (and refuse) before the session is marked relaunching
     staged = host._relaunch_stage(s, a) if getattr(a, "app", None) else None
     cfd, ctl = host.control_dir(
@@ -952,8 +1147,13 @@ def _relaunch(
     )  # lab 3 v163: requests go to the host-owned control folder, never to the run folder
     os.close(cfd)
     cur = host.read_session() or s
-    cur.update(state="relaunching", relaunch_t0=t0)
-    host.write_session(cur, fields=("state", "relaunch_t0"))
+    run.t0, run.old, run.gen = (
+        t0,
+        old,
+        gen,
+    )  # before the mark: a stop right after it still settles it
+    cur.update(state="relaunching", relaunch_t0=t0, relaunch_abandoned=None)
+    host.write_session(cur, fields=("state", "relaunch_t0", "relaunch_abandoned"))
     req = ctl / (f"frostline-relaunch-{int(gen + 1):d}.req")
     body = {
         "t": t0,
@@ -989,8 +1189,9 @@ def _relaunch(
             keychain=host._clear_keychain(a),
             force=bool(getattr(a, "force", False)),
         )
-    phase = {}
+    phase: dict = run.phase
     cfd, ctl = host.control_dir(app_run)
+    run.req = req  # before the write: a request that was never written is told apart by its missing .taken
     try:
         host.control_write(cfd, req.name, body)
     finally:
@@ -1009,13 +1210,10 @@ def _relaunch(
         phase["stage_s"] = staged["stats"]["seconds"]
 
     def fail(kind: str, msg: str) -> Never:
-        cur = host.read_session() or s
-        cur.update(state="ready" if host.supervisor_alive(cur) else cur.get("state"))
-        host.write_session(cur, fields=("state",))
-        raise host.Fail(kind, msg, phases=phase, **out)
+        _settled_fail(host, run, kind, msg, phase, out)
 
     archive = fr.parent / (f"frames.g{int(gen):d}")
-    deadline = t0 + 40
+    deadline = _until(end, t0 + 40)
     while host.time.time() < deadline:
         if "request_taken" not in phase and req.with_suffix(".taken").exists():
             phase["request_taken"] = round(host.time.time() - t0, 2)
@@ -1034,7 +1232,9 @@ def _relaunch(
     else:
         fail(
             "timeout",
-            "the runner did not take the relaunch request within 40 s (is this a canon4.6 launch?)",
+            BUDGET_MSG
+            if _past(host, end)
+            else "the runner did not take the relaunch request within 40 s (is this a canon4.6 launch?)",
         )
     # the new generation: fresh frames/, so the input/text channels restart at 1 and the context id is re-read
     for name in ("plan", "text", "context"):
@@ -1043,18 +1243,21 @@ def _relaunch(
         except OSError:
             pass
     new = None
-    deadline = host.time.time() + 30
+    deadline = _until(end, host.time.time() + 30)
     while host.time.time() < deadline and new is None:
         if "displayhost" not in phase and (fr / "provider-stage-pid.txt").exists():
             phase["displayhost"] = round(host.time.time() - t0, 2)
         new = host._new_app(s, old, 0.1)
     if new is None:
         # the runner starts a relaunched generation that dies early once more (P70 auto-retry): a further frames switch
-        new = host._new_app(s, old, 90)
+        new = host._new_app(s, old, _left(host, end, 90))
         phase["auto_retry"] = host._generation(fr) > gen + 1
         if new is None:
             fail(
-                "launch-failed", "no new app process within 120 s of the frames switch"
+                "timeout" if _past(host, end) else "launch-failed",
+                BUDGET_MSG
+                if _past(host, end)
+                else "no new app process within 120 s of the frames switch",
             )
     phase["app_spawn"] = round(host.time.time() - t0, 2)
     out["pid"] = new
@@ -1064,7 +1267,7 @@ def _relaunch(
         if host.fixture(s) and not body.get("app")
         else host.ReadyWatch(s, grace=30.0, from_end=True)
     )  # canon4.11 H13; lab 2 C55: --app = any app
-    deadline = host.time.time() + a.timeout
+    deadline = _until(end, host.time.time() + a.timeout)
     until_first = getattr(a, "until", None) == "first-ui" and isinstance(
         watch, host.ReadyWatch
     )  # lab 4 L4-0140 (build stream rung 2, ask 2)
@@ -1073,6 +1276,7 @@ def _relaunch(
             host.time.time() < deadline
             or isinstance(watch, host.ReadyWatch)
             and watch.deferred_candidate is not None
+            and not _past(host, end)
         )
         and watch.ready() is None
         and not (until_first and watch.first_ui)
@@ -1087,7 +1291,9 @@ def _relaunch(
         if not host.app_pid(s):
             if phase.get("auto_retry_home"):
                 fail("gone", "the relaunched app exited twice")
-            nxt = host._new_app(s, new, 90)  # P70 auto-retry of an early death
+            nxt = host._new_app(
+                s, new, _left(host, end, 90)
+            )  # P70 auto-retry of an early death
             if nxt is None:
                 fail("gone", "the relaunched app exited")
             phase["auto_retry_home"] = round(host.time.time() - t0, 2)
@@ -1109,7 +1315,9 @@ def _relaunch(
     if watch.ready() is None and not (until_first and watch.first_ui):
         fail(
             "timeout",
-            f"home not ready within {a.timeout:.0f} s of the relaunch",
+            BUDGET_MSG
+            if _past(host, end)
+            else f"home not ready within {a.timeout:.0f} s of the relaunch",
         )
     if (
         until_first and watch.ready() is None
@@ -1130,9 +1338,12 @@ def _relaunch(
         )
     home = watch.ready()
     ctx = None
-    for _ in range(40):
+    ctx_end = host.time.time() + _left(
+        host, end, 10
+    )  # REVIEW-1586 S2: inside the caller's limit
+    while True:
         ctx = host.context_id(fr)
-        if ctx:
+        if ctx or host.time.time() >= ctx_end:
             break
         host.time.sleep(0.25)
     phase.update(home=round(home - t0, 2))
@@ -1188,13 +1399,19 @@ def _relaunch(
 
 
 def _relaunch_app_only(
-    host: Host, s: dict, a: RelaunchArgs | argparse.Namespace, app_run: Path, fr: Path
+    host: Host,
+    s: dict,
+    a: RelaunchArgs | argparse.Namespace,
+    app_run: Path,
+    fr: Path,
+    run: _RelaunchRun,
 ) -> Result:
     """lab 4 L4-0141 (build stream ask 3): `relaunch [--app PATH] --app-only`. The runner verifies the restaged build, writes
     frames/app-only.req and kills the app by its exact PID; DisplayHost retires the old scene and leases and spawns the app again
     in the same generation (a new scene client for the same bundle id). No frames archive, no new darlingserver, DisplayHost or
     jobs. Refused (the reason, and `next`) when the build needs a full relaunch."""
     gen, old, t0 = host._generation(fr), host.app_pid(s), host.time.time()
+    end = _relaunch_budget_end(host, a)
     staged = host._relaunch_stage(s, a, app_only_frames=fr)
     old_done = None
     try:
@@ -1209,8 +1426,13 @@ def _relaunch_app_only(
         app_run
     )  # lab 3 v163: the host-owned control folder (refused before the session changes)
     cur = host.read_session() or s
-    cur.update(state="relaunching", relaunch_t0=t0)
-    host.write_session(cur, fields=("state", "relaunch_t0"))
+    run.t0, run.old, run.gen = (
+        t0,
+        old,
+        gen,
+    )  # before the mark: a stop right after it still settles it
+    cur.update(state="relaunching", relaunch_t0=t0, relaunch_abandoned=None)
+    host.write_session(cur, fields=("state", "relaunch_t0", "relaunch_abandoned"))
     n = 1 + sum(1 for _ in ctl.glob(f"frostline-relaunch-{int(gen):d}-ao*"))
     req = ctl / (f"frostline-relaunch-{int(gen):d}-ao{int(n):04d}.req")
     body = {"t": t0, "from_pid": old, "generation": gen, "app_only": True}
@@ -1220,22 +1442,22 @@ def _relaunch_app_only(
             app_dir=staged["dir"],
             receipt_sha256=staged["receipt_sha256"],
         )
+    run.req, run.app_only = req, True
     try:
         host.control_write(cfd, req.name, body)
     finally:
         os.close(cfd)
-    phase = {"stage_s": staged["stats"]["seconds"]} if staged else {}
+    phase: dict = run.phase
+    if staged:
+        phase["stage_s"] = staged["stats"]["seconds"]
     out = {"generation": gen, "from_pid": old, "app_only": True, "request": req.name}
     if staged:
         out["stage"] = staged["stats"]
 
     def fail(kind: str, msg: str) -> Never:
-        cur = host.read_session() or s
-        cur.update(state="ready" if host.supervisor_alive(cur) else cur.get("state"))
-        host.write_session(cur, fields=("state",))
-        raise host.Fail(kind, msg, phases=phase, **out)
+        _settled_fail(host, run, kind, msg, phase, out)
 
-    new, deadline = None, t0 + 30
+    new, deadline = None, _until(end, t0 + 30)
     while host.time.time() < deadline and new is None:
         if "request_taken" not in phase and req.with_suffix(".taken").exists():
             phase["request_taken"] = round(host.time.time() - t0, 3)
@@ -1264,7 +1486,12 @@ def _relaunch_app_only(
             fail("gone", "the session ended during the relaunch")
         host.time.sleep(0.01)
     if new is None:
-        fail("timeout", "DisplayHost did not replace the app within 30 s")
+        fail(
+            "timeout",
+            BUDGET_MSG
+            if _past(host, end)
+            else "DisplayHost did not replace the app within 30 s",
+        )
     out["pid"] = new
     for name in (
         "text",
@@ -1275,9 +1502,13 @@ def _relaunch_app_only(
         except OSError:
             pass
     until_first = getattr(a, "until", None) == "first-ui"
-    deadline = host.time.time() + a.timeout
+    deadline = _until(end, host.time.time() + a.timeout)
     while (
-        (host.time.time() < deadline or watch.deferred_candidate is not None)
+        (
+            host.time.time() < deadline
+            or watch.deferred_candidate is not None
+            and not _past(host, end)
+        )
         and watch.ready() is None
         and not (until_first and watch.first_ui)
     ):
@@ -1294,7 +1525,9 @@ def _relaunch_app_only(
     if watch.first_ui is None and watch.ready() is None:
         fail(
             "timeout",
-            f"no first UI within {a.timeout:.0f} s of the app-only relaunch",
+            BUDGET_MSG
+            if _past(host, end)
+            else f"no first UI within {a.timeout:.0f} s of the app-only relaunch",
         )
     phase["first_ui_s"] = round(watch.first_ui - t0, 3) if watch.first_ui else None
     if not until_first:
