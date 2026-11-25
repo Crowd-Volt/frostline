@@ -24,6 +24,7 @@ import (
 	"frostline/api/wire"
 	"frostline/schema"
 	"frostline/service"
+	"frostline/service/authz"
 )
 
 // box is a service on a temp socket, composed from the real adapters, with a shell script standing in for the Python CLI.
@@ -82,8 +83,8 @@ func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]
 	cli := filepath.Join(dir, "frostline")
 	must(t, os.WriteFile(cli, []byte(fakeCLI), 0o700)) //nolint:gosec // test script
 	state := filepath.Join(dir, "state")
-	must(t, os.MkdirAll(filepath.Join(state, "devices", "alice"), 0o700))
-	must(t, os.WriteFile(filepath.Join(state, "devices", "alice", "owner.json"), []byte(`{"owner":"alice"}`), 0o600))
+	must(t, os.MkdirAll(filepath.Join(state, "frostline-agent", "devices", "alice"), 0o700))
+	must(t, os.WriteFile(filepath.Join(state, "frostline-agent", "devices", "alice", "owner.json"), []byte(`{"owner":"alice"}`), 0o600))
 	group := filepath.Join(dir, "group")
 	passwd := filepath.Join(dir, "passwd")
 	g := ""
@@ -536,5 +537,47 @@ echo staged
 	r := collect(t, w)
 	if !r.accepted || r.exit == nil || r.exit.Code != 0 || r.out != "staged\n" {
 		t.Fatalf("two-slot upload did not stage both descriptors: %+v", r)
+	}
+}
+
+func TestLegacyLaunchClaimAuthorizesOwner(t *testing.T) {
+	dir := t.TempDir()
+	h := hostfacts.Host{State: filepath.Join(dir, "state"), GroupFile: filepath.Join(dir, "group"), PasswdFile: filepath.Join(dir, "passwd")}
+	must(t, os.WriteFile(h.GroupFile, []byte("frostline-users:x:500:alice,bob\n"), 0o600))
+	must(t, os.WriteFile(h.PasswdFile, []byte("alice:x:1001:1001::/:/bin/sh\nbob:x:1002:1002::/:/bin/sh\n"), 0o600))
+	const device = "canary-core"
+	// The former lookup path must never supply an owner, even when it contains a valid record.
+	stale := filepath.Join(h.State, "devices", device)
+	if err := os.MkdirAll(stale, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "owner.json"), []byte(`{"owner":"bob"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is needed to exercise the legacy launch reservation")
+	}
+	stack, err := filepath.Abs("../../../stack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), python, "-B", "testdata/legacy_launch.py", h.State) //nolint:gosec // python3 and the repository launch fixture
+	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(stack, "tools"), "FROSTLINE_HOME="+stack, "FROSTLINE_STATE="+h.State)
+	if output, runErr := cmd.CombinedOutput(); runErr != nil {
+		t.Fatalf("legacy launch reservation: %v\n%s", runErr, output)
+	}
+	for _, req := range []authz.Request{
+		{Verb: "screenshot", Device: device, Read: true},
+		{Verb: "tap", Device: device},
+	} {
+		got := authz.Decide(authz.Caller{Account: "alice", Team: true}, &req, h)
+		if allowed, ok := got.(authz.Allowed); !ok || !allowed.Valid() {
+			t.Errorf("%s: owner verdict = %#v", req.Verb, got)
+		}
+		got = authz.Decide(authz.Caller{Account: "bob", Team: true}, &req, h)
+		if denied, ok := got.(authz.Denied); !ok || denied.Denial.Owner != "alice" {
+			t.Errorf("%s: other member verdict = %#v", req.Verb, got)
+		}
 	}
 }

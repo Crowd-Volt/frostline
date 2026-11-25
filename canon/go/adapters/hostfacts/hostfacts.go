@@ -150,13 +150,13 @@ func (h Host) UID(account string) (uint32, bool, error) {
 	return uint32(u), true, nil
 }
 
-// Owner reads devices/<device>/owner.json: a regular file, no link, at most 4 KiB, {"owner": NAME}. No file: not found.
+// Owner reads frostline-agent/devices/<device>/owner.json: a regular file, no link, at most 4 KiB, {"owner": NAME}. No file: not found.
 // Anything else that is not a valid record (unreadable, a link, too big, malformed) is an error, never "no owner".
 func (h Host) Owner(device string) (string, bool, error) {
 	if !deviceRE.MatchString(device) {
 		return "", false, fmt.Errorf("device name %q", device)
 	}
-	path := filepath.Join(h.State, "devices", device, "owner.json")
+	path := filepath.Join(h.State, "frostline-agent", "devices", device, "owner.json")
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // under the state folder, device name validated
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil

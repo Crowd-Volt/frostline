@@ -19,15 +19,15 @@ func host(t *testing.T) Host {
 	w("passwd", "alice:x:1001:1001::/:/bin/sh\nbob:x:1002:1002::/:/bin/sh\ncarol:x:1003:500::/:/bin/sh\ndan:x:1004:1004::/:/bin/sh\n")
 	state := filepath.Join(dir, "state")
 	for dev, body := range map[string]string{"alice": `{"owner":"alice"}`, "bad": `{"owner":"../x"}`, "big": `{"owner":"` + string(make([]byte, 5000)) + `"}`} {
-		if err := os.MkdirAll(filepath.Join(state, "devices", dev), 0o700); err != nil {
+		if err := os.MkdirAll(filepath.Join(state, "frostline-agent", "devices", dev), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		w(filepath.Join("state", "devices", dev, "owner.json"), body)
+		w(filepath.Join("state", "frostline-agent", "devices", dev, "owner.json"), body)
 	}
-	if err := os.MkdirAll(filepath.Join(state, "devices", "link"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(state, "frostline-agent", "devices", "link"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(filepath.Join(state, "devices", "alice", "owner.json"), filepath.Join(state, "devices", "link", "owner.json")); err != nil {
+	if err := os.Symlink(filepath.Join(state, "frostline-agent", "devices", "alice", "owner.json"), filepath.Join(state, "frostline-agent", "devices", "link", "owner.json")); err != nil {
 		t.Fatal(err)
 	}
 	return Host{State: state, GroupFile: filepath.Join(dir, "group"), PasswdFile: filepath.Join(dir, "passwd")}
