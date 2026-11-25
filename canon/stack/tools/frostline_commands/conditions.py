@@ -239,6 +239,34 @@ def wait(a: WaitArgs | argparse.Namespace, host: Host) -> Result:
     return out
 
 
+def _stall_reply(
+    stalled: dict,
+    line: str,
+    nxt: str | None,
+    label: str,
+    timeout: float,
+    gone: bool = False,
+) -> tuple[str, str | None]:
+    """The sentence and next step of a wait that ended with its read still unanswered (soak 11-25): the wait did not
+    see the screen, so 'no visible node' alone would say the label is missing when the app never answered."""
+    why = str(stalled.get("read_why") or "the app did not answer the read")
+    line = f"{line}; {why}" if line else why
+    state = stalled.get("read_state")
+    relaunch = "if reads keep timing out, frostline relaunch restarts the app and keeps its data"
+    if state in ("queued", "walking"):
+        flags = " --gone" if gone else ""
+        nxt = (
+            f"frostline wait-for {json.dumps(label)!s}{flags} --timeout {int(max(2 * timeout, 10)):d}"
+            f"   (longer: {why}); {relaunch}"
+        )
+    elif state == "blocked":
+        # two reads in a row never started: waiting longer will not help a blocked app, so a relaunch comes first
+        nxt = "frostline relaunch (restarts the app, keeps its data); the app's main thread has not started two reads in a row"
+    elif not nxt:
+        nxt = str(stalled.get("next") or "") or None
+    return line, nxt
+
+
 def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
     """wait until a label is on screen (or, with --gone, until it is not); returns the node. --timeout is app seconds."""
     s = host.live_session()
@@ -285,6 +313,9 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
     )
     seen = False
     tree = None
+    stalled = (
+        None  # soak 11-25: the read that was still unanswered at the deadline, and why
+    )
     missing = (
         "no new visible node labelled"
         if evidence is not None
@@ -297,6 +328,7 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
             except host.Fail as error:
                 if error.kind != "timeout" or host.time.monotonic() < deadline:
                     raise
+                stalled = error.extra if error.extra.get("read_state") else None
         nodes = (tree or {}).get("nodes", [])
         polls = tw.reads
         hits = host.match(
@@ -424,6 +456,15 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
             more = (
                 {"alerts": alerts, "appeared": appeared} if (alerts or appeared) else {}
             )
+            if stalled is not None:
+                line, nxt = _stall_reply(
+                    stalled, line or "", nxt, str(a.label), timeout, bool(a.gone)
+                )
+                more.update(
+                    read_state=stalled["read_state"],
+                    queued_ms=stalled.get("queued_ms"),
+                    waited_ms=stalled.get("waited_ms"),
+                )
             if a.gone:
                 raise host.Fail(
                     "timeout",

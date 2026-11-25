@@ -1990,6 +1990,89 @@ def text_cmd_timeout(environ=None):
     return v
 
 
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError('duplicate key')
+        out[key] = value
+    return out
+
+
+def _marker(path: str) -> tuple[float, float | None] | None:
+    """(mtime, queued_ms or None) of the small regular file the in-app observer wrote, or None when it is not there. The file
+    is guest-written: a link, pipe or folder is not the observer's mark; it is opened without following a link, read at most
+    256 bytes, and only a finite non-negative queued_ms survives (a duplicate key, bad UTF-8 or other text leaves none)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if st.st_mode & 0o170000 != 0o100000:
+            return None   # a pipe or folder is not the observer's mark
+        raw = os.read(fd, 256) if st.st_size <= 256 else b''
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    try:
+        queued = json.loads(raw, object_pairs_hook=_no_duplicate_keys).get('queued_ms')
+        queued = float(queued) if isinstance(queued, (int, float)) and not isinstance(queued, bool) else None
+    except (ValueError, AttributeError):
+        queued = None
+    if queued is not None and not (math.isfinite(queued) and 0 <= queued <= 86_400_000):
+        queued = None
+    return st.st_mtime, queued
+
+
+def text_cmd_stall(fr: 'Path | str', n: int, waited_s: float, timeout: float) -> dict[str, Any]:
+    """Why observer command N has no answer after WAITED_S seconds (soak 11-25): the in-app observer claims a command
+    (.taken), runs it on the app's main queue and marks the moment it starts (.started, queued_ms), then answers. So:
+      no-pickup  no .taken: the observer is not polling
+      walking    .started: the app's main thread started the read (after queued_ms) and has not finished it
+      blocked    .taken, no .started, and the previous command is in the same state (taken, not started, no result):
+                 the main thread has not started two reads in a row, which a busy app does not do for long
+      queued     .taken, no .started: the main thread has not started it (busy or blocked)
+    Nothing here measures the host's load, so none of these says the host CPU is busy.
+    Returns the state, the fields a reply carries (taken, started, queued_ms, waited_ms), the sentence and a next step."""
+    base = os.path.join(str(fr), 'frostline-text-cmd-%d' % n)
+    taken = os.path.lexists(base + '.taken')
+    started = _marker(base + '.started')
+    waited_ms = max(0, round(waited_s * 1000))
+    queued_ms = None if started is None or started[1] is None else round(started[1])
+    relaunch = 'if reads keep timing out, frostline relaunch restarts the app and keeps its data'
+    if not taken and started is None:
+        state = 'no-pickup'
+        why = 'the in-app observer did not pick it up in %gs (it is not running)' % timeout
+        nxt = 'frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)'
+    elif started is not None:
+        state = 'walking'
+        walked = min(max(0.0, time.time() - started[0]), max(0.0, waited_s))   # a mark with an old mtime cannot out-wait the wait
+        lead = ('started after %.1f s in the main-thread queue and ' % (queued_ms / 1000) if queued_ms is not None else '')
+        why = "read %shas not finished walking the tree after %.1f s (the app's main thread is busy or blocked)" % (lead, walked)
+        nxt = 'retry with a longer timeout (frostline wait-for LABEL --timeout 20), or ui-tree --compact to read less; ' + relaunch
+    elif n > 1 and _stuck_before(base, n):
+        state = 'blocked'
+        why = "the app's main thread has not started this read or the one before it (blocked)"
+        nxt = ('frostline relaunch (restarts the app, keeps its data); a longer wait (frostline wait-for LABEL --timeout 20) '
+               'only helps if the app is busy rather than blocked')
+    else:
+        state = 'queued'
+        why = "the app's main thread has not started the read after %.1f s (busy or blocked)" % waited_s
+        nxt = ('retry with a longer timeout (frostline wait-for LABEL --timeout 20); frostline status shows how busy the host is; '
+               + relaunch)
+    return {'state': state, 'taken': taken, 'started': started is not None, 'queued_ms': queued_ms,
+            'waited_ms': waited_ms, 'why': why, 'next': nxt}
+
+
+def _stuck_before(base: str, n: int) -> bool:
+    """the command before N was claimed, never started and never answered"""
+    previous = base[:-len(str(n))] + str(n - 1)
+    return (os.path.lexists(previous + '.taken') and _marker(previous + '.started') is None
+            and not os.path.lexists(os.path.dirname(base) + '/frostline-text-result-%d.json' % (n - 1)))
+
+
 def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=None, deadline=None, cancelled=None):
     """forget (lab 4 L4-0175): remove the command and its result once read (type's keyed-hash reads)"""
     import tempfile
@@ -2003,7 +2086,8 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
         if deadline is not None and time.monotonic() >= deadline:
             raise Fail('timeout', 'the deadline elapsed before the observer command was sent')
         n = counter_get(s, 'text')
-        n = _probe_free(fr, ('frostline-text-cmd-%d.txt', 'frostline-text-cmd-%d.taken', 'frostline-text-result-%d.json'), n,
+        n = _probe_free(fr, ('frostline-text-cmd-%d.txt', 'frostline-text-cmd-%d.taken', 'frostline-text-cmd-%d.started',
+                            'frostline-text-result-%d.json'), n,
                         pinned_frames is not None)
         command = fr / ('frostline-text-cmd-%d.txt' % n)
         body = verb + '\n' + str(argument)
@@ -2022,7 +2106,8 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
         counter_set(s, 'text', n + 1)
     result = fr / ('frostline-text-result-%d.json' % n)
     clock = time.monotonic if deadline is not None else time.time
-    wait_until = clock() + timeout
+    waited_from = clock()
+    wait_until = waited_from + timeout
     if deadline is not None:
         wait_until = min(wait_until, deadline)
     while clock() < wait_until:
@@ -2036,20 +2121,18 @@ def text_cmd(s, verb, argument='', timeout=None, forget=False, *, pinned_frames=
                     break
             continue
         if forget:   # the counter has moved past n, so nothing reuses it
-            forget_files(fr, ['frostline-text-cmd-%d.txt' % n, 'frostline-text-cmd-%d.taken' % n, result.name])
+            forget_files(fr, ['frostline-text-cmd-%d.txt' % n, 'frostline-text-cmd-%d.taken' % n, 'frostline-text-cmd-%d.started' % n, result.name])
         return out
     if pinned_frames is None:
         if not app_pid(s):
             raise Fail('gone', ERR.app_gone(s, DEVICE)[0], text_cmd=n, **ERR.app_gone(s, DEVICE)[1])
         stall_request(s, 'text-timeout', text_cmd=n, verb=verb)
-    # lab 2 t135 (DOGFOOD-2 N2): say which side stopped and what to do. `.taken` = the in-app observer picked the command up
-    # and the app's main thread never answered (the app is stuck: Settings > Developer before #709); no `.taken` = the
-    # observer is not polling. Either way later commands time out the same way until the app is relaunched.
-    taken = (fr / ('frostline-text-cmd-%d.taken' % n)).exists()
-    why = ('the app took it but its main thread did not answer in %gs (the app looks stuck)' % timeout if taken
-           else 'the in-app observer did not pick it up in %gs (it is not running)' % timeout)
-    raise Fail('timeout', 'no observer result for text command %d (%s): %s' % (n, verb, why), text_cmd=n, taken=taken,
-               next='frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)')
+    # lab 2 t135 (DOGFOOD-2 N2): say which side stopped and what to do. soak 11-25: and where the time went. A read nearly
+    # always timed out still queued behind the app's main thread (median queue 3.3 s, the walk 0.13 s).
+    stall = text_cmd_stall(fr, n, clock() - waited_from, timeout)
+    raise Fail('timeout', 'no observer result for text command %d (%s): %s' % (n, verb, stall['why']), text_cmd=n,
+               taken=stall['taken'], started=stall['started'], read_state=stall['state'], queued_ms=stall['queued_ms'],
+               waited_ms=stall['waited_ms'], read_why=stall['why'], next=stall['next'])
 
 
 def forget_files(fr, names):

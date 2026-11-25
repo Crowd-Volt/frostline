@@ -42,7 +42,9 @@ class TextTimeoutNext(unittest.TestCase):
         e = self.run_cmd(True)
         self.assertEqual(e.kind, 'timeout')
         self.assertIn('text command 5 (tree)', e.message)
-        self.assertIn('stuck', e.message)
+        # soak 11-25: a claimed command that the app never started says its main thread has not started the read
+        self.assertIn("main thread has not started the read", e.message)
+        self.assertEqual(e.extra['read_state'], 'queued')
         self.assertTrue(e.extra['taken'])
         self.assertIn('frostline relaunch', e.extra['next'])
 

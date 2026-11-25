@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"path/filepath"
 	"time"
 
@@ -148,6 +149,7 @@ func captureFailure(err error) service.Outcome {
 		code = remote.Code
 	}
 	var relaunch *hostfacts.RelaunchError
+	stall := observerStall(remote)
 	switch {
 	case errors.As(err, &relaunch) && relaunch.Abandoned:
 		// The relaunch command ended without finishing and nothing will clear the record: say what to run.
@@ -159,6 +161,8 @@ func captureFailure(err error) service.Outcome {
 		return observeError(wire.CodeNoSession, "no current device session", 3)
 	case errors.Is(err, ctrl.ErrStale), code == "stale-session", code == "stale":
 		return observeError(wire.CodeStaleSession, "the device session changed while observing", 3)
+	case code == "timeout" && stall != nil:
+		return observerStallOutcome(stall)
 	case errors.Is(err, context.DeadlineExceeded), code == "timeout":
 		return observeError(wire.CodeDeadline, "the observation timed out", 5)
 	case code == "busy":
@@ -172,14 +176,88 @@ func captureFailure(err error) service.Outcome {
 
 // observeNext is observeError with the public error name and the command to run next, which the text and JSON replies show.
 func observeNext(code wire.Code, message string, exit int, name, next string) service.Outcome {
-	data, err := json.Marshal(struct {
-		Error string `json:"error"`
-		Next  string `json:"next"`
-	}{name, next})
+	return observeDetail(code, message, exit, &observeFields{Error: name, Next: next})
+}
+
+// observeFields is what a failure reply carries beyond its message: the public error name, the next step and, for a read that
+// timed out, where the time went.
+type observeFields struct {
+	QueuedMS  *int64 `json:"queued_ms,omitempty"`
+	WaitedMS  *int64 `json:"waited_ms,omitempty"`
+	Error     string `json:"error"`
+	Next      string `json:"next"`
+	ReadState string `json:"read_state,omitempty"`
+}
+
+func observeDetail(code wire.Code, message string, exit int, fields *observeFields) service.Outcome {
+	data, err := json.Marshal(fields)
 	if err != nil {
 		data = nil
 	}
 	return service.Outcome{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone, Data: data}}
+}
+
+// stallReport is the part of a resident's timeout answer a reply uses (soak 11-25): the state of the read, and the numbers
+// the observer measured. Nothing in it is text from the guest: the state is one of three words and the numbers are bounded,
+// and the reply's sentence is built here from them.
+type stallReport struct {
+	QueuedMS  *float64 `json:"queued_ms"`
+	ReadState string   `json:"read_state"`
+	WaitedMS  float64  `json:"waited_ms"`
+}
+
+// observerStall reads a timeout's data from the resident, or nil when it does not carry a usable report.
+func observerStall(remote *ctrl.RemoteError) *stallReport {
+	if remote == nil || len(remote.Data) == 0 {
+		return nil
+	}
+	var report stallReport
+	if json.Unmarshal(remote.Data, &report) != nil {
+		return nil
+	}
+	bounded := func(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 86_400_000 }
+	switch report.ReadState {
+	case "no-pickup", "queued", "blocked", "walking":
+	default:
+		return nil
+	}
+	if !bounded(report.WaitedMS) || report.QueuedMS != nil && !bounded(*report.QueuedMS) {
+		return nil
+	}
+	return &report
+}
+
+// observerStallOutcome says why a read timed out: not picked up, not started by the app's main thread (busy or blocked), blocked
+// (two reads in a row not started) or started and not finished. It never says the host is busy: nothing here measures that.
+func observerStallOutcome(report *stallReport) service.Outcome {
+	if report == nil {
+		return observeError(wire.CodeDeadline, "the observation timed out", 5)
+	}
+	const relaunch = "if reads keep timing out, frostline relaunch restarts the app and keeps its data"
+	waited := report.WaitedMS / 1000
+	waitedMS := int64(math.Round(report.WaitedMS))
+	fields := &observeFields{Error: "timeout", ReadState: report.ReadState, WaitedMS: &waitedMS}
+	var message string
+	switch report.ReadState {
+	case "no-pickup":
+		message = fmt.Sprintf("the in-app observer did not pick the read up in %.1f s (it is not running)", waited)
+		fields.Next = "frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)"
+	case "blocked":
+		message = "the app's main thread has not started this read or the one before it (blocked)"
+		fields.Next = "frostline relaunch (restarts the app, keeps its data); retrying only helps if the app is busy rather than blocked"
+	case "queued":
+		message = fmt.Sprintf("the app's main thread has not started the read after %.1f s (busy or blocked)", waited)
+		fields.Next = "retry in a moment (frostline status shows how busy the host is), or frostline wait-for LABEL --timeout 20, which waits longer; " + relaunch
+	default:
+		message = fmt.Sprintf("the app's main thread has not finished the read after %.1f s (busy or blocked)", waited)
+		if report.QueuedMS != nil {
+			queuedMS := int64(math.Round(*report.QueuedMS))
+			fields.QueuedMS = &queuedMS
+			message = fmt.Sprintf("the read started after %.1f s in the app's main-thread queue and has not finished after %.1f s (busy or blocked)", float64(queuedMS)/1000, waited)
+		}
+		fields.Next = "retry in a moment, or frostline ui-tree --compact to read less; " + relaunch
+	}
+	return observeDetail(wire.CodeDeadline, message, 5, fields)
 }
 
 func observeError(code wire.Code, message string, exit int) service.Outcome {
@@ -205,10 +283,7 @@ func renderObservationFailure(call *service.Call, outcome service.Outcome) servi
 	case wire.CodeDenied:
 		failure = "permission"
 	}
-	var detail struct {
-		Error string `json:"error"`
-		Next  string `json:"next"`
-	}
+	var detail observeFields
 	if len(outcome.Err.Data) != 0 && json.Unmarshal(outcome.Err.Data, &detail) == nil && detail.Error != "" {
 		failure = detail.Error
 	}
@@ -220,11 +295,15 @@ func renderObservationFailure(call *service.Call, outcome service.Outcome) servi
 		return outcome
 	}
 	_ = json.NewEncoder(call.Stdout).Encode(struct {
-		Command wire.VerbName `json:"cmd"`
-		Error   string        `json:"error"`
-		Message string        `json:"message"`
-		Next    string        `json:"next,omitempty"`
-		OK      bool          `json:"ok"`
-	}{Command: call.Verb, Error: failure, Message: outcome.Err.Message, Next: detail.Next})
+		QueuedMS  *int64        `json:"queued_ms,omitempty"`
+		WaitedMS  *int64        `json:"waited_ms,omitempty"`
+		Command   wire.VerbName `json:"cmd"`
+		Error     string        `json:"error"`
+		Message   string        `json:"message"`
+		Next      string        `json:"next,omitempty"`
+		ReadState string        `json:"read_state,omitempty"`
+		OK        bool          `json:"ok"`
+	}{Command: call.Verb, Error: failure, Message: outcome.Err.Message, Next: detail.Next, ReadState: detail.ReadState,
+		QueuedMS: detail.QueuedMS, WaitedMS: detail.WaitedMS})
 	return outcome
 }

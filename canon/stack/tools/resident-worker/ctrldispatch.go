@@ -344,12 +344,22 @@ var errMalformedReceipt = errors.New("device reply is not a strict JSON object w
 
 // receipt reads a guest reply (frostline_core._control_receipt): a regular file, no link, at most limit bytes, a JSON object.
 func receipt(path string, limit int) (map[string]any, error) {
+	out, _, err := receiptFile(path, limit)
+	return out, err
+}
+
+// receiptFile is receipt that also reports the modification time of the file it read, taken from the opened descriptor, so
+// the time and the bytes are those of one file. opened is false when nothing regular was opened (the error says why).
+func receiptFile(path string, limit int) (out map[string]any, modified time.Time, err error) {
 	fd, err := openRegular(path, syscall.O_RDONLY)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
+	if info, statErr := f.Stat(); statErr == nil {
+		modified = info.ModTime()
+	}
 	buf := make([]byte, limit+1)
 	n := 0
 	for n < len(buf) {
@@ -359,20 +369,19 @@ func receipt(path string, limit int) (map[string]any, error) {
 			break
 		}
 		if err != nil {
-			return nil, err // a read error is never a short reply
+			return nil, modified, err // a read error is never a short reply
 		}
 	}
 	if n > limit {
-		return nil, errMalformedReceipt
+		return nil, modified, errMalformedReceipt
 	}
 	if ctrlValidate(buf[:n]) != nil { // strict: one value, no duplicate keys, valid UTF-8, bounded depth (F3)
-		return nil, errMalformedReceipt
+		return nil, modified, errMalformedReceipt
 	}
-	var out map[string]any
 	if json.Unmarshal(buf[:n], &out) != nil || out == nil {
-		return nil, errMalformedReceipt
+		return nil, modified, errMalformedReceipt
 	}
-	return out, nil
+	return out, modified, nil
 }
 
 // flock is frostline_core.Flock with a deadline: a busy or abandoned lock is a typed refusal before anything was sent.
@@ -643,7 +652,7 @@ func (d *ctrlDevice) publishText(fr, verb, arg string, deadline time.Time, cance
 		return 0, err
 	}
 	defer unlock()
-	n, err := probeFree(fr, []string{"frostline-text-cmd-%d.txt", "frostline-text-cmd-%d.taken", "frostline-text-result-%d.json"}, d.counterGet("text"), deadline, cancelled)
+	n, err := probeFree(fr, []string{"frostline-text-cmd-%d.txt", "frostline-text-cmd-%d.taken", "frostline-text-cmd-%d.started", "frostline-text-result-%d.json"}, d.counterGet("text"), deadline, cancelled)
 	if err == nil {
 		err = d.beforePublish(fr, deadline, cancelled)
 	}
@@ -661,7 +670,8 @@ func (d *ctrlDevice) publishText(fr, verb, arg string, deadline time.Time, cance
 
 // awaitText waits for the observer's answer to command n.
 func (d *ctrlDevice) awaitText(fr, result string, n int64, verb string, deadline time.Time, cancelled func() bool) (map[string]any, error) {
-	until := time.Now().Add(d.textTimeout)
+	waitFrom := time.Now()
+	until := waitFrom.Add(d.textTimeout)
 	if deadline.Before(until) {
 		until = deadline
 	}
@@ -674,15 +684,88 @@ func (d *ctrlDevice) awaitText(fr, result string, n int64, verb string, deadline
 			return nil, err
 		}
 	}
-	timeout := strconv.FormatFloat(d.textTimeout.Seconds(), 'g', -1, 64)
-	taken := exists(fr + fmt.Sprintf("/frostline-text-cmd-%d.taken", n))
-	why := "the in-app observer did not pick it up in " + timeout + "s (it is not running)"
-	if taken {
-		why = "the app took it but its main thread did not answer in " + timeout + "s (the app looks stuck)"
+	stall := textStall(fr, n, time.Since(waitFrom), d.textTimeout)
+	data := map[string]any{"text_cmd": n, "taken": stall.taken, "started": stall.started, "read_state": stall.state,
+		"waited_ms": stall.waitedMS, "read_why": stall.why, "next": stall.next}
+	if stall.queuedMS >= 0 {
+		data["queued_ms"] = stall.queuedMS
 	}
-	return nil, cfail("timeout", fmt.Sprintf("no observer result for text command %d (%s): %s", n, verb, why),
-		map[string]any{"text_cmd": n, "taken": taken,
-			"next": "frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)"})
+	return nil, cfail("timeout", fmt.Sprintf("no observer result for text command %d (%s): %s", n, verb, stall.why), data)
+}
+
+// textStallInfo is why observer command n has no answer (frostline_core.text_cmd_stall; soak 11-25): the in-app observer
+// claims a command (.taken), runs it on the app's main queue and marks the moment it starts (.started, queued_ms), then
+// answers. no-pickup: no .taken, the observer is not polling. walking: .started, the app's main thread began the read (after
+// queuedMS) and has not finished it. blocked: .taken, no .started, and the command before it is in the same state (claimed, not
+// started, no result): the main thread has not started two reads in a row. queued: .taken and no .started, the main thread has
+// not started it (busy or blocked). Nothing here measures the host's load.
+type textStallInfo struct {
+	state, why, next string
+	waitedMS         int64
+	queuedMS         int64 // -1 when the marker does not say
+	taken, started   bool
+}
+
+// startedMarker reads the observer's .started marker, which the guest writes: a regular file or nothing (a link, pipe or
+// folder is not the observer's mark), opened once without following a link, so the modification time and the bytes are the
+// same file's. Only a finite non-negative queued_ms survives (else -1). ok is false when there is no such file.
+func startedMarker(path string) (modified time.Time, queuedMS int64, ok bool) {
+	out, modified, err := receiptFile(path, 256)
+	if err != nil && errors.Is(err, errMalformedReceipt) {
+		return modified, -1, true // a regular file that says nothing usable still means the read started
+	}
+	if err != nil {
+		return time.Time{}, -1, false
+	}
+	v, isNumber := out["queued_ms"].(float64)
+	if !isNumber || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 86_400_000 {
+		return modified, -1, true
+	}
+	return modified, int64(math.Round(v)), true
+}
+
+// stuckBefore: the command before n was claimed, never started and never answered.
+func stuckBefore(fr string, n int64) bool {
+	previous := fr + fmt.Sprintf("/frostline-text-cmd-%d", n-1)
+	if !lexists(previous + ".taken") {
+		return false
+	}
+	if _, _, started := startedMarker(previous + ".started"); started {
+		return false
+	}
+	return !lexists(fr + fmt.Sprintf("/frostline-text-result-%d.json", n-1))
+}
+
+func textStall(fr string, n int64, waited, timeout time.Duration) textStallInfo {
+	base := fr + fmt.Sprintf("/frostline-text-cmd-%d", n)
+	taken := lexists(base + ".taken")
+	modified, queued, started := startedMarker(base + ".started")
+	info := textStallInfo{taken: taken, started: started, queuedMS: queued, waitedMS: max(0, waited.Milliseconds())}
+	const relaunch = "if reads keep timing out, frostline relaunch restarts the app and keeps its data"
+	switch {
+	case !taken && !started:
+		info.state = "no-pickup"
+		info.why = "the in-app observer did not pick it up in " + strconv.FormatFloat(timeout.Seconds(), 'g', -1, 64) + "s (it is not running)"
+		info.next = "frostline screenshot (to see the screen), then frostline relaunch (restarts the app, keeps its data)"
+	case started:
+		info.state = "walking"
+		lead := ""
+		if queued >= 0 {
+			lead = fmt.Sprintf("started after %.1f s in the main-thread queue and ", float64(queued)/1000)
+		}
+		walked := min(max(0, time.Since(modified).Seconds()), max(0, waited.Seconds())) // an old mtime cannot out-wait the wait
+		info.why = fmt.Sprintf("read %shas not finished walking the tree after %.1f s (the app's main thread is busy or blocked)", lead, walked)
+		info.next = "retry with a longer timeout (frostline wait-for LABEL --timeout 20), or ui-tree --compact to read less; " + relaunch
+	case n > 1 && stuckBefore(fr, n):
+		info.state = "blocked"
+		info.why = "the app's main thread has not started this read or the one before it (blocked)"
+		info.next = "frostline relaunch (restarts the app, keeps its data); a longer wait (frostline wait-for LABEL --timeout 20) only helps if the app is busy rather than blocked"
+	default:
+		info.state = "queued"
+		info.why = fmt.Sprintf("the app's main thread has not started the read after %.1f s (busy or blocked)", waited.Seconds())
+		info.next = "retry with a longer timeout (frostline wait-for LABEL --timeout 20); frostline status shows how busy the host is; " + relaunch
+	}
+	return info
 }
 
 // writeReplace writes a private temporary file in dir and renames it over name (os.replace).
