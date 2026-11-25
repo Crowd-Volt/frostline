@@ -90,7 +90,7 @@ func TestRunLimitsMatchThePythonReader(t *testing.T) {
 	if jerr := json.Unmarshal(raw, &py); jerr != nil {
 		t.Fatal(jerr)
 	}
-	res, err := hostfacts.Host{State: state}.RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), nil)
+	res, err := hostfacts.Host{State: state}.RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), ownUID(), nil)
 	if err != nil || res.Partial {
 		t.Fatal(err, res.Partial)
 	}
@@ -130,7 +130,7 @@ func TestRunLimitsMatchThePythonReader(t *testing.T) {
 func TestRunLimitsReadNothingOutsideTheState(t *testing.T) {
 	state, run, app, frames := runFixture(t)
 	h := hostfacts.Host{State: filepath.Join(state, "runs")} // the app record and frames are now outside it
-	res, err := h.RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), nil)
+	res, err := h.RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), ownUID(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,11 +145,13 @@ func TestRunLimitsReadNothingOutsideTheState(t *testing.T) {
 	if lerr := os.Symlink("prefix", linked); lerr != nil {
 		t.Fatal(lerr)
 	}
-	res, err = hostfacts.Host{State: state}.RunLimits(t.Context(), "", model.GuestPath{}, model.NewGuestPath(filepath.Join(linked, "frames")), nil)
+	res, err = hostfacts.Host{State: state}.RunLimits(t.Context(), "", model.GuestPath{}, model.NewGuestPath(filepath.Join(linked, "frames")), ownUID(), nil)
 	if err != nil || len(res.Rows) != 0 {
 		t.Fatalf("read through a linked folder: %v %v", res.Rows, err)
 	}
-	if _, err := (hostfacts.Host{State: "relative"}).RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), nil); err == nil {
+	if _, err := (hostfacts.Host{State: "relative"}).RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), ownUID(), nil); err == nil {
 		t.Fatal("a relative state folder was accepted")
 	}
 }
+
+func ownUID() uint32 { return uint32(os.Getuid()) } //nolint:gosec // the test's own uid

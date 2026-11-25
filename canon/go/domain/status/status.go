@@ -516,6 +516,7 @@ type Result struct {
 	LimitsNote   json.RawMessage            `json:"limits_note,omitempty"`
 	ReadyReason  json.RawMessage            `json:"ready_reason,omitempty"`
 	LimitsPart   bool                       `json:"limits_partial,omitempty"`
+	LimitsGuest  bool                       `json:"limits_guest_partial,omitempty"`
 	OK           bool                       `json:"ok"`
 }
 
@@ -536,10 +537,11 @@ func NoSession(kit *string, now float64) Result {
 // RunLimits is what status reports of the bounds the run hit (frostline_runs.run_limits through the limits package):
 // the number of limits hit, and their lines when the run has any limit entry.
 type RunLimits struct {
-	Note    *string
-	Hits    int
-	Present bool
-	Partial bool // the read stopped before the end of a log or a folder: limits_partial says so
+	Note         *string
+	Hits         int
+	Present      bool
+	Partial      bool // the read stopped before the end of one of the run's own logs or its folder: limits_partial
+	GuestPartial bool // the same for the guest's logs and folders: limits_guest_partial (REVIEW-1595 N11)
 }
 
 // Inputs are the host facts for one session.
@@ -631,7 +633,7 @@ func Build(in *Inputs) Result {
 	}
 	if l := in.Limits; l != nil { // status.py: limits_hit always; limits_note only when the run has a limit entry
 		hits := l.Hits
-		out.LimitsHit, out.LimitsPart = &hits, l.Partial
+		out.LimitsHit, out.LimitsPart, out.LimitsGuest = &hits, l.Partial, l.GuestPartial
 		if l.Present {
 			out.LimitsNote = json.RawMessage("null")
 			if l.Note != nil {

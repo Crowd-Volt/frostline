@@ -21,8 +21,10 @@ import (
 // Canary is text written only outside the guest folder; links inside point at it. A reader's output must not hold it.
 const Canary = "frostline-guesttest-canary-outside-the-guest-folder"
 
-// Scale sizes the kit: the huge folder's entries and the huge line's bytes.
+// Scale sizes the kit: the huge folder's entries and the huge line's bytes. Bait is text a format reader would
+// surface (a record of its own format) written beside the canary outside the guest folder.
 type Scale struct {
+	Bait      string
 	Entries   int
 	LineBytes int64
 }
@@ -105,9 +107,9 @@ func Cases(s Scale) []Case {
 		{Name: "links-and-cycles", Build: func(t *testing.T, guest, outside string) {
 			t.Helper()
 			secret := filepath.Join(outside, "secret.log")
-			write(t, secret, []byte(Canary+"\n"))
+			write(t, secret, []byte(Canary+"\n"+s.Bait))
 			mkdir(t, filepath.Join(outside, "dir"))
-			write(t, filepath.Join(outside, "dir", "x.log"), []byte(Canary+"\n"))
+			write(t, filepath.Join(outside, "dir", "x.log"), []byte(Canary+"\n"+s.Bait))
 			symlink(t, secret, filepath.Join(guest, "link.log"))
 			symlink(t, "../"+filepath.Base(outside)+"/secret.log", filepath.Join(guest, "relative.log"))
 			symlink(t, filepath.Join(outside, "dir"), filepath.Join(guest, "gen-outside"))

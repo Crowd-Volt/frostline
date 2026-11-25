@@ -34,10 +34,10 @@ var hostRecordFields = map[string]string{ //nolint:gochecknoglobals // a fixed t
 
 // ruling36Unwrap are the functions outside adapters/guest that still unwrap a guest path, with their number of calls,
 // each to move onto the door; one no longer used fails (REVIEW-1605 B2).
-var ruling36Unwrap = map[string]int{"adapters/hostfacts/runlogs_linux.go:RunLimits": 2} //nolint:gochecknoglobals // a fixed table
+var ruling36Unwrap = map[string]int{} //nolint:gochecknoglobals // a fixed table
 
 // ruling36Open are the allowlist entries root knows still read guest data in the core; each is to move into the device.
-var ruling36Open = []string{"adapters/hostfacts/runlogs_linux.go:open", "cmd/frostline-core/archive_budget.go:accountAppDataUsage"} //nolint:gochecknoglobals // a fixed table
+var ruling36Open = []string{"cmd/frostline-core/archive_budget.go:accountAppDataUsage"} //nolint:gochecknoglobals // a fixed table
 
 // hostPathMints are the functions that make a model.HostPath, with their number of calls: each wraps a configured host
 // root (the state folder, a control root), so a guest folder decoded some other way cannot be made one (REVIEW-1605

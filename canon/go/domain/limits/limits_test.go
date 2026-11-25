@@ -2,6 +2,8 @@ package limits
 
 import (
 	"math"
+	"math/rand/v2"
+	"strings"
 	"testing"
 )
 
@@ -52,5 +54,31 @@ func TestParseLineRefusesNonLimitLines(t *testing.T) {
 	}
 	if r, ok := ParseLine([]byte("frostline-limit-hit name=live-scenes n=0 action=")); !ok || r.N != 1 || r.Action != "hit" {
 		t.Fatalf("%+v %v", r, ok)
+	}
+}
+
+// MaybeValid never refuses a line ParseLine accepts, and refuses lines with no plausible name.
+func TestMaybeValidIsNecessary(t *testing.T) {
+	r := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // a fixed test sequence
+	atoms := []string{"name=", "name=live-scenes", "name=a", "name=-x", "name=BAD", "xname=y", "_name=z", "name=é",
+		"lane=", "proc=App", "n=2", " ", "\t", "\x1c", "\xff", "\xc2\xa0", "\xc2\x85", "=", "a", "-", "9", "é"}
+	for range 20000 {
+		var b strings.Builder
+		b.WriteString(Mark)
+		for range r.IntN(12) {
+			b.WriteString(atoms[r.IntN(len(atoms))])
+		}
+		line := []byte(b.String())
+		if _, ok := ParseLine(line); ok && !MaybeValid(line) {
+			t.Fatalf("refused a valid line %q", line)
+		}
+	}
+	for line, want := range map[string]bool{
+		"name=BAD_NAME a=b": false, "xname=foo n=1": false, "name=-x": false, "name=": false,
+		"name=" + strings.Repeat("a", 65): false, "name=ok": true, "a=b name=ok\x1cn=1": true, "name=ok\xc2\xa0x": true,
+	} {
+		if got := MaybeValid([]byte(Mark + line)); got != want {
+			t.Errorf("%q: %v", line, got)
+		}
 	}
 }

@@ -4,6 +4,7 @@
 package limits
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -268,6 +269,39 @@ func validName(n string) bool {
 		}
 	}
 	return true
+}
+
+// MaybeValid is a cheap test on the raw bytes of a mark line, run before ParseLine: false when no `name=` key in the
+// line can carry a valid limit name, so ParseLine would refuse it. It allocates nothing and reads each byte a bounded
+// number of times; true only means ParseLine decides (REVIEW-1595 r3 S2: an invalid line costs a scan, not a parse).
+func MaybeValid(raw []byte) bool {
+	if len(raw) > LineMax {
+		raw = raw[:LineMax]
+	}
+	for i := 0; i < len(raw); {
+		j := bytes.Index(raw[i:], []byte("name="))
+		if j < 0 {
+			return false
+		}
+		at := i + j
+		i = at + 1
+		if at > 0 && (raw[at-1] >= 'a' && raw[at-1] <= 'z' || raw[at-1] == '_') {
+			continue // the end of a longer key, which the key pattern takes whole
+		}
+		v := raw[at+len("name="):]
+		n := 0
+		for n < len(v) && n <= 64 && (v[n] >= 'a' && v[n] <= 'z' || v[n] >= '0' && v[n] <= '9' || v[n] == '-') {
+			n++
+		}
+		if n == 0 || n > 64 || v[0] == '-' {
+			continue
+		}
+		// the value ends at a space (an ASCII one, or one ParseLine may decode from a multi-byte sequence) or the line
+		if n == len(v) || v[n] >= 0x80 || v[n] == ' ' || v[n] >= '\t' && v[n] <= '\r' || v[n] >= 0x1c && v[n] <= 0x1f {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseLine is frostline_runs.parse_limit_line: one line from the mark on. ok is false when it is not a limit line.

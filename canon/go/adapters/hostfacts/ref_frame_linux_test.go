@@ -653,7 +653,7 @@ func TestHostFrameHelpersTakeOnePlainName(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer dir.Close() //nolint:errcheck // read only
+	defer dir.Close()          //nolint:errcheck // read only
 	uid := uint32(os.Getuid()) //nolint:gosec // the test's own uid
 	for _, name := range []string{"../../elsewhere/frames", "../../elsewhere/doc.json", "a/b", "..", ".", ""} {
 		if f, err := openShotDirectory(dir, name, uid); err == nil {

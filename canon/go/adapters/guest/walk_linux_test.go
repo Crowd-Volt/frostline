@@ -62,7 +62,7 @@ func lines(t *testing.T, d *Directory, b *Budget, from Mark) ([]string, Followed
 }
 
 func bigBudget() *Budget {
-	return &Budget{Bytes: 64 << 20, Entries: 4096, Lines: 4096, Depth: 8, Files: 96}
+	return &Budget{Bytes: 64 << 20, Entries: 4096, Lines: 4096, Depth: 8, Files: 96, Logs: 96}
 }
 
 // Follow goes on from its mark: only new bytes, a line not yet whole handed on again, a cut or replaced log restarted.
@@ -123,7 +123,7 @@ func TestFollowStopsAtTheBudget(t *testing.T) {
 	mark := Mark{}
 	const budget = MaxKeep + 1000
 	for range 20 {
-		b := &Budget{Bytes: budget, Files: 1}
+		b := &Budget{Bytes: budget, Logs: 1}
 		got, f := lines(t, d, b, mark)
 		if b.Bytes < 0 || f.Mark.Offset-mark.Offset > budget {
 			t.Fatalf("one call read %d bytes past its budget", -b.Bytes)
@@ -155,7 +155,7 @@ func TestFollowLeavesALogItCannotMoveOn(t *testing.T) {
 	}
 	d := openGuest(t, guest)
 	keepAll := func(data []byte) (int, bool) { return len(data), false } // a line that never ends
-	b := &Budget{Bytes: 32 << 10, Files: 1}
+	b := &Budget{Bytes: 32 << 10, Logs: 1}
 	f, err := d.Follow(t.Context(), b, "a.log", Mark{}, keepAll)
 	if err != nil || f.Mark.Offset != 0 || b.Bytes != 32<<10 || !b.Short() {
 		t.Fatalf("small budget: %v %d %d %v", err, f.Mark.Offset, b.Bytes, b.Short())
@@ -349,7 +349,7 @@ func readTree(ctx context.Context, guest string) (string, error) {
 		return "", err
 	}
 	defer d.Close() //nolint:errcheck // read only
-	b := &Budget{Bytes: 16 << 20, Entries: 16384, Lines: 8000, Depth: 8, Files: 96}
+	b := &Budget{Bytes: 16 << 20, Entries: 16384, Lines: 8000, Depth: 8, Files: 96, Logs: 96}
 	var out strings.Builder
 	var walk func(*Directory)
 	walk = func(dir *Directory) {

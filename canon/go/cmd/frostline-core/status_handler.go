@@ -42,7 +42,7 @@ func newStatusDeps(home, state string, facts hostfacts.Host) statusDeps {
 		},
 		liveness: hostfacts.SupervisorLiveness,
 		limits: func(ctx context.Context, run string, appRun, frames model.GuestPath) (hostfacts.RunLimitsResult, error) {
-			return host.RunLimits(ctx, run, appRun, frames, cache)
+			return host.RunLimits(ctx, run, appRun, frames, uid, cache)
 		},
 		profiles: func() ([]status.Profile, error) { return hostfacts.ReadProfiles(home) },
 		kit:      func() *string { return hostfacts.KitRelease(home) },
@@ -169,7 +169,7 @@ func runLimits(ctx context.Context, d statusDeps, s *status.Session) *status.Run
 		return nil
 	}
 	hits, note, present := limits.Status(limits.Aggregate(res.Rows))
-	return &status.RunLimits{Hits: hits, Note: note, Present: present, Partial: res.Partial}
+	return &status.RunLimits{Hits: hits, Note: note, Present: present, Partial: res.Partial, GuestPartial: res.GuestPartial}
 }
 
 // statusArgv accepts the canonical argv of status's own arguments: nothing, or its --deadline (the core already holds

@@ -15,7 +15,8 @@ type Budget struct {
 	Entries int    // folder entries listed
 	Lines   int    // lines or records parsed (Line)
 	Depth   int    // folder levels opened below the first (Sub)
-	Files   int    // files opened (Follow, ReadFileIn)
+	Files   int    // files opened (Identify, ReadFileIn), failed or not
+	Logs    int    // logs followed (Follow): its own allowance, so failed opens cannot use it up
 	short   bool
 }
 

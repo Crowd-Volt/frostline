@@ -205,7 +205,7 @@ type Followed struct {
 // a record). data is the call's read buffer, valid only during the callback. A chunk that stops says how many of its
 // last bytes it did not take, any number: the mark is then at the first of them.
 //
-// It spends one Files and the bytes it reads; a spent budget or a done context stops it short. A log it could not make
+// It spends one Logs and the bytes it reads; a spent budget or a done context stops it short. A log it could not make
 // progress on (no more than MaxKeep bytes left in the budget, and more than that ahead) is left for the next call. The
 // file must be a regular file with one link, owned by d's owner, on d's mount.
 func (d *Directory) Follow(ctx context.Context, b *Budget, name string, from Mark,
@@ -218,7 +218,7 @@ func (d *Directory) Follow(ctx context.Context, b *Budget, name string, from Mar
 		b.Cut()
 		return Followed{Mark: from}, fmt.Errorf("follow guest log: %w", err)
 	}
-	if !b.spend(&b.Files) {
+	if !b.spend(&b.Logs) {
 		return Followed{Mark: from}, ErrSpent
 	}
 	fd, err := openAtFile(d.file, name, oPath)
