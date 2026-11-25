@@ -36,10 +36,31 @@ check_worker() {
     mkdir -p "$scratch/pins/$(dirname "$pin")"
     printf '%s\n' "$first" > "$scratch/pins/$pin"
 }
+check_front() {
+    local source=go/cmd/frostline pass pin
+    for pass in first second; do
+        bash "$source/build.sh" "$scratch/$pass" linux-arm64 || return 1
+    done
+    pin="$scratch/first/linux-arm64.sha256"
+    if ! cmp -s "$pin" "$scratch/second/linux-arm64.sha256"; then
+        echo 'PREFLIGHT FAIL: Frostline front linux/arm64 builds differ'
+        return 1
+    fi
+    if ! cmp -s "$pin" "$source/linux-arm64.sha256"; then
+        printf 'PREFLIGHT FAIL: Frostline front linux/arm64 pin is stale (built %s)\n' "$(< "$pin")"
+        return 1
+    fi
+    mkdir -p "$scratch/pins/$source"
+    cp -- "$pin" "$scratch/pins/$source/linux-arm64.sha256"
+}
+
 failed=0
 check_worker frostline-core go/cmd/frostline-core go/cmd/frostline-core/linux-arm64.sha256 || failed=1
 check_worker frostline-resident stack/tools/resident-worker stack/tools/resident-worker/linux-arm64.sha256 || failed=1
 check_worker frostline-goru stack/tools/goru-worker stack/tools/goru-worker/linux-arm64.sha256 || failed=1
+if [ -f go/cmd/frostline/build.sh ]; then
+    check_front || failed=1
+fi
 if [ "$failed" != 0 ]; then
     echo 'PREFLIGHT FAIL: Go worker builds are not reproducible'
     exit 1

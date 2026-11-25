@@ -91,7 +91,7 @@ class CopyBoundary(unittest.TestCase):
             try:
                 with patch.object(C, 'private_stage', return_value=stage), \
                      patch.object(C, 'must_stage', return_value=False), \
-                     patch.object(C, 'sudo_argv', side_effect=lambda a, _: [sys.executable, str(fake)] + a), \
+                     patch.object(C, 'dispatch_argv', side_effect=lambda a, _: [sys.executable, str(fake)] + a), \
                      redirect_stdout(out), redirect_stderr(err):
                     rc = C.yaml_flow_as_caller(raw, raw, True, False)
                 self.assertEqual(rc, 125)

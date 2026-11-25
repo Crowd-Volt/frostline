@@ -771,7 +771,9 @@ class F7Look(unittest.TestCase):
             raise Stop
 
         with (
-            mock.patch.object(client, "sudo_argv", lambda argv, *_a, **_k: list(argv)),
+            mock.patch.object(
+                client, "dispatch_argv", lambda argv, *_a, **_k: list(argv)
+            ),
             mock.patch.object(client.subprocess, "run", run),
             mock.patch.object(
                 client.sys, "argv", ["frostline", "--json", "look", *words]

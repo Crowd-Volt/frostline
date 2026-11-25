@@ -348,7 +348,7 @@ except F.Fail as e:
  print(json.dumps({'ok':False,'error':str(e)})); sys.exit(1)
 ''')
                 output=io.StringIO(); output.buffer=io.BytesIO()
-                with patch.object(C,'stage_root',return_value=root), patch.object(C,'sudo_argv',side_effect=lambda args,_: [sys.executable,str(script),str(Path(R.__file__).parent)]+args), redirect_stdout(output), redirect_stderr(io.StringIO()):
+                with patch.object(C,'stage_root',return_value=root), patch.object(C,'dispatch_argv',side_effect=lambda args,_: [sys.executable,str(script),str(Path(R.__file__).parent)]+args), redirect_stdout(output), redirect_stderr(io.StringIO()):
                     rc=C.outputs_as_caller(['record','--stop',str(target)],'record',True,False)
                 self.assertNotEqual(rc,0)
                 self.assertIsNone(p.poll())

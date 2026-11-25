@@ -104,7 +104,7 @@ class Runner(unittest.TestCase):
         before = self.status()
         rc, out = self.check('--runner', 'fake-host', '--suite', 's')
         self.assertEqual(rc, 0, out)
-        self.assertRegex(out, r'PR-CHECK runner \S+: commit [0-9a-f]{12} \(this worktree, as it was when the check started\) in \S+/wt/w1')
+        self.assertRegex(out, r'PR-CHECK runner \S+: commit [0-9a-f]{40} \(this worktree, as it was when the check started\) in \S+/wt/w1')
         self.assertIn('PR-CHECK tests PASS suite=s unittest=1 scripts=0', out)
         self.assertTrue(self.ssh_log.exists(), 'the check did not go through ssh')
         self.assertEqual(self.status(), before, 'the snapshot must not touch this worktree or its index')
@@ -123,6 +123,15 @@ class Runner(unittest.TestCase):
               patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run):
             self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1)
             run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={})
+
+    def test_clean_worktree_runs_the_exact_commit(self):
+        self.git('add', '-A')
+        self.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'checked head')
+        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=self.repo, text=True).strip()
+        self.assertEqual(self.status(), '')
+        rc, out = self.check('--runner', 'fake-host', '--suite', 's')
+        self.assertEqual(rc, 0, out)
+        self.assertIn(f': commit {head} ', out)
 
     def test_full_check_on_dev_box_defaults_to_remote_unless_local_is_explicit(self):
         spec = importlib.util.spec_from_file_location('pr_check_default_runner', SRC)

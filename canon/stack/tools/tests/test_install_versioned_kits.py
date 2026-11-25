@@ -370,9 +370,10 @@ class InstallScript(unittest.TestCase):
         with tempfile.TemporaryDirectory() as top:
             t = Path(os.path.realpath(top))
             real = kit(t / "frostline-kits" / "k-1", "k")
-            (real / "stack/tools/frostline_client.py").write_text(
-                "import os, sys\nprint(os.environ['FROSTLINE_HOME'], *sys.argv[1:])\n"
-            )
+            front = real / "libexec/frostline-client/frostline-linux-arm64"
+            front.parent.mkdir(parents=True)
+            front.write_text('#!/bin/sh\nprintf "%s\\n" "$0" "$@"\n')
+            front.chmod(0o755)
             prefix = t / "frostline"
             prefix.symlink_to(real)
             wrap = t / "bin" / "frostline"
@@ -411,9 +412,47 @@ class InstallScript(unittest.TestCase):
                 text=True,
                 timeout=60,
             )
-            self.assertEqual(
-                got.stdout.split(), [str(real), "status", "it's"]
-            )  # FROSTLINE_HOME = the resolved kit
+            self.assertEqual(got.stdout.split(), [str(front), "status", "it's"])
+
+    def test_the_wrapper_runs_legacy_client_after_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as top:
+            t = Path(os.path.realpath(top))
+            old = kit(t / "frostline-kits" / "sealed", "old")
+            client = old / "stack/tools/frostline_client.py"
+            client.write_text(
+                "import os, sys\nprint(os.environ['FROSTLINE_HOME'], *sys.argv[1:])\n"
+            )
+            current = kit(t / "frostline-kits" / "candidate", "new")
+            prefix = t / "frostline"
+            prefix.symlink_to(current)
+            wrapper = t / "bin/frostline"
+            wrapper.parent.mkdir()
+            prefix.unlink()
+            prefix.symlink_to(old)
+            env = dict(
+                os.environ,
+                PREFIX=str(prefix),
+                STATE=str(t / "state"),
+                SVC_USER="nobody-flt",
+                WRAP=str(wrapper),
+            )
+            subprocess.run(
+                ["bash", "-c", self.wrapper_script() + "write_wrapper"],
+                env=env,
+                check=True,
+                timeout=60,
+            )
+            for args in (("--version",), ("update", "--list")):
+                with self.subTest(args=args):
+                    got = subprocess.run(
+                        [str(wrapper), *args],
+                        env=dict(env, FROSTLINE_HOME="/untrusted"),
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                        timeout=60,
+                    )
+                    self.assertEqual(got.stdout.split(), [str(old), *args])
 
     def test_a_wrapper_that_cannot_be_written_fails_the_install(self) -> None:
         with tempfile.TemporaryDirectory() as top:
@@ -598,7 +637,10 @@ class InstallScript(unittest.TestCase):
 
     def test_the_wrapper_resolves_prefix_once(self) -> None:
         self.assertIn("K=\\$(readlink -f $PREFIX) || exit 1", INSTALL)
-        self.assertIn("export FROSTLINE_HOME=\\$K ", INSTALL)
+        self.assertIn(
+            r"exec \"\$K/libexec/frostline-client/frostline-linux-arm64\"", INSTALL
+        )
+        self.assertIn("'$WRAP' > /etc/frostline/wrapper", INSTALL)
 
     def test_a_reused_kit_has_its_ownership_enforced_and_the_guard_monitor_restarts(
         self,

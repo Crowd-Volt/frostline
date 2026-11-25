@@ -467,6 +467,28 @@
     "client",
     "version"
   ],
+  "core_routes": {
+    "add": "core",
+    "back": "core",
+    "devices": "public",
+    "down": "public",
+    "flow": "core",
+    "key": "core",
+    "look": "public",
+    "multitouch": "core",
+    "push-file": "core",
+    "record": "core",
+    "screenshot": "core",
+    "swipe": "core",
+    "tap": "core",
+    "tap-label": "core",
+    "test": "core",
+    "type": "core",
+    "up": "core",
+    "wait": "core",
+    "wait-for": "public",
+    "wait-stable": "public"
+  },
   "uncatalogued": {
     "exec": {
       "prog": "frostline exec",

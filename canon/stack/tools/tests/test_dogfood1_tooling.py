@@ -61,7 +61,7 @@ class Client(unittest.TestCase):
         self.shot = self.home / 'flow-failure-000000.png'
         os.environ['FAKE_SEEN'] = str(self.seen)
         os.environ.pop('FAKE_MODE', None)
-        self.p = [mock.patch.object(FCL, 'sudo_argv', lambda args, interactive: [sys.executable, '-B', str(self.fake)] + list(args)),
+        self.p = [mock.patch.object(FCL, 'dispatch_argv', lambda args, interactive: [sys.executable, '-B', str(self.fake)] + list(args)),
                   mock.patch.object(FCL, 'stage_root', lambda: self.stages),
                   mock.patch.object(FCL, 'must_stage', return_value=True),
                   mock.patch.object(FCL, 'team_member', return_value=False),

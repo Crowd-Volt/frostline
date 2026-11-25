@@ -26,7 +26,7 @@ sys.argv = _argv
 class Client(unittest.TestCase):
     def test_env_device_becomes_argument(self):
         with mock.patch.dict(os.environ, {'FROSTLINE_DEVICE': 'alice'}):
-            argv = FCL.sudo_argv(['up', 'settings'], False)
+            argv = FCL.dispatch_argv(['up', 'settings'], False)
         self.assertEqual(argv[-4:], ['--device', 'alice', 'up', 'settings'])
 
     def test_explicit_device_wins(self):
@@ -58,7 +58,7 @@ class OutputsWithDevice(unittest.TestCase):
             def fake_fetch(interactive, dest, device=None, extra=()):   # canon4.37.5: #656 passes the options after PATH
                 seen['dest'] = str(dest)
                 seen['extra'] = list(extra)
-                seen['argv'] = FCL.sudo_argv(['screenshot', '-'], interactive)
+                seen['argv'] = FCL.dispatch_argv(['screenshot', '-'], interactive)
                 return str(dest), None
             with mock.patch.object(FCL, 'fetch_png', fake_fetch), mock.patch('builtins.print'):
                 dev = self.run_main(args)

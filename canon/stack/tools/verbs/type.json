@@ -11,6 +11,9 @@
       "device_gate": "owner",
       "shared_box": "member",
       "stdin": false,
+      "stdin_when": {
+        "secret": true
+      },
       "default_deadline_s": 120
     },
     "kit": [

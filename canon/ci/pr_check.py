@@ -2068,7 +2068,7 @@ logger -t frostline-pr-check -- "$queue_record"
 cd "$W" || exit 97
 git checkout -q -f --detach "refs/check/$id" && git clean -q -ffdx && mkdir -p %(out)s || exit 97
 git -C %(repo)s update-ref -d "refs/check/$id"
-echo "PR-CHECK runner $(hostname): commit $(git rev-parse --short=12 HEAD) (this worktree, as it was when the check started) in $W"
+echo "PR-CHECK runner $(hostname): commit $(git rev-parse HEAD) (this worktree, as it was when the check started) in $W"
 # Keep sharing the runner by active check count. The higher allowance covers time spent waiting on child processes.
 export FROSTLINE_PR_CHECK_WORKERS_PER_CPU=${FROSTLINE_PR_CHECK_WORKERS_PER_CPU:-1.5}
 export FROSTLINE_PR_CHECK_RUNNER_SLOTS=$n
@@ -2087,7 +2087,7 @@ exit $rc
 
 
 def snapshot_commit():
-    """-> the sha of a commit holding the working tree as it is (tracked + untracked, not ignored), parent HEAD; None when git cannot."""
+    """Return HEAD for a clean tree, otherwise a snapshot of tracked and unignored files."""
     def git(*args, env=None):
         r = subprocess.run(['git', '-C', str(REPO)] + list(args), capture_output=True, text=True, env=env)
         return r.stdout.strip() if r.returncode == 0 else None
@@ -2110,6 +2110,8 @@ def snapshot_commit():
         tree = git('write-tree', env=env)
     if not tree:
         return None
+    if tree == git('rev-parse', f'{head}^{{tree}}'):
+        return head
     who = dict(os.environ, GIT_AUTHOR_NAME='pr_check', GIT_AUTHOR_EMAIL='pr-check@localhost', GIT_COMMITTER_NAME='pr_check',
                GIT_COMMITTER_EMAIL='pr-check@localhost')        # a throwaway commit: it needs no identity of the box's user
     return git('commit-tree', tree, '-p', head, '-m', 'pr_check snapshot of the working tree', env=who)

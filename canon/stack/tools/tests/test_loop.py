@@ -214,7 +214,7 @@ class ClientNote(unittest.TestCase):
         self.home = self.d / 'home'
         self.home.mkdir()
         self.patches = [
-            mock.patch.object(FCL, 'sudo_argv', lambda args, interactive, device=None: [sys.executable, '-B', str(self.fake)] + list(args)),
+            mock.patch.object(FCL, 'dispatch_argv', lambda args, interactive, device=None: [sys.executable, '-B', str(self.fake)] + list(args)),
             mock.patch.dict(os.environ, {'HOME': str(self.home)}),
         ]
         for p in self.patches:

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"frostline/cli/argparse"
+	"frostline/schema"
 )
 
 // Go round trips do not qualify a command for dispatch. A Python oracle and
@@ -112,9 +113,23 @@ func TestLegacySubcommandEncodingRefusesUnknownSelectorsAndFields(t *testing.T) 
 }
 
 func TestExactAuditedLegacySet(t *testing.T) {
-	want := []string{"add", "back", "devices", "down", "flow", "key", "look", "multitouch", "push-file", "record", "screenshot",
-		"swipe", "tap", "tap-label", "test", "type", "up", "wait", "wait-for", "wait-stable"}
-	got := slices.Sorted(maps.Keys(SchemaDecoders(catalog(t))))
+	want := []string{"devices", "down", "look", "wait-for", "wait-stable"}
+	registered := slices.Sorted(maps.Keys(SchemaDecoders(catalog(t))))
+	var got, coreOnly []string
+	for _, name := range registered {
+		status, _ := schema.CoreRoute(name)
+		switch status {
+		case schema.RoutePublic:
+			got = append(got, name)
+		case schema.RouteCore:
+			coreOnly = append(coreOnly, name)
+		default:
+			t.Errorf("registered %s without a generated status", name)
+		}
+	}
+	if !slices.Equal(coreOnly, []string{"add", "back", "flow", "key", "multitouch", "push-file", "record", "screenshot", "swipe", "tap", "tap-label", "test", "type", "up", "wait"}) {
+		t.Fatalf("core-only dispatch set %v", coreOnly)
+	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("audited dispatch set %v, want %v", got, want)
 	}

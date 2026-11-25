@@ -31,17 +31,6 @@ type ArgsDecoder func(raw json.RawMessage) (Args, error)
 // ErrArgs is the class of argument refusals.
 var ErrArgs = errors.New("invalid arguments")
 
-// legacyVerified limits dispatch to commands with legacy argv coverage.
-func legacyVerified(name string) bool {
-	switch name {
-	case "add", "back", "devices", "down", "flow", "key", "look", "multitouch", "push-file", "record", "screenshot",
-		"swipe", "tap", "tap-label", "test", "type", "up", "wait", "wait-for", "wait-stable":
-		return true
-	default:
-		return false
-	}
-}
-
 // legacyRoute records whether a public legacy command has passed dispatch review.
 type legacyRoute struct {
 	decoder ArgsDecoder
@@ -67,7 +56,8 @@ func publicLegacyRoutes(cat *schema.Catalog) map[string]legacyRoute {
 		}
 		decode := SchemaDecoder(cat, name)
 		if decode != nil {
-			routes[name] = legacyRoute{decoder: decode, audited: legacyVerified(name) && !legacyNever(name)}
+			status, _ := schema.CoreRoute(name)
+			routes[name] = legacyRoute{decoder: decode, audited: (status == schema.RouteCore || status == schema.RoutePublic) && !legacyNever(name)}
 		}
 	}
 	return routes

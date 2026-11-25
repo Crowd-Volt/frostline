@@ -137,14 +137,15 @@ class Help(unittest.TestCase):
         src = (HERE / 'frostline_client_main.py').read_text()
         self.assertLess(src.index('CU.help_requested(argv[1:])'), src.index("if argv and argv[0] == 'flow'"))
         with tempfile.TemporaryDirectory() as d:   # a fake sudo that prints its argv: the client must reach it, not "no file"
-            fake = Path(d) / 'sudo'
+            fake = Path(d) / 'frostline'
             fake.write_text('#!/bin/sh\necho "$@"\n')
             fake.chmod(0o755)
             code = ('import sys, runpy; sys.argv = ["frostline", "add", "--help"]; import os\n'
                     'sys.path.insert(0, %r); import frostline_client as C; C.SUDO = %r; C.main()' % (str(HERE), str(fake)))
             p = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                env=dict(os.environ, FROSTLINE_HOME=str(HERE.parent.parent)), timeout=30)
-            self.assertIn('add --help', p.stdout, p.stderr)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertTrue(p.stdout.strip().endswith(' add --help'), p.stdout)
             self.assertNotIn('no file or folder', p.stdout + p.stderr)
 
     def test_help_verb(self):

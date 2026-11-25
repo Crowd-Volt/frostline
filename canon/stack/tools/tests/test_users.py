@@ -168,13 +168,19 @@ class ClientDevice(unittest.TestCase):
         self.assertEqual(FCL.take_device(['exec', 'tool', '--device', 'x']), (['exec', 'tool', '--device', 'x'], None))
         self.assertEqual(FCL.take_device(['tap', '1', '2']), (['tap', '1', '2'], None))
 
-    def test_sudo_argv_carries_the_device(self):
+    def test_dispatch_argv_carries_the_device(self):
         with mock.patch.object(FCL, 'DEVICE_ARG', 'd2'):
-            a = FCL.sudo_argv(['screenshot', '-'], False)
+            a = FCL.dispatch_argv(['screenshot', '-'], False)
         self.assertEqual(a[-4:], ['--device', 'd2', 'screenshot', '-'])
-        self.assertEqual(FCL.sudo_argv(['screenshot', '-'], False, 'alice')[-4:], ['--device', 'alice', 'screenshot', '-'])
+        self.assertEqual(FCL.dispatch_argv(['screenshot', '-'], False, 'alice')[-4:], ['--device', 'alice', 'screenshot', '-'])
         with mock.patch.object(FCL, 'DEVICE_ARG', None):
-            self.assertNotIn('--device', FCL.sudo_argv(['status'], False))
+            self.assertNotIn('--device', FCL.dispatch_argv(['status'], False))
+    def test_unadmitted_command_keeps_legacy_sudo(self) -> None:
+        with mock.patch.object(FCL, 'DEVICE_ARG', None), mock.patch.dict(os.environ, {}, clear=True):
+            for args in (['status'], ['logs'], ['apps'], ['setup', '--status']):
+                self.assertEqual(FCL.dispatch_argv(args, False), [FCL.SUDO, '-n', '-u', FCL.SVC, '-H', FCL.BIN, *args])
+            self.assertEqual(FCL.dispatch_argv(['status'], True), [FCL.SUDO, '-u', FCL.SVC, '-H', FCL.BIN, 'status'])
+
 
 
 class ToolReservation(unittest.TestCase):

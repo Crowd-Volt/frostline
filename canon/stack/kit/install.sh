@@ -1408,17 +1408,16 @@ else
     doit "Restore the rollback target" python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" "$KIT_ID" "$ROOT_UID" "$recover_prev"
   fi
 fi
-doit "State in $STATE" sh -c "install -d -o root -g root -m 0755 /etc/frostline && printf '%s\n' '$STATE' > /etc/frostline/state && printf '%s\n' '$PREFIX' > /etc/frostline/home && printf '%s\n' '$SVC_USER' > /etc/frostline/user && chmod 0644 /etc/frostline/state /etc/frostline/home /etc/frostline/user"
+doit "State in $STATE" sh -c "install -d -o root -g root -m 0755 /etc/frostline && printf '%s\n' '$STATE' > /etc/frostline/state && printf '%s\n' '$PREFIX' > /etc/frostline/home && printf '%s\n' '$SVC_USER' > /etc/frostline/user && printf '%s\n' '$WRAP' > /etc/frostline/wrapper && chmod 0644 /etc/frostline/state /etc/frostline/home /etc/frostline/user /etc/frostline/wrapper"
 doit "State folders in $STATE" state_dirs "$STATE" "$STATE/home" "$STATE/cache" "$STATE/apps" "$STATE/logs" "$STATE/core-io"
 # lab 4 L4-0243 (review #4 F2): the image store, made by root (root-owned 0755 from the start; mkdir never follows a link and
 # an existing entry is left alone: frostline_mount.py checks it on a descriptor before every use)
 doit "The image store in $STATE/images" sh -c "mkdir -m 0755 '$STATE/images' 2>/dev/null || true"
 WRAPPER="#!/bin/sh
-# frostline (install.sh): the CLI runs as the service user; from any other account it is handed over with sudo.
-# PREFIX is a link to the active kit: it is resolved once here, so this command and everything it starts use one kit
-# (root ruling 9, REVIEW-1430 F2) and the sudo rules name the paths of that kit.
+# frostline (install.sh): resolve the active kit before starting its pinned Go front.
 $WRAP_MARK
 K=\$(readlink -f $PREFIX) || exit 1
+if [ -x \"\$K/libexec/frostline-client/frostline-linux-arm64\" ]; then exec \"\$K/libexec/frostline-client/frostline-linux-arm64\" \"\$@\"; fi
 export FROSTLINE_HOME=\$K FROSTLINE_STATE=$STATE FROSTLINE_WRAPPER=$WRAP
 if [ \"\$(id -un)\" = $SVC_USER ]; then exec \$K/bin/frostline \"\$@\"; fi
 if [ \"\${1:-}\" = update ] && [ -f /usr/local/lib/frostline/frostline_update.py ]; then exec python3 -B /usr/local/lib/frostline/frostline_update.py \"\$@\"; fi
@@ -1462,8 +1461,9 @@ chmod 0644 "$tmp" && mv -f "$tmp" "$1"'
 # socket, so callers wait instead of being refused; devices run in the service user's own manager and are not touched.
 CORE_UNITS_SH='set -e
 u=$(id -u "$1")
+kit=$(readlink -f -- "$2")
 for f in frostline-core.socket frostline-core.service; do
-  sed -e "s|@SVC_USER@|$1|g" -e "s|@SVC_UID@|$u|g" -e "s|@PREFIX@|$2|g" "$2/install/systemd/$f" > "/etc/systemd/system/$f"
+  sed -e "s|@SVC_USER@|$1|g" -e "s|@SVC_UID@|$u|g" -e "s|@PREFIX@|$kit|g" "$kit/install/systemd/$f" > "/etc/systemd/system/$f"
 done
 systemctl daemon-reload
 rm -f /etc/frostline/core-switch.lock

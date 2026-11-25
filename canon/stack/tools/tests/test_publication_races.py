@@ -87,7 +87,7 @@ class PublicationRaces(unittest.TestCase):
                 out.buffer = io.BytesIO()
                 raw = ['flow', str(flow), '--output', str(target)] if yaml else ['record', str(target)]
                 with patch.object(C, 'private_stage', return_value=stage), patch.object(C, 'must_stage', return_value=False), \
-                     patch.object(C, 'sudo_argv', return_value=['synthetic']), patch.object(C.subprocess, 'Popen', return_value=Child()), \
+                     patch.object(C, 'dispatch_argv', return_value=['synthetic']), patch.object(C.subprocess, 'Popen', return_value=Child()), \
                      patch.object(C.shutil, 'copyfileobj', side_effect=copy), redirect_stdout(out), redirect_stderr(io.StringIO()):
                     rc = C.yaml_flow_as_caller(raw, raw, True, False) if yaml else C.outputs_as_caller(raw, 'record', True, False)
                 self.assertEqual(rc, 125)
@@ -213,7 +213,7 @@ class PublicationRaces(unittest.TestCase):
             out = io.StringIO()
             out.buffer = io.BytesIO()
             raw = ['flow', str(flow), '--output', str(target)]
-            with patch.object(C, 'private_stage', return_value=stage), patch.object(C, 'must_stage', return_value=False), patch.object(C, 'sudo_argv', return_value=['synthetic']), patch.object(C.subprocess, 'Popen', return_value=Child()), redirect_stdout(out), redirect_stderr(io.StringIO()):
+            with patch.object(C, 'private_stage', return_value=stage), patch.object(C, 'must_stage', return_value=False), patch.object(C, 'dispatch_argv', return_value=['synthetic']), patch.object(C.subprocess, 'Popen', return_value=Child()), redirect_stdout(out), redirect_stderr(io.StringIO()):
                 rc = C.yaml_flow_as_caller(raw, raw, True, False)
             self.assertEqual(rc, 125)
             self.assertFalse(json.loads(out.getvalue().splitlines()[-1])['ok'])
@@ -369,7 +369,7 @@ class PublicationRaces(unittest.TestCase):
                         out = io.StringIO()
                         out.buffer = io.BytesIO()
                         err = io.StringIO()
-                        with patch.object(C, 'private_stage', return_value=stage), patch.object(C, 'must_stage', return_value=False), patch.object(C, 'sudo_argv', return_value=['synthetic']), patch.object(C.subprocess, 'Popen', return_value=Child()), redirect_stdout(out), redirect_stderr(err):
+                        with patch.object(C, 'private_stage', return_value=stage), patch.object(C, 'must_stage', return_value=False), patch.object(C, 'dispatch_argv', return_value=['synthetic']), patch.object(C.subprocess, 'Popen', return_value=Child()), redirect_stdout(out), redirect_stderr(err):
                             rc = C.yaml_flow_as_caller(raw, raw, json_out, False) if yaml else C.outputs_as_caller(raw, 'record', json_out, False)
                         self.assertNotEqual(rc, 0)
                         lines = out.buffer.getvalue().decode() + out.getvalue()

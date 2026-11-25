@@ -1,0 +1,367 @@
+// Command frostline is the caller-side front for the box service.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"unsafe"
+
+	"frostline/api/wire"
+	"frostline/cli/argparse"
+	"frostline/cli/callerio"
+	"frostline/cli/local"
+	"frostline/render"
+	"frostline/schema"
+)
+
+const coreSocket = "/run/frostline/core.sock"
+
+type frontend struct {
+	stdin     io.Reader
+	stdout    io.Writer
+	stderr    io.Writer
+	getenv    func(string) string
+	lookupEnv func(string) (string, bool)
+	isTeam    func() bool
+	isService func() bool
+	uid       func() int
+	updater   string
+	exec      func(string, []string, []string) int
+	legacy    func(string, []string) int
+	client    local.Client
+	tty       wire.TTY
+}
+
+func main() {
+	stdoutTTY, width := terminal(os.Stdout)
+	stderrTTY, _ := terminal(os.Stderr)
+	app := frontend{stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr, getenv: os.Getenv, lookupEnv: os.LookupEnv, isTeam: teamMember, isService: serviceUser, uid: os.Getuid, updater: "/usr/local/lib/frostline/frostline_update.py", exec: execute, legacy: executeLegacyCaller,
+		client: local.Client{Socket: coreSocket}, tty: wire.TTY{Stdout: stdoutTTY, Stderr: stderrTTY, Cols: width}}
+	os.Exit(app.run(context.Background(), os.Args[1:]))
+}
+
+func (app *frontend) run(ctx context.Context, argv []string) int {
+	dispatchOnly := len(argv) >= 2 && argv[0] == "_dispatch" && argv[1] == "--"
+	if dispatchOnly {
+		argv = argv[2:]
+	}
+	raw := argv
+	argv, device := takeDevice(argv, app.getenv("FROSTLINE_DEVICE"))
+	tty := app.tty
+	columns, _ := strconv.Atoi(app.getenv("COLUMNS"))
+	if columns > 0 && columns <= 1000 {
+		tty.Cols = columns
+	}
+	opts := argparse.Options{Columns: tty.Cols, JSON: jsonOutput(tty.Stdout, app.getenv("FROSTLINE_OUTPUT"))}
+	session := app.getenv("FROSTLINE_SESSION")
+	if session != "" && !namedDevice(session, 14) {
+		_, _ = fmt.Fprintln(app.stderr, "frostline:", invalidSession)
+		return 2
+	}
+	tokens, jsonMode := callerTokens(argv, opts.JSON)
+	command := ""
+	if len(tokens) > 0 {
+		command = tokens[0]
+	}
+	if device == "" && session != "" && command != "mcp" {
+		device = sessionDevice(session)
+	}
+	kit := configuredKit()
+	if command == "version" || command == "--version" {
+		if problem := deviceProblem(device, command); problem != "" {
+			return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
+		}
+
+		if err := render.Version(ctx, app.stdout, installedKit(kit), jsonMode); err != nil {
+			return writeFailure(app.stderr, err)
+		}
+		return 0
+	}
+	if command == "" || command == "-h" || command == "--help" || command == "--help-all" {
+		return app.legacy(kit, raw)
+	}
+	if len(argv) > 0 && argv[0] == "_dispatch" {
+		return writeFailure(app.stderr, errInternalUsage)
+	}
+	if removed := removedCommand(tokens); removed != "" && !dispatchOnly {
+		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientRemoved, removed, "frostline help", 2)
+	}
+	if len(tokens) > 0 && command == "up" && exposesAppURL(tokens[1:]) {
+		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, "pass URLs with userinfo, a query or a fragment via --secrets and --secret-arg", "frostline help up", 2)
+	}
+	if key, _, _ := strings.Cut(command, "="); key == "--dev-overlay" {
+		return writeCommandError(app.stdout, app.stderr, "up", jsonMode, render.ClientPermission, "--dev-overlay requires the developer UID without sudo", "", 2)
+	}
+	if hiddenMemberCommand(command) && app.isTeam() {
+		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientPermission, "this command is internal", "frostline help", 2)
+	}
+	origin := callOrigin(app.lookupEnv)
+	if forwardMutation(tokens) && restrictedOrigin(app.lookupEnv) {
+		return writeCommandError(app.stdout, app.stderr, "forward", jsonMode, render.ClientPermission, "forward changes require a direct shell as your Unix account", "frostline forward ls", 2)
+	}
+	catalog, err := schema.Commands()
+	if err != nil {
+		return writeFailure(app.stderr, err)
+	}
+	if !dispatchOnly {
+		name, extensionArgs, extensionDevice, extensionJSON := extensionCommand(raw)
+		if len(extensionArgs) > 0 && name != "" && !builtIn(&catalog, name) && !reservedExtension(name) && !restrictedOrigin(app.lookupEnv) {
+			if app.isTeam() {
+				return app.legacy(kit, raw)
+			}
+			if extensionDevice == "" {
+				extensionDevice = wire.DeviceID(app.getenv("FROSTLINE_DEVICE"))
+			}
+			if code, handled := runExtension(kit, extensionArgs, extensionDevice, opts.JSON || extensionJSON); handled {
+				return code
+			}
+		}
+	}
+	if problem := deviceProblem(device, command); problem != "" {
+		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
+	}
+	if dispatchOnly && len(tokens) >= 2 && tokens[0] == "forward" && tokens[1] == "agent" {
+		code, _ := app.routeForward(kit, tokens, device)
+		return code
+	}
+	if !dispatchOnly {
+		if code, handled := app.routeCaller(kit, raw, argv, device, opts.JSON); handled {
+			return code
+		}
+	}
+	if status, known := schema.CoreRoute(command); status != schema.RoutePublic && (known || builtIn(&catalog, command)) {
+		return app.legacy(kit, raw)
+	}
+	parsed, err := argparse.Parse(&catalog, argv, opts)
+	if err != nil {
+		var usage *argparse.UsageError
+		if errors.As(err, &usage) {
+			if parsed.JSON {
+				if command == "screenshot" && !dispatchOnly && !slices.Contains(tokens, "-") {
+					// The public screenshot workflow reports a caller-side result envelope.
+					writeScreenshotError(app, "usage", usage.Message, "frostline status", 2)
+				} else {
+					_, _ = fmt.Fprint(app.stdout, usage.JSON())
+				}
+			} else {
+				_, _ = fmt.Fprint(app.stderr, usage.Human(tty.Stderr && app.getenv("NO_COLOR") == "", true))
+			}
+			return usage.ExitCode()
+		}
+		return writeFailure(app.stderr, err)
+	}
+	if parsed.Help != "" {
+		if _, writeErr := fmt.Fprint(app.stdout, parsed.Help); writeErr != nil {
+			return writeFailure(app.stderr, writeErr)
+		}
+		return 0
+	}
+
+	return app.callCore(ctx, &catalog, parsed, device, tty, origin, dispatchOnly)
+}
+
+func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, parsed argparse.Result, device wire.DeviceID, tty wire.TTY, origin wire.Origin, dispatchOnly bool) int {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return writeFailure(app.stderr, err)
+	}
+	verb, _, _ := strings.Cut(parsed.Verb, " ")
+	grammar := catalog.Parser(parsed.Verb)
+	home, _ := os.UserHomeDir()
+	var shot *screenshotReply
+	if verb == "screenshot" && !dispatchOnly {
+		shot = screenshotResult(parsed.Args, cwd, home)
+	}
+	var flowEnv map[string]string
+	if verb == "flow" {
+		flowEnv, err = callerio.FlowEnv(ctx, parsed.Args, home, app.stdin)
+		if err != nil {
+			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help flow", 2)
+		}
+	}
+	transfer, err := callerio.Prepare(ctx, grammar, parsed.Args, home, app.isTeam())
+	if err != nil {
+		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help "+verb, 2)
+	}
+	defer transfer.Close()
+	args, err := schema.EncodeArgs(parsed.Verb, parsed.Args)
+	if err != nil {
+		return writeFailure(app.stderr, err)
+	}
+	mode := wire.OutputHuman
+	if parsed.JSON {
+		mode = wire.OutputJSON
+	}
+	call := &wire.Call{
+		V: wire.Version, ID: wire.CallID(rand.Text()), Verb: wire.VerbName(verb), Args: args,
+		Device: device, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: cwd,
+		Env: keptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, Origin: origin, RunOwnerOnly: requireRunCustody(app.lookupEnv), FDs: transfer.Specs,
+	}
+	interrupts := make(chan os.Signal, 2)
+	signal.Notify(interrupts, os.Interrupt)
+	defer signal.Stop(interrupts)
+	streams := local.Streams{Stdout: app.stdout, Stderr: app.stderr}
+	if shot != nil {
+		call.Output = wire.OutputJSON
+		streams.Stdout = &shot.output
+	}
+	if streamsInput(catalog, verb, args) {
+		streams.Stdin = app.stdin
+	}
+	var publication error
+	reply, err := app.client.Call(ctx, call, transfer.Files, streams, interrupts, func(ctx context.Context, frame wire.Artifact, file *os.File) error {
+		publication = transfer.Artifact(ctx, frame, file)
+		if shot != nil && publication == nil {
+			shot.published = true
+		}
+		return publication
+	})
+	if errors.Is(err, local.ErrInterrupted) {
+		return 130
+	}
+	if publication != nil {
+		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, publication.Error(), "check the output path", 125)
+	}
+	if err != nil {
+		return writeFailure(app.stderr, err)
+	}
+	if shot != nil {
+		if reply.Code == 0 && !shot.published {
+			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, "the service returned no screenshot artifact", "frostline status", 125)
+		}
+		shot.write(app, reply.Code, parsed.JSON)
+	}
+	return reply.Code
+}
+
+func failure(err error) int { return writeFailure(os.Stderr, err) }
+
+func writeFailure(stderr io.Writer, err error) int {
+	_, _ = fmt.Fprintln(stderr, "frostline:", err)
+	return 1
+}
+
+func terminal(file *os.File) (bool, int) {
+	var size [4]uint16
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, file.Fd(), syscall.TIOCGWINSZ, uintptr(unsafe.Pointer(&size[0]))) // #nosec G103 -- TIOCGWINSZ writes four uint16 fields.
+	return errno == 0, min(1000, int(size[1]))
+}
+
+func jsonOutput(stdoutTTY bool, mode string) bool {
+	switch strings.ToLower(mode) {
+	case "json":
+		return true
+	case "human", "plain":
+		return false
+	default:
+		return !stdoutTTY
+	}
+}
+
+func takeDevice(argv []string, environmentDevice string) ([]string, wire.DeviceID) {
+	result := make([]string, 0, len(argv))
+	var explicit string
+	found := false
+	for i := 0; i < len(argv); i++ {
+		token := argv[i]
+		if token == "--" || token == "exec" {
+			result = append(result, argv[i:]...)
+			break
+		}
+		switch {
+		case !found && token == "--device" && i+1 < len(argv):
+			i++
+			explicit, found = argv[i], true
+		case !found && strings.HasPrefix(token, "--device="):
+			explicit, found = strings.TrimPrefix(token, "--device="), true
+		default:
+			result = append(result, token)
+		}
+	}
+	if explicit == "" {
+		explicit = environmentDevice
+	}
+	return result, wire.DeviceID(explicit)
+}
+
+func keptEnvironment(keep []string) map[string]string {
+	env := make(map[string]string)
+	for _, entry := range os.Environ() {
+		name, value, _ := strings.Cut(entry, "=")
+		for _, pattern := range keep {
+			prefix, wildcard := strings.CutSuffix(pattern, "*")
+			if name == pattern || (wildcard && strings.HasPrefix(name, prefix)) {
+				env[name] = value
+				break
+			}
+		}
+	}
+	return env
+}
+
+func streamsInput(catalog *schema.Catalog, verb string, args json.RawMessage) bool {
+	var manifest struct {
+		Guard struct {
+			StdinWhen schema.StdinWhen `json:"stdin_when"`
+			Stdin     bool
+		}
+	}
+	return json.Unmarshal(catalog.Verbs[verb].Manifest, &manifest) == nil && (manifest.Guard.Stdin || manifest.Guard.StdinWhen.Matches(args))
+}
+
+func reservedExtension(name string) bool {
+	switch name {
+	case "context", "control", "dev", "exec", "flb", "job", "project", "push", "recipe", "restart-app", "svc":
+		return true
+	default:
+		return false
+	}
+}
+
+func builtIn(catalog *schema.Catalog, name string) bool {
+	if catalog.Parser(name) != nil || slices.Contains(catalog.Root.ExtraVerbs, name) || name == "serve" {
+		return true
+	}
+	for _, verb := range catalog.Verbs {
+		if slices.Contains(verb.Aliases, name) {
+			return true
+		}
+	}
+	return false
+}
+
+type installedKit string
+
+func (kit installedKit) ReadKitFile(ctx context.Context, path string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(filepath.Join(string(kit), path)) // #nosec G304 -- fixed installed metadata file names.
+}
+
+func hiddenMemberCommand(command string) bool {
+	switch command {
+	case "_read-run", "_shot", "_evidence":
+		return true
+	default:
+		return false
+	}
+}
+
+func requireRunCustody(lookup func(string) (string, bool)) bool {
+	_, codeMode := lookup("FROSTLINE_RUN_ID")
+	_, mcpAuth := lookup("FROSTLINE_MCP_RUN_AUTH")
+	_, mcpChild := lookup("FROSTLINE_MCP_CHILD")
+	return codeMode || mcpAuth || mcpChild
+}

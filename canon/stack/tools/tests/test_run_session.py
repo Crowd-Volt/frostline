@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import select
@@ -7,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from unittest import mock
@@ -16,6 +19,54 @@ import frostline_run_session as SESSION
 
 
 class PipeTests(unittest.TestCase):
+    def test_code_mode_hot_calls_use_run_session_instead_of_legacy_adapter(
+        self,
+    ) -> None:
+        import frostline_client_main as caller
+        import frostline_run as run
+        import frostline_users as users
+
+        run_id = "r-000000000000"
+        hot_verbs = (["look", "--broker-frame"], ["tap", "20", "20", "--no-wait"])
+
+        def run_script(
+            _script: str,
+            _exec_cli: object,
+            *,
+            on_start: Callable[[], None],
+            service_session: SESSION.Client,
+            session_cli: Callable[[list[str], str], dict[str, object]],
+            **_options: object,
+        ) -> dict[str, bool]:
+            self.assertEqual(
+                service_session.argv(run_id)[-5:],
+                ["--device", "fixture", "run-session", "--run-id", run_id],
+            )
+            on_start()
+            for args in hot_verbs:
+                self.assertTrue(session_cli(args, run_id)["ok"])
+            return {"ok": True}
+
+        with (
+            mock.patch.object(caller, "DEVICE_ARG", "fixture"),
+            mock.patch.object(users, "member_process_problem", return_value=None),
+            mock.patch.object(users, "multi_user", return_value=False),
+            mock.patch.object(run, "policy_status", return_value={}),
+            mock.patch.object(run, "run_script", side_effect=run_script),
+            mock.patch.object(run, "run_capped") as legacy,
+            mock.patch.object(
+                SESSION.Client, "call", return_value=(b'{"ok":true}\n', 0, None)
+            ) as session,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(
+                caller.run_as_caller(["run", "-c", "d.look()"], True, False), 0
+            )
+        legacy.assert_not_called()
+        self.assertEqual(
+            [call.args[0] for call in session.call_args_list], list(hot_verbs)
+        )
+
     def test_scope_launcher_keeps_service_pipes_out_of_worker(self) -> None:
         client = SESSION.Client(
             lambda _run_id: [

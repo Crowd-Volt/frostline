@@ -221,8 +221,11 @@ class McpConnection(Base):
             rec = SES.read(os.environ[SES.ENV])
             self.assertIn(rec['id'], instructions)
             sent.append((device(), rec['device'], rec))
+            with mock.patch.object(C.subprocess, 'run') as child:
+                invoke(['devices'])
+            self.assertEqual(child.call_args.kwargs['env']['FROSTLINE_MCP_CHILD'], '1')
 
-        with mock.patch.object(M, 'serve', fake_serve), mock.patch.object(C, 'sudo_argv', lambda p, i: p), mock.patch.object(C, 'env_for', lambda j: {}), \
+        with mock.patch.object(M, 'serve', fake_serve), mock.patch.object(C, 'dispatch_argv', lambda p, i: p), mock.patch.object(C, 'env_for', lambda j: {}), \
                 mock.patch.object(C, 'DEVICE_ARG', None), \
                 mock.patch.object(SES, 'ensure_keeper', lambda sid, client: started.append((sid, client))):
             rc = C.mcp_staged(['mcp'], False, False)

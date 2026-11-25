@@ -17,7 +17,7 @@ Type=notify
 NotifyAccess=main
 User=@SVC_USER@
 Environment=XDG_RUNTIME_DIR=/run/user/@SVC_UID@
-ExecStart=@PREFIX@/libexec/frostline-core serve
+ExecStart=@PREFIX@/libexec/frostline-core serve --home @PREFIX@
 Restart=on-failure
 WatchdogSec=30
 TimeoutStopSec=15

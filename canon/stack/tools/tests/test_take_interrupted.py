@@ -96,7 +96,7 @@ class InterruptedTeamStart(unittest.TestCase):
         env = {'FAKE_CALLS': str(self.t / 'calls.jsonl'), 'FAKE_DEST': str(self.dest),
                'FAKE_MARK_AT_SPAWN': str(self.t / 'mark-at-spawn'), 'FAKE_RECORDER': str(self.t / 'recorder.pid')}
         for p in (mock.patch.dict(os.environ, env),
-                  mock.patch.object(FCL, 'sudo_argv', lambda args, interactive: [sys.executable, '-B', str(self.fake)] + list(args)),
+                  mock.patch.object(FCL, 'dispatch_argv', lambda args, interactive: [sys.executable, '-B', str(self.fake)] + list(args)),
                   mock.patch.object(FCL, 'stage_root', lambda: self.stages)):
             p.start()
             self.addCleanup(p.stop)

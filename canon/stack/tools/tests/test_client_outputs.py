@@ -66,7 +66,7 @@ class ClientOutputs(unittest.TestCase):
         self.stages = self.t / 'stages'
         self.stages.mkdir(mode=0o711)
         os.environ['FAKE_SEEN'] = str(self.seen)
-        self.p = [mock.patch.object(FCL, 'sudo_argv', lambda args, interactive: [sys.executable, '-B', str(self.fake)] + list(args)),
+        self.p = [mock.patch.object(FCL, 'dispatch_argv', lambda args, interactive: [sys.executable, '-B', str(self.fake)] + list(args)),
                   mock.patch.object(FCL, 'stage_root', lambda: self.stages)]
         for x in self.p:
             x.start()

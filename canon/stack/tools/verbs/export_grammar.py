@@ -253,11 +253,29 @@ def collect() -> dict[str, Any]:
 NATIVE = frozenset({"_blob"})
 
 
+def core_routes(manifest: dict[str, Any]) -> dict[str, str]:
+    admitted = manifest["core_admitted"]
+    public = {
+        name
+        for name in manifest["verbs"]
+        if not name.startswith("_") and " " not in name
+    }
+    if len(admitted) != len(set(admitted)) or set(admitted) - public:
+        raise ValueError("core_admitted must contain unique public verb names")
+    forms = manifest["public_forms"]
+    if set(forms) != set(admitted) or any(
+        not isinstance(form, str) or not form for form in forms.values()
+    ):
+        raise ValueError("public_forms must describe every registered core verb")
+    return {name: "public" if forms[name] == "all-b10" else "core" for name in admitted}
+
+
 def render_files(
     manifest: dict[str, Any], parsers: dict[str, Any]
 ) -> Iterator[tuple[str, Any]]:
     aliases = manifest["aliases"]
     root = parsers["frostline"]
+    root["core_routes"] = core_routes(manifest)
     root["uncatalogued"] = {
         name: spec
         for name, spec in parsers.items()
@@ -291,12 +309,21 @@ def main() -> None:
     args = parser.parse_args()
     manifest = json.loads((TOOLS / "verbs.json").read_text())
     stale = []
-    for name, data in render_files(manifest, collect()):
-        path = VERBS / name
-        content = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    paths = [
+        (VERBS / name, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+        for name, data in render_files(manifest, collect())
+    ]
+    routing = {"verbs": core_routes(manifest), "aliases": manifest["aliases"]}
+    paths.append(
+        (
+            TOOLS / "core-dispatch.json",
+            json.dumps(routing, separators=(",", ":")) + "\n",
+        )
+    )
+    for path, content in paths:
         if args.check:
             if not path.is_file() or path.read_text() != content:
-                stale.append(name)
+                stale.append(path.name)
         else:
             path.write_text(content)
     if stale:

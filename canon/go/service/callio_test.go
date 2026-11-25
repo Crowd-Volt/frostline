@@ -245,6 +245,9 @@ func TestDeferredRecordDecoderAdmitsOnlyAuditedModes(t *testing.T) {
 }
 
 func TestResidentPushFileRequiresCanonicalSourceAndApp(t *testing.T) {
+	if status, _ := schema.CoreRoute("push-file"); status != schema.RouteCore {
+		t.Fatalf("push-file route status = %q, want core", status)
+	}
 	decode := SchemaDecoders(catalog(t))["push-file"]
 	if decode == nil {
 		t.Fatal("file upload is not registered")

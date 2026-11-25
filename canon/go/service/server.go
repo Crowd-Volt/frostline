@@ -659,7 +659,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	// Read frames from the caller while the call waits and runs: stdin (for a verb that reads it), stdin_eof, cancel; a
 	// closed connection, or a frame the verb cannot take, cancels. The reader ends with the call.
 	var stdin *stdinQueue
-	if verb.Guard.Stdin {
+	if verb.Guard.Stdin || verb.Guard.StdinWhen.Matches(w.Args) {
 		stdin = newStdinQueue()
 		// A cancelled call (the client dropped, a cancel frame, the deadline) wakes a handler blocked reading stdin: the
 		// queue is closed as the context ends, not only after the handler returns.

@@ -2388,6 +2388,7 @@ TYPE = Command[TypeArgs, Host, Result](
                 "device_gate": "owner",
                 "shared_box": "member",
                 "stdin": False,
+                "stdin_when": {"secret": True},
                 "default_deadline_s": 120,
             },
             "kit": [

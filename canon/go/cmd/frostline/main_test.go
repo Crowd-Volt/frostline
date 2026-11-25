@@ -1,0 +1,768 @@
+package main
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	boxapi "frostline/api/local"
+	"frostline/api/wire"
+	"frostline/cli/argparse"
+	"frostline/cli/local"
+	"frostline/schema"
+	"frostline/service"
+)
+
+func TestCallerRefusalBeforeSocket(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		kind string
+		args []string
+	}{
+		{"restricted dispatch", "permission", []string{"_dispatch", "--", "forward", "add"}},
+		{"removed svc", "removed", []string{"svc", "ls"}},
+		{"removed recipe", "removed", []string{"recipe", "x"}},
+		{"removed dev", "removed", []string{"dev"}},
+		{"removed exec", "removed", []string{"exec", "--", "ls"}},
+		{"removed job wait", "removed", []string{"wait", "--for=job:x"}},
+		{"app argument URL", "usage", []string{"up", "Settings", "--app-arg=https://example.com/?q=secret"}},
+		{"hidden member command", "permission", []string{"_read-run", "x"}},
+		{"hidden member dispatch", "permission", []string{"_dispatch", "--", "_read-run", "x"}},
+		{"dev overlay", "permission", []string{"--dev-overlay", "/tmp/no-such-folder", "up", "Settings"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
+				isTeam: func() bool { return true }, lookupEnv: func(key string) (string, bool) { return "", key == "FROSTLINE_RUN_ID" },
+				client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
+			if status := app.run(t.Context(), test.args); status != 2 {
+				t.Fatalf("status %d, stderr %s", status, stderr.String())
+			}
+			var reply struct {
+				Kind string `json:"error"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &reply); err != nil || reply.Kind != test.kind {
+				t.Fatalf("expected %s, got %s (%v)", test.kind, stdout.String(), err)
+			}
+		})
+	}
+}
+
+func TestExtensionConsumesOnlyPrefixFlags(t *testing.T) {
+	name, argv, device, jsonMode := extensionCommand([]string{"--device=outer", "--json", "my-ext", "-v", "--device=inner"})
+	if name != "my-ext" || device != "outer" || !jsonMode || len(argv) != 3 || argv[1] != "-v" || argv[2] != "--device=inner" {
+		t.Fatalf("extension command %q %q %q %t", name, argv, device, jsonMode)
+	}
+	for _, invalid := range []string{"Upper", "1abc", "x_y"} {
+		if name, _, _, _ := extensionCommand([]string{invalid}); name != "" {
+			t.Fatalf("accepted extension name %q", name)
+		}
+	}
+}
+
+func TestRunDispatchesDevicesToSocket(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		device wire.DeviceID
+		argv   []string
+		team   bool
+	}{
+		{"plain verb on team context", "contextdev", []string{"devices", "--json"}, true},
+		{"leading device overrides context", "selected", []string{"--device", "selected", "devices", "--json"}, true},
+		{"leading equals form", "selected", []string{"--device=selected", "devices", "--json"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			dir, dirErr := os.MkdirTemp("/tmp", "flc") //nolint:usetesting // Short Unix socket path on CI.
+			if dirErr != nil {
+				t.Fatal(dirErr)
+			}
+			defer func() { _ = os.RemoveAll(dir) }()
+			path := filepath.Join(dir, "core.sock")
+			listener, err := listenTestSocket(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = listener.Close() }()
+			received := make(chan error, 1)
+			go func() { received <- replyToDevices(listener, test.device) }()
+			var stdout, stderr bytes.Buffer
+			app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(key string) string {
+				if key == "FROSTLINE_DEVICE" {
+					return "contextdev"
+				}
+				return ""
+			},
+				isTeam: func() bool { return test.team }, lookupEnv: func(string) (string, bool) { return "", false }, client: local.Client{Socket: path}}
+			if code := app.run(ctx, test.argv); code != 17 {
+				t.Fatalf("code %d, stderr %s", code, stderr.String())
+			}
+			if serverErr := <-received; serverErr != nil {
+				t.Fatal(serverErr)
+			}
+			if stdout.String() != "{\"ok\":false}\n" {
+				t.Fatalf("wrong reply %q", stdout.String())
+			}
+		})
+	}
+}
+
+func replyToDevices(listener net.Listener, device wire.DeviceID) error {
+	return serveTestCall(listener, func(conn *wire.Conn, call *wire.Call) error {
+		if call.Verb != "devices" || call.Device != device || call.Output != wire.OutputJSON {
+			return errors.New("invalid devices call")
+		}
+		if err := conn.Send(wire.Out{B64: []byte("{\"ok\":false}\n")}); err != nil {
+			return err
+		}
+		return conn.Send(wire.Exit{Code: 17})
+	})
+}
+
+func serveTestCall(listener net.Listener, reply func(*wire.Conn, *wire.Call) error) error {
+	socket, err := listener.Accept()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = socket.Close() }()
+	unix, ok := socket.(*net.UnixConn)
+	if !ok {
+		return errors.New("expected Unix socket")
+	}
+	conn, err := wire.NewServerConn(unix, time.Now().Add(3*time.Second))
+	if err != nil {
+		return err
+	}
+	frame, _, err := conn.Recv()
+	if err != nil {
+		return err
+	}
+	call, ok := frame.(wire.Call)
+	if !ok {
+		return errors.New("expected call frame")
+	}
+	return reply(conn, &call)
+}
+
+func TestInstalledKitIgnoresCallerHomeOverride(t *testing.T) {
+	want := configuredKit()
+	t.Setenv("FROSTLINE_HOME", t.TempDir())
+	if got := configuredKit(); got != want {
+		t.Fatalf("kit = %q, want installed path %q", got, want)
+	}
+}
+
+func TestInternalScreenshotPublishesThroughSymlinkedAncestor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	folder, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	socketDir, err := os.MkdirTemp("/tmp", "flc") //nolint:usetesting // sun_path is shorter than long CI worktree paths.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(socketDir) }()
+	socket := filepath.Join(socketDir, "core.sock")
+	target := filepath.Join(folder, "shot.png")
+	link := filepath.Join(t.TempDir(), "output")
+	if linkErr := os.Symlink(folder, link); linkErr != nil {
+		t.Fatal(linkErr)
+	}
+	callerTarget := filepath.Join(link, "shot.png")
+	listener, err := listenTestSocket(ctx, socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	fixture, err := os.CreateTemp(folder, "artifact")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fixture.Close() }()
+	const payload = "screenshot bytes"
+	if _, writeErr := fixture.WriteString(payload); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	received := make(chan error, 1)
+	go func() {
+		received <- serveTestCall(listener, func(conn *wire.Conn, call *wire.Call) error {
+			var args struct{ Path string }
+			if decodeErr := json.Unmarshal(call.Args, &args); decodeErr != nil {
+				return decodeErr
+			}
+			if call.Verb != "screenshot" || args.Path != target {
+				return errors.New("expected screenshot with its absolute caller path")
+			}
+			artifact := wire.Artifact{Name: "path", Kind: wire.ArtifactFile, Size: int64(len(payload)), Mode: 0o600}
+			if sendErr := conn.Send(artifact, fixture); sendErr != nil {
+				return sendErr
+			}
+			return conn.Send(wire.Exit{Code: 0})
+		})
+	}()
+	var stdout, stderr bytes.Buffer
+	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
+		isTeam: func() bool { return false }, lookupEnv: func(string) (string, bool) { return "", false }, client: local.Client{Socket: socket}}
+	if code := callParsed(ctx, t, &app, []string{"screenshot", callerTarget}, true); code != 0 {
+		t.Fatalf("code %d, stderr %s", code, stderr.String())
+	}
+	if serverErr := <-received; serverErr != nil {
+		t.Fatal(serverErr)
+	}
+	got, err := os.ReadFile(target) // #nosec G304 -- path is under the test's private directory.
+	if err != nil || string(got) != payload {
+		t.Fatalf("published screenshot = %q (%v)", got, err)
+	}
+}
+
+func listenTestSocket(ctx context.Context, path string) (net.Listener, error) {
+	var config net.ListenConfig
+	listener, err := config.Listen(ctx, "unix", path)
+	if err != nil {
+		return nil, err
+	}
+	unix, ok := listener.(*net.UnixListener)
+	if !ok {
+		_ = listener.Close()
+		return nil, errors.New("expected Unix listener")
+	}
+	if senderErr := boxapi.PassSenders(unix); senderErr != nil {
+		_ = listener.Close()
+		return nil, senderErr
+	}
+	return listener, nil
+}
+
+func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"status"}, {"logs"}, {"apps"}, {"setup", "--status"},
+		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"forward", "ls"}, {"forward", "address"}, {"forward", "ended"},
+		{"_dispatch", "--", "forward", "ls"}, {"_dispatch", "--", "update"},
+		{"add", "-"}, {"up", "Demo", "--secrets", "-"}, {"multitouch", "-"},
+		{"rn", "start"}, {"matrix"},
+		{"wait"}, {"wait", "--for", "file", "x"}, {"flow", "x"}, {"flow", "--devices", "2", "x"},
+		{"tap", "1", "2"}, {"tap", "1", "2", "--expect-visible", "ready"},
+		{"record", "--status", "/tmp/absent"}, {"test", "/tmp/build.xctestrun"},
+		{"screenshot", "x.png"}, {"screenshot", "--native", "--scale", "7"},
+		{"push-file", "Demo", "/caller/file"}, {"push-file", "/caller/Demo.app", "/caller/directory"},
+		{"--device", "named", "net", "probe", "--contains", "needle"},
+	} {
+		var legacyArgs []string
+		app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },
+			isTeam: func() bool { return true }, lookupEnv: func(string) (string, bool) { return "", false },
+			legacy: func(_ string, args []string) int { legacyArgs = args; return 23 }}
+		want := args
+		if len(args) > 0 && args[0] == "_dispatch" {
+			want = args[2:]
+		}
+		if result := app.run(t.Context(), args); result != 23 || !slices.Equal(legacyArgs, want) {
+			t.Fatalf("legacy dispatch of %v returned %d and passed %v", args, result, legacyArgs)
+		}
+	}
+}
+
+func TestWireOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		origin    wire.Origin
+		markers   []string
+		ownerOnly bool
+	}{
+		{name: "cli", origin: wire.OriginCLI},
+		{name: "code", markers: []string{"FROSTLINE_RUN_ID"}, origin: wire.OriginCodeMode, ownerOnly: true},
+		{name: "mcp-auth", markers: []string{"FROSTLINE_MCP_RUN_AUTH"}, origin: wire.OriginMCP, ownerOnly: true},
+		{name: "mcp-stdio", markers: []string{"FROSTLINE_MCP_CHILD"}, origin: wire.OriginMCP, ownerOnly: true},
+		{name: "serve", markers: []string{"FROSTLINE_SERVE_CHILD"}, origin: wire.OriginServe},
+		{name: "serve-code", markers: []string{"FROSTLINE_SERVE_CHILD", "FROSTLINE_RUN_ID"}, origin: wire.OriginServe, ownerOnly: true},
+		{name: "ssh", markers: []string{"SSH_ORIGINAL_COMMAND"}, origin: wire.OriginSSHForced},
+		{name: "journal", markers: []string{"FROSTLINE_JOURNAL_VIA"}, origin: wire.OriginJournal},
+		{name: "gated", markers: []string{"FROSTLINE_GATED"}, origin: wire.OriginGated},
+		{name: "extension", markers: []string{"FROSTLINE_EXTENSION_CHILD"}, origin: wire.OriginExtension},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _ := fakeDispatch(t, tc.markers, []string{"devices"}, func(conn *wire.Conn, call *wire.Call) error {
+				if call.Origin != tc.origin || call.RunOwnerOnly != tc.ownerOnly {
+					return fmt.Errorf("call origin/custody = %q/%t, want %q/%t", call.Origin, call.RunOwnerOnly, tc.origin, tc.ownerOnly)
+				}
+				return conn.Send(wire.Exit{Code: 0})
+			})
+			if code != 0 {
+				t.Fatalf("devices exit = %d", code)
+			}
+		})
+	}
+}
+
+func TestCoreRefusalDoesNotFallback(t *testing.T) {
+	const denial = "{\"ok\":false,\"error\":\"permission\"}\n"
+	code, out := fakeDispatch(t, []string{"FROSTLINE_RUN_ID"}, []string{"devices"}, func(conn *wire.Conn, call *wire.Call) error {
+		if call.Verb != "devices" || call.Origin != wire.OriginCodeMode || !call.RunOwnerOnly {
+			return errors.New("expected devices request with Code Mode custody")
+		}
+		if err := conn.Send(wire.Out{B64: []byte(denial)}); err != nil {
+			return err
+		}
+		return conn.Send(wire.Exit{Code: 2})
+	})
+	if code != 2 || out != denial {
+		t.Fatalf("devices exit = %d, stdout = %q", code, out)
+	}
+}
+
+func fakeDispatch(t *testing.T, markers, argv []string, reply func(*wire.Conn, *wire.Call) error) (int, string) {
+	t.Helper()
+	return fakeDispatchWithInput(t, markers, argv, nil, false, reply)
+}
+
+func fakeDispatchWithInput(t *testing.T, markers, argv []string, input io.Reader, coreOnly bool, reply func(*wire.Conn, *wire.Call) error) (int, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	dir, err := os.MkdirTemp("/tmp", "flc") //nolint:usetesting // sun_path is shorter than long CI worktree paths.
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	path := filepath.Join(dir, "core.sock")
+	listener, err := listenTestSocket(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = listener.Close() }()
+	done := make(chan error, 1)
+	go func() { done <- serveTestCall(listener, reply) }()
+	var stdout, stderr bytes.Buffer
+	app := frontend{legacy: func(string, []string) int { t.Error("unexpected legacy fallback"); return 125 }, stdin: input, stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
+		isTeam: func() bool { return false }, lookupEnv: func(key string) (string, bool) {
+			return "present", slices.Contains(markers, key)
+		}, client: local.Client{Socket: path}}
+	var code int
+	if coreOnly {
+		code = callParsed(ctx, t, &app, argv, false)
+	} else {
+		code = app.run(ctx, argv)
+	}
+	select {
+	case serveErr := <-done:
+		if serveErr != nil {
+			t.Fatal(serveErr)
+		}
+	case <-ctx.Done():
+		t.Fatalf("fake core did not receive a call, status %d, stderr %s", code, stderr.String())
+	}
+	return code, stdout.String()
+}
+
+func callParsed(ctx context.Context, t *testing.T, app *frontend, argv []string, dispatchOnly bool) int {
+	t.Helper()
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := argparse.Parse(&catalog, argv, argparse.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return app.callCore(ctx, &catalog, parsed, "", wire.TTY{}, wire.OriginCLI, dispatchOnly)
+}
+
+func TestFlowEnvDoesNotEnterLegacyArgvOrCallJournal(t *testing.T) {
+	dir := t.TempDir()
+	envFile := filepath.Join(dir, "flow.env")
+	if err := os.WriteFile(envFile, []byte("TOKEN='private file value'\nFILE_ONLY=yes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools, err := filepath.Abs("../../../stack/tools")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "explicit-secret-fixture"
+	args := []string{"flow", "-", "--env-file", envFile, "-e", "TOKEN=older",
+		"--env=TOKEN=" + secret}
+	code, _ := fakeDispatchWithInput(t, nil, args, nil, true, func(conn *wire.Conn, call *wire.Call) error {
+		var request schema.RawArgs
+		if decodeErr := json.Unmarshal(call.Args, &request); decodeErr != nil {
+			return decodeErr
+		}
+		_, hasFileArg := request["env_file"]
+		_, hasEnvArg := request["env"]
+		if call.Verb != "flow" || hasFileArg || hasEnvArg || len(call.FDs) != 0 ||
+			call.FlowEnv["TOKEN"] != secret || call.FlowEnv["FILE_ONLY"] != "yes" {
+			return errors.New("expected both sources in typed flow env with no env arguments")
+		}
+		decoded, decodeErr := service.SchemaDecoder(&catalog, "flow")(call.Args)
+		if decodeErr != nil {
+			return decodeErr
+		}
+		argv := append([]string{"flow", "--env-file=-"}, decoded.Argv()...)
+		if strings.Contains(strings.Join(argv, " "), secret) {
+			return errors.New("explicit flow env value entered legacy argv")
+		}
+		if journalErr := checkFlowCallJournal(t.Context(), tools, dir, secret, argv); journalErr != nil {
+			return journalErr
+		}
+		return conn.Send(wire.Exit{Code: 0})
+	})
+	if code != 0 {
+		t.Fatalf("flow exit = %d", code)
+	}
+}
+
+// Use the actual legacy transcript writer with the argv produced by the service codec.
+func checkFlowCallJournal(ctx context.Context, tools, dir, secret string, argv []string) error {
+	const transcript = `
+import json
+import os
+from pathlib import Path
+import frostline_core as core
+
+run = Path(os.environ["FLOW_TEST_RUN"])
+core.SESSION = run / "session.json"
+core.SESSION.write_text(json.dumps({"run": str(run)}))
+core.transcript({"cmd": "flow", "ok": True})
+`
+	pythonArgs := append([]string{"-B", "-c", transcript}, argv...)
+	command := exec.CommandContext(ctx, "/usr/bin/python3", pythonArgs...) //nolint:gosec // fixed interpreter and fixture code
+	command.Env = append(os.Environ(), "PYTHONPATH="+tools, "FLOW_TEST_RUN="+dir, "FROSTLINE_HOME="+filepath.Dir(tools), "FROSTLINE_STATE="+dir)
+	command.Stderr = os.Stderr
+	if err := command.Run(); err != nil {
+		return fmt.Errorf("write legacy call journal: %w", err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "agent-calls.jsonl")) // #nosec G304 -- test-owned journal in a private fixture directory.
+	if err != nil {
+		return fmt.Errorf("read legacy call journal: %w", err)
+	}
+	if !bytes.Contains(data, []byte(`"argv":["flow"]`)) || bytes.Contains(data, []byte(secret)) {
+		return errors.New("legacy flow journal is missing its argv or contains an explicit env value")
+	}
+	return nil
+}
+
+func TestDeferredRecordPublishesDirectoryFromWirePipe(t *testing.T) {
+	parent, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(parent, "take")
+	content := strings.Repeat("x", 128<<10)
+	var archive bytes.Buffer
+	tarWriter := tar.NewWriter(&archive)
+	if headerErr := tarWriter.WriteHeader(&tar.Header{Name: "frames.json", Mode: 0o600, Size: int64(len(content))}); headerErr != nil {
+		t.Fatal(headerErr)
+	}
+	if _, writeErr := tarWriter.Write([]byte(content)); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if closeErr := tarWriter.Close(); closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	code, _ := fakeDispatchWithInput(t, nil, []string{"record", "--stop", target}, nil, true, func(conn *wire.Conn, call *wire.Call) error {
+		if call.Verb != "record" {
+			return errors.New("expected record call")
+		}
+		reader, writer, pipeErr := os.Pipe()
+		if pipeErr != nil {
+			return pipeErr
+		}
+		defer func() { _ = reader.Close() }()
+		defer func() { _ = writer.Close() }()
+		frame := wire.Artifact{Name: "out", Kind: wire.ArtifactDir, Size: int64(archive.Len())}
+		if sendErr := conn.Send(frame, reader); sendErr != nil {
+			return sendErr
+		}
+		_, writeErr := archive.WriteTo(writer)
+		if streamErr := errors.Join(writeErr, writer.Close()); streamErr != nil {
+			return streamErr
+		}
+		return conn.Send(wire.Exit{Code: 0})
+	})
+	if code != 0 {
+		t.Fatalf("record exit = %d", code)
+	}
+	data, err := os.ReadFile(filepath.Join(target, "frames.json")) // #nosec G304 -- test-owned recording
+	if err != nil || string(data) != content {
+		t.Fatalf("published recording has %d bytes, read error %v", len(data), err)
+	}
+}
+
+func TestTypeStreamsStdinOnlyForSecret(t *testing.T) {
+	const text = "synthetic input\n"
+	for _, test := range []struct {
+		name   string
+		argv   []string
+		secret bool
+	}{
+		{"secret", []string{"type", "--secret"}, true},
+		{"plain", []string{"type", "plain"}, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			code, _ := fakeDispatchWithInput(t, nil, test.argv, strings.NewReader(text), true, func(conn *wire.Conn, call *wire.Call) error {
+				if call.Verb != "type" || bytes.Contains(call.Args, []byte(text)) {
+					return errors.New("expected a type call without stdin in argv")
+				}
+				var received bytes.Buffer
+				for {
+					frame, _, recvErr := conn.Recv()
+					if recvErr != nil {
+						return recvErr
+					}
+					switch frame := frame.(type) {
+					case wire.Stdin:
+						received.Write(frame.B64)
+					case wire.StdinEOF:
+						if (test.secret && received.String() != text) || (!test.secret && received.Len() != 0) {
+							return errors.New("incorrect type stdin delivery")
+						}
+						return conn.Send(wire.Exit{Code: 0})
+					case wire.Call, wire.Accepted, wire.Event, wire.Out, wire.Err, wire.Artifact, wire.Exit, wire.Cancel, wire.Chunk:
+						return errors.New("unexpected type input frame")
+					}
+				}
+			})
+			if code != 0 {
+				t.Fatalf("type exit = %d", code)
+			}
+		})
+	}
+}
+
+func TestJSONUsageReplyUsesStdout(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
+		isTeam: func() bool { return true }, lookupEnv: func(string) (string, bool) { return "", false }}
+	if code := app.run(t.Context(), []string{"devices", "--not-a-device-option", "--json"}); code != 2 {
+		t.Fatalf("usage exit = %d", code)
+	}
+	var reply struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &reply); err != nil || reply.Error != "usage" || stderr.Len() != 0 {
+		t.Fatalf("expected usage JSON on stdout, got stdout %q and stderr %q", stdout.String(), stderr.String())
+	}
+}
+
+func TestLegacyFallbackRatchet(t *testing.T) {
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fallback []string
+	for verb, spec := range catalog.Verbs {
+		parent, _, _ := strings.Cut(verb, " ")
+		status, known := schema.CoreRoute(parent)
+		if !known {
+			t.Errorf("catalog verb %q has no route entry", verb)
+		}
+		for _, alias := range spec.Aliases {
+			if aliasStatus, aliasKnown := schema.CoreRoute(alias); !aliasKnown || aliasStatus != status {
+				t.Errorf("alias %q route differs from %q", alias, verb)
+			}
+		}
+		if verb == parent && !strings.HasPrefix(verb, "_") && status != schema.RoutePublic {
+			fallback = append(fallback, verb)
+		}
+	}
+	slices.Sort(fallback)
+	data, err := os.ReadFile("testdata/legacy-verbs.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := strings.Fields(string(data))
+	const fallbackLimit = 69
+	if len(expected) != fallbackLimit || len(fallback) != fallbackLimit || !slices.Equal(expected, fallback) {
+		t.Fatalf("fallback verbs (%d) = %v, want ratchet (%d) %v", len(fallback), fallback, len(expected), expected)
+	}
+}
+
+func TestInstalledFrontPinsItsVersionedKit(t *testing.T) {
+	const active = "/opt/frostline"
+	const previous = "/opt/frostline-kits/old"
+	const suffix = "/libexec/frostline-client/frostline-linux-arm64"
+	if got := kitForExecutable(active, previous+suffix); got != previous {
+		t.Fatalf("versioned front selected %q, want %q", got, previous)
+	}
+	if got := kitForExecutable(active, "/tmp/other"+suffix); got != active {
+		t.Fatalf("uninstalled copy selected %q, want %q", got, active)
+	}
+}
+
+func TestPublicScreenshotKeepsRelativeResultAndPublishesArtifact(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(dir)
+	artifact, err := os.CreateTemp(dir, "frame")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = artifact.Close() }()
+	const contents = "a captured frame"
+	if _, writeErr := artifact.WriteString(contents); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	code, out := fakeDispatchWithInput(t, nil, []string{"screenshot", "relative.png", "--json"}, nil, true, func(conn *wire.Conn, call *wire.Call) error {
+		var args struct{ Path string }
+		if decodeErr := json.Unmarshal(call.Args, &args); decodeErr != nil {
+			return decodeErr
+		}
+		if args.Path != filepath.Join(dir, "relative.png") || call.Output != wire.OutputJSON {
+			return errors.New("screenshot must retain an absolute service path and JSON output")
+		}
+		if sendErr := conn.Send(wire.Out{B64: []byte("{\"legacy\":true}\n")}); sendErr != nil {
+			return sendErr
+		}
+		if sendErr := conn.Send(wire.Artifact{Name: "path", Kind: wire.ArtifactFile, Size: int64(len(contents))}, artifact); sendErr != nil {
+			return sendErr
+		}
+		return conn.Send(wire.Exit{Code: 0})
+	})
+	if code != 0 || out != `{"ok": true, "cmd": "screenshot", "path": "relative.png", "message": null}`+"\n" {
+		t.Fatalf("exit %d, reply %q", code, out)
+	}
+	data, err := os.ReadFile("relative.png")
+	if err != nil || string(data) != contents {
+		t.Fatalf("artifact %q, error %v", data, err)
+	}
+}
+
+func TestPublicScreenshotKeepsNoSessionResult(t *testing.T) {
+	code, out := fakeDispatchWithInput(t, nil, []string{"screenshot", "relative.png", "--json"}, nil, true, func(conn *wire.Conn, _ *wire.Call) error {
+		if sendErr := conn.Send(wire.Out{B64: []byte(`{"ok":false,"error":"no-session","message":"no app","next":"frostline apps"}` + "\n")}); sendErr != nil {
+			return sendErr
+		}
+		return conn.Send(wire.Exit{Code: 3})
+	})
+	if code != 3 || out != `{"ok": false, "cmd": "screenshot", "path": null, "error": "no-session", "message": "no app", "next": "frostline apps", "exit": 3}`+"\n" {
+		t.Fatalf("exit %d, reply %q", code, out)
+	}
+}
+
+func TestPublicScreenshotRejectsSuccessWithoutArtifact(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.png")
+	code, out := fakeDispatchWithInput(t, nil, []string{"screenshot", path, "--json"}, nil, true, func(conn *wire.Conn, _ *wire.Call) error {
+		return conn.Send(wire.Exit{Code: 0})
+	})
+	if code != 125 || !strings.Contains(out, "the service returned no screenshot artifact") {
+		t.Fatalf("exit %d, reply %q", code, out)
+	}
+}
+
+func TestLauncherAllowlist(t *testing.T) {
+	for _, input := range []string{"/tmp/frostline", "/usr/local/sbin/frostline-other", "/usr/local/sbin/../sbin/frostline", ""} {
+		if got := wrapperPath(input); got != "/usr/local/bin/frostline" {
+			t.Errorf("wrapperPath(%q) = %q", input, got)
+		}
+	}
+	if got := wrapperPath("/usr/local/sbin/frostline\n"); got != "/usr/local/sbin/frostline" {
+		t.Errorf("installed lab wrapper resolved to %q", got)
+	}
+}
+
+func TestExtensionOriginMayForward(t *testing.T) {
+	lookup := func(key string) (string, bool) { return "1", key == "FROSTLINE_EXTENSION_CHILD" }
+	if callOrigin(lookup) != wire.OriginExtension || restrictedOrigin(lookup) {
+		t.Fatal("extension origin must be allowed to invoke forward agent")
+	}
+}
+
+func TestNestedDispatchIsRefused(t *testing.T) {
+	var stderr bytes.Buffer
+	app := frontend{stdout: io.Discard, stderr: &stderr, getenv: func(string) string { return "" },
+		isTeam: func() bool { return false }, lookupEnv: func(string) (string, bool) { return "", false },
+		legacy: func(string, []string) int { t.Fatal("nested dispatch reached Python"); return 0 }}
+	if code := app.run(t.Context(), []string{"_dispatch", "--", "_dispatch", "--", "devices"}); code != 1 || !strings.Contains(stderr.String(), errInternalUsage.Error()) {
+		t.Fatalf("nested dispatch returned %d, stderr %q", code, stderr.String())
+	}
+}
+
+func TestRestrictedOriginDoesNotHandOverTeamExtension(t *testing.T) {
+	app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },
+		isTeam: func() bool { return true }, lookupEnv: func(key string) (string, bool) { return "", key == "FROSTLINE_GATED" },
+		legacy: func(string, []string) int { t.Error("gated extension reached Python"); return 125 }}
+	if code := app.run(t.Context(), []string{"rn", "start"}); code != 2 {
+		t.Fatalf("gated extension returned %d", code)
+	}
+}
+
+func TestForwardAgentExecutesNoninteractiveSudo(t *testing.T) {
+	app := frontend{exec: func(path string, args, _ []string) int {
+		want := []string{"-n", "/usr/bin/python3", "-I", "-B", "/kit/stack/tools/frostline_mount.py",
+			"forward-run", "--device", "test", "--", "echo"}
+		if path != "/usr/bin/sudo" || !slices.Equal(args, want) {
+			t.Fatalf("forward exec %q %q", path, args)
+		}
+		return 27
+	}}
+	if code, handled := app.routeForward("/kit", []string{"forward", "agent", "--", "echo"}, "test"); !handled || code != 27 {
+		t.Fatalf("forward result %d, handled %t", code, handled)
+	}
+}
+
+func TestServiceUserHandoverPinsKit(t *testing.T) {
+	t.Setenv("FROSTLINE_HOME", "/untrusted")
+	app := frontend{isService: func() bool { return true }, exec: func(path string, args, env []string) int {
+		if path != "/kit/bin/frostline" || !slices.Equal(args, []string{"devices"}) ||
+			!slices.Contains(env, "FROSTLINE_HOME=/kit") || slices.Contains(env, "FROSTLINE_HOME=/untrusted") {
+			t.Fatalf("unexpected service handover to %q, args %q", path, args)
+		}
+		return 29
+	}}
+	if code, handled := app.routeCaller("/kit", []string{"devices"}, []string{"devices"}, "", false); !handled || code != 29 {
+		t.Fatalf("handover result %d, handled %t", code, handled)
+	}
+}
+
+func TestServeRefusesRootAndServiceUser(t *testing.T) {
+	for _, caller := range []struct {
+		uid     int
+		service bool
+	}{{uid: 0}, {uid: 1000, service: true}} {
+		app := frontend{uid: func() int { return caller.uid }, isService: func() bool { return caller.service },
+			exec: func(string, []string, []string) int {
+				t.Fatal("disallowed caller reached serve execution")
+				return 1
+			}}
+		if code, handled := app.routeCaller("/kit", []string{"serve"}, []string{"serve"}, "", true); !handled || code != 2 {
+			t.Fatalf("serve result %d, handled %t", code, handled)
+		}
+	}
+}
+
+func TestUpdateExecUsesInstalledKitEnvironment(t *testing.T) {
+	t.Setenv("FROSTLINE_HOME", "/untrusted")
+	updater := filepath.Join(t.TempDir(), "frostline_update.py")
+	if err := os.WriteFile(updater, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"update", "--list"}
+	app := frontend{updater: updater, exec: func(path string, argv, env []string) int {
+		if path != "/usr/bin/python3" || !slices.Equal(argv, []string{"-B", updater, "update", "--list"}) ||
+			!slices.Contains(env, "FROSTLINE_HOME=/kit") || slices.Contains(env, "FROSTLINE_HOME=/untrusted") {
+			t.Fatalf("incorrect update execution: path %q, argv %q", path, argv)
+		}
+		return 29
+	}}
+	if code, handled := app.routeCaller("/kit", args, args, "", false); !handled || code != 29 {
+		t.Fatalf("update result %d, handled %t", code, handled)
+	}
+}

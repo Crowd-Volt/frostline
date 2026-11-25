@@ -22,10 +22,11 @@ const (
 
 // Guard is a verb's guard from its verbs/<verb>.json manifest.
 type Guard struct {
-	DefaultDeadlineS *float64 `json:"default_deadline_s"`
-	DeviceGate       string   `json:"device_gate"`
-	SharedBox        string   `json:"shared_box"`
-	Stdin            bool     `json:"stdin"`
+	StdinWhen        schema.StdinWhen `json:"stdin_when"`
+	DefaultDeadlineS *float64         `json:"default_deadline_s"`
+	DeviceGate       string           `json:"device_gate"`
+	SharedBox        string           `json:"shared_box"`
+	Stdin            bool             `json:"stdin"`
 }
 
 // Verb is one top-level verb.

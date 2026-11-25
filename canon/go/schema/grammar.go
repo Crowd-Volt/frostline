@@ -171,3 +171,20 @@ func Commands() (Catalog, error) {
 	}
 	return catalog, nil
 }
+
+// RouteStatus describes a registered verb's cutover status.
+type RouteStatus string
+
+const (
+	// RouteCore registers the verb for typed calls only.
+	RouteCore RouteStatus = "core"
+	// RoutePublic also routes the installed CLI verb through core.
+	RoutePublic RouteStatus = "public"
+)
+
+// CoreRoute returns the status and whether the verb is catalogued.
+// An empty status denotes a verb without core registration.
+func CoreRoute(verb string) (RouteStatus, bool) {
+	status, known := coreRoutes[verb]
+	return status, known
+}
