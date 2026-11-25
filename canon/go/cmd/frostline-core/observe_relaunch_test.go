@@ -1,0 +1,127 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/adapters/hostfacts"
+	"frostline/adapters/legacy"
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/service"
+)
+
+// root ruling after #1586: a record left in `relaunching` with `relaunch_abandoned` reads as abandoned, and the observation
+// verbs say so and name the command that finishes it, instead of "no current device session".
+func TestAnAbandonedRelaunchIsNamedWithTheCommandToRun(t *testing.T) {
+	abandoned := fmt.Errorf("read session: %w", &hostfacts.RelaunchError{Abandoned: true})
+	out := captureFailure(abandoned)
+	if out.Err == nil || out.Err.Code != wire.CodeNoSession || out.Code != 3 || !strings.Contains(out.Err.Message, "abandoned") {
+		t.Fatalf("outcome %+v", out)
+	}
+	for _, mode := range []struct {
+		output wire.OutputMode
+		want   []string
+	}{
+		{wire.OutputJSON, []string{`"error":"relaunch-abandoned"`, `"next":"frostline relaunch   (or frostline down)"`, `"ok":false`, `"cmd":"look"`}},
+		{wire.OutputHuman, []string{"x the device relaunch was abandoned", "Next:  frostline relaunch"}},
+	} {
+		var stdout, stderr bytes.Buffer
+		call := &service.Call{Verb: "look", Reply: wire.ReplyText, Output: mode.output, Stdout: &stdout, Stderr: &stderr}
+		renderObservationFailure(call, out)
+		text := stdout.String() + stderr.String()
+		for _, want := range mode.want {
+			if !strings.Contains(text, want) {
+				t.Errorf("%v reply %q lacks %q", mode.output, text, want)
+			}
+		}
+	}
+}
+
+func TestALiveRelaunchAndAMissingSessionStaySeparate(t *testing.T) {
+	live := captureFailure(&hostfacts.RelaunchError{})
+	if live.Err == nil || live.Err.Code != wire.CodeNoSession || !strings.Contains(live.Err.Message, "is relaunching") || strings.Contains(live.Err.Message, "abandoned") {
+		t.Fatalf("live relaunch: %+v", live)
+	}
+	var detail struct{ Error, Next string }
+	if err := json.Unmarshal(live.Err.Data, &detail); err != nil || detail.Error != "no-session" || !strings.Contains(detail.Next, "wait-stable") {
+		t.Fatalf("live relaunch detail %s (%v)", live.Err.Data, err)
+	}
+	plain := captureFailure(hostfacts.ErrNoControlSession)
+	if plain.Err == nil || plain.Err.Message != "no current device session" || len(plain.Err.Data) != 0 {
+		t.Fatalf("no session: %+v", plain)
+	}
+	var stdout bytes.Buffer
+	renderObservationFailure(&service.Call{Verb: "look", Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &stdout, Stderr: &bytes.Buffer{}}, plain)
+	if strings.Contains(stdout.String(), "next") || !strings.Contains(stdout.String(), `"error":"no-session"`) {
+		t.Fatalf("no session reply: %s", stdout.String())
+	}
+}
+
+// review of #1616 nit 3: the whole path. A relaunching record on disk goes through the real look and screenshot handlers
+// (OpenObservation, captureFailure, the reply), so the order of the cases that read the error is pinned too: an abandoned
+// relaunch must not fall into "no current device session" because RelaunchError also matches ErrNoControlSession.
+func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		want      []string
+		refuse    []string
+		abandoned bool
+	}{
+		{"abandoned", []string{`"error":"relaunch-abandoned"`, `"next":"frostline relaunch   (or frostline down)"`, "abandoned"}, []string{"no current device session"}, true},
+		{"live", []string{`"error":"no-session"`, "the device is relaunching", `"next":"frostline wait-stable   (then try again)"`}, []string{"abandoned", "no current device session"}, false},
+	} {
+		state := t.TempDir()
+		agent := filepath.Join(state, "frostline-agent")
+		if err := os.MkdirAll(agent, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(state, 0o700); err != nil { //nolint:gosec // owner-only state root for the pinned-directory check
+			t.Fatal(err)
+		}
+		doc := map[string]any{"id": "s1", "boot_id": "b", "state": "relaunching", "frames": "/f", "run": "/r", "t_up": 5.0,
+			"supervisor_pid": 7, "relaunch_t0": float64(time.Now().Unix() - 30)}
+		if tc.abandoned {
+			doc["relaunch_abandoned"] = map[string]any{"t0": doc["relaunch_t0"], "phase": map[string]any{}, "at": 1.0}
+		}
+		body, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(agent, "session.json"), body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		uid := uint32(os.Getuid()) //nolint:gosec // a process uid is not negative
+		handlers := observationHandlers(state, &legacyBridge{r: &legacy.Runner{State: state}}, uid)
+		for _, verb := range []string{"look", "screenshot"} {
+			args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))
+			if decodeErr != nil {
+				t.Fatal(decodeErr)
+			}
+			var stdout, stderr bytes.Buffer
+			call := &service.Call{Verb: wire.VerbName(verb), Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON,
+				Stdout: &stdout, Stderr: &stderr, Commit: func() error { return nil }, Principal: local.Principal{UID: uid, Role: local.RoleService}}
+			outcome := renderObservationFailure(call, handlers[verb](t.Context(), call))
+			if outcome.Err == nil || outcome.Err.Code != wire.CodeNoSession || outcome.Code != 3 {
+				t.Fatalf("%s %s: outcome %+v", tc.name, verb, outcome)
+			}
+			reply := stdout.String()
+			for _, want := range tc.want {
+				if !strings.Contains(reply, want) && !strings.Contains(strings.ReplaceAll(reply, `&`, "&"), want) {
+					t.Errorf("%s %s: reply %q lacks %q", tc.name, verb, reply, want)
+				}
+			}
+			for _, refuse := range tc.refuse {
+				if strings.Contains(reply, refuse) {
+					t.Errorf("%s %s: reply %q must not say %q", tc.name, verb, reply, refuse)
+				}
+			}
+		}
+	}
+}

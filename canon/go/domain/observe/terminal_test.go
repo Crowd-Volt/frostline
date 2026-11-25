@@ -36,12 +36,13 @@ func TestOutputsEscapeGuestStringsButRowsKeepThemRaw(t *testing.T) {
 	}
 }
 
-// review of #1447 r2 (nit from #1555): U+202E and the other bidirectional overrides, embeddings and isolates, and the
-// LRM and RLM marks, are format characters, not controls. A guest label with one can reorder the row it is printed in,
-// so they are written as visible escapes. Text around them is untouched, and so are the joiners and the other format
-// characters a label needs (ZWJ and ZWNJ in emoji and Indic scripts).
+// review of #1447 r2 (nit from #1555), root's decision on LRM and RLM: U+202A to U+202E and U+2066 to U+2069 (embeddings,
+// overrides and isolates) are format characters, not controls, and a guest label with one can reorder the row it is
+// printed in, so they are written as visible escapes. The plain marks LRM and RLM (U+200E, U+200F) are kept: right-to-left
+// labels carry them and Python prints them. So are the joiners and the other format characters a label needs (ZWJ and
+// ZWNJ in emoji and Indic scripts).
 func TestTerminalTextWritesBidiControlsAsVisibleEscapes(t *testing.T) {
-	for _, r := range []rune{'\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069'} {
+	for _, r := range []rune{'\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069'} {
 		want := "pay" + fmt.Sprintf("\\u%04x", r) + "txt"
 		if got := TerminalText("pay" + string(r) + "txt"); got != want {
 			t.Errorf("U+%04X: %q, want %q", r, got, want)
@@ -58,6 +59,11 @@ func TestTerminalTextWritesBidiControlsAsVisibleEscapes(t *testing.T) {
 	// Controls and escapes beside a bidi mark are still removed.
 	if got := TerminalText("a\x1b[31m\u202eb\x07"); got != "a"+"\\"+"u202eb" {
 		t.Errorf("mixed: %q", got)
+	}
+	for _, r := range []rune{0x200e, 0x200f} {
+		if got := TerminalText("a" + string(r) + "b"); got != "a"+string(r)+"b" {
+			t.Errorf("U+%04X must pass unchanged: %q", r, got)
+		}
 	}
 	// The escape covers exactly the ranges named: the code points next to them are not bidirectional controls.
 	for _, r := range []rune{0x200d, 0x2010, 0x2029, 0x2065, 0x206a, 0x206f} {

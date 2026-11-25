@@ -8,9 +8,10 @@ import (
 )
 
 // TerminalText removes control characters and complete terminal escape
-// sequences, and writes the bidirectional overrides, embeddings, isolates and
-// marks (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) as visible \uXXXX
-// text, so a guest label cannot reorder the line it is printed in. Guest
+// sequences, and writes the bidirectional embeddings, overrides and isolates
+// (U+202A to U+202E, U+2066 to U+2069) as visible \uXXXX text, so a guest label
+// cannot reorder the line it is printed in. The marks LRM and RLM (U+200E,
+// U+200F) pass unchanged: right-to-left labels carry them. Guest
 // strings stay raw inside the validated tree, because the legacy reference file
 // and label matching compare them exactly; escape them only where they reach a
 // terminal or a caller.
@@ -43,9 +44,10 @@ func TerminalText(text string) string {
 	return out.String()
 }
 
-// isBidiControl reports the format characters that change the direction text is laid out in.
+// isBidiControl reports the embeddings, overrides and isolates: the format characters that can reorder a line. The
+// plain marks LRM and RLM (U+200E, U+200F) are not among them; right-to-left labels carry them, and Python prints them.
 func isBidiControl(r rune) bool {
-	return r == '\u200e' || r == '\u200f' || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
+	return r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
 }
 
 func skipEscape(text string) string {

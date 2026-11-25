@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"frostline/adapters/ctrl"
 	"frostline/domain/model"
@@ -38,6 +40,33 @@ type ControlSession struct {
 
 // ErrNoControlSession means the host does not have a ready session for the requested device.
 var ErrNoControlSession = errors.New("no ready device control session")
+
+// RelaunchError reports a session whose host record is in the relaunching phase. It matches ErrNoControlSession, so
+// a caller that only needs "not ready" keeps working, and a caller that can say more asks for the type.
+//
+// The relaunch command marks the record relaunching and, when it ends without finishing the relaunch (its caller's
+// deadline, a runner that never started the app), writes `relaunch_abandoned` into the record. Abandoned is true then:
+// nothing will clear the state, the resident worker refuses control calls, and running `frostline relaunch` again (or
+// `down`) is the way on. A record without that field is a relaunch that is still running.
+type RelaunchError struct {
+	// Started is when the relaunch began, or the zero time if the record does not say.
+	Started   time.Time
+	Abandoned bool
+}
+
+func (e *RelaunchError) Error() string {
+	age := ""
+	if !e.Started.IsZero() {
+		age = fmt.Sprintf(" (started %s ago)", time.Since(e.Started).Round(time.Second))
+	}
+	if e.Abandoned {
+		return "device relaunch was abandoned" + age
+	}
+	return "device is relaunching" + age
+}
+
+// Is lets a relaunching session match ErrNoControlSession.
+func (e *RelaunchError) Is(target error) bool { return target == ErrNoControlSession }
 
 // ReadControlSession resolves a named host record, or the solo record for an empty device.
 func ReadControlSession(ctx context.Context, state string, uid uint32, device model.DeviceID) (ControlSession, error) {
@@ -86,17 +115,19 @@ func ReadControlSession(ctx context.Context, state string, uid uint32, device mo
 
 func decodeControlSession(state string, uid uint32, data []byte) (ControlSession, error) {
 	var session struct {
-		ID     string `json:"id"`
-		Boot   string `json:"boot_id"`
-		Phase  string `json:"state"`
-		Frames string `json:"frames"`
-		Run    string `json:"run"`
+		ID     string      `json:"id"`
+		Boot   string      `json:"boot_id"`
+		Phase  string      `json:"state"`
+		Frames string      `json:"frames"`
+		Run    string      `json:"run"`
+		Owner  model.Owner `json:"owner"`
 		App    struct {
 			Dir  string `json:"dir"`
 			Name string `json:"app_name"`
 		} `json:"app"`
 		FixtureRoutes json.RawMessage `json:"fixture_routes"`
-		Owner         model.Owner     `json:"owner"`
+		Abandoned     json.RawMessage `json:"relaunch_abandoned"`
+		RelaunchStart json.RawMessage `json:"relaunch_t0"`
 		Up            json.RawMessage `json:"t_up"`
 		PID           SupervisorPID   `json:"supervisor_pid"`
 		Device        struct {
@@ -112,6 +143,17 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 	}
 	if err := json.Unmarshal(data, &session); err != nil {
 		return ControlSession{}, fmt.Errorf("decode host session: %w", err)
+	}
+	if session.Phase == "relaunching" {
+		failure := &RelaunchError{Abandoned: bytes.HasPrefix(bytes.TrimSpace(session.Abandoned), []byte("{"))}
+		// The start time is advice for the message: a value that is not a plausible Unix time in seconds (a string, a
+		// negative number, anything after the year 2096) is left out and never fails the classification.
+		var started float64
+		if json.Unmarshal(session.RelaunchStart, &started) == nil && started > 0 && started < 4e9 {
+			whole, fraction := math.Modf(started)
+			failure.Started = time.Unix(int64(whole), int64(fraction*1e9))
+		}
+		return ControlSession{}, failure
 	}
 	if session.Phase != "ready" || session.ID == "" || session.PID <= 0 || session.Boot == "" {
 		return ControlSession{}, ErrNoControlSession

@@ -147,7 +147,14 @@ func captureFailure(err error) service.Outcome {
 	if remote != nil {
 		code = remote.Code
 	}
+	var relaunch *hostfacts.RelaunchError
 	switch {
+	case errors.As(err, &relaunch) && relaunch.Abandoned:
+		// The relaunch command ended without finishing and nothing will clear the record: say what to run.
+		return observeNext(wire.CodeNoSession, "the device relaunch was abandoned; nothing is finishing it", 3,
+			"relaunch-abandoned", "frostline relaunch   (or frostline down)")
+	case errors.As(err, &relaunch):
+		return observeNext(wire.CodeNoSession, "the device is relaunching", 3, "no-session", "frostline wait-stable   (then try again)")
 	case errors.Is(err, hostfacts.ErrNoControlSession), code == "no-session":
 		return observeError(wire.CodeNoSession, "no current device session", 3)
 	case errors.Is(err, ctrl.ErrStale), code == "stale-session", code == "stale":
@@ -161,6 +168,18 @@ func captureFailure(err error) service.Outcome {
 	default:
 		return observeError(wire.CodeEvidenceUnavailable, "the resident could not supply checked evidence", 21)
 	}
+}
+
+// observeNext is observeError with the public error name and the command to run next, which the text and JSON replies show.
+func observeNext(code wire.Code, message string, exit int, name, next string) service.Outcome {
+	data, err := json.Marshal(struct {
+		Error string `json:"error"`
+		Next  string `json:"next"`
+	}{name, next})
+	if err != nil {
+		data = nil
+	}
+	return service.Outcome{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone, Data: data}}
 }
 
 func observeError(code wire.Code, message string, exit int) service.Outcome {
@@ -186,15 +205,26 @@ func renderObservationFailure(call *service.Call, outcome service.Outcome) servi
 	case wire.CodeDenied:
 		failure = "permission"
 	}
+	var detail struct {
+		Error string `json:"error"`
+		Next  string `json:"next"`
+	}
+	if len(outcome.Err.Data) != 0 && json.Unmarshal(outcome.Err.Data, &detail) == nil && detail.Error != "" {
+		failure = detail.Error
+	}
 	if call.Output != wire.OutputJSON {
 		_, _ = fmt.Fprintf(call.Stderr, "x %s\n", outcome.Err.Message)
+		if detail.Next != "" {
+			_, _ = fmt.Fprintf(call.Stderr, "  Next:  %s\n", detail.Next)
+		}
 		return outcome
 	}
 	_ = json.NewEncoder(call.Stdout).Encode(struct {
 		Command wire.VerbName `json:"cmd"`
 		Error   string        `json:"error"`
 		Message string        `json:"message"`
+		Next    string        `json:"next,omitempty"`
 		OK      bool          `json:"ok"`
-	}{Command: call.Verb, Error: failure, Message: outcome.Err.Message})
+	}{Command: call.Verb, Error: failure, Message: outcome.Err.Message, Next: detail.Next})
 	return outcome
 }

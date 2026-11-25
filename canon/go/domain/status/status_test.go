@@ -100,8 +100,9 @@ func TestMarksForCoercedLocales(t *testing.T) {
 	}
 }
 
-// controlOrBidi is a terminal control or a character that reorders the text around it (an override, embedding,
-// isolate or mark), which could make a value read as something else.
+// controlOrBidi is a terminal control or a character that reorders the text around it (an override, embedding or
+// isolate), which could make a value read as something else. The plain marks LRM and RLM (U+200E, U+200F) are not
+// escaped, so right-to-left text prints as Python prints it.
 func controlOrBidi(r rune) bool {
-	return unicode.IsControl(r) || r == 0x200e || r == 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
+	return unicode.IsControl(r) || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
 }
