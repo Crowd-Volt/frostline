@@ -247,6 +247,7 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
     __weak FLICommandBuffer *_lastWriter;
     @public long _relFrame; double _relMs;   // L3-0310: when the presented image over it was released
     @public id _heap; NSUInteger _heapOffset, _heapBytes; std::atomic<bool> _aliasable;   // L3-0388
+    @public MTLTextureSwizzleChannels _swz; BOOL _hasSwz;   // lab 3 v151: the descriptor's swizzle (identity when unset)
 }
 + (Protocol *)fl_protocol { return @protocol(MTLTexture); }
 // lab 3 v139 (Iridium 0063): bindless textures: the slot a shader reads from a buffer (texture2d<T> stored in device memory)
@@ -280,7 +281,7 @@ static NSUInteger fl_bpp(MTLPixelFormat f) {
 - (NSUInteger)bufferBytesPerRow { return 0; }
 - (IOSurfaceRef)iosurface { return _surface; }
 - (NSUInteger)iosurfacePlane { return 0; }
-- (MTLTextureSwizzleChannels)swizzle { return MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue, MTLTextureSwizzleAlpha); }
+- (MTLTextureSwizzleChannels)swizzle { return _hasSwz ? _swz : MTLTextureSwizzleChannelsMake(MTLTextureSwizzleRed, MTLTextureSwizzleGreen, MTLTextureSwizzleBlue, MTLTextureSwizzleAlpha); }
 - (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { return MTLPurgeableStateNonVolatile; }
 - (void)makeAliasable { if (!_parent && _heap && !_aliasable.exchange(true)) fl_heap_return(_heap, _heapBytes); }
 - (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)src
@@ -342,10 +343,23 @@ static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) 
     td.pixelFormat = fl_cast<Indium::PixelFormat>(d.pixelFormat);
     // Vulkan has no A8 format (lavapipe lacks VK_FORMAT_A8_UNORM_KHR): store R8 (same 1-byte texel, so uploads and
     // blits are unchanged) and read it as Metal reads A8, (0, 0, 0, r). Impeller's glyph atlas is A8.
+    // lab 3 v151: the descriptor's own swizzle (MTLTextureDescriptor.swizzle, iOS 13) was dropped, so a texture made with
+    // one read as identity. PPSSPP's Metal backend makes its text atlas R8Unorm with swizzle (One, One, One, Red): read
+    // as (r, 0, 0, 1), every label drew on an opaque red box (board B 4.37.8: G8-PPSSPP, 6 steps). Indium's
+    // TextureSwizzle numbers its channels as Metal does (Zero 0 .. Alpha 5).
+    MTLTextureSwizzleChannels sw = d.swizzle;
+    Indium::TextureSwizzle ch[4] = { static_cast<Indium::TextureSwizzle>(sw.red), static_cast<Indium::TextureSwizzle>(sw.green),
+                                     static_cast<Indium::TextureSwizzle>(sw.blue), static_cast<Indium::TextureSwizzle>(sw.alpha) };
     if (d.pixelFormat == MTLPixelFormatA8Unorm) {
         td.pixelFormat = Indium::PixelFormat::R8Unorm;
-        td.swizzle = { Indium::TextureSwizzle::Zero, Indium::TextureSwizzle::Zero, Indium::TextureSwizzle::Zero, Indium::TextureSwizzle::Red };
+        // A8 reads (0, 0, 0, r); the descriptor's swizzle then picks from those channels
+        for (auto &c : ch)
+            c = c == Indium::TextureSwizzle::Alpha ? Indium::TextureSwizzle::Red
+              : (c == Indium::TextureSwizzle::Red || c == Indium::TextureSwizzle::Green || c == Indium::TextureSwizzle::Blue) ? Indium::TextureSwizzle::Zero : c;
     }
+    bool identity = sw.red == MTLTextureSwizzleRed && sw.green == MTLTextureSwizzleGreen && sw.blue == MTLTextureSwizzleBlue && sw.alpha == MTLTextureSwizzleAlpha;
+    if (!identity || d.pixelFormat == MTLPixelFormatA8Unorm)   // every other texture keeps the old path (no view swizzle set)
+        td.swizzle = { ch[0], ch[1], ch[2], ch[3] };
     td.width = d.width; td.height = MAX(d.height, 1); td.depth = MAX(d.depth, 1);
     td.mipmapLevelCount = MAX(d.mipmapLevelCount, 1); td.sampleCount = MAX(d.sampleCount, 1); td.arrayLength = MAX(d.arrayLength, 1);
     MTLStorageMode sm = d.storageMode;
@@ -367,6 +381,7 @@ static FLITexture *fl_new_texture(MTLTextureDescriptor *d, bool linear = false) 
     if (!t->_t) return nil;
     t->_type = d.textureType; t->_fmt = d.pixelFormat; t->_w = td.width; t->_h = td.height; t->_d = td.depth; t->_mips = td.mipmapLevelCount;
     t->_array = td.arrayLength; t->_samples = td.sampleCount; t->_usage = d.usage; t->_storage = d.storageMode;
+    t->_swz = sw; t->_hasSwz = YES;
     if (fl_plog_state.load() == 1) fl_plog_line("newTexture %p fmt=%lu %lux%lu samples=%lu usage=%lu storage=%lu mips=%lu", (__bridge void *)t, (unsigned long)d.pixelFormat, (unsigned long)d.width,
         (unsigned long)d.height, (unsigned long)td.sampleCount, (unsigned long)d.usage, (unsigned long)d.storageMode, (unsigned long)td.mipmapLevelCount);
     return t;
