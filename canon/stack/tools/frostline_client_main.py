@@ -1274,6 +1274,47 @@ def handover(argv, interactive, env, *, journal=False):
     os.execve(SUDO, sudo_argv(argv, interactive), env)
 
 
+def caller_is_not_the_recorded_service_user() -> bool:
+    """not_service_user() against the installed record only: FROSTLINE_SERVICE_USER cannot make a member skip its check"""
+    try:
+        import pwd
+        return pwd.getpwuid(os.getuid()).pw_name != _recorded_service_user()
+    except (KeyError, ImportError):
+        return False
+
+
+def doctor_checks_host(rest: list[str]) -> bool:
+    """`doctor` options that check this machine (the service also does so when nothing ran yet: then it says mode host)"""
+    if any(tok in ('--bundle', '--bisect', '--last') for tok in rest):
+        return False
+    return '--host' in rest or not any(not tok.startswith('-') for tok in rest)
+
+
+def doctor_as_caller(passthrough: list[str], interactive: bool, json_out: bool) -> int:
+    """`frostline doctor --host` as a member: the service account runs the host checks; code mode's sandbox self-check runs
+    here, as you, on the real worker path, because code mode runs as each member and never as the service account."""
+    import frostline_hostcheck as HC
+    import frostline_run as RUN
+    p = subprocess.run(sudo_argv(passthrough, interactive), env=env_for(True), stdout=subprocess.PIPE)
+    try:
+        r = json.loads(p.stdout.decode('utf-8', 'replace').strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        r = None
+    if not isinstance(r, dict) or r.get('mode') != 'host' or not isinstance(r.get('checks'), list):
+        if json_out or r is None:
+            sys.stdout.write(p.stdout.decode('utf-8', 'replace'))
+            sys.stdout.flush()
+            return p.returncode
+        handover(passthrough, interactive, env_for(False))   # a launch report: the service renders it
+    HC.merge_check(r, RUN.sandbox_check())
+    if json_out:
+        print(json.dumps(r))
+    else:
+        import frostline_ui as U
+        print('\n'.join(HC.render(U.UI(json_out=False), r)))
+    return 0 if r['ok'] else 1
+
+
 def staged_paths(raw, json_out, interactive):
     """lab 3 v50: up --app, relaunch --app and test read caller paths as the service user (MEASURED by the build stream on
     canon4.22.1: a mode-750 home fails). A path the service user cannot read is copied as you first; --junit is written
@@ -3157,6 +3198,9 @@ def main():
         STAGED.append(True)
     if argv and argv[0] == 'mcp' and '--connect' not in argv and not_service_user() and not CU.help_requested(argv[1:]):
         sys.exit(mcp_staged(argv, interactive, json_out))
+    if argv[:1] == ['doctor'] and caller_is_not_the_recorded_service_user() and doctor_checks_host(argv[1:]) \
+            and not CU.help_requested(argv[1:]):
+        sys.exit(doctor_as_caller(passthrough, interactive, json_out))
     if argv and argv[0] in OUTPUT_OPTS and (argv[0] != 'doctor' or '--bundle' in argv):   # lab 4 L4-0189: report/record outputs are written as yours
         rc = outputs_as_caller(passthrough, argv[0], json_out, interactive)
         if rc is not None:

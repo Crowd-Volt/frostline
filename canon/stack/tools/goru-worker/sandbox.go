@@ -1,23 +1,33 @@
 package main
 
-// Process containment for the native worker and its connector (security review
-// finding 1). Both processes contain themselves before they read any input and
-// refuse to continue when a step is unavailable: there is no unconfined fallback.
+// Process containment for the native worker (security review finding 1). The
+// worker contains itself before it reads any input and refuses to continue when
+// a step is unavailable: there is no unconfined fallback. This is the only jail
+// around the worker: it needs no user namespace, no setuid helper and no
+// AppArmor profile, so it works for any member on a stock Ubuntu 24.04 kernel
+// (kernel.apparmor_restrict_unprivileged_userns=1). The launcher adds the
+// systemd scope, rlimits, no_new_privs from exec and an empty environment.
 //
-// - no_new_privs on every thread.
-// - Landlock ABI 4 or newer (goru re-review finding 1): every filesystem right of
-//   the running ABI is handled and no rule is added, so no path can be opened,
-//   listed, written, truncated, created or executed, and TCP bind and connect are
-//   handled. ABI 1 and 2 cannot restrict truncation and ABI 3 has no network
-//   rights, so an older ABI refuses the worker (fail closed). ABI 6 also scopes
-//   signals and abstract Unix sockets to the worker's own domain.
-// - seccomp (all threads, native architecture only): no new sockets of any family,
-//   no connect, bind or listen, no exec, no new processes (clone without
-//   CLONE_THREAD, fork, vfork), no file metadata changes Landlock cannot mediate
-//   (mode, owner, times, extended attributes, size), no signals or process access
-//   to other processes, no namespaces or mounts, none of the kernel interfaces a
-//   computation does not need, and ENOSYS for every system call newer than this
-//   policy (number 450 onward) so a later kernel adds no surface.
+//   - no_new_privs on every thread, and the process is not dumpable (no core
+//     file, no same-uid ptrace or /proc/<pid> access from outside).
+//   - Landlock ABI 4 or newer (goru re-review finding 1): every filesystem right of
+//     the running ABI is handled and no rule is added, so no path can be opened,
+//     listed, written, truncated, created or executed, and TCP bind and connect are
+//     handled. Landlock also confines ptrace to the worker's own domain on every
+//     ABI. ABI 1 and 2 cannot restrict truncation and ABI 3 has no network
+//     rights, so an older ABI refuses the worker (fail closed). ABI 6 also scopes
+//     signals and abstract Unix sockets to the worker's own domain; on ABI 4 and
+//     5 those two rest on seccomp alone (see SECURITY.md).
+//   - seccomp (all threads, native architecture only) is a strict allowlist with
+//     default EPERM (allowedSyscalls and the conditional rules in seccompFilter):
+//     memory, futexes, sleeping, signals to itself, the poller, read, write and
+//     close on descriptors it already holds, threads, and exit. Nothing that takes
+//     a path (so no stat, readlink, xattr or statfs probe of the host), no
+//     sockets, processes, IPC, namespaces, mounts, scheduler, personality, sync,
+//     inotify or AIO calls, and ENOSYS for every number from 450 on.
+//
+// The worker closes every inherited descriptor above stderr first
+// (close_range), and caps its core, data, CPU and open-file limits.
 
 import (
 	"errors"
@@ -46,48 +56,46 @@ const (
 	seccompDataNr   = 0
 	seccompDataArch = 4
 	seccompDataArg0 = 16 // low 32 bits of the first argument on little-endian targets
+	seccompDataArg2 = 32 // low 32 bits of the third argument
 
 	namespaceFlags = unix.CLONE_NEWNS | unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWNET |
 		unix.CLONE_NEWIPC | unix.CLONE_NEWUTS | unix.CLONE_NEWCGROUP | unix.CLONE_NEWTIME
 )
 
-// deniedSyscalls answer EPERM whatever their arguments.
-var deniedSyscalls = []uintptr{
-	unix.SYS_SOCKET, unix.SYS_SOCKETPAIR, unix.SYS_CONNECT, unix.SYS_BIND, unix.SYS_LISTEN,
-	unix.SYS_EXECVE, unix.SYS_EXECVEAT,
-	unix.SYS_TKILL, unix.SYS_RT_SIGQUEUEINFO, unix.SYS_RT_TGSIGQUEUEINFO,
-	unix.SYS_PIDFD_OPEN, unix.SYS_PIDFD_SEND_SIGNAL, unix.SYS_PIDFD_GETFD,
-	unix.SYS_PTRACE, unix.SYS_PROCESS_VM_READV, unix.SYS_PROCESS_VM_WRITEV, unix.SYS_PROCESS_MADVISE,
-	unix.SYS_KCMP, unix.SYS_SETPRIORITY, unix.SYS_IOPRIO_SET, unix.SYS_SCHED_SETAFFINITY,
-	unix.SYS_SCHED_SETSCHEDULER, unix.SYS_SCHED_SETPARAM, unix.SYS_MIGRATE_PAGES, unix.SYS_MOVE_PAGES,
-	unix.SYS_UNSHARE, unix.SYS_SETNS, unix.SYS_MOUNT, unix.SYS_UMOUNT2, unix.SYS_PIVOT_ROOT,
-	unix.SYS_OPEN_TREE, unix.SYS_MOVE_MOUNT, unix.SYS_FSOPEN, unix.SYS_FSCONFIG, unix.SYS_FSMOUNT,
-	unix.SYS_FSPICK, unix.SYS_MOUNT_SETATTR, unix.SYS_CHROOT,
-	unix.SYS_BPF, unix.SYS_IO_URING_SETUP, unix.SYS_IO_URING_ENTER, unix.SYS_IO_URING_REGISTER,
-	unix.SYS_KEYCTL, unix.SYS_ADD_KEY, unix.SYS_REQUEST_KEY, unix.SYS_USERFAULTFD,
-	unix.SYS_PERF_EVENT_OPEN, unix.SYS_NAME_TO_HANDLE_AT, unix.SYS_OPEN_BY_HANDLE_AT,
-	unix.SYS_FANOTIFY_INIT, unix.SYS_INOTIFY_INIT1, unix.SYS_MEMFD_CREATE, unix.SYS_MEMFD_SECRET,
-	unix.SYS_LANDLOCK_CREATE_RULESET, unix.SYS_LANDLOCK_ADD_RULE,
-	// File metadata that Landlock does not mediate (goru re-review finding 1).
-	unix.SYS_FCHMOD, unix.SYS_FCHMODAT, unix.SYS_FCHOWN, unix.SYS_FCHOWNAT, unix.SYS_UTIMENSAT,
-	unix.SYS_SETXATTR, unix.SYS_LSETXATTR, unix.SYS_FSETXATTR,
-	unix.SYS_REMOVEXATTR, unix.SYS_LREMOVEXATTR, unix.SYS_FREMOVEXATTR,
-	unix.SYS_TRUNCATE, unix.SYS_FTRUNCATE, unix.SYS_FALLOCATE,
+// allowedSyscalls are the only system calls the contained worker makes without
+// conditions: measured with strace on the real worker after seccomp() (the Go
+// runtime, wazero's compiler engine, esbuild and the bridge), plus the runtime's
+// exit, munmap, clock and random fallbacks. Every other number answers EPERM:
+// no path lookups of any kind (stat, access, readlink, xattrs, statfs, chdir,
+// open), no sockets, no new processes, no IPC, no scheduler or personality
+// changes, no sync, no inotify or AIO, no new descriptors.
+var allowedSyscalls = []uintptr{
+	unix.SYS_READ, unix.SYS_WRITE, unix.SYS_CLOSE,
+	unix.SYS_MMAP, unix.SYS_MUNMAP, unix.SYS_MPROTECT, unix.SYS_MADVISE,
+	unix.SYS_FUTEX, unix.SYS_NANOSLEEP, unix.SYS_CLOCK_GETTIME, unix.SYS_SCHED_YIELD,
+	unix.SYS_GETPID, unix.SYS_GETTID, unix.SYS_GETRANDOM,
+	unix.SYS_RT_SIGRETURN, unix.SYS_RT_SIGPROCMASK, unix.SYS_SIGALTSTACK, unix.SYS_RESTART_SYSCALL,
+	unix.SYS_EPOLL_PWAIT, unix.SYS_EPOLL_CTL,
+	unix.SYS_EXIT, unix.SYS_EXIT_GROUP,
 }
 
-// firstUnreviewedSyscall: this and every later number answer ENOSYS. The Go
-// runtime, wazero and esbuild use none of them; newer metadata calls such as
-// fchmodat2, setxattrat, removexattrat and file_setattr are among them. The
-// number is the same on amd64 and arm64 from 424 onward.
+// allowedPrctl: naming the runtime's anonymous mappings, and reading the state
+// containment set. Every other option (PR_SET_PDEATHSIG, PR_SET_DUMPABLE,
+// PR_SET_PTRACER, PR_SET_CHILD_SUBREAPER, ...) answers EPERM.
+var allowedPrctl = []uint32{unix.PR_SET_VMA, unix.PR_GET_NO_NEW_PRIVS, unix.PR_GET_DUMPABLE, unix.PR_GET_PDEATHSIG,
+	unix.PR_GET_SECCOMP}
+
+// firstUnreviewedSyscall: this and every later number answer ENOSYS, so a later
+// kernel adds no surface. The number is the same on amd64 and arm64 from 424 on.
 const firstUnreviewedSyscall = 450
 
 // minLandlockABI covers every right the worker relies on: truncation (ABI 3)
 // and TCP bind and connect (ABI 4).
 const minLandlockABI = 4
 
-// selfOnlySyscalls are allowed only when their first argument is the worker's own
-// process ID (the Go runtime signals its own threads and itself).
-var selfOnlySyscalls = []uintptr{unix.SYS_KILL, unix.SYS_TGKILL}
+// maxOpenFiles caps RLIMIT_NOFILE: the bridge socket, the standard streams and
+// the runtime's poller need fewer than a dozen descriptors.
+const maxOpenFiles = 64
 
 func stmt(code uint16, k uint32) unix.SockFilter { return unix.SockFilter{Code: code, K: k} }
 
@@ -95,56 +103,84 @@ func jump(code uint16, k uint32, jt, jf uint8) unix.SockFilter {
 	return unix.SockFilter{Code: code, K: k, Jt: jt, Jf: jf}
 }
 
+// seccompFilter is a strict allowlist (default EPERM) for the worker with
+// process ID pid. Conditional rules: clone only for threads; kill and tgkill only
+// on itself; sched_getaffinity only on itself; prlimit64 only to read its own
+// limits; prctl only for allowedPrctl; ioctl answers ENOTTY (the runtime's
+// terminal probe of stderr).
 func seccompFilter(pid int) []unix.SockFilter {
-	deny := uint32(unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM))
+	eperm := uint32(unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM))
+	enosys := uint32(unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS))
 	allow := uint32(unix.SECCOMP_RET_ALLOW)
+	ld := func(off uint32) unix.SockFilter { return stmt(bpfLd|bpfW|bpfAbs, off) }
+	ret := func(action uint32) unix.SockFilter { return stmt(bpfRet|bpfK, action) }
 	prog := []unix.SockFilter{
-		stmt(bpfLd|bpfW|bpfAbs, seccompDataArch),
+		ld(seccompDataArch),
 		jump(bpfJmp|bpfJeq|bpfK, nativeAudit, 1, 0),
-		stmt(bpfRet|bpfK, unix.SECCOMP_RET_KILL_PROCESS),
-		stmt(bpfLd|bpfW|bpfAbs, seccompDataNr),
+		ret(unix.SECCOMP_RET_KILL_PROCESS),
+		ld(seccompDataNr),
 	}
 	if runtime.GOARCH == "amd64" {
 		// The x32 ABI shares the x86_64 audit architecture.
-		prog = append(prog, jump(bpfJmp|bpfJge|bpfK, 0x40000000, 0, 1), stmt(bpfRet|bpfK, deny))
+		prog = append(prog, jump(bpfJmp|bpfJge|bpfK, 0x40000000, 0, 1), ret(eperm))
 	}
-	prog = append(prog, jump(bpfJmp|bpfJge|bpfK, firstUnreviewedSyscall, 0, 1),
-		stmt(bpfRet|bpfK, uint32(unix.SECCOMP_RET_ERRNO|uint32(unix.ENOSYS))))
-	for _, nr := range append(slices.Clone(deniedSyscalls), archDeniedSyscalls...) {
-		prog = append(prog, jump(bpfJmp|bpfJeq|bpfK, uint32(nr), 0, 1), stmt(bpfRet|bpfK, deny))
+	prog = append(prog, jump(bpfJmp|bpfJge|bpfK, firstUnreviewedSyscall, 0, 1), ret(enosys))
+	// clone3 hides its flags behind a pointer: ENOSYS keeps Go's clone path.
+	prog = append(prog, jump(bpfJmp|bpfJeq|bpfK, uint32(unix.SYS_CLONE3), 0, 1), ret(enosys))
+	for _, nr := range allowedSyscalls {
+		prog = append(prog, jump(bpfJmp|bpfJeq|bpfK, uint32(nr), 0, 1), ret(allow))
 	}
-	// clone3 hides its flags behind a pointer: ENOSYS keeps Go's clone fallback.
-	prog = append(prog, jump(bpfJmp|bpfJeq|bpfK, uint32(unix.SYS_CLONE3), 0, 1),
-		stmt(bpfRet|bpfK, uint32(unix.SECCOMP_RET_ERRNO|uint32(unix.ENOSYS))))
+	prog = append(prog, jump(bpfJmp|bpfJeq|bpfK, uint32(unix.SYS_IOCTL), 0, 1),
+		ret(uint32(unix.SECCOMP_RET_ERRNO|uint32(unix.ENOTTY))))
+	// Each conditional block below ends in a return, so the number is still in the
+	// accumulator for the next block only on its "not this call" path.
 	// clone: threads only (the Go runtime's CLONE_THREAD), never a namespace.
 	prog = append(prog,
-		jump(bpfJmp|bpfJeq|bpfK, uint32(unix.SYS_CLONE), 0, 4),
-		stmt(bpfLd|bpfW|bpfAbs, seccompDataArg0),
-		jump(bpfJmp|bpfJset|bpfK, namespaceFlags, 1, 0),
-		jump(bpfJmp|bpfJset|bpfK, unix.CLONE_THREAD, 1, 0),
-		stmt(bpfRet|bpfK, deny),
+		jump(bpfJmp|bpfJeq|bpfK, uint32(unix.SYS_CLONE), 0, 5),
+		ld(seccompDataArg0),
+		jump(bpfJmp|bpfJset|bpfK, namespaceFlags, 2, 0),
+		jump(bpfJmp|bpfJset|bpfK, unix.CLONE_THREAD, 0, 1),
+		ret(allow),
+		ret(eperm),
 	)
-	// Reload the number: the clone branch may have replaced it with an argument.
-	prog = append(prog, stmt(bpfLd|bpfW|bpfAbs, seccompDataNr))
-	for _, nr := range selfOnlySyscalls {
+	for _, nr := range []uintptr{unix.SYS_KILL, unix.SYS_TGKILL} { // itself only
 		prog = append(prog,
 			jump(bpfJmp|bpfJeq|bpfK, uint32(nr), 0, 4),
-			stmt(bpfLd|bpfW|bpfAbs, seccompDataArg0),
+			ld(seccompDataArg0),
 			jump(bpfJmp|bpfJeq|bpfK, uint32(pid), 0, 1),
-			stmt(bpfRet|bpfK, allow),
-			stmt(bpfRet|bpfK, deny),
+			ret(allow),
+			ret(eperm),
 		)
 	}
-	// prlimit64 only on the worker itself (pid 0 or its own).
+	// sched_getaffinity: 0 or its own process ID.
 	prog = append(prog,
-		jump(bpfJmp|bpfJeq|bpfK, uint32(unix.SYS_PRLIMIT64), 0, 5),
-		stmt(bpfLd|bpfW|bpfAbs, seccompDataArg0),
-		jump(bpfJmp|bpfJeq|bpfK, 0, 2, 0),
-		jump(bpfJmp|bpfJeq|bpfK, uint32(pid), 1, 0),
-		stmt(bpfRet|bpfK, deny),
-		stmt(bpfRet|bpfK, allow),
+		jump(bpfJmp|bpfJeq|bpfK, uint32(unix.SYS_SCHED_GETAFFINITY), 0, 5),
+		ld(seccompDataArg0),
+		jump(bpfJmp|bpfJeq|bpfK, 0, 1, 0),
+		jump(bpfJmp|bpfJeq|bpfK, uint32(pid), 0, 1),
+		ret(allow),
+		ret(eperm),
 	)
-	return append(prog, stmt(bpfRet|bpfK, allow))
+	// prlimit64: read only (no new limit), on 0 or its own process ID.
+	prog = append(prog,
+		jump(bpfJmp|bpfJeq|bpfK, uint32(unix.SYS_PRLIMIT64), 0, 9),
+		ld(seccompDataArg2),
+		jump(bpfJmp|bpfJeq|bpfK, 0, 0, 6),
+		ld(seccompDataArg2+4),
+		jump(bpfJmp|bpfJeq|bpfK, 0, 0, 4),
+		ld(seccompDataArg0),
+		jump(bpfJmp|bpfJeq|bpfK, 0, 1, 0),
+		jump(bpfJmp|bpfJeq|bpfK, uint32(pid), 0, 1),
+		ret(allow),
+		ret(eperm),
+	)
+	// prctl: the option is an int (the kernel reads the low 32 bits, as this does).
+	prog = append(prog, jump(bpfJmp|bpfJeq|bpfK, uint32(unix.SYS_PRCTL), 0, uint8(len(allowedPrctl)+3)), ld(seccompDataArg0))
+	for i, option := range allowedPrctl {
+		prog = append(prog, jump(bpfJmp|bpfJeq|bpfK, option, uint8(len(allowedPrctl)-i), 0))
+	}
+	prog = append(prog, ret(eperm), ret(allow))
+	return append(prog, ret(eperm))
 }
 
 func landlockRights(abi int) (fs, net, scoped uint64, size uintptr) {
@@ -202,9 +238,31 @@ func contain() error {
 	if _, err := landlockABI(); err != nil {
 		return err
 	}
+	if err := restrictPrivileges(); err != nil {
+		return err
+	}
+	if err := restrictLandlock(); err != nil {
+		return err
+	}
+	return restrictSyscalls()
+}
+
+// restrictPrivileges sets no_new_privs on every thread and makes the process not
+// dumpable: no core file, and no ptrace or /proc/<pid> access from other
+// processes of the same user.
+func restrictPrivileges() error {
 	if _, _, e := syscall.AllThreadsSyscall(syscall.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0); e != 0 {
 		return fmt.Errorf("containment: no_new_privs: %w", e)
 	}
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		return fmt.Errorf("containment: dumpable: %w", err)
+	}
+	return nil
+}
+
+// restrictLandlock enforces a ruleset that handles every right of the running ABI
+// and grants none (no_new_privs must already be set).
+func restrictLandlock() error {
 	abi, err := landlockABI()
 	if err != nil {
 		return err
@@ -220,6 +278,11 @@ func contain() error {
 	if e != 0 {
 		return fmt.Errorf("containment: Landlock restrict: %w", e)
 	}
+	return nil
+}
+
+// restrictSyscalls loads the seccomp filter on every thread.
+func restrictSyscalls() error {
 	filter := seccompFilter(os.Getpid())
 	prog := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
 	r, _, e := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC,
@@ -234,22 +297,65 @@ func contain() error {
 	return nil
 }
 
-// closeInheritedFiles closes every inherited descriptor above stderr that is not
-// in KEEP and not one of the Go runtime's own (sockets, pipes and anonymous
-// inodes stay; files such as the executable the launcher ran this from close).
-func closeInheritedFiles(keep ...int) {
-	entries, err := os.ReadDir("/proc/self/fd")
+// closeInherited closes every descriptor above stderr except the Go runtime
+// poller's own epoll and eventfd (isRuntimePoller), which package initialization
+// can already have opened (wazero reads /sys through os on arm64): closing those
+// would break the broker socket's registration. The descriptors are listed with raw system calls
+// (no os.File, so the listing opens no poller of its own); an unreadable list is
+// an error, and everything that is not the poller goes in close_range calls.
+func closeInherited() error {
+	dir, err := unix.Open("/proc/self/fd", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return
+		return err
 	}
-	for _, entry := range entries {
-		fd, err := strconv.Atoi(entry.Name())
-		if err != nil || fd <= 2 || slices.Contains(keep, fd) {
+	var names []string
+	buf := make([]byte, 16<<10)
+	for {
+		n, err := unix.Getdents(dir, buf)
+		if err != nil {
+			unix.Close(dir)
+			return err
+		}
+		if n == 0 {
+			break
+		}
+		_, _, names = unix.ParseDirent(buf[:n], -1, names)
+	}
+	var keep []int
+	link := make([]byte, 64)
+	for _, name := range names {
+		fd, err := strconv.Atoi(name)
+		if err != nil || fd <= 2 || fd == dir {
 			continue
 		}
-		var info unix.Stat_t
-		if unix.Fstat(fd, &info) == nil && info.Mode&unix.S_IFMT == unix.S_IFREG {
-			unix.Close(fd)
+		n, linkErr := unix.Readlink("/proc/self/fd/"+name, link)
+		flags, flagsErr := unix.FcntlInt(uintptr(fd), unix.F_GETFD, 0)
+		if isRuntimePoller(string(link[:max(n, 0)]), linkErr, flags, flagsErr) {
+			keep = append(keep, fd)
 		}
 	}
+	unix.Close(dir)
+	slices.Sort(keep)
+	next := 3
+	for _, fd := range keep {
+		if fd > next {
+			if err := unix.CloseRange(uint(next), uint(fd-1), 0); err != nil {
+				return err
+			}
+		}
+		next = fd + 1
+	}
+	return unix.CloseRange(uint(next), ^uint(0), 0)
+}
+
+// isRuntimePoller is true only for the Go runtime's own poller descriptors: an
+// epoll or an eventfd with close-on-exec set. The runtime opens both with
+// EPOLL_CLOEXEC and EFD_CLOEXEC; a descriptor inherited across exec has the flag
+// clear (or it would not have survived the exec), so an inherited epoll or
+// eventfd closes like everything else. An unreadable link or flag set closes too.
+func isRuntimePoller(link string, linkErr error, flags int, flagsErr error) bool {
+	if linkErr != nil || flagsErr != nil || flags&unix.FD_CLOEXEC == 0 {
+		return false
+	}
+	return link == "anon_inode:[eventpoll]" || link == "anon_inode:[eventfd]"
 }

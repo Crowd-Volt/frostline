@@ -15,6 +15,7 @@ import struct
 import subprocess
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 
 # canon4.37.9 (setup 5): the memory floors of kit/install.sh (FLOOR_MEM_MIB, WARN_MEM_MIB there; tests/test_floors.py compares
@@ -231,6 +232,25 @@ def guard_check(cfg):
            '%d of %d guard rules in table ip frostline_forward' % (rules.get('rules', 0), rules.get('expected', 3)))
     return _check('forward guard', 'fail', 'the device-address guard is not in force (%s)' % saw,
                   'sudo systemctl restart frostline-forward-guard.service   (or: sudo /usr/bin/python3 -B %s forward-guard)' % mount)
+
+
+def codemode_check(cfg: object) -> dict[str, Any]:
+    """Code mode's sandbox self-check: the real worker path (systemd scope, rlimits, no_new_privs, Landlock and seccomp in the
+    worker) started as the account that runs this check. An installed kit runs the host check as the service account, which
+    never runs code mode: then this row says so, and a member's client puts its own check in its place (merge_check)."""
+    import frostline_run as RUN
+    if getattr(cfg, 'installed', False):
+        return _check(RUN.SANDBOX_CHECK, 'warn', 'not checked as the service account: code mode runs as each member',
+                      'frostline doctor --host   (as a member: it starts the contained worker as that member)')
+    return RUN.sandbox_check()
+
+
+def merge_check(r: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
+    """Put ROW in the host-check result R in place of the check of the same name, and recompute the verdict."""
+    r['checks'] = [c for c in r['checks'] if c.get('name') != row['name']] + [row]
+    worst = 'fail' if any(c['status'] == 'fail' for c in r['checks']) else 'warn' if any(c['status'] == 'warn' for c in r['checks']) else 'ok'
+    r.update(ok=worst != 'fail', status=worst)
+    return r
 
 
 def run(cfg, read_session=None):

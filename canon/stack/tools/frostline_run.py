@@ -47,7 +47,12 @@ MIN_OUT_TOKENS = 256
 MAX_TRACE_ROWS = 30
 RLIMIT_CPU_S = 30
 SYSTEMD_RUN = '/usr/bin/systemd-run'
-BWRAP = '/usr/bin/bwrap'
+# The worker contains itself (Landlock, seccomp, no_new_privs, not dumpable: goru-worker/sandbox.go). The launcher around it
+# needs no user namespace, no setuid helper and no AppArmor profile: util-linux and coreutils, present on every Ubuntu.
+PRLIMIT = '/usr/bin/prlimit'
+SETPRIV = '/usr/bin/setpriv'
+ENV = '/usr/bin/env'
+LAUNCH_TOOLS = (PRLIMIT, SETPRIV, ENV)
 SCOPE_MEMORY_MAX_BYTES = 1 << 30
 SCOPE_TASKS_MAX = 64
 SCOPE_CPU_QUOTA_PCT = 100
@@ -2355,7 +2360,11 @@ def _wait_guest(proc, deadline):
 def _verified_goru(worker):
     worker = Path(worker)
     try:
-        pin = worker.with_name(worker.name + '.sha256').read_text(encoding='ascii').strip()
+        pin_fd = os.open(worker.with_name(worker.name + '.sha256'), os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            pin = os.read(pin_fd, 256).decode('ascii').strip()
+        finally:
+            os.close(pin_fd)
     except (OSError, UnicodeError) as error:
         raise OSError('frostline-goru digest pin is unavailable') from error
     if not re.fullmatch(r'[0-9a-f]{64}', pin):
@@ -2376,20 +2385,24 @@ def _verified_goru(worker):
         os.close(fd)
 
 
-# No filesystem from the host enters the worker root except the verified
-# static executable. Stdin is its private, duplex broker socket.
+# The worker gets exactly this environment (env -i), its private broker socket on stdin, and nothing from the host filesystem:
+# it is executed from the verified descriptor and handles every Landlock filesystem right with no rule.
 GORU_ENV = {'GOMAXPROCS': '2', 'GOMEMLIMIT': '384MiB', 'GODEBUG': 'containermaxprocs=0,updatemaxprocs=0'}
 
 
-def worker_argv(run_id, fd, wall_ms, cpu_s, out_cap):
+def worker_exe(fd: int) -> str:
+    """The path that executes the verified worker descriptor itself (the inode whose digest matched the kit pin)."""
+    return f'/proc/self/fd/{fd}'
+
+
+def worker_argv(run_id: str, fd: int, wall_ms: int, cpu_s: int, out_cap: int) -> list[str]:
+    """systemd user scope (wall, memory, swap, tasks, CPU quota) -> hard CPU rlimit -> no_new_privs from exec and SIGKILL when
+    the caller dies -> an empty environment plus GORU_ENV -> the verified worker, which contains itself before it reads input."""
     argv = scope_argv(run_id)
     argv[-1:] = ['-p', 'RuntimeMaxSec=%dms' % wall_ms, '-p', 'KillSignal=SIGKILL', '--']
-    argv += ['/usr/bin/prlimit', '--cpu=%d:%d' % (cpu_s, cpu_s), '--', BWRAP, '--unshare-all', '--unshare-user', '--disable-userns', '--assert-userns-disabled',
-             '--cap-drop', 'ALL', '--die-with-parent', '--new-session', '--clearenv',
-             '--ro-bind-fd', str(fd), '/goru', '--proc', '/proc', '--remount-ro', '/', '--chdir', '/']
-    for name, value in GORU_ENV.items():
-        argv += ['--setenv', name, value]
-    return argv + ['--', '/goru', 'run', str(wall_ms), str(cpu_s), str(out_cap), *GUEST_OPS]
+    argv += [PRLIMIT, '--cpu=%d:%d' % (cpu_s, cpu_s), '--', SETPRIV, '--no-new-privs', '--pdeathsig', 'KILL', '--',
+             ENV, '-i', *(f'{k}={v}' for k, v in GORU_ENV.items())]
+    return argv + [worker_exe(fd), 'run', str(wall_ms), str(cpu_s), str(out_cap), *GUEST_OPS]
 
 
 _SCRIPT_TOKEN = re.compile(
@@ -2485,8 +2498,9 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
     goru_bin = goru_bin or os.path.join(os.path.dirname(os.path.realpath(__file__)), 'frostline-goru')
     if type(cpu_s) is not int or not 1 <= cpu_s <= 600:
         return failure('usage', 'CPU seconds must be an integer from 1 to 600')
-    if not os.access(BWRAP, os.X_OK):
-        return failure('sandbox-unavailable', 'bubblewrap with unprivileged namespaces is required')
+    if missing := [tool for tool in LAUNCH_TOOLS if not os.access(tool, os.X_OK)]:
+        return failure('sandbox-unavailable', f'{", ".join(missing)} not found: the worker launcher needs util-linux and coreutils',
+                       next='sudo apt-get install -y util-linux coreutils')
     if not os.access(goru_bin, os.X_OK):
         return failure('sandbox-unavailable', 'frostline-goru is missing or not executable')
 
@@ -2544,7 +2558,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                         service_session.reason = 'session pipes could not open'
                 try:
                     proc = subprocess.Popen(command, stdin=child_sock, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                            pass_fds=pass_fds, start_new_session=True, umask=0o077)
+                                            pass_fds=pass_fds, start_new_session=True, umask=0o077, cwd='/')
                 finally:
                     if service_session is not None:
                         service_session.close_children()
@@ -2645,7 +2659,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
             elif broker.first_failure:
                 err_kind = broker.first_failure.get('error') or 'device-error'
                 err_msg = broker.first_failure.get('message') or err_kind
-            elif rc == 2 or (err_box and err_box[0][0].startswith(b'bwrap:')):
+            elif rc in (2, 125, 126, 127):   # the worker refused to start uncontained (2); env could not run it (125-127)
                 err_kind = 'sandbox-unavailable'
                 err_msg = (err_box[0][0].decode('utf-8', errors='replace').strip() if err_box else '') or 'worker startup failed'
             elif bridge_failure:
@@ -2653,7 +2667,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
             elif isinstance(final_msg, dict) and final_msg.get('error'):
                 err_kind, err_msg = final_msg['error'], final_msg['message']
             else:
-                err_kind = {2: 'sandbox-unavailable', 3: 'bridge-error'}.get(rc, 'script-error')
+                err_kind = {3: 'bridge-error'}.get(rc, 'script-error')
                 raw_err = err_box[0][0] if err_box else b''
                 err_msg = ((err_kind == 'script-error' and script_error_message(stdout_text))
                            or raw_err.decode('utf-8', errors='replace').strip() or 'goru worker exited %d' % rc)
@@ -2737,6 +2751,67 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
 
 
 _CONTROL_RE = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029]')
+
+
+SANDBOX_CHECK = 'code mode sandbox'
+SYS_LANDLOCK_CREATE_RULESET = 444   # the same number on arm64 and x86_64
+
+
+def landlock_abi() -> int:
+    """The running kernel's Landlock ABI version, 0 when Landlock is missing or disabled."""
+    import ctypes
+    try:
+        abi = ctypes.CDLL(None, use_errno=True).syscall(SYS_LANDLOCK_CREATE_RULESET, None, ctypes.c_size_t(0),
+                                                        ctypes.c_uint32(1))   # LANDLOCK_CREATE_RULESET_VERSION
+    except (OSError, AttributeError):
+        return 0
+    return max(0, int(abi))
+
+
+def _no_device_cli(argv: list[str], _run_id: str) -> dict[str, Any]:
+    return {'ok': False, 'error': 'usage', 'message': 'the sandbox self-check makes no device calls'}
+
+
+def sandbox_check(goru_bin: str | None = None, timeout: float = 20.0) -> dict[str, Any]:
+    """`frostline doctor`: start the real contained worker once as the calling account, through the same launcher every run
+    uses (systemd scope, rlimits, no_new_privs, empty environment, Landlock and seccomp inside the worker), and return a
+    host-check row {name, status, saw, fix}. Run it as a member: the service account never runs code mode."""
+    import pwd
+    try:
+        who = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        who = str(os.getuid())
+    out = run_script('console.log("contained")', _no_device_cli, device=None, journal=False, timeout=timeout, goru_bin=goru_bin,
+                     policy=(True, 'doctor self-check', 'doctor'), max_calls=1)
+    row = {'name': SANDBOX_CHECK}
+    if out.get('ok') and out.get('stdout', '').strip() == 'contained':
+        abi = landlock_abi()
+        saw = ('the contained worker ran as %s with no user namespace: Landlock ABI %d, seccomp, no_new_privs, '
+               'a systemd scope' % (who, abi))
+        if abi < 4:   # the worker refuses such a kernel itself; a reading this low means the probe here is wrong
+            return dict(row, status='fail', saw=saw + '; the Landlock ABI reads below 4',
+                        fix='boot Linux 6.7 or newer with landlock in the lsm= boot list (check: cat /sys/kernel/security/lsm)')
+        if abi >= 6:
+            return dict(row, status='ok', saw=saw, fix=None)
+        return dict(row, status='warn',
+                    saw=saw + '; signals and abstract sockets are refused by seccomp alone (Landlock scopes need ABI 6)',
+                    fix='boot Linux 6.12 or newer for the second layer (Ubuntu 24.04: sudo apt-get install -y linux-generic-hwe-24.04)')
+    error, message = out.get('error') or 'script-error', display_safe(str(out.get('message') or out.get('stdout') or ''))[:300]
+    saw = 'the contained worker did not start as %s (%s): %s' % (who, error, message)
+    if error == 'busy':
+        return dict(row, status='warn', saw='not checked: a code-mode run of %s holds every run slot' % who,
+                    fix='frostline doctor --host   (again once your runs have ended)')
+    if out.get('phase') == 'systemd-user-scope':
+        fix = 'sudo loginctl enable-linger %s   (gives %s a systemd user manager with delegated cgroups)' % (who, who)
+    elif 'Landlock' in message:
+        fix = ('boot Linux 6.7 or newer with landlock in the lsm= boot list (check: cat /sys/kernel/security/lsm)')
+    elif out.get('next'):
+        fix = out['next']
+    elif 'frostline-goru' in message:
+        fix = 'sudo ./install.sh --yes --kit KIT.tar   (reinstalls the pinned worker)'
+    else:
+        fix = 'frostline doctor --bundle   (attach the bundle to an issue)'
+    return dict(row, status='fail', saw=saw, fix=fix)
 
 
 def display_safe(text):

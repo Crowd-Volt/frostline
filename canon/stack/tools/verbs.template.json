@@ -358,7 +358,7 @@
       }
     }
   },
-  "code_mode_worker": {"name": "frostline-goru", "version": "1.0.0", "target": "linux/arm64", "sha256": "e1a50d4d454f3577ad572398b3f54f9bb4765bd0f3cdb19747fbb03c67a498a8"},
+  "code_mode_worker": {"name": "frostline-goru", "version": "1.1.0", "target": "linux/arm64", "sha256": "ade2ba6888808dea2dc00449166c5415c656aa8e0b3ae282d1559c2cee1e3be8"},
   "verbs": {
     "autopsy": "@@verb:autopsy@@",
     "open-url": "@@verb:open-url@@",

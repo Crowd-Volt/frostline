@@ -480,10 +480,10 @@ class WorkerPictures(unittest.TestCase):
             if (original / name).is_file():
                 shutil.copy2(original / name, tools / name)
             elif name == "frostline-goru":
-                shutil.copy2(_worker(), tools / name)
-                shutil.copy2(
-                    Path(str(_worker()) + ".sha256"), tools / (name + ".sha256")
-                )
+                worker = _worker()
+                assert worker is not None
+                shutil.copy2(worker, tools / name)
+                shutil.copy2(Path(str(worker) + ".sha256"), tools / (name + ".sha256"))
         requests = [
             {"id": 1, "method": "tools/list"},
             {

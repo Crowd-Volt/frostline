@@ -158,6 +158,6 @@ spike REPORT).
 
 An enabled `frostline run` lets a Frostline-only SSH key execute JavaScript or TypeScript and use the member's typed device operations. The worker requires a systemd user manager with cgroup v2 memory, pids and CPU delegation. On a server, enable the user manager with `loginctl enable-linger USER`.
 
-Install `bubblewrap` and enable unprivileged user namespaces to run scripts. Code mode requires Linux with Landlock ABI 4 or newer and a systemd user manager with delegated cgroup v2 CPU, memory and task controllers.
+Code mode requires Linux 6.7 or newer with Landlock ABI 4 (enabled in the stock Ubuntu 24.04 kernel) and a systemd user manager with delegated cgroup v2 CPU, memory and task controllers. It needs no user namespace and no AppArmor profile: the worker contains itself with Landlock, seccomp and no_new_privs, so the Ubuntu 24.04 restriction on unprivileged user namespaces does not affect it. To check a member account, run `frostline doctor --host` as that member: the `code mode sandbox` row starts the contained worker as the member and names the fix when it cannot.
 
 On team installations, an administrator enables code mode by writing `on goru` to `/etc/frostline/run`. On single-owner installations, the verified worker can run by default. Write `off` to disable code mode. Use `frostline run -` to keep script text out of the command line.

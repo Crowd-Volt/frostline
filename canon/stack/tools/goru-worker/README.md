@@ -4,13 +4,32 @@ The kit builds the Linux arm64 executable with Go 1.25.5 and checks its
 SHA-256. Each execution starts a fresh worker in a transient systemd scope.
 The scope independently enforces wall time, 1 GiB RAM, zero swap, 64 tasks and
 one CPU worth of scheduling quota. A hard Linux CPU rlimit also caps the
-worker's cumulative CPU time. Bubblewrap provides private namespaces and a
-read-only root containing only the pinned worker and its private procfs.
+worker's cumulative CPU time. `setpriv` sets no_new_privs and a parent-death
+SIGKILL, and `env -i` leaves only the Go runtime limits in the environment.
 
-The worker applies Landlock ABI 4 or newer, no_new_privs and seccomp before
-it reads the boot frame. Startup failures report sandbox-unavailable. No
-code or operating-system directory from the caller is accessible in the
-worker. Its only device channel is the inherited private broker socket.
+The jail is the worker's own startup (`sandbox.go`), not an outer namespace
+sandbox: it needs no user namespace, setuid helper or AppArmor profile. Before
+it reads the boot frame, the worker closes every inherited descriptor above
+stderr except the Go runtime poller's own epoll and eventfd (listed from
+/proc/self/fd with raw calls, closed with close_range, fatal on failure; package
+initialization can start the poller, as wazero does on arm64), caps its core,
+data, CPU and open-file limits, makes itself non-dumpable, and applies
+no_new_privs, Landlock ABI 4 or newer (every right handled, no rule) and a
+seccomp allowlist (default EPERM, measured with strace on the real worker) to
+every thread. The jail code is covered by the
+same SHA-256 pin as the rest of the worker, and the seccomp filter can refuse
+exec outright because nothing is executed after it. Startup failures report
+sandbox-unavailable. No path on the host is accessible in the worker. Its only
+device channel is the inherited private broker socket.
+
+Tests: `FROSTLINE_GORU_TEST=1 bash build.sh OUT` runs the Go tests (the seccomp
+policy table, each Landlock and privilege layer alone, and the escape probes).
+`FROSTLINE_GORU_TEST_BINARY=PATH bash build.sh OUT` also writes the test binary;
+`FROSTLINE_TEST_GORU_PROBE=PATH` then runs the escape suite in
+`tests/test_goru_containment.py`: frostline run's own `run_script` starts that
+binary as the worker (pin, service session, scope, prlimit, setpriv, env -i,
+cwd), it runs the worker's real `main()` and `runOnce()`, and the probes in
+`escape_test.go` attempt every escape once runOnce has contained it.
 
 Bridge. goru runs every guest with its strict protocol: the host decoder ends
 the run (`bridge-error`) at a malformed or unknown call before it is queued, so
@@ -18,7 +37,7 @@ the guest-side frame check in `lockdown.go` is a second layer, not the
 authority.
 
 Identity. The caller verifies the worker against the kit digest, holds the
-verified executable open and passes that descriptor to bubblewrap. Each run
+verified executable open and executes that descriptor (`/proc/self/fd/N`). Each run
 uses a fresh socket pair. The worker receives its end as stdin and sends the
 bounded result on stdout.
 

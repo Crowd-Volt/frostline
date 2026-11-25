@@ -18,7 +18,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const workerVersion = "1.0.0"
+const workerVersion = "1.1.0"
 
 const maxRequest = 64 << 10
 const maxReply = 4 << 20

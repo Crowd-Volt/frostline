@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"regexp"
@@ -42,6 +43,11 @@ func brokerRegistry(operations []string) *hostfunc.Registry {
 
 // runOnce contains a disposable worker before it reads the boot frame.
 func runOnce(args []string) (outcome, error) {
+	// Nothing the launcher or a caller left open survives: only stdin (the broker
+	// socket), stdout, stderr and the runtime's own poller. First, and fatal.
+	if err := closeInherited(); err != nil {
+		return outcome{}, fmt.Errorf("containment: close inherited descriptors: %w", err)
+	}
 	if len(args) < 3 {
 		return outcome{}, errors.New("expected wall milliseconds, CPU seconds and output bytes")
 	}
@@ -60,6 +66,9 @@ func runOnce(args []string) (outcome, error) {
 	if err := setLimit(unix.RLIMIT_CPU, cpu); err != nil {
 		return outcome{}, err
 	}
+	if err := setLimit(unix.RLIMIT_NOFILE, maxOpenFiles); err != nil {
+		return outcome{}, err
+	}
 	conn, err := net.FileConn(os.Stdin)
 	os.Stdin.Close()
 	if err != nil {
@@ -69,7 +78,6 @@ func runOnce(args []string) (outcome, error) {
 	if _, ok := conn.(*net.UnixConn); !ok {
 		return outcome{}, errors.New("the broker descriptor must be a Unix socket")
 	}
-	closeInheritedFiles()
 	if err := contain(); err != nil {
 		return outcome{}, err
 	}
