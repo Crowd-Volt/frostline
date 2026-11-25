@@ -7,7 +7,7 @@ from typing import TypedDict, cast
 
 import frostline_cliux as CU
 import frostline_guard as G
-from frostline_commands.defaults import EXPECT_TIMEOUT_S
+from frostline_commands.defaults import EXPECT_TIMEOUT_S, TEAM_CACHE_WARM_TIMEOUT_S
 
 _REGISTERED_NAMES = {
     "DO_COMMAND": "do",
@@ -789,7 +789,7 @@ def build_parser(
             "_warm-wait"
         )  # canon4.34 (hidden): frostline update's warm-up on the installed route (kick, then wait)
         ww.add_argument("--since", type=float, default=0)
-        ww.add_argument("--timeout", type=float, default=900)
+        ww.add_argument("--timeout", type=float, default=TEAM_CACHE_WARM_TIMEOUT_S)
     if wanted("_views-gc"):
         vg = sub.add_parser(
             "_views-gc"

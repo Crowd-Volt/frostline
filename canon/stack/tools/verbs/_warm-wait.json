@@ -74,7 +74,7 @@
         "type": "float",
         "choices": null,
         "nargs": null,
-        "default": 900,
+        "default": 2400,
         "required": false,
         "help": null,
         "metavar": null,

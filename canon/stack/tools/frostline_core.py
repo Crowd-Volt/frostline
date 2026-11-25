@@ -78,7 +78,7 @@ import frostline_frame as FRAME   # noqa: E402
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
 from frostline_type_secret import _alnum, _subseq
 from frostline_commands.host import Host as CommandHost  # noqa: E402
-from frostline_commands.defaults import EXPECT_TIMEOUT_S, KICK_MS, KICK_PT, LOOP_SHARE, SCROLL_MAX_PAGES  # noqa: E402
+from frostline_commands.defaults import EXPECT_TIMEOUT_S, KICK_MS, KICK_PT, LOOP_SHARE, SCROLL_MAX_PAGES, TEAM_CACHE_WARM_TIMEOUT_S  # noqa: E402
 
 if TYPE_CHECKING:
     import frostline_net_probe as NP
@@ -6481,7 +6481,8 @@ def _doctor_shared_cache() -> dict | None:
                 service = 'frostline'
             wrapper = os.environ.get('FROSTLINE_WRAPPER', '/usr/local/bin/frostline')
             fix = 'run as a box admin: ' + shlex.join([
-                'sudo', '-u', service, '-H', 'env', '-u', 'SUDO_USER', wrapper, '_warm-wait', '--timeout', '2400', '--json'])
+                'sudo', '-u', service, '-H', 'env', '-u', 'SUDO_USER', wrapper, '_warm-wait', '--timeout',
+                str(TEAM_CACHE_WARM_TIMEOUT_S), '--json'])
     note = 'cache: failed (%s), launches are uncached' % reason if failed else sc['note']
     return dict(sc, note=note, reason=reason, next=fix, check_status='fail' if failed else 'warn')
 

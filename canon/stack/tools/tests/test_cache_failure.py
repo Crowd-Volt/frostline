@@ -262,7 +262,9 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(doctor['checks'][0]['saw'], note)
         self.assertEqual(doctor['checks'][0]['status'], 'fail')
         self.assertIn('env -u SUDO_USER', doctor['checks'][0]['fix'])
-        self.assertIn('_warm-wait --timeout 2400 --json', doctor['checks'][0]['fix'])
+        default = F.parser(command='_warm-wait').parse_args(['_warm-wait']).timeout
+        self.assertEqual(default, 2400)
+        self.assertIn(f'_warm-wait --timeout {default:g} --json', doctor['checks'][0]['fix'])
 
     def test_doctor_warns_before_first_build(self) -> None:
         for team, missing in ((True, None), (False, None), (True, 'missing cache tools')):

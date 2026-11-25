@@ -28,6 +28,12 @@ def switch_py() -> str:
     return m.group(1)
 
 
+def install_lock_entry() -> str:
+    start = INSTALL.index("# The state, wrappers and units are host-wide.")
+    end = INSTALL.index("\nfi\n", start) + len("\nfi\n")
+    return INSTALL[start:end].replace("/run/frostline-install.lock", '"$1"')
+
+
 def run(*args: str, ok: bool = True) -> dict:
     p = subprocess.run(
         [sys.executable, "-I", "-c", switch_py(), *args],
@@ -97,7 +103,7 @@ class Switch(unittest.TestCase):
             "0",
         )
         run(*args, "write", *fields)
-        self.assertEqual(run(*args, "read")["lines"], list(fields))
+        self.assertEqual(run(*args, "read")["lines"], [*fields, "switching"])
         run(*args, "write", *fields, ok=False)
         journal.chmod(0o664)
         run(*args, "read", ok=False)
@@ -114,6 +120,7 @@ class Switch(unittest.TestCase):
             ("previous", ".."),
             ("state", "invalid"),
             ("service", "invalid user"),
+            ("phase", "invalid phase"),
             ("admin_rule", "bad"),
             ("lab_validation", "bad"),
         ):
@@ -881,6 +888,11 @@ class TeamUpdateCache(unittest.TestCase):
             ),
             ("1", "1", "1", {"ok": False, "state": "still running"}, True, False),
             ("1", "1", "0", {"ok": False, "signal": "KILL"}, False, True),
+            ("1", "1", "0", {"ok": False, "signal": "TERM"}, False, True),
+            ("1", "1", "0", {"ok": True, "signal": "after-admission"}, False, True),
+            ("1", "1", "0", {"ok": True, "signal": "before-setup"}, False, False),
+            ("1", "1", "0", {"ok": False, "signal": "during-restore"}, False, True),
+            ("1", "1", "0", {"ok": False, "signal": "other-kit"}, False, True),
             ("1", "0", "0", {"ok": False}, True, False),
             ("0", "1", "0", {"ok": False}, True, False),
         ):
@@ -911,26 +923,59 @@ TEAM=$1 KEEP_PREV=$2 RECEIPT=$3 WARM_RC=$4 SVC_USER=frostline WRAP=/fixture/fros
 PREFIX=$5 KITS=$PREFIX-kits KIT_ID=incoming STATE=$PREFIX-state
 KIT_SWITCH_PY=$6 ROOT_UID=$7 KIT_DIR=$8 RESTORE_REFUSED=$9 NO_SWITCH=${10} INTERRUPT=${11}
 CHANGED_ACTIVE=${12} SETUP_ERROR=${13} RECOVER_ONLY=${14} MODE=install
-setup_since=100 LOG=$PREFIX.log PKG_PID='' ADMIN_RULE=1 LABVAL=0 team_warm_seconds=3600 D='' N=''
+setup_since=100 LOG=$PREFIX.log PKG_PID='' ADMIN_RULE=1 LABVAL=0 TEAM_WARM_TIMEOUT=3600 D='' N=''
+FROSTLINE_TEAM_UPDATE_JOB=${PREFIX%/*}
+exec {install_lock}>>"$PREFIX.lock"
+flock -n "$install_lock" || exit 74
 PHASE=apply
 if [ "$KIT_DIR" = 0 ]; then FROSTLINE_TEAM_UPDATE=1; KIT_DIR=1; fi
 recover_prev='' previous_active='' previous_rollback='-'
-setup_ok() { echo 'setup finished'; [ "$SETUP_ERROR" = 0 ]; }
+setup_ok() {
+    [ "$INTERRUPT" != before-setup ] || kill -KILL "$$"
+    echo 'setup finished'
+    [ "$SETUP_ERROR" = 0 ]
+}
 doit() {
     if [[ "$1" = 'Active kit:'* ]] && [ "$team_update" = 1 ] && [ -z "$recover_prev" ]; then
         test -f "$KITS/.update-pending.json" || exit 76
+    fi
+    if [ "$1" = 'Complete the team update journal' ] && [ "$INTERRUPT" = after-admission ]; then
+        kill -KILL "$$"
     fi
     shift
     "$@" || exit $?
 }
 state_parents_ok() { :; }
 sudo() {
-    test "$*" = '-u frostline -H env -u SUDO_USER FROSTLINE_WARM_PROGRESS=1 /fixture/frostline _warm-wait --since 100 --timeout 3600 --json' || return 2
+    if [ "$*" = "-n -u frostline -H env -u SUDO_USER FROSTLINE_HOME=$KITS/$KIT_ID FROSTLINE_STATE=$STATE $KITS/$KIT_ID/bin/frostline wait --for cache-ready --timeout 1 --json" ]; then
+        test -f "$PREFIX.admitted"
+        return $?
+    fi
+    test "$*" = '-n -u frostline -H env -u SUDO_USER FROSTLINE_WARM_PROGRESS=1 /fixture/frostline _warm-wait --since 100 --timeout 3600 --json' || return 2
+    test ! -e "/proc/self/fd/$install_lock" || return 75
     echo 'service warm called' >&2
     if [ "$CHANGED_ACTIVE" = 1 ]; then
         python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" retained "$ROOT_UID"
     fi
-    if [ -n "$INTERRUPT" ]; then kill -s "$INTERRUPT" "$$"; fi
+    case "$INTERRUPT" in
+      INT|HUP|KILL) kill -s "$INTERRUPT" "$$" ;;
+      after-admission) touch "$PREFIX.admitted" ;;
+      other-kit)
+        touch "$PREFIX.admitted"
+        python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" retained "$ROOT_UID"
+        kill -KILL "$$" ;;
+      TERM)
+        exec python3 -c '
+import os, signal, sys, time
+from pathlib import Path
+def stop(sig, frame):
+    Path(sys.argv[2]).touch()
+    sys.exit(128 + sig)
+signal.signal(signal.SIGTERM, stop)
+os.kill(int(sys.argv[1]), signal.SIGTERM)
+time.sleep(6)
+' "$$" "$PREFIX.waiter-stopped" ;;
+    esac
     printf '%s\n' "$RECEIPT"
     return "$WARM_RC"
 }
@@ -939,6 +984,10 @@ bash() {
     test "$*" = "$installer --yes --kit $previous_active --prefix $PREFIX --state $STATE --user frostline --team" || return 2
     [ "$RESTORE_REFUSED" = 0 ] || return 1
     [ "$NO_SWITCH" = 0 ] || return 0
+    if [ "$INTERRUPT" = during-restore ] && [ "$RECOVER_ONLY" = 0 ]; then
+        touch "$PREFIX.admitted"
+        kill -KILL "$$"
+    fi
     local recover_prev=$FROSTLINE_INSTALL_RECOVER_PREV RUN_SETUP=1 KEEP_PREV=0 KIT_ID=${previous_active##*/}
     log() { :; }
     write_sudoers() { :; }
@@ -975,29 +1024,67 @@ bash() {
                     "1" if receipt.get("setup_error") else "0",
                     "0",
                 ]
+                if receipt.get("signal") == "before-setup":
+                    prefix.with_suffix(".admitted").touch()
                 result = subprocess.run(
-                    arguments, capture_output=True, text=True, timeout=10
+                    arguments, capture_output=True, text=True, timeout=5
                 )
-                if receipt.get("signal") == "KILL":
+                signal_at = receipt.get("signal")
+                if signal_at in {
+                    "KILL",
+                    "after-admission",
+                    "before-setup",
+                    "during-restore",
+                    "other-kit",
+                }:
                     self.assertEqual(result.returncode, -9, result.stderr)
-                    self.assertEqual(prefix.resolve(), active)
                     self.assertEqual(
-                        json.loads(journal.read_text())["previous"], previous.name
+                        prefix.resolve(),
+                        retained if signal_at == "other-kit" else active,
                     )
+                    row = json.loads(journal.read_text())
+                    self.assertEqual(row["previous"], previous.name)
                     recovery = subprocess.run(
                         [*arguments[:-1], "1"],
                         capture_output=True,
                         text=True,
                         timeout=5,
                     )
+                    if signal_at == "other-kit":
+                        self.assertEqual(recovery.returncode, 1, recovery.stderr)
+                        self.assertIn(
+                            "active kit changed during warm-up", recovery.stderr
+                        )
+                        self.assertEqual(prefix.resolve(), retained)
+                        self.assertTrue(journal.is_file())
+                        continue
                     self.assertEqual(recovery.returncode, 0, recovery.stderr)
-                    self.assertEqual(prefix.resolve(), previous)
-                    self.assertEqual(prev_link.resolve(), retained)
+                    kept = signal_at == "after-admission"
+                    self.assertEqual(prefix.resolve(), active if kept else previous)
+                    self.assertEqual(
+                        prev_link.resolve(), previous if kept else retained
+                    )
                     self.assertTrue(active.is_dir())
                     self.assertFalse(journal.exists())
-                    self.assertFalse(legacy_prev.exists())
-                    self.assertIn("Recovering a previous interrupted", recovery.stderr)
+                    if kept:
+                        self.assertIn(
+                            "The interrupted update completed. Keeping incoming.",
+                            recovery.stderr,
+                        )
+                        self.assertEqual(
+                            recovery.stdout.splitlines(),
+                            [
+                                'frostline-update-recovery {"state":"kept","kit":"incoming"}'
+                            ],
+                        )
+                    else:
+                        self.assertFalse(legacy_prev.exists())
+                        self.assertIn(
+                            "Recovering a previous interrupted", recovery.stderr
+                        )
                     continue
+                if signal_at == "TERM":
+                    self.assertTrue(prefix.with_suffix(".waiter-stopped").is_file())
                 restored = not success and not any(
                     receipt.get(key)
                     for key in ("restore_refused", "no_switch", "changed_active")
@@ -1060,24 +1147,30 @@ exec {install_lock}>>"$ROOT/install.lock"
 flock -n "$install_lock" || exit 90
 mktemp() { command mktemp -d "$ROOT/systemd.XXXXXXXX"; }
 systemd-run() {
-    local job='' options=" $* "
+    local job='' stop='' options=" $* "
     while [[ "$1" != /bin/bash ]]; do
         case "$1" in
-            --property=StandardOutput=append:*) job=${1#--property=StandardOutput=append:}; job=${job%/progress} ;;
+            --setenv=FROSTLINE_TEAM_UPDATE_JOB=*) job=${1#--setenv=FROSTLINE_TEAM_UPDATE_JOB=} ;;
+            --property=ExecStopPost=*) stop=${1#--property=ExecStopPost=} ;;
         esac
         shift
     done
     test -n "$job" || return 90
-    case "$options" in *' --pipe '*) return 91 ;; esac
-    for option in '--wait' '--collect' '--property=KillMode=process' '--setenv=FROSTLINE_TEAM_UPDATE=1'; do
+    for option in '--wait' '--pipe' '--collect' '--property=KillMode=process' '--setenv=FROSTLINE_TEAM_UPDATE=1'; do
         [[ "$options" = *" $option "* ]] || return 92
     done
-    flock -n "$ROOT/install.lock" true || return 93
+    if flock -n "$ROOT/install.lock" true; then return 93; fi
+    FROSTLINE_TEAM_UPDATE=1 bash -uc "$LOCK_ENTRY" test "$ROOT/install.lock" || return 96
     test "$2" = "$KITS/$KIT_ID/install/install.sh" || return 94
     test "${*: -2}" = "--kit $KITS/$KIT_ID" || return 95
-    echo 'worker progress' >> "$job/progress"
+    echo 'worker progress'
     if [ "$STATUS" != missing ]; then
-        printf '%s\n' "$STATUS" > "$job/status"
+        EXIT_STATUS=$STATUS python3 -c '
+import shlex, subprocess, sys
+raise SystemExit(subprocess.call(shlex.split(sys.argv[1].replace("$$", "$"))))
+' "$stop"
+        [ ! -e "$job" ] || return 97
+        touch "$ROOT/job-cleaned"
     fi
     [ "$STATUS" != 4 ] || return 1
 }
@@ -1089,6 +1182,10 @@ systemd-run() {
             with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
                 result = subprocess.run(
                     ["bash", "-c", script, "test", folder, status],
+                    env={
+                        **os.environ,
+                        "LOCK_ENTRY": "MODE=install\n" + install_lock_entry(),
+                    },
                     capture_output=True,
                     text=True,
                     timeout=5,
@@ -1097,6 +1194,8 @@ systemd-run() {
                 self.assertIn("worker progress", result.stdout)
                 if status == "missing":
                     self.assertIn("did not report its exit status", result.stderr)
+                else:
+                    self.assertTrue((Path(folder) / "job-cleaned").is_file())
                 self.assertEqual(list(Path(folder).glob("systemd.*")), [])
 
     def test_archive_installer_rejects_a_different_staged_installer(self) -> None:
@@ -1153,9 +1252,7 @@ systemd-run() {
         self.assertNotIn("would apply", proc.stdout)
 
     def test_installer_refuses_a_second_mutating_run(self) -> None:
-        start = INSTALL.index("# The state, wrappers and units are host-wide.")
-        end = INSTALL.index("\nfi\n", start) + len("\nfi\n")
-        command = INSTALL[start:end].replace("/run/frostline-install.lock", '"$1"')
+        command = install_lock_entry()
         with tempfile.TemporaryDirectory() as folder:
             lock = Path(folder) / "installer.lock"
             with lock.open("a") as held:
@@ -1174,7 +1271,33 @@ systemd-run() {
                 )
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("another Frostline install or update", result.stderr)
+                self.assertIn(f"(pid {os.getpid()}", result.stderr)
                 self.assertNotIn("apply", result.stdout)
+
+    def test_detached_installer_requires_the_inherited_lock_file(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / "installer.lock"
+            lock.touch()
+            result = subprocess.run(
+                [
+                    "bash",
+                    "-uc",
+                    "MODE=install FROSTLINE_TEAM_UPDATE=1\n"
+                    + install_lock_entry()
+                    + "echo apply",
+                    "test",
+                    str(lock),
+                ],
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn(
+                "detached update did not receive the installer lock", result.stderr
+            )
+            self.assertNotIn("apply", result.stdout)
 
     def test_team_warm_budget_default_and_flag_override(self) -> None:
         options_start = INSTALL.index("LABVAL=0; MODE=")
@@ -1187,10 +1310,10 @@ systemd-run() {
             INSTALL[options_start:options_end]
             + "getent() { return 0; }\n"
             + INSTALL[preflight_start:preflight_end]
-            + 'echo "$team_warm_seconds"'
+            + 'echo "$TEAM_WARM_TIMEOUT"'
         )
         for args, expected in (
-            ([], "2400"),
+            ([], ""),
             (["--warm-timeout", "3600"], "3600"),
             (["--warm-timeout", "7201"], None),
             (["--warm-timeout", "abc"], None),
@@ -1209,6 +1332,57 @@ systemd-run() {
                 else:
                     self.assertEqual(proc.returncode, 0, proc.stderr)
                     self.assertEqual(proc.stdout.strip(), expected)
+
+    def test_standalone_updater_help_reads_the_installed_defaults(self) -> None:
+        start = INSTALL.index("# canon4.34: `frostline update`")
+        end = INSTALL.index("# ---- 7. systemd housekeeping", start)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            prefix = root / "kit"
+            tool_dir = prefix / "stack/tools"
+            defaults_dir = tool_dir / "frostline_commands"
+            defaults_dir.mkdir(parents=True)
+            (defaults_dir / "__init__.py").write_text("")
+            (defaults_dir / "defaults.py").write_text(
+                "TEAM_CACHE_WARM_TIMEOUT_S = 2345\n"
+            )
+            (tool_dir / "frostline_update.py").write_bytes(
+                (TOOLS / "frostline_update.py").read_bytes()
+            )
+            local = root / "lib/frostline"
+            script = INSTALL[start:end].replace("/usr/local/lib/frostline", str(local))
+            copied = subprocess.run(
+                [
+                    "bash",
+                    "-euc",
+                    'PHASE=apply PREFIX=$1\ndoit() { shift; "$@"; }\n' + script,
+                    "test",
+                    str(prefix),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(copied.returncode, 0, copied.stderr)
+            help_result = subprocess.run(
+                [sys.executable, "-IB", str(local / "frostline_update.py"), "--help"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(help_result.returncode, 0, help_result.stderr)
+            self.assertIn("default 2345", " ".join(help_result.stdout.split()))
+            # The standalone updater must still start during a partial rollback.
+            (local / "frostline_commands/defaults.py").write_text("")
+            partial = subprocess.run(
+                [sys.executable, "-IB", str(local / "frostline_update.py"), "--help"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(partial.returncode, 0, partial.stderr)
+            self.assertIn("--warm-timeout SECONDS", partial.stdout)
+            self.assertNotIn("default 2345", partial.stdout)
 
 
 if __name__ == "__main__":

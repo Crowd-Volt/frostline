@@ -201,14 +201,16 @@ class TeamCacheUpdate(Fixture):
         calls = []
 
         def installer(argv: list[str], _interactive: bool, **kwargs: object) -> int:
-            self.assertFalse(kwargs)
             calls.append(argv)
             if '--recover-team-update' in argv:
+                self.assertEqual(kwargs, {'recovery': None})
                 self.home.unlink()
                 self.home.symlink_to(active)
                 prev.unlink()
                 prev.symlink_to(saved)
                 journal.unlink()
+            else:
+                self.assertFalse(kwargs)
             return 0
 
         with (mock.patch.object(FU.grp, 'getgrnam', return_value=object()),
@@ -221,6 +223,52 @@ class TeamCacheUpdate(Fixture):
         self.assertEqual(calls[1], ['bash', str(active / 'install/install.sh'), '--yes', '--kit', str(saved), '--keep-prev', '--prefix', str(self.home)])
         self.assertEqual(out['warm_up'], {'state': 'unverified'})
         warm.assert_not_called()
+
+    def test_updater_json_reports_a_recovered_admitted_kit(self) -> None:
+        kits = Path(str(self.home) + '-kits')
+        kits.mkdir(mode=0o755)
+        candidate = kits / 'incoming'
+        self.home.rename(candidate)
+        candidate.chmod(0o755)
+        self.home.symlink_to(candidate)
+        (kits / 'prev').symlink_to(make_home(kits / 'original', 'b' * 64))
+        journal = kits / '.update-pending.json'
+        receipt = {'state': 'kept', 'kit': 'incoming'}
+        root_call = self._orig[0]
+        lstat, fstat = Path.lstat, os.fstat
+
+        def owned(info: os.stat_result) -> SimpleNamespace:
+            return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
+
+        def installer(argv: list[str], _interactive: bool, **kwargs: object) -> int:
+            if '--recover-team-update' in argv:
+                journal.unlink()
+                script = f'print({("frostline-update-recovery " + json.dumps(receipt))!r})'
+                return root_call(['-c', script], True, **kwargs)
+            return self.rc
+
+        for rc in (0, 1):
+            self.rc = rc
+            journal.write_text(json.dumps({'candidate': candidate.name}))
+            journal.chmod(0o644)
+            with (self.subTest(rc=rc),
+                  mock.patch.object(FU, 'installed_home', return_value=self.home),
+                  mock.patch.object(FU.os, 'geteuid', return_value=1001),
+                  mock.patch.object(FU.grp, 'getgrnam', return_value=object()),
+                  mock.patch.object(Path, 'lstat', lambda path: owned(lstat(path))),
+                  mock.patch.object(FU.os, 'fstat', lambda fd: owned(fstat(fd))),
+                  mock.patch.object(FU, '_root', side_effect=installer),
+                  mock.patch.object(FU, 'SUDO', sys.executable),
+                  tempfile.TemporaryFile(mode='w+') as progress,
+                  contextlib.redirect_stderr(progress),
+                  contextlib.redirect_stdout(io.StringIO()) as output):
+                status = FU.main(['--rollback', '--json'])
+                report = json.loads(output.getvalue())
+                self.assertEqual(status, rc, report)
+                self.assertEqual(report['ok'], rc == 0)
+                self.assertEqual(report['recovery'], receipt)
+                progress.seek(0)
+                self.assertNotIn('frostline-update-recovery', progress.read())
 
     def test_team_update_refuses_an_incoming_installer_without_the_warm_gate(self) -> None:
         tar = make_tar(self.tmp / 'team.tar', 'c' * 64, NEW_INSTALLER, release='canon 4.35')

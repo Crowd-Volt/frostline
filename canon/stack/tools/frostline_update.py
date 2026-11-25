@@ -47,6 +47,11 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+try:
+    from frostline_commands.defaults import TEAM_CACHE_WARM_TIMEOUT_S  # noqa: E402
+except ImportError:
+    # A restore can interrupt the standalone updater's copy before both files match.
+    TEAM_CACHE_WARM_TIMEOUT_S = None
 try:   # canon4.34: install.sh also keeps a copy of this file outside the kit (/usr/local/lib/frostline), which has no config module
     import frostline_config as FC  # noqa: E402
 except ImportError:
@@ -669,25 +674,32 @@ def _tar_kit_label(kf):
     return '%s (%s)' % (kf.get('release') or kf.get('version') or '?', (kf.get('content_sha256') or '?')[:12])
 
 
-def _root(argv, interactive, *, warm: dict | None = None):
+def _root(argv, interactive, *, warm: dict | None = None, recovery: dict | None = None):
     command = [SUDO] + ([] if interactive else ['-n']) + argv
     stdin = None if interactive else subprocess.DEVNULL
-    if warm is None:
+    if warm is None and recovery is None:
         return subprocess.run(command, stdout=sys.stderr, stderr=sys.stderr, stdin=stdin).returncode
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=sys.stderr, stdin=stdin, text=True) as child:
         assert child.stdout is not None
         try:
             for line in child.stdout:
-                if not line.startswith('frostline-update-warm '):
+                tag, _, payload = line.partition(' ')
+                if tag not in ('frostline-update-warm', 'frostline-update-recovery'):
                     print(line, file=sys.stderr, end='', flush=True)
                     continue
                 try:
-                    result = json.loads(line.removeprefix('frostline-update-warm '))
+                    result = json.loads(payload)
                 except ValueError:
                     continue
-                if isinstance(result, dict) and result.get('ok') is True and result.get('dyld_cache') == 'admitted':
+                if not isinstance(result, dict):
+                    continue
+                if (tag == 'frostline-update-warm' and warm is not None
+                        and result.get('ok') is True and result.get('dyld_cache') == 'admitted'):
                     warm.clear()
                     warm.update(result)
+                elif (tag == 'frostline-update-recovery' and recovery is not None
+                      and result.get('state') == 'kept' and isinstance(result.get('kit'), str)):
+                    recovery.update(state='kept', kit=result['kit'])
         except KeyboardInterrupt:
             try:
                 child.send_signal(signal.SIGINT)
@@ -835,7 +847,7 @@ def previous_kit(home: str | Path) -> tuple[Path, bool]:
     return Path(str(home) + '.prev'), False
 
 
-def _recover_team_update(home: str | Path, interactive: bool) -> None:
+def _recover_team_update(home: str | Path, interactive: bool, recovery: dict | None) -> None:
     kits = Path(f'{home}-kits')
     journal = kits / '.update-pending.json'
     if not os.path.lexists(journal):
@@ -863,11 +875,11 @@ def _recover_team_update(home: str | Path, interactive: bool) -> None:
         raise UpdateError('an interrupted team update could not be recovered: candidate kit missing') from None
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise UpdateError(f'an interrupted team update could not be recovered: {error}') from error
-    if _root(['bash', str(installer), '--recover-team-update', '--prefix', str(home)], interactive):
+    if _root(['bash', str(installer), '--recover-team-update', '--prefix', str(home)], interactive, recovery=recovery):
         raise UpdateError('an interrupted team update could not be recovered (see installer output)')
 
 
-def installed_update(a, home):
+def installed_update(a, home, *, recovery: dict | None = None):
     t0 = time.time()
     interactive = sys.stdin.isatty()
     prev, versioned = previous_kit(home)
@@ -890,7 +902,7 @@ def installed_update(a, home):
     timeout_args = ['--warm-timeout', str(timeout)] if timeout is not None else []
     if a.rollback and a.src:
         raise UpdateError('--rollback and --from are mutually exclusive')
-    _recover_team_update(home, interactive)
+    _recover_team_update(home, interactive, recovery)
     prev, versioned = previous_kit(home)
     if a.rollback:
         if not (prev / 'stack/KIT-FILES.json').is_file():
@@ -1019,7 +1031,10 @@ def main(argv=None, *, include_lab_validation: bool = True):
     ap.add_argument('--force-derive', action='store_true', help='re-derive even if the recipe did not change')
     ap.add_argument('--xctest-platform', help='with --derive: Xcode 26.6 iPhoneSimulator.platform/Developer copy')
     ap.add_argument('--warm', action='store_true', help='wait for the background warm-up after the switch (the default on team boxes)')
-    ap.add_argument('--warm-timeout', type=int, metavar='SECONDS', help='team update cache wait (1 to 7200 seconds, default 2400)')
+    warm_help = 'team update cache wait (1 to 7200 seconds'
+    if TEAM_CACHE_WARM_TIMEOUT_S is not None:
+        warm_help += f', default {TEAM_CACHE_WARM_TIMEOUT_S}'
+    ap.add_argument('--warm-timeout', type=int, metavar='SECONDS', help=warm_help + ')')
     ap.add_argument('--no-warm', action='store_true', help='installed box: skip setup\'s prewarm launch after the switch (the first app then seeds LaunchServices and builds the view)')
     ap.add_argument('--no-gc', action='store_true', help='keep every cached resource view')
     ap.add_argument('--only-tarball', action='store_true', help=argparse.SUPPRESS)
@@ -1029,6 +1044,7 @@ def main(argv=None, *, include_lab_validation: bool = True):
     a = ap.parse_args(argv)
     if a.warm_timeout is not None and not 1 <= a.warm_timeout <= 7200:
         ap.error('--warm-timeout must be between 1 and 7200 seconds')
+    recovery: dict = {}
     try:
         home = installed_home()
         if home is None and a.warm_timeout is not None:
@@ -1043,7 +1059,9 @@ def main(argv=None, *, include_lab_validation: bool = True):
         if home is not None and os.geteuid() != 0:
             if _etc('user', 'frostline') == (os.environ.get('USER') or subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()):
                 raise UpdateError('on an installed box run `frostline update` from your admin account: it needs sudo for %s' % home)
-            res = installed_update(a, home)
+            res = installed_update(a, home, recovery=recovery)
+            if recovery:
+                res['recovery'] = recovery
             emit(res)
             return 0 if res.get('ok', True) else 1
         if a.lab_validation:
@@ -1064,7 +1082,7 @@ def main(argv=None, *, include_lab_validation: bool = True):
         emit(res)
         return 0 if res.get('ok', True) else 1
     except UpdateError as e:
-        emit({'ok': False, 'cmd': 'update', 'error': 'update-refused', 'message': str(e),
+        emit({'ok': False, 'cmd': 'update', 'error': 'update-refused', 'message': str(e), 'recovery': recovery or None,
               'next': getattr(e, 'next', None) or ('frostline update --list' if 'device' not in str(e) else 'frostline down')})
         return 1
 
