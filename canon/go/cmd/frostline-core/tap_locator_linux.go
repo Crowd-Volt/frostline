@@ -240,5 +240,5 @@ func (e *tapEvidence) verifySnapshot(ctx context.Context) (tap.Verification, err
 	if err != nil {
 		return tap.Verification{}, fmt.Errorf("capture tap verification: %w", err)
 	}
-	return tap.Verification{Nav: locator.NavOf(all), Tree: sha256.Sum256(nodes), Pixels: capture.Receipt.SHA256}, nil
+	return tap.Verification{Nodes: all, Tree: sha256.Sum256(nodes), Pixels: capture.Receipt.SHA256}, nil
 }

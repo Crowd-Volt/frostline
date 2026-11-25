@@ -31,8 +31,9 @@ func New(j *journal.Journal, clock ports.Clock) *Runner {
 
 // Verification identifies the checked tree and pixels at one point in the tap.
 type Verification struct {
-	// Nav is the screen's navigation evidence, compared before and after the input for effect.navigated.
-	Nav    locator.NavSnapshot
+	// Nodes are the screen's locator nodes, in display points. The handler compares their navigation evidence before and after
+	// the input for effect.navigated, once it knows which region the settle saw moving.
+	Nodes  []locator.Node
 	Tree   [32]byte
 	Pixels [32]byte
 }
@@ -84,7 +85,10 @@ type Ready struct {
 
 // Result holds the durable receipt and the settlement phase, if sampled.
 type Result struct {
-	Receipt    model.ActionReceipt
+	Receipt model.ActionReceipt
+	// Moving is the display rectangle still moving when the wait ended: the accepted loop, or what moved in the last app second
+	// of a wait that ran out. It is nil after a quiet screen: a transition that finished is not an animation.
+	Moving     *model.Rect
 	Settlement settle.Phase
 	DeviceNS   model.HostDurationNS
 	Stages     Stages
@@ -140,7 +144,8 @@ func (r *Runner) Run(ctx context.Context, c *Call) (Result, error) {
 		}
 		mutation.Settle = func(ctx context.Context, receipt model.DeliveredReceipt) (settle.Phase, error) {
 			start := r.clock.Now()
-			phase, err := r.sample(ctx, c, receipt)
+			phase, moving, err := r.sample(ctx, c, receipt)
+			result.Moving = moving
 			result.Stages.Settle = model.HostDurationNS(r.clock.Now() - start)
 			result.DeviceNS += result.Stages.Settle
 			if err != nil {
@@ -179,7 +184,7 @@ func (r *Runner) Run(ctx context.Context, c *Call) (Result, error) {
 	return result, nil
 }
 
-func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredReceipt) (settle.Phase, error) {
+func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredReceipt) (settle.Phase, *model.Rect, error) {
 	channels := ports.ChannelSet(ports.ChannelActivity, ports.ChannelLayerHash, ports.ChannelAX)
 	if c.Render == ports.RenderOnDemand {
 		channels |= ports.ChannelSet(ports.ChannelPixelDiff)
@@ -195,34 +200,45 @@ func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredRec
 	sampling := settle.NewSampling(receipt, sampleBudget, c.Windows, c.Geometry, c.Args.Expectation)
 	sampling.Baseline, sampling.Loop = c.Baseline, c.Loop
 	var state settle.State = sampling
+	motion, err := newRecentMotion(c)
+	if err != nil {
+		return settle.EvidenceUnavailable, nil, err
+	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return settle.EvidenceUnavailable, err
+			return settle.EvidenceUnavailable, nil, err
 		}
 		if err := c.Recheck(ctx); err != nil {
-			return settle.Invalidated, fmt.Errorf("recheck settle scope: %w", err)
+			return settle.Invalidated, nil, fmt.Errorf("recheck settle scope: %w", err)
 		}
 		observation, err := c.Device.Observe(ctx, evidence, sampleBudget)
 		if err != nil {
 			var command model.CommandError
 			if errors.As(err, &command) && command.Code == model.CodeStaleSession {
-				return settle.Invalidated, fmt.Errorf("observe settle scope: %w", err)
+				return settle.Invalidated, nil, fmt.Errorf("observe settle scope: %w", err)
 			}
 			observation = nil
 		}
-		next, decision, err := settle.Advance(state, settle.Sample{At: r.clock.Now(), Observation: observation})
+		event := settle.Sample{At: r.clock.Now(), Observation: observation}
+		next, decision, err := settle.Advance(state, event)
 		if err != nil {
-			return settle.EvidenceUnavailable, fmt.Errorf("classify observation: %w", err)
+			return settle.EvidenceUnavailable, nil, fmt.Errorf("classify observation: %w", err)
+		}
+		if waiting, ok := state.(*settle.SamplingState); ok {
+			motion.add(observation, settle.LastAccepted(waiting, event))
 		}
 		state = next
 		switch d := decision.(type) {
 		case settle.ObserveAt:
 			if err := r.clock.WaitUntil(ctx, d.At); err != nil {
-				return settle.EvidenceUnavailable, fmt.Errorf("wait for settle sample: %w", err)
+				return settle.EvidenceUnavailable, nil, fmt.Errorf("wait for settle sample: %w", err)
 			}
-		case settle.SettledOutcome, settle.MovingAtDeadlineOutcome, settle.EvidenceUnavailableOutcome,
-			settle.NotDeliveredOutcome, settle.InvalidatedOutcome:
-			return state.Phase(), nil
+		case settle.SettledOutcome:
+			return state.Phase(), d.LocalizedMotion, nil
+		case settle.MovingAtDeadlineOutcome, settle.EvidenceUnavailableOutcome:
+			return state.Phase(), motion.region(), nil
+		case settle.NotDeliveredOutcome, settle.InvalidatedOutcome:
+			return state.Phase(), nil, nil
 		}
 	}
 }

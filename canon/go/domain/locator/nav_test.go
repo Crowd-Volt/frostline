@@ -133,3 +133,33 @@ func TestNavIdenticalScreensAreTheSameScreen(t *testing.T) {
 		t.Fatalf("two empty screens reported %q", got)
 	}
 }
+
+// Outside keeps what Python's point_in_rect does not hold: the left and top edges are inside the region, the right and
+// bottom edges are not, a node with no centre stays, and no region keeps everything.
+func TestOutsideDropsOnlyCentresInTheRegion(t *testing.T) {
+	region := &model.Rect{X: 10, Y: 100, Width: 200, Height: 50, Space: model.SpaceDisplay} // x 10..210, y 100..150
+	at := func(x, y float64) Node { return Node{Center: &model.Point{X: x, Y: y, Space: model.SpaceDisplay}} }
+	for name, test := range map[string]struct { //nolint:govet // table order
+		node   Node
+		region *model.Rect
+		kept   bool
+	}{
+		"in the middle":          {at(100, 125), region, false},
+		"on the left edge":       {at(10, 125), region, false},
+		"just left of it":        {at(9.5, 125), region, true},
+		"on the top edge":        {at(100, 100), region, false},
+		"just above it":          {at(100, 99.5), region, true},
+		"on the right edge":      {at(210, 125), region, true},
+		"just inside the right":  {at(209.5, 125), region, false},
+		"on the bottom edge":     {at(100, 150), region, true},
+		"just inside the bottom": {at(100, 149.5), region, false},
+		"the top left corner":    {at(10, 100), region, false},
+		"the bottom right":       {at(210, 150), region, true},
+		"no centre":              {Node{Label: "x"}, region, true},
+		"no region":              {at(100, 125), nil, true},
+	} {
+		if got := len(Outside([]Node{test.node}, test.region)); (got == 1) != test.kept {
+			t.Errorf("%s: %d nodes kept, want kept %v", name, got, test.kept)
+		}
+	}
+}

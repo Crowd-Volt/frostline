@@ -4,6 +4,8 @@ import (
 	"math"
 	"slices"
 	"strings"
+
+	"frostline/domain/model"
 )
 
 // The navigation rules below are the Python verb's (nav_sig, nav_changed, screen_sig in frostline_core.py), so a tap reports
@@ -137,9 +139,27 @@ func hasBackWord(name string) bool {
 	return false
 }
 
+// Outside returns the nodes whose center is not in region (display points, right and bottom edges excluded), as the Python
+// verb drops what lies in the region it saw moving. A node with no center stays. A nil region keeps every node.
+func Outside(nodes []Node, region *model.Rect) []Node {
+	if region == nil {
+		return nodes
+	}
+	x0, y0 := float64(region.X), float64(region.Y)
+	x1, y1 := float64(region.X+region.Width), float64(region.Y+region.Height)
+	kept := make([]Node, 0, len(nodes))
+	for i := range nodes {
+		c := nodes[i].Center
+		if c == nil || c.X < x0 || c.X >= x1 || c.Y < y0 || c.Y >= y1 {
+			kept = append(kept, nodes[i])
+		}
+	}
+	return kept
+}
+
 // NavChanged says why two screens are different screens: "navigation" when a back control or a title changed, "labels" when at
-// least minLabelChanges labels came and went on each side and the label sets share less than 0.6, else "". The Python verb also
-// ignores labels inside the region it saw moving; the Go tap has no such region yet, so an animation's labels count here.
+// least minLabelChanges labels came and went on each side and the label sets share less than 0.6, else "". Callers pass screens
+// without the nodes inside a moving region (Outside).
 func NavChanged(before, after *NavSnapshot, minLabelChanges int) string {
 	if !slices.Equal(before.Back, after.Back) || !slices.Equal(before.Titles, after.Titles) {
 		return "navigation"

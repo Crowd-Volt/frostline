@@ -110,8 +110,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget) Handler {
 			after, verifyErr := device.Verify(ctx)
 			res.DeviceNS += model.HostDurationNS(time.Since(probeStart))
 			if verifyErr == nil {
-				effect = &tapEffect{ScreenChanged: after.Pixels != verification.Pixels, TreeChanged: after.Tree != verification.Tree,
-					Navigated: locator.NavChanged(&verification.Nav, &after.Nav, navLabelChanges) != ""}
+				effect = effectOf(&verification, &after, res.Moving, call.Env["FROSTLINE_STAGES"] == "1")
 			}
 			lap("verify_after")
 		}
@@ -124,6 +123,21 @@ func TapHandler(runner *tapservice.Runner, target TapTarget) Handler {
 // navLabelChanges is how many labels must come and go for a changed label set to count as another screen (Python's
 // min_label_changes for a tap).
 const navLabelChanges = 2
+
+// effectOf compares the checked screens before and after the input. Labels inside the region still moving are an
+// animation's, so they say nothing about navigation. explain adds navigated_by, Python's FROSTLINE_STAGES diagnostic.
+func effectOf(before, after *tapservice.Verification, moving *model.Rect, explain bool) *tapEffect {
+	was, is := locator.NavOf(locator.Outside(before.Nodes, moving)), locator.NavOf(locator.Outside(after.Nodes, moving))
+	reason := locator.NavChanged(&was, &is, navLabelChanges)
+	effect := &tapEffect{ScreenChanged: after.Pixels != before.Pixels, TreeChanged: after.Tree != before.Tree, Navigated: reason != ""}
+	if explain {
+		effect.NavigatedBy = json.RawMessage("null")
+		if reason != "" {
+			effect.NavigatedBy = json.RawMessage(strconv.Quote(reason))
+		}
+	}
+	return effect
+}
 
 // tapStages folds the runner's stages into the call's stage map.
 func tapStages(into map[string]int64, from *tapservice.Stages) {
@@ -228,6 +242,8 @@ type tapEffect struct {
 	ScreenChanged bool `json:"screen_changed"`
 	TreeChanged   bool `json:"tree_changed"`
 	Navigated     bool `json:"navigated"`
+	// NavigatedBy is "navigation", "labels" or null (what decided navigated), and absent unless asked for.
+	NavigatedBy json.RawMessage `json:"navigated_by,omitempty"`
 }
 
 // coordinateReply keeps the legacy reply's key order (ok, x, y, plan, injector, ..., cmd, ms), so it is not reordered for alignment.
