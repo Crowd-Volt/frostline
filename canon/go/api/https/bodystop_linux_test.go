@@ -7,17 +7,37 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
+// inFlight wraps the request body and counts reads in progress on it. The count drops inside bodyReader.Read, before
+// that Read returns, so it observes exactly what stop must join: a read of the request.
+type inFlight struct {
+	r       io.Reader
+	reading atomic.Int32
+}
+
+func (f *inFlight) Read(p []byte) (int, error) {
+	f.reading.Add(1)
+	defer f.reading.Add(-1)
+	return f.r.Read(p) //nolint:wrapcheck // passes the body's errors through
+}
+
 // REVIEW-1599-r1 S1: stop wakes a read blocked on a stalled request body and returns only after it ended, later reads
 // fail at once without touching the request, and the read stop woke is not reported as the client's body error. So no
 // goroutine of the store reads the request or moves its deadline after the handler returns.
+//
+// The test waits until the pump's read is in progress on the request body before it calls stop, and judges the join by
+// reads in progress on the body when stop returns. (It used to check that the pump goroutine had closed a channel by
+// then; the goroutine closes it only after Read returned, which stop does not and need not wait for, so that check
+// failed about 1 run in 70 under -race.)
 func TestBodyReaderStopJoinsReads(t *testing.T) {
 	type outcome struct {
 		readAfterStop error
 		stopErr       error
+		started       bool
 		joined        bool
 		quick         bool
 	}
@@ -25,7 +45,8 @@ func TestBodyReaderStopJoinsReads(t *testing.T) {
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rc := http.NewResponseController(w)
 		now := time.Now()
-		body := &bodyReader{r: r.Body, rc: rc, idle: time.Minute, extended: now, cap: now.Add(time.Hour)}
+		tracked := &inFlight{r: r.Body}
+		body := &bodyReader{r: tracked, rc: rc, idle: time.Minute, extended: now, cap: now.Add(time.Hour)}
 		got := make([]byte, 4)
 		if _, err := io.ReadFull(body, got); err != nil { // the first bytes arrive
 			t.Errorf("first read: %v", err)
@@ -35,17 +56,23 @@ func TestBodyReaderStopJoinsReads(t *testing.T) {
 			defer close(ended)
 			_, _ = body.Read(make([]byte, 16))
 		}()
-		time.Sleep(50 * time.Millisecond)
-		start := time.Now()
 		var o outcome
-		o.stopErr = body.stop()
-		select {
-		case <-ended:
-			o.joined = true
-		default:
+		for wait := time.Now().Add(5 * time.Second); time.Now().Before(wait); time.Sleep(time.Millisecond) {
+			if tracked.reading.Load() == 1 {
+				o.started = true
+				break
+			}
 		}
+		start := time.Now()
+		o.stopErr = body.stop()
+		o.joined = tracked.reading.Load() == 0
 		o.quick = time.Since(start) < 5*time.Second
 		_, o.readAfterStop = body.Read(make([]byte, 1))
+		select { // the pump goroutine itself ends after its Read returned
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			t.Error("the pump's read never returned after stop")
+		}
 		results <- o
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -69,6 +96,9 @@ func TestBodyReaderStopJoinsReads(t *testing.T) {
 		t.Fatalf("protocol %s", resp.Proto)
 	}
 	o := <-results
+	if !o.started {
+		t.Fatal("the pump's read never reached the request body")
+	}
 	if !o.joined || !o.quick {
 		t.Fatalf("stop returned before the blocked read ended (joined %v, quick %v)", o.joined, o.quick)
 	}
