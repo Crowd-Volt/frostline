@@ -15,7 +15,7 @@ Read `ok`, then `error` and `next` on failure.
 
 Use MCP `execute` or `frostline run checks/example.ts` for multi-step work. In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit `d.up`, `d.down`, and `d.relaunch`.
 Use typed `d.*` methods for lifecycle (`d.up`, `d.status`, `d.relaunch`, `d.down`), screen reads (`d.look`), input (`d.tap`, `d.type`, `d.swipe`, `d.key`), and conditions (`d.wait`, `d.expect`).
-Find signatures through MCP `search`, script `search()`, or `fl.d.ts` (MCP resource `frostline://run/fl.d.ts`). In code mode a failed call throws a `FrostlineError` (`code`, `reply`): catch not-found, an unmet expectation, busy and refusals and the run goes on; a lost reply, a broken device, the call limit or the deadline end it. `fl.d.ts` has the failure rules, the clock (`Date.now()` follows `run_elapsed_ms`), `d.watch` shapes and `fl.tap_and_diff` settling.
+Find signatures through MCP `search`, script `search()`, or `fl.d.ts` (MCP resource `frostline://run/fl.d.ts`). In code mode a failed call throws a `FrostlineError` (`code`, `reply`): catch not-found, an unmet expectation, busy and refusals and the run goes on; a lost reply, a broken device, the call limit or the deadline end it. `fl.d.ts` has the failure rules, the clock (`Date.now()` follows `run_elapsed_ms`), `d.watch` shapes and `fl.tap_and_diff` settling. A script stops at 60 s (`--timeout N`, or `timeout` for `execute`, up to 600). `d.type` types key by key (about 13 s a call, ASCII only, exact for masked fields); `via: "text"` takes about 0.9 s and is exact for emoji and accents.
 Explore `d.frame` for frame stepping, `d.motion` for motion analysis, `d.net` for backend probes, `d.state` for app data, `d.device` for device settings, and `d.test` for test runners.
 
 Use the CLI for one-off shell calls. Save a whole file from its artifact ID with `frostline artifacts save ID ~/takes/t1.mp4`. Run `frostline help VERB` for options, `frostline help TOPIC` for guides, or `frostline help first-hour` for the setup walkthrough and code-mode examples.
@@ -56,7 +56,7 @@ Network tape record and replay are unavailable on current kits.
 ## Animations
 
 Use `d.watch` for a quick check of a region while an action runs.
-On CPU boxes, use `d.frame.freeze`, `d.frame.step`, and `d.frame.resume` for exact frames. Real-time recordings can drop frames.
+On CPU boxes, use `d.frame.freeze`, `d.frame.step`, and `d.frame.resume` for exact frames; they need a device started with `frostline up APP --variant framestep` and answer `unsupported` (with that `next`) otherwise. Real-time recordings can drop frames.
 
 ## When something breaks
 

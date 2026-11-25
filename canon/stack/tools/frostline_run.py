@@ -3,6 +3,7 @@ import argparse
 import base64
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import math
@@ -20,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -975,6 +977,7 @@ class Broker:
     def _record(self, seq: int, failure: dict[str, Any], terminal: bool) -> dict[str, Any]:
         """the one place a failure is kept: it ends the run (first_failure) or waits to be caught (failures)"""
         failure['id'] = seq
+        self.clean_next(failure)
         if terminal:
             if self.first_failure is None:
                 self.first_failure = failure
@@ -1289,6 +1292,8 @@ class Broker:
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
                 error = 'device-error'
             details = {key: reply[key] for key in ('image_reason', 'image_attached', 'image_error') if key in reply}
+            if 'next' in reply:
+                details['next'] = reply['next']   # the verb's own next call; Broker.clean_next decides what a script may see
             if error == 'expectation':
                 details.update(project({key: reply[key] for key in ('first_unmet', 'screen') if key in reply}))
             rejected = self._reject(name, seq, started, failure_message(name, error, reply), error=error,
@@ -1381,6 +1386,8 @@ class Broker:
         before = self.time_scale
         reply = self._handle(req)
         if isinstance(reply, dict):
+            if not (reply.get('ok') and self._pages(req)):   # only a successful page's `next` is an offset or cursor
+                self.clean_next(reply)   # the one choke point: every reply a script can read, direct calls included, passes here
             now = time.monotonic()
             with self._lock:
                 # the time before this call ran at the scale it started with; the call itself at the scale it reported
@@ -1393,6 +1400,28 @@ class Broker:
             if scale > 1:
                 reply.setdefault('time_scale', scale)
         return reply
+
+    @staticmethod
+    def _pages(req: object) -> bool:
+        """does this call's `next` page through results (a search offset, an artifact cursor) instead of hinting at a command?"""
+        if not isinstance(req, dict):
+            return False
+        args = req.get('args')
+        return req.get('op') in ('search', 'artifacts') or (
+            req.get('op') == 'device' and isinstance(args, dict) and args.get('path') == 'test.artifacts')
+
+    def clean_next(self, record: dict[str, Any]) -> None:
+        """a verb's `next` is text from outside the script's sandbox: what a script (and a model reading it) sees is stripped of
+        control and BiDi characters, capped, and dropped when it names a host path or, for a member, an admin-only option"""
+        if 'next' not in record:
+            return
+        if type(record['next']) is int:
+            return   # a search page's offset, not a hint
+        cleaned = safe_next(record['next'], member=self.scoped)
+        if cleaned is None:
+            del record['next']
+        else:
+            record['next'] = cleaned
 
     def _stopped(self) -> dict[str, Any]:
         """what every call after a run-ending failure is told: which call ended the run, why, and that nothing more runs"""
@@ -1623,7 +1652,7 @@ class Broker:
 
         if not ok:
             failure = {'call': entry, 'error': res.get('error'), 'message': res.get('message'),
-                       **{key: res[key] for key in ('image_reason', 'image_attached', 'image_error') if key in res}}
+                       **{key: res[key] for key in ('image_reason', 'image_attached', 'image_error', 'next') if key in res}}
             if res.get('error') == 'expectation':
                 failure.update(VERBS.project({key: res[key] for key in ('first_unmet', 'screen') if key in res}))
             if op == 'down' and 'teardown' in res:
@@ -1634,6 +1663,41 @@ class Broker:
             if ending and self.first_failure is failure:
                 self._diagnose(op, res)
         return res
+
+
+NEXT_MAX = 200
+_HOST_PATH = re.compile(
+    r"(?:^|[\s=(\"'`:,])(?:~|\.{1,2})?/[\w.@%+~-]|/(?:home|root|etc|var|tmp|opt|usr|Users|mnt|srv|run|proc|dev|Volumes|private)/")
+_SUDO = re.compile(r'(?<![\w-])sudo(?![\w-])', re.IGNORECASE)
+
+
+@functools.lru_cache(maxsize=1)
+def admin_only_flags() -> frozenset[str]:
+    """the options a member's token is refused (the routes' admin_flags in the manifest)"""
+    routes = json.loads(CODE.MANIFEST.read_text(encoding='utf-8'))['code_mode']['routes']
+    return frozenset(flag for route in routes.values() for flag in route.get('admin_flags', {}))
+
+
+def safe_next(value: object, *, member: bool) -> str | None:
+    """VALUE as a hint a script may read, or None. Control, format (BiDi) and line-separator characters are removed, runs of
+    space folded, the length capped; a hint naming a host path, or (for a member) an admin-only option or sudo, is dropped
+    whole: half a command is worse than none."""
+    if not isinstance(value, str):
+        return None
+    text = ''.join(' ' if ch in '\n\r\t\v\f\x85\u2028\u2029' else ch for ch in value)
+    text = ''.join(ch for ch in text if unicodedata.category(ch) not in ('Cc', 'Cf', 'Cs', 'Co', 'Cn', 'Zl', 'Zp'))
+    text = ' '.join(unicodedata.normalize('NFKC', text).split())   # NFKC: a full-width or ligature spelling is the same option
+    if not text or _HOST_PATH.search(text):
+        return None
+    if member and (_SUDO.search(text) or _names_admin_flag(text)):
+        return None
+    return text[:NEXT_MAX]
+
+
+def _names_admin_flag(text: str) -> bool:
+    """does TEXT name an admin-only option, however it is attached: `--flag value`, `--flag=value`, in brackets, quotes or before
+    punctuation? A longer option that merely starts with the same letters (`--from-limit-mib` vs `--from`) is its own name."""
+    return any(re.search(r'(?<![\w-])' + re.escape(flag) + r'(?![\w-])', text) for flag in admin_only_flags())
 
 
 # THE classification of a failed call, used by every path that fails one (Broker._reject and the inline failure record):
@@ -1844,7 +1908,7 @@ class FrostlineError extends Error {
         this.code = typeof reply.error === "string" ? reply.error : "device-error";
         this.call = path;
         this.reply = reply;
-        for (const key of ["first_unmet", "screen", "rows", "teardown", "remaining_resources", "artifact", "image_reason", "url_schemes"]) {
+        for (const key of ["first_unmet", "screen", "rows", "teardown", "remaining_resources", "artifact", "image_reason", "url_schemes", "next"]) {
             if (Object.hasOwn(reply, key)) this[key] = reply[key];
         }
     }
@@ -1855,6 +1919,7 @@ function failureText(reply) {
     if (typeof reply.first_unmet === "string" && !text.includes(reply.first_unmet)) text += ". Unmet: " + reply.first_unmet;
     const labels = plainObject(reply.screen) && Array.isArray(reply.screen.labels) ? reply.screen.labels : null;
     if (labels && labels.length) text += ". Screen shows: " + labels.slice(0, 8).map(String).join(" | ");
+    if (typeof reply.next === "string" && reply.next) text += ". Next: " + reply.next;
     return text.slice(0, 1500);
 }
 
@@ -2624,7 +2689,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
             if broker.first_failure:
                 result['failed_call'] = broker.first_failure['call']
                 result.update({key: broker.first_failure[key] for key in ('image_reason', 'image_attached', 'image_error',
-                                                                          'argument', 'accepted', 'did_you_mean', 'first_unmet', 'screen')
+                                                                          'argument', 'accepted', 'did_you_mean', 'first_unmet', 'screen', 'next')
                                if key in broker.first_failure})
                 if broker.first_failure.get('rows') is not None:
                     result['rows'] = broker.first_failure['rows']

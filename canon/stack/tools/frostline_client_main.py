@@ -2439,6 +2439,29 @@ def compare_as_caller(argv, json_out, interactive):
     return caller_workflows().compare_as_caller(argv, json_out, interactive, invoke=_self_cli)
 
 
+def read_device_inventory(argv, env, run=None):
+    """The `devices --all` list the run's admission reads. A reading that fails is {'ok': False, 'why': ...}, so the refusal says
+    why. It is tried twice: the bench saw one 'could not verify device ownership' that was gone on retry, while two runs and a
+    launch shared the box (INFERRED: the first reading outlived its 10 s)."""
+    why = 'no answer'
+    run = run or subprocess.run   # looked up at call time: tests replace subprocess.run
+    for timeout in (10, 20):
+        try:
+            query = run(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env, timeout=timeout)
+            if query.returncode:
+                why = 'devices exited %d' % query.returncode
+                continue
+            inventory = json.loads(query.stdout.splitlines()[-1])
+            if isinstance(inventory, dict):
+                return inventory
+            why = 'devices returned JSON that is not an object'
+        except subprocess.TimeoutExpired:
+            why = 'devices did not answer within %d s' % timeout
+        except (OSError, ValueError, IndexError):
+            why = 'devices returned no readable JSON'
+    return {'ok': False, 'why': why}
+
+
 def run_device(device, cli):
     """A team code-mode run pins a device owned by the invoking account."""
     import pwd
@@ -2452,7 +2475,7 @@ def run_device(device, cli):
         raise ValueError('run needs one named device. Your default is %s' % fallback)
     inventory = cli()
     if not inventory.get('ok'):
-        raise ValueError('could not verify device ownership for run')
+        raise ValueError('could not verify device ownership for run (%s)' % inventory.get('why', 'devices reported a failure'))
     record = next((row for row in inventory.get('devices', []) if row.get('device') == chosen), None)
     if record is not None:
         owned = record.get('owner') == account and not record.get('internal')
@@ -2737,13 +2760,7 @@ def run_as_caller(argv, json_out, interactive):
 
     def inventory():
         if 'rows' not in seen:
-            try:
-                query = subprocess.run(sudo_argv(['devices', '--all', '--json'], False),
-                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                       stdin=subprocess.DEVNULL, env=env_for(True), timeout=10)
-                seen['rows'] = json.loads(query.stdout.splitlines()[-1]) if not query.returncode else {}
-            except (OSError, ValueError, IndexError, subprocess.TimeoutExpired):
-                seen['rows'] = {}
+            seen['rows'] = read_device_inventory(sudo_argv(['devices', '--all', '--json'], False), env_for(True))
         return seen['rows']
 
     # One policy decision for the whole admission (goru review finding 4): it is read once here and handed to run_script, and

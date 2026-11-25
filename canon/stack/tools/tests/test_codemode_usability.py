@@ -458,6 +458,29 @@ class Messages(unittest.TestCase):
         )
         self.assertEqual(out.strip(), "frame freeze needs a CPU variant")
 
+    def test_frame_freeze_unsupported_names_the_variant_it_needs(self) -> None:
+        """the bench's 'frame failed (unsupported)': the verb says which variant to start, and the error carries it"""
+        said = "frame-step takes need a device started with the framestep variant (this one has no FRAMES/display.step)"
+        hint = "frostline down; frostline up APP --variant framestep"
+        device = Device(
+            frame={
+                "ok": False,
+                "cmd": "frame",
+                "error": "unsupported",
+                "message": said,
+                "next": hint,
+            }
+        )
+        code, out, _ = bridge.run_guest(
+            "try { d.frame.freeze() } catch (e) { return [e.code, e.next, e.reply.next, e.message] }",
+            device,
+        )
+        self.assertEqual(code, 0, out)
+        error, next_hint, reply_hint, message = json.loads(out)
+        self.assertEqual((error, next_hint, reply_hint), ("unsupported", hint, hint))
+        self.assertIn("--variant framestep", message)
+        self.assertTrue(message.startswith(said))
+
     def test_an_unknown_url_scheme_says_it_is_not_registered(self) -> None:
         """the client's refusal was shown as 'd.device.openUrl refused its options'"""
         refused = {
