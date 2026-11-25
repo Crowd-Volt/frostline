@@ -248,6 +248,43 @@ def codemode_check(cfg: object) -> dict[str, Any]:
     return RUN.sandbox_check()
 
 
+def service_group_check(
+    svc: str | None = None,
+    accounts: list[tuple[str, int]] | None = None,
+    group_rows: dict[int, tuple[str, list[str]]] | None = None,
+) -> dict[str, Any]:
+    """The service's own group must have no person in it (review of #1447, e4e03a5f). The Go core's pinned-directory rule
+    accepts a state directory that is group-writable when the group is the service's own, so a person in that group could
+    rename or swap the service-owned subdirectories under it. Listed members and accounts whose primary group it is count;
+    the service account itself does not. ACCOUNTS are (name, primary gid) and GROUP_ROWS maps a gid to (name, members); both
+    default to the machine's passwd and group databases."""
+    import grp
+    import pwd
+    name = 'service group'
+    try:
+        svc = svc or Path('/etc/frostline/user').read_text().strip() or 'frostline'
+    except OSError:
+        svc = svc or 'frostline'
+    if accounts is None:
+        accounts = [(u.pw_name, u.pw_gid) for u in pwd.getpwall()]
+    if group_rows is None:
+        group_rows = {g.gr_gid: (g.gr_name, list(g.gr_mem)) for g in grp.getgrall()}
+    gids = [gid for n, gid in accounts if n == svc]
+    if not gids or gids[0] not in group_rows:
+        return _check(name, 'ok', 'no service account on this machine', None)
+    gid = gids[0]
+    group_name, members = group_rows[gid]
+    people = {m for m in members if m != svc} | {n for n, g in accounts if g == gid and n != svc}
+    if not people:
+        return _check(name, 'ok', f'only {svc} is in group {group_name}', None)
+    return _check(
+        name,
+        'warn',
+        f"group {group_name} also holds {', '.join(sorted(people))}: a person in the service group can swap the service-owned folders under the state directory",
+        f'sudo gpasswd -d NAME {group_name}   (people use frostline through the frostline-users group, not this one)',
+    )
+
+
 def merge_check(r: dict[str, Any], row: dict[str, Any]) -> dict[str, Any]:
     """Put ROW in the host-check result R in place of the check of the same name, and recompute the verdict."""
     r['checks'] = [c for c in r['checks'] if c.get('name') != row['name']] + [row]

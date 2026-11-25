@@ -440,6 +440,7 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
         except Exception:  # noqa: BLE001
             pass
         HC.merge_check(r, HC.codemode_check(host.CFG))
+        HC.merge_check(r, HC.service_group_check())
         if host.HUMAN:
             print("\n".join(HC.render(host.UIO, r)))
             sys.exit(0 if r["ok"] else host.EXIT["error"])
