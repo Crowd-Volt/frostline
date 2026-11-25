@@ -12348,7 +12348,9 @@ def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, 
     cur = read_session() or s
     cur.update(state='ready', generation=_generation(fr))
     cur.setdefault('relaunches', []).append(rec)
-    write_session(cur, fields=('state', 'generation', 'relaunches'))
+    if not write_session(cur, fields=('state', 'generation', 'relaunches'), expect={'state': 'relaunching', 'relaunch_t0': t0}):
+        raise Fail('session', 'the session changed during the relaunch (a down or a new launch); the relaunch was not recorded',
+                   next='frostline status')   # REVIEW-1586 r2: a down that started meanwhile is never put back to ready
     counter_set(cur, 'reload', first_ui)
     with open(Path(s['run']) / 'relaunches.jsonl', 'a') as f:
         f.write(json.dumps(rec) + '\n')

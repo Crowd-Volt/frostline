@@ -1128,6 +1128,18 @@ def _settled_fail(
     raise host.Fail(kind, msg, phases=phase, **out)
 
 
+SESSION_CHANGED_MSG = "the session changed during the relaunch (a down or a new launch); the relaunch was not recorded"
+
+
+def _record_relaunch(host: Host, cur: dict, fields: tuple[str, ...], t0: float) -> None:
+    """the finished relaunch's record, written only over this relaunch's own `relaunching` record: a `down` that started
+    meanwhile is never put back to `ready` (REVIEW-1586 r2)"""
+    if not host.write_session(
+        cur, fields=fields, expect={"state": "relaunching", "relaunch_t0": t0}
+    ):
+        raise host.Fail("session", SESSION_CHANGED_MSG, next="frostline status")
+
+
 def _relaunch(
     host: Host,
     s: dict,
@@ -1381,7 +1393,7 @@ def _relaunch(
         context=ctx or cur.get("context"),
     )
     cur.setdefault("relaunches", []).append(rec)
-    host.write_session(cur, fields=("state", "generation", "context", "relaunches"))
+    _record_relaunch(host, cur, ("state", "generation", "context", "relaunches"), t0)
     host.counter_set(cur, "reload", home)
     if ctx:
         host.counter_set(cur, "context", ctx)
@@ -1561,7 +1573,7 @@ def _relaunch_app_only(
     if ctx:
         cur["context"] = ctx
     cur.setdefault("relaunches", []).append(rec)
-    host.write_session(cur, fields=("state", "generation", "context", "relaunches"))
+    _record_relaunch(host, cur, ("state", "generation", "context", "relaunches"), t0)
     if ctx:
         host.counter_set(cur, "context", ctx)
     with open(Path(s["run"]) / "relaunches.jsonl", "a") as f:

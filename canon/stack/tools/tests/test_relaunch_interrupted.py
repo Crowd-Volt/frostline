@@ -48,15 +48,16 @@ def control_write(cfd, name, body):
     os.rename(tmp, ctl / name)
 
 
-class Watch:   # the new generation never reaches home: the test stops the relaunch while it waits
+class Watch:   # the new generation reaches home only when the test says so (a `home` file)
     def __init__(self, *a, **k):
         self.first_ui, self.deferred_candidate, self.by = None, None, None
+        self.frame_wait, self.ready_wait_ms, self.reason, self.tree, self.pixel = None, None, None, 1.0, None
 
     def _find(self):
         pass
 
     def ready(self):
-        return None
+        return time.time() if (d / 'home').exists() else None
 
     def poll(self):
         pass
@@ -77,7 +78,8 @@ F._generation = lambda fr: number('gen', 1)
 F.app_pid = lambda s: number('app-pid', 4242)
 F.expire_rows = lambda s: None
 F.frame_bytes = lambda s, **k: None
-F.context_id = lambda fr: None
+F.context_id = lambda fr: 'ctx-2' if (d / 'home').exists() else None
+F.counter_set = lambda *a, **k: None
 F._relaunch_stage = lambda s, a, **k: None
 F.ReadyWatch = F.HomeWatch = Watch
 F.control_dir = lambda app_run: (os.open(str(ctl), os.O_RDONLY), ctl)
@@ -254,6 +256,45 @@ class RelaunchInterrupted(unittest.TestCase):
         self.stop(child, signal.SIGINT)
         self.assertEqual(self.record()["state"], "ready")
         self.assertIsNone(self.record().get("relaunch_abandoned"))
+
+    def test_a_finished_relaunch_is_recorded(self) -> None:
+        child = self.start()
+        self.take(child)
+        (self.d / "gen").write_text("2")
+        (self.d / "app-pid").write_text("5555")
+        (self.d / "home").write_text("")
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 0, (out, err))
+        rec = self.record()
+        self.assertEqual(
+            (rec["state"], rec["generation"], rec["context"]), ("ready", 2, "ctx-2")
+        )
+        self.assertEqual(len(rec["relaunches"]), 1)
+
+    def test_a_finished_relaunch_never_puts_a_stopping_session_back_to_ready(
+        self,
+    ) -> None:
+        # REVIEW-1586 r2: the success write is a compare-and-set on this relaunch's own record
+        child = self.start()
+        self.take(child)
+        (self.d / "gen").write_text("2")
+        (self.d / "app-pid").write_text("5555")
+        self.wait_for(
+            child,
+            lambda: not (self.d / "counter-plan").exists(),
+            "never reached the spawn wait",
+        )
+        rec = self.record()
+        (self.d / "session.json").write_text(
+            json.dumps(dict(rec, state="stopping"))
+        )  # a down started meanwhile
+        (self.d / "home").write_text("")
+        out, err = child.communicate(timeout=30)
+        self.assertEqual(child.returncode, 3, (out, err))
+        self.assertEqual(json.loads(out.splitlines()[-1])["error"], "session")
+        rec = self.record()
+        self.assertEqual(rec["state"], "stopping")
+        self.assertNotIn("relaunches", rec)
 
     def test_the_callers_deadline_ends_the_spawn_wait_cleanly(self) -> None:
         started = time.time()
