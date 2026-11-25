@@ -7,6 +7,7 @@ app's JavaScript writes the formatted value back after its own round trip, and o
 import random
 import sys
 import unittest
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -461,6 +462,127 @@ class SlowReads:
 
     def sleep(self, seconds: float) -> None:
         self.t += seconds
+
+
+class LateFirstField:
+    """a field whose first key's text shows LATE s after it was sent (None: never); later keys 0.1 s. Every read takes READ_S.
+    STARVED (a callable of the clock, or None) is Ports.starved."""
+
+    def __init__(
+        self,
+        text: str,
+        late: float | None,
+        read_s: float,
+        starved: Callable[[float], bool] | None = None,
+    ) -> None:
+        self.text, self.late, self.read_s, self.t, self.sent = (
+            text,
+            late,
+            read_s,
+            0.0,
+            0,
+        )
+        self.due: list[tuple[float, str]] = []
+        self.value = ""
+        if starved is not None:
+            self.starved = lambda: starved(self.t)
+
+    def key(self, index: int) -> bool:
+        self.t += 0.03
+        delay = self.late if self.sent == 0 else 0.1
+        if delay is not None:
+            self.due.append((self.t + delay, self.text[: index + 1]))
+        self.sent += 1
+        return True
+
+    def backspace(self) -> bool:
+        raise AssertionError("nothing to delete")
+
+    def caret_end(self) -> bool:
+        return False
+
+    def read(self) -> str | None:
+        self.t += self.read_s
+        for when, v in sorted(self.due):
+            if when <= self.t:
+                self.value = v
+        return self.value
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.t += seconds
+
+
+class FirstEchoWait(unittest.TestCase):
+    """typing-8dev r2: the platform inserted a delivered first key's text 4.5-6.5 s late on a starved device; wait, never resend"""
+
+    def test_a_late_insertion_on_a_starved_device_passes_with_no_duplicate(
+        self,
+    ) -> None:
+        f = LateFirstField("20", 6.5, read_s=0.4)  # reads of 0.4 s: starved
+        out = ACK.run(f, "", "20")
+        self.assertEqual((out.ok, out.value, f.sent), (True, "20", 2))
+        self.assertTrue(out.state.first_wait_extended)
+        self.assertGreaterEqual(out.state.first_wait_s, 6.5)
+        self.assertLess(out.state.first_wait_s, 7.5)
+
+    def test_a_key_that_never_shows_fails_at_the_cap(self) -> None:
+        f = LateFirstField("20", None, read_s=0.4)
+        out = ACK.run(f, "", "20")
+        self.assertEqual((out.ok, out.state.reason, f.sent), (False, "unobserved", 1))
+        self.assertGreaterEqual(out.state.first_wait_s, ACK.FIRST_ECHO_CAP_S)
+        self.assertLess(f.t, ACK.FIRST_ECHO_CAP_S + 1.0)
+
+    def test_an_unloaded_device_keeps_the_normal_window(self) -> None:
+        f = LateFirstField("20", 6.5, read_s=0.01)
+        out = ACK.run(f, "", "20")
+        self.assertEqual(
+            (out.ok, out.state.reason, out.state.first_wait_extended),
+            (False, "unobserved", False),
+        )
+        self.assertLess(f.t, ACK.ECHO_FIRST_S + 0.5)
+
+    def test_the_app_cpu_signal_alone_counts_as_starved(self) -> None:
+        f = LateFirstField("20", 6.5, read_s=0.01, starved=lambda t: True)
+        out = ACK.run(f, "", "20")
+        self.assertEqual(
+            (out.ok, f.sent, out.state.first_wait_extended), (True, 2, True)
+        )
+
+    def test_the_wait_ends_when_the_starvation_does(self) -> None:
+        f = LateFirstField("20", None, read_s=0.01, starved=lambda t: t < 7.0)
+        out = ACK.run(f, "", "20")
+        self.assertEqual(out.state.reason, "unobserved")
+        self.assertLess(f.t, 7.5)
+
+    def test_step_waits_only_while_starved(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, act = ACK.step(
+            st, ACK.Read(ACK.ECHO_FIRST_S + 0.1, "", (0, 0), starved=True)
+        )
+        self.assertEqual((act, st.first_wait_extended), (ACK.Act.READ, True))
+        st, act = ACK.step(
+            st, ACK.Read(ACK.ECHO_FIRST_S + 0.5, "", (0, 0), starved=False)
+        )
+        self.assertEqual((act, st.reason), (ACK.Act.STOP, "unobserved"))
+
+    def test_only_the_first_key_is_waited_for(self) -> None:
+        st = ACK.State(
+            n=3,
+            k=1,
+            phase=ACK.Phase.AWAIT_CHANGE,
+            seen_change=True,
+            last=ACK.Act.KEY,
+            echo_s=1.0,
+            value="2",
+        )
+        st, act = ACK.step(st, ACK.Read(2.0, "2", (1, 0), starved=True))
+        self.assertIsNot(
+            act, ACK.Act.READ
+        )  # a later key decides as before (resent from the settled value)
+        self.assertFalse(st.first_wait_extended)
 
 
 class Bounds(unittest.TestCase):

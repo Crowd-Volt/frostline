@@ -9294,11 +9294,28 @@ class _AckTree:
         return not self.empty_known and label is not None and value == label
 
 
+# typing-8dev r2 (MEASURED lab 6, 8 devices on 8 vCPUs): while a first key's text was late, the app's main thread waited for a CPU
+# 27-55% of the time; an idle device's waits are near 0. Above this share the device counts as starved (frostline_type_ack
+# FIRST_ECHO_WAIT).
+ACK_STARVED_WAIT_SHARE = 0.2
+
+
+def _main_thread_wait(pid: int) -> tuple[int, int] | None:
+    """(ns on a CPU, ns waiting for one) of the app's main thread (/proc schedstat); None when it cannot be read"""
+    try:
+        with open('/proc/%d/task/%d/schedstat' % (pid, pid)) as f:
+            run_ns, wait_ns = f.read().split()[:2]
+        return int(run_ns), int(wait_ns)
+    except (OSError, ValueError):
+        return None
+
+
 class _AckPorts:
     def __init__(self, s: dict, keys: list, reader: _AckQuery | _AckTree, sensitive: bool) -> None:
         self.s, self.keys, self.reader, self.sensitive = s, keys, reader, sensitive
         self.sent = 0
         self.caret_verb = True
+        self.wait_mark: tuple[float, int] | None = None   # (monotonic s, main-thread wait ns) at the last starved() call
 
     def _send(self, steps: list) -> bool:
         n, r = send_plan(self.s, steps, timeout=10, retry=False, sensitive=self.sensitive)
@@ -9331,6 +9348,18 @@ class _AckPorts:
     def read(self) -> str | None:
         return self.reader.read()
 
+    def starved(self) -> bool | None:
+        """has the app's main thread waited for a CPU ACK_STARVED_WAIT_SHARE of the time since the last call (None: unknown)"""
+        pid = app_pid(self.s)
+        got = _main_thread_wait(pid) if pid else None
+        if got is None:
+            return None
+        now, mark = time.monotonic(), self.wait_mark
+        self.wait_mark = (now, got[1])
+        if mark is None or now - mark[0] <= 0:
+            return None
+        return (got[1] - mark[1]) / 1e9 / (now - mark[0]) >= ACK_STARVED_WAIT_SHARE
+
     def now(self) -> float:
         return time.monotonic()
 
@@ -9362,6 +9391,8 @@ def ack_type(s: dict, text: str, keys: list, *, secret: bool, sensitive: bool = 
         TS.LAST_FIELD[0] = reader.field   # a following eraseText erases this field, not a guess
     out = {'_hidden': hide, 'pacing': 'ack', 'keys_sent': ports.sent, 'repairs': st.total_repairs, 'still_ms': round(st.still_s * 1000),
            'echo_ms': round(st.echo_seen_s * 1000), 'type_s': round(time.monotonic() - t0, 2)}
+    if st.first_wait_extended:   # FIRST_ECHO_WAIT: a starved device's first key was waited for past ECHO_FIRST_S (reported)
+        out['first_key_wait_ms'] = round(st.first_wait_s * 1000)
     if TYPE_TRACE:   # diagnostic: [s, phase, characters shown, action], never a value
         out['ack_trace'] = [list(r) for r in res.trace]
     if res.ok:

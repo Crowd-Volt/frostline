@@ -26,7 +26,7 @@ Everything is bounded: echo waits (ECHO_FIRST_S for the first key, ECHO_MAX_S af
 that never settles (a new value seen by a read asked for UNSTABLE_S or more after the echo; a field quiet by then still gets its
 still window), an unreadable field (UNREADABLE_S), decisions that gain nothing (MAX_REPAIRS in a row), and
 the whole fill (budget(): per character, an echo plus a still window at their caps, plus two of the slowest reads seen, capped;
-a read that returns past it decides nothing). App latencies are timed by when the read that saw them was asked for, so the reader's
+a read that returns past it decides nothing; plus FIRST_ECHO_CAP_S - ECHO_FIRST_S once a late first echo is waited for). App latencies are timed by when the read that saw them was asked for, so the reader's
 own latency is not learned as the app's, and each key starts from STILL_DECAY of the last still window. A reader that never sees any change
 stops before a second key could arrive twice.
 
@@ -59,6 +59,15 @@ MAX_REPAIRS = (
 )
 MAX_CARET = 2  # caret moves in one fill
 STILL_DECAY = 0.75  # each new key starts from this share of the last still window (never below a steady reformat: 0.75 x (1.5 L + 0.05) > L)
+# FIRST_ECHO_WAIT: a first key that shows nothing within ECHO_FIRST_S is waited for longer, up to FIRST_ECHO_CAP_S after it went
+# out, only while the field is still unchanged and the device is measurably starved: one of the last STARVED_READS reads took
+# STARVED_READ_S or more, or the ports say the app's main thread is waiting for a CPU (Ports.starved). MEASURED (typing-8dev r2,
+# lab 6, 8 devices on 8 vCPUs, in-app probe): the key reached UIKit and the text field (pressesBegan, first responder) within
+# 0.4 s and the platform's keyboard path inserted its text 4.5-6.5 s later, with the app on 0.06 core; reads there took 0.3-3.9 s,
+# an idle device's about 0.05 s. Nothing is typed twice: a key that still never shows fails "unobserved".
+FIRST_ECHO_CAP_S = 12.0
+STARVED_READ_S = 0.25
+STARVED_READS = 3
 READ_SLACK_CAP_S = 4.0  # budget() adds two of the slowest reads seen per character, each at most this (MEASURED max 3.9 s, 8 devices on 8 vCPUs)
 MAX_STEPS = 4000
 SECURE_REPORT = re.compile(r"<secure: (\d+) chars>")
@@ -183,6 +192,10 @@ class State:
     stuck: int = 0  # decisions in a row that did not gain
     carets: int = 0
     total_repairs: int = 0
+    first_wait_extended: bool = (
+        False  # the first key's echo was waited for past ECHO_FIRST_S (FIRST_ECHO_WAIT)
+    )
+    first_wait_s: float = 0.0  # then: from the first key to its echo, or to the failure
     reason: str = ""
 
 
@@ -195,6 +208,8 @@ class Read:
     )  # split() of value; None: not the text plus extra characters
     # when the read was asked for; the value is no older than this. Left out, it is T (no reader latency known: the strict reading)
     issued: float | None = None
+    # the device is measurably starved at this read (run() sets it: slow recent reads, or Ports.starved): FIRST_ECHO_WAIT only
+    starved: bool = False
 
     def __post_init__(self) -> None:
         if self.issued is None:
@@ -302,6 +317,10 @@ def step(st: State, r: Read) -> tuple[State, Act]:
                 seen_change=True,
                 phase=Phase.AWAIT_STILL,
             )
+            if st.first_wait_extended and st.k == 0 and st.first_wait_s == 0.0:
+                st = replace(
+                    st, first_wait_s=r.t - st.sent_t
+                )  # reported: how long the late first echo took
             if st.last is not Act.KEY:
                 return (
                     st,
@@ -322,6 +341,17 @@ def step(st: State, r: Read) -> tuple[State, Act]:
             ), Act.READ
         if r.t - st.sent_t >= st.echo_s:
             if not st.seen_change:
+                waited = r.t - st.sent_t
+                if (
+                    st.last is Act.KEY
+                    and st.k == 0
+                    and r.starved
+                    and waited < FIRST_ECHO_CAP_S
+                ):
+                    # FIRST_ECHO_WAIT: still unchanged on a starved device: keep waiting for this key, nothing is sent
+                    return replace(st, first_wait_extended=True), Act.READ
+                if st.first_wait_extended:
+                    st = replace(st, first_wait_s=waited)
                 # nothing this reader can see has changed since typing began: it may not see the field at all, and a key
                 # sent again could arrive twice. Stop instead of guessing.
                 return _fail(st, "unobserved")
@@ -364,6 +394,10 @@ class Ports(Protocol):
 
     def sleep(self, seconds: float) -> None: ...
 
+    # optional: is the app's main thread measurably waiting for a CPU since the last call (None: not known). run() asks it only
+    # while a first key's echo is awaited (FIRST_ECHO_WAIT).
+    # def starved(self) -> bool | None: ...
+
 
 @dataclass(frozen=True)
 class Outcome:
@@ -389,9 +423,14 @@ def run(
     t0 = ports.now()
     rows: list[tuple[float, str, int, str]] = []
     read_s = 0.0  # the slowest read so far: the default budget grows with it, within READ_SLACK_CAP_S per character
+    recent: list[float] = []  # the last STARVED_READS read latencies (FIRST_ECHO_WAIT)
+    starved_port = getattr(ports, "starved", None)
 
     def deadline() -> float:
-        return t0 + (budget_s if budget_s is not None else budget(len(text), read_s))
+        extra = FIRST_ECHO_CAP_S - ECHO_FIRST_S if st.first_wait_extended else 0.0
+        return t0 + (
+            budget_s if budget_s is not None else budget(len(text), read_s) + extra
+        )
 
     st, act = start(len(text), t0, before)
     for _ in range(MAX_STEPS * max(1, len(text))):
@@ -410,6 +449,12 @@ def run(
             asked = ports.now()
             value = ports.read()
             read_s = max(read_s, ports.now() - asked)
+            recent = (recent + [ports.now() - asked])[-STARVED_READS:]
+            starved = False
+            if st.phase is Phase.AWAIT_CHANGE and not st.seen_change and st.k == 0:
+                starved = max(recent) >= STARVED_READ_S or bool(
+                    starved_port and starved_port()
+                )
             if ports.now() >= deadline():
                 # a read that returns past the budget decides nothing: a quiet, correct value seen that late was never seen
                 # to stay still (review of #1501, F1: one read of 20 s or more on a 1-character fill passed)
@@ -417,7 +462,7 @@ def run(
                 break
             shown = None if value is None else measure(before, value, text)
             phase, last = st.phase, st.value
-            st, act = step(st, Read(ports.now(), value, shown, asked))
+            st, act = step(st, Read(ports.now(), value, shown, asked, starved))
             if trace and (
                 act is not Act.READ or st.phase is not phase or value != last
             ):

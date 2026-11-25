@@ -169,6 +169,84 @@ class SecureField(unittest.TestCase):
         self.assertFalse(set(f.verbs) - {"tree", "caret"}, f.verbs)
 
 
+class FirstEchoWait(unittest.TestCase):
+    """typing-8dev r2: a starved device's late first insertion is waited for, typed or secret, and nothing is typed twice"""
+
+    class Late(Field):
+        def __init__(
+            self, text: str, late: float | None, *, formatted: bool = False
+        ) -> None:
+            super().__init__(text, formatted=formatted)
+            self.late, self.pending = late, None
+
+        def send_plan(self, s: object, steps: list, **kw: object) -> tuple[int, dict]:
+            if self.keys == 0 and steps != ["BACKSPACE"]:
+                self.t += 0.03
+                self.keys += 1
+                self.pending = None if self.late is None else self.t + self.late
+                return self.keys, {"status": "done"}
+            return super().send_plan(s, steps, **kw)
+
+        def shown(self) -> str:
+            if self.pending is not None and self.t >= self.pending:
+                self.raw, self.pending = self.text[0] + self.raw, None
+            return super().shown()
+
+    def run_late(
+        self, late: float | None, *, secret: bool, wait_share: float
+    ) -> tuple[dict, "Field"]:
+        f = self.Late(PHONE, late, formatted=True)
+        extra = [
+            mock.patch.object(F, "app_pid", lambda s: 4242),
+            mock.patch.object(
+                F, "_main_thread_wait", lambda pid: (0, int(f.t * wait_share * 1e9))
+            ),
+        ]
+        for p in extra:
+            p.start()
+        try:
+            return run_type(f, secret=secret), f
+        finally:
+            for p in reversed(extra):
+                p.stop()
+
+    def test_a_late_first_insertion_is_waited_for_typed_and_secret(self) -> None:
+        for secret in (False, True):
+            out, f = self.run_late(6.5, secret=secret, wait_share=0.5)
+            with self.subTest(secret=secret):
+                self.assertTrue(out["ok"], out)
+                self.assertEqual((f.shown(), f.keys), (fmt_phone(PHONE), len(PHONE)))
+                self.assertGreaterEqual(out["first_key_wait_ms"], 6500)
+                self.assertNotIn(
+                    PHONE,
+                    repr(
+                        {
+                            k: v
+                            for k, v in out.items()
+                            if k not in ("text", "got", "field")
+                        }
+                    )
+                    if not secret
+                    else repr(out),
+                )
+
+    def test_an_idle_device_fails_in_the_normal_window_typed_and_secret(self) -> None:
+        for secret in (False, True):
+            out, f = self.run_late(6.5, secret=secret, wait_share=0.0)
+            with self.subTest(secret=secret):
+                self.assertFalse(out["ok"])
+                self.assertNotIn("first_key_wait_ms", out)
+                self.assertEqual(f.keys, 1)
+
+    def test_a_key_that_never_shows_fails_at_the_cap(self) -> None:
+        for secret in (False, True):
+            out, f = self.run_late(None, secret=secret, wait_share=0.5)
+            with self.subTest(secret=secret):
+                self.assertFalse(out["ok"])
+                self.assertGreaterEqual(out["first_key_wait_ms"], 12000)
+                self.assertEqual(f.keys, 1)
+
+
 class FormattedSecret(unittest.TestCase):
     def test_a_lost_digit_of_a_flow_secret_fails_with_lengths_only(self) -> None:
         class Overwritten(Field):
