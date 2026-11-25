@@ -1,0 +1,260 @@
+package https
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strconv"
+	"strings"
+
+	"frostline/api/wire"
+)
+
+// Header names and fixed sizes of the protocol.
+const (
+	// HeaderClient carries "TARGET SHA256" of the running client binary.
+	HeaderClient = "Frostline-Client"
+	// HeaderSlots names the committed blob behind each call descriptor: "name=sha256,…" in the call's fds order.
+	HeaderSlots = "Frostline-Slots"
+	// HeaderBlob is a blob's state: absent, partial or committed.
+	HeaderBlob = "Frostline-Blob"
+	// HeaderOffset is the durable length of a blob.
+	HeaderOffset = "Frostline-Offset"
+	// HeaderSize is a blob's declared total size.
+	HeaderSize = "Frostline-Size"
+	// HeaderError carries the refusal kind on every refusal. A HEAD answer has no body, so the kind travels here and the
+	// JSON body only adds a message.
+	HeaderError = "Frostline-Error"
+	// HeaderUpdateTarget and HeaderUpdateWant carry a client_update refusal: the target named and the digest the kit pins.
+	HeaderUpdateTarget = "Frostline-Update-Target"
+	HeaderUpdateWant   = "Frostline-Update-Want"
+
+	// MaxBlobRequest bounds one PUT: an interrupted upload resumes at most this far back.
+	MaxBlobRequest = 8 << 20
+	// MaxBlob bounds one blob, the core's app archive cap.
+	MaxBlob = 8 << 30
+	// MaxInlineArtifact bounds an artifact streamed as chunk frames. A larger output is parked by the core and fetched
+	// with GET /v2/out and Range (S3, design §2).
+	MaxInlineArtifact = 4 << 20
+	// maxCallArtifacts bounds the inline artifact bytes of one call on the client.
+	maxCallArtifacts = 64 << 20
+	// maxChunk is the largest chunk body the wire accepts.
+	maxChunk = 512 << 10
+	frames   = "application/x-frostline-frames"
+)
+
+// TokenName names a token in limits and audit lines. It is never the secret.
+type TokenName string
+
+// Grant is what an authenticated token allows. Devices empty means every device the account itself may use.
+type Grant struct {
+	Name    TokenName
+	Devices []wire.DeviceID
+}
+
+// BlobState is what the server holds of one blob.
+type BlobState struct {
+	Offset    int64
+	Size      int64
+	Committed bool
+}
+
+// Authenticator maps a bearer token to its grant. It returns ErrAuth for an unknown, expired or revoked token.
+type Authenticator interface {
+	Authenticate(ctx context.Context, token string) (Grant, error)
+}
+
+// Policy admits a call after the transport has forced its origin and device. It may narrow fields the transport does not
+// check (environment, arguments). It gets its own copy of the grant. The transport re-checks origin, device and
+// descriptors after Admit and refuses a call whose policy changed any of them.
+type Policy interface {
+	Admit(ctx context.Context, grant Grant, call *wire.Call) error
+}
+
+// BlobStore holds uploads. It is keyed by the serving account, so one member's blobs are never another's.
+type BlobStore interface {
+	// Stat reports a blob; an unknown blob is the zero state.
+	Stat(ctx context.Context, d Digest) (BlobState, error)
+	// Write appends body at offset of a blob of the given total size and returns the durable state. When the last byte
+	// arrives the store verifies the digest, commits, and returns ErrDigestMismatch if it differs. An offset other than the
+	// durable length, a different total, or a committed blob is ErrBlobRange. A store may keep a durable prefix of body
+	// even when Write fails; clients always re-read the state after a failed or unacknowledged write. A mismatch discards
+	// the partial at once, so one bad writer cannot block the digest until the partial is reaped.
+	//
+	// Stat never reports a whole blob that is not committed: a store that finds one (a crash between the last byte and the
+	// commit) verifies and commits it, or truncates it, before answering.
+	Write(ctx context.Context, d Digest, size, offset int64, body io.Reader) (BlobState, error)
+	// Open returns a committed blob read-only.
+	Open(ctx context.Context, d Digest) (*os.File, error)
+}
+
+// Dialer connects to the box service as the serving account.
+type Dialer interface {
+	Dial(ctx context.Context) (*wire.Conn, error)
+}
+
+// Kind classifies a refusal the server sends before any frame.
+type Kind string
+
+// Refusal kinds. Each maps to one HTTP status.
+const (
+	KindAuth         Kind = "auth"
+	KindClientUpdate Kind = "client_update"
+	KindScope        Kind = "scope"
+	KindLimit        Kind = "limit"
+	KindProtocol     Kind = "protocol"
+	KindBlobMissing  Kind = "blob_missing"
+	KindBlobMismatch Kind = "blob_mismatch"
+	KindBlobRange    Kind = "blob_range"
+	KindUnavailable  Kind = "unavailable"
+	KindNotFound     Kind = "not_found"
+)
+
+// Sentinel errors that stores, authenticators and policies return, and that the client's typed errors match.
+var (
+	ErrAuth           = errors.New("https: token refused")
+	ErrScope          = errors.New("https: outside the token's scope")
+	ErrDigestMismatch = errors.New("https: blob does not match its sha256")
+	ErrBlobMissing    = errors.New("https: blob is not committed")
+	ErrBlobRange      = errors.New("https: upload range does not continue the blob")
+	ErrInterrupted    = errors.New("https: interrupted")
+	ErrStream         = errors.New("https: the call stream ended without an exit")
+	// ErrConfig reports invalid server configuration or a malformed pin.
+	ErrConfig = errors.New("https: invalid configuration")
+	// ErrEndpoint reports a serve address that is not https://HOST:PORT.
+	ErrEndpoint = errors.New("https: invalid endpoint")
+	// ErrArtifact reports an inline artifact larger than the client accepts.
+	ErrArtifact = errors.New("https: artifact over the inline budget")
+)
+
+// RemoteError is a refusal from serve, before the call reached the core.
+type RemoteError struct {
+	Kind    Kind
+	Message string
+	Status  int
+}
+
+func (e *RemoteError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("serve refused the request (%s)", e.Kind)
+	}
+	return fmt.Sprintf("serve refused the request (%s): %s", e.Kind, e.Message)
+}
+
+// known reports a kind this client understands.
+func (k Kind) known() bool {
+	switch k {
+	case KindAuth, KindClientUpdate, KindScope, KindLimit, KindProtocol, KindBlobMissing, KindBlobMismatch, KindBlobRange,
+		KindUnavailable, KindNotFound:
+		return true
+	}
+	return false
+}
+
+// Is matches the sentinel for the kind.
+func (e *RemoteError) Is(target error) bool {
+	switch e.Kind {
+	case KindAuth:
+		return target == ErrAuth
+	case KindScope:
+		return target == ErrScope
+	case KindBlobMissing:
+		return target == ErrBlobMissing
+	case KindBlobMismatch:
+		return target == ErrDigestMismatch
+	case KindBlobRange:
+		return target == ErrBlobRange
+	case KindClientUpdate, KindLimit, KindProtocol, KindUnavailable, KindNotFound:
+		return false
+	}
+	return false
+}
+
+// UpdateRequired is a client build the box's kit does not pin. Nothing ran.
+type UpdateRequired struct {
+	Target Target
+	Want   Digest
+}
+
+func (e *UpdateRequired) Error() string {
+	return fmt.Sprintf("this client does not match the box's kit (%s wants %s)", e.Target, e.Want)
+}
+
+// Build identifies the running client binary.
+type Build struct {
+	Target Target
+	Digest Digest
+}
+
+func (b Build) header() string { return string(b.Target) + " " + b.Digest.String() }
+
+func parseBuild(v string) (Build, bool) {
+	target, sum, ok := strings.Cut(v, " ")
+	d, err := ParseDigest(sum)
+	if !ok || err != nil || !validTarget(target) {
+		return Build{}, false
+	}
+	return Build{Target: Target(target), Digest: d}, true
+}
+
+func validTarget(t string) bool {
+	switch t {
+	case "linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64":
+		return true
+	default:
+		return false
+	}
+}
+
+// Slot binds one call descriptor to a committed blob.
+type Slot struct {
+	Name wire.SlotName
+	Blob Digest
+}
+
+func formatSlots(slots []Slot) string {
+	parts := make([]string, len(slots))
+	for i, s := range slots {
+		parts[i] = string(s.Name) + "=" + s.Blob.String()
+	}
+	return strings.Join(parts, ",")
+}
+
+func parseSlots(v string) ([]Slot, error) {
+	if v == "" {
+		return nil, nil
+	}
+	parts := strings.Split(v, ",")
+	if len(parts) > 16 {
+		return nil, errors.New("too many slots")
+	}
+	slots := make([]Slot, len(parts))
+	for i, p := range parts {
+		name, sum, ok := strings.Cut(p, "=")
+		d, err := ParseDigest(sum)
+		if !ok || err != nil || name == "" {
+			return nil, fmt.Errorf("malformed slot %q", p)
+		}
+		slots[i] = Slot{Name: wire.SlotName(name), Blob: d}
+	}
+	return slots, nil
+}
+
+// contentRange reads "bytes START-END/TOTAL".
+func contentRange(v string) (start, end, total int64, err error) {
+	spec, ok := strings.CutPrefix(v, "bytes ")
+	span, size, ok2 := strings.Cut(spec, "/")
+	first, last, ok3 := strings.Cut(span, "-")
+	if !ok || !ok2 || !ok3 {
+		return 0, 0, 0, fmt.Errorf("malformed Content-Range %q", v)
+	}
+	start, err1 := strconv.ParseInt(first, 10, 64)
+	end, err2 := strconv.ParseInt(last, 10, 64)
+	total, err3 := strconv.ParseInt(size, 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || start < 0 || end < start || end >= total || total > MaxBlob {
+		return 0, 0, 0, fmt.Errorf("malformed Content-Range %q", v)
+	}
+	return start, end, total, nil
+}

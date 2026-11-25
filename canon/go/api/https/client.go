@@ -1,0 +1,636 @@
+package https
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strconv"
+	"sync"
+	"time"
+
+	"frostline/api/wire"
+)
+
+// Streams holds caller-side standard streams and the event hook for a call.
+//
+// Stdin is nil when the verb reads none. Call owns it until Call returns. When Stdin has a working SetReadDeadline (an
+// *os.File on a pipe, a socket or a non-blocking terminal), Call wakes a blocked read when the call ends, waits for its
+// reader to stop and clears the deadline, so the caller can reuse the source. Any other reader may still be blocked in
+// one Read after Call returns. A read error other than io.EOF cancels the call and is what Call returns.
+type Streams struct {
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+	// Events receives the call's progress and structured stream events in order; nil drops them.
+	Events func(wire.Event)
+}
+
+// ArtifactSink publishes one artifact. The file is a private, unlinked copy positioned at its start; the client closes it
+// when the sink returns. The sink runs only once the next frame shows the artifact ended (no further chunk), so a verb that
+// sends an artifact and then waits delivers it when its next frame or its exit arrives.
+type ArtifactSink func(context.Context, wire.Artifact, *os.File) error
+
+// Client calls one member's serve. One Client may run several calls at once.
+type Client struct {
+	base      *url.URL
+	http      *http.Client
+	retry     []time.Duration
+	token     string
+	tempDir   string
+	build     Build
+	inline    int64         // largest inline artifact accepted
+	perCall   int64         // inline artifact bytes accepted per call
+	hashChunk int           // bytes hashed between cancellation checks
+	exitGrace time.Duration // how long the stream may stay open after the exit frame
+}
+
+// NewClient pins the server key and sends the token and the running build with every request. tempDir holds unlinked
+// artifact copies while they are published ("" is the system default).
+func NewClient(base string, pin Pin, token string, build Build, tempDir string) (*Client, error) {
+	u, err := url.Parse(base)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" || u.User != nil {
+		return nil, fmt.Errorf("%w: %q: want https://HOST:PORT", ErrEndpoint, base)
+	}
+	transport := clientTransport(pin, 30*time.Second, 15*time.Second)
+	return newClient(u, &http.Client{Transport: transport, CheckRedirect: noRedirect}, token, build, tempDir), nil
+}
+
+// clientTransport is the pinned HTTP/2 transport. Pings on a quiet connection end a call whose server died silently or
+// whose path dropped, instead of waiting for the caller's context.
+func clientTransport(pin Pin, pingEvery, pingTimeout time.Duration) *http.Transport {
+	protocols := new(http.Protocols)
+	protocols.SetHTTP2(true)
+	return &http.Transport{
+		TLSClientConfig:     ClientTLS(pin),
+		Protocols:           protocols,
+		ForceAttemptHTTP2:   true,
+		TLSHandshakeTimeout: 15 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
+		HTTP2:               &http.HTTP2Config{SendPingTimeout: pingEvery, PingTimeout: pingTimeout},
+		Proxy:               nil, // a pinned direct connection: an HTTP proxy would only see opaque TLS anyway
+	}
+}
+
+func newClient(u *url.URL, hc *http.Client, token string, build Build, tempDir string) *Client {
+	return &Client{base: u, http: hc, token: token, build: build, tempDir: tempDir,
+		retry:  []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second},
+		inline: MaxInlineArtifact, perCall: maxCallArtifacts, hashChunk: 1 << 20, exitGrace: 10 * time.Second}
+}
+
+func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func (c *Client) request(ctx context.Context, method, path string, body io.Reader) (*http.Request, error) {
+	u := *c.base
+	u.Path = path
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
+	if err != nil {
+		return nil, fmt.Errorf("https: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set(HeaderClient, c.build.header())
+	return req, nil
+}
+
+// refused decodes a non-200 answer into UpdateRequired or RemoteError. The kind and the update fields come from headers,
+// which a HEAD answer carries too; the body only adds a message. An answer whose kind is unknown or does not match its
+// status is not trusted as a refusal.
+func refused(resp *http.Response) error {
+	unexpected := &RemoteError{Kind: KindUnavailable, Status: resp.StatusCode, Message: "unexpected answer " + resp.Status}
+	kind := Kind(resp.Header.Get(HeaderError))
+	if !kind.known() || status(kind) != resp.StatusCode {
+		return unexpected
+	}
+	if kind == KindClientUpdate {
+		target := resp.Header.Get(HeaderUpdateTarget)
+		var want Digest
+		if v := resp.Header.Get(HeaderUpdateWant); v != "" {
+			d, err := ParseDigest(v)
+			if err != nil {
+				return unexpected
+			}
+			want = d
+		}
+		if target != "" && !validTarget(target) {
+			return unexpected
+		}
+		return &UpdateRequired{Target: Target(target), Want: want}
+	}
+	var r refusal
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if json.Unmarshal(body, &r) != nil || r.Error != kind {
+		r.Message = ""
+	}
+	return &RemoteError{Kind: kind, Status: resp.StatusCode, Message: r.Message}
+}
+
+// Upload sends a regular file as a content-addressed blob and returns its digest. It resumes from the server's durable
+// offset, so an interrupted upload continues where it stopped, across reconnects and serve restarts. After a failed or
+// unacknowledged write it re-reads the durable state instead of resending blindly. One retry budget covers every
+// reconciliation and write; it is refilled whenever the durable offset advances.
+func (c *Client) Upload(ctx context.Context, f *os.File) (Digest, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return Digest{}, fmt.Errorf("https: %w", err)
+	}
+	size := info.Size()
+	if !info.Mode().IsRegular() || size > MaxBlob {
+		return Digest{}, fmt.Errorf("https: %s is not a regular file of at most 8 GiB", f.Name())
+	}
+	d, err := c.hash(ctx, f, size)
+	if err != nil {
+		return Digest{}, err
+	}
+	budget := c.retries()
+	st, err := c.stat(ctx, d, budget)
+	high := st.Offset // the furthest durable offset seen, from any uploader
+	advanced := func(s BlobState) {
+		// Progress past the high-water mark, by this upload or a concurrent one, refills the budget. The mark only grows and
+		// is bounded by the size, so a server that moves the offset back and forth cannot keep the loop alive.
+		if s.Committed || s.Offset > high {
+			high, budget = max(high, s.Offset), c.retries()
+		}
+	}
+	for err == nil {
+		if err = checkProgress(st, size, d); err != nil || st.Committed {
+			break
+		}
+		var next BlobState
+		next, err = c.put(ctx, f, d, size, st.Offset)
+		switch {
+		case err == nil && (next.Committed || next.Offset > st.Offset):
+			advanced(next)
+			st = next
+		case err == nil:
+			err = fmt.Errorf("%w: the box did not advance %s", ErrBlobRange, d)
+		case isTransient(err) || errors.Is(err, ErrBlobRange):
+			// The write may have landed, or another upload moved the blob on: continue from what is durable.
+			if err = budget.wait(ctx, err); err == nil {
+				if st, err = c.stat(ctx, d, budget); err == nil {
+					advanced(st)
+				}
+			}
+		}
+	}
+	return d, err
+}
+
+// checkProgress checks a server state against the local file: the same total, an offset inside it.
+func checkProgress(st BlobState, size int64, d Digest) error {
+	switch {
+	case st.Committed && st.Size != size:
+		return &RemoteError{Kind: KindProtocol, Message: fmt.Sprintf("the box committed %s at a different size", d)}
+	case st.Size != 0 && st.Size != size:
+		return fmt.Errorf("%w: the box holds a different size for %s", ErrBlobRange, d)
+	case st.Offset > size:
+		return &RemoteError{Kind: KindProtocol, Message: fmt.Sprintf("the box holds more of %s than the file has", d)}
+	}
+	return nil
+}
+
+func (c *Client) hash(ctx context.Context, f *os.File, size int64) (Digest, error) {
+	h := sha256.New()
+	buf := make([]byte, c.hashChunk)
+	src := io.NewSectionReader(f, 0, size)
+	for {
+		if err := ctx.Err(); err != nil {
+			return Digest{}, fmt.Errorf("https: %w", err)
+		}
+		n, err := src.Read(buf)
+		h.Write(buf[:n])
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return Digest{}, fmt.Errorf("https: hash %s: %w", f.Name(), err)
+		}
+	}
+	var d Digest
+	h.Sum(d[:0])
+	return d, nil
+}
+
+func (c *Client) stat(ctx context.Context, d Digest, budget *retries) (BlobState, error) {
+	for {
+		req, err := c.request(ctx, http.MethodHead, "/v2/blob/"+d.String(), http.NoBody)
+		if err != nil {
+			return BlobState{}, err
+		}
+		st, err := c.blobAnswer(req)
+		if err == nil || !isTransient(err) {
+			return st, err
+		}
+		if werr := budget.wait(ctx, err); werr != nil {
+			return BlobState{}, werr
+		}
+	}
+}
+
+// put sends one request of at most MaxBlobRequest bytes from offset.
+func (c *Client) put(ctx context.Context, f *os.File, d Digest, size, offset int64) (BlobState, error) {
+	n := min(size-offset, MaxBlobRequest)
+	req, err := c.request(ctx, http.MethodPut, "/v2/blob/"+d.String(), io.NewSectionReader(f, offset, n))
+	if err != nil {
+		return BlobState{}, err
+	}
+	req.ContentLength = n
+	if size == 0 {
+		req.Body, req.ContentLength = http.NoBody, 0
+		req.Header.Set("Content-Range", "bytes */0")
+	} else {
+		req.Header.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", offset, offset+n-1, size))
+	}
+	return c.blobAnswer(req)
+}
+
+// blobAnswer sends a blob request and validates the state headers of a 200 answer.
+func (c *Client) blobAnswer(req *http.Request) (BlobState, error) {
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return BlobState{}, transient{fmt.Errorf("https: %w", err)}
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		err := refused(resp)
+		if resp.StatusCode >= 500 {
+			return BlobState{}, transient{err}
+		}
+		return BlobState{}, err
+	}
+	st, ok := parseBlobState(resp.Header)
+	if !ok {
+		return BlobState{}, &RemoteError{Kind: KindProtocol, Status: resp.StatusCode, Message: "malformed blob state"}
+	}
+	return st, nil
+}
+
+// parseBlobState accepts only a consistent state: absent is empty, partial is short of its size, committed is whole.
+func parseBlobState(h http.Header) (BlobState, bool) {
+	offset, err1 := strconv.ParseInt(h.Get(HeaderOffset), 10, 64)
+	size, err2 := strconv.ParseInt(h.Get(HeaderSize), 10, 64)
+	if err1 != nil || err2 != nil || offset < 0 || size < 0 || size > MaxBlob || offset > size {
+		return BlobState{}, false
+	}
+	st := BlobState{Offset: offset, Size: size}
+	switch h.Get(HeaderBlob) {
+	case stateAbsent:
+		return st, offset == 0 && size == 0
+	case statePartial:
+		return st, offset < size
+	case stateCommitted:
+		st.Committed = true
+		return st, offset == size
+	default:
+		return BlobState{}, false
+	}
+}
+
+// transient marks a failure worth retrying: a lost connection or a 5xx.
+type transient struct{ error }
+
+func (t transient) Unwrap() error { return t.error }
+
+func isTransient(err error) bool {
+	var t transient
+	return errors.As(err, &t)
+}
+
+// retries is one upload's shared retry budget.
+type retries struct{ waits []time.Duration }
+
+func (c *Client) retries() *retries { return &retries{waits: c.retry} }
+
+// wait spends one retry, or returns cause when none is left.
+func (r *retries) wait(ctx context.Context, cause error) error {
+	if len(r.waits) == 0 {
+		return cause
+	}
+	wait := r.waits[0]
+	r.waits = r.waits[1:]
+	t := time.NewTimer(wait)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("https: %w", ctx.Err())
+	case <-t.C:
+		return nil
+	}
+}
+
+// deadliner is a reader whose blocked Read can be woken.
+type deadliner interface {
+	SetReadDeadline(t time.Time) error
+}
+
+// Call uploads the call's descriptors, then runs the call over one stream and returns its exit frame. The first interrupt
+// sends cancel; the second resets the stream and returns ErrInterrupted.
+func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal,
+	artifacts ArtifactSink,
+) (wire.Exit, error) {
+	if len(files) != len(call.FDs) {
+		return wire.Exit{}, errors.New("https: one file per call descriptor is required")
+	}
+	first, err := wire.AppendFrame(nil, *call)
+	if err != nil {
+		return wire.Exit{}, fmt.Errorf("https: encode call: %w", err)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	out := &frameWriter{w: pw}
+	ready := make(chan struct{})    // the call frame is written: later frames may follow it
+	uploaded := make(chan struct{}) // the descriptors are uploaded: an interrupt now cancels the call, not the upload
+	done := make(chan struct{})
+	defer close(done)
+	go watch(done, uploaded, ready, interrupts, out, cancel)
+	slots := make([]Slot, len(files))
+	for i, f := range files {
+		d, uerr := c.Upload(ctx, f)
+		if uerr != nil {
+			if errors.Is(context.Cause(ctx), ErrInterrupted) {
+				return wire.Exit{}, ErrInterrupted // nothing was sent to the device
+			}
+			return wire.Exit{}, uerr
+		}
+		slots[i] = Slot{Name: call.FDs[i].Name, Blob: d}
+	}
+	close(uploaded)
+	// The transport reads the request body without watching ctx: only a failed body read resets the stream, so the end of
+	// ctx (an interrupt, a deadline, a stdin failure) must fail the pipe.
+	stopBody := context.AfterFunc(ctx, func() { _ = pw.CloseWithError(context.Cause(ctx)) })
+	defer stopBody()
+	req, err := c.request(ctx, http.MethodPost, "/v2/call", pr)
+	if err != nil {
+		return wire.Exit{}, err
+	}
+	req.Header.Set(HeaderSlots, formatSlots(slots))
+	req.Header.Set("Content-Type", frames)
+	pumped := make(chan struct{})
+	go func() {
+		defer close(pumped)
+		if out.raw(first) != nil {
+			return
+		}
+		close(ready)
+		if streams.Stdin != nil {
+			if perr := pumpStdin(ctx, streams.Stdin, out); perr != nil {
+				cancel(perr)
+			}
+		}
+	}()
+	defer stopPump(streams.Stdin, pw, pumped)
+	exit, err := c.exchange(ctx, req, streams, artifacts)
+	if err != nil {
+		if cause := context.Cause(ctx); errors.Is(cause, ErrInterrupted) || errors.Is(cause, errStdin) {
+			return wire.Exit{}, cause
+		}
+		return wire.Exit{}, err
+	}
+	return exit, nil
+}
+
+func (c *Client) exchange(ctx context.Context, req *http.Request, streams Streams, artifacts ArtifactSink) (wire.Exit, error) {
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return wire.Exit{}, fmt.Errorf("https: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return wire.Exit{}, refused(resp)
+	}
+	return c.receive(ctx, resp.Body, streams, artifacts)
+}
+
+// stopPump ends the request body and, when stdin can be woken, waits for the stdin reader to stop.
+func stopPump(stdin io.Reader, pw *io.PipeWriter, pumped <-chan struct{}) {
+	_ = pw.Close()
+	if stdin == nil {
+		<-pumped
+		return
+	}
+	d, ok := stdin.(deadliner)
+	if !ok || d.SetReadDeadline(time.Unix(1, 0)) != nil {
+		return // not interruptible: documented on Streams.Stdin
+	}
+	<-pumped
+	_ = d.SetReadDeadline(time.Time{})
+}
+
+// errStdin marks a local stdin failure that cancelled the call.
+var errStdin = errors.New("https: read stdin")
+
+// frameWriter serialises frames from the stdin pump and the interrupt watcher onto the request body.
+type frameWriter struct {
+	w  io.Writer
+	mu sync.Mutex
+}
+
+func (f *frameWriter) raw(b []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, err := f.w.Write(b)
+	return err //nolint:wrapcheck // a pipe error only ends the pump
+}
+
+func (f *frameWriter) send(frame wire.Frame) error {
+	b, err := wire.AppendFrame(nil, frame)
+	if err != nil {
+		return fmt.Errorf("https: encode: %w", err)
+	}
+	return f.raw(b)
+}
+
+// pumpStdin forwards stdin until io.EOF, which it sends as stdin_eof. Any other read error is returned so the call is
+// cancelled: a prefix followed by a failure must never look like a complete input.
+func pumpStdin(ctx context.Context, stdin io.Reader, out *frameWriter) error {
+	buf := make([]byte, 64<<10)
+	for {
+		n, err := stdin.Read(buf)
+		if n > 0 {
+			if out.send(wire.Stdin{B64: buf[:n]}) != nil {
+				return nil //nolint:nilerr // the request body is closed: the call ended, and so does the pump
+			}
+		}
+		switch {
+		case err == nil:
+		case errors.Is(err, io.EOF):
+			_ = out.send(wire.StdinEOF{})
+			return nil
+		case ctx.Err() != nil:
+			return nil //nolint:nilerr // woken because the call ended: not a stdin failure
+		default:
+			return fmt.Errorf("%w: %w", errStdin, err)
+		}
+	}
+}
+
+// watch handles interrupts. While the descriptors upload, the first interrupt cancels everything: no call frame is sent.
+// Once the call is on its way, the first sends cancel and the second resets the stream.
+func watch(done, uploaded, ready <-chan struct{}, interrupts <-chan os.Signal, out *frameWriter, cancel context.CancelCauseFunc) {
+	sent := false
+	for {
+		select {
+		case <-done:
+			return
+		case _, ok := <-interrupts:
+			if !ok {
+				return
+			}
+			select {
+			case <-uploaded:
+			default:
+				cancel(ErrInterrupted)
+				return
+			}
+			if sent {
+				cancel(ErrInterrupted)
+				return
+			}
+			sent = true
+			go func() {
+				select {
+				case <-ready:
+					_ = out.send(wire.Cancel{Reason: "interrupted"})
+				case <-done:
+				}
+			}()
+		}
+	}
+}
+
+// frameReader reads server frames with one frame of lookahead.
+type frameReader struct {
+	r      io.Reader
+	peeked wire.Frame
+	err    error
+	have   bool
+}
+
+func (f *frameReader) peek() (wire.Frame, error) {
+	if !f.have {
+		f.peeked, f.err = wire.ReadFrame(f.r, wire.FromServer, false)
+		f.have = true
+	}
+	return f.peeked, f.err
+}
+
+func (f *frameReader) next() (wire.Frame, error) {
+	frame, err := f.peek()
+	f.have = false
+	return frame, err
+}
+
+func streamError(err error) error {
+	if errors.Is(err, io.EOF) {
+		return ErrStream
+	}
+	return fmt.Errorf("https: %w", err)
+}
+
+func (c *Client) receive(ctx context.Context, body io.ReadCloser, streams Streams, artifacts ArtifactSink) (wire.Exit, error) {
+	in := &frameReader{r: body}
+	budget := c.perCall
+	for {
+		frame, err := in.next()
+		if err != nil {
+			return wire.Exit{}, streamError(err)
+		}
+		switch f := frame.(type) {
+		case wire.Out:
+			if err := write(streams.Stdout, f.B64); err != nil {
+				return wire.Exit{}, err
+			}
+		case wire.Err:
+			if err := write(streams.Stderr, f.B64); err != nil {
+				return wire.Exit{}, err
+			}
+		case wire.Artifact:
+			if err := c.artifact(ctx, in, f, artifacts, &budget); err != nil {
+				return wire.Exit{}, err
+			}
+		case wire.Event:
+			if streams.Events != nil {
+				streams.Events(f)
+			}
+		case wire.Exit:
+			// The exit is the last frame: the stream must end cleanly right after it, and soon.
+			grace := time.AfterFunc(c.exitGrace, func() { _ = body.Close() })
+			extra, err := in.next()
+			grace.Stop()
+			if !errors.Is(err, io.EOF) {
+				if err == nil {
+					return wire.Exit{}, fmt.Errorf("%w: a %s frame follows the exit frame", wire.ErrProtocol, extra.Type())
+				}
+				return wire.Exit{}, fmt.Errorf("%w: the stream did not end after the exit frame: %w", wire.ErrProtocol, err)
+			}
+			return f, nil
+		case wire.Accepted:
+		case wire.Chunk, wire.Call, wire.Stdin, wire.StdinEOF, wire.Cancel:
+			return wire.Exit{}, fmt.Errorf("%w: unexpected %s frame", wire.ErrProtocol, frame.Type())
+		}
+	}
+}
+
+func write(w io.Writer, b []byte) error {
+	if w == nil {
+		return nil
+	}
+	if _, err := w.Write(b); err != nil {
+		return fmt.Errorf("https: write output: %w", err)
+	}
+	return nil
+}
+
+// artifact reads exactly the announced size of non-empty chunk frames into a private unlinked file, checks that no chunk
+// follows, and only then hands the file to the sink. An artifact the caller did not ask for, or one over the inline
+// budget, is refused before anything is written locally.
+func (c *Client) artifact(ctx context.Context, in *frameReader, a wire.Artifact, sink ArtifactSink, budget *int64) error {
+	if sink == nil {
+		return fmt.Errorf("%w: unexpected artifact %s", wire.ErrProtocol, a.Name)
+	}
+	if a.Size > c.inline || a.Size > *budget {
+		return fmt.Errorf("%w: artifact %s is %d bytes", ErrArtifact, a.Name, a.Size)
+	}
+	*budget -= a.Size
+	f, err := os.CreateTemp(c.tempDir, ".frostline-artifact-*")
+	if err != nil {
+		return fmt.Errorf("https: artifact copy: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	if rerr := os.Remove(f.Name()); rerr != nil {
+		return fmt.Errorf("https: artifact copy: %w", rerr)
+	}
+	malformed := fmt.Errorf("%w: artifact %s is not followed by exactly its size", wire.ErrProtocol, a.Name)
+	for got := int64(0); got < a.Size; {
+		frame, ferr := in.next()
+		if ferr != nil {
+			return fmt.Errorf("https: artifact %s: %w", a.Name, streamError(ferr))
+		}
+		chunk, ok := frame.(wire.Chunk)
+		if !ok || len(chunk.B64) == 0 || int64(len(chunk.B64)) > a.Size-got {
+			return malformed
+		}
+		if _, werr := f.Write(chunk.B64); werr != nil {
+			return fmt.Errorf("https: artifact copy: %w", werr)
+		}
+		got += int64(len(chunk.B64))
+	}
+	// Look ahead: a further chunk means the artifact was longer than announced, and the sink must not publish a prefix.
+	next, err := in.peek()
+	if err != nil {
+		return fmt.Errorf("https: artifact %s: %w", a.Name, streamError(err))
+	}
+	if _, ok := next.(wire.Chunk); ok {
+		return malformed
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("https: artifact copy: %w", err)
+	}
+	return sink(ctx, a, f)
+}
