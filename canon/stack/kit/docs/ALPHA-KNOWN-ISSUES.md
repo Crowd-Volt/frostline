@@ -615,6 +615,14 @@ else changes (same runtime core, same compiled parts).
     measured window (frame rate for a Metal app started with `up --framestats`, what the screen showed, memory, CPU).
   - `frostline gc` shows what old run records can go and frees them with `--yes`; `frostline doctor --host` lists the
     disk floor, the CPU check and every host tool a command needs.
+  - Run and launch records no longer pile up. A launch removes its temporary `view-record-lists.json` when it ends (about 39 MiB
+    each; 207 soak launches had kept 7.9 GiB). If the launch's own check of that file fails, the file is kept for diagnosis and
+    the error names it. Every launch and session end also runs a bounded cleanup (at most once in 10 minutes, a few seconds of work
+    per pass, a large backlog over several passes): whole run and launch records older than 24 h beyond the newest 20, including
+    what is inside them (the kept device audio, `agent-calls.jsonl`, logs), and the oldest records past 4 GiB in all. Never a live or
+    last session, a launch whose runner may still be alive, or a pinned run. On a team box this is by design box-wide: any member's
+    launch triggers the cleanup over every member's records, as the service user. The administrator can change the bounds for the
+    service user with `FROSTLINE_RUNS_MAX_AGE_H` and `FROSTLINE_RUNS_MAX_GB` (0 = off), or turn it off with `FROSTLINE_GC_AUTO=0`.
   - `frostline capture` goes from a flow to a native-scale clip in one command, at a time scale it measures first.
   - Every command takes `--deadline S` and ends with `timeout` (exit 5) instead of hanging.
 - **Input commands wait until the screen changed and is still again, and say what happened.** `tap`, `swipe`, `type`

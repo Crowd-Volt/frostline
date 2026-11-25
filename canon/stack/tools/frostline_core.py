@@ -2598,7 +2598,29 @@ def _bg_release_if_due():
         _bg_thaw()
 
 
+def auto_gc(budget_s=20.0, force=False):
+    """Bounded retention of run and launch records (frostline_gc.auto): leftover view spills, records past 24 h beyond the newest 20, and
+    the oldest records past 4 GiB. Runs at every launch's preflight and every session's end, at most once in 10 minutes; never raises.
+    Soak lab 6: 207 launches held 10.4 GiB of records in two hours, and the daily timer only removes records older than 7 days."""
+    try:
+        import frostline_gc as GC
+        protected, live = [], []
+        for sp in session_files():   # live sessions and the last session of every device, as `frostline gc` reads them
+            try:
+                s = json.loads(sp.read_text())
+            except (OSError, ValueError):
+                continue
+            paths = [s.get('run'), s.get('app_run')]
+            protected += paths
+            if s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
+                live += paths
+        return GC.auto(R, RUNS, GC.launch_roots(R), protected, live, GC.pins(R), budget_s=budget_s, force=force)
+    except Exception as e:   # noqa: BLE001 - retention never fails a launch or a session end
+        return {'ran': False, 'error': repr(e)[:200]}
+
+
 def preflight():
+    auto_gc(budget_s=5.0)   # before the free-space check: a box at its floor gets its old records back first
     avail = os.statvfs(R if R.exists() else '/')   # canon4.11 H13: the state file system, FC.min_free_gb()
     free_gb = avail.f_bavail * avail.f_frsize / 1e9
     need = FC.min_free_gb(CFG)
@@ -5517,6 +5539,14 @@ def _supervise_end(s, proc, stop_file, update, *, terminal_state='ended', extra_
         stop_file.unlink()
     except OSError:
         pass
+    try:   # the runner's temporary view lists: gone with the session even when the runner was killed before it could remove them
+        import frostline_gc as GC
+        app_run = s.get('app_run') or own_app_run(s)
+        if app_run:
+            GC.drop_spill(app_run, GC.launch_roots(R))
+    except Exception:   # noqa: BLE001 - a session end never fails over housekeeping; the retention pass below removes it later
+        pass
+    auto_gc()
     return 0
 
 

@@ -1,10 +1,13 @@
 """lab 2 t174: the resource view record's per-entry lists wait in a file for the life of a launch (run.py spill_view_lists /
-restore_view_lists) instead of staying in the runner's heap. Host-only; the functions are read from the source (ast)."""
+restore_view_lists) instead of staying in the runner's heap. Host-only; the functions are read from the source (ast).
+Launch teardown: the file is temporary (its one reader is resource_view.after()), so a launch leaves no view spill behind and
+result.json keeps only counts (MEASURED lab 6 soak: 207 ended launches held 7.9 GiB of view-record-lists.json)."""
 import ast
 import hashlib
 import json
 import os
 import stat
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,8 +20,8 @@ RUNNER = HERE.parents[3] / RUNNER_PY
 def load():
     src = RUNNER.read_text()
     tree = ast.parse(src)
-    want = {'SpilledList', 'VIEW_SPILL_KEYS', 'VIEW_SPILL_MIN', 'VIEW_SPILL_FILE', 'spill_view_lists', 'restore_view_lists',
-            'view_record_after', 'view_json_default'}
+    want = {'SpilledList', 'VIEW_SPILL_KEYS', 'VIEW_SPILL_MIN', 'VIEW_SPILL_FILE', 'VIEW_SPILL_KEPT', 'spill_view_lists', 'restore_view_lists',
+            'view_record_after', 'view_json_default', 'drop_view_spill', 'finish_view_spill', '_spill_removal'}
     nodes = []
     for n in tree.body:
         if isinstance(n, (ast.ClassDef, ast.FunctionDef)) and n.name in want:
@@ -32,7 +35,7 @@ def load():
     return ns, switch
 
 
-class ViewSpill(unittest.TestCase):
+class ViewSpillBase(unittest.TestCase):
     def setUp(self):
         if not RUNNER.is_file():
             self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
@@ -46,6 +49,18 @@ class ViewSpill(unittest.TestCase):
                      'symlinks': [{'relative': 's%d' % i} for i in range(5000)]}
         self.original = json.loads(json.dumps(self.view))
 
+    def after_stub(self, seen):
+        """resource_view.after() stand-in: reads every list (as the real one does) and returns the record with its verdict."""
+        def after(record):
+            seen.append({k: type(v).__name__ for k, v in record.items() if k in self.ns['VIEW_SPILL_KEYS']})
+            for k in self.ns['VIEW_SPILL_KEYS']:
+                for item in record.get(k, []):
+                    item['relative']
+            return dict(record, resource_view_unchanged=True)
+        return after
+
+
+class ViewSpill(ViewSpillBase):
     def test_big_lists_leave_memory_and_come_back_identical(self):
         view = self.ns['spill_view_lists'](self.view, self.dir)
         self.assertIsInstance(view['base_layer_links'], self.ns['SpilledList'])
@@ -91,24 +106,18 @@ class ViewSpill(unittest.TestCase):
         self.assertEqual(self.ns['spill_view_lists'](small, self.dir), {'base_layer_links': [{'relative': 'x'}] * 10})
         self.assertEqual(list(self.dir.iterdir()), [])
 
-    def after_stub(self, seen):
-        """resource_view.after() stand-in: reads every list (as the real one does) and returns the record with its verdict."""
-        def after(record):
-            seen.append({k: type(v).__name__ for k, v in record.items() if k in self.ns['VIEW_SPILL_KEYS']})
-            for k in self.ns['VIEW_SPILL_KEYS']:
-                for item in record.get(k, []):
-                    item['relative']
-            return dict(record, resource_view_unchanged=True)
-        return after
-
     def test_after_round_trip_when_spilled(self):
         seen = []
         view = self.ns['spill_view_lists'](self.view, self.dir)
         out = self.ns['view_record_after'](view, self.after_stub(seen), self.dir)
         self.assertEqual(seen, [{'base_layer_links': 'list', 'base_layer_hardlinks': 'list', 'bundle_executable_links': 'list'}],
                          'after() reads real lists')
-        self.assertIsInstance(out['base_layer_links'], self.ns['SpilledList'], 'the verified record is spilled again')
-        self.assertEqual(self.ns['restore_view_lists'](out), dict(self.original, resource_view_unchanged=True))
+        self.assertIsInstance(out['base_layer_links'], self.ns['SpilledList'], 'the verified record keeps counts, not lists')
+        self.assertEqual(out['base_layer_links'].count, 2500)
+        self.assertEqual(out['spilled_lists']['keys'], {'base_layer_links': 2500, 'base_layer_hardlinks': 2100})
+        self.assertTrue(out['spilled_lists']['removed'])
+        self.assertGreater(out['spilled_lists']['removed_bytes'], 0)
+        self.assertTrue(out['resource_view_unchanged'])
 
     def test_full_record_is_never_spilled_and_serializes_as_before(self):
         # the bug: the spill after after() ran even for --full-record, and result.json's save() then died on the SpilledList
@@ -136,6 +145,7 @@ class ViewSpill(unittest.TestCase):
         # compact() is what save() applies without --full-record: spilled and plain lists give the same text
         spilled = self.ns['spill_view_lists'](json.loads(json.dumps(self.view)), self.dir)
         spilled = self.ns['view_record_after'](spilled, self.after_stub([]), self.dir)
+        self.assertEqual(list(self.dir.iterdir()), [])
         plain = self.ns['view_record_after'](json.loads(json.dumps(self.view)), self.after_stub([]), self.dir, True)
         a, b = self.ns['compact'](spilled), self.ns['compact'](plain)
         a.pop('spilled_lists')
@@ -150,8 +160,163 @@ class ViewSpill(unittest.TestCase):
         for line in calls:
             self.assertIn("view_record_after(record['resource_view'], resource_view.after, run, args.full_record)", line)
         self.assertIn("spill_view_lists(record['resource_view'], run, args.full_record)", text)
-        self.assertEqual(text.count('spill_view_lists('), 3, 'the definition, the helper and the install site; no other spill')
+        self.assertEqual(text.count('spill_view_lists('), 2, 'the definition and the install site; nothing spills again after after()')
         self.assertIn("json.dumps(out, separators=(',', ':'), default=view_json_default)", text)
+
+
+class ViewSpillTeardown(ViewSpillBase):
+    """The spill is for the life of a launch only."""
+
+    def dir_bytes(self):
+        return sum(os.lstat(p).st_blocks * 512 for p in self.dir.rglob('*'))
+
+    def full_launch_view(self):
+        # the base layer of a real launch: 67,755 link entries (run.py spill_view_lists docstring)
+        view = dict(self.view)
+        view['base_layer_links'] = [{'relative': 'System/Library/x/%d' % i, 'target': '../../t/%d' % i} for i in range(67755)]
+        return view
+
+    def test_launch_then_teardown_leaves_no_view_spill(self):
+        view = self.ns['spill_view_lists'](self.full_launch_view(), self.dir)
+        spill = self.dir / self.ns['VIEW_SPILL_FILE']
+        self.assertGreater(spill.stat().st_size, 4 * 1024 * 1024, 'the launch really wrote a large spill')
+        record = {'resource_view': self.ns['view_record_after'](view, self.after_stub([]), self.dir)}
+        self.ns['finish_view_spill'](record, self.dir)
+        self.assertFalse(spill.exists())
+        self.assertLess(self.dir_bytes(), 4096, 'no view spill (or anything else over one block) is left in the run directory')
+        text = json.dumps(self.ns['compact'](record), separators=(',', ':'))
+        self.assertLess(len(text), 2048, 'result.json keeps counts only')
+        self.assertEqual(json.loads(text)['resource_view']['spilled_lists']['keys']['base_layer_links'], 67755)
+
+    def test_a_failed_check_keeps_the_spill_and_the_error_names_it(self):
+        # the spill is the only record of what the view held when after() refuses ('ICU copy set changed' names no file)
+        view = self.ns['spill_view_lists'](self.view, self.dir)
+        record = {'resource_view': view}
+        spill = self.dir / self.ns['VIEW_SPILL_FILE']
+
+        def broken(_):
+            raise AssertionError('ICU copy set changed')
+
+        with self.assertRaises(RuntimeError) as caught:
+            self.ns['view_record_after'](view, broken, self.dir)
+        self.assertIn('ICU copy set changed', str(caught.exception))
+        self.assertIn(str(spill), str(caught.exception), 'the failure message names the kept file')
+        self.assertTrue(spill.exists())
+        self.assertTrue(record['resource_view']['spilled_lists']['kept_for_diagnosis'])
+        self.assertTrue((self.dir / self.ns['VIEW_SPILL_KEPT']).is_file(), 'the marker `frostline gc` retention reads')
+        self.assertEqual(self.ns['finish_view_spill'](record, self.dir), 0, 'the runner end leaves it')
+        self.assertTrue(spill.exists(), 'normal retention removes it later')
+
+    def test_a_check_that_fails_without_a_spill_raises_as_before(self):
+        def broken(_):
+            raise AssertionError('plain')
+
+        with self.assertRaises(AssertionError):
+            self.ns['view_record_after'](dict(self.view), broken, self.dir, True)
+
+    def test_a_failed_restore_keeps_the_spill_too(self):
+        view = self.ns['spill_view_lists'](self.view, self.dir)
+        spill = self.dir / self.ns['VIEW_SPILL_FILE']
+        spill.write_bytes(spill.read_bytes().replace(b'a1"', b'a9"', 1))
+        with self.assertRaises(RuntimeError) as caught:
+            self.ns['view_record_after'](view, self.after_stub([]), self.dir)
+        self.assertIn(str(spill), str(caught.exception))
+        self.assertTrue(spill.exists())
+
+    def test_end_of_life_with_nothing_spilled_is_a_no_op(self):
+        for record in ({}, {'resource_view': None}, {'resource_view': {'base_layer_links': []}}):
+            self.assertEqual(self.ns['finish_view_spill'](record, self.dir), 0)
+            self.assertEqual(self.ns['finish_view_spill'](record, None), 0)
+        self.assertEqual(list(self.dir.iterdir()), [])
+
+    def test_full_record_keeps_its_lists_and_nothing_is_deleted(self):
+        view = self.ns['spill_view_lists'](self.view, self.dir, True)
+        (self.dir / 'take.mp4').write_bytes(b'user artifact')
+        out = self.ns['view_record_after'](view, self.after_stub([]), self.dir, True)
+        self.ns['finish_view_spill']({'resource_view': out}, self.dir)
+        self.assertEqual(len(out['base_layer_links']), 2500)
+        self.assertEqual([p.name for p in self.dir.iterdir()], ['take.mp4'], 'only the spill file is ever removed')
+
+    def test_teardown_removes_only_the_spill_never_what_a_user_kept(self):
+        view = self.ns['spill_view_lists'](self.view, self.dir)
+        for name in ('result.json', 'take', 'record.json'):
+            (self.dir / name).write_text('kept')
+        self.ns['view_record_after'](view, self.after_stub([]), self.dir)
+        self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ['record.json', 'result.json', 'take'])
+
+    def test_a_link_in_the_spills_place_is_unlinked_not_followed(self):
+        (self.dir / 'victim').write_text('keep')
+        os.symlink(self.dir / 'victim', self.dir / self.ns['VIEW_SPILL_FILE'])
+        self.assertEqual(self.ns['drop_view_spill'](self.dir), len(str(self.dir / 'victim')))
+        self.assertEqual((self.dir / 'victim').read_text(), 'keep')
+        self.assertFalse((self.dir / self.ns['VIEW_SPILL_FILE']).is_symlink())
+
+    def test_an_unremovable_spill_is_said_in_the_record(self):
+        view = self.ns['spill_view_lists'](self.view, self.dir)
+        self.ns['drop_view_spill'].__globals__['os'] = mock_os = type('O', (), {})()
+        mock_os.lstat = os.lstat
+        mock_os.unlink = lambda p: (_ for _ in ()).throw(PermissionError(13, 'denied'))
+        try:
+            self.assertIsNone(self.ns['drop_view_spill'](self.dir))
+            out = self.ns['view_record_after'](view, self.after_stub([]), self.dir)
+        finally:
+            self.ns['drop_view_spill'].__globals__['os'] = os
+        self.assertEqual({k: out['spilled_lists'][k] for k in ('removed', 'removal_failed')}, {'removed': False, 'removal_failed': True})
+
+    def test_a_second_restore_after_teardown_says_so(self):
+        view = self.ns['spill_view_lists'](self.view, self.dir)
+        out = self.ns['view_record_after'](view, self.after_stub([]), self.dir)
+        with self.assertRaises(RuntimeError) as caught:
+            self.ns['restore_view_lists'](out)
+        self.assertIn('removed when the launch ended', str(caught.exception))
+
+
+class ReadersOfTheSpill(unittest.TestCase):
+    """Guard: the only reader of the file is restore_view_lists(); every other consumer reads the counts in the record."""
+
+    def setUp(self):
+        if not RUNNER.is_file():
+            self.skipTest(RUNNER_PY + ' is outside this buildkit-only copy')
+        self.text = RUNNER.read_text()
+
+    def test_one_reader_of_the_file(self):
+        self.assertEqual(self.text.count("Path(spilled['path']).read_bytes()"), 1)
+        self.assertEqual(self.text.count('VIEW_SPILL_FILE'), 4, 'the constant, its writer, its remover and the kept-file check')
+
+    def test_runner_end_always_drops_it(self):
+        end = self.text[self.text.index('def _runner_end(S):'):self.text.index('def main(config=DEFAULT_CONFIG):')]
+        self.assertIn('finish_view_spill(record, run)', end)
+        self.assertIn("spilled.get('kept_for_diagnosis')", self.text[self.text.index('def finish_view_spill'):self.text.index('def view_json_default')])
+        self.assertLess(end.index('view_record_after'), end.index('finish_view_spill(record, run)'))
+        self.assertLess(end.index('finish_view_spill(record, run)'), end.index('save()'))
+
+    def test_proofs_read_counts_not_the_file(self):
+        root = RUNNER.parents[2]
+        proofs = [root / 'canon/proofs/xctest.py'] + sorted((root / 'canon/valtools').glob('c437*/c437*proofs.sh'))
+        seen = 0
+        for p in proofs:
+            if not p.is_file():
+                continue
+            body = p.read_text()
+            if 'spilled_lists' not in body:
+                continue
+            seen += 1
+            self.assertNotIn('view-record-lists', body, p.name)
+            self.assertNotIn("spilled_lists.path", body.replace(' ', ''), p.name)
+            self.assertNotIn("['path']", body.split('spilled_lists')[1][:200], p.name)
+        self.assertGreaterEqual(seen, 1)
+
+    def test_the_xctest_proof_accepts_a_torn_down_record(self):
+        sys.path.insert(0, str(RUNNER.parents[2] / 'canon/proofs'))
+        try:
+            xctest = __import__('xctest')
+        except Exception as error:   # noqa: BLE001 - the proof needs the lab's tools on its path
+            self.skipTest('xctest proof is not importable here: %r' % (error,))
+        finally:
+            sys.path.pop(0)
+        view = {'resource_view_unchanged': True, 'base_layer_links': {'elided': 'list', 'count': 67755},
+                'spilled_lists': {'path': '/gone', 'sha256': 'x', 'keys': {'base_layer_links': 67755}, 'removed': True}}
+        xctest.check_view({'resource_view': view}, compact=True)
 
 
 if __name__ == '__main__':

@@ -17,10 +17,12 @@ App-data snapshots (STATE/appdata-snapshots/@MEMBER/NAME, `frostline snapshot sa
 (30) is listed as stale with its owner and size; it is a member's saved login, so `gc --yes` removes it only with --snapshots.
 A snapshot's half-built or half-removed hidden folder (.NAME.fork-new, .fork-old, .rm) older than an hour belongs to a save or
 removal that died: `gc --yes` removes those."""
+import fcntl
 import json
 import os
 import shutil
 import time
+from collections.abc import Callable, Mapping
 from pathlib import Path
 
 ALWAYS_PINNED = ('20261031T113315Z-9c74',)   # demoapp-launch/r/20261031T113315Z-9c74: no lab may delete it
@@ -28,6 +30,16 @@ PIN_FILES = ('PINNED', 'KEEP', '.pin')
 OLDER_THAN_H = 72.0
 MIN_AGE_H = 0.25   # a record changed in the last 15 minutes may still be written (a background build has no session)
 KEEP_NEWEST = 20
+
+SPILL_FILE = 'view-record-lists.json'   # runtime/demoapp-launch/run.py VIEW_SPILL_FILE: temporary, its reader is the runner's end of life
+SPILL_STALE_H = 26.0   # a runner is bounded to 24 h (up --minutes 1440): a record this old has no runner left
+AUTO_MAX_GB = 4.0
+AUTO_OLDER_THAN_H = 24.0
+AUTO_KEEP_NEWEST = 20
+AUTO_EVERY_S = 600.0
+WORK_MIN_ATTEMPTS = 3   # records tried per pass before the budget can stop it, removed or refused
+AUTO_MORE_EVERY_S = 60.0   # after a pass that stopped at its time budget with records left
+AUTO_STAMP = 'gc-auto.json'
 
 
 def pins(state_dir, env=None):
@@ -363,6 +375,266 @@ def remove(items, runs_dir, launch_r, pin_names, protected):
         except OSError as e:
             refused.append({'path': str(p), 'why': 'could not remove: %s' % (e.strerror or e)})
     return done, refused
+
+
+# ---------------------------------------------------------------------------------------------------- automatic retention
+
+SPILL_KEPT = 'view-record-lists.kept'   # run.py writes it beside a spill it keeps because resource_view.after() failed (VIEW_SPILL_KEPT)
+RESULT_TAIL = 64 << 10
+
+
+def _result_tail(record_dir: str | os.PathLike, size: int = RESULT_TAIL) -> bytes:
+    """the last SIZE bytes of the record's result.json, or nothing (run.py writes finished_utc last, so the end says whether the runner
+    finished, however large a --full-record file is); never follows a link"""
+    try:
+        fd = os.open(Path(record_dir) / 'result.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return b''
+    try:
+        with os.fdopen(fd, 'rb') as f:
+            end = os.fstat(f.fileno()).st_size
+            f.seek(max(0, end - size))
+            return f.read(size)
+    except OSError:
+        return b''
+
+
+def _kept_for_diagnosis(record_dir: str | os.PathLike) -> bool:
+    """run.py keeps the spill when resource_view.after() failed: it is the evidence of what the view held (a marker file beside it)"""
+    return os.path.lexists(Path(record_dir) / SPILL_KEPT)
+
+
+def drop_spill(record_dir: str | os.PathLike, roots: list | None = None, force: bool = False) -> int:
+    """remove the runner's temporary view-record-lists.json from one launch record. A link is unlinked, never followed. With ROOTS
+    (the launch folders) the record must be a direct, non-link child of one of them. A spill the runner kept because its verification
+    failed stays unless FORCE (the stale bound; its marker goes with it). -> bytes freed (0: nothing there, kept or refused)"""
+    rec = Path(record_dir)
+    try:
+        if roots is not None and (rec.is_symlink() or rec.parent.resolve() not in {Path(r).resolve() for r in roots}):
+            return 0
+        if not force and _kept_for_diagnosis(rec):
+            return 0
+        path = rec / SPILL_FILE
+        size = os.lstat(path).st_size
+        before = os.lstat(rec)
+        os.unlink(path)
+        try:   # taking a file out must not make the record look changed: its age is the runner's last write
+            os.utime(rec, ns=(before.st_atime_ns, before.st_mtime_ns))
+        except OSError:
+            pass
+        if force:
+            try:
+                os.unlink(rec / SPILL_KEPT)
+            except OSError:
+                pass
+        return size
+    except OSError:
+        return 0
+
+
+def _finished(record_dir: str | os.PathLike) -> bool:
+    """True when the record's result.json ends with finished_utc: its runner finished (the last key run.py adds)"""
+    return b'"finished_utc"' in _result_tail(record_dir)
+
+
+def _entry_change(p: Path) -> float:
+    """newest mtime of the files directly in a record (the folder's own time moves when gc itself removes one, so it is left out),
+    the folder's when it is empty"""
+    newest = None
+    try:
+        with os.scandir(p) as it:
+            for e in it:
+                try:
+                    t = e.stat(follow_symlinks=False).st_mtime
+                except OSError:
+                    continue
+                newest = t if newest is None else max(newest, t)
+    except OSError:
+        pass
+    return newest if newest is not None else p.stat().st_mtime
+
+
+def _running(p: Path, now: float) -> bool:
+    """a launch record whose runner may still be alive: no finished_utc at the end of its result.json and a change within
+    SPILL_STALE_H (a runner is bounded to 24 h). A session that lost track of its app run (a quiet device with no stderr) is
+    protected by this, not by age."""
+    try:
+        if (now - _entry_change(p)) / 3600.0 >= SPILL_STALE_H:
+            return False
+    except OSError:
+        return False
+    return not _finished(p)
+
+
+def trim_spills(launch_r: str | os.PathLike | list, pin_names: set, live: list, now: float | None = None,
+                t_end: float | None = None, clock: Callable[[], float] = time.time) -> list[dict]:
+    """the spill file of every launch record whose runner has ended: its result.json ends with finished_utc, or nothing changed in
+    the record for SPILL_STALE_H (a runner killed before its end of life). A spill the runner kept because its verification failed
+    waits for the stale bound. Never a live session's record, never a pinned one. Stops at T_END (the next pass goes on).
+    -> [{path, bytes, why}] (what was removed)"""
+    now = now or time.time()
+    live = _real(live)
+    out = []
+    launch_list = [launch_r] if isinstance(launch_r, (str, os.PathLike)) else list(launch_r)
+    for root in launch_list:
+        for p in _children(root):
+            if t_end is not None and out and clock() >= t_end:
+                return out
+            try:
+                if not (p / SPILL_FILE).exists() and not (p / SPILL_FILE).is_symlink():
+                    continue
+                if is_pinned(p, pin_names) or str(p) in live or str(p.resolve()) in live:
+                    continue
+                stale = (now - _entry_change(p)) / 3600.0 >= SPILL_STALE_H
+                why = 'finished' if _finished(p) and not _kept_for_diagnosis(p) else ('stale' if stale else None)
+            except OSError:
+                continue
+            if why is None:
+                continue
+            size = drop_spill(p, launch_list, force=True)
+            if size:
+                out.append({'path': str(p / SPILL_FILE), 'bytes': size, 'why': why})
+    return out
+
+
+def _cap_items(runs_dir: str | os.PathLike, launch_list: list, protected: set, pin_names: set, max_bytes: int, keep: int, now: float,
+               skip: set, budget_s: float, clock: Callable[[], float], status: dict | None = None) -> list[dict]:
+    """records beyond a size bound, oldest first: walk every record newest first adding up its bytes on disk; once the sum would pass
+    MAX_BYTES, every older record that is not pinned, in use, among the newest KEEP or under 15 minutes old is an item. Pinned and
+    in-use records count toward the sum and are never items. Stops measuring after BUDGET_S (the next pass goes on) and then sets
+    STATUS['incomplete'] (the bound was not checked)."""
+    rows = []
+    for kind, root in [('run', runs_dir)] + [('launch', r) for r in launch_list]:
+        for p in _children(root):
+            try:
+                rows.append((last_change(p), kind, p))
+            except OSError:
+                continue
+    rows.sort(key=lambda x: x[0], reverse=True)
+    total, spared, over, items, t_end = 0, 0, False, [], clock() + budget_s
+    for mt, kind, p in rows:
+        locked = is_pinned(p, pin_names) or str(p) in protected or str(p.resolve()) in protected
+        age_h = (now - mt) / 3600.0
+        if over:
+            if not locked and age_h >= MIN_AGE_H and str(p) not in skip:
+                items.append({'kind': kind, 'name': p.name, 'path': str(p), 'age_h': round(age_h, 1), 'bytes': None, 'by': 'size'})
+            continue
+        if clock() >= t_end:
+            if status is not None:
+                status['incomplete'] = True
+            break
+        size, _ = tree_bytes(p)
+        if total + size > max_bytes and not locked and spared >= keep:
+            over = True
+            if age_h >= MIN_AGE_H and str(p) not in skip:
+                items.append({'kind': kind, 'name': p.name, 'path': str(p), 'age_h': round(age_h, 1), 'bytes': size, 'by': 'size'})
+            continue
+        total += size
+        spared += 0 if locked else 1
+    return items
+
+
+def auto_settings(env: Mapping[str, str] | None = None) -> dict:
+    """the automatic bounds: FROSTLINE_RUNS_MAX_GB (4), FROSTLINE_RUNS_MAX_AGE_H (24); 0 turns one off; FROSTLINE_GC_AUTO=0 all of it"""
+    source: Mapping[str, str] = os.environ if env is None else env
+
+    def num(name: str, default: float) -> float:
+        try:
+            return max(0.0, float(source.get(name) or ''))
+        except ValueError:
+            return default
+
+    return {'off': source.get('FROSTLINE_GC_AUTO') == '0', 'max_bytes': int(num('FROSTLINE_RUNS_MAX_GB', AUTO_MAX_GB) * 1e9),
+            'older_than_h': num('FROSTLINE_RUNS_MAX_AGE_H', AUTO_OLDER_THAN_H), 'keep': AUTO_KEEP_NEWEST, 'every_s': AUTO_EVERY_S}
+
+
+def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: str | os.PathLike | list, protected: list, live: list,
+         pin_names: set, env: Mapping[str, str] | None = None, now: float | None = None, force: bool = False, budget_s: float = 20.0,
+         clock: Callable[[], float] = time.time) -> dict:
+    """one bounded retention pass over run and launch records: leftover view spills of ended runners, records past the age bound,
+    then the oldest records past the size bound. At most once in every_s (the stamp STATE/gc-auto.json), one pass at a time (a lock),
+    and never raises: a record it cannot remove is reported and left. BUDGET_S bounds measuring and deleting together: what it did not
+    get to waits for the next pass (a minute later). -> {ran, spills, removed, refused, freed_bytes, deferred_count, ...}"""
+    cfg = auto_settings(env)
+    if cfg['off']:
+        return {'ran': False, 'skipped': 'FROSTLINE_GC_AUTO=0'}
+    now = now or time.time()
+    state_dir = Path(state_dir)
+    try:
+        lock = os.open(state_dir / 'gc-auto.lock', os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    except OSError as e:
+        return {'ran': False, 'skipped': 'no lock: %s' % (e.strerror or e)}
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return {'ran': False, 'skipped': 'another pass is running'}
+        more = False
+        try:
+            stamp = json.loads((state_dir / AUTO_STAMP).read_text())
+            last, more = float(stamp.get('t') or 0), bool(stamp.get('more'))
+        except (OSError, ValueError, AttributeError, TypeError):
+            last = 0.0
+        wait = AUTO_MORE_EVERY_S if more else cfg['every_s']   # a pass that left work behind is followed by one soon
+        if not force and 0 <= now - last < wait:
+            return {'ran': False, 'skipped': f'ran {int(now - last)} s ago'}
+        more = False   # set again below only when this pass stops with work left
+        t_end = clock() + budget_s
+        launch_list = [launch_r] if isinstance(launch_r, (str, os.PathLike)) else list(launch_r)
+        out: dict = {'ran': True,
+                     'rule': {'older_than_h': cfg['older_than_h'], 'keep': cfg['keep'], 'max_gb': round(cfg['max_bytes'] / 1e9, 2)}}
+        try:
+            out['spills'] = trim_spills(launch_list, pin_names, live, now, t_end, clock)
+            # a launch record whose runner may still be alive is in use, whatever the sessions say
+            held = [str(p) for r in launch_list for p in _children(r) if _running(p, now)]
+            protected = [*protected, *held]
+            out['running_records'] = len(held)
+            done, refused, deferred = [], [], 0
+
+            def work(items: list[dict]) -> int:
+                """remove ITEMS oldest first until T_END (a few attempts per pass whatever the budget, so a slow disk still makes progress, and no
+                more than a few when every one is refused); -> how many wait"""
+                items.sort(key=lambda it: -it['age_h'])
+                for n, it in enumerate(items):
+                    if (done or out['spills'] or n >= WORK_MIN_ATTEMPTS) and clock() >= t_end:
+                        return len(items) - n
+                    if it.get('bytes') is None:
+                        it['bytes'] = tree_bytes(it['path'])[0]
+                    d, r = remove([it], runs_dir, launch_list, pin_names, protected)
+                    done.extend(d)
+                    refused.extend(r)
+                return 0
+
+            if cfg['older_than_h'] > 0:   # the age bound needs no measuring: it goes first
+                deferred += work(plan(runs_dir, launch_list, protected, pin_names, cfg['older_than_h'], cfg['keep'], now,
+                                      sizes=False)['remove'])
+            cap_status: dict = {}
+            if cfg['max_bytes'] > 0 and not deferred and clock() < t_end:
+                deferred += work(_cap_items(runs_dir, launch_list, _real(protected), pin_names, cfg['max_bytes'], cfg['keep'], now,
+                                            set(), max(0.0, t_end - clock()), clock, cap_status))
+            elif cfg['max_bytes'] > 0:
+                cap_status['incomplete'] = True   # no time left to look at the size bound
+            if cap_status.get('incomplete'):
+                out['cap_incomplete'] = True   # the size bound was not checked this pass (the age bound still holds)
+            if deferred:
+                out['deferred_count'] = deferred
+                more = bool(done or out['spills'])   # a pass that removed nothing (every removal refused) does not ask for another in a minute
+            out.update(removed=[{k: x[k] for k in ('kind', 'name', 'bytes', 'by') if k in x} for x in done][:50], removed_count=len(done),
+                       refused=refused[:10], refused_count=len(refused),
+                       freed_bytes=sum(x['bytes'] or 0 for x in done) + sum(x['bytes'] for x in out['spills']))
+        except Exception as e:   # noqa: BLE001 - retention never fails a launch or a session end
+            out['error'] = repr(e)[:300]
+        try:
+            tmp = state_dir / (AUTO_STAMP + '.tmp')
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, 'w') as f:
+                json.dump({'t': now, 'more': more, 'cap_incomplete': bool(out.get('cap_incomplete')), 'last': {k: v for k, v in out.items() if k != 'removed'}}, f)
+            os.replace(tmp, state_dir / AUTO_STAMP)
+        except OSError:
+            pass
+        return out
+    finally:
+        os.close(lock)
 
 
 # ---------------------------------------------------------------------------------------------------- host tools (row 15)

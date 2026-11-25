@@ -33,6 +33,9 @@ NOT_KEPT = {
     'FROSTLINE_OCR_HOME': 'a program path: the service user would run tesseract from it',
     'FROSTLINE_JOURNAL': 'a path the service user would write; the journal is written by the caller-side client',
     'FROSTLINE_MAX_DEVICES': 'machine policy (the administrator sets it for the service user)',
+    'FROSTLINE_RUNS_MAX_GB': 'machine policy (the administrator sets it for the service user; it bounds shared state)',
+    'FROSTLINE_RUNS_MAX_AGE_H': 'machine policy (the administrator sets it for the service user; it bounds shared state)',
+    'FROSTLINE_GC_AUTO': 'machine policy (the administrator sets it for the service user; it bounds shared state)',
     'FROSTLINE_SETUP_CACHE': 'install and setup only (the administrator runs them)',
     'FROSTLINE_NO_METAL_LIBS': 'read by install.sh only',
     'FROSTLINE_AXSW_CONTEXT_AT_POINT': 'an app-child variable: set FROSTLINE_CHILD_ENV_FROSTLINE_AXSW_CONTEXT_AT_POINT (kept)',
@@ -50,7 +53,7 @@ NOT_KEPT = {
 # Never kept, whatever the docs say: these choose what the service user runs, reads or writes, or who the caller is.
 NEVER = {'FROSTLINE_HOME', 'FROSTLINE_STATE', 'FROSTLINE_CACHE', 'FROSTLINE_FFMPEG', 'FROSTLINE_OCR_HOME', 'FROSTLINE_JOURNAL',
          'FROSTLINE_JOURNAL_VIA', 'FROSTLINE_GATED', 'FROSTLINE_SERVICE_USER', 'FROSTLINE_MAX_DEVICES',
-         'FROSTLINE_MIN_FREE_GB', 'FROSTLINE_CPUS', 'FROSTLINE_APP_CPUS', 'FROSTLINE_SYSTEM_LINK_ROOT'}
+         'FROSTLINE_MIN_FREE_GB', 'FROSTLINE_RUNS_MAX_GB', 'FROSTLINE_RUNS_MAX_AGE_H', 'FROSTLINE_GC_AUTO', 'FROSTLINE_CPUS', 'FROSTLINE_APP_CPUS', 'FROSTLINE_SYSTEM_LINK_ROOT'}
 
 
 def kept():
