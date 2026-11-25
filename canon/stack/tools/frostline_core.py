@@ -72,7 +72,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from functools import cache as _cache
 from functools import partial as _warm_partial
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from typing import Any, TYPE_CHECKING, Protocol
 import frostline_frame as FRAME   # noqa: E402
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
@@ -9134,6 +9134,39 @@ def wait_label_hints(nodes, label, contains):
     return {'near_matches': names, 'next': command}
 
 
+def closest_labels(label: str, labels: Sequence[str], limit: int = 3) -> list[str]:
+    """the on-screen labels nearest to one an expectation wanted: ones that contain it or that it contains first, then
+    close spellings. labels are the public, redacted screen labels of the failure evidence."""
+    from difflib import get_close_matches
+
+    wanted = fold_label(label)
+    folded = {}
+    for name in labels:
+        if name and (key := fold_label(name)) and key != wanted:
+            folded.setdefault(key, name)
+    overlap = [key for key in folded if wanted and (wanted in key or key in wanted)]
+    near = overlap + [key for key in get_close_matches(wanted, list(folded), n=limit, cutoff=0.6) if key not in overlap]
+    return [folded[key][:60] for key in near[:limit]]
+
+
+def expectation_message(step: str | None, wanted: Sequence[str], timeout: float, unmet: Sequence[str],
+                        visible: Sequence[str], labels: Sequence[str]) -> str:
+    """what an unmet expectation wanted, what the screen had nearest to each missing label, and the screen itself"""
+    shown = []
+    for item in unmet:
+        missing = next((v for v in visible if item == f'visible {v!r}'), None)
+        if missing is not None:
+            near = closest_labels(missing, labels)
+            item += f" (closest on screen: {', '.join(repr(n) for n in near)})" if near else ' (nothing close on screen)'
+        elif item.startswith('gone '):
+            item += ' (still on screen)'
+        shown.append(item)
+    more = f' (+{len(labels) - 8} more)' if len(labels) > 8 else ''
+    screen = ' | '.join(label[:60] for label in labels[:8]) + more if labels else 'no readable labels'
+    return (f"step {step!r}: expected {' and '.join(wanted)} within {timeout:g} s of app time; "
+            f"not met: {', '.join(shown)}. Screen shows: {screen}")
+
+
 def cmd_wait_for(a):
     from frostline_commands import conditions
 
@@ -11824,8 +11857,8 @@ class Expect:
         if indicators := forward_failure_indicators(self.s.get('id')):
             ev['forward_down'] = indicators
             unmet.extend(indicators)
-        raise Fail('expectation', 'step %r: expected %s within %g s of app time; not met: %s' % (
-            self.step, ' and '.join(self.wanted()), self.timeout, ', '.join(unmet)),
+        raise Fail('expectation', expectation_message(self.step, self.wanted(), self.timeout, unmet, self.visible,
+                                                      screen['labels']),
             step=self.step, expected=self.wanted(), unmet=unmet, first_unmet=unmet[0][:120], screen=screen,
             waited_app_ms=round(self.timeout * 1000),
             waited_wall_ms=round((time.time() - t0) * 1000), time_scale=self.n, **ev)

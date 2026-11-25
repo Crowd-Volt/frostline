@@ -20,9 +20,8 @@
       "mcp",
       "help"
     ],
-    "skill": false,
-    "cli_only": "Runtime or local installation entry point.",
-    "not_in_skill": "Reference surface outside the agent quickstart."
+    "skill": true,
+    "cli_only": "Runtime or local installation entry point."
   },
   "grammar": null,
   "inherits": "mcp"

@@ -32,8 +32,7 @@
       "record",
       "free"
     ],
-    "skill": false,
-    "not_in_skill": "See the CLI help for this command.",
+    "skill": true,
     "cli_only": "Use code mode for typed device operations."
   },
   "grammar": {

@@ -143,3 +143,59 @@ func TestExtensionCallerRejectsRootElevatedAndRestrictedOrigins(t *testing.T) {
 		t.Fatal("extension caller privilege or origin was misclassified")
 	}
 }
+
+func TestAMemberExtensionGetsTheMemberContract(t *testing.T) {
+	if extensionSearchPath(true, "/home/m/bin:/usr/bin") != "" || extensionSearchPath(false, "/home/m/bin") != "/home/m/bin" {
+		t.Fatal("a member must get shipped extensions only")
+	}
+	env := memberEnvironment([]string{"HOME=/home/m", "PATH=/home/m/bin", "LD_PRELOAD=/x.so", "PYTHONPATH=/x", "ENV=/x",
+		"BASH_ENV=/x", "FROSTLINE_BIN=/home/m/frostline", "FROSTLINE_DEVICE=d2", "LANG=C.UTF-8"})
+	want := []string{"HOME=/home/m", "FROSTLINE_DEVICE=d2", "LANG=C.UTF-8", "PATH=/usr/bin:/bin", "FROSTLINE_BIN=" + memberWrapper}
+	if !slices.Equal(env, want) {
+		t.Fatalf("member environment %q, want %q", env, want)
+	}
+}
+
+// Root's #1624 review: a kit extension runs only with a public manifest (ruling 37); one whose manifest is missing or says
+// public:false is refused by both the dispatcher (resolveExtension) and the gated-origin check (shippedExtension).
+func TestKitExtensionNeedsAPublicManifest(t *testing.T) {
+	trusted := trustedExtensionComponent
+	trustedExtensionComponent = func(int) bool { return true } // the temporary kit stands in for a root-owned /opt
+	t.Cleanup(func() { trustedExtensionComponent = trusted })
+	for _, test := range []struct {
+		name     string
+		manifest string
+		want     bool
+	}{
+		{"missing", "", false},
+		{"private", `{"public":false}`, false},
+		{"public", `{"public":true}`, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			kit := t.TempDir()
+			shipped := filepath.Join(kit, "libexec", "frostline")
+			if err := os.MkdirAll(shipped, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(shipped, "frostline-demo"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil { //nolint:gosec // an executable fixture needs its execute bit
+				t.Fatal(err)
+			}
+			if test.manifest != "" {
+				if err := os.WriteFile(filepath.Join(shipped, "demo.ext.json"), []byte(test.manifest), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := shippedExtension(kit, "demo"); got != test.want {
+				t.Fatalf("shippedExtension = %v, want %v", got, test.want)
+			}
+			path, file := resolveExtension(kit, "frostline-demo", "")
+			if file != nil {
+				_ = file.Close()
+			}
+			if (file != nil) != test.want || (test.want && path != filepath.Join(shipped, "frostline-demo")) {
+				t.Fatalf("resolveExtension = %q, %v; want found %v", path, file != nil, test.want)
+			}
+		})
+	}
+}
+

@@ -1,7 +1,9 @@
 package main
 
-import "frostline/api/wire"
-
-func runExtension(_ string, _ []string, _ wire.DeviceID, _ bool) (int, bool) {
+func runExtension(_ *extensionCall) (int, bool) {
 	return 0, false
+}
+
+func shippedExtension(_, _ string) bool {
+	return false
 }

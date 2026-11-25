@@ -43,8 +43,12 @@ type frontend struct {
 	executable string
 	exec       func(string, []string, []string) int
 	legacy     func(string, []string) int
-	client     local.Client
-	tty        wire.TTY
+	// extension runs a public extension (empty: runExtension) and shipped says whether the kit ships one (empty:
+	// shippedExtension); tests replace them.
+	extension func(*extensionCall) (int, bool)
+	shipped   func(kit, name string) bool
+	client    local.Client
+	tty       wire.TTY
 }
 
 func main() {
@@ -138,15 +142,22 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	if !dispatchOnly {
 		name, extensionArgs, extensionDevice, extensionJSON := extensionCommand(raw)
+		if len(extensionArgs) > 0 && name != "" && !builtIn(&catalog, name) && !reservedExtension(name) && restrictedOrigin(app.lookupEnv) && app.shipsExtension(kit, name) {
+			// A gated origin (MCP, a member gate) never runs an extension; say so instead of "no verb".
+			return writeCommandError(app.stdout, app.stderr, name, jsonMode, render.ClientPermission, "frostline "+name+" is an extension and runs from a direct shell as your Unix account", "frostline help", 2)
+		}
 		if len(extensionArgs) > 0 && name != "" && !builtIn(&catalog, name) && !reservedExtension(name) && !restrictedOrigin(app.lookupEnv) {
-			if app.isTeam() {
-				return app.legacy(kit, raw)
-			}
 			if extensionDevice == "" {
 				extensionDevice = wire.DeviceID(app.getenv("FROSTLINE_DEVICE"))
 			}
-			if code, handled := runExtension(kit, extensionArgs, extensionDevice, opts.JSON || extensionJSON); handled {
+			// The front runs public extensions for every allowed caller. A team member gets only the kit's shipped ones,
+			// under the member contract (frostline_ext.exec_extension restricted): fixed PATH and the installed wrapper.
+			call := extensionCall{kit: kit, argv: extensionArgs, device: extensionDevice, json: opts.JSON || extensionJSON, member: app.isTeam()}
+			if code, handled := app.runExtension(&call); handled {
 				return code
+			}
+			if call.member {
+				return app.legacy(kit, raw)
 			}
 		}
 	}

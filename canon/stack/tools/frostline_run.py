@@ -39,7 +39,7 @@ MAX_SCRIPT_BYTES = 64 * 1024
 MAX_REQ_BYTES = 64 * 1024
 MAX_REPLY_BYTES = 4 * 1024 * 1024
 MAX_CALLS = 2000
-DEFAULT_TIMEOUT_S = 60.0
+DEFAULT_TIMEOUT_S = 300.0
 MAX_TIMEOUT_S = 600.0
 DEFAULT_OUT_TOKENS = 3000
 MAX_OUT_TOKENS = 20000
@@ -84,6 +84,16 @@ NO_IMAGE_CHANNEL = 'no-image-channel'   # image_reason when the caller cannot re
 # Agent check files (verbs.json code_mode.check_files): read where the caller runs, by `frostline run FILE` (the Go MCP
 # server has its own reader, canon/go/api/mcp/tools.go agentFile, with the same contract).
 CHECK_FILES = json.loads(Path(__file__).with_name('verbs.json').read_text())['code_mode']['check_files']
+
+
+def timeout_advice(timeout: object) -> str:
+    """the timeout a run had and how to raise it, for every message about a run that ran out of time"""
+    try:
+        seconds = float(str(timeout))
+    except (TypeError, ValueError):
+        seconds = DEFAULT_TIMEOUT_S
+    return (f'{seconds:g} s timeout (raise it with --timeout N for frostline run, or timeout for MCP execute; '
+            f'default {DEFAULT_TIMEOUT_S:g} s, up to {MAX_TIMEOUT_S:g} s)')
 
 
 class AgentFileError(Exception):
@@ -552,7 +562,7 @@ class Broker:
     """Typed allowlist broker running in the calling member's process. Every inner call executes through EXEC_CLI
     (which runs the installed frostline client as the member) and records a trace entry and a journal row."""
 
-    def __init__(self, exec_cli, *, run_id, device=None, max_calls=MAX_CALLS, journal=True, cleanup_cli=None, deadline=None, capture_images=False, token_policy=None, session_cli=None):
+    def __init__(self, exec_cli, *, run_id, device=None, max_calls=MAX_CALLS, journal=True, cleanup_cli=None, deadline=None, capture_images=False, token_policy=None, session_cli=None, timeout=None):
         self.exec_cli = exec_cli
         self.session_cli = session_cli or exec_cli
         self.cleanup_cli = cleanup_cli or exec_cli   # the teardown has its own time budget, past the run's deadline
@@ -566,6 +576,7 @@ class Broker:
         self._app_ms = 0.0     # app time since the run started (see handle)
         self._stamped = self.started
         self.deadline = deadline   # time.monotonic() of the end of the run: no inner call starts after it
+        self.timeout = DEFAULT_TIMEOUT_S if timeout is None else timeout   # the run's --timeout, for the message at the deadline
         self.calls = 0   # every envelope the guest sent, valid or not, and every diagnostic lookup a failure triggered
         self.trace = []
         self.limit_hit = False
@@ -1402,6 +1413,23 @@ class Broker:
             raise ValueError('operation has no broker route')
         return self._generic_call({'name': route, 'args': options}, seq, started)
 
+    def _pause(self, path: str, args: dict[str, Any], seq: int, started: float) -> dict[str, Any]:
+        """d.wait({ms}) (and the predicate form's polls): a pause of ms app milliseconds, ms times the device's time scale of host
+        time. A pause that would end after the run's deadline is refused at once, without waiting: the script can catch it."""
+        ms = _num(args['ms'], 'ms', 0, MAX_TIMEOUT_S * 1000)
+        scale = max(1, self.time_scale)
+        host_s = ms / 1000.0 * scale
+        if self.deadline is not None and time.monotonic() + host_s > self.deadline:
+            left = max(0.0, (self.deadline - time.monotonic()) * 1000.0 / scale)
+            return self._reject(path, seq, started, f'd.wait({{ms: {ms:g}}}) would end after the run\'s {timeout_advice(self.timeout)}; '
+                                f'about {left:.0f} app ms remain', error='timeout', terminal=False)
+        time.sleep(host_s)
+        entry = {'verb': path, 'target': f'{ms:g}ms', 'ms': round((time.monotonic() - started) * 1000.0, 1), 'settled': None, 'ok': True}
+        self.trace.append(entry)
+        if self.journal:
+            append_journal(dict(entry, ts=time.time(), kind='run_call', run_id=self.run_id, seq=seq, device=self.device))
+        return {'ok': True, 'waited_ms': ms}
+
     def _typed_direct(self, spec: dict[str, Any], args: dict[str, Any]) -> tuple[str, dict[str, Any], int, dict[str, Any]] | None:
         """Adapt typed arguments to the existing bounded device handlers."""
         if 'direct' in spec:
@@ -1485,6 +1513,14 @@ class Broker:
         else:
             record['next'] = cleaned
 
+    def _budget(self) -> dict[str, Any]:
+        """what is left of the run, for a guest that paces itself (d.wait with a predicate): calls, and app ms to the deadline"""
+        with self._lock:
+            left: dict[str, Any] = {'calls_left': max(0, self.max_calls - self.calls)}
+        if self.deadline is not None:
+            left['run_left_ms'] = round(max(0.0, self.deadline - time.monotonic()) * 1000.0 / max(1, self.time_scale), 1)
+        return left
+
     def _pace_clock(self) -> None:
         """each reading takes the next slot, CLOCK_MIN_INTERVAL_S after the last one, and waits for it outside the lock: a guest that
         spins on Date.now() is slowed to the pace instead of keeping the broker (and its host CPU) busy. A run has one guest, so
@@ -1513,8 +1549,9 @@ class Broker:
         if isinstance(req, dict) and req.get('op') == 'clock':
             # a reading of the run's clock: not a call (not charged, not stopped by a failed run), but paced. handle() stamps it
             self._pace_clock()
-            return {'ok': True} if req.keys() == {'op', 'args'} and req['args'] == {} else {
-                'ok': False, 'error': 'usage', 'message': 'clock takes no arguments'}
+            if req.keys() != {'op', 'args'} or req['args'] != {}:
+                return {'ok': False, 'error': 'usage', 'message': 'clock takes no arguments'}
+            return {'ok': True, **self._budget()}
         with self._lock:
             if self.closed:
                 return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
@@ -1542,10 +1579,11 @@ class Broker:
                 raise MalformedCall('expected an operation and typed arguments')
             args = req.get('args') if 'args' in req else {}
             if self.deadline is not None and t0 >= self.deadline:
+                late = f'the run reached its {timeout_advice(self.timeout)} before this call'
                 with self._lock:
                     self._record(seq, {'call': {'verb': str(op)[:40], 'target': '', 'ms': 0, 'settled': None, 'ok': False},
-                                       'error': 'timeout', 'message': 'the run deadline passed before this call'}, True)
-                return {'ok': False, 'error': 'timeout', 'message': 'the run deadline passed before this call'}
+                                       'error': 'timeout', 'message': late}, True)
+                return {'ok': False, 'error': 'timeout', 'message': late}
             if op == 'screenshot':
                 if not isinstance(args, dict) or args.keys() - {'path', 'native', 'scale'}:
                     raise ValueError('screenshot needs an output path and optional native or scale options')
@@ -1569,6 +1607,8 @@ class Broker:
                 if (bad := CODE.mismatch(args, spec['args'])) is not None:
                     key = VERBS.shown_key(bad) if bad else 'options'
                     raise TypedArgsError(typed_path, f'refused {key}', [key])
+                if typed_path == 'wait' and 'ms' in args and 'still' not in args:
+                    return self._pause(typed_path, args, seq, t0)   # d.wait({ms}): the broker's own pause, no device call
                 direct = self._typed_direct(spec, args) if ('direct' in spec or 'custom' in spec) else None
                 if direct is None:
                     return self._typed_call(typed_path, spec, args, seq, t0)
@@ -2005,7 +2045,7 @@ function failureText(reply) {
     let text = typeof reply.message === "string" && reply.message ? reply.message : String(reply.error || "call failed");
     if (typeof reply.first_unmet === "string" && !text.includes(reply.first_unmet)) text += ". Unmet: " + reply.first_unmet;
     const labels = plainObject(reply.screen) && Array.isArray(reply.screen.labels) ? reply.screen.labels : null;
-    if (labels && labels.length) text += ". Screen shows: " + labels.slice(0, 8).map(String).join(" | ");
+    if (labels && labels.length && !text.includes("Screen shows: ")) text += ". Screen shows: " + labels.slice(0, 8).map(String).join(" | ");
     if (typeof reply.next === "string" && reply.next) text += ". Next: " + reply.next;
     return text.slice(0, 1500);
 }
@@ -2076,11 +2116,89 @@ function watch(...given) {
     return settled(Number.isInteger(requested) && requested > 12 ? {...result, frames_requested: requested} : result);
 }
 
+// d.wait(() => cond, {timeout, every}) waits for a condition the script computes: it calls the synchronous predicate and, while the
+// value is falsy, pauses `every` app seconds (d.wait({ms}), a broker pause) and asks again, for at most `timeout` app seconds. The reply's
+// value is the first truthy result; the error at the timeout carries the value it gave up on as `last`.
+function waitFor(predicate, second) {
+    if (predicate.constructor && predicate.constructor.name === "AsyncFunction") {
+        throw usage("wait", "runs its predicate synchronously: pass a plain function, not an async one");
+    }
+    const {timeout = 15, every = 0.5, ...rest} = options("wait", second);
+    const extra = Object.keys(rest);
+    if (extra.length) throw usage("wait", "refused " + extra[0] + " with a predicate");
+    if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout < 0 || timeout > 600) {
+        throw usage("wait", "takes timeout from 0 to 600 app seconds with a predicate");
+    }
+    if (typeof every !== "number" || !Number.isFinite(every) || every < 0.25 || every > 60) {
+        throw usage("wait", "takes every from 0.25 to 60 app seconds with a predicate");
+    }
+    // Every poll costs at least one call (the pause), so a wait that could spend half of what the run has left is refused here,
+    // where the script can still fix it, instead of ending the run at the call limit.
+    const polls_max = Math.floor(timeout / every) + 1;
+    const budget = rpc("clock", {});
+    if (plainObject(budget) && Number.isFinite(budget.calls_left) && polls_max > budget.calls_left / 2) {
+        throw usage("wait", "could poll " + polls_max + " times (timeout " + timeout + " s / every " + every + " s), more than half of the " +
+            budget.calls_left + " calls left in this run; raise every or lower timeout");
+    }
+    const started = Date.now();
+    let polls = 0;
+    let last;
+    let cut = false;
+    const ask = () => {
+        polls++;
+        last = predicate();
+        if (last instanceof Promise) {
+            last.catch(() => {});
+            throw usage("wait", "runs its predicate synchronously: it returned a Promise");
+        }
+        return last;
+    };
+    const met = () => settled({ok: true, value: last, polls, waited_ms: Date.now() - started, run_elapsed_ms: Math.round(clock.elapsed)});
+    while (true) {
+        if (ask()) return met();
+        const remaining = timeout * 1000 - (Date.now() - started);
+        if (remaining <= 0) break;
+        // Near the run deadline the pause is cut to the time left; when there is none, the predicate gets one last look.
+        const left = rpc("clock", {});
+        let pause = Math.min(every * 1000, remaining);
+        if (plainObject(left) && Number.isFinite(left.run_left_ms)) pause = Math.min(pause, left.run_left_ms - 100);
+        if (pause < 1) {
+            cut = true;
+            break;
+        }
+        try {
+            invoke("wait", {ms: pause});
+        } catch (error) {
+            if (!(error instanceof FrostlineError) || error.code !== "timeout") throw error;
+            cut = true;
+            break;
+        }
+    }
+    if (cut && ask()) return met();
+    let shown;
+    try { shown = JSON.stringify(last); } catch (_) { shown = undefined; }
+    const text = String(shown === undefined ? last : shown).slice(0, 200);
+    const error = new FrostlineError("wait", {ok: false, error: "timeout",
+        message: "d.wait gave up after " + (cut ? Math.round(Date.now() - started) / 1000 : timeout) + " app s and " + polls + " poll(s)" +
+            (cut ? ", cut short by the run deadline" : "") + "; the predicate last returned " + text});
+    error.last = last;
+    throw error;
+}
+
+function wait(...given) {
+    if (typeof given[0] === "function") {
+        if (given.length > 2) throw usage("wait", "takes a predicate and optional options");
+        return waitFor(given[0], given[1]);
+    }
+    return invoke("wait", shaped("wait", given));
+}
+
 const INSTEAD = Object.freeze({
     tapLabel: "tap", tap_label: "tap", "tap-label": "tap", tapText: "tap", doubleTap: "tap",
     double_tap: "tap", "double-tap": "tap", hold: "tap", tapOn: "tap", click: "tap",
     typeText: "type", fill: "type", input: "type", enterText: "type", press: "key", pressKey: "key",
-    waitFor: "wait", wait_for: "wait", waitStable: "wait", wait_stable: "wait", sleep: "wait",
+    waitFor: "wait", wait_for: "wait", waitStable: "wait", wait_stable: "wait", sleep: "wait", pause: "wait",
+    delay: "wait", until: "wait", waitUntil: "wait", wait_until: "wait", poll: "wait",
     screenshot: "look", screen: "look", labels: "look", tree: "look", rows: "look", find: "look",
     inspect: "status", devices: "device.list", rotate: "device.rotate", appearance: "device.appearance",
     openUrl: "device.openUrl", open_url: "device.openUrl", net_probe: "net.probe", artifacts: "test.artifacts",
@@ -2127,7 +2245,7 @@ const d = (() => {
     const groups = Object.fromEntries(NAMESPACES.map(namespace => [namespace, {}]));
     for (const path of Object.keys(DECLARATIONS)) {
         const [first, second] = path.split(".");
-        const method = path === "watch" ? watch : (...given) => invoke(path, shaped(path, given));
+        const method = path === "watch" ? watch : path === "wait" ? wait : (...given) => invoke(path, shaped(path, given));
         if (second) groups[first][second] = method;
         else core[first] = method;
     }
@@ -2146,8 +2264,17 @@ const artifactAccess = Object.freeze({
     list: (options = {}) => settled(checked("artifacts.list", rpc("artifacts", {...options, action: "list"}))),
     read: (id, options = {}) => settled(checked("artifacts.read", rpc("artifacts", {...options, id, action: "read"}))),
 });
-for (const timer of ["setTimeout", "setInterval"])
-    globalThis[timer] = () => { throw new TypeError(timer + " is unavailable. Wait with d.wait."); };
+// There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. setTimeout and setInterval
+// throw with the d.wait call to write instead (an awaited `new Promise(r => setTimeout(r, ms))` rejects with the same message).
+const pauseCode = ms => "d.wait({ms: " + (typeof ms === "number" && Number.isFinite(ms) && ms >= 0 ? ms : "N") + "})";
+Object.defineProperty(globalThis, "setTimeout", {writable: true, configurable: true, value: (_, ms) => {
+    throw new TypeError("setTimeout is unavailable in Frostline scripts. Use " + pauseCode(ms) +
+        " to pause, or d.wait(() => cond) to wait for a condition.");
+}});
+Object.defineProperty(globalThis, "setInterval", {writable: true, configurable: true, value: (_, ms) => {
+    throw new TypeError("setInterval is unavailable in Frostline scripts. Loop instead: for (let i = 0; i < n; i++) { " + pauseCode(ms) +
+        "; ... }, or use d.wait(() => cond) to wait for a condition.");
+}});
 ''' % (json.dumps(declarations), json.dumps(list(CODE.surface()['namespaces'])),
          int(started_ms if started_ms is not None else time.time() * 1000))
     reducers = Path(__file__).with_name('fl.js').read_text(encoding='utf-8')
@@ -2622,13 +2749,13 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                            next='run from a login with an active systemd user manager and delegated cgroup controllers')
         broker = Broker(exec_cli, run_id=run_id, device=device, max_calls=max_calls, journal=journal,
                         cleanup_cli=cleanup_cli, deadline=deadline, capture_images=capture_images, token_policy=token_policy,
-                        session_cli=session_cli)
+                        session_cli=session_cli, timeout=timeout)
         parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             remaining_ms = int((deadline - time.monotonic()) * 1000)
             if remaining_ms < 1:
                 parent_sock.close()
-                return failure('timeout', 'script exceeded wall timeout during startup')
+                return failure('timeout', f'the run used up its {timeout_advice(timeout)} during startup')
             with _verified_goru(goru_bin) as fd:
                 command = worker_argv(run_id, fd, remaining_ms, cpu_s, out_cap)
                 pass_fds = (fd,)
@@ -2731,7 +2858,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
               and not broker.limit_hit and broker.first_failure is None)
         err_kind, err_msg = None, None
         if timed_out:
-            err_kind, err_msg = 'timeout', 'script exceeded wall timeout (%g s)' % timeout
+            err_kind, err_msg = 'timeout', f'script ran past its {timeout_advice(timeout)}'
         elif broker.limit_hit:
             err_kind, err_msg = 'call-limit', 'exceeded %d inner calls in one run' % max_calls
         elif not ok:

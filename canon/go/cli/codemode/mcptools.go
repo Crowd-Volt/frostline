@@ -9,6 +9,10 @@ const (
 	MaxScriptBytes    = 64 * 1024
 )
 
+// timeoutDescription is the execute timeout's schema text: the default a run gets (frostline_run.py DEFAULT_TIMEOUT_S,
+// checked by test_codemode_friction.py) and the ceiling.
+const timeoutDescription = "Host seconds the script may run (default 300, up to 600)."
+
 // MCP tool names.
 const (
 	ToolExecute = "execute"
@@ -51,7 +55,7 @@ func (s *Surface) mcpTools() []*value {
 			"check CI runs. The app under test is already running in a saved check.")))),
 		field("lang", obj(field("type", str("string")), field("enum", strs([]string{"js", "ts"})), field("default", str("js")))),
 		field("device", obj(field("type", str("string")), field("description", str("A device you own. Defaults to this session’s device.")))),
-		field("timeout", obj(field("type", str("number")), field("minimum", num("0.5")), field("maximum", num("600.0")))),
+		field("timeout", obj(field("type", str("number")), field("description", str(timeoutDescription)), field("minimum", num("0.5")), field("maximum", num("600.0")))),
 		field("wait", obj(field("type", str("number")), field("minimum", num("0")), field("maximum", num("600.0")))),
 		field("out_tokens", obj(field("type", str("integer")), field("minimum", num("256")), field("maximum", num("20000")))),
 	)

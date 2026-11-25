@@ -323,8 +323,10 @@ class GuestPrelude(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertIn("Accepted: " + (RUN.call_declaration("tap") or ""), out)
         self.assertEqual(frames, [])
-        code, out, _ = self.run_guest("setTimeout(() => 1, 100)")
-        self.assertIn("Wait with d.wait.", out)
+        code, out, _ = self.run_guest("setInterval(() => 1, 100)")
+        self.assertIn(
+            "Loop instead: for (let i = 0; i < n; i++) { d.wait({ms: 100}); ... }", out
+        )
 
     def test_watch_takes_a_synchronous_callback(self) -> None:
         code, out, frames = self.run_guest(

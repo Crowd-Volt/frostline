@@ -135,7 +135,7 @@ function failureText(reply) {
     let text = typeof reply.message === "string" && reply.message ? reply.message : String(reply.error || "call failed");
     if (typeof reply.first_unmet === "string" && !text.includes(reply.first_unmet)) text += ". Unmet: " + reply.first_unmet;
     const labels = plainObject(reply.screen) && Array.isArray(reply.screen.labels) ? reply.screen.labels : null;
-    if (labels && labels.length) text += ". Screen shows: " + labels.slice(0, 8).map(String).join(" | ");
+    if (labels && labels.length && !text.includes("Screen shows: ")) text += ". Screen shows: " + labels.slice(0, 8).map(String).join(" | ");
     if (typeof reply.next === "string" && reply.next) text += ". Next: " + reply.next;
     return text.slice(0, 1500);
 }
@@ -206,11 +206,89 @@ function watch(...given) {
     return settled(Number.isInteger(requested) && requested > 12 ? {...result, frames_requested: requested} : result);
 }
 
+// d.wait(() => cond, {timeout, every}) waits for a condition the script computes: it calls the synchronous predicate and, while the
+// value is falsy, pauses `every` app seconds (d.wait({ms}), a broker pause) and asks again, for at most `timeout` app seconds. The reply's
+// value is the first truthy result; the error at the timeout carries the value it gave up on as `last`.
+function waitFor(predicate, second) {
+    if (predicate.constructor && predicate.constructor.name === "AsyncFunction") {
+        throw usage("wait", "runs its predicate synchronously: pass a plain function, not an async one");
+    }
+    const {timeout = 15, every = 0.5, ...rest} = options("wait", second);
+    const extra = Object.keys(rest);
+    if (extra.length) throw usage("wait", "refused " + extra[0] + " with a predicate");
+    if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout < 0 || timeout > 600) {
+        throw usage("wait", "takes timeout from 0 to 600 app seconds with a predicate");
+    }
+    if (typeof every !== "number" || !Number.isFinite(every) || every < 0.25 || every > 60) {
+        throw usage("wait", "takes every from 0.25 to 60 app seconds with a predicate");
+    }
+    // Every poll costs at least one call (the pause), so a wait that could spend half of what the run has left is refused here,
+    // where the script can still fix it, instead of ending the run at the call limit.
+    const polls_max = Math.floor(timeout / every) + 1;
+    const budget = rpc("clock", {});
+    if (plainObject(budget) && Number.isFinite(budget.calls_left) && polls_max > budget.calls_left / 2) {
+        throw usage("wait", "could poll " + polls_max + " times (timeout " + timeout + " s / every " + every + " s), more than half of the " +
+            budget.calls_left + " calls left in this run; raise every or lower timeout");
+    }
+    const started = Date.now();
+    let polls = 0;
+    let last;
+    let cut = false;
+    const ask = () => {
+        polls++;
+        last = predicate();
+        if (last instanceof Promise) {
+            last.catch(() => {});
+            throw usage("wait", "runs its predicate synchronously: it returned a Promise");
+        }
+        return last;
+    };
+    const met = () => settled({ok: true, value: last, polls, waited_ms: Date.now() - started, run_elapsed_ms: Math.round(clock.elapsed)});
+    while (true) {
+        if (ask()) return met();
+        const remaining = timeout * 1000 - (Date.now() - started);
+        if (remaining <= 0) break;
+        // Near the run deadline the pause is cut to the time left; when there is none, the predicate gets one last look.
+        const left = rpc("clock", {});
+        let pause = Math.min(every * 1000, remaining);
+        if (plainObject(left) && Number.isFinite(left.run_left_ms)) pause = Math.min(pause, left.run_left_ms - 100);
+        if (pause < 1) {
+            cut = true;
+            break;
+        }
+        try {
+            invoke("wait", {ms: pause});
+        } catch (error) {
+            if (!(error instanceof FrostlineError) || error.code !== "timeout") throw error;
+            cut = true;
+            break;
+        }
+    }
+    if (cut && ask()) return met();
+    let shown;
+    try { shown = JSON.stringify(last); } catch (_) { shown = undefined; }
+    const text = String(shown === undefined ? last : shown).slice(0, 200);
+    const error = new FrostlineError("wait", {ok: false, error: "timeout",
+        message: "d.wait gave up after " + (cut ? Math.round(Date.now() - started) / 1000 : timeout) + " app s and " + polls + " poll(s)" +
+            (cut ? ", cut short by the run deadline" : "") + "; the predicate last returned " + text});
+    error.last = last;
+    throw error;
+}
+
+function wait(...given) {
+    if (typeof given[0] === "function") {
+        if (given.length > 2) throw usage("wait", "takes a predicate and optional options");
+        return waitFor(given[0], given[1]);
+    }
+    return invoke("wait", shaped("wait", given));
+}
+
 const INSTEAD = Object.freeze({
     tapLabel: "tap", tap_label: "tap", "tap-label": "tap", tapText: "tap", doubleTap: "tap",
     double_tap: "tap", "double-tap": "tap", hold: "tap", tapOn: "tap", click: "tap",
     typeText: "type", fill: "type", input: "type", enterText: "type", press: "key", pressKey: "key",
-    waitFor: "wait", wait_for: "wait", waitStable: "wait", wait_stable: "wait", sleep: "wait",
+    waitFor: "wait", wait_for: "wait", waitStable: "wait", wait_stable: "wait", sleep: "wait", pause: "wait",
+    delay: "wait", until: "wait", waitUntil: "wait", wait_until: "wait", poll: "wait",
     screenshot: "look", screen: "look", labels: "look", tree: "look", rows: "look", find: "look",
     inspect: "status", devices: "device.list", rotate: "device.rotate", appearance: "device.appearance",
     openUrl: "device.openUrl", open_url: "device.openUrl", net_probe: "net.probe", artifacts: "test.artifacts",
@@ -257,7 +335,7 @@ const d = (() => {
     const groups = Object.fromEntries(NAMESPACES.map(namespace => [namespace, {}]));
     for (const path of Object.keys(DECLARATIONS)) {
         const [first, second] = path.split(".");
-        const method = path === "watch" ? watch : (...given) => invoke(path, shaped(path, given));
+        const method = path === "watch" ? watch : path === "wait" ? wait : (...given) => invoke(path, shaped(path, given));
         if (second) groups[first][second] = method;
         else core[first] = method;
     }
@@ -276,8 +354,17 @@ const artifactAccess = Object.freeze({
     list: (options = {}) => settled(checked("artifacts.list", rpc("artifacts", {...options, action: "list"}))),
     read: (id, options = {}) => settled(checked("artifacts.read", rpc("artifacts", {...options, id, action: "read"}))),
 });
-for (const timer of ["setTimeout", "setInterval"])
-    globalThis[timer] = () => { throw new TypeError(timer + " is unavailable. Wait with d.wait."); };
+// There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. setTimeout and setInterval
+// throw with the d.wait call to write instead (an awaited `new Promise(r => setTimeout(r, ms))` rejects with the same message).
+const pauseCode = ms => "d.wait({ms: " + (typeof ms === "number" && Number.isFinite(ms) && ms >= 0 ? ms : "N") + "})";
+Object.defineProperty(globalThis, "setTimeout", {writable: true, configurable: true, value: (_, ms) => {
+    throw new TypeError("setTimeout is unavailable in Frostline scripts. Use " + pauseCode(ms) +
+        " to pause, or d.wait(() => cond) to wait for a condition.");
+}});
+Object.defineProperty(globalThis, "setInterval", {writable: true, configurable: true, value: (_, ms) => {
+    throw new TypeError("setInterval is unavailable in Frostline scripts. Loop instead: for (let i = 0; i < n; i++) { " + pauseCode(ms) +
+        "; ... }, or use d.wait(() => cond) to wait for a condition.");
+}});
 
 Object.defineProperty(globalThis, "fl", {
     configurable: true,

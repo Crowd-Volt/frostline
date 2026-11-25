@@ -254,7 +254,7 @@ func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"forward", "ls"}, {"forward", "address"}, {"forward", "ended"},
 		{"_dispatch", "--", "forward", "ls"}, {"_dispatch", "--", "update"},
 		{"add", "-"}, {"up", "Demo", "--secrets", "-"}, {"multitouch", "-"},
-		{"rn", "start"}, {"matrix"},
+		{"matrix"},
 		{"wait"}, {"wait", "--for", "file", "x"}, {"flow", "x"}, {"flow", "--devices", "2", "x"},
 		{"tap", "1", "2"}, {"tap", "1", "2", "--expect-visible", "ready"},
 		{"record", "--status", "/tmp/absent"}, {"test", "/tmp/build.xctestrun"},
@@ -265,7 +265,8 @@ func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 		var legacyArgs []string
 		app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },
 			isTeam: func() bool { return true }, lookupEnv: func(string) (string, bool) { return "", false },
-			legacy: func(_ string, args []string) int { legacyArgs = args; return 23 }}
+			legacy:    func(_ string, args []string) int { legacyArgs = args; return 23 },
+			extension: func(*extensionCall) (int, bool) { return 0, false }}
 		want := args
 		if len(args) > 0 && args[0] == "_dispatch" {
 			want = args[2:]
@@ -698,9 +699,50 @@ func TestNestedDispatchIsRefused(t *testing.T) {
 func TestRestrictedOriginDoesNotHandOverTeamExtension(t *testing.T) {
 	app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },
 		isTeam: func() bool { return true }, lookupEnv: func(key string) (string, bool) { return "", key == "FROSTLINE_GATED" },
-		legacy: func(string, []string) int { t.Error("gated extension reached Python"); return 125 }}
+		legacy:    func(string, []string) int { t.Error("gated extension reached Python"); return 125 },
+		extension: func(*extensionCall) (int, bool) { t.Error("gated extension ran"); return 0, true },
+		shipped:   func(string, string) bool { return false }}
 	if code := app.run(t.Context(), []string{"rn", "start"}); code != 2 {
 		t.Fatalf("gated extension returned %d", code)
+	}
+	var stderr bytes.Buffer
+	app.stderr = &stderr
+	app.shipped = func(_, name string) bool { return name == "rn" }
+	if code := app.run(t.Context(), []string{"rn", "start"}); code != 2 || !strings.Contains(stderr.String(), "direct shell") {
+		t.Fatalf("gated extension returned %d, stderr %q", code, stderr.String())
+	}
+}
+
+// Friction 6: `frostline rn` is a shipped public extension the front runs itself, for a team member as for the box owner;
+// only a member is held to the kit's shipped extensions and the member contract.
+func TestTheFrontRunsTheRNExtensionForEveryAllowedCaller(t *testing.T) {
+	for _, member := range []bool{true, false} {
+		var got *extensionCall
+		app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(key string) string {
+			if key == "FROSTLINE_DEVICE" {
+				return "d2"
+			}
+			return ""
+		}, isTeam: func() bool { return member }, lookupEnv: func(string) (string, bool) { return "", false },
+			legacy:    func(string, []string) int { t.Error("rn reached Python"); return 125 },
+			extension: func(call *extensionCall) (int, bool) { got = call; return 31, true }}
+		if code := app.run(t.Context(), []string{"rn", "up", "MyApp", "--port", "8081"}); code != 31 {
+			t.Fatalf("member %v: rn returned %d", member, code)
+		}
+		if got == nil || got.member != member || got.device != "d2" || !slices.Equal(got.argv, []string{"rn", "up", "MyApp", "--port", "8081"}) {
+			t.Fatalf("member %v: extension call %+v", member, got)
+		}
+	}
+}
+
+func TestAMemberWithoutTheShippedExtensionKeepsThePythonAnswer(t *testing.T) {
+	legacy := 0
+	app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },
+		isTeam: func() bool { return true }, lookupEnv: func(string) (string, bool) { return "", false },
+		legacy:    func(string, []string) int { legacy++; return 2 },
+		extension: func(*extensionCall) (int, bool) { return 0, false }}
+	if code := app.run(t.Context(), []string{"nosuch", "x"}); code != 2 || legacy != 1 {
+		t.Fatalf("unknown member extension returned %d after %d legacy calls", code, legacy)
 	}
 }
 

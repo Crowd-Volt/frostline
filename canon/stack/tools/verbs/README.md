@@ -30,5 +30,11 @@ FRONT = {
 - **Guard and policy.** Derived as for any verb: the core still enforces ownership and admission for every call the
   front makes.
 
+**Shipped extensions are not FRONT rows.** The front runs every public extension the kit ships
+(`libexec/frostline/frostline-NAME` with a public `NAME.ext.json`) itself, for every allowed origin: a team member gets
+the shipped ones only, with a fixed `PATH` and the installed wrapper as `FROSTLINE_BIN`, and a gated origin gets exit 2.
+The kit's manifests are that table, so extensions stay out of the catalog (and framework names out of core sources,
+`test_rn_core_boundary.py`).
+
 Every W2 cutover that moves a verb into the front (run, tap, observe, input) adds its paths here in the same PR that
 deletes the Python handler, then regenerates the verb files and `verbs.json`.

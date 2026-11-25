@@ -286,8 +286,7 @@ RECORD = Command[RecordArgs, Host, Result](
                 "frostline_users.py",
             ],
             "policy": ["record", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
+            "skill": True,
             "cli_only": "Use code mode for typed device operations.",
         }
     },

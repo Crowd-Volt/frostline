@@ -22,8 +22,7 @@
       "mcp",
       "help"
     ],
-    "skill": false,
-    "not_in_skill": "See the CLI help for this command."
+    "skill": true
   },
   "grammar": {
     "prog": "frostline mcp",

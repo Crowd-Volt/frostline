@@ -17,18 +17,18 @@ import (
 	"frostline/render"
 )
 
-func runExtension(kit string, argv []string, device wire.DeviceID, jsonMode bool) (int, bool) {
-	name := argv[0]
+func runExtension(call *extensionCall) (int, bool) {
+	name := call.argv[0]
 	if !extensionCallerAllowed(os.Getuid(), os.Geteuid(), os.LookupEnv) || !namedDevice(name, 40) {
 		return 0, false
 	}
-	path, fd := resolveExtension(kit, "frostline-"+name, os.Getenv("PATH"))
+	path, fd := resolveExtension(call.kit, "frostline-"+name, extensionSearchPath(call.member, os.Getenv("PATH")))
 	if fd == nil {
 		return 0, false
 	}
 	defer func() { _ = fd.Close() }()
-	if problem := deviceProblem(device, name); problem != "" {
-		return commandError(name, jsonMode, render.ClientUsage, problem, "frostline help", 2), true
+	if problem := deviceProblem(call.device, name); problem != "" {
+		return commandError(name, call.json, render.ClientUsage, problem, "frostline help", 2), true
 	}
 	info, err := fd.Stat()
 	if err != nil {
@@ -38,13 +38,57 @@ func runExtension(kit string, argv []string, device wire.DeviceID, jsonMode bool
 	if modeErr := checkExtensionMode(pinned, info.Mode(), syscall.Getxattr); modeErr != nil {
 		return failure(modeErr), true
 	}
-	env := extensionEnv(installedWrapper(), device, jsonMode)
+	env := extensionEnv(installedWrapper(), call.device, call.json)
+	if call.member {
+		wrapper := openExtension(memberWrapper, true, true)
+		if wrapper == nil {
+			return commandError(name, call.json, render.ClientPermission, "the installed Frostline wrapper is required ("+memberWrapper+")", "frostline help", 126), true
+		}
+		_ = wrapper.Close()
+		env = memberEnvironment(env)
+	}
 	_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, fd.Fd(), syscall.F_SETFD, 0)
 	if errno != 0 {
 		return failure(errno), true
 	}
-	err = syscall.Exec(pinned, append([]string{path}, argv[1:]...), env) // #nosec G204 -- execute pinned root-owned extension as caller
+	err = syscall.Exec(pinned, append([]string{path}, call.argv[1:]...), env) // #nosec G204 -- execute pinned root-owned extension as caller
 	return failure(err), true
+}
+
+// shippedExtension says whether the kit ships NAME as a public extension (libexec/frostline/frostline-NAME and its manifest).
+func shippedExtension(kit, name string) bool {
+	if !namedDevice(name, 40) {
+		return false
+	}
+	_, file := resolveExtension(kit, "frostline-"+name, "")
+	if file == nil {
+		return false
+	}
+	_ = file.Close()
+	return true
+}
+
+// memberWrapper is the wrapper a team member's extension calls back through (frostline_ext.exec_extension restricted).
+const memberWrapper = "/usr/local/bin/frostline"
+
+// extensionSearchPath is where an extension may come from besides the kit: a team member gets the kit's shipped
+// extensions only, so no PATH.
+func extensionSearchPath(member bool, path string) string {
+	if member {
+		return ""
+	}
+	return path
+}
+
+// memberEnvironment is the environment of a team member's extension: the caller's, without loader and interpreter
+// hooks, with a fixed PATH and the installed wrapper as FROSTLINE_BIN.
+func memberEnvironment(env []string) []string {
+	env = slices.DeleteFunc(env, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return strings.HasPrefix(name, "LD_") || strings.HasPrefix(name, "PYTHON") || name == "ENV" || name == "BASH_ENV" ||
+			name == "PATH" || name == "FROSTLINE_BIN"
+	})
+	return append(env, "PATH=/usr/bin:/bin", "FROSTLINE_BIN="+memberWrapper)
 }
 
 func extensionCallerAllowed(uid, effectiveUID int, lookup func(string) (string, bool)) bool {
@@ -182,7 +226,11 @@ func openExtension(path string, shipped, executable bool) *os.File {
 	return nil
 }
 
-func trustedExtensionComponent(fd int) bool {
+// trustedExtensionComponent says whether a directory or file of a shipped extension is root-owned and not group- or
+// world-writable. A variable so a test can stand a temporary kit in for /opt.
+var trustedExtensionComponent = rootOwnedComponent
+
+func rootOwnedComponent(fd int) bool {
 	var stat syscall.Stat_t
 	return syscall.Fstat(fd, &stat) == nil && stat.Uid == 0 && stat.Mode&0o022 == 0
 }
