@@ -5,11 +5,18 @@ import io
 import json
 import tempfile
 import unittest
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from unittest import mock
 
 from frostline_commands.specs import STATUS as STATUS_SPEC  # noqa: E402
-from test_wait import F
+from test_wait import Clock, F
+
+MEMBER = 'cache-fixture-member'
+ATTRIBUTION = {
+    'SUDO_USER': MEMBER, 'SUDO_UID': '1005', 'SUDO_GID': '1005',
+    'SUDO_COMMAND': 'frostline up example', 'FROSTLINE_CALLER': MEMBER,
+}
 
 
 class CacheFailure(unittest.TestCase):
@@ -25,16 +32,18 @@ class CacheFailure(unittest.TestCase):
         patches.start()
         self.addCleanup(patches.stop)
 
-    def build(self, up, final_cache=None):
+    def build(self, up, final_cache=None, check_app: Callable[[Mapping[str, str], str], None] | None = None):
         runtime_run = self.root / 'native-run'
         runtime_run.mkdir()
         (runtime_run / 'dyld-cache-builder.log').write_text('builder started\n' + 'could not open kit inputs\n')
 
-        def launch(argv, *args):
+        def launch(argv: list[str], env: dict[str, str], timeout: float) -> tuple:
             if 'down' in argv:
                 if final_cache is not None:
                     (runtime_run / 'result.json').write_text(json.dumps({'dyld_cache': final_cache}))
                 return '', '', 0, None
+            if check_app:
+                check_app(env, argv[argv.index('--app') + 1])
             build_session = self.root / 'devices' / F.BG_DEVICE / 'session.json'
             build_session.parent.mkdir(parents=True)
             build_session.write_text(json.dumps({'id': argv[argv.index('--name') + 1]}))
@@ -43,7 +52,143 @@ class CacheFailure(unittest.TestCase):
         with mock.patch.object(F, '_bg_launch', side_effect=launch), mock.patch.object(F, 'own_app_run', return_value=runtime_run), \
                 mock.patch.object(F, '_ls_pending', return_value=False), mock.patch.object(F, '_bg_restale_drain', return_value=None), \
                 mock.patch.dict(F.os.environ, {'FROSTLINE_BG_REORDER': 'off'}):
-            return F.cmd_cache_build(argparse.Namespace(app='Settings.app', variant='', why='test'))
+            return F.cmd_cache_build(argparse.Namespace(app=str(self.root / 'Settings.app'), variant='', why='test'))
+
+    def test_cache_worker_does_not_inherit_member_attribution(self) -> None:
+        with (mock.patch.dict(F.os.environ, ATTRIBUTION),
+              mock.patch.object(F.subprocess, 'Popen') as spawn,
+              mock.patch.object(F, '_bg_build_cpus', return_value=[0])):
+            spawn.return_value.pid = 42
+            F._cache_spawn('Settings.app', '', why='test')
+            child = spawn.call_args.kwargs['env']
+            self.assertFalse(ATTRIBUTION.keys() & child.keys())
+            self.assertEqual(child['FROSTLINE_OUTPUT'], 'json')
+            self.assertEqual(F.os.environ['SUDO_USER'], MEMBER)
+
+    def test_team_background_launches_use_service_access_to_private_apps(self) -> None:
+        app = self.root / 'Settings.app'
+        app.mkdir()
+
+        def check_app(env: Mapping[str, str], path: str) -> None:
+            # Model the service uid and re-evaluate the same member path gate as a child CLI.
+            caller = F.USERS.caller(env, euid=1004)
+            with mock.patch.multiple(F, CALLER=caller, MULTI=bool(caller)):
+                self.assertEqual(F._checked_member_app_path(argparse.Namespace(), path), str(app))
+
+        def ls_drain(env: dict[str, str]) -> list:
+            check_app(env, str(app))
+            return []
+
+        with (mock.patch.dict(F.os.environ, ATTRIBUTION),
+              mock.patch.object(F.USERS, 'stage_open', side_effect=PermissionError),
+              mock.patch.object(F.USERS, 'is_admin', return_value=False),
+              mock.patch.object(F, '_bg_ls_drain', side_effect=ls_drain) as drain):
+            with self.assertRaises(F.Fail) as refusal:
+                check_app(F.os.environ, str(app))
+            self.assertIn(f'is not searchable by {MEMBER}', refusal.exception.message)
+            bg = self.build(('{"ok":true}\n', '', 0, None), {'state': 'admitted'}, check_app)
+            self.assertTrue(bg['ok'])
+            ls = F.cmd_cache_build(argparse.Namespace(ls_only=True))
+            self.assertTrue(ls['ok'])
+            drain.assert_called_once()
+
+    def test_warm_wait_reuses_a_cache_admitted_for_the_active_kit(self) -> None:
+        with (mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64),
+              mock.patch.object(F, 'cmd_cache_kick') as kick):
+            result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=10))
+        kick.assert_not_called()
+        self.assertEqual(result['dyld_cache'], 'admitted')
+        self.assertEqual(result['state'], 'done')
+
+    def test_warm_wait_rejects_an_old_receipt_without_current_admission(self) -> None:
+        (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.root)}}))
+        F._bg_write({'state': 'done', 'started': F.time.time(), 'result': {'dyld_cache': {'state': 'admitted'}}})
+        clock = Clock()
+        with (mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=clock.sleep),
+              mock.patch.object(F, '_cache_tools_problem', return_value=None),
+              mock.patch.object(F, '_admitted_shared_cache', return_value=None),
+              mock.patch.object(F, 'cmd_cache_kick', return_value={})):
+            result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=10))
+        self.assertFalse(result['ok'])
+        self.assertIn('not admitted within 10 s', result['message'])
+
+    def test_warm_wait_ignores_a_preceding_failure_after_starting_a_new_worker(self) -> None:
+        (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.root)}}))
+        now = F.time.time()
+        earlier = json.dumps({'state': 'failed', 'pid': 41, 'started': now, 'kit': str(F.CFG.home)})
+        current = json.dumps({'state': 'done', 'pid': 42, 'started': now})
+        for kick in ({'pid': 42}, {'state': 'queued'}, {'pid': 43}):
+            with self.subTest(kick=kick):
+                clock = Clock()
+                with (mock.patch.object(F, '_bg_record', side_effect=map(json.loads, [earlier, earlier, current])),
+                      mock.patch.object(F, '_cache_tools_problem', return_value=None),
+                      mock.patch.object(F, '_admitted_shared_cache', side_effect=[None, None, 'a' * 64]),
+                      mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=clock.sleep),
+                      mock.patch.object(F, 'cmd_cache_kick', return_value={'shared_cache': kick})):
+                    result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=10))
+                self.assertTrue(result['ok'])
+                self.assertEqual(result['dyld_cache'], 'admitted')
+
+    def test_warm_wait_rekicks_after_a_different_kits_worker(self) -> None:
+        clock = Clock()
+        (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.root)}}))
+        prior = {'state': 'building', 'pid': 41, 'kit': '/old-kit', 'started': clock.now()}
+        F._bg_write(prior)
+
+        def kick(_: argparse.Namespace) -> dict:
+            if spawn.call_count == 1:
+                F._bg_write(dict(prior, state='done'))
+                return {'shared_cache': {'state': 'building'}}
+            F._bg_write({'state': 'failed', 'pid': 42, 'kit': str(F.CFG.home), 'started': clock.now(),
+                         'result': {'message': 'current builder failed'}})
+            return {'shared_cache': {'pid': 42}}
+
+        with (mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=clock.sleep),
+              mock.patch.object(F, '_cache_tools_problem', return_value=None),
+              mock.patch.object(F, '_admitted_shared_cache', return_value=None),
+              mock.patch.object(F, 'cmd_cache_kick', side_effect=kick) as spawn):
+            result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=15))
+        self.assertEqual(spawn.call_count, 2)
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['message'], 'current builder failed')
+
+    def test_warm_wait_uses_only_current_failures_since_a_queued_kick(self) -> None:
+        (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.root)}}))
+        current_kit = str(F.CFG.home)
+        for label, kit, age, kick, fails in (
+            ('old attempt published late', current_kit, -1, {'state': 'queued'}, False),
+            ('different kit with matching pid', '/old-kit', 0, {'pid': 42}, False),
+            ('current attempt failed', current_kit, 1, {'state': 'queued'}, True),
+        ):
+            with self.subTest(label=label):
+                clock = Clock()
+                receipt = {'state': 'failed', 'pid': 42, 'kit': kit, 'started': clock.now() + age,
+                           'result': {'message': 'worker failed'}}
+                with (mock.patch.object(F, '_bg_record', side_effect=[{}, receipt, receipt]),
+                      mock.patch.object(F, '_cache_tools_problem', return_value=None),
+                      mock.patch.object(F, '_admitted_shared_cache', side_effect=[None, None, 'a' * 64]),
+                      mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=clock.sleep),
+                      mock.patch.object(F, 'cmd_cache_kick', return_value={'shared_cache': kick})):
+                    result = F.cmd_warm_wait(argparse.Namespace(since=clock.now() - 10, timeout=10))
+                if fails:
+                    self.assertFalse(result['ok'])
+                    self.assertEqual(result['message'], 'worker failed')
+                else:
+                    self.assertTrue(result['ok'])
+                    self.assertEqual(result['dyld_cache'], 'admitted')
+
+    def test_warm_wait_caps_the_busy_host_wait_and_explains_timeout(self) -> None:
+        clock = Clock()
+        (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.root)}}))
+        with (mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=clock.sleep),
+              mock.patch.object(F, '_cache_tools_problem', return_value=None),
+              mock.patch.object(F, '_admitted_shared_cache', return_value=None),
+              mock.patch.object(F, 'cmd_cache_kick', return_value={'shared_cache': {'state': 'queued'}})):
+            result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=5))
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['seconds'], 5)
+        self.assertIn('within 5 s; a busy host', result['message'])
+        self.assertIn('frostline wait --for cache-ready', result['message'])
 
     def test_build_records_exit_output_and_native_reason_flushed_at_down(self):
         out = self.build(('{"ok":true}\n', 'up note\n', 0, None),
@@ -83,6 +228,11 @@ class CacheFailure(unittest.TestCase):
     def write_failure(self):
         F._bg_write({'state': 'failed', 'pid': 42, 'result': {'up_ok': True, 'dyld_cache': {}, 'message': 'builder inputs missing'}})
 
+    def doctor(self) -> dict:
+        with (mock.patch('frostline_hostcheck.run', return_value={'ok': True, 'status': 'ok', 'checks': []}),
+              mock.patch.object(F, 'HUMAN', False)):
+            return F.cmd_doctor(argparse.Namespace(run=None, host=True))
+
     def test_status_doctor_and_mcp_keep_failed_cache_reason(self):
         self.write_failure()
         status = STATUS_SPEC.handler(STATUS_SPEC.args_type(), F.CommandHost(vars(F)))
@@ -91,11 +241,38 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(status['shared_cache']['note'], note)
         self.assertFalse(status['shared_cache']['ready'])
         self.assertIn(note, '\n'.join(F.H.r_status(None, status, None)))
-        with mock.patch('frostline_hostcheck.run', return_value={'ok': True, 'status': 'ok', 'checks': []}), \
-                mock.patch.object(F, 'HUMAN', False):
-            doctor = F.cmd_doctor(argparse.Namespace(run=None, host=True))
+        doctor = self.doctor()
+        self.assertFalse(doctor['ok'])
+        self.assertEqual(doctor['status'], 'fail')
         self.assertEqual(doctor['checks'][0]['saw'], note)
-        self.assertIn('frostline setup', doctor['checks'][0]['fix'])
+        self.assertEqual(doctor['checks'][0]['status'], 'fail')
+        self.assertIn('env -u SUDO_USER', doctor['checks'][0]['fix'])
+        self.assertIn('_warm-wait --timeout 2700 --json', doctor['checks'][0]['fix'])
+
+    def test_doctor_warns_before_first_build_but_allows_pending_builds(self) -> None:
+        for team, missing in ((True, None), (False, None), (True, 'missing cache tools')):
+            with (self.subTest(team=team, missing=missing),
+                  mock.patch.object(F.USERS, 'multi_user', return_value=team),
+                  mock.patch.object(F, '_cache_tools_problem', return_value=missing)):
+                doctor = self.doctor()
+                self.assertTrue(doctor['ok'])
+                self.assertEqual(doctor['status'], 'warn')
+                self.assertIn(F.CACHE_TOOLS_REPAIR if missing else '_warm-wait', doctor['checks'][0]['fix'])
+        with mock.patch.object(F, '_bg_starting', return_value=True):
+            self.assertTrue(self.doctor()['ok'])
+        F.BG_WANT.write_text('{}')
+        self.assertTrue(self.doctor()['ok'])
+        F.BG_WANT.unlink()
+        with mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64):
+            self.assertTrue(self.doctor()['ok'])
+        with mock.patch.dict(F.os.environ, {'FROSTLINE_DYLD_CACHE': 'off'}):
+            self.assertTrue(self.doctor()['ok'])
+
+    def test_doctor_fails_for_an_interrupted_build(self) -> None:
+        F._bg_write({'state': 'building'})
+        with (mock.patch.object(F, '_bg_building', return_value=False),
+              mock.patch.object(F, '_bg_busy', return_value=False)):
+            self.assertFalse(self.doctor()['ok'])
 
     def wait(self, seconds):
         a = F.parser().parse_args(['wait', '--for', 'cache-ready', '--timeout', str(seconds)])

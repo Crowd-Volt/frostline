@@ -389,18 +389,20 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
         import frostline_hostcheck as HC
 
         r = HC.run(host.CFG, host.visible_session)
-        sc = host._shared_cache_state()
-        if sc.get("background") == "failed":
+        sc = host._doctor_shared_cache()
+        if sc:
             r["shared_cache"] = sc
             r["checks"].append(
                 {
                     "name": "shared cache",
-                    "status": "warn",
+                    "status": sc["check_status"],
                     "saw": sc["note"],
                     "fix": sc["next"],
                 }
             )
-            if r["status"] == "ok":
+            if sc["check_status"] == "fail":
+                r.update(ok=False, status="fail")
+            elif r["status"] == "ok":
                 r["status"] = "warn"
         try:  # raw frames a killed native take left behind
             o = host.native_raw_orphans()

@@ -287,8 +287,9 @@ class CacheDisable(unittest.TestCase):
                 popen = Mock(return_value=NS(pid=123))
                 ctx.update(AGENT_ROOT=Path(tmp), _bg_busy=lambda: False, _bg_cpus=lambda: '0',
                            sys=sys, CLI_FILE=str(source.with_name("frostline.py")), subprocess=NS(Popen=popen, DEVNULL=-3))
-                node = block(source, lambda n: isinstance(n, ast.FunctionDef) and n.name == '_cache_spawn')
-                execute([node], ctx)
+                names = ('_cache_worker_env', '_cache_spawn')
+                execute([block(source, lambda n, name=name: isinstance(n, ast.FunctionDef) and n.name == name)
+                         for name in names], ctx)
                 ctx['_cache_spawn']('fake.app', 'nodyldcache', 'test', ls_only=True)
                 env = popen.call_args.kwargs['env']
                 self.assertEqual(env['FROSTLINE_BG_REORDER'], 'off')

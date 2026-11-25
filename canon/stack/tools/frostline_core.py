@@ -6366,9 +6366,13 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
     return warning
 
 
+def _cache_disabled() -> bool:
+    return any(os.environ.get(k) == 'off' for k in ('FROSTLINE_DYLD_CACHE', 'FROSTLINE_CHILD_ENV_FROSTLINE_DYLD_CACHE'))
+
+
 def _admitted_shared_cache():
     """Read the same current-kit admission index that the native runner records after admit()."""
-    if any(os.environ.get(key) == 'off' for key in ('FROSTLINE_DYLD_CACHE', 'FROSTLINE_CHILD_ENV_FROSTLINE_DYLD_CACHE')):
+    if _cache_disabled():
         return None
     if _cache_tools_problem():
         return None
@@ -6446,6 +6450,31 @@ def _shared_cache_state(s=None):
                        if _bg_building() or out['build_queued'] else
                        'launches run without the shared cache (slower); the next `frostline up` starts its build')
     return out
+
+
+def _doctor_shared_cache() -> dict | None:
+    sc = _shared_cache_state()
+    if not sc.get('uncached') or _cache_disabled():
+        return None
+    if sc.get('build_queued') or _bg_building() or _bg_starting():
+        return None
+    missing = _cache_tools_problem()
+    failed = sc.get('background') in ('failed', 'interrupted')
+    reason = sc.get('reason') or missing or 'no shared cache has been built and admitted for this kit'
+    fix = sc.get('next')
+    if fix is None or fix == CACHE_RETRY:
+        if missing:
+            fix = CACHE_TOOLS_REPAIR
+        else:
+            try:
+                service = Path('/etc/frostline/user').read_text().strip() or 'frostline'
+            except OSError:
+                service = 'frostline'
+            wrapper = os.environ.get('FROSTLINE_WRAPPER', '/usr/local/bin/frostline')
+            fix = 'run as a box admin: ' + shlex.join([
+                'sudo', '-u', service, '-H', 'env', '-u', 'SUDO_USER', wrapper, '_warm-wait', '--timeout', '2700', '--json'])
+    note = 'cache: failed (%s), launches are uncached' % reason if failed else sc['note']
+    return dict(sc, note=note, reason=reason, next=fix, check_status='fail' if failed else 'warn')
 
 
 def _background_state():
@@ -15473,6 +15502,15 @@ def _bg_cpus():
     return cpu_text(host[-max(1, len(host) // 4):])
 
 
+def _cache_worker_env(**settings: str) -> dict[str, str]:
+    # These jobs use reserved service devices and private runtime/app inputs.
+    env = dict(os.environ, FROSTLINE_OUTPUT='json', OS_ACTIVITY_MODE='disable', **settings)
+    for key in ('FROSTLINE_DEVICE', 'FROSTLINE_CALLER', 'SUDO_USER', 'SUDO_UID', 'SUDO_GID', 'SUDO_COMMAND',
+                'FROSTLINE_READAHEAD_TRACE'):
+        env.pop(key, None)
+    return env
+
+
 def _cache_spawn(app, variant, why, reorder_only=False, ls_only=False, _after_release=False):
     """canon4.15: start `frostline _cache-build` detached (own session; output in STATE/frostline-agent/bgcache.log).
     lab 4 L4-0122: reorder_only = only the order-record pass for the admitted generation (no build launch).
@@ -15486,11 +15524,7 @@ def _cache_spawn(app, variant, why, reorder_only=False, ls_only=False, _after_re
         return {'state': 'building', 'note': 'a background build is already running'}
     AGENT_ROOT.mkdir(parents=True, exist_ok=True)
     log = open(AGENT_ROOT / 'bgcache.log', 'ab')
-    env = dict(os.environ, FROSTLINE_OUTPUT='json', OS_ACTIVITY_MODE='disable')
-    env.pop('FROSTLINE_DEVICE', None)
-    # lab 4 L4-0117: a traced launch (prewarm, add's warm-up) that spawns the build must not hand it the tracer switch: the
-    # build's own launch then traced the whole build and wrote a record for its app (MEASURED c415p: Settings, 8.4 GB).
-    env.pop('FROSTLINE_READAHEAD_TRACE', None)
+    env = _cache_worker_env()
     p = subprocess.Popen([sys.executable, '-B', str(Path(CLI_FILE).resolve()), '_cache-build', '--app', str(app), '--variant', variant,
                           '--why', why] + (['--reorder-only'] if reorder_only else []) + (['--ls-only'] if ls_only else []),
                          stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True, env=env)
@@ -15522,39 +15556,56 @@ def _cache_lazy(s, a):
 
 
 def cmd_warm_wait(a):
-    """canon4.34: start the background warm-up for the active kit (_cache-kick: the resource view, the shared cache carried or
-    built, one Settings launch) and wait until bgcache.json reports a job started after --since as done or failed."""
+    """Wait for the current kit's shared-cache admission. Start a worker when needed."""
+    if not math.isfinite(a.timeout) or a.timeout <= 0:
+        raise Fail('usage', '_warm-wait --timeout must be a positive finite number of seconds')
     t0 = time.time()
+    deadline = time.monotonic() + a.timeout
+    if _admitted_shared_cache():
+        return {'ok': True, 'state': 'done', 'dyld_cache': 'admitted', 'seconds': 0}
+    problem = 'the shared cache is disabled (FROSTLINE_DYLD_CACHE=off)' if _cache_disabled() else _cache_tools_problem()
+    if problem:
+        return {'ok': False, 'state': 'failed', 'message': problem}
     try:
         machine = json.loads((R / 'machine.json').read_text())
         app = Path(machine['runtime_base']['path']) / 'RuntimeRoot/Applications/Preferences.app'
     except (OSError, ValueError, KeyError):
-        return {'ok': True, 'skipped': 'no derived runtime'}
+        return {'ok': False, 'state': 'failed', 'message': 'no derived runtime'}
     since = a.since or t0
-    try:
-        d = json.loads(BG_RECORD.read_text())
-    except (OSError, ValueError):
-        d = {}
-    kick = None
-    if not (d.get('state') in ('building', 'launching') and (d.get('started') or 0) > since - 5):
-        kick = cmd_cache_kick(argparse.Namespace(app=str(app))).get('shared_cache')
+    initial = _bg_record()
+    stale = (initial.get('pid'), initial.get('started')) if initial.get('state') in ('done', 'failed') else None
+
+    def request_build():
+        requested_at = time.time()
+        return cmd_cache_kick(argparse.Namespace(app=str(app))).get('shared_cache'), requested_at
+
+    kick, kicked_at = request_build() if not _bg_starting() else (None, t0)
+    retry_at = time.monotonic() + 6
     last = 0
-    while time.time() - t0 < a.timeout:
-        try:
-            d = json.loads(BG_RECORD.read_text())
-        except (OSError, ValueError):
-            d = {}
-        if d.get('state') in ('done', 'failed') and (d.get('started') or 0) > since - 5:
-            dc = (d.get('result') or {}).get('dyld_cache') or {}
-            carry = dc.get('carry')
-            return {'ok': True, 'state': d.get('state'), 'seconds': round(time.time() - t0, 1), 'dyld_cache': dc.get('state'),
-                    'carry': carry.get('state') if isinstance(carry, dict) else carry, 'kick': kick}
+    while (remaining := deadline - time.monotonic()) > 0:
+        d = _bg_record()
+        if _admitted_shared_cache():
+            return {'ok': True, 'state': 'done', 'seconds': round(time.time() - t0, 1), 'dyld_cache': 'admitted',
+                    'kick': kick}
+        pid, started = d.get('pid'), d.get('started') or 0
+        # A queued request may see an earlier worker publish its failure after our first read.
+        fresh = started > since - 5 and ((kick or {}).get('state') != 'queued' or started >= kicked_at)
+        if d.get('state') == 'failed' and d.get('kit') == str(CFG.home) and (pid, started) != stale and fresh:
+            return {'ok': False, 'state': 'failed', 'seconds': round(time.time() - t0, 1), 'kick': kick,
+                    'message': _cache_failure(d)}
+        # A different kit's worker may have held the lock, or a spawned worker may have lost the lock race.
+        if retry_at is not None and time.monotonic() >= retry_at and not _bg_building() and not _bg_starting():
+            if d.get('state') in ('done', 'failed'):
+                stale = (pid, started)
+            kick, kicked_at = request_build()
+            retry_at = None
         if HUMAN and time.time() - last >= 15:
             print('  warming up: %d s (%s)' % (time.time() - t0, d.get('state') or 'starting'), file=sys.stderr, flush=True)
             last = time.time()
-        time.sleep(3)
-    return {'ok': True, 'state': 'still running', 'seconds': round(time.time() - t0, 1), 'kick': kick,
-            'note': 'the warm-up goes on in the background; a launch meanwhile is slower'}
+        time.sleep(min(3, remaining))
+    return {'ok': False, 'state': 'still running', 'seconds': round(time.time() - t0, 1), 'kick': kick,
+            'message': ('the shared cache was not admitted within %g s; a busy host can delay the background build. '
+                        'Check its progress with frostline wait --for cache-ready') % a.timeout}
 
 
 def cmd_views_gc(a):
@@ -15618,10 +15669,8 @@ def cmd_cache_build(a):
     _bg_holder_write('ls' if getattr(a, 'ls_only', False) else 'reorder' if getattr(a, 'reorder_only', False) else 'build')   # canon4.25
     rec = _bg_record()
     me = [sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', BG_DEVICE]
-    env = dict(os.environ, FROSTLINE_OUTPUT='json', FROSTLINE_DYLD_CACHE_GENERATE='1', OS_ACTIVITY_MODE='disable',
-               FROSTLINE_BACKGROUND_BUILD='1')   # canon4.16: launch.py gives its unit CPUWeight=idle
+    env = _cache_worker_env(FROSTLINE_DYLD_CACHE_GENERATE='1', FROSTLINE_BACKGROUND_BUILD='1')
     if getattr(a, 'ls_only', False):   # canon4.19 goal 4: the queued LaunchServices preps
-        env.pop('FROSTLINE_DEVICE', None)
         done = _bg_ls_drain(env)
         key = ((rec.get('result') or {}).get('dyld_cache') or {}).get('key') if rec.get('state') == 'done' else None
         rows = _bg_reorder(me, {k: v for k, v in env.items() if k != 'FROSTLINE_DYLD_CACHE_GENERATE'}, key) if key and done and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off' else None
@@ -15632,7 +15681,6 @@ def cmd_cache_build(a):
         out['yielded_to_build'] = _bg_yield_to_build()
         return out
     if getattr(a, 'reorder_only', False):   # lab 4 L4-0122: a pending order-record pass for the admitted generation
-        env.pop('FROSTLINE_DEVICE', None)
         out = {'ok': True}
         key = ((rec.get('result') or {}).get('dyld_cache') or {}).get('key') if rec.get('state') == 'done' else None
         if key and rec.get('reorder_pending') and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off':
@@ -15654,7 +15702,7 @@ def cmd_cache_build(a):
         return out
     with contextlib.suppress(OSError):   # canon4.24: this build is the queued one (or supersedes it)
         BG_WANT.unlink()
-    rec.update(state='building', pid=os.getpid(), app=a.app, variant=a.variant, why=a.why, started=time.time(), finished=None, result=None,
+    rec.update(state='building', pid=os.getpid(), kit=str(CFG.home), app=a.app, variant=a.variant, why=a.why, started=time.time(), finished=None, result=None,
                frozen_s=0, exit_status=None)
     _bg_write(rec)
     import threading
@@ -15670,7 +15718,6 @@ def cmd_cache_build(a):
             except Exception as e:   # noqa: BLE001 - the CPU list never ends a build
                 print('%s build cpus: %r' % (time.strftime('%H:%M:%S'), e), flush=True)
     threading.Thread(target=watchdog, daemon=True).start()
-    env.pop('FROSTLINE_DEVICE', None)
     t = time.time()
     name = 'bgcache-%s' % time.strftime('%Y%m%dT%H%M%S', time.gmtime())
     stdout, stderr, up_exit, error = _bg_launch(me + [
@@ -16201,19 +16248,6 @@ def _ls_kept(app, t0=0.0):
     return None
 
 
-def _ls_spawn(app):
-    """lab 2 C58: start `frostline _ls-prep` detached (own session; output in STATE/frostline-agent/lsprep.log)"""
-    AGENT_ROOT.mkdir(parents=True, exist_ok=True)
-    log = open(AGENT_ROOT / 'lsprep.log', 'ab')
-    env = dict(os.environ, FROSTLINE_OUTPUT='json', OS_ACTIVITY_MODE='disable')
-    env.pop('FROSTLINE_DEVICE', None)
-    env.pop('FROSTLINE_READAHEAD_TRACE', None)
-    p = subprocess.Popen([sys.executable, '-B', str(Path(CLI_FILE).resolve()), '_ls-prep', '--app', str(app)],
-                         stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, close_fds=True, env=env)
-    log.close()
-    return {'state': 'preparing', 'pid': p.pid, 'log': str(AGENT_ROOT / 'lsprep.log')}
-
-
 def cmd_ls_prep(a):
     """lab 2 C58: one services launch of APP that seeds the LaunchServices store (first time per runtime) and keeps APP's
     registration with it (run.py, lsd-store/app-<key>), then down; the first `up APP --variant services` then neither seeds nor
@@ -16233,8 +16267,7 @@ def cmd_ls_prep(a):
         return {'ok': True, 'skipped': 'another LaunchServices prep is running'}
     t = time.time()
     me = [sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', LS_DEVICE]
-    env = dict(os.environ, FROSTLINE_OUTPUT='json', OS_ACTIVITY_MODE='disable', FROSTLINE_BACKGROUND_BUILD='1')
-    env.pop('FROSTLINE_DEVICE', None)
+    env = _cache_worker_env(FROSTLINE_BACKGROUND_BUILD='1')
     tries = []
     for attempt in (1, 2):   # lab 2 t20: a second launch (fresh device host and lsd) when lsd's first-ever seed stalled (2 of 6)
         tries.append(_ls_prep_once(app, me, env))
