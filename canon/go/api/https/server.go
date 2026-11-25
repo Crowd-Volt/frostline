@@ -103,7 +103,7 @@ func (s *Server) HTTPServer(id *Identity) *http.Server {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP2(true)
 	return &http.Server{
-		HTTP2: serverHTTP2(),
+		HTTP2:             serverHTTP2(),
 		Handler:           s.Handler(),
 		TLSConfig:         ServerTLS(&id.Cert),
 		Protocols:         protocols,
@@ -118,7 +118,7 @@ func (s *Server) HTTPServer(id *Identity) *http.Server {
 // holding the total cap; small DATA frames let the body deadline see progress on a slow link (a client sends frames up to
 // this size, and Go's default lets it send 512 KiB at once); pings and a write timeout let a dead peer go.
 func serverHTTP2() *http.HTTP2Config {
-	return &http.HTTP2Config{MaxConcurrentStreams: 32, MaxReadFrameSize: 16 << 10, SendPingTimeout: 30 * time.Second,
+	return &http.HTTP2Config{MaxConcurrentStreams: MaxStreams, MaxReadFrameSize: 16 << 10, SendPingTimeout: 30 * time.Second,
 		PingTimeout: 15 * time.Second, WriteByteTimeout: 30 * time.Second}
 }
 

@@ -435,7 +435,7 @@ func TestStreamCapPerConnection(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if peak > 32 || h.core.dialled() < 32 || failed > 1 {
+	if peak > 32 || h.core.dialled() < 32 || failed > 0 {
 		t.Fatalf("peak %d streams on one connection (serve allows 32), %d calls ran, %d failed", peak, h.core.dialled(), failed)
 	}
 }

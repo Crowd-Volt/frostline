@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"frostline/api/wire"
@@ -40,6 +41,7 @@ type ArtifactSink func(context.Context, wire.Artifact, *os.File) error
 type Client struct {
 	base      *url.URL
 	http      *http.Client
+	streams   chan struct{} // one token per open request (see MaxStreams)
 	retry     []time.Duration
 	token     string
 	tempDir   string
@@ -48,6 +50,7 @@ type Client struct {
 	perCall   int64         // inline artifact bytes accepted per call
 	hashChunk int           // bytes hashed between cancellation checks
 	exitGrace time.Duration // how long the stream may stay open after the exit frame
+	refusals  atomic.Int64  // call attempts the transport retried after serve refused the stream
 }
 
 // NewClient pins the server key and sends the token and the running build with every request. tempDir holds unlinked
@@ -80,7 +83,8 @@ func clientTransport(pin Pin, pingEvery, pingTimeout time.Duration) *http.Transp
 func newClient(u *url.URL, hc *http.Client, token string, build Build, tempDir string) *Client {
 	return &Client{base: u, http: hc, token: token, build: build, tempDir: tempDir,
 		retry:  []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second},
-		inline: MaxInlineArtifact, perCall: maxCallArtifacts, hashChunk: 1 << 20, exitGrace: 10 * time.Second}
+		inline: MaxInlineArtifact, perCall: maxCallArtifacts, hashChunk: 1 << 20, exitGrace: 10 * time.Second,
+		streams: make(chan struct{}, MaxStreams)}
 }
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -238,6 +242,8 @@ func (c *Client) put(ctx context.Context, f *os.File, d Digest, size, offset int
 	if err != nil {
 		return BlobState{}, err
 	}
+	// A stream serve refused never reached it: the transport resends the same range.
+	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(f, offset, n)), nil }
 	req.ContentLength = n
 	if size == 0 {
 		req.Body, req.ContentLength = http.NoBody, 0
@@ -250,9 +256,9 @@ func (c *Client) put(ctx context.Context, f *os.File, d Digest, size, offset int
 
 // blobAnswer sends a blob request and validates the state headers of a 200 answer.
 func (c *Client) blobAnswer(req *http.Request) (BlobState, error) {
-	resp, err := c.http.Do(req)
+	resp, err := c.do(req)
 	if err != nil {
-		return BlobState{}, transient{fmt.Errorf("https: %w", err)}
+		return BlobState{}, transient{err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -341,14 +347,12 @@ func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, st
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	pr, pw := io.Pipe()
-	defer func() { _ = pw.Close() }()
-	out := &frameWriter{w: pw}
-	ready := make(chan struct{})    // the call frame is written: later frames may follow it
 	uploaded := make(chan struct{}) // the descriptors are uploaded: an interrupt now cancels the call, not the upload
 	done := make(chan struct{})
 	defer close(done)
-	go watch(done, uploaded, ready, interrupts, out, cancel)
+	body := newCallBody(first, &c.refusals)
+	defer body.close(nil)
+	go watch(done, uploaded, interrupts, body, cancel)
 	slots := make([]Slot, len(files))
 	for i, f := range files {
 		d, uerr := c.Upload(ctx, f)
@@ -362,30 +366,17 @@ func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, st
 	}
 	close(uploaded)
 	// The transport reads the request body without watching ctx: only a failed body read resets the stream, so the end of
-	// ctx (an interrupt, a deadline, a stdin failure) must fail the pipe.
-	stopBody := context.AfterFunc(ctx, func() { _ = pw.CloseWithError(context.Cause(ctx)) })
+	// ctx (an interrupt, a deadline, a stdin failure) must fail the body.
+	stopBody := context.AfterFunc(ctx, func() { body.close(context.Cause(ctx)) })
 	defer stopBody()
-	req, err := c.request(ctx, http.MethodPost, "/v2/call", pr)
+	req, err := c.request(ctx, http.MethodPost, "/v2/call", body.attempt())
 	if err != nil {
 		return wire.Exit{}, err
 	}
+	req.GetBody = body.retry
 	req.Header.Set(HeaderSlots, formatSlots(slots))
 	req.Header.Set("Content-Type", frames)
-	pumped := make(chan struct{})
-	go func() {
-		defer close(pumped)
-		if out.raw(first) != nil {
-			return
-		}
-		close(ready)
-		if streams.Stdin != nil {
-			if perr := pumpStdin(ctx, streams.Stdin, out); perr != nil {
-				cancel(perr)
-			}
-		}
-	}()
-	defer stopPump(streams.Stdin, pw, pumped)
-	exit, err := c.exchange(ctx, req, streams, artifacts)
+	exit, err := c.exchange(ctx, req, body, streams, artifacts, cancel)
 	if err != nil {
 		if cause := context.Cause(ctx); errors.Is(cause, ErrInterrupted) || errors.Is(cause, errStdin) {
 			return wire.Exit{}, cause
@@ -395,25 +386,65 @@ func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, st
 	return exit, nil
 }
 
-func (c *Client) exchange(ctx context.Context, req *http.Request, streams Streams, artifacts ArtifactSink) (wire.Exit, error) {
-	resp, err := c.http.Do(req)
+// exchange sends the call and relays its stream. stdin is pumped only once the response has started: serve answers
+// after the call reached the core, and until then the transport may still retry a stream that serve refused.
+func (c *Client) exchange(ctx context.Context, req *http.Request, body *callBody, streams Streams, artifacts ArtifactSink,
+	cancel context.CancelCauseFunc,
+) (wire.Exit, error) {
+	resp, err := c.do(req)
+	body.started()
 	if err != nil {
-		return wire.Exit{}, fmt.Errorf("https: %w", err)
+		return wire.Exit{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return wire.Exit{}, refused(resp)
 	}
+	if streams.Stdin != nil {
+		pumped := make(chan struct{})
+		go func() {
+			defer close(pumped)
+			if perr := pumpStdin(ctx, streams.Stdin, body); perr != nil {
+				cancel(perr)
+			}
+		}()
+		defer stopPump(streams.Stdin, body, pumped)
+	}
 	return c.receive(ctx, resp.Body, streams, artifacts)
 }
 
-// stopPump ends the request body and, when stdin can be woken, waits for the stdin reader to stop.
-func stopPump(stdin io.Reader, pw *io.PipeWriter, pumped <-chan struct{}) {
-	_ = pw.Close()
-	if stdin == nil {
-		<-pumped
-		return
+// do sends one request once a stream slot is free and holds the slot until the response body is closed. One Client keeps
+// at most MaxStreams requests open, so no connection carries more streams than serve allows (see MaxStreams).
+func (c *Client) do(req *http.Request) (*http.Response, error) {
+	select {
+	case c.streams <- struct{}{}:
+	case <-req.Context().Done():
+		return nil, fmt.Errorf("https: %w", context.Cause(req.Context()))
 	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		<-c.streams
+		return nil, fmt.Errorf("https: %w", err)
+	}
+	resp.Body = &slotBody{ReadCloser: resp.Body, release: sync.OnceFunc(func() { <-c.streams })}
+	return resp, nil
+}
+
+// slotBody frees the request's stream slot when the response body is closed.
+type slotBody struct {
+	io.ReadCloser
+	release func()
+}
+
+func (b *slotBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.release()
+	return err //nolint:wrapcheck // the transport's own close error
+}
+
+// stopPump ends the request body and, when stdin can be woken, waits for the stdin reader to stop.
+func stopPump(stdin io.Reader, body *callBody, pumped <-chan struct{}) {
+	body.close(nil)
 	d, ok := stdin.(deadliner)
 	if !ok || d.SetReadDeadline(time.Unix(1, 0)) != nil {
 		return // not interruptible: documented on Streams.Stdin
@@ -425,30 +456,134 @@ func stopPump(stdin io.Reader, pw *io.PipeWriter, pumped <-chan struct{}) {
 // errStdin marks a local stdin failure that cancelled the call.
 var errStdin = errors.New("https: read stdin")
 
-// frameWriter serialises frames from the stdin pump and the interrupt watcher onto the request body.
-type frameWriter struct {
-	w  io.Writer
-	mu sync.Mutex
+// errBodyRetry ends the pipe of a request attempt that the transport is retrying.
+var errBodyRetry = errors.New("https: request retried")
+
+// callBody is the request body of one call. Until the response starts, the transport may retry a stream that serve
+// refused (REFUSED_STREAM, so serve never saw it) through Request.GetBody. Each attempt reads its own pipe, which first
+// replays every frame written so far: the call frame, and a cancel if one was sent. stdin is pumped only after the
+// response has started, so no attempt that can be retried has consumed any input.
+type callBody struct {
+	cur      *bodyAttempt // the attempt the transport reads now; guarded by cmu
+	closed   error        // set once the body is closed for good; guarded by cmu
+	refusals *atomic.Int64
+	log      [][]byte    // frames an attempt replays, kept until the response starts; guarded by mu
+	mu       sync.Mutex  // serialises frame writes; held while a write blocks on the transport
+	cmu      sync.Mutex  // guards cur and closed; never held across a write
+	begun    atomic.Bool // the response started: nothing is retried and frames are no longer kept
+	isClosed bool
 }
 
-func (f *frameWriter) raw(b []byte) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	_, err := f.w.Write(b)
+type bodyAttempt struct {
+	pr       *io.PipeReader
+	pw       *io.PipeWriter
+	replayed bool // the replay is written: later frames go straight to the pipe; guarded by callBody.mu
+}
+
+func newCallBody(first []byte, refusals *atomic.Int64) *callBody {
+	b := &callBody{log: [][]byte{first}, refusals: refusals}
+	b.cur = b.newAttempt()
+	return b
+}
+
+// newAttempt starts a pipe whose first bytes are the frames written so far.
+func (b *callBody) newAttempt() *bodyAttempt {
+	pr, pw := io.Pipe()
+	a := &bodyAttempt{pr: pr, pw: pw}
+	go func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		for _, frame := range b.log {
+			if _, err := a.pw.Write(frame); err != nil {
+				return
+			}
+		}
+		a.replayed = true
+	}()
+	return a
+}
+
+// attempt is the body of the first request.
+func (b *callBody) attempt() io.ReadCloser {
+	b.cmu.Lock()
+	defer b.cmu.Unlock()
+	return b.cur.pr
+}
+
+// retry is Request.GetBody: a fresh attempt, unless the call already ended or its response started.
+func (b *callBody) retry() (io.ReadCloser, error) {
+	b.cmu.Lock()
+	old := b.cur
+	b.cmu.Unlock()
+	_ = old.pr.CloseWithError(errBodyRetry) // wakes a write blocked on the refused stream
+	if b.begun.Load() {
+		return nil, errors.New("https: the call's response started; not retried")
+	}
+	b.cmu.Lock()
+	defer b.cmu.Unlock()
+	if b.isClosed {
+		return nil, fmt.Errorf("https: the call ended before a retry: %w", b.closedErr())
+	}
+	b.cur = b.newAttempt()
+	b.refusals.Add(1)
+	return b.cur.pr, nil
+}
+
+func (b *callBody) closedErr() error {
+	if b.closed != nil {
+		return b.closed
+	}
+	return io.EOF
+}
+
+// started marks the response as begun: no attempt is retried after this, and frames are no longer kept.
+func (b *callBody) started() {
+	b.begun.Store(true)
+}
+
+// close ends the body for good: the current attempt's reader sees err, or io.EOF when err is nil.
+func (b *callBody) close(err error) {
+	b.cmu.Lock()
+	defer b.cmu.Unlock()
+	if !b.isClosed {
+		b.isClosed, b.closed = true, err
+	}
+	_ = b.cur.pw.CloseWithError(b.closed)
+}
+
+func (b *callBody) raw(frame []byte) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.cmu.Lock()
+	a := b.cur
+	b.cmu.Unlock()
+	keep := !b.begun.Load()
+	if keep {
+		b.log = append(b.log, frame)
+		if !a.replayed {
+			return nil // the attempt's replay writes it
+		}
+	} else {
+		b.log = nil
+	}
+	_, err := a.pw.Write(frame)
+	if err != nil && keep {
+		return nil // kept for the replay if the transport retries; otherwise the call fails anyway
+	}
 	return err //nolint:wrapcheck // a pipe error only ends the pump
 }
 
-func (f *frameWriter) send(frame wire.Frame) error {
-	b, err := wire.AppendFrame(nil, frame)
+func (b *callBody) send(frame wire.Frame) error {
+	enc, err := wire.AppendFrame(nil, frame)
 	if err != nil {
 		return fmt.Errorf("https: encode: %w", err)
 	}
-	return f.raw(b)
+	return b.raw(enc)
 }
 
 // pumpStdin forwards stdin until io.EOF, which it sends as stdin_eof. Any other read error is returned so the call is
 // cancelled: a prefix followed by a failure must never look like a complete input.
-func pumpStdin(ctx context.Context, stdin io.Reader, out *frameWriter) error {
+func pumpStdin(ctx context.Context, stdin io.Reader, out *callBody) error {
 	buf := make([]byte, 64<<10)
 	for {
 		n, err := stdin.Read(buf)
@@ -471,8 +606,9 @@ func pumpStdin(ctx context.Context, stdin io.Reader, out *frameWriter) error {
 }
 
 // watch handles interrupts. While the descriptors upload, the first interrupt cancels everything: no call frame is sent.
-// Once the call is on its way, the first sends cancel and the second resets the stream.
-func watch(done, uploaded, ready <-chan struct{}, interrupts <-chan os.Signal, out *frameWriter, cancel context.CancelCauseFunc) {
+// Once the call is on its way, the first sends cancel (after the call frame, on every attempt) and the second resets the
+// stream.
+func watch(done, uploaded <-chan struct{}, interrupts <-chan os.Signal, out *callBody, cancel context.CancelCauseFunc) {
 	sent := false
 	for {
 		select {
@@ -493,13 +629,7 @@ func watch(done, uploaded, ready <-chan struct{}, interrupts <-chan os.Signal, o
 				return
 			}
 			sent = true
-			go func() {
-				select {
-				case <-ready:
-					_ = out.send(wire.Cancel{Reason: "interrupted"})
-				case <-done:
-				}
-			}()
+			go func() { _ = out.send(wire.Cancel{Reason: "interrupted"}) }() // the body may block; the call's end frees it
 		}
 	}
 }

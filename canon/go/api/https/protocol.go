@@ -31,6 +31,10 @@ const (
 	HeaderUpdateTarget = "Frostline-Update-Target"
 	HeaderUpdateWant   = "Frostline-Update-Want"
 
+	// MaxStreams is serve's HTTP/2 stream limit per connection, and the most requests one Client keeps open at once. Go's
+	// client transport learns the server's limit only from its SETTINGS frame, after a burst on a new connection may
+	// already have opened more streams; serve refuses those. The build pin keeps both ends on the same value.
+	MaxStreams = 32
 	// MaxBlobRequest bounds one PUT: an interrupted upload resumes at most this far back.
 	MaxBlobRequest = 8 << 20
 	// MaxBlob bounds one blob: the core's archive cap and its blob store's per-blob cap (design rev 2.4).
