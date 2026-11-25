@@ -122,6 +122,19 @@ func (s *ObservationSession) MatchLabels(ctx context.Context, label string, cont
 	}), nil
 }
 
+// DisplayGeometry is the display profile in the interface orientation, without
+// reading the accessibility tree. A look that skips the tree uses it for the
+// screen's size.
+func (s *ObservationSession) DisplayGeometry(ctx context.Context) (model.Geometry, error) {
+	orientation, err := s.Orientation(ctx)
+	if err != nil {
+		return model.Geometry{}, err
+	}
+	geometry := s.Geometry()
+	geometry.Orientation = orientation
+	return geometry, nil
+}
+
 func (s *ObservationSession) uprightTree(ctx context.Context) (validated.Tree, model.Geometry, error) {
 	orientation, err := s.Orientation(ctx)
 	if err != nil {

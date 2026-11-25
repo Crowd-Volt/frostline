@@ -190,6 +190,8 @@ func exitForBlob(c wire.Code) int {
 		return 4
 	case wire.CodeDeadline:
 		return 5
+	case wire.CodeNoSession:
+		return 3
 	case wire.CodeDeviceFailure, wire.CodeOutcomeUnknown:
 		return 20
 	case wire.CodeUsage, wire.CodeDenied, wire.CodeStaleSession, wire.CodeEvidenceUnavailable, wire.CodeServiceRestarting:

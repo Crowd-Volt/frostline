@@ -27,8 +27,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/control_linux.go:openControlDirectory",
 		"adapters/hostfacts/control_linux.go:nativeSupervisor",
 		"adapters/hostfacts/control_session_linux.go:ReadControlSession",
+		"cmd/treecensus/main.go:run",                                  // offline tool: reads the recorded tree files the operator names, never a live guest path
+		"adapters/hostfacts/url_routes_linux.go:readAppPlist",         // the installed app bundle's own Info.plist, owner and links checked
 		"adapters/hostfacts/ref_frame_linux.go:refFrameDir",           // pins the host-recorded run directory
-		"adapters/hostfacts/ref_frame_linux.go:reopenDirectory",       // pins the host state directory
 		"adapters/hostfacts/ref_frame_linux.go:LockRefInput",          // opens the host input lock
 		"adapters/hostfacts/ref_frame_linux.go:readRefDoc",            // reads the host-owned frame
 		"adapters/hostfacts/ref_frame_linux.go:writeRefDoc",           // replaces the host-owned frame atomically

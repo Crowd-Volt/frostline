@@ -98,6 +98,15 @@ class SudoEnvKeep(unittest.TestCase):
         self.assertTrue(is_kept('FROSTLINE_BOOTSTRAP_EVIDENCE_DIR', kept()))
         self.assertNotIn('FROSTLINE_BOOTSTRAP_EVIDENCE_DIR', NEVER)
 
+    def test_the_control_socket_switch_crosses_sudo_and_the_front_filter(self) -> None:
+        """root decision 11-25: a member's `up` may opt in to the resident control socket (FROSTLINE_CTRL_SOCKET=1). It is a
+        switch, not a path, and stays off unless the caller sets it. The sudo drop-in and the front's own filter must agree, or
+        the opt-in dies at whichever hop forgets it."""
+        import json
+        self.assertTrue(is_kept('FROSTLINE_CTRL_SOCKET', kept()))
+        self.assertNotIn('FROSTLINE_CTRL_SOCKET', NEVER)
+        self.assertIn('FROSTLINE_CTRL_SOCKET', json.loads((TOOLS / 'verbs/env_keep.json').read_text()))
+
     def test_nothing_that_chooses_a_path_a_program_or_the_caller_is_kept(self):
         keep = kept()
         self.assertEqual(sorted(n for n in NEVER if is_kept(n, keep)), [])

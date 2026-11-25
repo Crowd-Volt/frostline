@@ -287,7 +287,15 @@ class DispatchTests(unittest.TestCase):
                 ]
                 for record in parsed:
                     record.pop("ms", None)
-                self.assertEqual(parsed[0], parsed[1])
+                if command[0] == "look":
+                    self.assertEqual(
+                        parsed[0]["message"], "--labels takes a nonnegative count"
+                    )
+                    self.assertEqual(
+                        parsed[1]["message"], "direct look runs through the Go core"
+                    )
+                else:
+                    self.assertEqual(parsed[0], parsed[1])
                 self.assertEqual(
                     (
                         list(sys.argv),

@@ -14,6 +14,10 @@ import (
 const reuseWindow = 4 * time.Second
 const maxSequence = 1<<53 - 1
 
+// unitIDs is the most request IDs one unit of work takes (a fenced read: ping, request, ping).
+// A connection is reused only while a whole unit fits under maxSequence.
+const unitIDs = 3
+
 type persistentConn struct {
 	permit   chan struct{}
 	conn     net.Conn
@@ -99,7 +103,7 @@ func (c Client) connect(ctx context.Context) (bool, error) {
 	if p.retired || c.Dial == nil {
 		return false, ErrStale
 	}
-	if p.conn != nil && time.Since(p.last) < reuseWindow && p.id < maxSequence {
+	if p.conn != nil && time.Since(p.last) < reuseWindow && p.id+unitIDs <= maxSequence {
 		return false, nil
 	}
 	p.disconnect()
@@ -148,6 +152,14 @@ func (c Client) withPersistent(ctx context.Context, method string, run func(conn
 		return nil, ErrStale
 	}
 	next := func() uint64 { p.id++; return p.id }
+	// A panic inside the unit (the service recovers it above) must not leave the connection open in the
+	// middle of a frame: the next unit would read the rest of it.
+	settled := false
+	defer func() {
+		if !settled {
+			p.disconnect()
+		}
+	}()
 	raw, err := withDeadline(ctx, p.conn, func() (json.RawMessage, error) { return run(p.conn, next, fresh) })
 	if err == nil && method == "ping" {
 		p.identity, err = decodeIdentity(raw)
@@ -163,5 +175,6 @@ func (c Client) withPersistent(ctx context.Context, method string, run func(conn
 	default:
 		p.disconnect()
 	}
+	settled = true
 	return raw, err
 }

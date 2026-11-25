@@ -48,15 +48,15 @@ type Node struct {
 
 // LabelRow is the visible label and geometry returned by a text look.
 type LabelRow struct {
-	Width      *float64  `json:"w,omitempty"`
-	Height     *float64  `json:"h,omitempty"`
+	Width      *PyFloat  `json:"w,omitempty"`
+	Height     *PyFloat  `json:"h,omitempty"`
 	Label      string    `json:"label"`
 	Role       string    `json:"role"`
 	Identifier string    `json:"id,omitempty"`
 	Process    string    `json:"process,omitempty"`
-	Frame      []float64 `json:"frame,omitempty"`
-	X          float64   `json:"x"`
-	Y          float64   `json:"y"`
+	Frame      []PyFloat `json:"frame,omitempty"`
+	X          PyFloat   `json:"x"`
+	Y          PyFloat   `json:"y"`
 	Button     bool      `json:"button"`
 }
 
@@ -170,7 +170,7 @@ func SummarizeLabels(nodes []Node, opts LabelOptions) LabelSummary {
 	}
 
 	slices.SortStableFunc(rows, func(a, b labelEntry) int {
-		if rank := cmp.Compare(math.RoundToEven(a.row.Y/8), math.RoundToEven(b.row.Y/8)); rank != 0 {
+		if rank := cmp.Compare(math.RoundToEven(float64(a.row.Y)/8), math.RoundToEven(float64(b.row.Y)/8)); rank != 0 {
 			return rank
 		}
 		return cmp.Compare(a.row.X, b.row.X)
@@ -244,7 +244,7 @@ func labelCandidate(n *Node, width, height int) (labelKey, string) {
 }
 
 func makeLabelRow(n *Node, name string, verbose bool) LabelRow {
-	row := LabelRow{Label: truncateLabel(name), X: roundPoint(n.Center[0]), Y: roundPoint(n.Center[1]),
+	row := LabelRow{Label: truncateLabel(name), X: PyFloat(roundPoint(n.Center[0])), Y: PyFloat(roundPoint(n.Center[1])),
 		Button: n.Button, Role: nodeRole(n)}
 	if n.Secure || n.IsSecure {
 		row.Label = "<secure field>"
@@ -252,9 +252,9 @@ func makeLabelRow(n *Node, name string, verbose bool) LabelRow {
 		row.Identifier = truncateLabel(n.Identifier)
 	}
 	if len(n.Frame) == 4 {
-		row.Frame = make([]float64, 4)
+		row.Frame = make([]PyFloat, 4)
 		for i, coordinate := range n.Frame {
-			row.Frame[i] = roundPoint(coordinate)
+			row.Frame[i] = PyFloat(roundPoint(coordinate))
 		}
 		row.Width, row.Height = &row.Frame[2], &row.Frame[3]
 	}

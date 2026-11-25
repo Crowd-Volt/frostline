@@ -28,15 +28,6 @@ var errScreenshotArtifact = errors.New("invalid private screenshot output")
 func (b *legacyBridge) privateIO(ctx context.Context, c *service.Call, archiveLimit, appLimit int64) (string, error) {
 	var pattern string
 	switch c.Verb {
-	case "screenshot":
-		path := service.FileArgument(c.Args, "path")
-		if path == "" || path == "-" {
-			return "", nil
-		}
-		if !filepath.IsAbs(path) {
-			return "", errScreenshotArtifact
-		}
-		pattern = "shot-"
 	case "multitouch":
 		if c.InputFile == nil {
 			return "", errors.New("gesture file is missing")

@@ -204,7 +204,6 @@ LOOK = Command[LookArgs, Host, Result](
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
-                "frostline_look.py",
                 "frostline_parser.py",
             ],
             "policy": ["look", "free"],

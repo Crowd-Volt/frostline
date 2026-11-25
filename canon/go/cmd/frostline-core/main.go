@@ -260,11 +260,6 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 		return service.Outcome{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
 			Message: "the command's output was cut off: " + err.Error(), Effect: wire.EffectUnknown}}
 	}
-	if err == nil && res.Code == 0 && iodir != "" && c.Verb == "screenshot" {
-		if sendErr := sendScreenshot(c, iodir); sendErr != nil {
-			return artifactFailure(c, true, sendErr)
-		}
-	}
 	if err == nil && res.Code == 0 && recording != nil && recording.action == recordStop {
 		if sendErr := recording.send(ctx, c); sendErr != nil {
 			if exported, exportedErr := finishedRecording(recording.path); exportedErr == nil && !exported {
@@ -356,8 +351,9 @@ func serve(args []string) error {
 		Facts:  facts,
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
 		Handlers: coreHandlers(*state, bridge),
-		// Dark until the catalog routes status to Go: the handler applies status's late read gate (authz.StatusRead).
-		LateReadHandlers: map[string]service.Handler{"status": statusHandler(newStatusDeps(*home, *state, facts))},
+		// Late-gated reads: each handler applies its read gate itself (authz.StatusRead for status, authz.ReadDenial for
+		// look and screenshot). Status stays dark until the catalog routes it to Go.
+		LateReadHandlers: lateReadHandlers(*home, *state, facts, bridge),
 	})
 	if err != nil {
 		return err
@@ -417,8 +413,32 @@ func (b *legacyBridge) discardRecording(ctx context.Context, d *recordDirectory)
 	return d.discard(ctx)
 }
 
+// lateReadHandlers are the native device reads whose read gate depends on the session's own records.
+func lateReadHandlers(home, state string, facts hostfacts.Host, bridge *legacyBridge) map[string]service.Handler {
+	deps := newStatusDeps(home, state, facts)
+	handlers := map[string]service.Handler{"status": statusHandler(deps)}
+	for verb, handler := range observationHandlers(state, bridge, uint32(os.Getuid())) { //nolint:gosec // process uid
+		handlers[verb] = readGated(deps, verb, handler)
+	}
+	return handlers
+}
+
+func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[string]service.Handler {
+	history := &lookHistory{}
+	return map[string]service.Handler{
+		"look": func(ctx context.Context, call *service.Call) service.Outcome {
+			return renderObservationFailure(call, lookLabels(ctx, call, state, uid, history))
+		},
+		"screenshot": func(ctx context.Context, call *service.Call) service.Outcome {
+			return renderObservationFailure(call, bridge.screenshotToCaller(ctx, call, uid))
+		},
+	}
+}
+
 // coreHandlers registers native handlers. The manifest controls caller routing.
+// Look and screenshot are late-gated reads: see lateReadHandlers.
 func coreHandlers(state string, bridge *legacyBridge) map[string]service.Handler {
 	// The blob store and resident ingestion share one archive reservation.
-	return map[string]service.Handler{"_blob": blobHandler(newBlobStore(state, &bridge.archives))}
+	handlers := map[string]service.Handler{"_blob": blobHandler(newBlobStore(state, &bridge.archives))}
+	return handlers
 }

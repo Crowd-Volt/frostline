@@ -63,3 +63,40 @@ sudo -n -u frostline /usr/bin/python3 - \
 Use `--stdin-b64` before the service binary for a synthetic stdin fixture.
 Keep the fault probe on its own device so output receipts can be attributed
 to the call.
+
+Observe PNG parity may use the SHA-256 of the decoded image. Its input is
+two unsigned big-endian 32-bit words for width and height, followed by
+straight RGBA8 in row-major order. The dimensions, orientation, and every
+decoded channel must match. This rule applies only to PNG payloads selected
+for equivalence by the caller. Artifact names, modes, exit codes, and other
+reply fields still use the ordinary comparator. Invalid PNGs and missing
+artifact bytes cannot establish equivalence. Original encoded hashes remain
+in the evidence so a compression change is visible.
+
+A `png-file` mask selects artifact names by regular expression. It checks
+the recorded size and encoded digest against each file's bytes before
+comparing decoded pixels. Other artifact names stay byte-exact.
+
+A `png-json` mask selects the top-level `image_b64` or `png_b64` field
+by name. It replaces only the base64 string with the decoded pixel digest,
+leaving the remaining JSON bytes in place. Where a reply exposes the
+compressed byte count, record its value from the actual encoding and mask
+only that named encoding-dependent count when comparing different encoders.
+
+## Noise masks for verbs that read a live device
+
+Every mask carries a one-line reason. These kinds drop run-to-run noise without hiding behaviour:
+
+- `json` compares a JSON reply as JSON (key order, spacing and number formatting are not behaviour).
+- `json-drop` names top-level fields of a JSON reply, separated by commas, that are removed from both sides after
+  the reply is put in canonical form: timings, process IDs, device and run names, log sources. Nested fields and
+  fields that are not named still count, including a field that appears on one side only.
+- `file-name` is a regular expression rewritten to `<masked>` in produced file names on both sides (names that carry
+  a time of day). Two files that mask to the same name stay two files, so a mask never hides a file.
+- `file-presence` selects produced files, by masked name, that must exist on both sides but whose bytes are not
+  compared (a saved tree that holds the status-bar clock). A missing or extra file still counts.
+- `stdout` regular expressions mask text, such as the simulated status-bar clock.
+
+`masks/{find,ocr,ui-tree,status,logs,expect,wait-stable}.json` use these for the verbs that still run in Python.
+`TestShippedMasksAreWellFormed` loads every mask file. Checked offline against the 4.37.19 baseline corpus and the
+lab replay: every case passes, and a changed non-noise field (a label, a state, a cursor, a count) still fails.

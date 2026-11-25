@@ -61,6 +61,43 @@ func (f *refFixture) frame(t *testing.T, gen uint64, active bool) observe.RefFra
 // pythonFrame is the compact document Python's _write_rows produces.
 const pythonFrame = `{"t":1795538064.0,"gen":41,"active":true,"scope":"buttons","rows":{"@e1":{"label":"Tapped 0×","role":"button","c":[201.2,475.8],"f":[148.3,458.7,105.7,34.3],"base":"@e1","ref":"@e1~s41"}}}`
 
+// plantRun makes a run directory under STATE/runs with a valid frame in it, so
+// a location check that is missing would read it and the test would see a frame.
+func (f *refFixture) plantRun(t *testing.T, name string) string {
+	t.Helper()
+	dir := filepath.Join(f.state, "runs", name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "rows.json"), []byte(pythonFrame), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// refuses runs every ref-frame operation on the session and fails if any of
+// them touches a frame, and checks the real frame is left as it was.
+func (f *refFixture) refuses(t *testing.T, label string, session *ControlSession) {
+	t.Helper()
+	before, err := os.ReadFile(f.rows()) //nolint:gosec // a test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame, readErr := ReadRefFrame(session); readErr == nil {
+		t.Errorf("%s: a frame was read: %+v", label, frame)
+	}
+	if _, expireErr := ExpireRefFrame(t.Context(), session, "", 41); expireErr == nil {
+		t.Errorf("%s: a frame was expired", label)
+	}
+	var calls []string
+	if _, _, _, publishErr := publishRefRows(t.Context(), session, "", fakeRefSource(t, &calls, nil), "buttons", func() error { return nil }); publishErr == nil {
+		t.Errorf("%s: a frame was published", label)
+	}
+	if after, _ := os.ReadFile(f.rows()); !bytes.Equal(after, before) { //nolint:gosec // a test file
+		t.Errorf("%s: the real frame changed", label)
+	}
+}
+
 func TestRefFrameLocationFollowsTheHostRunRecord(t *testing.T) {
 	// The run directory name differs from the session ID: the record wins.
 	f := newRefFixture(t, "session-id", "run-name")
@@ -77,57 +114,83 @@ func TestRefFrameLocationFollowsTheHostRunRecord(t *testing.T) {
 	if name != "rows.json" {
 		t.Fatalf("name %q", name)
 	}
-	outside := t.TempDir()
-	linked := filepath.Join(f.state, "runs", "linked")
-	if err = os.Symlink(outside, linked); err != nil {
+}
+
+// Each case plants a real frame where the missing check would land.
+func TestRefFrameRefusesRunsTheHostRecordMustNotName(t *testing.T) {
+	f := newRefFixture(t, "s", "run-name")
+	f.put(t, pythonFrame)
+	runs := filepath.Join(f.state, "runs")
+
+	f.plantRun(t, "inner") // nested: Base(run) is "inner", which is also a real run
+	nested := filepath.Join(f.run, "inner")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, run := range map[string]string{
-		"relative":      "runs/run-name",
-		"not clean":     f.run + "/../run-name",
-		"nested":        filepath.Join(f.run, "inner"),
-		"outside runs":  outside,
-		"symlinked run": linked,
-		"runs itself":   filepath.Join(f.state, "runs"),
-		"state root":    f.state,
+	outside := t.TempDir()
+	if err := os.Chmod(outside, 0o700); err != nil { //nolint:gosec // owner-only directory
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(outside, "run-name"), 0o700); err != nil { // outside runs: Base(run) is the real run's name
+		t.Fatal(err)
+	}
+	f.plantRun(t, "runs")                                                    // "runs itself": Base(run) is "runs"
+	f.plantRun(t, filepath.Base(f.state))                                    // "state root": Base(run) names a real run
+	if err := os.Symlink(f.run, filepath.Join(runs, "linked")); err != nil { // a link to the real run
+		t.Fatal(err)
+	}
+	linkedRuns := t.TempDir()                           // STATE/runs itself is a link to the real runs directory
+	if err := os.Chmod(linkedRuns, 0o700); err != nil { //nolint:gosec // owner-only directory
+		t.Fatal(err)
+	}
+	if err := os.Symlink(runs, filepath.Join(linkedRuns, "runs")); err != nil {
+		t.Fatal(err)
+	}
+
+	for label, tc := range map[string]struct{ run, root string }{
+		"empty (the solo layout)": {run: ""},
+		"relative":                {run: "runs/run-name"},
+		"not clean":               {run: f.run + "/../run-name"},
+		"nested":                  {run: nested},
+		"outside runs":            {run: filepath.Join(outside, "run-name")},
+		"symlinked run":           {run: filepath.Join(runs, "linked")},
+		"runs itself":             {run: runs},
+		"state root":              {run: f.state},
+		"symlinked runs":          {run: filepath.Join(linkedRuns, "runs", "run-name"), root: linkedRuns},
 	} {
 		session := f.session
-		session.Run = run
-		if _, readErr := ReadRefFrame(&session); readErr == nil {
-			t.Errorf("%s run %q was accepted", name, run)
+		session.Run = tc.run
+		if tc.root != "" {
+			session.Endpoint.Root = tc.root
 		}
+		f.refuses(t, label, &session)
 	}
 }
 
-func TestRefFrameSoloLayoutUsesStateRowsFile(t *testing.T) {
+func TestRefFrameRefusesTheSoloLayoutAndLeavesItsExpiryANoOp(t *testing.T) {
 	f := newRefFixture(t, "solo1", "unused")
 	f.session.Run = ""
-	path := filepath.Join(f.state, "rows-solo1.json")
-	if err := os.WriteFile(path, []byte(pythonFrame), 0o600); err != nil {
-		t.Fatal(err)
+	// Neither the state root nor the agent directory frames are read or written for a record with no run.
+	for _, path := range []string{filepath.Join(f.state, "rows-solo1.json"), filepath.Join(f.state, "frostline-agent", "rows-solo1.json")} {
+		if err := os.WriteFile(path, []byte(pythonFrame), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if frame, err := ReadRefFrame(&f.session); err != nil || frame.Generation != 41 {
-		t.Fatalf("solo frame: %+v, %v", frame, err)
+	if _, err := ReadRefFrame(&f.session); !errors.Is(err, ErrRefLocation) {
+		t.Fatalf("a record with no run was read: %v", err)
+	}
+	if _, _, _, err := publishRefRows(t.Context(), &f.session, "", fakeRefSource(t, new([]string), nil), "buttons", func() error { return nil }); !errors.Is(err, ErrRefLocation) {
+		t.Fatalf("a record with no run was published: %v", err)
 	}
 	if frame, err := ExpireRefFrame(t.Context(), &f.session, "", 0); err != nil || frame.Generation != 0 {
-		t.Fatalf("solo sessions have no run to expire: %+v, %v", frame, err)
+		t.Fatalf("a session with no run has nothing to expire, as in Python: %+v, %v", frame, err)
 	}
 	if _, err := ExpireRefFrame(t.Context(), &f.session, "", 41); !errors.Is(err, ErrRefLocation) {
 		t.Fatalf("exact-generation expiry needs a run: %v", err)
 	}
-	if err := os.Chmod(f.state, 0o777); err != nil { //nolint:gosec // makes the state root writable by anyone on purpose
-		t.Fatal(err)
-	}
-	if _, err := ReadRefFrame(&f.session); !errors.Is(err, ErrRefLocation) {
-		t.Fatalf("a world-writable state root held a frame: %v", err)
-	}
-	if err := os.Chmod(f.state, 0o700); err != nil { //nolint:gosec // restores the owner-only state root
-		t.Fatal(err)
-	}
-	for _, id := range []string{"../x", "a/b", ".", ""} {
-		f.session.ID = SessionID(id)
-		if _, err := ReadRefFrame(&f.session); err == nil {
-			t.Errorf("session ID %q selected a solo path", id)
+	for _, path := range []string{filepath.Join(f.state, "rows-solo1.json"), filepath.Join(f.state, "frostline-agent", "rows-solo1.json")} {
+		if body, _ := os.ReadFile(path); string(body) != pythonFrame { //nolint:gosec // a test file
+			t.Fatalf("%s was changed", path)
 		}
 	}
 }
@@ -151,7 +214,7 @@ func TestWriteRefDocPublishesWholeFramesAndLeavesNothingBehind(t *testing.T) {
 				return
 			default:
 			}
-			body, readErr := os.ReadFile(f.rows())
+			body, readErr := os.ReadFile(f.rows()) //nolint:gosec // a test file
 			if errors.Is(readErr, os.ErrNotExist) {
 				continue
 			}
@@ -280,14 +343,31 @@ func TestRefFrameRefusesUntrustedFiles(t *testing.T) {
 	if err = os.Remove(link); err != nil {
 		t.Fatal(err)
 	}
+	// rows.json becomes a link to another run's valid frame: owned by the host user, one link, mode 0600.
+	other := f.plantRun(t, "other-run")
+	target := filepath.Join(other, "rows.json")
 	if err = os.Remove(f.rows()); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.Symlink(link, f.rows()); err != nil {
+	if err = os.Symlink(target, f.rows()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = ReadRefFrame(&f.session); err == nil {
-		t.Error("a symlinked frame was read")
+	targetBefore, _ := os.ReadFile(target) //nolint:gosec // a test file
+	if frame, readErr := ReadRefFrame(&f.session); readErr == nil {
+		t.Errorf("a symlinked frame was read: %+v", frame)
+	}
+	if _, expireErr := ExpireRefFrame(t.Context(), &f.session, "", 41); expireErr == nil {
+		t.Error("a symlinked frame was expired")
+	}
+	if after, _ := os.ReadFile(target); !bytes.Equal(after, targetBefore) { //nolint:gosec // a test file
+		t.Error("the other run's frame changed through the link")
+	}
+	// Publishing replaces the link itself; it never writes through it.
+	if _, _, _, publishErr := publishRefRows(t.Context(), &f.session, "", fakeRefSource(t, new([]string), nil), "buttons", func() error { return nil }); publishErr == nil {
+		t.Error("a frame was published over a symlinked rows.json")
+	}
+	if after, _ := os.ReadFile(target); !bytes.Equal(after, targetBefore) { //nolint:gosec // a test file
+		t.Error("publication wrote through the link")
 	}
 }
 
@@ -457,7 +537,7 @@ func TestPublishRefRowsHoldsTheLockAndAdvancesTheGeneration(t *testing.T) {
 func TestPublishRefRowsWritesNothingWhenEvidenceOrAuthorityFails(t *testing.T) {
 	f := newRefFixture(t, "s", "r")
 	f.put(t, pythonFrame)
-	before, err := os.ReadFile(f.rows())
+	before, err := os.ReadFile(f.rows()) //nolint:gosec // a test file
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,7 +550,7 @@ func TestPublishRefRowsWritesNothingWhenEvidenceOrAuthorityFails(t *testing.T) {
 	if _, _, _, err = publishRefRows(t.Context(), &f.session, "", fakeRefSource(t, &calls, nil), "buttons", func() error { return denied }); !errors.Is(err, denied) {
 		t.Fatalf("authorization failure: %v", err)
 	}
-	if after, _ := os.ReadFile(f.rows()); !bytes.Equal(after, before) {
+	if after, _ := os.ReadFile(f.rows()); !bytes.Equal(after, before) { //nolint:gosec // a test file
 		t.Fatalf("a refused publication changed the frame:\n%s", after)
 	}
 	entries, _ := os.ReadDir(f.run)

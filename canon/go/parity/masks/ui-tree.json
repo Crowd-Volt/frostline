@@ -1,0 +1,17 @@
+[
+  {
+    "stream": "json",
+    "pattern": "json",
+    "reason": "Python-routed verb replayed against the corpus: JSON consumers cannot see key order, spacing or number formatting, so --json output is compared as JSON."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "ms,queued_ms,run_ms",
+    "reason": "Command, queue and guest run times vary with host load."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"[0-9]{1,2}:[0-9]{2}[\\x{202f} ][AP]M\"",
+    "reason": "The simulated status bar shows the current time, which changes every minute."
+  }
+]

@@ -1,0 +1,12 @@
+[
+  {
+    "stream": "json",
+    "pattern": "json",
+    "reason": "Python-routed verb replayed against the corpus: JSON consumers cannot see key order, spacing or number formatting, so --json output is compared as JSON."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "ms",
+    "reason": "OCR engine wall duration varies with host load."
+  }
+]

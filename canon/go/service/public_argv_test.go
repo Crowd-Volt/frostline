@@ -41,7 +41,6 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		"record":     {"/out"},
 		"remove":     {"demo"},
 		"rotate":     {"left"},
-		"screenshot": {"-"},
 		"snapshot":   {"list"},
 		"strip":      {"/recording"},
 		"take":       {"/out"},
@@ -91,7 +90,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		})
 		delete(custom, name)
 	}
-	if count != 72 || len(custom) != 0 {
+	if count != 70 || len(custom) != 0 {
 		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
 	}
 }
@@ -113,7 +112,7 @@ func TestLegacySubcommandEncodingRefusesUnknownSelectorsAndFields(t *testing.T) 
 }
 
 func TestExactAuditedLegacySet(t *testing.T) {
-	want := []string{"devices", "down", "look", "wait-for", "wait-stable"}
+	want := []string{"devices", "down", "wait-for", "wait-stable"} // look and screenshot are native Go verbs now
 	registered := slices.Sorted(maps.Keys(SchemaDecoders(catalog(t))))
 	var got, coreOnly []string
 	for _, name := range registered {
@@ -127,7 +126,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 			t.Errorf("registered %s without a generated status", name)
 		}
 	}
-	if !slices.Equal(coreOnly, []string{"add", "back", "flow", "key", "multitouch", "push-file", "record", "relaunch", "screenshot", "swipe", "tap", "tap-label", "test", "type", "up", "wait"}) {
+	if !slices.Equal(coreOnly, []string{"add", "back", "flow", "key", "multitouch", "push-file", "record", "relaunch", "swipe", "tap", "tap-label", "test", "type", "up", "wait"}) {
 		t.Fatalf("core-only dispatch set %v", coreOnly)
 	}
 	if !slices.Equal(got, want) {
@@ -137,5 +136,12 @@ func TestExactAuditedLegacySet(t *testing.T) {
 		if !legacyNever(name) {
 			t.Errorf("%s must never be registered for legacy dispatch", name)
 		}
+	}
+}
+
+func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
+	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
+	if want := []string{"_blob", "look", "screenshot"}; !slices.Equal(got, want) {
+		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

@@ -103,6 +103,7 @@ func serveTestConnection(t *testing.T, conn net.Conn, generation int64, sent *at
 // request at a time on one connection, and records what it was asked.
 type resident struct {
 	generation func(dial int, ping int) Generation // identity for the nth ping on a connection
+	fail       map[string]string                   // method -> remote error code, for the next requests
 	calls      []string
 	ids        []uint64
 	mu         sync.Mutex
@@ -140,9 +141,18 @@ func (r *resident) serve(conn net.Conn, dial int) {
 		r.calls = append(r.calls, req.Method)
 		r.ids = append(r.ids, req.ID)
 		drop := r.dropOnTree && req.Method == "tree"
+		code := r.fail[req.Method]
 		r.mu.Unlock()
 		if drop {
 			return
+		}
+		if code != "" {
+			body := []byte(fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"error":{"code":%q,"message":"injected","data":{}}}`, req.ID, code))
+			binary.BigEndian.PutUint32(header[:], uint32(len(body))) //nolint:gosec // fixed test reply
+			if _, err := conn.Write(append(header[:], body...)); err != nil {
+				return
+			}
+			continue
 		}
 		result := `{"nodes":[]}`
 		if req.Method == "ping" {
@@ -343,5 +353,101 @@ func TestPersistentWaitForThePermitEndsWithTheContext(t *testing.T) {
 	<-client.persistent.permit
 	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "wait for device control") {
 		t.Fatalf("waiting for the permit: %v", err)
+	}
+}
+
+func TestPersistentConnectionDropsOnStaleRemoteErrorsAndKeepsTheOthers(t *testing.T) {
+	for code, wantDials := range map[string]int{"stale-epoch": 2, "stale-session": 2, "busy": 1, "no-session": 1} {
+		r := &resident{generation: steady, fail: map[string]string{"tap": code}}
+		client := NewPersistent(r.dial)
+		_, err := client.Call(t.Context(), "tap", json.RawMessage(`{}`))
+		var remote *RemoteError
+		if !errors.As(err, &remote) || remote.Code != code {
+			t.Fatalf("%s: %v", code, err)
+		}
+		r.mu.Lock()
+		r.fail = nil
+		r.mu.Unlock()
+		if _, err = client.Call(t.Context(), "tap", json.RawMessage(`{}`)); err != nil {
+			t.Fatalf("%s: the next call: %v", code, err)
+		}
+		if _, ids, dials := r.snapshot(); dials != wantDials {
+			t.Errorf("%s: %d dials, want %d (ids %v): a stale reply must drop the connection, any other remote error keeps it", code, dials, wantDials, ids)
+		}
+		client.Retire()
+	}
+}
+
+func TestPersistentConnectionIsReusedOnlyWhileAWholeUnitFitsUnderTheCeiling(t *testing.T) {
+	for name, tc := range map[string]struct {
+		last      uint64
+		wantDials int
+	}{
+		"a fence still fits":             {last: maxSequence - unitIDs, wantDials: 1},
+		"a fence would pass the ceiling": {last: maxSequence - unitIDs + 1, wantDials: 2},
+		"at the ceiling":                 {last: maxSequence, wantDials: 2},
+	} {
+		r := &resident{generation: steady}
+		client := NewPersistent(r.dial)
+		if _, err := client.ConnectedIdentity(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		client.persistent.id = tc.last
+		if _, err := client.Bind(testIdentity()).Tree(t.Context(), testIdentity(), true, false); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_, ids, dials := r.snapshot()
+		if dials != tc.wantDials {
+			t.Errorf("%s: %d dials, want %d", name, dials, tc.wantDials)
+		}
+		for _, id := range ids {
+			if id > maxSequence {
+				t.Errorf("%s: request ID %d is past the ceiling", name, id)
+			}
+		}
+		client.Retire()
+	}
+}
+
+// A new connection reaches a resident that reports generation 5 on the dial's ping, serves the tree from it,
+// and moves to generation 4 before the trailing ping. Without the leading comparison that read would be
+// returned as a valid generation 4 read.
+func TestFreshDialWrongResidentIsStale(t *testing.T) {
+	r := &resident{generation: func(_ int, ping int) Generation {
+		if ping == 1 {
+			return 5
+		}
+		return 4
+	}}
+	for _, c := range []Client{NewPersistent(r.dial), {Dial: r.dial, SingleConnectionFence: true}} {
+		if _, err := c.Tree(t.Context(), testIdentity(), true, false); !errors.Is(err, ErrStale) {
+			t.Fatalf("fresh dial to another generation not stale: %v", err)
+		}
+		c.Retire()
+	}
+}
+
+func TestAPanicInsideAUnitDropsTheConnection(t *testing.T) {
+	r := &resident{generation: steady}
+	client := NewPersistent(r.dial)
+	t.Cleanup(client.Retire)
+	if _, err := client.ConnectedIdentity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the unit's panic was swallowed")
+			}
+		}()
+		_, _ = client.withPersistent(t.Context(), "tap", func(net.Conn, func() uint64, bool) (json.RawMessage, error) {
+			panic("a handler bug in the middle of a frame")
+		})
+	}()
+	if _, err := client.Call(t.Context(), "tap", json.RawMessage(`{}`)); err != nil {
+		t.Fatalf("a call after a panic: %v", err)
+	}
+	if _, ids, dials := r.snapshot(); dials != 2 || ids[len(ids)-1] != 2 {
+		t.Fatalf("dials %d, ids %v: the connection must be dropped after a panic and the next unit must start a new one", dials, ids)
 	}
 }

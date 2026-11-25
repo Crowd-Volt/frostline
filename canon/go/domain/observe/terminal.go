@@ -1,17 +1,21 @@
 package observe
 
 import (
+	"fmt"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
 // TerminalText removes control characters and complete terminal escape
-// sequences. Guest strings stay raw inside the validated tree, because the
-// legacy reference file and label matching compare them exactly; escape them
-// only where they reach a terminal or a caller.
+// sequences, and writes the bidirectional overrides, embeddings, isolates and
+// marks (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) as visible \uXXXX
+// text, so a guest label cannot reorder the line it is printed in. Guest
+// strings stay raw inside the validated tree, because the legacy reference file
+// and label matching compare them exactly; escape them only where they reach a
+// terminal or a caller.
 func TerminalText(text string) string {
-	if strings.IndexFunc(text, unicode.IsControl) == -1 {
+	if strings.IndexFunc(text, func(r rune) bool { return unicode.IsControl(r) || isBidiControl(r) }) == -1 {
 		return text
 	}
 	var out strings.Builder
@@ -28,12 +32,20 @@ func TerminalText(text string) string {
 		case '\u0090', '\u0098', '\u009e', '\u009f': // DCS, SOS, PM, APC
 			text = skipControlString(text, false)
 		default:
-			if !unicode.IsControl(r) {
+			switch {
+			case isBidiControl(r):
+				fmt.Fprintf(&out, "\\u%04x", r)
+			case !unicode.IsControl(r):
 				out.WriteRune(r)
 			}
 		}
 	}
 	return out.String()
+}
+
+// isBidiControl reports the format characters that change the direction text is laid out in.
+func isBidiControl(r rune) bool {
+	return r == '\u200e' || r == '\u200f' || r >= '\u202a' && r <= '\u202e' || r >= '\u2066' && r <= '\u2069'
 }
 
 func skipEscape(text string) string {

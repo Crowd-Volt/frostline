@@ -192,7 +192,11 @@ def stats(a: StatsArgs | argparse.Namespace, host: Host) -> Result:
     return out
 
 
-def look(a: LookArgs | argparse.Namespace, host: Host) -> Result:
+def look(a: LookArgs, host: Host) -> Result:
+    raise host.Fail("usage", "direct look runs through the Go core")
+
+
+def run_session_look(a: LookArgs | argparse.Namespace, host: Host) -> Result:
     from types import SimpleNamespace
 
     import frostline_look as LK

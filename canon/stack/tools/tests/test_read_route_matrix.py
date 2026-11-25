@@ -43,7 +43,11 @@ SHIM = textwrap.dedent('''
     pwd.getpwnam = lambda n: SimpleNamespace(pw_uid=uids[n], pw_name=n) if n in uids else real(n)
     U.pwd.getpwnam = pwd.getpwnam
     sys.argv = ['frostline.py'] + json.loads(os.environ['T_ARGV'])
-    runpy.run_path(%r, run_name='__main__')
+    if os.environ.get('T_RUN_SESSION') == '1':
+        import frostline_core
+        frostline_core.main(session_limit=5)
+    else:
+        runpy.run_path(%r, run_name='__main__')
 ''') % (str(HERE), str(HERE / 'frostline.py'))
 
 

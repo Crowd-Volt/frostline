@@ -161,3 +161,45 @@ func TestTreeSkippedListIsACopy(t *testing.T) {
 		t.Fatal("the recorded list is mutable")
 	}
 }
+
+// Ruling 36, rule 3, for the tree reader: a huge reply, a huge line (one node with a megabyte label), invalid UTF-8, too
+// many nodes and a flood of odd nodes each end in a bounded answer: refused whole, or kept with every odd node recorded.
+func TestTreeReaderSurvivesHostileReplies(t *testing.T) {
+	over := `{"status":"ok","nodes":[],"pad":"` + strings.Repeat("a", maxReplyBytes) + `"}`
+	if _, err := decodeTree([]byte(over)); !errors.Is(err, ErrInvalidTree) {
+		t.Errorf("a reply over the byte budget: %v", err)
+	}
+	if _, err := decodeTree([]byte("{\"status\":\"ok\",\"nodes\":[{\"label\":\"a\xff\xfe\"}]}")); !errors.Is(err, ErrInvalidTree) {
+		t.Errorf("invalid UTF-8: %v", err)
+	}
+	line := `{"status":"ok","nodes":[{"i":1,"c":[1,2],"label":"` + strings.Repeat("x", 3<<20) + `"}]}`
+	decoded, err := decodeTree([]byte(line))
+	if err != nil || len(decoded.Nodes) != 1 {
+		t.Fatalf("one node with a 3 MiB label inside the budget: %v", err)
+	}
+	var many strings.Builder
+	many.WriteString(`{"status":"ok","nodes":[`)
+	for i := 0; i <= maxNodes; i++ {
+		if i > 0 {
+			many.WriteByte(',')
+		}
+		many.WriteString("{}")
+	}
+	many.WriteString("]}")
+	if _, err = decodeTree([]byte(many.String())); !errors.Is(err, ErrInvalidTree) {
+		t.Errorf("more nodes than the ceiling: %v", err)
+	}
+	var odd strings.Builder
+	odd.WriteString(`{"status":"ok","nodes":[`)
+	for i := 0; i < 50_000; i++ {
+		if i > 0 {
+			odd.WriteByte(',')
+		}
+		odd.WriteString(`5`) // not an object
+	}
+	odd.WriteString("]}")
+	decoded, err = decodeTree([]byte(odd.String()))
+	if err != nil || len(decoded.Skipped) != 50_000 || len(decoded.Nodes) != 0 {
+		t.Fatalf("a flood of odd nodes: %v, %d recorded", err, len(decoded.Skipped))
+	}
+}

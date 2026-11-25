@@ -119,6 +119,14 @@ func TestRowsMatchPythonOnEdgeTrees(t *testing.T) {
 			{"i":6,"p":6,"cls":"UIButton","button":true,"label":"Self parent","vis":true,"c":[100,300],"f":[80,280,40,40]},
 			{"i":7,"p":8,"cls":"UIButton","button":true,"label":"Cycle A","vis":true,"c":[100,350],"f":[80,330,40,40]},
 			{"i":8,"p":7,"cls":"UIButton","button":true,"label":"Cycle B","vis":true,"c":[100,400],"f":[80,380,40,40]}]`)},
+		{Name: "duplicate id: the last node is the keyboard", Scope: "all", Nodes: json.RawMessage(`[
+			{"i":4,"p":-1,"cls":"UIView","vis":true},
+			{"i":4,"p":-1,"cls":"UIKeyboardImpl","vis":true},
+			{"i":5,"p":4,"cls":"UIButton","button":true,"label":"Key","vis":true,"c":[100,700],"f":[80,680,40,40]}]`)},
+		{Name: "duplicate id: the last node is not the keyboard", Scope: "all", Nodes: json.RawMessage(`[
+			{"i":4,"p":-1,"cls":"UIKeyboardImpl","vis":true},
+			{"i":4,"p":-1,"cls":"UIView","vis":true},
+			{"i":5,"p":4,"cls":"UIButton","button":true,"label":"Key","vis":true,"c":[100,700],"f":[80,680,40,40]}]`)},
 		{Name: "duplicate ids and negative values", Scope: "all", Nodes: json.RawMessage(`[
 			{"i":1,"p":-1,"cls":"UIButton","button":true,"label":"One","vis":true,"c":[100,100],"f":[80,80,40,40]},
 			{"i":1,"p":-1,"cls":"UIButton","button":true,"label":"Again","vis":true,"c":[100,200],"f":[80,180,40,40]},

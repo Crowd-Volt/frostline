@@ -112,6 +112,7 @@ func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[s
 		{Name: "forward", Impl: service.ImplLegacy},
 		{Name: "tap", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "look", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
+		{Name: "screenshot", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "_supervise", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "runtime/admin"}},
 		{Name: "mcp", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member", Stdin: true}},
 		{Name: "status", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
@@ -465,6 +466,8 @@ func catalog() *schema.Catalog {
 // decoders: the legacy verbs', and the schema decoder of every native verb a test registers.
 func decoders(handlers ...map[string]service.Handler) map[string]service.ArgsDecoder {
 	d := service.SchemaDecoders(catalog())
+	// look is a native verb in the catalog, so a box that runs it as a legacy verb (to exercise process draining) needs its decoder.
+	d["look"] = service.SchemaDecoder(catalog(), "look")
 	for _, native := range handlers {
 		for name := range native {
 			d[name] = service.SchemaDecoder(catalog(), name)

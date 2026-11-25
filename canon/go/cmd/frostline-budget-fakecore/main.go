@@ -119,9 +119,11 @@ func main() {
 	if *collect {
 		reportResources()
 	}
+	decoders := service.SchemaDecoders(catalog())
+	decoders["look"] = service.SchemaDecoder(catalog(), "look") // look is a native verb now, so it is not a legacy route
 	srv, err := service.NewServer(&service.Config{
 		Policies: local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid())}), //nolint:gosec // a uid
-		Accounts: local.SystemAccounts(), Facts: noFacts{}, Verbs: verbs, Decoders: service.SchemaDecoders(catalog()),
+		Accounts: local.SystemAccounts(), Facts: noFacts{}, Verbs: verbs, Decoders: decoders,
 		Handlers: map[string]service.Handler{"tap": tapHandler, "look": lookHandler}, EnvKeep: keep,
 	})
 	if err != nil {

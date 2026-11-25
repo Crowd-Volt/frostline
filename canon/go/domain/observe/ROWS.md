@@ -1,13 +1,13 @@
 # Screen ref file
 
-`RUN/rows.json` is host-owned. The legacy solo layout without a run uses `STATE/rows-ID.json`. Publish a complete JSON object by replacing the file atomically in its own directory. The host session record selects the file. A ref may not supply a path.
+`RUN/rows.json` is host-owned. The legacy solo layout without a run keeps its frame at `STATE/frostline-agent[/devices/D]/rows-ID.json` in Python; Go does not read or write it (see below). Publish a complete JSON object by replacing the file atomically in its own directory. The host session record selects the file. A ref may not supply a path.
 
 ## One path rule
 
 `hostfacts.refFrameDir` is the only place that derives the location, and every reader and writer goes through it:
 
 - With a `run` in the host session record, the file is `RUN/rows.json`. `RUN` must be absolute and clean and sit directly under `STATE/runs`. The directory name does not have to equal the session ID. A run elsewhere, a symlinked run directory and a nested path are refused.
-- With no run, the file is `STATE/rows-ID.json`, and the session ID must be a single local name.
+- With no run, Go refuses (`ErrRefLocation`). Python's solo frame is `STATE/frostline-agent[/devices/D]/rows-ID.json`, which the host record alone cannot name, and no ready session has one. `ExpireRefFrame` with generation 0 is still a no-op for such a record, as Python's `expire_rows` is.
 - Every directory opened on the way is owned by the host user and not writable by group or others. The frame itself must be a lone regular file (one link) with the same owner and mode.
 
 Lab mode, where the legacy `RUNS` directory is not `STATE/runs`, fails closed in Go and keeps working in Python.
@@ -60,6 +60,19 @@ The payload as a whole must be bounded, UTF-8, strict JSON and `status: ok`; oth
 | A coordinate with magnitude above 2^24 | dropped (`coordinate-range`). |
 | Not an object, a field of the wrong type, a number outside float64 or an ID outside int32 | dropped (`malformed`). |
 
-Deviations from Python, both on nodes Python could not use safely: a node with a one-value center (Python raises) and a node with an on-screen center but a frame beyond 2^24 (Python keeps the huge frame).
+Where Go and Python differ on a node:
+
+- A node with a one-value center: Python raises; Go drops the node.
+- A node with an on-screen center and a frame beyond 2^24: Python keeps the huge frame; Go drops the node.
+- A node with a field of the wrong type (a number for a label, a string for a flag) or an ID outside int32: Python keeps the node and uses the field as it can (`str()` of a number, a Python integer of any size); Go drops the whole node, records it as `malformed`, and keeps the rest of the tree. Go never guesses at a field's meaning.
+- Duplicate IDs agree: both keep every node, and an ancestor lookup by ID finds the last node with that ID (`TestRowsMatchPythonOnEdgeTrees` has a case in each direction).
 
 [Python golden](testdata/rows-python.json) records the buttons projection of the sealed B10 observe fixture with fixed host time and the corpus generation.
+
+## Who may read, and how numbers are written
+
+- **Read gate on team boxes.** `look` and `screenshot` apply Python's read gate (`frostline_users.code_read_denial`, as `authz.ReadDenial`) in the native handler, because the answer depends on the session's run owner. A member or admin account reads its own devices, its own default device while nothing owns it yet (a call with no `--device` runs there), and the runs it owns; another member's device is refused with Python's words. Boxes without a users group, and root and the service account on a team box, read every device; root and the service account are refused from a Code Mode run on a team box, as Python refuses them (no run is owned by either). `status` (#1573) still lets them through; that difference is shared with it and not changed here. The reviewer's own oracle (`service/authz/testdata/gen_read_oracle.py`, 910 cases over members, an admin, the service and root) runs through the real `readGated` wrapper in `TestReadGatedMatchesTheReviewersOracle`. `service/authz/testdata/gen_read_cases.py` asks the real Python gate for 720 cases and the Go gate must give each answer.
+- **Admin on an unowned run.** On a box with no users group, `ownsDevice` lets the admin, root and the service account act on a run that has no owner record, where Python's `read_denial` would refuse an admin that is not the service account. On a team box the read gate above decides first and treats an admin like a member. The difference is only on single-user boxes, where the admin can already act as the service user through sudoers. A role added later is refused (an allow-list).
+- **Numbers.** Python writes `round(v, 1)` as a float, so a whole value is `55.0`. `observe.PyFloat` writes the same text for label rows, `--only` rows, `changed_share` and `blank_pct`, and `TestNativeLabelRowsWriteTheNumbersPythonWrote` compares the native rows with the ones Python recorded. Raw guest values in hidden-node records are written as Go writes a float64 (`409`, not `409.0`); Python writes what the guest sent.
+- **Direction marks.** `TerminalText` writes U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069 as visible `\uXXXX` text in every output (human and JSON), so a guest label cannot reorder the line it is printed in. Labels that legitimately carry an LRM or RLM (right-to-left apps) therefore print with the visible escape where Python prints the mark, and a label match on such a string compares the escaped text. Joiners (ZWJ, ZWNJ) and the other format characters pass unchanged.
+

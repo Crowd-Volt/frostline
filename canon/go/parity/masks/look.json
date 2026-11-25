@@ -1,5 +1,20 @@
 [
   {
+    "stream": "json",
+    "pattern": "json",
+    "reason": "look is a native Go verb: JSON consumers cannot see key order, spacing or number formatting, so --json output is compared as JSON; text output stays byte exact."
+  },
+  {
+    "stream": "png-json",
+    "pattern": "png_b64",
+    "reason": "A PNG's bytes depend on the encoder that wrote them; a caller sees its pixels, so the pixel digest is compared."
+  },
+  {
+    "stream": "png-json",
+    "pattern": "image_b64",
+    "reason": "A PNG's bytes depend on the encoder that wrote them; a caller sees its pixels, so the pixel digest is compared."
+  },
+  {
     "stream": "stdout",
     "pattern": "\"ms\":\\s*[0-9]+(?:\\.[0-9]+)?",
     "reason": "Command wall duration varies with host load."
@@ -23,5 +38,10 @@
     "stream": "stdout",
     "pattern": "~s[0-9]+\"",
     "reason": "Compact element references embed the session-local snapshot generation."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"label\":\"[0-9]{1,2}:[0-9]{2}[\\x{202f} ][AP]M\"",
+    "reason": "The simulated status bar shows the current time, which changes every minute."
   }
 ]

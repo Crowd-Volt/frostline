@@ -76,8 +76,8 @@ func Reserved(v string) bool {
 }
 
 // LateReadGate reports the device reads frostline_core.main checks later, against their own sources. A native handler for
-// one of them must apply that gate itself (StatusRead for status).
-func LateReadGate(v string) bool { return lateReadGate(v) }
+// one of them must apply that gate itself (StatusRead for status, ReadDenial for look and screenshot).
+func LateReadGate(v string) bool { return lateReadGate(v) || gatedObservation(v) }
 
 // lateReadGate: device reads frostline_core.main checks later, against their own sources.
 func lateReadGate(v string) bool {
@@ -87,6 +87,11 @@ func lateReadGate(v string) bool {
 	}
 	return false
 }
+
+// gatedObservation: look and screenshot. Decide still answers them where the device records settle it (another
+// member's device is refused, the caller's own is allowed) and defers only the cases that need the session's run owner
+// (no device named, or the caller's unowned default device); a native handler for them applies ReadDenial itself.
+func gatedObservation(v string) bool { return v == "look" || v == "screenshot" }
 
 // setupLook: MEMBER_SETUP_FLAGS.
 func setupLook(verb, flag string) (isSetupVerb, ok bool) {
@@ -596,11 +601,49 @@ func statusRead(c Caller, sub StatusSubject, runOwnerOnly bool, v *view) (Status
 			return StatusUnclaimed, nil
 		}
 	}
+	if d := readDenial(c, sub, runOwnerOnly, v); d != nil {
+		return StatusDenied, d
+	}
+	return StatusFull, nil
+}
+
+// ReadDenial is the late read gate of look and screenshot on a team box: frostline_users.code_read_denial, which
+// frostline_core.live_session applies before it looks at the session. A caller without an account (root or the
+// service) reads every device, as read_actor's service flag does, except from a Code Mode run, where it is refused as
+// Python refuses it. Any caller outside a team reads everything. The subject is
+// the device the call reads and, when the host has a session record for it, that session's run owner.
+func ReadDenial(c Caller, sub StatusSubject, runOwnerOnly bool, f Facts) *Denial {
+	if !c.Team {
+		return nil
+	}
+	if c.Account == "" {
+		if runOwnerOnly {
+			// Python's code_read_denial refuses a Code Mode run unless its owner is the calling account, and no run is
+			// owned by the service or root (they hold no owner record), so a Code Mode read as either is refused.
+			return &Denial{Message: "A code-mode run reads only the selected device and its own run records."}
+		}
+		return nil
+	}
+	v := &view{f: f}
+	d := readDenial(c, sub, runOwnerOnly, v)
+	if v.err != nil {
+		return factErr()
+	}
+	return d
+}
+
+// readDenial is code_read_denial for a named caller: sub.RunOwner is the owner the read is judged by (the session's run
+// owner, or the device's own owner when there is no session).
+func readDenial(c Caller, sub StatusSubject, runOwnerOnly bool, v *view) *Denial {
+	owner := sub.RunOwner
+	if !sub.HasSession {
+		owner = v.owner(sub.Device)
+	}
 	if runOwnerOnly && owner != c.Account {
-		return StatusDenied, &Denial{Message: "A code-mode run reads only the selected device and its own run records."}
+		return &Denial{Message: "A code-mode run reads only the selected device and its own run records."}
 	}
 	if owner == c.Account || !sub.HasSession && owner == "" && sub.Device == defaultDevice(c.Account, v) {
-		return StatusFull, nil
+		return nil
 	}
-	return StatusDenied, private
+	return &Denial{Message: fmt.Sprintf("Device %s is private to its owner.", sub.Device)}
 }

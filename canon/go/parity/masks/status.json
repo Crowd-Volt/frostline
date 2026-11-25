@@ -1,0 +1,37 @@
+[
+  {
+    "stream": "json",
+    "pattern": "json",
+    "reason": "Python-routed verb replayed against the corpus: JSON consumers cannot see key order, spacing or number formatting, so --json output is compared as JSON."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "ms",
+    "reason": "Command wall duration varies with host load."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "device,session,run",
+    "reason": "The device name, session id and run folder are chosen per replay and are not behaviour."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "app_pid",
+    "reason": "A process ID is assigned by the kernel at each launch."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "boot,up_s,uptime_s,remaining_s,limits",
+    "reason": "Boot milestones, uptimes and the time left in a limit window are elapsed-time readings."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "background",
+    "reason": "The shared-cache background job reports its own pid, age and ETA, which depend on the host's history."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "config,context",
+    "reason": "The config block carries the host's free disk space and kit path, and the context is a per-run random number."
+  }
+]

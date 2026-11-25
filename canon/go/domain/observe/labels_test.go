@@ -47,7 +47,7 @@ func TestSummarizeLabelsUsesInterfaceGeometry(t *testing.T) {
 		Width: 402, Height: 874, Orientation: model.LandscapeRight,
 	})
 	if len(got.Labels) != 1 || got.Labels[0].X != 600 || got.Labels[0].Y != 372 ||
-		!slices.Equal(got.Labels[0].Frame, []float64{590, 362, 20, 20}) {
+		!slices.Equal(got.Labels[0].Frame, []observe.PyFloat{590, 362, 20, 20}) {
 		t.Fatalf("landscape summary: %+v", got)
 	}
 	if !slices.Equal(node.Center, []float64{30, 600}) {

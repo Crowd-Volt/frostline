@@ -787,3 +787,20 @@ func TestLaunchSecretsStayOutOfWireArgsAndEnv(t *testing.T) {
 		t.Fatal("launch failed or exposed the secret")
 	}
 }
+
+// root decision 11-25: a member's up may opt in to the resident control socket, so the front must carry the switch.
+func TestFrontKeepsTheControlSocketSwitchAndDropsOtherVariables(t *testing.T) {
+	t.Setenv("FROSTLINE_CTRL_SOCKET", "1")
+	t.Setenv("FROSTLINE_UNLISTED_SWITCH", "1")
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := keptEnvironment(catalog.EnvKeep)
+	if got["FROSTLINE_CTRL_SOCKET"] != "1" {
+		t.Fatalf("the control socket switch did not cross the front: %v", got)
+	}
+	if _, kept := got["FROSTLINE_UNLISTED_SWITCH"]; kept {
+		t.Fatal("a variable outside the keep list crossed the front")
+	}
+}

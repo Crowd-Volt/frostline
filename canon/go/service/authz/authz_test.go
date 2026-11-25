@@ -254,3 +254,29 @@ func TestBlobIsAMemberVerbWithAPositiveGrant(t *testing.T) {
 		t.Fatalf("_blob put for a member: %#v", Decide(bob, &Request{Verb: "_blob", Sub: "put"}, fx))
 	}
 }
+
+// look and screenshot: Decide settles what the device records settle (another member's device is refused, the caller's own is
+// allowed) and defers the rest to the handler's ReadDenial: no device named, and the caller's own unowned default device.
+// The handler is registered as a late read handler, so the server runs it on a deferral (review of #1447, B1).
+func TestLookAndScreenshotDeferOnlyWhatNeedsTheSession(t *testing.T) {
+	fx := load(t)
+	alice, bob := Caller{Account: "alice", Team: true}, Caller{Account: "bob", Team: true}
+	for _, verb := range []string{"look", "screenshot"} {
+		if !LateReadGate(verb) {
+			t.Errorf("%s is not a late-gated read", verb)
+		}
+		defer1, defer2 := Decide(alice, &Request{Verb: verb, Device: "", Read: true}, fx), Decide(bob, &Request{Verb: verb, Device: "", Read: true}, fx)
+		if _, ok := defer1.(LegacyOnly); !ok {
+			t.Errorf("%s with no device: %T", verb, defer1)
+		}
+		if _, ok := defer2.(LegacyOnly); !ok {
+			t.Errorf("%s with no device: %T", verb, defer2)
+		}
+		if _, ok := Decide(alice, &Request{Verb: verb, Device: "alice", Read: true}, fx).(Allowed); !ok {
+			t.Errorf("%s on her own device is not allowed", verb)
+		}
+		if _, ok := Decide(bob, &Request{Verb: verb, Device: "alice", Read: true}, fx).(Denied); !ok {
+			t.Errorf("%s on another member's device is not refused", verb)
+		}
+	}
+}

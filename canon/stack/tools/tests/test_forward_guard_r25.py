@@ -872,6 +872,7 @@ class SudoersEmission(unittest.TestCase):
                 'Defaults>frostline env_keep += "FROSTLINE_GLASS_NATIVE FROSTLINE_GLASS_GAUSS_ORIGINAL FROSTLINE_HOST_HOME FROSTLINE_INTERFACE_COORDS"',
                 'Defaults>frostline env_keep += "FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH FROSTLINE_PREWARM_KBD FROSTLINE_PLAN_NATIVE FROSTLINE_TAP_SHADOW"',
                 'Defaults>frostline env_keep += "FROSTLINE_MONITOR_MIN_PERIOD_S"',
+                'Defaults>frostline env_keep += "FROSTLINE_CTRL_SOCKET"',
                 'Defaults>frostline env_keep += "FROSTLINE_ADAPTIVE_RATE"']
 
     def _block(self):

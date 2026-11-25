@@ -1,0 +1,22 @@
+[
+  {
+    "stream": "json",
+    "pattern": "json",
+    "reason": "Python-routed verb replayed against the corpus: JSON consumers cannot see key order, spacing or number formatting, so --json output is compared as JSON."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "ms",
+    "reason": "Command wall duration varies with host load."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "read_source",
+    "reason": "The run and session that were read are the device names chosen per replay."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "source",
+    "reason": "The log's source path contains the per-launch scratch directory name."
+  }
+]

@@ -37,7 +37,7 @@ func exitFor(c wire.Code) int {
 	switch c {
 	case wire.CodeUsage, wire.CodeDenied:
 		return 2
-	case wire.CodeStaleSession:
+	case wire.CodeNoSession, wire.CodeStaleSession:
 		return 3
 	case wire.CodeBusy:
 		return 4

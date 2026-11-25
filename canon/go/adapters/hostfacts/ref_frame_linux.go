@@ -32,30 +32,27 @@ var (
 )
 
 // refFrameDir pins the directory that holds the session's reference frame and
-// names the file inside it. The host record selects the location: the run
-// directory (which must sit directly under the host runs directory) or, for the
-// legacy solo layout with no run, STATE/rows-ID.json. A caller's ref never
-// supplies a path. The returned directory is owned by the host user and not
-// writable by others.
+// names the file inside it. The host session record selects the location: its
+// run directory, which must sit directly under the host runs directory. A
+// caller's ref never supplies a path. The returned directory is owned by the
+// host user and not writable by others, and so is every directory above it that
+// was opened on the way.
+//
+// A record with no run (the legacy solo layout) is refused. Python keeps that
+// frame in the agent directory (frostline-agent[/devices/D]/rows-ID.json), a
+// different place from any path the host record alone can name here, and no
+// ready session has one, so a Go path for it would only be a second rule.
 func refFrameDir(session *ControlSession) (*os.File, string, error) {
 	uid := session.Endpoint.UID
+	runs := filepath.Join(session.Endpoint.Root, "runs")
+	if session.Run == "" || !filepath.IsAbs(session.Run) || filepath.Clean(session.Run) != session.Run || filepath.Dir(session.Run) != runs {
+		return nil, "", ErrRefLocation
+	}
 	state, err := os.Open(session.Endpoint.Root)
 	if err != nil {
 		return nil, "", fmt.Errorf("open reference state: %w", err)
 	}
 	defer func() { _ = state.Close() }()
-	if session.Run == "" {
-		id := string(session.ID)
-		if !filepath.IsLocal(id) || id == "." || filepath.Base(id) != id {
-			return nil, "", ErrRefLocation
-		}
-		dir, dirErr := reopenDirectory(state, uid)
-		return dir, "rows-" + id + ".json", dirErr
-	}
-	runs := filepath.Join(session.Endpoint.Root, "runs")
-	if !filepath.IsAbs(session.Run) || filepath.Clean(session.Run) != session.Run || filepath.Dir(session.Run) != runs {
-		return nil, "", ErrRefLocation
-	}
 	runsDir, err := openShotDirectory(state, "runs", uid)
 	if err != nil {
 		return nil, "", err
@@ -66,19 +63,6 @@ func refFrameDir(session *ControlSession) (*os.File, string, error) {
 		return nil, "", err
 	}
 	return run, "rows.json", nil
-}
-
-func reopenDirectory(dir *os.File, uid uint32) (*os.File, error) {
-	fd, err := syscall.Openat(int(dir.Fd()), ".", syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, fmt.Errorf("pin reference state: %w", err)
-	}
-	var st syscall.Stat_t
-	if statErr := syscall.Fstat(fd, &st); statErr != nil || !trustedDirectory(&st, uid) {
-		_ = syscall.Close(fd)
-		return nil, ErrRefLocation
-	}
-	return os.NewFile(uintptr(fd), "state"), nil
 }
 
 // LockRefInput takes the device's input lock, which serializes reference
@@ -204,7 +188,8 @@ func ReadRefFrame(session *ControlSession) (observe.RefFrame, error) {
 // frame as it was, for stale-ref diagnostics. A zero generation accepts any
 // generation and treats a missing or inactive frame as already expired; a
 // non-zero generation requires that exact active frame (ErrRefFrameStale).
-// A session with no run directory has no frame to expire.
+// A session with no run directory has no frame to expire (and ReadRefFrame and
+// publication refuse it).
 func ExpireRefFrame(ctx context.Context, session *ControlSession, device model.DeviceID, generation uint64) (observe.RefFrame, error) {
 	if session.Run == "" {
 		if generation != 0 {

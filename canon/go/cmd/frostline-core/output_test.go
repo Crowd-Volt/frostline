@@ -17,41 +17,6 @@ import (
 	"frostline/service"
 )
 
-func TestScreenshotPublishesOnlyThePrivateFile(t *testing.T) {
-	state := t.TempDir()
-	requested := filepath.Join(state, "member.png")
-	script := filepath.Join(state, "wrapper")
-	must(t, os.WriteFile(script, []byte(`#!/bin/sh
-set -eu
-printf png >"$FROSTLINE_CORE_IO_DIR/path.png"
-chmod 0644 "$FROSTLINE_CORE_IO_DIR/path.png"
-`), 0o600))
-	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test executable
-	runner := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script}}
-	callArgs, err := service.SchemaDecoders(catalog())["screenshot"]([]byte(`{"path":"` + requested + `"}`))
-	must(t, err)
-	var got []byte
-	var sent wire.Artifact
-	c := &service.Call{Verb: "screenshot", Args: callArgs, Stdout: io.Discard, Stderr: io.Discard,
-		Artifact: func(frame wire.Artifact, f *os.File) error {
-			sent = frame
-			got, err = io.ReadAll(f)
-			return err
-		}}
-	if out := runner.Run(t.Context(), c); out.Code != 0 || string(got) != "png" ||
-		sent.Name != "path" || sent.Kind != wire.ArtifactFile || sent.Size != 3 || sent.Mode != 0 {
-		t.Fatalf("exit %+v, artifact %+v, bytes %q", out, sent, got)
-	}
-	if _, statErr := os.Lstat(requested); !os.IsNotExist(statErr) {
-		t.Fatalf("caller path was accessed: %v", statErr)
-	}
-	entries, err := os.ReadDir(filepath.Join(state, "core-io"))
-	must(t, err)
-	if len(entries) != 0 {
-		t.Fatalf("private directory retained: %v", entries)
-	}
-}
-
 func TestScreenshotRefusesSubstitutedOutput(t *testing.T) {
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim")
@@ -92,7 +57,7 @@ func TestGestureUsesABoundedPrivateCopy(t *testing.T) {
 	}
 }
 
-func TestScreenshotSizeCapAndFailedPublication(t *testing.T) {
+func TestScreenshotSizeCap(t *testing.T) {
 	state := t.TempDir()
 	partial := filepath.Join(state, "path.png")
 	must(t, os.WriteFile(partial, nil, 0o600))
@@ -104,16 +69,6 @@ func TestScreenshotSizeCapAndFailedPublication(t *testing.T) {
 	}
 	if err := sendScreenshot(&service.Call{Artifact: publish}, state); err == nil || delivered {
 		t.Fatalf("oversize screenshot delivered %v, error %v", delivered, err)
-	}
-	script := filepath.Join(state, "frostline")
-	must(t, os.WriteFile(script, []byte("#!/bin/sh\nprintf partial > \"$FROSTLINE_CORE_IO_DIR/path.png\"\nexit 3\n"), 0o600))
-	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test executable
-	runner := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script}}
-	args, err := service.SchemaDecoders(catalog())["screenshot"]([]byte(`{"path":"/sample.png"}`))
-	must(t, err)
-	out := runner.Run(t.Context(), &service.Call{Verb: "screenshot", Args: args, Stdout: io.Discard, Stderr: io.Discard, Artifact: publish})
-	if out.Code != 3 || delivered {
-		t.Fatalf("failed screenshot delivered %v, outcome %+v", delivered, out)
 	}
 }
 

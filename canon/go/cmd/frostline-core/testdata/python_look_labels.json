@@ -1,0 +1,81 @@
+{
+ "_doc": "labels of the recorded Python `look --json` on the Hello app (lab corpus, canon 4.37.19): the bytes Python wrote, numbers included",
+ "labels": [
+  {
+   "label": "2:58\u202fPM",
+   "x": 73.5,
+   "y": 32.2,
+   "button": false,
+   "role": "text",
+   "w": 37.0,
+   "h": 21.7,
+   "frame": [
+    55.0,
+    21.3,
+    37.0,
+    21.7
+   ]
+  },
+  {
+   "label": "Cellular",
+   "x": 295.2,
+   "y": 31.5,
+   "button": false,
+   "role": "text",
+   "w": 21.7,
+   "h": 13.7,
+   "frame": [
+    284.3,
+    24.7,
+    21.7,
+    13.7
+   ]
+  },
+  {
+   "label": "3 of 3 Wi-Fi bars",
+   "x": 323.2,
+   "y": 31.3,
+   "button": false,
+   "role": "text",
+   "id": "3 of 3 Wi-Fi bars",
+   "w": 19.7,
+   "h": 14.0,
+   "frame": [
+    313.3,
+    24.3,
+    19.7,
+    14.0
+   ]
+  },
+  {
+   "label": "Hello from Linux (SwiftUI)",
+   "x": 201.0,
+   "y": 425.8,
+   "button": false,
+   "role": "text",
+   "w": 336.3,
+   "h": 33.7,
+   "frame": [
+    32.8,
+    409.0,
+    336.3,
+    33.7
+   ]
+  },
+  {
+   "label": "Tapped 0\u00d7",
+   "x": 201.2,
+   "y": 475.8,
+   "button": true,
+   "role": "button",
+   "w": 105.7,
+   "h": 34.3,
+   "frame": [
+    148.3,
+    458.7,
+    105.7,
+    34.3
+   ]
+  }
+ ]
+}

@@ -21,14 +21,19 @@ type SessionID string
 
 // ControlSession is the host-owned part of a running session record.
 type ControlSession struct {
-	ID        SessionID
-	Frames    string
-	Run       string
-	Owner     model.Owner
-	Endpoint  ControlEndpoint
-	Geometry  model.Geometry
-	TimeScale model.TimeScale
-	AppScale  uint8
+	ID     SessionID
+	Frames string
+	Run    string
+	// AppDir and AppName locate the installed app bundle's Info.plist; FixtureRoutes is the raw JSON list the
+	// session record advertises. They are text so that a ControlSession stays comparable.
+	AppDir        string
+	AppName       string
+	FixtureRoutes string
+	Owner         model.Owner
+	Endpoint      ControlEndpoint
+	Geometry      model.Geometry
+	TimeScale     model.TimeScale
+	AppScale      uint8
 }
 
 // ErrNoControlSession means the host does not have a ready session for the requested device.
@@ -81,15 +86,20 @@ func ReadControlSession(ctx context.Context, state string, uid uint32, device mo
 
 func decodeControlSession(state string, uid uint32, data []byte) (ControlSession, error) {
 	var session struct {
-		ID     string          `json:"id"`
-		Boot   string          `json:"boot_id"`
-		Phase  string          `json:"state"`
-		Frames string          `json:"frames"`
-		Run    string          `json:"run"`
-		Owner  model.Owner     `json:"owner"`
-		Up     json.RawMessage `json:"t_up"`
-		PID    SupervisorPID   `json:"supervisor_pid"`
-		Device struct {
+		ID     string `json:"id"`
+		Boot   string `json:"boot_id"`
+		Phase  string `json:"state"`
+		Frames string `json:"frames"`
+		Run    string `json:"run"`
+		App    struct {
+			Dir  string `json:"dir"`
+			Name string `json:"app_name"`
+		} `json:"app"`
+		FixtureRoutes json.RawMessage `json:"fixture_routes"`
+		Owner         model.Owner     `json:"owner"`
+		Up            json.RawMessage `json:"t_up"`
+		PID           SupervisorPID   `json:"supervisor_pid"`
+		Device        struct {
 			Points [2]int64 `json:"points"`
 			Scale  uint8    `json:"scale"`
 		} `json:"device_type"`
@@ -132,7 +142,8 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 	if appScale < 1 || appScale > 3 {
 		appScale = 3
 	}
-	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, Frames: session.Frames, Run: session.Run, Owner: session.Owner, Geometry: geometry, TimeScale: scale,
+	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, Frames: session.Frames, Run: session.Run, AppDir: session.App.Dir, AppName: session.App.Name,
+		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Owner: session.Owner, Geometry: geometry, TimeScale: scale,
 		Endpoint: ControlEndpoint{Root: state, Key: ctrl.SessionKey(key), UID: uid, PID: session.PID}}, nil
 }
 

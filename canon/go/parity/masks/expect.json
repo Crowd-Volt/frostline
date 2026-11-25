@@ -1,0 +1,42 @@
+[
+  {
+    "stream": "json",
+    "pattern": "json",
+    "reason": "Python-routed verb replayed against the corpus: JSON consumers cannot see key order, spacing or number formatting, so --json output is compared as JSON."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "ms,waited_app_ms,waited_wall_ms",
+    "reason": "Command and wait durations vary with host load and poll timing."
+  },
+  {
+    "stream": "json-drop",
+    "pattern": "screenshot,tree",
+    "reason": "These are paths of the saved files, which carry the per-call scratch directory and the time of day; the files themselves are compared by name and content."
+  },
+  {
+    "stream": "png-json",
+    "pattern": "image_b64",
+    "reason": "A PNG's bytes depend on the encoder that wrote them; a caller sees its pixels, so the pixel digest is compared."
+  },
+  {
+    "stream": "stdout",
+    "pattern": "\"[0-9]{1,2}:[0-9]{2}[\\x{202f} ][AP]M\"",
+    "reason": "The simulated status bar shows the current time, which changes every minute."
+  },
+  {
+    "stream": "file-name",
+    "pattern": "-[0-9]{6}-",
+    "reason": "The saved screenshot and tree file names carry the time of day they were taken."
+  },
+  {
+    "stream": "png-file",
+    "pattern": "\\.png$",
+    "reason": "A PNG's bytes depend on the encoder that wrote them; a caller sees its pixels, so the pixel digest is compared."
+  },
+  {
+    "stream": "file-presence",
+    "pattern": "\\.tree\\.json$",
+    "reason": "The saved tree holds the status-bar clock label, which changes every minute; the tree's content is compared by ui-tree."
+  }
+]

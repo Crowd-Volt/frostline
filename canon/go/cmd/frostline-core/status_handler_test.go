@@ -50,7 +50,7 @@ func TestNewServerRefusesAMisplacedLateReadHandler(t *testing.T) {
 		name         string
 	}{
 		{name: "tap is not a late-gated read", late: map[string]service.Handler{"tap": h}},
-		{name: "a read that is not late-gated", late: map[string]service.Handler{"look": h}},
+		{name: "a read that is not late-gated", late: map[string]service.Handler{"ui-tree": h}},
 		{name: "status in both registries", native: map[string]service.Handler{"status": h}, late: map[string]service.Handler{"status": h}},
 	} {
 		if _, err := service.NewServer(&service.Config{Handlers: tc.native, LateReadHandlers: tc.late}); !errors.Is(err, service.ErrLateReadHandler) {

@@ -123,8 +123,9 @@ func TestReceiveControlAttachmentReadsSealedFrame(t *testing.T) {
 	if _, err := sender.Write([]byte{5}); err != nil {
 		t.Fatal(err)
 	}
-	if _, receiveErr := ReceiveControlAttachment(receiver, first[:]); !errors.Is(receiveErr, ctrl.ErrNoAttachment) {
-		t.Fatalf("missing attachment error = %v", receiveErr)
+	_, receiveErr := ReceiveControlAttachment(receiver, first[:])
+	if !errors.Is(receiveErr, ctrl.ErrNoAttachment) || first[0] != 5 {
+		t.Fatalf("error reply frame = %v, attachment error = %v", first, receiveErr)
 	}
 	if err := sender.CloseWrite(); err != nil {
 		t.Fatal(err)

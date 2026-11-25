@@ -10,6 +10,7 @@ type Code string
 const (
 	CodeUsage               Code = "usage"
 	CodeDenied              Code = "denied"
+	CodeNoSession           Code = "no-session"
 	CodeStaleSession        Code = "stale_session"
 	CodeBusy                Code = "busy"
 	CodeDeadline            Code = "deadline"
@@ -20,7 +21,7 @@ const (
 )
 
 // Codes lists every Code; a code not in it is refused on decode.
-var Codes = [...]Code{CodeUsage, CodeDenied, CodeStaleSession, CodeBusy, CodeDeadline, CodeEvidenceUnavailable,
+var Codes = [...]Code{CodeUsage, CodeDenied, CodeNoSession, CodeStaleSession, CodeBusy, CodeDeadline, CodeEvidenceUnavailable,
 	CodeDeviceFailure, CodeOutcomeUnknown, CodeServiceRestarting}
 
 // Effect says whether the call's external effect happened: "none" (nothing was sent), "unknown" (it may have been: look up

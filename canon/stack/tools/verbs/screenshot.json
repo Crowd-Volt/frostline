@@ -1,7 +1,7 @@
 {
   "name": "screenshot",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",

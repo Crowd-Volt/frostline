@@ -1,0 +1,50 @@
+package main
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"frostline/adapters/ctrl"
+	"frostline/adapters/hostfacts"
+	"frostline/api/wire"
+)
+
+func TestObservationHandlersMatchNativeCatalog(t *testing.T) {
+	handlers := observationHandlers("", nil, 0)
+	for name, entry := range catalog().Verbs {
+		if name == "_blob" {
+			continue // served by the core's own handler, not an observation verb
+		}
+		if (entry.Impl == "go") != (handlers[name] != nil) {
+			t.Errorf("%s catalog implementation %q disagrees with the handler map", name, entry.Impl)
+		}
+		delete(handlers, name)
+	}
+	if len(handlers) != 0 {
+		t.Fatalf("handlers missing from catalog: %v", handlers)
+	}
+}
+
+func TestObservationErrorsPreserveClasses(t *testing.T) {
+	cases := []struct {
+		input error
+		code  wire.Code
+		exit  int
+	}{
+		{hostfacts.ErrNoControlSession, wire.CodeNoSession, 3},
+		{&ctrl.RemoteError{Code: "no-session"}, wire.CodeNoSession, 3},
+		{ctrl.ErrStale, wire.CodeStaleSession, 3},
+		{context.DeadlineExceeded, wire.CodeDeadline, 5},
+		{&ctrl.RemoteError{Code: "timeout"}, wire.CodeDeadline, 5},
+		{&ctrl.RemoteError{Code: "busy"}, wire.CodeBusy, 4},
+		{&ctrl.RemoteError{Code: "device-failed"}, wire.CodeDeviceFailure, 20},
+		{&ctrl.RemoteError{Code: "not-found"}, wire.CodeEvidenceUnavailable, 21},
+	}
+	for _, tc := range cases {
+		got := captureFailure(fmt.Errorf("observe: %w", tc.input))
+		if got.Code != tc.exit || got.Err == nil || got.Err.Code != tc.code {
+			t.Errorf("%v: got %+v, want %s exit %d", tc.input, got, tc.code, tc.exit)
+		}
+	}
+}

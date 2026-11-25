@@ -7230,9 +7230,14 @@ def open_url(a: argparse.Namespace) -> URL.Record:
 
 
 def cmd_look(a):
+    # #1465: remove with Code Mode run-session. Direct look uses the Go core.
     from frostline_commands import observation
 
-    return observation.look(a, CommandHost(globals(), entry_file=CLI_FILE))
+    host = CommandHost(globals(), entry_file=CLI_FILE)
+    if getattr(a, 'only', None) and (read_session() or {}).get('run'):
+        with Flock(STATE / 'input.lock'):
+            return observation.run_session_look(a, host)
+    return observation.run_session_look(a, host)
 
 
 def cmd_screenshot(a, *, on_frame=None):
@@ -18465,7 +18470,11 @@ def main(*, session_limit=None, headless_tree=None):
             except Fail:
                 pass
         tap_shadow = tap_shadow_for(a, os.environ.get('FROSTLINE_TAP_SHADOW'), bool(held), settle is not None)
-        if registered is not None:
+        if a.cmd == 'look':
+            if session_limit is None:
+                raise Fail('usage', 'direct look runs through the Go core', next='use the installed frostline frontend')
+            out = cmd_look(a)
+        elif registered is not None:
             out = registered.handler(registered.bind(a), CommandHost(globals(), entry_file=CLI_FILE, tap_shadow=tap_shadow))
         else:
             fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
