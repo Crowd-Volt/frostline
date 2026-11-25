@@ -105,6 +105,21 @@ func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 	return out
 }
 
+// NativeDecoders decodes the verbs the core serves with its own Go handler (impl go), through the same generated
+// grammar. They are not legacy routes: the Python argv oracle and the audited legacy set do not apply to them.
+func NativeDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
+	out := map[string]ArgsDecoder{}
+	for name, verb := range cat.Verbs {
+		if verb.Impl != string(ImplGo) {
+			continue
+		}
+		if decode := SchemaDecoder(cat, name); decode != nil {
+			out[name] = decode
+		}
+	}
+	return out
+}
+
 // testBundleListDecoder keeps the private archive route read-only while the
 // execution and result-output paths receive their own audit.
 func testBundleListDecoder(grammar *schema.Grammar, decode ArgsDecoder) ArgsDecoder {

@@ -712,6 +712,8 @@ func status(k Kind) int {
 		return http.StatusBadRequest
 	case KindBlobMissing, KindBlobMismatch, KindBlobRange:
 		return http.StatusUnprocessableEntity
+	case KindSpace:
+		return http.StatusInsufficientStorage
 	case KindUnavailable:
 		return http.StatusServiceUnavailable
 	case KindNotFound:

@@ -241,3 +241,16 @@ func TestDeviceNameError(t *testing.T) {
 		t.Fatal("auto allowed where it is not")
 	}
 }
+
+// _blob (the member's own blob store, served by a Go handler) gets a positive grant for a member and names no device or
+// owner; hiding it from members again would make every remote upload a refusal.
+func TestBlobIsAMemberVerbWithAPositiveGrant(t *testing.T) {
+	fx := load(t)
+	bob := Caller{Account: "bob", Team: true}
+	if d := Hidden(bob, "_blob", fx); d != nil {
+		t.Fatalf("_blob hidden from a member: %+v", d)
+	}
+	if a, ok := Decide(bob, &Request{Verb: "_blob", Sub: "put"}, fx).(Allowed); !ok || !a.Valid() {
+		t.Fatalf("_blob put for a member: %#v", Decide(bob, &Request{Verb: "_blob", Sub: "put"}, fx))
+	}
+}

@@ -249,6 +249,10 @@ def collect() -> dict[str, Any]:
     return specs
 
 
+# Verbs frostline-core serves with its own Go handler (service.Config.Handlers); every other verb runs the Python CLI.
+NATIVE = frozenset({"_blob"})
+
+
 def render_files(
     manifest: dict[str, Any], parsers: dict[str, Any]
 ) -> Iterator[tuple[str, Any]]:
@@ -269,7 +273,7 @@ def render_files(
                 "aliases": [
                     alias for alias, target in aliases.items() if target == name
                 ],
-                "impl": "legacy",
+                "impl": "go" if name in NATIVE else "legacy",
                 "manifest": {
                     key: value for key, value in entry.items() if key != "exposure"
                 },

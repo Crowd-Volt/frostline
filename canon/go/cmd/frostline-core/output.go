@@ -159,11 +159,16 @@ func prepareGesture(ctx context.Context, work string, input *os.File) error {
 }
 
 func stageInput(ctx context.Context, path string, input *os.File, kind wire.FDKind, limit int64) error {
-	stop := context.AfterFunc(ctx, func() { _ = input.Close() })
-	defer stop()
+	// CheckFD reads the descriptor number, which is not synchronized with Close: check before the cancel hook can close it.
+	if err := ctx.Err(); err != nil {
+		_ = input.Close()
+		return fmt.Errorf("stage input: %w", err)
+	}
 	if err := wire.CheckFD(kind, input); err != nil {
 		return err
 	}
+	stop := context.AfterFunc(ctx, func() { _ = input.Close() })
+	defer stop()
 	target, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // fixed file below a private call directory
 	if err != nil {
 		return fmt.Errorf("create private input file: %w", err)

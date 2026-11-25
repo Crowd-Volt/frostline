@@ -33,8 +33,8 @@ const (
 
 	// MaxBlobRequest bounds one PUT: an interrupted upload resumes at most this far back.
 	MaxBlobRequest = 8 << 20
-	// MaxBlob bounds one blob, the core's app archive cap.
-	MaxBlob = 8 << 30
+	// MaxBlob bounds one blob: the core's archive cap and its blob store's per-blob cap (design rev 2.4).
+	MaxBlob = 4 << 30
 	// MaxInlineArtifact bounds an artifact streamed as chunk frames. A larger output is parked by the core and fetched
 	// with GET /v2/out and Range (S3, design §2).
 	MaxInlineArtifact = 4 << 20
@@ -108,6 +108,7 @@ const (
 	KindBlobMissing  Kind = "blob_missing"
 	KindBlobMismatch Kind = "blob_mismatch"
 	KindBlobRange    Kind = "blob_range"
+	KindSpace        Kind = "space"
 	KindUnavailable  Kind = "unavailable"
 	KindNotFound     Kind = "not_found"
 )
@@ -147,7 +148,7 @@ func (e *RemoteError) Error() string {
 func (k Kind) known() bool {
 	switch k {
 	case KindAuth, KindClientUpdate, KindScope, KindLimit, KindProtocol, KindBlobMissing, KindBlobMismatch, KindBlobRange,
-		KindUnavailable, KindNotFound:
+		KindSpace, KindUnavailable, KindNotFound:
 		return true
 	}
 	return false
@@ -166,7 +167,7 @@ func (e *RemoteError) Is(target error) bool {
 		return target == ErrDigestMismatch
 	case KindBlobRange:
 		return target == ErrBlobRange
-	case KindClientUpdate, KindLimit, KindProtocol, KindUnavailable, KindNotFound:
+	case KindClientUpdate, KindLimit, KindProtocol, KindSpace, KindUnavailable, KindNotFound:
 		return false
 	}
 	return false

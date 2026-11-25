@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"os/signal"
@@ -327,10 +328,15 @@ func serve(args []string) error {
 	svcHome, _ := os.UserHomeDir()
 	runner := &legacy.Runner{Wrapper: *wrapper, Home: *home, State: *state, SvcName: svcName, SvcHome: svcHome,
 		RuntimeDir: "/run/user/" + strconv.Itoa(os.Getuid())}
+	bridge := &legacyBridge{r: runner}
+	decoders := service.SchemaDecoders(&cat)
+	maps.Copy(decoders, service.NativeDecoders(&cat)) // _blob and later Go verbs
 	srv := service.NewServer(&service.Config{
-		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: service.SchemaDecoders(&cat),
+		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: decoders,
 		Facts:  hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd"},
-		Legacy: &legacyBridge{r: runner}, EnvKeep: keep, Log: log, Notify: notifier(),
+		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
+		// Go verbs. The blob store shares the bridge's archive ledger: one reservation for uploads and resident ingestion.
+		Handlers: map[string]service.Handler{"_blob": blobHandler(newBlobStore(*state, &bridge.archives))},
 	})
 	l, err := local.SystemdListener()
 	if err != nil {

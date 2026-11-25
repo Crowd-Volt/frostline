@@ -372,6 +372,7 @@
     "_read-run": "@@verb:_read-run@@",
     "_scrub": "@@verb:_scrub@@",
     "_shot": "@@verb:_shot@@",
+    "_blob": "@@verb:_blob@@",
     "_supervise": "@@verb:_supervise@@",
     "_views-gc": "@@verb:_views-gc@@",
     "_warm-wait": "@@verb:_warm-wait@@",

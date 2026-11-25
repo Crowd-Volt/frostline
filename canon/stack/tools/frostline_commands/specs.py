@@ -8,6 +8,7 @@ import frostline_human as H
 from .defaults import EXPECT_TIMEOUT_S as EXPECT_TIMEOUT_S
 from .defaults import KICK_MS, KICK_PT, LOOP_SHARE, SCROLL_MAX_PAGES, WAIT_STILL_S
 from .host import Host
+from .interactive_specs import BLOB as BLOB
 from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
 from .interactive_specs import SCREENSHOT as SCREENSHOT
@@ -3688,7 +3689,7 @@ LOGS_COMMANDS = (LOGS,)
 # Observation
 
 
-OBSERVATION_COMMANDS = (SCREENSHOT, STATS, LOOK, UI_TREE, SHOT, EVIDENCE)
+OBSERVATION_COMMANDS = (SCREENSHOT, STATS, LOOK, UI_TREE, SHOT, BLOB, EVIDENCE)
 
 
 # Status

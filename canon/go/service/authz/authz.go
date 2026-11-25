@@ -56,7 +56,8 @@ func IsRead(v string) bool { return ReadOnly(v) || DeviceReads(v) || ResolvedRea
 // NoDevice reports NO_DEVICE membership.
 func NoDevice(v string) bool {
 	switch v {
-	case "artifacts", "apps", "add", "remove", "help", "selftest", "version", "skill", "setup", "update", "mcp", "run":
+	case "artifacts", "apps", "add", "remove", "help", "selftest", "version", "skill", "setup", "update", "mcp", "run",
+		"_blob":
 		return true
 	}
 	return false
@@ -105,7 +106,7 @@ func setupLook(verb, flag string) (isSetupVerb, ok bool) {
 // memberHidden: MEMBER_HIDDEN.
 func memberHidden(v string) bool {
 	switch v {
-	case "_shot", "_scrub", "_evidence", "_read-run":
+	case "_shot", "_scrub", "_evidence", "_read-run", "_blob":
 		return true
 	}
 	return false

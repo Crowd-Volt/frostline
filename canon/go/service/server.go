@@ -661,6 +661,10 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	var stdin *stdinQueue
 	if verb.Guard.Stdin {
 		stdin = newStdinQueue()
+		// A cancelled call (the client dropped, a cancel frame, the deadline) wakes a handler blocked reading stdin: the
+		// queue is closed as the context ends, not only after the handler returns.
+		stopStdin := context.AfterFunc(ctx, stdin.close)
+		defer stopStdin()
 	}
 	readerDone := make(chan struct{})
 	go func() { defer close(readerDone); s.readClient(c, stdin, cancel) }()

@@ -565,6 +565,54 @@ SHOT = Command[ShotArgs, Host, Result | None](
 
 
 @dataclass(frozen=True, slots=True)
+class BlobArgs:
+    action: str | None = flag(
+        None, "action"
+    )  # stat | put | get; frostline-core's handler checks it
+    sha: str | None = flag(None, "sha")
+    size: int | None = flag(None, "--size", convert=int)
+    offset: int | None = flag(None, "--offset", convert=int)
+
+
+# The member blob store (design W2-serve §2): served natively by frostline-core (impl go, cmd/frostline-core
+# blob_handler.go). serve runs it as the member for remote uploads; the Python CLI never executes it.
+BLOB = Command[BlobArgs, Host, Result | None](
+    name="_blob",
+    args_type=BlobArgs,
+    handler=LazyHandler("observation", "blob"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    manifest_verbs={
+        "_blob": {
+            "parser": "frostline.parser",
+            "json": "global",
+            "human": "frostline_human.render:fallback",
+            "mcp": {},
+            "guard": {
+                "device_gate": "exempt",
+                "shared_box": "member",
+                "stdin": True,
+                "default_deadline_s": 300,
+            },
+            "kit": [
+                "frostline.py",
+                "frostline_commands/host.py",
+                "frostline_commands/observation.py",
+                "frostline_commands/schema.py",
+                "frostline_core.py",
+                "frostline_guard.py",
+                "frostline_human.py",
+                "frostline_parser.py",
+            ],
+            "policy": None,
+            "skill": False,
+            "cli_only": "This route has no dedicated tool in the current MCP surface.",
+            "not_in_skill": "Internal entry point.",
+        }
+    },
+)
+
+
+@dataclass(frozen=True, slots=True)
 class EvidenceArgs:
     name: str | None = flag(None, "name")
 
@@ -607,5 +655,5 @@ EVIDENCE = Command[EvidenceArgs, Host, Result | None](
 
 COMMANDS = {
     command.name: command
-    for command in (SCREENSHOT, LOOK, TAP, STATS, UI_TREE, SHOT, EVIDENCE)
+    for command in (SCREENSHOT, LOOK, TAP, STATS, UI_TREE, SHOT, BLOB, EVIDENCE)
 }

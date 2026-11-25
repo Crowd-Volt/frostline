@@ -257,7 +257,7 @@ func (c *Client) blobAnswer(req *http.Request) (BlobState, error) {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		err := refused(resp)
-		if resp.StatusCode >= 500 {
+		if resp.StatusCode >= 500 && resp.StatusCode != http.StatusInsufficientStorage { // space is not cured by retrying
 			return BlobState{}, transient{err}
 		}
 		return BlobState{}, err

@@ -16,6 +16,7 @@ import frostline_ui as U
 import frostline_users as USERS
 
 from .host import Host
+from .interactive_specs import BLOB as BLOB
 from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
 from .interactive_specs import SCREENSHOT as SCREENSHOT
@@ -330,6 +331,14 @@ def ui_tree(a: UiTreeArgs | argparse.Namespace, host: Host) -> Result:
         sorted(host.compact(nodes), key=H.tree_label_order) if a.compact else nodes
     )
     return out
+
+
+def blob(_a: object, host: Host) -> Result | None:
+    """_blob is served by frostline-core itself (a Go handler); the Python CLI never runs it."""
+    raise host.Fail(
+        "usage",
+        "_blob is served by the box service (frostline-core), not by the frostline CLI.",
+    )
 
 
 def shot(a: ShotArgs | argparse.Namespace, host: Host) -> Result | None:

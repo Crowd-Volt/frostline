@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -39,9 +40,13 @@ func (a archiveUsage) plus(b archiveUsage) archiveUsage {
 type archiveBudget struct {
 	active map[uint32]archiveUsage
 	probe  func(string) (archiveUsage, uint64, error)
+	clock  func() time.Time // tests age partial blobs
+	blobs  blobLedgerCache  // member blob stores' last scans
 	held   archiveUsage
 	mu     sync.Mutex
 }
+
+func (b *archiveBudget) blobLedger() *blobLedgerCache { return &b.blobs }
 
 // reserve keeps disk usage, the floor and reservations in one admission check.
 func (b *archiveBudget) reserve(ctx context.Context, state, account string, uid uint32, size int64) error {
@@ -126,13 +131,24 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 	if err != nil {
 		return err
 	}
+	// Member blob stores (remote uploads) are part of the same ledger (ruling 23): committed blobs and partial uploads of
+	// every member count against the floor and the box, and the caller's own against its share.
+	now := time.Now
+	if b.clock != nil {
+		now = b.clock
+	}
+	blobs, err := b.blobs.usage(ctx, state, uid, block, now())
+	if err != nil {
+		return err
+	}
 	// Export may have allocated the tar and released the active reservation
 	// before classification. Sample free space after that classification.
 	free, _, err := b.volume(state)
 	if err != nil {
 		return err
 	}
-	if !archiveFits(free, owner.plus(takes.owner).plus(b.active[uid]), total.plus(takes.complete), b.held.plus(takes.active), reserve) {
+	if !archiveFits(free, owner.plus(takes.owner).plus(blobs.owner).plus(b.active[uid]), total.plus(takes.complete).plus(blobs.complete),
+		b.held.plus(takes.active).plus(blobs.active), reserve) {
 		return errArchiveSpace
 	}
 	return nil
