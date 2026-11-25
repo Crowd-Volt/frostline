@@ -13,6 +13,7 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/limits"
 	"frostline/domain/status"
 	"frostline/service"
 )
@@ -231,6 +232,44 @@ func TestTheStatusHandlerAppliesTheReadGateAndAnswersFromHostFacts(t *testing.T)
 	}
 }
 
+// The run's limit hits reach status: limits_hit always, limits_note with the lines (root, 11-25: the Go status reads
+// them itself).
+func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
+	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7,
+		"t_up": 100.0, "boot_id": "b", "app_run": "/state/r/1", "frames": "/state/p/frames"}
+	var asked [3]string
+	deps := statusDeps{
+		session:  func(context.Context, string, string) (hostfacts.StatusSession, error) { return session(t, ready), nil },
+		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
+		profiles: func() ([]status.Profile, error) { return nil, nil },
+		kit:      func() *string { return nil },
+		facts:    statusFacts{},
+		now:      func() time.Time { return time.Unix(200, 0) },
+		limits: func(_ context.Context, run, app, frames string) (hostfacts.RunLimitsResult, error) {
+			asked = [3]string{run, app, frames}
+			row, _ := limits.ParseLine([]byte("frostline-limit-hit name=live-scenes value=7 limit=6 action=refused n=2 proc=App"))
+			return hostfacts.RunLimitsResult{Rows: []limits.Row{row}}, nil
+		},
+	}
+	c := statusCall(t, "", false, "")
+	var out statusOut
+	c.Stdout = &out
+	if o := statusHandler(deps)(t.Context(), c); o.Err != nil {
+		t.Fatalf("%+v", o)
+	}
+	var res struct {
+		Note *string `json:"limits_note"`
+		Hits *int    `json:"limits_hit"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &res); err != nil || res.Hits == nil || *res.Hits != 1 || res.Note == nil ||
+		!strings.HasPrefix(*res.Note, "LIMIT HIT live-scenes") {
+		t.Fatalf("%v %q", err, out.String())
+	}
+	if asked != [3]string{"/state/runs/s1", "/state/r/1", "/state/p/frames"} {
+		t.Fatalf("read %v", asked)
+	}
+}
+
 // Only JSON and typed replies are native; human output is refused until its lines are ported.
 func TestTheStatusHandlerRefusesHumanOutput(t *testing.T) {
 	deps := statusDeps{
@@ -252,5 +291,14 @@ func TestTheStatusHandlerRefusesHumanOutput(t *testing.T) {
 	c.Reply = wire.ReplyTyped
 	if o := statusHandler(deps)(t.Context(), c); o.Err != nil || len(o.Result) == 0 || out.Len() != 0 {
 		t.Fatalf("typed: %+v %q", o, out.String())
+	}
+}
+
+// Status's canonical argv is nothing or its --deadline; anything else is refused (REVIEW-1573 N4).
+func TestStatusArgvAcceptsOnlyItsDeadline(t *testing.T) {
+	for argv, want := range map[string]bool{"": true, "--deadline=2.5": true, "--solo": false, "--deadline=1 --x": false, "x": false} {
+		if got := statusArgv(strings.Fields(argv)); got != want {
+			t.Errorf("%q: %v", argv, got)
+		}
 	}
 }

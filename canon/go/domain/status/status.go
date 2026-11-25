@@ -77,6 +77,8 @@ type Session struct {
 	State       string                     `json:"state"`
 	BootID      string                     `json:"boot_id"`
 	Prefix      string                     `json:"prefix"`
+	AppRun      string                     `json:"app_run"`
+	Frames      string                     `json:"frames"`
 	Reason      json.RawMessage            `json:"reason"`
 	ReadyBy     json.RawMessage            `json:"ready_by"`
 	ReadyHold   json.RawMessage            `json:"ready_hold"`
@@ -481,23 +483,23 @@ type App struct {
 
 // Result is the native status answer. Pointer and omitempty fields are the keys status.py adds only in some states.
 type Result struct {
-	DeviceType   *DeviceType                `json:"device_type,omitempty"`
-	Run          *string                    `json:"run,omitempty"`
+	RemainingApp *float64                   `json:"remaining_app_s,omitempty"`
+	UptimeS      *float64                   `json:"uptime_s,omitempty"`
 	Secrets      map[string]json.RawMessage `json:"secrets,omitempty"`
 	Shutdown     *Shutdown                  `json:"shutdown_resources,omitempty"`
 	Alive        *bool                      `json:"supervisor_alive,omitempty"`
 	UpS          *float64                   `json:"up_s,omitempty"`
-	RemainingApp *float64                   `json:"remaining_app_s,omitempty"`
-	UptimeS      *float64                   `json:"uptime_s,omitempty"`
-	Limits       *Limits                    `json:"limits,omitempty"`
+	Run          *string                    `json:"run,omitempty"`
+	LimitsHit    *int                       `json:"limits_hit,omitempty"`
+	DeviceType   *DeviceType                `json:"device_type,omitempty"`
 	Screen       *Screen                    `json:"screen,omitempty"`
-	Device       string                     `json:"device,omitempty"`
+	Limits       *Limits                    `json:"limits,omitempty"`
 	RemainNote   string                     `json:"remaining_note,omitempty"`
 	State        string                     `json:"state"`
 	Profile      string                     `json:"profile,omitempty"`
-	Label        json.RawMessage            `json:"label,omitempty"`
-	ReadyHold    json.RawMessage            `json:"ready_hold,omitempty"`
+	Device       string                     `json:"device,omitempty"`
 	Session      json.RawMessage            `json:"session,omitempty"`
+	Variant      json.RawMessage            `json:"variant,omitempty"`
 	RemainingS   json.RawMessage            `json:"remaining_s,omitempty"`
 	ReadyBy      json.RawMessage            `json:"ready_by,omitempty"`
 	DevOverlay   json.RawMessage            `json:"dev_overlay,omitempty"`
@@ -505,10 +507,13 @@ type Result struct {
 	ReadyWaitMS  json.RawMessage            `json:"ready_wait_ms,omitempty"`
 	Boot         json.RawMessage            `json:"boot,omitempty"`
 	Context      json.RawMessage            `json:"context,omitempty"`
-	Variant      json.RawMessage            `json:"variant,omitempty"`
+	ReadyHold    json.RawMessage            `json:"ready_hold,omitempty"`
 	App          json.RawMessage            `json:"app,omitempty"`
 	Dev          json.RawMessage            `json:"dev,omitempty"`
+	Label        json.RawMessage            `json:"label,omitempty"`
+	LimitsNote   json.RawMessage            `json:"limits_note,omitempty"`
 	ReadyReason  json.RawMessage            `json:"ready_reason,omitempty"`
+	LimitsPart   bool                       `json:"limits_partial,omitempty"`
 	OK           bool                       `json:"ok"`
 }
 
@@ -526,8 +531,18 @@ func NoSession(kit *string, now float64) Result {
 	return Result{OK: true, State: "none", Limits: &l, Shutdown: &sh, Session: json.RawMessage("null")}
 }
 
+// RunLimits is what status reports of the bounds the run hit (frostline_runs.run_limits through the limits package):
+// the number of limits hit, and their lines when the run has any limit entry.
+type RunLimits struct {
+	Note    *string
+	Hits    int
+	Present bool
+	Partial bool // the read stopped before the end of a log or a folder: limits_partial says so
+}
+
 // Inputs are the host facts for one session.
 type Inputs struct {
+	Limits   *RunLimits // nil: the run's logs could not be read, and status reports neither key
 	Session  *Session
 	Kit      *string
 	Device   string
@@ -611,6 +626,16 @@ func Build(in *Inputs) Result {
 	}
 	if s.Prefix == "" {
 		out.Dev = json.RawMessage("null")
+	}
+	if l := in.Limits; l != nil { // status.py: limits_hit always; limits_note only when the run has a limit entry
+		hits := l.Hits
+		out.LimitsHit, out.LimitsPart = &hits, l.Partial
+		if l.Present {
+			out.LimitsNote = json.RawMessage("null")
+			if l.Note != nil {
+				out.LimitsNote, _ = json.Marshal(*l.Note)
+			}
+		}
 	}
 	return out
 }

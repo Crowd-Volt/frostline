@@ -1,6 +1,7 @@
 package hostfacts
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -88,5 +89,24 @@ func TestKitReleaseReadsKitFilesThenCore(t *testing.T) {
 	}
 	if r := KitRelease(home); r == nil || *r != "canon 4.38" {
 		t.Fatalf("%v", r)
+	}
+}
+
+// More profiles than the work bound still answers, from the first maxProfiles files (REVIEW-1573 N4): never an error.
+func TestReadProfilesPastTheBoundStillAnswers(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "stack", "devices")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for i := range maxProfiles + 5 {
+		body := fmt.Sprintf(`{"id":"p%04d","screen":{"points":[400,800]}}`, i)
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("p%04d.json", i)), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := ReadProfiles(home)
+	if err != nil || len(got) != maxProfiles {
+		t.Fatalf("%d %v", len(got), err)
 	}
 }

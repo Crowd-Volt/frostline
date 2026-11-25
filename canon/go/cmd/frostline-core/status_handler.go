@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"frostline/adapters/hostfacts"
 	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/limits"
 	"frostline/domain/status"
 	"frostline/service"
 	"frostline/service/authz"
@@ -20,6 +22,7 @@ import (
 type statusDeps struct {
 	session  func(ctx context.Context, device, account string) (hostfacts.StatusSession, error)
 	liveness func(pid int, id string) status.Liveness
+	limits   func(ctx context.Context, run, appRun, frames string) (hostfacts.RunLimitsResult, error)
 	profiles func() ([]status.Profile, error)
 	kit      func() *string
 	facts    authz.Facts
@@ -27,6 +30,7 @@ type statusDeps struct {
 }
 
 func newStatusDeps(home, state string, facts hostfacts.Host) statusDeps {
+	cache := hostfacts.NewLimitCache()                   // per run, how far its logs were read (REVIEW-1595 B2)
 	uid, gid := uint32(os.Getuid()), uint32(os.Getgid()) //nolint:gosec // the service's own ids
 	host := hostfacts.Host{State: state, GroupFile: facts.GroupFile, PasswdFile: facts.PasswdFile}
 	return statusDeps{
@@ -34,6 +38,9 @@ func newStatusDeps(home, state string, facts hostfacts.Host) statusDeps {
 			return host.ReadStatusSession(ctx, device, account, uid, gid)
 		},
 		liveness: hostfacts.SupervisorLiveness,
+		limits: func(ctx context.Context, run, appRun, frames string) (hostfacts.RunLimitsResult, error) {
+			return host.RunLimits(ctx, run, appRun, frames, cache)
+		},
 		profiles: func() ([]status.Profile, error) { return hostfacts.ReadProfiles(home) },
 		kit:      func() *string { return hostfacts.KitRelease(home) },
 		facts:    facts,
@@ -56,7 +63,7 @@ type statusReply struct {
 func statusHandler(d statusDeps) service.Handler {
 	return func(ctx context.Context, c *service.Call) service.Outcome {
 		started := d.now()
-		if len(c.Args.Argv()) > 1 {
+		if !statusArgv(c.Args.Argv()) {
 			return statusFailure(wire.CodeUsage, "status takes no arguments in the native route", 2)
 		}
 		caller := authz.Caller{Team: c.Team}
@@ -110,7 +117,7 @@ func statusHandler(d statusDeps) service.Handler {
 			}
 			timeScale = status.TimeScaleN(parsed, parsed.State) // emit's session_time_scale reads the record as written
 			result = status.Build(&status.Inputs{Session: parsed, Kit: d.kit(), Device: device, Profiles: profiles, Now: now,
-				Liveness: d.liveness(parsed.PID, parsed.ID)})
+				Liveness: d.liveness(parsed.PID, parsed.ID), Limits: runLimits(ctx, d, parsed)})
 		}
 		ms := status.Round(float64(d.now().Sub(started).Microseconds())/1000, 1)
 		reply := statusReply{Result: result, Command: "status", MS: ms}
@@ -136,6 +143,35 @@ func statusHandler(d statusDeps) service.Handler {
 			return statusFailure(wire.CodeDeviceFailure, "could not write status", 20)
 		}
 		return service.Outcome{Started: true}
+	}
+}
+
+// runLimits reads the bounds the session's run hit: each log from where the last call stopped, within a byte budget per
+// call (a hit stays reported however much log follows it); limits_partial when a read stopped short. An ended run's
+// offsets stay (its answer stays whole and cheap) until the cache's byte bound evicts them. nil when they cannot be read
+// (or another call holds the run past this one's deadline); status then reports neither key, as status.py does.
+func runLimits(ctx context.Context, d statusDeps, s *status.Session) *status.RunLimits {
+	if d.limits == nil || s.Run == "" {
+		return nil
+	}
+	res, err := d.limits(ctx, s.Run, s.AppRun, s.Frames)
+	if err != nil {
+		return nil
+	}
+	hits, note, present := limits.Status(limits.Aggregate(res.Rows))
+	return &status.RunLimits{Hits: hits, Note: note, Present: present, Partial: res.Partial}
+}
+
+// statusArgv accepts the canonical argv of status's own arguments: nothing, or its --deadline (the core already holds
+// the call to it). --solo is a global the schema does not carry, so it never reaches a handler.
+func statusArgv(argv []string) bool {
+	switch len(argv) {
+	case 0:
+		return true
+	case 1:
+		return strings.HasPrefix(argv[0], "--deadline=")
+	default:
+		return false
 	}
 }
 

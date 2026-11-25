@@ -19,7 +19,7 @@ import (
 const (
 	procLimit    = 64 << 10
 	profileLimit = 64 << 10
-	maxProfiles  = 64
+	maxProfiles  = 1024
 	kitFileLimit = 1 << 20
 )
 
@@ -100,8 +100,11 @@ var ErrProfiles = errors.New("kit device profiles unreadable")
 func ReadProfiles(home string) ([]status.Profile, error) {
 	dir := filepath.Join(home, "stack", "devices")
 	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
-	if err != nil || len(paths) > maxProfiles {
+	if err != nil {
 		return nil, ErrProfiles
+	}
+	if len(paths) > maxProfiles { // a bound on the work, far above any kit: the rest are not read (REVIEW-1573 N4)
+		paths = paths[:maxProfiles]
 	}
 	var out []status.Profile
 	for _, p := range paths {

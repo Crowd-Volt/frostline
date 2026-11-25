@@ -18,7 +18,7 @@ import (
 // port yet (or that #1472/#1568 retire). A Python key outside both this list and the Go answer fails the test: a new
 // status field must be ported or listed here on purpose.
 var statusPending = []string{
-	"config", "forwards", "forwards_ended", "forwards_note", "limits_hit", "limits_note", "runtime_base", "runtime_base_in_use",
+	"config", "forwards", "forwards_ended", "forwards_note", "runtime_base", "runtime_base_in_use",
 	"url_schemes", "fixture_routes", "shared_cache", "background", "orphaned_raw", "progress", "app_pid", "app_alive",
 	"app_cpus", "frame_rate", "frame_budget", "app_gone", "app_exit", "server_died", "next", "exec_host", "dev",
 }
@@ -156,7 +156,9 @@ func TestStatusMatchesThePythonCommandOnHostFacts(t *testing.T) {
 		if err != nil {
 			t.Fatalf("case %d: %v", i, err)
 		}
-		got := status.Build(&status.Inputs{Session: s, Kit: kit, Device: c.Device, Profiles: profiles, Now: c.Now,
+		// the fixture runs have no logs: status.py reads limits_hit 0 and no limits_note (TestRunLimitsMatchThePythonReader
+		// checks the reader itself on a real run tree)
+		got := status.Build(&status.Inputs{Session: s, Kit: kit, Device: c.Device, Profiles: profiles, Now: c.Now, Limits: &status.RunLimits{},
 			Liveness: status.Liveness{BootID: c.Boot, Matches: c.Matches, Running: c.Running}})
 		compareStatus(t, i, &got, py[i], "shutdown_resources")
 	}
