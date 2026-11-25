@@ -202,7 +202,7 @@ def separate_parsers() -> Iterator[tuple[str, argparse.ArgumentParser]]:
         "setup": lambda: frostline_setup.main([]),
         "skill": lambda: frostline_skill.run([]),
         "test --headless": lambda: frostline_exec.test_main([], frostline_core),
-        "update": lambda: frostline_update.main([]),
+        "update": lambda: frostline_update.main([], include_lab_validation=False),
     }
     with patch.object(argparse.ArgumentParser, "parse_args", capture):
         for name, entry_point in entry_points.items():

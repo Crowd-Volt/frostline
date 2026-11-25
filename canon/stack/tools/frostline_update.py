@@ -810,6 +810,8 @@ def installed_update(a, home):
     t0 = time.time()
     interactive = sys.stdin.isatty()
     prev, versioned = previous_kit(home)
+    if getattr(a, 'lab_validation', False) and (not a.rollback or a.list or not versioned):
+        raise UpdateError('--lab-validation requires a versioned installed rollback')
     if a.list:
         return {'ok': True, 'cmd': 'list', 'route': 'installed', 'active': str(home), 'active_kit': _kit_label(home),
                 'prev': str(prev) if prev.is_dir() else None, 'prev_kit': _kit_label(prev) if prev.is_dir() else None}
@@ -828,6 +830,8 @@ def installed_update(a, home):
                     '--prefix', str(home)]
             if getattr(a, 'no_warm', False):
                 argv.append('--no-prewarm')
+            if getattr(a, 'lab_validation', False):
+                argv.append('--lab-validation')
             if _root(argv, interactive):
                 raise UpdateError(f'the installer could not re-activate {target} (see above); nothing else was changed')
             warm = _warm_installed(home, t0, a, interactive)
@@ -914,7 +918,7 @@ def installer_failed_message(home, prev, frm, prev_before):
 
 # ------------------------------------------------------------------------------------------------ CLI
 
-def main(argv=None):
+def main(argv=None, *, include_lab_validation: bool = True):
     if argv is None:
         argv = sys.argv[1:]
     if argv and argv[0] == 'update':   # also reachable as `python3 frostline_update.py update ...`
@@ -922,6 +926,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog='frostline update', description='Move to a fixed kit in one command (no reinstall), and roll back.')
     ap.add_argument('--from', dest='src', help='the kit tarball: a path or an https URL')
     ap.add_argument('--sha256', help='the tarball sha256 (REQUIRED for a URL; checks a path too when given)')
+    if include_lab_validation:
+        ap.add_argument('--lab-validation', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--rollback', action='store_true', help='move back to the previous kit')
     ap.add_argument('--list', action='store_true', help='the kits on this box and which is active')
     ap.add_argument('--no-derive', action='store_true', help='switch without re-deriving (for a byte-identical kit)')
@@ -940,15 +946,18 @@ def main(argv=None):
         if home is not None and os.geteuid() == 0:
             # lab 4 t86: `sudo frostline update` used to fall through to the lab-tree path and say "no Frostline kit here"
             admin = os.environ.get('SUDO_USER') or 'your admin account'
+            public_args = [] if a.lab_validation else argv
             raise UpdateError('run `frostline update` as %s, without sudo: it asks for sudo itself for the steps that need '
                               'root, and runs the rest as the service user' % admin,
-                              next='frostline update %s' % ' '.join(argv) if argv else 'frostline update --from <tarball>')
+                              next='frostline update %s' % ' '.join(public_args) if public_args else 'frostline update --from <tarball>')
         if home is not None and os.geteuid() != 0:
             if _etc('user', 'frostline') == (os.environ.get('USER') or subprocess.run(['id', '-un'], capture_output=True, text=True).stdout.strip()):
                 raise UpdateError('on an installed box run `frostline update` from your admin account: it needs sudo for %s' % home)
             res = installed_update(a, home)
             emit(res)
             return 0 if res.get('ok', True) else 1
+        if a.lab_validation:
+            raise UpdateError('--lab-validation requires a versioned installed rollback')
         cfg = resolve()
         if a.list:
             res = cmd_list(a, cfg)

@@ -532,6 +532,15 @@ def read_plan(path: Path | str) -> bytes:
     return data
 
 
+ADMIN_ONLY_HINT_FLAGS = ("--lab-validation",)
+
+
+def safe_next(hint: object) -> bool:
+    return not isinstance(hint, str) or not any(
+        flag in hint for flag in ADMIN_ONLY_HINT_FLAGS
+    )
+
+
 def project(result: dict[str, Any]) -> dict[str, Any]:
     """A total projection with no unbounded tool fields, paths or credentials."""
 
@@ -544,6 +553,7 @@ def project(result: dict[str, Any]) -> dict[str, Any]:
                 for key, item in list(node.items())[:MAX_ITEMS]
                 if isinstance(key, str)
                 and key not in ("png_b64", "_images")
+                and (key != "next" or safe_next(item))
                 and not PRIVATE_KEY.search(key)
             }
         if isinstance(node, list):

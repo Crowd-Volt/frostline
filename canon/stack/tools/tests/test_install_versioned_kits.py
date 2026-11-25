@@ -610,6 +610,25 @@ class Callers(unittest.TestCase):
 class Rollback(unittest.TestCase):
     """F4: frostline update --rollback on a versioned install re-activates PREFIX-kits/prev through the installer."""
 
+    def test_lab_validation_stays_out_of_public_help_and_code_mode_hints(self) -> None:
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        import frostline_update as U
+        from frostline_run_verbs import project
+
+        output = StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit) as raised:
+            U.main(["--help"])
+        self.assertEqual(raised.exception.code, 0)
+        self.assertNotIn("--lab-validation", output.getvalue())
+        self.assertNotIn(
+            "next", project({"next": "frostline update --rollback --lab-validation"})
+        )
+        self.assertEqual(
+            project({"next": "frostline status"})["next"], "frostline status"
+        )
+
     def test_rollback_reactivates_the_previous_kit_dir(self) -> None:
         from unittest import mock
 
@@ -638,8 +657,34 @@ class Rollback(unittest.TestCase):
                 mock.patch.object(U, "_warm_installed", return_value=None),
             ):
                 out = U.installed_update(
-                    mock.Mock(list=False, rollback=True, src=None, no_warm=False), home
+                    mock.Mock(
+                        list=False,
+                        rollback=True,
+                        src=None,
+                        no_warm=False,
+                        lab_validation=False,
+                    ),
+                    home,
                 )
+            with (
+                mock.patch.object(
+                    U,
+                    "_root",
+                    side_effect=lambda argv, interactive: calls.append(argv) or 0,
+                ),
+                mock.patch.object(U, "_warm_installed", return_value=None),
+            ):
+                U.installed_update(
+                    mock.Mock(
+                        list=False,
+                        rollback=True,
+                        src=None,
+                        no_warm=False,
+                        lab_validation=True,
+                    ),
+                    home,
+                )
+            self.assertEqual(calls.pop(), [*calls[0], "--lab-validation"])
             self.assertEqual(
                 calls,
                 [
