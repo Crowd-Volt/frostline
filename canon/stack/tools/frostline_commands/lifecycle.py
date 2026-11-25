@@ -42,6 +42,27 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
     )
     if keep_name is not None and (problem := host.USERS.app_name_error(keep_name)):
         raise host.Fail("usage", problem, next="frostline help add")
+    owner = host.CALLER if host.MULTI else None
+    shared = bool(getattr(a, "shared", False))
+    requested_owner, separator, _ = (keep_name or "").partition("/")
+    if (
+        owner
+        and not host.USERS.is_admin(owner)
+        and (shared or (separator and requested_owner != owner))
+    ):
+        raise host.Fail(
+            "permission",
+            "member app uploads must use the caller's own registry namespace",
+            next="frostline help add",
+        )
+    namespace = requested_owner if separator else owner if not shared else None
+    if namespace and "." in namespace:
+        raise host.Fail(
+            "permission",
+            "app registry namespace account names cannot contain dots",
+            next="ask a box administrator for an account without dots",
+        )
+
     sig = None
     if not getattr(a, "force", False):
         sig = (
@@ -49,10 +70,6 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
             if a.source == "-"
             else (host.H.source_sig(src) if src.exists() else None)
         )
-    owner = (
-        host.CALLER if host.MULTI else None
-    )  # lab 4 L4-0224: a caller's app is filed under apps/<caller>/ (--shared: for everyone)
-    shared = bool(getattr(a, "shared", False))
     if keep_name:
         keep_name = host.USERS.namespaced(keep_name, owner, shared)
         existing = host.H.apps_dir(host.CFG) / (keep_name + ".app")

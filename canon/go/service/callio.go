@@ -4,8 +4,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"frostline/api/wire"
+	"frostline/schema"
 )
 
 var errFileSlot = errors.New("invalid input descriptor slot for this command")
@@ -63,6 +65,25 @@ func checkPushBindings(args Args, specs []wire.FDSpec) error {
 	}
 	if filepath.IsAbs(FileArgument(args, "app")) != (len(specs) == 2) {
 		return errFileSlot
+	}
+	return nil
+}
+
+var errMemberAddNamespace = errors.New("member app uploads must use the caller's own registry namespace")
+
+func checkMemberAddNamespace(args Args, account string) error {
+	decoded, ok := args.(schemaArgs)
+	if !ok {
+		return errMemberAddNamespace
+	}
+	add, ok := decoded.typed.(*schema.AddArgs)
+	if !ok || add == nil || account == "" || strings.ContainsRune(account, '.') || (add.Shared != nil && *add.Shared) {
+		return errMemberAddNamespace
+	}
+	if add.Name != nil {
+		if owner, _, qualified := strings.Cut(*add.Name, "/"); qualified && owner != account {
+			return errMemberAddNamespace
+		}
 	}
 	return nil
 }
