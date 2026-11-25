@@ -1,5 +1,5 @@
 """frostline_human.render('status', ...) as the CLI prints it through the core (no colour: stderr is not a terminal),
-for the Go parity test. stdin: [{answer, utf8}]; stdout: [lines]."""
+for the Go parity test. stdin: [{answer, utf8} or {sentence}]; stdout: [lines]."""
 import io
 import json
 import os
@@ -28,6 +28,9 @@ class Stream(io.StringIO):
 
 out = []
 for case in json.load(sys.stdin):
+    if 'sentence' in case:   # frostline_human._sentence, which the refusal prints
+        out.append([H._sentence(case['sentence'])])
+        continue
     ui = U.UI(json_out=False, out=Stream('utf-8'), err=Stream('utf-8' if case['utf8'] else 'ascii'))
     out.append(H.render(ui, 'status', case['answer'], None) or [])
 print(json.dumps(out))

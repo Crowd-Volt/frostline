@@ -84,6 +84,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/status_kit_linux.go:readBounded",     // reads the installed kit's own files
 		"adapters/hostfacts/status_kit_linux.go:ReadProfiles",    // lists the kit's device profiles
 		"adapters/hostfacts/status_linux.go:readStatusRecord",    // host session and owner records, owner and mode checked
+		"adapters/hostfacts/locales_linux.go:load",               // host: the system's compiled locale archive, read once
+		"adapters/hostfacts/locales_linux.go:codeset",            // host: a compiled system locale's LC_CTYPE (its codeset)
 		"adapters/hostfacts/runlogs_linux.go:open",               // the limit reader's one opener: openat2 beneath the pinned state, no links
 		"api/mcp/journal.go:toolCall",                            // appends to the caller's own journal
 		"api/mcp/tools.go:readLocal",                             // reads the caller's own file

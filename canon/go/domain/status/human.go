@@ -8,16 +8,60 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
+
+	"frostline/domain/observe"
 )
 
 // Marks are the human status marks: Unicode, or ASCII when the caller's error stream is not UTF-8 (frostline_ui.UI.mark).
-type Marks struct{ OK, Warn, Dot string }
+type Marks struct{ OK, Fail, Warn, Dot string }
 
 // UnicodeMarks and ASCIIMarks are frostline_ui.UI.mark's two sets.
 var (
-	UnicodeMarks = Marks{OK: "✓", Warn: "!", Dot: "·"}
-	ASCIIMarks   = Marks{OK: "+", Warn: "!", Dot: "-"}
+	UnicodeMarks = Marks{OK: "✓", Fail: "✗", Warn: "!", Dot: "·"}
+	ASCIIMarks   = Marks{OK: "+", Fail: "x", Warn: "!", Dot: "-"}
 )
+
+// MarksFor is the set Python's CLI prints with for a caller's locale (the first of LC_ALL, LC_CTYPE and LANG that is
+// set): its error stream is UTF-8 for no locale, C or POSIX (Python coerces them to C.UTF-8) and for a UTF-8 codeset;
+// any other locale gives ASCII marks when it is installed (installed says so), and falls back to C, so UTF-8, when it
+// is not.
+func MarksFor(locale string, installed func(string) bool) Marks {
+	name, _, _ := strings.Cut(locale, "@")
+	if name == "" || name == "C" || name == "POSIX" {
+		return UnicodeMarks
+	}
+	if _, codeset, ok := strings.Cut(name, "."); ok && NormalizeCodeset(codeset) == "utf8" {
+		return UnicodeMarks
+	}
+	if installed != nil && installed(locale) {
+		return ASCIIMarks
+	}
+	return UnicodeMarks
+}
+
+// NormalizeCodeset is glibc's _nl_normalize_codeset: letters lowered, digits kept, the rest dropped, and "iso" before a
+// codeset of digits only.
+func NormalizeCodeset(codeset string) string {
+	var b strings.Builder
+	digits := true
+	for _, r := range codeset {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			b.WriteRune(r + 'a' - 'A')
+			digits = false
+		case r >= 'a' && r <= 'z':
+			b.WriteRune(r)
+			digits = false
+		case r >= '0' && r <= '9':
+			b.WriteRune(r)
+		}
+	}
+	if digits && b.Len() > 0 {
+		return "iso" + b.String()
+	}
+	return b.String()
+}
 
 // object is a decoded status answer: the renderer reads it as frostline_human does, key by key.
 type object map[string]json.RawMessage
@@ -26,7 +70,13 @@ func (o object) has(k string) bool { return present(o[k]) }
 
 func (o object) truthy(k string) bool { return truthy(o[k]) }
 
-func (o object) str(k string) string { return pyText(o[k]) }
+// str is a field as Python's str() prints it, with its terminal controls and escape sequences removed: guest text (a
+// launch's last log lines in reason, a plist's URL schemes) never reaches the caller's terminal raw, and a line break
+// in a value cannot start a line of its own (REVIEW-1596 S1).
+func (o object) str(k string) string { return text(o[k]) }
+
+// text is pyText without terminal controls.
+func text(raw json.RawMessage) string { return observe.TerminalText(pyText(raw)) }
 
 func (o object) sub(k string) object {
 	var m object
@@ -113,17 +163,24 @@ func HumanTime(seconds float64) string {
 
 // Sentence is frostline_human._sentence: a capital first letter and a closing full stop.
 func Sentence(m string) string {
-	m = strings.TrimFunc(m, pySpace)
+	m = strings.TrimFunc(observe.TerminalText(m), pySpace)
 	if m == "" {
 		m = "Something went wrong"
 	}
-	r := []rune(m)
-	r[0] = unicode.ToUpper(r[0])
-	m = string(r)
+	m = pyUpper(m)
 	if strings.HasSuffix(m, ".") || strings.HasSuffix(m, "?") || strings.HasSuffix(m, "!") || strings.HasSuffix(m, ")") {
 		return m
 	}
 	return m + "."
+}
+
+// pyUpper is m with its first character as Python's str.upper gives it (a few become two or three: ß is SS).
+func pyUpper(m string) string {
+	r, size := utf8.DecodeRuneInString(m)
+	if u, ok := fullUpper[r]; ok {
+		return u + m[size:]
+	}
+	return string(unicode.ToUpper(r)) + m[size:]
 }
 
 func pySpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }
@@ -140,7 +197,7 @@ func appExitLines(ev object) []string {
 	if len(ev) == 0 {
 		return nil
 	}
-	reason := pyText(ev["exit_signal"])
+	reason := text(ev["exit_signal"])
 	hasReason := truthy(ev["exit_signal"])
 	if _, ok := ev["exit_status"]; ok {
 		var n int64
@@ -151,11 +208,11 @@ func appExitLines(ev object) []string {
 	if hasReason {
 		detail = " (" + reason + ")"
 	}
-	lines := []string{"  App exit observed " + pyText(ev["observed_at"]) + detail}
+	lines := []string{"  App exit observed " + text(ev["observed_at"]) + detail}
 	var tail []json.RawMessage
 	if json.Unmarshal(ev["log_tail"], &tail) == nil {
 		for _, l := range tail {
-			lines = append(lines, "  "+pyText(l))
+			lines = append(lines, "  "+text(l))
 		}
 	}
 	return lines
@@ -236,13 +293,13 @@ func HumanLines(m Marks, answer []byte) []string {
 	if o.truthy("url_schemes") && json.Unmarshal(o["url_schemes"], &schemes) == nil {
 		parts := make([]string, 0, len(schemes))
 		for _, s := range schemes {
-			parts = append(parts, pyText(s))
+			parts = append(parts, text(s))
 		}
 		lines = append(lines, "  URL schemes  "+strings.Join(parts, ", "))
 		var routes []json.RawMessage
 		if json.Unmarshal(o["fixture_routes"], &routes) == nil {
 			for _, r := range routes {
-				lines = append(lines, "  Fixture  "+pyText(r))
+				lines = append(lines, "  Fixture  "+text(r))
 			}
 		}
 	}

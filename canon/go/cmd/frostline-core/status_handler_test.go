@@ -16,6 +16,7 @@ import (
 	"frostline/domain/limits"
 	"frostline/domain/status"
 	"frostline/service"
+	"frostline/service/authz"
 )
 
 // A late-gated read handler runs on the read gate's deferral (an unowned device): it applies the gate itself.
@@ -312,5 +313,112 @@ func TestStatusArgvAcceptsOnlyItsDeadline(t *testing.T) {
 		if got := statusArgv(strings.Fields(argv)); got != want {
 			t.Errorf("%q: %v", argv, got)
 		}
+	}
+}
+
+type failingFacts struct{ statusFacts }
+
+func (failingFacts) MemberList() ([]string, error) {
+	return nil, errors.New("the group database could not be read")
+}
+func (failingFacts) Owner(string) (string, bool, error) {
+	return "", false, errors.New("the owner record could not be read")
+}
+
+// Refusals as frostline_human.failure prints them (human, on stderr) and as emit writes them (JSON, on stdout, with ms):
+// a member and an admin on another member's device, a caller whose locale prints ASCII marks, and a host fact that
+// could not be read, which keeps its own next step (REVIEW-1596 S3, N1, N2).
+func TestTheStatusHandlerRefusals(t *testing.T) {
+	deps := statusDeps{
+		session: func(context.Context, string, string) (hostfacts.StatusSession, error) {
+			s := session(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "bob", "state": "ready"})
+			s.Owner = "bob"
+			return s, nil
+		},
+		liveness: func(int, string) status.Liveness { return status.Liveness{} },
+		profiles: func() ([]status.Profile, error) { return nil, nil },
+		kit:      func() *string { return nil },
+		locale:   func(name string) bool { return name == "en_US.ISO-8859-1" },
+		facts:    statusFacts{owners: map[string]string{"alice": "alice", "bob": "bob"}, members: []string{"alice", "bob", "carol"}},
+		now:      time.Now,
+	}
+	run := func(d statusDeps, account string, role local.Role, output wire.OutputMode, env map[string]string) (service.Outcome, string, string) {
+		c := statusCall(t, account, true, "bob")
+		c.Principal.Role, c.Output, c.Env = role, output, env
+		var out, errOut statusOut
+		c.Stdout, c.Stderr = &out, &errOut
+		return statusHandler(d)(t.Context(), c), out.String(), errOut.String()
+	}
+	o, out, errOut := run(deps, "alice", local.RoleMember, wire.OutputHuman, nil)
+	if o.Err == nil || o.Code != 2 || out != "" || errOut != "✗ Device bob is private to its owner.\n  Next:  "+statusPermissionNext+"\n" {
+		t.Fatalf("member: %+v %q %q", o, out, errOut)
+	}
+	o, out, errOut = run(deps, "alice", local.RoleMember, wire.OutputJSON, nil)
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(out), &obj); o.Err == nil || err != nil || errOut != "" || obj["error"] != "permission" ||
+		obj["next"] != statusPermissionNext || obj["ms"] == nil || obj["ok"] != false || obj["cmd"] != "status" {
+		t.Fatalf("member json: %+v %q %q", o, out, errOut)
+	}
+	if _, _, errOut = run(deps, "alice", local.RoleMember, wire.OutputHuman, map[string]string{"LANG": "en_US.ISO-8859-1"}); !strings.HasPrefix(errOut, "x Device bob") {
+		t.Fatalf("ascii: %q", errOut)
+	}
+	if _, _, errOut = run(deps, "alice", local.RoleMember, wire.OutputHuman,
+		map[string]string{"LANG": "en_US.ISO-8859-1", "LC_ALL": "C.UTF-8"}); !strings.HasPrefix(errOut, "✗ ") {
+		t.Fatalf("LC_ALL first: %q", errOut)
+	}
+	// an admin reads another member's run no more than a member does (authz.StatusRead): the same refusal
+	o, out, errOut = run(deps, "carol", local.RoleAdmin, wire.OutputHuman, nil)
+	if o.Err == nil || o.Code != 2 || out != "" || errOut != "✗ Device bob is private to its owner.\n  Next:  "+statusPermissionNext+"\n" {
+		t.Fatalf("admin: %+v %q %q", o, out, errOut)
+	}
+	// no session record, and the owner records cannot be read: the fact error, with its own next step
+	failing := deps
+	failing.facts = failingFacts{}
+	failing.session = func(context.Context, string, string) (hostfacts.StatusSession, error) {
+		return hostfacts.StatusSession{}, os.ErrNotExist
+	}
+	o, out, errOut = run(failing, "alice", local.RoleMember, wire.OutputHuman, nil)
+	if o.Err == nil || out != "" || errOut != "✗ "+authz.FactErrorMessage+".\n  Next:  frostline doctor   (or ask an admin)\n" {
+		t.Fatalf("fact error: %+v %q %q", o, out, errOut)
+	}
+	o, out, _ = run(failing, "alice", local.RoleMember, wire.OutputJSON, nil)
+	if err := json.Unmarshal([]byte(out), &obj); o.Err == nil || err != nil || obj["next"] != "frostline doctor   (or ask an admin)" {
+		t.Fatalf("fact error json: %+v %q", o, out)
+	}
+}
+
+// The status lines carry the marks of the caller's locale, as the CLI printed them.
+func TestTheStatusHandlerPrintsTheCallersMarks(t *testing.T) {
+	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7,
+		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
+	deps := statusDeps{
+		session:  func(context.Context, string, string) (hostfacts.StatusSession, error) { return session(t, ready), nil },
+		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
+		profiles: func() ([]status.Profile, error) { return nil, nil },
+		kit:      func() *string { return nil },
+		locale:   func(name string) bool { return name == "en_US.ISO-8859-1" },
+		facts:    statusFacts{},
+		now:      func() time.Time { return time.Unix(200, 0) },
+	}
+	for env, want := range map[string]string{"": "✓ Running", "en_US.ISO-8859-1": "+ Running", "en_US.UTF-8": "✓ Running"} {
+		c := statusCall(t, "", false, "")
+		c.Output, c.Env = wire.OutputHuman, map[string]string{"LANG": env}
+		var out statusOut
+		c.Stdout = &out
+		if o := statusHandler(deps)(t.Context(), c); o.Err != nil || !strings.HasPrefix(out.String(), want) {
+			t.Errorf("LANG=%q: %+v %q", env, o, out.String())
+		}
+	}
+}
+
+// A refusal's next step is printed without terminal controls too.
+func TestStatusDeniedEscapesItsNextStep(t *testing.T) {
+	c := statusCall(t, "alice", true, "bob")
+	c.Output = wire.OutputHuman
+	var errOut statusOut
+	c.Stderr = &errOut
+	statusDenied(c, &authz.Denial{Message: authz.FactErrorMessage, Next: "frostline doctor\x1b]52;c;eA==\a\r\n"}, status.UnicodeMarks, 1)
+	if strings.Count(errOut.String(), "\n") != 2 || strings.ContainsAny(errOut.String(), "\x1b\a\r") {
+		t.Fatalf("%q", errOut.String())
 	}
 }

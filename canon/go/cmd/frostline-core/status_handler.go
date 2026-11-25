@@ -13,6 +13,7 @@ import (
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/limits"
+	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/service"
 	"frostline/service/authz"
@@ -25,6 +26,7 @@ type statusDeps struct {
 	limits   func(ctx context.Context, run, appRun, frames string) (hostfacts.RunLimitsResult, error)
 	profiles func() ([]status.Profile, error)
 	kit      func() *string
+	locale   func(name string) bool // whether a caller's locale is installed on the host (the marks it gets)
 	facts    authz.Facts
 	now      func() time.Time
 }
@@ -43,6 +45,7 @@ func newStatusDeps(home, state string, facts hostfacts.Host) statusDeps {
 		},
 		profiles: func() ([]status.Profile, error) { return hostfacts.ReadProfiles(home) },
 		kit:      func() *string { return hostfacts.KitRelease(home) },
+		locale:   hostfacts.NewLocales().Installed,
 		facts:    facts,
 		now:      time.Now,
 	}
@@ -99,7 +102,8 @@ func statusHandler(d statusDeps) service.Handler {
 		timeScale := 1
 		switch answer {
 		case authz.StatusDenied:
-			return statusDenied(c, denial)
+			ms := status.Round(float64(d.now().Sub(started).Microseconds())/1000, 1)
+			return statusDenied(c, denial, d.marks(c), ms)
 		case authz.StatusUnclaimed:
 			result = status.Unclaimed(d.kit(), now)
 		case authz.StatusFull:
@@ -136,8 +140,8 @@ func statusHandler(d statusDeps) service.Handler {
 			return service.Outcome{Started: true, Result: body}
 		}
 		if c.Output != wire.OutputJSON {
-			// frostline_human.render through the core: no colour, the Unicode marks of its UTF-8 error stream
-			if lines := status.HumanLines(status.UnicodeMarks, body); len(lines) > 0 {
+			// frostline_human.render as the caller's CLI printed it: no colour, the marks of the caller's locale
+			if lines := status.HumanLines(d.marks(c), body); len(lines) > 0 {
 				if _, err := fmt.Fprintln(c.Stdout, strings.Join(lines, "\n")); err != nil {
 					return statusFailure(wire.CodeDeviceFailure, "could not write status", 20)
 				}
@@ -184,13 +188,31 @@ func statusFailure(code wire.Code, message string, exit int) service.Outcome {
 	return service.Outcome{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone}}
 }
 
-// statusDenied answers as frostline_core's Fail('permission', ...) does for status, on the error stream as the server's
-// own refusals are.
 // statusPermissionNext is frostline_core.default_next('permission', 'status'): the hint status.py's refusal carries.
 const statusPermissionNext = "write under /tmp, e.g. frostline status /tmp/out"
 
-func statusDenied(c *service.Call, d *authz.Denial) service.Outcome {
-	obj := map[string]any{"ok": false, "cmd": "status", "error": "permission", "message": d.Message, "next": statusPermissionNext}
+// marks are the human marks of the caller's locale (the first of LC_ALL, LC_CTYPE and LANG it set), as Python's CLI
+// printed with them under sudo.
+func (d statusDeps) marks(c *service.Call) status.Marks {
+	locale := ""
+	for _, k := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		if v := c.Env[k]; v != "" {
+			locale = v
+			break
+		}
+	}
+	return status.MarksFor(locale, d.locale)
+}
+
+// statusDenied answers as frostline_core's Fail('permission', ...) does for status, on the error stream as the server's
+// own refusals are, with the call's ms as emit adds it. A host fact that could not be read keeps its own next step
+// (frostline doctor): writing under /tmp does not help with an unreadable account database (REVIEW-1596 N1).
+func statusDenied(c *service.Call, d *authz.Denial, marks status.Marks, ms float64) service.Outcome {
+	next := statusPermissionNext
+	if d.Message == authz.FactErrorMessage && d.Next != "" {
+		next = d.Next
+	}
+	obj := map[string]any{"ok": false, "cmd": "status", "error": "permission", "message": d.Message, "next": next, "ms": ms}
 	data, err := json.Marshal(obj)
 	if err != nil {
 		data = nil
@@ -198,7 +220,7 @@ func statusDenied(c *service.Call, d *authz.Denial) service.Outcome {
 	// emit: a JSON refusal on stdout; frostline_human.failure on stderr
 	out, text := c.Stdout, string(data)+"\n"
 	if c.Output != wire.OutputJSON {
-		out, text = c.Stderr, "✗ "+status.Sentence(d.Message)+"\n  Next:  "+statusPermissionNext+"\n"
+		out, text = c.Stderr, marks.Fail+" "+status.Sentence(d.Message)+"\n  Next:  "+observe.TerminalText(next)+"\n"
 	}
 	if out != nil {
 		_, _ = fmt.Fprint(out, text)

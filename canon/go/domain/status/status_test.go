@@ -2,7 +2,9 @@ package status
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestTruthyIsPythonTruthiness(t *testing.T) {
@@ -45,4 +47,61 @@ func TestPyFloatIsPythonRepr(t *testing.T) {
 			t.Errorf("%v: %q, want %q", f, got, want)
 		}
 	}
+}
+
+// Every value HumanLines prints is stripped of terminal controls and escape sequences, per value: guest text (a
+// launch's log lines in reason, a plist's URL schemes, an app's log tail) cannot move the cursor, set the title, write
+// the clipboard (OSC 52) or start a line of its own (REVIEW-1596 S1, S2).
+func TestHumanLinesPrintNoControlCharacters(t *testing.T) {
+	const evil = "a\x1b]52;c;cHduZWQ=\a\x1b[2J\x1b[H\r\n\x07\x00\u009b31m\u009d0;t\u009cz\u202egnp.exe\u2066x\u2069\u200f\u202a"
+	q, _ := json.Marshal(evil)
+	v := string(q)
+	answers := []string{
+		`{"ok":true,"state":"ready","session":` + v + `,"uptime_s":1,"remaining_s":5,"profile":` + v +
+			`,"device_type":{"name":` + v + `,"points":[1,2]},"label":` + v + `,"device":` + v +
+			`,"frame_budget":{"active":true,"throttled_ms":5},"shared_cache":{"background":"failed","ready":false,"note":` + v +
+			`,"next":` + v + `},"url_schemes":[` + v + `],"fixture_routes":[` + v + `],"effect":{"screen_may_be_stale":true,"note":` +
+			v + `,"check":` + v + `}}`,
+		`{"ok":true,"state":"ended","session":` + v + `,"app_gone":` + v + `,"next":` + v + `,"app_exit":{"observed_at":` + v +
+			`,"exit_signal":` + v + `,"log_tail":[` + v + `,` + v + `]}}`,
+		`{"ok":true,"state":"ended","session":` + v + `,"server_died":` + v + `,"next":` + v + `,"app_exit":{"exit_status":3}}`,
+		`{"ok":true,"state":"failed","session":` + v + `,"reason":` + v + `}`,
+		`{"ok":true,"state":` + v + `,"session":` + v + `}`,
+	}
+	for _, marks := range []Marks{UnicodeMarks, ASCIIMarks} {
+		for _, a := range answers {
+			lines := HumanLines(marks, []byte(a))
+			if len(lines) == 0 {
+				t.Fatalf("no lines for %s", a)
+			}
+			for _, l := range lines {
+				if i := strings.IndexFunc(l, controlOrBidi); i >= 0 {
+					t.Errorf("control %q in %q", l[i:i+1], l)
+				}
+			}
+		}
+	}
+	if s := Sentence(evil); strings.IndexFunc(s, controlOrBidi) >= 0 {
+		t.Errorf("sentence %q", s)
+	}
+}
+
+// C and POSIX print Unicode marks whatever is installed (Python coerces them to C.UTF-8); a UTF-8 codeset does too.
+func TestMarksForCoercedLocales(t *testing.T) {
+	all := func(string) bool { return true }
+	for loc, want := range map[string]Marks{"": UnicodeMarks, "C": UnicodeMarks, "POSIX": UnicodeMarks, "C@x": UnicodeMarks,
+		"en_US.UTF-8": UnicodeMarks, "en_US.utf8@euro": UnicodeMarks, "en_US": ASCIIMarks, "en_US.ISO-8859-1": ASCIIMarks} {
+		if got := MarksFor(loc, all); got != want {
+			t.Errorf("%q: %+v", loc, got)
+		}
+	}
+	if NormalizeCodeset("ISO-8859-1") != "iso88591" || NormalizeCodeset("UTF-8") != "utf8" || NormalizeCodeset("8859_1") != "iso88591" {
+		t.Error("codeset normalization")
+	}
+}
+
+// controlOrBidi is a terminal control or a character that reorders the text around it (an override, embedding,
+// isolate or mark), which could make a value read as something else.
+func controlOrBidi(r rune) bool {
+	return unicode.IsControl(r) || r == 0x200e || r == 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
 }
