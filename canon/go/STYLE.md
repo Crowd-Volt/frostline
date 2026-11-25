@@ -35,5 +35,10 @@ Run `TMPDIR=/dev/shm python3 canon/ci/pr_check.py --runner check-pool`
 for the full check. For Go-only iteration, run
 `python3 canon/go/tools/check.py all`. The first run installs pinned tools
 in the user cache. The gate checks lint, nil safety, imports, vet, and tests
-with the race detector and shuffle enabled. It runs each fuzz target for
-two seconds on a PR and thirty seconds in the release check.
+with the race detector and shuffle enabled; that run also executes every fuzz
+target's seed corpus as ordinary tests. It then fuzzes each target for a fixed
+number of executions (`-fuzztime=Nx`, never wall time): 50,000 on a PR and
+1,500,000 in the release check. A time budget made the gate flaky, because the
+Go fuzz coordinator can report `context deadline exceeded` when the deadline
+lands on a loaded box. `python3 canon/go/tools/check.py fuzz` is the long run
+for a nightly (10,000,000 each); `FROSTLINE_FUZZ_EXECS=N` sets the count.

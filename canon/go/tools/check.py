@@ -17,6 +17,9 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parents[1]
 GO = '1.25.5'
 GOLANGCI = '2.6.2'
+# Executions per fuzz target (about 40,000 a second on an idle core pair): a PR gate (~1 s idle), the release check (~30 s idle),
+# and the nightly `check.py fuzz` (~5 min idle, where long fuzzing belongs).
+FUZZ_EXECS = {'pr': 50_000, 'release': 1_500_000, 'nightly': 10_000_000}
 # Published checksums from go.dev/dl and the golangci-lint v2.6.2 release.
 CHECKSUMS = {
     'linux-amd64': (
@@ -99,20 +102,35 @@ def check(mode):
     if mode in ('all', 'tests'):
         run('bash', ROOT.parent / 'stack/kit/go-pins.sh', env=env)
         run('go', 'vet', './...', env=env)
+        # The seed corpus of every fuzz target runs here as ordinary tests, under the race detector.
         run('go', 'test', '-race', '-shuffle=on', './...', env=env)
-        output = run('go', 'test', '-json', '-list=^Fuzz', './...', env=env, capture=True)
-        duration = '30s' if env.get('FROSTLINE_KIT_RELEASE') else '2s'
-        for line in output.splitlines():
-            event = json.loads(line)
-            name = event.get('Output', '').strip()
-            if event['Action'] == 'output' and re.fullmatch(r'Fuzz\w+', name):
-                run('go', 'test', '-run=^$', '-fuzz=^' + name + '$', '-fuzztime=' + duration,
-                    '-parallel=2', event['Package'], env=env)
+    if mode in ('all', 'tests', 'fuzz'):
+        budget = 'nightly' if mode == 'fuzz' else 'release' if env.get('FROSTLINE_KIT_RELEASE') else 'pr'
+        fuzz(env, FUZZ_EXECS[budget], override=env.get('FROSTLINE_FUZZ_EXECS', ''))
+
+
+def fuzz(env, execs, override=''):
+    """Fuzz every target for `execs` executions in total (`-fuzztime=Nx`), never for a span of wall time.
+
+    A wall-time budget is what flaked: when `-fuzztime=2s` ends while a worker still has a call in flight, the Go fuzz
+    coordinator can report its own `context deadline exceeded` as the test's failure (seen on a loaded check-pool runner as
+    FuzzReadFrame, FuzzTransition and FuzzAdvance, 2026-11-24/25; reproduced with a CPU-saturated box). An execution count
+    sets no deadline, so the verdict depends on the code under test and not on the load: a slow box fuzzes for longer, it does
+    not fail. FROSTLINE_FUZZ_EXECS overrides the count (a number, optionally ending in `x`)."""
+    count = override.removesuffix('x') or str(execs)
+    if not count.isdigit() or int(count) < 1:
+        raise ValueError(f'FROSTLINE_FUZZ_EXECS must be a positive number of executions, got {count!r}')
+    output = run('go', 'test', '-json', '-list=^Fuzz', './...', env=env, capture=True)
+    for line in output.splitlines():
+        event = json.loads(line)
+        name = event.get('Output', '').strip()
+        if event['Action'] == 'output' and re.fullmatch(r'Fuzz\w+', name):
+            run('go', 'test', '-run=^$', '-fuzz=^' + name + '$', f'-fuzztime={count}x', '-parallel=2', event['Package'], env=env)
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2 or sys.argv[1] not in ('all', 'lint', 'tests'):
-        sys.exit('usage: check.py {all,lint,tests}')
+    if len(sys.argv) != 2 or sys.argv[1] not in ('all', 'lint', 'tests', 'fuzz'):
+        sys.exit('usage: check.py {all,lint,tests,fuzz}')
     try:
         check(sys.argv[1])
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
