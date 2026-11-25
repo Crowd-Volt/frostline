@@ -49,8 +49,10 @@ const (
 	blobPartialTTL = time.Hour
 	blobPinTTL     = time.Hour
 	blobStall      = 30 * time.Second // longest a put's input may go without a byte (S2 Limits.Body)
-	blobDirPrefix  = "blob-"
-	blobPartSuffix = ".part"
+	// blobRescanEvery bounds the ledger cache's age: each member store is walked whole at least this often.
+	blobRescanEvery = 10 * time.Minute
+	blobDirPrefix   = "blob-"
+	blobPartSuffix  = ".part"
 )
 
 // The blob refusals. Serve maps each data.blob kind to an HTTP refusal (api/https BlobRefusalKind).
@@ -145,8 +147,11 @@ func (s *blobStore) dir(uid uint32) (string, error) {
 	return dir, nil
 }
 
-// changed tells the ledger the member's store changed, so its next admission rescans it.
-func (s *blobStore) changed(dir string) { s.budget.blobLedger().dirty(filepath.Base(dir)) }
+// changed tells the ledger which entries of the member's store changed, so its next admission re-examines just those.
+// A change that names no entry makes the next admission rescan the whole store.
+func (s *blobStore) changed(dir string, names ...string) {
+	s.budget.blobLedger().dirty(filepath.Base(dir), names...)
+}
 
 func partName(d blobDigest, size int64) string {
 	return d.String() + "." + strconv.FormatInt(size, 10) + blobPartSuffix
@@ -162,20 +167,6 @@ func parsePart(name string) (blobDigest, int64, bool) {
 		return blobDigest{}, 0, false
 	}
 	return d, n, true
-}
-
-// findPart returns the partial upload of d, if any, with its declared size.
-func findPart(dir string, d blobDigest) (string, int64, error) {
-	matches, err := filepath.Glob(filepath.Join(dir, d.String()+".*"+blobPartSuffix))
-	if err != nil {
-		return "", 0, fmt.Errorf("find partial blob: %w", err)
-	}
-	for _, m := range matches {
-		if got, size, ok := parsePart(filepath.Base(m)); ok && got == d {
-			return m, size, nil
-		}
-	}
-	return "", 0, nil
 }
 
 // sameInode reports whether f is still the file at path: the check every change makes under f's lock.
@@ -223,13 +214,14 @@ func (s *blobStore) stat(ctx context.Context, uid uint32, d blobDigest) (blobSta
 	if err != nil {
 		return blobState{}, err
 	}
-	st, err := statIn(dir, d)
+	st, err := s.statIn(ctx, dir, d)
 	if err == nil {
 		st, err = s.settle(ctx, dir, d, st)
 	}
 	if err == nil && st.Committed {
 		now := s.now()
 		_ = os.Chtimes(filepath.Join(dir, d.String()), now, now) // a client that skips the upload uses it now: pin it
+		s.changed(dir, d.String())
 	}
 	return st, err
 }
@@ -244,14 +236,14 @@ func (s *blobStore) settle(ctx context.Context, dir string, d blobDigest, st blo
 	path := filepath.Join(dir, partName(d, st.Size))
 	f, err := lockAt(path, os.O_RDONLY)
 	if errors.Is(err, fs.ErrNotExist) {
-		return statIn(dir, d) // committed, reaped or replaced meanwhile
+		return s.statIn(ctx, dir, d) // committed, reaped or replaced meanwhile
 	}
 	if err != nil {
 		return blobState{}, err
 	}
 	defer func() { _ = f.Close() }()
 	if info, statErr := f.Stat(); statErr != nil || info.Size() != st.Size {
-		return statIn(dir, d)
+		return s.statIn(ctx, dir, d)
 	}
 	if verifyErr := verify(ctx, f, d); verifyErr != nil {
 		if !errors.Is(verifyErr, errBlobMismatch) {
@@ -260,17 +252,19 @@ func (s *blobStore) settle(ctx context.Context, dir string, d blobDigest, st blo
 		if rmErr := removeLocked(f, path); rmErr != nil {
 			return blobState{}, rmErr
 		}
-		s.changed(dir)
+		s.changed(dir, filepath.Base(path))
 		return blobState{}, nil
 	}
-	if commitErr := commit(f, path, filepath.Join(dir, d.String()), dir); commitErr != nil {
+	if commitErr := commit(f, path, filepath.Join(dir, d.String())); commitErr != nil {
 		return blobState{}, commitErr
 	}
-	s.changed(dir)
+	s.changed(dir, filepath.Base(path), d.String())
 	return blobState{Offset: st.Size, Size: st.Size, Committed: true}, nil
 }
 
-func statIn(dir string, d blobDigest) (blobState, error) {
+// statIn reads d's state: its committed blob, or its partial upload (found through the ledger's cache) and how much of
+// it is written.
+func (s *blobStore) statIn(ctx context.Context, dir string, d blobDigest) (blobState, error) {
 	if info, err := os.Lstat(filepath.Join(dir, d.String())); err == nil {
 		if !info.Mode().IsRegular() {
 			return blobState{}, errBlobStore
@@ -279,7 +273,7 @@ func statIn(dir string, d blobDigest) (blobState, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return blobState{}, fmt.Errorf("inspect blob: %w", err)
 	}
-	part, size, err := findPart(dir, d)
+	part, size, err := s.budget.blobLedger().findPart(ctx, dir, d, s.now())
 	if err != nil || part == "" {
 		return blobState{}, err
 	}
@@ -310,7 +304,7 @@ func (s *blobStore) put(ctx context.Context, account string, uid uint32, d blobD
 	if err != nil {
 		return blobState{}, err
 	}
-	cur, err := statIn(dir, d)
+	cur, err := s.statIn(ctx, dir, d)
 	if err == nil {
 		cur, err = s.settle(ctx, dir, d, cur)
 	}
@@ -336,35 +330,41 @@ func (s *blobStore) put(ctx context.Context, account string, uid uint32, d blobD
 }
 
 // admit charges a new partial to the ledger and creates it. It replaces a stale partial of d and evicts the member's least
-// recently used unpinned blobs to keep the store within its share and its entry cap.
+// recently used unpinned blobs to keep the store within its share and its entry cap. The new, empty partial is not synced:
+// a crash that loses it loses nothing a client was told is durable, and the request's own write syncs what it acknowledges.
 func (s *blobStore) admit(ctx context.Context, account string, uid uint32, dir string, d blobDigest, size int64) error {
 	b := s.budget
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if old, _, err := findPart(dir, d); err != nil {
+	if old, _, err := b.blobs.findPart(ctx, dir, d, s.now()); err != nil {
 		return err
 	} else if old != "" {
 		if err := removeUnlocked(old); err != nil {
 			return err
 		}
-		s.changed(dir)
+		s.changed(dir, filepath.Base(old))
 	}
 	_, block, err := b.volume(s.state)
 	if err != nil {
 		return err
 	}
-	if evictErr := s.evict(dir, bytesOf(size), nil); evictErr != nil {
+	if evictErr := s.evict(ctx, dir, bytesOf(size), nil); evictErr != nil {
 		return evictErr
 	}
 	if spaceErr := b.checkSpace(ctx, s.state, account, uid, block, archiveUsage{bytes: bytesOf(size) + block, inodes: 1}); spaceErr != nil {
 		return spaceErr
 	}
-	f, err := os.OpenFile(filepath.Join(dir, partName(d, size)), os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // core-owned store
+	name := partName(d, size)
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // core-owned store
+	if errors.Is(err, fs.ErrExist) {
+		s.changed(dir, name) // a partial the cache had not seen yet: the client re-reads the state and resumes it
+		return errBlobRange
+	}
 	if err != nil {
 		return fmt.Errorf("create partial blob: %w", err)
 	}
-	s.changed(dir)
-	if err := errors.Join(f.Sync(), f.Close(), syncDir(dir)); err != nil {
+	s.changed(dir, name)
+	if err := f.Close(); err != nil {
 		return fmt.Errorf("create partial blob: %w", err)
 	}
 	return nil
@@ -398,7 +398,9 @@ func removeLocked(f *os.File, path string) error {
 	return nil
 }
 
-// append writes one request under the partial's lock, syncs it, and commits on the last byte.
+// append writes one request under the partial's lock and commits on the last byte. A request that completes the blob is
+// verified, then sealed, synced once and renamed: one sync. A request that leaves the blob partial syncs what it
+// acknowledges, and on its first write also the directory entry that names it, so a large upload resumes after a crash.
 func (s *blobStore) append(ctx context.Context, dir string, d blobDigest, size, offset int64, body io.Reader) (blobState, error) {
 	path := filepath.Join(dir, partName(d, size))
 	f, err := lockAt(path, os.O_RDWR)
@@ -409,7 +411,7 @@ func (s *blobStore) append(ctx context.Context, dir string, d blobDigest, size, 
 		return blobState{}, err
 	}
 	defer func() { _ = f.Close() }()
-	defer s.changed(dir)
+	defer s.changed(dir, filepath.Base(path), d.String())
 	info, err := f.Stat()
 	if err != nil {
 		return blobState{}, fmt.Errorf("inspect partial blob: %w", err)
@@ -419,17 +421,28 @@ func (s *blobStore) append(ctx context.Context, dir string, d blobDigest, size, 
 	}
 	want := min(size-offset, blobPutBytes)
 	n, err := io.Copy(io.NewOffsetWriter(f, offset), io.LimitReader(cancelReader{ctx: ctx, r: body}, want))
-	if syncErr := f.Sync(); err == nil && syncErr != nil {
-		err = fmt.Errorf("sync partial blob: %w", syncErr)
-	}
 	st := blobState{Offset: offset + n, Size: size}
+	extra := 0
+	if err == nil {
+		extra, _ = body.Read(make([]byte, 1))
+	}
+	if err != nil || extra != 0 || st.Offset < size {
+		// The blob stays partial: make the written prefix durable before it is reported.
+		syncErr := syncFile(f)
+		if syncErr == nil && offset == 0 && n > 0 {
+			syncErr = syncDir(dir)
+		}
+		if err == nil && syncErr != nil {
+			err = fmt.Errorf("sync partial blob: %w", syncErr)
+		}
+	}
 	if err != nil {
 		if n > 0 {
 			return st, writtenError{fmt.Errorf("write partial blob: %w", err)}
 		}
 		return st, fmt.Errorf("write partial blob: %w", err)
 	}
-	if extra, _ := body.Read(make([]byte, 1)); extra != 0 {
+	if extra != 0 {
 		return st, writtenError{errBlobInput} // more than this request may carry; its prefix is durable
 	}
 	if st.Offset < size {
@@ -437,14 +450,16 @@ func (s *blobStore) append(ctx context.Context, dir string, d blobDigest, size, 
 	}
 	if err := verify(ctx, f, d); err != nil {
 		if !errors.Is(err, errBlobMismatch) {
-			return st, writtenError{err} // cancelled or unreadable: the whole partial stays, and settle finishes it
+			// Cancelled or unreadable: the whole partial stays, and settle finishes it. It is not synced; after a crash
+			// settle finds it short or mismatched and drops it, and the client resumes from the state it reads.
+			return st, writtenError{err}
 		}
 		if rmErr := removeLocked(f, path); rmErr != nil {
 			return blobState{}, rmErr
 		}
 		return blobState{}, err
 	}
-	if err := commit(f, path, filepath.Join(dir, d.String()), dir); err != nil {
+	if err := commit(f, path, filepath.Join(dir, d.String())); err != nil {
 		return blobState{}, err
 	}
 	return blobState{Offset: size, Size: size, Committed: true}, nil
@@ -466,10 +481,10 @@ func (s *blobStore) commitEmpty(dir string, d blobDigest, body io.Reader) (blobS
 		_ = f.Close()
 		_ = os.Remove(tmp) // gone after a commit; left only by a failed one
 	}()
-	if err := commit(f, tmp, filepath.Join(dir, d.String()), dir); err != nil {
+	if err := commit(f, tmp, filepath.Join(dir, d.String())); err != nil {
 		return blobState{}, err
 	}
-	s.changed(dir)
+	s.changed(dir, d.String())
 	return blobState{Committed: true}, nil
 }
 
@@ -484,14 +499,17 @@ func verify(ctx context.Context, f *os.File, d blobDigest) error {
 	return nil
 }
 
-// commit seals the verified file read-only and renames it to its digest, if from still holds f's inode (the caller holds
-// f's lock). A crash between the seal and the rename leaves a sealed whole partial, which settle finishes. Any racing
-// commit of the same digest wrote the same bytes, so the last rename wins harmlessly.
-func commit(f *os.File, from, to, dir string) error {
+// commit seals the verified file read-only, syncs it once and renames it to its digest, if from still holds f's inode
+// (the caller holds f's lock). The directory is not synced (root's ruling A on S1c): the bytes are durable before the
+// name, so a crash can only lose the rename or the name. A lost rename leaves a sealed whole partial, which settle
+// verifies and commits; a lost name leaves the blob absent, and need asks for it again. Neither yields wrong bytes. An
+// assembly syncs the directory itself before it answers. Any racing commit of the same digest wrote the same bytes, so
+// the last rename wins harmlessly.
+func commit(f *os.File, from, to string) error {
 	if err := f.Chmod(0o400); err != nil {
 		return fmt.Errorf("seal blob: %w", err)
 	}
-	if err := f.Sync(); err != nil {
+	if err := syncFile(f); err != nil {
 		return fmt.Errorf("sync blob: %w", err)
 	}
 	if !sameInode(f, from) {
@@ -500,7 +518,17 @@ func commit(f *os.File, from, to, dir string) error {
 	if err := os.Rename(from, to); err != nil {
 		return fmt.Errorf("commit blob: %w", err)
 	}
-	return syncDir(dir)
+	return nil
+}
+
+// syncHook sees every sync the store makes (tests count them).
+var syncHook func(path string)
+
+func syncFile(f *os.File) error {
+	if syncHook != nil {
+		syncHook(f.Name())
+	}
+	return f.Sync() //nolint:wrapcheck // callers wrap
 }
 
 func syncDir(dir string) error {
@@ -508,7 +536,7 @@ func syncDir(dir string) error {
 	if err != nil {
 		return fmt.Errorf("sync blob store: %w", err)
 	}
-	return errors.Join(f.Sync(), f.Close())
+	return errors.Join(syncFile(f), f.Close())
 }
 
 // open returns a committed blob read-only and marks it recently used (which pins it).
@@ -532,67 +560,53 @@ func (s *blobStore) open(uid uint32, d blobDigest) (*os.File, error) {
 	}
 	now := s.now()
 	_ = os.Chtimes(path, now, now) // recency and pin for eviction; a failure only ages the blob
+	s.changed(dir, d.String())
 	return f, nil
 }
 
-type blobEntry struct {
-	mtime time.Time
-	path  string
-	size  int64
-}
-
 // evict removes the member's least recently used unpinned blobs until its unpinned bytes plus incoming fit its share and
-// one more entry fits its cap. Pinned blobs are never evicted; when they alone exceed the share the upload is still
-// admitted, charged to the archive share by checkSpace. Too many entries even after eviction is a space refusal. Open
-// descriptors keep an evicted blob readable for a call already holding it.
-func (s *blobStore) evict(dir string, incoming uint64, keep map[blobDigest]bool) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return fmt.Errorf("list blob store: %w", err)
-	}
-	var unpinned []blobEntry
-	used, count := incoming, len(entries)+1
+// one more entry fits its cap. It plans from the ledger's per-entry cache (no directory walk) and re-checks each candidate
+// on disk before removing it: a blob pinned or replaced since the cache saw it is kept. Pinned blobs are never evicted;
+// when they alone exceed the share the upload is still admitted, charged to the archive share by checkSpace. Too many
+// entries even after eviction is a space refusal. Open descriptors keep an evicted blob readable for a call already
+// holding it. The caller holds the archive ledger's mutex.
+func (s *blobStore) evict(ctx context.Context, dir string, incoming uint64, keep map[blobDigest]bool) error {
 	now := s.now()
-	for _, e := range entries {
-		d, perr := parseBlobDigest(e.Name())
-		if perr != nil {
-			// Partials are never evicted, but one idle past the TTL is reaped here, so it does not hold the entry cap
-			// against its own member until some other admission's scan reaps it.
-			if _, _, isPart := parsePart(e.Name()); isPart {
-				if info, infoErr := e.Info(); infoErr == nil && now.Sub(info.ModTime()) > blobPartialTTL &&
-					removeUnlocked(filepath.Join(dir, e.Name())) == nil {
-					count--
-					s.changed(dir)
-				}
-			}
-			continue
-		}
-		info, infoErr := e.Info()
-		if infoErr != nil || !info.Mode().IsRegular() {
-			continue
-		}
-		if now.Sub(info.ModTime()) <= blobPinTTL || keep[d] {
-			continue // pinned (uploaded or used within the hour), or an input of the admission itself
-		}
-		used += bytesOf(info.Size())
-		unpinned = append(unpinned, blobEntry{path: filepath.Join(dir, e.Name()), size: info.Size(), mtime: info.ModTime()})
+	plan, err := s.budget.blobLedger().evictPlan(ctx, dir, now, incoming, s.uidBytes, s.uidEntries, keep)
+	if err != nil {
+		return err
 	}
-	sort.Slice(unpinned, func(i, j int) bool { return unpinned[i].mtime.Before(unpinned[j].mtime) })
-	for _, c := range unpinned {
+	used, count := plan.used, plan.count
+	for _, c := range plan.candidates {
 		if used <= s.uidBytes && count <= s.uidEntries {
 			break
 		}
-		if err := os.Remove(c.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("evict blob: %w", err)
+		path := filepath.Join(dir, c.name)
+		info, statErr := os.Lstat(path)
+		switch {
+		case errors.Is(statErr, fs.ErrNotExist):
+			used, count = used-bytesOf(c.size), count-1 // gone meanwhile
+			continue
+		case statErr != nil, !info.Mode().IsRegular(), inode(info) != c.ino, now.Sub(info.ModTime()) <= blobPinTTL:
+			continue // replaced or pinned since the cache saw it: not ours to evict
 		}
-		used -= bytesOf(c.size)
-		count--
-		s.changed(dir)
+		if rmErr := os.Remove(path); rmErr != nil && !errors.Is(rmErr, fs.ErrNotExist) {
+			return fmt.Errorf("evict blob: %w", rmErr)
+		}
+		used, count = used-bytesOf(c.size), count-1
+		s.changed(dir, c.name)
 	}
 	if count > s.uidEntries {
 		return errArchiveSpace
 	}
 	return nil
+}
+
+func inode(info fs.FileInfo) uint64 {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return st.Ino
+	}
+	return 0
 }
 
 // blobCharges is what every member's store adds to the ledger.
@@ -602,33 +616,138 @@ type blobCharges struct {
 	active   archiveUsage // every member's partials: bytes still to arrive
 }
 
-// memberBlobs is one member store's scan: its charges as owner, its part of the box, and what forces a rescan.
-type memberBlobs struct {
-	oldestPart time.Time // a partial ages out from here: rescan to reap it
-	owner      archiveUsage
-	complete   archiveUsage
-	active     archiveUsage
-	entries    int
-	fresh      bool
+const (
+	entryBlob = iota + 1 // a committed blob
+	entryPart            // a partial upload
+	entryAsm             // an assembly in progress
+)
+
+// cachedEntry is what the ledger knows of one store entry, as its last lstat saw it.
+type cachedEntry struct {
+	mtime    time.Time
+	ino      uint64
+	size     int64 // bytes on disk
+	declared int64 // a partial's or an assembly's total
+	kind     int
 }
 
-// blobLedgerCache keeps each member store's last scan. Only this process changes the stores, and every change marks its
-// store dirty, so an admission rescans only changed stores and stores with a partial due for reaping: one member's
-// admission never walks every other member's entries.
+// memberBlobs is one member store's cache: an entry per file, the partial of each digest, the names changed since they
+// were examined, and the charges summed at block.
+type memberBlobs struct {
+	files    map[string]cachedEntry
+	parts    map[blobDigest]string // the partial upload of each digest that has one
+	stale    map[string]struct{}
+	scanned  time.Time // the last whole-store walk
+	owner    archiveUsage
+	complete archiveUsage
+	active   archiveUsage
+	block    uint64 // the block size the charges were summed at
+	fresh    bool   // false: a change named no entry, so the next refresh rescans the whole store
+	summed   bool   // the charges match files at block
+}
+
+func newMemberBlobs() memberBlobs {
+	return memberBlobs{files: map[string]cachedEntry{}, parts: map[blobDigest]string{}, stale: map[string]struct{}{},
+		fresh: true}
+}
+
+func (m *memberBlobs) set(name string, e cachedEntry) {
+	m.files[name] = e
+	if d, _, isPart := parsePart(name); isPart {
+		m.parts[d] = name
+	}
+	m.summed = false
+}
+
+func (m *memberBlobs) del(name string) {
+	delete(m.files, name)
+	if d, _, isPart := parsePart(name); isPart && m.parts[d] == name {
+		delete(m.parts, d) // admit removes a stale partial before it creates one: a digest has at most one
+	}
+	m.summed = false
+}
+
+// blobLedgerCache keeps each member store's entries. Only this process changes the stores, and every change names the
+// entries it touched, so an admission re-examines only those: one admission never walks its own store, let alone every
+// other member's. A store is walked whole on first use, after a change that named no entry, and at least every
+// blobRescanEvery. That walk also reaps partials idle past blobPartialTTL (each named re-examination does too), and it
+// bounds how long any change the cache missed can skew the ledger.
 type blobLedgerCache struct {
 	members map[string]*memberBlobs
+	scans   int // whole-store walks so far (tests check that admissions do not walk)
 	mu      sync.Mutex
 }
 
-func (l *blobLedgerCache) dirty(store string) {
+func (l *blobLedgerCache) dirty(store string, names ...string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if m := l.members[store]; m != nil {
+	m := l.members[store]
+	switch {
+	case m == nil:
+	case len(names) == 0:
 		m.fresh = false
+	default:
+		for _, name := range names {
+			m.stale[name] = struct{}{}
+		}
 	}
 }
 
-// usage returns every member store's charges, rescanning only what changed. It reaps partials idle for blobPartialTTL,
+// refresh brings one member's cache up to date; the caller holds l.mu.
+func (l *blobLedgerCache) refresh(ctx context.Context, dir string, now time.Time) (*memberBlobs, error) {
+	if l.members == nil {
+		l.members = make(map[string]*memberBlobs)
+	}
+	store := filepath.Base(dir)
+	m := l.members[store]
+	if m == nil || !m.fresh || now.Sub(m.scanned) > blobRescanEvery {
+		l.scans++
+		scanned, err := scanMember(ctx, dir, 0, now)
+		if err != nil {
+			return nil, err
+		}
+		scanned.scanned = now
+		l.members[store] = &scanned
+		return &scanned, nil
+	}
+	if len(m.stale) == 0 {
+		return m, nil
+	}
+	for name := range m.stale {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("account for blobs: %w", err)
+		}
+		info, err := os.Lstat(filepath.Join(dir, name))
+		e, ok := cachedEntry{}, false
+		if err == nil {
+			e, ok = examine(dir, name, info, now)
+		}
+		if ok {
+			m.set(name, e)
+		} else {
+			m.del(name)
+		}
+	}
+	clear(m.stale)
+	return m, nil
+}
+
+// findPart returns the partial upload of d in the member's store, if any, with its declared size, from the cache.
+func (l *blobLedgerCache) findPart(ctx context.Context, dir string, d blobDigest, now time.Time) (string, int64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	m, err := l.refresh(ctx, dir, now)
+	if err != nil {
+		return "", 0, err
+	}
+	name, ok := m.parts[d]
+	if !ok {
+		return "", 0, nil
+	}
+	return filepath.Join(dir, name), m.files[name].declared, nil
+}
+
+// usage returns every member store's charges, re-examining only what changed. It reaps partials idle for blobPartialTTL,
 // which releases their charge.
 func (l *blobLedgerCache) usage(ctx context.Context, state string, uid uint32, block uint64, now time.Time) (blobCharges, error) {
 	var charges blobCharges
@@ -643,9 +762,6 @@ func (l *blobLedgerCache) usage(ctx context.Context, state string, uid uint32, b
 	own := blobDirPrefix + strconv.FormatUint(uint64(uid), 10)
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.members == nil {
-		l.members = make(map[string]*memberBlobs)
-	}
 	seen := map[string]bool{}
 	for _, store := range stores {
 		if !strings.HasPrefix(store.Name(), blobDirPrefix) {
@@ -655,14 +771,12 @@ func (l *blobLedgerCache) usage(ctx context.Context, state string, uid uint32, b
 			return charges, errBlobStore
 		}
 		seen[store.Name()] = true
-		m := l.members[store.Name()]
-		if m == nil || !m.fresh || (!m.oldestPart.IsZero() && now.Sub(m.oldestPart) > blobPartialTTL) {
-			scanned, err := scanMember(ctx, filepath.Join(root, store.Name()), block, now)
-			if err != nil {
-				return charges, err
-			}
-			m = &scanned
-			l.members[store.Name()] = m
+		m, err := l.refresh(ctx, filepath.Join(root, store.Name()), now)
+		if err != nil {
+			return charges, err
+		}
+		if !m.summed || m.block != block {
+			m.sum(block)
 		}
 		charges.complete = charges.complete.plus(m.complete)
 		charges.active = charges.active.plus(m.active)
@@ -678,8 +792,61 @@ func (l *blobLedgerCache) usage(ctx context.Context, state string, uid uint32, b
 	return charges, nil
 }
 
-// scanMember charges one member store. A partial whose name vanished between the listing and its stat was committed or
-// removed meanwhile: its committed name is charged if present, so a commit in flight is not missed.
+// evictCandidate is an unpinned committed blob as the cache last saw it.
+type evictCandidate struct {
+	mtime time.Time
+	name  string
+	ino   uint64
+	size  int64
+}
+
+type evictPlan struct {
+	candidates []evictCandidate // oldest first; listed only when the store is over its share or its entry cap
+	used       uint64           // unpinned bytes plus incoming
+	count      int              // entries plus the incoming one
+}
+
+// evictPlan sizes one member's store from its cache.
+func (l *blobLedgerCache) evictPlan(ctx context.Context, dir string, now time.Time, incoming, share uint64, maxEntries int,
+	keep map[blobDigest]bool,
+) (evictPlan, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	m, err := l.refresh(ctx, dir, now)
+	if err != nil {
+		return evictPlan{}, err
+	}
+	plan := evictPlan{used: incoming, count: len(m.files) + 1}
+	unpinned := func(name string, e cachedEntry) bool {
+		if e.kind != entryBlob || now.Sub(e.mtime) <= blobPinTTL {
+			return false
+		}
+		if len(keep) > 0 { // an input of the admission itself is never a candidate
+			if d, err := parseBlobDigest(name); err == nil && keep[d] {
+				return false
+			}
+		}
+		return true
+	}
+	for name, e := range m.files {
+		if unpinned(name, e) {
+			plan.used += bytesOf(e.size)
+		}
+	}
+	if plan.used <= share && plan.count <= maxEntries {
+		return plan, nil
+	}
+	for name, e := range m.files {
+		if unpinned(name, e) {
+			plan.candidates = append(plan.candidates, evictCandidate{name: name, size: e.size, mtime: e.mtime, ino: e.ino})
+		}
+	}
+	sort.Slice(plan.candidates, func(i, j int) bool { return plan.candidates[i].mtime.Before(plan.candidates[j].mtime) })
+	return plan, nil
+}
+
+// scanMember walks one member store and sums its charges at block. A partial whose name vanished between the listing and its stat was committed or
+// removed meanwhile: its committed name is examined instead, so a commit in flight is not missed.
 func scanMember(ctx context.Context, dir string, block uint64, now time.Time) (memberBlobs, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -690,80 +857,72 @@ func scanMember(ctx context.Context, dir string, block uint64, now time.Time) (m
 
 // scanEntries charges a listing of one member store; entries may be stale by the time each is examined.
 func scanEntries(ctx context.Context, dir string, entries []fs.DirEntry, block uint64, now time.Time) (memberBlobs, error) {
-	m := memberBlobs{fresh: true}
-	counted := map[string]bool{}
-	for _, e := range entries {
+	m := newMemberBlobs()
+	for _, de := range entries {
 		if err := ctx.Err(); err != nil {
 			return m, fmt.Errorf("account for blobs: %w", err)
 		}
-		name := e.Name()
-		d, size, isPart := parsePart(name)
-		if asmSize, isAsm := parseAsm(name); isAsm {
-			m.chargeAssembly(dir, e, asmSize, block)
-			continue
-		}
-		if !isPart {
-			if _, perr := parseBlobDigest(name); perr != nil {
-				continue // an empty blob's commit in flight (.empty-*), never charged: it holds no bytes
+		name := de.Name()
+		info, err := de.Info()
+		if err != nil {
+			if d, _, isPart := parsePart(name); isPart {
+				name = d.String()
+				info, err = os.Lstat(filepath.Join(dir, name))
 			}
 		}
-		info, infoErr := e.Info()
-		if infoErr != nil && isPart {
-			committed := d.String()
-			if !counted[committed] {
-				if ci, cerr := os.Lstat(filepath.Join(dir, committed)); cerr == nil && ci.Mode().IsRegular() {
-					m.chargeCommitted(ci.Size(), block)
-					counted[committed] = true
-				}
-			}
+		if err != nil || info == nil {
 			continue
 		}
-		if infoErr != nil || !info.Mode().IsRegular() {
-			continue
+		if e, ok := examine(dir, name, info, now); ok {
+			m.set(name, e)
 		}
-		m.entries++
-		if !isPart {
-			if !counted[name] {
-				m.chargeCommitted(info.Size(), block)
-				counted[name] = true
-			}
-			continue
-		}
-		if now.Sub(info.ModTime()) > blobPartialTTL && removeUnlocked(filepath.Join(dir, name)) == nil {
-			m.entries--
-			continue // reaped: an abandoned upload holds no space
-		}
-		if m.oldestPart.IsZero() || info.ModTime().Before(m.oldestPart) {
-			m.oldestPart = info.ModTime()
-		}
-		written := archiveUsage{bytes: roundUp(bytesOf(info.Size()), block) + block, inodes: 1}
-		m.complete = m.complete.plus(written)
-		m.active = m.active.plus(archiveUsage{bytes: roundUp(bytesOf(size-info.Size()), block)})
-		m.owner = m.owner.plus(archiveUsage{bytes: roundUp(bytesOf(size), block) + block, inodes: 1})
 	}
+	m.sum(block)
 	return m, nil
 }
 
-// chargeAssembly charges an assembly in progress at its admitted size, like a partial upload. An assembly nobody holds
-// locked was left by a crash (assembly does not resume) and is reaped at once.
-func (m *memberBlobs) chargeAssembly(dir string, e fs.DirEntry, size int64, block uint64) {
-	info, err := e.Info()
-	if err != nil || !info.Mode().IsRegular() {
-		return // committed or removed meanwhile
+// examine charges one store entry, or reports that it holds nothing: not a store name, not a regular file, an abandoned
+// partial idle past the TTL (reaped here), or an assembly nobody holds (left by a crash, since assembly does not resume;
+// reaped here).
+func examine(dir, name string, info fs.FileInfo, now time.Time) (cachedEntry, bool) {
+	if !info.Mode().IsRegular() {
+		return cachedEntry{}, false
 	}
-	if removeUnlocked(filepath.Join(dir, e.Name())) == nil {
-		return
+	e := cachedEntry{mtime: info.ModTime(), ino: inode(info), size: info.Size()}
+	if asmSize, isAsm := parseAsm(name); isAsm {
+		if removeUnlocked(filepath.Join(dir, name)) == nil {
+			return cachedEntry{}, false
+		}
+		e.kind, e.declared = entryAsm, asmSize
+	} else if _, partSize, isPart := parsePart(name); isPart {
+		if now.Sub(info.ModTime()) > blobPartialTTL && removeUnlocked(filepath.Join(dir, name)) == nil {
+			return cachedEntry{}, false // reaped: an abandoned upload holds no space
+		}
+		e.kind, e.declared = entryPart, partSize
+	} else if _, err := parseBlobDigest(name); err == nil {
+		e.kind = entryBlob
+	} else {
+		return cachedEntry{}, false // an empty blob's commit in flight (.empty-*), never charged: it holds no bytes
 	}
-	m.entries++
-	m.complete = m.complete.plus(archiveUsage{bytes: roundUp(bytesOf(info.Size()), block) + block, inodes: 1})
-	m.active = m.active.plus(archiveUsage{bytes: roundUp(bytesOf(size-info.Size()), block)})
-	m.owner = m.owner.plus(archiveUsage{bytes: roundUp(bytesOf(size), block) + block, inodes: 1})
+	return e, true
 }
 
-func (m *memberBlobs) chargeCommitted(size int64, block uint64) {
-	usage := archiveUsage{bytes: roundUp(bytesOf(size), block) + block, inodes: 1}
-	m.complete = m.complete.plus(usage)
-	m.owner = m.owner.plus(usage)
+// sum charges the member's entries at block. A committed blob is charged at its size (as owner and as part of the box);
+// a partial or an assembly at its total as owner, its written part as part of the box, and its remaining part as bytes
+// still to arrive.
+func (m *memberBlobs) sum(block uint64) {
+	m.owner, m.complete, m.active = archiveUsage{}, archiveUsage{}, archiveUsage{}
+	m.block, m.summed = block, true
+	for _, e := range m.files {
+		written := archiveUsage{bytes: roundUp(bytesOf(e.size), block) + block, inodes: 1}
+		m.complete = m.complete.plus(written)
+		if e.kind == entryBlob {
+			m.owner = m.owner.plus(written)
+			continue
+		}
+		m.active = m.active.plus(archiveUsage{bytes: roundUp(bytesOf(e.declared-e.size), block)})
+		m.owner = m.owner.plus(archiveUsage{bytes: roundUp(bytesOf(e.declared), block) + block, inodes: 1})
+	}
 }
 
 // bytesOf converts a size; a negative one counts as nothing.

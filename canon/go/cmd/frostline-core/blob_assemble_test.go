@@ -328,7 +328,7 @@ func TestBlobAssembleIsChargedFirst(t *testing.T) {
 		t.Fatal(err)
 	}
 	asmCharge := roundUp(217600, 4096) + 4096
-	if during.owner.bytes-inputs.owner.bytes != asmCharge || during.entries != inputs.entries+1 {
+	if during.owner.bytes-inputs.owner.bytes != asmCharge || len(during.files) != len(inputs.files)+1 {
 		t.Fatalf("charge during assembly %+v, inputs %+v: want +%d bytes, +1 entry", during, inputs, asmCharge)
 	}
 }
@@ -359,7 +359,7 @@ func TestBlobAssemblyLeftByACrashIsReaped(t *testing.T) {
 	if _, err := os.Stat(left); !os.IsNotExist(err) {
 		t.Fatalf("crashed assembly kept: %v", err)
 	}
-	if _, err := os.Stat(held); err != nil || m.entries != 1 || m.owner.bytes != (1<<20)+4096 || m.active.bytes != (1<<20)-4096 {
+	if _, err := os.Stat(held); err != nil || len(m.files) != 1 || m.owner.bytes != (1<<20)+4096 || m.active.bytes != (1<<20)-4096 {
 		t.Fatalf("held assembly: %v %+v", err, m)
 	}
 	for _, name := range []string{"ab.1.asm", strings.Repeat("AB", 16) + ".1.asm", strings.Repeat("ab", 16) + ".01.asm",
@@ -598,6 +598,7 @@ func TestBlobNeedSettlesAndSkipsALiveUpload(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, partName(d, int64(len(tree[i].data)))), tree[i].data, 0o600); err != nil {
 			t.Fatal(err)
 		}
+		s.changed(dir, d.String(), partName(d, int64(len(tree[i].data)))) // made outside the store: named to the ledger
 	}
 	live, err := os.Open(filepath.Join(dir, partName(digestOf(tree[3].data), int64(len(tree[3].data))))) //nolint:gosec // test store
 	if err != nil {
@@ -611,7 +612,7 @@ func TestBlobNeedSettlesAndSkipsALiveUpload(t *testing.T) {
 	if err != nil || !slices.Equal(missing, []int{3}) {
 		t.Fatalf("need %v %v: want only the partial under a live upload", missing, err)
 	}
-	if st, _ := statIn(dir, digestOf(tree[6].data)); !st.Committed {
+	if st, _ := s.statIn(t.Context(), dir, digestOf(tree[6].data)); !st.Committed {
 		t.Fatalf("need did not settle the whole partial: %+v", st)
 	}
 }

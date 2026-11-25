@@ -107,7 +107,7 @@ func (s *blobStore) need(ctx context.Context, uid uint32, md blobDigest) ([]int,
 			partial[d] = true
 		}
 	}
-	missing := []int{}
+	missing, pinned := []int{}, []string{}
 	seen := map[blobDigest]bool{}
 	now := s.now()
 	for i, e := range m.entries {
@@ -124,7 +124,7 @@ func (s *blobStore) need(ctx context.Context, uid uint32, md blobDigest) ([]int,
 		case committed[e.digest]:
 			st, statErr = statCommitted(dir, e.digest)
 		case partial[e.digest]:
-			st, statErr = statIn(dir, e.digest)
+			st, statErr = s.statIn(ctx, dir, e.digest)
 			if statErr == nil {
 				st, statErr = s.settle(ctx, dir, e.digest, st)
 			}
@@ -142,6 +142,10 @@ func (s *blobStore) need(ctx context.Context, uid uint32, md blobDigest) ([]int,
 			return nil, manifestError("entry %d: the stored blob of its sha256 has another size", i)
 		}
 		_ = os.Chtimes(filepath.Join(dir, e.digest.String()), now, now) // pin; a failure only ages the blob
+		pinned = append(pinned, e.digest.String())
+	}
+	if len(pinned) > 0 {
+		s.changed(dir, pinned...)
 	}
 	return missing, nil
 }
@@ -180,10 +184,14 @@ func (s *blobStore) assemble(ctx context.Context, account string, uid uint32, md
 		return blobDigest{}, 0, err
 	}
 	defer func() { _ = f.Close() }()
-	defer s.changed(dir)
-	out, err := s.writeTar(ctx, uid, dir, f, m)
+	var out blobDigest
+	defer func() { s.changed(dir, filepath.Base(path), out.String()) }()
+	out, err = s.writeTar(ctx, uid, dir, f, m)
 	if err == nil {
-		err = commit(f, path, filepath.Join(dir, out.String()), dir)
+		err = commit(f, path, filepath.Join(dir, out.String()))
+	}
+	if err == nil {
+		err = syncDir(dir) // the client is told "committed" only once the output's name is durable
 	}
 	if err != nil {
 		if rmErr := removeLocked(f, path); rmErr != nil {
@@ -211,9 +219,14 @@ func (s *blobStore) reuseAssembly(dir string, uid uint32, md blobDigest, size in
 	if err != nil || !st.Committed || st.Size != size {
 		return blobDigest{}, false
 	}
+	// The name may be a later put's (an evicted output uploaded again), which syncs only the file: sync the directory
+	// before answering "committed", as the assembly that made it did (REVIEW-1571-r1 Q1 nit).
+	if syncDir(dir) != nil {
+		return blobDigest{}, false
+	}
 	now := s.now()
 	_ = os.Chtimes(filepath.Join(dir, out.String()), now, now) // the client uses it now: pin it
-	s.changed(dir)
+	s.changed(dir, out.String())
 	return out, true
 }
 
@@ -249,16 +262,22 @@ func (s *blobStore) pinInputs(dir string, inputs map[blobDigest]bool) {
 		return // pins only refresh recency; the admission's keep-set still protects the inputs
 	}
 	now := s.now()
+	var pinned []string
 	for _, de := range listing {
 		if d, perr := parseBlobDigest(de.Name()); perr == nil && inputs[d] {
 			_ = touchBlob(filepath.Join(dir, de.Name()), now) // a failure only ages the blob
+			pinned = append(pinned, de.Name())
 		}
 	}
-	s.changed(dir)
+	if len(pinned) > 0 {
+		s.changed(dir, pinned...)
+	}
 }
 
-// admitAssembly charges the output's exact size to the ledger and creates its file, locked, in one step under the
-// ledger's mutex: every ledger scan runs under that mutex, so no scan sees the file unlocked and reaps it.
+// admitAssembly charges the output's exact size to the ledger and creates its file, locked, in one step. The create and
+// the flock happen under the ledger cache's mutex too: every scan that can reap an .asm (the cache's whole-store walk,
+// reached from stat, put and need without the ledger's mutex) holds that one, so no scan sees the file unlocked
+// (REVIEW-1571-r1 B1). Lock order: the ledger's mutex, then the cache's.
 func (s *blobStore) admitAssembly(ctx context.Context, account string, uid uint32, dir string, size int64,
 	inputs map[blobDigest]bool,
 ) (*os.File, string, error) {
@@ -269,7 +288,7 @@ func (s *blobStore) admitAssembly(ctx context.Context, account string, uid uint3
 	if err != nil {
 		return nil, "", err
 	}
-	if evictErr := s.evict(dir, bytesOf(size), inputs); evictErr != nil { // never this assembly's own inputs
+	if evictErr := s.evict(ctx, dir, bytesOf(size), inputs); evictErr != nil { // never this assembly's own inputs
 		return nil, "", evictErr
 	}
 	if spaceErr := b.checkSpace(ctx, s.state, account, uid, block, archiveUsage{bytes: bytesOf(size) + block, inodes: 1}); spaceErr != nil {
@@ -280,17 +299,34 @@ func (s *blobStore) admitAssembly(ctx context.Context, account string, uid uint3
 		return nil, "", fmt.Errorf("name assembly: %w", randErr)
 	}
 	path := filepath.Join(dir, asmName(hex.EncodeToString(nonce[:]), size))
+	f, err := createLocked(b.blobLedger(), path)
+	if err != nil {
+		return nil, "", err
+	}
+	s.changed(dir, filepath.Base(path))
+	return f, path, nil
+}
+
+// afterAssemblyCreateHook runs between an assembly file's create and its flock (tests race a rescan there).
+var afterAssemblyCreateHook func(path string)
+
+// createLocked creates path exclusively and flocks it while holding the cache's mutex, so no store walk sees it unlocked.
+func createLocked(l *blobLedgerCache, path string) (*os.File, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // core-owned store
 	if err != nil {
-		return nil, "", fmt.Errorf("create assembly: %w", err)
+		return nil, fmt.Errorf("create assembly: %w", err)
+	}
+	if afterAssemblyCreateHook != nil {
+		afterAssemblyCreateHook(path)
 	}
 	if lockErr := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); lockErr != nil { //nolint:gosec // G115: a descriptor
 		_ = os.Remove(path)
 		_ = f.Close()
-		return nil, "", fmt.Errorf("lock assembly: %w", lockErr)
+		return nil, fmt.Errorf("lock assembly: %w", lockErr)
 	}
-	s.changed(dir)
-	return f, path, nil
+	return f, nil
 }
 
 // writeTar writes the manifest's tar into f in one pass, checking each file against its sha256, and returns the tar's
@@ -317,10 +353,7 @@ func (s *blobStore) writeTar(ctx context.Context, uid uint32, dir string, f *os.
 	if n.n != m.tarSize {
 		return blobDigest{}, errAssembleSize
 	}
-	if err := f.Sync(); err != nil {
-		return blobDigest{}, fmt.Errorf("sync assembly: %w", err)
-	}
-	return blobDigest(h.Sum(nil)), nil
+	return blobDigest(h.Sum(nil)), nil // commit syncs it
 }
 
 // copyBlob copies one committed blob into the tar through its sha256. A blob whose bytes do not match its name is
@@ -385,7 +418,7 @@ func (s *blobStore) dropCorrupt(dir string, d blobDigest, f *os.File) bool {
 	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return false
 	}
-	s.changed(dir)
+	s.changed(dir, d.String())
 	return true
 }
 

@@ -217,6 +217,7 @@ func TestBlobStoreEvictsLeastRecentlyUsed(t *testing.T) {
 		dir, _ := s.dir(1)
 		when := time.Now().Add(-by)
 		_ = os.Chtimes(filepath.Join(dir, digestOf(b).String()), when, when)
+		s.changed(dir, digestOf(b).String()) // the ledger caches entries: a change outside the store must be named
 	}
 	commit(blobs[0])
 	commit(blobs[1])

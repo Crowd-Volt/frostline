@@ -49,6 +49,7 @@ func plant(t *testing.T, s *blobStore, name string, data []byte, mode os.FileMod
 	if err := os.WriteFile(path, data, mode); err != nil {
 		t.Fatal(err)
 	}
+	s.changed(dir, name) // the ledger caches entries: a file made outside the store is named to it
 	return path
 }
 
@@ -209,7 +210,7 @@ func TestBlobCommitNeedsTheInodeAtThePath(t *testing.T) {
 	if _, err := fa.WriteAt(data[4:], 4); err != nil {
 		t.Fatal(err)
 	}
-	if err := commit(fa, path, filepath.Join(dir, d.String()), dir); !errors.Is(err, errBlobRange) {
+	if err := commit(fa, path, filepath.Join(dir, d.String())); !errors.Is(err, errBlobRange) {
 		t.Fatalf("a commit of a dead inode: %v", err)
 	}
 	if st, err := s.stat(t.Context(), 1, d); err != nil || st.Committed || st.Offset != 2 {
@@ -528,6 +529,7 @@ func TestBlobCancelDuringVerifyKeepsTheUpload(t *testing.T) {
 	other := bytes.Repeat([]byte("w"), 4<<20)
 	od := digestOf(other)
 	path := plant(t, s, partName(od, int64(len(other))), other, 0o600)
+	_, _ = s.stat(t.Context(), 1, digestOf([]byte("warm"))) // the ledger examines the planted name now, not under the ended ctx
 	ended, stop := context.WithCancel(t.Context())
 	stop()
 	if _, statErr := s.stat(ended, 1, od); !errors.Is(statErr, context.Canceled) {
