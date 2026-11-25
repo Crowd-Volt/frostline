@@ -112,6 +112,18 @@ class Runner(unittest.TestCase):
         refs = subprocess.run(['git', '--git-dir', str(self.runner_home / 'fl.git'), 'for-each-ref', 'refs/check'], capture_output=True, text=True).stdout
         self.assertEqual(refs, '', 'the runner removes the pushed ref once it is checked out')
 
+    def test_verb_catalog_input_runs_go_gate(self) -> None:
+        spec = importlib.util.spec_from_file_location('pr_check_go_catalog', SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        go = self.repo / 'canon/go'
+        go.mkdir(parents=True)
+        with (patch.object(mod, 'REPO', self.repo),
+              patch.object(mod, 'changed_paths', return_value=['canon/stack/tools/verbs/update.json']),
+              patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run):
+            self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1)
+            run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={})
+
     def test_full_check_on_dev_box_defaults_to_remote_unless_local_is_explicit(self):
         spec = importlib.util.spec_from_file_location('pr_check_default_runner', SRC)
         mod = importlib.util.module_from_spec(spec)
