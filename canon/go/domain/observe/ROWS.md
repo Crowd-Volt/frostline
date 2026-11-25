@@ -1,0 +1,65 @@
+# Screen ref file
+
+`RUN/rows.json` is host-owned. The legacy solo layout without a run uses `STATE/rows-ID.json`. Publish a complete JSON object by replacing the file atomically in its own directory. The host session record selects the file. A ref may not supply a path.
+
+## One path rule
+
+`hostfacts.refFrameDir` is the only place that derives the location, and every reader and writer goes through it:
+
+- With a `run` in the host session record, the file is `RUN/rows.json`. `RUN` must be absolute and clean and sit directly under `STATE/runs`. The directory name does not have to equal the session ID. A run elsewhere, a symlinked run directory and a nested path are refused.
+- With no run, the file is `STATE/rows-ID.json`, and the session ID must be a single local name.
+- Every directory opened on the way is owned by the host user and not writable by group or others. The frame itself must be a lone regular file (one link) with the same owner and mode.
+
+Lab mode, where the legacy `RUNS` directory is not `STATE/runs`, fails closed in Go and keeps working in Python.
+
+## Shared operations (`adapters/hostfacts`)
+
+| Function | Does |
+| --- | --- |
+| `LockRefInput(ctx, session, device)` | Takes the device `input.lock`. Held by the publisher from the generation read to the write, and by the invalidator. |
+| `ReadRefFrame(session)` | Strict, bounded decode: no unknown fields, no duplicate keys, at most 200 rows, a generation from 1 to 2^53-2, and `MaxRefFrameBytes` (1 MiB) for every reader and writer. A missing frame wraps `os.ErrNotExist`. It does not lock, because writers replace the file whole. |
+| `ExpireRefFrame(ctx, session, device, generation)` | Under the lock, sets `active` to false and keeps the generation counter, scope, rows and any other field. Returns the frame as it was. With a non-zero `generation` the frame must be active at exactly that generation (`ErrRefFrameStale`). With zero, a missing or inactive frame is already expired. A session with no run has nothing to expire. |
+| `PublishRefRows` | Under the lock: reads the generation, projects rows, rechecks the host and resident identities, authorizes, then replaces the frame. |
+
+A frame with an unreadable or missing generation starts a new random counter (a random 48-bit value plus one). An oversized or malformed frame is treated the same way. A frame with the wrong owner, mode or link count is an error, not a restart.
+
+## Strings are raw in the file
+
+Labels, values, placeholders and descriptions are the guest's strings, unchanged. The legacy resolver compares a saved label with the live one exactly, so a stored `"Line one\nLine two"` must stay that way. Escape them where they reach a terminal or a caller: `RefRow.Terminal()`, `LabelSummary.Terminal()` and `LabelMatch.Terminal()` remove control characters and complete escape sequences, and `Tree.Labels` and `Tree.MatchLabels` already do it. Matching (`wait-for`, `find`) compares the raw label. Never print a `RefRow` without `Terminal()`.
+
+## Projection matches Python
+
+`BuildRefRows` is checked against Python's `rows_of` by `TestRowsMatchPythonOnEdgeTrees`: an unnamed node, secure or not, is dropped when its frame is missing, under 10 points, or covers the screen; coordinates round like `round(x, 1)` (the exact decimal value, so 100.35 becomes 100.3 and 33.45 becomes 33.5).
+
+## Orientation
+
+`scene-orientation` is guest-written. Its first field is parsed as an integer; a missing record, an oversized record, or anything other than 1 to 4 means portrait, as in the legacy reader. A guest that can write garbage can already write any valid orientation, so the fallback grants nothing. A record that is not a lone regular file owned by the host user is refused. A handler that sees `FROSTLINE_INTERFACE_COORDS=0` in the caller's environment uses `ObservationSession.WithDisplayPoints`, which reads the display unrotated.
+
+| Field | JSON type | Meaning |
+| --- | --- | --- |
+| `t` | number | Host Unix seconds when the frame was published. Python expires it after 3600 seconds. |
+| `gen` | positive integer | Screen generation. The legacy writer increments the previous generation and initializes new runs with a random 48-bit value plus one. |
+| `active` | boolean | Whether input may resolve this frame. A mutating action invalidates it before dispatch. |
+| `scope` | string | `buttons`, `fields`, `text`, `all` or legacy `full`. Reapply the same filter when resolving against the live tree. |
+| `rows` | object | Keyed by the dense base ref `@eN`. Each value also carries `base` and full `ref` in the form `@eN~sG`. |
+
+Each row carries `label` (string or null), `role` (button, tab, switch, link, field or text), `c` (two interface coordinates), and `f` (four interface coordinates, or null). Optional fields are `desc`, `value`, `placeholder`, `selected`, `checked`, `heading`, and `keyboard`. Secure fields use the label `<secure field>` and exclude value and placeholder.
+
+Ref resolution requires a matching active generation and a fresh live tree. A saved row matches its current row when label and role agree and each center coordinate differs by at most six points. A bare base ref cannot authorize input.
+
+## One odd node does not reject the tree
+
+The payload as a whole must be bounded, UTF-8, strict JSON and `status: ok`; otherwise the read fails. Inside it, `guest.ValidateTree` keeps what the legacy reader kept and records the rest in `Tree.Skipped()` (and the count of dropped nodes in `LabelSummary.Skipped`, absent when zero):
+
+| Node | Result |
+| --- | --- |
+| Duplicate ID, a parent that is missing, listed later or its own descendant, a negative ID, depth or size | kept as sent. The ancestry walk is bounded to 32 steps and ID lookup is last-wins, as in Python. |
+| Frame with a length other than 4 | kept, frame cleared (`frame-arity`), as Python treats `f` of the wrong length as none. |
+| Center with more than 2 values | kept with the first two (`center-arity`), as Python reads `c[0]`, `c[1]`. |
+| Center with one value | dropped (`center-arity`). |
+| A coordinate with magnitude above 2^24 | dropped (`coordinate-range`). |
+| Not an object, a field of the wrong type, a number outside float64 or an ID outside int32 | dropped (`malformed`). |
+
+Deviations from Python, both on nodes Python could not use safely: a node with a one-value center (Python raises) and a node with an on-screen center but a frame beyond 2^24 (Python keeps the huge frame).
+
+[Python golden](testdata/rows-python.json) records the buttons projection of the sealed B10 observe fixture with fixed host time and the corpus generation.

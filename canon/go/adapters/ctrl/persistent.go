@@ -1,0 +1,167 @@
+package ctrl
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"time"
+)
+
+// The receiver closes idle sockets after five seconds. Reconnect before its
+// deadline and leave a margin for scheduling and the last reply on the wire.
+const reuseWindow = 4 * time.Second
+const maxSequence = 1<<53 - 1
+
+type persistentConn struct {
+	permit   chan struct{}
+	conn     net.Conn
+	last     time.Time
+	identity Identity
+	id       uint64
+	retired  bool
+}
+
+// NewPersistent serializes exchanges on one authenticated connection. The
+// returned client must be retired when its trusted endpoint is replaced.
+// Fenced reads (Tree, PresentWait) run their leading ping, request and
+// trailing ping as one unit on that connection.
+func NewPersistent(dial Dial) Client {
+	return Client{Dial: dial, persistent: &persistentConn{permit: make(chan struct{}, 1)}}
+}
+
+// Bind requires the same receiver identity if a persistent connection needs
+// to reconnect before issuing a request.
+func (c Client) Bind(identity Identity) Client {
+	c.expected = identity
+	return c
+}
+
+// ConnectedIdentity returns the identity established on the current reusable
+// connection. Connecting authenticates the peer and reads its identity once.
+func (c Client) ConnectedIdentity(ctx context.Context) (Identity, error) {
+	if c.persistent == nil {
+		return c.Ping(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	p := c.persistent
+	if err := p.acquire(ctx); err != nil {
+		return Identity{}, err
+	}
+	defer p.release()
+	if _, err := c.connect(ctx); err != nil {
+		return Identity{}, err
+	}
+	return p.identity, nil
+}
+
+// Retire releases the connection and prevents its endpoint being dialed again.
+func (c Client) Retire() {
+	p := c.persistent
+	if p == nil {
+		return
+	}
+	p.permit <- struct{}{}
+	defer p.release()
+	p.retired = true
+	p.disconnect()
+}
+
+func (p *persistentConn) acquire(ctx context.Context) error {
+	select {
+	case p.permit <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			p.release()
+			return fmt.Errorf("wait for device control: %w", err)
+		}
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("wait for device control: %w", ctx.Err())
+	}
+}
+
+func (p *persistentConn) release() { <-p.permit }
+
+func (p *persistentConn) disconnect() {
+	if p.conn != nil {
+		_ = p.conn.Close()
+		p.conn = nil
+	}
+	p.identity = Identity{}
+}
+
+// connect makes sure a usable connection exists. It reports whether it dialed
+// one, in which case its identity was read by the ping that just ran.
+func (c Client) connect(ctx context.Context) (bool, error) {
+	p := c.persistent
+	if p.retired || c.Dial == nil {
+		return false, ErrStale
+	}
+	if p.conn != nil && time.Since(p.last) < reuseWindow && p.id < maxSequence {
+		return false, nil
+	}
+	p.disconnect()
+	conn, err := c.Dial(ctx)
+	if err != nil {
+		return false, fmt.Errorf("dial device control: %w", err)
+	}
+	p.conn = conn
+	p.id = 1
+	raw, err := exchange(ctx, p.conn, p.id, "ping", json.RawMessage("{}"))
+	if err == nil {
+		p.identity, err = decodeIdentity(raw)
+	}
+	if err != nil {
+		p.disconnect()
+		return false, err
+	}
+	p.last = time.Now()
+	return true, nil
+}
+
+func (c Client) persistentCall(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return c.withPersistent(ctx, method, func(conn net.Conn, next func() uint64, _ bool) (json.RawMessage, error) {
+		return exchangeFrame(conn, next(), method, params)
+	})
+}
+
+// withPersistent runs one unit of work on the reusable connection while holding
+// its permit, so nothing else is on the wire. The unit takes request IDs from
+// next as it sends, and is told whether the connection was dialed for it. A
+// lost reply or a transport failure drops the connection, so a request is never
+// replayed on a new one.
+func (c Client) withPersistent(ctx context.Context, method string, run func(conn net.Conn, next func() uint64, fresh bool) (json.RawMessage, error)) (json.RawMessage, error) {
+	p := c.persistent
+	if err := p.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer p.release()
+	fresh, err := c.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if c.expected != (Identity{}) && c.expected != p.identity {
+		return nil, ErrStale
+	}
+	next := func() uint64 { p.id++; return p.id }
+	raw, err := withDeadline(ctx, p.conn, func() (json.RawMessage, error) { return run(p.conn, next, fresh) })
+	if err == nil && method == "ping" {
+		p.identity, err = decodeIdentity(raw)
+	}
+	var remote *RemoteError
+	switch {
+	case ctx.Err() != nil:
+		p.disconnect()
+	case err == nil:
+		p.last = time.Now()
+	case errors.As(err, &remote) && remote.Code != "stale-epoch" && remote.Code != "stale-session":
+		p.last = time.Now()
+	default:
+		p.disconnect()
+	}
+	return raw, err
+}

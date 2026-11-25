@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"strings"
 )
 
@@ -31,6 +33,10 @@ func (c Client) Ping(ctx context.Context) (Identity, error) {
 	if err != nil {
 		return Identity{}, err
 	}
+	return decodeIdentity(raw)
+}
+
+func decodeIdentity(raw json.RawMessage) (Identity, error) {
 	var identity Identity
 	if json.Unmarshal(raw, &identity) != nil || identity.Version != 2 || identity.Generation == 0 ||
 		identity.Session == "" || len(identity.Epoch) != 32 || strings.ToLower(string(identity.Epoch)) != string(identity.Epoch) {
@@ -83,6 +89,19 @@ func (c Client) PresentWait(ctx context.Context, expected Identity, after uint64
 }
 
 func (c Client) fenced(ctx context.Context, expected Identity, method string, payload json.RawMessage) (json.RawMessage, error) {
+	if !validRequest(method, payload) {
+		return nil, ErrProtocol // refuse before dialing or pinging anything
+	}
+	switch {
+	case c.persistent != nil:
+		return c.persistentFence(ctx, expected, method, payload)
+	case c.SingleConnectionFence:
+		// A one-shot fenced read is a short-lived persistent client: one
+		// connection, one unit, then it is retired.
+		once := NewPersistent(c.Dial)
+		defer once.Retire()
+		return once.persistentFence(ctx, expected, method, payload)
+	}
 	before, err := c.Ping(ctx)
 	if err != nil {
 		return nil, err
@@ -99,4 +118,49 @@ func (c Client) fenced(ctx context.Context, expected Identity, method string, pa
 		return nil, ErrStale
 	}
 	return result, callErr
+}
+
+// persistentFence pings, makes the request and pings again on the reusable
+// connection, as one unit under its permit. Both pings must report expected.
+// A connection dialed for this unit has just been identified, so its leading
+// ping is the one that dialed it. One deadline covers the whole unit: the
+// per-request mode gave each call its own, but a fenced read is one unit.
+func (c Client) persistentFence(ctx context.Context, expected Identity, method string, payload json.RawMessage) (json.RawMessage, error) {
+	bounded, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return c.withPersistent(bounded, "fence", func(conn net.Conn, next func() uint64, fresh bool) (json.RawMessage, error) {
+		if fresh {
+			if c.persistent.identity != expected {
+				return nil, ErrStale
+			}
+		} else if err := checkIdentity(conn, next(), expected); err != nil {
+			return nil, err
+		}
+		result, callErr := exchangeFrame(conn, next(), method, payload)
+		var remote *RemoteError
+		if callErr != nil && !errors.As(callErr, &remote) {
+			// The transport failed: the connection is dead, and a trailing ping
+			// would only replace the cause with its own error.
+			return nil, callErr
+		}
+		if err := checkIdentity(conn, next(), expected); err != nil {
+			return nil, err
+		}
+		return result, callErr
+	})
+}
+
+func checkIdentity(conn net.Conn, id uint64, expected Identity) error {
+	raw, err := exchangeFrame(conn, id, "ping", json.RawMessage("{}"))
+	if err != nil {
+		return err
+	}
+	identity, err := decodeIdentity(raw)
+	if err != nil {
+		return err
+	}
+	if identity != expected {
+		return ErrStale
+	}
+	return nil
 }

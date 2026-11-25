@@ -1,0 +1,81 @@
+package ctrl
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"testing"
+)
+
+func TestCaptureChecksIdentityAndDigest(t *testing.T) {
+	identity := Identity{Session: "session", Epoch: "a1", Generation: 2, Version: 2}
+	data := []byte{1, 2, 3, 255}
+	receipt := func(generation Generation, digest [sha256.Size]byte) []byte {
+		return []byte(fmt.Sprintf(`{"width":1,"height":1,"format":"rgba8","bytes":4,
+			"receipt":{"kind":"frostline.capture/1","device":"device","session":"session","epoch":"a1",
+			"generation":%d,"request":5,"served":5,"lane":"presented","scale":0,"host_unix_ns":123,"host_mono_ns":456,"sha256":"%x"}}`,
+			generation, digest))
+	}
+	digest := sha256.Sum256(data)
+	stale := strings.Replace(string(receipt(2, digest)), `"served":5`, `"served":4`, 1)
+	if _, err := decodeCapture(t.Context(), []byte(stale), bytes.NewReader(data), identity, "device", CaptureOptions{}); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("presented capture served before request: %v", err)
+	}
+	result, err := decodeCapture(t.Context(), receipt(2, digest), bytes.NewReader(data), identity, "device", CaptureOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pixels, valid := result.Pixels.Value()
+	if !valid {
+		t.Fatal("missing checked pixels")
+	}
+	got, err := io.ReadAll(pixels.Reader())
+	if err != nil || !bytes.Equal(got, data) || result.Receipt.CapturedAt.UnixNano() != 123 {
+		t.Fatalf("pixels = %v, receipt = %+v, error = %v", got, result.Receipt, err)
+	}
+	if _, decodeErr := decodeCapture(t.Context(), receipt(3, digest), bytes.NewReader(data), identity, "device", CaptureOptions{}); !errors.Is(decodeErr, ErrStale) {
+		t.Fatalf("wrong generation: %v", decodeErr)
+	}
+	if _, decodeErr := decodeCapture(t.Context(), receipt(2, [sha256.Size]byte{}), bytes.NewReader(data), identity, "device", CaptureOptions{}); decodeErr == nil {
+		t.Fatal("accepted a bad digest")
+	}
+}
+
+func TestCaptureStubDoesNotClaimAnArtifact(t *testing.T) {
+	for _, raw := range []json.RawMessage{nil, []byte("{}")} {
+		if _, err := decodeCapture(t.Context(), raw, nil, Identity{}, "device", CaptureOptions{}); !errors.Is(err, ErrProtocol) {
+			t.Fatalf("invalid reply: %v", err)
+		}
+	}
+	if _, err := CaptureFrame(t.Context(), nil, Identity{}, "device", CaptureOptions{TimeoutMS: 100}); !errors.Is(err, ErrCaptureUnavailable) {
+		t.Fatalf("unwired capture: %v", err)
+	}
+}
+
+func TestNativeCaptureAcceptsTheResidentNonceWidth(t *testing.T) {
+	identity := Identity{Session: "session", Epoch: "a1", Generation: 2, Version: 2}
+	data := []byte{3, 2, 1, 255}
+	digest := sha256.Sum256(data)
+	for _, tc := range []struct {
+		nonce  uint64
+		served uint64
+		valid  bool
+	}{
+		{nonce: 1<<53 - 1, served: 1<<53 - 1, valid: true},
+		{nonce: 5, served: 6, valid: false},
+		{nonce: 1 << 53, valid: false},
+		{nonce: 0, valid: false},
+	} {
+		raw := []byte(fmt.Sprintf(`{"width":1,"height":1,"format":"bgra8","bytes":4,
+			"receipt":{"kind":"frostline.capture/1","device":"device","session":"session","epoch":"a1",
+			"generation":2,"request":%d,"served":%d,"lane":"native","scale":3,"host_unix_ns":123,"host_mono_ns":456,"sha256":"%x"}}`,
+			tc.nonce, tc.served, digest))
+		if _, err := decodeCapture(t.Context(), raw, bytes.NewReader(data), identity, "device", CaptureOptions{Native: true, Scale: 3}); (err == nil) != tc.valid {
+			t.Fatalf("nonce %d: %v", tc.nonce, err)
+		}
+	}
+}

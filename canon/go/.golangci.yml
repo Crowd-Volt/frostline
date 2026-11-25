@@ -43,10 +43,10 @@ linters:
             - pkg: syscall$
         ports:
           files: ['${config-path}/ports/**', '!${config-path}/ports/fake/**']
-          allow: [$gostd, frostline/domain$, frostline/domain/]
+          allow: [$gostd, frostline/domain$, frostline/domain/, frostline/adapters/guest/validated$]
         port-fakes:
           files: ['${config-path}/ports/fake/**']
-          allow: [$gostd, frostline/domain$, frostline/domain/, frostline/ports$]
+          allow: [$gostd, frostline/domain$, frostline/domain/, frostline/ports$, frostline/adapters/guest/validated$]
         adapters:
           files: ['${config-path}/adapters/**']
           deny:
@@ -55,7 +55,7 @@ linters:
             - pkg: frostline/api$
             - pkg: frostline/api/
         composition:
-          files: ['!${config-path}/cmd/**', '!${config-path}/adapters/**']
+          files: ['!${config-path}/cmd/**', '!${config-path}/adapters/**', '!${config-path}/ports/**']
           deny:
             - pkg: frostline/adapters$
             - pkg: frostline/adapters/

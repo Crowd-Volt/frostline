@@ -312,6 +312,15 @@ func decodeSchema(cat *schema.Catalog, verb string, raw json.RawMessage) (Args, 
 	return schemaArgs{typed: typed, raw: fields, argv: argv}, nil
 }
 
+// TypedArguments returns the generated arguments validated by SchemaDecoder.
+func TypedArguments(args Args) schema.Arguments {
+	a, ok := args.(schemaArgs)
+	if !ok {
+		return nil
+	}
+	return a.typed
+}
+
 // RecordArguments returns generated arguments for the recording bridge.
 func RecordArguments(args Args) *schema.RecordArgs {
 	a, ok := args.(schemaArgs)

@@ -355,8 +355,7 @@ func serve(args []string) error {
 		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: decoders,
 		Facts:  facts,
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
-		// Go verbs. The blob store shares the bridge's archive ledger: one reservation for uploads and resident ingestion.
-		Handlers: map[string]service.Handler{"_blob": blobHandler(newBlobStore(*state, &bridge.archives))},
+		Handlers: coreHandlers(*state, bridge),
 		// Dark until the catalog routes status to Go: the handler applies status's late read gate (authz.StatusRead).
 		LateReadHandlers: map[string]service.Handler{"status": statusHandler(newStatusDeps(*home, *state, facts))},
 	})
@@ -416,4 +415,10 @@ func (b *legacyBridge) discardRecording(ctx context.Context, d *recordDirectory)
 	b.archives.mu.Lock()
 	defer b.archives.mu.Unlock()
 	return d.discard(ctx)
+}
+
+// coreHandlers registers native handlers. The manifest controls caller routing.
+func coreHandlers(state string, bridge *legacyBridge) map[string]service.Handler {
+	// The blob store and resident ingestion share one archive reservation.
+	return map[string]service.Handler{"_blob": blobHandler(newBlobStore(state, &bridge.archives))}
 }

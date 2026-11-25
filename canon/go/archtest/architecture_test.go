@@ -60,6 +60,8 @@ func TestArchitecture(t *testing.T) {
 			}
 		}
 		checkDeclarations(t, files, dir, path, file)
+		checkGuestReads(t, files, path, file)
+		checkGuestMints(t, files, path, file)
 		return nil
 	})
 	if err != nil {
@@ -80,8 +82,10 @@ func allowedImport(dir, path string, stdlib bool) bool {
 		return within(path, "frostline/domain") ||
 			(stdlib && !within(path, "os") && !within(path, "net") && !within(path, "syscall"))
 	case within(dir, "ports"):
-		return stdlib || within(path, "frostline/domain") ||
+		return stdlib || within(path, "frostline/domain") || path == "frostline/adapters/guest/validated" ||
 			(within(dir, "ports/fake") && path == "frostline/ports")
+	case dir == "adapters/guest/validated":
+		return stdlib || within(path, "frostline/domain")
 	case within(dir, "adapters"):
 		return !within(path, "frostline/service") && !within(path, "frostline/api") &&
 			(!handlesGuestInput(dir) || !filesystemImport(path))
@@ -104,6 +108,13 @@ func filesystemImport(path string) bool {
 		within(path, "path/filepath") || within(path, "golang.org/x/sys")
 }
 
+func TestPortsImportOnlyTheGuestEvidenceLeaf(t *testing.T) {
+	if allowedImport("ports", "frostline/adapters/guest", false) ||
+		!allowedImport("ports", "frostline/adapters/guest/validated", false) {
+		t.Fatal("ports must import only the guest validated leaf")
+	}
+}
+
 func TestGuestInputAdaptersHaveNoDirectFilesystemAccess(t *testing.T) {
 	for _, dir := range []string{"adapters/frames", "adapters/ax", "adapters/ctrl", "adapters/hid"} {
 		for _, path := range []string{"os", "syscall", "io/fs", "path/filepath", "golang.org/x/sys/unix"} {
@@ -114,9 +125,6 @@ func TestGuestInputAdaptersHaveNoDirectFilesystemAccess(t *testing.T) {
 		if !allowedImport(dir, "frostline/adapters/guest", false) {
 			t.Errorf("%s cannot use the guest snapshot reader", dir)
 		}
-	}
-	if allowedImport("ports", "frostline/adapters/guest", false) {
-		t.Fatal("a port can accept a raw guest snapshot")
 	}
 }
 

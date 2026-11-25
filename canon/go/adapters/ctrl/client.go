@@ -31,10 +31,17 @@ var (
 // Dial opens an authenticated host control connection for one session.
 type Dial func(context.Context) (net.Conn, error)
 
-// Client talks to the resident worker. Each request opens one authenticated
-// connection, allowing callers to use a Client concurrently.
+// Client talks to the resident worker. A client with only Dial opens one
+// authenticated connection per request. NewPersistent reuses one connection.
 type Client struct {
-	Dial Dial
+	Dial       Dial
+	persistent *persistentConn
+	expected   Identity
+
+	// SingleConnectionFence keeps one fenced read on a resident that accepts
+	// multiple requests on the same authenticated socket. A persistent client
+	// does this on its reusable connection.
+	SingleConnectionFence bool
 }
 
 type request struct {
@@ -59,16 +66,28 @@ type RemoteError struct {
 	Data    json.RawMessage `json:"data"`
 }
 
-func (e *RemoteError) Error() string { return e.Code + ": " + e.Message }
+// Error quotes both fields: they come from the guest side of the resident, so
+// they must not carry terminal controls or forge the surrounding text.
+func (e *RemoteError) Error() string {
+	return fmt.Sprintf("resident control %q: %q", e.Code, e.Message)
+}
 
 // Call exchanges one version-2 request and returns its validated JSON object.
 // The caller supplies method-specific encoding and validates result fields.
 func (c Client) Call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
-	if !object(params) || strictjson.Validate(params) != nil || method == "" || c.Dial == nil {
-		return nil, ErrProtocol
+	if !validRequest(method, params) || c.Dial == nil {
+		return nil, ErrProtocol // refuse before dialing or authenticating anything
 	}
-	payload, err := json.Marshal(request{Protocol: "2.0", Method: method, Params: params, ID: 1, Version: 2})
-	if err != nil || len(payload) > maxRequest {
+	if c.persistent != nil {
+		return c.persistentCall(ctx, method, params)
+	}
+	return c.withConnection(ctx, func(conn net.Conn) (json.RawMessage, error) {
+		return exchangeFrame(conn, 1, method, params)
+	})
+}
+
+func (c Client) withConnection(ctx context.Context, run func(net.Conn) (json.RawMessage, error)) (json.RawMessage, error) {
+	if c.Dial == nil {
 		return nil, ErrProtocol
 	}
 	ctx, cancel := context.WithTimeout(ctx, callTimeout)
@@ -84,15 +103,61 @@ func (c Client) Call(ctx context.Context, method string, params json.RawMessage)
 	if limitErr := conn.SetDeadline(deadline); limitErr != nil {
 		return nil, fmt.Errorf("set device control deadline: %w", limitErr)
 	}
+	return run(conn)
+}
+
+// withDeadline binds an already authenticated connection to one unit of work:
+// the context's deadline applies, and cancelling the context closes the
+// connection so a blocked read returns.
+func withDeadline(ctx context.Context, conn net.Conn, run func() (json.RawMessage, error)) (json.RawMessage, error) {
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	deadline, _ := ctx.Deadline()
+	if limitErr := conn.SetDeadline(deadline); limitErr != nil {
+		return nil, fmt.Errorf("set device control deadline: %w", limitErr)
+	}
+	return run()
+}
+
+func exchange(ctx context.Context, conn net.Conn, id uint64, method string, params json.RawMessage) (json.RawMessage, error) {
+	return withDeadline(ctx, conn, func() (json.RawMessage, error) {
+		return exchangeFrame(conn, id, method, params)
+	})
+}
+
+func exchangeFrame(conn net.Conn, id uint64, method string, params json.RawMessage) (json.RawMessage, error) {
+	if err := sendRequest(conn, id, method, params); err != nil {
+		return nil, err
+	}
+	var header [4]byte
+	return readReply(conn, id, &header, 0)
+}
+
+func validRequest(method string, params json.RawMessage) bool {
+	return object(params) && strictjson.Validate(params) == nil && method != ""
+}
+
+func sendRequest(conn net.Conn, id uint64, method string, params json.RawMessage) error {
+	if !validRequest(method, params) {
+		return ErrProtocol
+	}
+	payload, err := json.Marshal(request{Protocol: "2.0", Method: method, Params: params, ID: id, Version: 2})
+	if err != nil || len(payload) > maxRequest {
+		return ErrProtocol
+	}
 	var header [4]byte
 	binary.BigEndian.PutUint32(header[:], uint32(len(payload))) //nolint:gosec // maxRequest checked above
 	frame := append(header[:], payload...)
 	if n, writeErr := conn.Write(frame); writeErr != nil {
-		return nil, fmt.Errorf("send device control frame: %w", writeErr)
+		return fmt.Errorf("send device control frame: %w", writeErr)
 	} else if n != len(frame) {
-		return nil, fmt.Errorf("send device control frame: %w", io.ErrShortWrite)
+		return fmt.Errorf("send device control frame: %w", io.ErrShortWrite)
 	}
-	if _, readErr := io.ReadFull(conn, header[:]); readErr != nil {
+	return nil
+}
+
+func readReply(conn net.Conn, id uint64, header *[4]byte, start int) (json.RawMessage, error) {
+	if _, readErr := io.ReadFull(conn, header[start:]); readErr != nil {
 		return nil, fmt.Errorf("read device control header: %w", readErr)
 	}
 	size := binary.BigEndian.Uint32(header[:])
@@ -103,7 +168,7 @@ func (c Client) Call(ctx context.Context, method string, params json.RawMessage)
 	if _, readErr := io.ReadFull(conn, raw); readErr != nil {
 		return nil, fmt.Errorf("read device control reply: %w", readErr)
 	}
-	return decodeReply(raw)
+	return decodeReply(raw, id)
 }
 
 func object(raw []byte) bool {
@@ -111,7 +176,7 @@ func object(raw []byte) bool {
 	return len(raw) > 1 && raw[0] == '{'
 }
 
-func decodeReply(raw []byte) (json.RawMessage, error) {
+func decodeReply(raw []byte, id uint64) (json.RawMessage, error) {
 	if strictjson.Validate(raw) != nil {
 		return nil, ErrProtocol
 	}
@@ -120,7 +185,7 @@ func decodeReply(raw []byte) (json.RawMessage, error) {
 		return nil, ErrProtocol
 	}
 	var result reply
-	if json.Unmarshal(raw, &result) != nil || result.Protocol != "2.0" || result.ID != 1 {
+	if json.Unmarshal(raw, &result) != nil || result.Protocol != "2.0" || result.ID != id {
 		return nil, ErrProtocol
 	}
 	if fields["error"] != nil && result.Failure != nil && result.Failure.Code != "" && object(result.Failure.Data) {

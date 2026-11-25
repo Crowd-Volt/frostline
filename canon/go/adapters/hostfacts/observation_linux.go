@@ -1,0 +1,214 @@
+package hostfacts
+
+import (
+	"context"
+	"fmt"
+
+	"frostline/adapters/ctrl"
+	"frostline/adapters/guest"
+	"frostline/adapters/guest/validated"
+	"frostline/domain/model"
+	"frostline/domain/observe"
+)
+
+// ObservationSession pins trusted host and resident identities for a read.
+type ObservationSession struct {
+	state    string
+	device   model.DeviceID
+	identity ctrl.Identity
+	session  ControlSession
+	uid      uint32
+	// displayPoints reads the display unrotated (WithDisplayPoints).
+	displayPoints bool
+}
+
+// OpenObservation resolves a running session and verifies its native endpoint.
+func OpenObservation(ctx context.Context, state string, uid uint32, device model.DeviceID) (*ObservationSession, error) {
+	session, err := ReadControlSession(ctx, state, uid, device)
+	if err != nil {
+		return nil, err
+	}
+	client := ctrl.Client{Dial: session.Endpoint.Dial}
+	identity, err := client.Ping(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("identify resident observer: %w", err)
+	}
+	if identity.Session != session.Endpoint.Key {
+		return nil, ctrl.ErrStale
+	}
+	return &ObservationSession{state: state, device: device, session: session, identity: identity, uid: uid}, nil
+}
+
+// LookHistoryKey fences caller-side image history to the resident generation.
+func (s *ObservationSession) LookHistoryKey() string {
+	return fmt.Sprintf("%s:%s:%d", s.session.ID, s.identity.Epoch, s.identity.Generation)
+}
+
+// Owner is the owner in the host-issued session record.
+func (s *ObservationSession) Owner() model.Owner { return s.session.Owner }
+
+// AppScale is the host-configured application scale.
+func (s *ObservationSession) AppScale() uint8 { return s.session.AppScale }
+
+// TimeScale is the host-configured ratio of wall time to app time.
+func (s *ObservationSession) TimeScale() model.TimeScale { return s.session.TimeScale }
+
+// Geometry is the display profile in the host-issued session record.
+func (s *ObservationSession) Geometry() model.Geometry { return s.session.Geometry }
+
+// Check verifies that the trusted session and owner stayed the same.
+func (s *ObservationSession) Check(ctx context.Context) error {
+	if err := s.checkHost(ctx); err != nil {
+		return err
+	}
+	client := ctrl.Client{Dial: s.session.Endpoint.Dial}
+	identity, err := client.Ping(ctx)
+	if err != nil {
+		return fmt.Errorf("recheck resident observation session: %w", err)
+	}
+	if identity != s.identity {
+		return ctrl.ErrStale
+	}
+	return nil
+}
+
+func (s *ObservationSession) checkHost(ctx context.Context) error {
+	current, err := ReadControlSession(ctx, s.state, s.uid, s.device)
+	if err != nil {
+		return fmt.Errorf("recheck host observation session: %w", err)
+	}
+	if current != s.session {
+		return ctrl.ErrStale
+	}
+	return nil
+}
+
+// Tree reads the selected accessibility tree in the pinned resident generation.
+func (s *ObservationSession) Tree(ctx context.Context, all, hit bool) (validated.Validated[validated.Tree], error) {
+	client := ctrl.Client{Dial: s.session.Endpoint.Dial, SingleConnectionFence: true}
+	result, err := client.Tree(ctx, s.identity, all, hit)
+	if err != nil {
+		return validated.Validated[validated.Tree]{}, fmt.Errorf("read resident tree: %w", err)
+	}
+	value, err := guest.ValidateTree(result)
+	if err != nil {
+		return validated.Validated[validated.Tree]{}, fmt.Errorf("validate resident tree: %w", err)
+	}
+	if checkErr := s.checkHost(ctx); checkErr != nil {
+		return validated.Validated[validated.Tree]{}, checkErr
+	}
+	return value, nil
+}
+
+// Labels summarizes the tree in the interface coordinate space.
+func (s *ObservationSession) Labels(ctx context.Context, opts observe.LabelOptions) (observe.LabelSummary, model.Geometry, error) {
+	tree, geometry, err := s.uprightTree(ctx)
+	if err != nil {
+		return observe.LabelSummary{}, model.Geometry{}, err
+	}
+	opts.Width, opts.Height = int(geometry.Width), int(geometry.Height)
+	opts.Orientation = geometry.Orientation
+	return tree.Labels(opts), geometry, nil
+}
+
+// MatchLabels reads a current, generation-fenced sample of visible labels.
+func (s *ObservationSession) MatchLabels(ctx context.Context, label string, contains bool) ([]observe.LabelMatch, error) {
+	tree, geometry, err := s.uprightTree(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return tree.MatchLabels(label, contains, observe.LabelOptions{
+		Width: int(geometry.Width), Height: int(geometry.Height), Orientation: geometry.Orientation,
+	}), nil
+}
+
+func (s *ObservationSession) uprightTree(ctx context.Context) (validated.Tree, model.Geometry, error) {
+	orientation, err := s.Orientation(ctx)
+	if err != nil {
+		return validated.Tree{}, model.Geometry{}, err
+	}
+	tree, err := s.Tree(ctx, false, false)
+	if err != nil {
+		return validated.Tree{}, model.Geometry{}, err
+	}
+	current, err := s.Orientation(ctx)
+	if err != nil {
+		return validated.Tree{}, model.Geometry{}, err
+	}
+	if orientation != current {
+		return validated.Tree{}, model.Geometry{}, ctrl.ErrStale
+	}
+	checked, ok := tree.Value()
+	if !ok {
+		return validated.Tree{}, model.Geometry{}, guest.ErrInvalidTree
+	}
+	geometry := s.Geometry()
+	geometry.Orientation = orientation
+	return checked, geometry, nil
+}
+
+// WaitPresent waits for a new presentation in the pinned resident generation.
+// An unset result means the resident wait ended without a new presentation.
+func (s *ObservationSession) WaitPresent(ctx context.Context, after validated.PresentCount, timeoutMS uint16) (validated.Validated[validated.Presentation], error) {
+	client := ctrl.Client{Dial: s.session.Endpoint.Dial}
+	count, err := client.PresentWait(ctx, s.identity, uint64(after), timeoutMS)
+	if err != nil {
+		return validated.Validated[validated.Presentation]{}, fmt.Errorf("wait for resident presentation: %w", err)
+	}
+	if checkErr := s.checkHost(ctx); checkErr != nil {
+		return validated.Validated[validated.Presentation]{}, checkErr
+	}
+	value, err := guest.ValidatePresentation(count, after)
+	if err != nil {
+		return validated.Validated[validated.Presentation]{}, fmt.Errorf("validate resident presentation: %w", err)
+	}
+	return value, nil
+}
+
+// Capture reads a sealed resident frame in the pinned generation.
+func (s *ObservationSession) Capture(ctx context.Context, opts ctrl.CaptureOptions) (ctrl.Capture, error) {
+	client := ctrl.Client{Dial: s.session.Endpoint.Dial}
+	capture, err := ctrl.CaptureFrame(ctx, client.AttachmentExchange(ReceiveControlAttachment),
+		s.identity, model.DeviceID(s.session.ID), opts)
+	if err != nil {
+		return ctrl.Capture{}, fmt.Errorf("capture resident framebuffer: %w", err)
+	}
+	if checkErr := s.checkHost(ctx); checkErr != nil {
+		return ctrl.Capture{}, checkErr
+	}
+	return capture, nil
+}
+
+// PNGSample binds the encoded screenshot to its host capture receipt.
+type PNGSample struct {
+	Receipt     ctrl.CaptureReceipt
+	Image       validated.Validated[validated.PNG]
+	Orientation model.Orientation
+}
+
+// CapturePNG captures and encodes a screenshot within the pinned scope.
+func (s *ObservationSession) CapturePNG(ctx context.Context, opts ctrl.CaptureOptions, alpha bool) (PNGSample, error) {
+	orientation, err := s.Orientation(ctx)
+	if err != nil {
+		return PNGSample{}, err
+	}
+	capture, err := s.Capture(ctx, opts)
+	if err != nil {
+		return PNGSample{}, err
+	}
+	current, err := s.Orientation(ctx)
+	if err != nil {
+		return PNGSample{}, err
+	}
+	if current != orientation {
+		return PNGSample{}, ctrl.ErrStale
+	}
+	image, err := guest.EncodeUprightCapturePNG(ctx, &capture.Pixels, capture.Receipt.CapturedAt, alpha, orientation)
+	if err != nil {
+		return PNGSample{}, fmt.Errorf("encode resident screenshot: %w", err)
+	}
+	if checkErr := s.Check(ctx); checkErr != nil {
+		return PNGSample{}, checkErr
+	}
+	return PNGSample{Image: image, Receipt: capture.Receipt, Orientation: orientation}, nil
+}

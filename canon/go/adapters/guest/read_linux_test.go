@@ -321,3 +321,48 @@ func TestReopenedDescriptorIsNonblocking(t *testing.T) {
 		t.Fatalf("reopened descriptor flags: %#x, %v", flags, errno)
 	}
 }
+
+func TestOpenAssignedPinsAnExistingMountWithoutChangingLookupRules(t *testing.T) {
+	root, err := os.Open("/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	proc, err := os.Open("/proc")
+	if err != nil {
+		t.Skipf("proc mount unavailable: %v", err)
+	}
+	defer func() { _ = proc.Close() }()
+	st, err := proc.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stat, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		t.Fatal("proc metadata unavailable")
+	}
+	rootInfo, statErr := root.Stat()
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
+	rootStat, ok := rootInfo.Sys().(*syscall.Stat_t)
+	if !ok || rootStat.Dev == stat.Dev {
+		t.Skip("proc and root are on the same filesystem")
+	}
+	nested, err := Open(t.Context(), root, "proc", stat.Uid)
+	if err == nil {
+		_ = nested.Close()
+		t.Fatal("ordinary lookup crossed into the proc mount")
+	}
+	if !errors.Is(err, ErrEscape) {
+		t.Fatalf("ordinary lookup must reject the mount: %v", err)
+	}
+	assigned, err := OpenAssigned(t.Context(), proc, stat.Uid)
+	if err != nil {
+		t.Fatalf("verified mount root: %v", err)
+	}
+	defer func() { _ = assigned.Close() }()
+	if _, err := assigned.ReadFile(t.Context(), "../version", 4096); !errors.Is(err, ErrEscape) {
+		t.Fatalf("a pinned mount must still reject escaping names: %v", err)
+	}
+}

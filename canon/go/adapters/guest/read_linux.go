@@ -15,6 +15,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 	"unsafe"
+
+	"frostline/adapters/guest/validated"
 )
 
 const (
@@ -48,23 +50,10 @@ var (
 )
 
 // Inode identifies a pinned filesystem object.
-type Inode struct {
-	Device uint64
-	Number uint64
-}
+type Inode = validated.Inode
 
-// Source records where a snapshot came from. Filesystem times are guest
-// metadata. A caller must use host state to establish freshness.
-type Source struct {
-	Captured  time.Time
-	Name      string
-	Directory Inode
-	File      Inode
-	Size      int64
-	Modified  syscall.Timespec
-	Changed   syscall.Timespec
-	UID       uint32
-}
+// Source records the provenance of a snapshot.
+type Source = validated.Source
 
 // Snapshot is a bounded, immutable copy of guest input.
 type Snapshot struct {
@@ -162,6 +151,16 @@ func Open(ctx context.Context, anchor *os.File, relative string, uid uint32) (*D
 			return nil, ErrEscape
 		}
 	}
+	return pinGuestDirectory(ctx, anchor, relative, uid)
+}
+
+// OpenAssigned uses an already pinned directory supplied by a trusted host
+// assignment. All subsequent lookups stay within the descriptor's mount.
+func OpenAssigned(ctx context.Context, anchor *os.File, uid uint32) (*Directory, error) {
+	return pinGuestDirectory(ctx, anchor, ".", uid)
+}
+
+func pinGuestDirectory(ctx context.Context, anchor *os.File, relative string, uid uint32) (*Directory, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("pin guest directory: %w", err)
 	}

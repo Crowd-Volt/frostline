@@ -1,0 +1,356 @@
+package observe
+
+import (
+	"cmp"
+	"math"
+	"slices"
+	"strconv"
+	"strings"
+
+	"frostline/domain/model"
+)
+
+// NodeID is an index within one accessibility tree.
+type NodeID int32
+
+// Node holds the accessibility fields used to summarize and match a tree.
+type Node struct {
+	Class          string    `json:"cls"`
+	Label          string    `json:"label"`
+	Text           string    `json:"text"`
+	Identifier     string    `json:"id"`
+	Synthetic      string    `json:"synthetic"`
+	Process        string    `json:"process"`
+	Role           string    `json:"role"`
+	Value          string    `json:"value"`
+	Placeholder    string    `json:"placeholder"`
+	Checked        *bool     `json:"checked"`
+	Visible        *bool     `json:"vis"`
+	Hit            *bool     `json:"hit"`
+	Frame          []float64 `json:"f"`
+	Center         []float64 `json:"c"`
+	ID             NodeID    `json:"i"`
+	Parent         NodeID    `json:"p"`
+	Depth          int32     `json:"d"`
+	Button         bool      `json:"button"`
+	Field          bool      `json:"field"`
+	Secure         bool      `json:"secure"`
+	IsSecure       bool      `json:"isSecure"`
+	Noninteractive bool      `json:"noint"`
+	Disabled       bool      `json:"disabled"`
+	Link           bool      `json:"link"`
+	Occluded       bool      `json:"occluded"`
+	Selected       bool      `json:"selected"`
+	Heading        bool      `json:"heading"`
+	Header         bool      `json:"header"`
+	Keyboard       bool      `json:"keyboard"`
+}
+
+// LabelRow is the visible label and geometry returned by a text look.
+type LabelRow struct {
+	Width      *float64  `json:"w,omitempty"`
+	Height     *float64  `json:"h,omitempty"`
+	Label      string    `json:"label"`
+	Role       string    `json:"role"`
+	Identifier string    `json:"id,omitempty"`
+	Process    string    `json:"process,omitempty"`
+	Frame      []float64 `json:"frame,omitempty"`
+	X          float64   `json:"x"`
+	Y          float64   `json:"y"`
+	Button     bool      `json:"button"`
+}
+
+// HiddenNode describes a node that could not be shown as a label.
+type HiddenNode struct {
+	Class   string    `json:"cls,omitempty"`
+	Reason  string    `json:"reason"`
+	Visible *bool     `json:"vis,omitempty"`
+	Center  []float64 `json:"c,omitempty"`
+	Frame   []float64 `json:"f,omitempty"`
+	ID      NodeID    `json:"i"`
+	Parent  NodeID    `json:"p"`
+}
+
+// Reasons a node was normalized or skipped while its tree was validated.
+const (
+	SkipMalformed       = "malformed"
+	SkipCoordinateRange = "coordinate-range"
+	SkipCenterArity     = "center-arity"
+	SkipFrameArity      = "frame-arity"
+)
+
+// SkippedNode records a node that validation could not keep as sent. Dropped
+// is true when the node is not in the tree; otherwise it was normalized.
+type SkippedNode struct {
+	Reason  string
+	Index   int
+	ID      NodeID
+	Dropped bool
+}
+
+// SystemAlert describes an alert overlay without using its content as authority.
+type SystemAlert struct {
+	Title   string   `json:"title"`
+	Message string   `json:"message"`
+	Buttons []string `json:"buttons"`
+	Serial  uint64   `json:"serial"`
+}
+
+// LabelSummary reports visible labels and why the remaining nodes were omitted.
+type LabelSummary struct {
+	SystemAlert *SystemAlert   `json:"system_alert,omitempty"`
+	Hidden      map[string]int `json:"nodes_hidden,omitempty"`
+	Labels      []LabelRow     `json:"labels"`
+	Examples    []HiddenNode   `json:"nodes,omitempty"`
+	LabelCount  int            `json:"labels_total"`
+	NodeCount   int            `json:"nodes_total"`
+	// Skipped counts the nodes validation dropped; it is absent when none were.
+	Skipped int `json:"nodes_skipped,omitempty"`
+}
+
+// LabelOptions carries host interface dimensions and the requested label limit.
+// Limit is nil when the caller asked to see all labels.
+type LabelOptions struct {
+	Limit         *int
+	Width, Height int
+	Orientation   model.Orientation
+	Verbose       bool
+}
+
+const labelSampleLimit = 50
+
+type labelKey struct {
+	name string
+	x, y int
+}
+
+type labelEntry struct {
+	key labelKey
+	row LabelRow
+}
+
+// SummarizeLabels filters and orders AX labels. If the output is limited,
+// controls in bars and system alerts retain priority over other labels.
+func SummarizeLabels(nodes []Node, opts LabelOptions) LabelSummary {
+	width, height := opts.Width, opts.Height
+	if opts.Orientation == model.LandscapeRight || opts.Orientation == model.LandscapeLeft {
+		width, height = height, width
+	}
+	out := LabelSummary{Labels: make([]LabelRow, 0), Hidden: make(map[string]int), NodeCount: len(nodes)}
+	inBar := make(map[NodeID]bool)
+	controls := make(map[labelKey]bool)
+	seen := make(map[labelKey]bool)
+	rows := make([]labelEntry, 0, len(nodes))
+	sampleLimit := labelSampleLimit
+	if opts.Limit != nil {
+		sampleLimit = max(0, *opts.Limit)
+	}
+	for i := range nodes {
+		node := orientLabelNode(&nodes[i], opts)
+		bar := inBar[node.Parent] || containsAny(node.Class, "NavigationBar", "TabBar", "Toolbar", "ToolBar", "AlertController")
+		inBar[node.ID] = bar
+		control := isBarControl(node.Class) || node.Button && (bar || node.Synthetic == "system-alert")
+		key, reason := labelCandidate(&node, width, height)
+		if reason == "" {
+			controls[key] = controls[key] || control
+			if seen[key] {
+				reason = "duplicate"
+			}
+		}
+		if reason != "" {
+			out.Hidden[reason]++
+			if len(out.Examples) < sampleLimit {
+				out.Examples = append(out.Examples, HiddenNode{Class: node.Class, Reason: reason, ID: node.ID, Parent: node.Parent,
+					Center: slices.Clone(node.Center), Frame: slices.Clone(node.Frame), Visible: copyVisible(node.Visible)})
+			}
+			continue
+		}
+		seen[key] = true
+		rows = append(rows, labelEntry{key: key, row: makeLabelRow(&node, key.name, opts.Verbose)})
+	}
+
+	slices.SortStableFunc(rows, func(a, b labelEntry) int {
+		if rank := cmp.Compare(math.RoundToEven(a.row.Y/8), math.RoundToEven(b.row.Y/8)); rank != 0 {
+			return rank
+		}
+		return cmp.Compare(a.row.X, b.row.X)
+	})
+	out.LabelCount = len(rows)
+	if len(rows) != 0 {
+		out.Examples = nil
+	}
+	return selectLabels(&out, rows, controls, opts.Limit)
+}
+
+// orientLabelNode keeps source coordinates immutable while placing display
+// points in the caller's interface orientation.
+func orientLabelNode(source *Node, opts LabelOptions) Node {
+	node := *source
+	if opts.Orientation == model.Portrait || !opts.Orientation.Valid() {
+		return node
+	}
+	width, height := float64(opts.Width), float64(opts.Height)
+	if len(source.Center) == 2 {
+		x, y := source.Center[0], source.Center[1]
+		switch opts.Orientation {
+		case model.Portrait:
+		case model.UpsideDown:
+			node.Center = []float64{width - x, height - y}
+		case model.LandscapeRight:
+			node.Center = []float64{y, width - x}
+		case model.LandscapeLeft:
+			node.Center = []float64{height - y, x}
+		}
+	}
+	if len(source.Frame) == 4 {
+		x, y, w, h := source.Frame[0], source.Frame[1], source.Frame[2], source.Frame[3]
+		switch opts.Orientation {
+		case model.Portrait:
+		case model.UpsideDown:
+			node.Frame = []float64{width - x - w, height - y - h, w, h}
+		case model.LandscapeRight:
+			node.Frame = []float64{y, width - x - w, h, w}
+		case model.LandscapeLeft:
+			node.Frame = []float64{height - y - h, x, h, w}
+		}
+	}
+	return node
+}
+
+func labelCandidate(n *Node, width, height int) (labelKey, string) {
+	name := n.Label
+	if name == "" {
+		name = n.Text
+	}
+	if name == "" {
+		name = n.Identifier
+	}
+	switch {
+	case n.Visible != nil && !*n.Visible:
+		if n.Occluded {
+			return labelKey{}, "occluded"
+		}
+		return labelKey{}, "not_visible"
+	case name == "":
+		return labelKey{}, "unlabelled"
+	case len(n.Center) != 2:
+		return labelKey{}, "no_center"
+	}
+	x, y := n.Center[0], n.Center[1]
+	if !(x >= 0 && y >= 0 && x <= float64(width) && y <= float64(height)) {
+		return labelKey{}, "offscreen"
+	}
+	return labelKey{name: name, x: int(x), y: int(y)}, ""
+}
+
+func makeLabelRow(n *Node, name string, verbose bool) LabelRow {
+	row := LabelRow{Label: truncateLabel(name), X: roundPoint(n.Center[0]), Y: roundPoint(n.Center[1]),
+		Button: n.Button, Role: nodeRole(n)}
+	if n.Secure || n.IsSecure {
+		row.Label = "<secure field>"
+	} else if n.Identifier != "" {
+		row.Identifier = truncateLabel(n.Identifier)
+	}
+	if len(n.Frame) == 4 {
+		row.Frame = make([]float64, 4)
+		for i, coordinate := range n.Frame {
+			row.Frame[i] = roundPoint(coordinate)
+		}
+		row.Width, row.Height = &row.Frame[2], &row.Frame[3]
+	}
+	if verbose && n.Synthetic == "hosted" {
+		row.Process = n.Process
+	}
+	return row
+}
+
+func selectLabels(out *LabelSummary, rows []labelEntry, controls map[labelKey]bool, limit *int) LabelSummary {
+	take := len(rows)
+	if limit != nil && take > *limit {
+		take = max(0, *limit)
+		out.Hidden["over_limit"] = len(rows) - take
+	}
+	priority := 0
+	if take != len(rows) {
+		for i := range rows {
+			if controls[rows[i].key] {
+				priority++
+			}
+		}
+	}
+	priority = min(priority, take)
+	ordinary := take - priority
+	for i := range rows {
+		entry := &rows[i]
+		switch {
+		case take == len(rows):
+			out.Labels = append(out.Labels, entry.row)
+		case controls[entry.key] && priority > 0:
+			out.Labels = append(out.Labels, entry.row)
+			priority--
+		case !controls[entry.key] && ordinary > 0:
+			out.Labels = append(out.Labels, entry.row)
+			ordinary--
+		}
+	}
+	return *out
+}
+
+// roundPoint rounds the exact decimal value of v to one place, as Python's
+// round(v, 1) does. Rounding v*10 would round the binary product instead.
+func roundPoint(v float64) float64 {
+	rounded, err := strconv.ParseFloat(strconv.FormatFloat(v, 'f', 1, 64), 64)
+	if err != nil {
+		return v
+	}
+	return rounded
+}
+
+func truncateLabel(s string) string {
+	const maxRunes = 120
+	count := 0
+	for i := range s {
+		if count == maxRunes {
+			return s[:i]
+		}
+		count++
+	}
+	return s
+}
+
+func containsAny(s string, parts ...string) bool {
+	return slices.ContainsFunc(parts, func(part string) bool { return strings.Contains(s, part) })
+}
+
+func isBarControl(s string) bool {
+	return containsAny(s, "TabButton", "ToolbarButton", "BarButton", "AlertAction")
+}
+
+func nodeRole(n *Node) string {
+	switch {
+	case n.Noninteractive || n.Disabled || n.Hit != nil && !*n.Hit:
+		return "text"
+	case n.Field || n.Secure || n.IsSecure || containsAny(n.Class, "TextField", "TextView", "SearchField", "SecureText"):
+		return "field"
+	case strings.HasSuffix(n.Class, "Label") && !n.Button:
+		return "text"
+	case containsAny(n.Class, "Switch", "Toggle"):
+		return "switch"
+	case strings.Contains(n.Class, "Tab") && containsAny(n.Class, "Button", "Item") || n.Role == "tab":
+		return "tab"
+	case n.Link:
+		return "link"
+	case n.Button || isBarControl(n.Class) || containsAny(n.Class, "Button", "Slider", "Stepper", "Segment", "Link", "Control"):
+		return "button"
+	default:
+		return "text"
+	}
+}
+
+func copyVisible(visible *bool) *bool {
+	if visible == nil {
+		return nil
+	}
+	value := *visible
+	return &value
+}
