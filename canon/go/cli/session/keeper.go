@@ -1,0 +1,320 @@
+package session
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// KeeperCommand is the front's hidden entry that runs one session's keeper.
+const KeeperCommand = "_session-keep"
+
+// teardownTimeout bounds one device command of a teardown.
+const teardownTimeout = 300 * time.Second
+
+// Answer holds the fields of a device command's JSON reply that session teardown reads.
+type Answer struct {
+	NotCurrent   json.RawMessage `json:"not_current"`
+	SupersededBy json.RawMessage `json:"superseded_by"`
+	Current      json.RawMessage `json:"current"`
+	Already      json.RawMessage `json:"already"`
+	Error        json.RawMessage `json:"error"`
+	Message      json.RawMessage `json:"message"`
+}
+
+// text is a field's string value, or "".
+func text(raw json.RawMessage) string {
+	var value string
+	if json.Unmarshal(raw, &value) != nil {
+		return ""
+	}
+	return value
+}
+
+// truthy is Python truthiness of a JSON field.
+func truthy(raw json.RawMessage) bool {
+	switch trimmed := strings.TrimSpace(string(raw)); trimmed {
+	case "", "null", "false", "0", "0.0", `""`, "[]", "{}":
+		return false
+	default:
+		return true
+	}
+}
+
+// ErrorKind is the reply's error code, or "".
+func (a *Answer) ErrorKind() string { return text(a.Error) }
+
+// Reason is the reply's message, else its error, else "no answer".
+func (a *Answer) Reason() string {
+	for _, raw := range []json.RawMessage{a.Message, a.Error} {
+		if truthy(raw) {
+			if value := text(raw); value != "" {
+				return value
+			}
+			return string(raw)
+		}
+	}
+	return "no answer"
+}
+
+// LeftAlone reports that the device's down stopped nothing of this session: another session runs there.
+func (a *Answer) LeftAlone() bool { return truthy(a.NotCurrent) || truthy(a.SupersededBy) }
+
+// Teardown ends a session's device session with the front itself (client), preserving a newer session that began
+// after startedBefore. An anonymous session's saved data is cleared too, unless a newer caller already runs there.
+type Teardown struct {
+	Say    func(string)
+	Client string
+}
+
+// Down stops the session's device. It returns the down's exit code and its JSON answer, and whether the down ran to
+// its end (false when it could not start, timed out or was cancelled: then nothing is known about the device).
+func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float64, why string) (int, Answer, bool) {
+	device := record.DeviceName()
+	if why == "" {
+		why = "session end: agent session " + string(record.ID)
+	}
+	argv := []string{"--device", device, "down", "--json", "--why", why}
+	if startedBefore != nil {
+		argv = append(argv, "--started-before", strconv.FormatFloat(*startedBefore, 'f', -1, 64))
+	}
+	code, answer, finished := t.run(ctx, argv)
+	if !finished {
+		t.say(fmt.Sprintf("session %s: the down of device %s did not finish; the session is kept", record.ID, device))
+		return code, answer, false
+	}
+	if answer.LeftAlone() {
+		current := text(answer.Current)
+		if current == "" {
+			current = text(answer.SupersededBy)
+		}
+		t.say(fmt.Sprintf("session %s left: device %s runs session %s, which began after the connection left: left alone", record.ID, device, current))
+		return code, answer, true
+	}
+	newerCaller := startedBefore != nil && (truthy(answer.Already) || answer.ErrorKind() == "no-session")
+	cleared := record.Anon && !newerCaller
+	if cleared {
+		_, _, _ = t.run(ctx, []string{"--device", device, "data", "clear", "--all", "--json"})
+	}
+	suffix := ""
+	if cleared {
+		suffix = ", saved data cleared"
+	}
+	t.say(fmt.Sprintf("session %s left: device %s down (exit %d)%s", record.ID, device, code, suffix))
+	return code, answer, true
+}
+
+func (t Teardown) say(line string) {
+	if t.Say != nil {
+		t.Say(line)
+	}
+}
+
+func (t Teardown) run(ctx context.Context, argv []string) (int, Answer, bool) {
+	ctx, cancel := context.WithTimeout(ctx, teardownTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, t.Client, argv...) // #nosec G204 -- the front runs itself with a fixed verb
+	command.Env = append(withoutSession(os.Environ()), Env+"=")
+	var stdout bytes.Buffer
+	command.Stdout = &stdout
+	err := command.Run()
+	if ctx.Err() != nil {
+		return -1, Answer{}, false
+	}
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, lastAnswer(stdout.Bytes()), true
+	case errors.As(err, &exit) && exit.Exited():
+		return exit.ExitCode(), lastAnswer(stdout.Bytes()), true
+	default:
+		return -1, Answer{}, false
+	}
+}
+
+func withoutSession(env []string) []string {
+	kept := env[:0:0]
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, Env+"=") {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
+
+func lastAnswer(stdout []byte) Answer {
+	lines := strings.Split(strings.TrimSpace(string(stdout)), "\n")
+	var answer Answer
+	if json.Unmarshal([]byte(lines[len(lines)-1]), &answer) != nil {
+		return Answer{}
+	}
+	return answer
+}
+
+// StartKeeper starts one keeper per session: the front's own executable running KeeperCommand in its own session,
+// holding the keeper lock so a second start does nothing. It reports whether it started one.
+func (s *Store) StartKeeper(ctx context.Context, id ID, client string) (bool, error) {
+	if !Valid(string(id)) {
+		return false, refuse("invalid session id")
+	}
+	if err := s.ensureRoot(); err != nil {
+		return false, err
+	}
+	lock, err := os.OpenFile(filepath.Join(s.root, string(id)+".keeper.lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
+	if err != nil {
+		return false, fmt.Errorf("open the keeper lock: %w", err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil { // #nosec G115 -- a descriptor fits in int
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return false, nil
+		}
+		return false, fmt.Errorf("lock the keeper: %w", err)
+	}
+	// The keeper outlives this process: it is released, never waited for or cancelled with the caller.
+	command := exec.CommandContext(context.WithoutCancel(ctx), client, KeeperCommand, string(id)) // #nosec G204 -- the front starts its own keeper entry
+	command.ExtraFiles = []*os.File{lock}
+	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := command.Start(); err != nil {
+		return false, fmt.Errorf("start the session keeper: %w", err)
+	}
+	// Reap the keeper if it ends while this process lives; it keeps running after this process exits.
+	go func() { _ = command.Wait() }()
+	return true, nil
+}
+
+// errDownUnfinished keeps a session whose device's down did not finish, so it can be retried.
+var errDownUnfinished = errors.New("the device's down did not finish; the session is kept")
+
+// Stop says why a keeper stopped.
+type Stop string
+
+// Keeper outcomes.
+const (
+	StopLeft  Stop = "left"  // the connection was gone for the grace: the device went down and the session ended
+	StopEnded Stop = "ended" // the record went (session end)
+	StopKept  Stop = "kept"  // a kept session outlives its connection
+	StopCLI   Stop = "cli"   // no connection to watch: only session end ends it
+)
+
+// Keeper watches one session's connection.
+type Keeper struct {
+	Store *Store
+	Clock func() time.Time
+	Sleep func(time.Duration)
+	// Wait sleeps up to the poll interval while the connection lives, returning when its process ends.
+	Wait     func(record *Record, poll time.Duration)
+	Teardown Teardown
+	Poll     time.Duration
+}
+
+// Run waits while the connection lives; when it has been gone for the grace, it tears down and ends the session.
+func (k *Keeper) Run(ctx context.Context, id ID) (Stop, error) {
+	clock, sleep, wait, poll := k.Clock, k.Sleep, k.Wait, k.Poll
+	if clock == nil {
+		clock = time.Now
+	}
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	if wait == nil {
+		wait = waitExit
+	}
+	if poll <= 0 {
+		poll = time.Second
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		record := k.Store.Read(id)
+		switch {
+		case record == nil:
+			return StopEnded, nil
+		case record.Keep:
+			return StopKept, nil
+		}
+		live, watched := Connected(record)
+		if !watched {
+			return StopCLI, nil
+		}
+		now := roundSeconds(clock())
+		switch {
+		case live && record.GoneAt != nil:
+			if _, err := k.Store.Update(id, func(r *Record) { r.GoneAt = nil }); err != nil {
+				return "", err
+			}
+		case !live && record.GoneAt == nil:
+			gone := goneSince(record, now)
+			if _, err := k.Store.Update(id, func(r *Record) { r.GoneAt = &gone }); err != nil {
+				return "", err
+			}
+		case !live && now-*record.GoneAt >= record.Grace():
+			left, err := k.leave(ctx, id)
+			if err != nil {
+				return "", err
+			}
+			if left {
+				return StopLeft, nil
+			}
+		}
+		if live {
+			wait(record, poll)
+		} else {
+			sleep(poll)
+		}
+	}
+}
+
+// leave tears the session down under its lock, unless a reconnect won in this instant.
+func (k *Keeper) leave(ctx context.Context, id ID) (bool, error) {
+	unlock, err := k.Store.Lock(id)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	again := k.Store.Read(id)
+	if again == nil || again.GoneAt == nil || again.Keep {
+		return false, nil
+	}
+	if live, _ := Connected(again); live {
+		return false, nil
+	}
+	why := fmt.Sprintf("session keeper: agent session %s left (connection gone since %s)", id, pythonFloat(*again.GoneAt))
+	// The keeper's lifetime applies between polls, never in the middle of a down.
+	if _, _, finished := k.Teardown.Down(context.WithoutCancel(ctx), again, again.GoneAt, why); !finished {
+		return false, errDownUnfinished
+	}
+	k.Store.End(id)
+	return true, nil
+}
+
+// goneSince is when the connection left: the moment it said so itself, else now.
+func goneSince(record *Record, now float64) float64 {
+	if record.LeftAt != nil && record.LeftPID == record.PID {
+		return roundMillis(min(*record.LeftAt, now))
+	}
+	return roundMillis(now)
+}
+
+func roundMillis(seconds float64) float64 {
+	return float64(int64(seconds*1000+0.5)) / 1000
+}
+
+// pythonFloat prints a float as Python's str does for the magnitudes of Unix times.
+func pythonFloat(f float64) string {
+	text := strconv.FormatFloat(f, 'f', -1, 64)
+	if !strings.Contains(text, ".") {
+		text += ".0"
+	}
+	return text
+}

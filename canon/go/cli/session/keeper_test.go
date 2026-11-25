@@ -1,0 +1,290 @@
+//go:build linux
+
+package session
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const fakeFront = `#!/bin/sh
+printf '%s\n' "$*" >> "$FAKE_LOG"
+if [ -n "$FAKE_ANSWER" ]; then printf '%s\n' "$FAKE_ANSWER"; else echo '{"ok": true, "cmd": "down"}'; fi
+`
+
+func testStore(t *testing.T) *Store {
+	t.Helper()
+	store, err := Open(func(key string) string {
+		if key == "XDG_STATE_HOME" {
+			return t.TempDir()
+		}
+		return ""
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func fakeTeardown(t *testing.T) (Teardown, string) {
+	t.Helper()
+	dir := t.TempDir()
+	front := filepath.Join(dir, "frostline")
+	err := os.WriteFile(front, []byte(fakeFront), 0o700) // #nosec G306 -- a test executable
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := filepath.Join(dir, "calls.log")
+	t.Setenv("FAKE_LOG", log)
+	return Teardown{Client: front}, log
+}
+
+// fakeClock advances only when the keeper sleeps or waits.
+type fakeClock struct{ now time.Time }
+
+func (c *fakeClock) Now() time.Time                  { return c.now }
+func (c *fakeClock) Sleep(d time.Duration)           { c.now = c.now.Add(d) }
+func (c *fakeClock) Wait(_ *Record, d time.Duration) { c.now = c.now.Add(d) }
+
+func TestKeeperTearsDownAfterTheGrace(t *testing.T) {
+	store := testStore(t)
+	teardown, log := fakeTeardown(t)
+	child := exec.CommandContext(t.Context(), "sleep", "30")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	grace := 5
+	record, err := store.StartAnonymous(StartOptions{Kind: KindMCP, PID: child.Process.Pid, Grace: &grace})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if live, watched := Connected(record); !live || !watched {
+		t.Fatalf("live connection not seen: %+v", record)
+	}
+	_ = child.Process.Kill()
+	_ = child.Wait()
+	if err = store.MarkLeft(record.ID, child.Process.Pid); err != nil {
+		t.Fatal(err)
+	}
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
+	keeper := Keeper{Store: store, Teardown: teardown, Clock: clock.Now, Sleep: clock.Sleep, Wait: clock.Wait, Poll: time.Second}
+	stop, err := keeper.Run(context.Background(), record.ID)
+	if err != nil || stop != StopLeft {
+		t.Fatalf("keeper stopped with %q, %v", stop, err)
+	}
+	if store.Read(record.ID) != nil {
+		t.Fatal("the session outlived its keeper's teardown")
+	}
+	calls, _ := os.ReadFile(log) // #nosec G304 -- test file
+	lines := strings.Split(strings.TrimSpace(string(calls)), "\n")
+	if len(lines) != 2 || !strings.Contains(lines[0], "--device "+record.Device+" down --json --why session keeper: agent session "+string(record.ID)+" left") ||
+		!strings.Contains(lines[0], "--started-before ") || !strings.Contains(lines[1], "data clear --all --json") {
+		t.Fatalf("teardown calls %q", lines)
+	}
+}
+
+func TestKeeperStopsForKeptEndedAndUnwatchedSessions(t *testing.T) {
+	store := testStore(t)
+	teardown, _ := fakeTeardown(t)
+	keeper := Keeper{Store: store, Teardown: teardown, Sleep: func(time.Duration) {}, Wait: func(*Record, time.Duration) {}}
+	if stop, _ := keeper.Run(context.Background(), "gone1"); stop != StopEnded {
+		t.Fatalf("missing session: %q", stop)
+	}
+	if _, err := store.Start("kept1", StartOptions{Kind: KindMCP, Keep: true, PID: os.Getpid()}); err != nil {
+		t.Fatal(err)
+	}
+	if stop, _ := keeper.Run(context.Background(), "kept1"); stop != StopKept {
+		t.Fatalf("kept session: %q", stop)
+	}
+	if _, err := store.Start("cli1", StartOptions{Kind: KindCLI}); err != nil {
+		t.Fatal(err)
+	}
+	if stop, _ := keeper.Run(context.Background(), "cli1"); stop != StopCLI {
+		t.Fatalf("cli session: %q", stop)
+	}
+}
+
+func TestKeeperClearsGoneWhenTheConnectionIsBack(t *testing.T) {
+	store := testStore(t)
+	teardown, _ := fakeTeardown(t)
+	record, err := store.Start("back1", StartOptions{Kind: KindMCP, PID: os.Getpid()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := 1.0
+	if _, err := store.Update(record.ID, func(r *Record) { r.GoneAt = &gone }); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	keeper := Keeper{Store: store, Teardown: teardown, Wait: func(*Record, time.Duration) { cancel() }}
+	if _, err := keeper.Run(ctx, record.ID); err == nil {
+		t.Fatal("the keeper did not stop on cancellation")
+	}
+	if again := store.Read(record.ID); again == nil || again.GoneAt != nil {
+		t.Fatalf("gone_at not cleared for a live connection: %+v", again)
+	}
+}
+
+func TestStoreRefusesOtherOwnersAndBadInput(t *testing.T) {
+	store := testStore(t)
+	if _, err := store.Start("bad_name", StartOptions{}); err == nil {
+		t.Fatal("bad session name accepted")
+	}
+	low := 2
+	if _, err := store.Start("", StartOptions{Grace: &low}); err == nil {
+		t.Fatal("grace below the minimum accepted")
+	}
+	if store.Read("../x") != nil {
+		t.Fatal("path-like id read")
+	}
+	if _, err := store.Current(func(string) string { return "not valid!" }); err == nil {
+		t.Fatal("invalid FROSTLINE_SESSION accepted")
+	}
+	if err := os.MkdirAll(store.Root(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(store.Root(), "ln1.json")
+	if err := os.Symlink("/etc/hostname", link); err != nil {
+		t.Fatal(err)
+	}
+	if store.Read("ln1") != nil {
+		t.Fatal("a symlinked record was read")
+	}
+}
+
+// goneRecord makes a session whose connection has been gone since goneAt, past any grace.
+func goneRecord(t *testing.T, store *Store, anonymous bool, goneAt float64) *Record {
+	t.Helper()
+	child := exec.CommandContext(t.Context(), "true")
+	if err := child.Run(); err != nil {
+		t.Fatal(err)
+	}
+	options := StartOptions{Kind: KindMCP, PID: child.Process.Pid}
+	var record *Record
+	var err error
+	if anonymous {
+		record, err = store.StartAnonymous(options)
+	} else {
+		record, err = store.Start("named1", options)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Update(record.ID, func(r *Record) { r.GoneAt = &goneAt }); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func runKeeperOnce(t *testing.T, store *Store, teardown Teardown, id ID, sleep func(time.Duration)) (Stop, error) {
+	t.Helper()
+	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
+	if sleep == nil {
+		sleep = clock.Sleep
+	}
+	keeper := Keeper{Store: store, Teardown: teardown, Clock: clock.Now, Sleep: sleep, Wait: clock.Wait, Poll: time.Second}
+	return keeper.Run(context.Background(), id)
+}
+
+func readCalls(t *testing.T, log string) []string {
+	t.Helper()
+	data, err := os.ReadFile(log) // #nosec G304 -- test file
+	if err != nil {
+		return nil
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
+}
+
+// TestKeeperProtectsANewerSession covers the guards for a session that began after the connection left: the exact
+// --started-before bound, no data clear when a newer caller already runs there, and nothing more when another session
+// runs on the device.
+func TestKeeperProtectsANewerSession(t *testing.T) {
+	for _, c := range []struct {
+		answer    string
+		said      string
+		clears    bool
+		anonymous bool
+	}{
+		{answer: `{"ok": true}`, clears: true, anonymous: true},
+		{answer: `{"ok": true}`, clears: false, anonymous: false},
+		{answer: `{"ok": true, "already": true}`, clears: false, anonymous: true},
+		{answer: `{"ok": false, "error": "no-session"}`, clears: false, anonymous: true},
+		{answer: `{"ok": true, "not_current": true, "current": "newer9"}`, clears: false, anonymous: true, said: "runs session newer9"},
+		{answer: `{"ok": true, "superseded_by": "newer8"}`, clears: false, anonymous: true, said: "runs session newer8"},
+	} {
+		store := testStore(t)
+		teardown, log := fakeTeardown(t)
+		t.Setenv("FAKE_ANSWER", c.answer)
+		var said []string
+		teardown.Say = func(line string) { said = append(said, line) }
+		record := goneRecord(t, store, c.anonymous, 1_799_999_000.123)
+		if stop, err := runKeeperOnce(t, store, teardown, record.ID, nil); err != nil || stop != StopLeft {
+			t.Fatalf("%s: keeper %q %v", c.answer, stop, err)
+		}
+		calls := readCalls(t, log)
+		if len(calls) == 0 || !strings.HasSuffix(calls[0], " --started-before 1799999000.123") {
+			t.Fatalf("%s: down call %q", c.answer, calls)
+		}
+		if cleared := len(calls) == 2 && strings.Contains(calls[1], "data clear --all"); cleared != c.clears || len(calls) > 2 {
+			t.Errorf("%s: calls %q, want data clear %t", c.answer, calls, c.clears)
+		}
+		if c.said != "" && (len(said) != 1 || !strings.Contains(said[0], c.said)) {
+			t.Errorf("%s: said %q", c.answer, said)
+		}
+	}
+}
+
+// TestKeeperYieldsToAReconnect: a reconnect that wins the record lock keeps the session; no down runs.
+func TestKeeperYieldsToAReconnect(t *testing.T) {
+	store := testStore(t)
+	teardown, log := fakeTeardown(t)
+	record := goneRecord(t, store, true, 1_799_999_000)
+	keeper := Keeper{Store: store, Teardown: teardown, Clock: func() time.Time { return time.Unix(1_800_000_000, 0) }, Sleep: func(time.Duration) {},
+		Wait: func(*Record, time.Duration) { _, _ = store.Update(record.ID, func(r *Record) { r.Keep = true }) }}
+	// The keeper sees the connection gone past the grace and waits for the record lock; the reconnect writes a live
+	// connection under that lock first. The keeper must re-read and leave the session alone.
+	unlock, err := store.Lock(record.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		again := store.Read(record.ID)
+		again.PID = os.Getpid()
+		if _, started, ok := processStat(os.Getpid()); ok {
+			again.PIDStart = &started
+		}
+		if _, writeErr := store.write(again); writeErr != nil {
+			t.Error(writeErr)
+		}
+		unlock()
+	}()
+	stop, err := keeper.Run(context.Background(), record.ID)
+	if err != nil || stop != StopKept {
+		t.Fatalf("keeper %q %v", stop, err)
+	}
+	if calls := readCalls(t, log); len(calls) != 0 {
+		t.Fatalf("a reconnected session was torn down: %q", calls)
+	}
+	if store.Read(record.ID) == nil {
+		t.Fatal("a reconnected session was ended")
+	}
+}
+
+// TestKeeperKeepsTheSessionWhenTheDownDoesNotFinish: a down that cannot run leaves the record for a retry.
+func TestKeeperKeepsTheSessionWhenTheDownDoesNotFinish(t *testing.T) {
+	store := testStore(t)
+	record := goneRecord(t, store, true, 1_799_999_000)
+	teardown := Teardown{Client: filepath.Join(t.TempDir(), "missing-front")}
+	if _, err := runKeeperOnce(t, store, teardown, record.ID, nil); err == nil {
+		t.Fatal("an unfinished down was reported as left")
+	}
+	if store.Read(record.ID) == nil {
+		t.Fatal("the session was ended although its down never ran")
+	}
+}

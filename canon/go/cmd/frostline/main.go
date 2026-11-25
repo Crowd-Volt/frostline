@@ -21,6 +21,7 @@ import (
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
 	"frostline/cli/local"
+	"frostline/cli/session"
 	"frostline/render"
 	"frostline/schema"
 )
@@ -37,10 +38,12 @@ type frontend struct {
 	isService func() bool
 	uid       func() int
 	updater   string
-	exec      func(string, []string, []string) int
-	legacy    func(string, []string) int
-	client    local.Client
-	tty       wire.TTY
+	// executable is the front's own path (empty: os.Executable); session teardown and keepers run it.
+	executable string
+	exec       func(string, []string, []string) int
+	legacy     func(string, []string) int
+	client     local.Client
+	tty        wire.TTY
 }
 
 func main() {
@@ -52,6 +55,9 @@ func main() {
 }
 
 func (app *frontend) run(ctx context.Context, argv []string) int {
+	if len(argv) == 2 && argv[0] == session.KeeperCommand {
+		return runKeeper(ctx, app.getenv, app.stdout, app.self(), argv[1])
+	}
 	dispatchOnly := len(argv) >= 2 && argv[0] == "_dispatch" && argv[1] == "--"
 	if dispatchOnly {
 		argv = argv[2:]
@@ -137,6 +143,11 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	if !dispatchOnly {
 		if code, handled := app.routeCaller(kit, raw, argv, device, opts.JSON); handled {
+			return code
+		}
+	}
+	if !dispatchOnly {
+		if code, handled := app.routeAgentSession(ctx, tokens, jsonMode); handled {
 			return code
 		}
 	}
