@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"os"
+	"path/filepath"
 
 	"frostline/api/wire"
 )
@@ -24,7 +25,7 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		case "flow":
 			expected = wire.FDSpec{Name: "file", Kind: wire.FDInFile}
 		case "push-file":
-			expected = wire.FDSpec{Name: "source", Kind: wire.FDInFile}
+			return checkPushSlots(specs, files)
 		}
 	}
 	if expected.Name == "" {
@@ -37,4 +38,31 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		return errFileSlot
 	}
 	return wire.CheckFD(expected.Kind, files[0])
+}
+
+func checkPushSlots(specs []wire.FDSpec, files []*os.File) error {
+	if len(files) != len(specs) || len(specs) < 1 || len(specs) > 2 ||
+		specs[0].Name != "source" || (specs[0].Kind != wire.FDInFile && specs[0].Kind != wire.FDInDir) {
+		return errFileSlot
+	}
+	if err := wire.CheckFD(specs[0].Kind, files[0]); err != nil {
+		return err
+	}
+	if len(specs) == 2 {
+		if specs[1] != (wire.FDSpec{Name: "app", Kind: wire.FDInFile}) {
+			return errFileSlot
+		}
+		return wire.CheckFD(wire.FDInFile, files[1])
+	}
+	return nil
+}
+
+func checkPushBindings(args Args, specs []wire.FDSpec) error {
+	if FileArgument(args, "source") == "-" && specs[0].Kind != wire.FDInDir {
+		return errFileSlot
+	}
+	if filepath.IsAbs(FileArgument(args, "app")) != (len(specs) == 2) {
+		return errFileSlot
+	}
+	return nil
 }

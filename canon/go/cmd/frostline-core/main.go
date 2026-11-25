@@ -95,7 +95,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 		}
 		stdin = input
 	}
-	var archiveLimit int64
+	var archiveLimit, appLimit int64
 	clean := true
 	if c.Verb == "add" || c.Verb == "test" || c.Verb == "flow" || c.Verb == "push-file" {
 		if c.InputFile == nil {
@@ -110,6 +110,19 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 			return artifactFailure(c, false, errArchiveInput)
 		}
 		if c.Verb == "push-file" {
+			if c.InputApp != nil {
+				if checkErr := wire.CheckFD(wire.FDInFile, c.InputApp); checkErr != nil {
+					return artifactFailure(c, false, checkErr)
+				}
+				metadata, metadataErr := c.InputApp.Stat()
+				if metadataErr != nil {
+					return artifactFailure(c, false, metadataErr)
+				}
+				appLimit = metadata.Size()
+				if appLimit < 1 {
+					return artifactFailure(c, false, errArchiveInput)
+				}
+			}
 			dest := service.FileArgument(c.Args, "dest")
 			depth := len(strings.FieldsFunc(dest, func(r rune) bool { return r == '/' }))
 			switch service.FileArgument(c.Args, "to") {
@@ -122,7 +135,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 			if dest == "" || strings.HasSuffix(dest, "/") {
 				depth++ // caller's basename is appended
 			}
-			err = b.archives.reservePush(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit, depth)
+			err = b.archives.reservePush(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit, depth, appLimit, c.InputKind == wire.FDInDir)
 		} else {
 			err = b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit)
 		}
@@ -135,7 +148,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 			}
 		}()
 	}
-	iodir, err := b.privateIO(ctx, c, archiveLimit)
+	iodir, err := b.privateIO(ctx, c, archiveLimit, appLimit)
 	if iodir != "" {
 		defer func() { clean = os.RemoveAll(iodir) == nil }()
 	}

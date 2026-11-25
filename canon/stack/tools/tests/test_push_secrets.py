@@ -114,7 +114,7 @@ class PushFile(unittest.TestCase):
                 mock.patch.object(fl, 'GATED', False), mock.patch.object(fl, 'OUTS', None):
             for invalid in (
                 {'source': 'relative'}, {'source': '/'}, {'source': '/caller/../other'},
-                {'app': 'other/Demo'}, {'app': '~/Demo'}, {'dest': '.'},
+                {'app': 'other/sub/Demo'}, {'app': '/caller/Demo.app'}, {'app': '~/Demo'}, {'dest': '.'},
                 {'dest': '../file'}, {'dest': 'a/./file'}, {'dest': '/file'}, {'dest': '/'.join(['x'] * 33)},
                 {'to': 'home'},
             ):
@@ -134,6 +134,356 @@ class PushFile(unittest.TestCase):
                                  b'private')
                 for path in (self.d / 'appdata', self.d / 'appdata/default'):
                     self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
+
+    def bound_push(self, work: Path, app: str, source: str, dest: str | None = None) -> dict:
+        args = self.ns(cmd='push-file', app=app, source=source, dest=dest)
+        with (
+            mock.patch.object(Path, 'read_text', return_value='fixture-service'),
+            mock.patch.object(fl.USERS, 'user_uid', return_value=os.getuid()),
+            mock.patch.object(fl, 'GATED', False),
+            mock.patch.object(fl, 'OUTS', None),
+            mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}),
+            mock.patch.object(fl, 'emit'),
+        ):
+            fl._member_io(args)
+            return fl.cmd_push_file(args)
+
+    def test_local_app_uses_only_private_metadata(self) -> None:
+        import plistlib
+
+        work = self.d / 'core-io/archive-file'
+        metadata = work / 'app'
+        work.mkdir(parents=True, mode=0o700)
+        metadata.mkdir(mode=0o700)
+        (metadata / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.example.metadata'}))
+        (work / 'source.bin').write_bytes(b'payload')
+        with mock.patch.object(fl.H, 'resolve_registry_app', side_effect=AssertionError('registry')):
+            result = self.bound_push(work, '/caller-only/Foo.app', '/caller-only/source')
+        self.assertEqual(result['app'], 'Foo.app')
+        self.assertEqual(result['bundle_id'], 'org.example.metadata')
+        self.assertEqual(
+            (self.d / 'appdata/default/org.example.metadata/home/Documents/source').read_bytes(),
+            b'payload',
+        )
+        self.assertFalse((self.d / 'apps').exists())
+
+    def test_local_app_refuses_unbound_or_unsafe_metadata(self) -> None:
+        work = self.d / 'core-io/archive-unsafe'
+        work.mkdir(parents=True, mode=0o700)
+        (work / 'source.bin').write_bytes(b'payload')
+        app = '/caller-only/Foo.app'
+        with self.assertRaises(SystemExit):
+            self.bound_push(work, app, '/caller-only/source')
+        metadata = work / 'app'
+        metadata.symlink_to(self.app)
+        with self.assertRaises(SystemExit):
+            self.bound_push(work, app, '/caller-only/source')
+        metadata.unlink()
+        metadata.mkdir(mode=0o700)
+        plist = metadata / 'Info.plist'
+        with mock.patch.object(fl, 'cmd_push_file', return_value={}):
+            plist.symlink_to(self.app / 'Info.plist')
+            with self.assertRaises(SystemExit):
+                self.bound_push(work, app, '/caller-only/source')
+            plist.unlink()
+            os.link(self.app / 'Info.plist', plist)
+            with self.assertRaises(SystemExit):
+                self.bound_push(work, app, '/caller-only/source')
+            plist.unlink()
+            with plist.open('wb') as stream:
+                stream.truncate(fl.H.APP_PLIST_BYTES + 1)
+            with self.assertRaises(SystemExit):
+                self.bound_push(work, app, '/caller-only/source')
+        plist.write_bytes(b'<plist><dict><key>CFBundleIdentifier</key><string>')
+        with self.assertRaisesRegex(fl.Fail, 'cannot read the bundle id'):
+            self.bound_push(work, app, '/caller-only/source')
+        with self.assertRaises(SystemExit):
+            self.bound_push(work, 'Demo', '/caller-only/source')
+        self.assertFalse((self.d / 'appdata').exists())
+
+    def test_directory_push_replaces_saved_and_live_trees(self) -> None:
+        work = self.d / 'core-io/archive-tree'
+        work.mkdir(parents=True, mode=0o700)
+        with tarfile.open(work / 'source.tar', 'w') as archive:
+            info = tarfile.TarInfo('Tree/sub/data')
+            info.size = 7
+            archive.addfile(info, io.BytesIO(b'fixture'))
+            info = tarfile.TarInfo('Tree/empty')
+            info.type = tarfile.DIRTYPE
+            archive.addfile(info)
+        store = self.d / 'appdata/default/org.example.demo'
+        prefix = self.d / 'prefix'
+        homes = (store / 'home', prefix / 'Users/runner')
+        for home in homes:
+            old = home / 'Documents/Tree/old'
+            old.parent.mkdir(parents=True)
+            old.write_text('old')
+        session = {'prefix': str(prefix), 'state': 'ready', 'app_data': {'store': str(store)}}
+        with (
+            mock.patch.object(fl, 'read_session', return_value=session),
+            mock.patch.object(fl, 'supervisor_alive', return_value=True),
+        ):
+            result = self.bound_push(work, 'Demo', '/caller-only/Tree')
+        self.assertEqual(result['pushed'][0]['files'], 1)
+        self.assertEqual(result['pushed'][0]['bytes'], 7)
+        self.assertTrue(result['pushed'][0]['running'])
+        for home in homes:
+            tree = home / 'Documents/Tree'
+            self.assertFalse((tree / 'old').exists())
+            self.assertEqual((tree / 'sub/data').read_bytes(), b'fixture')
+            self.assertTrue((tree / 'empty').is_dir())
+            self.assertEqual(list(tree.parent.glob('.frostline-push-*')), [])
+
+    def test_tree_preflight_refuses_symlink_and_preserves_old_tree_on_copy_failure(self) -> None:
+        home = self.d / 'home'
+        home.mkdir()
+        old = home / 'output'
+        outside = self.d / 'outside'
+        outside.mkdir()
+        old.symlink_to(outside)
+        source = self.d / 'source-dir'
+        source.mkdir()
+        (source / 'fixture').write_text('new')
+        with (
+            mock.patch.object(fl, '_publish_new_push_file', side_effect=AssertionError('unsafe publication')),
+            self.assertRaisesRegex(ValueError, 'destination must be a directory'),
+        ):
+            fl._copy_pushed_tree(source, self.d, home, Path('output'))
+        self.assertTrue(old.is_symlink())
+        self.assertEqual(list(outside.iterdir()), [])
+        old.unlink()
+        old.mkdir()
+        (old / 'keep').write_text('original')
+        with (
+            mock.patch.object(fl, '_write_push_data', side_effect=OSError('fixture copy failure')),
+            self.assertRaisesRegex(OSError, 'fixture copy failure'),
+        ):
+            fl._copy_pushed_tree(source, self.d, home, Path('output'))
+        self.assertEqual((old / 'keep').read_text(), 'original')
+        self.assertEqual(list(home.glob('.frostline-push-*')), [])
+
+    def test_archive_rejects_unconfined_roots_links_and_bad_eof(self) -> None:
+        for index, (entry, kind, suffix) in enumerate((
+            ('wrong/file', tarfile.REGTYPE, b''),
+            ('tree', tarfile.REGTYPE, b''),
+            ('tree/../outside', tarfile.REGTYPE, b''),
+            ('tree/link', tarfile.SYMTYPE, b''),
+            ('tree/direct', tarfile.FIFOTYPE, b''),
+            ('tree/file', tarfile.REGTYPE, b'nonzero'),
+        )):
+            with self.subTest(entry=entry):
+                work = self.d / 'core-io' / f'archive-refused-{index}'
+                work.mkdir(parents=True, mode=0o700)
+                source = work / 'source.tar'
+                with tarfile.open(source, 'w') as archive:
+                    info = tarfile.TarInfo(entry)
+                    info.type = kind
+                    if kind == tarfile.SYMTYPE:
+                        info.linkname = '../outside'
+                    archive.addfile(info)
+                    if entry == 'wrong/file':
+                        root = tarfile.TarInfo('tree')
+                        root.type = tarfile.DIRTYPE
+                        archive.addfile(root)
+                with source.open('ab') as stream:
+                    stream.write(suffix)
+                with self.assertRaises(SystemExit):
+                    self.bound_push(work, 'Demo', '/caller-only/tree')
+                self.assertFalse((self.d / 'appdata').exists())
+
+    def test_tree_cleanup_refuses_to_fall_back_across_mounts(self) -> None:
+        home = self.d / 'home'
+        home.mkdir()
+        old = home / 'old'
+        old.mkdir()
+        (old / 'keep').write_text('untouched')
+        parent = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with (
+                mock.patch.object(fl.USERS, '_openat2', return_value=None) as kernel,
+                self.assertRaisesRegex(OSError, 'mount-confined open requires openat2'),
+            ):
+                fl._remove_push_tree(parent, 'old')
+            self.assertTrue(kernel.call_args.kwargs['no_xdev'])
+        finally:
+            os.close(parent)
+        self.assertEqual((old / 'keep').read_text(), 'untouched')
+
+    def test_multi_source_preflight_leaves_both_homes_unchanged(self) -> None:
+        work = self.d / 'core-io/archive-multisource'
+        work.mkdir(parents=True, mode=0o700)
+        with tarfile.open(work / 'source.tar', 'w') as archive:
+            for name in ('good', 'bad'):
+                archive.addfile(tarfile.TarInfo(name))
+        store = self.d / 'appdata/default/org.example.demo'
+        prefix = self.d / 'prefix'
+        saved = store / 'home/Documents/out'
+        running = prefix / 'Users/runner/Documents/out'
+        for target in (saved, running):
+            target.mkdir(parents=True)
+        session = {'prefix': str(prefix), 'state': 'ready', 'app_data': {'store': str(store)}}
+        for target in (saved, running):
+            with self.subTest(target=target.name):
+                (target / 'bad').mkdir()
+                with (
+                    mock.patch.object(fl, 'read_session', return_value=session),
+                    mock.patch.object(fl, 'supervisor_alive', return_value=True),
+                    self.assertRaises(fl.Fail),
+                ):
+                    self.bound_push(work, 'Demo', '-', dest='out/')
+                self.assertFalse((saved / 'good').exists())
+                self.assertFalse((running / 'good').exists())
+                (target / 'bad').rmdir()
+                # The private extraction directory belongs to a single call.
+                import shutil
+
+                shutil.rmtree(work / 'tree')
+
+    def test_population_refuses_links_depth_and_entry_overflow(self) -> None:
+        source = self.d / 'source'
+        dest = self.d / 'dest'
+        source.mkdir()
+        dest.mkdir()
+        outside = self.d / 'outside'
+        outside.mkdir()
+        (outside / 'sentinel').write_text('outside')
+        (source / 'link').symlink_to(outside)
+        fd = os.open(dest, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with self.assertRaisesRegex(ValueError, 'nonregular'):
+                fl._populate_push_tree(source, fd)
+            self.assertFalse((dest / 'link').exists())
+            (source / 'link').unlink()
+            (source / 'file').touch()
+            with mock.patch.object(fl.USERS, 'INPUT_TREE_CAP', 0), self.assertRaisesRegex(ValueError, 'entry limit'):
+                fl._populate_push_tree(source, fd)
+            with self.assertRaisesRegex(ValueError, 'depth limit'):
+                fl._copy_push_entries(fd, fd, 33, [100])
+        finally:
+            os.close(fd)
+
+    def test_reaps_abandoned_tree_and_owned_readonly_child(self) -> None:
+        home = self.d / 'home'
+        old = home / ('.frostline-push-' + 'a' * 32) / 'child'
+        old.mkdir(parents=True)
+        (old / 'file').touch()
+        old.chmod(0o500)
+        source = self.d / 'source'
+        source.mkdir()
+        fl._copy_pushed_tree(source, self.d, home, Path('new'), reap=True)
+        self.assertTrue((home / 'new').is_dir())
+        self.assertFalse(old.parent.exists())
+
+    def test_destination_errors_exclude_internal_paths(self) -> None:
+        import errno
+
+        for path in ('/private/core-io/archive/source.tar', '/private/appdata/default/home', '/private/prefix'):
+            msg = str(fl._push_destination_error(OSError(errno.EACCES, 'fixture', path)))
+            self.assertIn(os.strerror(errno.EACCES), msg)
+            self.assertNotIn(path, msg)
+
+    def test_cleanup_guards_and_symlink_unlink(self) -> None:
+        home = self.d / 'home'
+        target = home / 'tree'
+        target.mkdir(parents=True)
+        outside = self.d / 'outside'
+        outside.mkdir()
+        (target / 'link').symlink_to(outside)
+        fd = os.open(home, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            with self.assertRaisesRegex(ValueError, 'cleanup depth limit'):
+                fl._remove_push_tree(fd, 'tree', 129)
+            with mock.patch.object(fl.os.path, 'samestat', return_value=False), self.assertRaisesRegex(ValueError, 'changed during cleanup'):
+                fl._remove_push_tree(fd, 'tree')
+            self.assertTrue(target.is_dir())
+            (target / 'link').symlink_to(outside)
+            fl._remove_push_tree(fd, 'tree')
+        finally:
+            os.close(fd)
+        self.assertFalse(target.exists())
+        self.assertTrue(outside.is_dir())
+
+    def test_staging_inode_must_match_before_publish(self) -> None:
+        source = self.d / 'source'
+        source.mkdir()
+        home = self.d / 'home'
+        home.mkdir()
+        with mock.patch.object(fl.os.path, 'samestat', return_value=False), self.assertRaisesRegex(ValueError, 'staged push directory changed'):
+            fl._copy_pushed_tree(source, self.d, home, Path('target'))
+        self.assertFalse((home / 'target').exists())
+
+    def test_binding_rejects_ambiguous_source_and_invalid_app_labels(self) -> None:
+        work = self.d / 'core-io/archive-binding'
+        work.mkdir(parents=True, mode=0o700)
+        (work / 'source.bin').write_bytes(b'payload')
+        plist = work / 'app/Info.plist'
+        plist.parent.mkdir()
+        plist.write_bytes(b'placeholder')
+        with mock.patch.object(fl, 'cmd_push_file', return_value={}):
+            for app in ('/caller/Foo', '/caller//Foo.app', '/caller/../Foo.app'):
+                with self.subTest(app=app), self.assertRaises(SystemExit):
+                    self.bound_push(work, app, '/caller/source')
+            plist.unlink()
+            plist.parent.rmdir()
+            for app in ('owner/.hidden', 'owner/', 'owner/sub/Demo'):
+                with self.subTest(app=app), self.assertRaises(SystemExit):
+                    self.bound_push(work, app, '/caller/source')
+            with self.assertRaises(SystemExit):
+                self.bound_push(work, 'Demo', '-')
+            with tarfile.open(work / 'source.tar', 'w') as archive:
+                archive.addfile(tarfile.TarInfo('good'))
+            with self.assertRaises(SystemExit):
+                self.bound_push(work, 'Demo', '-')
+
+    def test_binding_refuses_unowned_or_empty_plist(self) -> None:
+        work = self.d / 'core-io/archive-owner'
+        work.mkdir(parents=True, mode=0o700)
+        (work / 'source.bin').write_bytes(b'payload')
+        plist = work / 'app/Info.plist'
+        plist.parent.mkdir()
+        plist.touch()
+        with mock.patch.object(fl, 'cmd_push_file', return_value={}):
+            with self.assertRaises(SystemExit):
+                self.bound_push(work, '/caller/Foo.app', '/caller/source')
+            plist.write_bytes(b'fixture')
+            original = Path.lstat
+            for foreign in (plist, plist.parent):
+                def inspect(path: Path, foreign: Path = foreign) -> os.stat_result:
+                    result = list(original(path))
+                    if path == foreign:
+                        result[4] = os.getuid() + 1
+                    return os.stat_result(result)
+
+                with self.subTest(path=foreign.name), mock.patch.object(Path, 'lstat', inspect), self.assertRaises(SystemExit):
+                    self.bound_push(work, '/caller/Foo.app', '/caller/source')
+
+    def test_push_archive_64_mib_limit_precedes_extraction(self) -> None:
+        archive_path = self.d / 'source.tar'
+        with tarfile.open(archive_path, 'w') as archive:
+            archive.addfile(tarfile.TarInfo('file'))
+        with archive_path.open('r+b') as stream:
+            stream.truncate((64 << 20) + 1)
+        extracted = self.d / 'extract'
+        extracted.mkdir()
+        with self.assertRaisesRegex(ValueError, 'invalid input archive descriptor'):
+            fl.USERS.extract_push_archive(archive_path, extracted, owner=os.getuid(), root_name=None)
+        self.assertEqual(list(extracted.iterdir()), [])
+
+    def test_stdin_archive_uses_named_roots_and_existing_dest_rule(self) -> None:
+        for dest in ('combined', 'combined/'):
+            work = self.d / 'core-io' / f'archive-stdin-{len(dest)}'
+            work.mkdir(parents=True, mode=0o700)
+            with tarfile.open(work / 'source.tar', 'w') as archive:
+                for filename in ('two', 'one'):
+                    info = tarfile.TarInfo(filename)
+                    info.size = len(filename)
+                    archive.addfile(info, io.BytesIO(filename.encode()))
+            if dest == 'combined':
+                with self.assertRaisesRegex(fl.Fail, 'several sources'):
+                    self.bound_push(work, 'Demo', '-', dest=dest)
+                continue
+            result = self.bound_push(work, 'Demo', '-', dest=dest)
+            self.assertEqual([row['name'] for row in result['pushed']], ['two', 'one'])
 
     def test_bound_push_uses_registry_only(self) -> None:
         src = self.d / 'source.bin'
@@ -271,7 +621,7 @@ class PushFile(unittest.TestCase):
         home = self.d / 'appdata/default/org.example.demo/home'
         home.parent.mkdir(parents=True)
         home.touch()
-        with self.assertRaisesRegex(fl.Fail, 'saved app home must be a directory'):
+        with self.assertRaisesRegex(fl.Fail, 'Not a directory'):
             fl.cmd_push_file(self.ns(source=str(source), _core_push_name='file'))
 
     def test_tar_on_stdin_skips_links(self):

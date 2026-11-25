@@ -395,7 +395,7 @@ def stage_roots(user):
 # (the review's race_poc.py: 10.6% of attempts). So every member path is opened once, from a verified stage-root fd, with
 # openat2(RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS) (or, on a kernel without openat2, one O_NOFOLLOW openat
 # per component), and the fd is what gets used: read, written, or handed to Landlock.
-RESOLVE_NO_MAGICLINKS, RESOLVE_NO_SYMLINKS, RESOLVE_BENEATH = 0x02, 0x04, 0x08
+RESOLVE_NO_XDEV, RESOLVE_NO_MAGICLINKS, RESOLVE_NO_SYMLINKS, RESOLVE_BENEATH = 0x01, 0x02, 0x04, 0x08
 _OPENAT2 = []
 
 
@@ -403,7 +403,7 @@ class StageError(PermissionError):
     """a member path that is not inside the caller's own stage (or goes through a link)"""
 
 
-def _openat2(dirfd, rel, flags, mode=0, *, follow_links=False):
+def _openat2(dirfd, rel, flags, mode=0, *, follow_links=False, no_xdev=False):
     """openat2(2) with every link refused and no escape from DIRFD; None when the kernel has no openat2"""
     if _OPENAT2 == [False]:
         return None
@@ -420,6 +420,7 @@ def _openat2(dirfd, rel, flags, mode=0, *, follow_links=False):
     libc = _OPENAT2[0]
     how = ctypes.create_string_buffer(struct.pack('=QQQ', flags | os.O_CLOEXEC, mode if flags & os.O_CREAT else 0,
                                                   RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS |
+                                                  (RESOLVE_NO_XDEV if no_xdev else 0) |
                                                   (0 if follow_links else RESOLVE_NO_SYMLINKS)))
     fd = libc.syscall(ctypes.c_long(437), ctypes.c_int(dirfd), ctypes.c_char_p(os.fsencode(rel)), how, ctypes.c_size_t(24))
     if fd < 0:
@@ -431,17 +432,18 @@ def _openat2(dirfd, rel, flags, mode=0, *, follow_links=False):
     return fd
 
 
-def open_beneath(dirfd, rel, flags, mode=0o600, *, follow_links=False):
+def open_beneath(dirfd, rel, flags, mode=0o600, *, follow_links=False, no_xdev=False):
     """Open inside DIRFD. Only follow links when the kernel can enforce containment."""
     parts = [x for x in str(rel).split('/') if x not in ('', '.')]
     if any(x == '..' for x in parts):
         raise OSError(18, 'a path with .. is refused', rel)
     if not parts:
         return os.open('.', (flags & ~os.O_CREAT) | os.O_CLOEXEC, dir_fd=dirfd)
-    fd = (_openat2(dirfd, '/'.join(parts), flags, mode, follow_links=True)
-          if follow_links else _openat2(dirfd, '/'.join(parts), flags, mode))
+    fd = _openat2(dirfd, '/'.join(parts), flags, mode, follow_links=follow_links, no_xdev=no_xdev)
     if fd is not None:
         return fd
+    if no_xdev:
+        raise OSError(errno.ENOSYS, 'mount-confined open requires openat2', rel)
     cur = dirfd   # no openat2: one O_NOFOLLOW openat per component
     try:
         for x in parts[:-1]:
@@ -606,7 +608,7 @@ def _may_read_walk(lex, p, pinned, can, refuse, user):
     return unchanged()
 
 
-def _extract_input_archive(fd: int, work: Path, size: int, *, root_name: str | None, allow_links: bool = False, reserve: Callable[[int], None] | None = None) -> None:
+def _extract_input_archive(fd: int, work: Path, size: int, *, root_name: str | None, allow_links: bool = False, reserve: Callable[[int], None] | None = None) -> list[str]:
     """Extract a pinned, size-bounded tar into an empty private directory."""
     import tarfile
 
@@ -645,6 +647,7 @@ def _extract_input_archive(fd: int, work: Path, size: int, *, root_name: str | N
     from frostline_app_blobs import BundlePaths
 
     count = total = written = 0
+    regular_roots: list[str] = []
     paths = BundlePaths(INPUT_TREE_CAP, 32)
     links: dict[tuple[str, ...], str] = {}
     with os.fdopen(fd, 'rb', closefd=False) as stream, tarfile.open(
@@ -677,6 +680,8 @@ def _extract_input_archive(fd: int, work: Path, size: int, *, root_name: str | N
             elif entry.isdir():
                 dst.mkdir(exist_ok=True)
             else:
+                if len(parts) == 1:
+                    regular_roots.append(parts[0])
                 if reserve is not None:
                     reserve(entry.size)
                 out = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -705,20 +710,32 @@ def _extract_input_archive(fd: int, work: Path, size: int, *, root_name: str | N
     paths.finish()
     for path, target in links.items():
         work.joinpath(*path).symlink_to(target)
+    return regular_roots
 
 
 def extract_app_archive(source: Path, work: Path, *, owner: int | None = None,
                         reserve: Callable[[int], None] | None = None) -> None:
     """Validate and expand uncompressed app tar framing into private staging."""
+    _extract_quarantined_archive(source, work, owner=owner, limit=4 << 30, allow_links=True, reserve=reserve)
+
+
+def extract_push_archive(source: Path, work: Path, *, owner: int, root_name: str | None) -> list[str]:
+    """Extract a caller's push tar without links, devices or sparse entries."""
+    return _extract_quarantined_archive(source, work, owner=owner, limit=64 << 20, root_name=root_name)
+
+
+def _extract_quarantined_archive(source: Path, work: Path, *, owner: int | None, limit: int,
+                                 root_name: str | None = None, allow_links: bool = False,
+                                 reserve: Callable[[int], None] | None = None) -> list[str]:
     import stat
 
     fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     try:
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 4 << 30
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= limit
                 or (owner is not None and info.st_uid != owner)):
-            raise ValueError('invalid app archive descriptor')
-        _extract_input_archive(fd, work, info.st_size, root_name=None, allow_links=True, reserve=reserve)
+            raise ValueError('invalid input archive descriptor')
+        return _extract_input_archive(fd, work, info.st_size, root_name=root_name, allow_links=allow_links, reserve=reserve)
     finally:
         os.close(fd)
 

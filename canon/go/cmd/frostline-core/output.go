@@ -19,12 +19,13 @@ const (
 	maxGestureBytes    = 16 << 20
 	maxFlowPlanBytes   = 4 << 20
 	maxPushBytes       = 64 << 20
+	maxPushAppBytes    = 1 << 20
 	maxArchiveBytes    = 4 << 30
 )
 
 var errScreenshotArtifact = errors.New("invalid private screenshot output")
 
-func (b *legacyBridge) privateIO(ctx context.Context, c *service.Call, archiveLimit int64) (string, error) {
+func (b *legacyBridge) privateIO(ctx context.Context, c *service.Call, archiveLimit, appLimit int64) (string, error) {
 	var pattern string
 	switch c.Verb {
 	case "screenshot":
@@ -64,7 +65,17 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Call, archiveLi
 	case "flow":
 		stageErr = stageInput(ctx, filepath.Join(work, "plan.yaml"), c.InputFile, wire.FDInFile, archiveLimit)
 	case "push-file":
-		stageErr = stageInput(ctx, filepath.Join(work, "source.bin"), c.InputFile, wire.FDInFile, archiveLimit)
+		if c.InputKind == wire.FDInDir {
+			stageErr = stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit)
+		} else {
+			stageErr = stageInput(ctx, filepath.Join(work, "source.bin"), c.InputFile, wire.FDInFile, archiveLimit)
+		}
+		if stageErr == nil && c.InputApp != nil {
+			app := filepath.Join(work, "app")
+			if stageErr = os.Mkdir(app, 0o700); stageErr == nil {
+				stageErr = stageInput(ctx, filepath.Join(app, "Info.plist"), c.InputApp, wire.FDInFile, appLimit)
+			}
+		}
 	}
 	if stageErr != nil {
 		return work, stageErr
@@ -197,6 +208,10 @@ func sendScreenshot(c *service.Call, dir string) error {
 }
 
 func artifactFailure(c *service.Call, started bool, err error) service.Outcome {
+	var pathErr *os.PathError
+	if c.Verb == "push-file" && errors.As(err, &pathErr) {
+		err = errors.New("push-file could not access private storage")
+	}
 	_, _ = fmt.Fprintf(c.Stderr, "frostline: caller I/O failed: %v\n", err)
 	return service.Outcome{Code: 125, Started: started}
 }

@@ -227,11 +227,11 @@ func pushFileDecoder(decode ArgsDecoder) ArgsDecoder {
 			return nil, err
 		}
 		source, app := FileArgument(args, "source"), FileArgument(args, "app")
-		if !filepath.IsAbs(source) || filepath.Clean(source) != source || source == "/" || strings.ContainsRune(source, 0) {
+		if source != "-" && (!filepath.IsAbs(source) || filepath.Clean(source) != source || source == "/" || strings.ContainsRune(source, 0)) {
 			return nil, fmt.Errorf("%w: push-file requires an absolute file path", ErrArgs)
 		}
-		if app == "" || strings.ContainsAny(app, "/\\\x00") || strings.HasPrefix(app, ".") || strings.HasPrefix(app, "~") {
-			return nil, fmt.Errorf("%w: push-file requires an installed app name", ErrArgs)
+		if !validPushApp(app) {
+			return nil, fmt.Errorf("%w: push-file requires an installed app name or absolute .app path", ErrArgs)
 		}
 		dest, place := FileArgument(args, "dest"), FileArgument(args, "to")
 		if dest == "" {
@@ -247,6 +247,25 @@ func pushFileDecoder(decode ArgsDecoder) ArgsDecoder {
 		}
 		return args, nil
 	}
+}
+
+func validPushApp(app string) bool {
+	if strings.ContainsAny(app, "\\\x00") {
+		return false
+	}
+	if filepath.IsAbs(app) {
+		return filepath.Clean(app) == app && filepath.Ext(app) == ".app" && filepath.Base(app) != ".app"
+	}
+	parts := strings.Split(app, "/")
+	if len(parts) > 2 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasPrefix(part, "~") {
+			return false
+		}
+	}
+	return true
 }
 
 // SchemaDecoder is one verb's decoder through the generated schema (nil for a verb the schema does not know): a ported

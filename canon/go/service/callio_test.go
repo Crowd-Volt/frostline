@@ -31,6 +31,8 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 	defer func() { _ = pipe.Close() }()
 	defer func() { _ = writer.Close() }()
 	slot := wire.FDSpec{Name: "path", Kind: wire.FDInFile}
+	pushSource := wire.FDSpec{Name: "source", Kind: wire.FDInFile}
+	pushApp := wire.FDSpec{Name: "app", Kind: wire.FDInFile}
 	for _, tc := range []struct {
 		verb    string
 		impl    Impl
@@ -57,10 +59,19 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"flow", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "file", Kind: wire.FDInFile}}, false},
 		{"flow", ImplLegacy, nil, nil, false},
 		{"push-file", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, true},
-		{"push-file", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
+		{"push-file", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, true},
 		{"push-file", ImplLegacy, []*os.File{writable}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, false},
 		{"push-file", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}, false},
 		{"push-file", ImplLegacy, nil, nil, false},
+		{"push-file", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushSource, pushApp}, true},
+		{"push-file", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushSource, slot}, false},
+		{"push-file", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushSource, {Name: "app", Kind: wire.FDInDir}}, false},
+		{"push-file", ImplLegacy, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDEnvFile}}, false},
+		{"push-file", ImplLegacy, []*os.File{pipe}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
+		{"push-file", ImplLegacy, []*os.File{input, writable}, []wire.FDSpec{pushSource, pushApp}, false},
+		{"push-file", ImplLegacy, []*os.File{input, pipe}, []wire.FDSpec{pushSource, pushApp}, false},
+		{"push-file", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushApp, pushSource}, false},
+		{"push-file", ImplLegacy, []*os.File{input, input, input}, []wire.FDSpec{pushSource, pushApp, pushApp}, false},
 		{"devices", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, false},
 	} {
 		err := checkLegacyInput(&Verb{Name: tc.verb, Impl: tc.impl}, tc.specs, tc.files)
@@ -233,20 +244,32 @@ func TestDeferredRecordDecoderAdmitsOnlyAuditedModes(t *testing.T) {
 	}
 }
 
-func TestResidentPushFileRequiresBoundFileAndRegisteredAppName(t *testing.T) {
+func TestResidentPushFileRequiresCanonicalSourceAndApp(t *testing.T) {
 	decode := SchemaDecoders(catalog(t))["push-file"]
 	if decode == nil {
 		t.Fatal("file upload is not registered")
 	}
-	if _, err := decode([]byte(`{"app":"Demo Café","source":"/caller/é.bin","to":"files","dest":"Folder/" }`)); err != nil {
-		t.Fatal(err)
+	for _, raw := range []string{
+		`{"app":"Demo Café","source":"/caller/é.bin","to":"files","dest":"Folder/" }`,
+		`{"app":"/foreign/Demo.app","source":"/caller/file"}`,
+		`{"app":"alice/Demo","source":"/caller/file"}`,
+		`{"app":"Demo","source":"-"}`,
+	} {
+		if _, err := decode([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, raw := range []string{
-		`{"app":"Demo","source":"-"}`,
 		`{"app":"Demo","source":"file"}`,
 		`{"app":"Demo","source":"/caller/../file"}`,
-		`{"app":"/foreign/Demo.app","source":"/caller/file"}`,
+		`{"app":"/foreign/Demo","source":"/caller/file"}`,
+		`{"app":"/foreign/../Demo.app","source":"/caller/file"}`,
 		`{"app":"~/Demo.app","source":"/caller/file"}`,
+		`{"app":"De\u0000mo","source":"/caller/file"}`,
+		`{"app":"/caller/.app","source":"/caller/file"}`,
+		`{"app":"owner/nested/Demo","source":"/caller/file"}`,
+		`{"app":"owner/..","source":"/caller/file"}`,
+		`{"app":"owner/","source":"/caller/file"}`,
 		`{"app":"Demo","source":"/"}`,
 		`{"app":".Demo","source":"/caller/file"}`,
 		`{"app":"","source":"/caller/file"}`,

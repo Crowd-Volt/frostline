@@ -115,9 +115,13 @@ func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]
 	must(t, err)
 	runner := &legacy.Runner{Wrapper: cli, Home: dir, State: state, SvcName: name, SvcHome: dir, RuntimeDir: "/run/user/0"}
 	reads := &countingPolicy{p: local.StaticPolicy(pol)}
+	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: runner}
+	bridge.archives.probe = func(string) (archiveUsage, uint64, error) {
+		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
+	}
 	srv := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
 		Decoders: decoders(native), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd},
-		Legacy: &legacyBridge{procRoot: hostProcFixture(t), r: runner}, EnvKeep: keep, DrainCap: drain, Handlers: native})
+		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Handlers: native})
 	sock := shortSocket(t)
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	must(t, err)
@@ -471,5 +475,66 @@ func TestPushRefusesUnauthorizedDevicesAndInvalidDestinationBeforeAccept(t *test
 				t.Fatalf("unauthorized call crossed admission: %+v", r)
 			}
 		})
+	}
+}
+
+func TestPushRejectsMismatchedDescriptorBindingsBeforeAccept(t *testing.T) {
+	b := newBox(t, true, time.Second)
+	path := filepath.Join(t.TempDir(), "source")
+	must(t, os.WriteFile(path, []byte("fixture"), 0o600))
+	input, err := os.Open(path) //nolint:gosec // test fixture
+	must(t, err)
+	defer func() { _ = input.Close() }()
+	source := wire.FDSpec{Name: "source", Kind: wire.FDInFile}
+	app := wire.FDSpec{Name: "app", Kind: wire.FDInFile}
+	for _, tc := range []struct {
+		name, arguments string
+		specs           []wire.FDSpec
+	}{
+		{"local app requires metadata", `{"app":"/caller/Foo.app","source":"/caller/source"}`, []wire.FDSpec{source}},
+		{"registered app rejects metadata", `{"app":"Foo","source":"/caller/source"}`, []wire.FDSpec{source, app}},
+		{"stdin requires a tar", `{"app":"Foo","source":"-"}`, []wire.FDSpec{source}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := call("push-file", "", tc.arguments, nil)
+			c.FDs = tc.specs
+			files := []*os.File{input, input}[:len(tc.specs)]
+			w := dial(t, b.sock)
+			must(t, w.Send(c, files...))
+			r := collect(t, w)
+			if r.accepted || r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeUsage {
+				t.Fatalf("invalid descriptor binding crossed admission: %+v", r)
+			}
+		})
+	}
+}
+
+func TestPushStagesBothCallerDescriptorsThroughTheSocket(t *testing.T) {
+	b := newBox(t, false, time.Second)
+	script := filepath.Join(filepath.Dir(b.state), "frostline")
+	body := `#!/bin/sh
+set -eu
+test ! -e "$FROSTLINE_CORE_IO_DIR/source.bin"
+test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
+test "$(cat "$FROSTLINE_CORE_IO_DIR/app/Info.plist")" = plist
+echo staged
+`
+	must(t, os.WriteFile(script, []byte(body), 0o600))
+	open := func(name, text string) *os.File {
+		path := filepath.Join(t.TempDir(), name)
+		must(t, os.WriteFile(path, []byte(text), 0o600))
+		file, err := os.Open(path) //nolint:gosec // test fixture
+		must(t, err)
+		t.Cleanup(func() { _ = file.Close() })
+		return file
+	}
+	input, plist := open("archive", "archive"), open("plist", "plist")
+	c := call("push-file", "", `{"app":"/caller/Foo.app","source":"-","dest":"Folder/"}`, nil)
+	c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}, {Name: "app", Kind: wire.FDInFile}}
+	w := dial(t, b.sock)
+	must(t, w.Send(c, input, plist))
+	r := collect(t, w)
+	if !r.accepted || r.exit == nil || r.exit.Code != 0 || r.out != "staged\n" {
+		t.Fatalf("two-slot upload did not stage both descriptors: %+v", r)
 	}
 }

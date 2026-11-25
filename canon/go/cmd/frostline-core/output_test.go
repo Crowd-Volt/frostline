@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -247,5 +248,15 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 		}
 		must(t, b.archives.reserve(t.Context(), state, "alice", 1000, 7))
 		b.archives.release(1000)
+	}
+}
+
+func TestPushStorageFailuresConcealPrivatePaths(t *testing.T) {
+	var output bytes.Buffer
+	c := &service.Call{Verb: "push-file", Stderr: &output}
+	path := "/private/core-io/archive-abc/app/Info.plist"
+	artifactFailure(c, false, &os.PathError{Op: "open", Path: path, Err: os.ErrPermission})
+	if strings.Contains(output.String(), path) || !strings.Contains(output.String(), "private storage") {
+		t.Fatalf("unsafe failure message: %q", output.String())
 	}
 }
