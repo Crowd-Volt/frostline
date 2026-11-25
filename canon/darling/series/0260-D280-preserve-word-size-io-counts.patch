@@ -1,0 +1,324 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Tue, 24 Nov 2026 22:30:56 +0000
+Subject: [PATCH] fix(darling): preserve word-size BSD I/O counts (D280)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Match XNU’s scalar I/O and readlinkat limits before the Linux call. Keep directory-entry batching bounded after accepting the full capacity.
+
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+---
+ .../xnu_syscall/bsd/impl/dirent/getdirentries.h  |  4 +++-
+ .../include/xnu_syscall/bsd/impl/unistd/pread.h  |  6 ++++--
+ .../include/xnu_syscall/bsd/impl/unistd/pwrite.h |  6 ++++--
+ .../include/xnu_syscall/bsd/impl/unistd/read.h   |  6 ++++--
+ .../xnu_syscall/bsd/impl/unistd/readlinkat.h     |  4 +++-
+ .../include/xnu_syscall/bsd/impl/unistd/write.h  |  6 ++++--
+ .../emulation/src/other/mach/lkm.c               |  1 -
+ .../xnu_syscall/bsd/impl/dirent/getdirentries.c  |  7 ++++---
+ .../src/xnu_syscall/bsd/impl/unistd/pread.c      | 10 +++++++---
+ .../src/xnu_syscall/bsd/impl/unistd/pwrite.c     | 10 +++++++---
+ .../src/xnu_syscall/bsd/impl/unistd/read.c       | 12 ++++++++----
+ .../src/xnu_syscall/bsd/impl/unistd/readlinkat.c |  9 +++++++--
+ .../src/xnu_syscall/bsd/impl/unistd/write.c      | 16 ++++++++++------
+ 13 files changed, 65 insertions(+), 32 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/dirent/getdirentries.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/dirent/getdirentries.h
+index e8e17ca..b3b9e64 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/dirent/getdirentries.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/dirent/getdirentries.h
+@@ -1,7 +1,9 @@
+ #ifndef LINUX_GETDIRENTRIES_H
+ #define LINUX_GETDIRENTRIES_H
+ 
++#include <stddef.h>
++
+ long sys_getdirentries(int fd, char* buf, unsigned int len, long* basep);
+-long sys_getdirentries64(int fd, char* buf, unsigned int len, long* basep);
++long sys_getdirentries64(int fd, char* buf, size_t len, long* basep);
+ 
+ #endif // LINUX_GETDIRENTRIES_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pread.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pread.h
+index 196308e..f9aac08 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pread.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pread.h
+@@ -1,8 +1,10 @@
+ #ifndef LINUX_PREAD_H
+ #define LINUX_PREAD_H
+ 
+-long sys_pread(int fd, void* mem, int len, long long ofs);
+-long sys_pread_nocancel(int fd, void* mem, int len, long long ofs);
++#include <stddef.h>
++
++long sys_pread(int fd, void* mem, size_t len, long long ofs);
++long sys_pread_nocancel(int fd, void* mem, size_t len, long long ofs);
+ 
+ struct iovec;   /* lab 3 v83 (D189) */
+ long sys_preadv(int fd, const struct iovec* iov, int iovcnt, long long ofs);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pwrite.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pwrite.h
+index bd3727b..de37633 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pwrite.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/pwrite.h
+@@ -1,8 +1,10 @@
+ #ifndef LINUX_PWRITE_H
+ #define LINUX_PWRITE_H
+ 
+-long sys_pwrite(int fd, const void* mem, int len, long long ofs);
+-long sys_pwrite_nocancel(int fd, const void* mem, int len, long long ofs);
++#include <stddef.h>
++
++long sys_pwrite(int fd, const void* mem, size_t len, long long ofs);
++long sys_pwrite_nocancel(int fd, const void* mem, size_t len, long long ofs);
+ 
+ struct iovec;   /* lab 3 v83 (D189) */
+ long sys_pwritev(int fd, const struct iovec* iov, int iovcnt, long long ofs);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/read.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/read.h
+index 7db0631..b5cb87a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/read.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/read.h
+@@ -1,7 +1,9 @@
+ #ifndef LINUX_READ_H
+ #define LINUX_READ_H
+ 
+-long sys_read(int fd, void* mem, int len);
+-long sys_read_nocancel(int fd, void* mem, int len);
++#include <stddef.h>
++
++long sys_read(int fd, void* mem, size_t len);
++long sys_read_nocancel(int fd, void* mem, size_t len);
+ 
+ #endif // LINUX_READ_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/readlinkat.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/readlinkat.h
+index 813e3e1..3b830e5 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/readlinkat.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/readlinkat.h
+@@ -1,6 +1,8 @@
+ #ifndef LINUX_READLINKAT_H
+ #define LINUX_READLINKAT_H
+ 
+-long sys_readlinkat(int fd, const char* path, char* buf, int count);
++#include <stddef.h>
++
++long sys_readlinkat(int fd, const char* path, char* buf, size_t count);
+ 
+ #endif // LINUX_READLINKAT_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/write.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/write.h
+index 45ab92a..00d9990 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/write.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/unistd/write.h
+@@ -1,7 +1,9 @@
+ #ifndef LINUX_WRITE_H
+ #define LINUX_WRITE_H
+ 
+-long sys_write(int fd, const void* mem, int len);
+-long sys_write_nocancel(int fd, const void* mem, int len);
++#include <stddef.h>
++
++long sys_write(int fd, const void* mem, size_t len);
++long sys_write_nocancel(int fd, const void* mem, size_t len);
+ 
+ #endif // LINUX_WRITE_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+index c016eb2..5d1da9f 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+@@ -19,7 +19,6 @@
+ 
+ extern int sys_open(const char*, int, int);
+ extern int close_internal(int);
+-extern int sys_write(int, const void*, int);
+ extern int sys_kill(int, int);
+ extern int sys_getrlimit(int, struct rlimit*);
+ extern int sys_dup2(int, int);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c
+index 0a7e492..9f45e00 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c
+@@ -83,11 +83,12 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
+ 
+ struct dirent64 __DARWIN_STRUCT_DIRENTRY;
+ 
+-long sys_getdirentries64(int fd, char* ibuf, unsigned int len, long* basep)
++long sys_getdirentries64(int fd, char* ibuf, size_t len, long* basep)
+ {
+-	int ret, bpos = 0, opos = 0;
++	int ret, bpos = 0;
++	size_t opos = 0;
+ 
+-	unsigned int max_entry_count = len / BSD_DIRENT64_MIN_SIZE;
++	size_t max_entry_count = len / BSD_DIRENT64_MIN_SIZE;
+ 
+ 	// don't want to blow up the stack
+ 	if (max_entry_count > 20)
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pread.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pread.c
+index 832fffd..8437b6d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pread.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pread.c
+@@ -1,3 +1,4 @@
++#include <limits.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pread.h>
+ 
+ #include <darling/emulation/common/base.h>
+@@ -5,15 +6,18 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+ 
+-long sys_pread(int fd, void* mem, int len, long long ofs)
++long sys_pread(int fd, void* mem, size_t len, long long ofs)
+ {
+ 	CANCELATION_POINT();
+ 	return sys_pread_nocancel(fd, mem, len, ofs);
+ }
+ 
+-long sys_pread_nocancel(int fd, void* mem, int len, long long ofs)
++long sys_pread_nocancel(int fd, void* mem, size_t len, long long ofs)
+ {
+-	int ret;
++	if (len > INT_MAX)
++		return -EINVAL;
++
++	long ret;
+ 
+ 	ret = LINUX_SYSCALL(__NR_pread64, fd, mem, len, LL_ARG(ofs));
+ 	if (ret < 0)
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pwrite.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pwrite.c
+index bf15eb1..fb21f0a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pwrite.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/pwrite.c
+@@ -1,3 +1,4 @@
++#include <limits.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/pwrite.h>
+ 
+ #include <darling/emulation/common/base.h>
+@@ -5,15 +6,18 @@
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/bsdthread/cancelable.h>
+ 
+-long sys_pwrite(int fd, const void* mem, int len, long long ofs)
++long sys_pwrite(int fd, const void* mem, size_t len, long long ofs)
+ {
+ 	CANCELATION_POINT();
+ 	return sys_pwrite_nocancel(fd, mem, len, ofs);
+ }
+ 
+-long sys_pwrite_nocancel(int fd, const void* mem, int len, long long ofs)
++long sys_pwrite_nocancel(int fd, const void* mem, size_t len, long long ofs)
+ {
+-	int ret;
++	if (len > INT_MAX)
++		return -EINVAL;
++
++	long ret;
+ 
+ 	ret = LINUX_SYSCALL(__NR_pwrite64, fd, mem, len, LL_ARG(ofs));
+ 	if (ret < 0)
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c
+index b7732d0..0278e76 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/read.c
+@@ -1,3 +1,4 @@
++#include <limits.h>
+ #include <sys/errno.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/read.h>
+@@ -11,20 +12,23 @@
+ 
+ #define LINUX_TCGETA 0x5405
+ 
+-long sys_read(int fd, void* mem, int len)
++long sys_read(int fd, void* mem, size_t len)
+ {
+ 	CANCELATION_POINT();
+ 	return sys_read_nocancel(fd, mem, len);
+ }
+ 
+-long sys_read_nocancel(int fd, void* mem, int len)
++long sys_read_nocancel(int fd, void* mem, size_t len)
+ {
+-	int ret;
++	if (len > INT_MAX)
++		return -EINVAL;
++
++	long ret;
+ 	int route = darling_route_socket_check(fd);
+ 	if (route < 0)
+ 		return route;
+ 	if (route)
+-		return len < 0 ? -EINVAL : darling_route_socket_read(fd, mem, (unsigned long)len);
++		return darling_route_socket_read(fd, mem, len);
+ 
+ 	ret = LINUX_SYSCALL3(__NR_read, fd, mem, len);
+ 	if (ret < 0)
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/readlinkat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/readlinkat.c
+index 05aef10..15cf33e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/readlinkat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/readlinkat.c
+@@ -1,3 +1,5 @@
++#include <limits.h>
++#include <sys/errno.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/readlinkat.h>
+ 
+ #include <darling/emulation/other/mach/lkm.h>
+@@ -11,9 +13,12 @@
+ extern __SIZE_TYPE__ strlen(const char* str);
+ extern char* strcpy(char* dst, const char* src);
+ 
+-long sys_readlinkat(int fd, const char* path, char* buf, int count)
++long sys_readlinkat(int fd, const char* path, char* buf, size_t count)
+ {
+-	int ret;
++	if (count > INT_MAX)
++		return -EINVAL;
++
++	long ret;
+ 	struct vchroot_expand_args vc;
+ 
+ 	vc.flags = 0;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
+index 10ea6e9..ac81bab 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/write.c
+@@ -1,3 +1,4 @@
++#include <limits.h>
+ #include <sys/errno.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/write.h>
+@@ -20,7 +21,7 @@ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_forget(int fd
+ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_adopt(int fd) { (void)fd; }
+ __attribute__((weak, visibility("hidden"))) void darling_nosigpipe_inherit(int listener, int fd) { (void)listener; (void)fd; }
+ 
+-long sys_write(int fd, const void* mem, int len)
++long sys_write(int fd, const void* mem, size_t len)
+ {
+ 	CANCELATION_POINT();
+ 	return sys_write_nocancel(fd, mem, len);
+@@ -33,19 +34,22 @@ long __write_for_xtrace(int fd, const void* mem, int len)
+ }
+ 
+ 
+-long sys_write_nocancel(int fd, const void* mem, int len)
++long sys_write_nocancel(int fd, const void* mem, size_t len)
+ {
+-	int ret;
++	if (len > INT_MAX)
++		return -EINVAL;
++
++	long ret;
+ 	int route = darling_route_socket_check(fd);
+ 	if (route < 0)
+ 		return route;
+ 	if (route)
+-		return len < 0 ? -EINVAL : darling_route_socket_write(fd, mem, (unsigned long)len);
++		return darling_route_socket_write(fd, mem, len);
+ 
+-	if (len >= 0 && darling_nosigpipe_get(fd))
++	if (darling_nosigpipe_get(fd))
+ 	{
+ 		/* SO_NOSIGPIPE socket: write(2) == send(2) with no flags; add MSG_NOSIGNAL. */
+-		ret = LINUX_SYSCALL(__NR_sendto, fd, mem, (unsigned long) len, LINUX_MSG_NOSIGNAL, 0, 0);
++		ret = LINUX_SYSCALL(__NR_sendto, fd, mem, len, LINUX_MSG_NOSIGNAL, 0, 0);
+ 		if (ret != -LINUX_ENOTSOCK)
+ 			return ret < 0 ? errno_linux_to_bsd(ret) : ret;
+ 		darling_nosigpipe_forget(fd); /* stale link on a reused descriptor */

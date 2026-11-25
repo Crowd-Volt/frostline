@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Tue, 24 Nov 2026 22:14:42 +0000
+Subject: [PATCH] fix(proc): reject truncated executable paths (D279)
+
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+---
+ .../emulation/src/xnu_syscall/bsd/impl/misc/csops.c             | 2 +-
+ .../emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c         | 2 ++
+ 2 files changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+index aac8294..7d54165 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/csops.c
+@@ -73,7 +73,7 @@ static long cs_executable_path(int pid, char *path, int32_t capacity) {
+ static long cs_open_slot(int pid, uint32_t slot, uint32_t magic, int *fd_out, long long *blob_off, uint32_t *blob_len) {
+ 	char path[1024];
+ 	if (pid <= 0) pid = (int)sys_getpid();
+-	if (cs_executable_path(pid, path, sizeof(path) - 1) < 0) return -ESRCH;
++	if (cs_executable_path(pid, path, sizeof(path)) < 0) return -ESRCH;
+ 	// the registered executable path can be a resource-view link that climbs out of the vchroot, which the guest clamps (MEASURED:
+ 	// /runtime-resources/usr/libexec/sharingd -> ENOENT). Expand it to the host path without following the last component and let
+ 	// Linux follow that link on the host; the guest open is the fallback.
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+index dbe1e02..548b48d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+@@ -712,6 +712,8 @@ static long _proc_pidinfo_pathinfo(int32_t pid, void* buffer, int32_t bufsize)
+ 	if (rv != 0)
+ 		return rv;
+ 
++	if (bufsize <= 0 || strlen(args.path) >= (size_t)bufsize)
++		return -ENOSPC;
+ 	strncpy(buffer, args.path, bufsize);
+ 	// x86Sim (ported): the raw syscall returns 0. libproc computes the path length.
+ 	return 0;

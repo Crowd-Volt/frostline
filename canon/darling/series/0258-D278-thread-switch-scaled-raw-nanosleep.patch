@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Tue, 24 Nov 2026 22:14:41 +0000
+Subject: [PATCH] fix(mach): scale thread-switch waits and preserve errno
+ (D278)
+
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+---
+ .../emulation/src/xnu_syscall/mach/impl/mach_traps.c        | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 7d014a2..c231774 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -1443,7 +1443,7 @@ boolean_t swtch_impl(void)
+ 	return 0;
+ }
+ 
+-extern int __linux_nanosleep(struct timespec* tv, struct timespec* rem);
++extern void __fl_ts_rel(struct timespec* t);
+ // The incremental build can use an older Mach header.
+ #ifndef SWITCH_OPTION_DISPATCH_CONTENTION
+ #define SWITCH_OPTION_DISPATCH_CONTENTION 3
+@@ -1488,7 +1488,9 @@ kern_return_t syscall_thread_switch_impl(
+ 			.tv_sec = ns / 1000000000ULL,
+ 			.tv_nsec = ns % 1000000000ULL
+ 		};
+-		__linux_nanosleep(&tv, &tv);
++		__fl_ts_rel(&tv);
++		// An abort-safe Mach wait may end on a signal without changing BSD errno.
++		LINUX_SYSCALL(__NR_nanosleep, &tv, NULL);
+ 	}
+ 
+ 	// TODO: we could implement this with yield_to() in LKM

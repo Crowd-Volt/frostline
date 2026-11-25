@@ -13,17 +13,18 @@ emu="$darling/src/external/xnu/darling/src/libsystem_kernel/emulation"
 #include <stdlib.h>
 #include <string.h>
 
-struct vchroot_unexpand_args { char path[1024]; };
-static const char executable[] = "/bin/example";
+struct vchroot_unexpand_args { char path[4096]; };
+static char executable[4096] = "/bin/example";
 static int unexpand_status;
 static int dserver_rpc_get_executable_path(int32_t pid, char *path,
     size_t capacity, uint64_t *full_length)
 {
     if (pid != 42)
         return ESRCH;
-    assert(capacity >= sizeof(executable));
-    memcpy(path, executable, sizeof(executable));
-    *full_length = sizeof(executable);
+    size_t length = strlen(executable) + 1;
+    assert(capacity >= length);
+    memcpy(path, executable, length);
+    *full_length = length;
     return 0;
 }
 static int vchroot_unexpand(struct vchroot_unexpand_args *args)
@@ -73,10 +74,26 @@ int main(void)
     assert(_proc_pidinfo_pathinfo(43, path, sizeof(path)) == -ESRCH);
     unexpand_status = -EINVAL;
     assert(_proc_pidinfo_pathinfo(42, path, sizeof(path)) == -EINVAL);
+
+    unexpand_status = 0;
+    memset(executable, 'x', 1023);
+    executable[1023] = '\0';
+    assert(_proc_pidinfo_pathinfo(42, path, sizeof(path)) == 0);
+    assert(path[1023] == '\0');
+    assert(cs_open_slot(42, 0, 0, NULL, NULL, NULL) == 0);
+
+    executable[1023] = 'x';
+    executable[1024] = '\0';
+    memset(path, 'z', sizeof(path));
+    assert(_proc_pidinfo_pathinfo(42, path, sizeof(path)) == -ENOSPC);
+    for (size_t i = 0; i < sizeof(path); i++)
+        assert(path[i] == 'z');
+    assert(_proc_pidinfo_pathinfo(42, path, 0) == -ENOSPC);
+    assert(_proc_pidinfo_pathinfo(42, path, -1) == -ENOSPC);
     return 0;
 }
 PROBE
 } > "$tmp/probe.c"
 "${CC:-cc}" -std=c11 -Wall -Wextra -Werror "$tmp/probe.c" -o "$tmp/probe"
 "$tmp/probe"
-echo 'PASS PROC_PIDPATHINFO returns zero, preserves both csops callers and propagates errors'
+echo 'PASS PROC_PIDPATHINFO preserves csops callers and reports ENOSPC without a partial copy'

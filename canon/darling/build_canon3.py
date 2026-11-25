@@ -75,6 +75,8 @@ def canon_real(rel):
 
 git = lambda *a: subprocess.run(['git', *a], cwd=T, check=True, text=True, capture_output=True).stdout
 assert git('status', '--porcelain') == '', 'canon3 darling tree is dirty'
+probes = Path(__file__).resolve().parent / 'tests/run_host_probes.sh'
+subprocess.run(['bash', str(probes), str(T)], check=True)
 head = git('rev-parse', 'HEAD').strip()
 changed = set(git('diff', '--name-only', 'base..HEAD').split())
 
@@ -459,6 +461,18 @@ if 'TaskIdentityForPidfd::processCall' in (T / 'src/external/darlingserver/src/c
     core['capabilities'] = sorted(set(core.get('capabilities') or []) | {'task-identity-for-pidfd'})
 if (owner / 'system-link-inputs.json').is_file():
     core['system_link_inputs'] = json.loads((owner / 'system-link-inputs.json').read_text())
+# Darling D271-D276 guest probes: five Mach-O fixtures run on this core against the link runtime before core.json exists,
+# so a core that fails one is never published.
+if system_link_root:
+    probe_receipt = owner / 'guest-probe-core.json'
+    probe_receipt.write_text(json.dumps(core, indent=2))
+    try:
+        subprocess.run([sys.executable, '-B', str(Path(__file__).resolve().parent / 'tests/run_guest_probes.py'),
+                        str(probe_receipt), system_link_root, str(owner / 'guest-probes')], check=True)
+    finally:
+        probe_receipt.unlink()
+else:
+    print('  guest probes skipped: FROSTLINE_ALLOW_UNLINKED_CORE core without a runtime')
 (owner / 'core.json').write_text(json.dumps(core, indent=2))
 print('BUILT', owner / 'core.json', sha(owner / 'core.json'))
 print('  libsystem_kernel', sha(art / 'libsystem_kernel.dylib'), 'darlingserver', sha(art / 'darlingserver'))

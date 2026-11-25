@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+tree=$(realpath "${1:?usage: run_host_probes.sh DARLING_TREE}")
+tests=$(dirname "$(realpath "$0")")
+probes=(
+    run_psynch_cvsignal_test.sh
+    run_thread_switch_options_test.sh
+    run_libkqueue_map_test.sh
+    run_proc_pidpathinfo_test.sh
+    run_large_io_test.sh
+    run_vchroot_nofollow_test.sh
+    run_at_resolve_beneath_test.sh
+    run_sim_host_identity_test.sh
+    run_connectx_test.py
+)
+for probe in "${probes[@]}"; do
+    case "$probe" in
+        *.py) python3 -B "$tests/$probe" "$tree" ;;
+        *) bash "$tests/$probe" "$tree" ;;
+    esac
+done
+printf 'Darling host probes PASS scripts=%s\n' "${#probes[@]}"

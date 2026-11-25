@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""Run the Darling regression Mach-O fixtures with the just-built native core."""
+
+import argparse
+import importlib.util
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+HELLO = HERE.parents[2] / "runtime/arm-hello/hello.py"
+PROBES = (
+    "connectx_loopback",
+    "msg_x_datagrams",
+    "at_resolve_beneath",
+    "ulock_wait2",
+    "mach_msg2_aux_receive",
+)
+
+
+def load_hello():
+    spec = importlib.util.spec_from_file_location("darling_probe_hello", HELLO)
+    hello = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hello)
+    return hello
+
+
+def run_probe(hello, build, runtime, work, name, extra_environment):
+    print(f"Darling guest probe {name}: running", flush=True)
+    work.mkdir()
+    obj = work / f"{name}.o"
+    executable = work / name
+    sdk = hello.lane_path("sdk")
+    lane = hello.LOCK["compiler"]
+    subprocess.run([
+        hello.lane_path("clang"), "-target", lane["target"], "-isysroot", sdk,
+        "-Wno-deprecated-declarations", "-O2", "-c", str(HERE / f"{name}.c"), "-o", str(obj),
+    ], check=True)
+    subprocess.run([
+        hello.lane_path("ld"), "-arch", "arm64", "-platform_version", "ios-simulator",
+        lane["deployment_target"], lane["sdk_version"], "-syslibroot", sdk,
+        "-undefined", "error", "-twolevel_namespace", str(obj), "-o", str(executable), "-lSystem",
+    ], check=True)
+    prefix, _ = hello.make_prefix(str(work), build, str(executable))
+    with hello.Server(str(work), build, prefix) as server:
+        pid = server.proc.pid
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        environment = hello.base_env(prefix, runtime, extra_environment | {
+            "__mldr_ptracer": f"{pid}:{fields[19]}",
+            **hello.emulation_env(hello.EMULATION),
+            # As the kit does: 26.x dyld_sim refuses the default 20.6.0 host. D277 answers 27.x itself.
+            **hello.profile_env("experimental-darwin23"),
+            "DARLING_PSYNCH_INPROC": "0",
+            "OS_ACTIVITY_MODE": "disable",
+        })
+        # Reuse the arm-hello guest layout. Give each probe its own cwd and server.
+        with (work / "guest.log").open("wb") as log, (work / "guest.err").open("wb") as err:
+            proc = subprocess.Popen(
+                [*hello.limits(), build["artifacts"][hello.MLDR]["path"], str(Path(prefix) / "bin/hello")],
+                env=environment, cwd=prefix, stdin=subprocess.DEVNULL, stdout=log, stderr=err,
+                start_new_session=True,
+            )
+            try:
+                status = proc.wait(timeout=45)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                raise RuntimeError(f"{name} timed out, see {work / 'guest.log'}") from None
+        if status or server.proc.poll() is not None:
+            raise RuntimeError(f"{name} exited {status}, see {work / 'guest.log'} and {work / 'server.log'}")
+    print(f"Darling guest probe {name}: PASS", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("core_receipt", type=Path)
+    parser.add_argument("runtime_root", type=Path)
+    parser.add_argument("evidence", type=Path)
+    parser.add_argument("--apple-cache", type=Path)
+    args = parser.parse_args()
+    hello = load_hello()
+    build = json.loads(args.core_receipt.read_text())["build"]
+    runtime = {"runtime_root": str(args.runtime_root.resolve(strict=True))}
+    environment = {}
+    if args.apple_cache:
+        environment = {
+            "DYLD_SHARED_CACHE_DIR": hello.SYSTEM_ROOT + str(args.apple_cache.resolve(strict=True)),
+            "DYLD_SHARED_REGION": "private",
+        }
+
+    # darlingserver needs a short socket path, independent of the build directory.
+    args.evidence.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="dp-") as directory:
+        work = Path(directory)
+        failed = []
+        try:
+            for name in PROBES:
+                try:
+                    run_probe(hello, build, runtime, work / name, name, environment)
+                except (RuntimeError, subprocess.CalledProcessError) as error:
+                    print(f"Darling guest probe {name}: FAIL {error}", flush=True)
+                    failed.append(name)
+        finally:
+            for name in PROBES:
+                evidence = args.evidence / name
+                evidence.mkdir(exist_ok=True)
+                for log in (work / name).glob("guest.*"):
+                    (evidence / log.name).write_bytes(log.read_bytes())
+                for log in (work / name).glob("server.log"):
+                    (evidence / log.name).write_bytes(log.read_bytes())
+    if failed:
+        raise SystemExit(f"Darling guest probes FAIL {' '.join(failed)}")
+    print(f"Darling guest probes PASS scripts={len(PROBES)}")
+
+
+if __name__ == "__main__":
+    main()
