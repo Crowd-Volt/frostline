@@ -31,11 +31,14 @@ Both .tar and .tar.zst kits are supported. No Frostline code hosts or distribute
 ever created here, and the runtime is never copied into a tarball.
 """
 import argparse
+import grp
 import hashlib
 import json
 import os
 import re
 import shlex
+import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -655,6 +658,7 @@ def _kit_sha(home):
 # canon4.35 (DOGFOOD-4.34 row 15): `update` hands the switch to the new kit's install.sh with --keep-prev, which kits from
 # before the alpha release do not know (they fail with "unknown option --keep-prev" after the download). Checked up front.
 OLD_KIT_NEXT = 'frostline update --list   (you stay on the active kit; update to a kit from the alpha release or newer)'
+CACHE_WARM_FAILED = 4  # install.sh confirmed restoration after a failed team warm-up
 
 
 def installer_supports_keep_prev(inst):
@@ -665,9 +669,34 @@ def _tar_kit_label(kf):
     return '%s (%s)' % (kf.get('release') or kf.get('version') or '?', (kf.get('content_sha256') or '?')[:12])
 
 
-def _root(argv, interactive):
-    return subprocess.run([SUDO] + ([] if interactive else ['-n']) + argv, stdout=sys.stderr, stderr=sys.stderr,
-                          stdin=None if interactive else subprocess.DEVNULL).returncode
+def _root(argv, interactive, *, warm: dict | None = None):
+    command = [SUDO] + ([] if interactive else ['-n']) + argv
+    stdin = None if interactive else subprocess.DEVNULL
+    if warm is None:
+        return subprocess.run(command, stdout=sys.stderr, stderr=sys.stderr, stdin=stdin).returncode
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=sys.stderr, stdin=stdin, text=True) as child:
+        assert child.stdout is not None
+        try:
+            for line in child.stdout:
+                if not line.startswith('frostline-update-warm '):
+                    print(line, file=sys.stderr, end='', flush=True)
+                    continue
+                try:
+                    result = json.loads(line.removeprefix('frostline-update-warm '))
+                except ValueError:
+                    continue
+                if isinstance(result, dict) and result.get('ok') is True and result.get('dyld_cache') == 'admitted':
+                    warm.clear()
+                    warm.update(result)
+        except KeyboardInterrupt:
+            try:
+                child.send_signal(signal.SIGINT)
+            except PermissionError:
+                pass  # sudo's foreground group may already have received SIGINT
+            output, _ = child.communicate()
+            print(output, file=sys.stderr, end='', flush=True)
+            return 130
+        return child.wait()
 
 
 def _as_service(home, args, interactive, capture=True):
@@ -792,7 +821,7 @@ def _warm_installed(home, since, args, interactive):
     if not getattr(args, 'warm', False):
         return {'skipped': WARM_DEFAULT}
     if not args.quiet:
-        print('frostline update: warming up the kit (resource view, shared cache, one Settings launch) ...', file=sys.stderr, flush=True)
+        print('frostline update: checking the shared cache for the active kit ...', file=sys.stderr, flush=True)
     return _as_service(home, ['_warm-wait', '--since', '%.0f' % since, '--timeout', os.environ.get('FROSTLINE_UPDATE_WARM_S', '900')],
                        interactive)
 
@@ -806,6 +835,38 @@ def previous_kit(home: str | Path) -> tuple[Path, bool]:
     return Path(str(home) + '.prev'), False
 
 
+def _recover_team_update(home: str | Path, interactive: bool) -> None:
+    kits = Path(f'{home}-kits')
+    journal = kits / '.update-pending.json'
+    if not os.path.lexists(journal):
+        return
+    try:
+        info = kits.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('the kit directory is not protected')
+        with os.fdopen(os.open(journal, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise ValueError('the journal is not a protected regular file')
+            candidate = json.load(stream)['candidate']
+        if not isinstance(candidate, str) or not re.fullmatch(r'[A-Za-z0-9._-]+', candidate) or candidate in ('.', '..'):
+            raise ValueError('the journal names an invalid candidate kit')
+        kit = kits / candidate
+        info = kit.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('the candidate kit directory is not protected')
+        installer = kit / 'install/install.sh'
+    except FileNotFoundError:
+        # Another update may have cleared its journal after our first check.
+        if not os.path.lexists(journal):
+            return
+        raise UpdateError('an interrupted team update could not be recovered: candidate kit missing') from None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise UpdateError(f'an interrupted team update could not be recovered: {error}') from error
+    if _root(['bash', str(installer), '--recover-team-update', '--prefix', str(home)], interactive):
+        raise UpdateError('an interrupted team update could not be recovered (see installer output)')
+
+
 def installed_update(a, home):
     t0 = time.time()
     interactive = sys.stdin.isatty()
@@ -815,9 +876,23 @@ def installed_update(a, home):
     if a.list:
         return {'ok': True, 'cmd': 'list', 'route': 'installed', 'active': str(home), 'active_kit': _kit_label(home),
                 'prev': str(prev) if prev.is_dir() else None, 'prev_kit': _kit_label(prev) if prev.is_dir() else None}
+    try:
+        grp.getgrnam('frostline-users')
+    except KeyError:
+        team = False
+    else:
+        team = True
+    if team and getattr(a, 'no_warm', False):
+        raise UpdateError('team updates require a warm shared cache: run without --no-warm')
+    timeout = getattr(a, 'warm_timeout', None)
+    if timeout is not None and (not team or not a.src or a.rollback):
+        raise UpdateError('--warm-timeout requires a team kit update')
+    timeout_args = ['--warm-timeout', str(timeout)] if timeout is not None else []
+    if a.rollback and a.src:
+        raise UpdateError('--rollback and --from are mutually exclusive')
+    _recover_team_update(home, interactive)
+    prev, versioned = previous_kit(home)
     if a.rollback:
-        if a.src:
-            raise UpdateError('--rollback and --from are mutually exclusive')
         if not (prev / 'stack/KIT-FILES.json').is_file():
             raise UpdateError('nothing to roll back to (%s is missing)' % prev)
         frm, to = _kit_label(home), _kit_label(prev)
@@ -833,8 +908,10 @@ def installed_update(a, home):
             if getattr(a, 'lab_validation', False):
                 argv.append('--lab-validation')
             if _root(argv, interactive):
-                raise UpdateError(f'the installer could not re-activate {target} (see above); nothing else was changed')
-            warm = _warm_installed(home, t0, a, interactive)
+                if _kit_label(home) == to:
+                    raise UpdateError('the rollback kit is active, but setup did not finish (see above)', next='frostline doctor --host')
+                raise UpdateError(f'rollback could not re-activate {target} (see installer output)')
+            warm = {'state': 'unverified'} if team else _warm_installed(home, t0, a, interactive)
             return {'ok': True, 'cmd': 'rollback', 'route': 'installed', 'from': frm, 'to': to, 'kit_dir': target,
                     'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev)}
         service = _etc('user', 'frostline')
@@ -848,7 +925,7 @@ def installed_update(a, home):
                                                          marker=shlex.quote(str(marker)))
         _stop_bg_job(service, interactive)   # canon4.34: before the swap (install.sh does the same on update)
         if _root(['sh', '-c', swap], interactive):
-            raise UpdateError('the swap of %s and %s failed (see above)' % (home, prev))
+            raise UpdateError('rollback could not swap %s and %s (see installer output)' % (home, prev))
         switched_s = round(time.time() - t0, 1)
         rc = _as_service(home, ['setup'], interactive, capture=False)   # derive for the kit now active (+ prewarm on a core change)
         if Path('/etc/systemd/system/frostline-readahead.service').is_file():
@@ -857,7 +934,7 @@ def installed_update(a, home):
             if _root(['systemctl', action, 'frostline-readahead.service'], interactive):
                 raise UpdateError('cannot reconcile the runtime prefetch service after rollback')
         units = guard_units_reconcile(home, interactive)   # review 16 (lab 5 r24): the units match the kit now active
-        warm = _warm_installed(home, t0, a, interactive)
+        warm = {'state': 'unverified'} if team else _warm_installed(home, t0, a, interactive)
         return {'ok': rc == 0, 'cmd': 'rollback', 'route': 'installed', 'from': frm, 'to': to, 'switched_s': switched_s,
                 'setup_rc': rc, 'guard_units': units, 'warm_up': warm, 'seconds': round(time.time() - t0, 1), 'prev_now': _kit_label(prev)}
     if not a.src:
@@ -876,6 +953,9 @@ def installed_update(a, home):
         if not installer_supports_keep_prev(inst):
             raise UpdateError('%s is older than the alpha release and can\'t be an update target (its installer cannot keep '
                               'the active kit for --rollback); nothing was changed' % _tar_kit_label(kf), next=OLD_KIT_NEXT)
+        if team and b'warm_team_update()' not in inst:
+            raise UpdateError('this kit cannot ensure a warm shared cache on team updates',
+                              next='choose a newer kit or use frostline update --rollback to restore the kept kit')
         (work / 'install.sh').write_bytes(inst)
         frm = _kit_label(home)
         same = bool(kf.get('content_sha256')) and kf.get('content_sha256') == _kit_sha(home)
@@ -888,10 +968,15 @@ def installed_update(a, home):
             # update, lsd_system_store source=seed every time; the same apps 8.5-9 s on 4.33 with source=cache).
             argv.append('--no-prewarm')
         t1 = time.time()
-        if _root(argv, interactive):
+        warm = {'state': 'unverified'} if team else None
+        rc = _root(argv + timeout_args, interactive, warm=warm) if team else _root(argv, interactive)
+        if team and rc == CACHE_WARM_FAILED:
+            raise UpdateError('update not applied: cache warm failed')
+        if rc:
             raise UpdateError(installer_failed_message(home, prev, frm, prev_before))
         install_s = round(time.time() - t1, 1)
-        warm = _warm_installed(home, t1, a, interactive)
+        if warm is None:
+            warm = _warm_installed(home, t1, a, interactive)
         has_prev = (prev / 'stack/KIT-FILES.json').is_file()
         out = {'ok': True, 'cmd': 'update', 'route': 'installed', 'from': frm, 'to': _kit_label(home),
                'content_sha256': (kf.get('content_sha256') or '')[:12], 'install_s': install_s, 'warm_up': warm,
@@ -933,7 +1018,8 @@ def main(argv=None, *, include_lab_validation: bool = True):
     ap.add_argument('--no-derive', action='store_true', help='switch without re-deriving (for a byte-identical kit)')
     ap.add_argument('--force-derive', action='store_true', help='re-derive even if the recipe did not change')
     ap.add_argument('--xctest-platform', help='with --derive: Xcode 26.6 iPhoneSimulator.platform/Developer copy')
-    ap.add_argument('--warm', action='store_true', help='after the switch, wait for the background warm-up (view, shared cache, one Settings launch)')
+    ap.add_argument('--warm', action='store_true', help='wait for the background warm-up after the switch (the default on team boxes)')
+    ap.add_argument('--warm-timeout', type=int, metavar='SECONDS', help='team update cache wait (1 to 7200 seconds, default 2400)')
     ap.add_argument('--no-warm', action='store_true', help='installed box: skip setup\'s prewarm launch after the switch (the first app then seeds LaunchServices and builds the view)')
     ap.add_argument('--no-gc', action='store_true', help='keep every cached resource view')
     ap.add_argument('--only-tarball', action='store_true', help=argparse.SUPPRESS)
@@ -941,8 +1027,12 @@ def main(argv=None, *, include_lab_validation: bool = True):
     ap.add_argument('--json', action='store_true', help='accepted for symmetry with every other verb: the result is always one JSON object on stdout')
     ap.add_argument('-q', '--quiet', action='store_true')
     a = ap.parse_args(argv)
+    if a.warm_timeout is not None and not 1 <= a.warm_timeout <= 7200:
+        ap.error('--warm-timeout must be between 1 and 7200 seconds')
     try:
         home = installed_home()
+        if home is None and a.warm_timeout is not None:
+            raise UpdateError('--warm-timeout requires an installed team box')
         if home is not None and os.geteuid() == 0:
             # lab 4 t86: `sudo frostline update` used to fall through to the lab-tree path and say "no Frostline kit here"
             admin = os.environ.get('SUDO_USER') or 'your admin account'

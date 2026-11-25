@@ -17,6 +17,7 @@
 #                     - reads it from stdin (curl URL | sudo ./install.sh --yes --image -), so it is on disk only once
 #   --no-prewarm      with setup: skip its first launch (the first `frostline up` does that one-time work instead)
 #   --keep-prev       on an upgrade, keep the previous kit (PREFIX-kits/prev) even when no device uses it any more
+#   --warm-timeout S  team upgrade: wait up to S seconds for cache admission (default 2400)
 #   --no-admin-rule   do not let the installing admin run frostline without a password
 #   --team            several people on this box (lab 4 L4-0226): creates the groups frostline-users (may run frostline; each
 #                     member gets their own default device and app names) and frostline-admin (may act on anyone's device
@@ -45,11 +46,13 @@
 # `frostline` command and the daily cleanup timer, then runs `frostline setup` and `frostline selftest`.
 set -euo pipefail
 
-LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=/var/lib/frostline; SVC_USER=frostline; KIT=""; RUN_SETUP=1; FORCE=0;
-VERBOSE=0; ADMIN_RULE=1; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0; TEAM=0; SINGLE_OWNER=""
+LABVAL=0; MODE=""; PREFIX=/opt/frostline; STATE=/var/lib/frostline; SVC_USER=frostline; KIT=""; RUN_SETUP=1; FORCE=0; RECOVER_ONLY=0;
+INSTALL_ARGS=("$@")
+VERBOSE=0; ADMIN_RULE=1; ASK=0; IMAGE=""; PREWARM=1; KEEP_PREV=0; TEAM=0; SINGLE_OWNER=""; TEAM_WARM_TIMEOUT=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --check) MODE=check ;;
+    --recover-team-update) MODE=install; RECOVER_ONLY=1 ;;
     --yes|-y) MODE=install ;;
     --uninstall) MODE=uninstall ;;   # review 16 (lab 5 r24): remove the guard units this installer wrote
     --prefix) PREFIX="$2"; shift ;;
@@ -60,6 +63,12 @@ while [ $# -gt 0 ]; do
     --image) IMAGE="$2"; shift ;;
     --no-prewarm) PREWARM=0 ;;
     --keep-prev) KEEP_PREV=1 ;;   # canon4.34: frostline update keeps the previous kit for --rollback
+    --warm-timeout)
+      if [ "$#" -lt 2 ] || ! [[ "$2" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$2" -gt 7200 ]; then
+        echo 'install.sh: --warm-timeout must be an integer from 1 to 7200 seconds' >&2
+        exit 2
+      fi
+      TEAM_WARM_TIMEOUT="$2"; shift ;;
     --no-admin-rule) ADMIN_RULE=0 ;;
     --team) TEAM=1; TEAM_ASKED=1 ;;   # lab 4 L4-0226
     --single-owner) SINGLE_OWNER=1 ;;   # lab 5 r34: KSM page merging of devices (root's ruling: single-owner boxes only)
@@ -158,6 +167,25 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-}" != dumb ]; then G=$'\e[32
 case "${LANG:-}${LC_ALL:-}" in (*UTF-8*|*utf8*) OKM='✓'; BADM='✗'; WARNM='!';; (*) OKM='+'; BADM='x'; WARNM='!';; esac
 LOG=/var/log/frostline-install.log
 if [ "$MODE" = install ] && [ "$(id -u)" -ne 0 ]; then echo "install.sh: run it with sudo: sudo $0 $*" >&2; exit 2; fi
+
+# A B10 updater can pass these flags before it knows the incoming kit requires a warm team update.
+getent group frostline-users >/dev/null 2>&1 && TEAM=1
+team_warm_seconds=${TEAM_WARM_TIMEOUT:-2400}
+if [ "$MODE" = install ] && [ "$TEAM" = 1 ] && [ "$KEEP_PREV" = 1 ]; then
+  if [ "$PREWARM" = 0 ] || [ "$RUN_SETUP" = 0 ]; then
+    printf '  Team updates require runtime setup and a warm shared cache. Run frostline update without --no-warm.\n' >&2
+    exit 2
+  fi
+fi
+
+# The state, wrappers and units are host-wide. Recovery runs under the caller's lock.
+if [ "$MODE" = install ] && [ -z "${FROSTLINE_INSTALL_RECOVER_PREV:-}" ]; then
+  exec {install_lock}>>/run/frostline-install.lock
+  if ! flock -n "$install_lock"; then
+    printf 'install.sh: another Frostline install or update is already running\n' >&2
+    exit 1
+  fi
+fi
 # canon4.35.2 (review): the fallback log is a fresh mktemp file, never a fixed /tmp name a local user could create (or link) first
 # and every file derived from it ($LOG.optional.sh, which root runs, $LOG.packages, $LOG.metal ...) lives in a private mktemp
 # folder (review of N1: a predictable sibling of a visible log name could be planted and run as root)
@@ -200,7 +228,7 @@ doit() { # doit "what" cmd...: in the install phase run it (output to the log) a
 # directory that no process uses (exe, cwd, root, an open file, a mapping, or FROSTLINE_HOME in its environment) is
 # removed; one in use is kept for a later install. Prints one JSON line.
 KIT_SWITCH_PY='
-import json, os, re, shutil, stat, sys
+import json, os, re, shutil, stat, sys, tempfile
 
 # REVIEW-1430: every path this helper trusts is checked, never assumed.
 #   - names: PREFIX matches PATH_RE (absolute, no whitespace, globs, quotes, "&" or backslash), kit basenames NAME_RE;
@@ -382,6 +410,7 @@ elif cmd == "place":         # place KITS ID OWNER: KITS/ID.partial (just unpack
     out["placed"] = dest
 elif cmd == "activate":      # activate PREFIX KITS ID OWNER: remember the active kit as KITS/prev, flip PREFIX to KITS/ID
     prefix, kits, kid, owner = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
+    restore_prev = sys.argv[6] if len(sys.argv) > 6 else None
     if not NAME_RE.match(kid) or not good_path(prefix):
         fail("bad kit id or prefix")
     check_kits(kits, owner)
@@ -389,10 +418,70 @@ elif cmd == "activate":      # activate PREFIX KITS ID OWNER: remember the activ
     if not owned_dir(dest, owner):
         fail("activate: %s is not an unpacked kit owned by uid %d" % (dest, owner))
     old = os.path.realpath(prefix) if os.path.islink(prefix) else None
-    if old and old != dest:
-        flip(os.path.join(kits, "prev"), old)
+    prevlink = os.path.join(kits, "prev")
+    if restore_prev == "-":
+        if os.path.islink(prevlink):
+            os.unlink(prevlink)
+    elif restore_prev is not None:
+        retained = os.path.join(kits, restore_prev)
+        if retained not in kit_dirs(kits, owner):
+            fail("restore: previous kit %s is not a checked kit directory" % retained)
+        flip(prevlink, retained)
+    elif old and old != dest:
+        flip(prevlink, old)
     flip(prefix, dest)
-    out.update(active=dest, prev=old if old != dest else None)
+    out.update(active=dest, prev=os.path.realpath(prevlink) if os.path.islink(prevlink) else None)
+elif cmd == "prev-id":       # prev-id KITS OWNER: remember a checked rollback target before activation
+    kits, owner = sys.argv[2], int(sys.argv[3])
+    prevlink = os.path.join(kits, "prev")
+    prev = os.path.realpath(prevlink) if os.path.islink(prevlink) else ""
+    print(os.path.basename(prev) if check_kits(kits, owner) and prev in kit_dirs(kits, owner) else "-")
+    raise SystemExit(0)
+elif cmd == "pending":        # pending KITS OWNER write|read|clear
+    kits, owner, action = sys.argv[2], int(sys.argv[3]), sys.argv[4]
+    check_kits(kits, owner)
+    journal = os.path.join(kits, ".update-pending.json")
+    if action == "write":
+        fields = ("candidate", "previous", "rollback", "state", "service", "admin_rule", "lab_validation")
+        row = dict(zip(fields, sys.argv[5:], strict=True))
+        if os.path.lexists(journal):
+            fail("a team update journal already exists")
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=kits, prefix=".pending-", delete=False) as tmp:
+            try:
+                json.dump(row, tmp)
+                tmp.flush()
+                os.fchmod(tmp.fileno(), 0o644)
+                os.fsync(tmp.fileno())
+                os.replace(tmp.name, journal)
+            finally:
+                if os.path.exists(tmp.name):
+                    os.unlink(tmp.name)
+    elif action == "read":
+        with os.fdopen(os.open(journal, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+                fail("the team update journal must be a protected regular file")
+            row = json.load(stream)
+        known = kit_dirs(kits, owner)
+        for key in ("candidate", "previous", "rollback"):
+            name = row[key]
+            if key == "rollback" and name == "-":
+                continue
+            if not NAME_RE.fullmatch(name) or os.path.join(kits, name) not in known:
+                fail("the team update journal names an unavailable kit")
+        if not row["state"].startswith("/") or "\n" in row["state"] or not re.fullmatch(r"[a-zA-Z0-9_-]+", row["service"]):
+            fail("the team update journal has an invalid state or service account")
+        if row["admin_rule"] not in ("0", "1") or row["lab_validation"] not in ("0", "1"):
+            fail("the team update journal has invalid installer options")
+        print(*(row[k] for k in ("candidate", "previous", "rollback", "state", "service", "admin_rule", "lab_validation")), sep="\n")
+        raise SystemExit(0)
+    elif action == "clear":
+        os.unlink(journal)
+    else:
+        fail("unknown pending update action")
+    fd = os.open(kits, os.O_RDONLY | os.O_DIRECTORY)
+    os.fsync(fd)
+    os.close(fd)
 elif cmd == "prune":         # prune PREFIX KITS KEEP_PREV OWNER: remove the kits no process uses
     prefix, kits, keep_prev, owner = sys.argv[2], sys.argv[3], sys.argv[4] == "1", int(sys.argv[5])
     if not check_kits(kits, owner):
@@ -414,12 +503,13 @@ elif cmd == "prune":         # prune PREFIX KITS KEEP_PREV OWNER: remove the kit
         os.unlink(prevlink)
     out.update(removed=removed, in_use=in_use, active=active)
 else:
-    fail("usage: kits|roots|rules|adopt|kept|place|activate|prune")
+    fail("usage: kits|roots|rules|adopt|kept|place|activate|prev-id|pending|prune")
 print(json.dumps(out))
 '
 STOP_BG_PY='
 import json, os, pwd, signal, stat, sys
 holder, svc = sys.argv[1:3]
+keep_kit = sys.argv[3] if len(sys.argv) > 3 else ""
 try:
     dfd = os.open(os.path.dirname(holder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     fd = os.open(os.path.basename(holder), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
@@ -440,6 +530,8 @@ except OSError:
     sys.exit(0)
 if uid != pwd.getpwnam(svc).pw_uid or b"_cache-build" not in argv or not any(x.endswith(b"frostline.py") for x in argv):
     print("pid %d is not the service user'"'"'s cache job: left alone" % pid); sys.exit(0)
+if keep_kit and os.fsencode(os.path.join(keep_kit, "stack/tools/frostline.py")) in argv:
+    print("kept pid %d for cache admission on retry" % pid); sys.exit(0)
 try:
     signal.pidfd_send_signal(pfd, signal.SIGTERM)
     print("stopped pid %d (pidfd)" % pid)
@@ -476,6 +568,68 @@ set +e   # doit handles exit codes itself
 trap 'printf "\n  %sStopped.%s Run the installer again to resume.\n" "$Y" "$N"; exit 130' INT
 
 echo "${B}Frostline installer${N} ${D}($([ "$MODE" = check ] && echo 'check only: nothing will change' || echo "log: $LOG"))${N}"
+
+restore_previous_kit() {
+  if [ -z "$previous_active" ]; then
+    printf '  The active kit has no admitted shared cache. See frostline doctor --host.\n' >&2
+    return 1
+  fi
+  local active
+  active=$(readlink -f -- "$PREFIX") || return 1
+  if [ "$active" != "$KITS/$KIT_ID" ] && [ "$active" != "$previous_active" ]; then
+    printf '  The active kit changed during warm-up. Check frostline update --list.\n' >&2
+    return 1
+  fi
+  # Reuse the installer switch, sudo rules, units and runtime setup for the previous kit.
+  # A restore skips the warm gate and preserves the original rollback target and kit directories.
+  local -a restore=(--yes --kit "$previous_active" --prefix "$PREFIX" --state "$STATE" --user "$SVC_USER" --team)
+  [ "$ADMIN_RULE" = 1 ] || restore+=(--no-admin-rule)
+  [ "$LABVAL" = 0 ] || restore+=(--lab-validation)
+  local installer="$KITS/$KIT_ID/install/install.sh"
+  trap '' INT TERM HUP
+  printf '  Restoring the previous kit after the cache warm-up was interrupted or failed.\n' >&2
+  if FROSTLINE_INSTALL_RECOVER_PREV="$previous_rollback" FROSTLINE_RECOVERY_CANDIDATE="$KITS/$KIT_ID" \
+    bash "$installer" "${restore[@]}" >> "$LOG" 2>&1 &&
+    [ "$(readlink -f -- "$PREFIX")" = "$previous_active" ] &&
+    [ "$(python3 -I -c "$KIT_SWITCH_PY" prev-id "$KITS" "$ROOT_UID")" = "$previous_rollback" ] &&
+    python3 -I -c "$KIT_SWITCH_PY" pending "$KITS" "$ROOT_UID" clear >> "$LOG" 2>&1; then
+    printf '  Restored the previous kit after the shared-cache warm-up failed. Retry the update when the host is quiet.\n' >&2
+    return 0
+  fi
+  printf '  Could not restore the previous kit automatically. See %s and frostline update --list.\n' "$LOG" >&2
+  return 1
+}
+
+abort_team_update() {
+  local status=$1
+  trap - EXIT
+  trap '' INT TERM HUP
+  restore_previous_kit || true
+  exit "$status"
+}
+
+recover_pending_update() (
+  local journal="$KITS/.update-pending.json" row
+  local -a fields
+  if [ ! -e "$journal" ] && [ ! -L "$journal" ]; then return 0; fi
+  row=$(python3 -I -c "$KIT_SWITCH_PY" pending "$KITS" "$ROOT_UID" read) || return 1
+  mapfile -t fields <<< "$row"
+  KIT_ID=${fields[0]} previous_active="$KITS/${fields[1]}" previous_rollback=${fields[2]}
+  STATE=${fields[3]} SVC_USER=${fields[4]} ADMIN_RULE=${fields[5]} LABVAL=${fields[6]}
+  if ! state_parents_ok "$STATE"; then return 1; fi
+  printf '  Recovering a previous interrupted Frostline team update.\n' >&2
+  restore_previous_kit
+)
+
+KITS="${PREFIX}-kits"
+recover_prev=${FROSTLINE_INSTALL_RECOVER_PREV:-}
+if [ "$MODE" = install ] && [ -z "$recover_prev" ]; then
+  if ! recover_pending_update; then
+    printf 'install.sh: could not recover the interrupted team update; see %s\n' "$LOG" >&2
+    exit 1
+  fi
+  [ "$RECOVER_ONLY" = 0 ] || exit 0
+fi
 
 # ---- 0. kit and machine identity -------------------------------------------------------------------------------------
 if [ -e /run/ios-linux-lab-1000/frostline-canon3/CHECKPOINT.md ] || [ -e /etc/frostline/lab ]; then
@@ -523,7 +677,6 @@ else
   [ "$MODE" = install ] && bad "kit" "no frostline-kit-*.tar or .tar.zst next to install.sh: pass --kit FILE" || warn "kit" "no kit found: kit checks skipped (pass --kit FILE)"
 fi
 RESUME=0; UPGRADE=0; LEGACY=0; OLD_ID=""
-KITS="${PREFIX}-kits"   # root ruling 9: the versioned kits; PREFIX links to the active one
 kit_id(){ printf '%s-%s' "${1:-kit}" "${2:0:12}" | tr -c 'A-Za-z0-9._-' '-'; }
 KIT_ID=$(kit_id "$KIT_VER" "$KIT_SHA")
 if [ "$KIT_DIR" = 1 ] && [ "$(basename -- "$KIT")" != "$KIT_ID" ]; then bad "kit" "$KIT is not named for its content ($KIT_ID)"; fi
@@ -778,6 +931,75 @@ apply_sysctl_floors() {
   return "$rc"
 }
 
+stage_kit() {
+  doit "Kit folder $KITS" python3 -I -c "$KIT_SWITCH_PY" kits "$KITS" "$ROOT_UID"
+  if python3 -I -c "$KIT_SWITCH_PY" kept "$KITS" "$KIT_ID" "$KIT_SHA" "$ROOT_UID" >/dev/null 2>&1; then
+    ok "Files in $KITS/$KIT_ID" "kept (checked: root-owned, not group or world writable)"
+  elif [ "$KIT_DIR" = 1 ]; then
+    printf 'install.sh: the unpacked kit is no longer protected or complete: %s\n' "$KIT" >&2
+    exit 1
+  else
+    doit "Unpack $KITS/$KIT_ID" bash -c '
+      set -e
+      rm -rf -- "$1"
+      mkdir -m 0755 -- "$1"
+      tar -xf "$2" -C "$1" --no-same-owner
+      chown -R root:root "$1"
+      chmod -R a+rX,go-w "$1"
+    ' _ "$KITS/$KIT_ID.partial" "$KIT"
+  fi
+  doit "Kit in place: $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" place "$KITS" "$KIT_ID" "$ROOT_UID"
+}
+
+detach_team_update() {
+  kill "$follower" 2>/dev/null || true
+  printf '  The team update continues through systemd. Progress: %s/progress\n' "$job" >&2
+  exit "$1"
+}
+
+run_detached_team_update() {
+  local candidate="$KITS/$KIT_ID" job launcher follower status unit_status
+  local -a args=("${INSTALL_ARGS[@]}" --yes --kit "$candidate")
+  local -a pass_env=(--setenv=FROSTLINE_TEAM_UPDATE=1)
+  local key
+  for key in SUDO_USER FROSTLINE_SETUP_CACHE FROSTLINE_NO_METAL_LIBS FROSTLINE_NO_SHADER_COMPILER FROSTLINE_NO_FFMPEG FROSTLINE_NO_BUILD_ESSENTIAL; do
+    [ -z "${!key+x}" ] || pass_env+=("--setenv=$key=${!key}")
+  done
+  job=$(mktemp -d /var/tmp/frostline-team-update.XXXXXXXX) || return 1
+  if [ -n "$IMAGE" ]; then
+    if [ "$IMAGE" = - ]; then cat <&3 > "$job/image"; else cp --reflink=auto -- "$IMAGE" "$job/image"; fi
+    status=$?
+    if [ "$status" != 0 ]; then rm -rf -- "$job"; return "$status"; fi
+    args+=(--image "$job/image")
+  fi
+  # PID 1 owns the service, and its output file is independent of the caller's SSH pipes. Cache workers are allowed
+  # to finish after the installer's bounded wait times out.
+  : > "$job/progress" || return 1
+  exec {install_lock}>&- || return 1
+  systemd-run --quiet --wait --collect --service-type=exec --property=KillMode=process --expand-environment=no \
+    --property="StandardOutput=append:$job/progress" --property=StandardError=inherit \
+    --property="ExecStopPost=/bin/sh -c 'echo \"\$\$EXIT_STATUS\" > \"\$\$1/status\"; rm -f -- \"\$\$1/image\"' _ $job" \
+    --unit="${job##*/}" "${pass_env[@]}" \
+    /bin/bash "$candidate/install/install.sh" "${args[@]}" >> "$job/progress" 2>&1 &
+  launcher=$!
+  tail --pid="$launcher" -n +1 -s 0.2 -f "$job/progress" &
+  follower=$!
+  trap 'detach_team_update 130' INT
+  trap 'detach_team_update 143' TERM
+  trap 'detach_team_update 129' HUP
+  wait "$launcher"; status=$?
+  wait "$follower" || true
+  trap - INT TERM HUP
+  if [ -f "$job/status" ] && read -r unit_status < "$job/status" && [[ "$unit_status" =~ ^[0-9]{1,3}$ ]] && [ "$unit_status" -le 255 ]; then
+    status=$unit_status
+  elif [ "$status" = 0 ]; then
+    printf 'install.sh: the detached update did not report its exit status.\n' >&2
+    status=1
+  fi
+  rm -rf -- "$job"
+  return "$status"
+}
+
 # ---- preflight result: stop before any change ---------------------------------------------------------------------------
 if [ "$FAIL" -gt 0 ]; then
   echo; echo "  ${R}${BADM}${N} ${B}This machine can't run Frostline yet${N} ($FAIL problem$([ $FAIL = 1 ] || echo s) above). Nothing was changed."
@@ -793,6 +1015,20 @@ if [ "$MODE" = install ] && [ "$ASK" = 1 ]; then
   case "$ans" in (''|y|Y|yes|YES) ;; (*) echo "  Nothing was changed."; exit 0;; esac
 fi
 [ "$MODE" = install ] && PHASE=apply
+team_update=0
+if [ "$PHASE" = apply ] && [ "$TEAM" = 1 ] && [ "$KEEP_PREV" = 1 ]; then
+  if [ "${FROSTLINE_TEAM_UPDATE:-0}" = 1 ]; then
+    team_update=1
+  elif [ "$KIT_DIR" = 0 ]; then
+    stage_kit
+    if ! cmp -s -- "$0" "$KITS/$KIT_ID/install/install.sh"; then
+      printf 'install.sh: the staged kit does not carry this installer; use the installer supplied with that kit.\n' >&2
+      exit 1
+    fi
+    run_detached_team_update
+    exit $?
+  fi
+fi
 echo
 export DEBIAN_FRONTEND=noninteractive
 # canon4.21 goal 3: binutils (readelf/nm, first needed by setup's first launch, ~10 min later) installs in the background while
@@ -871,7 +1107,10 @@ optional_after_install(){   # writes and starts the detached optional-packages j
     fi
     printf 'echo "$(date -u +%%FT%%TZ) done"\n'; } > "$job"
   chmod 0700 "$job"
-  setsid nohup bash "$job" > /dev/null 2>&1 < /dev/null &
+  (
+    if [ -n "${install_lock:-}" ]; then exec {install_lock}>&-; fi
+    exec setsid nohup bash "$job"
+  ) > /dev/null 2>&1 < /dev/null &
 }
 if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ] && [ "$PHASE" = apply ]; then
   printf '  %s%s%s %-30s %safter the install, in the background (run-time Metal shaders, record --video, C compiler; optional)%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "$N"
@@ -888,8 +1127,6 @@ lg=$(loginctl show-user "$SVC_USER" -p Linger --value 2>/dev/null || echo no)
 
 # ---- 5. sudo drop-in --------------------------------------------------------------------------------------------------
 ADMIN="${SUDO_USER:-}"; [ "$ADMIN" = root ] && ADMIN=""
-# lab 4 L4-0226: a team box (--team, or the users group already there from an earlier --team or by hand)
-getent group frostline-users >/dev/null 2>&1 && TEAM=1
 if [ "$TEAM" = 1 ]; then
   for g in frostline-users frostline-admin; do
     getent group "$g" >/dev/null 2>&1 && ok "group" "$g" || doit "Group $g" groupadd "$g"
@@ -1024,7 +1261,14 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, o
   # opened BEFORE the identity check (that job, that user), never a bare PID that could be reused after the check.
   BGH="$STATE/frostline-agent/bgcache.holder"
   if [ -e "$BGH" ] || [ -L "$BGH" ]; then
-    doit "Stop the background shared-cache job" python3 -I -c "$STOP_BG_PY" "$BGH" "$SVC_USER"
+    # A recovering update keeps the worker for the staged kit. Retrying that kit also keeps its existing worker.
+    keep_cache_kit=''
+    if [ -n "$recover_prev" ]; then
+      keep_cache_kit=${FROSTLINE_RECOVERY_CANDIDATE:?}
+    elif [ "$team_update" = 1 ]; then
+      keep_cache_kit="$KITS/$KIT_ID"
+    fi
+    doit "Reconcile the background shared-cache job" python3 -I -c "$STOP_BG_PY" "$BGH" "$SVC_USER" "$keep_cache_kit"
   fi
   if [ -f /etc/systemd/system/frostline-readahead.service ]; then
     doit "Stop runtime page prefetch" systemctl stop frostline-readahead.service
@@ -1037,26 +1281,35 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, o
     doit "Start the service user's manager" systemctl start "user@$SVC_UID.service"
   fi
 fi
+previous_active='' previous_rollback='-'
 if [ "$PHASE" != apply ]; then
   write_sudoers   # a plan: the rules this install would write
 elif [ "$RESUME" = 0 ]; then
   if [ -L "$PREFIX" ] || [ ! -e "$PREFIX" ]; then   # versioned: unpack beside the active kit, then flip PREFIX
-    doit "Kit folder $KITS" python3 -I -c "$KIT_SWITCH_PY" kits "$KITS" "$ROOT_UID"   # a real root-owned 0755 dir, never a link
-    if python3 -I -c "$KIT_SWITCH_PY" kept "$KITS" "$KIT_ID" "$KIT_SHA" "$ROOT_UID" > /dev/null 2>&1; then
-      # reused (a rollback, or a re-install of a kit still kept): only when its whole tree is already root-owned and closed to
-      # group and others (REVIEW-1430 r2); anything else is unpacked again from the kit
-      ok "Files in $KITS/$KIT_ID" "kept (checked: root-owned, not group or world writable)"
-    else
-      doit "Files in $KITS/$KIT_ID" sh -c "rm -rf '$KITS/$KIT_ID.partial' && mkdir -m 0755 '$KITS/$KIT_ID.partial' && tar -xf '$KIT' -C '$KITS/$KIT_ID.partial' --no-same-owner && chown -R root:root '$KITS/$KIT_ID.partial' && chmod -R a+rX,go-w '$KITS/$KIT_ID.partial'"
-    fi
-    doit "Kit in place: $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" place "$KITS" "$KIT_ID" "$ROOT_UID"
+    stage_kit
     write_sudoers   # the new kit is named before PREFIX points at it
-    doit "Active kit: $PREFIX -> $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" "$KIT_ID" "$ROOT_UID"
+    activate_prev=()
+    if [ -n "$recover_prev" ]; then
+      activate_prev+=("$recover_prev")
+    elif [ "$team_update" = 1 ] && [ -L "$PREFIX" ]; then
+      previous_active=$(readlink -f -- "$PREFIX") || exit 1
+      previous_rollback=$(python3 -I -c "$KIT_SWITCH_PY" prev-id "$KITS" "$ROOT_UID") || exit 1
+      doit "Journal the team update" python3 -I -c "$KIT_SWITCH_PY" pending "$KITS" "$ROOT_UID" write \
+        "$KIT_ID" "${previous_active##*/}" "$previous_rollback" "$STATE" "$SVC_USER" "$ADMIN_RULE" "$LABVAL"
+      trap 'abort_team_update $?' EXIT
+      trap 'abort_team_update 130' INT
+      trap 'abort_team_update 143' TERM
+      trap 'abort_team_update 129' HUP
+    fi
+    doit "Active kit: $PREFIX -> $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" "$KIT_ID" "$ROOT_UID" "${activate_prev[@]}"
     # REVIEW-1430 F3: the long-running guard monitor runs a root helper by PREFIX; restart it on the new kit
     doit "Guard monitor on the new kit" sh -c "systemctl try-restart frostline-forward-guard-monitor.service || true"
   else bad "prefix" "$PREFIX is still a directory: the switch to versioned kits did not happen"; exit 1; fi
 else
   write_sudoers   # a resume: the same kit, the rules as they should be now
+  if [ -n "$recover_prev" ]; then
+    doit "Restore the rollback target" python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" "$KIT_ID" "$ROOT_UID" "$recover_prev"
+  fi
 fi
 doit "State in $STATE" sh -c "install -d -o root -g root -m 0755 /etc/frostline && printf '%s\n' '$STATE' > /etc/frostline/state && printf '%s\n' '$PREFIX' > /etc/frostline/home && printf '%s\n' '$SVC_USER' > /etc/frostline/user && chmod 0644 /etc/frostline/state /etc/frostline/home /etc/frostline/user"
 doit "State folders in $STATE" state_dirs "$STATE" "$STATE/home" "$STATE/cache" "$STATE/apps" "$STATE/logs" "$STATE/core-io"
@@ -1241,10 +1494,32 @@ WantedBy=timers.target
   doit "Device address guard at boot, its ruleset monitor, and the backstop timer" sh -c "printf '%s' '$GUARD_UNIT' > /etc/systemd/system/frostline-forward-guard.service && printf '%s' '$GUARD_MONITOR' > /etc/systemd/system/frostline-forward-guard-monitor.service && printf '%s' '$GUARD_REFRESH' > /etc/systemd/system/frostline-forward-guard-refresh.service && printf '%s' '$GUARD_TIMER' > /etc/systemd/system/frostline-forward-guard.timer && systemctl daemon-reload && systemctl enable --now frostline-forward-guard.service frostline-forward-guard-monitor.service frostline-forward-guard.timer && systemctl start frostline-forward-guard-refresh.service"
 fi
 
+# The updater that calls this installer can come from an older kit.
+warm_team_update() {
+  if [ "$team_update" != 1 ]; then return 0; fi
+  printf '  Warming the shared cache for this team update (up to %s s) ...\n' "$team_warm_seconds"
+  local receipt
+  local -a service=(sudo -u "$SVC_USER" -H env -u SUDO_USER FROSTLINE_WARM_PROGRESS=1 "$WRAP")
+  if receipt=$("${service[@]}" _warm-wait --since "$setup_since" --timeout "$team_warm_seconds" --json); then
+    printf 'frostline-update-warm %s\n' "$receipt"
+    return 0
+  fi
+  printf '%s\n' "$receipt" | python3 -c '
+import json, sys
+try:
+    row = json.load(sys.stdin)
+except ValueError:
+    row = {}
+print(row.get("message") or row.get("skipped") or row.get("state") or "No cache warm-up result was returned.", file=sys.stderr)
+'
+  return 1
+}
+
 # ---- 8. runtime: setup prints its own progress (one line per stage) ----------------------------------------------------
 if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   echo
   log "RUN frostline setup"
+  setup_since=$(date +%s)
   if [ -n "$IMAGE" ]; then   # canon4.26: root reads the image; setup hands it to the mount helper, which checks the kit pin
     sud=(sudo -u "$SVC_USER" -H env FROSTLINE_OUTPUT=human "$WRAP" setup --cache-dir "$STATE/cache" --import-image - --min-free-gb 1)
     [ "$PREWARM" = 1 ] || sud+=(--no-prewarm); [ "$VERBOSE" = 1 ] && sud+=(-v)
@@ -1260,6 +1535,20 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     [ "$prc" = 0 ] || { printf '  %s%s%s Packages (%s) failed (apt-get rc %s)\n    %sLog:%s %s\n    %sNext:%s %s\n' "$R" "$BADM" "$N" "${late[*]}" "$prc" "$D" "$N" "$LOG" "$D" "$N" "$(pkg_next "${late[*]}")"; exit 1; }; fi
   if [ -n "${METAL_PID:-}" ]; then wait "$METAL_PID"; cat "$LOG.metal" >> "$LOG" 2>/dev/null; rm -f "$LOG.metal"   # canon4.22 (optional)
     [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
+  # Setup writes the active kit pin to STATE/machine.json and prepares STATE/derived. The shared-cache worker launches
+  # Settings through that same state, so a staged kit cannot warm against the previous kit's launch inputs.
+  if ! warm_team_update; then
+    trap - EXIT
+    if restore_previous_kit; then
+      printf 'update not applied: cache warm failed\n' >&2
+      exit 4   # frostline_update.py maps this to the same error for JSON callers
+    fi
+    exit 1
+  fi
+  if [ -n "$previous_active" ]; then
+    doit "Complete the team update journal" python3 -I -c "$KIT_SWITCH_PY" pending "$KITS" "$ROOT_UID" clear
+    trap - EXIT INT TERM HUP
+  fi
   doit "Self-test" sudo -u "$SVC_USER" -H "$WRAP" selftest --json
   if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then optional_after_install   # canon4.35 r8: detached, after everything above
     printf '  %s%s%s %-30s %sstarted (%s); log: %s%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "${sm[*]} ${vm[*]} ${bm[*]}" "$LOG.optional" "$N"; fi
@@ -1290,9 +1579,13 @@ echo
 if [ "$MODE" = check ]; then
   echo "  ${D}$WOULD change$([ $WOULD = 1 ] || echo s) would be made. Nothing was changed.${N}"; [ "$FAIL" -eq 0 ]; exit $?
 fi
-if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ]; then   # retired kits nobody uses any more (root ruling 9), on every install
+# Once versioned, the legacy rollback directory must not survive a restore.
+if [ -L "$PREFIX" ] && [ -d "$KITS" ]; then
+  doit "Remove the unversioned rollback directory" rm -rf -- "$PREFIX.prev"
+fi
+# Recovery restores the old rollback pointer and keeps the installed kits for a retry.
+if [ "$RUN_SETUP" = 1 ] && [ -d "$KITS" ] && [ -z "$recover_prev" ]; then
   log "upgrade: $(python3 -I -c "$KIT_SWITCH_PY" prune "$PREFIX" "$KITS" "$KEEP_PREV" "$ROOT_UID" 2>&1)"
-  rm -rf "$PREFIX.prev"   # canon4.23's unversioned leftover, if an older install left one
   write_sudoers   # REVIEW-1430 F4: a pruned (or rolled-back-from, unused) kit's rules go at once
 fi
 ELAPSED=$(( $(date +%s) - T0 ))

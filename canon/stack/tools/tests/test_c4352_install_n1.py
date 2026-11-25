@@ -123,6 +123,52 @@ class StopBackgroundJob(unittest.TestCase):
             self.assertEqual(r.returncode, 0, (name, r.stderr))
             self.assertEqual(p.wait(timeout=10), -15, name)
 
+    def test_rollback_and_retry_keep_the_candidate_build(self) -> None:
+        kits = self.t / 'frostline-kits'
+        active, candidate = kits / 'old', kits / 'candidate'
+        active.mkdir(parents=True)
+        fake = candidate / 'stack/tools/frostline.py'
+        fake.parent.mkdir(parents=True)
+        fake.write_text(
+            'from pathlib import Path\nimport time\n'
+            'root = Path(__file__).parents[2]\n'
+            '(root / "started").write_text("one build")\n'
+            'while not (root / "admit").exists():\n    time.sleep(0.02)\n'
+            '(root / "receipt").write_text("admitted")\n'
+        )
+        prefix = self.t / 'frostline'
+        prefix.symlink_to(candidate)
+        script = install_text()
+        start = script.index("    keep_cache_kit=''")
+        end = script.index('    doit "Reconcile the background shared-cache job"', start)
+        reconcile = 'KITS=$1 recover_prev=$2 team_update=$3 FROSTLINE_RECOVERY_CANDIDATE=$4 KIT_ID=candidate\n'
+        reconcile += script[start:end] + 'printf "%s" "$keep_cache_kit"'
+        with subprocess.Popen([sys.executable, str(fake), '_cache-build']) as worker:
+            try:
+                holder = self.holder(worker.pid)
+                for prior, team_update in (('retained', '0'), ('', '1')):
+                    kept = subprocess.check_output(
+                        ['bash', '-uc', reconcile, 'test', str(kits), prior, team_update, str(candidate)],
+                        text=True, timeout=5,
+                    )
+                    self.assertEqual(kept, str(candidate))
+                    result = subprocess.run(
+                        [sys.executable, '-I', '-c', stop_py_install(), str(holder), ME, kept],
+                        capture_output=True, text=True, timeout=5,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn('for cache admission on retry', result.stdout)
+                    self.assertIsNone(worker.poll())
+                    prefix.unlink()
+                    prefix.symlink_to(active)
+                (candidate / 'admit').touch()
+                self.assertEqual(worker.wait(timeout=5), 0)
+                self.assertEqual((candidate / 'receipt').read_text(), 'admitted')
+                self.assertEqual((candidate / 'started').read_text(), 'one build')
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+
     def test_malformed_holders_exit_quietly(self):
         for name, code in self.codes().items():
             for body in ('{"pid": Infinity}', '{"pid": 99999999999999999999}', '[' * 60000, '{"pid": "x"}', '', '{}', '[1]'):

@@ -38,7 +38,8 @@ class CoreService(unittest.TestCase):
         for later in (
             'doit "Stop the running Frostline',  # once, for an unversioned kit (root ruling 9)
             'doit "Old kit to $KITS/$OLD_ID"',
-            'doit "Files in $KITS/$KIT_ID"',
+            'doit "Active kit: $PREFIX -> $KITS/$KIT_ID"',
+            'doit "Restore the rollback target"',
         ):
             self.assertLess(held, pos(later), later)
 
@@ -65,9 +66,11 @@ class CoreService(unittest.TestCase):
             units.index(f"rm -f {LOCK}"),
             units.index("systemctl start frostline-core.socket"),
         )
-        self.assertLess(
-            pos('doit "Files in $KITS/$KIT_ID"'), pos('doit "Frostline core service')
-        )
+        for earlier in (
+            'doit "Active kit: $PREFIX -> $KITS/$KIT_ID"',
+            'doit "Restore the rollback target"',
+        ):
+            self.assertLess(pos(earlier), pos('doit "Frostline core service'), earlier)
         # a kit without the units releases it too; uninstall removes it
         self.assertIn(
             f'doit "Release the Frostline core switch lock" rm -f {LOCK}', INSTALL

@@ -190,6 +190,21 @@ class CacheFailure(unittest.TestCase):
         self.assertIn('within 5 s; a busy host', result['message'])
         self.assertIn('frostline wait --for cache-ready', result['message'])
 
+    def test_installer_warm_progress_stays_on_stderr_in_json_mode(self) -> None:
+        clock = Clock()
+        (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.root)}}))
+        stderr = io.StringIO()
+        with (mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=clock.sleep),
+              mock.patch.object(F, 'HUMAN', False),
+              mock.patch.dict(F.os.environ, {'FROSTLINE_WARM_PROGRESS': '1'}),
+              mock.patch.object(F, '_cache_tools_problem', return_value=None),
+              mock.patch.object(F, '_admitted_shared_cache', return_value=None),
+              mock.patch.object(F, 'cmd_cache_kick', return_value={}),
+              contextlib.redirect_stderr(stderr)):
+            F.cmd_warm_wait(argparse.Namespace(since=0, timeout=17))
+        self.assertIn('warming up: 0 s', stderr.getvalue())
+        self.assertIn('warming up: 15 s', stderr.getvalue())
+
     def test_build_records_exit_output_and_native_reason_flushed_at_down(self):
         out = self.build(('{"ok":true}\n', 'up note\n', 0, None),
                          {'state': 'generation-failed', 'reason': 'kit inputs unreadable\npermission denied'})
@@ -247,9 +262,9 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(doctor['checks'][0]['saw'], note)
         self.assertEqual(doctor['checks'][0]['status'], 'fail')
         self.assertIn('env -u SUDO_USER', doctor['checks'][0]['fix'])
-        self.assertIn('_warm-wait --timeout 2700 --json', doctor['checks'][0]['fix'])
+        self.assertIn('_warm-wait --timeout 2400 --json', doctor['checks'][0]['fix'])
 
-    def test_doctor_warns_before_first_build_but_allows_pending_builds(self) -> None:
+    def test_doctor_warns_before_first_build(self) -> None:
         for team, missing in ((True, None), (False, None), (True, 'missing cache tools')):
             with (self.subTest(team=team, missing=missing),
                   mock.patch.object(F.USERS, 'multi_user', return_value=team),
@@ -258,15 +273,30 @@ class CacheFailure(unittest.TestCase):
                 self.assertTrue(doctor['ok'])
                 self.assertEqual(doctor['status'], 'warn')
                 self.assertIn(F.CACHE_TOOLS_REPAIR if missing else '_warm-wait', doctor['checks'][0]['fix'])
-        with mock.patch.object(F, '_bg_starting', return_value=True):
-            self.assertTrue(self.doctor()['ok'])
-        F.BG_WANT.write_text('{}')
-        self.assertTrue(self.doctor()['ok'])
-        F.BG_WANT.unlink()
         with mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64):
             self.assertTrue(self.doctor()['ok'])
         with mock.patch.dict(F.os.environ, {'FROSTLINE_DYLD_CACHE': 'off'}):
             self.assertTrue(self.doctor()['ok'])
+
+    def test_doctor_shows_pending_cache_work_ahead_of_an_old_failure(self) -> None:
+        self.write_failure()
+        for phase in ('queued', 'starting', 'building'):
+            with (self.subTest(phase=phase),
+                  mock.patch.object(F, '_bg_starting', return_value=phase == 'starting'),
+                  mock.patch.object(F, '_bg_building', return_value=phase == 'building')):
+                if phase == 'queued':
+                    F.BG_WANT.write_text('{}')
+                else:
+                    F.BG_WANT.unlink(missing_ok=True)
+                doctor = self.doctor()
+                self.assertTrue(doctor['ok'])
+                self.assertEqual(doctor['status'], 'warn')
+                row = doctor['checks'][0]
+                self.assertEqual(row['name'], 'shared cache')
+                self.assertEqual(row['status'], 'warn')
+                self.assertIn(phase, row['saw'])
+                self.assertIn('launches are uncached', row['saw'])
+                self.assertEqual(row['fix'], 'frostline status')
 
     def test_doctor_fails_for_an_interrupted_build(self) -> None:
         F._bg_write({'state': 'building'})

@@ -16,17 +16,24 @@ if your sudo does.
 ## What it does (installed box)
 
 1. Refuses on a bad `--sha256` or a tarball that is not a sealed Frostline kit (nothing is installed).
-2. Runs the new kit's own installer in upgrade mode: it stops your devices and background jobs, keeps the old kit in
-   `/opt/frostline.prev`, unpacks the new one into `/opt/frostline`, and keeps everything in `/var/lib/frostline` (the iOS
-   runtime, your apps and their data). Setup then reuses the runtime and rebuilds only what the new kit changed.
-3. Setup then launches Settings once (the first time this kit is set up on the box) to build the new runtime view and LaunchServices' store,
-   and the shared cache rebuilds in the background; launches meanwhile are uncached (about 15 s). `--no-warm` skips that
-   launch (the first app does the work instead, and quick launch-and-quit cycles stay slow until one app stays open ~20 s);
-   `--warm` also waits for the background cache build.
+2. Stages the new kit in `/opt/frostline-kits` and points `/opt/frostline` at it. The installer stops
+   the background cache worker and runtime prefetch for the switch. Running devices keep their kit after the one-time
+   migration to versioned installs. Setup reuses the shared state in `/var/lib/frostline`, including the iOS runtime, apps and app data.
+3. Setup prepares the shared launch inputs for the active kit. The cache worker launches Settings with those inputs to
+   build the shared cache. Team updates wait until the cache is admitted. If warming fails or times out, the installer
+   restores the old active kit and its rollback target, keeps the staged kit for retry, and exits with
+   `update not applied: cache warm failed`. If automatic restoration fails, the installer reports it and prints the log path.
+   On a single-user box, `--warm` waits for the cache and `--no-warm` skips setup's initial launch. Team updates require
+   an installer that supports cache warm-up and refuse `--no-warm` before making changes.
+   The team update runs as a systemd service and keeps going after the admin disconnects. If the service itself is
+   interrupted, the next installer or update restores the previous kit before making further changes. The warm-up
+   prints progress and waits up to 2,400 seconds by default. A box admin can pass
+   `--warm-timeout SECONDS` with an integer from 1 to 7200.
 4. Prints the old and new kit (release, e.g. `canon 4.37.9.1`, and kit hash) and the time taken.
 
-`--rollback` swaps `/opt/frostline` and `/opt/frostline.prev` and re-runs setup for the kit now active. A second
-`--rollback` goes forward again. Only one previous kit is kept.
+`--rollback` swaps the active and previous kit, then re-runs setup. On a team box it completes without waiting for a
+shared-cache build. A second `--rollback` goes forward again.
+On versioned installs, the rollback target is `/opt/frostline-kits/prev`.
 
 `frostline update` itself lives outside the kit (`/usr/local/lib/frostline/frostline_update.py`, put there by the
 installer), so it works whichever kit is active. A box installed with a kit older than the alpha RC has no `update`

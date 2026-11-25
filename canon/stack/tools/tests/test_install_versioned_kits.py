@@ -3,6 +3,7 @@ flips PREFIX, a link, in one rename. The kit folder and every kit directory are 
 others), the sudo rules name only checked, resolved kit directories (rendered without shell expansion), and a retired kit
 is removed only when no process uses it. KIT_SWITCH_PY runs here on scratch trees with this account as the owner."""
 
+import fcntl
 import json
 import os
 import re
@@ -76,6 +77,51 @@ class Switch(unittest.TestCase):
         return run(
             "roots", self.prefix, self.kits, str(ME), *([planned] if planned else [])
         )["lines"]
+
+    def test_pending_update_journal_requires_a_protected_file_and_known_kits(
+        self,
+    ) -> None:
+        root = Path(self.kits)
+        run("kits", self.kits, str(ME))
+        for name in ("incoming", "active", "rollback"):
+            kit(root / name, name)
+        journal = root / ".update-pending.json"
+        args = ("pending", self.kits, str(ME))
+        fields = (
+            "incoming",
+            "active",
+            "rollback",
+            str(self.top / "state dir"),
+            "frostline",
+            "1",
+            "0",
+        )
+        run(*args, "write", *fields)
+        self.assertEqual(run(*args, "read")["lines"], list(fields))
+        run(*args, "write", *fields, ok=False)
+        journal.chmod(0o664)
+        run(*args, "read", ok=False)
+        journal.chmod(0o644)
+        target = journal.with_name("other.json")
+        journal.rename(target)
+        journal.symlink_to(target)
+        run(*args, "read", ok=False)
+        journal.unlink()
+        target.rename(journal)
+        original = json.loads(journal.read_text())
+        for key, value in (
+            ("candidate", "missing"),
+            ("previous", ".."),
+            ("state", "invalid"),
+            ("service", "invalid user"),
+            ("admin_rule", "bad"),
+            ("lab_validation", "bad"),
+        ):
+            with self.subTest(key=key):
+                journal.write_text(json.dumps(dict(original, **{key: value})))
+                run(*args, "read", ok=False)
+        run(*args, "clear")
+        self.assertFalse(journal.exists())
 
     def test_an_unversioned_prefix_is_adopted_then_flipped(self) -> None:
         kit(Path(self.prefix), "old")
@@ -555,7 +601,7 @@ class InstallScript(unittest.TestCase):
         kept = INSTALL.index(
             'python3 -I -c "$KIT_SWITCH_PY" kept "$KITS" "$KIT_ID" "$KIT_SHA" "$ROOT_UID"'
         )
-        self.assertLess(kept, INSTALL.index("mkdir -m 0755 '$KITS/$KIT_ID.partial'"))
+        self.assertLess(kept, INSTALL.index('mkdir -m 0755 -- "$1"', kept))
         self.assertIn(
             "systemctl try-restart frostline-forward-guard-monitor.service", INSTALL
         )
@@ -663,6 +709,7 @@ class Rollback(unittest.TestCase):
                         src=None,
                         no_warm=False,
                         lab_validation=False,
+                        warm_timeout=None,
                     ),
                     home,
                 )
@@ -681,6 +728,7 @@ class Rollback(unittest.TestCase):
                         src=None,
                         no_warm=False,
                         lab_validation=True,
+                        warm_timeout=None,
                     ),
                     home,
                 )
@@ -725,6 +773,442 @@ class Rollback(unittest.TestCase):
                 os.path.join(os.path.realpath(real), "bin/frostline"), seen[0]
             )
             self.assertNotIn(str(home / "bin/frostline"), seen[0])
+
+
+class TeamUpdateCache(unittest.TestCase):
+    def test_team_update_requires_an_admitted_cache_before_installer_success(
+        self,
+    ) -> None:
+        start = INSTALL.index("warm_team_update() {")
+        end = INSTALL.index("# ---- 8. runtime", start)
+        setup = INSTALL.index("  if ! setup_ok; then", end)
+        selftest = INSTALL.index('  doit "Self-test"', setup)
+        restore_start = INSTALL.index("restore_previous_kit() {")
+        restore_end = INSTALL.index('KITS="${PREFIX}-kits"', restore_start)
+        restore = INSTALL[restore_start:restore_end]
+        recovery_entry = INSTALL[
+            restore_end : INSTALL.index(
+                "# ---- 0. kit and machine identity", restore_end
+            )
+        ]
+        warm = INSTALL[start:end]
+        decision_start = INSTALL.index("team_update=0\n")
+        decision = INSTALL[
+            decision_start : INSTALL.index(
+                "echo\nexport DEBIAN_FRONTEND", decision_start
+            )
+        ]
+        sequence = INSTALL[setup:selftest]
+        switch_start = INSTALL.index("    activate_prev=()")
+        switch_end = INSTALL.index("    # REVIEW-1430 F3:", switch_start)
+        activation = INSTALL[switch_start:switch_end]
+        prune = INSTALL[
+            INSTALL.index("# Once versioned, the legacy rollback") : INSTALL.index(
+                "ELAPSED=$(("
+            )
+        ]
+        mode = INSTALL[INSTALL.index("set +e") :].splitlines()[0]
+        for team, update, kit_dir, receipt, success, calls in (
+            (
+                "1",
+                "1",
+                "0",
+                {"ok": True, "state": "done", "dyld_cache": "admitted"},
+                True,
+                True,
+            ),
+            (
+                "1",
+                "1",
+                "0",
+                {"ok": False, "state": "failed", "no_switch": True},
+                False,
+                True,
+            ),
+            (
+                "1",
+                "1",
+                "0",
+                {"ok": False, "state": "failed", "changed_active": True},
+                False,
+                True,
+            ),
+            (
+                "1",
+                "1",
+                "0",
+                {"ok": False, "state": "failed", "signal": "INT"},
+                False,
+                True,
+            ),
+            (
+                "1",
+                "1",
+                "0",
+                {"ok": False, "state": "failed", "signal": "TERM"},
+                False,
+                True,
+            ),
+            (
+                "1",
+                "1",
+                "0",
+                {"ok": False, "state": "failed", "signal": "HUP"},
+                False,
+                True,
+            ),
+            (
+                "1",
+                "1",
+                "0",
+                {
+                    "ok": False,
+                    "state": "still running",
+                    "message": "a busy host delayed the cache build",
+                },
+                False,
+                True,
+            ),
+            ("1", "1", "0", {"ok": False, "state": "failed"}, False, True),
+            ("1", "1", "0", {"ok": False, "setup_error": True}, False, False),
+            (
+                "1",
+                "1",
+                "0",
+                {"ok": False, "state": "failed", "restore_refused": True},
+                False,
+                True,
+            ),
+            ("1", "1", "1", {"ok": False, "state": "still running"}, True, False),
+            ("1", "1", "0", {"ok": False, "signal": "KILL"}, False, True),
+            ("1", "0", "0", {"ok": False}, True, False),
+            ("0", "1", "0", {"ok": False}, True, False),
+        ):
+            with (
+                self.subTest(team=team, update=update, receipt=receipt),
+                tempfile.TemporaryDirectory() as folder,
+            ):
+                root = Path(folder).resolve()
+                prefix = root / "frostline"
+                previous = root / "frostline-kits" / "older"
+                active = previous.with_name("incoming")
+                run("kits", str(previous.parent), str(ME))
+                previous.mkdir(mode=0o755)
+                active.mkdir(mode=0o755)
+                retained = previous.with_name("retained")
+                retained.mkdir(mode=0o755)
+                prev_link = previous.with_name("prev")
+                prefix.symlink_to(previous)
+                prev_link.symlink_to(retained)
+                journal = previous.with_name(".update-pending.json")
+                legacy_prev = prefix.with_suffix(".prev")
+                legacy_prev.mkdir()
+                script = (
+                    mode
+                    + """
+set -uo pipefail
+TEAM=$1 KEEP_PREV=$2 RECEIPT=$3 WARM_RC=$4 SVC_USER=frostline WRAP=/fixture/frostline
+PREFIX=$5 KITS=$PREFIX-kits KIT_ID=incoming STATE=$PREFIX-state
+KIT_SWITCH_PY=$6 ROOT_UID=$7 KIT_DIR=$8 RESTORE_REFUSED=$9 NO_SWITCH=${10} INTERRUPT=${11}
+CHANGED_ACTIVE=${12} SETUP_ERROR=${13} RECOVER_ONLY=${14} MODE=install
+setup_since=100 LOG=$PREFIX.log PKG_PID='' ADMIN_RULE=1 LABVAL=0 team_warm_seconds=3600 D='' N=''
+PHASE=apply
+if [ "$KIT_DIR" = 0 ]; then FROSTLINE_TEAM_UPDATE=1; KIT_DIR=1; fi
+recover_prev='' previous_active='' previous_rollback='-'
+setup_ok() { echo 'setup finished'; [ "$SETUP_ERROR" = 0 ]; }
+doit() {
+    if [[ "$1" = 'Active kit:'* ]] && [ "$team_update" = 1 ] && [ -z "$recover_prev" ]; then
+        test -f "$KITS/.update-pending.json" || exit 76
+    fi
+    shift
+    "$@" || exit $?
+}
+state_parents_ok() { :; }
+sudo() {
+    test "$*" = '-u frostline -H env -u SUDO_USER FROSTLINE_WARM_PROGRESS=1 /fixture/frostline _warm-wait --since 100 --timeout 3600 --json' || return 2
+    echo 'service warm called' >&2
+    if [ "$CHANGED_ACTIVE" = 1 ]; then
+        python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" retained "$ROOT_UID"
+    fi
+    if [ -n "$INTERRUPT" ]; then kill -s "$INTERRUPT" "$$"; fi
+    printf '%s\n' "$RECEIPT"
+    return "$WARM_RC"
+}
+bash() {
+    local installer="$KITS/$KIT_ID/install/install.sh"
+    test "$*" = "$installer --yes --kit $previous_active --prefix $PREFIX --state $STATE --user frostline --team" || return 2
+    [ "$RESTORE_REFUSED" = 0 ] || return 1
+    [ "$NO_SWITCH" = 0 ] || return 0
+    local recover_prev=$FROSTLINE_INSTALL_RECOVER_PREV RUN_SETUP=1 KEEP_PREV=0 KIT_ID=${previous_active##*/}
+    log() { :; }
+    write_sudoers() { :; }
+"""
+                    + recovery_entry
+                    + activation
+                    + prune
+                    + "\n}\n"
+                    + restore
+                    + warm
+                    + decision
+                    + recovery_entry
+                    + activation
+                    + sequence
+                    + "\necho 'Frostline is installed'\n"
+                )
+                arguments = [
+                    "bash",
+                    "-c",
+                    script,
+                    "test",
+                    team,
+                    update,
+                    json.dumps(receipt),
+                    "0" if receipt.get("ok") else "1",
+                    str(prefix),
+                    switch_py(),
+                    str(ME),
+                    kit_dir,
+                    "1" if receipt.get("restore_refused") else "0",
+                    "1" if receipt.get("no_switch") else "0",
+                    str(receipt.get("signal", "")),
+                    "1" if receipt.get("changed_active") else "0",
+                    "1" if receipt.get("setup_error") else "0",
+                    "0",
+                ]
+                result = subprocess.run(
+                    arguments, capture_output=True, text=True, timeout=10
+                )
+                if receipt.get("signal") == "KILL":
+                    self.assertEqual(result.returncode, -9, result.stderr)
+                    self.assertEqual(prefix.resolve(), active)
+                    self.assertEqual(
+                        json.loads(journal.read_text())["previous"], previous.name
+                    )
+                    recovery = subprocess.run(
+                        [*arguments[:-1], "1"],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    self.assertEqual(recovery.returncode, 0, recovery.stderr)
+                    self.assertEqual(prefix.resolve(), previous)
+                    self.assertEqual(prev_link.resolve(), retained)
+                    self.assertTrue(active.is_dir())
+                    self.assertFalse(journal.exists())
+                    self.assertFalse(legacy_prev.exists())
+                    self.assertIn("Recovering a previous interrupted", recovery.stderr)
+                    continue
+                restored = not success and not any(
+                    receipt.get(key)
+                    for key in ("restore_refused", "no_switch", "changed_active")
+                )
+                interrupted = {"INT": 130, "TERM": 143, "HUP": 129}.get(
+                    str(receipt.get("signal", ""))
+                )
+                self.assertEqual(
+                    result.returncode,
+                    interrupted
+                    or (
+                        0
+                        if success
+                        else 4
+                        if restored and not receipt.get("setup_error")
+                        else 1
+                    ),
+                    result.stderr,
+                )
+                self.assertIn("setup finished", result.stdout)
+                self.assertEqual("Frostline is installed" in result.stdout, success)
+                self.assertEqual("service warm called" in result.stderr, calls)
+                expected_active = retained if receipt.get("changed_active") else active
+                self.assertEqual(
+                    prefix.resolve(), previous if restored else expected_active
+                )
+                self.assertEqual(
+                    "update not applied: cache warm failed" in result.stderr,
+                    restored and interrupted is None and not receipt.get("setup_error"),
+                )
+                if restored:
+                    self.assertIn("Restored the previous kit", result.stderr)
+                    self.assertEqual(prev_link.resolve(), retained)
+                    self.assertTrue(active.is_dir())
+                    self.assertFalse(journal.exists())
+                    self.assertFalse(legacy_prev.exists())
+                if success:
+                    self.assertFalse(journal.exists())
+                if receipt.get("restore_refused") or receipt.get("no_switch"):
+                    self.assertIn(
+                        "Could not restore the previous kit automatically",
+                        result.stderr,
+                    )
+                if receipt.get("changed_active"):
+                    self.assertIn("active kit changed during warm-up", result.stderr)
+                if "message" in receipt:
+                    self.assertIn(receipt["message"], result.stderr)
+
+    def test_team_installer_runs_staged_kit_in_a_detached_service(self) -> None:
+        start = INSTALL.index("detach_team_update() {")
+        end = INSTALL.index("# ---- preflight result", start)
+        mode = INSTALL[INSTALL.index("set +e") :].splitlines()[0]
+        script = (
+            mode
+            + """
+set -uo pipefail
+ROOT=$1 STATUS=$2 KITS=$ROOT/kits KIT_ID=candidate IMAGE=''
+INSTALL_ARGS=(--yes --keep-prev --kit "$ROOT/incoming.tar" --warm-timeout 1800)
+exec {install_lock}>>"$ROOT/install.lock"
+flock -n "$install_lock" || exit 90
+mktemp() { command mktemp -d "$ROOT/systemd.XXXXXXXX"; }
+systemd-run() {
+    local job='' options=" $* "
+    while [[ "$1" != /bin/bash ]]; do
+        case "$1" in
+            --property=StandardOutput=append:*) job=${1#--property=StandardOutput=append:}; job=${job%/progress} ;;
+        esac
+        shift
+    done
+    test -n "$job" || return 90
+    case "$options" in *' --pipe '*) return 91 ;; esac
+    for option in '--wait' '--collect' '--property=KillMode=process' '--setenv=FROSTLINE_TEAM_UPDATE=1'; do
+        [[ "$options" = *" $option "* ]] || return 92
+    done
+    flock -n "$ROOT/install.lock" true || return 93
+    test "$2" = "$KITS/$KIT_ID/install/install.sh" || return 94
+    test "${*: -2}" = "--kit $KITS/$KIT_ID" || return 95
+    echo 'worker progress' >> "$job/progress"
+    if [ "$STATUS" != missing ]; then
+        printf '%s\n' "$STATUS" > "$job/status"
+    fi
+    [ "$STATUS" != 4 ] || return 1
+}
+"""
+            + INSTALL[start:end]
+            + "\nrun_detached_team_update\n"
+        )
+        for status, expected in (("0", 0), ("4", 4), ("missing", 1)):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
+                result = subprocess.run(
+                    ["bash", "-c", script, "test", folder, status],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertIn("worker progress", result.stdout)
+                if status == "missing":
+                    self.assertIn("did not report its exit status", result.stderr)
+                self.assertEqual(list(Path(folder).glob("systemd.*")), [])
+
+    def test_archive_installer_rejects_a_different_staged_installer(self) -> None:
+        start = INSTALL.index("team_update=0\n")
+        decision = INSTALL[start : INSTALL.index("echo\nexport DEBIAN_FRONTEND", start)]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            launcher = root / "install.sh"
+            staged = root / "kits/candidate/install/install.sh"
+            staged.parent.mkdir(parents=True)
+            staged.write_text("different installer")
+            launcher.write_text(
+                "set -uo pipefail\n"
+                "PHASE=apply TEAM=1 KEEP_PREV=1 KIT_DIR=0 KITS=$1 KIT_ID=candidate FROSTLINE_TEAM_UPDATE=0\n"
+                "stage_kit() { echo staged; }\n"
+                "run_detached_team_update() { echo detached; }\n" + decision
+            )
+            rejected = subprocess.run(
+                ["bash", launcher, root / "kits"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("does not carry this installer", rejected.stderr)
+            self.assertNotIn("detached", rejected.stdout)
+            staged.write_bytes(launcher.read_bytes())
+            accepted = subprocess.run(
+                ["bash", launcher, root / "kits"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertEqual(accepted.stdout.splitlines(), ["staged", "detached"])
+
+    def test_old_updater_flags_are_refused_before_team_installation(self) -> None:
+        start = INSTALL.index("getent group frostline-users")
+        end = INSTALL.index("# The state, wrappers and units are host-wide.", start)
+        command = INSTALL[start:end]
+        proc = subprocess.run(
+            [
+                "bash",
+                "-c",
+                "MODE=install TEAM=0 KEEP_PREV=1 PREWARM=0 RUN_SETUP=1\n"
+                "getent() { return 0; }\n" + command + "echo 'would apply'\n",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("without --no-warm", proc.stderr)
+        self.assertNotIn("would apply", proc.stdout)
+
+    def test_installer_refuses_a_second_mutating_run(self) -> None:
+        start = INSTALL.index("# The state, wrappers and units are host-wide.")
+        end = INSTALL.index("\nfi\n", start) + len("\nfi\n")
+        command = INSTALL[start:end].replace("/run/frostline-install.lock", '"$1"')
+        with tempfile.TemporaryDirectory() as folder:
+            lock = Path(folder) / "installer.lock"
+            with lock.open("a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                result = subprocess.run(
+                    [
+                        "bash",
+                        "-uc",
+                        "MODE=install\n" + command + "echo apply",
+                        "test",
+                        str(lock),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("another Frostline install or update", result.stderr)
+                self.assertNotIn("apply", result.stdout)
+
+    def test_team_warm_budget_default_and_flag_override(self) -> None:
+        options_start = INSTALL.index("LABVAL=0; MODE=")
+        options_end = INSTALL.index('if [ "${TEAM_ASKED:-0}"', options_start)
+        preflight_start = INSTALL.index("getent group frostline-users")
+        preflight_end = INSTALL.index(
+            "# The state, wrappers and units are host-wide.", preflight_start
+        )
+        command = (
+            INSTALL[options_start:options_end]
+            + "getent() { return 0; }\n"
+            + INSTALL[preflight_start:preflight_end]
+            + 'echo "$team_warm_seconds"'
+        )
+        for args, expected in (
+            ([], "2400"),
+            (["--warm-timeout", "3600"], "3600"),
+            (["--warm-timeout", "7201"], None),
+            (["--warm-timeout", "abc"], None),
+            (["--warm-timeout"], None),
+        ):
+            with self.subTest(args=args):
+                proc = subprocess.run(
+                    ["bash", "-uc", command, "test", "--yes", "--keep-prev", *args],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if expected is None:
+                    self.assertEqual(proc.returncode, 2)
+                    self.assertIn("from 1 to 7200", proc.stderr)
+                else:
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(proc.stdout.strip(), expected)
 
 
 if __name__ == "__main__":

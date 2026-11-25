@@ -6456,8 +6456,17 @@ def _doctor_shared_cache() -> dict | None:
     sc = _shared_cache_state()
     if not sc.get('uncached') or _cache_disabled():
         return None
-    if sc.get('build_queued') or _bg_building() or _bg_starting():
-        return None
+    if _bg_building():
+        pending = 'building'
+    elif _bg_starting():
+        pending = 'starting'
+    elif sc.get('build_queued'):
+        pending = 'queued'
+    else:
+        pending = None
+    if pending:
+        note = f'The shared-cache build is {pending}. New launches are uncached until the cache is admitted.'
+        return dict(sc, note=note, next='frostline status', check_status='warn')
     missing = _cache_tools_problem()
     failed = sc.get('background') in ('failed', 'interrupted')
     reason = sc.get('reason') or missing or 'no shared cache has been built and admitted for this kit'
@@ -6472,7 +6481,7 @@ def _doctor_shared_cache() -> dict | None:
                 service = 'frostline'
             wrapper = os.environ.get('FROSTLINE_WRAPPER', '/usr/local/bin/frostline')
             fix = 'run as a box admin: ' + shlex.join([
-                'sudo', '-u', service, '-H', 'env', '-u', 'SUDO_USER', wrapper, '_warm-wait', '--timeout', '2700', '--json'])
+                'sudo', '-u', service, '-H', 'env', '-u', 'SUDO_USER', wrapper, '_warm-wait', '--timeout', '2400', '--json'])
     note = 'cache: failed (%s), launches are uncached' % reason if failed else sc['note']
     return dict(sc, note=note, reason=reason, next=fix, check_status='fail' if failed else 'warn')
 
@@ -15599,7 +15608,7 @@ def cmd_warm_wait(a):
                 stale = (pid, started)
             kick, kicked_at = request_build()
             retry_at = None
-        if HUMAN and time.time() - last >= 15:
+        if (HUMAN or os.environ.get('FROSTLINE_WARM_PROGRESS') == '1') and time.time() - last >= 15:
             print('  warming up: %d s (%s)' % (time.time() - t0, d.get('state') or 'starting'), file=sys.stderr, flush=True)
             last = time.time()
         time.sleep(min(3, remaining))
