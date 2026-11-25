@@ -214,8 +214,9 @@ func TestTheStatusHandlerAppliesTheReadGateAndAnswersFromHostFacts(t *testing.T)
 			}
 			switch {
 			case tc.wantDenied != "":
-				if o.Err == nil || o.Err.Code != wire.CodeDenied || o.Err.Message != tc.wantDenied || out.Len() != 0 ||
-					!strings.Contains(errOut.String(), tc.wantDenied) {
+				// emit: a JSON refusal on stdout, with status.py's hint
+				if o.Err == nil || o.Err.Code != wire.CodeDenied || o.Err.Message != tc.wantDenied || errOut.Len() != 0 ||
+					!strings.Contains(out.String(), tc.wantDenied) || !strings.Contains(out.String(), statusPermissionNext) {
 					t.Fatalf("%+v out %q err %q", o, out.String(), errOut.String())
 				}
 			case tc.wantFailure != "":
@@ -270,27 +271,38 @@ func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
 	}
 }
 
-// Only JSON and typed replies are native; human output is refused until its lines are ported.
-func TestTheStatusHandlerRefusesHumanOutput(t *testing.T) {
+// Human output is frostline_human.render's lines on stdout; a human refusal is frostline_human.failure's on stderr; a
+// typed reply carries the answer and writes nothing.
+func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
 	deps := statusDeps{
 		session: func(context.Context, string, string) (hostfacts.StatusSession, error) {
 			return hostfacts.StatusSession{}, os.ErrNotExist
 		},
 		profiles: func() ([]status.Profile, error) { return nil, nil },
 		kit:      func() *string { return nil },
-		facts:    statusFacts{},
+		facts:    statusFacts{owners: map[string]string{"alice": "alice"}, members: []string{"alice", "bob"}},
 		now:      time.Now,
 	}
 	c := statusCall(t, "", false, "")
 	c.Output = wire.OutputHuman
 	var out statusOut
 	c.Stdout = &out
-	if o := statusHandler(deps)(t.Context(), c); o.Err == nil || o.Err.Code != wire.CodeUsage || out.Len() != 0 {
+	if o := statusHandler(deps)(t.Context(), c); o.Err != nil ||
+		out.String() != "No app is running.  Start one: frostline up NAME   (frostline apps lists them)\n" {
 		t.Fatalf("%+v %q", o, out.String())
 	}
+	out.Reset()
 	c.Reply = wire.ReplyTyped
 	if o := statusHandler(deps)(t.Context(), c); o.Err != nil || len(o.Result) == 0 || out.Len() != 0 {
 		t.Fatalf("typed: %+v %q", o, out.String())
+	}
+	denied := statusCall(t, "alice", true, "bob")
+	denied.Output = wire.OutputHuman
+	var dout, derr statusOut
+	denied.Stdout, denied.Stderr = &dout, &derr
+	if o := statusHandler(deps)(t.Context(), denied); o.Err == nil || dout.Len() != 0 ||
+		derr.String() != "✗ Device bob is private to its owner.\n  Next:  "+statusPermissionNext+"\n" {
+		t.Fatalf("%+v %q %q", o, dout.String(), derr.String())
 	}
 }
 

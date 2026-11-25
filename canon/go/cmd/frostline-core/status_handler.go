@@ -136,8 +136,13 @@ func statusHandler(d statusDeps) service.Handler {
 			return service.Outcome{Started: true, Result: body}
 		}
 		if c.Output != wire.OutputJSON {
-			// The human status lines (frostline_human.r_status) are not ported yet: this route stays dark until they are.
-			return statusFailure(wire.CodeUsage, "the native status route answers --json only", 2)
+			// frostline_human.render through the core: no colour, the Unicode marks of its UTF-8 error stream
+			if lines := status.HumanLines(status.UnicodeMarks, body); len(lines) > 0 {
+				if _, err := fmt.Fprintln(c.Stdout, strings.Join(lines, "\n")); err != nil {
+					return statusFailure(wire.CodeDeviceFailure, "could not write status", 20)
+				}
+			}
+			return service.Outcome{Started: true}
 		}
 		if _, err := fmt.Fprintln(c.Stdout, string(body)); err != nil {
 			return statusFailure(wire.CodeDeviceFailure, "could not write status", 20)
@@ -181,18 +186,22 @@ func statusFailure(code wire.Code, message string, exit int) service.Outcome {
 
 // statusDenied answers as frostline_core's Fail('permission', ...) does for status, on the error stream as the server's
 // own refusals are.
+// statusPermissionNext is frostline_core.default_next('permission', 'status'): the hint status.py's refusal carries.
+const statusPermissionNext = "write under /tmp, e.g. frostline status /tmp/out"
+
 func statusDenied(c *service.Call, d *authz.Denial) service.Outcome {
-	obj := map[string]any{"ok": false, "cmd": "status", "error": "permission", "message": d.Message}
+	obj := map[string]any{"ok": false, "cmd": "status", "error": "permission", "message": d.Message, "next": statusPermissionNext}
 	data, err := json.Marshal(obj)
 	if err != nil {
 		data = nil
 	}
-	text := "frostline: " + d.Message + "\n"
-	if c.Output == wire.OutputJSON {
-		text = string(data) + "\n"
+	// emit: a JSON refusal on stdout; frostline_human.failure on stderr
+	out, text := c.Stdout, string(data)+"\n"
+	if c.Output != wire.OutputJSON {
+		out, text = c.Stderr, "✗ "+status.Sentence(d.Message)+"\n  Next:  "+statusPermissionNext+"\n"
 	}
-	if c.Stderr != nil {
-		_, _ = fmt.Fprint(c.Stderr, text)
+	if out != nil {
+		_, _ = fmt.Fprint(out, text)
 	}
 	return service.Outcome{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: data}}
 }

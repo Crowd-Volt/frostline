@@ -37,3 +37,12 @@ func TestParseSessionRefusesForeignShapes(t *testing.T) {
 		}
 	}
 }
+
+func TestPyFloatIsPythonRepr(t *testing.T) {
+	for f, want := range map[float64]string{5: "5.0", 0.1: "0.1", 1e16: "1e+16", 1e15: "1000000000000000.0", 1234567: "1234567.0",
+		1e-5: "1e-05", 0.0001: "0.0001", -2.5: "-2.5", 1.5e300: "1.5e+300"} {
+		if got := pyFloat(f); got != want {
+			t.Errorf("%v: %q, want %q", f, got, want)
+		}
+	}
+}
