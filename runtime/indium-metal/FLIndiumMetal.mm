@@ -2130,6 +2130,36 @@ static void fl_dump_library(const void *bytes, size_t len) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
+// lab 3 v136: a frame cap for a device at rest (opt-in). FROSTLINE_INDIUM_REST_FPS=N (0 = off, the default): once no
+// UIEvent has reached the app for FROSTLINE_INDIUM_REST_AFTER_MS (default 2000), nextDrawable on a layer of this device
+// waits until 1/N s after that layer's previous drawable, as a display at a lower refresh rate would. The first event
+// lifts the cap at the next frame. DemoApp's home (an animated react-native-skia shader) draws every frame at rest:
+// lab 5 r11 measured 1.2 cores at 1x and 4.4-5 cores at 3x for a screen nobody touches.
+static double fl_rest_fps = 0, fl_rest_after_ms = 2000;
+static std::atomic<uint64_t> fl_last_input_ns{0};
+static std::atomic<long> fl_rest_waits{0};
+static uint64_t fl_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + t.tv_nsec; }
+static void (*fl_orig_sendEvent)(id, SEL, id);
+static void fl_sendEvent(id self, SEL _cmd, id event) { fl_last_input_ns.store(fl_now_ns()); fl_orig_sendEvent(self, _cmd, event); }
+static const void *kFLRestKey = &kFLRestKey;
+static void fl_rest_wait(CAMetalLayer *layer) {
+    if (fl_rest_fps <= 0) return;
+    uint64_t now = fl_now_ns(), in = fl_last_input_ns.load();
+    NSNumber *prev = objc_getAssociatedObject(layer, kFLRestKey);
+    if (in && now - in < (uint64_t)(fl_rest_after_ms * 1e6)) { objc_setAssociatedObject(layer, kFLRestKey, @(now), OBJC_ASSOCIATION_RETAIN); return; }
+    uint64_t gap = (uint64_t)(1e9 / fl_rest_fps), last = prev ? prev.unsignedLongLongValue : 0;
+    if (last && now - last < gap) {
+        // sleep in slices so an event during the wait lifts the cap at once
+        uint64_t until = last + gap;
+        while ((now = fl_now_ns()) < until) {
+            uint64_t in2 = fl_last_input_ns.load(); if (in2 > in) break;
+            uint64_t d = until - now; usleep((useconds_t)MIN(d / 1000, 20000));
+        }
+        long w = ++fl_rest_waits; if (w == 1 || !(w & (w - 1))) FLLOG("rest cap: %ld waits (%.0f fps after %.0f ms without input)", w, fl_rest_fps, fl_rest_after_ms);
+    }
+    objc_setAssociatedObject(layer, kFLRestKey, @(fl_now_ns()), OBJC_ASSOCIATION_RETAIN);
+}
+
 // CAMetalLayer: drawables for this device. Apple's -nextDrawable is kept for any other device.
 static id (*fl_orig_nextDrawable)(id, SEL);
 static std::atomic<long> fl_next_calls{0};
@@ -2141,6 +2171,7 @@ static id fl_nextDrawable(CAMetalLayer *self, SEL _cmd) {
     // so a layer without a device adopts this one, as it would the system device on a Mac or a phone.
     if (!dev && fl_shared) { dev = fl_shared; self.device = dev; if (nc <= 3) FLLOG("nextDrawable: layer had no device; using this device"); }
     if (![(id)dev isKindOfClass:[FLIDevice class]]) return fl_orig_nextDrawable ? fl_orig_nextDrawable(self, _cmd) : nil;
+    fl_rest_wait(self);
     dispatch_semaphore_t pool;
     @synchronized (self) {
         pool = objc_getAssociatedObject(self, kFLPoolKey);
@@ -2457,6 +2488,14 @@ __attribute__((constructor)) static void fl_init(void) {
         else { if (cf) fl_cool_frames = atol(cf); if (cm) fl_cool_ms = atof(cm); }
     }
     if (fl_framestats == 1) fl_framestats = 128;   // 1: windows of 128 frames; N > 1: windows of N frames
+    {   // lab 3 v136: rest cap (see fl_rest_wait)
+        const char *rf = getenv("FROSTLINE_INDIUM_REST_FPS"), *ra = getenv("FROSTLINE_INDIUM_REST_AFTER_MS");
+        if (rf) fl_rest_fps = atof(rf); if (ra) fl_rest_after_ms = atof(ra);
+        Class app = objc_getClass("UIApplication"); Method se = app ? class_getInstanceMethod(app, sel_registerName("sendEvent:")) : NULL;
+        if (fl_rest_fps > 0 && se) fl_orig_sendEvent = (void (*)(id, SEL, id))method_setImplementation(se, (IMP)fl_sendEvent);
+        if (fl_rest_fps > 0) fl_last_input_ns.store(fl_now_ns());   // launch counts as activity: the cap starts REST_AFTER_MS later
+        if (fl_rest_fps > 0) FLLOG("rest cap %.1f fps after %.0f ms without input%s", fl_rest_fps, fl_rest_after_ms, se ? "" : " (no UIApplication: never lifts)");
+    }
     Method m = class_getInstanceMethod([CAMetalLayer class], @selector(nextDrawable));
     if (m) fl_orig_nextDrawable = (id (*)(id, SEL))method_setImplementation(m, (IMP)fl_nextDrawable);
     if (fl_trace) { Method sd = class_getInstanceMethod([CAMetalLayer class], @selector(setDevice:));

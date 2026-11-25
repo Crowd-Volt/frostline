@@ -89,6 +89,8 @@ prototype (`runtime/ui-runtime-inputs/guards/soft_metal.m`). **M** = MEASURED, *
 | `FROSTLINE_INDIUM_POLL_NS=N` | the event thread's wait timeout (default 50 ms; 0 = none). With L3-0254 a wait on pending work is bounded to 4 ms anyway |
 | `FROSTLINE_INDIUM_CACHE=DIR` | lab 3 v51 (L3-0290): the shader caches' root, a host dir under the state's `tmp/` (launch.py passes `$FROSTLINE_STATE/tmp/flindium-cache` with the variant; token `noshadercache` = off). `DIR/iridium/`: Iridium's translations, one `<sha256>.irtc` per (layer LC_UUID, request, metallib); `DIR/mesa/`: Mesa's own shader cache (`MESA_SHADER_CACHE_DIR`, max 256 MB). Unset, empty or `0` = off |
 | `FROSTLINE_INDIUM_MESA_CACHE=0` | with the cache root set: Mesa's shader cache off (the translations stay cached) |
+| `FROSTLINE_INDIUM_REST_FPS=N` | lab 3 v136: opt-in frame cap for a device at rest (0 = off, the default). Once no `UIEvent` has reached the app for `REST_AFTER_MS`, `nextDrawable` on this device's layers is paced to N per second; the next input lifts the cap. Lifting depends on the `-[UIApplication sendEvent:]` hook: an app whose own `UIApplication` subclass overrides `sendEvent:` without calling super never stamps input, so the cap never lifts after the first `REST_AFTER_MS` (the log says `no UIApplication: never lifts` only when the class is missing). On a main-thread renderer (MTKView, MapKit) the wait blocks the thread that delivers events, so the first touch after rest can be delayed by up to 1/N s |
+| `FROSTLINE_INDIUM_REST_AFTER_MS=N` | with `REST_FPS`: how long without input counts as rest (default 2000) |
 
 ## Shader caches (lab 3 v51, L3-0290)
 
