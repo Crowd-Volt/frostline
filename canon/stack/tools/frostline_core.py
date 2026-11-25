@@ -10852,6 +10852,7 @@ def _jaccard(a, b):
 # returned when the injector was done, not when the app had answered, and its `ok` said nothing about whether anything
 # happened. Every input verb now waits for "changed, then still" and returns what it saw:
 #   effect: {screen_changed, tree_changed, target_hittable, covered, note}, settled, settle_ms (app time), animating
+#   FROSTLINE_STAGES=1 (only the value 1) adds stages_ms {arm, verb, settle} (host milliseconds) to the reply; off by default.
 # The screen is compared in tiles (TILE_COLS x TILE_ROWS below the status bar), so a spinner, a blinking caret or a
 # looping banner does not keep a wait from ending: when the same small set of tiles (<= LOOP_SHARE of the screen) keeps
 # changing and everything else has been still for the quiet time, the screen counts as settled and the moving rectangle
@@ -11304,6 +11305,7 @@ class Settle:
         self.clock_rect = None
         self.surprise_config = getattr(a, 'surprise_config', None)
         self.before_complete = self.after_complete = False
+        self.t_arm = self.t_armed = 0.0   # time.monotonic() when arm began and ended (0.0: not armed)
 
     def tiles(self):
         """what the settle watch compares with: the screen's tile hashes when DisplayHost answers a frame request (the pixel watch,
@@ -11340,6 +11342,7 @@ class Settle:
             return None   # no session etc.: the verb says so itself
 
     def arm(self):
+        self.t_arm = time.monotonic()
         sz = screen_size(self.s)
         try:
             self.orientation = scene_orientation(self.s)
@@ -11353,6 +11356,7 @@ class Settle:
         except Fail:
             self.nodes, self.sig = [], None
         self.base = self.tiles()
+        self.t_armed = time.monotonic()
         return self
 
     def verified_wait(self, *, shadow: "LegacyTapShadow | None" = None):
@@ -11385,9 +11389,20 @@ class Settle:
         w.update(app_ms=round(elapsed * 1000 / self.n), wall_ms=round(elapsed * 1000))
         return w, observed
 
-    def finish(self, out, *, shadow: "LegacyTapShadow | None" = None,
-               watcher: "collections.abc.Callable[..., dict[str, Any]] | None" = None):
+    def finish(self, out: dict[str, Any], *, shadow: "LegacyTapShadow | None" = None,
+               watcher: "collections.abc.Callable[..., dict[str, Any]] | None" = None) -> dict[str, Any]:
         """the verb's result plus effect / settled / settle_ms; never raises (the action already happened)"""
+        t_finish = time.monotonic()
+        out = self._finish(out, shadow=shadow, watcher=watcher)
+        if os.environ.get('FROSTLINE_STAGES') == '1' and isinstance(out, dict) and self.t_armed > 0.0:
+            # W2-tap lab 4 11-25: where a verb's time goes (milliseconds): arm = the baseline reads, verb = the verb itself
+            # (find + inject), settle = the watch and the reads after it. The Go tap reports the same split in timing.stages_ns.
+            out = dict(out, stages_ms={'arm': round((self.t_armed - self.t_arm) * 1000), 'verb': round((t_finish - self.t_armed) * 1000),
+                                       'settle': round((time.monotonic() - t_finish) * 1000)})
+        return out
+
+    def _finish(self, out: dict[str, Any], *, shadow: "LegacyTapShadow | None" = None,
+                watcher: "collections.abc.Callable[..., dict[str, Any]] | None" = None) -> dict[str, Any]:
         if not isinstance(out, dict) or out.get('ok') is False:
             return out
         sz = screen_size(self.s)
