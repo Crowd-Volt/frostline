@@ -21,6 +21,8 @@ import frostline_core as FL  # noqa: E402
 class StagesTest(unittest.TestCase):
     def settle(self) -> "FL.Settle":
         st = FL.Settle.__new__(FL.Settle)
+        st.burst = None
+        st.s = {"id": "s-stage"}
         st.t_arm = time.monotonic() - 0.30
         st.t_armed = time.monotonic() - 0.20
         return st

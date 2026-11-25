@@ -86,12 +86,13 @@ class Back(unittest.TestCase):
 
     def test_status_clock_reformat_is_not_a_back_step(self):
         clock = {'label': '9:13', 'vis': True, 'c': [73, 32], 'f': [50, 22, 46, 21]}
+        battery = {'label': 'Battery, 85%', 'vis': True, 'c': [350, 32], 'f': [330, 22, 40, 21]}   # a clock is the status bar's with one beside it
         hello = [dict(TITLE_GENERAL, label='Hello from Linux (SwiftUI)', c=[201, 330]),
                  dict(ROWS[0], label='Tapped 0×', c=[201, 390])]
         localized_clock = dict(clock, label='9:13\u202fPM')
         with mock.patch.object(F, 'plan_swipe', lambda *a, **k: b''), mock.patch.object(F, 'scene_orientation', lambda s: 1):
             with self.assertRaises(F.Fail) as result:
-                run_back([[clock] + hello, [localized_clock] + hello], [FRAME_A])
+                run_back([[clock, battery] + hello, [localized_clock, battery] + hello], [FRAME_A])
         self.assertEqual(result.exception.kind, 'not-navigated')
         self.assertFalse(result.exception.extra['navigated'])
 

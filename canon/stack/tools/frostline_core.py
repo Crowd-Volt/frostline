@@ -65,14 +65,14 @@ import sys
 import time
 import math
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 # canon4.11 H13: paths, mode and host resources come from one resolver (tools/frostline_config.py): FROSTLINE_HOME = an
 # installed kit (env, /etc/frostline/home or the kit this file is in), FROSTLINE_STATE = writable state; else the main lab.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from functools import cache as _cache
 from functools import partial as _warm_partial
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from typing import Any, TYPE_CHECKING, Protocol
 import frostline_frame as FRAME   # noqa: E402
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
@@ -3676,6 +3676,150 @@ def repin_device(path, x, cpus, n):
     except (OSError, ValueError) as e:
         out['session_error'] = repr(e)[:200]
     return out
+
+
+def _unit_cgroup_dir(x: dict[str, Any]) -> Path | None:
+    """the systemd app unit's cgroup directory of a device (its unit name from RUN/run/launch.stdout), or None"""
+    try:
+        found = re.search(r'"unit": "([^"]+)"', (Path(x['run']) / 'run' / 'launch.stdout').read_text(errors='replace'))
+        if found is None:
+            return None
+        cg = subprocess.run(['systemctl', '--user', 'show', found.group(1), '-p', 'ControlGroup', '--value'], capture_output=True,
+                            text=True, timeout=10).stdout.strip()
+        return Path('/sys/fs/cgroup' + cg) if cg else None
+    except (OSError, KeyError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def _set_unit_affinity(unit: Path, cpus: Iterable[int]) -> int:
+    """every thread of every process of the unit (that this user owns) allowed on CPUS only: in process, no taskset spawn per
+    process (repin_device spawns ~30). Returns the number of threads changed."""
+    cpus, changed, me = set(cpus), 0, os.getuid()
+    try:
+        pids = [int(v) for v in (unit / 'cgroup.procs').read_text().split()]
+    except (OSError, ValueError):
+        return 0
+    for pid in pids:
+        try:
+            if os.stat('/proc/%d' % pid).st_uid != me:
+                continue
+            tids = os.listdir('/proc/%d/task' % pid)
+        except OSError:
+            continue
+        for tid in tids:
+            try:
+                if os.sched_getaffinity(int(tid)) != cpus:
+                    os.sched_setaffinity(int(tid), cpus)
+                    changed += 1
+            except (OSError, ValueError):
+                pass
+    return changed
+
+
+CPU_BURST_FILE = Path('/etc/frostline/cpu-burst')
+
+
+def cpu_burst_enabled() -> bool:
+    """the hold is opt-in: FROSTLINE_CPU_BURST=1 in the CLI's environment (a direct run), or the admin's switch /etc/frostline/cpu-burst
+    holding 1, which the core's CLI processes read (the core strips the caller's environment). FROSTLINE_CPU_BURST=0 wins over the file.
+    POLICY (root, 11-25): with the switch on, a member who sends input verbs back to back keeps their device on every host CPU, and
+    nothing caps that: it is an admin opt-in for an internal box. The file is opened without following a link and without blocking,
+    and read for at most 8 bytes."""
+    env = os.environ.get('FROSTLINE_CPU_BURST')
+    if env is not None:
+        return env == '1'
+    try:
+        fd = os.open(CPU_BURST_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return False
+    try:
+        return os.read(fd, 8).decode('ascii', 'replace').strip() == '1'
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+class CpuBurst:
+    """W2-tap, lab 4 11-25 (the soak's tap p95 at five devices): the core gives every device one CPU block (allocate_cpus: 2 CPUs
+    each at four or five devices) and an input verb that waits for the screen runs the app, DisplayHost, darlingserver and the
+    keyboard on that block. MEASURED lab 4, kit 74776173c544, five devices, same run: a device allowed on every CPU tapped at
+    p50 2.22 s / p95 3.12 s (n=42) against 2.82 s / 3.72 s (n=42) on a block. An input verb that waits for the screen therefore
+    holds every host CPU for its device from arming until its settle ends, then goes back to the block the session record names
+    now (the core may have re-split it meanwhile). Off unless the admin opts in (cpu_burst_enabled). Nothing to do when the device
+    already has every CPU (one device), has no budget record, or its unit cannot be found.
+
+    A hold the verb never released (SIGKILL, a power cut) leaves the device wide. The next verb finds it so: `on` is set whenever
+    the block is smaller than the host, not only when threads changed, so that verb's release narrows it again. A default SIGTERM
+    would skip the exit hooks, so while the hold is armed SIGTERM exits with 143 and the hooks run."""
+
+    def __init__(self, s: dict[str, Any]) -> None:
+        self.s: dict[str, Any] = s
+        self.unit: Path | None = None
+        self.on = False
+        self._term: Any = None   # the SIGTERM disposition we replaced, or None when we replaced none
+        self._handler: Any = None   # the handler we installed, kept so release restores only while it is still the current one
+
+    def start(self) -> "CpuBurst":
+        if self.on or not cpu_burst_enabled():
+            return self
+        try:
+            block, host = set(self.s.get('cpus') or ()), set(host_cpus())
+            if not block or not host or block >= host:
+                return self
+            self.unit = _unit_cgroup_dir(self.s)
+            if self.unit is None:
+                return self
+            _set_unit_affinity(self.unit, host)
+            import atexit   # lazily: the dispatch import budget allows no atexit before a verb runs
+            self.on = True
+            atexit.register(self.release)
+            self._exit_on_sigterm()
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        return self
+
+    def _exit_on_sigterm(self) -> None:
+        try:
+            if signal.getsignal(signal.SIGTERM) is signal.SIG_DFL:
+                self._handler = lambda signum, frame: sys.exit(143)
+                self._term = signal.signal(signal.SIGTERM, self._handler)
+        except (ValueError, OSError):   # not the main thread
+            self._term = self._handler = None
+
+    def release(self) -> None:
+        """Narrow the unit first, and only then stop being armed: a SIGTERM that lands in between still exits 143 and its exit
+        hook releases again (narrowing twice is harmless), where the other order would leave the device wide with nothing to
+        heal it. The record read and the affinity write are one step under the session lock, so a core re-split cannot fall
+        between them."""
+        if not self.on or self.unit is None:
+            return
+        try:
+            with contextlib.ExitStack() as stack:
+                try:
+                    stack.enter_context(session_lock(SESSION))
+                except OSError:
+                    pass   # no lock to take (no state folder): narrowing anyway beats leaving the device wide
+                cur = read_session_raw() or {}
+                cpus = cur.get('cpus') if cur.get('id') == self.s.get('id') and cur.get('cpus') else self.s.get('cpus')
+                if cpus:
+                    _set_unit_affinity(self.unit, cpus)
+        except (OSError, ValueError):
+            pass
+        self.on = False
+        # restore the handler only if it is still ours: a verb or library that installed its own since must keep it
+        if self._term is not None:
+            try:
+                if signal.getsignal(signal.SIGTERM) is self._handler:
+                    signal.signal(signal.SIGTERM, self._term)
+            except (ValueError, OSError):
+                pass
+            self._term = self._handler = None
+        try:
+            import atexit
+            atexit.unregister(self.release)
+        except Exception:   # noqa: BLE001 - nothing to undo
+            pass
 
 
 @contextlib.contextmanager
@@ -7486,6 +7630,20 @@ def cmd_ocr(a):
     return out
 
 
+TAP_READY_TIMEOUT_S = 2.0   # as the flow's waitToSettleTimeoutMs default
+
+
+def _tap_text_pick(O: ModuleType, nodes: list[dict[str, Any]], a: argparse.Namespace) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """the nodes whose label is a.text and the one `tap --text` taps (exact match first, then a button, the last, or --nth)"""
+    hits = match(nodes, a.text, False) or (match(nodes, a.text, True) if a.contains else [])
+    if not hits:
+        return [], {}
+    exact = [n for n in hits if O.tokens(a.text) in [O.tokens(str(n.get(k, ''))) for k in ('label', 'text', 'id')]]
+    pool = exact or hits
+    pick = [n for n in pool if n.get('button')] or pool
+    return hits, (pick[a.nth] if a.nth is not None and a.nth < len(pick) else pick[-1])
+
+
 def cmd_tap_text(a):
     """lab 4 L4-0109: tap visible text. Label first (the ui-tree, as tap-label), then the frame's text (OCR); the caller's
     coordinates are the last resort. An OCR match that is not unique is refused unless --nth picks one (0 = top-left first)."""
@@ -7495,17 +7653,37 @@ def cmd_tap_text(a):
     while True:
         if not a.ocr_only:
             nodes = get_tree(s).get('nodes', [])
-            hits = match(nodes, a.text, False) or (match(nodes, a.text, True) if a.contains else [])
+            hits, node = _tap_text_pick(O, nodes, a)
             if hits:
-                exact = [n for n in hits if O.tokens(a.text) in [O.tokens(str(n.get(k, ''))) for k in ('label', 'text', 'id')]]
-                pool = exact or hits
-                pick = [n for n in pool if n.get('button')] or pool
-                node = pick[a.nth] if a.nth is not None and a.nth < len(pick) else pick[-1]
-                x, y = node['c']
-                n, r = send_plan(s, plan_tap(x, y, a.hold))
-                return {'ok': r.get('status') == 'done', 'via': 'label',
-                        'text': None if node.get('secure') else node.get('label') or node.get('text'), 'cls': node['cls'],
-                        'tap': [x, y], 'frame': node['f'], 'candidates': len(hits), 'plan': n, 'injector': r.get('status')}
+                ready, gone = None, False
+                if os.environ.get('FROSTLINE_TAP_READY', '1') != '0' and not _transient_target(node, nodes):
+                    # W2-tap lab 4 11-25: a tap sent while the screen is still being presented is lost (MEASURED: the welcome
+                    # screen's Log In, tapped right after `up` returned, did not navigate in 20 % of 74 cycles once the tap
+                    # arrived early; the status bar was still filling in). The flow's tap-ready rule, now for `tap --text`:
+                    # wait for a quiet screen, then read the target again.
+                    ready = _ready_to_tap(s, TAP_READY_TIMEOUT_S)
+                    if ready['waited']:
+                        nodes = get_tree(s).get('nodes', [])
+                        again, picked = _tap_text_pick(O, nodes, a)
+                        if again:
+                            hits, node = again, picked
+                            rebase_armed_settle(s, nodes)   # what the app did during the wait is not the tap's effect
+                        else:
+                            gone = True   # the target left while the screen settled: no tap at the old place; --wait and OCR decide
+                            rebase_armed_settle(s, nodes)   # the OCR fallback's tap is measured from this screen, not the one before the wait
+                if not gone:
+                    x, y = node['c']
+                    set_input_baseline(s, nodes)
+                    n, r = send_plan(s, plan_tap(x, y, a.hold))
+                    out = {'ok': r.get('status') == 'done', 'via': 'label',
+                           'text': None if node.get('secure') else node.get('label') or node.get('text'), 'cls': node['cls'],
+                           'tap': [x, y], 'frame': node['f'], 'candidates': len(hits), 'plan': n, 'injector': r.get('status')}
+                    if ready and ready['waited']:
+                        out['ready'] = ready
+                        if not ready.get('quiet'):
+                            out['next'] = ('the screen did not go quiet within %g s (a video, a game or a spinner keeps it moving) and the '
+                                           'tap went anyway: FROSTLINE_TAP_READY=0 taps at once, without this wait' % TAP_READY_TIMEOUT_S)
+                    return out
         r = ocr_frame(s)
         ms = O.find(r['lines'], a.text, a.contains)
         if ms or time.time() >= deadline:
@@ -11404,6 +11582,38 @@ def settle_clock(nodes):
     return None
 
 
+_INPUT_BASELINE: dict[Any, list[dict[str, Any]]] = {}   # session id -> the tree a verb read right before it sent its input
+_ARMED_SETTLE: dict[Any, "Settle"] = {}   # session id -> the Settle armed for the verb that is running
+
+
+def set_input_baseline(s: dict[str, Any], nodes: list[dict[str, Any]]) -> None:
+    """W2-tap lab 4 11-25: the screen as it was when the input went out. A verb that waited for a quiet screen, or that was armed
+    while the app was still presenting its first screen, must not take the app's own change in between as the effect of its input."""
+    _INPUT_BASELINE[s.get('id')] = nodes
+
+
+def take_input_baseline(s: dict[str, Any]) -> list[dict[str, Any]] | None:
+    return _INPUT_BASELINE.pop(s.get('id'), None)
+
+
+def rebase_armed_settle(s: dict[str, Any], nodes: list[dict[str, Any]]) -> None:
+    """After a verb waited for a quiet screen: take the armed Settle's baselines again (tree, signature, pixels or activity count),
+    so `screen_changed` and `tree_changed` do not count what the app did by itself during the wait as the input's effect."""
+    st = _ARMED_SETTLE.get(s.get('id'))
+    if st is None:
+        return
+    try:
+        # everything is computed first and assigned together: a read that fails half way leaves the armed baselines as they
+        # were, never a new tree against old pixels
+        interface = nodes_to_interface(st.orientation, nodes, size=screen_size(st.s))
+        sig = _tree_signature(interface)
+        clock_rect = settle_clock(nodes) if st.verify else st.clock_rect   # the clock may have moved while the screen settled
+        base = st.tiles(clock_rect)
+    except Fail:
+        return
+    st.nodes, st.sig, st.clock_rect, st.base = interface, sig, clock_rect, base
+
+
 class Settle:
     """armed before an input verb, finished after it: waits for the screen and says what the action did"""
 
@@ -11422,14 +11632,16 @@ class Settle:
         self.surprise_config = getattr(a, 'surprise_config', None)
         self.before_complete = self.after_complete = False
         self.t_arm = self.t_armed = 0.0   # time.monotonic() when arm began and ended (0.0: not armed)
+        self.burst: CpuBurst | None = None
 
-    def tiles(self):
+    def tiles(self, clock_rect: tuple[int, int, int, int] | None = None):
         """what the settle watch compares with: the screen's tile hashes when DisplayHost answers a frame request (the pixel watch,
-        as before render on demand); else the activity count (the signal-only watch, r7)"""
+        as before render on demand); else the activity count (the signal-only watch, r7). clock_rect: the clock to leave out, when
+        it is not the one armed (rebase_armed_settle hashes with the new one before it adopts it)"""
         if settle_pixels_on():
             raw = settle_frame(self.s)
             if raw is not None:
-                return tile_hashes(raw, full_frame=self.verify, clock_rect=self.clock_rect, size=screen_size(self.s))
+                return tile_hashes(raw, full_frame=self.verify, clock_rect=clock_rect or self.clock_rect, size=screen_size(self.s))
         return present_count(self.s)
 
     def tree(self):
@@ -11459,6 +11671,8 @@ class Settle:
 
     def arm(self):
         self.t_arm = time.monotonic()
+        _ARMED_SETTLE[self.s.get('id')] = self
+        self.burst = CpuBurst(self.s).start()   # released by finish() (and at exit)
         sz = screen_size(self.s)
         try:
             self.orientation = scene_orientation(self.s)
@@ -11509,13 +11723,18 @@ class Settle:
                watcher: "collections.abc.Callable[..., dict[str, Any]] | None" = None) -> dict[str, Any]:
         """the verb's result plus effect / settled / settle_ms; never raises (the action already happened)"""
         t_finish = time.monotonic()
-        out = self._finish(out, shadow=shadow, watcher=watcher)
-        if os.environ.get('FROSTLINE_STAGES') == '1' and isinstance(out, dict) and self.t_armed > 0.0:
-            # W2-tap lab 4 11-25: where a verb's time goes (milliseconds): arm = the baseline reads, verb = the verb itself
-            # (find + inject), settle = the watch and the reads after it. The Go tap reports the same split in timing.stages_ns.
-            out = dict(out, stages_ms={'arm': round((self.t_armed - self.t_arm) * 1000), 'verb': round((t_finish - self.t_armed) * 1000),
-                                       'settle': round((time.monotonic() - t_finish) * 1000)})
-        return out
+        try:
+            out = self._finish(out, shadow=shadow, watcher=watcher)
+            if os.environ.get('FROSTLINE_STAGES') == '1' and isinstance(out, dict) and self.t_armed > 0.0:
+                # W2-tap lab 4 11-25: where a verb's time goes (milliseconds): arm = the baseline reads, verb = the verb itself
+                # (find + inject), settle = the watch and the reads after it. The Go tap reports the same split in timing.stages_ns.
+                out = dict(out, stages_ms={'arm': round((self.t_armed - self.t_arm) * 1000), 'verb': round((t_finish - self.t_armed) * 1000),
+                                           'settle': round((time.monotonic() - t_finish) * 1000)})
+            return out
+        finally:
+            _ARMED_SETTLE.pop(self.s.get('id'), None)
+            if self.burst is not None:
+                self.burst.release()
 
     def _finish(self, out: dict[str, Any], *, shadow: "LegacyTapShadow | None" = None,
                 watcher: "collections.abc.Callable[..., dict[str, Any]] | None" = None) -> dict[str, Any]:
@@ -11552,9 +11771,14 @@ class Settle:
         try:
             ao, after = observed if observed is not None else self.tree()
             self.after_nodes = after
+            sent = take_input_baseline(self.s)   # popped whether or not it is used
             if self.sig is not None:
                 effect['tree_changed'] = _tree_signature(after) != self.sig
-                effect['navigated'] = bool(nav_changed(self.nodes, after, motion, min_label_changes=2))
+                before_nav = self.nodes if sent is None else nodes_to_interface(self.orientation, sent, size=sz)
+                navigation = nav_changed(before_nav, after, motion, min_label_changes=2)
+                effect['navigated'] = bool(navigation)
+                if os.environ.get('FROSTLINE_STAGES') == '1':
+                    effect['navigated_by'] = navigation   # 'navigation', 'labels' or None: what decided it
             if self.rows_requested:
                 import frostline_look as LK
                 settled_gen = next_rows_generation(_rows_doc(self.s))
@@ -12315,12 +12539,37 @@ def cmd_tap_label(a):
 BACK_LABELS = ('Go back', 'Back')
 
 
+STATUS_BAR_CLASS = re.compile(r'^(_?UIStatusBar|STUIStatusBar)')
+STATUS_BAR_NAME = re.compile(r'wi-?fi|battery|cellular|signal|carrier|\bbars?\b|airplane|\bvpn\b|\blte\b|\b[345]g\b', re.I)
+
+
+def status_bar_node(n):
+    """W2-tap lab 4 11-25: an item of the system status bar. Its clock, Wi-Fi, battery and carrier labels come and go on their own
+    (MEASURED: a freshly launched app's status bar filled in about 2 s after the first screen), so a change in them is never the
+    app navigating. UIKit's own status-bar classes (UIStatusBar..., _UIStatusBar..., STUIStatusBar...) always; by name only an item
+    whose centre is above the navigation bar's title zone (NAV_TITLE_ZONE), so a title named "Wi-Fi" is the app's."""
+    if STATUS_BAR_CLASS.match(str(n.get('cls') or '')):
+        return True
+    c, name = n.get('c'), _name(n)
+    return bool(c and c[1] < NAV_TITLE_ZONE[1] and name and (STATUS_CLOCK.fullmatch(name) or STATUS_BAR_NAME.search(name)))
+
+
+def status_bar_ids(nodes):
+    """id() of the nodes of a tree that are its status bar. A node counts by class always; by name (a clock, Wi-Fi, battery or
+    carrier label above the title zone) only when the tree also shows the status bar some other way: a status-bar class node or
+    a Wi-Fi/battery/carrier item in that band. A clock-looking label alone is the app's (a full-screen HUD timer "0:42" with no
+    status bar over it is a change when it ticks)."""
+    items = [n for n in nodes if status_bar_node(n)]
+    anchored = any(STATUS_BAR_CLASS.match(str(n.get('cls') or '')) or not STATUS_CLOCK.fullmatch(_name(n)) for n in items)
+    return {id(n) for n in items} if anchored else set()
+
+
 def screen_sig(nodes):
     f = fixture()
     skip = set(BACK_LABELS) | (set(f.TAB_NAMES.values()) if f else set())
-    # The status clock can be relabelled independently of both the app and the frame.
-    return frozenset(_name(n) for n in nodes if n.get('vis') and _name(n) and _name(n) not in skip
-                     and not (n.get('c') and n['c'][1] < NAV_TITLE_ZONE[1] and STATUS_CLOCK.fullmatch(_name(n))))
+    # The status bar can be relabelled independently of both the app and the frame.
+    bar = status_bar_ids(nodes)
+    return frozenset(_name(n) for n in nodes if n.get('vis') and _name(n) and _name(n) not in skip and id(n) not in bar)
 
 
 # lab 4 L4-0108: `back` is one navigation step. The navigation bar's back item is named "Back" (AX runtime), by its SF Symbol
@@ -12376,9 +12625,11 @@ def nav_sig(nodes):
     titles in the navigation-bar zone. A pop removes or renames the back control or changes the title; a highlight, a
     ripple, a scroll or a spinner changes none of them."""
     hits, _ = back_nodes(nodes)
+    bar = status_bar_ids(nodes)
     x0, y0, w, h = NAV_TITLE_ZONE
     titles = [_name(n) for n in nodes if n.get('vis') and n.get('c') and not n.get('button') and _name(n)
-              and x0 <= n['c'][0] <= x0 + w and y0 <= n['c'][1] <= y0 + h and _name(n) not in BACK_LABELS]
+              and x0 <= n['c'][0] <= x0 + w and y0 <= n['c'][1] <= y0 + h and _name(n) not in BACK_LABELS
+              and id(n) not in bar]
     return (frozenset((_name(n) or '', tuple(int(v // 8) for v in (n.get('f') or [0, 0, 0, 0]))) for n in hits),
             frozenset(titles))
 
@@ -13527,10 +13778,13 @@ def flow_visible_hits(s, nodes, sel):
 
 
 def _tree_signature(nodes):
-    """What Maestro compares for retryTapIfNoChange: the visible named elements and where they are."""
+    """What Maestro compares for retryTapIfNoChange: the visible named elements and where they are. The system status bar (clock,
+    Wi-Fi, battery, carrier) is not the app: its labels tick and fill in on their own, so a tap's `tree_changed` and a flow's
+    no-change retry ignore it (MEASURED lab 6 soak: about 1 % of taps reported a change that was only the clock)."""
+    bar = status_bar_ids(nodes)
     return sorted((str(n.get('label')), str(n.get('id')), str(n.get('text')), str(n.get('value')), tuple(n.get('f') or ()),
                    bool(n.get('disabled')), bool(n.get('selected')))
-                  for n in nodes if n.get('vis'))
+                  for n in nodes if n.get('vis') and id(n) not in bar)
 
 
 # lab 4 t87: taps the app received and ignored. A sell button was tapped 48 ms after it appeared, while the
@@ -13542,7 +13796,7 @@ def _tree_signature(nodes):
 TAP_QUIET_S = 0.25
 EDIT_MENU_LABELS = {'Select All', 'Select', 'Copy', 'Cut', 'Paste', 'Delete', 'Look Up', 'Translate', 'Share…',
                     'Share...', 'AutoFill', 'Replace…', 'Format', 'Undo', 'Redo', 'Scan Text', 'Insert from iPhone'}
-TRANSIENT_CLASSES = ('UIKBKey', 'UIKeyboard', 'EditMenu', 'UICallout', '_UIContextMenu')
+TRANSIENT_CLASSES = ('UIKBKey', 'UIKeyboard', 'EditMenu', 'UICallout', '_UIContextMenu', 'Snackbar', 'Toast')
 
 
 def _transient_target(nd, nodes):
