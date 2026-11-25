@@ -1,0 +1,287 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Sun, 1 Nov 2026 10:52:09 -0700
+Subject: [PATCH] fix(vchroot): resolve the /.nofollow/ prefix (D273)
+
+From x86sim/darling-xnu@b00e14629a848b47dfac11b9d0b6e6f90239348a
+
+Frostline adaptation: preserve no-follow operations on the final link
+and traverse intermediate links on read-only Frostline resource views.
+
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+---
+ .../linux_premigration/vchroot_expand.h       |   5 +
+ .../linux_premigration/vchroot_userspace.c    | 193 ++++++++++++------
+ 2 files changed, 139 insertions(+), 59 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/vchroot_expand.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/vchroot_expand.h
+index ae84853..96f910e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/vchroot_expand.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/linux_premigration/vchroot_expand.h
+@@ -21,6 +21,11 @@ struct vchroot_unexpand_args
+ 	char path[4096];
+ };
+ 
++#include <stdbool.h>
++
++bool vchroot_casefold_component(int dfd, char* name);
++bool vchroot_is_runtime_view_directory(int dfd);
++
+ int vchroot_expand(struct vchroot_expand_args* args);
+ int vchroot_unexpand(struct vchroot_unexpand_args* args);
+ int vchroot_fdpath(struct vchroot_fdpath_args* args);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+index 09b3b99..6661588 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+@@ -3,6 +3,7 @@
+ #ifdef TEST
+ #	include <unistd.h>
+ #	include <sys/stat.h>
++#	include <sys/vfs.h>
+ #	include <sys/syscall.h>
+ #	include <stdio.h>
+ #	include <stdbool.h>
+@@ -21,6 +22,9 @@
+ #	define LINUX_S_IFLNK S_IFLNK
+ 
+ #	define LINUX_O_RDONLY O_RDONLY
++#	define LINUX_O_DIRECTORY O_DIRECTORY
++#	define LINUX_O_CLOEXEC O_CLOEXEC
++#	define LINUX_AT_FDCWD AT_FDCWD
+ 
+ #	define __simple_sprintf sprintf
+ #	define linux_dirent64 dirent
+@@ -60,6 +64,7 @@ extern int strncasecmp_l(const char* str1, const char* str2, __SIZE_TYPE__ n, lo
+ extern int strcasecmp(const char* str1, const char* str2);
+ extern char* strcat(char* dest, const char* src);
+ extern char *strchr(const char *s, int c);
++extern char *strrchr(const char *s, int c);
+ extern void *memcpy(void *dest, const void *src, __SIZE_TYPE__ n);
+ extern void* memmove(void* dest, const void* src, __SIZE_TYPE__ n);
+ extern int memcmp(const void* dest, const void* src, __SIZE_TYPE__ n);
+@@ -103,6 +108,7 @@ struct context
+ 	int symlink_depth;
+ 	bool unknown_component;
+ 	bool follow;
++	bool nofollow_any;
+ };
+ 
+ static int vchroot_run(const char* path, struct context* ctxt);
+@@ -186,6 +192,10 @@ int vchroot_expand(struct vchroot_expand_args* args)
+ 	ctxt.follow = !!(args->flags & VCHROOT_FOLLOW);
+ 
+ 	const char* input_path = args->path;
++	// x86Sim (ported): /.nofollow/ activates no-follow for the full path.
++	ctxt.nofollow_any = strncmp(input_path, "/.nofollow/", sizeof("/.nofollow/") - 1) == 0;
++	if (ctxt.nofollow_any)
++		input_path += sizeof("/.nofollow") - 1;
+ 
+ 	if (*input_path == '\0')
+ 		return -LINUX_ENOENT;
+@@ -246,6 +256,94 @@ int vchroot_expand(struct vchroot_expand_args* args)
+ 	return rv;
+ }
+ 
++static int vchroot_lstat(const char* path, stat_t* st)
++{
++#if defined(__NR_lstat)
++	return LINUX_SYSCALL(__NR_lstat, path, st);
++#elif __NR_newfstatat
++	return LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, path, st, LINUX_AT_SYMLINK_NOFOLLOW);
++#else
++	return LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, path, st, LINUX_AT_SYMLINK_NOFOLLOW);
++#endif
++}
++
++// Exact names are looked up first. Scan this directory only after ENOENT.
++bool vchroot_casefold_component(int dfd, char* name)
++{
++	if (!icase_enabled)
++		return false;
++	int scan = LINUX_SYSCALL(__NR_openat, dfd, ".", LINUX_O_RDONLY | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
++	if (scan < 0)
++		return false;
++	char entries[4096];
++	int len;
++	bool found = false;
++	while (!found && (len = LINUX_SYSCALL(__NR_getdents64, scan, entries, sizeof(entries))) > 0) {
++		for (int pos = 0; pos < len;) {
++			const struct linux_dirent64* entry = (const void*)&entries[pos];
++			if (strcasecmp(entry->d_name, name) == 0) {
++				strcpy(name, entry->d_name);
++				found = true;
++				break;
++			}
++			pos += entry->d_reclen;
++		}
++	}
++	LINUX_SYSCALL(__NR_close, scan);
++	return found;
++}
++
++// A read-only resource view is assembled by Frostline. Its Linux links
++// implement directory components of the simulator's logical filesystem.
++bool vchroot_is_runtime_view_directory(int dfd)
++{
++#ifdef FROSTLINE_VCHROOT_TEST
++	extern bool frostline_test_readonly_view(int);
++	if (!frostline_test_readonly_view(dfd))
++		return false;
++#else
++#ifdef TEST
++	struct statfs fs;
++#else
++	struct linux_statfs64 fs;
++#endif
++	if (LINUX_SYSCALL(__NR_fstatfs, dfd, &fs) < 0 || !(fs.f_flags & 1 /* ST_RDONLY */))
++		return false;
++#endif
++
++#ifndef TEST
++	if (prefix_path_len == -1)
++		init_vchroot_path();
++#endif
++	char fdpath[64], path[4096];
++	__simple_sprintf(fdpath, "/proc/self/fd/%d", dfd);
++	int size = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, fdpath, path, sizeof(path) - 1);
++	if (size < 0 || size == sizeof(path) - 1)
++		return false;
++	path[size] = '\0';
++
++	static const char view[] = "/runtime-resources";
++	const int view_len = sizeof(view) - 1;
++	if (strncmp(path, prefix_path, prefix_path_len) == 0 &&
++	    strncmp(path + prefix_path_len, view, view_len) == 0 &&
++	    (path[prefix_path_len + view_len] == '/' || !path[prefix_path_len + view_len]))
++		return true;
++
++	// The stable simulator root is a sibling of the per-device prefix.
++	const char* prefix_name = strrchr(prefix_path, '/');
++	if (!prefix_name)
++		return false;
++	const char* device = prefix_name;
++	while (device > prefix_path && device[-1] != '/')
++		--device;
++	int namespace_len = device - prefix_path;
++	if (strncmp(path, prefix_path, namespace_len) != 0 || strncmp(path + namespace_len, "sr-", 3) != 0)
++		return false;
++	const char* stable_prefix = strchr(path + namespace_len, '/');
++	return stable_prefix && strncmp(stable_prefix, "/p/runtime-resources", view_len + 2) == 0 &&
++	    (stable_prefix[view_len + 2] == '/' || !stable_prefix[view_len + 2]);
++}
++
+ static int vchroot_run(const char* input_path, struct context* ctxt)
+ {
+ 	if (ctxt->symlink_depth > MAX_SYMLINK_DEPTH)
+@@ -324,74 +422,51 @@ static int vchroot_run(const char* input_path, struct context* ctxt)
+ 				if (!ctxt->unknown_component)
+ 				{
+ 					stat_t st;
+-					#if defined(__NR_lstat)
+-						int status = LINUX_SYSCALL(__NR_lstat, ctxt->current_path, &st);
+-					#else
+-						#if __NR_newfstatat
+-							int status = LINUX_SYSCALL(__NR_newfstatat, LINUX_AT_FDCWD, ctxt->current_path, &st, LINUX_AT_SYMLINK_NOFOLLOW);
+-						#else
+-							int status = LINUX_SYSCALL(__NR_fstatat64, LINUX_AT_FDCWD, ctxt->current_path, &st, LINUX_AT_SYMLINK_NOFOLLOW);
+-						#endif
+-					#endif
++					int status = vchroot_lstat(ctxt->current_path, &st);
+ 
+ 					if (icase_enabled && status == -LINUX_ENOENT)
+ 					{
+-						// Case insensitive search
+-
+-						// Examine the directory above
+-						ctxt->current_path[prevlen-1] = '\0';
+-						
+-						#if defined(__NR_open)
+-							int dfd = LINUX_SYSCALL(__NR_open, (prevlen > 1) ? ctxt->current_path : "/", LINUX_O_RDONLY);
+-						#else
+-							int dfd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD, (prevlen > 1) ? ctxt->current_path : "/", LINUX_O_RDONLY);
+-						#endif
+-						char dirents[4096]; // buffer space for struct linux_dirent64 entries
+-						int len;
+-
+-						if (dfd < 0)
+-						{
+-							ctxt->unknown_component = true;
+-							goto done_getdents;
+-						}
+-						
+-						// Get a batch of directory entries
+-						while ((len = LINUX_SYSCALL(__NR_getdents64, dfd, dirents, sizeof(dirents))) > 0)
+-						{
+-							int pos = 0;
+-
+-							// Iterate through directory entries
+-							while (pos < len)
+-							{
+-								struct linux_dirent64* de = (struct linux_dirent64*) &dirents[pos];
+-								if (strcasecmp(de->d_name, ctxt->current_path + prevlen) == 0)
+-								{
+-									// Fix up the case and be done with it
+-									strcpy(ctxt->current_path + prevlen, de->d_name);
+-									goto done_getdents;
+-								}
+-								pos += de->d_reclen;
+-							}
+-						}
+-						ctxt->unknown_component = true;
+-done_getdents:
+-						// Restore the / we removed a few lines above
+-						ctxt->current_path[prevlen-1] = '/';
+-						LINUX_SYSCALL(__NR_close, dfd);
++						ctxt->current_path[prevlen - 1] = '\0';
++						int dfd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD,
++						    prevlen > 1 ? ctxt->current_path : "/",
++						    LINUX_O_RDONLY | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
++						ctxt->unknown_component = dfd < 0 ||
++						    !vchroot_casefold_component(dfd, ctxt->current_path + prevlen);
++						ctxt->current_path[prevlen - 1] = '/';
++						if (dfd >= 0)
++							LINUX_SYSCALL(__NR_close, dfd);
++						if (ctxt->nofollow_any && !ctxt->unknown_component)
++							status = vchroot_lstat(ctxt->current_path, &st);
+ 					}
+-					else if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)
++					if (status == 0 && (st.st_mode & LINUX_S_IFMT) == LINUX_S_IFLNK)
+ 					{
+-						// Follow symlink if follow is true or if we haven't reached the end of the input path yet
++						// A terminal no-follow operation acts on the link itself.
+ 						if (ctxt->follow || *end)
+ 						{
+ 							char link[512];
+ 							int rv;
+-
+-							#if defined(__NR_readlink)
+-								rv = LINUX_SYSCALL(__NR_readlink, ctxt->current_path, link, sizeof(link) - 1);
+-							#else
+-								rv = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD, ctxt->current_path, link, sizeof(link) - 1);
+-							#endif
++							if (ctxt->nofollow_any) {
++								if (!*end)
++									return -LINUX_ELOOP;
++								ctxt->current_path[prevlen - 1] = '\0';
++								int dfd = LINUX_SYSCALL(__NR_openat, LINUX_AT_FDCWD,
++								    prevlen > 1 ? ctxt->current_path : "/",
++								    LINUX_O_RDONLY | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
++								ctxt->current_path[prevlen - 1] = '/';
++								if (dfd < 0)
++									return dfd;
++								rv = vchroot_is_runtime_view_directory(dfd) ?
++								    LINUX_SYSCALL(__NR_readlinkat, dfd, ctxt->current_path + prevlen,
++								        link, sizeof(link) - 1) : -LINUX_ELOOP;
++								LINUX_SYSCALL(__NR_close, dfd);
++								if (rv > 0 && link[0] != '/') {
++									ctxt->current_root = "";
++									ctxt->current_root_len = 0;
++								}
++							} else {
++								rv = LINUX_SYSCALL(__NR_readlinkat, LINUX_AT_FDCWD,
++								    ctxt->current_path, link, sizeof(link) - 1);
++							}
+ 
+ 							if (rv < 0)
+ 								return rv;

@@ -1,0 +1,412 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Thu, 12 Nov 2026 13:50:30 -0700
+Subject: [PATCH] feat(vfs): enforce AT_RESOLVE_BENEATH for stat, access and
+ chmod (D274)
+
+From x86sim/darling-xnu@1b9c759286907c3567efcda49d0d58896570b34f
+
+Frostline adaptation: constrain the Linux path lookup and apply the
+operation to a pinned descriptor. Match the existing exact-first
+casefold lookup, admit read-only resource view directory links and
+map out-of-bounds traversal to ENOTCAPABLE. AT_SYMLINK_NOFOLLOW_ANY,
+like AT_SYMLINK_NOFOLLOW, names a terminal link itself, as XNU's
+fstatat, faccessat and chmodat do; a link that must be traversed is
+refused with ELOOP.
+
+symlinkat now resolves the new link relative to its directory
+descriptor. It used the thread's working directory, which put the
+guest probe's link outside its fixture.
+
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../emulation/include/conversion/common_at.h  |   4 +
+ .../xnu_syscall/bsd/helper/misc/common_at.c   | 205 +++++++++++++++++-
+ .../src/xnu_syscall/bsd/impl/stat/fstatat.c   |  27 +++
+ .../xnu_syscall/bsd/impl/unistd/faccessat.c   |  17 ++
+ .../xnu_syscall/bsd/impl/unistd/fchmodat.c    |  18 +-
+ .../xnu_syscall/bsd/impl/unistd/symlinkat.c   |   3 +-
+ 6 files changed, 264 insertions(+), 10 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/common_at.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/common_at.h
+index bb1e520..a6539f0 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/common_at.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/common_at.h
+@@ -18,9 +18,13 @@
+ #define BSD_AT_REMOVEDIR_DATALESS		0x100
+ #define BSD_AT_REALDEV 			0x200
+ #define BSD_AT_FDONLY			0x400
++#define BSD_AT_SYMLINK_NOFOLLOW_ANY	0x800
++#define BSD_AT_RESOLVE_BENEATH		0x2000
+ 
+ int atflags_bsd_to_linux(int flags);
+ 
+ int atfd(int fd);
+ 
++int at_open_beneath(int fd, const char* path, int flags);
++
+ #endif // _COMMON_AT_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/common_at.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/common_at.c
+index b358006..e4ecf55 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/common_at.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/common_at.c
+@@ -1,13 +1,16 @@
+ #include <darling/emulation/conversion/common_at.h>
++#include <darling/emulation/common/base.h>
+ #include <darling/emulation/common/bsdthread/per_thread_wd.h>
+-
+-/* lab 3 verdict23 (0168): Darwin AT_SYMLINK_NOFOLLOW_ANY (no symlink anywhere in the path). Linux *at calls have no
+- * equivalent; it is treated as AT_SYMLINK_NOFOLLOW (final component), since the vchroot and the resource view are
+- * themselves built from Linux symlinks that a Darwin caller never sees. Previously refused with EINVAL, which made
+- * every CFURL resource value (NSURLIsDirectoryKey, ...) fail. */
+-#ifndef BSD_AT_SYMLINK_NOFOLLOW_ANY
+-#define BSD_AT_SYMLINK_NOFOLLOW_ANY 0x0800
+-#endif
++#include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/fcntl/open.h>
++#include <darling/emulation/conversion/stat/common.h>
++#include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
++#include <darling/emulation/linux_premigration/vchroot_expand.h>
++#include <stdint.h>
++#include <stddef.h>
++#include <string.h>
++#include <sys/errno.h>
+ 
+ int atflags_bsd_to_linux(int flags)
+ {
+@@ -41,3 +44,189 @@ int atfd(int fd)
+ 		return get_perthread_wd();
+ 	return fd;
+ }
++
++#ifndef __NR_openat2
++#define __NR_openat2 437
++#endif
++#ifndef ENOTCAPABLE
++#define ENOTCAPABLE 107
++#endif
++
++#define AT_O_PATH 010000000
++#define AT_RESOLVE_NO_SYMLINKS 0x04
++#define AT_RESOLVE_LINUX_BENEATH 0x08
++
++static int at_openat2(int fd, const char* path, uint64_t open_flags, uint64_t resolve)
++{
++	struct {
++		uint64_t flags;
++		uint64_t mode;
++		uint64_t resolve;
++	} how = { AT_O_PATH | LINUX_O_CLOEXEC | open_flags, 0, resolve };
++
++	int result;
++	for (unsigned retry = 0; retry < 8; ++retry) {
++		result = LINUX_SYSCALL(__NR_openat2, fd, path, &how, sizeof(how));
++		if (result != -LINUX_EAGAIN)
++			return result;
++	}
++	return -LINUX_EXDEV;
++}
++
++// Resolve a spelling with Linux enforcing confinement on each prefix. Follow
++// links explicitly on this fallback so their relative targets are casefolded too.
++static int at_walk_beneath(int root, const char* path, int flags, unsigned links)
++{
++	if (links > 40)
++		return -LINUX_ELOOP;
++
++	const uint64_t constrained = AT_RESOLVE_LINUX_BENEATH | AT_RESOLVE_NO_SYMLINKS;
++	char spelling[4096] = {0};
++	size_t used = 0;
++	while (*path) {
++		const char* end = path;
++		while (*end && *end != '/')
++			++end;
++		const char* next = end;
++		while (*next == '/')
++			++next;
++		size_t length = end - path;
++		if (!length || (length == 1 && path[0] == '.')) {
++			path = next;
++			continue;
++		}
++		if (length == 2 && path[0] == '.' && path[1] == '.') {
++			if (!used)
++				return -LINUX_EXDEV;
++			while (used && spelling[used - 1] != '/')
++				--used;
++			if (used)
++				--used;
++			spelling[used] = '\0';
++			path = next;
++			continue;
++		}
++		if (length > 255 || used + length + 2 > sizeof(spelling))
++			return -LINUX_ENAMETOOLONG;
++
++		int parent = at_openat2(root, used ? spelling : ".", LINUX_O_DIRECTORY, constrained);
++		if (parent < 0)
++			return parent;
++
++		char name[256];
++		memcpy(name, path, length);
++		name[length] = '\0';
++		int entry = at_openat2(parent, name, LINUX_O_NOFOLLOW, constrained);
++		if (entry == -LINUX_ENOENT && vchroot_casefold_component(parent, name))
++			entry = at_openat2(parent, name, LINUX_O_NOFOLLOW, constrained);
++		if (entry < 0) {
++			LINUX_SYSCALL(__NR_close, parent);
++			return entry;
++		}
++
++		struct linux_stat metadata;
++#if defined(__NR_fstat)
++		int status = LINUX_SYSCALL(__NR_fstat, entry, &metadata);
++#else
++		int status = LINUX_SYSCALL(__NR_fstat64, entry, &metadata);
++#endif
++		if (status < 0) {
++			LINUX_SYSCALL(__NR_close, entry);
++			LINUX_SYSCALL(__NR_close, parent);
++			return status;
++		}
++		const unsigned type = metadata.st_mode & 0170000;
++		const bool is_link = type == 0120000;
++		// Either no-follow flag names a terminal link itself, as XNU's *at calls do.
++		if (!*end && (!is_link || (flags & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY)))) {
++			LINUX_SYSCALL(__NR_close, parent);
++			return entry;
++		}
++		if (is_link) {
++			char target[4096];
++			int target_len = LINUX_SYSCALL(__NR_readlinkat, entry, "", target, sizeof(target));
++			LINUX_SYSCALL(__NR_close, entry);
++			if (target_len < 0) {
++				LINUX_SYSCALL(__NR_close, parent);
++				return target_len;
++			}
++			if (*end && vchroot_is_runtime_view_directory(parent)) {
++				// The view's links stand for directories. Pin the mapped
++				// directory before proceeding with the guest suffix.
++				int view = at_openat2(parent, name, LINUX_O_DIRECTORY, 0);
++				LINUX_SYSCALL(__NR_close, parent);
++				if (view < 0)
++					return view;
++				int result = at_walk_beneath(view, next, flags, links + 1);
++				LINUX_SYSCALL(__NR_close, view);
++				return result;
++			}
++			LINUX_SYSCALL(__NR_close, parent);
++			if (flags & BSD_AT_SYMLINK_NOFOLLOW_ANY)
++				return -LINUX_ELOOP;
++			if (target[0] == '/')
++				return -LINUX_EXDEV;
++
++			size_t suffix = strlen(end);
++			if (used + (used != 0) + (size_t)target_len + suffix >= sizeof(spelling))
++				return -LINUX_ENAMETOOLONG;
++			if (used)
++				spelling[used++] = '/';
++			memcpy(spelling + used, target, target_len);
++			memcpy(spelling + used + target_len, end, suffix + 1);
++			return at_walk_beneath(root, spelling, flags, links + 1);
++		}
++
++		LINUX_SYSCALL(__NR_close, parent);
++		LINUX_SYSCALL(__NR_close, entry);
++		if (type != 0040000)
++			return -LINUX_ENOTDIR;
++		if (used)
++			spelling[used++] = '/';
++		length = strlen(name);
++		memcpy(spelling + used, name, length + 1);
++		used += length;
++		path = next;
++	}
++	return at_openat2(root, used ? spelling : ".", LINUX_O_DIRECTORY, constrained);
++}
++
++int at_open_beneath(int fd, const char* path, int flags)
++{
++	// Copy the user path before parsing it in the emulator. The host may
++	// return a partial read when the terminator is close to a page boundary.
++	char spelling[4096];
++	struct { void* base; size_t length; } local = { spelling, sizeof(spelling) };
++	struct { const void* base; size_t length; } remote = { path, sizeof(spelling) };
++	long pid = LINUX_SYSCALL(__NR_getpid);
++	long size = LINUX_SYSCALL(__NR_process_vm_readv, pid, &local, 1, &remote, 1, 0);
++	if (size <= 0)
++		return -EFAULT;
++	if (!memchr(spelling, 0, size))
++		return size == sizeof(spelling) ? -ENAMETOOLONG : -EFAULT;
++	if (!*spelling)
++		return -ENOENT;
++	if (*spelling == '/')
++		return -ENOTCAPABLE;
++	uint64_t resolve = AT_RESOLVE_LINUX_BENEATH;
++	uint64_t open_flags = 0;
++	if (flags & BSD_AT_SYMLINK_NOFOLLOW_ANY)
++		resolve |= AT_RESOLVE_NO_SYMLINKS;
++	if (flags & (BSD_AT_SYMLINK_NOFOLLOW | BSD_AT_SYMLINK_NOFOLLOW_ANY))
++		open_flags |= LINUX_O_NOFOLLOW;
++
++	// Pin even AT_FDCWD across casefold and retries.
++	int root = at_openat2(atfd(fd), ".", LINUX_O_DIRECTORY, AT_RESOLVE_LINUX_BENEATH);
++	int result = root;
++	if (root >= 0) {
++		result = at_openat2(root, spelling, open_flags, resolve);
++		if (result == -LINUX_ENOENT || result == -LINUX_ELOOP || result == -LINUX_EXDEV)
++			result = at_walk_beneath(root, spelling, flags, 0);
++		LINUX_SYSCALL(__NR_close, root);
++	}
++	if (result == -LINUX_ENOSYS)
++		return -ENOTSUP;
++	if (result == -LINUX_EXDEV)
++		return -ENOTCAPABLE;
++	return result < 0 ? errno_linux_to_bsd(result) : result;
++}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c
+index e863de6..0ecc44a 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/stat/fstatat.c
+@@ -1,6 +1,9 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/stat/fstatat.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/stat/fstat.h>
+ 
+ #include <sys/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ 
+ #include <darling/emulation/conversion/stat/common.h>
+ #include <darling/emulation/common/base.h>
+@@ -22,6 +25,18 @@ extern char* strcpy(char* dst, const char* src);
+ 
+ long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
+ {
++	if (flag & BSD_AT_RESOLVE_BENEATH) {
++		if (flag & ~(BSD_AT_RESOLVE_BENEATH | BSD_AT_SYMLINK_NOFOLLOW |
++				BSD_AT_SYMLINK_NOFOLLOW_ANY | BSD_AT_REALDEV))
++			return -EINVAL;
++		int target = at_open_beneath(fd, path, flag);
++		if (target < 0)
++			return target;
++		long result = sys_fstat(target, stat);
++		close_internal(target);
++		return result;
++	}
++
+ 	int ret;
+ 	struct linux_stat lstat;
+ 	int linux_flags;
+@@ -58,6 +73,18 @@ long sys_fstatat(int fd, const char* path, struct stat* stat, int flag)
+ 
+ long sys_fstatat64(int fd, const char* path, struct stat64* stat, int flag)
+ {
++	if (flag & BSD_AT_RESOLVE_BENEATH) {
++		if (flag & ~(BSD_AT_RESOLVE_BENEATH | BSD_AT_SYMLINK_NOFOLLOW |
++				BSD_AT_SYMLINK_NOFOLLOW_ANY | BSD_AT_REALDEV))
++			return -EINVAL;
++		int target = at_open_beneath(fd, path, flag);
++		if (target < 0)
++			return target;
++		long result = sys_fstat64(target, stat);
++		close_internal(target);
++		return result;
++	}
++
+ 	int ret;
+ 	struct linux_stat lstat;
+ 	int linux_flags;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/faccessat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/faccessat.c
+index 44fc3a3..0b9f44d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/faccessat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/faccessat.c
+@@ -1,6 +1,8 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/unistd/faccessat.h>
+ 
+ #include <sys/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ 
+ #include <darling/emulation/other/mach/lkm.h>
+ #include <darling/emulation/common/base.h>
+@@ -21,6 +23,21 @@ extern char* strcpy(char* dst, const char* src);
+ 
+ long sys_faccessat(int fd, const char* filename, int amode, int flag)
+ {
++	if (flag & BSD_AT_RESOLVE_BENEATH) {
++		if (flag & ~(BSD_AT_RESOLVE_BENEATH | BSD_AT_SYMLINK_NOFOLLOW |
++				BSD_AT_SYMLINK_NOFOLLOW_ANY | BSD_AT_EACCESS))
++			return -EINVAL;
++		int target = at_open_beneath(fd, filename, flag);
++		if (target < 0)
++			return target;
++		const int linux_flags = LINUX_AT_EMPTY_PATH | LINUX_AT_SYMLINK_NOFOLLOW | ((flag & BSD_AT_EACCESS) ? 0x200 /* Linux AT_EACCESS */ : 0);
++		int result = LINUX_SYSCALL(439 /* faccessat2 */, target, "", amode, linux_flags);
++		close_internal(target);
++		if (result == -LINUX_ENOSYS)
++			return -ENOTSUP;
++		return result < 0 ? errno_linux_to_bsd(result) : result;
++	}
++
+ 	int ret;
+ 
+ 	struct vchroot_expand_args vc;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/fchmodat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/fchmodat.c
+index ae7d591..6d443ab 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/fchmodat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/fchmodat.c
+@@ -2,6 +2,8 @@
+ 
+ #include <sys/stat.h>
+ #include <sys/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/close.h>
+ #include <stdio.h>
+ 
+ #include <darling/emulation/other/mach/lkm.h>
+@@ -13,7 +15,6 @@
+ #include <darling/emulation/conversion/stat/common.h>
+ 
+ extern char* strcpy(char* dst, const char* src);
+-extern long close_internal(int fd);
+ 
+ #ifndef LINUX_O_PATH
+ 	#define LINUX_O_PATH 0x200000
+@@ -59,6 +60,21 @@ int do_linux_fchmodat(int fd, const char* path, int mode, int flag) {
+ 
+ long sys_fchmodat(int fd, const char* path, int mode, int flag)
+ {
++	if (flag & BSD_AT_RESOLVE_BENEATH) {
++		if (flag & ~(BSD_AT_RESOLVE_BENEATH | BSD_AT_SYMLINK_NOFOLLOW |
++				BSD_AT_SYMLINK_NOFOLLOW_ANY))
++			return -EINVAL;
++		int target = at_open_beneath(fd, path, flag);
++		if (target < 0)
++			return target;
++		const int linux_flags = LINUX_AT_EMPTY_PATH | LINUX_AT_SYMLINK_NOFOLLOW;
++		int result = LINUX_SYSCALL(452 /* fchmodat2 */, target, "", mode, linux_flags);
++		close_internal(target);
++		if (result == -LINUX_ENOSYS)
++			return -ENOTSUP;
++		return result < 0 ? errno_linux_to_bsd(result) : result;
++	}
++
+ 	int ret;
+ 	struct vchroot_expand_args vc;
+ 	int linux_flags;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/symlinkat.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/symlinkat.c
+index f194d16..47d2f7e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/symlinkat.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/unistd/symlinkat.c
+@@ -16,7 +16,8 @@ long sys_symlinkat(const char* path, int fd, const char* link)
+ 	struct vchroot_expand_args vc;
+ 
+ 	vc.flags = 0;
+-	vc.dfd = get_perthread_wd();
++	// Frostline: resolve the new link relative to the caller's descriptor.
++	vc.dfd = atfd(fd);
+ 	
+ 	strcpy(vc.path, link);
+ 

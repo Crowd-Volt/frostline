@@ -1,0 +1,657 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Wed, 11 Nov 2026 13:41:55 -0700
+Subject: [PATCH] fix(mach): support the auxiliary receive vector in mach_msg2
+ (D276)
+
+From x86sim/darling-xnu@00fec64df7663cca0416f131dd2f393e7a7e2b15
+
+Frostline adaptation: validate and preserve receive vectors through
+Darlingserver, including on the blocking continuation. Deliver the
+queued aux payload or the full empty header. Report the needed size
+for MACH_RCV_LARGE without dequeuing. Kernel MIG receives clear the
+vector state, so a stale user aux buffer never applies to them.
+
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../duct-tape/xnu/osfmk/ipc/ipc_kmsg.c        | 60 +++++++++----
+ .../duct-tape/xnu/osfmk/ipc/ipc_kmsg.h        | 11 +++
+ .../duct-tape/xnu/osfmk/ipc/ipc_mqueue.c      | 25 ++++--
+ .../duct-tape/xnu/osfmk/ipc/ipc_pset.c        |  1 +
+ .../duct-tape/xnu/osfmk/ipc/mach_msg.c        | 84 ++++++++++++++---
+ .../duct-tape/xnu/osfmk/kern/ipc_mig.c        |  2 +
+ .../duct-tape/xnu/osfmk/kern/thread.h         |  6 ++
+ .../duct-tape/xnu/osfmk/mach/mach_traps.h     | 15 ++++
+ .../duct-tape/xnu/osfmk/mach/message.h        |  1 +
+ .../scripts/generate-rpc-wrappers.py          | 14 +++
+ .../src/xnu_syscall/mach/impl/mach_traps.c    | 90 ++++++++++++++-----
+ 11 files changed, 255 insertions(+), 54 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
+index aca690e..03110fc 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.c
+@@ -2458,7 +2458,8 @@ ipc_kmsg_put_internal(
+ 	mach_vm_address_t       rcv_addr,
+ 	mach_msg_size_t         rcv_size,
+ 	mach_msg_size_t         trailer_size,
+-	mach_msg_size_t         *sizep, boolean_t linear)
++	mach_msg_size_t         *sizep, boolean_t linear,
++	mach_vm_address_t       aux_addr, mach_msg_size_t aux_capacity, boolean_t minimal)
+ {
+ 	mach_msg_size_t size = kmsg->ikm_header->msgh_size + trailer_size;
+ 	mach_msg_return_t mr;
+@@ -2516,23 +2517,41 @@ ipc_kmsg_put_internal(
+ 	}
+ 	__unreachable_ok_pop
+ 
+-    mach_msg_size_t aux_size=linear?kmsg->ikm_aux_size:0;
+-    if (aux_size && ((uint64_t)size+aux_size>rcv_size)) {
+-        ipc_kmsg_free(kmsg);if(sizep)*sizep=0;return MACH_RCV_INVALID_DATA;
+-    }
+-	/* Re-Compute target address if using stack-style delivery */
+-	if (option & MACH_RCV_STACK) {
+-		rcv_addr += rcv_size - size - aux_size;
++	const uint32_t aux_header[2] = { minimal && kmsg->ikm_aux_size ? 8 : 0, 0 };
++	const void *aux = kmsg->ikm_aux_data;
++	mach_msg_size_t aux_size = kmsg->ikm_aux_size;
++	if (linear) {
++		if (aux_size && (uint64_t)size + aux_size > rcv_size) {
++			ipc_kmsg_free(kmsg);
++			if (sizep)
++				*sizep = 0;
++			return MACH_RCV_INVALID_DATA;
++		}
++		if (option & MACH_RCV_STACK)
++			rcv_addr += rcv_size - size - aux_size;
++		aux_addr = rcv_addr + size;
++	} else {
++		if (option & MACH_RCV_STACK)
++			rcv_addr += rcv_size - size;
++		if (minimal && size > rcv_size)
++			size = rcv_size;
++		if (aux_addr && (minimal || !aux_size)) {
++			aux = aux_header;
++			aux_size = sizeof(aux_header);
++		}
++		if (aux_size > aux_capacity)
++			aux_size = 0;
+ 	}
+ 
+-	if (copyoutmsg((const char *) kmsg->ikm_header, rcv_addr, size)) {
++	if (copyoutmsg((const char *)kmsg->ikm_header, rcv_addr, size) ||
++	    (aux_size && copyoutmsg(aux, aux_addr, aux_size))) {
+ 		mr = MACH_RCV_INVALID_DATA;
+ 		size = 0;
+-    } else if (aux_size && copyoutmsg(kmsg->ikm_aux_data,rcv_addr+size,aux_size)) {
+-        mr=MACH_RCV_INVALID_DATA;size=0;
+-    } else {
+-        mr=MACH_MSG_SUCCESS;size+=aux_size;
+-    }
++	} else {
++		mr = MACH_MSG_SUCCESS;
++		if (linear)
++			size += aux_size;
++	}
+ 
+ 	KERNEL_DEBUG_CONSTANT(MACHDBG_CODE(DBG_MACH_IPC, MACH_IPC_KMSG_LINK) | DBG_FUNC_NONE,
+ 	    (rcv_addr >= VM_MIN_KERNEL_AND_KEXT_ADDRESS ||
+@@ -2553,11 +2572,20 @@ ipc_kmsg_put_internal(
+  * drops aux there. Kqueue receivers request the genuine linear vector. */
+ mach_msg_return_t ipc_kmsg_put(ipc_kmsg_t k,mach_msg_option_t o,mach_vm_address_t a,
+     mach_msg_size_t n,mach_msg_size_t t,mach_msg_size_t *s) {
+-    return ipc_kmsg_put_internal(k,o,a,n,t,s,FALSE);
++    return ipc_kmsg_put_internal(k,o,a,n,t,s,FALSE,0,0,FALSE);
+ }
+ mach_msg_return_t ipc_kmsg_put_linear(ipc_kmsg_t k,mach_msg_option_t o,mach_vm_address_t a,
+     mach_msg_size_t n,mach_msg_size_t t,mach_msg_size_t *s) {
+-    return ipc_kmsg_put_internal(k,o,a,n,t,s,TRUE);
++    return ipc_kmsg_put_internal(k,o,a,n,t,s,TRUE,0,0,FALSE);
++}
++
++mach_msg_return_t
++ipc_kmsg_put_vector(ipc_kmsg_t kmsg, mach_msg_option_t option, mach_vm_address_t rcv_addr,
++    mach_msg_size_t rcv_size, mach_msg_size_t trailer_size, mach_msg_size_t *sizep,
++    mach_vm_address_t aux_addr, mach_msg_size_t aux_capacity, boolean_t minimal)
++{
++	return ipc_kmsg_put_internal(kmsg, option, rcv_addr, rcv_size, trailer_size, sizep,
++	    FALSE, aux_addr, aux_capacity, minimal);
+ }
+ 
+ /*
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.h b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.h
+index 03c421d..a6ea772 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.h
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_kmsg.h
+@@ -306,6 +306,17 @@ extern mach_msg_return_t ipc_kmsg_put_linear(
+ 	mach_msg_size_t         trailer_size,
+ 	mach_msg_size_t         *size);
+ 
++extern mach_msg_return_t ipc_kmsg_put_vector(
++	ipc_kmsg_t              kmsg,
++	mach_msg_option_t       option,
++	mach_vm_address_t       rcv_addr,
++	mach_msg_size_t         rcv_size,
++	mach_msg_size_t         trailer_size,
++	mach_msg_size_t         *size,
++	mach_vm_address_t       aux_addr,
++	mach_msg_size_t         aux_capacity,
++	boolean_t               minimal);
++
+ /* Copy a kernel message buffer to a kernel message */
+ extern void ipc_kmsg_put_to_kernel(
+ 	mach_msg_header_t       *msg,
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
+index 8d43cd3..3325a3a 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_mqueue.c
+@@ -280,6 +280,20 @@ ipc_mqueue_remove_all(ipc_mqueue_t      mqueue)
+ }
+ 
+ 
++/* Record the incoming aux size for either modern receive layout. */
++static boolean_t
++ipc_mqueue_receive_too_large(thread_t thread, ipc_kmsg_t kmsg, mach_msg_size_t msg_size,
++    mach_msg_size_t max_size, mach_msg_option_t option)
++{
++	boolean_t linear = thread->ith_knote != ITH_KNOTE_NULL;
++	thread->ith_asize = (linear || thread->ith_vector) ? kmsg->ikm_aux_size : 0;
++	uint64_t required = (uint64_t)msg_size + REQUESTED_TRAILER_SIZE(thread_is_64bit_addr(thread), option);
++	if (linear)
++		required += thread->ith_asize;
++	return required > max_size ||
++	       (thread->ith_vector && thread->ith_asize > thread->ith_aux_capacity);
++}
++
+ /*
+  *	Routine:	ipc_mqueue_add
+  *	Purpose:
+@@ -379,9 +393,7 @@ ipc_mqueue_add(
+ 			 * just move onto the next.
+ 			 */
+ 			msize = ipc_kmsg_copyout_size(kmsg, th->map);
+-        th->ith_asize=th->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0;
+-			if (th->ith_rsize <
+-			    ((uint64_t)msize + REQUESTED_TRAILER_SIZE(thread_is_64bit_addr(th), th->ith_option) + (th->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0))) {
++			if (ipc_mqueue_receive_too_large(th, kmsg, msize, th->ith_rsize, th->ith_option)) {
+ 				th->ith_state = MACH_RCV_TOO_LARGE;
+ 				th->ith_msize = msize;
+ 				if (th->ith_option & MACH_RCV_LARGE) {
+@@ -869,9 +881,7 @@ ipc_mqueue_post(
+ 		 * the thread we wake up will get that as its status.
+ 		 */
+ 		msize = ipc_kmsg_copyout_size(kmsg, receiver->map);
+-        receiver->ith_asize=receiver->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0;
+-		if (receiver->ith_rsize <
+-		    ((uint64_t)msize + REQUESTED_TRAILER_SIZE(thread_is_64bit_addr(receiver), receiver->ith_option) + (receiver->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0))) {
++		if (ipc_mqueue_receive_too_large(receiver, kmsg, msize, receiver->ith_rsize, receiver->ith_option)) {
+ 			receiver->ith_msize = msize;
+ 			receiver->ith_state = MACH_RCV_TOO_LARGE;
+ 		} else {
+@@ -1345,8 +1355,7 @@ ipc_mqueue_select_on_thread(
+ 	 * (and size needed).
+ 	 */
+ 	msize = ipc_kmsg_copyout_size(kmsg, thread->map);
+-        thread->ith_asize=thread->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0;
+-	if ((uint64_t)msize + REQUESTED_TRAILER_SIZE(thread_is_64bit_addr(thread), option) + (thread->ith_knote!=ITH_KNOTE_NULL?kmsg->ikm_aux_size:0) > max_size) {
++	if (ipc_mqueue_receive_too_large(thread, kmsg, msize, max_size, option)) {
+ 		mr = MACH_RCV_TOO_LARGE;
+ 		if (option & MACH_RCV_LARGE) {
+ 			thread->ith_receiver_name = port_mq->imq_receiver_name;
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_pset.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_pset.c
+index edfea41..0c9914a 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_pset.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/ipc_pset.c
+@@ -1214,6 +1214,7 @@ filt_machportprocess(struct knote *kn, struct kevent_qos_s *kev)
+ 	self->ith_rsize = size;
+ 	self->ith_msize = 0;
+     self->ith_asize = 0;
++    self->ith_vector = FALSE;
+ 	self->ith_option = option;
+ 	self->ith_receiver_name = MACH_PORT_NULL;
+ 	self->ith_continuation = NULL;
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+index fb54ba5..a3397f8 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/ipc/mach_msg.c
+@@ -315,6 +315,21 @@ typedef struct{
+  *		MACH_RCV_HEADER_ERROR
+  */
+ 
++static mach_msg_return_t
++mach_msg_put_received(ipc_kmsg_t kmsg, mach_msg_option_t option, mach_vm_address_t addr,
++    mach_msg_size_t capacity, mach_msg_size_t trailer, mach_msg_size_t *size,
++    boolean_t linear, mach_vm_address_t aux_addr, mach_msg_size_t aux_capacity)
++{
++	if (linear)
++		return ipc_kmsg_put_linear(kmsg, option, addr, capacity, trailer, size);
++	return ipc_kmsg_put_vector(kmsg, option, addr, capacity, trailer, size, aux_addr, aux_capacity, FALSE);
++}
++
++static mach_msg_return_t msg_receive_error_with_aux(ipc_kmsg_t kmsg, mach_msg_option_t option,
++    mach_vm_address_t rcv_addr, mach_msg_size_t rcv_size, mach_port_seqno_t seqno,
++    ipc_space_t space, mach_msg_size_t *sizep, boolean_t vector,
++    mach_vm_address_t aux_addr, mach_msg_size_t aux_capacity);
++
+ extern void dtape_lab3_handoff_consumed(thread_t th);   /* lab 3 v49 L3-0279 */
+ mach_msg_return_t
+ mach_msg_receive_results(
+@@ -337,7 +352,12 @@ mach_msg_receive_results(
+ 	mach_vm_address_t context;
+ 	mach_msg_size_t   size = 0;
+     boolean_t linear=self->ith_knote!=ITH_KNOTE_NULL;
+-    if (mr==MACH_MSG_SUCCESS)self->ith_asize=linear?kmsg->ikm_aux_size:0;
++	mach_vm_address_t aux_addr = self->ith_vector ? self->ith_aux_addr : 0;
++	mach_msg_size_t aux_capacity = self->ith_vector ? self->ith_aux_capacity : 0;
++	mach_msg_size_t aux_needed = self->ith_asize;
++	boolean_t vector = self->ith_vector;
++	if (mr == MACH_MSG_SUCCESS)
++		self->ith_asize = linear ? kmsg->ikm_aux_size : 0;
+ 
+ 	/*
+ 	 * unlink the special_reply_port before releasing reference to object.
+@@ -377,12 +397,15 @@ mach_msg_receive_results(
+ 						mr = MACH_RCV_INVALID_DATA;
+ 					}
+ 				}
++				// XNU reports the needed aux size without dequeuing the message.
++				if (aux_addr && copyout(&aux_needed, aux_addr, sizeof(aux_needed)))
++					mr = MACH_RCV_INVALID_DATA;
+ 			} else {
+ 				/* discard importance in message */
+ 				ipc_importance_clean(kmsg);
+ 
+-				if (msg_receive_error(kmsg, option, rcv_addr, rcv_size, seqno, space, &size)
+-				    == MACH_RCV_INVALID_DATA) {
++				if (msg_receive_error_with_aux(kmsg, option, rcv_addr, rcv_size, seqno, space, &size,
++				    vector, aux_addr, aux_capacity) == MACH_RCV_INVALID_DATA) {
+ 					mr = MACH_RCV_INVALID_DATA;
+ 				}
+ 			}
+@@ -420,12 +443,13 @@ mach_msg_receive_results(
+ 		/* if we had a body error copyout what we have, otherwise a simple header/trailer */
+ 		if ((mr & ~MACH_MSG_MASK) == MACH_RCV_BODY_ERROR) {
+ 			ipc_kmsg_add_trailer(kmsg, space, option, self, seqno, FALSE, context);
+-			if ((linear?ipc_kmsg_put_linear:ipc_kmsg_put)(kmsg, option, rcv_addr, rcv_size, trailer_size, &size) == MACH_RCV_INVALID_DATA) {
++			if (mach_msg_put_received(kmsg, option, rcv_addr, rcv_size, trailer_size, &size,
++		    linear, aux_addr, aux_capacity) == MACH_RCV_INVALID_DATA) {
+ 				mr = MACH_RCV_INVALID_DATA;
+ 			}
+ 		} else {
+-			if (msg_receive_error(kmsg, option, rcv_addr, rcv_size, seqno, space, &size)
+-			    == MACH_RCV_INVALID_DATA) {
++			if (msg_receive_error_with_aux(kmsg, option, rcv_addr, rcv_size, seqno, space, &size,
++			    vector, aux_addr, aux_capacity) == MACH_RCV_INVALID_DATA) {
+ 				mr = MACH_RCV_INVALID_DATA;
+ 			}
+ 		}
+@@ -434,7 +458,8 @@ mach_msg_receive_results(
+ 		self->ith_ppriority = kmsg->ikm_ppriority;
+ 		self->ith_qos_override = kmsg->ikm_qos_override;
+ 		ipc_kmsg_add_trailer(kmsg, space, option, self, seqno, FALSE, context);
+-		mr = (linear?ipc_kmsg_put_linear:ipc_kmsg_put)(kmsg, option, rcv_addr, rcv_size, trailer_size, &size);
++		mr = mach_msg_put_received(kmsg, option, rcv_addr, rcv_size, trailer_size, &size,
++		    linear, aux_addr, aux_capacity);
+ 	}
+ 
+ 	if (sizep) {
+@@ -489,6 +514,7 @@ mach_msg_receive(
+ 	self->ith_option = option;
+ 	self->ith_continuation = continuation;
+ 	self->ith_knote = ITH_KNOTE_NULL;
++	self->ith_vector = FALSE;
+ 
+ 	ipc_mqueue_receive(mqueue, option, rcv_size, rcv_timeout, THREAD_ABORTSAFE);
+ 	if ((option & MACH_RCV_TIMEOUT) && rcv_timeout == 0) {
+@@ -532,9 +558,9 @@ lab3_note_send(ipc_kmsg_t kmsg, mach_msg_id_t id, mach_port_name_t name)
+ 	    kmsg->ikm_header->msgh_local_port != IP_NULL);
+ }
+ 
+-mach_msg_return_t
+-mach_msg_overwrite_trap(
+-	struct mach_msg_overwrite_trap_args *args)
++static mach_msg_return_t
++mach_msg_overwrite_internal(struct mach_msg_overwrite_trap_args *args,
++    boolean_t vector, mach_vm_address_t aux_addr, mach_msg_size_t aux_capacity)
+ {
+ 	mach_vm_address_t       msg_addr = args->msg;
+ 	mach_msg_option_t       option = args->option;
+@@ -633,6 +659,9 @@ mach_msg_overwrite_trap(
+ 		self->ith_receiver_name = MACH_PORT_NULL;
+ 		self->ith_continuation = thread_syscall_return;
+ 		self->ith_knote = ITH_KNOTE_NULL;
++		self->ith_vector = vector;
++		self->ith_aux_addr = aux_addr;
++		self->ith_aux_capacity = aux_capacity;
+ 
+ 		ipc_mqueue_receive(mqueue, option, rcv_size, msg_timeout, THREAD_ABORTSAFE);
+ 		if ((option & MACH_RCV_TIMEOUT) && msg_timeout == 0) {
+@@ -647,6 +676,27 @@ end:
+ 	return mr;
+ }
+ 
++mach_msg_return_t
++mach_msg_overwrite_trap(struct mach_msg_overwrite_trap_args *args)
++{
++	return mach_msg_overwrite_internal(args, FALSE, 0, 0);
++}
++
++mach_msg_return_t
++mach_msg_overwrite_vector(struct mach_msg_overwrite_vector_args *args)
++{
++	if ((args->aux_addr || args->aux_size) &&
++	    (!args->aux_addr || args->aux_size < 2 * sizeof(uint32_t) ||
++	    args->aux_addr > UINT64_MAX - args->aux_size))
++		return MACH_RCV_INVALID_ARGUMENTS;
++	struct mach_msg_overwrite_trap_args message = {
++		.msg = args->msg, .option = args->option, .send_size = args->send_size,
++		.rcv_size = args->rcv_size, .rcv_name = args->rcv_name, .timeout = args->timeout,
++		.priority = args->priority, .rcv_msg = args->rcv_msg,
++	};
++	return mach_msg_overwrite_internal(&message, TRUE, args->aux_addr, args->aux_size);
++}
++
+ /*
+  *	Routine:	mach_msg_rcv_link_special_reply_port
+  *	Purpose:
+@@ -784,6 +834,16 @@ msg_receive_error(
+ 	mach_port_seqno_t       seqno,
+ 	ipc_space_t             space,
+ 	mach_msg_size_t         *sizep)
++{
++	return msg_receive_error_with_aux(kmsg, option, rcv_addr, rcv_size, seqno, space, sizep,
++	    FALSE, 0, 0);
++}
++
++static mach_msg_return_t
++msg_receive_error_with_aux(ipc_kmsg_t kmsg, mach_msg_option_t option,
++    mach_vm_address_t rcv_addr, mach_msg_size_t rcv_size, mach_port_seqno_t seqno,
++    ipc_space_t space, mach_msg_size_t *sizep, boolean_t vector,
++    mach_vm_address_t aux_addr, mach_msg_size_t aux_capacity)
+ {
+ 	mach_vm_address_t       context;
+ 	mach_msg_trailer_size_t trailer_size;
+@@ -818,6 +878,10 @@ msg_receive_error(
+ 	 * (note that ipc_kmsg_put may also adjust the actual
+ 	 * size copied out to user-space).
+ 	 */
++	if (vector) {
++		return ipc_kmsg_put_vector(kmsg, option, rcv_addr, rcv_size, trailer_size, sizep,
++		    aux_addr, aux_capacity, TRUE);
++	}
+ 	if (ipc_kmsg_put(kmsg, option, rcv_addr, rcv_size, trailer_size, sizep) == MACH_RCV_INVALID_DATA) {
+ 		return MACH_RCV_INVALID_DATA;
+ 	} else {
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_mig.c b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_mig.c
+index 7aa835e..29114ad 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_mig.c
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/ipc_mig.c
+@@ -459,6 +459,7 @@ kernel_mach_msg_rpc(
+ 		}
+ 
+ 		self->ith_continuation = (void (*)(mach_msg_return_t))0;
++		self->ith_vector = FALSE;   /* D276: never a stale user aux vector */
+ 
+ 		mqueue = &reply->ip_messages;
+ 		ipc_mqueue_receive(mqueue,
+@@ -743,6 +744,7 @@ mach_msg_overwrite(
+ 			/* hold ref for object */
+ 
+ 			self->ith_continuation = (void (*)(mach_msg_return_t))0;
++			self->ith_vector = FALSE;   /* D276: never a stale user aux vector */
+ 			ipc_mqueue_receive(mqueue,
+ 			    MACH_MSG_OPTION_NONE,
+ 			    MACH_MSG_SIZE_MAX,
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/thread.h b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/thread.h
+index 1acf46d..d2d5190 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/kern/thread.h
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/kern/thread.h
+@@ -444,6 +444,9 @@ struct thread {
+ 			mach_msg_size_t         rsize;          /* max size for recvd msg */
+ 			mach_msg_size_t         msize;          /* actual size for recvd msg */
+             mach_msg_size_t         asize;          /* genuine auxiliary data size */
++			mach_vm_address_t       aux_addr;
++			mach_msg_size_t         aux_capacity;
++			boolean_t               vector;
+ 			mach_msg_option_t       option;         /* options for receive */
+ 			mach_port_name_t        receiver_name;  /* the receive port name */
+ 			struct knote            *knote;         /* knote fired for rcv */
+@@ -680,6 +683,9 @@ struct thread {
+ #define ith_rsize           saved.receive.rsize
+ #define ith_msize           saved.receive.msize
+ #define ith_asize           saved.receive.asize
++#define ith_aux_addr        saved.receive.aux_addr
++#define ith_aux_capacity    saved.receive.aux_capacity
++#define ith_vector          saved.receive.vector
+ #define ith_option          saved.receive.option
+ #define ith_receiver_name   saved.receive.receiver_name
+ #define ith_continuation    saved.receive.continuation
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/mach/mach_traps.h b/src/external/darlingserver/duct-tape/xnu/osfmk/mach/mach_traps.h
+index 5cb7bb9..250d65d 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/mach/mach_traps.h
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/mach/mach_traps.h
+@@ -820,6 +820,21 @@ struct mach_msg_send_aux_args {
+ };
+ extern mach_msg_return_t mach_msg_send_aux(struct mach_msg_send_aux_args *args);
+ 
++struct mach_msg_overwrite_vector_args {
++	user_addr_t msg;
++	mach_msg_option_t option;
++	mach_msg_size_t send_size;
++	mach_msg_size_t rcv_size;
++	mach_port_name_t rcv_name;
++	mach_msg_timeout_t timeout;
++	mach_msg_priority_t priority;
++	user_addr_t rcv_msg;
++	uint64_t aux_addr;
++	uint32_t aux_size;
++};
++
++extern mach_msg_return_t mach_msg_overwrite_vector(struct mach_msg_overwrite_vector_args *args);
++
+ struct mach_generate_activity_id_args {
+ 	PAD_ARG_(mach_port_name_t, target);
+ 	PAD_ARG_(int, count);
+diff --git a/src/external/darlingserver/duct-tape/xnu/osfmk/mach/message.h b/src/external/darlingserver/duct-tape/xnu/osfmk/mach/message.h
+index 9ffa0bb..552ba99 100644
+--- a/src/external/darlingserver/duct-tape/xnu/osfmk/mach/message.h
++++ b/src/external/darlingserver/duct-tape/xnu/osfmk/mach/message.h
+@@ -1096,6 +1096,7 @@ typedef kern_return_t mach_msg_return_t;
+ #define MACH_RCV_INVALID_NOTIFY         0x10004007
+ /* Bogus notify port argument. */
+ #define MACH_RCV_INVALID_DATA           0x10004008
++#define MACH_RCV_INVALID_ARGUMENTS      0x10004013
+ /* Bogus message buffer for inline data. */
+ #define MACH_RCV_PORT_DIED              0x10004009
+ /* Port/set was sent away/died during receive. */
+diff --git a/src/external/darlingserver/scripts/generate-rpc-wrappers.py b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+index cc79a77..f60f29f 100755
+--- a/src/external/darlingserver/scripts/generate-rpc-wrappers.py
++++ b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+@@ -770,6 +770,20 @@ calls = [
+ 		('val7', 'uint32_t'),
+ 		('eid', 'uint64_t'),
+ 	]),
++
++	# Append-only: overwrite receive with a separate Mach message auxiliary vector.
++	('mach_msg_overwrite_vector', [
++		('msg', 'void*', 'uint64_t'),
++		('option', 'int32_t'),
++		('send_size', 'uint32_t'),
++		('rcv_size', 'uint32_t'),
++		('rcv_name', 'uint32_t'),
++		('timeout', 'uint32_t'),
++		('priority', 'uint32_t'),
++		('rcv_msg', 'void*', 'uint64_t'),
++		('aux_addr', 'uint64_t'),
++		('aux_size', 'uint32_t'),
++	], [], XNU_TRAP_CALL | XNU_TRAP_NOPREFIX | XNU_TRAP_NOSUFFIX | ALLOW_INTERRUPTIONS),
+ ]
+ 
+ ALLOWED_PRIVATE_TYPES = [
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+index 35357d6..95dfad6 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/mach/impl/mach_traps.c
+@@ -125,6 +125,12 @@ void __lab3_rpc_before_send(int socket, const void* call)
+ 				return;   /* does not receive on the port set */
+ 			break;
+ 		}
++		case dserver_callnum_mach_msg_overwrite_vector: {
++			const dserver_rpc_call_mach_msg_overwrite_vector_t* m = call;
++			if (!(m->body.option & MACH_RCV_MSG) || m->body.rcv_name != (uint32_t)key)
++				return;
++			break;
++		}
+ 		case dserver_callnum_mach_port_deallocate: {
+ 			/* dropping a right on another name cannot change this port set or its member */
+ 			const dserver_rpc_call_mach_port_deallocate_t* d = call;
+@@ -641,7 +647,7 @@ __attribute__((visibility("hidden"))) void __lab3_0295_postfork(void)
+ }
+ #endif /* LAB3_TGS */
+ 
+-mach_msg_return_t mach_msg_overwrite_trap_impl(
++static mach_msg_return_t mach_msg_overwrite_with_vector(
+ 				mach_msg_header_t *msg,
+ 				mach_msg_option_t option,
+ 				mach_msg_size_t send_size,
+@@ -650,7 +656,7 @@ mach_msg_return_t mach_msg_overwrite_trap_impl(
+ 				mach_msg_timeout_t timeout,
+ 				mach_port_name_t notify,
+ 				mach_msg_header_t *rcv_msg,
+-				mach_msg_size_t rcv_limit)
++				bool vector, uint64_t aux_addr, mach_msg_size_t aux_size)
+ {
+ 	int code;
+ #ifdef LAB3_TGS
+@@ -672,7 +678,12 @@ mach_msg_return_t mach_msg_overwrite_trap_impl(
+ #endif
+ 
+ retry:
+-	code = dserver_rpc_mach_msg_overwrite(msg, option, send_size, rcv_size, rcv_name, timeout, notify, rcv_msg);
++	if (vector)
++		code = dserver_rpc_mach_msg_overwrite_vector(msg, option, send_size, rcv_size,
++		    rcv_name, timeout, notify, rcv_msg, aux_addr, aux_size);
++	else
++		code = dserver_rpc_mach_msg_overwrite(msg, option, send_size, rcv_size,
++		    rcv_name, timeout, notify, rcv_msg);
+ #ifdef LAB3_TGS
+ 	if (lab3_tt && code == MACH_MSG_SUCCESS)
+ 		lab3_tgs_snapshot(rcv_msg ? rcv_msg : msg);
+@@ -700,6 +711,20 @@ retry:
+ 
+ 	return code;
+ }
++mach_msg_return_t mach_msg_overwrite_trap_impl(
++				mach_msg_header_t *msg,
++				mach_msg_option_t option,
++				mach_msg_size_t send_size,
++				mach_msg_size_t rcv_size,
++				mach_port_name_t rcv_name,
++				mach_msg_timeout_t timeout,
++				mach_port_name_t notify,
++				mach_msg_header_t *rcv_msg,
++				mach_msg_size_t rcv_limit)
++{
++	return mach_msg_overwrite_with_vector(msg, option, send_size, rcv_size,
++	    rcv_name, timeout, notify, rcv_msg, false, 0, 0);
++}
+ 
+ kern_return_t semaphore_signal_trap_impl(
+ 				mach_port_name_t signal_name)
+@@ -1643,13 +1668,16 @@ kern_return_t mk_timer_cancel_impl(mach_port_name_t name, uint64_t *result_time)
+  * Contract reference: apple-oss-distributions/xnu f6217f891ac0bb64f3d375211650a4c1ff8ca1ea,
+  * osfmk/mach/message.h and ipc/mach_msg.c. Send-side strict-reply and synchronous-override flags are forwarded
+  * unchanged to the real backend, which applies the contract's default reply policy and SRP linkage; no
+- * nonempty auxiliary data, modern policy/CFI or cross-task BANK redemption/accounting support.
++ * modern policy/CFI or cross-task BANK redemption/accounting support.
+  * Admitted bytes/flags/priority go to the existing real Mach backend unchanged;
+- * unsupported combinations fail before port consumption or any buffer writes. */
++ * receive arguments are checked before dequeuing, including on a combined send/receive. */
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #define MSG2_VECTOR (1ULL << 32)
+ #define MSG2_MQ_CALL (1ULL << 34)
+ #define MSG2_INVALID_OPTIONS ((mach_msg_return_t)0x10000013)
++#ifndef MACH_RCV_INVALID_ARGUMENTS
++#define MACH_RCV_INVALID_ARGUMENTS ((mach_msg_return_t)0x10004013)
++#endif
+ #define MSG2_MAX_BODY ((uint32_t)((64u*1024u*1024u)*3u/4u-MAX_TRAILER_SIZE))
+ struct msg2_vector { uint64_t data, receive; uint32_t send_size, receive_size; };
+ struct msg2_iovec { void *base; unsigned long length; };
+@@ -1680,20 +1708,30 @@ static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options
+     if ((options&(MACH_MSG_STRICT_REPLY|MACH_SEND_SYNC_OVERRIDE)) &&
+         (!(options&MACH_SEND_MSG) || (options&MACH_RCV_MSG))) return MSG2_INVALID_OPTIONS;
+     uint64_t aux_send_addr=0;uint32_t aux_send_size=0;
++    uint64_t aux_receive_addr=0;
++    uint32_t aux_receive_size=0;
++    bool invalid_receive=false;
+     mach_msg_header_t *send=data,*receive=data;
+     uint32_t send_size=bits_size>>32,receive_size=receive_priority;
+     if (options & MSG2_VECTOR) {
+         uint32_t sn=(options&MACH_SEND_MSG)?send_size:0;
+         uint32_t rn=(options&MACH_RCV_MSG)?receive_size:0;
+-        if (((options&MACH_SEND_MSG) && (sn<1 || sn>2)) ||
+-            ((options&MACH_RCV_MSG) && (rn<1 || rn>2))) return MSG2_INVALID_OPTIONS;
+-        struct msg2_vector v[2]={{0}};
++        if ((options&MACH_SEND_MSG) && sn == 0)
++            return MACH_SEND_MSG_TOO_SMALL;
+         unsigned count=sn>rn?sn:rn;
++        if (!count || count>2)
++            return (options&MACH_SEND_MSG)?MACH_SEND_INVALID_DATA:MACH_RCV_INVALID_ARGUMENTS;
++        struct msg2_vector v[2]={{0}};
+         if (!msg2_copyin(v,data,count*sizeof(v[0])))
+-            return (options&MACH_SEND_MSG)?MACH_SEND_INVALID_DATA:MACH_RCV_INVALID_DATA;
+-        if(rn>1 && v[1].receive_size)return MSG2_INVALID_OPTIONS;
++            return (options&MACH_SEND_MSG)?MACH_SEND_INVALID_DATA:MACH_RCV_INVALID_ARGUMENTS;
++        invalid_receive=(options&MACH_RCV_MSG) && rn==0;
++        if (rn==2) {
++            aux_receive_addr=v[1].receive?v[1].receive:v[1].data;
++            aux_receive_size=v[1].receive_size;
++            invalid_receive=!aux_receive_addr || aux_receive_size<2*sizeof(uint32_t) ||
++                aux_receive_addr>UINT64_MAX-aux_receive_size;
++        }
+         if(sn>1 && v[1].send_size) {
+-            if(options&MACH_RCV_MSG)return MSG2_INVALID_OPTIONS;
+             if(v[1].send_size<8)return (mach_msg_return_t)0x10000018;
+             if(v[1].send_size>128)return MSG2_INVALID_OPTIONS;
+             if(!v[1].data || v[1].data>UINT64_MAX-v[1].send_size)return MACH_SEND_INVALID_DATA;
+@@ -1757,17 +1795,29 @@ static mach_msg_return_t traced_msg2_implementation(void *data, uint64_t options
+     mach_msg_return_t mr;
+     mach_msg_option_t legacy=(mach_msg_option_t)options;
+ retry_msg2:
+-    if(aux_send_size) {
+-        int result=dserver_rpc_mach_msg_send_aux((uint64_t)(uintptr_t)send,legacy,send_size,
+-            (uint32_t)timeout,(uint32_t)(receive_priority>>32),aux_send_addr,aux_send_size);
+-        if(result==-LINUX_EINTR)mr=MACH_SEND_INTERRUPTED;
+-        else if(result<0) {__simple_printf("aux Mach send RPC failed: %d\n",result);__simple_abort();}
++    if (invalid_receive && !(legacy&MACH_SEND_MSG))
++        return MACH_RCV_INVALID_ARGUMENTS;
++    if (aux_send_size && (legacy&MACH_SEND_MSG)) {
++        int result=dserver_rpc_mach_msg_send_aux((uint64_t)(uintptr_t)send,legacy&~(MACH_RCV_MSG|
++            MACH_RCV_TIMEOUT|MACH_RCV_INTERRUPT|MACH_RCV_LARGE|MACH_RCV_LARGE_IDENTITY|MACH_RCV_VOUCHER),
++            send_size,(uint32_t)timeout,(uint32_t)(receive_priority>>32),aux_send_addr,aux_send_size);
++        if (result==-LINUX_EINTR) mr=MACH_SEND_INTERRUPTED;
++        else if (result<0) {__simple_printf("aux Mach send RPC failed: %d\n",result);__simple_abort();}
+         else mr=(mach_msg_return_t)result;
++        if (mr==MACH_MSG_SUCCESS && (legacy&MACH_RCV_MSG)) {
++            legacy &= ~MACH_SEND_MSG;
++            send_size=0;
++            goto retry_msg2;
++        }
+     } else {
+-    mr=mach_msg_overwrite_trap_impl(send,legacy,
+-        send_size,receive_size,(mach_port_name_t)(descriptors_receive>>32),
+-        (mach_msg_timeout_t)timeout,(mach_port_name_t)(receive_priority>>32),
+-        receive,0);
++        mach_msg_option_t call_options=invalid_receive?legacy&~MACH_RCV_MSG:legacy;
++        mr=mach_msg_overwrite_with_vector(send,call_options,
++            send_size,receive_size,(mach_port_name_t)(descriptors_receive>>32),
++            (mach_msg_timeout_t)timeout,(mach_port_name_t)(receive_priority>>32),
++            receive,(options&MSG2_VECTOR) && (call_options&MACH_RCV_MSG),
++            aux_receive_addr,aux_receive_size);
++        if (mr==MACH_MSG_SUCCESS && invalid_receive)
++            return MACH_RCV_INVALID_ARGUMENTS;
+     }
+     if (mr==MACH_SEND_INTERRUPTED && !(options&MACH_SEND_INTERRUPT)) goto retry_msg2;
+     if (mr==MACH_RCV_INTERRUPTED && !(options&MACH_RCV_INTERRUPT)) {

@@ -1,0 +1,201 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Sun, 1 Nov 2026 10:17:49 -0700
+Subject: [PATCH] feat(net): dispatch connectx, disconnectx and socket_delegate
+ (D271)
+
+From x86sim/darling-xnu@b82e65594390291d9ac65befad93658c21b7e97f
+
+Wire the Darwin calls to the existing Darling socket, bind, connect
+and shutdown conversions. The single-path Linux backend accounts
+traffic to the caller and defers sending initial data to the caller.
+
+Frostline adaptation: copy out the connection id after the connect,
+including EINPROGRESS, as XNU does. The indirect syscall entry forwards
+the seven arguments Darwin's arm64 syscall() wrapper loads. connectx
+reached through it gets no connid, because XNU reads that argument
+from a register the wrapper never sets.
+
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../xnu_syscall/bsd/impl/misc/syscall.h       |  3 +-
+ .../xnu_syscall/bsd/impl/network/connect.h    |  3 ++
+ .../xnu_syscall/bsd/impl/network/socket.h     |  1 +
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   |  3 ++
+ .../src/xnu_syscall/bsd/impl/misc/syscall.c   | 21 ++++++++-
+ .../xnu_syscall/bsd/impl/network/connect.c    | 44 +++++++++++++++++++
+ .../src/xnu_syscall/bsd/impl/network/socket.c |  7 +++
+ 7 files changed, 79 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/syscall.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/syscall.h
+index a9bf487..14c10cb 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/syscall.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/misc/syscall.h
+@@ -3,6 +3,7 @@
+ 
+ #include <stdint.h>
+ 
+-long sys_syscall(int no, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6);
++long sys_syscall(int no, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6,
++		uintptr_t a7);
+ 
+ #endif // LINUX_SYSCALL_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/connect.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/connect.h
+index c112321..e9bcd57 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/connect.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/connect.h
+@@ -2,6 +2,9 @@
+ #define LINUX_CONNECT_H
+ 
+ long sys_connect(int fd, const void* name, int socklen);
++long sys_connectx(int fd, const void* endpoints, unsigned int associd, unsigned int flags,
++		const void* iov, unsigned int iovcnt, unsigned long* len, unsigned int* connid);
++long sys_disconnectx(int fd, unsigned int associd, unsigned int connid);
+ long sys_connect_nocancel(int fd, const void* name, int socklen);
+ 
+ #define LINUX_SYS_CONNECT	3
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/socket.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/socket.h
+index 1db3882..9775120 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/socket.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/socket.h
+@@ -1,6 +1,7 @@
+ #ifndef LINUX_SOCKET_H
+ #define LINUX_SOCKET_H
+ 
++long sys_socket_delegate(int domain, int type, int protocol, int epid);
+ long sys_socket(int domain, int type, int protocol);
+ 
+ #endif // LINUX_SOCKET_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index b226b7c..8efaf0b 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -758,6 +758,9 @@ void* __bsd_syscall_table[600] = {
+ 	[442] = sys_guarded_close_np,
+ 	[443] = sys_guarded_kqueue_np,
+ 	[444] = sys_change_fdguard_np,   /* lab 3 v50 L3-0283 */
++	[447] = sys_connectx,
++	[448] = sys_disconnectx,
++	[450] = sys_socket_delegate,
+ 	[461] = sys_getattrlistbulk,
+ 	[462] = sys_clonefileat,
+ 	[463] = sys_openat,
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/syscall.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/syscall.c
+index 1195997..1b1b194 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/syscall.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/syscall.c
+@@ -1,22 +1,39 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/misc/syscall.h>
+ 
+ #include <stddef.h>
++#include <sys/errno.h>
+ 
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ #include <darling/emulation/xnu_syscall/bsd/bsd_syscall_table.h>
+ 
+-long sys_syscall(int no, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6)
++#include <darling/emulation/xnu_syscall/bsd/impl/network/connect.h>
++
++// Darwin's arm64 syscall() wrapper loads seven variadic arguments into x1-x7.
++// x86-64 callers pass six in registers. Forward what the entry can carry.
++long sys_syscall(int no, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5, uintptr_t a6,
++		uintptr_t a7)
+ {
+ 	long (*ptr)();
+ 
+ 	if (no <= 0 || no >= sizeof(__bsd_syscall_table)/sizeof(__bsd_syscall_table[0]))
+ 		return __unknown_syscall(no);
+ 
++	// connectx takes eight arguments. XNU reads the eighth, connid, from a
++	// register the wrapper never loads. Do not write through that value.
++#if defined(__aarch64__)
++	if (no == 447)
++		return sys_connectx((int) a1, (const void*) a2, (unsigned int) a3, (unsigned int) a4,
++				(const void*) a5, (unsigned int) a6, (unsigned long*) a7, NULL);
++#else
++	if (no == 447)
++		return -ENOSYS;
++#endif
++
+ 	ptr = (long(*)()) __bsd_syscall_table[no];
+ 	if (!ptr)
+ 		return __unknown_syscall(no);
+ 
+-	return ptr(a1, a2, a3, a4, a5, a6);
++	return ptr(a1, a2, a3, a4, a5, a6, a7);
+ }
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
+index 375b6f4..871867e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/connect.c
+@@ -1,4 +1,6 @@
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/connect.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/network/bind.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/network/shutdown.h>
+ 
+ #include <sys/socket.h>
+ #include <sys/errno.h>
+@@ -88,3 +90,45 @@ long sys_connect_nocancel(int fd, const void* name, int socklen)
+ 
+ 	return ret;
+ }
++
++// x86Sim (ported): Network.framework uses connectx for single-path TCP.
++// This path binds an optional source address and reports zero initial
++// bytes so the caller writes the supplied data after connecting.
++struct bsd_sa_endpoints {
++	unsigned int sae_srcif;
++	const void* sae_srcaddr;
++	unsigned int sae_srcaddrlen;
++	const void* sae_dstaddr;
++	unsigned int sae_dstaddrlen;
++};
++
++long sys_connectx(int fd, const void* endpoints, unsigned int associd, unsigned int flags,
++		const void* iov, unsigned int iovcnt, unsigned long* len, unsigned int* connid)
++{
++	const struct bsd_sa_endpoints* ep = endpoints;
++
++	CANCELATION_POINT();
++	if (!ep || !ep->sae_dstaddr || ep->sae_dstaddrlen < 2 ||
++			ep->sae_dstaddrlen > 512 || ep->sae_srcaddrlen > 512 ||
++			(ep->sae_srcaddrlen && (!ep->sae_srcaddr || ep->sae_srcaddrlen < 2)))
++		return -EINVAL;
++	if (len)
++		*len = 0;
++	if (ep->sae_srcaddr && ep->sae_srcaddrlen) {
++		long ret = sys_bind(fd, ep->sae_srcaddr, ep->sae_srcaddrlen);
++		if (ret < 0)
++			return ret;
++	}
++	long ret = sys_connect_nocancel(fd, ep->sae_dstaddr, ep->sae_dstaddrlen);
++	// XNU copies out the connection id after connectitx, including the
++	// EINPROGRESS case of a non-blocking connect. A Linux socket has one.
++	if (connid)
++		*connid = (ret >= 0 || ret == -EINPROGRESS) ? 1 : 0 /* SAE_CONNID_ANY */;
++	return ret;
++}
++
++long sys_disconnectx(int fd, unsigned int associd, unsigned int connid)
++{
++	// A Linux socket carries a single connection.
++	return sys_shutdown(fd, SHUT_RDWR);
++}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
+index 294bdea..0875580 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/socket.c
+@@ -106,3 +106,10 @@ long sys_socket(int domain, int type, int protocol)
+ 
+ 	return ret;
+ }
++
++// x86Sim (ported): Linux accounts the socket to the calling process.
++long sys_socket_delegate(int domain, int type, int protocol, int epid)
++{
++	(void)epid;
++	return sys_socket(domain, type, protocol);
++}

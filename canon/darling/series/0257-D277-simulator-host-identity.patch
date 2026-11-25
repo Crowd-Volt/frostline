@@ -1,0 +1,246 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Mon, 16 Nov 2026 06:25:52 -0700
+Subject: [PATCH] feat(sysctl): report simulator host identity to simulator
+ platforms (D277)
+
+From x86sim/darling-xnu@70b19bd9bf0acdc6ae0db519fff0d03017728534
+From x86sim/darling-xnu@8a27b13f95fc7f56443a97c6c67fcc92728ee190
+From x86sim/darling-xnu@e93f36d22f5da9062542deaba48e90356ecbd76f
+From x86sim/darling-xnu@00fec64df7663cca0416f131dd2f393e7a7e2b15
+
+Frostline adaptation: mldr reads ProductVersion from the simulator
+runtime and admits the advertised host only on 27.x simulator
+processes. The 26.5 runtime keeps 20.6.0, 20G1120 and 11.7.4.
+kern.version names the same Darwin release as kern.osrelease.
+
+MEASURED: the reference Mac on macOS 27.2.1 reports kern.osrelease
+27.2.0 and kern.osversion 26B131, so 27.0.0 with build 26A428 is a
+consistent macOS 27.0 identity.
+
+Co-Authored-By: GPT-6.2 Sol <noreply@openai.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../xnu_syscall/bsd/helper/misc/sysctl_kern.h |  1 +
+ .../emulation/src/other/mach/lkm.c            | 13 ++++++
+ .../xnu_syscall/bsd/helper/misc/sysctl_kern.c | 39 +++++++++++++++--
+ src/startup/mldr/stack.c                      | 42 +++++++++++++++++--
+ 4 files changed, 88 insertions(+), 7 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_kern.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_kern.h
+index 9fef27d..34e15ce 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_kern.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/helper/misc/sysctl_kern.h
+@@ -8,6 +8,7 @@ extern const struct known_sysctl sysctls_kern[];
+ struct linux_utsname* need_uname(void);
+ 
+ // arm-hello: switch kern.osrelease to the experimental-darwin23 host profile's 23.0.0; returns it
++void sysctl_kern_use_simulator_27_identity(void);
+ const char* sysctl_kern_use_experimental_darwin23_release(void);
+ 
+ #endif // _SYSCTL_KERN_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+index c016eb2..7073d2d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/other/mach/lkm.c
+@@ -27,6 +27,7 @@ extern int sys_fcntl(int, int, int);
+ extern _libkernel_functions_t _libkernel_functions;
+ // sysctl_kern.c; its header pulls in <sys/sysctl.h>, which conflicts with linux_time.h here
+ extern const char* sysctl_kern_use_experimental_darwin23_release(void);
++extern void sysctl_kern_use_simulator_27_identity(void);
+ 
+ VISIBLE
+ struct elf_calls* _elfcalls;
+@@ -93,6 +94,16 @@ static struct elf_calls* elfcalls_from_applep(const char** applep)
+ #define HOST_PROFILE "darling_host_profile="
+ #define EXPERIMENTAL_DARWIN23_PROFILE "experimental-darwin23"
+ 
++static void simulator_runtime_from_applep(const char** applep)
++{
++	for (int i = 0; applep[i]; ++i) {
++		if (strcmp(applep[i], "darling_simulator_runtime=27") == 0) {
++			sysctl_kern_use_simulator_27_identity();
++			return;
++		}
++	}
++}
++
+ static void host_profile_from_applep(const char** applep)
+ {
+ 	const char* value = NULL;
+@@ -145,6 +156,7 @@ void mach_driver_init(const char** applep)
+ 			}
+ 		}
+ 		host_profile_from_applep(applep);
++		simulator_runtime_from_applep(applep);
+ 		(void) __simple_diag_setup();   /* lab 3 v50 L3-0281: dyld's own copy settles before the program runs */
+ 	}
+ #else
+@@ -161,6 +173,7 @@ void mach_driver_init(const char** applep)
+ 	{
+ 		_elfcalls = elfcalls_from_applep(applep);
+ 		host_profile_from_applep(applep);
++		simulator_runtime_from_applep(applep);
+ 		// arm-hello: experimental and opt-in; only libsystem_kernel, which holds the TSD bases
+ 		// libpthread records, installs the handler
+ 		tpidrro_emulation_from_applep(applep);
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+index 655c3fe..ed5104e 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+@@ -1,9 +1,12 @@
+ #include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_kern.h>
+ 
+ #include <sys/errno.h>
++#include <stdbool.h>
+ 
+ #include <darling/emulation/xnu_syscall/bsd/helper/misc/sysctl_proc.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/misc/getrlimit.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/misc/proc_info.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/unistd/getpid.h>
+ #include <darling/emulation/linux_premigration/ext/sysinfo.h>
+ #include <darling/emulation/linux_premigration/ext/syslog.h>
+ #include <darling/emulation/linux_premigration/ext/sys/utsname.h>
+@@ -207,9 +210,37 @@ __attribute__((visibility("hidden"))) int __lab3_host_profile_darwin23(void)
+ 	return emulated_release != EMULATED_RELEASE;
+ }
+ 
++static bool simulator_runtime_27;
++
++void sysctl_kern_use_simulator_27_identity(void)
++{
++	simulator_runtime_27 = true;
++}
++
++// x86Sim (ported): newer simulator runtimes require a newer host identity.
++static bool simulator_host_identity(void)
++{
++	if (!simulator_runtime_27)
++		return false;
++	static uint32_t cached_platform;
++	uint32_t platform = __atomic_load_n(&cached_platform, __ATOMIC_RELAXED);
++	if (!platform) {
++		const uint32_t proc_info_call_pidinfo = 2;
++		const uint32_t proc_pidplatforminfo = 30;
++		if (sys_proc_info(proc_info_call_pidinfo, sys_getpid(), proc_pidplatforminfo,
++				0, &platform, sizeof(platform)) != sizeof(platform))
++			return false;
++		__atomic_store_n(&cached_platform, platform, __ATOMIC_RELAXED);
++	}
++	// iOS, tvOS, watchOS and visionOS simulator LC_BUILD_VERSION platforms.
++	return platform == 7 || platform == 8 || platform == 9 || platform == 12;
++}
++
+ sysctl_handler(handle_osrelease)
+ {
+-	const char* s = emulated_release;
++	// macOS 27 pairs Darwin 27 with 26x builds: the reference Mac running
++	// 27.2.1 reports kern.osrelease 27.2.0 and kern.osversion 26B131.
++	const char* s = simulator_host_identity() ? "27.0.0" : emulated_release;
+ 
+ 	copyout_string(s, (char*) old, oldlen);
+ 	return 0;
+@@ -217,7 +248,7 @@ sysctl_handler(handle_osrelease)
+ 
+ sysctl_handler(handle_version)
+ {
+-	const char* s = EMULATED_VERSION;
++	const char* s = simulator_host_identity() ? "Darwin Kernel Version 27.0.0" : EMULATED_VERSION;
+ 
+ 	copyout_string(s, (char*) old, oldlen);
+ 	return 0;
+@@ -225,7 +256,7 @@ sysctl_handler(handle_version)
+ 
+ sysctl_handler(handle_osversion)
+ {
+-	const char* s = EMULATED_OSVERSION;
++	const char* s = simulator_host_identity() ? "26A428" : EMULATED_OSVERSION;
+ 
+ 	copyout_string(s, (char*) old, oldlen);
+ 	return 0;
+@@ -364,7 +395,7 @@ sysctl_handler(handle_usrstack64)
+ }
+ 
+ static sysctl_handler(handle_osproductversion) {
+-	copyout_string(EMULATED_OSPRODUCTVERSION, (char*)old, oldlen);
++	copyout_string(simulator_host_identity() ? "27.0" : EMULATED_OSPRODUCTVERSION, (char*)old, oldlen);
+ 	return 0;
+ };
+ 
+diff --git a/src/startup/mldr/stack.c b/src/startup/mldr/stack.c
+index cfd80e0..4714518 100644
+--- a/src/startup/mldr/stack.c
++++ b/src/startup/mldr/stack.c
+@@ -53,9 +53,38 @@
+ // executable_boothash" without it; it is a per-boot, per-executable value. Here: two FNV-1a-64 chains over the Linux
+ // boot_id and the Darwin executable path (never 0 or ~0, which libmalloc's strtoull error check would misread).
+ #define EXECUTABLE_BOOTHASH "executable_boothash="
++#define SIMULATOR_RUNTIME_27 "darling_simulator_runtime=27"
+ 
+ #ifndef MLDR_BOOTHASH_DEFINED   /* stack.c is included once per word size (mldr.c) */
+ #define MLDR_BOOTHASH_DEFINED
++// Both cached views and genuine runtime roots expose the installed ProductVersion.
++static int simulator_runtime_27(void)
++{
++	const char* root = getenv("IPHONE_SIMULATOR_ROOT");
++	if (!root || strncmp(root, SYSTEM_ROOT "/", sizeof(SYSTEM_ROOT)) != 0)
++		return 0;
++	char path[4096];
++	int length = snprintf(path, sizeof(path), "%s/System/Library/CoreServices/SystemVersion.plist",
++	    root + sizeof(SYSTEM_ROOT) - 1);
++	if (length < 0 || length >= sizeof(path))
++		return 0;
++
++	FILE* version = fopen(path, "r");
++	if (!version)
++		return 0;
++	char plist[4096];
++	size_t size = fread(plist, 1, sizeof(plist) - 1, version);
++	fclose(version);
++	plist[size] = '\0';
++
++	const char* product = strstr(plist, "<key>ProductVersion</key>");
++	if (!product)
++		return 0;
++	product += sizeof("<key>ProductVersion</key>") - 1;
++	product += strspn(product, " \t\r\n");
++	return strncmp(product, "<string>27.", sizeof("<string>27.") - 1) == 0;
++}
++
+ static void make_boothash(const char* path, char* out, size_t out_size)
+ {
+ 	char bootid[64] = {0};
+@@ -109,7 +138,8 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
+ 	size_t profile_size = lr->host_profile ? sizeof(HOST_PROFILE) + strlen(lr->host_profile) : 0;
+ 	char __user* emulation_user = NULL;
+ 	size_t emulation_size = lr->tpidrro_emulation ? sizeof(TPIDRRO_EMULATION) + strlen(lr->tpidrro_emulation) : 0;
+-	char __user* applep_contents[7];
++	const int runtime_27 = simulator_runtime_27();
++	char __user* applep_contents[8];
+ 	char boothash[sizeof(EXECUTABLE_BOOTHASH) + 32];
+ 	char __user* boothash_user;
+ 
+@@ -157,7 +187,7 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
+ 	// `envc`-count pointers for env vars (+1 for NULL)
+ 	// `sizeof(applep_contents) / sizeof(*applep_contents)`-count pointers for applep arguments (already includes NULL)
+ 	// space for exepath, kernfd, elfcalls, the host profile and the TPIDRRO emulation mode (if any)
+-	sp -= 1 + 1 + (lr->argc + 1) + (lr->envc + 1) + (sizeof(applep_contents) / sizeof(*applep_contents)) + user_long_count(exepath_len + sizeof(EXECUTABLE_PATH) + sizeof(kernfd) + sizeof(elfcalls) + profile_size + emulation_size + sizeof(boothash));
++	sp -= 1 + 1 + (lr->argc + 1) + (lr->envc + 1) + (sizeof(applep_contents) / sizeof(*applep_contents)) + user_long_count(exepath_len + sizeof(EXECUTABLE_PATH) + sizeof(kernfd) + sizeof(elfcalls) + profile_size + emulation_size + sizeof(boothash) + (runtime_27 ? sizeof(SIMULATOR_RUNTIME_27) : 0));
+ 
+ 	exepath_user = (char __user*) lr->stack_top - exepath_len - sizeof(EXECUTABLE_PATH);
+ 	memcpy(exepath_user, EXECUTABLE_PATH, sizeof(EXECUTABLE_PATH)-1);
+@@ -203,7 +233,13 @@ void FUNCTION_NAME(const char* filepath, struct load_results* lr)
+ 		if (profile_user) applep_contents[k++] = profile_user;
+ 		if (emulation_user) applep_contents[k++] = emulation_user;
+ 		applep_contents[k++] = boothash_user;
+-		while (k < 7) applep_contents[k++] = NULL;
++		if (runtime_27) {
++			char __user* runtime_user = boothash_user - sizeof(SIMULATOR_RUNTIME_27);
++			memcpy(runtime_user, SIMULATOR_RUNTIME_27, sizeof(SIMULATOR_RUNTIME_27));
++			applep_contents[k++] = runtime_user;
++		}
++		while (k < sizeof(applep_contents) / sizeof(*applep_contents))
++			applep_contents[k++] = NULL;
+ 	}
+ 
+ 	lr->stack_top = (unsigned long) sp;

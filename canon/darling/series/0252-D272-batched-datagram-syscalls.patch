@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: designgears <bobby@designgears.com>
+Date: Thu, 12 Nov 2026 08:26:04 -0700
+Subject: [PATCH] feat(net): implement batched datagram send and receive (D272)
+
+From x86sim/darling-xnu@c216f6be090789a2a491c13f9ba9b3c4aa2acad6
+
+Put each batch wrapper in its existing message syscall unit so both
+the incremental core builder and the full build compile it. Reuse
+the existing ancillary conversions and cancellation points.
+
+MEASURED: BSD syscall slots 480 and 481 were absent. Guest datagram
+probe is pending.
+---
+ .../xnu_syscall/bsd/impl/network/msg_x.h      | 17 ++++++++++++++
+ .../src/xnu_syscall/bsd/bsd_syscall_table.c   |  3 +++
+ .../xnu_syscall/bsd/impl/network/recvmsg.c    | 23 +++++++++++++++++++
+ .../xnu_syscall/bsd/impl/network/sendmsg.c    | 23 +++++++++++++++++++
+ 4 files changed, 66 insertions(+)
+ create mode 100644 src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/msg_x.h
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/msg_x.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/msg_x.h
+new file mode 100644
+index 0000000..c8def67
+--- /dev/null
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/xnu_syscall/bsd/impl/network/msg_x.h
+@@ -0,0 +1,17 @@
++#ifndef LINUX_MSG_X_H
++#define LINUX_MSG_X_H
++
++#include <darling/emulation/conversion/network/recvmsg.h>
++
++// x86Sim: XNU's batched datagram calls (syscalls 480 / 481, libsystem_kernel's recvmsg_x / sendmsg_x). They were
++// missing from the BSD table and returned ENOSYS. struct msghdr_x is struct msghdr followed by the datagram's length.
++struct bsd_msghdr_x
++{
++	struct bsd_msghdr hdr;
++	size_t msg_datalen;
++};
++
++long sys_recvmsg_x(int socket, struct bsd_msghdr_x* msgp, unsigned int cnt, int flags);
++long sys_sendmsg_x(int socket, struct bsd_msghdr_x* msgp, unsigned int cnt, int flags);
++
++#endif // LINUX_MSG_X_H
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+index 8efaf0b..86969ab 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/bsd_syscall_table.c
+@@ -87,6 +87,7 @@ static long sys_ffsctl(int fd, unsigned long cmd, void* data, unsigned int optio
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/listen.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/recvfrom.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/recvmsg.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/network/msg_x.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/sendmsg.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/sendto.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/setsockopt.h>
+@@ -778,6 +779,8 @@ void* __bsd_syscall_table[600] = {
+ 	[475] = sys_mkdirat,
+ 	[476] = sys_getattrlistat,
+ 	[478] = sys_bsdthread_ctl,
++	[480] = sys_recvmsg_x,
++	[481] = sys_sendmsg_x,
+ 	[482] = sys_thread_selfusage, /* lab 3 0238 */
+ 	[483] = sys_csrctl,
+ 	[485] = sys_guarded_write_np,   /* lab 3 v82 D186 */
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
+index e5d836d..898e07d 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/recvmsg.c
+@@ -1,3 +1,5 @@
++#include <sys/errno.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/network/msg_x.h>
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/recvmsg.h>
+ 
+@@ -146,3 +148,24 @@ long sys_recvmsg_nocancel(int socket, struct bsd_msghdr* msg, int flags)
+ 	// __simple_printf("Returning %d\n", ret);
+ 	return ret;
+ }
++
++// x86Sim (ported): only the first datagram may block.
++long sys_recvmsg_x(int socket, struct bsd_msghdr_x* msgp, unsigned int cnt, int flags)
++{
++	unsigned int i;
++	CANCELATION_POINT();
++	if (msgp == NULL || cnt == 0)
++		return -EINVAL;
++	for (i = 0; i < cnt; i++)
++	{
++		long ret = sys_recvmsg_nocancel(socket, &msgp[i].hdr, i == 0 ? flags : (flags | BSD_MSG_DONTWAIT));
++		if (ret < 0)
++		{
++			if (i == 0)
++				return ret;
++			break;  // nothing more queued (EWOULDBLOCK) or an error the next call reports
++		}
++		msgp[i].msg_datalen = (size_t) ret;
++	}
++	return i;
++}
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+index b31bb11..964cca8 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/network/sendmsg.c
+@@ -1,3 +1,5 @@
++#include <sys/errno.h>
++#include <darling/emulation/xnu_syscall/bsd/impl/network/msg_x.h>
+ #include <darling/emulation/conversion/network/getsockopt.h>   /* L3-0283 */
+ #include <darling/emulation/xnu_syscall/bsd/helper/network/route.h>
+ #include <darling/emulation/xnu_syscall/bsd/impl/network/sendmsg.h>
+@@ -107,3 +109,24 @@ long sys_sendmsg_nocancel(int socket, const struct bsd_msghdr* msg, int flags)
+ 
+ 	return ret;
+ }
++
++// x86Sim (ported): report the completed prefix on a partial send.
++long sys_sendmsg_x(int socket, struct bsd_msghdr_x* msgp, unsigned int cnt, int flags)
++{
++	unsigned int i;
++	CANCELATION_POINT();
++	if (msgp == NULL || cnt == 0)
++		return -EINVAL;
++	for (i = 0; i < cnt; i++)
++	{
++		long ret = sys_sendmsg_nocancel(socket, &msgp[i].hdr, flags);
++		if (ret < 0)
++		{
++			if (i == 0)
++				return ret;
++			break;
++		}
++		msgp[i].msg_datalen = (size_t) ret;
++	}
++	return i;
++}
