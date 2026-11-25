@@ -94,7 +94,8 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/blob_assemble.go:need", // the core-owned member blob store
 		"cmd/frostline-core/blob_assemble.go:pinInputs",
 		"cmd/frostline-core/blob_assemble.go:admitAssembly",
-		"cmd/schemagen/main.go:emit", // the generator reads its own source tree
+		"cmd/frostline-core/blob_assemble.go:createLocked", // creates and flocks the assembly file under the cache lock
+		"cmd/schemagen/main.go:emit",                       // the generator reads its own source tree
 		"cmd/schemagen/main.go:renderCodeMode",
 		"cmd/schemagen/main.go:run",
 		"parity/cmd/corpusdiff/main.go:read",
