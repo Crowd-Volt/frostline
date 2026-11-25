@@ -354,7 +354,8 @@ class TakeFrameStep(TakeFixture):
             with self.assertRaises(F.Fail) as e:
                 F.cmd_take(a)
         self.assertEqual(e.exception.kind, "unsupported")
-        self.assertIn("--variant framestep", e.exception.extra["next"])
+        self.assertEqual(e.exception.extra["next"], "frostline down; frostline up APP")
+        self.assertIn("started without frame stepping", str(e.exception))
         (self.frames / "display.step").write_bytes(b"\0" * 4096)
         for argv, word in (
             (["--step", "type hello"], "type"),

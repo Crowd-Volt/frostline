@@ -48,6 +48,7 @@ import time
 import zlib
 from collections.abc import Callable, Generator
 from pathlib import Path
+from typing import Any
 
 MAGIC = 0x52504c46   # 'FLPR'
 HDR = struct.Struct('<IIQQQddIIII')   # magic, version, seq, count, present_ns, render_media, present_media, w, h, scale, reserved
@@ -142,10 +143,22 @@ PERIOD_NS = 1000000000 // 60   # one display period: how long the still first fr
 MOTION_TIMEOUT = 30.0   # --start-on-motion: app seconds to wait for the first new frame
 
 
-def dev_clock_ns(host_ns, n, epoch):
+def dev_clock_ns(host_ns, n, epoch, app: int | None = None):
     """a host CLOCK_MONOTONIC reading on the device clock of a --time-scale N session (identity without one, or without
-    its epoch)"""
-    return host_ns if n <= 1 or epoch is None else epoch + (host_ns - epoch) // n
+    its epoch). Live frame step: APP = the device time at host time EPOCH when they differ (a live segment, frostline_frame
+    device_segment), so after a freeze an n = 1 device maps with its offset"""
+    if epoch is None or (n <= 1 and app is None):
+        return host_ns
+    return (epoch if app is None else app) + (host_ns - epoch) // max(1, n)
+
+
+def host_clock_ns(dev_ns: int, n: int, epoch: int | None, app: int | None = None) -> int | None:
+    """the inverse of dev_clock_ns: the host CLOCK_MONOTONIC reading of a device time; None when the epoch is not known"""
+    if n <= 1 and app is None:
+        return dev_ns
+    if epoch is None:
+        return None
+    return epoch + (dev_ns - (epoch if app is None else app)) * max(1, n)
 
 
 def frame_budget(frames_dir, start_ns, end_ns, time_scale=1, running=True, present_ns=None):
@@ -421,11 +434,45 @@ def core_worker_lease(work: str, instance: str, session: str) -> Generator[None]
         os.close(fd)
 
 
-class Recorder:
+CLOCK_REREAD_S = 0.5   # a freeze, take or time-scale switch during a recording moves the device clock
+
+
+class _LiveClock:
+    """the device clock of a recording, re-read while it runs. CLOCK_SOURCE() -> ("map", time_scale), ("held", device ns) or
+    ("unknown", None); unknown keeps the last mapping"""
+    clock_source: "Callable[[], tuple[str, Any]] | None" = None
+    ts_held = None
+    _clock_read = 0.0
+    ts_n: int
+    ts_epoch: int | None
+    ts_app: int | None
+
+    def refresh_clock(self, force: bool = False) -> None:
+        if self.clock_source is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._clock_read < CLOCK_REREAD_S:
+            return
+        self._clock_read = now
+        try:
+            kind, value = self.clock_source()
+        except Exception:   # noqa: BLE001 - the recording goes on with the last mapping
+            return
+        if kind == 'held':
+            self.ts_held = int(value)
+        elif kind == 'map':
+            self.ts_held = None
+            if value and len(value) > 2:
+                self.ts_n, self.ts_epoch, self.ts_app = int(value[0]), value[1], value[2]
+            elif value and value[1] is not None:
+                self.ts_n, self.ts_epoch, self.ts_app = int(value[0]), value[1], None
+
+
+class Recorder(_LiveClock):
     def __init__(self, frames_dir, out, seconds, region=None, raw=False, writers=3, max_frames=MAX_FRAMES, max_mb=4096,
                  log=lambda m: None, size=(402, 874), time_scale=None, redact=lambda value: value, start_on_motion=False,
                  motion_timeout=MOTION_TIMEOUT, progress=None, ended=lambda: None, interval_ms=None, authorize=lambda: None,
-                 control_out=None, byte_limit: int | None = None):
+                 control_out=None, byte_limit: int | None = None, clock: "Callable[[], tuple[str, Any]] | None" = None):
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None   # --fps / --every: at most one kept frame per interval (app time)
         self.capped, self.last_kept_ns = 0, None
         self.session_end, self.session_ended, self._end_checked = ended, None, 0.0
@@ -453,10 +500,16 @@ class Recorder:
         # mapped onto the device clock before they are compared with present times (before_start, lag_ms) or stand in for
         # them (the observed clock). t_ms is app time; wall_ms = t_ms * N.
         self.ts_n, self.ts_epoch = (int(time_scale[0]), time_scale[1]) if time_scale else (1, None)
+        self.ts_app = time_scale[2] if time_scale and len(time_scale) > 2 else None   # live frame step: a segment's offset
+        self.clock_source = clock
+        self.refresh_clock(force=True)
 
     def dev_ns(self, host_ns):
         """a host CLOCK_MONOTONIC reading on the device clock (identity without a time scale)"""
-        return dev_clock_ns(host_ns, self.ts_n, self.ts_epoch)   # epoch None: not known yet (estimated from the first present, run())
+        self.refresh_clock()
+        if self.ts_held is not None:
+            return self.ts_held   # a freeze: device time stands
+        return dev_clock_ns(host_ns, self.ts_n, self.ts_epoch, self.ts_app)   # epoch None: not known yet (estimated from the first present, run())
 
     def _frame_bound(self, data: bytes) -> int:
         if self.byte_limit is None:
@@ -710,6 +763,7 @@ class Recorder:
                     self.motion_wait_ms = round((self.started_ns - waiting_since) / 1e6, 3)
         finally:
             self.compose_end = read_composed(hdr_path)
+            self.refresh_clock(force=True)
             self.ended_ns = self.dev_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC))
             for _ in threads:
                 self.q.put(None)
@@ -1798,11 +1852,11 @@ class FrameStream:
 
 
 
-class NativeRecorder:
+class NativeRecorder(_LiveClock):
     def __init__(self, frames_dir, host_dir, out, seconds, scale=0, raw=False, max_mb=4096, time_scale=None,
                  redact=lambda value: value, first_frame=None, start_on_motion=False, motion_timeout=MOTION_TIMEOUT,
                  progress=None, ended=lambda: None, interval_ms=None, stream=None, watchdog=True, tree_changed=None,
-                 authorize=lambda: None, control_out=None):
+                 authorize=lambda: None, control_out=None, clock: "Callable[[], tuple[str, Any]] | None" = None):
         self.watchdog = watchdog
         self.interval_ns = int(interval_ms * 1e6) if interval_ms else None
         self.stream_cfg, self.fs = (stream if not raw else None), None   # {'mode': 'fast'|'full', 'cmd': override, 'behind_limit': N}
@@ -1811,6 +1865,9 @@ class NativeRecorder:
         self.control_out = Path(control_out) if control_out else self.out
         self.seconds, self.scale, self.raw, self.max_mb = min(float(seconds), MAX_SECONDS), int(scale), raw, max_mb
         self.ts_n, self.ts_epoch = (int(time_scale[0]), time_scale[1]) if time_scale else (1, None)
+        self.ts_app = time_scale[2] if time_scale and len(time_scale) > 2 else None   # live frame step: a segment's offset
+        self.clock_source = clock
+        self.refresh_clock(force=True)
         self.redact, self.stop = redact, False
         # lab 5 r6 (plan part C). first_frame: () -> (rgba, w, h, scale), one native render of the screen as it is (the CLI
         # passes `screenshot --native`'s render). DisplayHost records presented frames only, so a take of a still screen
@@ -1821,7 +1878,10 @@ class NativeRecorder:
         self.clock_known = self.ts_n <= 1 or self.ts_epoch is not None
 
     def dev_ns(self):
-        return dev_clock_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC), self.ts_n, self.ts_epoch)
+        self.refresh_clock()
+        if self.ts_held is not None:
+            return self.ts_held
+        return dev_clock_ns(time.clock_gettime_ns(time.CLOCK_MONOTONIC), self.ts_n, self.ts_epoch, self.ts_app)
 
     def _switch(self, on):
         sw = self.fr / NATIVE_SWITCH
@@ -1933,6 +1993,7 @@ class NativeRecorder:
                 time.sleep(0.1)
         finally:
             self._switch(False)
+            self.refresh_clock(force=True)
             self.ended_ns = self.dev_ns()
         t1 = time.monotonic() + 2 + 3 * poll
         while not (self.host / NATIVE_DONE).exists() and time.monotonic() < t1:
@@ -1999,11 +2060,8 @@ class NativeRecorder:
 
     def _host_ns_of_dev(self, dev_ns):
         """the host CLOCK_MONOTONIC reading of a device-clock time (the inverse of dev_clock_ns); None when the epoch is not known"""
-        if self.ts_n <= 1:
-            return dev_ns
-        if self.ts_epoch is None:
-            return None
-        return self.ts_epoch + (dev_ns - self.ts_epoch) * self.ts_n
+        self.refresh_clock()
+        return host_clock_ns(dev_ns, self.ts_n, self.ts_epoch, self.ts_app)
 
     def _start_stream(self, first):
         cfg = self.stream_cfg

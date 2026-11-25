@@ -564,7 +564,7 @@ class TakeTests(Base):
         self.assertFalse(self.page.held)
 
     def test_refusals(self):
-        self.assertIn('framestep variant', FrameStep.refusal({}, self.frames))
+        self.assertIn('started with frame stepping', FrameStep.refusal({}, self.frames))
         (self.frames / 'display.step').write_bytes(b'\0' * 4096)
         self.assertIsNone(FrameStep.refusal({'hz': 60, 'frames': 90, 'pause_at': 10, 'save': [1, 2]}, self.frames))
         for bad, word in (({'hz': 0}, 'hz'), ({'frames': True}, 'frames'), ({'pause_at': 90, 'frames': 90}, 'pause_at'),
@@ -1146,7 +1146,8 @@ class GlassLiveTests(unittest.TestCase):
 
     def test_the_runner_switch_is_the_control_pages_flag(self):
         self.assertIn("grid_off = fl_switch('FROSTLINE_GLASS_HINT_GRID', '') == '0'", RUN)
-        self.assertIn("TIME_PAGE['page'].open_step_control(grid_off=grid_off)", RUN)
+        self.assertIn("page.open_step_control(grid_off=grid_off)", RUN)   # frame_step_open
+        self.assertIn("make_page, fl_switch('FROSTLINE_GLASS_HINT_GRID', '') == '0',", RUN)
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
         page = TimePage(Path(d.name) / 'p/page', 1, time.clock_gettime_ns(time.CLOCK_MONOTONIC), time.clock_gettime_ns(time.CLOCK_REALTIME))

@@ -821,9 +821,12 @@ static void cvrate_publish(void) {
     e->version=1;e->hz=cvRateHz;e->changes=cvRateChanges;e->sinceNS=cvRateSinceNS;
     atomic_thread_fence(memory_order_release);e->magic=CV_FOURCC("FLRE");
 }
+static uint64_t cvstep_host_ns(void);
+static int cvstep_take_running(void);
 static uint32_t cvrate_cap(uint64_t now) {
-    if(cvRateOn<0){const char *e=getenv("FROSTLINE_ADAPTIVE_RATE");cvRateOn=!(e && !strcmp(e,"0")) && !getenv("FROSTLINE_FRAME_STEP");}
-    if(!cvRateOn)return 60;
+    /* live frame step: every device may have FROSTLINE_FRAME_STEP, so the supervisor's cap yields only while a take runs */
+    if(cvRateOn<0){const char *e=getenv("FROSTLINE_ADAPTIVE_RATE");cvRateOn=!(e && !strcmp(e,"0"));}
+    if(!cvRateOn || cvstep_take_running())return 60;
     if(!cvRatePage){
         if(now<cvRateNextOpenNS)return 60;
         cvRateNextOpenNS=now+1000000000ull;
@@ -832,7 +835,9 @@ static uint32_t cvrate_cap(uint64_t now) {
         void *m=mmap(NULL,4096,PROT_READ,MAP_SHARED,fd,0);close(fd);if(m==MAP_FAILED)return 60;
         cvRatePage=m;
     }
-    return cvrate_decide(&cvRateBeat,cvRatePage,now);   /* one coherent record, expiry with its publisher: region flrate-page */
+    /* the publisher's beat is host time. NOW is the device clock, which after a freeze runs behind the host by the time it was
+     * held: a beat would read as far in the future and the rate would stay at 60 for good. Compare on the host clock */
+    return cvrate_decide(&cvRateBeat,cvRatePage,cvstep_host_ns());   /* one coherent record, expiry with its publisher: region flrate-page */
 }
 /* lab 3 v180 frame step. With FROSTLINE_FRAME_STEP=/frames/display.step the
  * runner holds every device clock at B_k (D251 time page) and asks for one render per step; this process renders it at media
@@ -1078,6 +1083,10 @@ void cv_gca_frame_step_done(void) {
     cvstep_ack(r,cvstep_composed()!=cvStepComposed0?1:cvStepEmpty?2:5);
 }
 static int cvstep_rendering(void) {return atomic_load_explicit(&cvStepActive,memory_order_acquire)!=0;}
+static int cvstep_take_running(void) {   /* one load: no control page (no FROSTLINE_FRAME_STEP) or take 0 = live */
+    const struct cvstepctl *s=cvStepCtl;
+    return s && atomic_load_explicit(&s->take,memory_order_acquire)!=0;
+}
 /* lab 3 v186 (DESIGN-lab3-v185-step-keyboard.md, addendum v186): a frame step's sample calls +[CATransaction synchronize]
  * (renderReservedRoot). MEASURED Pocketdex Search (tsamp, kill-switch take): at the stalled step the scene queue sat in
  * CA::Render::Context::wait_for_synchronize while the CA server thread and the app's main thread were idle, so the reply waits

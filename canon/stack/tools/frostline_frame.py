@@ -17,6 +17,24 @@ from typing import Any, Literal, NoReturn, overload
 
 CORE_UNSUPPORTED = "the pinned core does not declare live-time-page (D251)"
 
+# live frame step: on a box set to auto, run.py starts every device it can with the frame-step pieces (idle until a take),
+# so stepping needs no relaunch. When a device starts without them it says why in CONTROL/frostline-frame-step.off.json
+# (run.py frame_step_off); CONTROL/frostline-frame-step.on.json says the runner set them up, so a device with that and no
+# FRAMES/display.step is one whose DisplayHost did not.
+FRAME_STEP_OFF = "frostline-frame-step.off.json"
+FRAME_STEP_ON = "frostline-frame-step.on.json"
+RELAUNCH = "frostline down; frostline up APP"
+# every hint is one a member may follow: no admin-only option and no host path (frostline_run.safe_next drops those whole)
+OFF_NEXT = {
+    "box-off": "ask your box admin to turn frame stepping on, then frostline down; frostline up APP",
+    "xct": "frostline up APP (frame stepping does not run inside frostline test)",
+    "time-scale": RELAUNCH,
+    "no-guard": "frostline doctor",
+    "path": "ask your box admin to give Frostline a shorter output path",
+    "core-lacks-d251": "frostline update",
+    "setup": RELAUNCH,
+}
+
 FRAME_STEP_ENV = "FROSTLINE_FRAME_STEP_TAKE"  # lab 3 v181: set by `frostline take --frame-step` for its --step commands
 
 
@@ -66,6 +84,75 @@ def frame_ctl(
         raise
     os.close(fd)
     return ctl
+
+
+def frame_step_off(ctl: Path | None) -> tuple[str, str]:
+    """(why, next) for a device with no FRAMES/display.step: run.py's own reason when it started without the frame-step pieces;
+    DisplayHost's failure when the runner set them up; else a launch from an older kit or one started without frame stepping"""
+    try:
+        doc = json.loads((Path(ctl) / FRAME_STEP_OFF).read_text()[:4096]) if ctl else {}
+    except (OSError, ValueError):
+        doc = {}
+    why = doc.get("why") if isinstance(doc, dict) else None
+    if isinstance(why, str) and why:
+        code = doc.get("code")
+        return (
+            "this device started without frame stepping: " + why[:300],
+            OFF_NEXT.get(code if isinstance(code, str) else "", RELAUNCH),
+        )
+    if ctl and (Path(ctl) / FRAME_STEP_ON).is_file():
+        return (
+            "DisplayHost did not set up frame stepping on this device (no FRAMES/display.step; its lines are in frostline logs)",
+            RELAUNCH,
+        )
+    return (
+        "this device started without frame stepping (no FRAMES/display.step: a launch from an older kit, or one started with it off)",
+        RELAUNCH,
+    )
+
+
+def device_clock(
+    cli: ModuleType | SimpleNamespace, s: dict[str, Any]
+) -> tuple[str, Any]:
+    """Where this device's clock is, from the runner's last published state (CONTROL/frostline-time-page.state.json, run.py
+    TimePage._set_state):
+      ("launch", None)         the launch mapping: nothing has moved the clock
+      ("segment", (n, h, a))   live, off the launch mapping: device time = a + (host - h) / n, CLOCK_MONOTONIC
+      ("held", b)              a freeze or take holds it: device time stands at b
+      ("unknown", None)        the runner cannot say, or the record cannot be read: no host reading can be compared with it
+    After a freeze or take the device runs behind the host by the time it was held, so a host reading compared with a present
+    time (the recorder, the tap-ready age, status' frame budget) is mapped through this first."""
+    ctl = frame_ctl(cli, s, quiet=True) if s else None
+    if not ctl:
+        return "launch", None
+    try:
+        text = (ctl / "frostline-time-page.state.json").read_text()[:4096]
+    except FileNotFoundError:
+        return "launch", None
+    except OSError:
+        return "unknown", None
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        return "unknown", None
+    if not isinstance(doc, dict) or doc.get("clock") not in ("live", "held"):
+        return "unknown", None
+    n, h, a = (doc.get(k) for k in ("n", "host_mono_ns", "app_mono_ns"))
+    if not (type(n) is int and type(h) is int and type(a) is int):
+        return "unknown", None
+    if not 1 <= n <= 1000 or h <= 0 or a <= 0:
+        return "unknown", None
+    if doc["clock"] == "held":
+        return "held", a
+    return ("launch", None) if n == 1 and h == a else ("segment", (n, h, a))
+
+
+def device_segment(
+    cli: ModuleType | SimpleNamespace, s: dict[str, Any]
+) -> tuple[int, int, int] | None:
+    """the live segment (n, h, a) off the launch mapping, else None (device_clock says which of the other cases it is)"""
+    kind, value = device_clock(cli, s)
+    return value if kind == "segment" else None
 
 
 def frame_step_hold(
@@ -345,12 +432,6 @@ def take_frame_step(
             "this session's launch run is not known (no app run directory)",
             next="frostline status",
         )
-    if not (fr / "display.step").exists():
-        raise cli.Fail(
-            "unsupported",
-            "frame-step takes need a device started with the framestep variant (this one has no FRAMES/display.step)",
-            next="frostline down; frostline up APP --variant framestep",
-        )
     ctl = frame_ctl(
         cli, cur
     )  # requests, status, replies and frames: the host-owned control folder, never the device-writable run
@@ -361,6 +442,9 @@ def take_frame_step(
             code="core-lacks-d251",
             next="frostline update",
         )
+    if not (fr / "display.step").exists():
+        why, nxt = frame_step_off(ctl)
+        raise cli.Fail("unsupported", why, next=nxt)
     if frame_step_hold(cli, cur):
         raise cli.Fail(
             "busy",
@@ -968,31 +1052,40 @@ def frame_png_copy(src_dir: Path, k: object, dest: Path | str) -> Path | None:
     return Path(dest)
 
 
+def frame_step_unavailable(
+    cli: ModuleType | SimpleNamespace, s: dict[str, Any]
+) -> tuple[str, str] | None:
+    """None when this session's device can be frozen and stepped, else (why, next)"""
+    if not s or s.get("state") != "ready":
+        return "no ready device", "frostline up APP"
+    run = launch_run(cli, s)
+    if run is None or not Path(run).is_dir():
+        return "this session's launch run is not known", "frostline status"
+    ctl = frame_ctl(cli, s, quiet=True)
+    if ctl is None:
+        return (
+            "this launch has no host-owned control folder (start it again with this kit's up)",
+            RELAUNCH,
+        )
+    if (ctl / "frostline-time-page.unsupported").exists():
+        return CORE_UNSUPPORTED, "frostline update"
+    try:
+        if not (cli.frames(s) / "display.step").exists():
+            return frame_step_off(ctl)
+    except (KeyError, OSError):
+        return "the device has no frames directory", RELAUNCH
+    return None
+
+
 def frame_step_available(
     cli: ModuleType | SimpleNamespace, s: dict[str, Any]
 ) -> tuple[bool, str | None]:
     """(True, None) when this session's device can be frozen and stepped, else (False, why). The hook for code mode
     (DESIGN-agent-experience.md amendment 2026-11-22): set({time}) = `frame freeze|resume`, step(n) = `frame step N`, and
-    callers can use the result to surface a typed refusal before beginning a recording."""
-    if not s or s.get("state") != "ready":
-        return False, "no ready device"
-    run = launch_run(cli, s)
-    if run is None or not Path(run).is_dir():
-        return False, "this session's launch run is not known"
-    ctl = frame_ctl(cli, s, quiet=True)
-    if ctl is None:
-        return (
-            False,
-            "this launch has no host-owned control folder (start it again with this kit's up)",
-        )
-    if (ctl / "frostline-time-page.unsupported").exists():
-        return False, CORE_UNSUPPORTED
-    try:
-        if not (cli.frames(s) / "display.step").exists():
-            return False, "the device was not started with --variant framestep"
-    except (KeyError, OSError):
-        return False, "the device has no frames directory"
-    return True, None
+    callers can use the result to surface a typed refusal before beginning a recording. Live frame step: a device started by
+    this kit's `up` has the pieces unless run.py said why not (frame_step_off); no variant is needed."""
+    off = frame_step_unavailable(cli, s)
+    return (True, None) if off is None else (False, off[0])
 
 
 def frame_frozen(
@@ -1035,7 +1128,7 @@ def _frame_refused(
     code = reply.get("code") or "refused"
     kind = FRAME_CODES.get(code, "device-failed")
     nxt = {
-        "core-lacks-d251": "frostline down; install a kit with the 4.38 core, then frostline up APP --variant framestep",
+        "core-lacks-d251": "frostline update (a kit with the 4.38 core), then frostline down; frostline up APP",
         "busy": "frostline frame status; repeat when the other command or take has ended",
     }.get(code)
     raise cli.Fail(
@@ -1055,8 +1148,9 @@ def _frame_rid(kind: str) -> str:
 def frame_freeze(
     cli: ModuleType | SimpleNamespace, cur: dict[str, Any], a: argparse.Namespace
 ) -> dict[str, Any]:
-    ok, why = frame_step_available(cli, cur)
-    if not ok:
+    off = frame_step_unavailable(cli, cur)
+    if off is not None:
+        why, nxt = off
         if why == CORE_UNSUPPORTED:
             raise cli.Fail(
                 "unsupported", why, code="core-lacks-d251", next="frostline update"
@@ -1064,7 +1158,7 @@ def frame_freeze(
         raise cli.Fail(
             "unsupported",
             f"frame stepping is not available here: {why}",
-            next="frostline down; frostline up APP --variant framestep --status-bar-time 9:41",
+            next=nxt,
         )
     if frame_runner_alive(cli, cur) is False:  # review of #1284 (finding 2)
         raise frame_runner_gone(cli, cur, "frame freeze")
@@ -1094,7 +1188,7 @@ def frame_freeze(
             "device-failed",
             "the device clock state is unknown: {}".format(unknown.get("why")),
             code="clock-unknown",
-            next="frostline down; frostline up APP --variant framestep",
+            next=RELAUNCH,
         )
     hz = a.hz
     if not 1 <= hz <= 240:
@@ -1493,7 +1587,7 @@ def frame_resume(
                 "device-failed",
                 "the device clock state is unknown: {}".format(unknown.get("why")),
                 code="clock-unknown",
-                next="frostline down; frostline up APP --variant framestep",
+                next=RELAUNCH,
             )
         return {"ok": True, "frozen": False, "already": True}
     got, final = _frame_cmd(cli, cur, doc, {"op": "resume"}, 30)
@@ -1557,7 +1651,7 @@ def frame(cli: ModuleType | SimpleNamespace, a: argparse.Namespace) -> dict[str,
         raise cli.Fail(
             "no-session",
             "frame needs a running device (%s)" % (cur.get("state") or "no session"),
-            next="frostline up APP --variant framestep",
+            next="frostline up APP",
         )
     if a.action == "freeze":
         return frame_freeze(cli, cur, a)
@@ -1565,7 +1659,8 @@ def frame(cli: ModuleType | SimpleNamespace, a: argparse.Namespace) -> dict[str,
         return frame_step(cli, cur, a)
     if a.action == "resume":
         return frame_resume(cli, cur, a)
-    ok, why = frame_step_available(cli, cur)
+    off = frame_step_unavailable(cli, cur)
+    ok, why = off is None, None if off is None else off[0]
     alive = frame_runner_alive(cli, cur) if ok else None
     if (
         alive is False
@@ -1579,6 +1674,7 @@ def frame(cli: ModuleType | SimpleNamespace, a: argparse.Namespace) -> dict[str,
         "available": ok,
         **({"why": why} if why else {}),
         **({"code": "core-lacks-d251"} if why == CORE_UNSUPPORTED else {}),
+        **({"next": off[1]} if off else {}),
         **({"clock": "unknown", "clock_why": unknown.get("why")} if unknown else {}),
         **(
             {"id": doc.get("id"), "index": doc.get("step"), "state": doc.get("state")}
@@ -2085,15 +2181,15 @@ def add_parsers(
             default=4096,
             help="a safety stop for the recorder (default 4096)",
         )
-        # lab 3 v181 (Wave 2A): deterministic frame stepping on a device started with --variant framestep
+        # lab 3 v181 (Wave 2A): deterministic frame stepping; live frame step: on any device this kit's up started
         tk.add_argument(
             "--frame-step",
             type=int,
             metavar="HZ",
             help="deterministic frames: the device clock stands still at each frame time "
             "(1/HZ apart) until the device is idle, one frame is rendered and saved, then the clock moves on. The steps run while "
-            "the take is paused at --pause-at. Use `frostline up APP --variant framestep --status-bar-time 9:41` "
-            "to enable frame stepping and pin the display clock across takes.",
+            "the take is paused at --pause-at. Needs a device with frame stepping (off by default: `frostline frame status` says "
+            "whether this one has it, and if not why); `frostline up APP --status-bar-time 9:41` pins the display clock across takes.",
         )
         tk.add_argument(
             "--frames",

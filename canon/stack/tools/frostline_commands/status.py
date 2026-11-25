@@ -154,9 +154,17 @@ def run(a: StatusArgs, host: Host) -> Result:
         out["app_alive"] = bool(pid)
         from frostline_record import dev_clock_ns, frame_budget
 
-        scale, epoch = host._record_time_scale(s) or (1, None)
-        if scale == 1 or epoch is not None:
-            now = dev_clock_ns(time.monotonic_ns(), scale, epoch)
+        kind, value = host._record_clock(s)
+        clock = (value if kind == "map" else None) or (
+            1,
+            None,
+        )  # (n, epoch) or a live segment (n, h, a)
+        scale, epoch = clock[0], clock[1]
+        if kind != "unknown" and (kind == "held" or scale == 1 or epoch is not None):
+            # held: the device's now is where its clock stands
+            now = value if kind == "held" else dev_clock_ns(time.monotonic_ns(), *clock)
+            if kind == "held":
+                scale = host.session_time_scale(s)
             budget = frame_budget(
                 host.frames(s), 0, now, scale, running=bool(pid and alive)
             )

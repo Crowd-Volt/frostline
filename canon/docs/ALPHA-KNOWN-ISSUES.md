@@ -99,7 +99,7 @@ keep the Python runner. The launch worker log records why the runner stayed in P
 - **`d.watch` runs from a plain `frostline run`** (no image channel) and returns its measurements with `image_reason: "no-image-channel"`; `frames` above 12 is clamped and reported as `frames_requested`. `d.look({image: true})` says the same instead of returning nothing.
 - **`fl.tap_and_diff` waits for the screen to settle** (`settle_ms`, 0 or 50 to 3000 app ms, default 300; at most 3 app seconds) before it diffs. `fl.assert_clean` lists why it was inconclusive (`incomplete`) and checks `timeout` app seconds (default 20) before each log read.
 - **Messages.** `d.expect` names the unmet condition and the labels on screen; `d.device.openUrl` with an unregistered scheme says so and lists the registered ones (`scheme-not-registered`).
-- `d.frame.freeze` and `d.frame.step` answer `unsupported` on a device that was not started with the framestep variant (`frostline up APP --variant framestep`); the error now carries the verb's own message saying so.
+- Frame stepping is off by default. A box admin turns it on for every launch by writing `auto` to `/etc/frostline/frame-step` (owned by root, writable by root only); one launch can also ask for it with `--variant framestep`, or refuse it with `--variant noframestep`. With it on, `d.frame.freeze`, `d.frame.step` and `take --frame-step` work on a running `frostline up` device without a relaunch. A device without it answers `unsupported`; the error says why and `next` says what to do. With it on, a device uses a little more CPU while idle (about 0.02 core) and keeps its larger launch process instead of parking it.
 - Still open: `d.watch` finds no moves for a sheet that slides in.
 
 ## New in 4.37.12

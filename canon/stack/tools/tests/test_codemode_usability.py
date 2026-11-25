@@ -615,10 +615,11 @@ class Messages(unittest.TestCase):
         )
         self.assertEqual(out.strip(), "frame freeze needs a CPU variant")
 
-    def test_frame_freeze_unsupported_names_the_variant_it_needs(self) -> None:
-        """the bench's 'frame failed (unsupported)': the verb says which variant to start, and the error carries it"""
-        said = "frame-step takes need a device started with the framestep variant (this one has no FRAMES/display.step)"
-        hint = "frostline down; frostline up APP --variant framestep"
+    def test_frame_freeze_unsupported_says_why_and_what_to_do(self) -> None:
+        """the bench's 'frame failed (unsupported)': the verb says why and what to run, and the error carries both (live frame
+        step: a device this kit's up started can be stepped, so the hint is a plain relaunch, which a member also sees)"""
+        said = "this device started without frame stepping (no FRAMES/display.step: a launch from an older kit, or --variant noframestep)"
+        hint = "frostline down; frostline up APP"
         device = Device(
             frame={
                 "ok": False,
@@ -635,7 +636,6 @@ class Messages(unittest.TestCase):
         self.assertEqual(code, 0, out)
         error, next_hint, reply_hint, message = json.loads(out)
         self.assertEqual((error, next_hint, reply_hint), ("unsupported", hint, hint))
-        self.assertIn("--variant framestep", message)
         self.assertTrue(message.startswith(said))
 
     def test_an_unknown_url_scheme_says_it_is_not_registered(self) -> None:

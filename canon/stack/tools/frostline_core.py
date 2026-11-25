@@ -7899,9 +7899,49 @@ def cmd_swipe(a):
     return input.swipe(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
+def _device_clock(s: "LegacySession | None") -> "tuple[str, Any]":
+    """live frame step: frostline_frame.device_clock, the launch mapping when there is no session or control folder to read"""
+    try:
+        return FRAME.device_clock(_frame_cli(), dict(s)) if s else ('launch', None)
+    except Exception:   # noqa: BLE001 - no control folder or record: the launch mapping
+        return 'launch', None
+
+
+def _host_offset_ns(s: "LegacySession | None") -> "int | None":
+    """live frame step: ns to add to a device CLOCK_MONOTONIC time to put it on the host's: 0 on the launch mapping, the time
+    the device was held after a freeze or take; None when there is no cheap comparison (the device clock runs at another
+    rate, is held, or its state is unknown), so an age from it is unknown instead of assuming no offset."""
+    kind, value = _device_clock(s)
+    if kind == 'launch':
+        return 0
+    if kind == 'segment':
+        n, h, a = value
+        return h - a if n == 1 else None
+    return None
+
+
 def _record_time_scale(s):
     """lab 4 L4-0155: (N, epoch_monotonic_ns) for a --time-scale session, else None. The epoch is run.py's record
-    (app_run/result.json time_scale, written at launch); without it the recorder estimates it from the present record."""
+    (app_run/result.json time_scale, written at launch); without it the recorder estimates it from the present record.
+    Live frame step: (n, h, a) once the runner moved the device clock off the launch mapping (frostline_record.dev_clock_ns:
+    device = a + (host - h) / n), which after a freeze holds for an n = 1 device too. While the clock is held or unknown this
+    is the launch mapping: a reader that must know uses _record_clock."""
+    kind, value = _device_clock(s)
+    if kind == 'segment':
+        return value
+    return _launch_time_scale(s)
+
+
+def _record_clock(s: "LegacySession") -> "tuple[str, Any]":
+    """("map", _record_time_scale's value), ("held", the device time it stands at) or ("unknown", None): what a recorder
+    re-reads while it records, and what status and the tap shadow must not guess"""
+    kind, value = _device_clock(s)
+    if kind in ('held', 'unknown'):
+        return kind, value
+    return 'map', value if kind == 'segment' else _launch_time_scale(s)
+
+
+def _launch_time_scale(s: "LegacySession") -> "tuple[int, int | None] | None":
     n = session_time_scale(s)
     if n <= 1:
         return None
@@ -13928,7 +13968,10 @@ def _last_present_age(s):
     try:
         if session_time_scale(s) != 1:
             return None   # device time runs at another rate: no cheap comparison
-        return DEMAND.last_change_age_s(frames(s))
+        off = _host_offset_ns(s)   # live frame step: after a freeze the device clock runs behind the host's
+        if off is None:
+            return None
+        return DEMAND.last_change_age_s(frames(s), now_ns=time.clock_gettime_ns(time.CLOCK_MONOTONIC) - off)
     except Exception:   # noqa: BLE001 - no record: the settle below waits
         return None
 
@@ -14309,9 +14352,10 @@ def _flow_settle_activity(s: "LegacySession", ms: int = 500, timeout: float = 3.
     start = clock.monotonic()
     deadline = start + timeout
     floor = None
-    if quiet_floor is not None and session_time_scale(s) == 1:
+    off = _host_offset_ns(s) if quiet_floor is not None and session_time_scale(s) == 1 else None   # live frame step
+    if off is not None and quiet_floor is not None:
         a = read()
-        last = (a['ns'] / 1e9) if a and a.get('ns') else None
+        last = ((a['ns'] + off) / 1e9) if a and a.get('ns') else None
         floor = None if a is None else max(quiet_floor, last) if last is not None else quiet_floor
         if floor is not None and floor > start:   # a seed is never in the future
             floor = None
@@ -14392,6 +14436,7 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
     meta = {'quality': 'unavailable', 'source': None, 'producer_health': 'unknown'}
     settled = False
     use_mask = os.environ.get('FROSTLINE_PIXEL_QUIET_MASK', '1') != '0'
+    seed_off = _host_offset_ns(s) if quiet_floor is not None else None   # live frame step: present times onto the host clock
     sw, sh = screen_size(s) if 'screen_size' in globals() else (SCREEN_W, SCREEN_H)
     fb = sw * sh * 4
     row_bytes = sw * 4
@@ -14436,12 +14481,12 @@ def _flow_settle_pixels(s: "LegacySession", ms: int = 500, timeout: float = 3.0,
                         counts['changes'] += 1
                         last_change = now - start
                     since = now
-                    if last is None and quiet_floor is not None and not counts['changes'] and seeded is None:
+                    if last is None and quiet_floor is not None and seed_off is not None and not counts['changes'] and seeded is None:
                         # flow-speed r1: the first frame of this settle has been on screen since its present (device clock =
                         # CLOCK_MONOTONIC at time scale 1), but the window never opens before quiet_floor
                         present_ns = meta.get('present_ns')
                         try:
-                            shown = float(present_ns) / 1e9 if present_ns is not None else None
+                            shown = (float(present_ns) + seed_off) / 1e9 if present_ns is not None else None
                         except (TypeError, ValueError):
                             shown = None
                         if shown is not None and shown <= now:
@@ -18577,8 +18622,10 @@ def tap_shadow_for(a: argparse.Namespace, enabled: str | None, held: bool, settl
                 return factory()
 
             def display_clock(s: "LegacySession") -> DisplayClock:
-                scale = _record_time_scale(s)
-                return DisplayClock(*scale) if scale is not None else DisplayClock(1, None)
+                kind, scale = _record_clock(s)
+                if kind != 'map':
+                    return DisplayClock(0, None)   # held or unknown: no host time for a device time (host_time -> None)
+                return DisplayClock(*scale) if scale is not None else DisplayClock(1, None)   # (n, epoch) or (n, h, a)
 
             return LegacyTapShadow(
                 DEVICE or 'default', STATE,

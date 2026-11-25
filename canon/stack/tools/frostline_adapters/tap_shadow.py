@@ -68,13 +68,19 @@ def present_record(fd: int) -> PresentRecord | None:
 class DisplayClock:
     scale: int
     epoch: int | None
+    app: int | None = (
+        None  # live frame step: the device time at host time epoch, when they differ
+    )
 
     def host_time(self, at: int) -> int | None:
-        if self.scale == 1:
+        if self.scale == 1 and self.app is None:
             return at
         if self.epoch is None:
             return None
-        return self.epoch + (at - self.epoch) * self.scale
+        return (
+            self.epoch
+            + (at - (self.epoch if self.app is None else self.app)) * self.scale
+        )
 
 
 class Health(Enum):

@@ -552,6 +552,7 @@ class Run:
         self.inputs = []           # (t, label) of injected input (driver steps / plans), run clock
         # canon4.7 hooks
         self.mono_pair = None      # (mono seconds, t) from timeline clock-pair: t = (mono_us/1e6 - mono) + t_pair
+        self.time_segments = []    # (n, host_mono_ns, app_mono_ns) of a live device clock, from result.json
         self.sampled = {}          # finding key -> {sub key: [stream maxima]} for lines logged at 1,2,4.. / 1,10,100..
         self.hooks = collections.Counter()   # canon4.7 hook line families seen (for gaps / before-after)
         self.oslog = []            # frostline-oslog rows: dict(t, type, image, msg, src, cls)
@@ -602,6 +603,19 @@ class Run:
         if wall is None or self.t0_wall is None:
             return None
         return wall - self.t0_wall
+
+    def host_mono_us(self, us: int) -> int:
+        """a DEVICE CLOCK_MONOTONIC stamp (DisplayHost's) on the host's clock, through the launch record's live segments
+        (device time = a + (host - h) / n): after a freeze the device runs behind the host by the time it was held. The
+        darling: and darlingserver: stamps are host time already (raw Linux clock_gettime, and a host process)."""
+        found = None
+        for seg in self.time_segments:
+            if seg[2] <= us * 1000:
+                found = seg
+        if found is None:
+            return us
+        n, h, a = found
+        return (h + (us * 1000 - a) * n) // 1000
 
     def t_of_mono_us(self, us):
         if us is None:
@@ -856,6 +870,8 @@ class LogParser:
                     mm = RX['mono_us'].search(part) if 'mono_us=' in part else None
                     if mm:
                         self.cur_mono = int(mm.group(1))
+                        if part.startswith('linux-display '):   # DisplayHost stamps on the device clock
+                            self.cur_mono = run.host_mono_us(self.cur_mono)
                         part = part[:mm.start()]
                         run.hooks['mono_us'] += 1
                     else:
@@ -2292,6 +2308,10 @@ def p_launch_result(run, path):
     with open_text(path) as fh:
         d = json.load(fh)
     gens = ((d.get('launch') or {}).get('generations') or []) if isinstance(d, dict) else []
+    clock = d.get('time_scale') if isinstance(d, dict) else None
+    if isinstance(clock, dict) and clock.get('live') and isinstance(clock.get('segments'), list):
+        segs = [tuple(g.get(k) for k in ('n', 'host_mono_ns', 'app_mono_ns')) for g in clock['segments'] if isinstance(g, dict)]
+        run.time_segments = [g for g in segs if all(type(x) is int and x > 0 for x in g)]
     for g in gens:
         if isinstance(g, dict):
             run.generations.append({k: g.get(k) for k in ('generation', 'pid', 'exit', 'started_s', 'seconds',
@@ -2352,7 +2372,7 @@ PARSERS = [
      'canon4.6 relaunch requests (.req/.taken)'),
     ('relaunches', lambda r, b, h: re.match(r'relaunch(es|\d+)\.jsonl$', b) is not None, p_relaunches, 1,
      'frostline agent CLI relaunch records (per-generation time to home)'),
-    ('launch-result', lambda r, b, h: b == 'result.json', p_launch_result, 1,
+    ('launch-result', lambda r, b, h: b == 'result.json', p_launch_result, 0,
      'demoapp-launch result.json launch.generations (relaunch kills)'),
     ('driver', lambda r, b, h: b.endswith('.out') and h.startswith(b'canon') or b in ('driver.log',) or
      re.match(r'^g\d+(\.stdout|-g\.log)$', b) is not None or (b.endswith('.out') and re.search(rb'^\d+\.\d (PREFIX|FIRST_UI)', h, re.M)),

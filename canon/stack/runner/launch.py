@@ -57,7 +57,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'device', 'nodevice',   # lab 2 C55
                       'standby',   # lab 3 v193 (Wave 2C): a warm-pool standby device (runner --standby-claim)
                       'webkit', 'nowebkit', 'cfprefsd', 'nocfprefsd', 'extkit', 'noextkit',   # lab 3 v32 WebKit (lab 4 L4-0004/0006/0026)
-                      'nodevenv', 'axrt', 'nosysd', 'timescalelive', 'framestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
+                      'nodevenv', 'axrt', 'nosysd', 'timescalelive', 'framestep', 'noframestep', 'nouisysd', 'nodyldcache', 'sharesheet', 'sharingd', 'noearly', 'nosecd', 'notrustd', 'idonly', 'period2000', 'period100', 'glassoff', 'cpu45', 'cpu47', 'cpuall', 'frameprobe', 'dmgprobe', 'dmgverify', 'dmgon', 'dmgoff', 'admitfull', 'nodaemontls', 'nofill', 'nostatusbar',
                       'noguards', 'notls', 'nogotls', 'indiummetal', 'noindiummetal', 'noshadercache', 'noskiaraster', 'skiaraster', 'scenelaunchactive', 'noprefixdev', 'hostedtree', 'nohostedtree', 'noedge', 'softmetal', 'sbdemo', 'nocc', 'nogz', 'norelaunch', 'nojobs', 'car',
                       'keepserver', 'rtbase', 'nortbase', 'appgroup', 'notifyd', 'nolc', 'nocar', 'swkbd', 'l3v25', 'nol3v25', 'pbrec', 'norbstub', 'nokbhost', 'noappgroup', 'diagverbs', 'kbhost',
                       'l3v27', 'nol3v27', 'notccd', 'nomcdef', 'nofbact', 'maphost',
@@ -386,7 +386,15 @@ def main():
     # scale is timescale.<N>, 1 when absent)
     # lab 3 v180 Wave 2A: framestep = DisplayHost can render deterministic frame-step takes (run.py --frame-step-ready);
     # a take holds the clocks on the live time page, so it implies timescalelive
+    # live frame step, OFF by default: when the box's admin set /etc/frostline/frame-step to auto (frame_step_box_setting), every
+    # other launch passes --frame-step-auto, and run.py starts the device with the same pieces whenever it can
+    # (frame_step_auto_refusal), so `frame freeze` and `take --frame-step` need no relaunch; else --frame-step-box-off, and the
+    # device is a plain one that says why. Per launch, framestep stays the strict form (the launch fails instead of starting
+    # without them; it also takes a starting scale 2..64) and noframestep = neither, whatever the box says.
+    # Off by default because a device with the live time page keeps its Python runner (no idle parking, runner_park_ready).
     frame_step = 'framestep' in tokens
+    frame_step_wanted = not frame_step and 'noframestep' not in tokens
+    frame_step_auto = frame_step_wanted and frame_step_box_setting() == 'auto'
     time_scale_live = 'timescalelive' in tokens or frame_step
     # lab 3 v126: screenscale.<N> = frostline up --scale N (the scale apps see; unset = screen_scale_auto below)
     sss = [t for t in tokens if t.startswith('screenscale.')]
@@ -867,6 +875,8 @@ def main():
     flags += ['--time-scale', str(time_scale)] if time_scale > 1 else []   # lab 3 v61 L3-0331
     flags += ['--time-scale-live'] if time_scale_live else []   # lab 3 v152 D251
     flags += ['--frame-step-ready'] if frame_step else []   # lab 3 v180
+    flags += ['--frame-step-auto'] if frame_step_auto else []   # live frame step
+    flags += ['--frame-step-box-off'] if frame_step_wanted and not frame_step_auto else []
     flags += ['--accessibility-runtime'] if 'axrt' in tokens else []   # canon4.12: lab 3 0200 AX runtime, opt-in
     flags += ['--no-lazy-accessibility-runtime'] if 'noaxlazy' in tokens and 'axrt' not in tokens else []   # lab 4 L4-0130
     flags += ['--lazy-accessibility-bundles'] if 'axlazy' in tokens and not tokens & {'axrt', 'noaxlazy'} else []   # lab 4 L4-0130
@@ -1940,6 +1950,27 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     if q.returncode:
         raise SystemExit('systemd-run --user failed (is lingering enabled for this user?): ' + (q.stderr or q.stdout)[-600:])
     print(json.dumps({'controller': str(ctl), 'unit': unit, 'installed': True, 'cpus': cpus, 'core_sha256': core_sha}), flush=True)
+
+
+FRAME_STEP_SETTING = Path('/etc/frostline/frame-step')   # the box's setting: auto | off (absent = off)
+
+
+def frame_step_box_setting(path=None, owner_uid=0):
+    """'auto' only when FRAME_STEP_SETTING is a regular file of root's that nobody else can write and says auto; everything
+    else, a missing or unreadable file included, is 'off'."""
+    try:
+        fd = os.open(path or FRAME_STEP_SETTING, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return 'off'
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid or info.st_mode & 0o022:
+            return 'off'
+        return 'auto' if os.read(fd, 64).strip() == b'auto' else 'off'
+    except OSError:
+        return 'off'
+    finally:
+        os.close(fd)
 
 
 KSM_ROOT = Path('/sys/kernel/mm/ksm')

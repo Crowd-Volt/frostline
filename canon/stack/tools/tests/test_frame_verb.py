@@ -411,16 +411,94 @@ class FrameVerb(FrameBase):
             (args.cmd, args.action, args.n, args.no_save), ("frame", "step", 3, True)
         )
 
-    def test_not_available_without_the_framestep_variant(self) -> None:
+    def test_not_available_on_a_device_started_without_frame_stepping(self) -> None:
+        """live frame step: no variant is asked for; an older launch (no FRAMES/display.step) is told to start again"""
         (self.frames / "display.step").unlink()
-        self.assertEqual(
-            FRAME.frame_step_available(F, self.session),
-            (False, "the device was not started with --variant framestep"),
-        )
+        ok, why = FRAME.frame_step_available(F, self.session)
+        self.assertFalse(ok)
+        assert why is not None
+        self.assertIn("started without frame stepping", why)
+        self.assertNotIn("--variant framestep", why)
         with self.assertRaises(F.Fail) as e:
             self.frame("freeze")
-        self.assertEqual(e.exception.kind, "unsupported")
-        self.assertFalse(self.frame("status")["available"])
+        self.assertEqual(
+            (e.exception.kind, e.exception.extra["next"]),
+            ("unsupported", "frostline down; frostline up APP"),
+        )
+        status = self.frame("status")
+        self.assertEqual(
+            (status["available"], status["next"]),
+            (False, "frostline down; frostline up APP"),
+        )
+
+    def test_runs_own_reason_when_it_started_without_frame_stepping(self) -> None:
+        """run.py frame_step_auto_refusal: CONTROL/frostline-frame-step.off.json says why, and the next step follows its code"""
+        (self.frames / "display.step").unlink()
+        off = self.ctl / FRAME.FRAME_STEP_OFF
+        for code, nxt in (
+            ("time-scale", FRAME.OFF_NEXT["time-scale"]),
+            ("xct", FRAME.OFF_NEXT["xct"]),
+            ("other", "frostline down; frostline up APP"),
+        ):
+            with self.subTest(code=code):
+                off.write_text(
+                    json.dumps({"on": False, "why": "because " + code, "code": code})
+                )
+                with self.assertRaises(F.Fail) as e:
+                    self.frame("freeze")
+                self.assertIn("because " + code, str(e.exception))
+                self.assertEqual(e.exception.extra["next"], nxt)
+                self.assertEqual(self.frame("status")["next"], nxt)
+        off.write_text("not json")
+        self.assertIn("older kit", FRAME.frame_step_available(F, self.session)[1] or "")
+
+    def test_the_device_segment_after_a_freeze(self) -> None:
+        """live frame step: the runner's last live commit says where the device clock is; after a freeze it runs behind the host
+        by the time it was held, and every host-vs-present comparison maps through it (recorder, tap-ready age, status)"""
+        import frostline_record as REC
+        from frostline_adapters.tap_shadow import DisplayClock
+
+        state = self.ctl / "frostline-time-page.state.json"
+        self.assertIsNone(
+            FRAME.device_segment(F, self.session)
+        )  # no record: the launch mapping
+        self.assertEqual(F._host_offset_ns(self.session), 0)
+        doc = {"clock": "live", "n": 1, "host_mono_ns": 5000, "app_mono_ns": 5000}
+        state.write_text(json.dumps(doc))
+        self.assertIsNone(FRAME.device_segment(F, self.session))  # identity
+        state.write_text(json.dumps(dict(doc, app_mono_ns=3000)))  # held 2000 ns
+        self.assertEqual(FRAME.device_segment(F, self.session), (1, 5000, 3000))
+        self.assertEqual(F._host_offset_ns(self.session), 2000)
+        with mock.patch.object(F, "read_session", return_value=self.session):
+            self.assertEqual(F._record_time_scale(self.session), (1, 5000, 3000))
+        self.assertEqual(REC.dev_clock_ns(9000, 1, 5000, 3000), 7000)
+        self.assertEqual(REC.host_clock_ns(7000, 1, 5000, 3000), 9000)
+        self.assertEqual(DisplayClock(1, 5000, 3000).host_time(7000), 9000)
+        self.assertEqual(
+            DisplayClock(1, None).host_time(7000), 7000
+        )  # the launch mapping, unchanged
+        self.assertEqual(REC.dev_clock_ns(9000, 1, None), 9000)
+        self.assertEqual(REC.dev_clock_ns(9000, 4, 1000), 3000)  # (n, epoch): unchanged
+        self.assertEqual(REC.host_clock_ns(3000, 4, 1000), 9000)
+        state.write_text(
+            json.dumps(dict(doc, n=4, app_mono_ns=3000))
+        )  # a live switch to 4 after a freeze
+        seg = FRAME.device_segment(F, self.session)
+        assert seg is not None
+        self.assertEqual(REC.dev_clock_ns(9000, *seg), 4000)
+        self.assertIsNone(
+            F._host_offset_ns(self.session)
+        )  # another rate: no cheap comparison
+        for bad in (
+            dict(doc, clock="unknown", app_mono_ns=3000),
+            dict(doc, n=True, app_mono_ns=3000),
+            dict(doc, app_mono_ns="3000"),
+            dict(doc, n=0, app_mono_ns=3000),
+        ):
+            state.write_text(json.dumps(bad))
+            self.assertIsNone(FRAME.device_segment(F, self.session), bad)
+        state.write_text("{")
+        self.assertIsNone(FRAME.device_segment(F, self.session))
 
     def test_freeze_and_resume_are_declarative(self) -> None:
         """root amendment 2026-11-22: set({time: "frozen" | "live"}) maps to freeze/resume, so a device already there is a no-op"""
