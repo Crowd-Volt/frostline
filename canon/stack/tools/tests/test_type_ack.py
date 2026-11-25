@@ -404,6 +404,65 @@ class Chaos:
         self.t += seconds
 
 
+class SlowReads:
+    """a field on a script: send N (key or backspace) schedules SCRIPT[N] as (seconds after the send, value); read M after the
+    first change (0 = the read that saw it) takes SLOW[M] seconds, every other read READ_S"""
+
+    def __init__(
+        self, value: str, script: dict, slow: dict, read_s: float = 0.01
+    ) -> None:
+        self.t, self.value, self.script, self.slow, self.read_s = (
+            0.0,
+            value,
+            script,
+            slow,
+            read_s,
+        )
+        self.events: list[tuple[float, str]] = []
+        self.sent = 0
+        self.after: int | None = None
+        self.last = value
+
+    def _send(self) -> bool:
+        self.t += 0.03
+        self.events += [(self.t + dt, v) for dt, v in self.script.get(self.sent, [])]
+        self.sent += 1
+        self.after = None
+        return True
+
+    def key(self, index: int) -> bool:
+        return self._send()
+
+    def backspace(self) -> bool:
+        return self._send()
+
+    def caret_end(self) -> bool:
+        return False
+
+    def read(self) -> str | None:
+        self.t += (
+            self.slow.get(self.after, self.read_s)
+            if self.after is not None
+            else self.read_s
+        )
+        for when, v in sorted(self.events):
+            if when <= self.t:
+                self.value = v
+        self.events = [e for e in self.events if e[0] > self.t]
+        if self.value != self.last and self.after is None:
+            self.after = 0
+        if self.after is not None:
+            self.after += 1
+        self.last = self.value
+        return self.value
+
+    def now(self) -> float:
+        return self.t
+
+    def sleep(self, seconds: float) -> None:
+        self.t += seconds
+
+
 class Bounds(unittest.TestCase):
     def test_backspace_echo_teaches_nothing(self) -> None:
         st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True, ACK.Act.KEY)
@@ -429,6 +488,132 @@ class Bounds(unittest.TestCase):
         self.assertEqual(st.reason, "unstable")
         self.assertLessEqual(t, 0.05 + ACK.UNSTABLE_S + 0.1)
 
+    def test_one_slow_reformat_is_not_unstable(self) -> None:
+        # typing-8dev (canary, 8 devices, 2 of 4 runs): the first key showed "2" 1.036 s after it was sent and "(2" was seen
+        # over 2 s later; the field then held the right value, but the learned still window (2.5 s) ran past UNSTABLE_S
+        # and the fill failed "unstable" after one key. Only a change that late is unstable; a quiet field gets its window.
+        echo = 1.036
+        st, _ = ACK.sent(ACK.start(10, 0.0)[0], 0.0, True)
+        st, _ = ACK.step(st, ACK.Read(echo, "2", (1, 0)))
+        st, _ = ACK.step(st, ACK.Read(echo + 2.1, "(2", (1, 0)))
+        self.assertEqual(st.still_s, ACK.STILL_CAP_S)
+        t, act = echo + 2.1, ACK.Act.READ
+        while act is ACK.Act.READ:
+            t += 0.05
+            st, act = ACK.step(st, ACK.Read(t, "(2", (1, 0)))
+        self.assertEqual(
+            (act, st.phase, st.k, st.reason), (ACK.Act.KEY, ACK.Phase.SEND, 1, "")
+        )
+        self.assertGreater(
+            t - echo, ACK.UNSTABLE_S
+        )  # the window this used to cut short
+        self.assertLessEqual(t - echo, ACK.UNSTABLE_S + ACK.STILL_CAP_S + 0.1)
+
+    def test_a_change_after_unstable_s_still_fails(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, _ = ACK.step(st, ACK.Read(0.1, "2", (1, 0)))
+        st, act = ACK.step(st, ACK.Read(0.1 + ACK.UNSTABLE_S, "(2", (1, 0)))
+        self.assertEqual((act, st.reason), (ACK.Act.STOP, "unstable"))
+
+    def test_a_slow_read_after_the_echo_types_exactly(self) -> None:
+        # MEASURED (typing-8dev, lab 6, 8 devices): the echo "2" seen 0.48 s after the key, then the next read took 3.9 s and
+        # returned "(2"; a 2.5 s window was learned and the fill failed "unstable" at 5.0 s on a quiet, correct field
+        for slow in (
+            2.1,
+            3.93,
+            ACK.UNSTABLE_S + 0.3,
+        ):  # the last read returns after UNSTABLE_S but was asked before it
+            f = SlowReads(
+                "", {0: [(0.45, "2"), (0.6, "(2")], 1: [(0.1, "(20")]}, slow={1: slow}
+            )
+            out = ACK.run(f, "", "20")
+            with self.subTest(slow=slow):
+                self.assertEqual(
+                    (out.ok, out.state.reason, out.value, f.sent), (True, "", "(20", 2)
+                )
+                # the slow read was asked for right after the echo: its latency is not learned as the app's (N3)
+                self.assertLess(out.state.still_s, ACK.STILL_CAP_S)
+
+    def test_a_read_past_the_budget_decides_nothing(self) -> None:
+        # review of #1501, F1: one read after the echo that returns a quiet, correct value past the budget must not pass
+        f = SlowReads("", {0: [(0.45, "2")]}, slow={1: 60.0})
+        out = ACK.run(f, "", "2")
+        self.assertEqual((out.ok, out.state.reason), (False, "deadline"))
+        self.assertGreater(f.t, ACK.budget(1, ACK.READ_SLACK_CAP_S))
+
+    def test_an_erase_read_past_the_budget_decides_nothing(self) -> None:
+        f = SlowReads("ab", {0: [(0.1, "a")]}, slow={1: 60.0})
+        er = ACK.erase(f, 1)
+        self.assertEqual(er.reason, "deadline")
+
+    def test_the_budget_grows_with_slow_reads_within_a_cap(self) -> None:
+        self.assertAlmostEqual(ACK.budget(1, 3.9), ACK.budget(1) + 7.8)
+        self.assertEqual(
+            ACK.budget(2, 1e6), ACK.budget(2) + 2 * 2 * ACK.READ_SLACK_CAP_S
+        )
+
+    def test_every_read_slow_still_completes_with_a_repair(self) -> None:
+        # every read 3.9 s; the first key is written over after its echo and sent again (review of #1501, N2: it hit the old
+        # 14.5 s budget)
+        f = SlowReads(
+            "", {0: [(0.3, "2"), (4.5, "")], 1: [(0.3, "2")]}, slow={}, read_s=3.9
+        )
+        out = ACK.run(f, "", "2")
+        self.assertEqual(
+            (out.ok, out.value, f.sent, out.state.total_repairs), (True, "2", 2, 1)
+        )
+        self.assertGreater(f.t, ACK.budget(1))
+
+    def test_a_late_duplicate_seen_by_a_slow_read_is_repaired(self) -> None:
+        f = SlowReads(
+            "",
+            {0: [(0.45, "2"), (2.0, "22")], 1: [(0.1, "2")], 2: [(0.1, "20")]},
+            slow={1: 3.9},
+        )
+        out = ACK.run(f, "", "20")
+        self.assertEqual((out.ok, out.value), (True, "20"))
+        self.assertGreaterEqual(out.state.total_repairs, 1)
+
+    def test_one_slow_moment_does_not_pin_the_still_window(self) -> None:
+        # review of #1501, N3: the window learned from one slow change decays at each new key
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, _ = ACK.step(st, ACK.Read(0.1, "2", (1, 0)))
+        st, _ = ACK.step(st, ACK.Read(2.2, "(2", (1, 0)))
+        self.assertEqual(st.still_s, ACK.STILL_CAP_S)
+        st, act = ACK.step(st, ACK.Read(2.2 + st.still_s + 0.01, "(2", (1, 0)))
+        self.assertIs(act, ACK.Act.KEY)
+        st, _ = ACK.sent(st, 5.0, True)
+        self.assertEqual(st.still_s, ACK.STILL_CAP_S * ACK.STILL_DECAY)
+
+    def test_the_reader_latency_is_not_learned_as_the_app_latency(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, _ = ACK.step(st, ACK.Read(0.1, "2", (1, 0)))
+        st, _ = ACK.step(
+            st, ACK.Read(4.0, "(2", (1, 0), 0.12)
+        )  # asked right after the echo, returned 3.9 s later
+        self.assertLess(st.still_s, 0.5)
+
+    def test_a_read_states_when_it_was_asked_for(self) -> None:
+        self.assertEqual(ACK.Read(3.0, "", (0, 0)).issued, 3.0)
+        self.assertEqual(ACK.Read(3.0, "", (0, 0), 1.0).issued, 1.0)
+
+    def test_a_change_seen_by_a_read_asked_late_still_fails(self) -> None:
+        st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
+        st, _ = ACK.step(st, ACK.Read(0.1, "2", (1, 0)))
+        st, act = ACK.step(
+            st, ACK.Read(0.1 + ACK.UNSTABLE_S + 0.2, "(2", (1, 0), 0.1 + ACK.UNSTABLE_S)
+        )
+        self.assertEqual((act, st.reason), (ACK.Act.STOP, "unstable"))
+
+    def test_erase_waits_out_a_slow_read(self) -> None:
+        for slow in (2.1, ACK.UNSTABLE_S + 0.3):
+            f = SlowReads(
+                "(999) 8", {0: [(0.1, "(999) "), (0.2, "(999)")]}, slow={1: slow}
+            )
+            er = ACK.erase(f, 1)
+            with self.subTest(slow=slow):
+                self.assertEqual((er.reason, er.deleted, er.value), ("", 1, "(999)"))
+
     def test_a_field_that_cannot_be_read_fails_fast(self) -> None:
         st, _ = ACK.sent(ACK.start(3, 0.0)[0], 0.0, True)
         st, _ = ACK.step(st, ACK.Read(0.1, None, None))
@@ -444,12 +629,15 @@ class Bounds(unittest.TestCase):
         for seed in range(300):
             ports = Chaos(random.Random(seed))
             out = ACK.run(ports, "", PHONE)
-            self.assertLessEqual(ports.t, ACK.budget(len(PHONE)) + 1.0, seed)
+            # Chaos reads take at most 0.2 s, and the budget grows with the slowest read
+            self.assertLessEqual(ports.t, ACK.budget(len(PHONE), 0.2) + 1.0, seed)
             if out.ok:
                 self.assertEqual(ACK.split("", out.value or "", PHONE), (len(PHONE), 0))
             ports = Chaos(random.Random(seed))
             ACK.erase(ports, 20)
-            self.assertLessEqual(ports.t, ACK.budget(20) + 1.0 + ACK.UNREADABLE_S, seed)
+            self.assertLessEqual(
+                ports.t, ACK.budget(20, 0.2) + 1.0 + ACK.UNREADABLE_S, seed
+            )
 
     def test_erase_of_a_field_that_keeps_changing_ends(self) -> None:
         class Flicker:

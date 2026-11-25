@@ -23,8 +23,11 @@ the app itself: a second change after a key's echo (the reformat) took that long
 and a half. A backspace's echo teaches nothing.
 
 Everything is bounded: echo waits (ECHO_FIRST_S for the first key, ECHO_MAX_S after), still windows (STILL_CAP_S), a field
-that never settles (UNSTABLE_S), an unreadable field (UNREADABLE_S), decisions that gain nothing (MAX_REPAIRS in a row), and
-the whole fill (budget(): per character, an echo plus a still window at their caps). A reader that never sees any change
+that never settles (a new value seen by a read asked for UNSTABLE_S or more after the echo; a field quiet by then still gets its
+still window), an unreadable field (UNREADABLE_S), decisions that gain nothing (MAX_REPAIRS in a row), and
+the whole fill (budget(): per character, an echo plus a still window at their caps, plus two of the slowest reads seen, capped;
+a read that returns past it decides nothing). App latencies are timed by when the read that saw them was asked for, so the reader's
+own latency is not learned as the app's, and each key starts from STILL_DECAY of the last still window. A reader that never sees any change
 stops before a second key could arrive twice.
 
 The rule for run() and erase(): success only on a positive observation of the expected final state (the field seen holding
@@ -49,19 +52,27 @@ ECHO_MIN_S = 1.0  # later keys wait 3 measured echo times for the echo, within [
 ECHO_MAX_S = 2.0
 UNSTABLE_S = (
     STILL_CAP_S + ECHO_MAX_S
-)  # a field still changing this long after an echo never settles
+)  # a field still changing this long after an echo never settles (a change at or after it fails; quiet is never "unstable")
 UNREADABLE_S = 1.0  # a field that cannot be read (focus lost) this long
 MAX_REPAIRS = (
     5  # decisions in a row that gain nothing (a backspace can be written over too)
 )
 MAX_CARET = 2  # caret moves in one fill
+STILL_DECAY = 0.75  # each new key starts from this share of the last still window (never below a steady reformat: 0.75 x (1.5 L + 0.05) > L)
+READ_SLACK_CAP_S = 4.0  # budget() adds two of the slowest reads seen per character, each at most this (MEASURED max 3.9 s, 8 devices on 8 vCPUs)
 MAX_STEPS = 4000
 SECURE_REPORT = re.compile(r"<secure: (\d+) chars>")
 
 
-def budget(n: int) -> float:
-    """seconds a fill of N characters may take: every character an echo and a still window at their caps"""
-    return 5.0 + ECHO_FIRST_S + n * (ECHO_MAX_S + STILL_CAP_S)
+def budget(n: int, read_s: float = 0.0) -> float:
+    """seconds a fill of N characters may take: every character an echo and a still window at their caps, plus two of the slowest
+    reads seen so far (READ_S, each at most READ_SLACK_CAP_S): a character is seen arrive and then seen stay still, and a reader
+    slowed by a starved host is not the app failing"""
+    return (
+        5.0
+        + ECHO_FIRST_S
+        + n * (ECHO_MAX_S + STILL_CAP_S + 2 * min(max(read_s, 0.0), READ_SLACK_CAP_S))
+    )
 
 
 def masked(value: str | None) -> str | None:
@@ -166,7 +177,7 @@ class State:
     still_s: float = STILL_S
     echo_s: float = ECHO_FIRST_S
     echo_seen_s: float = 0.0  # longest send -> first change of a key
-    reformat_s: float = 0.0  # longest first change -> later change
+    reformat_s: float = 0.0  # longest first change -> later change (timed by when the read that saw it was asked for)
     seen_change: bool = False
     best: int = 0  # most net characters (k - extra) a decision has seen
     stuck: int = 0  # decisions in a row that did not gain
@@ -182,6 +193,12 @@ class Read:
     shown: (
         tuple[int, int] | None
     )  # split() of value; None: not the text plus extra characters
+    # when the read was asked for; the value is no older than this. Left out, it is T (no reader latency known: the strict reading)
+    issued: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.issued is None:
+            object.__setattr__(self, "issued", self.t)
 
 
 def _learn(st: State, latency: float) -> State:
@@ -235,6 +252,10 @@ def sent(st: State, t: float, ok: bool, act: Act = Act.KEY) -> tuple[State, Act]
     prev = (
         st.echo_t if st.last is Act.KEY else None
     )  # a late write is timed from the last key's echo only
+    if (
+        act is Act.KEY
+    ):  # a slow moment does not pin every later key at the cap: the window decays, and this key's changes grow it again
+        st = replace(st, still_s=max(STILL_S, st.still_s * STILL_DECAY))
     return replace(
         st,
         phase=Phase.AWAIT_CHANGE,
@@ -268,6 +289,9 @@ def step(st: State, r: Read) -> tuple[State, Act]:
         return replace(st, unread_t=since), Act.READ
     st = replace(st, unread_t=None)
     changed = r.value != st.value
+    # when the read that saw this value was asked for (Read sets it): app latencies are timed by it, so the reader's own
+    # latency is not learned as the app's (a 3.9 s read used to pin the still window at its cap for every later key)
+    asked = r.t if r.issued is None else r.issued
     if st.phase is Phase.AWAIT_CHANGE:
         if changed:
             st = replace(
@@ -291,7 +315,7 @@ def step(st: State, r: Read) -> tuple[State, Act]:
             ):
                 # the field changed without the key: the app writing the previous key's value late. A key waiting in
                 # UIKit's queue then is lost inside that write; the app's round trip is at least this long.
-                return _learn(st, r.t - st.prev_echo_t), Act.READ
+                return _learn(st, asked - st.prev_echo_t), Act.READ
             seen = max(st.echo_seen_s, r.t - st.sent_t)
             return replace(
                 st, echo_seen_s=seen, echo_s=min(ECHO_MAX_S, max(ECHO_MIN_S, 3 * seen))
@@ -304,12 +328,17 @@ def step(st: State, r: Read) -> tuple[State, Act]:
             return decide(st, r.shown, r.t)
         return st, Act.READ
     # AWAIT_STILL
-    if st.echo_t is not None and r.t - st.echo_t >= UNSTABLE_S:
-        return _fail(st, "unstable")
     if changed:
+        if st.echo_t is not None and asked - st.echo_t >= UNSTABLE_S:
+            # still changing this long after the echo: a read asked for UNSTABLE_S after it saw a new value. Only a change
+            # counts, and only from when its read was asked for: a quiet field always gets its still window, and the reader's
+            # own latency is not the app changing. MEASURED (typing-8dev, 8 devices on 8 vCPUs): the read after the echo took
+            # 3.9 s and returned the reformat "(2"; the learned 2.5 s window then ran past UNSTABLE_S and failed a field that held
+            # the right value (both canary failures, error=verify reason=unstable after one key).
+            return _fail(st, "unstable")
         st = replace(st, value=r.value, changed_t=r.t)
         if st.echo_t is not None and st.last is Act.KEY:
-            st = _learn(st, r.t - st.echo_t)
+            st = _learn(st, asked - st.echo_t)
         return st, Act.READ
     if r.t - st.changed_t >= st.still_s:
         return decide(st, r.shown, r.t)
@@ -359,12 +388,16 @@ def run(
     """type TEXT into a field that held BEFORE, one acknowledged key at a time; returns within budget_s (default budget())"""
     t0 = ports.now()
     rows: list[tuple[float, str, int, str]] = []
-    deadline = t0 + (budget_s if budget_s is not None else budget(len(text)))
+    read_s = 0.0  # the slowest read so far: the default budget grows with it, within READ_SLACK_CAP_S per character
+
+    def deadline() -> float:
+        return t0 + (budget_s if budget_s is not None else budget(len(text), read_s))
+
     st, act = start(len(text), t0, before)
     for _ in range(MAX_STEPS * max(1, len(text))):
         if act is Act.STOP:
             break
-        if ports.now() >= deadline:
+        if ports.now() >= deadline():
             st = replace(st, phase=Phase.FAILED, reason="deadline")
             break
         if act is Act.KEY:
@@ -374,10 +407,17 @@ def run(
         elif act is Act.CARET:
             st, act = caret_moved(st, ports.now(), ports.caret_end())
         else:
+            asked = ports.now()
             value = ports.read()
+            read_s = max(read_s, ports.now() - asked)
+            if ports.now() >= deadline():
+                # a read that returns past the budget decides nothing: a quiet, correct value seen that late was never seen
+                # to stay still (review of #1501, F1: one read of 20 s or more on a 1-character fill passed)
+                st = replace(st, phase=Phase.FAILED, reason="deadline")
+                break
             shown = None if value is None else measure(before, value, text)
             phase, last = st.phase, st.value
-            st, act = step(st, Read(ports.now(), value, shown))
+            st, act = step(st, Read(ports.now(), value, shown, asked))
             if trace and (
                 act is not Act.READ or st.phase is not phase or value != last
             ):
@@ -447,36 +487,56 @@ def erase(
     cannot tell an empty field from one holding its placeholder text, an older observer) says which values may be the
     placeholder: such a value is empty only when a backspace leaves it unchanged; one that shortens held real text."""
     t0 = ports.now()
-    deadline = t0 + (budget_s if budget_s is not None else budget(count))
+    read_s = 0.0  # the slowest read so far (budget(), as in run())
+
+    def past_deadline() -> bool:
+        return ports.now() >= t0 + (
+            budget_s if budget_s is not None else budget(count, read_s)
+        )
+
     still, echo_wait, echo_seen = STILL_S, ECHO_FIRST_S, 0.0
     value = ports.read()
     if value is None:
         return Erased(0, None, 0, "unreadable")
     deleted = sent = misses = steps = 0
 
+    asked = 0.0  # when the latest read was asked for
+
     def read() -> tuple[str | None, str]:
         """the next read, or the reason to stop"""
-        nonlocal steps
+        nonlocal steps, asked, read_s
         steps += 1
-        if ports.now() >= deadline:
+        if past_deadline():
             return None, "deadline"
         if steps > MAX_STEPS * max(1, count):
             return None, "steps"
         ports.sleep(poll_s)
-        t_bad = ports.now()
+        t_bad = asked = ports.now()
         cur = ports.read()
+        read_s = max(read_s, ports.now() - asked)
         while cur is None:
-            if ports.now() - t_bad >= UNREADABLE_S or ports.now() >= deadline:
+            if ports.now() - t_bad >= UNREADABLE_S or past_deadline():
                 return None, "unreadable"
             ports.sleep(poll_s)
+            asked = (
+                ports.now()
+            )  # each attempt is timed by its own ask (review of #1501, N1)
             cur = ports.read()
+            read_s = max(read_s, ports.now() - asked)
+        if (
+            past_deadline()
+        ):  # as in run(): a read that returns past the budget decides nothing
+            return None, "deadline"
         return cur, ""
 
     while deleted < count and value:
-        if ports.now() >= deadline:
+        if past_deadline():
             return Erased(deleted, value, sent, "deadline")
         if misses:
             ports.caret_end()  # a missed backspace: the caret may have moved; where it cannot be moved, try as it is
+        still = max(
+            STILL_S, still * STILL_DECAY
+        )  # as in sent(): one slow moment does not pin every later backspace at the cap
         ports.backspace()
         sent += 1
         t_sent = ports.now()
@@ -505,13 +565,14 @@ def erase(
         first = changed = ports.now()
         last = cur or ""
         while ports.now() - changed < still:  # the app may still reformat what is left
-            if ports.now() - first >= UNSTABLE_S:
-                return Erased(deleted, last, sent, "unstable")
             cur, why = read()
             if why:
                 return Erased(deleted, None if why == "unreadable" else last, sent, why)
             if cur != last:
-                still = min(STILL_CAP_S, max(still, 1.5 * (ports.now() - first) + 0.05))
+                # still changing (as in step(): a quiet field gets its window)
+                if asked - first >= UNSTABLE_S:
+                    return Erased(deleted, last, sent, "unstable")
+                still = min(STILL_CAP_S, max(still, 1.5 * (asked - first) + 0.05))
                 last, changed = cur or "", ports.now()
         # shorter, or the last character went and the placeholder shows (never a revert to the old value)
         if len(last) < len(value) or (
