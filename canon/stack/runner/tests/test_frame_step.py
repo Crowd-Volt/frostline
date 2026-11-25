@@ -305,20 +305,35 @@ class TakeTests(Base):
     def test_resume_go_ignores_plans_and_waits_for_the_go_file(self):
         """lab 3 v181: frostline take writes every input plan while paused, then one go file"""
         go = self.ctl_dir / 'frostline-frame-step-g.go'
+        st = self.ctl_dir / 'frostline-frame-step-g.status'
+        resumed_early = []
+
+        def state():
+            try:
+                return json.loads(st.read_text()).get('state')
+            except (OSError, ValueError):   # not there yet, or caught between the writer's truncate and write
+                return None
 
         def driver():
-            st = self.ctl_dir / 'frostline-frame-step-g.status'
-            for _ in range(5000):
-                if st.exists() and json.loads(st.read_text()).get('state') == 'paused':
+            for _ in range(15000):
+                if state() == 'paused':
                     (self.frames / 'frostline-input-plan-1.bin').write_bytes(b'plan')
-                    time.sleep(0.2)   # a plan alone does not resume the take
+                    # A plan alone does not resume the take: it stays paused for 0.2 s after the plan, by its own status. (The old
+                    # test asserted pause_wait_s >= 0.19 against this sleep; the take starts that clock a few ms after it writes
+                    # `paused`, so a busy box read 0.189.)
+                    end = time.monotonic() + 0.2
+                    while time.monotonic() < end:
+                        if state() not in ('paused', None):
+                            resumed_early.append(state())
+                        time.sleep(0.002)
                     go.write_text('')
                     return
                 time.sleep(0.002)
         threading.Thread(target=driver, daemon=True).start()
         reply, _ = self.take({'frames': 4, 'pause_at': 1, 'resume': 'go'}, rid='g')
         self.assertTrue(reply['ok'], reply)
-        self.assertGreaterEqual(reply['pause_wait_s'], 0.19)
+        self.assertEqual(resumed_early, [], 'the plan resumed the take')
+        self.assertGreater(reply['pause_wait_s'], 0.0)
         self.assertNotIn('pause_timed_out', reply)
 
     def test_b0_sits_at_the_asked_phase_of_the_apps_vsync_grid(self):
