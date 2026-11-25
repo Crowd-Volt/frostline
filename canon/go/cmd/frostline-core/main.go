@@ -350,13 +350,19 @@ func serve(args []string) error {
 	bridge := &legacyBridge{r: runner}
 	decoders := service.SchemaDecoders(&cat)
 	maps.Copy(decoders, service.NativeDecoders(&cat)) // _blob and later Go verbs
-	srv := service.NewServer(&service.Config{
+	facts := hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd"}
+	srv, err := service.NewServer(&service.Config{
 		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: decoders,
-		Facts:  hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd"},
+		Facts:  facts,
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
 		// Go verbs. The blob store shares the bridge's archive ledger: one reservation for uploads and resident ingestion.
 		Handlers: map[string]service.Handler{"_blob": blobHandler(newBlobStore(*state, &bridge.archives))},
+		// Dark until the catalog routes status to Go: the handler applies status's late read gate (authz.StatusRead).
+		LateReadHandlers: map[string]service.Handler{"status": statusHandler(newStatusDeps(*home, *state, facts))},
 	})
+	if err != nil {
+		return err
+	}
 	l, err := local.SystemdListener()
 	if err != nil {
 		return fmt.Errorf("socket: %w", err)

@@ -75,6 +75,10 @@ func Reserved(v string) bool {
 	return false
 }
 
+// LateReadGate reports the device reads frostline_core.main checks later, against their own sources. A native handler for
+// one of them must apply that gate itself (StatusRead for status).
+func LateReadGate(v string) bool { return lateReadGate(v) }
+
 // lateReadGate: device reads frostline_core.main checks later, against their own sources.
 func lateReadGate(v string) bool {
 	switch v {
@@ -538,3 +542,65 @@ func deviceCheck(c Caller, r *Request, admin bool, v *view) Verdict {
 
 // ValidOwner reports whether an owner.json value is a well-formed account name (frostline_users.OWNER_RE).
 func ValidOwner(s string) bool { return ownerRE.MatchString(s) }
+
+// StatusAnswer is what the status read gate lets a caller see.
+type StatusAnswer int
+
+// The status read gate's answers.
+const (
+	// StatusDenied refuses the read with the returned denial.
+	StatusDenied StatusAnswer = iota
+	// StatusFull returns the device's status.
+	StatusFull
+	// StatusUnclaimed returns only {"state": "none"} and the planning limits: a member's unclaimed device that is not
+	// their default (or any device from a Code Mode run) has no session data to deliver.
+	StatusUnclaimed
+)
+
+// StatusSubject is what the host records say about the device the status call reads.
+type StatusSubject struct {
+	Device string // the resolved device ("solo" for the single session)
+	// RunOwner is the owner record of the session's run ("" when the session has none). Read only with a session.
+	RunOwner   string
+	HasSession bool
+}
+
+// StatusRead is the late read gate of frostline_commands/status.py on a team box: its unclaimed-device answer, then
+// frostline_core.require_read (frostline_users.code_read_denial and read_denial). A caller without an account (root or
+// the service) reads everything, as read_actor's service flag does.
+func StatusRead(c Caller, sub StatusSubject, runOwnerOnly bool, f Facts) (StatusAnswer, *Denial) {
+	if c.Account == "" || !c.Team {
+		return StatusFull, nil
+	}
+	v := &view{f: f}
+	answer, d := statusRead(c, sub, runOwnerOnly, v)
+	if v.err != nil {
+		return StatusDenied, factErr()
+	}
+	return answer, d
+}
+
+func statusRead(c Caller, sub StatusSubject, runOwnerOnly bool, v *view) (StatusAnswer, *Denial) {
+	private := &Denial{Message: fmt.Sprintf("Device %s is private to its owner.", sub.Device)}
+	owner := sub.RunOwner
+	if !sub.HasSession {
+		owner = v.owner(sub.Device)
+	}
+	if !sub.HasSession && sub.Device != "solo" && owner == "" {
+		for _, m := range reservedBy(sub.Device, v) {
+			if m != c.Account {
+				return StatusDenied, private
+			}
+		}
+		if runOwnerOnly || sub.Device != defaultDevice(c.Account, v) {
+			return StatusUnclaimed, nil
+		}
+	}
+	if runOwnerOnly && owner != c.Account {
+		return StatusDenied, &Denial{Message: "A code-mode run reads only the selected device and its own run records."}
+	}
+	if owner == c.Account || !sub.HasSession && owner == "" && sub.Device == defaultDevice(c.Account, v) {
+		return StatusFull, nil
+	}
+	return StatusDenied, private
+}

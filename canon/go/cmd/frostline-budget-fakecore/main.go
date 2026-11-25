@@ -119,11 +119,14 @@ func main() {
 	if *collect {
 		reportResources()
 	}
-	srv := service.NewServer(&service.Config{
+	srv, err := service.NewServer(&service.Config{
 		Policies: local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid())}), //nolint:gosec // a uid
 		Accounts: local.SystemAccounts(), Facts: noFacts{}, Verbs: verbs, Decoders: service.SchemaDecoders(catalog()),
 		Handlers: map[string]service.Handler{"tap": tapHandler, "look": lookHandler}, EnvKeep: keep,
 	})
+	if err != nil {
+		os.Exit(2)
+	}
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: *socket, Net: "unix"})
 	if err != nil || local.PassSenders(l) != nil {
 		os.Exit(2)

@@ -1,0 +1,256 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"frostline/adapters/hostfacts"
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/domain/status"
+	"frostline/service"
+)
+
+// A late-gated read handler runs on the read gate's deferral (an unowned device): it applies the gate itself.
+func TestTheStatusLateHandlerRunsOnTheReadDeferral(t *testing.T) {
+	var mu sync.Mutex
+	var got *service.Call
+	b := newBoxLate(t, true, time.Second, nil, map[string]service.Handler{
+		"status": func(_ context.Context, c *service.Call) service.Outcome {
+			mu.Lock()
+			got = c
+			mu.Unlock()
+			return service.Outcome{Code: 0, Started: true}
+		},
+	})
+	r := roundTrip(t, b.sock, call("status", "free1", `{}`, nil))
+	mu.Lock()
+	defer mu.Unlock()
+	if got == nil || r.exit == nil || r.exit.Code != 0 {
+		t.Fatalf("handler call %+v, reply %+v", got, r)
+	}
+	if !got.Team {
+		t.Fatal("the handler was not told the connection is a team connection")
+	}
+}
+
+// The late registry is only for late-gated reads: NewServer refuses tap there, and status registered both ways
+// (REVIEW-1573-r1 N2). A misplaced entry can never run, on a deferral or on a grant.
+func TestNewServerRefusesAMisplacedLateReadHandler(t *testing.T) {
+	h := func(context.Context, *service.Call) service.Outcome { return service.Outcome{} }
+	for _, tc := range []struct {
+		native, late map[string]service.Handler
+		name         string
+	}{
+		{name: "tap is not a late-gated read", late: map[string]service.Handler{"tap": h}},
+		{name: "a read that is not late-gated", late: map[string]service.Handler{"look": h}},
+		{name: "status in both registries", native: map[string]service.Handler{"status": h}, late: map[string]service.Handler{"status": h}},
+	} {
+		if _, err := service.NewServer(&service.Config{Handlers: tc.native, LateReadHandlers: tc.late}); !errors.Is(err, service.ErrLateReadHandler) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+	if _, err := service.NewServer(&service.Config{LateReadHandlers: map[string]service.Handler{"status": h}}); err != nil {
+		t.Fatalf("status alone: %v", err)
+	}
+}
+
+// An ordinary Go handler for a late-gated read still needs a positive grant: on a deferral it never runs.
+func TestAnOrdinaryHandlerForALateReadNeedsAGrant(t *testing.T) {
+	ran := false
+	var mu sync.Mutex
+	b := newBoxLate(t, true, time.Second, map[string]service.Handler{
+		"status": func(context.Context, *service.Call) service.Outcome {
+			mu.Lock()
+			ran = true
+			mu.Unlock()
+			return service.Outcome{Code: 0}
+		},
+	}, nil)
+	r := roundTrip(t, b.sock, call("status", "free1", `{}`, nil))
+	mu.Lock()
+	defer mu.Unlock()
+	if ran || r.exit == nil || r.exit.Code != 2 || r.exit.Error.Code != wire.CodeDenied {
+		t.Fatalf("ran %v, reply %+v", ran, r)
+	}
+}
+
+// The effect-time recheck applies the same late-read rule as dispatch: a registered late handler that commits on the
+// read gate's deferral is still authorized at commit (REVIEW-1573-r1 N1).
+func TestALateReadHandlerCommitsOnTheDeferral(t *testing.T) {
+	var mu sync.Mutex
+	var commitErr error
+	committed := false
+	b := newBoxLate(t, true, time.Second, nil, map[string]service.Handler{
+		"status": func(_ context.Context, c *service.Call) service.Outcome {
+			err := c.Commit()
+			mu.Lock()
+			commitErr, committed = err, true
+			mu.Unlock()
+			if err != nil {
+				return service.Outcome{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: err.Error(), Effect: wire.EffectNone}}
+			}
+			return service.Outcome{Code: 0, Started: true}
+		},
+	})
+	r := roundTrip(t, b.sock, call("status", "free1", `{}`, nil))
+	mu.Lock()
+	defer mu.Unlock()
+	if !committed || commitErr != nil || r.exit == nil || r.exit.Code != 0 {
+		t.Fatalf("committed %v err %v reply %+v", committed, commitErr, r)
+	}
+}
+
+type statusFacts struct {
+	owners  map[string]string
+	members []string
+}
+
+func (f statusFacts) InGroup(string, string) (bool, error) { return false, nil }
+func (f statusFacts) MemberList() ([]string, error)        { return f.members, nil }
+func (f statusFacts) UID(a string) (uint32, bool, error) {
+	return map[string]uint32{"alice": 5001, "bob": 5002}[a], true, nil
+}
+func (f statusFacts) Owner(d string) (string, bool, error) {
+	o, ok := f.owners[d]
+	return o, ok, nil
+}
+
+type statusOut struct {
+	strings.Builder
+}
+
+func statusCall(t *testing.T, account string, team bool, device string) *service.Call {
+	t.Helper()
+	args, err := service.SchemaDecoder(catalog(), "status")(json.RawMessage(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := local.RoleMember
+	if account == "" {
+		role = local.RoleService
+	}
+	return &service.Call{Args: args, Principal: local.Principal{Account: account, Role: role},
+		Team: team, Device: wire.DeviceID(device), Output: wire.OutputJSON, Reply: wire.ReplyText}
+}
+
+func session(t *testing.T, fields map[string]any) hostfacts.StatusSession {
+	t.Helper()
+	raw, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return hostfacts.StatusSession{ID: "s1", Owner: "alice", Raw: raw}
+}
+
+func TestTheStatusHandlerAppliesTheReadGateAndAnswersFromHostFacts(t *testing.T) {
+	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "alice", "state": "ready", "supervisor_pid": 7,
+		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
+	for _, tc := range []struct {
+		sessErr     error
+		name        string
+		account     string
+		device      string
+		wantState   string
+		wantDenied  string
+		wantFailure wire.Code
+		team        bool
+		live        bool
+	}{
+		{name: "owner reads their session", account: "alice", team: true, device: "alice", live: true, wantState: "ready"},
+		{name: "no device is the member's default", account: "alice", team: true, live: true, wantState: "ready"},
+		{name: "a dead supervisor", account: "alice", team: true, device: "alice", wantState: "failed"},
+		{name: "another member's run", account: "bob", team: true, device: "alice", sessErr: hostfacts.ErrStatusOwner,
+			wantDenied: "Device alice is private to its owner."},
+		{name: "another member's run on the caller's own default device", account: "bob", team: true, device: "bob",
+			sessErr: hostfacts.ErrStatusOwner, wantDenied: "Device bob is private to its owner."},
+		{name: "another member's run on an unclaimed device", account: "bob", team: true, device: "free1",
+			sessErr: hostfacts.ErrStatusOwner, wantDenied: "Device free1 is private to its owner."},
+		{name: "the default device without a session", account: "alice", team: true, device: "alice", sessErr: os.ErrNotExist, wantState: "none"},
+		{name: "an unclaimed device", account: "alice", team: true, device: "free1", sessErr: os.ErrNotExist, wantState: "none"},
+		{name: "another member's default device", account: "alice", team: true, device: "bob", sessErr: os.ErrNotExist,
+			wantDenied: "Device bob is private to its owner."},
+		{name: "an unreadable record fails closed", account: "alice", team: true, device: "alice", sessErr: errors.New("EACCES"),
+			wantFailure: wire.CodeDeviceFailure},
+		{name: "the service reads every device", device: "alice", live: true, wantState: "ready"},
+		{name: "a single-user box", account: "alice", device: "alice", live: true, wantState: "ready"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var askedDevice, askedAccount string
+			deps := statusDeps{
+				session: func(_ context.Context, device, account string) (hostfacts.StatusSession, error) {
+					askedDevice, askedAccount = device, account
+					if tc.sessErr != nil {
+						return hostfacts.StatusSession{}, tc.sessErr
+					}
+					return session(t, ready), nil
+				},
+				liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: tc.live} },
+				profiles: func() ([]status.Profile, error) { return nil, nil },
+				kit:      func() *string { return nil },
+				facts:    statusFacts{owners: map[string]string{"alice": "alice"}, members: []string{"alice", "bob"}},
+				now:      func() time.Time { return time.Unix(200, 0) },
+			}
+			c := statusCall(t, tc.account, tc.team, tc.device)
+			var out, errOut statusOut
+			c.Stdout, c.Stderr = &out, &errOut
+			o := statusHandler(deps)(t.Context(), c)
+			wantDevice := tc.device
+			if wantDevice == "" {
+				wantDevice = "alice"
+			}
+			if askedDevice != wantDevice {
+				t.Fatalf("read device %q", askedDevice)
+			}
+			if tc.team && tc.account != "" && askedAccount != tc.account || (!tc.team || tc.account == "") && askedAccount != "" {
+				t.Fatalf("read as %q", askedAccount)
+			}
+			switch {
+			case tc.wantDenied != "":
+				if o.Err == nil || o.Err.Code != wire.CodeDenied || o.Err.Message != tc.wantDenied || out.Len() != 0 ||
+					!strings.Contains(errOut.String(), tc.wantDenied) {
+					t.Fatalf("%+v out %q err %q", o, out.String(), errOut.String())
+				}
+			case tc.wantFailure != "":
+				if o.Err == nil || o.Err.Code != tc.wantFailure || out.Len() != 0 {
+					t.Fatalf("%+v out %q", o, out.String())
+				}
+			default:
+				var res map[string]any
+				if o.Err != nil || json.Unmarshal([]byte(out.String()), &res) != nil || res["state"] != tc.wantState || res["cmd"] != "status" {
+					t.Fatalf("%+v %q", o, out.String())
+				}
+			}
+		})
+	}
+}
+
+// Only JSON and typed replies are native; human output is refused until its lines are ported.
+func TestTheStatusHandlerRefusesHumanOutput(t *testing.T) {
+	deps := statusDeps{
+		session: func(context.Context, string, string) (hostfacts.StatusSession, error) {
+			return hostfacts.StatusSession{}, os.ErrNotExist
+		},
+		profiles: func() ([]status.Profile, error) { return nil, nil },
+		kit:      func() *string { return nil },
+		facts:    statusFacts{},
+		now:      time.Now,
+	}
+	c := statusCall(t, "", false, "")
+	c.Output = wire.OutputHuman
+	var out statusOut
+	c.Stdout = &out
+	if o := statusHandler(deps)(t.Context(), c); o.Err == nil || o.Err.Code != wire.CodeUsage || out.Len() != 0 {
+		t.Fatalf("%+v %q", o, out.String())
+	}
+	c.Reply = wire.ReplyTyped
+	if o := statusHandler(deps)(t.Context(), c); o.Err != nil || len(o.Result) == 0 || out.Len() != 0 {
+		t.Fatalf("typed: %+v %q", o, out.String())
+	}
+}

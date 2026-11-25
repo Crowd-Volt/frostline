@@ -78,6 +78,12 @@ func newBox(t *testing.T, team bool, drain time.Duration) *box {
 // newBoxWith makes the verbs in native Go verbs served by the given handlers.
 func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]service.Handler) *box {
 	t.Helper()
+	return newBoxLate(t, team, drain, native, nil)
+}
+
+// newBoxLate also registers late read handlers (service.Config.LateReadHandlers); their verbs are Go verbs too.
+func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[string]service.Handler) *box {
+	t.Helper()
 	dir := t.TempDir()
 	uid, gid, name := me(t)
 	cli := filepath.Join(dir, "frostline")
@@ -108,9 +114,10 @@ func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]
 		{Name: "look", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "_supervise", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "runtime/admin"}},
 		{Name: "mcp", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member", Stdin: true}},
+		{Name: "status", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 	}
 	for i := range rows {
-		if native[rows[i].Name] != nil {
+		if native[rows[i].Name] != nil || late[rows[i].Name] != nil {
 			rows[i].Impl = service.ImplGo
 		}
 	}
@@ -123,9 +130,12 @@ func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]
 	bridge.archives.probe = func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}
-	srv := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
-		Decoders: decoders(native), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd},
-		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Handlers: native})
+	srv, err := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
+		Decoders: decoders(native, late), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd},
+		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Handlers: native, LateReadHandlers: late})
+	if err != nil || srv == nil {
+		t.Fatalf("new server: %v", err)
+	}
 	sock := shortSocket(t)
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
 	must(t, err)
@@ -442,10 +452,12 @@ func catalog() *schema.Catalog {
 }
 
 // decoders: the legacy verbs', and the schema decoder of every native verb a test registers.
-func decoders(native map[string]service.Handler) map[string]service.ArgsDecoder {
+func decoders(handlers ...map[string]service.Handler) map[string]service.ArgsDecoder {
 	d := service.SchemaDecoders(catalog())
-	for name := range native {
-		d[name] = service.SchemaDecoder(catalog(), name)
+	for _, native := range handlers {
+		for name := range native {
+			d[name] = service.SchemaDecoder(catalog(), name)
+		}
 	}
 	return d
 }

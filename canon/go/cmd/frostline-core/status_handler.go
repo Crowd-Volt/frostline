@@ -1,0 +1,162 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"time"
+
+	"frostline/adapters/hostfacts"
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/domain/status"
+	"frostline/service"
+	"frostline/service/authz"
+)
+
+// statusDeps are the host facts the status handler reads. Tests replace them.
+type statusDeps struct {
+	session  func(ctx context.Context, device, account string) (hostfacts.StatusSession, error)
+	liveness func(pid int, id string) status.Liveness
+	profiles func() ([]status.Profile, error)
+	kit      func() *string
+	facts    authz.Facts
+	now      func() time.Time
+}
+
+func newStatusDeps(home, state string, facts hostfacts.Host) statusDeps {
+	uid, gid := uint32(os.Getuid()), uint32(os.Getgid()) //nolint:gosec // the service's own ids
+	host := hostfacts.Host{State: state, GroupFile: facts.GroupFile, PasswdFile: facts.PasswdFile}
+	return statusDeps{
+		session: func(ctx context.Context, device, account string) (hostfacts.StatusSession, error) {
+			return host.ReadStatusSession(ctx, device, account, uid, gid)
+		},
+		liveness: hostfacts.SupervisorLiveness,
+		profiles: func() ([]status.Profile, error) { return hostfacts.ReadProfiles(home) },
+		kit:      func() *string { return hostfacts.KitRelease(home) },
+		facts:    facts,
+		now:      time.Now,
+	}
+}
+
+// statusReply is the native status answer with the result envelope frostline_core.emit adds.
+type statusReply struct {
+	AppMS   *float64 `json:"app_ms,omitempty"`
+	Command string   `json:"cmd"`
+	status.Result
+	MS        float64 `json:"ms"`
+	TimeScale int     `json:"time_scale,omitempty"`
+}
+
+// statusHandler serves `frostline status` from host-owned facts only: the selected session record and its run owner,
+// the supervisor's /proc entry, the kit's device profiles and release. It applies status's late read gate itself
+// (authz.StatusRead), so it is registered as a late read handler.
+func statusHandler(d statusDeps) service.Handler {
+	return func(ctx context.Context, c *service.Call) service.Outcome {
+		started := d.now()
+		if len(c.Args.Argv()) > 1 {
+			return statusFailure(wire.CodeUsage, "status takes no arguments in the native route", 2)
+		}
+		caller := authz.Caller{Team: c.Team}
+		if c.Principal.Role == local.RoleAdmin || c.Principal.Role == local.RoleMember {
+			caller.Account = c.Principal.Account
+		}
+		gated := caller.Team && caller.Account != ""
+		device := string(c.Device)
+		if device == "" {
+			device = "solo"
+			if gated {
+				device = authz.DefaultDevice(caller.Account, d.facts)
+			}
+		}
+		readAccount := ""
+		if gated {
+			readAccount = caller.Account
+		}
+		now := float64(d.now().UnixNano()) / 1e9
+		sess, err := d.session(ctx, device, readAccount)
+		subject := authz.StatusSubject{Device: device}
+		switch {
+		case err == nil:
+			subject.HasSession, subject.RunOwner = true, sess.Owner
+		case errors.Is(err, hostfacts.ErrStatusOwner):
+			subject.HasSession = true // another member's run: the gate refuses it with status's own words
+		case errors.Is(err, os.ErrNotExist):
+		default:
+			return statusFailure(wire.CodeDeviceFailure, "the device's session record could not be read; nothing was done", 20)
+		}
+		answer, denial := authz.StatusRead(caller, subject, c.RunOwnerOnly, d.facts)
+		var result status.Result
+		timeScale := 1
+		switch answer {
+		case authz.StatusDenied:
+			return statusDenied(c, denial)
+		case authz.StatusUnclaimed:
+			result = status.Unclaimed(d.kit(), now)
+		case authz.StatusFull:
+			if !subject.HasSession {
+				result = status.NoSession(d.kit(), now)
+				break
+			}
+			parsed, perr := status.ParseSession(sess.Raw)
+			if perr != nil {
+				return statusFailure(wire.CodeDeviceFailure, "the device's session record is malformed; nothing was done", 20)
+			}
+			profiles, perr := d.profiles()
+			if perr != nil {
+				return statusFailure(wire.CodeDeviceFailure, "the kit's device profiles could not be read", 20)
+			}
+			timeScale = status.TimeScaleN(parsed, parsed.State) // emit's session_time_scale reads the record as written
+			result = status.Build(&status.Inputs{Session: parsed, Kit: d.kit(), Device: device, Profiles: profiles, Now: now,
+				Liveness: d.liveness(parsed.PID, parsed.ID)})
+		}
+		ms := status.Round(float64(d.now().Sub(started).Microseconds())/1000, 1)
+		reply := statusReply{Result: result, Command: "status", MS: ms}
+		if timeScale > 1 { // emit: the wall time, and the app time it was
+			appMS := status.Round(ms/float64(timeScale), 1)
+			reply.AppMS, reply.TimeScale = &appMS, timeScale
+		}
+		body, err := json.Marshal(reply)
+		if err != nil {
+			return statusFailure(wire.CodeDeviceFailure, "could not encode status", 20)
+		}
+		if c.Reply == wire.ReplyTyped {
+			if len(body) > wire.MaxFrame-4096 {
+				return statusFailure(wire.CodeEvidenceUnavailable, "the status result exceeds the typed reply limit", 21)
+			}
+			return service.Outcome{Started: true, Result: body}
+		}
+		if c.Output != wire.OutputJSON {
+			// The human status lines (frostline_human.r_status) are not ported yet: this route stays dark until they are.
+			return statusFailure(wire.CodeUsage, "the native status route answers --json only", 2)
+		}
+		if _, err := fmt.Fprintln(c.Stdout, string(body)); err != nil {
+			return statusFailure(wire.CodeDeviceFailure, "could not write status", 20)
+		}
+		return service.Outcome{Started: true}
+	}
+}
+
+func statusFailure(code wire.Code, message string, exit int) service.Outcome {
+	return service.Outcome{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone}}
+}
+
+// statusDenied answers as frostline_core's Fail('permission', ...) does for status, on the error stream as the server's
+// own refusals are.
+func statusDenied(c *service.Call, d *authz.Denial) service.Outcome {
+	obj := map[string]any{"ok": false, "cmd": "status", "error": "permission", "message": d.Message}
+	data, err := json.Marshal(obj)
+	if err != nil {
+		data = nil
+	}
+	text := "frostline: " + d.Message + "\n"
+	if c.Output == wire.OutputJSON {
+		text = string(data) + "\n"
+	}
+	if c.Stderr != nil {
+		_, _ = fmt.Fprint(c.Stderr, text)
+	}
+	return service.Outcome{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: data}}
+}

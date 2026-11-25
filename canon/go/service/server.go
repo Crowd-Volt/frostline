@@ -86,6 +86,8 @@ type Call struct {
 	TTY           wire.TTY
 	Gen           uint64
 	RunOwnerOnly  bool
+	// Team is the connection's team mode (the policy names the users group): the late read gates read it.
+	Team bool
 }
 
 // Handler serves one verb.
@@ -104,11 +106,15 @@ type Config struct {
 	Verbs    *Manifest
 	Decoders map[string]ArgsDecoder
 	Handlers map[string]Handler
-	Log      *slog.Logger
-	Notify   func(state string)
-	Policies local.PolicySource
-	EnvKeep  EnvKeep
-	DrainCap time.Duration
+	// LateReadHandlers are Go handlers for late-gated device reads (authz.LateReadGate). Each applies the verb's read gate
+	// against the host records it reads (authz.StatusRead for status), so it may run on a deferral. Any other Go handler
+	// runs only on a positive grant.
+	LateReadHandlers map[string]Handler
+	Log              *slog.Logger
+	Notify           func(state string)
+	Policies         local.PolicySource
+	EnvKeep          EnvKeep
+	DrainCap         time.Duration
 }
 
 // MaxConnections bounds the connections served at once, before anything is known about them.
@@ -163,8 +169,17 @@ var (
 	errRestarting = errors.New("the service is restarting")
 )
 
-// NewServer builds a service in state Starting.
-func NewServer(config *Config) *Server {
+// ErrLateReadHandler is a LateReadHandlers entry that is not a late-gated device read, or is also an ordinary handler: it
+// would run on a positive grant without applying a read gate of its own (REVIEW-1573-r1 N2).
+var ErrLateReadHandler = errors.New("late read handler for a verb that is not a late-gated read, or also an ordinary handler")
+
+// NewServer builds a service in state Starting. It refuses a misplaced late read handler (ErrLateReadHandler).
+func NewServer(config *Config) (*Server, error) {
+	for verb := range config.LateReadHandlers {
+		if !authz.LateReadGate(verb) || config.Handlers[verb] != nil {
+			return nil, fmt.Errorf("%w: %s", ErrLateReadHandler, verb)
+		}
+	}
 	cfg := *config
 	if cfg.DrainCap == 0 {
 		cfg.DrainCap = DrainCap
@@ -174,7 +189,7 @@ func NewServer(config *Config) *Server {
 	}
 	return &Server{cfg: cfg, sched: NewScheduler(QueueBound), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
 		acceptDone: make(chan struct{}),
-		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, state: Starting}
+		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, state: Starting}, nil
 }
 
 // Scheduler exposes the device scheduler (tests).
@@ -488,7 +503,7 @@ func (s *Server) reauthorize(pol local.Policy, p local.Principal, verb *Verb, w 
 	case authz.Denied:
 		return v.Denial
 	case authz.LegacyOnly:
-		if verb.Impl == ImplGo || !v.Valid() {
+		if verb.Impl == ImplGo && !s.lateRead(verb.Name, v.Valid()) || !v.Valid() {
 			return errors.New("the call is no longer authorized")
 		}
 	case authz.Allowed:
@@ -659,8 +674,9 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	case authz.Allowed:
 		grant = v
 	}
-	// A native handler runs only on a positive grant; a deferral is the legacy CLI's to decide, never a native allowance.
-	if verb.Impl == ImplGo && !grant.Valid() {
+	// A native handler runs only on a positive grant; a deferral is the legacy CLI's to decide, never a native allowance,
+	// except for a registered late-gated read handler, which applies the read gate itself.
+	if verb.Impl == ImplGo && !grant.Valid() && !s.lateRead(verb.Name, deferred.Valid()) {
 		step(CeRefused)
 		s.deny(c, w, caller.Account, &authz.Denial{Message: "this call needs a check Frostline cannot make yet; nothing was done",
 			Next: "frostline devices"})
@@ -734,7 +750,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	commit := func() error { return s.commitCheck(wc, p, &verb, w, args) }
 	call := &Call{Commit: commit, Artifact: func(a wire.Artifact, f *os.File) error { return c.send(a, f) }, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Principal: p, Deadline: deadline, ID: id, Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
-		TTY: w.TTY, Gen: ticket.Gen}
+		TTY: w.TTY, Gen: ticket.Gen, Team: team}
 	mut := !isRead(verb.Name)
 	s.mu.Lock()
 	s.inflight[id] = &running{cancel: cancel, call: call, mut: mut}
@@ -769,6 +785,9 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	switch verb.Impl {
 	case ImplGo:
 		h := s.cfg.Handlers[verb.Name]
+		if h == nil {
+			h = s.cfg.LateReadHandlers[verb.Name]
+		}
 		if h == nil {
 			out = Outcome{Code: 22, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: verb.Name + " has no Go handler", Effect: wire.EffectNone}}
 		} else {
@@ -934,6 +953,12 @@ func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
 	}
 	_ = c.send(wire.Err{B64: []byte(text)})
 	_ = c.send(wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: data}})
+}
+
+// lateRead reports whether a deferred call may run the verb's Go handler: only a late-gated device read whose handler is
+// registered as applying that gate.
+func (s *Server) lateRead(verb string, deferred bool) bool {
+	return deferred && authz.LateReadGate(verb) && s.cfg.LateReadHandlers[verb] != nil && s.cfg.Handlers[verb] == nil
 }
 
 func sentence(m string) string {
