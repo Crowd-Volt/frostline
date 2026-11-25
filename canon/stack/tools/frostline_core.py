@@ -6616,6 +6616,27 @@ def _cache_failure(rec):
     return ' '.join(str(reason).split())[:400]
 
 
+def _bg_record_is_current(rec: dict[str, Any]) -> bool:
+    """True when the background record belongs to the kit running now (kit directory name = version and content id). A record
+    names its kit by path; a record without one (very old) counts as current. A failed job of another kit must not be replayed
+    as this kit's warning or status: that kit's job may have died for reasons that are gone (a kit folder renamed under it)."""
+    kit = rec.get('kit')
+    if not kit:
+        return True
+    try:
+        return Path(os.path.realpath(str(kit))).name == Path(os.path.realpath(str(CFG.home))).name
+    except (OSError, ValueError):
+        return True
+
+
+def _bg_record_for_this_kit() -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """The background record when it is this kit's, else ({}, the other kit's record) so callers can say it is stale."""
+    rec = _bg_record()
+    if rec and not _bg_record_is_current(rec):
+        return {}, rec
+    return rec, None
+
+
 def _legacy_duplicate_cache_failure(rec: dict[str, Any]) -> bool:
     # Older workers recorded the bgcache device's busy refusal as a failed build.
     result = rec.get('result') or {}
@@ -6647,7 +6668,9 @@ def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
     elif missing := _cache_tools_problem():
         reason, fix = missing, CACHE_TOOLS_REPAIR
     else:
-        rec = _bg_record()
+        rec, other = _bg_record_for_this_kit()
+        if other is not None and _admitted_shared_cache():
+            return None   # another kit's record; this kit's cache is admitted
         if rec.get('state') == 'done' or ((rec.get('result') or {}).get('dyld_cache') or {}).get('state') == 'admitted':
             return None
         if rec.get('state') == 'failed':
@@ -6727,7 +6750,9 @@ def _shared_cache_state(s=None):
         out['last_launch'] = dc.get('state')
     except (OSError, ValueError, KeyError, TypeError):
         out['last_launch'] = None
-    rec = _bg_record()
+    rec, other = _bg_record_for_this_kit()
+    if other is not None:   # another kit's job (a failed one is not this kit's failure): shown as stale, never as this kit's state
+        out['background_other_kit'] = {'kit': Path(str(other.get('kit'))).name, 'state': other.get('state')}
     out['background'] = rec.get('state')
     if rec.get('state') == 'building' and not _bg_building():   # canon4.25: a killed build's record; the holder says what runs
         out['background'] = 'interrupted' if not _bg_busy() else 'order pass'
