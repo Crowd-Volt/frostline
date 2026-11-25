@@ -120,14 +120,17 @@ class HookTransport(unittest.TestCase):
         s = socket.socket(socket.AF_UNIX)
         s.bind(os.path.join(self.w, "imp.sock"))
         s.listen(1)
-        threading.Thread(
+        acceptor = threading.Thread(
             target=lambda: got.append(s.accept()[0].recv(100)), daemon=True
-        ).start()
+        )
+        acceptor.start()
         rc, _ = self.run_io(
             os.path.join(self.w, "imp.sock"), {"op": "replay"}, uid=os.getuid() + 1
         )
         self.assertEqual(rc, "broker-identity")
-        time.sleep(0.2)
+        # The client connected and closed without a byte, so the impostor's recv ends with b"". Wait for the thread, not for
+        # 0.2 s: a thread that had not run yet on a busy box left `got` empty ("[] != [b'']").
+        acceptor.join(30)
         self.assertEqual(got, [b""])
         s.close()
 
