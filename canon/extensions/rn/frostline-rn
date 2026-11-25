@@ -1877,10 +1877,27 @@ def wait_for_prewarm(limit: float) -> dict:
         return {'state': 'timeout', 'error': f'Metro did not finish prewarming within {limit:g} s'}
 
 
+def laptop_forward_refused(cli: list[str]) -> bool:
+    if os.environ.get('FROSTLINE_CONTEXT_TRANSPORT') != 'ssh':
+        return False
+    # The box checks the SSH origin before parsing the lease arguments. A direct
+    # shell rejects this incomplete request before it can allocate a forward.
+    probe = subprocess.run([*cli, 'forward', 'agent'], stdin=subprocess.DEVNULL,
+                           capture_output=True, timeout=15)
+    return bool(probe.returncode and b'forward changes require a direct shell' in probe.stderr.lower())
+
+
 def launch(cli: list[str], options: argparse.Namespace, directory: Path) -> int:
     global LOG, EVENTS, PUBLIC_HOST, UPSTREAM, UPSTREAM_HOST, PREWARM_FILE
     import tempfile
 
+    if laptop_forward_refused(cli):
+        print(json.dumps({
+            'ok': False, 'error': 'permission',
+            'message': 'This forced-command SSH context refuses the forward agent required by frostline rn up.',
+            'next': 'Run frostline rn up on the box as your member account, or select a normal SSH context on the laptop.',
+        }), flush=True)
+        return 2
     run = Path(tempfile.mkdtemp(prefix='run-', dir=directory))
     LOG, EVENTS = str(run / 'front.log'), str(run / 'events.jsonl')
     UPSTREAM_HOST, UPSTREAM = options.host, options.port

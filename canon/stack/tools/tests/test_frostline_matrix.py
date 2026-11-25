@@ -106,16 +106,6 @@ else:
 print(json.dumps({'ok': True}))
 '''
 
-DISPATCH = """
-import runpy, sys
-import frostline_client_main as c
-c.team_member = lambda: False
-c.handover = lambda *a, **kw: sys.exit(99)
-sys.argv[0] = c.__file__
-runpy.run_path('frostline_client.py', run_name='__main__')
-"""
-
-
 class Matrix(unittest.TestCase):
     def setUp(self):
         prior = os.umask(0o002)
@@ -123,6 +113,9 @@ class Matrix(unittest.TestCase):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.bin = self.root / 'bin'
         self.bin.mkdir()
+        self.kit = self.root / 'kit'
+        self.libexec = self.kit / 'libexec/frostline'
+        self.libexec.mkdir(parents=True)
         self.fake = self.script('frostline', f'#!{sys.executable}\n' + FAKE)
         self.extension = self.script('frostline-matrix', (TOOLS / 'frostline_matrix.py').read_text())
         self.app = self.root / 'Head with spaces.app'
@@ -134,28 +127,26 @@ class Matrix(unittest.TestCase):
         self.run_number = 0
 
     def script(self, name, source):
-        file = self.bin / name
+        file = (self.libexec if name == 'frostline-matrix' else self.bin) / name
         file.write_text(source)
         file.chmod(0o755)
         return file
 
-    def command(self, flags, *, mode='', dispatch=False):
+    def command(self, flags, *, mode=''):
         self.run_number += 1
         fake_root = self.root / f'fake-{self.run_number}'
         fake_root.mkdir()
         out = self.root / f'out-{self.run_number}'
         argv = [str(self.extension), '--json']
-        if dispatch:
-            argv = [sys.executable, '-B', '-c', DISPATCH, '--json', 'matrix']
         env = {'PATH': f'{self.bin}:/usr/bin', 'HOME': str(self.root), 'USER': 'matrix-fixture',
-               'FROSTLINE_HOME': str(self.root / 'kit'), 'FROSTLINE_STATE': '/private/state',
+               'FROSTLINE_HOME': str(self.kit), 'FROSTLINE_STATE': '/private/state',
                'FROSTLINE_SERVICE_USER': 'matrix-service', 'FROSTLINE_BIN': str(self.fake),
                'FROSTLINE_WRAPPER': str(self.fake), 'MATRIX_FAKE_ROOT': str(fake_root),
                'MATRIX_FAKE_MODE': mode}
         return argv + ['--app', str(self.app), '--out', str(out), *flags], env, fake_root, out
 
-    def run_matrix(self, *flags, mode='', dispatch=False):
-        argv, env, fake_root, out = self.command(flags, mode=mode, dispatch=dispatch)
+    def run_matrix(self, *flags, mode=''):
+        argv, env, fake_root, out = self.command(flags, mode=mode)
         result = subprocess.run(argv, cwd=TOOLS, env=env, capture_output=True, text=True, timeout=15)
         if result.returncode not in (0, 1):
             self.fail(f'matrix exited {result.returncode}: {result.stderr}')
@@ -248,13 +239,11 @@ class Matrix(unittest.TestCase):
         result, _, _, _ = self.run_matrix('--parallel', '16', '--appearances', 'light')
         self.assertEqual(result.returncode, 0)
 
-    def test_client_dispatch_and_matrix_over_public_cli(self):
-        if not os.getuid():
-            self.skipTest('installed dispatch refuses root')
+    def test_internal_matrix_runs_through_public_cli(self):
         result, receipt, fake_root, out = self.run_matrix(
             '--flow', str(self.flow), '--from', 'logged-in', '--parallel', '2',
             '--sizes', 'iPhone-17-Pro-Max,iPhone-17', '--dynamic-type', 'AX3', '--locales', 'en_US,ar_SA',
-            mode='overlap', dispatch=True)
+            mode='overlap')
         self.assertEqual(result.returncode, 0)
         self.assertEqual(receipt['passed'], 8)
         events = self.events(fake_root)

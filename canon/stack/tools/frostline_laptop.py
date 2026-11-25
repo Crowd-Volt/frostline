@@ -41,29 +41,65 @@ def client_version(data):
 
 
 def installer_payload(root: str | Path | None, client: bytes, release: str | None) -> bytes:
+    from frostline_ext import MANIFEST_SUFFIX, MAX_MANIFEST_BYTES, NAME, parse_manifest
+
     root = Path(root) if root is not None else kit_root()
     inventory = root / 'stack/KIT-FILES.json'
     extension_files = {}
+    legacy_files = []
     if inventory.is_file():
         files = json.loads(inventory.read_text())['files']
+        verified = {}
+        base = Path('libexec/frostline')
         for rel, digest in files.items():
             path = Path(rel)
-            if not path.is_relative_to('libexec/frostline'):
+            if not path.is_relative_to(base):
                 continue
-            if '..' in path.parts or (root / path).is_symlink():
+            if '..' in path.parts or any((root / part).is_symlink() for part in (path, *path.parents) if part.is_relative_to('libexec')):
                 raise ValueError(f'invalid shipped extension path: {rel}')
-            data = (root / path).read_bytes()
-            if hashlib.sha256(data).hexdigest() != digest:
+            local = path.relative_to(base)
+            name = str(local).removesuffix(MANIFEST_SUFFIX)
+            is_manifest = name != str(local) and NAME.fullmatch(name)
+            is_executable = len(local.parts) == 1 and local.name.startswith('frostline-')
+            # Older installers included support files and used a longer manifest suffix.
+            if is_manifest:
+                legacy_files.append(name + '.extension.json')
+            elif not is_executable:
+                legacy_files.append(str(local))
+            with (root / path).open('rb') as stream:
+                if is_manifest:
+                    data = stream.read(MAX_MANIFEST_BYTES + 1)
+                else:
+                    data = stream.read() if is_executable else None
+                if data is None or (is_manifest and len(data) > MAX_MANIFEST_BYTES):
+                    stream.seek(0)
+                    observed = hashlib.file_digest(stream, 'sha256')
+                else:
+                    observed = hashlib.sha256(data)
+            if observed.hexdigest() != digest:
                 raise ValueError(f'shipped extension does not match kit: {rel}')
-            extension_files[str(path.relative_to('libexec/frostline'))] = {
-                'data': base64.b64encode(data).decode(),
-                'sha256': digest,
-                'executable': os.access(root / path, os.X_OK),
-            }
+            if data is not None:
+                verified[str(local)] = (data, digest)
+        for manifest, (data, _) in verified.items():
+            name = manifest.removesuffix(MANIFEST_SUFFIX)
+            if name == manifest:
+                continue
+            try:
+                public = parse_manifest(name, data)
+            except ValueError:
+                continue  # doctor reports malformed manifests on the box
+            if public is None:
+                continue
+            filename = 'frostline-' + name
+            if filename not in verified or not os.access(root / base / filename, os.X_OK):
+                raise ValueError(f'shipped extension is missing or not executable: {base / filename}')
+            binary, digest = verified[filename]
+            extension_files[filename] = {'data': base64.b64encode(binary).decode(), 'sha256': digest, 'executable': True}
     return json.dumps({
         'release': release,
         'client': base64.b64encode(client).decode(),
         'extensions': extension_files,
+        'legacy_files': sorted(legacy_files),
     }, sort_keys=True).encode()
 
 
@@ -96,6 +132,9 @@ import base64
 import hashlib
 import json
 import os
+import re
+import shlex
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -116,18 +155,45 @@ def publish(path, data, mode):
     finally:
         Path(pending).unlink(missing_ok=True)
 
+def extension_path(name):
+    path = Path(name)
+    if not path.parts or path.is_absolute() or ".." in path.parts:
+        sys.exit("frostline client: invalid extension path")
+    return path
+
 payload = json.loads(checked(base64.b64decode(Path(sys.argv[1]).read_bytes()), sys.argv[2]))
 client = checked(base64.b64decode(payload["client"]), sys.argv[3])
 root = Path.home() / ".local/libexec/frostline"
 files = {}
 for name, entry in payload["extensions"].items():
-    path = Path(name)
-    if not path.parts or path.is_absolute() or ".." in path.parts:
-        sys.exit("frostline client: invalid extension path")
+    path = extension_path(name)
     files[path] = (checked(base64.b64decode(entry["data"]), entry["sha256"]), entry)
+try:
+    root.mkdir(mode=0o755, parents=True, exist_ok=True)
+    info = root.lstat()
+except OSError as error:
+    sys.exit(f"frostline client: cannot prepare {root}: {error.strerror}")
+problem = f"frostline client: {root} must be a caller-owned directory with no group or other write permission"
+if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+    sys.exit(problem)
+if info.st_mode & 0o022:
+    sys.exit(f"{problem}. Run chmod go-w {shlex.quote(str(root))} and retry.")
+try:
+    previous = json.loads((root / ".release.json").read_text())
+except (OSError, ValueError):
+    previous = {}
+if not isinstance(previous, dict):
+    previous = {}
+previous_extensions = previous.get("extensions")
+if "schema" not in previous and isinstance(previous_extensions, dict):
+    legacy_paths = [extension_path(name) for name in payload.get("legacy_files", [])]
+    for path in legacy_paths:
+        if all(not (root / parent).is_symlink() for parent in path.parents):
+            (root / path).unlink(missing_ok=True)
 for path, (data, entry) in files.items():
     publish(root / path, data, 0o755 if entry["executable"] else 0o644)
 inventory = {
+    "schema": 2,
     "release": payload["release"],
     "extensions": {
         path.name.removeprefix("frostline-"): entry["sha256"]
@@ -136,6 +202,10 @@ inventory = {
     },
 }
 publish(root / ".release.json", json.dumps(inventory, sort_keys=True).encode(), 0o644)
+if isinstance(previous_extensions, dict):
+    for name in previous_extensions.keys() - inventory["extensions"].keys():
+        if re.fullmatch(r"[a-z][a-z0-9-]{0,31}", name):
+            (root / ("frostline-" + name)).unlink(missing_ok=True)
 publish(Path(sys.argv[4]) / "frostline", client, 0o755)
 FROSTLINE_INSTALL
 echo "installed $DEST/frostline (client %(version)s, sha256 %(sha12)s)"
@@ -189,7 +259,8 @@ def _emit(out, json_out, code):
     if json_out:
         print(json.dumps(out))
     elif out.get('ok'):
-        print('On your laptop (Mac or Linux), one command:\n\n  %s\n\nIt installs ~/.local/bin/frostline (client %s, %d bytes, '
+        print('On your laptop (Mac or Linux), one command:\n\n  %s\n\nIt installs programs supplied by this box on your laptop. '
+              'It installs ~/.local/bin/frostline (client %s, %d bytes, '
               'sha256 %s) and adds the context "%s".\nThen: frostline up settings   |   MCP: %s' % (
                   out['install'], out['version'], out['bytes'], out['sha256'][:12], out['context'], out['mcp']))
     else:

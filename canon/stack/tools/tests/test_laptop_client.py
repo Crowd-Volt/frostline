@@ -1,4 +1,5 @@
 """lab 4: `frostline client --script` installs the laptop client in one command (no repo checkout), checked by sha256."""
+import base64
 import hashlib
 import io
 import json
@@ -19,12 +20,45 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 import frostline_laptop as L   # noqa: E402
 
+RESTRICTED_MARKERS = (
+    'SSH_ORIGINAL_COMMAND', 'FROSTLINE_SERVE_CHILD', 'FROSTLINE_RUN_ID',
+    'FROSTLINE_MCP_RUN_AUTH', 'FROSTLINE_JOURNAL_VIA', 'FROSTLINE_GATED',
+)
+
+
+def laptop_env(**settings: str) -> dict[str, str]:
+    env = dict(os.environ, **settings)
+    for name in RESTRICTED_MARKERS:
+        env.pop(name, None)
+    return env
+
 
 def script(root: Path | None = None) -> str:
     buf = io.StringIO()
     with redirect_stdout(buf):
         L.run(['--script'], root=root, release='test')
     return buf.getvalue()
+
+
+def seal_extensions(kit: Path, extension: Path) -> str:
+    manifest = extension.with_name(extension.name.removeprefix('frostline-') + '.ext.json')
+    manifest.write_text('{"public":true}')
+    digest = hashlib.sha256(extension.read_bytes()).hexdigest()
+    (kit / 'stack/KIT-FILES.json').write_text(json.dumps({'files': {
+        str(extension.relative_to(kit)): digest,
+        str(manifest.relative_to(kit)): hashlib.sha256(manifest.read_bytes()).hexdigest(),
+    }}))
+    return digest
+
+
+def fixture_script(name: str, digest: str) -> str:
+    client = b'#!/bin/sh\nexit 0\n'
+    body = json.dumps({'client': base64.b64encode(client).decode(), 'release': 'fixture',
+                       'extensions': {name: {'data': base64.b64encode(client).decode(), 'sha256': digest,
+                                             'executable': True}}}).encode()
+    return L.SCRIPT % {'b64': base64.b64encode(body).decode(), 'payload_sha': hashlib.sha256(body).hexdigest(),
+                       'sha': hashlib.sha256(client).hexdigest(), 'version': 'fixture', 'sha12': 'test',
+                       'name': 'fixture', 'mcp_install': 'frostline'}
 
 
 class LaptopClient(unittest.TestCase):
@@ -50,24 +84,128 @@ class LaptopClient(unittest.TestCase):
             extension.parent.mkdir(parents=True)
             extension.write_text('#!/bin/sh\nprintf "%s\\n" "$FROSTLINE_CONTEXT $FROSTLINE_DEVICE $*"\n')
             extension.chmod(0o755)
-            digest = hashlib.sha256(extension.read_bytes()).hexdigest()
-            (kit / 'stack/KIT-FILES.json').write_text(json.dumps({
-                'files': {str(extension.relative_to(kit)): digest}
-            }))
-            env = dict(os.environ, HOME=d, FROSTLINE_BIN=d + '/bin',
-                       FROSTLINE_REMOTE_HOME=d + '/contexts', FROSTLINE_REMOTE_CHECK='0')
+            digest = seal_extensions(kit, extension)
+            private = extension.with_name('frostline-helper')
+            shutil.copy2(extension, private)
+            manifest = private.with_name('helper.ext.json')
+            manifest.write_text('{"public":false}')
+            inventory_path = kit / 'stack/KIT-FILES.json'
+            inventory = json.loads(inventory_path.read_text())
+            inventory['files'][str(private.relative_to(kit))] = digest
+            inventory['files'][str(manifest.relative_to(kit))] = hashlib.sha256(manifest.read_bytes()).hexdigest()
+            inventory_path.write_text(json.dumps(inventory))
+            env = laptop_env(HOME=d, FROSTLINE_BIN=d + '/bin',
+                             FROSTLINE_REMOTE_HOME=d + '/contexts', FROSTLINE_REMOTE_CHECK='0')
             result = subprocess.run(['sh', '-s'], input=script(kit), text=True, capture_output=True, env=env)
             self.assertEqual(result.returncode, 0, result.stderr)
             installed = Path(d, '.local/libexec/frostline/frostline-example')
             self.assertEqual(installed.read_bytes(), extension.read_bytes())
+            self.assertFalse(installed.with_name(private.name).exists())
             command = Path(d, 'bin/frostline')
             version = subprocess.check_output([command, '--client-version'], env=env)
             self.assertEqual(json.loads(version)['extensions'], {'example': digest})
             self.assertEqual(json.loads(version)['release'], 'test')
             self.assertTrue(os.access(installed, os.X_OK))
+            with mock.patch.dict(os.environ, env, clear=True):
+                resolve = run_path(str(command))['local_extension']
+                self.assertEqual(resolve({'name': 'fixture'}, 'example', None)[0], installed)
+                receipt_path = installed.with_name('.release.json')
+                receipt = json.loads(receipt_path.read_text())
+                receipt_path.write_text(json.dumps({'extensions': {'example': digest}}))
+                self.assertIsNone(resolve({'name': 'fixture'}, 'example', None))
+                receipt_path.write_text(json.dumps(receipt))
             installed.write_text('changed')
             version = subprocess.check_output([command, '--client-version'], env=env)
             self.assertEqual(json.loads(version)['extensions'], {})
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertIsNone(resolve({'name': 'fixture'}, 'example', None))
+            installed.write_bytes(extension.read_bytes())
+            (kit / 'stack/KIT-FILES.json').write_text('{"files":{}}')
+            result = subprocess.run(['sh', '-s'], input=script(kit), text=True, capture_output=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(installed.exists())
+            shutil.copy2(extension, installed)
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertIsNone(resolve({'name': 'fixture'}, 'example', None))
+
+    def test_upgrade_removes_legacy_support_files(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            kit = home / 'kit'
+            client = kit / 'stack/remote/frostline'
+            client.parent.mkdir(parents=True)
+            shutil.copyfile(L.client_path(), client)
+            shipped = kit / 'libexec/frostline'
+            shipped.mkdir(parents=True)
+            extension = shipped / 'frostline-example'
+            extension.write_text('#!/bin/sh\nexit 0\n')
+            extension.chmod(0o755)
+            digest = seal_extensions(kit, extension)
+            inventory_path = kit / 'stack/KIT-FILES.json'
+            inventory = json.loads(inventory_path.read_text())
+            support = ('workflows.py', 'explore_workflow.py', 'example/markers.json', 'example/observer/console.m')
+            for name in (*support, 'linked/notes'):
+                source = shipped / name
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text('fixture')
+                inventory['files'][str(source.relative_to(kit))] = hashlib.sha256(source.read_bytes()).hexdigest()
+            inventory_path.write_text(json.dumps(inventory))
+
+            installed = home / '.local/libexec/frostline'
+            installed.mkdir(mode=0o755, parents=True)
+            legacy = (*support, 'example.extension.json', 'frostline-removed')
+            for name in (*legacy, 'user-file'):
+                path = installed / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('previous')
+            outside = home / 'outside'
+            outside.mkdir()
+            (outside / 'notes').write_text('keep')
+            (installed / 'linked').symlink_to(outside, target_is_directory=True)
+            receipt = installed / '.release.json'
+            receipt.write_text(json.dumps({'release': 'old', 'extensions': {'removed': 'old'}}))
+
+            env = laptop_env(HOME=d, FROSTLINE_BIN=d + '/bin')
+            result = subprocess.run(['sh', '-s'], input=script(kit), text=True, capture_output=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(receipt.read_text())['extensions'], {'example': digest})
+            for name in legacy:
+                self.assertFalse((installed / name).exists(), name)
+            self.assertEqual((installed / 'user-file').read_text(), 'previous')
+            self.assertTrue((outside / 'notes').is_file())
+            self.assertEqual((outside / 'notes').read_text(), 'keep')
+
+            (installed / 'workflows.py').write_text('added after upgrade')
+            result = subprocess.run(['sh', '-s'], input=script(kit), text=True, capture_output=True, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue((installed / 'workflows.py').is_file())
+            self.assertEqual((installed / 'workflows.py').read_text(), 'added after upgrade')
+
+    def test_installer_skips_invalid_public_manifests(self) -> None:
+        import frostline_ext as EXT
+
+        with tempfile.TemporaryDirectory() as d:
+            kit = Path(d)
+            (kit / 'stack').mkdir()
+            shipped = kit / 'libexec/frostline'
+            shipped.mkdir(parents=True)
+            inventory = {}
+            for name, manifest in (('list', b'{"public":true}'),
+                                   ('context', b'{"public":true}'),
+                                   ('oversize', b'{"public":true}' + b' ' * 4096),
+                                   ('duplicate', b'{"public":false,"public":true}')):
+                executable = shipped / ('frostline-' + name)
+                executable.write_bytes(b'#!/bin/sh\nexit 0\n')
+                executable.chmod(0o755)
+                meta = shipped / (name + '.ext.json')
+                meta.write_bytes(manifest)
+                for path in (executable, meta):
+                    inventory[str(path.relative_to(kit))] = hashlib.sha256(path.read_bytes()).hexdigest()
+            (kit / 'stack/KIT-FILES.json').write_text(json.dumps({'files': inventory}))
+            with mock.patch.object(EXT, 'parse_manifest', wraps=EXT.parse_manifest) as parse:
+                self.assertEqual(json.loads(L.installer_payload(kit, b'client', 'test'))['extensions'], {})
+            manifests = dict(call.args for call in parse.call_args_list)
+            self.assertEqual(len(manifests['oversize']), EXT.MAX_MANIFEST_BYTES + 1)
 
     def test_installed_rn_uses_normal_verbs_over_forced_ssh(self) -> None:
         with tempfile.TemporaryDirectory(prefix='fl-force-') as d:
@@ -79,10 +217,7 @@ class LaptopClient(unittest.TestCase):
             extension = kit / 'libexec/frostline/frostline-rn'
             extension.parent.mkdir(parents=True)
             shutil.copy2(TOOLS.parents[1] / 'extensions/rn/frostline-rn', extension)
-            digest = hashlib.sha256(extension.read_bytes()).hexdigest()
-            (kit / 'stack/KIT-FILES.json').write_text(json.dumps({
-                'files': {str(extension.relative_to(kit)): digest}
-            }))
+            seal_extensions(kit, extension)
             bin_dir = root / 'bin'
             bin_dir.mkdir()
             ssh = bin_dir / 'ssh'
@@ -106,9 +241,9 @@ else:
     frostline_client_main.main()
 """)
             ssh.chmod(0o755)
-            env = dict(os.environ, HOME=d, XDG_STATE_HOME=d + '/state',
-                       FROSTLINE_BIN=str(bin_dir), FROSTLINE_REMOTE_HOME=d + '/ctx',
-                       PATH=str(bin_dir) + os.pathsep + os.environ['PATH'])
+            env = laptop_env(HOME=d, XDG_STATE_HOME=d + '/state',
+                             FROSTLINE_BIN=str(bin_dir), FROSTLINE_REMOTE_HOME=d + '/ctx',
+                             PATH=str(bin_dir) + os.pathsep + os.environ['PATH'])
             config = root / 'ctx'
             config.mkdir(mode=0o700)
             (config / 'contexts.json').write_text(json.dumps({
@@ -120,8 +255,11 @@ else:
             installed = subprocess.run(['sh', '-s'], input=script(kit), text=True, capture_output=True, env=env)
             self.assertEqual(installed.returncode, 0, installed.stderr)
 
+            packager_requests = []
+
             class Packager(BaseHTTPRequestHandler):
                 def do_GET(self) -> None:
+                    packager_requests.append(self.path)
                     data = b'packager-status:running' if self.path == '/status' else b'{}'
                     self.send_response(200)
                     self.send_header('Content-Type', 'application/json')
@@ -143,14 +281,16 @@ else:
                 finally:
                     packager.shutdown()
                     server.join()
-            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
             reply = json.loads(result.stdout)
-            self.assertIn('forward closed before startup', reply['message'], result.stderr)
+            self.assertEqual(reply['error'], 'permission')
+            self.assertIn('forced-command SSH context refuses the forward agent', reply['message'])
+            self.assertIn('on the box as your member account', reply['next'])
+            self.assertIn('normal SSH context', reply['next'])
+            self.assertNotIn('Traceback', result.stderr)
             calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
-            self.assertEqual([call[0] for call in calls], ['status', 'forward', 'forward'])
-            self.assertEqual(calls[-1][:2], ['forward', 'agent'])
-            forward_log = next((root / 'state').rglob('forward.log'))
-            self.assertIn('forward changes require a direct shell', forward_log.read_text().casefold())
+            self.assertEqual(calls, [['forward', 'agent']])
+            self.assertEqual(packager_requests, [])
 
     def test_the_installer_refuses_a_shipped_extension_that_differs_from_the_kit(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -161,16 +301,120 @@ else:
             extension = kit / 'libexec/frostline/frostline-example'
             extension.parent.mkdir(parents=True)
             extension.write_text('different')
-            with self.assertRaisesRegex(ValueError, 'does not match kit'):
+            with self.assertRaisesRegex(ValueError, 'does not match kit: libexec/frostline/frostline-example'):
                 L.installer_payload(kit, b'client', 'test')
+            manifest = extension.with_name('example.ext.json')
+            manifest.write_text('{"public":true}')
+            inventory.write_text(json.dumps({'files': {
+                str(manifest.relative_to(kit)): hashlib.sha256(manifest.read_bytes()).hexdigest(),
+            }}))
+            with self.assertRaisesRegex(ValueError, 'missing or not executable: libexec/frostline/frostline-example'):
+                L.installer_payload(kit, b'client', 'test')
+
+    def test_kit_inventory_refuses_symlinks_and_parent_components(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            kit = Path(d)
+            root = kit / 'libexec/frostline'
+            root.mkdir(parents=True)
+            inventory = kit / 'stack/KIT-FILES.json'
+            inventory.parent.mkdir()
+            outside = kit / 'libexec/example'
+            outside.write_bytes(b'fixture')
+            (root / 'frostline-example').symlink_to(outside)
+            digest = hashlib.sha256(b'fixture').hexdigest()
+            for name in ('frostline-example', '../example'):
+                with self.subTest(name=name):
+                    inventory.write_text(json.dumps({'files': {'libexec/frostline/' + name: digest}}))
+                    with self.assertRaisesRegex(ValueError, 'invalid shipped extension path'):
+                        L.installer_payload(kit, b'client', 'test')
+            real = root.with_name('real')
+            root.rename(real)
+            root.symlink_to(real)
+            (real / 'frostline-example').unlink()
+            (real / 'frostline-example').write_bytes(b'fixture')
+            inventory.write_text(json.dumps({'files': {'libexec/frostline/frostline-example': digest}}))
+            with self.assertRaisesRegex(ValueError, 'invalid shipped extension path'):
+                L.installer_payload(kit, b'client', 'test')
+
+    def test_installer_refuses_bad_payload_path_and_file_digest(self) -> None:
+        digest = hashlib.sha256(b'#!/bin/sh\nexit 0\n').hexdigest()
+        for name, checksum, error in (('../example', digest, 'invalid extension path'),
+                                      ('frostline-example', '0' * 64, 'sha256 mismatch')):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as d:
+                result = subprocess.run(['sh', '-s'], input=fixture_script(name, checksum), text=True, capture_output=True,
+                                        env=dict(os.environ, HOME=d, FROSTLINE_BIN=d + '/bin'), timeout=10)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(error, result.stderr)
+                self.assertFalse(Path(d, 'bin/frostline').exists())
+
+    def test_client_version_refuses_symlink_with_matching_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            env = dict(os.environ, HOME=d, FROSTLINE_BIN=d + '/bin')
+            digest = hashlib.sha256(b'#!/bin/sh\nexit 0\n').hexdigest()
+            root = Path(d, '.local/libexec/frostline')
+            root.mkdir(parents=True, mode=0o755)
+            target = Path(d, 'same-bytes')
+            target.write_bytes(b'#!/bin/sh\nexit 0\n')
+            target.chmod(0o755)
+            (root / 'frostline-example').symlink_to(target)
+            (root / '.release.json').write_text(json.dumps({'schema': 2, 'extensions': {'example': digest}}))
+            result = subprocess.check_output([sys.executable, str(L.client_path()), '--client-version'], env=env, timeout=10)
+            self.assertEqual(json.loads(result)['extensions'], {})
+
+    def test_install_and_client_reject_unprotected_extension_directory(self) -> None:
+        data = b'#!/bin/sh\nexit 0\n'
+        digest = hashlib.sha256(data).hexdigest()
+        for layout in ('symlink', 'writable', 'different owner'):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as d:
+                root = Path(d, '.local/libexec/frostline')
+                root.mkdir(parents=True, mode=0o755)
+                extension = root / 'frostline-example'
+                extension.write_bytes(data)
+                extension.chmod(0o755)
+                receipt = root / '.release.json'
+                receipt.write_text(json.dumps({'schema': 2, 'extensions': {'example': digest}}))
+                env = laptop_env(HOME=d, FROSTLINE_BIN=d + '/bin')
+                if layout == 'symlink':
+                    target = root.with_name('target')
+                    root.rename(target)
+                    root.symlink_to(target)
+                    # Exercise the type guard independently of the symlink's mode bits.
+                    Path(d, 'sitecustomize.py').write_text(
+                        'from pathlib import Path\n'
+                        'from types import SimpleNamespace\n'
+                        'lstat = Path.lstat\n'
+                        'def protected_link(path):\n'
+                        '    info = lstat(path)\n'
+                        f'    if path == Path({str(root)!r}):\n'
+                        '        return SimpleNamespace(st_uid=info.st_uid, st_mode=info.st_mode & ~0o022)\n'
+                        '    return info\n'
+                        'Path.lstat = protected_link\n'
+                    )
+                    env['PYTHONPATH'] = d
+                elif layout == 'writable':
+                    root.chmod(0o775)
+                else:
+                    Path(d, 'sitecustomize.py').write_text(
+                        f'import os\nos.getuid = lambda: {os.getuid() + 1}\n'
+                    )
+                    env['PYTHONPATH'] = d
+                version = subprocess.check_output([sys.executable, str(L.client_path()), '--client-version'], env=env, timeout=10)
+                self.assertFalse(json.loads(version).get('extensions'))
+                result = subprocess.run(['sh', '-s'], input=fixture_script('frostline-new', digest),
+                                        text=True, capture_output=True, env=env, timeout=10)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn('must be a caller-owned directory', result.stderr)
+                self.assertEqual('chmod go-w' in result.stderr, layout == 'writable')
+                self.assertFalse(extension.with_name('frostline-new').exists())
+                self.assertFalse(Path(d, 'bin/frostline').exists())
 
     def test_installer_stops_when_context_setup_fails(self):
         with tempfile.TemporaryDirectory() as d:
             ssh = Path(d, 'ssh')
             ssh.write_text('#!/bin/sh\nexit 255\n')
             ssh.chmod(0o755)
-            env = dict(os.environ, PATH=d + os.pathsep + os.environ['PATH'],
-                       FROSTLINE_REMOTE_HOME=d + '/cfg', FROSTLINE_BIN=d + '/bin')
+            env = laptop_env(HOME=d, PATH=d + os.pathsep + os.environ['PATH'],
+                             FROSTLINE_REMOTE_HOME=d + '/cfg', FROSTLINE_BIN=d + '/bin')
             run = subprocess.run(['sh', '-s', 'ssh://dogfood@box'], input=script(), text=True,
                                  capture_output=True, env=env)
             self.assertEqual(run.returncode, 125)

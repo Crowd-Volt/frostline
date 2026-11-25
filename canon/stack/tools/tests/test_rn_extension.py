@@ -21,6 +21,29 @@ RN = Path(__file__).resolve().parents[3] / "extensions/rn/frostline-rn"
 
 
 class RNExtension(unittest.TestCase):
+    def test_forward_probe_allows_a_direct_context_and_skips_the_box(self) -> None:
+        probe = runpy.run_path(str(RN))["laptop_forward_refused"]
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(
+                subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    [], 2, b"", b"the following arguments are required: --id, --port"
+                ),
+            ) as shell,
+        ):
+            self.assertFalse(probe(["frostline"]))
+            os.environ["FROSTLINE_CONTEXT_TRANSPORT"] = "https"
+            self.assertFalse(probe(["frostline"]))
+            shell.assert_not_called()
+            os.environ["FROSTLINE_CONTEXT_TRANSPORT"] = "ssh"
+            self.assertFalse(probe(["frostline", "--device", "member"]))
+            self.assertEqual(
+                shell.call_args.args[0],
+                ["frostline", "--device", "member", "forward", "agent"],
+            )
+
     def test_fingerprint_tracks_native_inputs_and_not_javascript(self) -> None:
         rn = runpy.run_path(str(RN))
         with tempfile.TemporaryDirectory() as scratch:

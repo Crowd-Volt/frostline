@@ -2907,7 +2907,7 @@ def dispatch_extension(raw, env_dev, session):
         return
     verb, tail, device, json_out = command
     shipped = verb in EXT.SHIPPED_WORKFLOWS and not CU.help_requested(tail)
-    if not shipped and (verb in EXT.PARSER_VERBS or verb in CU.EXTRA_VERBS or verb in CU.ALIASES or verb == 'serve'):
+    if not shipped and EXT.is_reserved(verb):
         return
     if shipped:
         import frostline_human as H

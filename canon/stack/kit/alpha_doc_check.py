@@ -137,8 +137,10 @@ class CLI:
         finally:
             sys.argv = argv0
         self.parser = self.fl.parser()
+        from frostline_ext import MANIFEST_SUFFIX
+
         self.extensions = {path.parent.name: path.parent / ('frostline-' + path.parent.name)
-                           for path in STACK.parent.glob('extensions/*/extension.json')}
+                           for path in STACK.parent.glob('extensions/*/*' + MANIFEST_SUFFIX)}
 
     def _guarded(self, fn):
         """run FN with every ArgumentParser raising Refused on an error and Parsed after a successful parse"""

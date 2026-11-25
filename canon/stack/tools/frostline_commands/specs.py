@@ -1884,6 +1884,7 @@ DOCTOR = Command[DoctorArgs, Host, Result](
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_doctor.py",
+                "frostline_ext.py",
                 "frostline_guard.py",
                 "frostline_hostcheck.py",
                 "frostline_human.py",

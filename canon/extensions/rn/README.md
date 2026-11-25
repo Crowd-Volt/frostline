@@ -22,13 +22,13 @@ frostline --device my-device down
 
 The extension passes ordered launch arguments through `up --app-arg`. These launches bypass the warm standby. The extension sends dev-menu defaults without opening the registry's app directory. Supply additional `--app-arg=VALUE` flags after the defaults to override them. Keep URL userinfo, queries, and fragments out of launch arguments.
 
-For an SSH context, run the Frostline client on the Mac or Linux machine that runs Metro. Install it there with `ssh YOU@BOX frostline client --script | sh -s ssh://YOU@BOX`. The installer includes the extension from the box’s release. Check the installed release and extensions with `frostline --client-version`.
+For an SSH context, run the Frostline client on the Mac or Linux machine that runs Metro. Install it there with `ssh YOU@BOX frostline client --script | sh -s ssh://YOU@BOX`. Installing the client installs programs supplied by the box on your machine, including the extension from its release. Check the installed release and extensions with `frostline --client-version`.
 
 ```sh
 frostline --context my-box --device my-device rn up MyApp --wait-for "Home"
 ```
 
-The packager stays on the client machine. The extension carries device traffic over the existing SSH forward stream and uses a private Unix socket for its status and reload commands. The SSH context must allow the Frostline forward stream. A forced-command key that refuses `forward agent` cannot launch a development session.
+The packager stays on the client machine. The extension carries device traffic over the existing SSH forward stream and uses a private Unix socket for its status and reload commands. Use a normal SSH context when Metro runs on the laptop. With a forced-command key, sign into the box as your member account using a direct shell, start Metro there, and run the same command on the box. Forced-command keys refuse `forward agent`. The Go client will remove this limitation through HTTPS with a token that has the `forward` scope.
 
 ## Embedded JavaScript for release and CI
 

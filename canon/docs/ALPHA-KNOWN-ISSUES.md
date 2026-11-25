@@ -327,6 +327,8 @@ Newer tools again on the 4.37.8 runtime: the core, the prebuilt files, the launc
 - **Expo and React Native development builds use the shipped extension.** Start Metro on the same machine as
   the Frostline command, then run `frostline rn up MyApp --port 8081 --wait-for Home`. Use a label from your app's
   first usable screen. Keep the command running while you drive the device.
+  Use a normal SSH context from a laptop. If your key uses a forced command, run Metro and the command on the box
+  in a direct member shell. The Go client will remove this limitation with HTTPS forwarding and the `forward` token scope.
 - **`do` accepts the step shapes agents write**: `{"tap_label": "General"}` and `"tap-label General"` beside
   `{"tool": ..., "arguments": ...}`; a step it does not know answers with a valid one to copy. Maestro steps you have in
   hand go to `do` as they are; `cli` with `flow -` says so, and a flow file that is not there says "no such file".

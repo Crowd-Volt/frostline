@@ -36,10 +36,23 @@ class ExtensionDispatch(unittest.TestCase):
         path = directory / filename
         path.write_text('#!/bin/sh\n' + source)
         path.chmod(0o755)
+        if filename.startswith('frostline-') and directory != self.prefix / 'libexec/frostline':
+            self.manifest(path)
         return path
 
     def resolve(self, path=None, name='custom', restricted=False):
         return EXT.resolve(name, self.prefix, str(self.bin) if path is None else path, restricted=restricted)
+
+    def protected_stat(self, fd: int, path: Path | None = None) -> SimpleNamespace:
+        st = os.fstat(fd)
+        mode = st.st_mode & ~0o022 if path in (self.root, *self.root.parents) else st.st_mode
+        return SimpleNamespace(st_uid=0, st_gid=st.st_gid, st_mode=mode)
+
+    def manifest(self, binary: Path, **data: object) -> Path:
+        path = binary.with_name(binary.name.removeprefix('frostline-') + '.ext.json')
+        path.write_text(json.dumps({'public': True, **data}))
+        path.chmod(0o644)
+        return path
 
     def test_name_grammar(self):
         for name in ('a', 'a9-z', 'a' * 32):
@@ -90,6 +103,7 @@ class ExtensionDispatch(unittest.TestCase):
         target = self.executable(self.root / 'packages', 'custom')
         link = self.bin / 'frostline-custom'
         link.symlink_to('../packages/custom')
+        self.manifest(link)
         self.assertEqual(self.resolve(), target)
         for mode in (0o4755, 0o2755):
             with self.subTest(mode=mode):
@@ -122,19 +136,10 @@ class ExtensionDispatch(unittest.TestCase):
         local = self.executable(self.bin)
         self.assertEqual(self.resolve(), local)
         shipped = self.executable(self.prefix / 'libexec' / 'frostline')
+        self.manifest(shipped)
         for parent in (self.prefix, shipped.parent.parent, shipped.parent):
             parent.chmod(0o755)
-        real_fstat = os.fstat
-
-        def root_protected(fd, path=None):
-            # Model a root-owned kit in a fixture that can be created by any test UID.
-            st = real_fstat(fd)
-            mode = st.st_mode
-            if path in (self.root, *self.root.parents):
-                mode &= ~0o022
-            return SimpleNamespace(st_uid=0, st_gid=st.st_gid, st_mode=mode)
-
-        with mock.patch.object(EXT, '_fstat', root_protected):
+        with mock.patch.object(EXT, '_fstat', self.protected_stat):
             self.assertEqual(self.resolve(), shipped)
             self.assertEqual(self.resolve(restricted=True), shipped)
             shipped.chmod(0o775)
@@ -158,35 +163,159 @@ class ExtensionDispatch(unittest.TestCase):
 
     def test_metadata_surfaces_shell_commands_and_moved_flags(self) -> None:
         from frostline_code_mode import search
+        from frostline_commands.host import Host
+        from frostline_commands.host_reads import doctor
         from frostline_human import help_lines
+        from frostline_mcp import call_tool
 
         shipped = self.executable(self.prefix / 'libexec/frostline')
-        (shipped.parent / 'custom.extension.json').write_text(json.dumps({
-            'description': 'Launch with a local packager',
-            'example': 'frostline custom up MyApp --port 8081',
-            'replaces': {
+        shipped.parent.chmod(0o755)
+        shipped.parent.parent.chmod(0o755)
+        self.prefix.chmod(0o755)
+        self.manifest(shipped, description='Launch with a local packager\x1b\x07',
+            example='frostline custom up MyApp --port 8081\x00',
+            replaces={
                 'up --old-flag': 'frostline custom up APP --port PORT',
                 'old-verb': 'frostline custom up APP',
-            },
-        }))
+            })
+        for name in ('reload-rn', 'matrix', 'list', *EXT.SHIPPED_WORKFLOWS):
+            self.executable(shipped.parent, 'frostline-' + name)
+        self.manifest(shipped.parent / 'frostline-compare')
+        self.manifest(shipped.parent / 'frostline-list')
+        self.manifest(shipped.parent / 'frostline-orphan')
+        broken = self.executable(shipped.parent, 'frostline-aaa-invalid')
+        self.manifest(broken, description=3, replaces=[])
         ui = SimpleNamespace(c=lambda _style, line: line)
         with mock.patch.object(EXT, 'extension_dir', return_value=shipped.parent), \
-                mock.patch.object(EXT, '_shipped', return_value=True):
-            self.assertIn('Installed extensions', help_lines(ui))
-            self.assertIn('Launch with a local packager', '\n'.join(help_lines(ui)))
-            self.assertEqual(CU.help_json(argparse.ArgumentParser())['extensions'][0]['name'], 'custom')
+                mock.patch.object(EXT, '_fstat', self.protected_stat):
+            help_rows = help_lines(ui)
+            self.assertIn('Installed extensions', help_rows)
+            workflows = help_rows[help_rows.index('Workflows') + 1:help_rows.index('Agents and CI')]
+            for name in EXT.SHIPPED_WORKFLOWS:
+                matches = [line for line in help_rows if line.startswith(f'  {name} ')]
+                self.assertEqual(len(matches), 1, name)
+                self.assertIn(matches[0], workflows)
+            lines = '\n'.join(help_rows)
+            self.assertIn('Launch with a local packager', lines)
+            self.assertNotIn('\x1b', lines)
+            self.assertEqual([row['name'] for row in CU.help_json(argparse.ArgumentParser())['extensions']], ['custom'])
             usage = CU.usage_extra(None, ['up', 'MyApp', '--old-flag=8081'],
                                    'unrecognized arguments: --old-flag=8081')
             self.assertEqual(usage['next'], 'frostline custom up APP --port PORT')
             self.assertEqual(EXT.replacement(['old-verb', 'MyApp']), ('old-verb', 'frostline custom up APP'))
             self.assertIsNone(EXT.replacement(['up', 'MyApp', '--', '--old-flag']))
-            item = search('packager', extensions=EXT.shipped_extensions())['items'][0]
-            self.assertEqual(item['path'], 'frostline custom')
-            self.assertEqual(item['signature'], 'frostline custom up MyApp --port 8081')
+            query = {'query': 'local packager'}
+            self.assertEqual(search(query)['items'], [])
+            reply = call_tool('search', query, None, None)
+            self.assertFalse(reply['isError'])
+            self.assertEqual(json.loads(reply['content'][0]['text'])['items'], [])
+            host = Host({
+                'read_session': lambda: None, 'CFG': object(), 'visible_session': lambda _: None,
+                '_doctor_shared_cache': lambda: {'check_status': 'fail', 'note': 'cache failed', 'next': 'retry cache'},
+                'native_raw_orphans': lambda: {'count': 0}, 'HUMAN': False,
+            })
+            with mock.patch('frostline_hostcheck.run', return_value={'ok': True, 'status': 'ok', 'checks': []}):
+                result = doctor(argparse.Namespace(run=None, host=True), host)
+            checks = result['checks']
+            assert isinstance(checks, list)
+            self.assertIn('aaa-invalid.ext.json', checks[0]['saw'])
+            self.assertEqual(checks[1]['name'], 'shared cache')
+            self.assertFalse(result['ok'])
+
+    def test_box_requires_public_manifest_and_keeps_builtin_workflows(self) -> None:
+        root = self.prefix / 'libexec/frostline'
+        for name in ('custom', 'reload-rn', 'matrix', 'compare', 'list'):
+            self.executable(root, 'frostline-' + name)
+        for directory in (self.prefix, root.parent, root):
+            directory.chmod(0o755)
+        manifest = self.manifest(root / 'frostline-custom')
+        self.manifest(root / 'frostline-matrix', public=False)
+        self.manifest(root / 'frostline-list')
+        with mock.patch.object(EXT, '_fstat', self.protected_stat):
+            for restricted in (True, False):
+                self.assertEqual(self.resolve(restricted=restricted), root / 'frostline-custom')
+                for name in ('reload-rn', 'matrix', 'compare', 'list'):
+                    self.assertIsNone(self.resolve(name=name, restricted=restricted), name)
+            adapter = EXT.resolve_shipped_adapter('rn', self.prefix)
+            assert adapter is not None
+            self.assertEqual(adapter[0], root / 'frostline-reload-rn')
+            os.close(adapter[1])
+            found = EXT.resolve_open('compare', self.prefix, '', restricted=True, shipped_only=True)
+            self.assertIsNotNone(found)
+            os.close(found[1])
+            manifest.chmod(0o664)
+            self.assertIsNone(self.resolve(restricted=True))
+            manifest.chmod(0o644)
+            manifest.write_text('{}')
+            self.assertIsNone(self.resolve(restricted=True))
+            manifest.write_text('{"public":true}')
+
+        def untrusted_manifest(fd: int, path: Path | None = None) -> SimpleNamespace:
+            info = self.protected_stat(fd, path)
+            if path == manifest:
+                info.st_uid = 1001
+            return info
+
+        with mock.patch.object(EXT, '_fstat', untrusted_manifest):
+            self.assertIsNone(self.resolve(restricted=True))
+
+    def test_manifest_rejects_duplicate_public_and_oversized_metadata(self) -> None:
+        binary = self.executable(self.prefix / 'libexec/frostline')
+        for directory in (self.prefix, binary.parent.parent, binary.parent):
+            directory.chmod(0o755)
+        manifest = self.manifest(binary)
+        duplicate = b'{"public":false,"public":true}'
+        exact_limit = b'{"public":true}' + b' ' * (EXT.MAX_MANIFEST_BYTES - len(b'{"public":true}'))
+        with mock.patch.object(EXT, '_fstat', self.protected_stat):
+            manifest.write_bytes(exact_limit)
+            self.assertEqual(self.resolve(), binary)
+            for data, message in ((duplicate, 'duplicate public'), (exact_limit + b' ' * 100, 'bytes')):
+                with self.subTest(message=message):
+                    manifest.write_bytes(data)
+                    self.assertIsNone(self.resolve())
+                    issues: list[str] = []
+                    self.assertEqual(list(EXT.shipped_extensions(self.prefix, issues=issues)), [])
+                    self.assertIn(message, issues[0])
+            with mock.patch.object(EXT, 'parse_manifest', wraps=EXT.parse_manifest) as parse:
+                self.assertIsNone(self.resolve())
+                self.assertEqual(len(parse.call_args.args[1]), EXT.MAX_MANIFEST_BYTES + 1)
+
+    def test_owner_path_extension_also_requires_public_manifest(self) -> None:
+        binary = self.executable(self.bin)
+        manifest = self.manifest(binary, public=False)
+        self.assertIsNone(self.resolve())
+        manifest.unlink()
+        self.assertIsNone(self.resolve())
+        manifest = self.manifest(binary)
+        self.assertEqual(self.resolve(), binary)
+        manifest.chmod(0o664)
+        self.assertIsNone(self.resolve())
+
+    def test_shipped_resolver_refuses_linked_directory(self) -> None:
+        extension = self.executable(self.root / 'elsewhere')
+        link = self.prefix / 'linked'
+        link.symlink_to(extension.parent)
+        for directory in (self.prefix, extension.parent):
+            directory.chmod(0o755)
+        with mock.patch.object(EXT, '_fstat', self.protected_stat):
+            self.assertIsNone(EXT._open_pinned_file(link / extension.name, shipped=True))
+
+    def test_shipped_resolver_checks_root_ownership_and_mode(self) -> None:
+        extension = self.executable(self.prefix)
+        self.prefix.chmod(0o755)
+
+        def unsafe_root(fd: int, path: Path | None = None) -> SimpleNamespace:
+            st = self.protected_stat(fd, path)
+            if path == Path('/'):
+                st.st_mode |= 0o020
+            return st
+
+        with mock.patch.object(EXT, '_fstat', unsafe_root):
+            self.assertIsNone(EXT._open_pinned_file(extension, shipped=True))
 
     def test_reserved_verbs_and_help_do_not_resolve_extensions(self):
         with mock.patch.object(EXT, 'resolve_open') as resolve_open:
-            for verb in EXT.PARSER_VERBS | CU.EXTRA_VERBS.keys() | CU.ALIASES.keys() | {'serve'}:
+            for verb in EXT.PARSER_VERBS | EXT.LAPTOP_VERBS | CU.EXTRA_VERBS.keys() | CU.ALIASES.keys() | {'serve'}:
                 with self.subTest(verb=verb):
                     C.dispatch_extension(['--json', verb, '--help'], None, None)
             for flag in ('-h', '--help', '--help-all', '--version', '--', '--unknown-flag'):
@@ -207,10 +336,11 @@ print(json.dumps(sorted({name for a in p._actions if isinstance(a, argparse._Sub
 
     def test_privileged_and_restricted_callers(self):
         self.executable(self.bin)
+        caller_uid = os.getuid() or 2000
         with mock.patch.object(C, 'HOME', str(self.prefix)), mock.patch.object(C, 'team_member', return_value=False) as member, \
                 mock.patch.object(C, 'not_service_user', return_value=True) as local, \
-                mock.patch.object(C.os, 'getuid', return_value=2000) as uid, \
-                mock.patch.object(C.os, 'geteuid', return_value=2000) as euid, \
+                mock.patch.object(C.os, 'getuid', return_value=caller_uid) as uid, \
+                mock.patch.object(C.os, 'geteuid', return_value=caller_uid) as euid, \
                 mock.patch.object(EXT, 'exec_extension') as run, \
                 mock.patch.dict(os.environ, {'PATH': str(self.bin)}, clear=True):
             C.dispatch_extension(['custom'], None, None)
@@ -302,6 +432,7 @@ sys.stderr.write('extension stderr\n')
 sys.exit(37)
 """)
         path.chmod(0o755)
+        self.manifest(path)
         wrapper = self.executable(self.bin, 'frostline')
         env = {
             'HOME': str(self.root), 'USER': 'extension-test-user',
@@ -409,6 +540,7 @@ EXT.exec_extension(path, ['hello'], device=None, session=None, json_out=False, f
                        'import json, os; print(json.dumps({"bin": os.environ.get("FROSTLINE_BIN"), '
                        '"path": os.environ.get("PATH"), "leaked": "FROSTLINE_WRAPPER" in os.environ}))\n')
         ext.chmod(0o755)
+        self.manifest(ext)
 
         # Competing frostline earlier on PATH must NOT shadow the genuine installed wrapper.
         competing_dir = self.root / 'competing'
@@ -541,8 +673,8 @@ exit 1
     def test_mutation_checks(self):
         source = Path(EXT.__file__).read_text()
         mutations = (
-            ('if not NAME.fullmatch(name):\n        return None\n    filename',
-             'if False:\n        return None\n    filename', self.test_name_grammar),
+            ('if not NAME.fullmatch(name):\n        return None\n    workflow',
+             'if False:\n        return None\n    workflow', self.test_name_grammar),
             ('if found := _caller_open(candidate, cwd):', 'if found := (candidate, os.open(candidate, os.O_RDONLY)):', self.test_caller_symlinks_check_resolved_target),
             ('if restricted or shipped_only:', 'if shipped_only:', self.test_member_without_a_shipped_extension_never_resolves_path),
         )

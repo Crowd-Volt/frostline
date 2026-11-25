@@ -3,7 +3,6 @@
 import functools
 import json
 import math
-from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -112,9 +111,7 @@ def execute_description() -> str:
     return "\n".join(lines)
 
 
-def search(
-    args: object, *, extensions: Iterable[Mapping[str, Any]] = ()
-) -> dict[str, Any]:
+def search(args: object) -> dict[str, Any]:
     if isinstance(args, str):
         args = {"query": args}
     if not isinstance(args, dict) or args.keys() - {
@@ -149,20 +146,6 @@ def search(
         ).casefold()
         if all(token in words for token in tokens):
             found.append(dict(entry))
-    if tokens and not namespace:
-        for extension in extensions:
-            if all(
-                token in (extension["name"] + " " + extension["description"]).casefold()
-                for token in tokens
-            ):
-                found.append(
-                    {
-                        "path": "frostline " + extension["name"],
-                        "description": extension["description"] + " (shell command)",
-                        "signature": extension["example"],
-                        "group": "cli",
-                    }
-                )
     end = offset + limit
     remaining = max(0, len(found) - end)
     return {

@@ -1,4 +1,5 @@
 {
+  "public": true,
   "description": "Launch a React Native or Expo development build with a local Metro packager",
   "example": "frostline rn up MyApp --port 8081 --wait-for Home",
   "replaces": {

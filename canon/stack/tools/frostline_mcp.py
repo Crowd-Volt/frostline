@@ -10,7 +10,6 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import frostline_artifacts as ART
@@ -177,12 +176,6 @@ def run_input(args):
     return argv, data
 
 
-def search(args: object) -> dict[str, Any]:
-    from frostline_ext import shipped_extensions
-
-    return CODE.search(args, extensions=shipped_extensions())
-
-
 def resolve_file(args, files):
     """execute's `file`, read here when this server runs where the agent is (`files == 'local'`). A server the laptop client
     started (`--client-files`) never opens it: the client sends the text."""
@@ -231,7 +224,7 @@ def call_tool(name, args, device, invoke, files='local'):
         return tool_error('usage', 'unexpected tool argument')
     try:
         if name == 'search':
-            return tool_result(search(args), success=True)
+            return tool_result(CODE.search(args), success=True)
         return execute(args, device, invoke, files)
     except subprocess.TimeoutExpired:
         return tool_error('timeout', 'frostline run timed out')

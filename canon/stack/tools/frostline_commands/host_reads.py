@@ -387,8 +387,23 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
     ):
         # devx: nothing running and nothing failed -> check this machine and say what to fix
         import frostline_hostcheck as HC
+        from frostline_ext import shipped_extensions
 
         r = HC.run(host.CFG, host.visible_session)
+        extension_issues: list[str] = []
+        for _ in shipped_extensions(issues=extension_issues):
+            pass
+        if extension_issues:
+            r["checks"].append(
+                {
+                    "name": "extension manifests",
+                    "status": "warn",
+                    "saw": "; ".join(extension_issues),
+                    "fix": "ask the box admin to verify the installed kit",
+                }
+            )
+            if r["status"] == "ok":
+                r["status"] = "warn"
         sc = host._doctor_shared_cache()
         if sc:
             r["shared_cache"] = sc

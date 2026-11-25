@@ -29,8 +29,11 @@ PARSER_VERBS = frozenset("""
     selftest session snapshot stats status strip swipe take tap tap-label test
     trust type ui-tree up use wait wait-for wait-home wait-stable watch
 """.split())
+LAPTOP_VERBS = frozenset('context control dev exec flb job project push recipe restart-app svc'.split())
 SHIPPED_WORKFLOWS = frozenset(("compare", "explore", "session", "use"))
 NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
+MANIFEST_SUFFIX = '.ext.json'
+MAX_MANIFEST_BYTES = 4096
 
 
 class Extension(TypedDict):
@@ -45,26 +48,70 @@ def extension_dir(prefix: str | Path | None = None) -> Path:
     return kit / 'libexec' / 'frostline'
 
 
-def shipped_extensions(prefix: str | Path | None = None) -> Iterator[Extension]:
-    """Describe the kit's top-level extension executables without executing them."""
+def is_reserved(name: str) -> bool:
+    from frostline_cliux import ALIASES, EXTRA_VERBS
+
+    return name in PARSER_VERBS or name in LAPTOP_VERBS or name in ALIASES or name in EXTRA_VERBS or name == 'serve'
+
+
+def _manifest_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    fields = {}
+    for key, value in pairs:
+        if key == 'public' and key in fields:
+            raise ValueError('duplicate public field')
+        fields[key] = value
+    return fields
+
+
+def parse_manifest(name: str, data: bytes) -> Extension | None:
+    if len(data) > MAX_MANIFEST_BYTES:
+        raise ValueError(f'manifest exceeds {MAX_MANIFEST_BYTES} bytes')
+    try:
+        row = json.loads(data, object_pairs_hook=_manifest_fields)
+    except RecursionError as error:
+        raise ValueError('manifest exceeds the JSON nesting limit') from error
+    if not isinstance(row, dict) or not isinstance(row.get('public'), bool):
+        raise ValueError('expected a manifest object with a boolean public field')
+    if not row['public']:
+        return None
+    if is_reserved(name):
+        raise ValueError('extension name is reserved by a builtin command or alias')
+    description = row.get('description', 'Shipped Frostline extension')
+    example = row.get('example', f'frostline {name} --help')
+    replaces = row.get('replaces', {})
+    if not isinstance(description, str) or not isinstance(example, str) or not isinstance(replaces, dict) or not all(
+            isinstance(old, str) and isinstance(new, str) for old, new in replaces.items()):
+        raise ValueError('description and example must be strings, and replaces must map strings to strings')
+    clean = lambda value: ''.join(char for char in value if char.isprintable())  # noqa: E731
+    return {'name': name, 'description': clean(description), 'example': clean(example),
+            'replaces': {clean(old): clean(new) for old, new in replaces.items()}}
+
+
+def _read_manifest(root: Path, name: str, *, shipped: bool = True) -> Extension | None:
+    path = root / (name + MANIFEST_SUFFIX)
+    fd = _open_pinned_file(path, shipped=shipped, executable=False)
+    if fd is None:
+        raise ValueError('manifest is not a protected regular file')
+    with os.fdopen(fd, 'rb') as stream:
+        return parse_manifest(name, stream.read(MAX_MANIFEST_BYTES + 1))
+
+
+def shipped_extensions(prefix: str | Path | None = None, *, issues: list[str] | None = None) -> Iterator[Extension]:
+    """Describe public extensions and optionally collect invalid manifest diagnostics."""
     root = extension_dir(prefix)
-    for path in sorted(root.glob('frostline-*')):
-        name = path.name.removeprefix('frostline-')
-        if not NAME.fullmatch(name) or not _shipped(path):
+    for path in sorted(root.glob('*' + MANIFEST_SUFFIX)):
+        name = path.name.removesuffix(MANIFEST_SUFFIX)
+        if not NAME.fullmatch(name):
             continue
-        manifest = root / (name + '.extension.json')
         try:
-            row = json.loads(manifest.read_text())
-        except (OSError, ValueError):
-            row = {}
-        if not isinstance(row, dict):
-            row = {}
-        yield {
-            'name': name,
-            'description': row.get('description') or 'Shipped Frostline extension',
-            'example': row.get('example') or f'frostline {name} --help',
-            'replaces': row.get('replaces', {}),
-        }
+            row = _read_manifest(root, name)
+            if row is not None:
+                if not _shipped(root / ('frostline-' + name)):
+                    raise ValueError('public executable is not a protected regular executable')
+                yield row
+        except (OSError, ValueError) as error:
+            if issues is not None:
+                issues.append(f'{path.name}: {error}')
 
 
 def extension_help() -> list[str]:
@@ -147,8 +194,8 @@ def _executable_fd(fd, *, shipped=False, path=None):
     return _fd_executable_access(fd, metadata)
 
 
-def _open_pinned_file(path, *, shipped=False):
-    """Walk from `/` without following symlinks and return an open fd to a validated regular executable."""
+def _open_pinned_file(path, *, shipped=False, executable: bool = True):
+    """Walk from `/` without following symlinks and pin a validated executable or manifest."""
     if not path.is_absolute() or '..' in path.parts:
         return None
     dir_flags = os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY | os.O_CLOEXEC
@@ -182,7 +229,16 @@ def _open_pinned_file(path, *, shipped=False):
             return None
     finally:
         os.close(dfd)
-    if not _executable_fd(fd, shipped=shipped, path=path):
+    if executable:
+        valid = _executable_fd(fd, shipped=shipped, path=path)
+    else:
+        try:
+            st = _fstat(fd, path)
+            owners = (0,) if shipped else (0, os.geteuid())
+            valid = stat.S_ISREG(st.st_mode) and st.st_uid in owners and not st.st_mode & 0o022
+        except OSError:
+            valid = False
+    if not valid:
         os.close(fd)
         return None
     return fd
@@ -257,10 +313,16 @@ def resolve_open(name, prefix, search_path, *, restricted, shipped_only: bool = 
     """Resolve an extension and return (path, pinned_fd) bound to the exact validated file object."""
     if not NAME.fullmatch(name):
         return None
+    workflow = shipped_only and name in SHIPPED_WORKFLOWS
+    if not workflow and is_reserved(name):
+        return None
     filename = 'frostline-' + name
     shipped = extension_dir(prefix) / filename
     if (fd := _open_pinned_file(shipped, shipped=True)) is not None:
-        return shipped, fd
+        if workflow or _declared_public(shipped.parent, name, shipped=True):
+            return shipped, fd
+        os.close(fd)
+        return None
     if restricted or shipped_only:
         return None
     try:
@@ -274,8 +336,17 @@ def resolve_open(name, prefix, search_path, *, restricted, shipped_only: bool = 
     cwd = Path.cwd()
     for candidate in _path_candidates(filename, search_path, cwd):
         if found := _caller_open(candidate, cwd):
-            return found
+            if _declared_public(candidate.parent, name, shipped=False):
+                return found
+            os.close(found[1])
     return None
+
+
+def _declared_public(root: Path, name: str, *, shipped: bool) -> bool:
+    try:
+        return _read_manifest(root, name, shipped=shipped) is not None
+    except (OSError, ValueError):
+        return False
 
 
 def resolve(name, prefix, search_path, *, restricted):

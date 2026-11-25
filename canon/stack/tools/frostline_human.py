@@ -1354,10 +1354,14 @@ HELP = [
                               ('logs [--native] [--run last]', "the app's logs, live or of a finished run"),
                               ('status', 'is something running? the background job and when it is due'),
                               ('gc --dry-run', 'disk: what can be removed (gc --yes removes it)')]),
+    ('Workflows', [('compare', 'compare two app builds with the same flow'),
+                   ('explore', 'explore an app and collect a screen map'),
+                   ('flow FILE.yaml', 'run a Maestro flow'),
+                   ('session', 'start, list or end agent sessions'),
+                   ('use', 'set the default device for this session')]),
     ('Agents and CI', [('skill [--install]', 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code'),
                        ('mcp', 'MCP server on stdio (Claude Code: frostline mcp --connect)'),
-                       ('test DIR', 'run XCTest bundles, write JUnit XML'),
-                       ('flow FILE.yaml', 'run a Maestro flow')]),
+                       ('test DIR', 'run XCTest bundles, write JUnit XML')]),
 ]
 
 
