@@ -25,6 +25,14 @@ sys.dont_write_bytecode = True
 spec.loader.exec_module(fl)
 
 
+_REAL_READ_TEXT = Path.read_text
+
+
+def _service_user_text(path: Path, encoding: str | None = None, errors: str | None = None) -> str:
+    """the core-I/O check's service account file, and every other file as it is (the registry's own records)"""
+    return 'fixture-service' if str(path) == '/etc/frostline/user' else _REAL_READ_TEXT(path, encoding, errors)
+
+
 class PushFile(unittest.TestCase):
     def setUp(self):
         self.d = Path(scratch_dir(self.addCleanup))
@@ -198,7 +206,7 @@ class PushFile(unittest.TestCase):
                     mock.patch.object(fl, 'CFG', SimpleNamespace(state=self.d)),
                     mock.patch.object(fl.USERS, 'is_admin', return_value=False),
                     mock.patch.object(fl.USERS, 'user_uid', return_value=os.getuid()),
-                    mock.patch.object(Path, 'read_text', return_value='fixture-service'),
+                    mock.patch.object(Path, 'read_text', _service_user_text),
                 ):
                     fl._member_io(args)
                 installed = self.d / 'apps' / 'alice' / 'Demo.app'
@@ -206,6 +214,88 @@ class PushFile(unittest.TestCase):
                 self.assertEqual((installed / 'Demo').read_bytes(), b'member executable')
                 self.assertEqual(sorted(path.name for path in shared.iterdir()), ['shared-marker'])
                 self.assertEqual((shared / 'shared-marker').read_bytes(), b'untouched')
+
+    def _core_archive_launch(self, verb: str, executable: bytes, caller: str | None = None) -> argparse.Namespace:
+        import plistlib
+        from types import SimpleNamespace
+
+        build = self.d / ('build-' + executable.decode())
+        build.mkdir(exist_ok=True)
+        (build / 'Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIdentifier': 'org.example.demo', 'CFBundleExecutable': 'Demo',
+        }))
+        (build / 'Demo').write_bytes(executable)
+        work = self.d / 'core-io' / f'archive-{verb}-{executable.decode()}'
+        work.mkdir(mode=0o700, parents=True)
+        with tarfile.open(work / 'source.tar', 'w') as archive:
+            for entry in build.iterdir():
+                archive.add(entry, arcname=entry.name)
+        (work / 'source.tar').chmod(0o600)
+        args = argparse.Namespace(cmd=verb, app='/caller/Demo.app')
+        with (
+            mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}),
+            mock.patch.object(fl, 'GATED', False),
+            mock.patch.object(fl, 'IN_RUN', False),
+            mock.patch.object(fl, 'MULTI', caller is not None),
+            mock.patch.object(fl, 'CALLER', caller),
+            mock.patch.object(fl, 'OUTS', None),
+            mock.patch.object(fl, 'UIO', mock.Mock(live=False)),
+            mock.patch.object(fl, 'CFG', SimpleNamespace(state=self.d)),
+            mock.patch.object(fl.USERS, 'is_admin', return_value=False),
+            mock.patch.object(fl.USERS, 'user_uid', return_value=os.getuid()),
+            mock.patch.object(Path, 'read_text', _service_user_text),
+        ):
+            fl._member_io(args)
+        return args
+
+    def test_core_launch_upload_never_replaces_an_added_app(self) -> None:
+        # REVIEW-1562-1563-r2 N1: on a single-user box (or as root) the archive's stem names the shared registry entry
+        added = self.d / 'apps' / 'Demo.app'
+        added.mkdir(parents=True)
+        (added / 'Demo').write_bytes(b'added on purpose')
+        with self.assertRaises(fl.Fail) as refused:
+            self._core_archive_launch('up', b'v1')
+        self.assertEqual(refused.exception.kind, 'usage')
+        self.assertIn('could not install the selected app: an app named Demo is already registered', refused.exception.message)
+        self.assertIn('frostline add --replace', refused.exception.extra['next'])
+        self.assertEqual((added / 'Demo').read_bytes(), b'added on purpose')
+
+    def test_core_launch_upload_replaces_its_own_earlier_upload(self) -> None:
+        installed = self.d / 'apps' / 'Demo.app'
+        first = self._core_archive_launch('up', b'v1')
+        self.assertEqual(first.app, str(installed))
+        self.assertEqual((installed / 'Demo').read_bytes(), b'v1')
+        self._core_archive_launch('relaunch', b'v2')
+        self.assertEqual((installed / 'Demo').read_bytes(), b'v2')
+
+    def test_core_launch_install_failure_says_why(self) -> None:
+        with self.assertRaises(fl.Fail) as refused:
+            self._core_archive_launch('up', b'v1', caller='demo.dotted')
+        self.assertEqual(refused.exception.kind, 'permission')
+        self.assertEqual(refused.exception.message,
+                         'could not install the selected app: app registry namespace account names cannot contain dots')
+
+    def test_core_launch_refuses_a_parent_reference_before_extracting(self) -> None:
+        # REVIEW-1562-1563-r2 N3: the caller's name never walks out of the private directory, even though only its last part is used
+        for app in ('/caller/../Demo.app', '/caller/x/../../Demo.app'):
+            with self.subTest(app=app):
+                work = self.d / 'core-io' / 'archive-dots'
+                work.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with (
+                    mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}),
+                    mock.patch.object(fl, 'GATED', False),
+                    mock.patch.object(fl, 'IN_RUN', False),
+                    mock.patch.object(fl, 'OUTS', None),
+                    mock.patch.object(fl.USERS, 'user_uid', return_value=os.getuid()),
+                    mock.patch.object(Path, 'read_text', return_value='fixture-service'),
+                    mock.patch.object(fl.USERS, 'extract_app_archive') as extract,
+                    mock.patch.object(fl, 'emit') as emit,
+                    self.assertRaises(SystemExit),
+                ):
+                    fl._member_io(argparse.Namespace(cmd='relaunch', app=app))
+                extract.assert_not_called()
+                self.assertIn('invalid app input archive', emit.call_args.args[0]['message'])
+                self.assertFalse((work / 'Demo.app').exists())
 
     def test_core_launch_archive_cannot_install_in_code_mode(self) -> None:
         work = self.d / 'core-io' / 'archive-launch'

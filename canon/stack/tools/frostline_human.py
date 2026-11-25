@@ -687,6 +687,16 @@ def source_sig(src):
         return None
 
 
+def added_via(cfg: object, name: str) -> str | None:
+    """how the app registered as NAME arrived ('upload' for an archive a launch installed), or None (a `frostline add`, an older
+    record, or none)"""
+    try:
+        rec = json.loads((apps_dir(cfg) / (name + '.source.json')).read_text())
+    except (OSError, ValueError):
+        return None
+    return rec.get('via') if isinstance(rec, dict) else None
+
+
 def added_unchanged(cfg, name, sig):
     """lab 4 L4-0136: the info of the app added as NAME when it was added from a build with this SIG and its copy is untouched
     since (the tree recorded at the add); else None. `add` then keeps it: no copy, no new inodes, so the app's first-touch order
@@ -745,7 +755,7 @@ def exchange_app_staging(staged: Path, installed: Path) -> None:
         raise OSError(code, os.strerror(code), str(installed))
 
 
-def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=None, check=None, added_by=None, *, resources_only: bool = False, private_work: Path | None = None):
+def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=None, check=None, added_by=None, *, resources_only: bool = False, private_work: Path | None = None, via: str | None = None):
     """Copy a simulator build into STATE/apps (readable by the service user), checked. Returns the app info.
     lab 4 L4-0224: name_fn maps the name to the one it is filed under (owner/name), check(dest) raises AddError when the caller
     may not replace an existing app there, added_by is recorded beside a shared app (its owner)."""
@@ -805,7 +815,10 @@ def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=Non
             src_rec = dest.with_name(dest.stem + '.source.json')   # lab 4 L4-0136: what `add` copied, so an unchanged build is kept
             if sig:
                 tmp = src_rec.with_name(src_rec.name + '.%d' % os.getpid())
-                tmp.write_text(json.dumps({'sig': sig, 'copy': _digest(_tree_rows(dest)), 'at': round(time.time())}, sort_keys=True) + '\n')
+                rec = {'sig': sig, 'copy': _digest(_tree_rows(dest)), 'at': round(time.time())}
+                if via:   # how the copy arrived: 'upload' = an app archive a launch (up/relaunch) installed
+                    rec['via'] = via
+                tmp.write_text(json.dumps(rec, sort_keys=True) + '\n')
                 os.replace(tmp, src_rec)
             else:
                 src_rec.unlink(missing_ok=True)

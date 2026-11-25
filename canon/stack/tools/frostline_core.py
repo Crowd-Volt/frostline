@@ -17636,9 +17636,11 @@ def _member_io(a):
             else:
                 try:
                     installed = cmd_add(argparse.Namespace(
-                        source=str(tree), name=None, no_warm=True, _core_app_work=work,
+                        source=str(tree), name=None, no_warm=True, _core_app_work=work, _core_launch_upload=True,
                     ))
-                except (Fail, OSError, ValueError, RuntimeError):
+                except Fail as e:   # REVIEW-1562-1563-r2 N2: say why (the caller's path is shown through OUTS.map)
+                    raise Fail(e.kind, 'could not install the selected app: %s' % e.message, **e.extra) from e
+                except (OSError, ValueError, RuntimeError):
                     _refuse(a.cmd, ('could not install the selected app', 'frostline add PATH'))
                 a.app = a._member_app_snapshot = str(Path(installed['path']).resolve())
                 if a.cmd == 'up':

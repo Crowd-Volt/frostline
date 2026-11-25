@@ -103,6 +103,19 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
                 ),
             )
     kept = host.H.added_unchanged(host.CFG, keep_name, sig)
+    upload = bool(getattr(a, "_core_launch_upload", False))
+    if (
+        upload
+        and not kept
+        and keep_name
+        and (host.H.apps_dir(host.CFG) / (keep_name + ".app")).exists()
+        and host.H.added_via(host.CFG, keep_name) != "upload"
+    ):  # REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload, never an app someone added
+        raise host.Fail(
+            "usage",
+            f"an app named {keep_name} is already registered with frostline add; launching this build would replace it",
+            next=f"frostline add --replace {a.source}   (replace it on purpose), or rename the .app bundle",
+        )
     if kept:  # before any stdin is read: a streamed add of an unchanged build ends here (the client stops on the closed pipe)
         kept_result: Result = dict(kept, ok=True, unchanged=True)
         if host.INSTALLED and os.environ.get("FROSTLINE_LS_PREP", "on") != "off":
@@ -179,6 +192,7 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
                 added_by=owner if shared else None,
                 resources_only=getattr(a, "resources_only", False),
                 private_work=getattr(a, "_core_app_work", None),
+                via="upload" if upload else None,
             )
     except host.H.AddError as e:
         raise host.Fail("usage", e.what, why=e.why, next=e.nxt) from e
