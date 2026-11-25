@@ -337,7 +337,7 @@ def device_address(state_root, device, salt=0):
     return '127.%d.%d.%d' % (100 + h[0] % 100, h[1], 1 + h[2] % 254)
 
 
-def listing(fdir, *, sweep=True, stopped=None, session: str | None = None):
+def listing(fdir, *, sweep=True, stopped=None, report_dead: bool = False, session: str | None = None):
     """the live forwards recorded in a device's forward folder (dead agents' files are removed). `stopped`, when given,
     collects the forwards that ended without being removed (review 10: `status` says the forward ended and why)."""
     out = []
@@ -374,13 +374,12 @@ def listing(fdir, *, sweep=True, stopped=None, session: str | None = None):
         except (OSError, ValueError, KeyError, IndexError, TypeError):
             alive = False
         if not alive:
-            if not sweep:
-                continue
-            try:
-                os.unlink(p)
-            except OSError:
-                pass
-            if stopped is not None and isinstance(d, dict) and d.get('id') and d.get('reach'):
+            if sweep:
+                try:
+                    os.unlink(p)
+                except OSError:
+                    pass
+            if (sweep or report_dead) and stopped is not None and isinstance(d, dict) and d.get('id') and d.get('reach'):
                 stopped.append(dict(id=d['id'], reach=d['reach'], name=d.get('name'), why='the forward agent exited', ended_at=None))
             continue
         out.append({k: d.get(k) for k in ('id', 'address', 'port', 'name', 'name_mapped', 'name_why', 'reach', 'session', 'since', 'connections',

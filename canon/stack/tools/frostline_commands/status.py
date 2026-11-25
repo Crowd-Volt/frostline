@@ -139,17 +139,13 @@ def run(a: StatusArgs, host: Host) -> Result:
 
         ended = []
         out["forwards"] = host._forward_rows(
-            host.SESSION.parent, FWD.listing(host._forward_dir(), stopped=ended)
+            host.SESSION.parent,
+            FWD.listing(
+                host._forward_dir(), sweep=False, stopped=ended, report_dead=True
+            ),
         )
         if ended:  # lab 5 r22 (review 10): a forward that ended without being removed says so, and why
             out["forwards_ended"] = host._forward_rows(host.SESSION.parent, ended)
-        if (
-            s.get("prefix")
-            and FWD.repair_names(s["prefix"], host._forward_dir()) == "repaired"
-        ):  # review 9 N5
-            out["forwards_note"] = (
-                "a forward that held this device's host names was killed; the device's DNS was put back"
-            )
     except Exception:  # noqa: BLE001
         out["forwards"] = []
     if s.get("frames"):

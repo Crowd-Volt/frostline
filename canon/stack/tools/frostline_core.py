@@ -552,6 +552,8 @@ def emit(obj, stream=None):
 
 
 def transcript(obj):
+    if obj.get('cmd') == 'status':
+        return
     if obj.get('cmd') == 'flow' and '--dry-run' in CALL['argv']:
         return
     try:
@@ -5317,12 +5319,13 @@ def supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_stat
 
 
 def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_state=None):
-    from frostline_forward import repair_names
+    from frostline_forward import listing, repair_names
     import frostline_watch as FW
     psave = _PeriodicSave(s, run)
     if psave_state:   # back from a parked Go supervisor that hit a panic: its periodic save state carries over
         _psave_adopt(psave, psave_state)
     prefix, forward_dir = s.get('prefix'), _forward_dir()
+    listing(forward_dir)  # sweep records from previous sessions before parking in Go
     own = None if s.get('app_run') else own_app_run(s)   # canon4.18: every session's own run first
     if not s.get('app_run') and (DEVICE or own):   # lab 4 L4-0097
         if own:
@@ -5529,6 +5532,8 @@ def _supervise_end(s, proc, stop_file, update, *, terminal_state='ended', extra_
             killrun(s, 'KILL', **kw)
     finally:
         left, reaped = reap_leftovers(s, **kw)   # lab 3 v53 L3-0299
+    from frostline_forward import listing
+    listing(_forward_dir())
     if extra_roots and left:
         raise Fail('cleanup-failed', 'launch processes survived cleanup', leftover=left)
     update(state=terminal_state, ended=time.time(), runsh_exit=proc.poll(), leftover=left, reaped=reaped, frame_logs=_frame_logs_finish(),
@@ -15742,13 +15747,15 @@ def _bg_write(rec):
 
 
 def _bg_busy():
-    """True while a background build holds BG_LOCK"""
+    """True while a background build holds BG_LOCK. Only the worker creates it."""
     try:
-        fd = os.open(BG_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
+        fd = os.open(BG_LOCK, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return False
     except OSError:
         return True
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         fcntl.flock(fd, fcntl.LOCK_UN)
         return False
     except OSError:
