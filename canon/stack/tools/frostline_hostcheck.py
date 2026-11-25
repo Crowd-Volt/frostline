@@ -89,7 +89,8 @@ def cpu_check(cpuinfo='/proc/cpuinfo'):
     Linux, or an unreadable file) is a warn, never a fail: the arch check speaks for a wrong architecture."""
     feats, model = cpu_features(cpuinfo)
     if not feats:
-        return {'status': 'warn', 'saw': 'no CPU feature list in %s' % cpuinfo, 'fix': None, 'missing_required': [],
+        return {'status': 'warn', 'saw': 'no CPU feature list in %s' % cpuinfo,
+                'fix': 'no action needed: this probe could not verify which CPU features are available', 'missing_required': [],
                 'missing_expected': [], 'model': model}
     req = [n for n, _ in CPU_REQUIRED if n not in feats]
     exp = [n for n in CPU_EXPECTED if n not in feats]
@@ -131,7 +132,8 @@ def procmap_query_check(release=None, maps='/proc/self/maps', ioctl=fcntl.ioctl)
     try:
         fd = os.open(maps, os.O_RDONLY | os.O_CLOEXEC)
     except OSError as e:
-        return {'status': 'warn', 'saw': 'cannot open %s (%s)' % (maps, e.strerror), 'fix': None}
+        return {'status': 'warn', 'saw': 'cannot open %s (%s)' % (maps, e.strerror),
+                'fix': f'check that {maps} is readable, then rerun frostline doctor --host'}
     try:
         query = bytearray(struct.pack('<QQQ', 104, PROCMAP_QUERY_COVERING_OR_NEXT_VMA, 0) + bytes(80))
         ioctl(fd, PROCMAP_QUERY, query, True)
@@ -140,7 +142,8 @@ def procmap_query_check(release=None, maps='/proc/self/maps', ioctl=fcntl.ioctl)
         if e.errno in (errno.ENOTTY, errno.EINVAL, errno.EOPNOTSUPP):
             return {'status': 'fail', 'saw': '%s has no PROCMAP_QUERY ioctl (%s): no app can start' % (release, errno.errorcode.get(e.errno, e.errno)),
                     'fix': kernel_fix(release)}
-        return {'status': 'warn', 'saw': 'PROCMAP_QUERY probe failed: %s' % e.strerror, 'fix': None}
+        return {'status': 'warn', 'saw': 'PROCMAP_QUERY probe failed: %s' % e.strerror,
+                'fix': 'ask the box admin to check PROCMAP_QUERY access, then rerun frostline doctor --host'}
     finally:
         os.close(fd)
 

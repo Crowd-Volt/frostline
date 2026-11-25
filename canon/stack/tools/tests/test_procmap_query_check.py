@@ -45,8 +45,11 @@ class ProcmapQueryCheck(unittest.TestCase):
         self.assertEqual(seen['head'][:8], (104).to_bytes(8, 'little'))
 
     def test_other_errors_warn_and_never_refuse(self):
-        self.assertEqual(HC.procmap_query_check('7.0.0', ioctl=refusing(errno.EPERM))['status'], 'warn')
-        self.assertEqual(HC.procmap_query_check('7.0.0', maps='/nonexistent/maps')['status'], 'warn')
+        for args in ({'ioctl': refusing(errno.EPERM)}, {'maps': '/nonexistent/maps'}):
+            with self.subTest(args=args):
+                row = HC.procmap_query_check('7.0.0', **args)
+                self.assertEqual(row['status'], 'warn')
+                self.assertIn('frostline doctor --host', row['fix'])
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux procfs')
     def test_this_kernel(self):

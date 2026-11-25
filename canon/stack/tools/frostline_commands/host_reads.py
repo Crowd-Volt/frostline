@@ -407,12 +407,15 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
         sc = host._doctor_shared_cache()
         if sc:
             r["shared_cache"] = sc
+            hint = sc.get("next")
+            if not isinstance(hint, str) or not hint.strip():
+                hint = "ask the box admin to inspect the shared-cache build with frostline status"
             r["checks"].append(
                 {
                     "name": "shared cache",
                     "status": sc["check_status"],
                     "saw": sc["note"],
-                    "fix": sc["next"],
+                    "fix": hint,
                 }
             )
             if sc["check_status"] == "fail":

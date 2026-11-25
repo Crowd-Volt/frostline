@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from frostline_commands.specs import STATUS as STATUS_SPEC  # noqa: E402
@@ -305,6 +306,60 @@ class CacheFailure(unittest.TestCase):
         with (mock.patch.object(F, '_bg_building', return_value=False),
               mock.patch.object(F, '_bg_busy', return_value=False)):
             self.assertFalse(self.doctor()['ok'])
+
+    def test_doctor_ignores_a_failed_receipt_when_the_cache_is_admitted(self) -> None:
+        self.write_failure()
+        with mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64):
+            row = F._shared_cache_state()
+            self.assertEqual(row['background'], 'failed')
+            self.assertNotIn('next', row)
+            doctor = self.doctor()
+        self.assertTrue(doctor['ok'])
+        self.assertNotIn('shared_cache', doctor)
+        self.assertNotIn('shared cache', {row['name'] for row in doctor['checks']})
+
+    def test_every_host_doctor_check_matches_the_row_schema(self) -> None:
+        stack = self.root / 'stack'
+        (stack / 'tools').mkdir(parents=True)
+        (stack / 'tools/kit_verify.py').touch()
+        runtime = self.root / 'runtime'
+        runtime.mkdir()
+        (runtime / 'receipt.json').write_text('{}')
+        (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(runtime)}}))
+        cfg = SimpleNamespace(home=self.root, stack=stack, state=self.root, cache=self.root, installed=True)
+
+        def broken_extension(*, issues: list[str]) -> tuple:
+            issues.append('invalid fixture manifest')
+            return ()
+
+        with (mock.patch.object(F, 'CFG', cfg), mock.patch.object(F, 'HUMAN', False),
+              mock.patch('frostline_hostcheck.platform.machine', return_value='aarch64'),
+              mock.patch('frostline_hostcheck.platform.release', return_value='7.0.0-1020-azure'),
+              mock.patch('frostline_hostcheck.cpu_features', return_value=(set(), 'fixture CPU')),
+              mock.patch('frostline_hostcheck.subprocess.run', return_value=SimpleNamespace(
+                  returncode=0, stdout='kit verify: OK (1/1)\nkillrun.py', stderr='')),
+              mock.patch('frostline_ext.shipped_extensions', side_effect=broken_extension),
+              mock.patch.object(F, '_doctor_shared_cache') as cache,
+              mock.patch.object(F, 'native_raw_orphans', return_value={'count': 1, 'gb': 3.0})):
+            for status, hint in (('warn', {}), ('fail', {'next': '   '})):
+                cache.return_value = {'check_status': status, 'note': 'shared cache receipt has no repair hint', **hint}
+                rows = F.cmd_doctor(argparse.Namespace(run=None, host=True))['checks']
+                by_name = {row['name']: row for row in rows}
+                self.assertTrue({'arch', 'kernel PROCMAP_QUERY', 'runtime', 'kit', 'host tools',
+                                 'extension manifests', 'shared cache', 'native recording scratch',
+                                 'code mode sandbox'} <= by_name.keys())
+                for row in rows:
+                    with self.subTest(name=row['name'], cache_status=status):
+                        self.assertEqual(row.keys(), {'name', 'status', 'saw', 'fix'})
+                        self.assertIn(row['status'], {'ok', 'warn', 'fail'})
+                        for field in ('name', 'saw'):
+                            self.assertIsInstance(row[field], str)
+                            self.assertTrue(row[field].strip())
+                        if row['status'] != 'ok' or row['fix'] is not None:
+                            self.assertIsInstance(row['fix'], str)
+                            self.assertTrue(row['fix'].strip())
+                self.assertEqual(by_name['shared cache']['status'], status)
+                self.assertIn('frostline status', by_name['shared cache']['fix'] or '')
 
     def wait(self, seconds):
         a = F.parser().parse_args(['wait', '--for', 'cache-ready', '--timeout', str(seconds)])
