@@ -1,11 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -48,7 +48,7 @@ func checkCoreIONamespaces(proc, target string, uid int) error {
 	if !ok {
 		return errUnmaskedCoreIO
 	}
-	core := coreIOMountView{mounts: hostMounts, root: hostRoot, state: stateMount, mountNS: hostNS, userNS: userNS, initialMaps: fullIdentityMaps(host)}
+	core := coreIOMountView{mounts: hostMounts, root: hostRoot, state: stateMount, mountNS: hostNS, userNS: userNS, initialMaps: fullIdentityMaps(host), coverage: mountCoverage(hostMounts, target)}
 	uidText := strconv.Itoa(uid)
 	for _, pid := range pids {
 		if _, parseErr := strconv.ParseUint(pid.Name(), 10, 32); parseErr != nil {
@@ -81,6 +81,7 @@ type coreIOMountView struct {
 	userNS      string
 	state       mountLocation
 	mounts      []byte
+	coverage    []string
 	initialMaps bool
 }
 
@@ -156,15 +157,6 @@ func inspectCoreIOProcess(dir, target, uid string, core *coreIOMountView) error 
 	if err != nil {
 		return fmt.Errorf("%w: read process mount table: %w", errUnmaskedCoreIO, err)
 	}
-	// A nondumpable same-UID host child denies ns/mnt. Its mount table
-	// remains readable. Require an exact host table in that case.
-	if nsErr != nil && bytes.Equal(core.mounts, mounts) {
-		return nil
-	}
-	userNS, userErr := os.Readlink(filepath.Join(dir, "ns", "user"))
-	if errors.Is(userErr, unix.ESRCH) {
-		return nil
-	}
 	state := filepath.Dir(target)
 	// Overlay layers can expose the host tree without sharing its mount
 	// device number. FUSE, NFS, 9p and virtiofs remain root-only residuals:
@@ -172,13 +164,15 @@ func inspectCoreIOProcess(dir, target, uid string, core *coreIOMountView) error 
 	if overlayUsesState(mounts, state) {
 		return errUnmaskedCoreIO
 	}
+	userNS, userErr := os.Readlink(filepath.Join(dir, "ns", "user"))
+	if errors.Is(userErr, unix.ESRCH) {
+		return nil
+	}
 	sameUserNS := userErr == nil && userNS == core.userNS
 	if hasCoreIOMask(mounts, target) {
 		// Runtime resources are bind-mounted elsewhere under state. A
 		// sibling bind cannot expose the masked core I/O subtree.
-		// The caller already proved the enclosing state mount exists.
-		private, _ := stateMountAt(core.mounts, target)
-		if !maskReachesRoot(mounts, target) || stateHasMountAlias(mounts, target, private) {
+		if !maskReachesRoot(mounts, target) || core.hasPrivateMountAlias(mounts, target) {
 			return errUnmaskedCoreIO
 		}
 		// A nondumpable resident conceals its namespace symlinks. Without
@@ -189,6 +183,15 @@ func inspectCoreIOProcess(dir, target, uid string, core *coreIOMountView) error 
 		}
 		return errUnmaskedCoreIO
 	}
+	// Nondumpable host supervisors deny ns/mnt. Kernel mount IDs distinguish
+	// cloned mounts even when their filesystem and mount point match. Compare
+	// the root and every mount covering the target, including stacked mounts.
+	// Unrelated device mounts may appear after the host snapshot.
+	if errors.Is(nsErr, unix.EACCES) && len(core.coverage) != 0 &&
+		slices.Equal(core.coverage, mountCoverage(mounts, target)) &&
+		!core.hasPrivateMountAlias(mounts, target) {
+		return nil
+	}
 	if !sameUserNS || stateHasMountAlias(mounts, state, core.state) {
 		return errUnmaskedCoreIO
 	}
@@ -197,6 +200,12 @@ func inspectCoreIOProcess(dir, target, uid string, core *coreIOMountView) error 
 		return errUnmaskedCoreIO
 	}
 	return nil
+}
+
+func (core *coreIOMountView) hasPrivateMountAlias(mounts []byte, target string) bool {
+	// The caller already proved the enclosing state mount exists.
+	private, _ := stateMountAt(core.mounts, target)
+	return stateHasMountAlias(mounts, target, private)
 }
 
 func fullIdentityMaps(dir string) bool {
@@ -270,6 +279,28 @@ func relativeMountPath(base, path string) (string, bool) {
 		return "", true
 	}
 	return strings.CutPrefix(path, strings.TrimSuffix(base, "/")+"/")
+}
+
+// mountCoverage keeps all rows covering target, including each mount ID and
+// parent ID. Without the root row the view cannot identify the host namespace.
+func mountCoverage(mounts []byte, target string) []string {
+	var coverage []string
+	root := false
+	for line := range strings.SplitSeq(string(mounts), "\n") {
+		mount, ok := mountLocationFromLine(line)
+		if !ok {
+			continue
+		}
+		if _, covers := relativeMountPath(mount.point, target); covers {
+			coverage = append(coverage, line)
+			root = root || mount.point == "/"
+		}
+	}
+	if !root {
+		return nil
+	}
+	slices.Sort(coverage)
+	return coverage
 }
 
 // stateMountAt records the filesystem-relative location of the configured

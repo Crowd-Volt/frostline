@@ -30,7 +30,7 @@ func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
 		allow  bool
 	}{
 		{"host", "mnt:[1]", host, "1000", true},
-		{"nondumpable host", "", host, "1000", true},
+		{"missing namespace link", "", host, "1000", false},
 		{"other uid", "mnt:[2]", host, "1001", true},
 		{"saved uid", "mnt:[2]", host, "1001 1001 1000 1001", false},
 		{"fs uid", "mnt:[2]", host, "1001 1001 1001 1000", false},
@@ -401,6 +401,54 @@ func TestOverlayLayerPaths(t *testing.T) {
 			}
 			if got := overlayUsesState([]byte(line+"\n"), state); got != tc.refuse {
 				t.Fatalf("refuse=%t, got %t", tc.refuse, got)
+			}
+		})
+	}
+}
+
+func TestNondumpableHostMountCoverageDuringScan(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read mode-000 fixture directories")
+	}
+	const target = "/state/core-io"
+	const root = "24 1 8:1 / / rw - ext4 /dev/root rw\n"
+	const state = "25 24 8:2 / /state rw - ext4 /dev/state rw\n"
+	const unrelated = "26 25 0:20 / /state/device/p rw - tmpfs device rw\n"
+	for _, tc := range []struct {
+		name, mounts string
+		allow        bool
+	}{
+		{"unrelated device mount after snapshot", root + state + unrelated, true},
+		{"mount table reorder", unrelated + state + root, true},
+		{"different kernel mount ID", strings.Replace(root, "24 1", "40 1", 1) + state, false},
+		{"different root view", strings.Replace(root, " / / ", " /other / ", 1) + state, false},
+		{"shadowed root", root + state + "40 24 8:1 / / rw - ext4 /dev/root rw\n", false},
+		{"shadowed ancestor", root + state + "40 25 8:2 / /state rw - ext4 /dev/state rw\n", false},
+		{"shadowed private directory", root + state + "40 25 8:2 /core-io /state/core-io rw - ext4 /dev/state rw\n", false},
+		{"overlay uses state", root + state + "40 24 0:20 / /overlay rw - overlay overlay rw,lowerdir=/state\n", false},
+		{"private alias", root + state + "40 24 8:2 /core-io /elsewhere rw - ext4 /dev/state rw\n", false},
+		{"no root evidence", state, false},
+		{"both lack root evidence", state, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			proc := hostProcFixture(t)
+			hostMounts := root + state
+			if tc.name == "both lack root evidence" {
+				hostMounts = state
+			}
+			must(t, os.WriteFile(filepath.Join(proc, "self", "mountinfo"), []byte(hostMounts), 0o600))
+			peer := filepath.Join(proc, "123", "task", "123")
+			ns := filepath.Join(peer, "ns")
+			must(t, os.MkdirAll(ns, 0o700))
+			must(t, os.Symlink("mnt:[1]", filepath.Join(ns, "mnt")))
+			must(t, os.Symlink("user:[1]", filepath.Join(ns, "user")))
+			must(t, os.Chmod(ns, 0))
+			t.Cleanup(func() { must(t, os.Chmod(ns, 0o700)) }) //nolint:gosec // restore traversal on the test directory
+			must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid: 999 999 999 999\n"), 0o600))
+			must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte(tc.mounts), 0o600))
+			err := checkCoreIONamespaces(proc, target, 999)
+			if tc.allow && err != nil || !tc.allow && !errors.Is(err, errUnmaskedCoreIO) {
+				t.Fatalf("allow=%t: %v", tc.allow, err)
 			}
 		})
 	}
