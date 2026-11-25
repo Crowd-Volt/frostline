@@ -1133,6 +1133,46 @@ bash() {
                 if "message" in receipt:
                     self.assertIn(receipt["message"], result.stderr)
 
+    def test_team_warm_override_rejects_invalid_or_unprotected_files(self) -> None:
+        start = INSTALL.index("team_warm_override() {")
+        end = INSTALL.index("run_detached_team_update() {", start)
+        command = (
+            "set -u\nROOT_UID=$2\nstate_parents_ok() { :; }\n"
+            + INSTALL[start:end]
+            + 'team_warm_override "$1"\n'
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "update-warm-seconds"
+            path.write_text("3600\n")
+            path.chmod(0o644)
+            for mode, value, owner in (
+                (0o664, "3600", ME),
+                (0o644, "7201", ME),
+                (0o644, "3600", ME + 1),
+                (0o644, "bogus", ME),
+            ):
+                with self.subTest(mode=mode, value=value, owner=owner):
+                    path.write_text(value + "\n")
+                    path.chmod(mode)
+                    result = subprocess.run(
+                        ["bash", "-c", command, "test", path, str(owner)],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    self.assertEqual(result.returncode, 2, result.stderr)
+                    self.assertIn(str(path), result.stderr)
+            link = path.with_name("linked")
+            link.symlink_to(path)
+            path.write_text("3600\n")
+            result = subprocess.run(
+                ["bash", "-c", command, "test", link, str(ME)],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            self.assertEqual(result.returncode, 2, result.stderr)
+
     def test_team_installer_runs_staged_kit_in_a_detached_service(self) -> None:
         start = INSTALL.index("detach_team_update() {")
         end = INSTALL.index("# ---- preflight result", start)
@@ -1141,8 +1181,11 @@ bash() {
             mode
             + """
 set -uo pipefail
-ROOT=$1 STATUS=$2 KITS=$ROOT/kits KIT_ID=candidate IMAGE=''
-INSTALL_ARGS=(--yes --keep-prev --kit "$ROOT/incoming.tar" --warm-timeout 1800)
+ROOT=$1 STATUS=$2 TEAM_WARM_TIMEOUT=$3 EXPECTED=$4 ROOT_UID=$5
+KITS=$ROOT/kits KIT_ID=candidate IMAGE=''
+INSTALL_ARGS=(--yes --keep-prev --kit "$ROOT/incoming.tar")
+[ -z "$TEAM_WARM_TIMEOUT" ] || INSTALL_ARGS+=(--warm-timeout "$TEAM_WARM_TIMEOUT")
+state_parents_ok() { :; }
 exec {install_lock}>>"$ROOT/install.lock"
 flock -n "$install_lock" || exit 90
 mktemp() { command mktemp -d "$ROOT/systemd.XXXXXXXX"; }
@@ -1163,7 +1206,11 @@ systemd-run() {
     if flock -n "$ROOT/install.lock" true; then return 93; fi
     FROSTLINE_TEAM_UPDATE=1 bash -uc "$LOCK_ENTRY" test "$ROOT/install.lock" || return 96
     test "$2" = "$KITS/$KIT_ID/install/install.sh" || return 94
-    test "${*: -2}" = "--kit $KITS/$KIT_ID" || return 95
+    if [ -z "$EXPECTED" ]; then
+        test "${*: -2}" = "--kit $KITS/$KIT_ID" && [[ " $* " != *" --warm-timeout "* ]] || return 95
+    else
+        [[ " $* " = *" --warm-timeout $EXPECTED "* ]] || return 95
+    fi
     echo 'worker progress'
     if [ "$STATUS" != missing ]; then
         exec {status_fd}<"$job/status"
@@ -1182,13 +1229,23 @@ raise SystemExit(subprocess.call(command))
     [ "$STATUS" != 4 ] || return 1
 }
 """
-            + INSTALL[start:end]
+            + INSTALL[start:end].replace(
+                "/etc/frostline/update-warm-seconds", "$ROOT/update-warm-seconds"
+            )
             + "\nrun_detached_team_update\n"
         )
-        for status, expected in (("0", 0), ("4", 4), ("missing", 1)):
+        for status, expected, flag, file_value, warm in (
+            ("0", 0, "", None, ""),
+            ("4", 4, "", "3600", "3600"),
+            ("missing", 1, "1800", "bogus", "1800"),
+        ):
             with self.subTest(status=status), tempfile.TemporaryDirectory() as folder:
+                if file_value is not None:
+                    override = Path(folder) / "update-warm-seconds"
+                    override.write_text(file_value + "\n")
+                    override.chmod(0o644)
                 result = subprocess.run(
-                    ["bash", "-c", script, "test", folder, status],
+                    ["bash", "-c", script, "test", folder, status, flag, warm, str(ME)],
                     env={
                         **os.environ,
                         "LOCK_ENTRY": "MODE=install\n" + install_lock_entry(),

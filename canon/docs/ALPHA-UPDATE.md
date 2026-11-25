@@ -27,8 +27,11 @@ if your sudo does.
    an installer that supports cache warm-up and refuse `--no-warm` before making changes.
    The team update runs as a systemd service and keeps going after the admin disconnects. If the service itself is
    interrupted, the next installer or update restores the previous kit before making further changes. The warm-up
-   prints progress and waits up to 2,400 seconds by default. A box admin can pass
-   `--warm-timeout SECONDS` with an integer from 1 to 7200.
+   prints progress every 15 seconds and waits up to 2,700 seconds (45 minutes) by default. A box admin
+   can set a host-wide override by putting one integer from 1 to 7200 in
+   `/etc/frostline/update-warm-seconds`. Use a root-owned regular file that only root can write.
+   This applies to the installer, `frostline update`, and the team rollout. An explicit
+   `--warm-timeout SECONDS` takes precedence for that update.
 4. Prints the old and new kit (release, e.g. `canon 4.37.9.1`, and kit hash) and the time taken.
 
 `--rollback` swaps the active and previous kit, then re-runs setup. On a team box it completes without waiting for a

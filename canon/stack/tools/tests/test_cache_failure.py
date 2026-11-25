@@ -264,7 +264,9 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(doctor['checks'][0]['status'], 'fail')
         self.assertIn('env -u SUDO_USER', doctor['checks'][0]['fix'])
         default = F.parser(command='_warm-wait').parse_args(['_warm-wait']).timeout
-        self.assertEqual(default, 2400)
+        self.assertEqual(default, 2700)
+        guide = Path(__file__).resolve().parents[2] / 'kit/docs/ALPHA-UPDATE.md'
+        self.assertIn(f'waits up to {int(default):,} seconds (45 minutes) by default', guide.read_text())
         self.assertIn(f'_warm-wait --timeout {default:g} --json', doctor['checks'][0]['fix'])
 
     def test_doctor_warns_before_first_build(self) -> None:

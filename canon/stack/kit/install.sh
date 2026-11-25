@@ -1028,9 +1028,30 @@ detach_team_update() {
   exit "$1"
 }
 
+team_warm_override() {
+  local file=$1 owner mode size seconds
+  if [ ! -e "$file" ] && [ ! -L "$file" ]; then return 0; fi
+  if [ -L "$file" ] || [ ! -f "$file" ] || ! state_parents_ok "$file" >/dev/null ||
+    ! read -r owner mode size < <(stat -c '%u %a %s' -- "$file") ||
+    [ "$owner" != "$ROOT_UID" ] || [ $((8#$mode & 8#022)) -ne 0 ]; then
+    printf 'install.sh: %s must be a root-owned regular file, not writable by group or others.\n' "$file" >&2
+    return 2
+  fi
+  seconds=$(head -c 5 -- "$file") || return 2
+  if [ "$size" -gt 5 ] || ! [[ "$seconds" =~ ^[1-9][0-9]{0,3}$ ]] || [ "$seconds" -gt 7200 ]; then
+    printf 'install.sh: %s must contain an integer from 1 to 7200 seconds.\n' "$file" >&2
+    return 2
+  fi
+  printf '%s\n' "$seconds"
+}
+
 run_detached_team_update() {
   local candidate="$KITS/$KIT_ID" job launcher follower status unit_status progress_fd status_fd
   local -a args=("${INSTALL_ARGS[@]}" --yes --kit "$candidate")
+  if [ -z "$TEAM_WARM_TIMEOUT" ]; then
+    TEAM_WARM_TIMEOUT=$(team_warm_override /etc/frostline/update-warm-seconds) || return $?
+    [ -z "$TEAM_WARM_TIMEOUT" ] || args+=(--warm-timeout "$TEAM_WARM_TIMEOUT")
+  fi
   local -a pass_env=(--setenv=FROSTLINE_TEAM_UPDATE=1)
   local key
   for key in SUDO_USER FROSTLINE_SETUP_CACHE FROSTLINE_NO_METAL_LIBS FROSTLINE_NO_SHADER_COMPILER FROSTLINE_NO_FFMPEG FROSTLINE_NO_BUILD_ESSENTIAL; do

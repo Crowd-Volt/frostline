@@ -187,7 +187,7 @@
         "nargs": null,
         "default": null,
         "required": false,
-        "help": "team update cache wait (1 to 7200 seconds, default 2400)",
+        "help": "team update cache wait (1 to 7200 seconds, default 2700)",
         "metavar": "SECONDS",
         "const": null
       },
