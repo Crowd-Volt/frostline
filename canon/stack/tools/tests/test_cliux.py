@@ -98,6 +98,20 @@ class Guessed(unittest.TestCase):
             self.assertEqual(o['cmd'], argv[0])
             self.assertIn('usage: frostline %s' % argv[0], o['usage'])
 
+    def test_look_positional_path_points_to_screenshot(self) -> None:
+        for tail in (['PATH'], ['--image', 'my screen.png'], ['--', '-screen.png']):
+            with self.subTest(tail=tail):
+                code, out, _ = run('look', *tail)
+                reply = last_json(out)
+                self.assertEqual((code, reply['error'], reply['cmd']), (2, 'usage', 'look'))
+                self.assertEqual(reply['next'], 'frostline screenshot PATH')
+                self.assertEqual(reply['message'], 'look no longer saves a file; use `frostline screenshot PATH` '
+                                                   '(or `look --image` for inline JSON)')
+
+        code, out, _ = run('look', '--unknown')
+        self.assertEqual(code, 2)
+        self.assertIn('unrecognized arguments: --unknown', last_json(out)['message'])
+
     def test_exact_is_accepted(self):
         p = F.parser()
         for verb in ('tap-label', 'find', 'wait-for'):

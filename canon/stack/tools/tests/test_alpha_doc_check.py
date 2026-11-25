@@ -17,7 +17,7 @@ spec.loader.exec_module(DC)
 
 class AlphaDocCheck(unittest.TestCase):
     def test_shipped_docs_match_the_cli(self):
-        rows = DC.run()
+        rows = DC.run() + DC.run(DC.AGENT_DOCS, DC.AGENT_NAMES)
         self.assertGreater(len(rows), 50)
         self.assertEqual([r for r in rows if not r['ok']], [])
 
@@ -36,6 +36,20 @@ class AlphaDocCheck(unittest.TestCase):
         bad = {r['command'] for r in rows if not r['ok']}
         self.assertEqual(bad, {'frostline data --erase MyApp', 'frostline audio --stats', 'frostline report --nope'})
         self.assertEqual(len(rows), 7)
+
+    def test_removed_look_path_is_refused_in_fenced_and_inline_examples(self) -> None:
+        docs = Path(scratch_dir(self.addCleanup))
+        (docs / 'SKILL.md').write_text(
+            '```sh\nfrostline look PATH\n```\n'
+            'See `frostline look screen.png`, `frostline look --image`, or `frostline screenshot PATH`.\n'
+        )
+        rows = DC.run(docs, ('SKILL.md',))
+        self.assertEqual([(r['command'], r['ok']) for r in rows], [
+            ('frostline look PATH', False),
+            ('frostline look screen.png', False),
+            ('frostline look --image', True),
+            ('frostline screenshot PATH', True),
+        ])
 
     def test_commands_and_tokens(self):
         c = DC.commands('```\nfrostline up X --json   # c\n```\nsee `frostline down` now\n')

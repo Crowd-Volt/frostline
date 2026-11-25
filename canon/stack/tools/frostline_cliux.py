@@ -264,7 +264,16 @@ def usage_extra(p, argv, message):
             msg, nxt = suggest_verb(p, word)
             return {'message': msg, 'next': nxt}
         if message.startswith('unrecognized arguments:'):
-            unknown = [x for x in message.split(':', 1)[1].split() if x.startswith('-')]
+            unexpected = message.partition(': ')[2]
+            if verb == 'look' and (
+                (unexpected in argv[1:] and not unexpected.startswith('-'))
+                or (unexpected.startswith('-- ') and argv[-2:] == ['--', unexpected[3:]])
+            ):
+                return {
+                    'message': 'look no longer saves a file; use `frostline screenshot PATH` (or `look --image` for inline JSON)',
+                    'next': 'frostline screenshot PATH',
+                }
+            unknown = [x for x in unexpected.split() if x.startswith('-')]
             hints = suggest_flags(p, verb, unknown)
             if hints:
                 return {'did_you_mean': hints, 'next': hints[0]['hint'],
