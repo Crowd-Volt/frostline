@@ -12,6 +12,7 @@ probes=(
     run_at_resolve_beneath_test.sh
     run_sim_host_identity_test.sh
     run_connectx_test.py
+    run_sysctl_proc_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in

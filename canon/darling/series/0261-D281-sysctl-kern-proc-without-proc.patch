@@ -1,0 +1,344 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Wed, 25 Nov 2026 18:17:14 +0000
+Subject: [PATCH] fix(sysctl): answer kern.proc.* without a /proc in the prefix
+ (D281)
+
+A Frostline prefix has no /proc inside its vchroot, and _sysctl_proc() started with sys_open_nocancel("/proc"), so every kern.proc.*
+request failed with ENOENT before it looked at a process. Apple's "is a debugger attached?" check (QA1361: sysctl KERN_PROC_PID of
+getpid(), then assert(junk == 0)) is run by Stripe's 3DS2 SDK when a native challenge sheet appears: the app aborted with status 134
+(DJ friction B18). D87 fixed the later file reads of /proc/<pid>/stat but not this directory open.
+
+KERN_PROC_PID loads its one pid without listing anything. The other selectors list the host's /proc with the Linux syscalls (the
+process shares the host's pid namespace). Only tasks of this prefix's darlingserver are reported, so a guest app does not see the
+box's other processes or their number. kern.proc.all is accepted with its three elements.
+
+The answers follow XNU's sysctl_prochandle: oldp NULL asks for the size only (the incoming length is not read, no more EFAULT) and the
+size carries KERN_PROCSLOP, five entries, for processes that start before the fetch; a buffer that is too small gets the entries that
+fit and ENOMEM, so Apple's size, allocate, fetch, retry-on-ENOMEM loop works. p_starttime is filled from field 22 of /proc/<pid>/stat
+on top of kern.boottime, through the --time-scale mapping, so SDKs that time the app launch (Sentry, Firebase, Datadog) no longer see
+1970. The stat parser skipped no field before priority, so p_priority read tpgid and p_nice read flags; it now skips ten.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../xnu_syscall/bsd/helper/misc/sysctl_kern.c |  66 +++++---
+ .../xnu_syscall/bsd/helper/misc/sysctl_proc.c | 141 ++++++++++++------
+ 2 files changed, 142 insertions(+), 65 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+index ed5104e..bc1b328 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_kern.c
+@@ -116,9 +116,10 @@ sysctl_handler(handle_msgbuf)
+ 
+ sysctl_handler(handle_proc)
+ {
+-	if (nlen < 4)
++	// D281: kern.proc.all is {CTL_KERN, KERN_PROC, KERN_PROC_ALL}, three elements as in XNU; every other selector takes its argument
++	if (nlen < 3 || (nlen < 4 && name[2] != KERN_PROC_ALL))
+ 		return -ENOENT;
+-	return _sysctl_proc(name[2], name[3], (struct kinfo_proc*) old, oldlen);
++	return _sysctl_proc(name[2], nlen >= 4 ? name[3] : 0, (struct kinfo_proc*) old, oldlen);
+ }
+ 
+ sysctl_handler(handle_procargs32)
+@@ -154,29 +155,39 @@ static unsigned long long kern_boot_usec;
+ extern long long __fl_ts_n;
+ struct timespec;
+ extern void __fl_ts_app(int clk, struct timespec* t);
++/* the boot timestamp in microseconds (negative errno on failure); D281 S2 shares it with kern.proc's p_starttime */
++static long kern_boot_time(unsigned long long *out)
++{
++    unsigned long long boot=__atomic_load_n(&kern_boot_usec,__ATOMIC_ACQUIRE);
++    if(!boot) {
++        struct {long sec,nsec;} real,up;
++        long rc=__linux_syscall(__NR_clock_gettime,0,&real,0,0,0,0);
++        if(rc<0)return errno_linux_to_bsd(rc);
++        /* 7 is Linux CLOCK_BOOTTIME, including suspended time. */
++        rc=__linux_syscall(__NR_clock_gettime,7,&up,0,0,0,0);
++        if(rc<0)return errno_linux_to_bsd(rc);
++        if(__fl_ts_n>1){__fl_ts_app(0,(struct timespec*)&real);__fl_ts_app(7,(struct timespec*)&up);}   /* lab 3 L3-0331 */
++        long sec=real.sec-up.sec,nsec=real.nsec-up.nsec;
++        if(nsec<0){sec--;nsec+=1000000000;}
++        if(sec<0)return -EIO;
++        unsigned long long candidate=(unsigned long long)sec*1000000ull+nsec/1000;
++        if(!candidate)return -EIO;
++        unsigned long long expected=0;
++        __atomic_compare_exchange_n(&kern_boot_usec,&expected,candidate,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
++        boot=__atomic_load_n(&kern_boot_usec,__ATOMIC_ACQUIRE);
++    }
++    *out=boot;
++    return 0;
++}
++
+ sysctl_handler(handle_boottime)
+ {
+     struct bsd_timeval *tv=(struct bsd_timeval *)old;
+     if(tv && *oldlen<sizeof(*tv))return -EINVAL;
+     if(tv) {
+-        unsigned long long boot=__atomic_load_n(&kern_boot_usec,__ATOMIC_ACQUIRE);
+-        if(!boot) {
+-            struct {long sec,nsec;} real,up;
+-            long rc=__linux_syscall(__NR_clock_gettime,0,&real,0,0,0,0);
+-            if(rc<0)return errno_linux_to_bsd(rc);
+-            /* 7 is Linux CLOCK_BOOTTIME, including suspended time. */
+-            rc=__linux_syscall(__NR_clock_gettime,7,&up,0,0,0,0);
+-            if(rc<0)return errno_linux_to_bsd(rc);
+-            if(__fl_ts_n>1){__fl_ts_app(0,(struct timespec*)&real);__fl_ts_app(7,(struct timespec*)&up);}   /* lab 3 L3-0331 */
+-            long sec=real.sec-up.sec,nsec=real.nsec-up.nsec;
+-            if(nsec<0){sec--;nsec+=1000000000;}
+-            if(sec<0)return -EIO;
+-            unsigned long long candidate=(unsigned long long)sec*1000000ull+nsec/1000;
+-            if(!candidate)return -EIO;
+-            unsigned long long expected=0;
+-            __atomic_compare_exchange_n(&kern_boot_usec,&expected,candidate,0,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+-            boot=__atomic_load_n(&kern_boot_usec,__ATOMIC_ACQUIRE);
+-        }
++        unsigned long long boot;
++        long rc=kern_boot_time(&boot);
++        if(rc<0)return rc;
+         tv->tv_sec=boot/1000000ull;
+         tv->tv_usec=boot%1000000ull;
+     }
+@@ -184,6 +195,21 @@ sysctl_handler(handle_boottime)
+     return 0;
+ }
+ 
++/* D281 S2: when a process started, for kern.proc's p_starttime. ticks is field 22 of /proc/<pid>/stat (CLK_TCK = 100 since boot).
++ * kern.boottime plus the time since boot at the start, the second through the same --time-scale mapping as the boot readings, so
++ * that now - start is what the app's own clocks measure (Sentry, Firebase and Datadog time the launch with it). */
++__attribute__((visibility("hidden"))) int __fl_kern_proc_start(unsigned long long ticks, long long *sec, int *usec)
++{
++    unsigned long long boot;
++    if(kern_boot_time(&boot)<0)return -1;
++    struct {long sec,nsec;} since={(long)(ticks/100),(long)(ticks%100)*10000000L};
++    if(__fl_ts_n>1)__fl_ts_app(7,(struct timespec*)&since);
++    unsigned long long start=boot+(unsigned long long)since.sec*1000000ull+(unsigned long long)since.nsec/1000;
++    *sec=(long long)(start/1000000ull);
++    *usec=(int)(start%1000000ull);
++    return 0;
++}
++
+ sysctl_handler(handle_ostype)
+ {
+ 	const char* s = EMULATED_SYSNAME;
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
+index acd5f71..bf40241 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
+@@ -35,91 +35,123 @@ static void free_chain(struct kinfo_proc_chain* chain);
+ 
+ extern void free(void* ptr);
+ extern void* malloc(__SIZE_TYPE__ len);
++extern int __fl_kern_proc_start(unsigned long long ticks, long long* sec, int* usec);   /* sysctl_kern.c, D281 S2 */
++#define KERN_PROCSLOP_ENTRIES 5
+ extern __SIZE_TYPE__ strlen(const char* ptr);
+ extern char* strcpy(char* dst, const char* src);
+ extern void* memset(void*, int, __SIZE_TYPE__);
+ extern void* memcpy(void* dest, const void*, __SIZE_TYPE__);
+ extern char *strncpy(char *dest, const char *src, __SIZE_TYPE__ n);
+ 
++// DJ friction B18 (D281): a Frostline prefix has no /proc inside its vchroot, so the sys_open_nocancel("/proc") this function used
++// to start with failed with ENOENT for every kern.proc.* request before it looked at a process. Apple's "is a debugger attached?"
++// check (QA1361: sysctl KERN_PROC_PID of getpid(), then assert(junk == 0); Stripe's 3DS2 SDK runs it) aborted the app with
++// status 134 as a result. The process shares the host's pid namespace and /proc (see D87), so the listing reads the host's
++// /proc with the Linux syscalls, and KERN_PROC_PID loads its one pid without a listing at all. Only tasks of this prefix's
++// darlingserver are reported (load_proc drops the rest): a guest app does not see the box's other processes, nor their count.
++// oldp NULL asks for the size only, as in XNU: *oldlenp is not read then (it used to be EFAULT), and the answer carries
++// KERN_PROCSLOP (five entries) of room for processes that start before the fetch. A buffer too small gets the entries that fit
++// and ENOMEM, as in XNU, so Apple's size, allocate, fetch, retry-on-ENOMEM loop (QA1123) works.
++static void proc_chain_add(struct kinfo_proc_chain** first, struct kinfo_proc_chain** last, struct kinfo_proc_chain* cur)
++{
++	if (*first == NULL)
++		*first = cur;
++	if (*last != NULL)
++		(*last)->next = cur;
++	cur->next = NULL;
++	*last = cur;
++}
++
+ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* buflen)
+ {
+-	int fd, ret = 0;
+-	char dents[256];
+-	long basep = 0;
++	int ret = 0;
+ 	int nproc = 0;
+ 	struct kinfo_proc_chain *first = NULL, *last = NULL;
++	unsigned long capacity;
+ 
+ 	if (buflen == NULL)
+ 		return -EFAULT;
+-	if (*buflen > 0 && out == NULL)
+-		return -EFAULT;
++	capacity = out == NULL ? 0 : *buflen;
+ 
+-	fd = sys_open_nocancel("/proc", BSD_O_RDONLY | BSD_O_DIRECTORY, 0);
+-	if (fd < 0)
+-		return fd;
++	if (what == KERN_PROC_PID)
++	{
++		struct kinfo_proc_chain* cur = NULL;
+ 
+-	while ((ret = sys_getdirentries(fd, (char*) dents, sizeof(dents), &basep)) > 0)
++		if (flag > 0)
++		{
++			char name[16];
++			__simple_sprintf(name, "%d", flag);
++			cur = load_proc(name, what, flag);
++		}
++		if (cur != NULL)
++		{
++			nproc++;
++			proc_chain_add(&first, &last, cur);
++		}
++	}
++	else
+ 	{
+-		int pos = 0;
+-		
+-		while (pos < ret)
++		char dents[1024];
++		long n;
++		int fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc", LINUX_O_RDONLY | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
++
++		if (fd < 0)
++			return fd;
++
++		while ((n = LINUX_SYSCALL(__NR_getdents64, fd, dents, sizeof(dents))) > 0)
+ 		{
+-			struct bsd_dirent* dent = (struct bsd_dirent*) &dents[pos];
+-			struct kinfo_proc_chain* cur;
+-			// __simple_printf("Looking at %s\n", dent->d_name);
++			long pos = 0;
+ 
+-			if (dent->d_type != DT_DIR || !isdigit(dent->d_name[0]))
++			while (pos < n)
+ 			{
++				struct linux_dirent64* dent = (struct linux_dirent64*) &dents[pos];
++				struct kinfo_proc_chain* cur;
++
+ 				pos += dent->d_reclen;
+-				continue;
+-			}
++				if (dent->d_type != DT_DIR || !isdigit(dent->d_name[0]))
++					continue;
+ 
+-			// Avoid loading process info unless really needed
+-			if (what != KERN_PROC_ALL || *buflen > 0)
+-			{
++				// Avoid loading process info unless really needed
++				if (what == KERN_PROC_ALL && capacity == 0)
++				{
++					bool is_64_bit;
++					if (dserver_rpc_task_is_64_bit(__simple_atoi(dent->d_name, NULL), &is_64_bit) >= 0)
++						nproc++;
++					continue;
++				}
+ 				cur = load_proc(dent->d_name, what, flag);
+-
+ 				if (cur != NULL)
+ 				{
+ 					nproc++;
+-
+-					if (first == NULL)
+-						first = cur;
+-					if (last != NULL)
+-						last->next = cur;
+-					cur->next = NULL;
+-					last = cur;
++					proc_chain_add(&first, &last, cur);
+ 				}
+ 			}
+-			else
+-				nproc++;
+-
+-			pos += dent->d_reclen;
+ 		}
++		LINUX_SYSCALL(__NR_close, fd);
+ 	}
+ 
+-	if (*buflen < nproc*sizeof(struct kinfo_proc))
++	if (out == NULL)
+ 	{
+-		*buflen = nproc*sizeof(struct kinfo_proc);
+-		ret = out ? -ENOSPC : 0;
++		*buflen = (nproc + KERN_PROCSLOP_ENTRIES) * sizeof(struct kinfo_proc);
+ 	}
+ 	else
+ 	{
+ 		struct kinfo_proc_chain *next;
+-		int i;
+-
+-		*buflen = nproc*sizeof(struct kinfo_proc);
++		unsigned long fit = capacity / sizeof(struct kinfo_proc);
++		unsigned long i;
+ 
+ 		next = first;
+-		for (i = 0; next != NULL; i++)
++		for (i = 0; next != NULL && i < fit; i++)
+ 		{
+ 			memcpy(&out[i], &next->kinfo, sizeof(struct kinfo_proc));
+ 			next = next->next;
+ 		}
++		*buflen = i * sizeof(struct kinfo_proc);
++		if (next != NULL)
++			ret = -ENOMEM;
+ 	}
+ 
+ 	free_chain(first);
+-	close_internal(fd);
+ 
+ 	// __simple_printf("sysctl_proc returning %d, len %d\n", ret, *buflen);
+ 	return ret;
+@@ -221,9 +253,9 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
+ 	kinfo->kinfo.kp_proc.p_pid = __simple_atoi(name, NULL);
+ 
+ 	bool is_64_bit;
+-	if (dserver_rpc_task_is_64_bit(kinfo->kinfo.kp_proc.p_pid, &is_64_bit) < 0) {
+-		is_64_bit = false;
+-	}
++	// D281: a process this prefix's darlingserver does not know (the box's other processes) is not reported
++	if (dserver_rpc_task_is_64_bit(kinfo->kinfo.kp_proc.p_pid, &is_64_bit) < 0)
++		goto retnull;
+ 	if (is_64_bit)
+ 		kinfo->kinfo.kp_proc.p_flag |= P_LP64;
+ 
+@@ -283,7 +315,8 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
+ 	if (kinfo->kinfo.kp_eproc.e_tdev != 0)
+ 		kinfo->kinfo.kp_proc.p_flag |= P_CONTROLT;
+ 
+-	skip_stat_elems(&statptr, NULL);
++	// tpgid .. cstime (fields 8 to 17); the call used to skip none, so p_priority read tpgid and p_nice read flags
++	skip_stat_elems(&statptr, 10);
+ 
+ 	READELEM();
+ 	kinfo->kinfo.kp_proc.p_priority = __simple_atoi(elem, NULL);
+@@ -291,6 +324,24 @@ static struct kinfo_proc_chain* load_proc(const char* name, int what, int flag)
+ 	READELEM();
+ 	kinfo->kinfo.kp_proc.p_nice = __simple_atoi(elem, NULL);
+ 
++	// num_threads, itrealvalue, then starttime (field 22): clock ticks since boot, 64 bits (a 32-bit parse overflows after 248 days)
++	skip_stat_elems(&statptr, 2);
++	READELEM();
++	{
++		unsigned long long ticks = 0;
++		const char* digit;
++		long long sec;
++		int usec;
++
++		for (digit = elem; *digit >= '0' && *digit <= '9'; digit++)
++			ticks = ticks * 10 + (unsigned long long) (*digit - '0');
++		if (__fl_kern_proc_start(ticks, &sec, &usec) == 0)
++		{
++			kinfo->kinfo.kp_proc.p_starttime.tv_sec = sec;
++			kinfo->kinfo.kp_proc.p_starttime.tv_usec = usec;
++		}
++	}
++
+ 	// In the container, everything is owned by us
+ 	if (uid == -1 || gid == -1)
+ 	{
+-- 
+2.43.0
+

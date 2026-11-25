@@ -18,6 +18,7 @@ PROBES = (
     "at_resolve_beneath",
     "ulock_wait2",
     "mach_msg2_aux_receive",
+    "sysctl_kern_proc",
 )
 
 
