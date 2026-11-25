@@ -8,6 +8,7 @@ Also here: the no-argument overview, `frostline add` / `frostline apps` (install
 and app name resolution for `frostline up NAME`.
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -695,6 +696,26 @@ def added_via(cfg: object, name: str) -> str | None:
     except (OSError, ValueError):
         return None
     return rec.get('via') if isinstance(rec, dict) else None
+
+
+def mark_added(cfg: object, name: str) -> None:
+    """drop the upload mark of the app registered as NAME: a `frostline add` claimed it, so a launch upload no longer
+    replaces it"""
+    rec_path = apps_dir(cfg) / (name + '.source.json')
+    try:
+        rec = json.loads(rec_path.read_text())
+    except (OSError, ValueError):
+        return
+    if not isinstance(rec, dict) or 'via' not in rec:
+        return
+    rec.pop('via')
+    tmp = rec_path.with_name(rec_path.name + '.%d' % os.getpid())
+    try:
+        tmp.write_text(json.dumps(rec, sort_keys=True) + '\n')
+        os.replace(tmp, rec_path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
 
 
 def added_unchanged(cfg, name, sig):

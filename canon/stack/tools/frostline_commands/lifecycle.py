@@ -113,9 +113,14 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
     ):  # REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload, never an app someone added
         raise host.Fail(
             "usage",
-            f"an app named {keep_name} is already registered with frostline add; launching this build would replace it",
-            next=f"frostline add --replace {a.source}   (replace it on purpose), or rename the .app bundle",
+            f"an app named {keep_name} is already registered, and a launch did not install it; launching this build "
+            "would replace it",
+            next=f"frostline add {a.source}   (replace it on purpose), or rename the .app bundle",
         )
+    if (
+        kept and not upload
+    ):  # REVIEW-1578 r1 nit 3: an add of the same bytes makes the entry an added app again
+        host.H.mark_added(host.CFG, keep_name)
     if kept:  # before any stdin is read: a streamed add of an unchanged build ends here (the client stops on the closed pipe)
         kept_result: Result = dict(kept, ok=True, unchanged=True)
         if host.INSTALLED and os.environ.get("FROSTLINE_LS_PREP", "on") != "off":
