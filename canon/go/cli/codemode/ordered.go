@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -45,8 +46,8 @@ var errTrailingData = errors.New("trailing data after the JSON value")
 type duplicates int
 
 const (
-	refuseDuplicates duplicates = iota // the generated contract: a repeated key is an error
-	lastDuplicateWins                  // caller JSON, read as Python's json.loads does: the last value, at the first position
+	refuseDuplicates  duplicates = iota // the generated contract: a repeated key is an error
+	lastDuplicateWins                   // caller JSON, read as Python's json.loads does: the last value, at the first position
 )
 
 func decodeOrdered(data []byte) (*value, error) { return decodeWith(data, refuseDuplicates) }
@@ -183,23 +184,32 @@ func (v *value) strings(key string) []string {
 	return result
 }
 
+// JSONStyle selects json.dumps options: separators (",", ":") when Compact, ensure_ascii when ASCII, sort_keys.
+type JSONStyle struct {
+	Compact  bool
+	ASCII    bool
+	SortKeys bool
+}
+
 // pythonJSON renders v as Python's json.dumps does with the default separators.
 func (v *value) pythonJSON(asciiOnly bool) string {
-	var out strings.Builder
-	v.writePython(&out, asciiOnly, false)
-	return out.String()
+	return v.render(JSONStyle{ASCII: asciiOnly})
 }
 
 // pythonCompact renders v as json.dumps(..., separators=(",", ":")) does.
 func (v *value) pythonCompact(asciiOnly bool) string {
+	return v.render(JSONStyle{Compact: true, ASCII: asciiOnly})
+}
+
+func (v *value) render(style JSONStyle) string {
 	var out strings.Builder
-	v.writePython(&out, asciiOnly, true)
+	v.writePython(&out, style)
 	return out.String()
 }
 
-func (v *value) writePython(out *strings.Builder, asciiOnly, compact bool) {
+func (v *value) writePython(out *strings.Builder, style JSONStyle) {
 	itemSep, keySep := ", ", ": "
-	if compact {
+	if style.Compact {
 		itemSep, keySep = ",", ":"
 	}
 	switch v.kind {
@@ -210,25 +220,30 @@ func (v *value) writePython(out *strings.Builder, asciiOnly, compact bool) {
 	case kindNumber:
 		out.WriteString(pythonNumber(v.str))
 	case kindString:
-		out.WriteString(pythonString(v.str, asciiOnly))
+		out.WriteString(pythonString(v.str, style.ASCII))
 	case kindArray:
 		out.WriteByte('[')
 		for i, item := range v.items {
 			if i > 0 {
 				out.WriteString(itemSep)
 			}
-			item.writePython(out, asciiOnly, compact)
+			item.writePython(out, style)
 		}
 		out.WriteByte(']')
 	case kindObject:
+		members := v.members
+		if style.SortKeys {
+			members = slices.Clone(members)
+			slices.SortStableFunc(members, func(a, b member) int { return strings.Compare(a.key, b.key) })
+		}
 		out.WriteByte('{')
-		for i, m := range v.members {
+		for i, m := range members {
 			if i > 0 {
 				out.WriteString(itemSep)
 			}
-			out.WriteString(pythonString(m.key, asciiOnly))
+			out.WriteString(pythonString(m.key, style.ASCII))
 			out.WriteString(keySep)
-			m.value.writePython(out, asciiOnly, compact)
+			m.value.writePython(out, style)
 		}
 		out.WriteByte('}')
 	}

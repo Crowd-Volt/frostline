@@ -12,19 +12,22 @@ import (
 
 // oracleLine is one rendering of the Python modules this package replaces.
 type oracleLine struct {
-	Page    *json.RawMessage `json:"page"`
-	Kind    string           `json:"kind"`
-	Text    string           `json:"text"`
-	Execute string           `json:"execute"`
-	Types   string           `json:"types"`
-	Prelude string           `json:"prelude"`
-	Args    string           `json:"args"`
-	Default string           `json:"default"`
-	MCP     string           `json:"mcp"`
-	Body    string           `json:"body"`
-	Error   string           `json:"error"`
-	Caps    []Capability     `json:"caps"`
-	Entries []Entry          `json:"entries"`
+	Page        *json.RawMessage `json:"page"`
+	Kind        string           `json:"kind"`
+	Text        string           `json:"text"`
+	Execute     string           `json:"execute"`
+	Types       string           `json:"types"`
+	Prelude     string           `json:"prelude"`
+	Args        string           `json:"args"`
+	Default     string           `json:"default"`
+	MCP         string           `json:"mcp"`
+	Body        string           `json:"body"`
+	ToolsMCP    string           `json:"tools_mcp"`
+	ToolsSorted string           `json:"tools_sorted"`
+	ToolSizes   map[string]int   `json:"tool_sizes"`
+	Error       string           `json:"error"`
+	Caps        []Capability     `json:"caps"`
+	Entries     []Entry          `json:"entries"`
 }
 
 // TestPythonParity checks that the Go surface renders exactly what frostline_code_mode.py and frostline_run.py render
@@ -76,6 +79,17 @@ func TestPythonParity(t *testing.T) {
 			}
 			if got := surface.Types(); got != line.Types {
 				t.Errorf("caps %v: types differ:\n%s", line.Caps, firstDifference(got, line.Types))
+			}
+			if got := surface.MCPToolsJSON(JSONStyle{Compact: true}); got != line.ToolsMCP {
+				t.Errorf("caps %v: MCP tools differ:\n%s", line.Caps, firstDifference(got, line.ToolsMCP))
+			}
+			if got := surface.MCPToolsJSON(JSONStyle{Compact: true, ASCII: true, SortKeys: true}); got != line.ToolsSorted {
+				t.Errorf("caps %v: sorted MCP tools differ:\n%s", line.Caps, firstDifference(got, line.ToolsSorted))
+			}
+			for name, size := range line.ToolSizes {
+				if got := len(surface.MCPToolJSON(name, JSONStyle{Compact: true})); got != size {
+					t.Errorf("caps %v: tool %s is %d bytes, Python %d", line.Caps, name, got, size)
+				}
 			}
 			if got := surface.Prelude(1700000000123); got != line.Prelude {
 				t.Errorf("caps %v: prelude differs:\n%s", line.Caps, firstDifference(got, line.Prelude))

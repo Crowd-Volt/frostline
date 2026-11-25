@@ -150,6 +150,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		if code, handled := app.routeAgentSession(ctx, tokens, jsonMode); handled {
 			return code
 		}
+		if code, handled := app.routeMCP(ctx, tokens, device, kit); handled {
+			return code
+		}
 	}
 	if status, known := schema.CoreRoute(command); status != schema.RoutePublic && (known || builtIn(&catalog, command)) {
 		return app.legacy(kit, raw)
