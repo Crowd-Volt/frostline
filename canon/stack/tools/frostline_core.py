@@ -251,7 +251,7 @@ KEY_ALIASES = {'arrowleft': 'left', 'arrowright': 'right', 'arrowup': 'up', 'arr
                'rightarrow': 'right', 'uparrow': 'up', 'downarrow': 'down', 'spacebar': 'space', 'meta': 'cmd',
                'super': 'cmd', 'lctrl': 'ctrl', 'lshift': 'shift', 'lalt': 'alt', 'lcmd': 'cmd', 'ret': 'return'}
 EXIT = {'ok': 0, 'error': 1, 'session': 3, 'device-failed': 20, 'tool-failed': 21, 'internal': 22, 'usage': 2, 'no-session': 3, 'busy': 4, 'full': 4, 'timeout': 5, 'gone': 6, 'not-found': 7,
-        'launch-failed': 8, 'disk': 9, 'verify': 10, 'flow-failed': 11, 'flow-header-missing': 2, 'flow-invalid': 2, 'unsupported': 12, 'ambiguous': 13, 'selection-changed': 13, 'audit': 14,
+        'launch-failed': 8, 'disk': 9, 'verify': 10, 'flow-failed': 11, 'flow-header-missing': 2, 'flow-invalid': 2, 'unsupported': 12, 'no-first-frame': 12, 'ambiguous': 13, 'selection-changed': 13, 'audit': 14,
         'metal-mismatch': 1, 'not-navigated': 15,   # lab 4 t95: back changed the screen but did not navigate
         'expectation': 16,   # lab 5 r5: a step's expected result did not happen (frostline expect, --expect-*); canon4.37.5: 16, 15 is not-navigated
         'still': 17,   # lab 5 r6: a recording in which the screen never changed (canon4.37.5: 15 not-navigated, 16 expectation)
@@ -311,6 +311,7 @@ NEXT_BY_KIND = {
     'error': 'frostline doctor --last',
     'permission': 'write under /tmp, e.g. frostline %s /tmp/out',
     'unsupported': 'frostline update   (a newer kit may have it)',
+    'no-first-frame': 'frostline status, then frostline screenshot PATH to check the device display',
     'still': 'frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   '
              '(--min-frames 1 keeps a take of a still screen)',
     'no-effect': 'frostline screenshot and frostline ui-tree --compact   (is the target there and uncovered?), then the action again',

@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Never
@@ -422,6 +423,92 @@ class Fit(unittest.TestCase):
                 self.assertRaises(RecorderReached),
             ):
                 record(RECORD.bind(parsed), Host(vars(F)), session=session)
+
+    def test_native_worker_commits_its_first_frame_timeout_for_both_qualities(self) -> None:
+        for quality in ('full', 'fast'):
+            with self.subTest(quality=quality), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                out = root / 'take'
+                frames = root / 'frames'
+                frames.mkdir()
+                session = {'id': 'take-session', 'run': str(root / 'run'), 'frames': str(frames)}
+                parsed = F.parser().parse_args(['record', str(out), '--native', '--quality', quality,
+                                                '--seconds', '0.1', '--quiet'])
+                reason = 'DisplayHost did not answer the native screenshot in 2 s'
+                with (
+                    mock.patch.dict(os.environ, {'FROSTLINE_RECORD_WORKER': '1'}),
+                    mock.patch.object(F, 'R', root),
+                    mock.patch.object(F, 'pixel_lease', return_value=nullcontext()),
+                    mock.patch.object(F, 'require_read', return_value=session),
+                    mock.patch.object(F, 'read_session_raw', return_value=session),
+                    mock.patch.object(F.USERS, 'multi_user', return_value=True),
+                    mock.patch.object(REC, '_free_mb', return_value=12000),
+                    mock.patch.object(REC, 'spawn_watchdog'),
+                    mock.patch.object(F, 'native_frame', side_effect=F.Fail('timeout', reason)) as render,
+                    self.assertRaises(F.Fail) as worker,
+                ):
+                    F.cmd_record(parsed, session=session)
+                render.assert_called_once_with(session, scale=0, timeout=2.0)
+                self.assertEqual(worker.exception.kind, 'no-first-frame')
+                self.assertTrue(REC._completed(out))
+                stop = F.parser().parse_args(['record', '--stop', str(out)])
+                with (mock.patch.object(REC, 'process_identity', side_effect=ProcessLookupError),
+                      mock.patch.dict(F.NEXT_BY_KIND, {'no-first-frame': 'different fallback hint'})):
+                    result = F.cmd_record(stop)
+                self.assertEqual((result['ok'], result['error'], result['kept']), (False, 'no-first-frame', 0))
+                self.assertIn(reason, result['message'])
+                self.assertEqual(result['next'], worker.exception.extra['next'])
+
+    def test_native_encoder_failure_retains_partial_frames_without_completing(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / 'take'
+            frames = root / 'frames'
+            frames.mkdir()
+            session = {'id': 'take-session', 'run': str(root / 'run'), 'frames': str(frames)}
+            parsed = F.parser().parse_args(['record', str(out), '--native', '--seconds', '0.1', '--quiet'])
+            partial = out / 'frames/000001.png'
+            reason = 'ffmpeg could not convert the native frames (rc 1)'
+
+            def failed_encode() -> None:
+                partial.parent.mkdir()
+                partial.write_bytes(b'partial frame')
+                raise REC.NativeUnsupported(reason)
+
+            with (
+                mock.patch.object(F, 'R', root),
+                mock.patch.object(F, 'pixel_lease', return_value=nullcontext()),
+                mock.patch.object(REC, '_free_mb', return_value=12000),
+                mock.patch.object(REC.NativeRecorder, 'run', side_effect=failed_encode),
+                self.assertRaises(F.Fail) as error,
+            ):
+                F.cmd_record(parsed, session=session)
+            self.assertEqual(error.exception.kind, 'unsupported')
+            self.assertEqual(error.exception.message, reason)
+            self.assertEqual(partial.read_bytes(), b'partial frame')
+            self.assertFalse((out / 'summary.json').exists())
+            self.assertFalse(REC._completed(out))
+
+    def test_foreground_missing_framebuffer_returns_a_completed_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / 'take'
+            frames = root / 'frames'
+            frames.mkdir()
+            session = {'id': 'take-session', 'run': str(root / 'run'), 'frames': str(frames)}
+            parsed = F.parser().parse_args(['record', str(out), '--seconds', '0.1', '--quiet'])
+            with (
+                mock.patch.object(F, 'R', root),
+                mock.patch.object(F, 'pixel_lease', return_value=nullcontext()),
+                mock.patch.object(REC, '_free_mb', return_value=12000),
+                self.assertRaises(F.Fail) as error,
+            ):
+                F.cmd_record(parsed, session=session)
+            self.assertEqual(error.exception.kind, 'no-first-frame')
+            self.assertIn('display.rgba is missing', error.exception.message)
+            self.assertTrue(REC._completed(out))
+            self.assertEqual(REC.ended(out)['failure']['kind'], 'no-first-frame')
+            self.assertFalse((out / 'frames').exists())
 
     def test_raw_with_video_is_refused_before_the_take(self):
         a = args('--raw', '--video', '--seconds', '5')

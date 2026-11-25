@@ -4,6 +4,7 @@ and removes the stage. A directory the caller cannot write is refused up front, 
 The sudo hand-over is replaced by a stand-in CLI (no sudo, no service user); the ownership itself follows from the copy being
 made by this process. Run: python3 -m unittest canon/stack/tools/tests/test_client_outputs.py"""
 from _scratch import scratch_dir
+import hashlib
 import importlib.util
 import io
 import json
@@ -81,6 +82,79 @@ class ClientOutputs(unittest.TestCase):
         with redirect_stdout(out), redirect_stderr(err):
             rc = FCL.outputs_as_caller(raw, cmd, True, False)
         return rc, buf.getvalue().decode() + out.getvalue(), err.getvalue()
+
+    def test_a_completed_native_failure_publishes_its_summary_and_keeps_its_error(self) -> None:
+        target = self.t / 'caller-take'
+        target.mkdir()
+        stage = self.stages / 'native'
+        stage.mkdir()
+        (target / FCL.STAGE_MARK).write_text(str(stage))
+        failure = {'kind': 'no-first-frame', 'message': 'DisplayHost did not answer the native screenshot',
+                   'next': 'frostline status'}
+        summary = {'frames': 0, 'kept': 0, 'failure': failure}
+        (stage / 'summary.json').write_text(json.dumps(summary))
+        (stage / 'recorder-identity.json').write_text('{}')
+        complete = {name: hashlib.sha256((stage / name).read_bytes()).hexdigest()
+                    for name in ('summary.json', 'recorder-identity.json')}
+        receipt = stage / 'recording-complete.json'
+        stop = ['record', '--stop', str(target)]
+
+        receipt.write_text(json.dumps({**complete, 'summary.json': 'wrong digest'}))
+        result = {'ok': False, 'error': 'no-first-frame', 'message': failure['message']}
+        self.fake.write_text(f'print({json.dumps(json.dumps(result))})\nraise SystemExit(12)\n')
+        rc, stdout, _ = self.run_client(stop, 'record')
+        self.assertEqual((rc, json.loads(stdout.splitlines()[-1])['error']), (12, 'publication'))
+        self.assertTrue(stage.exists())
+
+        other = dict(summary, failure=dict(failure, kind='unsupported'))
+        (stage / 'summary.json').write_text(json.dumps(other))
+        receipt.write_text(json.dumps({**complete, 'summary.json': hashlib.sha256((stage / 'summary.json').read_bytes()).hexdigest()}))
+        rc, stdout, _ = self.run_client(stop, 'record')
+        self.assertEqual((rc, json.loads(stdout.splitlines()[-1])['error']), (12, 'publication'))
+        self.assertTrue(stage.exists())
+        (stage / 'summary.json').write_text(json.dumps(summary))
+
+        receipt.write_text(json.dumps(complete))
+        self.fake.write_text(f'print({json.dumps(json.dumps(result))})\nraise SystemExit(1)\n')
+        rc, stdout, _ = self.run_client(stop, 'record')
+        self.assertEqual((rc, json.loads(stdout.splitlines()[-1])['error']), (1, 'publication'))
+        self.assertTrue(stage.exists())
+
+        self.fake.write_text(f'print({json.dumps(json.dumps(result))})\nraise SystemExit(12)\n')
+        rc, stdout, _ = self.run_client(stop, 'record')
+        self.assertEqual((rc, json.loads(stdout.splitlines()[-1])['error']), (12, 'no-first-frame'))
+        self.assertEqual(json.loads((target / 'summary.json').read_text()), summary)
+        self.assertFalse((target / FCL.STAGE_MARK).exists())
+        self.assertFalse(stage.exists())
+        rc, stdout, _ = self.run_client(stop, 'record')
+        reply = json.loads(stdout.splitlines()[-1])
+        self.assertEqual((rc, reply['error'], reply['next']), (12, 'no-first-frame', failure['next']))
+
+    def test_foreground_display_failure_publishes_receipt_and_retains_kind(self) -> None:
+        target = self.t / 'take'
+        self.fake.write_text(textwrap.dedent("""
+            import hashlib, json, sys
+            from pathlib import Path
+            stage = Path(sys.argv[2])
+            failure = {'kind': 'no-first-frame', 'message': 'display.rgba is missing', 'next': 'frostline status'}
+            files = {'summary.json': {'frames': 0, 'kept': 0, 'failure': failure}, 'recorder-identity.json': {}}
+            for name, value in files.items():
+                (stage / name).write_text(json.dumps(value))
+            receipt = {name: hashlib.sha256((stage / name).read_bytes()).hexdigest() for name in files}
+            (stage / 'recording-complete.json').write_text(json.dumps(receipt))
+            print(json.dumps({'ok': False, 'error': failure['kind'], 'next': failure['next']}))
+            raise SystemExit(12)
+        """))
+        rc, stdout, stderr = self.run_client(['record', str(target)], 'record')
+        self.assertEqual(rc, 12)
+        result, = stdout.splitlines()
+        self.assertEqual(json.loads(result)['error'], 'no-first-frame')
+        self.assertEqual(stderr, '')
+        self.assertEqual(json.loads((target / 'summary.json').read_text())['failure']['kind'], 'no-first-frame')
+        self.assertEqual(list(self.stages.iterdir()), [])
+        rc, stdout, _ = self.run_client(['record', '--stop', str(target)], 'record')
+        self.assertEqual(rc, 12)
+        self.assertEqual(json.loads(stdout)['error'], 'no-first-frame')
 
     def test_maestro_sibling_subflow_is_staged_without_private_files(self):
         root = self.t / 'app' / '.maestro'

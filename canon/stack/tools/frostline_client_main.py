@@ -1443,6 +1443,7 @@ OUTPUT_OPTS = {'snapshot': {'--timeout', '--out'},
                'explore': {'--out', '--screens', '--depth', '--minutes', '--per-screen', '--scale', '--device-type', '--skip', '--only', '--alerts', '--names'}}
 STAGE_MARK = '.frostline-stage'
 STILL_EXIT = 17   # frostline.py EXIT['still']
+UNSUPPORTED_EXIT = 12   # frostline.py EXIT['unsupported'] and EXIT['no-first-frame']
 
 
 def _parse_rest(rest, value_opts):
@@ -1496,30 +1497,38 @@ def _out_fail(cmd, json_out, msg, nxt, code=2, error='permission', recovery=None
     return code
 
 
-def _record_already_ended(target, status, json_out):
-    """`record --stop DIR` / `--status DIR` on a directory that is not a staged take: the result of the ended take in it
-    (its completion marker commits summary.json), else that DIR holds no recording. Returns the exit status."""
+def _read_record_file(target: Path, name: str) -> bytes:
+    fd = os.open(target / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as f:
+        return f.read(4 << 20)
+
+
+def _read_completed_record(target: Path) -> dict | None:
+    """Read the terminal verdict only if the marker commits this summary and identity."""
     import hashlib
+    try:
+        summary_raw = _read_record_file(target, 'summary.json')
+        marker = json.loads(_read_record_file(target, 'recording-complete.json'))
+        if not all(marker[n] == hashlib.sha256(summary_raw if n == 'summary.json' else _read_record_file(target, n)).hexdigest()
+                   for n in ('summary.json', 'recorder-identity.json')):
+            return None
+        summary = json.loads(summary_raw)
+        return summary if isinstance(summary, dict) else None
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _record_already_ended(target, status, json_out):
+    """`record --stop DIR` / `--status DIR` returns the result of an already published take."""
     target = Path(target)
     nxt = 'frostline record DIR --background ..., then frostline record --stop DIR'
-
-    def read(name):
-        fd = os.open(target / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, 'rb') as f:
-            return f.read(4 << 20)
-    try:
-        summary_raw = read('summary.json')
-        marker = json.loads(read('recording-complete.json'))
-        assert all(marker[n] == hashlib.sha256(summary_raw if n == 'summary.json' else read(n)).hexdigest()
-                   for n in ('summary.json', 'recorder-identity.json'))
-        summary = json.loads(summary_raw)
-        assert isinstance(summary, dict)
-    except (OSError, ValueError, KeyError, TypeError, AssertionError):
+    summary = _read_completed_record(target)
+    if summary is None:
         return _out_fail('record', json_out, 'no recording at %s (no running take of yours, no finished one)' % target, nxt,
                          error='not-found')
     if status:
         try:
-            live = json.loads(read('live.json'))
+            live = json.loads(_read_record_file(target, 'live.json'))
         except (OSError, ValueError):
             live = {'state': 'done'}
         out = dict(live, ok=True, cmd='record', out=str(target), already_ended=True)
@@ -1531,11 +1540,15 @@ def _record_already_ended(target, status, json_out):
                note='this recording had already ended; this is its result (nothing was stopped)')
     if failure:
         out.update(error=failure.get('kind'), message=failure.get('message'))
+        if failure.get('next'):
+            out['next'] = failure['next']
     if json_out:
         print(json.dumps(out))
     else:
         (sys.stdout if ok else sys.stderr).write('frostline record: already ended  %s frames kept  %s%s\n' % (
             summary.get('kept', 0), target, '' if ok else '\n  %s' % (failure.get('message') or summary.get('error') or 'the take failed')))
+    if failure.get('kind') == 'no-first-frame':
+        return UNSUPPORTED_EXIT
     return 0 if ok else STILL_EXIT if failure.get('kind') == 'still' else 1
 
 
@@ -1967,6 +1980,11 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     # lab 5 r6: exit 17 (`still`: the screen never changed) is the take's verdict, not a service failure: the take is whole,
     # it was copied, and the stage goes like any finished take's
     complete = rc == 0 or (cmd == 'record' and rc == STILL_EXIT)
+    if cmd == 'record' and rc == UNSUPPORTED_EXIT:
+        # A terminal capture refusal can publish its failure receipt successfully.
+        summary = _read_completed_record(stage)
+        failure = summary.get('failure') if summary is not None else None
+        complete = isinstance(failure, dict) and failure.get('kind') == 'no-first-frame'
     cleanup = input_cleanup + (cleanup_output_stage(stage, stage_identity) if complete else [])
     if not complete:
         return _out_fail(cmd, json_out, 'the service failed (%s), so nothing was published; what it wrote is kept at %s%s' % (

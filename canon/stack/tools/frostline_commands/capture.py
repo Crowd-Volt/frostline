@@ -42,6 +42,21 @@ def check_record_duration(duration: str | float, host: Host) -> None:
         )
 
 
+def _complete_failed_take(
+    out: Path,
+    host: Host,
+    redact: Callable[[dict], dict],
+    failure: dict,
+    **details: object,
+) -> None:
+    import frostline_record as REC
+
+    summary = {"frames": 0, "kept": 0, "failure": failure, **details}
+    (out / "summary.json").write_text(json.dumps(redact(summary), indent=1))
+    REC.complete_identity(out)
+    host._record_publish_receipt(out)
+
+
 def record(
     a: RecordArgs | argparse.Namespace,
     host: Host,
@@ -184,7 +199,8 @@ def _record(
                 ok=False,
                 error=summ["failure"]["kind"],
                 message=summ["failure"]["message"],
-                next=host.NEXT_BY_KIND.get(summ["failure"]["kind"]),
+                next=summ["failure"].get("next")
+                or host.NEXT_BY_KIND.get(summ["failure"]["kind"]),
                 out=str(Path(a.out).resolve()),
             )
         if summ.get("recovered") and not summ.get(
@@ -669,19 +685,9 @@ def _record(
         if isinstance(rec, REC.NativeRecorder):
             rec._cleanup()
         if crop:
-            (out / "summary.json").write_text(
-                json.dumps(
-                    redact(
-                        {
-                            "frames": 0,
-                            "kept": 0,
-                            "failure": {"kind": error.kind, "message": error.message},
-                        }
-                    )
-                )
+            _complete_failed_take(
+                out, host, redact, {"kind": error.kind, "message": error.message}
             )
-            REC.complete_identity(out)
-            host._record_publish_receipt(out)
         raise
     except ValueError as e:
         raise host.Fail("usage", str(e)) from e
@@ -690,28 +696,31 @@ def _record(
             e.info["reason"]
         )
         # a background take has no caller waiting: its verdict is its summary, which `record --stop` returns
-        (out / "summary.json").write_text(
-            json.dumps(
-                redact(
-                    {
-                        "frames": 0,
-                        "kept": 0,
-                        "ended_by": "session-ended",
-                        "session_ended": e.info,
-                        "failure": {"kind": "session-ended", "message": msg},
-                    }
-                ),
-                indent=1,
-            )
+        _complete_failed_take(
+            out,
+            host,
+            redact,
+            {"kind": "session-ended", "message": msg},
+            ended_by="session-ended",
+            session_ended=e.info,
         )
-        REC.complete_identity(out)
-        host._record_publish_receipt(out)
         raise host.Fail(
             "session-ended",
             msg,
             session_ended=e.info,
             next=host.NEXT_BY_KIND["session-ended"],
         ) from e
+    except REC.NoFirstFrame as e:
+        kind = "no-first-frame"
+        message = str(e)
+        next_hint = host.NEXT_BY_KIND[kind]
+        _complete_failed_take(
+            out,
+            host,
+            redact,
+            {"kind": kind, "message": message, "next": next_hint},
+        )
+        raise host.Fail(kind, message, next=next_hint) from e
     except REC.NativeUnsupported as e:
         raise host.Fail(
             "unsupported",

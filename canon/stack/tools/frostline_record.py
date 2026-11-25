@@ -539,30 +539,22 @@ class Recorder:
             if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > self.w or y + h > self.h:
                 raise ValueError('region %r outside %dx%d' % (self.region, self.w, self.h))
         self.out.mkdir(parents=True, exist_ok=True)
-        # Stop can arrive after dispatch but before capture starts. A take owns
-        # its output directory; never discard its already-requested cancellation.
-        if self.raw:
-            self._raw = open(self.out / 'frames.raw', 'wb')
-            self._raw_lock = threading.Lock()
-        else:
-            (self.out / 'frames').mkdir(exist_ok=True)
-        threads = [threading.Thread(target=self._writer, daemon=True) for _ in range(self.writers)]
-        for t in threads:
-            t.start()
+
         def mapped():
             self.authorize()
             # lab 4 t86: a native relaunch keeps the old generation as frames.g<N> and starts DisplayHost on a fresh frames/;
             # the take follows the path, so it maps the new files whenever the path names other files than the maps
-            f = open(fb_path, 'rb')
-            if os.fstat(f.fileno()).st_size < n:
-                f.close()
-                raise OSError('display.rgba smaller than %dx%d' % (self.display_w, self.display_h))
-            m = mmap.mmap(f.fileno(), n, prot=mmap.PROT_READ)
-            g = gm = None
-            if first:
-                g = open(hdr_path, 'rb')
-                gm = mmap.mmap(g.fileno(), HDR.size, prot=mmap.PROT_READ)
-            ids = [(st.st_dev, st.st_ino) for st in (os.fstat(f.fileno()),) + ((os.fstat(g.fileno()),) if g else ())]
+            with contextlib.ExitStack() as resources:
+                f = resources.enter_context(open(fb_path, 'rb'))
+                if os.fstat(f.fileno()).st_size < n:
+                    raise OSError('display.rgba smaller than %dx%d' % (self.display_w, self.display_h))
+                m = resources.enter_context(mmap.mmap(f.fileno(), n, prot=mmap.PROT_READ))
+                g = gm = None
+                if first:
+                    g = resources.enter_context(open(hdr_path, 'rb'))
+                    gm = resources.enter_context(mmap.mmap(g.fileno(), HDR.size, prot=mmap.PROT_READ))
+                ids = [(st.st_dev, st.st_ino) for st in (os.fstat(f.fileno()),) + ((os.fstat(g.fileno()),) if g else ())]
+                resources.pop_all()
             return f, m, g, gm, ids
 
         def replaced(ids):
@@ -572,7 +564,26 @@ class Recorder:
                 return False   # the new generation is not there yet: keep the old maps until it is
             return now != ids
 
-        fb_f, fb, hf, hm, map_ids = mapped()
+        try:
+            fb_f, fb, hf, hm, map_ids = mapped()
+        except FileNotFoundError as error:
+            missing = Path(error.filename).name if error.filename else fb_path.name
+            raise NoFirstFrame(f'DisplayHost has not published the first frame ({missing} is missing)') from error
+        with contextlib.ExitStack() as resources:
+            for mapping in (fb, fb_f, hm, hf):
+                if mapping is not None:
+                    resources.callback(mapping.close)
+            # Stop can arrive after dispatch but before capture starts. A take owns
+            # its output directory; never discard its already-requested cancellation.
+            if self.raw:
+                self._raw = open(self.out / 'frames.raw', 'wb')
+                self._raw_lock = threading.Lock()
+            else:
+                (self.out / 'frames').mkdir(exist_ok=True)
+            threads = [threading.Thread(target=self._writer, daemon=True) for _ in range(self.writers)]
+            for t in threads:
+                t.start()
+            resources.pop_all()
         switches = []
         t0 = time.monotonic()
         if self.ts_n > 1 and self.ts_epoch is None and hm is not None:
@@ -1488,6 +1499,10 @@ def motion_pace(t_ms, ts_n=1, fps=PACE_FPS):
     return out
 
 
+class NoFirstFrame(RuntimeError):
+    """The display did not provide a frame the take could keep."""
+
+
 class NativeUnsupported(RuntimeError):
     pass
 
@@ -1942,8 +1957,8 @@ class NativeRecorder:
                                                 'this kit has no native recorder' % (c1 - c0))
                     self.unrecorded = c1 - c0
                 if not first:
-                    raise NativeUnsupported('no native frame: nothing was presented while recording (a still screen) and the '
-                                            'first frame is missing (%s)' % self.first_note)
+                    raise NoFirstFrame('no native frame: nothing was presented during the take and the first frame '
+                                       'is missing (%s)' % self.first_note)
             summ = self.convert(first, (c0, p0), streamed=self.fs)
         finally:
             self._cleanup()
