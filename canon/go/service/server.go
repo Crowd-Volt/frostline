@@ -566,6 +566,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 			Next: "frostline forward ls"})
 		return
 	}
+	// --solo arrives as a typed field (wire SPEC). No handler maps it yet, so refuse it rather than fall through to the
+	// caller's default device: the status cutover maps it to the box's single session (TO-W1-core-io-status-solo.md).
+	if w.Solo {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, usage("--solo is not supported for "+string(w.Verb)+" on this service yet"), 2)
+		return
+	}
 	w.RunOwnerOnly = w.RunOwnerOnly || w.Origin == wire.OriginCodeMode
 	if err := s.cfg.EnvKeep.Check(w.Env); err != nil {
 		step(CeRefused)

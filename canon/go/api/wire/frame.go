@@ -164,6 +164,9 @@ type Call struct {
 	// RunOwnerOnly narrows the call to the run's own device and records (a Code Mode inner call, set by the front's
 	// broker). It can only take authority away, so the service honours it from any caller; absent means false.
 	RunOwnerOnly bool `json:"run_owner_only,omitempty"`
+	// Solo names the box's single session (the global --solo) instead of a device. It excludes Device; the service
+	// decides which verbs accept it.
+	Solo bool `json:"solo,omitempty"`
 }
 
 // Stdin carries bytes of the caller's standard input.
@@ -305,6 +308,8 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 		return refuse("args must be an object")
 	case c.Device != "" && !reDevice.MatchString(string(c.Device)):
 		return refuse("invalid device name")
+	case c.Solo && c.Device != "":
+		return refuse("solo excludes a device")
 	case c.DeadlineMS < 0 || c.DeadlineMS > MaxDeadline:
 		return refuse("deadline_ms out of range")
 	case c.Reply != ReplyText && c.Reply != ReplyTyped:

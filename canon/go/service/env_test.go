@@ -46,3 +46,19 @@ func TestMemberChildEnvKeepsSwitchesAndDropsPaths(t *testing.T) {
 		t.Fatal(note)
 	}
 }
+
+func TestLocaleValuesAreCheckedByTheCore(t *testing.T) {
+	k, err := ParseEnvKeep([]byte(`["LANG","LC_ALL","LC_CTYPE"]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"LANG", "LC_ALL", "LC_CTYPE"} {
+		for value, ok := range map[string]bool{"en_US.UTF-8": true, "C": true, "..@x": false, "@x": false, "a/b": false,
+			"en_US.UTF-8\n": false, strings.Repeat("a", 65): false, "": false} {
+			err := k.Check(map[string]string{name: value})
+			if (err == nil) != ok || (err != nil && !errors.Is(err, ErrEnv)) {
+				t.Errorf("%s=%q: %v, want accepted %t", name, value, err, ok)
+			}
+		}
+	}
+}

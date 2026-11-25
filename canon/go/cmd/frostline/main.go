@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,7 +64,17 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		argv = argv[2:]
 	}
 	raw := argv
+	argv, solo := takeSolo(argv)
+	_, explicitDevice := takeDevice(argv, "")
 	argv, device := takeDevice(argv, app.getenv("FROSTLINE_DEVICE"))
+	if solo {
+		// --solo names the box's single session: a device given with it is a contradiction, the environment's is ignored.
+		if explicitDevice != "" {
+			_, _ = fmt.Fprintln(app.stderr, "frostline: --solo names the box's single session; drop --device")
+			return 2
+		}
+		device = ""
+	}
 	tty := app.tty
 	columns, _ := strconv.Atoi(app.getenv("COLUMNS"))
 	if columns > 0 && columns <= 1000 {
@@ -80,7 +91,12 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if len(tokens) > 0 {
 		command = tokens[0]
 	}
-	if device == "" && session != "" && command != "mcp" {
+	if route, served := soloServedByFront(tokens); solo && served {
+		// These routes run in the front and have no single-session meaning: refuse rather than drop --solo.
+		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage,
+			"--solo is not supported for "+route, "frostline help "+command, 2)
+	}
+	if device == "" && session != "" && command != "mcp" && !solo {
 		device = sessionDevice(session)
 	}
 	kit := configuredKit()
@@ -182,10 +198,17 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return 0
 	}
 
-	return app.callCore(ctx, &catalog, parsed, device, tty, origin, dispatchOnly)
+	return app.callCore(ctx, &catalog, parsed, callTarget{device: device, solo: solo}, tty, origin, dispatchOnly)
 }
 
-func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, parsed argparse.Result, device wire.DeviceID, tty wire.TTY, origin wire.Origin, dispatchOnly bool) int {
+// callTarget is where a call goes: a device, or the box's single session (--solo).
+type callTarget struct {
+	device wire.DeviceID
+	solo   bool
+}
+
+func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, parsed argparse.Result, target callTarget, tty wire.TTY, origin wire.Origin, dispatchOnly bool) int {
+	device := target.device
 	cwd, err := os.Getwd()
 	if err != nil {
 		return writeFailure(app.stderr, err)
@@ -226,7 +249,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	}
 	call := &wire.Call{
 		V: wire.Version, ID: wire.CallID(rand.Text()), Verb: wire.VerbName(verb), Args: args,
-		Device: device, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: cwd,
+		Device: device, Solo: target.solo, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: cwd,
 		Env: keptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: requireRunCustody(app.lookupEnv), FDs: transfer.Specs,
 	}
 	interrupts := make(chan os.Signal, 2)
@@ -290,6 +313,45 @@ func jsonOutput(stdoutTTY bool, mode string) bool {
 	}
 }
 
+// takeSolo removes the global --solo, stopping at "--" or "exec". (frostline_core._take_solo also looks past exec's own
+// value options up to its PROGRAM; exec is removed from the Go front, so stopping at it only fails closed.)
+func takeSolo(argv []string) ([]string, bool) {
+	for i, token := range argv {
+		if token == "--" || token == "exec" {
+			return argv, false
+		}
+		if token == "--solo" {
+			return append(append([]string{}, argv[:i]...), argv[i+1:]...), true
+		}
+	}
+	return argv, false
+}
+
+// localeName is a plain locale name (C, POSIX, en_US.UTF-8, de_DE@euro): the only form the core reads from LANG,
+// LC_ALL and LC_CTYPE, to choose between its two sets of status marks.
+var localeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,63}$`)
+
+// localeVariable names the locale settings the front forwards only when their value is a plain locale name.
+func localeVariable(name string) bool {
+	return name == "LANG" || name == "LC_ALL" || name == "LC_CTYPE"
+}
+
+// soloServedByFront names the route when the front answers it itself, which cannot carry --solo to the core or Python.
+func soloServedByFront(tokens []string) (string, bool) {
+	if len(tokens) == 0 {
+		return "", false
+	}
+	switch tokens[0] {
+	case "mcp", "use", "session", "serve", "version", "--version":
+		return tokens[0], true
+	case "forward":
+		if len(tokens) > 1 && tokens[1] == "agent" {
+			return "forward agent", true
+		}
+	}
+	return "", false
+}
+
 func takeDevice(argv []string, environmentDevice string) ([]string, wire.DeviceID) {
 	result := make([]string, 0, len(argv))
 	var explicit string
@@ -320,6 +382,9 @@ func keptEnvironment(keep []string) map[string]string {
 	env := make(map[string]string)
 	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
+		if localeVariable(name) && !localeName.MatchString(value) {
+			continue
+		}
 		for _, pattern := range keep {
 			prefix, wildcard := strings.CutSuffix(pattern, "*")
 			if name == pattern || (wildcard && strings.HasPrefix(name, prefix)) {

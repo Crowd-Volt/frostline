@@ -378,7 +378,7 @@ func callParsed(ctx context.Context, t *testing.T, app *frontend, argv []string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	return app.callCore(ctx, &catalog, parsed, "", wire.TTY{}, wire.OriginCLI, dispatchOnly)
+	return app.callCore(ctx, &catalog, parsed, callTarget{}, wire.TTY{}, wire.OriginCLI, dispatchOnly)
 }
 
 func TestFlowEnvDoesNotEnterLegacyArgvOrCallJournal(t *testing.T) {
@@ -802,5 +802,85 @@ func TestFrontKeepsTheControlSocketSwitchAndDropsOtherVariables(t *testing.T) {
 	}
 	if _, kept := got["FROSTLINE_UNLISTED_SWITCH"]; kept {
 		t.Fatal("a variable outside the keep list crossed the front")
+	}
+}
+
+func TestSoloReachesTheCoreAsAWireField(t *testing.T) {
+	code, _ := fakeDispatch(t, nil, []string{"--solo", "devices"}, func(conn *wire.Conn, call *wire.Call) error {
+		if !call.Solo || call.Device != "" || call.Verb != "devices" || strings.Contains(string(call.Args), "solo") {
+			return fmt.Errorf("call solo=%t device=%q args=%s", call.Solo, call.Device, call.Args)
+		}
+		return conn.Send(wire.Exit{Code: 0})
+	})
+	if code != 0 {
+		t.Fatalf("--solo devices exit = %d", code)
+	}
+}
+
+func TestSoloWithADeviceIsAUsageError(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
+		lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return false },
+		legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
+		client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
+	if code := app.run(t.Context(), []string{"--solo", "--device", "d1", "devices"}); code != 2 || !strings.Contains(stderr.String(), "--solo") {
+		t.Fatalf("exit %d, stderr %q", code, stderr.String())
+	}
+}
+
+func TestSoloAfterTheSeparatorIsNotTaken(t *testing.T) {
+	argv, solo := takeSolo([]string{"exec", "tool", "--solo"})
+	if solo || len(argv) != 3 {
+		t.Fatalf("exec tool argument taken: %v %t", argv, solo)
+	}
+	argv, solo = takeSolo([]string{"status", "--", "--solo"})
+	if solo || len(argv) != 3 {
+		t.Fatalf("argument after -- taken: %v %t", argv, solo)
+	}
+	argv, solo = takeSolo([]string{"status", "--solo"})
+	if !solo || len(argv) != 1 {
+		t.Fatalf("--solo not taken: %v %t", argv, solo)
+	}
+}
+
+func TestLocaleIsForwardedOnlyAsAPlainName(t *testing.T) {
+	keep := []string{"LANG", "LC_ALL", "LC_CTYPE"}
+	cases := map[string]bool{
+		"en_US.UTF-8": true, "C": true, "de_DE@euro": true, "C.UTF-8": true,
+		"../../etc": false, "a b": false, "": false, "..@x": false, "@x": false, ".@x": false,
+		"en_US.UTF-8\n": false, strings.Repeat("a", 64): true, strings.Repeat("a", 65): false,
+	}
+	for _, name := range keep {
+		for value, forwarded := range cases {
+			for _, other := range keep {
+				t.Setenv(other, "")
+			}
+			t.Setenv(name, value)
+			env := keptEnvironment(keep)
+			if got, ok := env[name]; ok != forwarded || (ok && got != value) {
+				t.Errorf("%s=%q forwarded %t (%q), want %t", name, value, ok, got, forwarded)
+			}
+		}
+	}
+}
+
+func TestSoloIsRefusedOnRoutesTheFrontServes(t *testing.T) {
+	for _, argv := range [][]string{
+		{"mcp"}, {"mcp", "call", "execute"}, {"forward", "agent"}, {"serve"}, {"use"}, {"session", "list"}, {"version"},
+	} {
+		for _, placed := range [][]string{append([]string{"--solo"}, argv...), append(append([]string{}, argv...), "--solo")} {
+			t.Run(strings.Join(placed, " "), func(t *testing.T) {
+				var stdout, stderr bytes.Buffer
+				app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
+					lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return false },
+					uid: func() int { return 1000 }, isService: func() bool { return false }, executable: "/bin/false",
+					exec:   func(string, []string, []string) int { t.Error("exec route"); return 125 },
+					legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
+					client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
+				if code := app.run(t.Context(), placed); code != 2 || !strings.Contains(stderr.String(), "--solo is not supported") {
+					t.Fatalf("exit %d, stderr %q", code, stderr.String())
+				}
+			})
+		}
 	}
 }

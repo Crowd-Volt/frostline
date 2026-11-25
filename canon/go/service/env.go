@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -115,9 +116,19 @@ func (k EnvKeep) Check(env map[string]string) error {
 		if !k.Allowed(n) {
 			return fmt.Errorf("%w: %s is not passed to Frostline (canon/stack/tools/verbs/env_keep.json)", ErrEnv, n)
 		}
+		if localeVariables[n] && !localeName.MatchString(env[n]) {
+			return fmt.Errorf("%w: %s must be a plain locale name", ErrEnv, n)
+		}
 	}
 	return nil
 }
+
+// localeVariables are read only to choose status marks, and only as a plain locale name: a direct socket client may
+// send anything, so the core checks the value as the front does.
+var localeVariables = map[string]bool{"LANG": true, "LC_ALL": true, "LC_CTYPE": true} //nolint:gochecknoglobals // a constant set
+
+// localeName is C, POSIX, en_US.UTF-8, de_DE@euro: an alphanumeric first character, at most 64 characters.
+var localeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,63}$`) //nolint:gochecknoglobals // a compiled constant
 
 // childEnvPrefixes and childEnvSwitch: frostline_core._member_child_env (lab 4 L4-0240, review #3 R4), extended to
 // FROSTLINE_UITARGET_* (design review F6.4). On a shared box a member's values for these must be short switches, not

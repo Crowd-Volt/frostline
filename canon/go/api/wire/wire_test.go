@@ -192,6 +192,7 @@ func TestDecodeRefusals(t *testing.T) {
 		{"env NUL", strings.Replace(call, `"json"}`, `"a\u0000b"}`, 1), FromClient},
 		{"env non-string", strings.Replace(call, `"json"}`, `1}`, 1), FromClient},
 		{"relative cwd", strings.Replace(call, `"/home/x"`, `"home"`, 1), FromClient},
+		{"solo with a device", strings.Replace(call, `"cwd"`, `"solo":true,"cwd"`, 1), FromClient},
 		{"server frame from client", `{"t":"exit","code":0,"timing":{"dispatch_ns":0,"device_ns":0}}`, FromClient},
 		{"client frame from server", `{"t":"stdin","b64":""}`, FromServer},
 		{"unknown type", `{"t":"exec","argv":["sh"]}`, FromClient},
@@ -211,6 +212,12 @@ func TestDecodeRefusals(t *testing.T) {
 	}
 	if _, err := Decode(FromClient, []byte(call)); err != nil {
 		t.Fatalf("control: %v", err)
+	}
+	solo := strings.Replace(strings.Replace(call, `"device":"a-1",`, ``, 1), `"cwd"`, `"solo":true,"cwd"`, 1)
+	decoded, err := Decode(FromClient, []byte(solo))
+	soloCall, isCall := decoded.(Call)
+	if err != nil || !isCall || !soloCall.Solo {
+		t.Fatalf("solo without a device: %v %#v", err, decoded)
 	}
 }
 
@@ -622,6 +629,7 @@ func TestRawMembersAreTypedBeforeDecoding(t *testing.T) {
 		"explicit empty device":  {strings.Replace(call, `"device":"a-1"`, `"device":""`, 1), FromClient},
 		"explicit zero deadline": {strings.Replace(call, `"deadline_ms":5000`, `"deadline_ms":0`, 1), FromClient},
 		"run_owner_only false":   {strings.Replace(call, `"cwd"`, `"run_owner_only":false,"cwd"`, 1), FromClient},
+		"solo false":             {strings.Replace(call, `"cwd"`, `"solo":false,"cwd"`, 1), FromClient},
 		"numeric b64":            {`{"t":"out","b64":[104,105]}`, FromServer},
 		"unpadded b64":           {`{"t":"out","b64":"YQ"}`, FromServer},
 		"escaped b64":            {`{"t":"out","b64":"\u0059Q=="}`, FromServer},

@@ -398,3 +398,12 @@ func TestRestrictedOriginRefusesForward(t *testing.T) {
 		}
 	}
 }
+
+func TestSoloIsRefusedUntilAVerbMapsIt(t *testing.T) {
+	b := newBox(t, false, time.Second)
+	c := call("devices", "", `{}`, nil)
+	c.Solo = true
+	if r := roundTrip(t, b.sock, c); r.exit == nil || r.exit.Code != 2 || r.accepted {
+		t.Fatalf("a --solo call reached a handler: %+v", r)
+	}
+}
