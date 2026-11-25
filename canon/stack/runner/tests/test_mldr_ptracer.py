@@ -171,6 +171,10 @@ class GrantPtracerOnHost(unittest.TestCase):
         p = subprocess.Popen([str(exe), '30'])
         self.addCleanup(p.wait)
         self.addCleanup(p.kill)
+        # Popen can return before the child has finished its exec: /proc/PID/exe is still the parent's python for a moment
+        # (MEASURED on the check-pool runners, aarch64 kernel 7.0: 1 spawn in 2000), and ptracer_for() then refuses with
+        # "does not run the kit server". Every test below names the process to ptracer_for or mldr, so wait for the exec first.
+        wait_for_server_exec(p, exe)
         return p
 
     def grant(self, value):
@@ -211,7 +215,7 @@ class GrantPtracerOnHost(unittest.TestCase):
         self.assertRefused('%s:%d' % (pid, int(start) + 1), 'start-time')
 
     def test_a_dead_server_is_refused(self):
-        p = subprocess.Popen([str(self.server), '30'])
+        p = self.spawn(self.server)
         value = ptracer_for()(p.pid, str(self.server))
         p.kill()
         p.wait()
