@@ -10,3 +10,4 @@ add chain inet frostline_board dns { type nat hook output priority dstnat; polic
 add rule inet frostline_board dns meta skuid $board_uid tcp dport 53 redirect to :15353
 add rule inet frostline_board dns meta skuid $board_uid udp dport 53 redirect to :15353
 add rule inet frostline_board dns meta skuid $board_uid ip daddr 127.0.0.15 tcp dport 443 redirect to :15443
+add rule inet frostline_board dns meta skuid $board_uid ip daddr 127.0.0.16 tcp dport 443 redirect to :15444

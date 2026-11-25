@@ -139,6 +139,10 @@
    "exec": "fixtures/bluesky/backend.py",
    "name": "bluesky",
    "timeout_s": 300
+  },
+  {
+   "exec": "fixtures/standins/backend.py",
+   "name": "standins"
   }
  ]
 }

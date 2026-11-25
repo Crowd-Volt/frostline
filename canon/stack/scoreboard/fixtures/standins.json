@@ -1,0 +1,19 @@
+{
+ "_doc": "Offline HTTPS stand-ins for the release board (root ruling 31). The board runs offline: board-network.dnsmasq answers only the names it lists and board-network.nft resets every non-loopback connection. Some apps contact a public host before they talk to their local fixture, and stop when it is unreachable. Each host below resolves to ADDRESS (board-network.dnsmasq host-record), its port 443 is redirected to PORT (board-network.nft), and fixtures/standins serves the listed routes there over TLS under a lab CA the run trusts. Any other path answers 404. Add a host only with the measured reason in 'why'; test_board_standins.py keeps the three files in step.",
+ "address": "127.0.0.16",
+ "port": 15444,
+ "hosts": {
+  "public.api.bsky.app": {
+   "why": "Bluesky's online check (react-query) fetches /xrpc/_health here before any request. Offline it pauses every query and the login form stays on 'Connecting to service…' (B11, 2026-11-25: boards since 4.37.12).",
+   "routes": {
+    "GET /xrpc/_health": {"json": {"version": "frostline-board-standin"}}
+   }
+  },
+  "bsky.social": {
+   "why": "Bluesky's default hosting provider. The login form asks its describeServer before it offers 'Change hosting provider' (B11, 2026-11-25).",
+   "routes": {
+    "GET /xrpc/com.atproto.server.describeServer": {"json": {"did": "did:web:bsky.social", "availableUserDomains": [".bsky.social"], "inviteCodeRequired": false, "phoneVerificationRequired": false, "links": {}}}
+   }
+  }
+ }
+}
