@@ -34,9 +34,12 @@ func launchSecretsStdin(values map[string]string) (*strings.Reader, error) {
 	if err := wire.ValidateLaunchSecrets(values); err != nil {
 		return nil, err
 	}
-	body, err := json.Marshal(values)
-	if err != nil {
+	// ValidateLaunchSecrets measures values unescaped; HTML escaping (< > & as \u003c) would let the payload grow sixfold.
+	var body strings.Builder
+	enc := json.NewEncoder(&body)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(values); err != nil {
 		return nil, errLaunchSecretStdin
 	}
-	return strings.NewReader(string(body)), nil
+	return strings.NewReader(body.String()), nil
 }

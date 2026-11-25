@@ -312,3 +312,24 @@ func TestLaunchSecretsStdinRevalidatesValues(t *testing.T) {
 		t.Fatal("private stdin encoder accepts a NUL value")
 	}
 }
+
+// The payload is as large as the values the budget measured: HTML characters are not escaped six bytes each (REVIEW-1561-r1
+// nit 4), and the Python reader still gets the same object back.
+func TestLaunchSecretsStdinMatchesTheMeasuredBudget(t *testing.T) {
+	value := strings.Repeat("<>&", 1000)
+	in, err := launchSecretsStdin(map[string]string{"key": value})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(body) > len(value)+len(`{"key":""}`)+1 || strings.Contains(string(body), "\\u003c") {
+		t.Fatalf("%d bytes for a %d-byte value", len(body), len(value))
+	}
+	var back map[string]string
+	if err := json.Unmarshal(body, &back); err != nil || back["key"] != value {
+		t.Fatalf("round trip: %v", err)
+	}
+}

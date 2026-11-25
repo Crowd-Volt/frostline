@@ -10,6 +10,7 @@ import stat
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -919,7 +920,10 @@ class Secrets(unittest.TestCase):
     def test_ordered_args_env_and_file(self):
         a = self.parse(['--secrets', str(self.sec), '--app-arg=-ui-test-site-pass', '--secret-arg', 'wordpress.app_password',
                         '--secret-env', 'LAB_PIN=pin', '--app-arg=-x'])
-        path, kept = fl._launch_secrets(a, 'sid1')
+        pending, kept = fl._launch_secrets(a, 'sid1')
+        path = Path(pending)
+        self.assertFalse(path.exists(), 'named before the supervisor starts')
+        pending.publish()
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
         body = json.loads(path.read_text())
@@ -929,6 +933,123 @@ class Secrets(unittest.TestCase):
         self.assertNotIn('hunter2', json.dumps(kept))
         self.assertNotIn('424242', json.dumps(kept))
         self.assertEqual(kept['env'], ['LAB_PIN'])
+
+    def test_a_staged_payload_leaves_nothing_when_dropped(self) -> None:
+        # REVIEW-1561 P1: a launch killed or failed before its supervisor starts leaves no payload file behind
+        a = self.parse(['--secrets', str(self.sec), '--secret-arg', 'pin'])
+        pending, _ = fl._launch_secrets(a, 'sid5')
+        self.assertEqual(list((self.d / 'secrets').iterdir()), [])
+        pending.unlink()
+        self.assertEqual(list((self.d / 'secrets').iterdir()), [])
+        pending, _ = fl._launch_secrets(a, 'sid6')
+        pending.publish()
+        pending.unlink()   # the supervisor did not start: the named payload goes too
+        self.assertEqual(list((self.d / 'secrets').iterdir()), [])
+
+    def test_the_supervisor_starts_only_after_the_payload_is_named(self) -> None:
+        from frostline_commands import up_effects
+
+        a = self.parse(['--secrets', str(self.sec), '--secret-arg', 'pin'])
+        pending, _ = fl._launch_secrets(a, 'sid8')
+        run = self.d / 'run'
+        run.mkdir()
+        seen = {}
+
+        class Started(Exception):
+            pass
+
+        def popen(argv: list[str], *, env: dict[str, str], **_kw: object) -> None:
+            seen['named'] = Path(env['FROSTLINE_LAUNCH_SECRETS']).is_file()
+            raise Started()
+
+        host = mock.Mock(DEVICE='d1', BG_DEVICE='bg', LS_DEVICE='ls', entry_file=str(self.d / 'frostline.py'))
+        host._publish_launch_secrets = fl._publish_launch_secrets
+        host.APP_DATA = self.d
+        host.app_data_device.return_value = 'd1'
+        host._learned_all.return_value = {}
+        host._bg_processes.return_value = []
+        host._bg_freeze.return_value = None
+        host._cache_launch_warning.return_value = None
+        staged = mock.Mock(session={'id': 'sid8'}, sid='sid8', run=run, launch_secrets_file=pending)
+        intent = mock.Mock(overlay_source=None, overlay_expected=None)
+        reservation = mock.Mock(lock_fd=os.open(os.devnull, os.O_RDONLY), host_fd=None, bg_stopped=None)
+        self.addCleanup(lambda: os.close(reservation.lock_fd))
+        with mock.patch.object(up_effects.subprocess, 'Popen', popen), self.assertRaises(Started):
+            up_effects.start_supervisor(argparse.Namespace(no_wait=True), host, intent, reservation, staged)
+        self.assertTrue(seen['named'])
+        pending.unlink()
+
+    def test_every_up_and_down_sweeps_stale_payloads(self) -> None:
+        secrets = self.d / 'secrets'
+        secrets.mkdir()
+        stale, fresh = secrets / 'old.json', secrets / 'new.json'
+        for p in (stale, fresh):
+            p.write_text('{}')
+        os.utime(stale, (time.time() - 700, time.time() - 700))
+        fl._sweep_launch_secrets()
+        self.assertEqual(sorted(p.name for p in secrets.iterdir()), ['new.json'])
+
+    def test_short_secret_arguments_are_recorded_by_name(self) -> None:
+        # REVIEW-1561 P2: a value under 4 characters is not text-replaced, so the runner records the argument by position
+        sec = self.d / 'short.json'
+        sec.write_text(json.dumps({'pin': '42', 'long': 'hunter2-app'}))
+        a = self.parse(['--secrets', str(sec), '--app-arg=-p', '--secret-arg', 'pin', '--app-arg=42', '--secret-arg', 'long'])
+        pending, _ = fl._launch_secrets(a, 'sid7')
+        pending.publish()
+        body = json.loads(Path(pending).read_text())
+        from test_runner_park_state import runner
+        m = runner()
+        parsed = m.parse_launch_secrets(body)
+        self.assertEqual(m.recorded_launch_args(parsed), ['-p', '<secret:pin>', '42', '<secret:long>'])
+        self.assertEqual(m.launch_secrets_summary(body, parsed)['names'], ['long', 'pin'])
+        self.assertEqual(parsed['args'], ['-p', '42', '42', 'hunter2-app'])
+
+    def test_result_json_holds_no_secret_value_at_any_length(self) -> None:
+        # REVIEW-1579-r1 B1: launch.argv is a second copy of the app arguments; it is saved masked by position
+        sec = self.d / 'short.json'
+        sec.write_text(json.dumps({'pin': '42', 'long': 'hunter2-app'}))
+        a = self.parse(['--secrets', str(sec), '--app-arg=-p', '--secret-arg', 'pin', '--secret-arg', 'long'])
+        pending, _ = fl._launch_secrets(a, 'sid9')
+        pending.publish()
+        body = json.loads(Path(pending).read_text())
+        from test_runner_park_state import runner
+        m = runner()
+        launch_secrets = m.parse_launch_secrets(body)
+        app_arguments = ['-AppleTextDirection', 'NO']
+        launch_secrets['app_offset'] = len(app_arguments)
+        app_arguments += launch_secrets['args'] + ['-AppleLanguages', '(en)']
+        for argv in (['mldr', 'App', *app_arguments],   # plain
+                     ['python3', 'guard.py', '--', 'mldr', 'DisplayHost', 'mldr', 'App', 'sock', '/p', *app_arguments],   # guarded
+                     # REVIEW-1579r2: a copy of the app arguments earlier in argv; the search from the end finds the app's own
+                     ['gdb', '--args', *app_arguments, '--', 'mldr', 'App', *app_arguments]):
+            with self.subTest(argv=argv[0]):
+                run = self.d / ('run-' + argv[0])
+                head = argv[:len(argv) - len(app_arguments)]
+                run.mkdir()
+                real = list(argv)
+                record = {'launch': {'argv': argv, 'env': {}}, 'app_arguments_extra': m.recorded_launch_args(launch_secrets)}
+                launch_secrets['argv_mask'] = m.secret_argv_mask(argv, app_arguments, launch_secrets)
+                save = m.record_writer(record, argparse.Namespace(full_record=False), run, launch_secrets, lambda: '/p')[3]
+                save()
+                text = (run / 'result.json').read_text()
+                self.assertNotIn('"42"', text)
+                self.assertNotIn('hunter2', text)
+                saved = json.loads(text)['launch']['argv']
+                tail = ['-AppleTextDirection', 'NO', '-p', '<secret:pin>', '<secret:long>', '-AppleLanguages', '(en)']
+                if argv[0] == 'gdb':   # the earlier copy is masked too
+                    head = ['gdb', '--args', *tail, '--', 'mldr', 'App']
+                self.assertEqual(saved, head + tail)
+                self.assertEqual(record['launch']['argv'], real, 'the real argv stays in memory for the relaunch')
+
+    def test_a_published_payload_is_young_whatever_staging_took(self) -> None:
+        a = self.parse(['--secrets', str(self.sec), '--secret-arg', 'pin'])
+        pending, _ = fl._launch_secrets(a, 'sid10')
+        os.utime(pending.fd, (time.time() - 3600, time.time() - 3600))   # a launch that staged for an hour
+        pending.publish()
+        self.assertLess(time.time() - Path(pending).stat().st_mtime, 60)
+        fl._sweep_launch_secrets()
+        self.assertTrue(Path(pending).exists())
+        pending.unlink()
 
     def test_missing_name_does_not_print_values(self):
         a = self.parse(['--secrets', str(self.sec), '--secret-env', 'X=nope'])

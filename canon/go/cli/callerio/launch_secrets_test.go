@@ -109,3 +109,15 @@ func TestLaunchSecretEnvRejectsSeparators(t *testing.T) {
 		}
 	}
 }
+
+// An up call that does not decode is reported as invalid arguments, not as a --secrets mistake (REVIEW-1561-r1 nit 5).
+func TestLaunchSecretsBlamesArgumentsOnlyForSecretMistakes(t *testing.T) {
+	_, err := LaunchSecrets(t.Context(), schema.RawArgs{"no_such_option": json.RawMessage(`1`)}, t.TempDir(), nil)
+	if err == nil || strings.Contains(err.Error(), "--secret") || err.Error() != "invalid up arguments" {
+		t.Fatalf("%v", err)
+	}
+	_, err = LaunchSecrets(t.Context(), schema.RawArgs{"secrets": json.RawMessage(`"-"`)}, t.TempDir(), strings.NewReader(`{}`))
+	if err == nil || !strings.Contains(err.Error(), "--secrets requires") {
+		t.Fatalf("a --secrets mistake: %v", err)
+	}
+}

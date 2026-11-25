@@ -4209,24 +4209,91 @@ def _launch_secrets(a, sid):
         body['redact'][name] = body['env'][var]
     if refs:
         body['args'] = [value(x) if isinstance(x, _SecretRef) else str(x) for x in args_all]
+        # which arguments are secrets, by position: the runner records them as <secret:NAME> whatever their length
+        body['secret_args'] = {str(i): str(x) for i, x in enumerate(args_all) if isinstance(x, _SecretRef)}
         for x in refs:
             body['redact'][str(x)] = value(x)
     SECRETS_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(SECRETS_DIR, 0o700)
-    for old in SECRETS_DIR.glob('*.json'):   # a launch that never reached its runner: gone after 10 min (down drops its own at once)
-        with contextlib.suppress(OSError):
-            if time.time() - old.stat().st_mtime > 600:
-                old.unlink()
+    _sweep_launch_secrets()
     path = SECRETS_DIR / ('%s.json' % sid)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    pending = _PendingSecrets.create(path)
     try:
-        with os.fdopen(fd, 'w') as f:
+        with os.fdopen(os.dup(pending.fd), 'w') as f:
             json.dump(body, f)
     except BaseException:
-        with contextlib.suppress(OSError):
-            path.unlink()
+        pending.unlink()
         raise
-    return path, {'env': sorted(body['env']), 'args': [str(x) for x in refs], 'file': str(path)}
+    return pending, {'env': sorted(body['env']), 'args': [str(x) for x in refs], 'file': str(path)}
+
+
+LAUNCH_SECRETS_MAX_AGE_S = 600
+
+
+def _sweep_launch_secrets() -> None:
+    """a payload whose launch never reached its runner (the runner deletes it on read; down drops its own): gone after 10 min.
+    Every up and down sweeps, so a killed launch's file does not wait for the next launch that uses secrets (REVIEW-1561 P1)."""
+    with contextlib.suppress(OSError):
+        for old in SECRETS_DIR.glob('*.json'):
+            with contextlib.suppress(OSError):
+                if time.time() - old.lstat().st_mtime > LAUNCH_SECRETS_MAX_AGE_S:
+                    old.unlink()
+
+
+def _publish_launch_secrets(pending: object) -> None:
+    """name a staged payload for the runner (a plain path is already named)"""
+    if isinstance(pending, _PendingSecrets):
+        pending.publish()
+
+
+class _PendingSecrets:
+    """REVIEW-1561 P1: a launch's secret values stay in an unnamed 0600 file (O_TMPFILE in SECRETS_DIR) until the supervisor
+    is about to start, so a launch killed while it stages leaves nothing on disk. publish() gives it its name for the runner,
+    which reads it once and deletes it; unlink() drops it, named or not. Without O_TMPFILE the file is named at once."""
+
+    def __init__(self, path: os.PathLike[str] | str, fd: int | None, named: bool) -> None:
+        self.path, self.fd, self.named = Path(path), fd, named
+
+    @classmethod
+    def create(cls, path: os.PathLike[str] | str) -> '_PendingSecrets':
+        path = Path(path)
+        try:
+            fd = os.open(str(path.parent), os.O_WRONLY | os.O_TMPFILE | os.O_CLOEXEC, 0o600)
+            return cls(path, fd, False)
+        except (AttributeError, OSError):   # no O_TMPFILE on this file system: the named file, created exclusively
+            fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+            return cls(path, fd, True)
+
+    def __fspath__(self) -> str:
+        return str(self.path)
+
+    def __str__(self) -> str:
+        return str(self.path)
+
+    def publish(self) -> None:
+        if self.fd is not None:   # its age starts now: the 10-minute sweep never takes a payload a slow launch staged
+            os.utime(self.fd)
+        if not self.named:
+            # linkat(AT_SYMLINK_FOLLOW) on /proc/self/fd names the unnamed file; a directory fd makes os.link use linkat
+            parent = os.open(str(self.path.parent), os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                os.link('/proc/self/fd/%d' % self.fd, self.path.name, dst_dir_fd=parent, follow_symlinks=True)
+            finally:
+                os.close(parent)
+            self.named = True
+        self.close()
+
+    def close(self) -> None:
+        if self.fd is not None:
+            fd, self.fd = self.fd, None
+            os.close(fd)
+
+    def unlink(self) -> None:
+        self.close()
+        if self.named:
+            with contextlib.suppress(OSError):
+                self.path.unlink()
+            self.named = False
 
 
 def _drop_launch_secrets(s):

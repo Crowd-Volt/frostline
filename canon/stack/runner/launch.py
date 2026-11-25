@@ -294,6 +294,18 @@ SERVICES_DEFAULT = False   # canon4.12 r12: lab 2 C22 hosted services opt-in (to
                            # +4-5 s to ready, seed launches 46-89 s (see the verdict)
 
 
+def launch_secrets_flags(env):
+    """canon4.26 goal 2: up --secrets (the runner reads and deletes the file). REVIEW-1579-r1: a launch that was given
+    secrets never starts without them; a payload that is gone ends the launch."""
+    secrets = env.get('FROSTLINE_LAUNCH_SECRETS')
+    if not secrets:
+        return []
+    if not os.path.isfile(secrets):
+        raise SystemExit('frostline: the launch secrets file is gone (%s); the app was not started without its secrets'
+                         % os.path.basename(secrets))
+    return ['--launch-secrets', secrets]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--build-record', required=True)
@@ -1181,9 +1193,7 @@ def main():
     geo = os.environ.get('FROSTLINE_GEO_CACHE_DIR')   # lab 2 t147: the device's geod cache (up and test alike)
     if geo and not overlay_requested:
         flags += ['--geo-cache-dir', geo]
-    secrets = os.environ.get('FROSTLINE_LAUNCH_SECRETS')   # canon4.26 goal 2: up --secrets (the runner reads and deletes the file)
-    if secrets and os.path.isfile(secrets):
-        flags += ['--launch-secrets', secrets]
+    flags += launch_secrets_flags(os.environ)
     flags += ['--frame-clock-probe'] if 'frameprobe' in tokens else []   # lab 4 L4-0077/0078 (diagnostic)
     flags += ['--full-record'] if 'fullrecord' in tokens else []   # lab 4 L4-0129 (diagnostic)
     flags += ['--dyld-admission-verdict', 'off'] if 'admitfull' in tokens else []   # lab 4 L4-0090/0092 (A/B: every admission checks every image)

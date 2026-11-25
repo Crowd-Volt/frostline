@@ -161,6 +161,7 @@ def launch(a: argparse.Namespace, host: Host) -> Result:
     intent = configure_launch(a, host)
     if isinstance(intent, dict):
         return intent
+    host._sweep_launch_secrets()  # REVIEW-1561 P1: a killed launch's payload is gone by the next launch or down
     reservation = reserve_launch(a, host, intent)
     a._pending_launch_secrets = None
     try:
@@ -943,6 +944,9 @@ def start_supervisor(
     env.pop("FROSTLINE_APP_DATA_STORE", None)
     env.pop("FROSTLINE_LAUNCH_SECRETS", None)
     if launch_secrets_file:  # canon4.26 goal 2: the runner reads it once and deletes it
+        host._publish_launch_secrets(
+            launch_secrets_file
+        )  # REVIEW-1561 P1: named only now, just before the supervisor starts
         env["FROSTLINE_LAUNCH_SECRETS"] = str(launch_secrets_file)
     env.pop("FROSTLINE_GEO_CACHE_DIR", None)
     if (

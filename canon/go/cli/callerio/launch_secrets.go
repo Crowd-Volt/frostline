@@ -21,18 +21,20 @@ const maxLaunchSecretsSource = 1 << 20
 var (
 	errLaunchSecretInput = errors.New("cannot read --secrets as a private JSON object")
 	errLaunchSecretRefs  = errors.New("--secrets requires --secret-env or --secret-arg and values for every reference")
+	// errLaunchArgs is a typed up call that does not decode: no secret option is to blame (REVIEW-1561-r1 nit 5).
+	errLaunchArgs = errors.New("invalid up arguments")
 )
 
 // LaunchSecrets resolves referenced values from caller-owned input and removes the source path from args.
 func LaunchSecrets(ctx context.Context, args schema.RawArgs, home string, stdin io.Reader) (map[string]string, error) {
 	raw, err := json.Marshal(args)
 	if err != nil {
-		return nil, errLaunchSecretRefs
+		return nil, errLaunchArgs
 	}
 	decoded, err := schema.DecodeArgs("up", raw)
 	up, ok := decoded.(*schema.UpArgs)
 	if err != nil || !ok || up == nil {
-		return nil, errLaunchSecretRefs
+		return nil, errLaunchArgs
 	}
 	refs, err := schema.LaunchSecretNames(up)
 	if err != nil {

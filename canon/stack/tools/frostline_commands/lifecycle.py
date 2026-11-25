@@ -797,6 +797,7 @@ def _cmd_down(
     host._drop_launch_secrets(
         s
     )  # canon4.26 goal 2: normally the runner deleted it already
+    host._sweep_launch_secrets()  # REVIEW-1561 P1: and any killed launch's payload older than 10 minutes
     if s.get("state") not in ("ended", "failed"):
         host.killrun(s, "KILL")
         s["state"], s["ended"] = "ended", host.time.time()

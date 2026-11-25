@@ -161,7 +161,7 @@ class PublicPaths(unittest.TestCase):
             killrun=lambda s, sig: [], reap_leftovers=lambda s: ([], []),
             cmd_status_config=lambda: {}, DEVICE='selected', RECIPE=self.state / 'missing',
             _device_host=lambda s: None, _shared_cache_state=lambda *a: {},
-            _keep_audio=lambda s: None, app_pid=lambda s: None, _drop_launch_secrets=lambda s: None,
+            _keep_audio=lambda s: None, app_pid=lambda s: None, _drop_launch_secrets=lambda s: None, _sweep_launch_secrets=lambda: None,
             write_session=lambda *a, **k: None, _comm=lambda p: b'', T_START=time.time(),
             _learn_services_at_down=lambda *a: None, _trace_abort=lambda s: None,
             _cache_reorder_kick=lambda: {'state': 'scheduled', 'kind': 'cache-builder'},
