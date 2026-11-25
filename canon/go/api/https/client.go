@@ -34,23 +34,28 @@ type Streams struct {
 
 // ArtifactSink publishes one artifact. The file is a private, unlinked copy positioned at its start; the client closes it
 // when the sink returns. The sink runs only once the next frame shows the artifact ended (no further chunk), so a verb that
-// sends an artifact and then waits delivers it when its next frame or its exit arrives.
+// sends an artifact and then waits delivers it when its next frame or its exit arrives. The call holds one of the Client's
+// MaxStreams slots while its sink runs: a sink (or an Events hook, or a Stdout/Stderr writer) must not make its own
+// request on the same Client and wait for it, or MaxStreams such calls deadlock. Fetch large outputs after the call.
 type ArtifactSink func(context.Context, wire.Artifact, *os.File) error
 
-// Client calls one member's serve. One Client may run several calls at once.
+// Client calls one member's serve. One Client may run several calls at once, and keeps at most MaxStreams requests open:
+// a further call waits for a slot (saying so on its Stderr after slotNotice), and nothing that runs inside a call may
+// wait on another request of the same Client (see ArtifactSink).
 type Client struct {
-	base      *url.URL
-	http      *http.Client
-	streams   chan struct{} // one token per open request (see MaxStreams)
-	retry     []time.Duration
-	token     string
-	tempDir   string
-	build     Build
-	inline    int64         // largest inline artifact accepted
-	perCall   int64         // inline artifact bytes accepted per call
-	hashChunk int           // bytes hashed between cancellation checks
-	exitGrace time.Duration // how long the stream may stay open after the exit frame
-	refusals  atomic.Int64  // call attempts the transport retried after serve refused the stream
+	base       *url.URL
+	http       *http.Client
+	streams    chan struct{} // one token per open request (see MaxStreams)
+	retry      []time.Duration
+	token      string
+	tempDir    string
+	build      Build
+	inline     int64         // largest inline artifact accepted
+	perCall    int64         // inline artifact bytes accepted per call
+	hashChunk  int           // bytes hashed between cancellation checks
+	exitGrace  time.Duration // how long the stream may stay open after the exit frame
+	slotNotice time.Duration // how long a call waits for a stream slot before saying so on its Stderr
+	refusals   atomic.Int64  // call attempts the transport retried after serve refused the stream
 }
 
 // NewClient pins the server key and sends the token and the running build with every request. tempDir holds unlinked
@@ -83,7 +88,7 @@ func clientTransport(pin Pin, pingEvery, pingTimeout time.Duration) *http.Transp
 func newClient(u *url.URL, hc *http.Client, token string, build Build, tempDir string) *Client {
 	return &Client{base: u, http: hc, token: token, build: build, tempDir: tempDir,
 		retry:  []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second},
-		inline: MaxInlineArtifact, perCall: maxCallArtifacts, hashChunk: 1 << 20, exitGrace: 10 * time.Second,
+		inline: MaxInlineArtifact, perCall: maxCallArtifacts, hashChunk: 1 << 20, exitGrace: 10 * time.Second, slotNotice: 2 * time.Second,
 		streams: make(chan struct{}, MaxStreams)}
 }
 
@@ -364,6 +369,19 @@ func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, st
 		}
 		slots[i] = Slot{Name: call.FDs[i].Name, Blob: d}
 	}
+	// The call's stream slot is taken before the call counts as started, so a first interrupt while it waits behind
+	// MaxStreams open calls aborts it here instead of queueing a cancel for a verb that has not run.
+	notice := func() {
+		if streams.Stderr != nil {
+			_, _ = fmt.Fprintf(streams.Stderr, "frostline: waiting for one of the %d open calls to finish\n", MaxStreams)
+		}
+	}
+	if aerr := c.acquire(ctx, notice); aerr != nil {
+		if errors.Is(context.Cause(ctx), ErrInterrupted) {
+			return wire.Exit{}, ErrInterrupted // nothing was sent to the device
+		}
+		return wire.Exit{}, aerr
+	}
 	close(uploaded)
 	// The transport reads the request body without watching ctx: only a failed body read resets the stream, so the end of
 	// ctx (an interrupt, a deadline, a stdin failure) must fail the body.
@@ -371,8 +389,13 @@ func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, st
 	defer stopBody()
 	req, err := c.request(ctx, http.MethodPost, "/v2/call", body.attempt())
 	if err != nil {
+		<-c.streams
 		return wire.Exit{}, err
 	}
+	// GetBody lets the transport resend the call when its stream was refused, which Go judges unprocessed: REFUSED_STREAM,
+	// an unprocessed GOAWAY, or a peer's PROTOCOL_ERROR before any response. That serve never ran such a call rests on serve
+	// being the direct peer and Go's h2 server, which resets with PROTOCOL_ERROR only on a stream over its limit, before any
+	// handler runs. Serve does not deduplicate call ids yet (S3 adds an idempotency key per call).
 	req.GetBody = body.retry
 	req.Header.Set(HeaderSlots, formatSlots(slots))
 	req.Header.Set("Content-Type", frames)
@@ -391,7 +414,7 @@ func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, st
 func (c *Client) exchange(ctx context.Context, req *http.Request, body *callBody, streams Streams, artifacts ArtifactSink,
 	cancel context.CancelCauseFunc,
 ) (wire.Exit, error) {
-	resp, err := c.do(req)
+	resp, err := c.send(req) // Call holds the slot
 	body.started()
 	if err != nil {
 		return wire.Exit{}, err
@@ -416,11 +439,37 @@ func (c *Client) exchange(ctx context.Context, req *http.Request, body *callBody
 // do sends one request once a stream slot is free and holds the slot until the response body is closed. One Client keeps
 // at most MaxStreams requests open, so no connection carries more streams than serve allows (see MaxStreams).
 func (c *Client) do(req *http.Request) (*http.Response, error) {
+	if err := c.acquire(req.Context(), nil); err != nil {
+		return nil, err
+	}
+	return c.send(req)
+}
+
+// acquire takes a stream slot, or stops with ctx. A wait longer than slotNotice calls notice once.
+func (c *Client) acquire(ctx context.Context, notice func()) error {
 	select {
 	case c.streams <- struct{}{}:
-	case <-req.Context().Done():
-		return nil, fmt.Errorf("https: %w", context.Cause(req.Context()))
+		return nil
+	default:
 	}
+	timer := time.NewTimer(c.slotNotice)
+	defer timer.Stop()
+	for {
+		select {
+		case c.streams <- struct{}{}:
+			return nil
+		case <-ctx.Done():
+			return fmt.Errorf("https: %w", context.Cause(ctx))
+		case <-timer.C:
+			if notice != nil {
+				notice()
+			}
+		}
+	}
+}
+
+// send makes a request on a slot the caller holds, and frees it when the request fails or its response body is closed.
+func (c *Client) send(req *http.Request) (*http.Response, error) {
 	resp, err := c.http.Do(req)
 	if err != nil {
 		<-c.streams

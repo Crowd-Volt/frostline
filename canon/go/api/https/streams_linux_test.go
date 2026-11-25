@@ -347,3 +347,80 @@ func TestFailedRequestFreesItsSlot(t *testing.T) {
 		t.Fatalf("%d slots held after failed requests", len(dead.streams))
 	}
 }
+
+func acceptThenWait(release <-chan struct{}) func(t *testing.T, conn *wire.Conn, _ *wire.Call, _ []*os.File) {
+	return func(t *testing.T, conn *wire.Conn, _ *wire.Call, _ []*os.File) {
+		mustSend(t, conn, wire.Accepted{Call: "srv"})
+		select {
+		case <-release:
+			_ = conn.Send(wire.Exit{Code: 0}) // a cancelled call has closed the stream already
+		case <-time.After(10 * time.Second):
+		}
+	}
+}
+
+// A call queued behind MaxStreams open calls stops at the first interrupt: the verb has not run, so there is nothing to
+// cancel remotely (review r1 note B).
+func TestQueuedCallAbortsOnTheFirstInterrupt(t *testing.T) {
+	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, script: acceptThenWait(nil)})
+	for range MaxStreams {
+		h.client.streams <- struct{}{}
+	}
+	interrupts := make(chan os.Signal, 1)
+	go func() { time.Sleep(100 * time.Millisecond); interrupts <- os.Interrupt }()
+	start := time.Now()
+	_, err := h.client.Call(context.Background(), testCall("alice"), nil, Streams{}, interrupts, nil)
+	if !errors.Is(err, ErrInterrupted) || time.Since(start) > 2*time.Second || h.core.dialled() != 0 {
+		t.Fatalf("a queued call after one interrupt: %v after %v, %d calls ran", err, time.Since(start), h.core.dialled())
+	}
+}
+
+// A call that waits for a slot says so on its stderr instead of waiting silently (review r1 note C).
+func TestQueuedCallSaysItIsWaiting(t *testing.T) {
+	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, script: acceptThenWait(nil)})
+	h.client.slotNotice = 50 * time.Millisecond
+	for range MaxStreams {
+		h.client.streams <- struct{}{}
+	}
+	var stderr bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	if _, err := h.client.Call(ctx, testCall("alice"), nil, Streams{Stderr: &stderr}, nil, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a call that never got a slot: %v", err)
+	}
+	if !strings.Contains(stderr.String(), "waiting for one of the 32 open calls") {
+		t.Fatalf("stderr while queued: %q", stderr.String())
+	}
+}
+
+// Every request frees its slot: a refused answer (a wrong token, for a call and for a blob HEAD) and a call cancelled
+// while it runs (review r1 note D).
+func TestSlotsAreFreedOnRefusalAndCancel(t *testing.T) {
+	release := make(chan struct{})
+	defer close(release)
+	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, script: acceptThenWait(release)})
+	wrong := newClient(h.client.base, h.client.http, "wrong-token", h.client.build, t.TempDir())
+	if _, err := wrong.Call(context.Background(), testCall("alice"), nil, Streams{}, nil, nil); err == nil {
+		t.Fatal("a call with a wrong token ran")
+	}
+	if _, err := wrong.stat(context.Background(), Digest{}, wrong.retries()); err == nil {
+		t.Fatal("a HEAD with a wrong token answered")
+	}
+	if n := len(wrong.streams); n != 0 {
+		t.Fatalf("%d slots held after refused requests", n)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		for h.core.dialled() == 0 {
+			time.Sleep(10 * time.Millisecond)
+		}
+		time.Sleep(100 * time.Millisecond)
+		cancel()
+	}()
+	if _, err := h.client.Call(ctx, testCall("alice"), nil, Streams{}, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("a call cancelled while it ran: %v", err)
+	}
+	if n := len(h.client.streams); n != 0 {
+		t.Fatalf("%d slots held after a cancelled call", n)
+	}
+}
