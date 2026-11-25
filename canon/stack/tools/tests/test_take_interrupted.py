@@ -208,6 +208,20 @@ class OwnerLease(unittest.TestCase):
         self.assertEqual(rec.wait(10), 0)
         self.assertEqual(rec.stdout.read().strip(), 'owner-gone')
 
+    def test_an_owner_that_exits_during_the_stat_read_is_gone_not_a_crash(self) -> None:
+        """reading /proc/PID/stat of a process that exits at that moment raises ProcessLookupError (ESRCH), not
+        FileNotFoundError: the recorder's poll must read it as 'gone' and end the take (flaked as a crash in the gate)"""
+        gone = REC.owner_lease(REC.owner_spec())
+        real = Path.read_text
+
+        def dying(self: Path) -> str:
+            if self.name == 'stat':
+                raise ProcessLookupError(3, 'No such process')
+            return real(self)
+        with mock.patch.object(Path, 'read_text', dying):
+            info = gone()
+        self.assertEqual(info['state'], 'owner-gone')
+
     def test_a_dead_reused_or_malformed_owner_is_refused(self):
         p = subprocess.Popen([sys.executable, '-c', 'pass'])
         p.wait()

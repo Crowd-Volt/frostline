@@ -1049,7 +1049,7 @@ def owner_lease(spec):
     def alive():
         try:
             return (Path('/proc') / str(pid) / 'stat').read_text().rsplit(')', 1)[1].split()[19] == ticks
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):   # ESRCH: the process exited between the open and the read of its stat
             return False
         except IndexError:
             return False
