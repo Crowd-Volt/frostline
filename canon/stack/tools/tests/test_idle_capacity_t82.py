@@ -81,35 +81,71 @@ class MonitorWakeFloor(unittest.TestCase):
             log.write_bytes(b'evaluateJavaScript() with JS bundle\n')
             stop = threading.Event()
 
+            def seen(event: str) -> bool:
+                try:
+                    lines = (out / 'timeline.jsonl').read_text().splitlines()
+                except OSError:
+                    return False
+                for line in lines:
+                    try:
+                        if json.loads(line)['event'] == event:
+                            return True
+                    except (ValueError, KeyError):   # the monitor is writing this line right now
+                        pass
+                return False
+
+            def until(event: str) -> None:
+                end = time.monotonic() + 90
+                while not stop.is_set() and time.monotonic() < end and not seen(event):
+                    time.sleep(0.02)
+
+            # The old test slept 0.5 s, wrote the frame, slept 0.5 s and wrote for 1.5 s, with the monitor bounded to 3.2 s from ITS
+            # start: a monitor that took longer than 0.5 s to start (Python under load) found the frame already there as its
+            # first frame, not as a new one after the UI marker, and no first-ui-frame was ever recorded ("False is not true", every
+            # run on a busy box). Each step now waits for what the monitor has done, and the run ends when the writes do.
             def writer():   # ~400 short lines a second, as an animating device's DisplayHost and app do
-                time.sleep(0.5)   # an unknown frame after the UI marker was read: the first UI
-                (prefix / 'frames' / 'display.rgba').write_bytes(os.urandom(402 * 874 * 4))
-                time.sleep(0.5)
+                until('marker')   # the UI marker in the log was read
+                (prefix / 'frames' / 'display.rgba').write_bytes(os.urandom(402 * 874 * 4))   # an unknown frame after it: the first UI
+                until('first-ui-frame')
                 end = time.monotonic() + 1.5
                 with log.open('ab', buffering=0) as f:
                     while not stop.is_set() and time.monotonic() < end:
                         f.write(b'linux-display line\n')
                         time.sleep(0.0025)
+                (out / 'release').write_text('1')   # the monitor reads what is written and ends
             t = threading.Thread(target=writer)
             t.start()
             env = dict(os.environ, FROSTLINE_STATE=str(d), FROSTLINE_MONITOR_MIN_PERIOD_S=floor)
             env.pop('FROSTLINE_DEVICE', None)
             try:
-                subprocess.run([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '3.2'], env=env,
-                               timeout=30, capture_output=True)
+                subprocess.run([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '120'], env=env,
+                               timeout=150, capture_output=True)
             finally:
                 stop.set()
                 t.join()
             rows = [json.loads(l) for l in (out / 'timeline.jsonl').read_text().splitlines()]
             self.assertTrue(any(r['event'] == 'first-ui-frame' for r in rows))
             counts = [r for r in rows if r['event'] == 'bootstrap-count']
-            return len(counts), counts[-1]['stderr_bytes'], log.stat().st_size
+            ui = next(r['wall'] for r in rows if r['event'] == 'first-ui-frame')
+            after = [r['wall'] for r in counts if r['wall'] > ui]
+            gaps = [b - a for a, b in zip(after, after[1:], strict=False)]
+            return len(counts), counts[-1]['stderr_bytes'], log.stat().st_size, gaps
 
     def test_floor_bounds_passes_and_reads_everything(self):
-        n_floor, read, size = self.passes('0.08')
-        n_every, _, _ = self.passes('0')
+        # The two runs are compared, so they run at the same time and meet the same load.
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(2) as pool:
+            floored, every = pool.submit(self.passes, '0.08'), pool.submit(self.passes, '0')
+            (n_floor, read, size, floor_gaps), (_, _, _, every_gaps) = floored.result(), every.result()
         self.assertLessEqual(n_floor, 40)            # ~2 s of writes at <= 12.5 passes a second
-        self.assertGreater(n_every, 2 * n_floor)     # without the floor: a pass per wake
+        # What the floor promises is the SPACING of passes, which load can only widen (a count of passes also follows how fast the
+        # writer thread got to write: "27 not greater than 28" when it was starved). With the floor the passes after the first UI
+        # keep the floor's spacing (the median gap between passes after the first UI is the floor, 0.08 s, or longer: the first
+        # few gaps are the switch to the floor and may be shorter); without it a write wakes a pass at once, so some pass
+        # follows another by well under it.
+        self.assertGreater(len(floor_gaps), 3)
+        self.assertGreaterEqual(sorted(floor_gaps)[len(floor_gaps) // 2], 0.06, sorted(floor_gaps))
+        self.assertLess(min(every_gaps), 0.05, sorted(every_gaps)[:5])
         self.assertEqual(read, size)                 # every byte written before the monitor ended was read (r2 review)
 
 
@@ -277,9 +313,11 @@ class MonitorReviewFixes(unittest.TestCase):
             p = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '20'], env=env,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                time.sleep(0.4)
+                # not time.sleep(0.4): a monitor that started later than that found the frame already there as its first frame,
+                # not a new one after the UI marker, and no first-ui-frame came (busy box)
+                self.assertTrue(_wait_row(out, 'marker', 60.0))
                 (prefix / 'frames' / 'display.rgba').write_bytes(os.urandom(402 * 874 * 4))
-                self.assertTrue(_wait_row(out, 'first-ui-frame'))
+                self.assertTrue(_wait_row(out, 'first-ui-frame', 60.0))
                 with log.open('ab', buffering=0) as f:
                     f.write(b'linux-display bootstrap-reply service=com.apple.diagnosticd status=0\n')
                     f.write(b'linux-display bootstrap-reply service=com.apple.other status=0\n')
@@ -340,17 +378,20 @@ class MonitorReviewFixes(unittest.TestCase):
             changes = 20
 
             def painter():
-                time.sleep(0.4)
-                (prefix / 'frames' / 'display.rgba').write_bytes(os.urandom(402 * 874 * 4))   # the first UI
+                _wait_row(out, 'marker', 60.0)   # the monitor has read the UI marker (it was bounded to 4.2 s from ITS start, and the
+                (prefix / 'frames' / 'display.rgba').write_bytes(os.urandom(402 * 874 * 4))   # first UI frame came late when it started late)
+                _wait_row(out, 'first-ui-frame', 60.0)
                 time.sleep(0.6)
                 for _ in range(changes):
                     (prefix / 'frames' / 'display.rgba.new').write_bytes(os.urandom(402 * 874 * 4))
                     os.replace(prefix / 'frames' / 'display.rgba.new', prefix / 'frames' / 'display.rgba')
                     time.sleep(0.12)
+                time.sleep(0.3)
+                (out / 'release').write_text('')   # the monitor ends when the painting does
             t = threading.Thread(target=painter)
             t.start()
             try:
-                subprocess.run([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '4.2'], env=env, timeout=30,
+                subprocess.run([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '120'], env=env, timeout=150,
                                capture_output=True)
             finally:
                 t.join()
@@ -364,9 +405,11 @@ class MonitorReviewFixes(unittest.TestCase):
             p = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '20'], env=env,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                time.sleep(0.4)
+                # not time.sleep(0.4): a monitor that started later than that found the frame already there as its first frame,
+                # not a new one after the UI marker, and no first-ui-frame came (busy box)
+                self.assertTrue(_wait_row(out, 'marker', 60.0))
                 (prefix / 'frames' / 'display.rgba').write_bytes(os.urandom(402 * 874 * 4))
-                self.assertTrue(_wait_row(out, 'first-ui-frame'))
+                self.assertTrue(_wait_row(out, 'first-ui-frame', 60.0))
                 with log.open('ab', buffering=0) as f:
                     f.write(b'bootstrap-reply service=com.apple.diagnosticd status=0\n')
                 p.terminate()
