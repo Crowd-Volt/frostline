@@ -619,7 +619,10 @@ else changes (same runtime core, same compiled parts).
     each; 207 soak launches had kept 7.9 GiB). If the launch's own check of that file fails, the file is kept for diagnosis and
     the error names it. Every launch and session end also runs a bounded cleanup (at most once in 10 minutes, a few seconds of work
     per pass, a large backlog over several passes): whole run and launch records older than 24 h beyond the newest 20, including
-    what is inside them (the kept device audio, `agent-calls.jsonl`, logs), and the oldest records past 4 GiB in all. Never a live or
+    what is inside them (the kept device audio, `agent-calls.jsonl`, logs), and the oldest records past 4 GiB in all. A finished launch
+    record's `stderr.log` over 16 MiB (not the last session's, and not within 15 minutes of its last write) is cut to its first and
+    last 8 MiB, on whole lines, with a marker line between that says where the rest was, so one noisy app does not push other
+    members' records out. Never a live or
     last session, a launch whose runner may still be alive, or a pinned run. On a team box this is by design box-wide: any member's
     launch triggers the cleanup over every member's records, as the service user. The administrator can change the bounds for the
     service user with `FROSTLINE_RUNS_MAX_AGE_H` and `FROSTLINE_RUNS_MAX_GB` (0 = off), or turn it off with `FROSTLINE_GC_AUTO=0`.

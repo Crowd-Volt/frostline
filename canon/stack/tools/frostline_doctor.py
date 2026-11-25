@@ -19,7 +19,7 @@ Plugging into `frostline` (stack/tools/frostline.py):
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
     rc = mod.main(['RUN_DIR', '-o', 'RUN_DIR/doctor'])      # or mod.analyze(paths) -> dict
 """
-import argparse, bisect, collections, datetime, glob, gzip, hashlib, json, math, os, re, shutil
+import argparse, bisect, collections, datetime, glob, gzip, hashlib, io, json, math, os, re, shutil
 import subprocess, sys, time
 
 import frostline_markers as MK   # log prefixes the kit's shipped extensions name as the app's own
@@ -766,6 +766,36 @@ def rank_tier(f):
     return 2 if known_noise(f) else 1
 
 
+GC_CUT = re.compile(rb'^frostline gc: (\d+) bytes of this log were removed here, the next line is at byte (\d+) \(it was (\d+) bytes\)\n', re.M)
+GC_KEEP = 8 << 20   # frostline_gc.STDERR_KEEP: a log `frostline gc` cut holds at most this much before the marker and after it
+
+
+def gc_cut(path: str) -> tuple[int, int] | None:
+    """(line number of the marker, the byte its next line was at in the original) for the one marker `frostline gc` left in this
+    stderr.log, or None. The app owns the log and can write any line, so a marker counts only when it agrees with the file: its
+    byte offset, the removed count, the original size and the bytes after it must all fit what a cut of this file would have left
+    (at most 8 MiB before it and after it, the file's size exactly the original less what was removed plus the marker), and no other
+    marker may fit. Anything else is an ordinary line."""
+    if path.endswith('.gz'):
+        return None
+    try:
+        if os.path.getsize(path) > 2 * GC_KEEP + 4096:
+            return None   # a cut file is never longer
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return None
+    fits = []
+    for m in GC_CUT.finditer(data):
+        removed, at, size = (int(g) for g in m.groups())
+        off, tail = m.start(), len(data) - m.end()
+        gap = at - removed   # the bytes the head held
+        prefix = off - gap   # 1 when a newline was added after a head that had none
+        if prefix in (0, 1) and off <= GC_KEEP + 1 and tail <= GC_KEEP and at == size - tail \
+                and len(data) == size - removed + (m.end() - off) + prefix:
+            before = sum(1 for _ in io.TextIOWrapper(io.BytesIO(data[:off]), errors='replace'))   # lines as parse() counts them
+            fits.append((before + 1, at))
+    return fits[0] if len(fits) == 1 else None
 PREFILTER = re.compile(
     r'\*\* (?:ERROR|CRITICAL|FATAL) \*\*|linux-display |darling: |frostline-|MEASURED cv|Unimplemented|Passing thru|objc\[|dyld|dlopen|Library not|'
     r'Symbol not|errSec|OSStatus|NSURLErrorDomain|NSCocoaErrorDomain|bootstrap_check_in|nwi_state|notification handler|'
@@ -808,11 +838,15 @@ class LogParser:
         run = self.run
         offset = 0
         lineno = 0
+        cut = gc_cut(self.path)
         with open_text(self.path) as f:
             for raw in f:
                 lineno += 1
                 n = len(raw)
                 line = raw.rstrip('\n')
+                if cut and lineno == cut[0]:   # the one honest marker: the next line was at byte N of the original
+                    offset = cut[1]
+                    continue
                 if not PREFILTER.search(line):
                     offset += n
                     continue

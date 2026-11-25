@@ -17,10 +17,12 @@ App-data snapshots (STATE/appdata-snapshots/@MEMBER/NAME, `frostline snapshot sa
 (30) is listed as stale with its owner and size; it is a member's saved login, so `gc --yes` removes it only with --snapshots.
 A snapshot's half-built or half-removed hidden folder (.NAME.fork-new, .fork-old, .rm) older than an hour belongs to a save or
 removal that died: `gc --yes` removes those."""
+import contextlib
 import fcntl
 import json
 import os
 import shutil
+import stat
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -381,6 +383,8 @@ def remove(items, runs_dir, launch_r, pin_names, protected):
 
 SPILL_KEPT = 'view-record-lists.kept'   # run.py writes it beside a spill it keeps because resource_view.after() failed (VIEW_SPILL_KEPT)
 RESULT_TAIL = 64 << 10
+STDERR_KEEP = 8 << 20   # a finished launch record's stderr.log keeps this many bytes at each end
+STDERR_FREE_MARGIN = 64 << 20   # free space beyond the copy that a cut needs
 
 
 def _result_tail(record_dir: str | os.PathLike, size: int = RESULT_TAIL) -> bytes:
@@ -464,6 +468,98 @@ def _running(p: Path, now: float) -> bool:
     except OSError:
         return False
     return not _finished(p)
+
+
+def trim_stderr(launch_r: str | os.PathLike | list, pin_names: set, protected: list, now: float | None = None,
+                t_end: float | None = None, clock: Callable[[], float] = time.time, keep: int | None = None,
+                status: dict | None = None) -> list[dict]:
+    """the stderr.log of a finished launch record, when it is longer than twice KEEP (8 MiB), becomes its first KEEP bytes (to the
+    last whole line), a marker line, and its last KEEP bytes (from the first whole line): one noisy app must not push every other
+    record past the size bound. Only a record whose result.json ends with finished_utc (the runner that read the log by offset is
+    gone), that finished, and whose log has not changed, for MIN_AGE_H. Never a pinned record, one in PROTECTED (live sessions, the last session of
+    every device, records whose runner may be alive) or a link; never when the disk has less than the copy and a margin to spare. The
+    file's mode and times and the record's folder time stay. The budget is checked before every cut, after the first one of the pass;
+    what is left sets STATUS['deferred']. -> [{path, bytes (freed), kept}]"""
+    keep = STDERR_KEEP if keep is None else keep
+    now = now or time.time()
+    protected = _real(protected)
+    out, attempts = [], 0
+    launch_list = [launch_r] if isinstance(launch_r, (str, os.PathLike)) else list(launch_r)
+    for root in launch_list:
+        for p in _children(root):
+            log = p / 'stderr.log'
+            try:
+                info = os.lstat(log)   # the cheap checks first: most records have no log worth cutting
+                if not stat.S_ISREG(info.st_mode) or info.st_size <= 2 * keep + 4096 or (now - info.st_mtime) / 3600.0 < MIN_AGE_H:
+                    continue
+                if is_pinned(p, pin_names) or str(p) in protected or str(p.resolve()) in protected or not _finished(p):
+                    continue
+                if (now - os.lstat(p / 'result.json').st_mtime) / 3600.0 < MIN_AGE_H:   # the runner finished a moment ago
+                    continue
+                vfs = os.statvfs(p)
+                if vfs.f_bavail * vfs.f_frsize < 2 * keep + STDERR_FREE_MARGIN:
+                    continue
+                if attempts and t_end is not None and clock() >= t_end:
+                    if status is not None:
+                        status['deferred'] = True
+                    return out
+                attempts += 1
+                freed, kept = _trim_one(log, keep)
+            except OSError:
+                continue
+            if freed:
+                out.append({'path': str(log), 'bytes': freed, 'kept': kept})
+    return out
+
+
+def _cut(data_head: bytes, data_tail: bytes, size: int) -> tuple[bytes, bytes, bytes]:
+    """(head, marker, tail) for a log of SIZE bytes whose first and last KEEP bytes are given: whole lines at the cut when there are any"""
+    cut = data_head.rfind(b'\n')
+    head = data_head[: cut + 1] if cut >= len(data_head) // 4 else data_head   # whole lines, unless that keeps almost nothing
+    first = data_tail.find(b'\n')
+    tail = data_tail[first + 1 :] if 0 <= first < len(data_tail) - 1 - len(data_tail) // 4 else data_tail
+    removed = size - len(head) - len(tail)
+    marker = f'frostline gc: {removed} bytes of this log were removed here, the next line is at byte {size - len(tail)} (it was {size} bytes)\n'
+    return head, (marker if head.endswith(b'\n') or not head else '\n' + marker).encode(), tail
+
+
+def _trim_one(path: Path, keep: int) -> tuple[int, int]:
+    """head + marker + tail of one regular file, written beside it and moved over it; -> (bytes freed, bytes kept), (0, 0) for nothing"""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    tmp = path.with_name('.stderr.log.trim')
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size <= 2 * keep + 4096:
+            return 0, 0
+        folder = os.lstat(path.parent)
+        with os.fdopen(os.dup(fd), 'rb') as src:
+            data_head = src.read(keep)
+            src.seek(info.st_size - keep)
+            data_tail = src.read(keep)
+        head, marker, tail = _cut(data_head, data_tail, info.st_size)
+        with contextlib.suppress(FileNotFoundError):   # a temporary an earlier pass died on (or a link someone left): replaced, never followed
+            os.unlink(tmp)
+        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(out, stat.S_IMODE(info.st_mode))
+            with os.fdopen(out, 'wb') as dst:
+                dst.write(head)
+                dst.write(marker)
+                dst.write(tail)
+                dst.flush()
+                os.fsync(dst.fileno())   # the cut is on disk before it replaces the log
+            os.utime(tmp, ns=(info.st_atime_ns, info.st_mtime_ns))
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+        with contextlib.suppress(OSError):   # taking bytes out must not make the record look changed
+            os.utime(path.parent, ns=(folder.st_atime_ns, folder.st_mtime_ns))
+        kept = len(head) + len(marker) + len(tail)
+        return info.st_size - kept, kept
+    finally:
+        os.close(fd)
 
 
 def trim_spills(launch_r: str | os.PathLike | list, pin_names: set, live: list, now: float | None = None,
@@ -616,12 +712,19 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
                 cap_status['incomplete'] = True   # no time left to look at the size bound
             if cap_status.get('incomplete'):
                 out['cap_incomplete'] = True   # the size bound was not checked this pass (the age bound still holds)
+            trim_status: dict = {}   # after the deletions: only what survives them is cut, and the deletions get the budget first
+            out['stderr_trimmed'] = trim_stderr(launch_list, pin_names, [*protected, *live], now, t_end, clock, status=trim_status)
+            if trim_status.get('deferred'):
+                out['stderr_deferred'] = True
+                if out['stderr_trimmed']:
+                    more = True
             if deferred:
                 out['deferred_count'] = deferred
-                more = bool(done or out['spills'])   # a pass that removed nothing (every removal refused) does not ask for another in a minute
+                more = more or bool(done or out['spills'])   # a pass that removed nothing (every removal refused) does not ask for another in a minute
             out.update(removed=[{k: x[k] for k in ('kind', 'name', 'bytes', 'by') if k in x} for x in done][:50], removed_count=len(done),
                        refused=refused[:10], refused_count=len(refused),
-                       freed_bytes=sum(x['bytes'] or 0 for x in done) + sum(x['bytes'] for x in out['spills']))
+                       freed_bytes=sum(x['bytes'] or 0 for x in done) + sum(x['bytes'] for x in out['spills'])
+                       + sum(x['bytes'] for x in out.get('stderr_trimmed', [])))
         except Exception as e:   # noqa: BLE001 - retention never fails a launch or a session end
             out['error'] = repr(e)[:300]
         try:

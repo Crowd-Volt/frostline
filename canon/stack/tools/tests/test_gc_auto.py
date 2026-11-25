@@ -8,6 +8,7 @@ Run: python3 -m unittest canon/stack/tools/tests/test_gc_auto.py"""
 import itertools
 import json
 import os
+import stat
 import sys
 import tempfile
 import time
@@ -641,6 +642,360 @@ class CapIncomplete(Box):
             env={"FROSTLINE_RUNS_MAX_AGE_H": "0", "FROSTLINE_RUNS_MAX_GB": "0"}
         )
         self.assertNotIn("cap_incomplete", out)
+
+
+class Stderr(Box):
+    """a finished launch record's stderr.log is cut to head + marker + tail"""
+
+    K = 8 * MIB
+
+    def noisy(
+        self, name: str = "noisy", size: int = 20 * MIB, finished: bool | None = True
+    ) -> Path:
+        d = self.record(self.lr, name, 3, finished=finished)
+        head, tail = b"H" * self.K, b"T" * self.K
+        (d / "stderr.log").write_bytes(head + b"M" * (size - 2 * self.K) + tail)
+        os.chmod(d / "stderr.log", 0o640)
+        t = self.now - 3 * 3600
+        os.utime(d / "stderr.log", (t, t))
+        os.utime(d, (t, t))
+        return d
+
+    def run_pass(self) -> dict:
+        return self.auto(
+            env={"FROSTLINE_RUNS_MAX_AGE_H": "0", "FROSTLINE_RUNS_MAX_GB": "0"}
+        )
+
+    def test_head_and_tail_stay_with_a_marker_between(self) -> None:
+        d = self.noisy()
+        folder, mtime = (d.stat().st_mtime_ns, (d / "stderr.log").stat().st_mtime_ns)
+        out = self.run_pass()
+        data = (d / "stderr.log").read_bytes()
+        self.assertEqual(data[: self.K], b"H" * self.K)
+        self.assertEqual(data[-self.K :], b"T" * self.K)
+        middle = data[self.K : -self.K]
+        self.assertIn(b"frostline gc:", middle)
+        self.assertIn(str(20 * MIB - 2 * self.K).encode(), middle)
+        self.assertLess(len(middle), 200)
+        self.assertEqual(
+            [r["bytes"] for r in out["stderr_trimmed"]],
+            [20 * MIB - 2 * self.K - len(middle)],
+        )
+        self.assertEqual(out["freed_bytes"], out["stderr_trimmed"][0]["bytes"])
+        self.assertEqual(stat.S_IMODE((d / "stderr.log").stat().st_mode), 0o640)
+        self.assertEqual(
+            (d / "stderr.log").stat().st_mtime_ns, mtime, "the file keeps its time"
+        )
+        self.assertEqual(d.stat().st_mtime_ns, folder, "and the record keeps its age")
+        self.assertEqual(
+            sorted(p.name for p in d.iterdir()),
+            ["result.json", "stderr.log"],
+            "no temporary file is left",
+        )
+
+    def test_it_is_done_once(self) -> None:
+        d = self.noisy()
+        self.run_pass()
+        before = (d / "stderr.log").read_bytes()
+        self.now += 700
+        out = self.run_pass()
+        self.assertEqual(out["stderr_trimmed"], [])
+        self.assertEqual((d / "stderr.log").read_bytes(), before)
+
+    def test_a_small_log_and_a_log_just_over_the_keep_are_left(self) -> None:
+        small = self.noisy("small", 2 * self.K)
+        edge = self.noisy("edge", 2 * self.K + 4096)
+        self.assertEqual(self.run_pass()["stderr_trimmed"], [])
+        self.assertEqual((small / "stderr.log").stat().st_size, 2 * self.K)
+        self.assertEqual((edge / "stderr.log").stat().st_size, 2 * self.K + 4096)
+
+    def test_unfinished_pinned_live_and_held_records_are_not_touched(self) -> None:
+        running = self.noisy("running", finished=False)
+        bare = self.noisy("bare", finished=None)
+        pinned = self.noisy("pinned")
+        (pinned / "PINNED").write_text("keep\n")
+        live = self.noisy("live")
+        out = self.auto(
+            live=[str(live)],
+            env={"FROSTLINE_RUNS_MAX_AGE_H": "0", "FROSTLINE_RUNS_MAX_GB": "0"},
+        )
+        self.assertEqual(out["stderr_trimmed"], [])
+        for d in (running, bare, pinned, live):
+            self.assertEqual((d / "stderr.log").stat().st_size, 20 * MIB, d.name)
+
+    def test_the_trim_alone_needs_the_runner_to_have_finished(self) -> None:
+        running = self.noisy("running", finished=False)
+        self.assertEqual(GC.trim_stderr([self.lr], set(), [], self.now), [])
+        self.assertEqual((running / "stderr.log").stat().st_size, 20 * MIB)
+
+    def test_a_link_is_not_followed(self) -> None:
+        d = self.record(self.lr, "linked", 3, finished=True)
+        victim = self.root / "victim.log"
+        victim.write_bytes(b"v" * (20 * MIB))
+        os.symlink(victim, d / "stderr.log")
+        self.run_pass()
+        self.assertEqual(victim.stat().st_size, 20 * MIB)
+        self.assertTrue(os.path.islink(d / "stderr.log"))
+
+    def test_the_budget_stops_it_after_one(self) -> None:
+        for i in range(4):
+            self.noisy(f"n{i}")
+        ticks = itertools.count(
+            100, 100
+        )  # the budget is spent when the second record comes up
+        out = GC.trim_stderr(
+            [self.lr], set(), [], self.now, t_end=1.0, clock=lambda: next(ticks)
+        )
+        self.assertEqual(len(out), 1)
+
+    def test_a_failure_leaves_the_log_whole_and_no_temporary_file(self) -> None:
+        d = self.noisy()
+        with mock.patch.object(GC.os, "replace", side_effect=OSError(5, "io")):
+            GC.trim_stderr([self.lr], set(), [], self.now)
+        self.assertEqual((d / "stderr.log").stat().st_size, 20 * MIB)
+        self.assertFalse((d / ".stderr.log.trim").exists())
+
+    def lined(self, name: str = "lined", lines: int = 400000) -> tuple[Path, bytes]:
+        d = self.record(self.lr, name, 3, finished=True)
+        data = b"".join(
+            b"line %07d darling: some diagnostic text here\n" % i for i in range(lines)
+        )
+        (d / "stderr.log").write_bytes(data)
+        t = self.now - 3 * 3600
+        os.utime(d / "stderr.log", (t, t))
+        return d, data
+
+    def test_the_cut_is_on_line_boundaries_and_the_marker_says_where_the_tail_was(
+        self,
+    ) -> None:
+        d, data = self.lined()
+        self.assertGreater(len(data), 2 * self.K + 4096)
+        self.run_pass()
+        new = (d / "stderr.log").read_bytes()
+        marker_at = new.index(b"frostline gc:")
+        head, rest = new[:marker_at], new[marker_at:]
+        marker, tail = rest[: rest.index(b"\n") + 1], rest[rest.index(b"\n") + 1 :]
+        self.assertTrue(
+            head.endswith(b"\n") and head.startswith(b"line 0000000"),
+            "the head ends on a whole line, with no blank line before the marker",
+        )
+        self.assertTrue(
+            tail.startswith(b"line ") and tail.endswith(b"\n"),
+            "the tail starts on a whole line",
+        )
+        self.assertEqual(data[: len(head)], head)
+        at = int(marker.split(b"the next line is at byte ")[1].split(b" ")[0])
+        self.assertEqual(
+            data[at:], tail, "the marker names where the tail began in the original"
+        )
+        self.assertEqual(
+            int(marker.split()[2]), at - len(head), "and how many bytes were removed"
+        )
+        self.assertLessEqual(len(head), self.K)
+        self.assertLessEqual(len(tail), self.K)
+        self.assertEqual(new.count(b"\n\n"), 0)
+
+    def test_a_log_with_no_newline_gets_the_marker_on_its_own_line(self) -> None:
+        d = self.noisy()
+        self.run_pass()
+        data = (d / "stderr.log").read_bytes()
+        self.assertEqual(data[self.K : self.K + 14], b"\nfrostline gc:")
+        self.assertTrue(data[self.K :].split(b"T")[0].endswith(b"\n"))
+
+    def test_the_last_session_of_a_device_is_not_cut(self) -> None:
+        d = self.noisy("last")
+        out = self.auto(
+            protected=[str(d)],
+            env={"FROSTLINE_RUNS_MAX_AGE_H": "0", "FROSTLINE_RUNS_MAX_GB": "0"},
+        )
+        self.assertEqual(out["stderr_trimmed"], [])
+        self.assertEqual(
+            (d / "stderr.log").stat().st_size,
+            20 * MIB,
+            "in protected, not live: kept whole",
+        )
+
+    def test_the_protected_alias_spelling_counts(self) -> None:
+        d = self.noisy("aliased")
+        alias = self.root / "alias-root"
+        os.symlink(self.lr, alias)
+        self.assertEqual(GC.trim_stderr([alias], set(), [str(d)], self.now), [])
+        self.assertEqual((d / "stderr.log").stat().st_size, 20 * MIB)
+
+    def test_a_log_written_in_the_last_fifteen_minutes_is_not_cut(self) -> None:
+        d = self.noisy("fresh")
+        for age_s, cut in ((5, False), (14 * 60, False), (16 * 60, True)):
+            t = self.now - age_s
+            os.utime(d / "stderr.log", (t, t))
+            self.assertEqual(
+                bool(GC.trim_stderr([self.lr], set(), [], self.now)), cut, age_s
+            )
+            if cut:
+                break
+
+    def test_a_disk_without_room_for_the_copy_is_left_alone(self) -> None:
+        d = self.noisy("tight")
+        small = (
+            os.statvfs_result((4096, 4096, 100000, 100, 100, 0, 0, 0, 0, 255))
+            if hasattr(os, "statvfs_result")
+            else None
+        )
+        self.assertIsNotNone(small)
+        with mock.patch.object(GC.os, "statvfs", return_value=small):
+            self.assertEqual(GC.trim_stderr([self.lr], set(), [], self.now), [])
+        self.assertEqual((d / "stderr.log").stat().st_size, 20 * MIB)
+        self.assertEqual(
+            len(GC.trim_stderr([self.lr], set(), [], self.now)),
+            1,
+            "with room it is cut",
+        )
+
+    def test_what_the_age_pass_removes_is_not_cut_first(self) -> None:
+        old = self.noisy("old")
+        t = self.now - 40 * 3600
+        for x in (old / "stderr.log", old / "result.json", old):
+            os.utime(x, (t, t))
+        cut: list[bool] = []
+        real = GC._trim_one
+
+        def watching(path: Path, keep: int) -> tuple[int, int]:
+            cut.append(True)
+            return real(path, keep)
+
+        with (
+            mock.patch.object(GC, "_trim_one", watching),
+            mock.patch.object(GC, "AUTO_KEEP_NEWEST", 0),
+        ):
+            out = self.auto(env={"FROSTLINE_RUNS_MAX_GB": "0"})
+        self.assertFalse(old.exists())
+        self.assertEqual(
+            (cut, out["stderr_trimmed"]), ([], []), "removed, not copied first"
+        )
+
+    def test_small_logs_cost_no_result_json_read(self) -> None:
+        for i in range(5):
+            d = self.record(self.lr, f"s{i}", 3, finished=True)
+            (d / "stderr.log").write_bytes(b"x" * 1000)
+        with mock.patch.object(GC, "_finished", side_effect=AssertionError("read")):
+            self.assertEqual(GC.trim_stderr([self.lr], set(), [], self.now), [])
+
+    def test_the_budget_is_checked_before_every_cut_even_after_a_failure(self) -> None:
+        for i in range(4):
+            self.noisy(f"n{i}")
+        calls: list[Path] = []
+        status: dict = {}
+        ticks = itertools.count(100, 100)
+
+        def failing(path: Path, keep: int) -> tuple[int, int]:
+            calls.append(path)
+            raise OSError(5, "io")
+
+        with mock.patch.object(GC, "_trim_one", failing):
+            out = GC.trim_stderr(
+                [self.lr],
+                set(),
+                [],
+                self.now,
+                t_end=1.0,
+                clock=lambda: next(ticks),
+                status=status,
+            )
+        self.assertEqual(
+            (len(calls), out, status),
+            (1, [], {"deferred": True}),
+            "one attempt, then the budget stops it",
+        )
+
+    def test_a_deferred_cut_asks_for_another_pass_soon(self) -> None:
+        for i in range(4):
+            self.noisy(f"n{i}")
+        ticks = itertools.count(0, 100)
+        env = {"FROSTLINE_RUNS_MAX_AGE_H": "0", "FROSTLINE_RUNS_MAX_GB": "0"}
+        out = self.auto(env=env, budget_s=150.0, clock=lambda: next(ticks))
+        self.assertTrue(out["stderr_deferred"])
+        self.assertTrue(json.loads((self.root / GC.AUTO_STAMP).read_text())["more"])
+        self.now += GC.AUTO_MORE_EVERY_S + 1
+        ticks2 = itertools.count(0, 1)
+        out2 = self.auto(env=env, budget_s=1000.0, clock=lambda: next(ticks2))
+        self.assertFalse(json.loads((self.root / GC.AUTO_STAMP).read_text())["more"])
+        self.assertEqual(len(out["stderr_trimmed"]) + len(out2["stderr_trimmed"]), 4)
+
+    def test_a_record_that_finished_in_the_last_fifteen_minutes_is_not_cut(
+        self,
+    ) -> None:
+        d = self.noisy("justdone")  # the log has been quiet for 3 h
+        for age_s, cut in ((5, False), (14 * 60, False), (16 * 60, True)):
+            t = self.now - age_s
+            os.utime(d / "result.json", (t, t))
+            self.assertEqual(
+                bool(GC.trim_stderr([self.lr], set(), [], self.now)), cut, age_s
+            )
+            if cut:
+                break
+
+    def test_one_huge_line_keeps_its_first_and_last_bytes_not_almost_nothing(
+        self,
+    ) -> None:
+        d = self.record(self.lr, "huge", 3, finished=True)
+        data = b"first\n" + b"x" * (30 * MIB) + b"\nlast\n"
+        (d / "stderr.log").write_bytes(data)
+        t = self.now - 3 * 3600
+        os.utime(d / "stderr.log", (t, t))
+        self.assertEqual(len(GC.trim_stderr([self.lr], set(), [], self.now)), 1)
+        new = (d / "stderr.log").read_bytes()
+        self.assertGreater(
+            len(new), 2 * self.K, "the first and last 8 MiB are kept, not 11 bytes"
+        )
+        self.assertLess(len(new), 2 * self.K + 300)
+        self.assertTrue(new.startswith(b"first\n"))
+        self.assertTrue(new.endswith(b"x\nlast\n"))
+        self.assertIn(
+            b"\nfrostline gc:",
+            new,
+            "no newline in the head: the marker gets its own line",
+        )
+
+    def test_the_cut_is_on_disk_before_it_replaces_the_log(self) -> None:
+        self.noisy("durable")
+        order: list[str] = []
+        real_replace, real_fsync = os.replace, os.fsync
+
+        def replace(a: str | os.PathLike, b: str | os.PathLike) -> None:
+            order.append("replace")
+            real_replace(a, b)
+
+        def fsync(fd: int) -> None:
+            order.append("fsync")
+            real_fsync(fd)
+
+        with (
+            mock.patch.object(GC.os, "replace", replace),
+            mock.patch.object(GC.os, "fsync", fsync),
+        ):
+            self.assertEqual(len(GC.trim_stderr([self.lr], set(), [], self.now)), 1)
+        self.assertEqual(order, ["fsync", "replace"])
+
+    def test_a_stale_temporary_or_a_link_in_its_place_does_not_block_or_get_followed(
+        self,
+    ) -> None:
+        d = self.noisy("stale")
+        victim = self.root / "victim"
+        victim.write_text("keep")
+        os.symlink(victim, d / ".stderr.log.trim")
+        self.assertEqual(len(GC.trim_stderr([self.lr], set(), [], self.now)), 1)
+        self.assertEqual(victim.read_text(), "keep")
+        self.assertFalse(os.path.lexists(d / ".stderr.log.trim"))
+        e = self.noisy("stale2")
+        (e / ".stderr.log.trim").write_bytes(b"left by a pass that died")
+        self.assertEqual(len(GC.trim_stderr([self.lr], set(), [], self.now)), 1)
+        self.assertLess((e / "stderr.log").stat().st_size, 17 * MIB)
+
+    def test_the_trimmed_records_count_under_the_size_cap(self) -> None:
+        for i in range(3):
+            self.noisy(f"n{i}")
+        before = self.total()
+        self.run_pass()
+        self.assertLess(self.total(), before - 3 * 3 * MIB)
 
 
 class Full(Box):
