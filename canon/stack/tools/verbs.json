@@ -101,7 +101,7 @@
       "  frames: number; times_ms: number[]; present_times_ms: number[]; clock: string; time_scale: number; settled: boolean; frame_exact: boolean;",
       "  presented: number | null; expected_presented: number | null; missed_presentations: number | null; held_strip_samples: number;",
       "  window_ms: number; image_attached: boolean; image: { w: number; h: number; pixel_scale: number; claude_tokens: number };",
-      "  motion: { layer?: number; moves: FrostlineMotionMove[]; tracking_gaps: number; held_frames?: number; missed_app_ticks?: number };",
+      "  motion: { layer?: number; moves: FrostlineMotionMove[]; tracking_gaps: number; held_frames?: number; missed_app_ticks?: number; no_track_reason?: string };",
       "  ended_where_expected: boolean | null;",
       "}",
       "type FrostlineLogSource = \"js\" | \"native\" | \"app-stdout\";",

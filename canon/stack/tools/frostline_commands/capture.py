@@ -504,9 +504,12 @@ def _record(
         ) from None
     ident = host._record_identity(s, out)
     REC.publish_identity(out, ident)
-    motion_on = bool(
+    motion_required = bool(
         a.motion or a.slowmo or element is not None
     )  # lab 4 L4-0197: the layer export rides along with the frames
+    motion_on = motion_required or (
+        rect is not None and getattr(a, "watch_window", False)
+    )
     if (a.strip or a.slowmo) and a.raw:
         raise host.Fail(
             "usage",
@@ -514,10 +517,12 @@ def _record(
             next="frostline record DIR --slowmo N --strip",
         )
     if crop and motion_on and host._motion_state(s).exists():
-        raise host.Fail(
-            "busy",
-            "the device already has a motion capture; finish it before the region take",
-        )
+        if motion_required:
+            raise host.Fail(
+                "busy",
+                "the device already has a motion capture; finish it before the region take",
+            )
+        motion_on = False
     work = None
     frame_out = out
     if crop:
@@ -526,7 +531,12 @@ def _record(
         frame_out = Path(work.name)
     if motion_on:
         if crop:
-            host.motion_start(s, layers=1200, frames_cap=2400, mb=16)
+            try:
+                host.motion_start(s, layers=1200, frames_cap=2400, mb=16)
+            except host.Fail:
+                if motion_required:
+                    raise
+                motion_on = False
         else:
             host.motion_start(s)
     progress = None  # lab 5 r6: one stderr line every 2 s (a --background worker and the MCP server read DIR/live.json)
@@ -629,13 +639,16 @@ def _record(
             import frostline_motion as MO
 
             export = None
-            if motion_on:
-                motion_dir = frame_out / "motion"
-                motion_on = False
-                host.motion_stop(s, motion_dir, max_mb=32, transient=True)
-                if element is not None:
-                    export = MO.Motion(motion_dir)
             try:
+                if motion_on:
+                    motion_dir = frame_out / "motion"
+                    motion_on = False
+                    try:
+                        host.motion_stop(s, motion_dir, max_mb=32, transient=True)
+                        export = MO.Motion(motion_dir)
+                    except (host.Fail, MO.MotionError):
+                        if motion_required:
+                            raise
                 summ.update(
                     REGION.crop_take(
                         frame_out,

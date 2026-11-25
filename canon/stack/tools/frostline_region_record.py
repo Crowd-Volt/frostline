@@ -7,6 +7,7 @@ import math
 import shutil
 from bisect import bisect_right
 from collections.abc import Callable
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -151,7 +152,7 @@ def layer_geometry(
     for row in rows:
         at = epoch + row["t_ms"] / 1000
         index = bisect_right(ticks, at) - 1
-        if index < 0 and ticks[0] - at < 0.15:
+        if index < 0 and export.changes[lid][0][0] == 0 and ticks[0] - at < 0.15:
             index = (
                 0  # The pre-roll can precede the first observer sample by one frame.
             )
@@ -179,6 +180,65 @@ def region_summary(
         "held_frames": len(held),
         "missed_app_ticks": hitches.get("missed_total"),
     }
+
+
+def rect_motion(
+    export: motion.Motion | None,
+    rect: tuple[float, ...],
+    epoch: float | None,
+    rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    untracked = {"moves": [], "tracking_gaps": len(rows)}
+    if export is None:
+        return dict(untracked, no_track_reason="no layer export for this rectangle")
+    if epoch is None:
+        return dict(
+            untracked,
+            no_track_reason="no shared presentation clock for the layer export",
+        )
+    start, end = (epoch + rows[i]["t_ms"] / 1000 for i in (0, -1))
+    best_id, best_score = None, 0.0
+    for lid, changes in export.changes.items():
+        score = 0.0
+        for (_, before), (index, after) in pairwise(changes):
+            if (
+                before is None
+                or after is None
+                or not start <= export.frames[index][1] <= end
+            ):
+                continue
+            overlap = max(
+                (
+                    motion.iou(rect, box[:4])
+                    for box in (before, after)
+                    if box[5] > 0.01 and not box[11]
+                ),
+                default=0.0,
+            )
+            distance = sum(
+                abs(a - b) for a, b in zip(before[:4], after[:4], strict=True)
+            )
+            score += overlap * (distance + 100 * abs(before[4] - after[4]))
+        if score > best_score:
+            best_id, best_score = lid, score
+    if best_id is None:
+        return dict(
+            untracked,
+            no_track_reason="no moving layer intersected the rectangle during the take",
+        )
+    result = region_summary(
+        export, best_id, layer_geometry(export, best_id, epoch, rows)
+    )
+    result["moves"] = [
+        move
+        for move in result["moves"]
+        if start <= export.t0 + move["measured"]["first_moved_s"] <= end
+    ]
+    if not result["moves"]:
+        result["no_track_reason"] = (
+            "the tracked layer had no measurable move during the take"
+        )
+    return result
 
 
 def nearest(raw: bytes, width: int, height: int, to_w: int, to_h: int) -> bytes:
@@ -254,7 +314,8 @@ def crop_take(
                 "not-found", "the rectangle is outside the recorded screen"
             )
         positions, margin = [rect] * len(rows), 0
-        summary = {"from": rect, "to": rect, "moves": [], "tracking_gaps": 0}
+        summary = rect_motion(export, rect, motion._rec_epoch_s(meta, rows), rows)
+        summary.update({"from": rect, "to": rect})
     else:
         if export is None:
             raise RegionError("unsupported", "the motion layer export is unavailable")

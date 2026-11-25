@@ -21,17 +21,20 @@ from test_flow_maestro import F
 from test_goru_containment import _worker
 
 
-def card_capture(folder: Path, scale: int = 1) -> motion.Motion:
+def card_capture(folder: Path, scale: int = 1, first_frame: int = 0) -> motion.Motion:
     frames = folder / "frames"
     frames.mkdir(parents=True)
     width, height = 128, 64
     data = []
-    events = [{"k": "meta"}, {"k": "L", "id": 42, "ai": "fixture.card", "ax": "Card"}]
+    events = [{"k": "meta"}]
     for i in range(11):
         x = 10 + min(8, i) * 8
         now = i * 100
         canvas = motion.Canvas(width * scale, height * scale, (1, 2, 3, 255))
-        canvas.rect(x * scale, 16 * scale, 8 * scale, 8 * scale, (255, 0, 0, 255))
+        if i == first_frame:
+            events.append({"k": "L", "id": 42, "ai": "fixture.card", "ax": "Card"})
+        if i >= first_frame:
+            canvas.rect(x * scale, 16 * scale, 8 * scale, 8 * scale, (255, 0, 0, 255))
         canvas.save(frames / f"{i:06d}.png")
         data.append({"i": i, "t_ms": now, "present_ns": (10000 + now) * 1_000_000})
         events.append(
@@ -39,7 +42,9 @@ def card_capture(folder: Path, scale: int = 1) -> motion.Motion:
                 "k": "F",
                 "n": i,
                 "t": 10 + now / 1000,
-                "ch": [[42, x, 16, 8, 8, 1, 1, 1, 1, 0, 0, 0, 0]],
+                "ch": [[42, x, 16, 8, 8, 1, 1, 1, 1, 0, 0, 0, 0]]
+                if i >= first_frame
+                else [],
             }
         )
     meta = {
@@ -124,6 +129,88 @@ class Regions(unittest.TestCase):
         out, _ = region.contact_strip(self.crop, 5, True, run.MAX_RUN_IMAGE_BYTES)
         self.assertEqual(out["image"]["pixel_scale"], 3)
         self.assertEqual(out["motion"]["from"], out["motion"]["to"])
+        self.assertIn("no layer export", out["motion"]["no_track_reason"])
+
+    def test_rect_tracks_a_layer_first_seen_after_the_take_starts(self) -> None:
+        export = card_capture(self.raw, first_frame=3)
+        rect = (12, 9, 82, 32)
+        analyze_args = F.parser().parse_args(
+            [
+                "motion",
+                "analyze",
+                str(self.raw),
+                "--element",
+                "#42",
+                "--channel",
+                "cx,cy,w,h,opacity",
+            ]
+        )
+        with mock.patch.object(motion, "analyze", wraps=motion.analyze) as analyze:
+            take = region.crop_take(self.raw, self.crop, rect=rect, export=export)
+            explicit = F.cmd_motion(analyze_args)
+        self.assertEqual(analyze.call_count, 2)
+        track = take["region"]
+        self.assertEqual(track["layer"], 42)
+        self.assertNotIn("no_track_reason", track)
+        self.assertEqual(track["moves"], explicit["moves"])
+        self.assertEqual(track["tracking_gaps"], 3)
+        self.assertEqual(track["from"], rect)
+        self.assertEqual(track["to"], rect)
+        (move,) = track["moves"]
+        self.assertEqual(move["channel"], "cx")
+        self.assertEqual(move["measured"]["first_moved_s"], 0.4)
+        self.assertEqual((move["from"], move["to"]), (38, 78))
+        self.assertEqual(motion.png_read(self.crop / "frames/000004.png")[:2], (82, 32))
+
+    def test_rect_without_an_overlapping_layer_explains_empty_moves(self) -> None:
+        export = card_capture(self.raw, first_frame=3)
+        track = region.crop_take(
+            self.raw, self.crop, rect=(0, 38, 80, 20), export=export
+        )["region"]
+        self.assertEqual(track["moves"], [])
+        self.assertEqual(track["tracking_gaps"], 11)
+        self.assertIn("intersected", track["no_track_reason"])
+
+    def test_rect_without_a_presentation_clock_explains_empty_moves(self) -> None:
+        export = card_capture(self.raw, first_frame=3)
+        _, rows = motion.record_frames(self.raw)
+        track = region.rect_motion(export, (0, 0, 128, 64), None, rows)
+        self.assertEqual(track["moves"], [])
+        self.assertEqual(track["tracking_gaps"], 11)
+        self.assertIn("no shared presentation clock", track["no_track_reason"])
+
+    def test_a_layer_at_the_first_export_sample_can_fill_preroll(self) -> None:
+        export = card_capture(self.raw)
+        positions = region.layer_geometry(
+            export, 42, 9.93, [{"t_ms": 0}, {"t_ms": 100}]
+        )
+        self.assertEqual(positions, [(10, 16, 8, 8), (10, 16, 8, 8)])
+
+    def test_rect_only_reports_visible_motion_in_the_recorded_window(self) -> None:
+        export = card_capture(self.raw, first_frame=3)
+        _, rows = motion.record_frames(self.raw)
+        # A faster layer moves before the take, and a hidden layer moves within it.
+        box = (0, 10, 40, 30, 1, 1, 1, 1, 0, 0, 0, 0)
+        far = (90, *box[1:])
+        export.changes[10] = [(0, box), (1, far)]
+        export.changes[11] = [(3, (*box[:-1], 1)), (4, (*far[:-1], 1))]
+        export.changes[12] = [(3, None), (4, box), (5, None)]
+        export.changes[42][-1] = (10, (95, *export.changes[42][-1][1][1:]))
+        track = region.rect_motion(export, (0, 0, 128, 64), 10.0, rows[2:9])
+        self.assertEqual(track["layer"], 42)
+        self.assertEqual(
+            [move["measured"]["first_moved_s"] for move in track["moves"]], [0.4]
+        )
+
+    def test_rect_reports_when_a_track_has_no_measurable_move(self) -> None:
+        export = card_capture(self.raw)
+        _, rows = motion.record_frames(self.raw)
+        first = export.changes[42][0][1]
+        export.changes[42] = [(0, first), (1, (first[0] + 0.1, *first[1:]))]
+        track = region.rect_motion(export, (0, 0, 128, 64), 10.0, rows)
+        self.assertEqual(track["moves"], [])
+        self.assertEqual(track["tracking_gaps"], 0)
+        self.assertIn("no measurable move", track["no_track_reason"])
 
     def test_native_strip_budget_is_checked_before_decoding_and_fixed_region_validates(
         self,
@@ -176,20 +263,22 @@ class Regions(unittest.TestCase):
                     "ended_by": "stop",
                 }
 
-        args = F.parser().parse_args(
-            [
-                "record",
-                str(destination),
-                "--rect",
-                "10,16,8,8",
-                "--min-frames",
-                "1",
-                "--watch-window",
-                "--fps=15",
-                "--seconds=8",
-                "--max-mb=96",
-            ]
-        )
+        def stop_motion(_session: dict, out: Path, **_options: object) -> None:
+            out.mkdir()
+            shutil.copyfile(self.raw / "motion.jsonl", out / "motion.jsonl")
+
+        argv = [
+            "record",
+            str(destination),
+            "--rect",
+            "10,16,8,8",
+            "--min-frames",
+            "1",
+            "--watch-window",
+            "--fps=15",
+            "--seconds=8",
+            "--max-mb=96",
+        ]
         with (
             mock.patch.multiple(
                 F,
@@ -201,7 +290,12 @@ class Regions(unittest.TestCase):
                 _record_publish_receipt=lambda *a: None,
                 _record_rate_hold=lambda *a: {},
                 _record_rate_end=lambda *a: {},
+                _motion_state=lambda *a: state / "motion-live.json",
             ),
+            mock.patch.object(F, "motion_start") as start_motion,
+            mock.patch.object(
+                F, "motion_stop", side_effect=stop_motion
+            ) as finish_motion,
             mock.patch.multiple(
                 record,
                 Recorder=FixtureRecorder,
@@ -209,11 +303,78 @@ class Regions(unittest.TestCase):
                 complete_identity=lambda *a: None,
             ),
         ):
-            result = F.cmd_record(args, session=session)
-        self.assertTrue(result["ok"], result)
-        self.assertEqual(motion.png_read(destination / "frames/000000.png")[:2], (8, 8))
-        self.assertFalse((destination / "motion.jsonl").exists())
-        self.assertEqual(list((state / "tmp").iterdir()), [])
+            state.mkdir()
+            marker = state / "motion-live.json"
+            for case in (
+                "available",
+                "busy",
+                "start-failed",
+                "stop-failed",
+                "ordinary",
+                "explicit-busy",
+                "explicit-start-failed",
+                "explicit-stop-failed",
+            ):
+                with self.subTest(case=case):
+                    destination = self.path / case
+                    argv[1] = str(destination)
+                    flags = (
+                        argv
+                        if case != "ordinary"
+                        else [
+                            "--seconds=4.2" if word == "--seconds=8" else word
+                            for word in argv
+                            if word != "--watch-window"
+                        ]
+                    )
+                    explicit = case.startswith("explicit-")
+                    condition = case.removeprefix("explicit-")
+                    if explicit:
+                        flags = [*flags, "--motion"]
+                    if condition == "busy":
+                        marker.touch()
+                    else:
+                        marker.unlink(missing_ok=True)
+                    start_motion.reset_mock()
+                    finish_motion.reset_mock()
+                    start_motion.side_effect = (
+                        F.Fail("unsupported", "no export")
+                        if condition == "start-failed"
+                        else None
+                    )
+                    finish_motion.side_effect = (
+                        F.Fail("usage", "no export")
+                        if condition == "stop-failed"
+                        else stop_motion
+                    )
+                    if explicit:
+                        with self.assertRaisesRegex(
+                            F.Fail,
+                            "motion capture" if condition == "busy" else "no export",
+                        ):
+                            F.cmd_record(F.parser().parse_args(flags), session=session)
+                        continue
+                    result = F.cmd_record(F.parser().parse_args(flags), session=session)
+                    self.assertTrue(result["ok"], result)
+                    self.assertEqual(
+                        start_motion.call_count, int(case not in ("busy", "ordinary"))
+                    )
+                    self.assertEqual(
+                        finish_motion.call_count,
+                        int(case in ("available", "stop-failed")),
+                    )
+                    if case == "available":
+                        self.assertTrue(result["region"]["moves"], result["region"])
+                    else:
+                        self.assertEqual(result["region"]["moves"], [])
+                        self.assertIn(
+                            "no layer export", result["region"]["no_track_reason"]
+                        )
+                    self.assertEqual(
+                        motion.png_read(destination / "frames/000000.png")[:2], (8, 8)
+                    )
+                    self.assertFalse((destination / "motion.jsonl").exists())
+                    self.assertEqual(list((state / "tmp").iterdir()), [])
 
     def test_legacy_watch_durations_compile_to_typed_options(self) -> None:
         from frostline_run_verbs import watch_action
