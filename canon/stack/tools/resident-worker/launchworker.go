@@ -217,15 +217,22 @@ func launchWorkerMain(args []string) int {
 		return 1
 	}
 	devnull, _ := os.Open(os.DevNull)
+	stdin := devnull
+	if plan.Env["FROSTLINE_VIEW_CHANNEL"] == "1" {
+		stdin = os.Stdin
+	}
 	proc, err := os.StartProcess(prog, plan.Argv, &os.ProcAttr{
 		Env:   env,
-		Files: []*os.File{devnull, out, errf},
+		Files: []*os.File{stdin, out, errf},
 		Sys:   &syscall.SysProcAttr{Setsid: true},
 	})
 	out.Close()
 	errf.Close()
 	if devnull != nil {
 		devnull.Close()
+	}
+	if stdin == os.Stdin {
+		os.Stdin.Close()
 	}
 	if err != nil {
 		logf("start: %v", err)

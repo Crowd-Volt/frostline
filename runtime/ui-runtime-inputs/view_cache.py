@@ -24,9 +24,7 @@ guests cannot write, chmod or rename anything in it (EROFS) even though Landlock
 past until the background check: a non-guest process of this user, or root, changing the stored view. When the mount
 cannot be made (no privilege), the launch falls back to the per-launch install unchanged.
 
-STOPGAP: the mount is made with `sudo -n mount` (FROSTLINE_VIEW_MOUNT overrides the command), the same privileged path
-as the lab's private tmpfs prefix (L4-0039). Remove when the launch supervisor's private mount namespace owns it
-(canon4.11): it should bind the view when it creates the prefix and drop it with the namespace.
+Installed launches send mount requests to the host supervisor on an inherited channel. The lab runner uses sudo mount.
 """
 import hashlib
 import stat
@@ -241,9 +239,9 @@ def _mountinfo_entry(target):
     return found
 
 
-def _mount(view, target):
+def _mount(view, target, channel=None):
     subprocess.run(MOUNT + ['--bind', '-o', 'ro', str(view), str(target)], check=True, timeout=30,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                   stdin=channel, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     entry = _mountinfo_entry(target)
     view_dev = os.stat(view).st_dev
     assert entry is not None, 'view mount missing'
@@ -252,11 +250,11 @@ def _mount(view, target):
     return {'mount_id': entry[0], 'root': entry[3].replace('\\040', ' '), 'target': str(target), 'options': entry[5]}
 
 
-def unmount(target):
-    subprocess.run(UMOUNT + [str(target)], timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def unmount(target, channel=None):
+    subprocess.run(UMOUNT + [str(target)], timeout=30, stdin=channel, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, tree_identity, revoke=None, reuse=True, read_only=False):
+def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, tree_identity, revoke=None, reuse=True, read_only=False, channel=None):
     """(record, info): the generation's view mounted at prefix/runtime-resources. Read-only callers require an existing generation."""
     t0 = time.monotonic()
     tree_identity = _link_tolerant(tree_identity)   # lab 2 C15
@@ -341,7 +339,7 @@ def install(resource_view, install_args, prefix, state_dir, view_key, key_doc, t
         'view built for another prefix shape'
     target = prefix / 'runtime-resources'
     target.mkdir(mode=0o700)
-    info['mount'] = _mount(home / 'runtime-resources', target)
+    info['mount'] = _mount(home / 'runtime-resources', target, channel)
     text = json.dumps(stored['record']).replace(build_prefix + '/', str(prefix) + '/')
     record = dict(json.loads(text), view_generation={'key': view_key, 'home': str(home), 'mount': info['mount'],
                                                    'identity': stored['identity'], 'entries': stored['entries']})

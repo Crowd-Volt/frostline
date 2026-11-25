@@ -17549,7 +17549,7 @@ def tap_shadow_for(a: argparse.Namespace, enabled: str | None, held: bool, settl
         return None
 
 
-def main(*, session_limit=None):
+def main(*, session_limit=None, headless_tree=None):
     if os.environ.get('FROSTLINE_CORE_NONDUMPABLE') == '1':
         # Exec resets dumpability. Restore it before starting any legacy work.
         import ctypes
@@ -17566,6 +17566,8 @@ def main(*, session_limit=None):
         sys.exit(EXIT['usage'])
     if removed := CU.removed_box_command(argv):
         emit({'ok': False, 'cmd': argv[0], 'error': 'removed', 'message': removed})
+        sys.exit(EXIT['usage'])
+    if headless_tree is not None and (argv[:1] != ['test'] or '--headless' not in argv):
         sys.exit(EXIT['usage'])
     _member_child_env()   # L4-0240 (review #3 R4): before exec, test and every launch read them
     if argv[:1] == ['run-session']:
@@ -17593,7 +17595,10 @@ def main(*, session_limit=None):
         _owner_gate(argv[0], '--force' in argv)
         import frostline_exec
         raw = sys.argv[1:]
-        sys.exit(frostline_exec.test_main(raw[raw.index('test') + 1:], sys.modules[__name__]))
+        args = raw[raw.index('test') + 1:]
+        if headless_tree is not None:
+            sys.exit(frostline_exec.test_main(args, sys.modules[__name__], tree=headless_tree))
+        sys.exit(frostline_exec.test_dispatch(args, sys.modules[__name__]))
     if argv[:1] == ['watch']:
         import frostline_client_main as client
         client.DEVICE_ARG = _DEV_ARG

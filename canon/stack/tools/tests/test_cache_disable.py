@@ -18,6 +18,7 @@ import unittest
 from typing import Any
 from unittest.mock import Mock, patch
 from _names import RUNNER_PY
+from frostline_tree import launch_prefix
 
 ROOT = Path(__file__).resolve().parents[4]
 LAUNCH = ROOT / 'canon/stack/runner/launch.py'
@@ -256,12 +257,16 @@ class CacheDisable(unittest.TestCase):
             (root / 'frostline/PROVIDER-HEAD').write_text('synthetic')
             flags = ['--cpu-list', '0'] + self.launch(root)
             entry = {'path': 'fake', 'receipt_sha256': 'receipt'}
+            build_record = root / 'build.json'
+            build_record.write_text(json.dumps({'prefix': str(root / 'dn-12345678/p')}))
             helper = {'os': os, 'json': json, 'Path': Path}   # lane net-replay r2: installed_launch's child-env file step
             exec(compile(ast.Module(body=[block(LAUNCH, lambda n: isinstance(n, ast.FunctionDef) and n.name == 'child_env_to_file')],
                                     type_ignores=[]), '<child_env_to_file>', 'exec'), helper)
             ctx: dict[str, Any] = dict(os=os, Path=Path, json=json, time=time, secrets=secrets, stat=stat, child_env_to_file=helper['child_env_to_file'],
                        FL_HOME=root, FL_STATE=root, FL_CACHE=root, flags=flags,
-                       args=NS(app_directory='fake.app', app_seconds=1, build_record='fake', build_sha256='sha'),
+                       launch_prefix=launch_prefix,
+                       args=NS(app_directory='fake.app', app_seconds=1, build_record=str(build_record),
+                               build_sha256=hashlib.sha256(build_record.read_bytes()).hexdigest()),
                        recipe={'_machine': {'derived': dict.fromkeys(('runtime', 'font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui'), entry)},
                                'dns_sd_serve': {'path': 'fake', 'sha256': 'sha'},
                                'kit': {'recipe_content_sha256': 'legacy-kit'}},

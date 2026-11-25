@@ -37,6 +37,7 @@ import sys
 import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 EXIT_TIMEOUT, EXIT_EXEC, EXIT_NOT_RUNNABLE, EXIT_NOT_FOUND = 124, 125, 126, 127
 SYSTEM_ROOT = '/Volumes/SystemRoot'
@@ -905,7 +906,7 @@ def nsguard_sweep(d, now=None):
 
 
 def nsguard_reexec():
-    """lab 3 v142 (F1): `frostline exec` and `test --headless` re-run the CLI once through stack/tools/frostline_nsguard.py
+    """lab 3 v142 (F1): `frostline exec` re-runs the CLI once through stack/tools/frostline_nsguard.py
     (sudo, install.sh's entry), so the payload's tree cannot reach the service user's unguarded listeners. No silent
     fallback (REVIEW-7 N2): a missing helper or a sudoers entry that does not allow it stops exec here, before anything is
     written, like `up` does. The environment goes through a 0600 file in nsguard_env_dir() (the helper deletes it as soon
@@ -1105,6 +1106,8 @@ def in_runtime(host_prog, roots):
 
 def run(a, fl, rep, t_start, capture=None, watchdog=None):
     s = device_session(fl, a.up)
+    if getattr(a, '_test_tree', None) is not None:
+        check_test_tree(fl, s, a._test_tree)
     prefix = s['prefix']
     env0, mldr = launch_record(s, fl)
     st = Path(fl.R)
@@ -1438,13 +1441,7 @@ def same_path_specs(root, testroot, aliases, extra, scan=None):
     return specs
 
 
-def test_main(argv, fl):
-    """frostline test --headless TARGET: a logic-test bundle (no host app) run by Xcode's xctest agent through exec on the
-    up device. TARGET = the products directory, its .xctestrun or the .xctest. Hosted and UI test bundles need the app:
-    plain `frostline test`. Exit 0 = every test passed; 1 = a failure or crash; 124/125/126/127 as exec."""
-    import tempfile
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import frostline_test as FT
+def test_args(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(prog='frostline test --headless')
     ap.add_argument('--headless', action='store_true', required=True)
     ap.add_argument('target')
@@ -1465,11 +1462,63 @@ def test_main(argv, fl):
     ap.add_argument('--no-progress-retries', type=int, default=2, metavar='N',
                     help='lab 3 v62: relaunch up to N times in a row when an iteration started no new test')
     ap.add_argument('--keep-products', action='store_true', help=argparse.SUPPRESS)   # hosted runs only (no copy here)
+    return ap.parse_args(argv)
+
+
+def check_test_tree(fl: ModuleType | SimpleNamespace, session: Mapping[str, str], tree: tuple[str, str]) -> None:
+    expected, controller = tree
+    if session.get('id') != expected or fl.launch_controller(session.get('run')) != Path(controller):
+        raise ExecError(EXIT_EXEC, 'the requested headless XCTest device generation is no longer ready')
+
+
+def test_dispatch(argv: list[str], fl: ModuleType | SimpleNamespace) -> int:
+    """Select or start the device on the host, then re-enter the fixed headless command in its launch tree."""
+    from frostline_tree import headless
+    from frostline_users import StageError
+
     try:
-        a = ap.parse_args(argv)
-    except SystemExit as e:
-        return 0 if not e.code else EXIT_EXEC
-    nsguard(a, fl)   # F1: the xctest agent runs through exec's run(), not main()
+        a = test_args(argv)
+        if a.junit and (outs := member_outputs(fl)) is not None:
+            outs._check(a.junit, False)
+        session = device_session(fl, a.up)
+        controller = fl.launch_controller(session.get('run'))
+        if controller is None:
+            raise ExecError(EXIT_EXEC, 'headless XCTest needs an installed launch controller')
+        args = list(argv)
+        args.remove('--headless')
+        code, message = headless(fl.R, controller, session['id'], args, fl.DEVICE)
+        if message:
+            say(message)
+        return code
+    except SystemExit as error:
+        return 0 if not error.code else EXIT_EXEC
+    except StageError as error:
+        say(f'{error.strerror}: {error.filename}')
+        return EXIT_EXEC
+    except (OSError, ValueError, EOFError) as error:
+        say(f'could not reach the headless XCTest worker: {error}')
+        return EXIT_EXEC
+    except ExecError as error:
+        say(str(error))
+        return error.code
+
+
+def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[str, str] | None = None) -> int:
+    """Run a logic-test bundle with the device's XCTest agent."""
+    import tempfile
+
+    import frostline_test as FT
+
+    try:
+        a = test_args(argv)
+        if tree is not None:
+            check_test_tree(fl, device_session(fl, None), tree)
+            a.up = None
+    except SystemExit as error:
+        return 0 if not error.code else EXIT_EXEC
+    except ExecError as error:
+        say(str(error))
+        return error.code
     work = None
     outs = member_outputs(fl)   # lab 4 L4-0233 (#438 second review N3): a member's --junit only inside their stage
     try:   # checked now; its scratch is made when the result is written (an early exit leaves nothing behind)
@@ -1618,6 +1667,7 @@ def test_main(argv, fl):
         for k, v in env.items():
             xargv += ['--env', '%s=%s' % (k, v)]
         xa = parse(xargv + ['--', str(plat / 'Developer/Library/Xcode/Agents/xctest')] + args)
+        xa._test_tree = tree
         xa._internal_program = str(plat / 'Developer/Library/Xcode/Agents/xctest')
         xa._snapshot_maps = {str(root)} if work is not None else set()
         xa._internal_env = {k: v for k, v in env.items() if k.startswith('DYLD_')}

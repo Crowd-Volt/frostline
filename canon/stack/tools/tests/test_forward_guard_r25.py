@@ -395,7 +395,7 @@ class SudoersVerbCoverage(unittest.TestCase):
     CALL_SITES = {
         # (the module docstring of this file names the pattern rules)
         'runner/run.sh',                       # tmpfs and umount of the launch's private prefix (shell)
-        'runner/launch.py',                    # the view mount/umount handed to the app
+        'tools/frostline_tree.py',             # host-side view mount and unmount
         'tools/frostline_setup.py',            # the runtime image verbs, through run_helper/mount_helper
         'tools/frostline_hostcheck.py',        # forward-guard --check (the doctor's inspection)
         'tools/frostline_client_main.py',      # forward-run (the client's code since #1061; frostline_client.py is the entry file)
@@ -740,7 +740,7 @@ class SudoersVerbCoverage(unittest.TestCase):
     def test_a_new_double_quoted_verb_in_an_existing_caller_is_caught(self):
         """root's twelfth read: the parser sees any string literal, so a double-quoted verb cannot slip past"""
         sources = self._sources()
-        sources['runner/launch.py'] += ("\nFROSTLINE_VIEW_NUKE = json.dumps(['sudo', '-n', '/usr/bin/python3', '-B', "
+        sources['tools/frostline_tree.py'] += ("\nFROSTLINE_VIEW_NUKE = json.dumps(['sudo', '-n', '/usr/bin/python3', '-B', "
                                         "str(FL_HOME / 'stack/tools/frostline_mount.py'), \"image-nuke\"])\n")
         problems = self._coverage_problems(self._grants(), sources)
         self.assertTrue(any('image-nuke' in p for p in problems), problems)
@@ -748,7 +748,7 @@ class SudoersVerbCoverage(unittest.TestCase):
     def test_an_unliteral_verb_fails_the_check(self):
         """root's twelfth read: a verb that is not a literal cannot be checked against the grants, so it fails"""
         sources = self._sources()
-        sources['runner/launch.py'] += ("\nVERB = 'mount'\nFROSTLINE_VIEW_X = json.dumps(['sudo', '-n', '/usr/bin/python3', "
+        sources['tools/frostline_tree.py'] += ("\nVERB = 'mount'\nFROSTLINE_VIEW_X = json.dumps(['sudo', '-n', '/usr/bin/python3', "
                                         "'-B', str(FL_HOME / 'stack/tools/frostline_mount.py'), VERB])\n")
         problems = self._coverage_problems(self._grants(), sources)
         self.assertTrue(any('not a string literal' in p for p in problems), problems)
@@ -817,7 +817,7 @@ class SudoersVerbCoverage(unittest.TestCase):
     def test_a_command_string_beside_the_display_hint_fails(self):
         """r27 read fix 2: the display hint is pinned to one exact constant; a command string of the same shape fails"""
         sources = self._sources()
-        sources['runner/launch.py'] += "\nFROSTLINE_CMD = 'sudo -n %s/tools/frostline_mount.py image-nuke' % FL_HOME\n"
+        sources['tools/frostline_tree.py'] += "\nFROSTLINE_CMD = 'sudo -n %s/tools/frostline_mount.py image-nuke' % FL_HOME\n"
         problems = self._coverage_problems(self._grants(), sources)
         self.assertTrue(any('is not part of any argv list' in p for p in problems), problems)
 
@@ -832,7 +832,7 @@ class SudoersVerbCoverage(unittest.TestCase):
     def test_a_tuple_argv_mention_fails_the_count(self):
         """r27 read fix: a tuple argv (any non-list position) naming the helper is not consumed by the parser"""
         sources = self._sources()
-        sources['runner/launch.py'] += ("\nFROSTLINE_VIEW_T = ('sudo', '-n', '/usr/bin/python3', '-B', "
+        sources['tools/frostline_tree.py'] += ("\nFROSTLINE_VIEW_T = ('sudo', '-n', '/usr/bin/python3', '-B', "
                                         "str(FL_HOME / 'stack/tools/frostline_mount.py'), 'mount')\n")
         problems = self._coverage_problems(self._grants(), sources)
         self.assertTrue(any('is not part of any argv list' in p for p in problems), problems)

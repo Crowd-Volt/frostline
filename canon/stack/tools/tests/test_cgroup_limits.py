@@ -502,6 +502,9 @@ class LaunchExecStopPost(unittest.TestCase):
         import secrets
         import stat
         import time
+
+        from frostline_tree import launch_prefix
+
         tree = ast.parse(self.LAUNCH_PY.read_text())
         want_fns = {'_systemd_exec_arg', 'cgroup_stop_post_property', 'installed_launch', 'resident_worker_path', 'child_env_to_file', 'ksm_plan'}
         want_vars = {'INSTALLED_WORKER', 'FLMSL', 'KSM_ROOT', 'KSM_OWNER'}
@@ -512,7 +515,7 @@ class LaunchExecStopPost(unittest.TestCase):
         ns = {
             'Path': Path, 'json': json, 'os': os, 'secrets': secrets, 'stat': stat, 'time': time,
             'subprocess': fake_sub, 'sha': lambda p: '0' * 64, 'UNIT_MEMORY_MAX': 1 << 30,
-            'FL_HOME': fl_home, 'FL_STATE': fl_state, 'FL_CACHE': fl_state / 'cache',
+            'FL_HOME': fl_home, 'FL_STATE': fl_state, 'FL_CACHE': fl_state / 'cache', 'launch_prefix': launch_prefix,
         }
         exec(compile(ast.Module(body=keep, type_ignores=[]), str(self.LAUNCH_PY), 'exec'), ns)
         return ns
@@ -528,8 +531,11 @@ class LaunchExecStopPost(unittest.TestCase):
             return subprocess.CompletedProcess(cmd, 0, '', '')
 
         ns = self._launch_ns(fl_home, fl_state, fake_run)
-        args = types.SimpleNamespace(app_directory='/app', app_seconds=60, xct=None,
-                                     build_record='/build', build_sha256='1' * 64)
+        import hashlib
+        build_record = fl_state / 'build.json'
+        build_record.write_text(json.dumps({'prefix': str(fl_state / 'dn-12345678/p')}))
+        args = types.SimpleNamespace(app_directory='/app', app_seconds=60, xct=None, build_record=str(build_record),
+                                     build_sha256=hashlib.sha256(build_record.read_bytes()).hexdigest())
         derived = {k: {'path': '/d/' + k, 'receipt_sha256': '2' * 64}
                    for k in ('runtime', 'font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui')}
         recipe = {'_machine': {'derived': derived}, 'dns_sd_serve': {'path': '/serve.py', 'sha256': '0' * 64},
@@ -549,8 +555,11 @@ class LaunchExecStopPost(unittest.TestCase):
             cmd, ns = self._run_installed_launch(fl_home, fl_state)
             self.assertIn('--collect', cmd)
             props = [a for a in cmd if a.startswith('--property=ExecStopPost=')]
-            self.assertEqual(len(props), 1, cmd)   # removing cgroup_post from systemd-run argv fails here
-            prop = props[0]
+            self.assertEqual(len(props), 2, cmd)
+            cgroup, cleanup = props
+            self.assertIn('frostline_tree.py', cleanup)
+            self.assertIn('cleanup', cleanup)
+            prop = cgroup
             self.assertTrue(prop.startswith('--property=ExecStopPost=-:'), prop)
             self.assertNotIn('\r', prop)
             words = _parse_systemd_exec_words(prop[len('--property=ExecStopPost=-:'):])

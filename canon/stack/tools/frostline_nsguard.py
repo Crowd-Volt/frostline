@@ -14,7 +14,7 @@ What it does, in order (any failure = exit 2, one line on stderr, nothing run):
  2. argv shape: `run|tree [--env-file FILE] -- PROGRAM ARGS...`; PROGRAM is one of ALLOWED_PROGRAMS (root-owned, not
     group/other writable). Nothing else on the command line is interpreted. `run` (frostline exec) sets no-new-privileges
     after the drop. `tree` (a launch unit: worker + runner + app) does not: the unguarded runner in it still calls the kit's
-    own sudo helpers (frostline_mount.py view mounts, killrun.py), which then also act inside this namespace; every guarded
+    own sudo helpers (for example killrun.py). The host supervisor performs view mounts; every guarded
     process in the tree gets no-new-privileges from the Landlock guard itself. Either way the caller ends with no more
     rights than its own sudoers entry gives it outside.
  3. --env-file: only /run/user/<caller uid>/frostline-nsguard/nsguard-env-<pid>-<8 hex>.json (REVIEW-7 N1), opened one

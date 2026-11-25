@@ -10,6 +10,7 @@ The canon3 runner flags are fixed here: --iohid-transport --trustd-daemon --secu
 import ast
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -115,6 +116,7 @@ def expand(o):
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import trust_roots
 import frostline_config as FC   # noqa: E402  canon4.11 H13: CPUs, memory and paths from one resolver
+from frostline_tree import launch_prefix
 cpu_set, app_cpus = FC.cpu_set, FC.app_cpus
 UNIT_MEMORY_MAX = FC.unit_memory_max()   # canon4.11 H13 (audit rank 10): the host's actual limit, at most 20 GiB
 
@@ -1847,6 +1849,17 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     ctl.mkdir(mode=0o700)
     (ctl / 'tmp').mkdir(mode=0o700)
     argv = child_env_to_file(argv, ctl / 'tmp')   # lane net-replay r2: the caller's child env off run.py's command line
+    tools = FL_HOME / 'stack/tools'
+    prefix = launch_prefix(args.build_record, args.build_sha256, FL_STATE)
+    view_rules = None
+    if '--stable-simulator-root' in flags:
+        source = FL_HOME / 'frostline/runtime/ui-runtime-inputs/resource_view.py'
+        spec = importlib.util.spec_from_file_location('frostline_view_rules', source)
+        view = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(view)
+        view_rules = view.LS_VIEW_RULES
+    base_receipt = flags[flags.index('--runtime-base-layer-receipt') + 1] if '--runtime-base-layer-receipt' in flags else None
+    tree_helper = ['/usr/bin/python3', '-B', str(tools / 'frostline_tree.py')]
     overlay_source = getattr(args, 'dev_overlay_source', None)
     env = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'PYTHONDONTWRITEBYTECODE': '1', 'GIT_OPTIONAL_LOCKS': '0',
            'ARM_RUNTIME_OUTPUT_ROOT': str(FL_STATE), 'TMPDIR': str(ctl / 'tmp'), 'FROSTLINE_HOME': str(FL_HOME),
@@ -1854,11 +1867,11 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
            'FROSTLINE_RUNTIME_TRANSFER': str(FL_HOME / 'infra/runtime-transfer'),
            'FROSTLINE_PROVIDER_HEAD': (FL_HOME / 'frostline/PROVIDER-HEAD').read_text().strip(),
            'FROSTLINE_OVERLAY_VERSION': recipe['kit'].get('frostline_overlay_version', recipe['kit']['recipe_content_sha256']),
-           # canon4.11: lab 4's read-only generation view (P131) through the kit's path-checked mount helper (sudoers)
-           'FROSTLINE_VIEW_MOUNT': json.dumps(['sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_mount.py'), 'mount']),
-           'FROSTLINE_VIEW_UMOUNT': json.dumps(['sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_mount.py'), 'umount'])}
+           'FROSTLINE_VIEW_CHANNEL': '1', 'FROSTLINE_VIEW_MOUNT': json.dumps(tree_helper + ['view', 'mount']),
+           'FROSTLINE_VIEW_UMOUNT': json.dumps(tree_helper + ['view', 'umount'])}
     plan = {'kind': 'frostline-installed-launch', 'argv': argv, 'env': env, 'timeout': max(1500, args.app_seconds + 120),
             'output_root': str(FL_STATE), 'core': {'path': str(core_path), 'sha256': core_sha},
+            'host_views': {'prefix': str(prefix), 'base_receipt': base_receipt, 'rules': view_rules},
             'ksm': ksm_plan(set(getattr(args, 'variant', None).split('+')) if getattr(args, 'variant', None) else set())}   # lab 5 r33
     worker_args = []
     if overlay_source is not None:
@@ -1891,6 +1904,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     # CENSUS-fixed-limits rows 9 and 12: capture the unit's cgroup counters in ExecStopPost before --collect unloads
     # the unit, so OOM evidence survives the runner or worker being SIGKILLed.
     cgroup_post = [cgroup_stop_post_property(FL_HOME / 'stack/tools/frostline_cgroup.py', ctl / 'unit-cgroup.json')]
+    test_cleanup = tree_helper + ['cleanup', str(FL_STATE), str(ctl)]
+    cgroup_post.append('--property=ExecStopPost=-:' + ' '.join(map(_systemd_exec_arg, test_cleanup)))
     if overlay_source is not None:
         cleanup = ['/usr/bin/python3', '-B', '-I', str(FL_HOME / 'stack/tools/frostline_overlay.py'),
                    'cleanup', str(ctl)]
@@ -1901,7 +1916,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
          '--property=TasksMax=4096', '--property=WorkingDirectory=' + str(ctl),
          '--property=StandardOutput=append:' + str(ctl / 'worker.stdout'),
          '--property=StandardError=append:' + str(ctl / 'worker.stderr')] + cgroup_post + extra +
-        NSGUARD + ['/usr/bin/env', '-i', *['%s=%s' % kv for kv in env.items()], *worker, *worker_args],
+        tree_helper + ['host'] + NSGUARD + ['/usr/bin/env', '-i', 'FROSTLINE_NSGUARD=1', *['%s=%s' % kv for kv in env.items()],
+                                           *tree_helper, 'tree', *worker, *worker_args],
         capture_output=True, text=True, timeout=30, env=uenv)
     q = run_unit(bg)
     if q.returncode and bg:   # a systemd without CPUWeight=idle (< 252): the build runs as before
@@ -2083,6 +2099,11 @@ def _wait_child(child, timeout):
     return child.wait(timeout=timeout)
 
 
+view_stdin = None
+if plan['env'].get('FROSTLINE_VIEW_CHANNEL') == '1':
+    view_stdin = os.dup(0)
+    with open(os.devnull, 'rb') as null:
+        os.dup2(null.fileno(), 0)
 svc = FS = None
 
 def stop_overlay(signum, _frame):
@@ -2127,7 +2148,11 @@ try:
                 except Exception as e:
                     (RUN / 'flmsl.log').write_text('flmsl service not started: %r\n' % (e,))
             try:
-                child = subprocess.Popen(argv, stdout=out, stderr=err, env=plan['env'], start_new_session=True)
+                try:
+                    child = subprocess.Popen(argv, stdin=view_stdin, stdout=out, stderr=err, env=plan['env'], start_new_session=True)
+                finally:
+                    if view_stdin is not None:
+                        os.close(view_stdin)
             except OSError as error:
                 err.write(('frostline: %s\n' % error).encode())
                 code = 128 + signal.SIGTERM if isinstance(error, InterruptedError) else 2
