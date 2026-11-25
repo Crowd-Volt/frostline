@@ -1,10 +1,10 @@
 {
   "amd64": {
-    "tap": {"syscalls": 1046, "allocations": 3823},
-    "look": {"syscalls": 779, "allocations": 3583}
+    "tap": {"syscalls": 61, "allocations": 3823},
+    "look": {"syscalls": 61, "allocations": 3583}
   },
   "arm64": {
-    "tap": {"syscalls": 906, "allocations": 4049},
-    "look": {"syscalls": 756, "allocations": 3645}
+    "tap": {"syscalls": 61, "allocations": 4049},
+    "look": {"syscalls": 61, "allocations": 3645}
   }
 }

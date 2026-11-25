@@ -4,9 +4,11 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -29,7 +31,19 @@ type baseline struct {
 	Allocations uint64 `json:"allocations"`
 }
 
-func TestDispatchResources(t *testing.T) {
+// injectEnv makes the workload add one thing to each measured call, as a change to the dispatch path would: "openat" opens one
+// extra file, "socket-rw" does one round trip with plain write and read on an already-connected socket pair.
+const injectEnv = "FROSTLINE_BUDGET_INJECT"
+
+const (
+	injectOpenat   = "openat"
+	injectSocketRW = "socket-rw"
+)
+
+// traceWorkload builds the fixture, runs the workload once untraced (its allocation and CPU report) and once under strace, and
+// returns the traced calls: the deterministic syscall count and the total of each, per verb, in call order.
+func traceWorkload(t *testing.T, inject string) (out []byte, counted, everything map[string][]int) {
+	t.Helper()
 	if os.Getuid() == 0 {
 		t.Skip("known-root-env: nested offline builds need the service user's Go module cache")
 	}
@@ -45,34 +59,47 @@ func TestDispatchResources(t *testing.T) {
 	run := func(command string, args []string) []byte {
 		cmd := exec.CommandContext(t.Context(), command, args...) //nolint:gosec // own fixture and strace
 		cmd.Env = append(os.Environ(), workloadDirEnv+"="+dir, "GOMAXPROCS=2")
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("workload: %v\n%s", err, out)
+		if inject != "" {
+			cmd.Env = append(cmd.Env, injectEnv+"="+inject)
 		}
-		return out
+		combined, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("workload: %v\n%s", err, combined)
+		}
+		return combined
 	}
-	out := run(binary, workload[1:])
+	out = run(binary, workload[1:])
 	tracer, traceErr := exec.LookPath("strace")
 	if traceErr != nil {
 		t.Fatalf("the Linux dispatch resource gate requires strace: %v", traceErr)
 	}
-	run(tracer, append([]string{"-f", "-qq", "-s", "100", "-o", trace, "--"}, workload...))
+	run(tracer, append([]string{"-f", "-y", "-qq", "-s", "100", "-o", trace, "--"}, workload...))
+	counted, everything = readTrace(t, trace)
+	return out, counted, everything
+}
+
+func TestDispatchResources(t *testing.T) {
+	out, observed, everything := traceWorkload(t, "")
 	limit := resourceBaseline(t)
-	observed := readTrace(t, trace)
+	all := map[string][]int{}
+	for verb, counts := range everything {
+		all[verb] = slices.Sorted(slices.Values(counts))
+	}
 	allocations, cpu := readUsage(t, string(out))
 	for _, verb := range []string{"tap", "look"} {
 		got := observed[verb]
-		if len(got) != resourceCalls || len(allocations[verb]) != resourceCalls || len(cpu[verb]) != resourceCalls {
+		if len(got) != resourceCalls || len(all[verb]) != resourceCalls || len(allocations[verb]) != resourceCalls || len(cpu[verb]) != resourceCalls {
 			t.Fatalf("%s incomplete sample: syscalls=%d allocations=%d cpu=%d", verb, len(got), len(allocations[verb]), len(cpu[verb]))
 		}
 		slices.Sort(got)
 		slices.Sort(allocations[verb])
 		slices.Sort(cpu[verb])
 		systemCalls, allocs, duration := got[resourceCalls/2], allocations[verb][resourceCalls/2], cpu[verb][resourceCalls/2]
-		t.Logf("%s median of %d: %d syscalls, %d allocations, %v CPU", verb, resourceCalls, systemCalls, allocs, duration)
+		t.Logf("%s deterministic syscalls over %d calls: %d to %d", verb, resourceCalls, got[0], got[resourceCalls-1])
+		t.Logf("%s median of %d: %d deterministic syscalls (%d with the runtime's own), %d allocations, %v CPU", verb, resourceCalls, systemCalls, all[verb][resourceCalls/2], allocs, duration)
 		want := limit[verb]
-		if want.Syscalls <= 0 || systemCalls*5 > want.Syscalls*6 {
-			t.Errorf("%s syscall median %d exceeds baseline %d by more than 20%%", verb, systemCalls, want.Syscalls)
+		if over := syscallsOverBudget(systemCalls, want.Syscalls); over != "" {
+			t.Errorf("%s syscall median %d %s", verb, systemCalls, over)
 		}
 		if want.Allocations == 0 || allocs*5 > want.Allocations*6 {
 			t.Errorf("%s allocation median %d exceeds baseline %d by more than 20%%", verb, allocs, want.Allocations)
@@ -100,6 +127,38 @@ func resourceBaseline(t *testing.T) map[string]baseline {
 	return arch
 }
 
+// requireOverBudget traces the workload with one injected addition per call and requires both verbs to be over the baseline.
+func requireOverBudget(t *testing.T, inject, what string) {
+	t.Helper()
+	_, counted, _ := traceWorkload(t, inject)
+	limit := resourceBaseline(t)
+	for _, verb := range []string{"tap", "look"} {
+		got := slices.Sorted(slices.Values(counted[verb]))
+		if len(got) != resourceCalls {
+			t.Fatalf("%s incomplete sample: %d", verb, len(got))
+		}
+		median := got[resourceCalls/2]
+		over := syscallsOverBudget(median, limit[verb].Syscalls)
+		t.Logf("%s with %s: median %d against baseline %d: %q", verb, what, median, limit[verb].Syscalls, over)
+		if over == "" {
+			t.Errorf("%s: %s per call (median %d, baseline %d) did not fail the budget", verb, what, median, limit[verb].Syscalls)
+		}
+	}
+}
+
+// TestExtraOpenatFailsTheBudget is the budget's own check: one extra openat in each call, on top of the real dispatch path,
+// must put the deterministic median over the baseline, while the baseline run passes.
+func TestExtraOpenatFailsTheBudget(t *testing.T) {
+	requireOverBudget(t, injectOpenat, "one extra openat")
+}
+
+// TestExtraSocketWriteReadFailsTheBudget: the wire layer round-trips with sendmsg and recvmsg today (it carries descriptors and
+// credentials), but a path that wrote and read a connected socket with plain write and read must be seen as well. The
+// workload does one such round trip per call on an already-connected socket pair.
+func TestExtraSocketWriteReadFailsTheBudget(t *testing.T) {
+	requireOverBudget(t, injectSocketRW, "one write and one read on a connected socket")
+}
+
 // TestResourceWorkload runs the same fresh client and resident server under trace and without trace.
 func TestResourceWorkload(t *testing.T) {
 	dir := os.Getenv(workloadDirEnv)
@@ -108,6 +167,7 @@ func TestResourceWorkload(t *testing.T) {
 	}
 	server := startCore(t, filepath.Join(dir, "frostline-budget-fakecore"), true)
 	client := filepath.Join(dir, "callone")
+	pair := socketPair(t)
 	for _, verb := range []string{"tap", "look"} {
 		args := `{}`
 		if verb == "tap" {
@@ -118,6 +178,7 @@ func TestResourceWorkload(t *testing.T) {
 			if i >= 2 {
 				before = coreUsage(t, &server)
 				_, _ = fmt.Fprintln(os.Stdout, "budget-start-"+verb)
+				inject(t, pair)
 			}
 			cmd := exec.CommandContext(t.Context(), client, server.socket, verb, args) //nolint:gosec // built by the test
 			cmd.Env = append(os.Environ(), "FROSTLINE_BUDGET_COLLECT=1")
@@ -142,6 +203,38 @@ func TestResourceWorkload(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, _ = fmt.Fprintf(os.Stdout, "budget-usage %s\n", raw)
+		}
+	}
+}
+
+// socketPair is a connected unix socket pair, made before the measured calls and used by inject("socket-rw") inside them.
+func socketPair(t *testing.T) [2]int {
+	t.Helper()
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = syscall.Close(fds[0]); _ = syscall.Close(fds[1]) })
+	return [2]int{fds[0], fds[1]}
+}
+
+// inject adds what injectEnv names to the measured call that is about to run.
+func inject(t *testing.T, pair [2]int) {
+	t.Helper()
+	switch os.Getenv(injectEnv) {
+	case injectOpenat:
+		extra, err := os.Open(os.DevNull)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = extra.Close()
+	case injectSocketRW:
+		buf := []byte{'x'}
+		if _, err := syscall.Write(pair[0], buf); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := syscall.Read(pair[1], buf); err != nil {
+			t.Fatal(err)
 		}
 	}
 }
@@ -192,21 +285,85 @@ func readUsage(t *testing.T, out string) (map[string][]uint64, map[string][]time
 	return allocs, cpu
 }
 
-func readTrace(t *testing.T, path string) map[string][]int {
+// deterministic is the set of syscalls the budget counts: the ones a change to the dispatch path adds or removes, whatever
+// the load. Opening and touching files, sockets (a round trip is a sendmsg and a recvmsg), pipes and process starts. Measured
+// per call, these are the same number call after call (tap 66 on amd64: 25 open, 17 path, 21 socket, 3 process, once the per-thread /proc opens
+// below are left out). Everything else moves with the box and is left out: the Go runtime's futex, nanosleep,
+// sched_yield, epoll_pwait, clone, rt_sig*, tgkill, madvise and mmap, and also read, write and close, whose count follows
+// pipe and wakeup timing (read 73 to 81 and close 34 to 36 per call, and the median of the total jumped 9 between runs).
+// A loaded runner measured 1126 against 906 for the same code (inbox/go-core/observe-evidence/tap-strace) with no change
+// in the file or socket calls. An extra file read is an extra openat; an extra round trip is an extra sendmsg and recvmsg.
+var deterministic = syscallSet(`
+		open openat openat2 creat
+		stat lstat newfstatat statx access faccessat faccessat2 readlink readlinkat getdents getdents64
+		unlink unlinkat rename renameat renameat2 mkdir mkdirat rmdir link linkat symlink symlinkat
+		chmod fchmod fchmodat ftruncate truncate fsync fdatasync flock
+		socket socketpair connect accept accept4 bind listen shutdown sendto recvfrom sendmsg recvmsg
+		getsockopt setsockopt getsockname getpeername
+		execve pipe pipe2`)
+
+func syscallSet(names string) map[string]bool {
+	set := map[string]bool{}
+	for _, name := range strings.Fields(names) {
+		set[name] = true
+	}
+	return set
+}
+
+// socketIO is read and write on a socket: `strace -y` names the descriptor's kind, so a plain write or read on a connected socket
+// is a round trip the budget sees even if the wire layer never makes one that way. On a pipe, an eventfd or a file they are not
+// counted (pipe reads follow wakeup timing). A non-blocking attempt that found nothing (EAGAIN) is dropped like any other.
+var socketIO = regexp.MustCompile(`^(?:read|write|readv|writev)\([0-9]+<socket:`)
+
+// perThread matches a path under /proc/PID/task/TID: the core reads each thread of a client it identifies, so how many of these
+// it opens is the client's Go runtime thread count, 5 or 6 from call to call (two more opens when it has one more). That is the
+// scheduler's choice and not the dispatch path's, so those opens are not counted.
+var perThread = regexp.MustCompile(`"/proc/[0-9]+/task/[0-9]+/`)
+
+// retried reports a result that is the runtime polling and not work: a non-blocking read, recvmsg or write that found nothing
+// ready (EAGAIN) or was interrupted by the scheduler's preemption signal (EINTR). How many times that happens is timing.
+func retried(result string) bool {
+	return strings.Contains(result, "= -1 EAGAIN") || strings.Contains(result, "= -1 EINTR") || strings.Contains(result, "= ? ERESTART")
+}
+
+// syscallsOverBudget is "" when the deterministic syscall count of a call is within its baseline. The counted classes do not
+// move with load, so the limit is the baseline itself: one extra openat or round trip fails it. A lower count passes; lower
+// the baseline in resource_baseline_linux.json to keep the gain.
+func syscallsOverBudget(got, baseline int) string {
+	switch {
+	case baseline <= 0:
+		return "has no baseline"
+	case got > baseline:
+		return fmt.Sprintf("exceeds baseline %d: a syscall class that does not vary with load grew (a file, a socket or a process)", baseline)
+	}
+	return ""
+}
+
+func readTrace(t *testing.T, path string) (counted, everything map[string][]int) {
 	t.Helper()
 	file, err := os.Open(path) //nolint:gosec // trace path is inside this test's temporary directory
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = file.Close() })
-	results := map[string][]int{}
+	return parseTrace(t, file)
+}
+
+// parseTrace reads `strace -f` output. Per call window (between the budget-start-VERB and budget-end writes) it counts the
+// deterministic syscalls (counted) and, for the log only, every syscall (everything). A syscall is counted where it
+// finishes: a line that ends in "<unfinished ...>" waits for its "<... name resumed>" line, which holds the result.
+func parseTrace(t *testing.T, input io.Reader) (counted, everything map[string][]int) {
+	t.Helper()
+	counted, everything = map[string][]int{}, map[string][]int{}
 	maxSyncs := map[string]int{}
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(input)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	pending := map[string]string{}
 	var verb string
-	var syscalls, syncs int
+	var det, total, syncs int
 	for scanner.Scan() {
 		line := scanner.Text()
-		_, name, ok := strings.Cut(line, " ")
+		pid, name, ok := strings.Cut(line, " ")
 		if !ok {
 			continue
 		}
@@ -214,39 +371,53 @@ func readTrace(t *testing.T, path string) map[string][]int {
 		if strings.HasPrefix(name, "write(") {
 			switch {
 			case strings.Contains(name, `"budget-start-tap\n"`):
-				verb, syscalls, syncs = "tap", 0, 0
+				verb, det, total, syncs = "tap", 0, 0, 0
 				continue
 			case strings.Contains(name, `"budget-start-look\n"`):
-				verb, syscalls, syncs = "look", 0, 0
+				verb, det, total, syncs = "look", 0, 0, 0
 				continue
 			case verb != "" && strings.Contains(name, `"budget-end\n"`):
 				if verb == "look" && syncs != 0 || verb == "tap" && syncs > 2 {
 					t.Errorf("%s call issued %d fsync/fdatasync syscalls", verb, syncs)
 				}
-				results[verb] = append(results[verb], syscalls)
+				counted[verb] = append(counted[verb], det)
+				everything[verb] = append(everything[verb], total)
 				maxSyncs[verb] = max(maxSyncs[verb], syncs)
 				verb = ""
 				continue
 			}
 		}
-		if verb == "" || strings.HasPrefix(name, "<") {
+		if verb == "" {
 			continue
 		}
-		syscall, _, found := strings.Cut(name, "(")
-		if !found {
+		if call, unfinished := strings.CutSuffix(name, " <unfinished ...>"); unfinished {
+			pending[pid] = call // the thread's call goes on in a "<... name resumed>" line of the same pid
 			continue
 		}
-		syscalls++
+		var syscall string
+		if rest, resumed := strings.CutPrefix(name, "<... "); resumed {
+			syscall, _, _ = strings.Cut(rest, " ")
+			name = pending[pid] + " " + rest // the arguments came with the first half, the result with this one
+			delete(pending, pid)
+		} else if before, _, found := strings.Cut(name, "("); found && !strings.HasPrefix(name, "<") && !strings.HasPrefix(name, "+++") && !strings.HasPrefix(name, "---") {
+			syscall = before
+		} else {
+			continue
+		}
+		total++
 		if syscall == "fsync" || syscall == "fdatasync" {
 			syncs++
 		}
 		if syscall == "execve" && strings.Contains(name, "python") {
 			t.Errorf("%s call started Python: %s", verb, line)
 		}
+		if (deterministic[syscall] || socketIO.MatchString(name)) && !retried(name) && !perThread.MatchString(name) {
+			det++
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
 	t.Logf("maximum sync syscalls per call: tap %d, look %d", maxSyncs["tap"], maxSyncs["look"])
-	return results
+	return counted, everything
 }
