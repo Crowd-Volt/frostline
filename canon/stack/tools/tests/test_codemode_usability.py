@@ -4,8 +4,10 @@ Broker (see codemode_bridge.py)."""
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from collections.abc import Callable
@@ -136,6 +138,102 @@ class Watch(unittest.TestCase):
 
 @needs_node
 class Clock(unittest.TestCase):
+    def test_a_loop_that_never_calls_the_device_sees_time_pass(self) -> None:
+        """Date.now() moved only when a device call returned: a compute loop waiting on it spun until the CPU limit"""
+        started = time.monotonic()
+        code, out, broker = bridge.run_guest(
+            "const t0 = Date.now(); let spins = 0;\n"
+            "while (Date.now() - t0 < 200 && spins < 5e6) spins++;\n"
+            "return {waited: Date.now() - t0, spun: spins > 0};",
+            Device(),
+            timeout=20,
+        )
+        wall = time.monotonic() - started
+        self.assertEqual(code, 0, out)
+        got = json.loads(out)
+        self.assertTrue(200 <= got["waited"] < 600, got)
+        self.assertTrue(got["spun"])
+        self.assertLess(wall, 10)
+        self.assertEqual(broker.calls, 0)  # a reading of the clock is not a call
+
+    def test_the_same_loop_under_time_scale_4_waits_four_times_longer_on_the_host(
+        self,
+    ) -> None:
+        def scaled(argv: list[str], run_id: str, **_: object) -> dict[str, Any]:
+            return {"ok": True, "cmd": argv[3], "rows": [], "time_scale": 4}
+
+        started = time.monotonic()
+        code, out, _ = bridge.run_guest(
+            "d.look();\nconst t0 = Date.now();\nlet n = 0; while (Date.now() - t0 < 200 && n++ < 5e6) {}\nreturn Date.now() - t0;",
+            scaled,
+            timeout=20,
+        )
+        wall = time.monotonic() - started
+        self.assertEqual(code, 0, out)
+        waited = int(out)
+        self.assertTrue(200 <= waited < 500, waited)  # 200 app ms
+        self.assertGreater(
+            wall, 0.75
+        )  # about 800 ms of host time (plus the node start-up)
+
+    def test_the_script_clock_clamps_a_reading_that_arrives_out_of_order(self) -> None:
+        """the broker stamps monotonically; the prelude still never lets Date.now() step back (a reply read late, a restarted clock)"""
+        assert bridge.NODE is not None
+        stamps = [10, 50, 30, 60, 20, 90]
+        source = (
+            f"const stamps = {json.dumps(stamps)}; let i = 0;\n"
+            + "globalThis.call = (op, args) => ({ok: true, run_elapsed_ms: stamps[Math.min(i++, stamps.length - 1)], call_ms: 0});\n"
+            + RUN.goru_prelude(started_ms=1_000_000)
+            + RUN.guest_body(
+                "const seen = []; for (let k = 0; k < 6; k++) seen.push(Date.now()); return seen;"
+            )
+        )
+        done = subprocess.run(
+            [bridge.NODE, "-"], input=source, capture_output=True, text=True, timeout=30
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        seen = json.loads(done.stdout)
+        self.assertEqual(seen, sorted(seen))
+        self.assertEqual(
+            seen, [1_000_000, 1_000_040, 1_000_040, 1_000_050, 1_000_050, 1_000_080]
+        )
+
+    def test_the_clock_never_moves_backwards_across_re_anchors(self) -> None:
+        """readings between calls, the reading a device reply gives, and a change of scale in the middle (4 -> real time)"""
+        ended = {"down": False}
+
+        def device(argv: list[str], run_id: str, **_: object) -> dict[str, Any]:
+            time.sleep(0.02)
+            if argv[3] == "down":
+                ended["down"] = True
+            reply: dict[str, Any] = {
+                "ok": True,
+                "cmd": argv[3],
+                "rows": [],
+                "state": "ready",
+            }
+            if not ended["down"]:
+                reply["time_scale"] = 4
+            return reply
+
+        code, out, _ = bridge.run_guest(
+            "const seen = [];\n"
+            "const read = () => { seen.push(Date.now()); };\n"
+            "for (let i = 0; i < 40; i++) {\n"
+            "    read(); read();\n"
+            "    if (i % 5 === 0) { d.look(); read(); }\n"
+            "    if (i === 20) { d.down(); read(); }\n"
+            "}\n"
+            "return seen",
+            device,
+            timeout=30,
+        )
+        self.assertEqual(code, 0, out)
+        seen = json.loads(out)
+        self.assertGreater(len(seen), 80)
+        self.assertEqual(seen, sorted(seen))
+        self.assertGreater(seen[-1], seen[0])
+
     def test_date_now_moves_with_the_calls(self) -> None:
         """the sandbox clock is frozen (the bridge reproduces it); Date.now() now follows the run's elapsed time"""
 
@@ -156,7 +254,7 @@ class Clock(unittest.TestCase):
 
     def test_new_date_and_date_now_agree_and_date_arguments_are_untouched(self) -> None:
         code, out, _ = bridge.run_guest(
-            "d.look(); return [new Date().getTime() === Date.now(), new Date(0).toISOString(), typeof Date(), Date.parse('2020-01-01T00:00:00Z')]",
+            "d.look(); return [(() => { const a = new Date().getTime(); const b = Date.now(); return a <= b && b - a < 100; })(), new Date(0).toISOString(), typeof Date(), Date.parse('2020-01-01T00:00:00Z')]",
             Device(),
         )
         self.assertEqual(
@@ -258,6 +356,65 @@ class Clock(unittest.TestCase):
         )  # no time_scale: real time again
         self.assertEqual(broker.time_scale, 1)
         self.assertTrue(90 <= reply["run_elapsed_ms"] <= 300, reply)
+
+    def test_clock_readings_are_paced(self) -> None:
+        """a Date.now() loop is not a call, so nothing else bounds the broker's work for it"""
+        broker = RUN.Broker(Device(), run_id="r-pace", device="d1", journal=False)
+        started = time.monotonic()
+        for _ in range(400):
+            self.assertTrue(broker.handle({"op": "clock", "args": {}})["ok"])
+        self.assertGreaterEqual(
+            time.monotonic() - started, 400 * RUN.CLOCK_MIN_INTERVAL_S * 0.9
+        )
+        self.assertEqual(broker.calls, 0)
+
+    def test_a_clock_loop_does_not_hold_up_a_real_call(self) -> None:
+        broker = RUN.Broker(
+            Device(look={"ok": True, "cmd": "look", "rows": []}),
+            run_id="r-busy",
+            device="d1",
+            journal=False,
+        )
+        stop = threading.Event()
+        readings = []
+
+        def spin() -> None:
+            while not stop.is_set():
+                broker.handle({"op": "clock", "args": {}})
+                readings.append(1)
+
+        spinner = threading.Thread(target=spin)
+        spinner.start()
+        try:
+            time.sleep(0.05)
+            slowest = 0.0
+            for _ in range(20):
+                began = time.monotonic()
+                self.assertTrue(
+                    broker.handle(
+                        {"op": "device", "args": {"path": "look", "options": {}}}
+                    )["ok"]
+                )
+                slowest = max(slowest, time.monotonic() - began)
+                time.sleep(0.01)
+        finally:
+            stop.set()
+            spinner.join(timeout=10)
+        self.assertLess(slowest, 0.2)  # not queued behind the readings
+        self.assertGreater(len(readings), 10)  # and the spinner did run meanwhile
+        self.assertLess(
+            len(readings), 20 * 1000
+        )  # paced: far fewer than an unpaced loop's tens of thousands
+
+    def test_a_malformed_clock_call_is_refused(self) -> None:
+        broker = RUN.Broker(Device(), run_id="r-clk", device="d1", journal=False)
+        self.assertEqual(
+            broker.handle({"op": "clock", "args": {"x": 1}})["error"], "usage"
+        )
+        self.assertEqual(
+            broker.handle({"op": "clock", "args": {}, "extra": 1})["error"], "usage"
+        )
+        self.assertIsNone(broker.first_failure)
 
     def test_the_clock_starts_at_the_run_start(self) -> None:
         before = int(time.time() * 1000)
@@ -576,6 +733,18 @@ class InTheWorker(unittest.TestCase):
         return RUN.run_script(
             script, cli, device="d1", journal=False, goru_bin=str(_worker())
         )
+
+    def test_a_loop_that_never_calls_the_device_finishes(self) -> None:
+        """MEASURED in the contained worker: with the broker's clock a compute loop on Date.now() ends after its 200 ms"""
+        started = time.monotonic()
+        result = self.run_script(
+            "const t0 = Date.now(); let n = 0; while (Date.now() - t0 < 200 && n++ < 5e6) {} return Date.now() - t0",
+            Device(),
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(200 <= int(result["stdout"]) < 600, result["stdout"])
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual(result["calls"], 0)
 
     def test_the_clock_follows_the_calls(self) -> None:
         def slow(argv: list[str], run_id: str, **_: object) -> dict[str, Any]:

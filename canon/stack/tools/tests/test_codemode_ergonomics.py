@@ -187,7 +187,7 @@ class GuestPrelude(unittest.TestCase):
 
     def run_guest(self, script: str) -> tuple[int, str, list]:
         bridge = (
-            "const frames = []; globalThis.call = (op, args) => { if (op !== 'uncaught') frames.push([op, args]);"
+            "const frames = []; globalThis.call = (op, args) => { if (op !== 'uncaught' && op !== 'clock') frames.push([op, args]);"
             " return args.path === 'look' ? {ok: true, rows: []} : {ok: true, op: args.path || op}; };"
             " process.on('exit', () => process.stdout.write('\\nFRAMES ' + JSON.stringify(frames)));\n"
         )

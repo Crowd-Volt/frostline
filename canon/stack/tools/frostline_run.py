@@ -77,6 +77,7 @@ TAKE_ACTIONS = ('start', 'stop')
 # inner-call failures that do not say whether the device-side command started (a lost or cut reply)
 AMBIGUOUS_ERRORS = ('timeout', 'cli', 'budget', 'protocol-error')
 MAX_KEPT_FAILURES = 64
+CLOCK_MIN_INTERVAL_S = 0.0005   # a run's clock readings are paced to 2000 a second: a Date.now() loop cannot busy the broker
 NO_IMAGE_CHANNEL = 'no-image-channel'   # image_reason when the caller cannot receive images (a plain `frostline run`)
 
 
@@ -343,7 +344,7 @@ ARG_KEYS = {
     'devices': '', 'snapshot': 'timeout', 'rotate': 'orientation',
     'appearance': 'style', 'inspect': '',
 }
-GUEST_OPS = ('device', 'watch', 'tree', 'rows', 'artifacts', 'search', 'uncaught')
+GUEST_OPS = ('device', 'watch', 'tree', 'rows', 'artifacts', 'search', 'uncaught', 'clock')
 BOOL_KEYS = {'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native'}
 
 
@@ -505,6 +506,7 @@ class Broker:
         self.max_calls = max_calls
         self.journal = journal
         self.started = time.monotonic()
+        self._clock_slot = 0.0   # when the next clock reading may be answered (see _pace_clock)
         self.time_scale = 1    # the device's --time-scale N, learned from the first reply that carries it
         self._app_ms = 0.0     # app time since the run started (see handle)
         self._stamped = self.started
@@ -1428,6 +1430,17 @@ class Broker:
         else:
             record['next'] = cleaned
 
+    def _pace_clock(self) -> None:
+        """each reading takes the next slot, CLOCK_MIN_INTERVAL_S after the last one, and waits for it outside the lock: a guest that
+        spins on Date.now() is slowed to the pace instead of keeping the broker (and its host CPU) busy. A run has one guest, so
+        its readings and its calls never overlap; the lock is never held while waiting all the same"""
+        with self._lock:
+            now = time.monotonic()
+            slot = max(now, self._clock_slot)
+            self._clock_slot = slot + CLOCK_MIN_INTERVAL_S
+        if slot > now:
+            time.sleep(slot - now)
+
     def _stopped(self) -> dict[str, Any]:
         """what every call after a run-ending failure is told: which call ended the run, why, and that nothing more runs"""
         first = self.first_failure or {}
@@ -1442,6 +1455,11 @@ class Broker:
         and a failure that leaves the device unverified end the run; any other typed failure is the script's to catch."""
         if isinstance(req, dict) and req.get('op') == 'uncaught':
             return self._uncaught(req)
+        if isinstance(req, dict) and req.get('op') == 'clock':
+            # a reading of the run's clock: not a call (not charged, not stopped by a failed run), but paced. handle() stamps it
+            self._pace_clock()
+            return {'ok': True} if req.keys() == {'op', 'args'} and req['args'] == {} else {
+                'ok': False, 'error': 'usage', 'message': 'clock takes no arguments'}
         with self._lock:
             if self.closed:
                 return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
@@ -1800,19 +1818,28 @@ const DECLARATIONS = Object.freeze(%s);
 const NAMESPACES = %s;
 const plainObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
 
-// The sandbox has no host clock (its Date.now reads one fixed instant). Every broker reply carries run_elapsed_ms (app time),
-// script's clock is the run's start plus the elapsed time of the latest reply: Date.now() moves when a device call returns.
+// The sandbox has no host clock (its Date.now reads one fixed instant), so the script's clock is the broker's: every reply carries
+// run_elapsed_ms (app time, host time divided by the device's --time-scale), and a bare Date.now() asks the broker (the `clock` op: not a
+// call, not charged) so a loop that never calls the device still sees time pass. The origin is the run's start; zero is the run time of
+// the script's first reading, so the worker's own start-up is not the script's time.
 const clock = {origin: %d, zero: null, elapsed: 0};
-function rpc(op, args) {
-    const reply = call(op, args);
+function observe(reply) {
     if (plainObject(reply) && Number.isFinite(reply.run_elapsed_ms)) {
-        // zero is the run time at which the first call began: the worker's own start-up is not the script's time
         if (clock.zero === null) clock.zero = reply.run_elapsed_ms - (Number.isFinite(reply.call_ms) ? reply.call_ms : 0);
         clock.elapsed = Math.max(clock.elapsed, reply.run_elapsed_ms - clock.zero);
     }
+}
+function rpc(op, args) {
+    const reply = call(op, args);
+    observe(reply);
     return reply;
 }
-const clockNow = () => clock.origin + Math.round(clock.elapsed);
+const clockNow = () => {
+    try {
+        observe(call("clock", {}));
+    } catch (_) { /* the bridge is gone (the run is ending): the last reading stands */ }
+    return clock.origin + Math.round(clock.elapsed);
+};
 Object.defineProperty(Date, "now", {value: clockNow, writable: true, configurable: true});
 globalThis.Date = new Proxy(Date, {
     construct: (target, args, newTarget) => Reflect.construct(target, args.length ? args : [clockNow()], newTarget),
