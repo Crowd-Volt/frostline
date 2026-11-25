@@ -70,6 +70,7 @@ TAKE_ACTIONS = ('start', 'stop')
 # inner-call failures that do not say whether the device-side command started (a lost or cut reply)
 AMBIGUOUS_ERRORS = ('timeout', 'cli', 'budget', 'protocol-error')
 MAX_KEPT_FAILURES = 64
+NO_IMAGE_CHANNEL = 'no-image-channel'   # image_reason when the caller cannot receive images (a plain `frostline run`)
 
 
 class MalformedCall(ValueError):
@@ -497,6 +498,9 @@ class Broker:
         self.max_calls = max_calls
         self.journal = journal
         self.started = time.monotonic()
+        self.time_scale = 1    # the device's --time-scale N, learned from the first reply that carries it
+        self._app_ms = 0.0     # app time since the run started (see handle)
+        self._stamped = self.started
         self.deadline = deadline   # time.monotonic() of the end of the run: no inner call starts after it
         self.calls = 0   # every envelope the guest sent, valid or not, and every diagnostic lookup a failure triggered
         self.trace = []
@@ -574,7 +578,22 @@ class Broker:
         if input_data is not None:
             kwargs['input_data'] = input_data
         dispatch = self.session_cli if hot else self.exec_cli
-        return dispatch(['--json'] + pre + argv, self.run_id, **kwargs)
+        result = dispatch(['--json'] + pre + argv, self.run_id, **kwargs)
+        self._learn_scale(argv[:1], result)
+        return result
+
+    def _learn_scale(self, verb: list[str], raw: object) -> None:
+        """The device's --time-scale N, read from the verb's own reply before any projection strips it (every CLI result carries
+        `time_scale` when N > 1). A reply of a session verb (up, relaunch, status, down) that says none means real time again:
+        a script that restarts a scaled device unscaled must not keep dividing by the old N."""
+        if not isinstance(raw, dict) or 'cmd' not in raw:
+            return
+        scale = raw.get('time_scale')
+        with self._lock:
+            if type(scale) is int and 1 <= scale <= 1000:
+                self.time_scale = scale
+            elif raw.get('ok') and verb in (['up'], ['relaunch'], ['status'], ['down']):
+                self.time_scale = 1
 
     def _translate(self, op, args):
         """Validate typed op+args -> (cli_argv, target_label, postprocess_kind)."""
@@ -681,7 +700,7 @@ class Broker:
                 tmo = _num(args['timeout'], 'timeout', 0.5, 300) if args.get('timeout') is not None else 15
                 if args.get('or_after') is not None:
                     limit = _num(args['or_after'], 'or_after', 0.001, 60)
-                    return ['wait-stable', 'wall:%dms' % ms, '--whole', '--or-after', 'wall:%.3fs' % limit], 'still:%dms' % ms, 'wait'
+                    return ['wait-stable', 'app:%dms' % ms, '--whole', '--or-after', 'app:%.3fs' % limit], 'still:%dms' % ms, 'wait'
                 return ['wait-stable', str(ms), '--timeout', str(tmo)], 'still:%dms' % ms, 'wait'
             if 'or_after' in args:
                 raise ValueError('or_after requires still')
@@ -1007,9 +1026,7 @@ class Broker:
             raise MalformedCall('watch takes the action start or stop')
         if self.active_watch is not None:
             raise REGION.RegionError('busy', 'finish the current watch first')
-        if not self.capture_images:
-            raise REGION.RegionError('usage', 'watch needs execute or frostline watch to deliver the image')
-        if not self._image_room():
+        if self.capture_images and not self._image_room():
             raise REGION.RegionError('image-budget', 'execute may attach at most three images')
         rec = self.token_policy
         if self.scoped and rec is not None:
@@ -1088,7 +1105,9 @@ class Broker:
                 return {'ok': True}
             result, png = REGION.contact_strip(Path(directory), count, native, MAX_RUN_IMAGE_BYTES, expected)
             result['settled'] = bool((settled or {}).get('ok') and (settled or {}).get('still', True))
-            result['image_attached'] = self._capture_image(base64.b64encode(png).decode('ascii'), 'watch')
+            result['image_attached'] = self.capture_images and self._capture_image(base64.b64encode(png).decode('ascii'), 'watch')
+            if not self.capture_images:
+                result['image_reason'] = NO_IMAGE_CHANNEL
             return result
         finally:
             # An ambiguous stop may still be writing. Its PID lease ends when this run exits.
@@ -1272,7 +1291,7 @@ class Broker:
             details = {key: reply[key] for key in ('image_reason', 'image_attached', 'image_error') if key in reply}
             if error == 'expectation':
                 details.update(project({key: reply[key] for key in ('first_unmet', 'screen') if key in reply}))
-            rejected = self._reject(name, seq, started, '%s failed (%s)' % (name, error), error=error,
+            rejected = self._reject(name, seq, started, failure_message(name, error, reply), error=error,
                                     from_verb='cmd' in reply, extra=details)
             return rejected | kept
         entry = {'verb': name, 'target': '', 'ms': round((time.monotonic() - started) * 1000.0, 1), 'settled': None, 'ok': True}
@@ -1354,6 +1373,27 @@ class Broker:
             return 'tap', {**target, **args}, count, flags
         return None
 
+    def handle(self, req: object) -> dict[str, Any]:
+        """One guest envelope -> one reply, stamped with the run's elapsed time (the sandbox has no clock of its own). The one
+        clock: time.monotonic, in app time (SKILL.md: durations are app time) so a --time-scale N device reads 1/N of the wall,
+        rounded here and nowhere else, and never moving backwards."""
+        t0 = time.monotonic()
+        before = self.time_scale
+        reply = self._handle(req)
+        if isinstance(reply, dict):
+            now = time.monotonic()
+            with self._lock:
+                # the time before this call ran at the scale it started with; the call itself at the scale it reported
+                self._app_ms += (max(0.0, t0 - self._stamped) * 1000.0 / before + (now - t0) * 1000.0 / self.time_scale)
+                self._stamped = now
+                elapsed = round(self._app_ms, 1)
+                scale = self.time_scale
+            reply['run_elapsed_ms'] = elapsed
+            reply['call_ms'] = round((now - t0) * 1000.0 / scale, 1)
+            if scale > 1:
+                reply.setdefault('time_scale', scale)
+        return reply
+
     def _stopped(self) -> dict[str, Any]:
         """what every call after a run-ending failure is told: which call ended the run, why, and that nothing more runs"""
         first = self.first_failure or {}
@@ -1363,7 +1403,7 @@ class Broker:
                 'message': 'the run was stopped by %s (%s): %s. A failure that leaves the device unverified, or a budget or '
                            'security stop, ends the run; no later call runs.' % (call.get('verb') or 'a call', first.get('error'), why)}
 
-    def handle(self, req):
+    def _handle(self, req):
         """One guest envelope -> one reply. Every envelope is charged to the call budget, valid or not. An invalid envelope
         and a failure that leaves the device unverified end the run; any other typed failure is the script's to catch."""
         if isinstance(req, dict) and req.get('op') == 'uncaught':
@@ -1511,11 +1551,21 @@ class Broker:
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
                 error = 'device-error'
             running = res.get('running_app')
+            schemes = res.get('url_schemes') if op == 'open_url' else None
             details = teardown_reply(res) if op == 'down' else {}
             res = {'ok': False, 'error': error, 'message': '%s failed (%s)' % (op, error), **details}
             if op == 'up' and error == 'busy' and isinstance(running, str) and re.fullmatch(r'[\w .()@+&-]{1,128}', running):
                 res.update(running_app=running, message=f'{running} is already running on this device.')
+            if error == 'usage' and isinstance(schemes, list):
+                # the client's refusal names the missing scheme; the script reads it as a refused option otherwise
+                known = [x for x in schemes[:20] if isinstance(x, str) and re.fullmatch(r'[a-z][a-z0-9+.-]{0,31}', x)]
+                wanted = str(args.get('url', '')).partition(':')[0][:32].lower()
+                res = {'ok': False, 'error': 'scheme-not-registered', 'url_schemes': known, 'message':
+                       "URL scheme '%s' is not registered by the app on this device. Registered schemes: %s" % (
+                           wanted, ', '.join(known) or 'none')}
         self._expect_image(res)
+        if kind == 'look' and res.get('ok') and not self.capture_images and (args.get('image') or args.get('zoom') is not None):
+            res.update(image_attached=False, image_reason=NO_IMAGE_CHANNEL)   # not silence: the caller cannot receive images
         if kind == 'look' and res.get('ok'):
             if issue := self._look_reply(res, args):
                 return self._reject(op, seq, t0, issue, error='image-budget') | {
@@ -1560,9 +1610,6 @@ class Broker:
         else:
             res = {k: v for k, v in res.items() if k != 'png_b64'}
 
-        if ok and op in ('tree', 'wait'):
-            res['run_elapsed_ms'] = (time.monotonic() - self.started) * 1000
-
         if kind == 'rows' and ok:
             rows = res.get('rows') or []
             if args.get('diff') and self.last_rows is not None:
@@ -1605,6 +1652,14 @@ def ends_run(op: object, res: dict[str, Any], from_verb: bool) -> bool:
     if error in RUN_ENDING_ERRORS or (error in AMBIGUOUS_ERRORS and not from_verb):
         return True
     return error in DEVICE_BROKEN_ERRORS or (op == 'down' and 'teardown' in res)
+
+
+def failure_message(name: str, error: str, reply: dict[str, Any]) -> str:
+    """the verb's own words for a failure (bounded, printable), else `NAME failed (ERROR)`"""
+    said = reply.get('message')
+    if isinstance(said, str) and 0 < len(said) <= 400 and said.isprintable():
+        return said
+    return '%s failed (%s)' % (name, error)
 
 
 def call_declaration(path: object) -> str | None:
@@ -1669,12 +1724,31 @@ def script_error_message(stdout_text: str | None) -> str | None:
     return found.group(1).strip() + (' at ' + where.group(1) if where else '')
 
 
-def goru_prelude():
+def goru_prelude(started_ms: float | None = None):
     declarations = {entry['path'][2:]: entry['signature'] for entry in CODE.entries()}
     device_api = r'''
 const DECLARATIONS = Object.freeze(%s);
 const NAMESPACES = %s;
 const plainObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
+
+// The sandbox has no host clock (its Date.now reads one fixed instant). Every broker reply carries run_elapsed_ms (app time),
+// script's clock is the run's start plus the elapsed time of the latest reply: Date.now() moves when a device call returns.
+const clock = {origin: %d, zero: null, elapsed: 0};
+function rpc(op, args) {
+    const reply = call(op, args);
+    if (plainObject(reply) && Number.isFinite(reply.run_elapsed_ms)) {
+        // zero is the run time at which the first call began: the worker's own start-up is not the script's time
+        if (clock.zero === null) clock.zero = reply.run_elapsed_ms - (Number.isFinite(reply.call_ms) ? reply.call_ms : 0);
+        clock.elapsed = Math.max(clock.elapsed, reply.run_elapsed_ms - clock.zero);
+    }
+    return reply;
+}
+const clockNow = () => clock.origin + Math.round(clock.elapsed);
+Object.defineProperty(Date, "now", {value: clockNow, writable: true, configurable: true});
+globalThis.Date = new Proxy(Date, {
+    construct: (target, args, newTarget) => Reflect.construct(target, args.length ? args : [clockNow()], newTarget),
+    apply: target => new target(clockNow()).toString(),
+});
 
 function usage(path, problem, accepted = DECLARATIONS[path]) {
     const error = new TypeError("d." + path + " " + problem + (accepted ? ". Accepted: " + accepted : ""));
@@ -1827,7 +1901,7 @@ Object.defineProperties(globalThis, {
 });
 
 function invoke(path, args) {
-    return settled(checked(path, call("device", {path, options: args})));
+    return settled(checked(path, rpc("device", {path, options: args})));
 }
 
 function watch(...given) {
@@ -1835,16 +1909,19 @@ function watch(...given) {
     const {during, ...args} = options("watch", given[0]);
     if (typeof during !== "function") throw usage("watch", "needs a synchronous during callback");
     if (Object.hasOwn(args, "action")) throw usage("watch", "does not take action");
-    checked("watch", call("watch", {...args, action: "start"}));
+    // the contact strip holds 2-12 frames: a larger count is clamped and reported, not refused
+    const requested = args.frames;
+    if (Number.isInteger(requested) && requested > 12) args.frames = 12;
+    checked("watch", rpc("watch", {...args, action: "start"}));
     let action, result;
     try {
         action = during();
         if (action instanceof Promise) throw usage("watch", "runs its callback synchronously");
     } finally {
-        result = call("watch", {action: "stop"});
+        result = rpc("watch", {action: "stop"});
     }
     checked("watch", result);
-    return settled(result);
+    return settled(Number.isInteger(requested) && requested > 12 ? {...result, frames_requested: requested} : result);
 }
 
 const INSTEAD = Object.freeze({
@@ -1907,19 +1984,20 @@ const d = (() => {
 })();
 
 const search = (query = {}) => {
-    const reply = call("search", typeof query === "string" ? {query} : query);
+    const reply = rpc("search", typeof query === "string" ? {query} : query);
     if (!reply.ok) throw new TypeError(reply.message || "invalid search options");
     const {items, remaining, next} = reply;
     return {items, remaining, next};
 };
 
 const artifactAccess = Object.freeze({
-    list: (options = {}) => settled(checked("artifacts.list", call("artifacts", {...options, action: "list"}))),
-    read: (id, options = {}) => settled(checked("artifacts.read", call("artifacts", {...options, id, action: "read"}))),
+    list: (options = {}) => settled(checked("artifacts.list", rpc("artifacts", {...options, action: "list"}))),
+    read: (id, options = {}) => settled(checked("artifacts.read", rpc("artifacts", {...options, id, action: "read"}))),
 });
 for (const timer of ["setTimeout", "setInterval"])
     globalThis[timer] = () => { throw new TypeError(timer + " is unavailable. Wait with d.wait."); };
-''' % (json.dumps(declarations), json.dumps(list(CODE.surface()['namespaces'])))
+''' % (json.dumps(declarations), json.dumps(list(CODE.surface()['namespaces'])),
+         int(started_ms if started_ms is not None else time.time() * 1000))
     reducers = Path(__file__).with_name('fl.js').read_text(encoding='utf-8')
     return device_api + """
 Object.defineProperty(globalThis, "fl", {
@@ -1927,7 +2005,7 @@ Object.defineProperty(globalThis, "fl", {
     get() {
         // inline, not eval: the worker removes eval and the code-from-string constructors (goru review finding 7)
         // Reducers use the same checked device API: a failed call throws the same FrostlineError.
-        const internal = {...d, tree: args => checked("tree", call("tree", args)), rows: args => checked("rows", call("rows", args))};
+        const internal = {...d, tree: args => checked("tree", rpc("tree", args)), rows: args => checked("rows", rpc("rows", args))};
         const device = Object.freeze(Object.fromEntries(Object.entries(internal).filter(([, method]) => typeof method === "function")));
         const helpers = (device => { return %s })(device);
         const reducers = Object.freeze({...helpers, artifacts: artifactAccess});

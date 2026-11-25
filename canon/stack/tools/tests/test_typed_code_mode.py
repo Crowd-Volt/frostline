@@ -265,7 +265,11 @@ class TypedBroker(unittest.TestCase):
         with mock.patch.object(up_effects, "configure_launch", start):
             reply = self.call(self.broker("drive"), "up", app="Pantry", minutes=10)
             self.assertEqual(
-                reply,
+                {
+                    k: v
+                    for k, v in reply.items()
+                    if k not in ("run_elapsed_ms", "call_ms")
+                },
                 {
                     "ok": True,
                     "state": "ready",

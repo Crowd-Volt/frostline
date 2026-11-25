@@ -371,14 +371,27 @@
         }
     }
 
-    function tap_and_diff(target, {max = 12} = {}) {
+    // The tap returns before a sheet or screen has finished arriving, so the second snapshot waits for the screen to hold
+    // still for settle_ms (0, or 50 to 3000 app ms; default 300) for at most 3 app seconds, then reports whether it did.
+    function tap_and_diff(target, {max = 12, settle_ms = 300} = {}) {
         limit(max);
+        bounded(settle_ms, "settle_ms", 3000);
+        if (settle_ms && settle_ms < 50) throw new RangeError("settle_ms must be 0 or 50 to 3000");
         const before = snapshot();
         device.tap(target);
+        let settled = true;
+        if (settle_ms) {
+            try {
+                settled = device.wait({still: true, ms: settle_ms, or_after: 3}).still !== false;
+            } catch (error) {
+                if (error.code !== "timeout") throw error;
+                settled = false;
+            }
+        }
         const after = snapshot();
         const diff = after.diff(before, max);
         const changed = ["changed", "added", "removed"].some(key => diff[key]?.length || diff.omitted[key]);
-        return {changed, diff, alerts: after.alerts()};
+        return {changed, settled, diff, alerts: after.alerts()};
     }
 
     const allowedActions = ["Allow", "Allow While Using App", "Allow Once", "OK", "Continue", "Not Now", "Dismiss", "Close"];
@@ -405,21 +418,38 @@
         return dismissed;
     }
 
-    function assert_clean({check_logs = false} = {}) {
+    // Says why a check is inconclusive (`incomplete`, also in issues) and stays within `timeout` app seconds: each log
+    // read is skipped, and reported as skipped, once the budget is spent. One screen read is not interruptible.
+    function assert_clean({check_logs = false, timeout = 20} = {}) {
+        if (!Number.isFinite(timeout) || timeout <= 0 || timeout > 120) throw new RangeError("timeout must be above 0 and at most 120 seconds");
+        const started = Date.now();
         const snap = snapshot();
         const alerts = snap.alerts(itemLimit);
         const issues = alerts.filter(alert => alert.error).map(alert => alert.title || "Error dialog");
+        const incomplete = [];
         if (!snap.find({text_re: "\\S", max: 1}).length) issues.push("No visible content");
-        if (!snap.complete || alerts.omitted) issues.push("Observation incomplete");
+        if (snap.source_truncated) incomplete.push("the ui-tree was truncated");
+        if (snap.ax_skipped) incomplete.push(`${snap.ax_skipped} accessibility node(s) were skipped`);
+        if (snap.ax_budget_hit) incomplete.push("the accessibility read hit its time budget");
+        if (alerts.omitted) incomplete.push(`${alerts.omitted} more alert(s) than were inspected`);
         if (check_logs) {
-            const js = device.logs({source: "js", since_last: true});
-            const native = device.logs({source: "native", since_last: true});
-            if (js.lines.some(row => row.level === "error" || row.level === "fatal")) issues.push("JS errors in device logs");
+            const reads = {};
+            for (const source of ["js", "native"]) {
+                // the budget is checked before each read, not once: a slow first read must not buy a second one
+                if (Date.now() - started > timeout * 1000) {
+                    incomplete.push(`the ${source} log check was skipped: the ${timeout} s budget was spent`);
+                    continue;
+                }
+                reads[source] = device.logs({source, since_last: true});
+            }
+            const {js, native} = reads;
+            if (js && js.lines.some(row => row.level === "error" || row.level === "fatal")) issues.push("JS errors in device logs");
             const nativeFatal = /\b(?:fatal (?:error|exception)|uncaught exception|EXC_BAD_ACCESS|SIG(?:SEGV|ABRT|BUS|ILL|TRAP))\b/i;
-            if (native.lines.some(line => nativeFatal.test(line))) issues.push("Fatal errors in native logs");
-            if (js.truncated || native.truncated) issues.push("Log observation incomplete");
+            if (native && native.lines.some(line => nativeFatal.test(line))) issues.push("Fatal errors in native logs");
+            if (js?.truncated || native?.truncated) incomplete.push("the logs were truncated, so older entries were not inspected");
         }
-        return {ok: issues.length === 0, issues};
+        if (incomplete.length) issues.push("Observation incomplete: " + incomplete.join("; "));
+        return {ok: issues.length === 0, issues, incomplete, elapsed_ms: Date.now() - started};
     }
 
     // Unicode case-fold mappings that differ from per-code-point lowercase.

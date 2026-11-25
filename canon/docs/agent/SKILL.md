@@ -15,7 +15,7 @@ Read `ok`, then `error` and `next` on failure.
 
 Use MCP `execute` or `frostline run checks/example.ts` for multi-step work. In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit `d.up`, `d.down`, and `d.relaunch`.
 Use typed `d.*` methods for lifecycle (`d.up`, `d.status`, `d.relaunch`, `d.down`), screen reads (`d.look`), input (`d.tap`, `d.type`, `d.swipe`, `d.key`), and conditions (`d.wait`, `d.expect`).
-Find signatures through MCP `search`, script `search()`, or `fl.d.ts` (MCP resource `frostline://run/fl.d.ts`). In code mode a failed call throws a `FrostlineError` (`code`, `reply`): catch not-found, an unmet expectation, busy and refusals and the run goes on; a lost reply, a broken device, the call limit or the deadline end it.
+Find signatures through MCP `search`, script `search()`, or `fl.d.ts` (MCP resource `frostline://run/fl.d.ts`). In code mode a failed call throws a `FrostlineError` (`code`, `reply`): catch not-found, an unmet expectation, busy and refusals and the run goes on; a lost reply, a broken device, the call limit or the deadline end it. `fl.d.ts` has the failure rules, the clock (`Date.now()` follows `run_elapsed_ms`), `d.watch` shapes and `fl.tap_and_diff` settling.
 Explore `d.frame` for frame stepping, `d.motion` for motion analysis, `d.net` for backend probes, `d.state` for app data, `d.device` for device settings, and `d.test` for test runners.
 
 Use the CLI for one-off shell calls. Save a whole file from its artifact ID with `frostline artifacts save ID ~/takes/t1.mp4`. Run `frostline help VERB` for options, `frostline help TOPIC` for guides, or `frostline help first-hour` for the setup walkthrough and code-mode examples.

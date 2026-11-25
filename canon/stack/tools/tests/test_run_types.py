@@ -26,7 +26,7 @@ class RunTypes(unittest.TestCase):
             'probe(options: { url: string; timeout?: number }): FrostlineProbe',
             'logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs',
             'autopsy(): FrostlineAutopsy',
-            'assert_clean(options?: { check_logs?: boolean })',
+            'assert_clean(options?: { check_logs?: boolean; timeout?: number })',
         ):
             with self.subTest(call=call):
                 self.assertIn(call, declaration)

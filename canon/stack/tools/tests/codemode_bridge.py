@@ -37,6 +37,8 @@ const readLine = () => {
         pending += chunk.subarray(0, n).toString("utf8");
     }
 };
+// the worker's WASI clock reads one fixed instant (MEASURED 11-24 bench: 1 ms across a 91 s run); node's would advance
+Date.now = () => 1700000000000;
 globalThis.call = (op, args) => {
     fs.writeSync(Number(process.env.BRIDGE_OUT), JSON.stringify({op, args}) + "\n");
     return JSON.parse(readLine());

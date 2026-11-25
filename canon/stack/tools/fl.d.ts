@@ -4,6 +4,7 @@
 // Catch what you can act on and the run goes on: not-found, expectation, busy, no-effect, unsupported, a refusal (permission, scope) and a verb's own timeout, such as a wait that ran out.
 // These end the run, and every later call throws run-stopped naming the call that did: a call whose reply was lost or timed out, a broken tool or device (internal, tool-failed, device-failed, cleanup-failed), a teardown that left resources, the call limit, the run deadline, and a malformed or unknown call.
 // A FrostlineError the script does not catch fails the run with that call's code and evidence.
+// Time. Durations are app time, as in the CLI: on a --time-scale N device the app's clock runs at 1/N of the host's. The sandbox has no host clock: Date.now() and new Date() move when a device call returns, from the run's start plus the app time of the latest reply. Every reply has run_elapsed_ms (app ms since the run started, never decreasing) and call_ms (app ms of this call); wait, settle_ms and timeout options are app time too. Only the run's --timeout is host time.
 // Images. d.look({ image: true }) and d.watch attach an image only when the caller can receive one (MCP execute). Otherwise the reply says image_attached: false and image_reason: "no-image-channel", and d.watch still returns its measurements.
 type Appearance = "light" | "dark";
 type Orientation = "portrait" | "upside-down" | "landscape-left" | "landscape-right" | "face-up" | "face-down";
@@ -28,7 +29,7 @@ interface FrostlineJsLog { message: string; kind?: string; level?: string }
 type FrostlineLogs = FrostlineResult & { truncated: boolean } & ({ source: "js"; lines: FrostlineJsLog[] } | { source: "native" | "app-stdout"; lines: string[] });
 interface FrostlineProbePhase { state: string; ms?: number }
 interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }
-interface FrostlineResult { ok: true; [key: string]: unknown }
+interface FrostlineResult { ok: true; run_elapsed_ms: number; call_ms: number; [key: string]: unknown }
 interface FrostlineErrorReply { ok: false; error?: string; message?: string; [key: string]: unknown }
 interface FrostlineRect { x: number; y: number; w: number; h: number }
 interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; rows?: FrostlineRow[]; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
@@ -242,11 +243,12 @@ declare const fl: {
   wait_until<T>(predicate: (snapshot: FrostlineSnapshot) => T, timeout: number, interval?: number): NonNullable<T>;
   /** Returns the first truthy match, or null at the swipe limit or on an unchanged screen. Directions refer to the content to reveal. */
   scroll_until<T>(predicate: (snapshot: FrostlineSnapshot) => T, options?: { dir?: "down" | "up" | "left" | "right"; max_swipes?: number; settle_ms?: number }): NonNullable<T> | null;
-  tap_and_diff(target: TapTarget, options?: { max?: number }): { changed: boolean; diff: FrostlineDiff; alerts: FrostlineSelection<FrostlineAlert> };
+  /** Taps, waits for the screen to hold still for settle_ms (0, or 50 to 3000 app ms; default 300) for at most 3 app seconds, then diffs. settled says whether it held still. */
+  tap_and_diff(target: TapTarget, options?: { max?: number; settle_ms?: number }): { changed: boolean; settled: boolean; diff: FrostlineDiff; alerts: FrostlineSelection<FrostlineAlert> };
   /** Dismisses at most max alerts by exact, verified action labels. */
   dismiss_alerts(allow?: readonly string[], max?: number): string[];
-  /** Optionally check recent JS and native logs, or new entries when the script already read that source. */
-  assert_clean(options?: { check_logs?: boolean }): { ok: boolean; issues: string[] };
+  /** Optionally check recent JS and native logs, or new entries when the script already read that source. issues says what was wrong. incomplete says why the check could not be conclusive (a truncated tree, skipped accessibility nodes, truncated logs). It stays within timeout app seconds (default 20): each log read is skipped, and reported, once the budget is spent. */
+  assert_clean(options?: { check_logs?: boolean; timeout?: number }): { ok: boolean; issues: string[]; incomplete: string[]; elapsed_ms: number };
   diff(previous: FrostlineSnapshot, current: FrostlineSnapshot, max?: number): FrostlineDiff;
   alerts(max?: number): FrostlineSelection<FrostlineAlert>;
   readonly artifacts: FrostlineArtifacts;
