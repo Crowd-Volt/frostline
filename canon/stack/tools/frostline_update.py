@@ -800,32 +800,84 @@ def _stop_bg_job(svc, interactive):
 
 
 STOP_BG_PY = r"""
-import json, os, pwd, signal, stat, sys
+import contextlib, fcntl, json, os, pwd, select, signal, stat, sys
 holder, svc = sys.argv[1:3]
+keep_kit = sys.argv[3] if len(sys.argv) > 3 else ""
+KEPT = -1
 try:
     dfd = os.open(os.path.dirname(holder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    fd = os.open(os.path.basename(holder), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        sys.exit(0)
-    pid = int(json.loads(os.read(fd, 65536) or b"{}").get("pid") or 0)
-    if not 1 < pid < 1 << 22:
-        sys.exit(0)
-    pfd = os.pidfd_open(pid)
-except SystemExit:
-    raise
-except Exception:
+except Exception as e:
+    print("nothing to stop (%s)" % e.__class__.__name__); sys.exit(0)
+
+
+def stop_holder():
+    # Stop the cache job named in the holder file: its pid, None when there is nothing of the service user to stop, KEPT for the staged kit.
+    try:
+        fd = os.open(os.path.basename(holder), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            print("holder is not a regular file: left alone"); return None
+        pid = int(json.loads(os.read(fd, 65536) or b"{}").get("pid") or 0)
+        if not 1 < pid < 1 << 22:
+            return None
+        pfd = os.pidfd_open(pid)
+    except Exception as e:
+        print("nothing to stop (%s)" % e.__class__.__name__); return None
+    try:
+        uid = os.stat("/proc/%d" % pid).st_uid
+        argv = open("/proc/%d/cmdline" % pid, "rb").read().split(b"\0")
+    except OSError:
+        return None
+    if uid != pwd.getpwnam(svc).pw_uid or b"_cache-build" not in argv or not any(x.endswith(b"frostline.py") for x in argv):
+        print("pid %d is not a cache job of the service user: left alone" % pid); return None
+    if keep_kit and os.fsencode(os.path.join(keep_kit, "stack/tools/frostline.py")) in argv:
+        print("kept pid %d for cache admission on retry" % pid); return KEPT
+    with contextlib.suppress(ProcessLookupError):
+        signal.pidfd_send_signal(pfd, signal.SIGTERM)
+        # Foreground launches can freeze the worker. Let it receive SIGTERM.
+        signal.pidfd_send_signal(pfd, signal.SIGCONT)
+    poll = select.poll()
+    poll.register(pfd, select.POLLIN)
+    if not poll.poll(10000):
+        with contextlib.suppress(ProcessLookupError):
+            signal.pidfd_send_signal(pfd, signal.SIGKILL)
+        if not poll.poll(5000):
+            sys.exit("the old shared-cache worker did not exit after SIGTERM and SIGKILL")
+    return pid
+
+
+pid = stop_holder()
+if pid is None or pid == KEPT:
     sys.exit(0)
+
+# The path remains in place: removing a flock file can create two independent locks.
 try:
-    uid = os.stat("/proc/%d" % pid).st_uid
-    argv = open("/proc/%d/cmdline" % pid, "rb").read().split(b"\0")
-except OSError:
-    sys.exit(0)
-if uid != pwd.getpwnam(svc).pw_uid or b"_cache-build" not in argv or not any(x.endswith(b"frostline.py") for x in argv):
-    sys.exit(0)
-try:
-    signal.pidfd_send_signal(pfd, signal.SIGTERM)
-except ProcessLookupError:
-    pass
+    lock = os.open("bgcache.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+except FileNotFoundError:
+    lock = None
+if lock is not None:
+    if not stat.S_ISREG(os.fstat(lock).st_mode):
+        sys.exit("the shared-cache lock is not a regular file")
+    for attempt in range(3):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            # The old kit can start another worker between the first one dying and our flock: stop that one too, up to twice.
+            if attempt == 2 or stop_holder() in (None, KEPT):
+                sys.exit("another shared-cache worker acquired the lock during reconciliation")
+for name in ("bgcache.holder", "bgcache.starting", "bgcache.want"):
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(name, dir_fd=dfd)
+# A completed receipt for the staged kit is still useful on retry, even if an old worker owned the lock.
+record_kit = None
+with contextlib.suppress(OSError, ValueError, AttributeError):
+    with os.fdopen(os.open("bgcache.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd), "rb") as record:
+        if stat.S_ISREG(os.fstat(record.fileno()).st_mode):
+            record_kit = json.loads(record.read(1 << 20)).get("kit")
+if not keep_kit or record_kit != keep_kit:
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink("bgcache.json", dir_fd=dfd)
+print("stopped pid %d and released the shared-cache lock" % pid)
 """
 
 

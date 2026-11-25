@@ -4,6 +4,8 @@ import contextlib
 import io
 import json
 import tempfile
+import threading
+import time
 import unittest
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -18,6 +20,9 @@ ATTRIBUTION = {
     'SUDO_USER': MEMBER, 'SUDO_UID': '1005', 'SUDO_GID': '1005',
     'SUDO_COMMAND': 'frostline up example', 'FROSTLINE_CALLER': MEMBER,
 }
+CANARY_WARM_APP = '/var/lib/frostline/cache/runtimes/ios-26.5-23F77-arm64/RuntimeRoot/Applications/Preferences.app'
+CANARY_BUSY = ('Preferences is already running on device bgcache (started 10:26, ends by 10:49). '
+               'End it first (run `frostline --device bgcache down`), or start another on a free device with `--device auto`.')
 
 
 class CacheFailure(unittest.TestCase):
@@ -100,6 +105,190 @@ class CacheFailure(unittest.TestCase):
         kick.assert_not_called()
         self.assertEqual(result['dyld_cache'], 'admitted')
         self.assertEqual(result['state'], 'done')
+
+    def adoption(self, *, alive: list[bool], cache: dict | None = None, session_extra: dict | None = None,
+                 early: bool = True, supervisor_cli: bytes | None = None, during: Callable[[], None] | None = None,
+                 ) -> tuple[dict, mock.MagicMock, str]:
+        """Run cmd_cache_build against a live same-kit warm-up whose worker is gone. alive: what supervisor_alive answers on each look."""
+        session_id = 'bgcache-20261125T102600'
+        session = self.root / 'devices' / F.BG_DEVICE / 'session.json'
+        session.parent.mkdir(parents=True)
+        prior = dict({'id': session_id, 'state': 'ready', 'supervisor_pid': 42, 'variant': '', 'app': {'source': CANARY_WARM_APP}},
+                     **(session_extra or {}))
+        cli = supervisor_cli or str(Path(F.CLI_FILE).resolve()).encode()
+        busy = {'ok': False, 'cmd': 'up', 'error': 'busy', 'session': session_id, 'message': CANARY_BUSY}
+        looks = iter(alive)
+        pending = [during]
+
+        def look(_session: dict) -> bool:
+            live = next(looks, False)
+            if live and pending[0]:   # the worker is watching the session now: let the test look at the box once
+                check, pending[0] = pending[0], None
+                check()
+            return live
+
+        def launch(argv: list[str], _env: dict[str, str], _timeout: float) -> tuple[str, str, int, None]:
+            if 'up' in argv:
+                session.write_text(json.dumps(prior))
+                return json.dumps(busy), '', 4, None
+            return '', '', 0, None
+
+        if early:
+            session.write_text(json.dumps(prior))
+        with (mock.patch.object(F, 'pid_argv', return_value=[cli, b'_supervise', session_id.encode()]),
+              mock.patch.object(F, 'supervisor_alive', side_effect=look),
+              mock.patch.object(F, 'ADOPT_POLL_S', 0.01),
+              mock.patch.object(F, '_bg_launch', side_effect=launch) as launched,
+              mock.patch.object(F, '_launch_caches', return_value={'dyld_cache': cache} if cache else {}),
+              mock.patch.object(F, '_ls_pending', return_value=False),
+              mock.patch.object(F, '_bg_restale_drain', return_value=None),
+              mock.patch.dict(F.os.environ, {'FROSTLINE_BG_REORDER': 'off'})):
+            result = F.cmd_cache_build(argparse.Namespace(app=CANARY_WARM_APP, variant='', why='setup'))
+        return result, launched, session_id
+
+    def test_setup_worker_watches_a_warm_up_whose_worker_died_and_records_its_failure(self) -> None:
+        # REVIEW-1559 B1: a duplicate used to record `superseded` and leave; the orphan's later failure was never recorded
+        for case, early in (('live at the early check', True), ('seen at the busy refusal', False)):
+            with self.subTest(case=case):
+                self.tearDown_record()
+                result, launched, session_id = self.adoption(alive=[True, True, True, False], early=early)
+                self.assertFalse(result['ok'])
+                self.assertEqual(launched.call_count, 0 if early else 1)   # never a second `up`, never a `down` of a finished session
+                self.assertFalse(any('down' in c.args[0] for c in launched.call_args_list))
+                record = F._bg_record()
+                self.assertEqual(record['state'], 'failed')
+                self.assertEqual(record['exit_status'], F.EXIT['error'])
+                self.assertIn(session_id, record['result']['message'])
+                self.assertIn('ended without admitting the shared cache', record['result']['message'])
+                self.assertFalse(F._bg_busy())
+                with mock.patch.object(F, '_admitted_shared_cache', return_value=None):
+                    self.assertEqual(F._shared_cache_state()['background'], 'failed')
+
+    def test_wait_for_cache_ready_keeps_waiting_while_a_warm_up_is_watched_then_reports_its_failure(self) -> None:
+        seen = []
+
+        def during() -> None:
+            with self.assertRaises(F.Fail) as err:
+                self.wait(0.01)
+            seen.append((err.exception.kind, F._background_state().get('running')))
+
+        self.adoption(alive=[True, True, True, False], during=during)
+        self.assertEqual(seen, [('timeout', True)])   # a build is running: not `no-build`
+        with self.assertRaises(F.Fail) as err:
+            self.wait(60)
+        self.assertEqual(err.exception.extra['why'], 'cache-failed')
+        self.assertIn('ended without admitting the shared cache', err.exception.message)
+
+    def test_setup_worker_takes_down_an_admitted_warm_up_instead_of_waiting_for_it_to_expire(self) -> None:
+        # the original worker runs `down` as soon as `up` returns; an adopter must not hold the lock for the whole 23 minutes
+        result, launched, session_id = self.adoption(alive=[True] * 50, cache={'state': 'admitted', 'key': 'k1'},
+                                                     session_extra={'bound_end': F.time.time() + 1380})
+        self.assertTrue(result['ok'])
+        record = F._bg_record()
+        self.assertEqual(record['state'], 'done')
+        self.assertEqual(record['tries'], {'k1': 1})
+        (call,) = launched.call_args_list
+        self.assertEqual(call.args[0][-5:-2], ['down', '--session', session_id])
+        self.assertLess(record['seconds'], 5)
+
+    def test_a_build_that_raises_still_stops_its_watchdog_and_releases_the_lock(self) -> None:
+        before = len([t for t in threading.enumerate() if 'watchdog' in t.name])
+        with mock.patch.object(F, '_bg_cache_diagnostics', side_effect=RuntimeError('boom')), self.assertRaises(RuntimeError):
+            self.adoption(alive=[True, True, False])
+        self.assertFalse(F._bg_busy())
+        for _ in range(100):
+            if len([t for t in threading.enumerate() if 'watchdog' in t.name]) <= before:
+                break
+            time.sleep(0.05)
+        self.assertEqual(len([t for t in threading.enumerate() if 'watchdog' in t.name]), before)
+
+    def test_setup_worker_records_the_admission_of_a_warm_up_that_ended_by_itself(self) -> None:
+        result, launched, _ = self.adoption(alive=[True, True, False], cache={'state': 'admitted', 'key': 'k1'},
+                                            session_extra={'state': 'booting'})
+        self.assertTrue(result['ok'])
+        self.assertEqual(F._bg_record()['state'], 'done')
+        self.assertEqual(launched.call_count, 0)
+
+    def test_a_finished_build_leaves_no_watchdog_thread_behind(self) -> None:
+        # REVIEW-1559 r2: a leaked watchdog kept calling the globally patched time.sleep of later tests
+        def watchdogs() -> list[str]:
+            return [t.name for t in threading.enumerate() if 'watchdog' in t.name]
+
+        before = len(watchdogs())
+        self.adoption(alive=[True, True, False])
+        for _ in range(100):
+            if len(watchdogs()) <= before:
+                break
+            time.sleep(0.05)
+        self.assertEqual(len(watchdogs()), before)
+
+    def test_setup_worker_takes_down_a_warm_up_that_outlives_its_bound(self) -> None:
+        past = F.time.time() - 300
+        result, launched, session_id = self.adoption(alive=[True, True, True], session_extra={'bound_end': past})
+        self.assertFalse(result['ok'])
+        (call,) = launched.call_args_list
+        self.assertEqual(call.args[0][-5:-2], ['down', '--session', session_id])
+        self.assertIn('did not end within its bound', F._bg_record()['result']['message'])
+
+    def test_setup_worker_does_not_watch_another_kits_warm_up(self) -> None:
+        result, launched, _ = self.adoption(alive=[True, True, True], supervisor_cli=b'/opt/older-kit/stack/tools/frostline.py')
+        self.assertFalse(result['ok'])
+        self.assertEqual(launched.call_count, 2)   # its own `up` (refused as busy), then its own `down`
+        record = F._bg_record()
+        self.assertEqual(record['state'], 'failed')
+        self.assertEqual(record['result']['up_error'], 'busy')
+
+    def test_warm_wait_returns_the_failure_of_a_warm_up_it_watched(self) -> None:
+        (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.root)}}))
+        t0 = F.time.time()
+
+        def kick(_: argparse.Namespace) -> dict:
+            self.tearDown_record()
+            return {'shared_cache': self.adoption(alive=[True, True, False])[0]['shared_cache']}
+
+        with (mock.patch.object(F, '_cache_tools_problem', return_value=None),
+              mock.patch.object(F, '_admitted_shared_cache', return_value=None),
+              mock.patch.object(F, 'cmd_cache_kick', side_effect=kick)):
+            result = F.cmd_warm_wait(argparse.Namespace(since=t0 - 1, timeout=600))
+        self.assertFalse(result['ok'])
+        self.assertEqual(result['state'], 'failed')
+        self.assertLess(result['seconds'], 30)
+        self.assertIn('ended without admitting the shared cache', result['message'])
+
+    def tearDown_record(self) -> None:
+        for p in (F.BG_RECORD, self.root / 'devices' / F.BG_DEVICE / 'session.json'):
+            Path(p).unlink(missing_ok=True)
+        with contextlib.suppress(OSError):
+            (self.root / 'devices' / F.BG_DEVICE).rmdir()
+
+    def test_ready_status_and_doctor_replay_the_canary_busy_receipt(self) -> None:
+        # Reduced from RESULT-9763fa3fb-bgcache.json. stdout is already truncated in the on-disk receipt.
+        result = {'up_ok': False, 'exit_status': 4, 'down_exit_status': 0, 'dyld_cache': {}, 'message': CANARY_BUSY,
+                  'output_tail': {'builder': [], 'stderr': [], 'stdout': ['"cmd":"up","error":"busy"']}}
+        recorded = {'kit': str(F.CFG.home), 'state': 'failed', 'exit_status': 1, 'app': CANARY_WARM_APP,
+                    'why': 'setup', 'started': 1795602452.6621091, 'result': result}
+        F._bg_write(recorded)
+        previous_launch = self.root / 'session.json'
+        previous_launch.write_text(json.dumps({'device': 'member-device', 'app_run': str(self.root)}))
+        (self.root / 'result.json').write_text(json.dumps({'dyld_cache': {'state': 'admitted'}}))
+        with (mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64),
+              mock.patch.object(F, 'session_files', return_value=[previous_launch]),
+              mock.patch.object(F, 'own_app_run', return_value=self.root)):
+            status = STATUS_SPEC.handler(STATUS_SPEC.args_type(), F.CommandHost(vars(F)))['shared_cache']
+            assert isinstance(status, dict)
+            self.assertTrue(status['ready'])
+            self.assertEqual(status['last_launch'], 'admitted')
+            self.assertEqual(status['background'], 'superseded')
+            self.assertTrue(self.doctor()['ok'])
+        with mock.patch.object(F, '_admitted_shared_cache', return_value=None):
+            self.assertEqual(F._shared_cache_state()['background'], 'failed')
+            self.assertEqual(self.doctor()['status'], 'fail')
+        self.assertEqual(F._bg_record(), recorded)
+        with mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64):
+            for failure in (dict(result, down_error='teardown failed'), dict(result, up_error='busy'),
+                            dict(result, message='host busy'), dict(result, output_tail={'stdout': ['"error":"full"']})):
+                F._bg_write(dict(recorded, result=failure))
+                self.assertEqual(F._shared_cache_state()['background'], 'failed')
 
     def test_warm_wait_rejects_an_old_receipt_without_current_admission(self) -> None:
         (self.root / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.root)}}))

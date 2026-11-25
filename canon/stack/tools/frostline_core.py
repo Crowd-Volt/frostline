@@ -6616,6 +6616,18 @@ def _cache_failure(rec):
     return ' '.join(str(reason).split())[:400]
 
 
+def _legacy_duplicate_cache_failure(rec: dict[str, Any]) -> bool:
+    # Older workers recorded the bgcache device's busy refusal as a failed build.
+    result = rec.get('result') or {}
+    stdout = (result.get('output_tail') or {}).get('stdout') or []
+    return (rec.get('state') == 'failed' and rec.get('kit') == str(CFG.home)
+            and 'up_error' not in result and result.get('exit_status') == EXIT['busy']
+            and result.get('up_ok') is False and result.get('down_exit_status') == 0
+            and not result.get('dyld_cache') and not result.get('down_error')
+            and ' is already running on device bgcache (' in (result.get('message') or '')
+            and any('"error":"busy"' in line for line in stdout))
+
+
 def _cache_launch_warning(variant, xct=False, ui_test=False, generic_app=True):
     if DEVICE in (BG_DEVICE, LS_DEVICE):
         return None
@@ -6722,6 +6734,8 @@ def _shared_cache_state(s=None):
     out['build_queued'] = BG_WANT.exists()
     if admitted := _admitted_shared_cache():
         out.update(admitted_key=admitted, note='the shared cache is admitted for new launches')
+        if _legacy_duplicate_cache_failure(rec):
+            out['background'] = 'superseded'
     elif rec.get('state') in ('failed', 'unavailable'):
         result = rec.get('result') or {}
         missing = _cache_tools_problem() if result.get('up_ok') and not result.get('dyld_cache') and not result.get('message') else None
@@ -15735,6 +15749,7 @@ def _setup_order_apps():
     except (OSError, ValueError, TypeError):
         return []
 BG_LOCK = AGENT_ROOT / 'bgcache.lock'
+ADOPT_POLL_S = 5   # a worker that adopts its dead predecessor's live warm-up looks at the session this often
 BG_WANT = AGENT_ROOT / 'bgcache.want'   # canon4.24 (lab 3 v52 item 5): a shared-cache build waiting for the lock
 
 
@@ -15992,6 +16007,19 @@ def _bg_cache_diagnostics(up, dc, exit_status, error, stdout, stderr, app_run):
     return ' '.join(str(reason).split())[:400], output
 
 
+def _same_cache_build(session: dict[str, Any], cli: str, app: str, variant: str) -> str | None:
+    sid = session.get('id')
+    if (not isinstance(sid, str) or not re.fullmatch(r'bgcache-\d{8}T\d{6}', sid)
+            or session.get('state') not in ('booting', 'ready')
+            or (session.get('app') or {}).get('source') != app or session.get('variant', '') != variant
+            or not supervisor_alive(session)):
+        return None
+    argv = pid_argv(session.get('supervisor_pid')) or ()
+    if os.fsencode(cli) in argv:
+        return sid
+    return None
+
+
 def cmd_cache_build(a):
     """canon4.15 (hidden): build the shared cache in the background: one launch of APP on the reserved device `bgcache` with
     generation on (run.py builds and publishes the generation atomically before the app starts, then the app checks that it
@@ -16046,11 +16074,45 @@ def cmd_cache_build(a):
     rec.update(state='building', pid=os.getpid(), kit=str(CFG.home), app=a.app, variant=a.variant, why=a.why, started=time.time(), finished=None, result=None,
                frozen_s=0, exit_status=None)
     _bg_write(rec)
+
+    session_path = AGENT_ROOT / 'devices' / BG_DEVICE / 'session.json'
+
+    def read_background_session() -> dict[str, Any]:
+        try:
+            session = json.loads(session_path.read_text())
+            return session if isinstance(session, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def adopt(sid: str) -> tuple[str, str, int | None, str | None, dict[str, Any], bool]:
+        """The same kit's warm-up is already live on bgcache, but its worker is gone (this worker holds the lock). Nobody else
+        reads its outcome, so this worker keeps the lock, watches that session to its end (or the bound `up` has), and then
+        runs the normal tail below: caches, admission, tries and a done or failed record. REVIEW-1559 B1."""
+        start = read_background_session()
+        end = start.get('bound_end') if isinstance(start.get('bound_end'), (int, float)) else None
+        deadline = min(time.time() + 1700, end + 120) if end else time.time() + 1700
+        live = True
+        while time.time() < deadline:
+            s = read_background_session()
+            if s.get('id') != sid or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
+                live = False
+                break
+            if s.get('state') == 'ready' and (_launch_caches(own_app_run(s)).get('dyld_cache') or {}).get('state') == 'admitted':
+                return '', '', None, None, {'ok': True}, True   # admitted: the tail takes the session down now, as the worker's own `up` would
+            time.sleep(ADOPT_POLL_S)
+        why = ('the warm-up %s (started by an earlier worker) did not end within its bound' if live else
+               'the warm-up %s (started by an earlier worker) ended without admitting the shared cache') % sid
+        return '', '', None, None, {'ok': False, 'message': why}, live
+
+    app = str(Path(a.app).resolve())
+    adopted = _same_cache_build(read_background_session(), me[2], app, a.variant)
+
     import threading
 
+    watchdog_stop = threading.Event()   # set when this build ends: the thread must not outlive the worker's lock (REVIEW-1559 r2)
+
     def watchdog():   # a foreground launch that died while it held the freeze must not stall the build
-        while True:
-            time.sleep(5)
+        while not watchdog_stop.wait(5):
             _bg_release_if_due()
             try:   # canon4.37.9 (setup 4c): every CPU, the quarter while a foreground launch is before its first screen
                 n = _bg_retune()
@@ -16059,67 +16121,81 @@ def cmd_cache_build(a):
             except Exception as e:   # noqa: BLE001 - the CPU list never ends a build
                 print('%s build cpus: %r' % (time.strftime('%H:%M:%S'), e), flush=True)
     threading.Thread(target=watchdog, daemon=True).start()
-    t = time.time()
-    name = 'bgcache-%s' % time.strftime('%Y%m%dT%H%M%S', time.gmtime())
-    stdout, stderr, up_exit, error = _bg_launch(me + [
-        'up', '--ephemeral', '--name', name, '--app', a.app, '--minutes', '23', '--ui-timeout', '1500',
-        '--timeout', '1500', '--cpus', cpu_text(_bg_build_cpus())] + (['--variant', a.variant] if a.variant else []), env, 1700)
     try:
-        up = json.loads(stdout.strip().splitlines()[-1])
-        if not isinstance(up, dict):
-            up = {}
-    except (ValueError, IndexError):
-        up = {'ok': False}
-    try:
-        bs = json.loads((AGENT_ROOT / 'devices' / BG_DEVICE / 'session.json').read_text())
-    except (OSError, ValueError):
-        bs = {}
-    app_run = own_app_run(bs) if bs.get('id') == name else None
-    before = _launch_caches(app_run)
-    _, down_stderr, down_exit, down_error = _bg_launch(me + down_own(name, 'cache build: its own launch'), env, 240)
-    # Teardown can flush the final native record. Use this session's saved path even after down.
-    caches = _launch_caches(app_run) or before
-    dc = caches.get('dyld_cache') or {}
-    reason, tail = _bg_cache_diagnostics(up, dc, up_exit, error, stdout, stderr, app_run)
-    missing = _cache_tools_problem() if up.get('ok') and not dc and 'nodyldcache' not in (a.variant or '').split('+') else None
-    rec = _bg_record()
-    if dc.get('key') and (up.get('message') or up.get('error')) != 'stop requested':   # lab 4 t95: a stopped build is no try
-        tries = rec.setdefault('tries', {})
-        tries[dc['key']] = tries.get(dc['key'], 0) + 1
-    ok = dc.get('state') == 'admitted'
-    rec.update(state='done' if ok else 'failed', finished=time.time(), seconds=round(time.time() - t, 1),
-               exit_status=0 if ok else EXIT['error'],
-               result={'up_ok': bool(up.get('ok')), 'dyld_cache': dc, 'build_s': caches.get('dyld_cache_build_s'),
-                       'exit_status': up_exit, 'output_tail': tail, 'message': None if ok else (missing or reason),
-                       **({'next': CACHE_TOOLS_REPAIR} if missing else {}),
-                       'down_exit_status': down_exit,
-                       **({'down_error': down_error or down_stderr.strip()[-400:]} if down_exit != 0 else {})})
-    _bg_write(rec)
-    if ok and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off':
-        _bg_holder_write('reorder')
-        t1 = time.time()
-        rows = _bg_reorder(me, env, dc.get('key'))
+        t = time.time()
+        name = 'bgcache-%s' % time.strftime('%Y%m%dT%H%M%S', time.gmtime())
+        still_live = True
+        if adopted:
+            name = adopted
+            stdout, stderr, up_exit, error, up, still_live = adopt(adopted)
+        else:
+            stdout, stderr, up_exit, error = _bg_launch(me + [
+                'up', '--ephemeral', '--name', name, '--app', a.app, '--minutes', '23', '--ui-timeout', '1500',
+                '--timeout', '1500', '--cpus', cpu_text(_bg_build_cpus())] + (['--variant', a.variant] if a.variant else []), env, 1700)
+            try:
+                up = json.loads(stdout.strip().splitlines()[-1])
+                if not isinstance(up, dict):
+                    up = {}
+            except (ValueError, IndexError):
+                up = {'ok': False}
+        bs = read_background_session()
+        if not adopted and up_exit == EXIT['busy'] and up.get('error') == 'busy':
+            sid = _same_cache_build(bs, me[2], app, a.variant)
+            if sid and up.get('session') == sid:   # its warm-up started between the early check and our launch: watch it too
+                name = sid
+                stdout, stderr, up_exit, error, up, still_live = adopt(sid)
+                bs = read_background_session()
+        app_run = own_app_run(bs) if bs.get('id') == name else None
+        before = _launch_caches(app_run)
+        if still_live:
+            _, down_stderr, down_exit, down_error = _bg_launch(me + down_own(name, 'cache build: its own launch'), env, 240)
+        else:   # the adopted session already ended by itself
+            down_stderr, down_exit, down_error = '', 0, None
+        # Teardown can flush the final native record. Use this session's saved path even after down.
+        caches = _launch_caches(app_run) or before
+        dc = caches.get('dyld_cache') or {}
+        reason, tail = _bg_cache_diagnostics(up, dc, up_exit, error, stdout, stderr, app_run)
+        missing = _cache_tools_problem() if up.get('ok') and not dc and 'nodyldcache' not in (a.variant or '').split('+') else None
         rec = _bg_record()
-        rec.update(reorder=rows, reorder_s=round(time.time() - t1, 1), reorder_pending=_reorder_pending(rows))   # L4-0122
+        if dc.get('key') and (up.get('message') or up.get('error')) != 'stop requested':   # lab 4 t95: a stopped build is no try
+            tries = rec.setdefault('tries', {})
+            tries[dc['key']] = tries.get(dc['key'], 0) + 1
+        ok = dc.get('state') == 'admitted'
+        rec.update(state='done' if ok else 'failed', finished=time.time(), seconds=round(time.time() - t, 1),
+                   exit_status=0 if ok else EXIT['error'],
+                   result={'up_ok': bool(up.get('ok')), 'dyld_cache': dc, 'build_s': caches.get('dyld_cache_build_s'),
+                           'exit_status': up_exit, 'up_error': up.get('error'), 'output_tail': tail, 'message': None if ok else (missing or reason),
+                           **({'next': CACHE_TOOLS_REPAIR} if missing else {}),
+                           'down_exit_status': down_exit,
+                           **({'down_error': down_error or down_stderr.strip()[-400:]} if down_exit != 0 else {})})
         _bg_write(rec)
-    if _ls_pending():   # canon4.19 goal 4: preps queued while this build ran
-        _bg_holder_write('ls')
-        _bg_ls_drain(env)
-        rec = _bg_record()
-    # lab 6: the first-keyboard profile of the generation just admitted. After the LaunchServices preps (REVIEW-1547 #1): an `up` of
-    # an app added during the build waits for its prep, and it must not also wait for this pass
-    if ok and not BG_WANT.exists():
-        _bg_holder_write('reorder')
-        kbd = _bg_keyboard(me, env)
-        if kbd is not None:
+        if ok and os.environ.get('FROSTLINE_BG_REORDER', 'on') != 'off':
+            _bg_holder_write('reorder')
+            t1 = time.time()
+            rows = _bg_reorder(me, env, dc.get('key'))
             rec = _bg_record()
-            rec.update(keyboard=kbd)
+            rec.update(reorder=rows, reorder_s=round(time.time() - t1, 1), reorder_pending=_reorder_pending(rows))   # L4-0122
             _bg_write(rec)
-    if not BG_WANT.exists() and _bg_restale_drain(me, env) is not None:
-        rec = _bg_record()
-    # canon4.24 (lab 3 v52/v53): a build (the next kit's key) queued while this build's order pass ran goes next, not after
-    # the pass's 30 min quiet-host wait (the pass stops waiting as soon as one is queued: _wait_fg_quiet)
-    os.close(fd)
+        if _ls_pending():   # canon4.19 goal 4: preps queued while this build ran
+            _bg_holder_write('ls')
+            _bg_ls_drain(env)
+            rec = _bg_record()
+        # lab 6: the first-keyboard profile of the generation just admitted. After the LaunchServices preps (REVIEW-1547 #1): an `up` of
+        # an app added during the build waits for its prep, and it must not also wait for this pass
+        if ok and not BG_WANT.exists():
+            _bg_holder_write('reorder')
+            kbd = _bg_keyboard(me, env)
+            if kbd is not None:
+                rec = _bg_record()
+                rec.update(keyboard=kbd)
+                _bg_write(rec)
+        if not BG_WANT.exists() and _bg_restale_drain(me, env) is not None:
+            rec = _bg_record()
+        # canon4.24 (lab 3 v52/v53): a build (the next kit's key) queued while this build's order pass ran goes next, not after
+        # the pass's 30 min quiet-host wait (the pass stops waiting as soon as one is queued: _wait_fg_quiet)
+    finally:
+        watchdog_stop.set()
+        os.close(fd)
     nxt = _bg_yield_to_build()
     return {'ok': ok, 'shared_cache': rec, 'yielded_to_build': nxt}
 

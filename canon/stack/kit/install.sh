@@ -560,37 +560,152 @@ else:
 print(json.dumps(out))
 '
 STOP_BG_PY='
-import json, os, pwd, signal, stat, sys
+import contextlib, fcntl, json, os, pwd, select, signal, stat, sys
 holder, svc = sys.argv[1:3]
 keep_kit = sys.argv[3] if len(sys.argv) > 3 else ""
+KEPT = -1
 try:
     dfd = os.open(os.path.dirname(holder), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    fd = os.open(os.path.basename(holder), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        print("holder is not a regular file: left alone"); sys.exit(0)
-    pid = int(json.loads(os.read(fd, 65536) or b"{}").get("pid") or 0)
-    if not 1 < pid < 1 << 22:
-        sys.exit(0)
-    pfd = os.pidfd_open(pid)
-except SystemExit:
-    raise
 except Exception as e:
     print("nothing to stop (%s)" % e.__class__.__name__); sys.exit(0)
+
+
+def stop_holder():
+    # Stop the cache job named in the holder file: its pid, None when there is nothing of the service user to stop, KEPT for the staged kit.
+    try:
+        fd = os.open(os.path.basename(holder), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            print("holder is not a regular file: left alone"); return None
+        pid = int(json.loads(os.read(fd, 65536) or b"{}").get("pid") or 0)
+        if not 1 < pid < 1 << 22:
+            return None
+        pfd = os.pidfd_open(pid)
+    except Exception as e:
+        print("nothing to stop (%s)" % e.__class__.__name__); return None
+    try:
+        uid = os.stat("/proc/%d" % pid).st_uid
+        argv = open("/proc/%d/cmdline" % pid, "rb").read().split(b"\0")
+    except OSError:
+        return None
+    if uid != pwd.getpwnam(svc).pw_uid or b"_cache-build" not in argv or not any(x.endswith(b"frostline.py") for x in argv):
+        print("pid %d is not a cache job of the service user: left alone" % pid); return None
+    if keep_kit and os.fsencode(os.path.join(keep_kit, "stack/tools/frostline.py")) in argv:
+        print("kept pid %d for cache admission on retry" % pid); return KEPT
+    with contextlib.suppress(ProcessLookupError):
+        signal.pidfd_send_signal(pfd, signal.SIGTERM)
+        # Foreground launches can freeze the worker. Let it receive SIGTERM.
+        signal.pidfd_send_signal(pfd, signal.SIGCONT)
+    poll = select.poll()
+    poll.register(pfd, select.POLLIN)
+    if not poll.poll(10000):
+        with contextlib.suppress(ProcessLookupError):
+            signal.pidfd_send_signal(pfd, signal.SIGKILL)
+        if not poll.poll(5000):
+            sys.exit("the old shared-cache worker did not exit after SIGTERM and SIGKILL")
+    return pid
+
+
+pid = stop_holder()
+if pid is None or pid == KEPT:
+    sys.exit(0)
+
+# The path remains in place: removing a flock file can create two independent locks.
 try:
+    lock = os.open("bgcache.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+except FileNotFoundError:
+    lock = None
+if lock is not None:
+    if not stat.S_ISREG(os.fstat(lock).st_mode):
+        sys.exit("the shared-cache lock is not a regular file")
+    for attempt in range(3):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            # The old kit can start another worker between the first one dying and our flock: stop that one too, up to twice.
+            if attempt == 2 or stop_holder() in (None, KEPT):
+                sys.exit("another shared-cache worker acquired the lock during reconciliation")
+for name in ("bgcache.holder", "bgcache.starting", "bgcache.want"):
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(name, dir_fd=dfd)
+# A completed receipt for the staged kit is still useful on retry, even if an old worker owned the lock.
+record_kit = None
+with contextlib.suppress(OSError, ValueError, AttributeError):
+    with os.fdopen(os.open("bgcache.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd), "rb") as record:
+        if stat.S_ISREG(os.fstat(record.fileno()).st_mode):
+            record_kit = json.loads(record.read(1 << 20)).get("kit")
+if not keep_kit or record_kit != keep_kit:
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink("bgcache.json", dir_fd=dfd)
+print("stopped pid %d and released the shared-cache lock" % pid)
+'
+STOP_BG_SESSION_PY='
+import json, os, pwd, re, stat, sys
+agent, svc, keep_kit, owner = sys.argv[1:5]
+owner, roots = int(owner), sys.argv[5:]
+try:
+    fd = os.open(agent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    for part in ("devices", "bgcache"):
+        fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    sf = os.open("session.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    if not stat.S_ISREG(os.fstat(sf).st_mode):
+        sys.exit(0)
+    s = json.loads(os.read(sf, 1 << 20))
+    sid, pid = s["id"], int(s["supervisor_pid"])
+    if not re.fullmatch(r"bgcache-\d{8}T\d{6}", sid) or s.get("state") in ("ended", "failed") or not 1 < pid < 1 << 22:
+        sys.exit(0)
+    pfd = os.pidfd_open(pid)
     uid = os.stat("/proc/%d" % pid).st_uid
     argv = open("/proc/%d/cmdline" % pid, "rb").read().split(b"\0")
-except OSError:
+except SystemExit:
+    raise
+except Exception:
     sys.exit(0)
-if uid != pwd.getpwnam(svc).pw_uid or b"_cache-build" not in argv or not any(x.endswith(b"frostline.py") for x in argv):
-    print("pid %d is not the service user'"'"'s cache job: left alone" % pid); sys.exit(0)
-if keep_kit and os.fsencode(os.path.join(keep_kit, "stack/tools/frostline.py")) in argv:
-    print("kept pid %d for cache admission on retry" % pid); sys.exit(0)
+cli = next((x for x in argv if x.endswith(b"/stack/tools/frostline.py")), None)
+if uid != pwd.getpwnam(svc).pw_uid or b"_supervise" not in argv or os.fsencode(sid) not in argv or cli is None:
+    sys.exit(0)
+if keep_kit and cli == os.fsencode(os.path.join(keep_kit, "stack/tools/frostline.py")):
+    print("note: kept the warm-up %s of the staged kit" % sid); sys.exit(0)
+# The service user chose that path (its session file, its process argv): only a kit directory the installer itself lists as a root
+# kit, with the whole chain to bin/frostline owned by root (OWNER) and closed to group and others, is ever run.
+kit = os.path.realpath(os.path.dirname(os.path.dirname(os.path.dirname(os.fsdecode(cli)))))
+def closed(path, kind):
+    st = os.lstat(path)
+    return kind(st.st_mode) and st.st_uid == owner and not st.st_mode & 0o022
 try:
-    signal.pidfd_send_signal(pfd, signal.SIGTERM)
-    print("stopped pid %d (pidfd)" % pid)
-except ProcessLookupError:
-    print("pid %d already exited" % pid)
+    ok = (kit in roots and closed(kit, stat.S_ISDIR) and closed(os.path.join(kit, "bin"), stat.S_ISDIR)
+          and closed(os.path.join(kit, "bin/frostline"), stat.S_ISREG))
+except OSError:
+    ok = False
+if not ok:
+    print("note: the warm-up %s runs from %s, which is not a root-owned kit: left alone" % (sid, kit)); sys.exit(0)
+print("STOP\t%s\t%s\t%s" % (os.path.join(kit, "bin/frostline"), sid, kit))
 '
+# REVIEW-1559: stopping the old worker leaves the warm-up session it started on bgcache (an `up` supervisor of the old kit, up to
+# 23 min). Take it down with the old kit own `down`, as the service user, so the new kit worker finds the device free. The session
+# is read without following links and its supervisor pinned by pidfd and checked (service user, `_supervise`, that session id, a
+# kit frostline.py) before anything runs. Best effort: a refusal is a warning, the update goes on.
+stop_old_cache_session() {   # stop_old_cache_session AGENT_DIR SVC_USER KEEP_KIT   (STATE, PREFIX, KITS, ROOT_UID from the installer)
+  local out line bin sid kit
+  local -a roots
+  mapfile -t roots < <(python3 -I -c "$KIT_SWITCH_PY" roots "$PREFIX" "$KITS" "$ROOT_UID") || roots=()
+  [ "${#roots[@]}" -gt 0 ] || { echo "warning: no root-owned kit directory to take the old warm-up from: left to end by itself"; return 0; }
+  out=$(python3 -I -c "$STOP_BG_SESSION_PY" "$1" "$2" "$3" "$ROOT_UID" "${roots[@]}") || { echo "warning: could not read the shared-cache warm-up session"; return 0; }
+  printf '%s\n' "$out" | grep -v '^STOP' || true
+  line=$(printf '%s\n' "$out" | grep '^STOP' | head -n 1 || true)
+  [ -n "$line" ] || return 0
+  bin=$(printf '%s' "$line" | cut -f2); sid=$(printf '%s' "$line" | cut -f3); kit=$(printf '%s' "$line" | cut -f4)
+  # As the other service-user calls above: sudo -H with the caller identity and the kit and state named explicitly, so the kit that
+  # runs is the old one whatever FROSTLINE_HOME the installer inherited; a new session and no stdin, so no terminal of the admin.
+  if timeout 240 setsid -w sudo -n -u "$2" -H env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND -u FROSTLINE_CALLER -u FROSTLINE_DEVICE \
+      FROSTLINE_HOME="$kit" FROSTLINE_STATE="$STATE" FROSTLINE_OUTPUT=json "$bin" --device bgcache down --session "$sid" \
+      --why "kit update: the old kit warm-up" < /dev/null; then
+    echo "stopped the old kit warm-up $sid"
+  else
+    echo "warning: could not stop the old kit warm-up $sid (rc=$?): it ends by itself within its 23 minutes"
+  fi
+  return 0
+}
 # canon4.35.2 (review N1): the state folders belong to the service user, who may already own (and so can replace) any entry
 # under STATE. `install -d -o USER` on an existing path followed a planted link and chowned its target to the service user (root
 # on upgrade). Create only what is missing (mkdir never follows a link; chown -h never does either), never chown or chmod an
@@ -1434,6 +1549,9 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, o
     fi
     doit "Reconcile the background shared-cache job" python3 -I -c "$STOP_BG_PY" "$BGH" "$SVC_USER" "$keep_cache_kit"
   fi
+  keep_cache_kit=''
+  if [ -n "$recover_prev" ]; then keep_cache_kit=${FROSTLINE_RECOVERY_CANDIDATE:?}; elif [ "$team_update" = 1 ]; then keep_cache_kit="$KITS/$KIT_ID"; fi
+  doit "Stop the old kit shared-cache warm-up" stop_old_cache_session "$STATE/frostline-agent" "$SVC_USER" "$keep_cache_kit"
   if [ -f /etc/systemd/system/frostline-readahead.service ]; then
     doit "Stop runtime page prefetch" systemctl stop frostline-readahead.service
   fi

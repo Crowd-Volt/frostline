@@ -1,17 +1,23 @@
 """canon4.35.2 (review N1 and the holder kill): install.sh's state_dirs never follows or changes an existing entry, and the
 background-job stop (install.sh STOP_BG_PY and frostline_update.STOP_BG_PY) signals only the service user's cache job, through
 a pidfd, and never follows a linked holder file. Runs unprivileged: the "service user" is the current user."""
+import argparse
+import fcntl
 import getpass
 import json
 import os
 import re
+import select
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 INSTALL = TOOLS.parent / 'kit/install.sh'
@@ -41,6 +47,18 @@ def stop_py_install():
     m = re.search(r"^STOP_BG_PY='\n(.*?)^'\n", t, re.S | re.M)
     assert m, 'STOP_BG_PY not found in install.sh'
     return m.group(1).replace("'\"'\"'", "'")
+
+
+def snippet(name: str) -> str:
+    m = re.search(rf"^{name}='\n(.*?)^'\n", install_text(), re.S | re.M)
+    assert m, f'{name} not found in install.sh'
+    return m.group(1).replace("'\"'\"'", "'")
+
+
+def old_kit_fn() -> str:
+    m = re.search(r'^stop_old_cache_session\(\) \{[^\n]*\n.*?^\}\n', install_text(), re.S | re.M)
+    assert m, 'stop_old_cache_session not found in install.sh'
+    return m.group(0)
 
 
 class StateDirs(unittest.TestCase):
@@ -115,6 +133,47 @@ class StopBackgroundJob(unittest.TestCase):
         import frostline_update as U
         return {'install.sh': stop_py_install(), 'frostline_update': U.STOP_BG_PY}
 
+    def test_the_rollback_copy_is_the_installers_script(self) -> None:
+        import frostline_update as U
+        self.assertEqual(U.STOP_BG_PY.strip(), stop_py_install().strip())
+
+    def test_a_worker_that_ignores_sigterm_is_killed_after_ten_seconds(self) -> None:
+        self.fake.write_text('import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n')
+        for name, code in self.codes().items():
+            with self.subTest(name):
+                p = subprocess.Popen([sys.executable, str(self.fake), '_cache-build'])
+                time.sleep(0.5)
+                r = self.run_stop(code, self.holder(p.pid))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(p.wait(timeout=5), -signal.SIGKILL)
+
+    def test_a_worker_the_old_kit_starts_during_reconciliation_is_stopped_too(self) -> None:
+        holder = self.t / 'bgcache.holder'
+        lock = self.t / 'bgcache.lock'
+        second = self.t / 'second' / 'frostline.py'
+        second.parent.mkdir()
+        second.write_text('import fcntl, sys, time\nf = open(sys.argv[2], "w")\nfcntl.flock(f, fcntl.LOCK_EX)\nprint("locked", flush=True)\ntime.sleep(60)\n')
+        for name, code in self.codes().items():
+            with self.subTest(name):
+                with subprocess.Popen([sys.executable, str(second), '_cache-build', str(lock)], stdout=subprocess.PIPE, text=True) as b:
+                    assert b.stdout is not None
+                    self.assertEqual(b.stdout.readline().strip(), 'locked')
+                    # the first worker hands the holder file to the second one as it dies
+                    self.fake.write_text(
+                        'import json, signal, sys\n'
+                        'def stop(*_):\n'
+                        f'    open({str(holder)!r}, "w").write(json.dumps({{"pid": {b.pid}}}))\n'
+                        '    sys.exit(0)\n'
+                        'signal.signal(signal.SIGTERM, stop)\n'
+                        'signal.pause()\n')
+                    a = subprocess.Popen([sys.executable, str(self.fake), '_cache-build'])
+                    time.sleep(0.5)
+                    r = self.run_stop(code, self.holder(a.pid))
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertEqual(a.wait(timeout=5), 0)
+                    self.assertEqual(b.wait(timeout=5), -signal.SIGTERM)
+                    self.assertFalse(holder.exists())
+
     def test_job_stopped_through_pidfd(self):
         for name, code in self.codes().items():
             p = subprocess.Popen([sys.executable, str(self.fake), '_cache-build'])
@@ -122,6 +181,147 @@ class StopBackgroundJob(unittest.TestCase):
             r = self.run_stop(code, self.holder(p.pid))
             self.assertEqual(r.returncode, 0, (name, r.stderr))
             self.assertEqual(p.wait(timeout=10), -15, name)
+
+    def test_upgrade_releases_a_frozen_old_cache_job_before_the_next_waiter(self) -> None:
+        self.reconcile_old_worker(keep_receipt=False)
+
+    def test_rollback_releases_a_frozen_old_cache_job_before_the_next_waiter(self) -> None:
+        import frostline_update as U
+        self.reconcile_old_worker(keep_receipt=False, code=U.STOP_BG_PY)
+
+    def test_upgrade_keeps_the_candidates_completed_receipt(self) -> None:
+        self.reconcile_old_worker(keep_receipt=True)
+
+    def test_upgrade_does_not_clear_cache_state_while_the_lock_is_held(self) -> None:
+        record = self.t / 'bgcache.json'
+        record.write_text('{}')
+        for name, code in self.codes().items():   # the installer and the rollback copy
+            with (self.t / 'bgcache.lock').open('w') as lock, self.subTest(name):
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                with subprocess.Popen([sys.executable, str(self.fake), '_cache-build']) as worker:
+                    try:
+                        holder = self.holder(worker.pid)
+                        result = self.run_stop(code, holder)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertIn('another shared-cache worker acquired the lock', result.stderr)
+                        self.assertTrue(holder.exists())
+                        self.assertTrue(record.exists())
+                    finally:
+                        if worker.poll() is None:
+                            worker.kill()
+
+    def test_upgrade_refuses_a_symlink_or_special_file_as_cache_lock(self) -> None:
+        lock = self.t / 'bgcache.lock'
+        record = self.t / 'bgcache.json'
+        record.write_text('{}')
+        for make_lock in (lambda: lock.symlink_to(record), lambda: os.mkfifo(lock)):
+            make_lock()
+            with subprocess.Popen([sys.executable, str(self.fake), '_cache-build']) as worker:
+                try:
+                    holder = self.holder(worker.pid)
+                    result = self.run_stop(stop_py_install(), holder)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertTrue(holder.exists())
+                    self.assertTrue(record.exists())
+                finally:
+                    if worker.poll() is None:
+                        worker.kill()
+            lock.unlink()
+
+    def reconcile_old_worker(self, *, keep_receipt: bool, code: str | None = None) -> None:
+        agent = self.t / 'agent'
+        agent.mkdir()
+        lock = agent / 'bgcache.lock'
+        holder = agent / 'bgcache.holder'
+        record = agent / 'bgcache.json'
+        worker_code = self.t / 'old/stack/tools/frostline.py'
+        worker_code.parent.mkdir(parents=True)
+        worker_code.write_text(
+            'import fcntl, os, signal, sys, time\n'
+            'def stop(*_):\n'
+            '    time.sleep(0.5)\n'
+            '    signal.signal(signal.SIGTERM, signal.SIG_DFL)\n'
+            '    signal.raise_signal(signal.SIGTERM)\n'
+            'signal.signal(signal.SIGTERM, stop)\n'
+            'with open(sys.argv[2], "w") as lock:\n'
+            '    fcntl.flock(lock, fcntl.LOCK_EX)\n'
+            '    print("locked", flush=True)\n'
+            '    os.kill(os.getpid(), signal.SIGSTOP)\n'
+            '    signal.pause()\n'
+        )
+        with subprocess.Popen(
+            [sys.executable, str(worker_code), '_cache-build', str(lock)],
+            stdout=subprocess.PIPE, text=True,
+        ) as worker:
+            try:
+                assert worker.stdout is not None
+                self.assertTrue(select.select([worker.stdout], [], [], 2)[0], 'old worker never took the lock')
+                self.assertEqual(worker.stdout.readline().strip(), 'locked')
+                _, status = os.waitpid(worker.pid, os.WUNTRACED)
+                self.assertTrue(os.WIFSTOPPED(status))
+                holder.write_text(json.dumps({'pid': worker.pid, 'kind': 'reorder' if keep_receipt else 'build'}))
+                receipt = {'kit': str(self.t / 'new'), 'state': 'done'} if keep_receipt else {
+                    'pid': worker.pid, 'kit': str(self.t / 'old'), 'state': 'building',
+                }
+                record.write_text(json.dumps(receipt))
+                (agent / 'bgcache.want').write_text('{}')
+                (agent / 'bgcache.starting').write_text(str(worker.pid))
+                inode = lock.stat().st_ino
+                def reconcile() -> None:
+                    result = subprocess.run(
+                        [sys.executable, '-I', '-c', code or stop_py_install(), str(holder), ME, str(self.t / 'new')],
+                        capture_output=True, text=True, timeout=15,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+                if keep_receipt:
+                    reconcile()
+                else:
+                    self.wait_for_candidate(agent, reconcile)
+                with lock.open() as fd:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.assertEqual(os.fstat(fd.fileno()).st_ino, inode)
+                    self.assertEqual(worker.wait(timeout=2), -signal.SIGTERM)
+                    self.assertFalse(holder.exists())
+                    if keep_receipt:
+                        self.assertEqual(json.loads(record.read_text()), receipt)
+                    else:
+                        self.assertFalse(record.exists())
+                    self.assertFalse((agent / 'bgcache.want').exists())
+                    self.assertFalse((agent / 'bgcache.starting').exists())
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+
+    def wait_for_candidate(self, agent: Path, reconcile: Callable[[], None]) -> None:
+        from test_wait import Clock, F
+
+        clock = Clock()
+        start = clock.now()
+        (self.t / 'machine.json').write_text(json.dumps({'runtime_base': {'path': str(self.t)}}))
+        lock = agent / 'bgcache.lock'
+        attempts = []
+
+        def kick(_: argparse.Namespace) -> dict:
+            attempts.append(F._bg_busy())
+            # Model native admission once the incoming worker can take the real lock.
+            return {'shared_cache': {'state': 'building' if attempts[-1] else 'done'}}
+
+        def sleep(seconds: float) -> None:
+            if clock.now() == start:
+                reconcile()
+            clock.sleep(seconds)
+
+        with (mock.patch.multiple(F, R=self.t, BG_LOCK=lock, BG_RECORD=agent / 'bgcache.json',
+                                 BG_STARTING=agent / 'bgcache.starting', BG_HOLDER=agent / 'bgcache.holder'),
+              mock.patch.multiple(F.time, time=clock.now, monotonic=clock.now, sleep=sleep),
+              mock.patch.object(F, '_cache_tools_problem', return_value=None),
+              mock.patch.object(F, '_cache_disabled', return_value=False),
+              mock.patch.object(F, 'cmd_cache_kick', side_effect=kick),
+              mock.patch.object(F, '_admitted_shared_cache', side_effect=lambda: 'candidate' if attempts and not attempts[-1] else None)):
+            result = F.cmd_warm_wait(argparse.Namespace(since=0, timeout=12))
+        self.assertEqual(attempts, [True, False])
+        self.assertEqual(result.get('dyld_cache'), 'admitted', result)
 
     def test_rollback_and_retry_keep_the_candidate_build(self) -> None:
         kits = self.t / 'frostline-kits'
@@ -218,3 +418,169 @@ class StopBackgroundJob(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class StopOldCacheSession(unittest.TestCase):
+    """REVIEW-1559: reconciliation also takes down the warm-up session the old kit left on bgcache"""
+    SID = 'bgcache-20261125T102600'
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.t = Path(self.tmp.name)
+        self.agent = self.t / 'agent'
+        (self.agent / 'devices' / 'bgcache').mkdir(parents=True)
+        self.kit = self.t / 'kits' / 'old'
+        (self.kit / 'stack/tools').mkdir(parents=True)
+        (self.kit / 'bin').mkdir()
+        self.calls = self.t / 'calls'
+        (self.kit / 'bin/frostline').write_text(f'#!/bin/sh\necho "$@" >> {self.calls}\n')
+        for d in (self.kit, self.kit / 'bin'):
+            d.chmod(0o755)   # a root kit is closed to group and others whatever the umask
+        (self.kit / 'bin/frostline').chmod(0o755)
+        (self.kit / 'stack/tools/frostline.py').write_text('import time\ntime.sleep(60)\n')
+
+    def supervisor(self, kit: Path | None = None, sid: str | None = None) -> subprocess.Popen:
+        kit = kit or self.kit
+        p = subprocess.Popen([sys.executable, str(kit / 'stack/tools/frostline.py'), '_supervise', sid or self.SID])
+        self.addCleanup(p.wait)   # cleanups run last in first out: kill, then wait
+        self.addCleanup(p.kill)
+        time.sleep(0.3)
+        return p
+
+    def session(self, pid: int, **extra: object) -> None:
+        (self.agent / 'devices/bgcache/session.json').write_text(json.dumps(dict({'id': self.SID, 'state': 'ready', 'supervisor_pid': pid}, **extra)))
+
+    def read(self, keep: str = '', roots: list[str] | None = None, owner: int | None = None) -> str:
+        roots = [str(self.kit.resolve())] if roots is None else roots
+        r = subprocess.run([sys.executable, '-I', '-c', snippet('STOP_BG_SESSION_PY'), str(self.agent), ME, keep,
+                            str(os.getuid() if owner is None else owner), *roots], capture_output=True, text=True, timeout=20)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_names_the_old_kits_command_and_the_session(self) -> None:
+        self.session(self.supervisor().pid)
+        kit = self.kit.resolve()
+        self.assertEqual(self.read(), f'STOP\t{kit / "bin/frostline"}\t{self.SID}\t{kit}')
+
+    def test_leaves_alone_what_is_not_a_live_old_kit_warm_up(self) -> None:
+        live = self.supervisor()
+        for case, setup in (
+            ('ended', lambda: self.session(live.pid, state='ended')),
+            ('another session id', lambda: self.session(self.supervisor(sid='bgcache-20261125T000000').pid)),
+            ('not a bgcache id', lambda: (self.session(live.pid), (self.agent / 'devices/bgcache/session.json').write_text(
+                json.dumps({'id': 'member-1', 'state': 'ready', 'supervisor_pid': live.pid})))),
+            ('pid of a plain process', lambda: self.session(os.getpid())),
+            ('dead supervisor', lambda: self.session(999999)),
+        ):
+            with self.subTest(case):
+                setup()
+                self.assertEqual(self.read(), '')
+        real = self.t / 'real.json'
+        real.write_text(json.dumps({'id': self.SID, 'state': 'ready', 'supervisor_pid': live.pid}))
+        link = self.agent / 'devices/bgcache/session.json'
+        link.unlink()
+        link.symlink_to(real)
+        self.assertEqual(self.read(), '')
+
+    def test_keeps_the_staged_kits_own_warm_up(self) -> None:
+        self.session(self.supervisor().pid)
+        self.assertIn('kept the warm-up', self.read(keep=str(self.kit)))
+        self.assertNotIn('STOP', self.read(keep=str(self.kit)))
+
+    def test_never_runs_a_path_the_service_user_chose(self) -> None:
+        # REVIEW-1559 B2: the supervisor argv and session.json are the service user's; only a listed, root-owned, closed kit runs
+        self.session(self.supervisor().pid)
+        other = self.t / 'listed'
+        other.mkdir()
+        for case, roots, owner in (
+            ('a kit that is not one of the root kits', [str(other)], None),
+            ('no root kits at all', [], None),
+            ('owned by someone else', None, os.getuid() + 1),
+        ):
+            with self.subTest(case):
+                out = self.read(roots=roots, owner=owner)
+                self.assertNotIn('STOP', out)
+                self.assertIn('not a root-owned kit', out)
+        wrapper = self.kit / 'bin/frostline'
+        wrapper.chmod(0o775)
+        with self.subTest('wrapper writable by group'):
+            self.assertNotIn('STOP', self.read())
+        wrapper.chmod(0o755)
+        (self.kit / 'bin').chmod(0o777)
+        with self.subTest('bin folder writable by others'):
+            self.assertNotIn('STOP', self.read())
+        (self.kit / 'bin').chmod(0o755)
+        real = self.t / 'elsewhere'
+        real.write_text('#!/bin/sh\n')
+        real.chmod(0o755)
+        wrapper.unlink()
+        wrapper.symlink_to(real)
+        with self.subTest('wrapper is a link'):
+            self.assertNotIn('STOP', self.read())
+
+    def run_glue(self, keep: str = '', roots: list[Path] | None = None) -> subprocess.CompletedProcess[str]:
+        shims = self.t / 'shims'   # `timeout` and `setsid` run sudo as a program, so a shell function would not do
+        shims.mkdir(exist_ok=True)
+        (shims / 'sudo').write_text('#!/bin/sh\nshift 4\nexec "$@"\n')   # sudo -n -u USER -H COMMAND...
+        (shims / 'sudo').chmod(0o755)
+        roots = [self.kit.resolve()] if roots is None else roots
+        script = (f'KIT_SWITCH_PY=\'import os; print(os.environ["TEST_ROOTS"], end="")\'\nSTOP_BG_SESSION_PY=$1\n{old_kit_fn()}\n'
+                  'stop_old_cache_session "$2" "$3" "$4"')
+        env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}", PREFIX='/unused', KITS='/unused', ROOT_UID=str(os.getuid()),
+                   STATE='/var/lib/frostline', TEST_ROOTS='\n'.join(map(str, roots)),
+                   FROSTLINE_HOME='/inherited/kit', SUDO_USER='admin', SUDO_UID='1000', FROSTLINE_CALLER='admin', FROSTLINE_DEVICE='dev1')
+        return subprocess.run(['bash', '-c', script, '_', snippet('STOP_BG_SESSION_PY'), str(self.agent), ME, keep],
+                              capture_output=True, text=True, timeout=30, env=env)
+
+    def fake_cli(self) -> Path:
+        envlog = self.t / 'env'
+        (self.kit / 'bin/frostline').unlink()
+        (self.kit / 'bin/frostline').write_text(
+            f'#!/bin/sh\necho "$@" >> {self.calls}\n'
+            f'echo "home=$FROSTLINE_HOME state=$FROSTLINE_STATE out=$FROSTLINE_OUTPUT sudo=${{SUDO_USER-unset}} uid=${{SUDO_UID-unset}} '
+            f'caller=${{FROSTLINE_CALLER-unset}} device=${{FROSTLINE_DEVICE-unset}}" >> {envlog}\n')
+        (self.kit / 'bin/frostline').chmod(0o755)
+        return envlog
+
+    def test_installer_runs_the_old_kits_own_down_for_that_session(self) -> None:
+        self.session(self.supervisor().pid)
+        envlog = self.fake_cli()
+        r = self.run_glue()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls.read_text().strip(),
+                         f'--device bgcache down --session {self.SID} --why kit update: the old kit warm-up')
+        self.assertIn('stopped the old kit warm-up', r.stdout)
+        # the old kit and the state are named, the installer's identity and kit are not passed on
+        self.assertEqual(envlog.read_text().strip(),
+                         f'home={self.kit.resolve()} state=/var/lib/frostline out=json sudo=unset uid=unset caller=unset device=unset')
+
+    def test_installer_does_not_run_a_kit_it_does_not_list(self) -> None:
+        self.session(self.supervisor().pid)
+        self.fake_cli()
+        other = self.t / 'listed'
+        other.mkdir()
+        r = self.run_glue(roots=[other])
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.calls.exists())
+        self.assertIn('not a root-owned kit', r.stdout)
+
+    def test_installer_only_warns_when_the_old_kit_cannot_take_it_down(self) -> None:
+        self.session(self.supervisor().pid)
+        (self.kit / 'bin/frostline').write_text('#!/bin/sh\nexit 3\n')
+        r = self.run_glue()
+        self.assertEqual(r.returncode, 0)
+        self.assertIn('warning: could not stop the old kit warm-up', r.stdout)
+
+    def test_installer_starts_it_without_the_admins_terminal(self) -> None:
+        fn = old_kit_fn()
+        self.assertIn('setsid -w sudo -n -u "$2" -H env -u SUDO_USER', fn)
+        self.assertIn('< /dev/null', fn)
+        self.assertNotIn('runuser', fn)
+
+    def test_installer_calls_it_outside_the_holder_check(self) -> None:
+        text = install_text()
+        self.assertIn('doit "Stop the old kit shared-cache warm-up" stop_old_cache_session', text)
+        before = text[:text.index('doit "Stop the old kit shared-cache warm-up"')]
+        self.assertGreater(text.index('doit "Stop the old kit shared-cache warm-up"'), before.rindex('"$STOP_BG_PY" "$BGH"'))
+        self.assertTrue(before.rstrip().endswith("fi") or "keep_cache_kit" in before.splitlines()[-1])
