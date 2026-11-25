@@ -116,7 +116,7 @@ def expand(o):
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import trust_roots
 import frostline_config as FC   # noqa: E402  canon4.11 H13: CPUs, memory and paths from one resolver
-from frostline_tree import launch_prefix
+from frostline_tree import launch_prefix, launch_stable_view_key
 cpu_set, app_cpus = FC.cpu_set, FC.app_cpus
 UNIT_MEMORY_MAX = FC.unit_memory_max()   # canon4.11 H13 (audit rank 10): the host's actual limit, at most 20 GiB
 
@@ -1851,15 +1851,18 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     argv = child_env_to_file(argv, ctl / 'tmp')   # lane net-replay r2: the caller's child env off run.py's command line
     tools = FL_HOME / 'stack/tools'
     prefix = launch_prefix(args.build_record, args.build_sha256, FL_STATE)
-    view_rules = None
+    stable_view_key = '-'
     if '--stable-simulator-root' in flags:
         source = FL_HOME / 'frostline/runtime/ui-runtime-inputs/resource_view.py'
         spec = importlib.util.spec_from_file_location('frostline_view_rules', source)
         view = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(view)
-        view_rules = view.LS_VIEW_RULES
-    base_receipt = flags[flags.index('--runtime-base-layer-receipt') + 1] if '--runtime-base-layer-receipt' in flags else None
+        base_receipt = flags[flags.index('--runtime-base-layer-receipt') + 1] if '--runtime-base-layer-receipt' in flags else None
+        stable_view_key = launch_stable_view_key(FL_STATE, Path(d['runtime']['path']), d['runtime']['receipt_sha256'],
+                                                 base_receipt, additions_sha, view.LS_VIEW_RULES)
     tree_helper = ['/usr/bin/python3', '-B', str(tools / 'frostline_tree.py')]
+    # systemd expands dollar expressions in ExecStart arguments unless escaped.
+    host_args = [str(path).replace('$', '$$') for path in (FL_STATE, prefix)] + [stable_view_key]
     overlay_source = getattr(args, 'dev_overlay_source', None)
     env = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'PYTHONDONTWRITEBYTECODE': '1', 'GIT_OPTIONAL_LOCKS': '0',
            'ARM_RUNTIME_OUTPUT_ROOT': str(FL_STATE), 'TMPDIR': str(ctl / 'tmp'), 'FROSTLINE_HOME': str(FL_HOME),
@@ -1871,7 +1874,6 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
            'FROSTLINE_VIEW_UMOUNT': json.dumps(tree_helper + ['view', 'umount'])}
     plan = {'kind': 'frostline-installed-launch', 'argv': argv, 'env': env, 'timeout': max(1500, args.app_seconds + 120),
             'output_root': str(FL_STATE), 'core': {'path': str(core_path), 'sha256': core_sha},
-            'host_views': {'prefix': str(prefix), 'base_receipt': base_receipt, 'rules': view_rules},
             'ksm': ksm_plan(set(getattr(args, 'variant', None).split('+')) if getattr(args, 'variant', None) else set())}   # lab 5 r33
     worker_args = []
     if overlay_source is not None:
@@ -1910,13 +1912,14 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
         cleanup = ['/usr/bin/python3', '-B', '-I', str(FL_HOME / 'stack/tools/frostline_overlay.py'),
                    'cleanup', str(ctl)]
         cgroup_post.append('--property=ExecStopPost=-:' + ' '.join(map(_systemd_exec_arg, cleanup)))
+    # nsguard supplies its own clean environment. Keep its namespace and domain markers.
     run_unit = lambda extra: subprocess.run(
         ['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
          '--property=RuntimeMaxSec=%d' % max(1620, args.app_seconds + 240), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,
          '--property=TasksMax=4096', '--property=WorkingDirectory=' + str(ctl),
          '--property=StandardOutput=append:' + str(ctl / 'worker.stdout'),
          '--property=StandardError=append:' + str(ctl / 'worker.stderr')] + cgroup_post + extra +
-        tree_helper + ['host'] + NSGUARD + ['/usr/bin/env', '-i', 'FROSTLINE_NSGUARD=1', *['%s=%s' % kv for kv in env.items()],
+        tree_helper + ['host', *host_args] + NSGUARD + ['/usr/bin/env', *['%s=%s' % kv for kv in env.items()],
                                            *tree_helper, 'tree', *worker, *worker_args],
         capture_output=True, text=True, timeout=30, env=uenv)
     q = run_unit(bg)

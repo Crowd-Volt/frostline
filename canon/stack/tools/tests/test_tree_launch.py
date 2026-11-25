@@ -2,6 +2,7 @@
 
 import contextlib
 import errno
+import fcntl
 import hashlib
 import json
 import os
@@ -22,12 +23,13 @@ from unittest import mock
 
 import frostline_exec
 import frostline_mount
-import frostline_nsguard
+import frostline_nsguard as guard
 import frostline_tree as tree
 
 VIEW_CACHE = tree.TOOLS.parents[2] / "runtime/ui-runtime-inputs/view_cache.py"
 HELPER = Path(tree.__file__).resolve()
 SCRIPT = Path(__file__).resolve()
+FIXTURE_STABLE_KEY = "b" * 64
 
 
 class TreeLaunch(unittest.TestCase):
@@ -36,7 +38,7 @@ class TreeLaunch(unittest.TestCase):
         for inside, nnp in ((False, 1), (True, 0), (True, 1)):
             with (
                 self.subTest(inside=inside, nnp=nnp),
-                mock.patch.object(frostline_nsguard, "inside", return_value=inside),
+                mock.patch.object(guard, "inside", return_value=inside),
                 mock.patch.object(
                     Path, "read_text", return_value=f"NoNewPrivs:\t{nnp}\n"
                 ),
@@ -207,7 +209,7 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
 
     def test_mount_requests_only_allow_this_prefix_and_generation_view(self) -> None:
         state = Path("/state")
-        views = tree.ViewMounts(state, state / "dn-12345678/p", None, None)
+        views = tree.ViewMounts(state, state / "dn-12345678/p", None)
         own = str(views.target)
         other = "/state/dn-87654321/p/runtime-resources"
         source = "/state/protected/views/" + "a" * 64 + "/runtime-resources"
@@ -235,71 +237,86 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
     def test_stable_mount_is_bound_to_this_launch_generation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
-            views = tree.ViewMounts(state, state / "dn-12345678/p", "base", "rules")
-            key = {
-                "namespace": tmp,
-                "runtime_tree": "manifest:runtime",
-                "additions_receipt": "additions",
-            }
-            generation = hashlib.sha256(
-                json.dumps(key, sort_keys=True).encode()
-            ).hexdigest()
-            source = state / "protected/views" / generation / "runtime-resources"
-            source.mkdir(parents=True)
-            (source.parent / "donor.json").write_text(json.dumps({"key": key}))
-            # The runner's lsd-content/1 document determines the directory name.
+            (state / "control-socket").mkdir()
             content = dict(
-                key,
                 schema="lsd-content/1",
+                runtime_tree="manifest:" + "a" * 64,
                 runtime_base_layer_receipt="base",
+                additions_receipt="additions",
+                namespace=tmp,
                 view_ls_bundles=True,
                 ls_view_rules="rules",
             )
-            stable_hash = hashlib.sha256(json.dumps(content, sort_keys=True).encode())
-            stable = state / f"sr-{stable_hash.hexdigest()[:8]}/p/runtime-resources"
+            expected = hashlib.sha256(json.dumps(content, sort_keys=True).encode())
+            receipt = json.dumps({"manifest_sha256": "a" * 64}).encode()
+            (state / "receipt.json").write_bytes(receipt)
+            pin = hashlib.sha256(receipt).hexdigest()
+            stable_key = tree.launch_stable_view_key(
+                state, state, pin, "base", "additions", "rules"
+            )
+            stable = state / f"sr-{expected.hexdigest()[:8]}/p/runtime-resources"
+            views = tree.ViewMounts(state, state / "dn-12345678/p", stable_key)
+            fake = dict(content, runtime_tree="manifest:" + "b" * 64)
+            fake_hash = hashlib.sha256(json.dumps(fake, sort_keys=True).encode())
+            other_stable = state / f"sr-{fake_hash.hexdigest()[:8]}/p/runtime-resources"
+            donor_key = {
+                k: fake[k] for k in ("namespace", "runtime_tree", "additions_receipt")
+            }
+            generation = hashlib.sha256(json.dumps(donor_key, sort_keys=True).encode())
+            source = (
+                state / "protected/views" / generation.hexdigest() / "runtime-resources"
+            )
+            source.mkdir(parents=True)
             bind = ["mount", "--bind", "-o", "ro"]
             with mock.patch.object(
                 views, "mount", return_value=SimpleNamespace(returncode=0, stderr=b"")
             ) as mount:
                 with self.assertRaises(ValueError):
                     views.request(bind + [str(source), str(stable)])
+                # Old generations without donor.json can still be mounted.
                 views.request(bind + [str(source), str(views.target)])
-                views.request(["umount", str(stable)])
+                (source.parent / "donor.json").write_text(
+                    json.dumps({"key": donor_key})
+                )
+                views.request(bind + [str(source), str(views.target)])
+                with self.assertRaisesRegex(ValueError, "outside this launch"):
+                    views.request(["umount", str(other_stable)])
+                with self.assertRaisesRegex(ValueError, "outside this launch"):
+                    views.request(bind + [str(source), str(other_stable)])
+                with self.assertRaisesRegex(ValueError, "cannot be unmounted"):
+                    views.request(["umount", str(stable)])
                 with self.assertRaises(ValueError):
                     views.request(
-                        bind + [str(source).replace(generation, "f" * 64), str(stable)]
+                        bind
+                        + [
+                            str(source).replace(generation.hexdigest(), "f" * 64),
+                            str(stable),
+                        ]
                     )
                 views.request(bind + [str(source), str(stable)])
                 self.assertEqual(mount.call_count, 3)
+            (state / "receipt.json").write_text(
+                json.dumps({"manifest_sha256": "b" * 64})
+            )
+            with self.assertRaisesRegex(ValueError, "receipt differs"):
+                tree.launch_stable_view_key(
+                    state, state, pin, "base", "additions", "rules"
+                )
 
-    def test_generation_receipt_must_match_directory_digest_and_namespace(self) -> None:
+    def test_host_mount_authority_comes_from_start_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
-            views = tree.ViewMounts(state, state / "dn-12345678/p", "base", "rules")
-            bind = ["mount", "--bind", "-o", "ro"]
-            with mock.patch.object(views, "mount") as mount:
-                for namespace, correct_digest in ((tmp, False), ("/other", True)):
-                    key = {"namespace": namespace, "runtime_tree": "manifest:runtime"}
-                    digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode())
-                    generation = digest.hexdigest() if correct_digest else "f" * 64
-                    source = (
-                        state / "protected/views" / generation / "runtime-resources"
-                    )
-                    source.mkdir(parents=True)
-                    (source.parent / "donor.json").write_text(json.dumps({"key": key}))
-                    with (
-                        self.subTest(
-                            namespace=namespace, correct_digest=correct_digest
-                        ),
-                        self.assertRaisesRegex(ValueError, "key differs"),
-                    ):
-                        views.request(bind + [str(source), str(views.target)])
-                mount.assert_not_called()
-                source = state / "protected/views" / ("f" * 64) / "runtime-resources"
-                depth = 100_000
-                (source.parent / "donor.json").write_text("[" * depth)
-                with self.assertRaisesRegex(ValueError, "deeply nested"):
-                    views.request(bind + [str(source), str(views.target)])
+            prefix = state / "dn-12345678/p"
+            with mock.patch.object(tree, "host", return_value=0) as host:
+                self.assertEqual(
+                    tree.main(["host", str(state), str(prefix), "a" * 64, "/bin/true"]),
+                    0,
+                )
+            passed_state, _, views, command = host.call_args.args
+            self.assertEqual(passed_state, state)
+            self.assertEqual(views.target, prefix / "runtime-resources")
+            self.assertEqual(views.stable, state / "sr-aaaaaaaa/p/runtime-resources")
+            self.assertEqual(command, ["/bin/true"])
 
     def test_refuses_to_enter_if_no_new_privileges_cannot_be_set(self) -> None:
         first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -334,7 +351,7 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
     def test_mount_channel_rejects_deep_json_and_can_serve_again(self) -> None:
         first, second = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
         state = Path("/state")
-        views = tree.ViewMounts(state, state / "dn-12345678/p", None, None)
+        views = tree.ViewMounts(state, state / "dn-12345678/p", None)
         with first, second, mock.patch.object(views, "mount") as mount:
             first.settimeout(2)
             for payload in (b"[" * 9 + b"]" * 9, b"[" * 100_000):
@@ -453,9 +470,7 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
         self.assertNotIn("frostline_tree.py", install)
         self.assertNotIn("frostline_mount.py", launch)
         with mock.patch.object(tree.subprocess, "run") as run:
-            views = tree.ViewMounts(
-                Path("/state"), Path("/state/dn-12345678/p"), None, None
-            )
+            views = tree.ViewMounts(Path("/state"), Path("/state/dn-12345678/p"), None)
             views.mount(["umount", str(views.target)])
         self.assertEqual(
             run.call_args.args[0],
@@ -478,6 +493,18 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
 
     def test_supervisor_reports_worker_signal_death(self) -> None:
         self.namespace_fixture("signal")
+
+    def test_host_views_and_headless_work_inside_device_domains(self) -> None:
+        try:
+            abi = guard.landlock_abi(guard.libc())
+        except guard.Refused as error:
+            self.skipTest(str(error))
+        for mode in ("fallback", "scope") if abi >= 6 else ("fallback",):
+            with self.subTest(mode=mode):
+                self.namespace_fixture(mode)
+
+    def test_sibling_cannot_unmount_or_overmount_shared_stable_view(self) -> None:
+        self.namespace_fixture("stable-swap")
 
     def namespace_fixture(self, mode: str) -> None:
         command = [
@@ -528,20 +555,68 @@ class KernelMounts(tree.ViewMounts):
 
     def mount(self, argv: list[str]) -> subprocess.CompletedProcess[bytes]:
         assert namespace() == int((self.state / "host-inode").read_text())
-        if argv[0] == "umount":
-            return subprocess.run(["umount", argv[-1]], check=True, capture_output=True)
-        source, target = argv[-2:]
-        source_fd = os.open(source, os.O_RDONLY | os.O_DIRECTORY)
+        open_walk = frostline_mount.open_walk
+        # The fixture's service user maps to root only within its private user ns.
+        with (
+            mock.patch.dict(os.environ, {"SUDO_UID": "1000"}),
+            mock.patch.object(frostline_mount, "host_namespace"),
+            mock.patch.object(frostline_mount, "state_root", return_value=self.state),
+            mock.patch.object(
+                frostline_mount,
+                "open_walk",
+                side_effect=lambda state, path, _uid: open_walk(state, path, 0),
+            ),
+        ):
+            return subprocess.CompletedProcess(
+                argv, frostline_mount.main(argv), stderr=b""
+            )
+
+
+def stable_swap_fixture(state: Path) -> None:
+    (state / "control-socket").mkdir()
+    first = KernelMounts(state, state / "dn-12345678/p", FIXTURE_STABLE_KEY)
+    sibling = KernelMounts(state, state / "dn-12345679/p", FIXTURE_STABLE_KEY)
+    stable = state / "sr-bbbbbbbb/p/runtime-resources"
+    stable.mkdir(parents=True)
+    sources = []
+    bind = ["mount", "--bind", "-o", "ro"]
+    for views, generation in ((first, "a" * 64), (sibling, "c" * 64)):
+        source = state / "protected/views" / generation / "runtime-resources"
+        source.mkdir(parents=True)
+        views.target.mkdir(parents=True)
+        assert views.request(bind + [str(source), str(views.target)]) == [0, ""]
+        sources.append(source)
+    check = unittest.TestCase()
+    is_mount_root = frostline_mount.fd_is_mount_root
+
+    def locked_mount_check(fd: int) -> bool:
+        lock = os.open(state / "control-socket", os.O_RDONLY | os.O_DIRECTORY)
         try:
-            target_fd = os.open(target, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                result = frostline_mount.bind_ro_fd(source_fd, target_fd)
-                assert result == 0, result
-            finally:
-                os.close(target_fd)
+            with check.assertRaises(BlockingIOError):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         finally:
-            os.close(source_fd)
-        return subprocess.CompletedProcess(argv, 0, stderr=b"")
+            os.close(lock)
+        return is_mount_root(fd)
+
+    # Keep the mounted view empty to ensure the mount-root check is essential.
+    with mock.patch.object(
+        frostline_mount, "fd_is_mount_root", side_effect=locked_mount_check
+    ):
+        assert first.request(bind + [str(sources[0]), str(stable)]) == [0, ""]
+    mounted = stable.stat()
+    with check.assertRaisesRegex(ValueError, "cannot be unmounted"):
+        sibling.request(["umount", str(stable)])
+    with (
+        contextlib.redirect_stderr(mock.Mock()) as stderr,
+        check.assertRaises(SystemExit) as refused,
+    ):
+        sibling.request(bind + [str(sources[1]), str(stable)])
+    check.assertEqual(refused.exception.code, 2)
+    stderr.write.assert_any_call(
+        "frostline_mount: refused: the shared stable view already has a mount"
+    )
+    assert os.path.samestat(mounted, stable.stat())
+    assert os.path.samefile(stable, sources[0])
 
 
 def run_fixture(state: Path, mode: str) -> None:
@@ -554,6 +629,9 @@ def run_fixture(state: Path, mode: str) -> None:
         check=True,
     )
     (state / "host-inode").write_text(str(namespace()))
+    if mode == "stable-swap":
+        stable_swap_fixture(state)
+        return
     tools = state / "kit"
     tools.mkdir()
     for module in (
@@ -580,6 +658,8 @@ def main(*, headless_tree):
     prefix = state / "dn-12345678/p"
     target = prefix / "runtime-resources"
     target.mkdir(parents=True)
+    stable = state / "sr-bbbbbbbb/p/runtime-resources"
+    stable.mkdir(parents=True)
     source = state / "protected/views" / ("a" * 64) / "runtime-resources"
     source.mkdir(parents=True)
     (source / "proof").write_text("same view")
@@ -625,6 +705,8 @@ def main(*, headless_tree):
             assert inode == tree_inode and spawner == tree_pid
             assert (target / "proof").read_text() == "same view"
             assert target.stat().st_ino == source.stat().st_ino
+            assert (stable / "proof").read_text() == "same view"
+            assert stable.stat().st_ino == source.stat().st_ino
         finally:
             (state / "stop").touch()
             stdout, stderr = host.communicate(timeout=8)
@@ -634,7 +716,7 @@ def main(*, headless_tree):
 
 def fixture_host(state: Path) -> int:
     (state / "host-pid").write_text(str(os.getpid()))
-    views = KernelMounts(state, state / "dn-12345678/p", None, None)
+    views = KernelMounts(state, state / "dn-12345678/p", FIXTURE_STABLE_KEY)
     env = dict(os.environ, FROSTLINE_NSGUARD="1")
     argv = [
         "unshare",
@@ -664,6 +746,11 @@ def fixture_child(state: Path) -> NoReturn:
         ],
         check=True,
     )
+    mode = os.environ["FIXTURE_MODE"]
+    if mode in ("fallback", "scope"):
+        lc = guard.libc()
+        abi = guard.landlock_abi(lc)
+        guard.isolate(lc, min(5, abi) if mode == "fallback" else abi)
     os.chdir(state)
     helper = state / "kit/frostline_tree.py"
     os.execv(
@@ -719,6 +806,10 @@ def fixture_worker(state: Path) -> int:
         "ro" in mount["options"].split(",")
         and (target / "proof").read_text() == "same view"
     )
+    stable = state / "sr-bbbbbbbb/p/runtime-resources"
+    stable_mount = view._mount(source, stable, 0)
+    assert "ro" in stable_mount["options"].split(",")
+    assert (stable / "proof").read_text() == "same view"
 
     def stop(_sig: int, _frame: FrameType | None) -> NoReturn:
         helper = subprocess.run(

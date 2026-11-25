@@ -145,6 +145,8 @@ def procmap_query_check(release=None, maps='/proc/self/maps', ioctl=fcntl.ioctl)
 
 
 def launch_namespace_check(cfg):
+    import importlib.util
+
     nsg = Path(cfg.stack) / 'tools/frostline_nsguard.py'
     if not cfg.installed or not nsg.is_file():
         return None
@@ -154,7 +156,25 @@ def launch_namespace_check(cfg):
         probe = subprocess.run(['/usr/bin/sudo', '-n', '-l', '/usr/bin/python3', '-B', str(nsg),
                                 'run', '--', '/usr/bin/env', 'true'], capture_output=True, text=True, timeout=10)
         if probe.returncode == 0:
-            return _check('launch namespace', 'ok', 'helper allowed through sudo')
+            try:
+                spec = importlib.util.spec_from_file_location('frostline_installed_nsguard', nsg)
+                if spec is None or spec.loader is None:
+                    raise ImportError('cannot load the installed namespace helper')
+                helper = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(helper)
+                try:
+                    abi = helper.landlock_abi(helper.libc())
+                except helper.Refused as error:
+                    return _check('launch namespace', 'fail', str(error), 'boot a Linux kernel with Landlock enabled')
+            except Exception:
+                return _check('launch namespace', 'fail', 'cannot load the installed namespace helper', 'reinstall the kit')
+            if abi < 6:
+                return _check('launch namespace', 'warn',
+                              f'Landlock ABI {abi} blocks access to private files and memory of processes outside the device tree. '
+                              'Signals to those processes are not blocked. Processes in the tree cannot create or change mounts.',
+                              'boot a Linux kernel with Landlock ABI 6 or later to block those signals')
+            return _check('launch namespace', 'ok', f'helper allowed through sudo. Landlock ABI {abi} scopes signals. '
+                          'Processes in the tree cannot create or change mounts.')
         saw = 'sudo does not allow stack/tools/frostline_nsguard.py for %s' % svc
     except (OSError, subprocess.TimeoutExpired):
         saw = 'could not check the namespace helper through sudo for %s' % svc

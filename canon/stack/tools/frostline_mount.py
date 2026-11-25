@@ -32,7 +32,9 @@ links, checked on the descriptor, and mounted or unmounted through /proc/self/fd
 folder for a link between the check and the mount can no longer move the mount onto a system folder. STOPGAP (removal plan): the launch
 unit's private mount namespace owns prefix mounts.
 """
+import contextlib
 import ctypes
+import fcntl
 import hashlib
 import json
 import os
@@ -574,9 +576,20 @@ def main(argv):
             refuse('view %s is not STATE/protected/views/<generation>/runtime-resources' % view)
         if not is_view_target(target, state):
             refuse('target %s is not STATE/dn-*/p/runtime-resources' % target)
-        vfd = open_walk(state, view, uid)
-        tfd = open_walk(state, target, uid)
-        try:
+        stable = bool(SR8.fullmatch(target.parent.parent.name))
+        with contextlib.ExitStack() as stack:
+            if stable:
+                # This directory is masked in each tree. Serialize the check and
+                # attach in the helper so its lock outlives a dying supervisor.
+                lock_fd = open_walk(state, state / 'control-socket', uid)
+                stack.callback(os.close, lock_fd)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            vfd = open_walk(state, view, uid)
+            stack.callback(os.close, vfd)
+            tfd = open_walk(state, target, uid)
+            stack.callback(os.close, tfd)
+            if stable and fd_is_mount_root(tfd):
+                refuse('the shared stable view already has a mount')
             if os.listdir(tfd):
                 refuse('target %s is not empty' % target)
             # mount(8)'s own `--bind -o ro` on a /proc/self/fd target left a WRITABLE bind (MEASURED lab 4 t81), and the t81 bind +
@@ -585,9 +598,6 @@ def main(argv):
             if rc is None:
                 refuse('this kernel has no mount_setattr (Linux 5.12 or newer is needed for a read-only view)')
             return rc
-        finally:
-            os.close(vfd)
-            os.close(tfd)
     elif argv[:1] == ['tmpfs'] and len(argv) == 3:
         prefix = canonical(argv[1])
         if not is_prefix(prefix, state):

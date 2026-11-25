@@ -499,11 +499,12 @@ class LaunchExecStopPost(unittest.TestCase):
     LAUNCH_PY = STACK / 'runner' / 'launch.py'
 
     def _launch_ns(self, fl_home, fl_state, fake_run):
+        import importlib.util
         import secrets
         import stat
         import time
 
-        from frostline_tree import launch_prefix
+        from frostline_tree import launch_prefix, launch_stable_view_key
 
         tree = ast.parse(self.LAUNCH_PY.read_text())
         want_fns = {'_systemd_exec_arg', 'cgroup_stop_post_property', 'installed_launch', 'resident_worker_path', 'child_env_to_file', 'ksm_plan'}
@@ -516,11 +517,12 @@ class LaunchExecStopPost(unittest.TestCase):
             'Path': Path, 'json': json, 'os': os, 'secrets': secrets, 'stat': stat, 'time': time,
             'subprocess': fake_sub, 'sha': lambda p: '0' * 64, 'UNIT_MEMORY_MAX': 1 << 30,
             'FL_HOME': fl_home, 'FL_STATE': fl_state, 'FL_CACHE': fl_state / 'cache', 'launch_prefix': launch_prefix,
+            'importlib': importlib, 'launch_stable_view_key': launch_stable_view_key,
         }
         exec(compile(ast.Module(body=keep, type_ignores=[]), str(self.LAUNCH_PY), 'exec'), ns)
         return ns
 
-    def _run_installed_launch(self, fl_home, fl_state):
+    def _run_installed_launch(self, fl_home, fl_state, *, stable: bool = False):
         fl_state.mkdir(parents=True, exist_ok=True)
         (fl_home / 'frostline').mkdir(parents=True, exist_ok=True)
         (fl_home / 'frostline' / 'PROVIDER-HEAD').write_text('deadbeef\n')
@@ -538,14 +540,40 @@ class LaunchExecStopPost(unittest.TestCase):
                                      build_sha256=hashlib.sha256(build_record.read_bytes()).hexdigest())
         derived = {k: {'path': '/d/' + k, 'receipt_sha256': '2' * 64}
                    for k in ('runtime', 'font', 'coreglyphs', 'extra-fonts', 'icu', 'textinputui')}
+        flags = ['--cpu-list', '0']
+        if stable:
+            runtime = fl_home / 'runtime'
+            runtime.mkdir()
+            receipt = runtime / 'receipt.json'
+            receipt.write_text(json.dumps({'manifest_sha256': 'a' * 64}))
+            derived['runtime'] = {'path': str(runtime), 'receipt_sha256': hashlib.sha256(receipt.read_bytes()).hexdigest()}
+            rules = fl_home / 'frostline/runtime/ui-runtime-inputs/resource_view.py'
+            rules.parent.mkdir(parents=True)
+            rules.write_text('LS_VIEW_RULES = "rules"\n')
+            flags += ['--view-ls-bundles', '--stable-simulator-root', '--runtime-base-layer-receipt', 'b' * 64]
         recipe = {'_machine': {'derived': derived}, 'dns_sd_serve': {'path': '/serve.py', 'sha256': '0' * 64},
                   'kit': {'recipe_content_sha256': '6' * 64}}   # #1067's FROSTLINE_OVERLAY_VERSION reads the kit record
         with mock.patch('builtins.print'):
-            ns['installed_launch'](args, recipe, ['--cpu-list', '0'], '/runner.py', '3' * 64,
+            ns['installed_launch'](args, recipe, flags, '/runner.py', '3' * 64,
                                    '/core.json', '4' * 64, False, '/add', '5' * 64)
         sd_cmds = [c for c in captured if c and c[0] == 'systemd-run']
         self.assertEqual(len(sd_cmds), 1, captured)
         return sd_cmds[0], ns
+
+    def test_installed_launch_pins_view_targets_in_supervisor_argv(self) -> None:
+        import hashlib
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / 'state'
+            cmd, _ = self._run_installed_launch(root / 'kit', state, stable=True)
+            identity = {'schema': 'lsd-content/1', 'runtime_tree': 'manifest:' + 'a' * 64,
+                        'runtime_base_layer_receipt': 'b' * 64, 'additions_receipt': '5' * 64,
+                        'namespace': str(state), 'view_ls_bundles': True, 'ls_view_rules': 'rules'}
+            stable_key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+            host = cmd.index('host')
+            self.assertEqual(cmd[host + 1:host + 5],
+                             [str(state), str(state / 'dn-12345678/p'), stable_key, '/usr/bin/sudo'])
 
     def test_installed_launch_systemd_run_argv_carries_literal_exec_stop_post(self):
         with tempfile.TemporaryDirectory() as tmp:

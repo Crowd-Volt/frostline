@@ -27,10 +27,13 @@ What it does, in order (any failure = exit 2, one line on stderr, nothing run):
     never from the command line. Caller-owned targets are opened one component at a time with O_NOFOLLOW, checked on the
     descriptor (a directory owned by the caller) and mounted through /proc/self/fd/N. Socket files get the inaccessible
     socket bound over them.
- 5. Drop: ambient capabilities cleared (`run`: the bounding set too), setgroups([]), setresgid, setresuid to the caller;
+ 5. Enter a Landlock domain. ABI 6 and newer scope signals. Older ABIs also need a file-read rule to establish the process
+    boundary. From ABI 2, allow cross-directory rename and link beneath / so guest confinement can stack and apply its
+    own restrictions. Linux disallows creating or changing mounts inside either device domain.
+ 6. Drop: ambient capabilities cleared (`run`: the bounding set too), setgroups([]), setresgid, setresuid to the caller;
     then checks that every uid/gid is the caller's, no supplementary groups, the capability sets are 0 (`tree`: all but the
     bounding set, which a setuid sudo in the tree needs) and setuid(0) fails.
- 6. `run`: prctl(PR_SET_NO_NEW_PRIVS); then chdir back to the caller's directory (or / if it is gone), exec PROGRAM.
+ 7. `run`: prctl(PR_SET_NO_NEW_PRIVS); then chdir back to the caller's directory (or / if it is gone), exec PROGRAM.
 The caller is not root in the new namespace, so it cannot unmount what was hidden; an outside process's /proc/PID/root and
 /proc/PID/ns are refused to guarded code by Landlock's ptrace rule (MEASURED lab 3 v142).
 
@@ -65,6 +68,9 @@ SUDO_HELPERS = ('stack/tools/killrun.py', 'stack/tools/frostline_mount.py', 'sta
 STATE_FILE = '/etc/frostline/state'
 ENV_MAX = 1 << 20
 MARK = 'FROSTLINE_NSGUARD'
+LANDLOCK_CREATE, LANDLOCK_ADD, LANDLOCK_RESTRICT = 444, 445, 446
+LANDLOCK_ABI_QUERY, LANDLOCK_PATH_BENEATH = 1, 1
+LANDLOCK_READ_FILE, LANDLOCK_REFER, LANDLOCK_SIGNAL_SCOPE = 1 << 2, 1 << 13, 1 << 1
 CLONE_NEWNS, MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_BIND, MS_REC, MS_PRIVATE, MS_SLAVE = (
     0x20000, 1, 2, 4, 8, 4096, 16384, 1 << 18, 1 << 19)
 PR_CAPBSET_DROP, PR_SET_NO_NEW_PRIVS, PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL = 24, 38, 47, 4
@@ -244,6 +250,7 @@ def open_target(base, parts, owner, want_dir, *, mandatory: bool = False):
 
 def libc():
     lc = ctypes.CDLL(None, use_errno=True)
+    lc.syscall.restype = ctypes.c_long
     lc.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p]
     return lc
 
@@ -252,6 +259,52 @@ def check_errno(rc, what):
     if rc != 0:
         e = ctypes.get_errno()
         raise Refused('%s: %s' % (what, os.strerror(e)))
+
+
+class ScopeRuleset(ctypes.Structure):
+    _fields_ = [
+        ('handled_access_fs', ctypes.c_uint64),
+        ('handled_access_net', ctypes.c_uint64),
+        ('scoped', ctypes.c_uint64),
+    ]
+
+
+class PathBeneath(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [('allowed_access', ctypes.c_uint64), ('parent_fd', ctypes.c_int32)]
+
+
+def landlock_abi(lc: ctypes.CDLL) -> int:
+    abi = lc.syscall(LANDLOCK_CREATE, None, ctypes.c_size_t(0), ctypes.c_uint(LANDLOCK_ABI_QUERY))
+    if abi <= 0:
+        raise Refused(f'Landlock is unavailable: {os.strerror(ctypes.get_errno())}')
+    return abi
+
+
+def isolate(lc: ctypes.CDLL, abi: int) -> None:
+    """Apply the device domain while the namespace helper still has CAP_SYS_ADMIN."""
+    # REFER is initially denied on each filesystem layer, including a scope
+    # layer when the guest later stacks its own filesystem rules on top.
+    rights = LANDLOCK_REFER if abi >= 2 else 0
+    if abi >= 6:
+        attr = ScopeRuleset(rights, 0, LANDLOCK_SIGNAL_SCOPE)
+    else:
+        rights |= LANDLOCK_READ_FILE
+        attr = ctypes.c_uint64(rights)
+    ruleset = lc.syscall(LANDLOCK_CREATE, ctypes.byref(attr), ctypes.c_size_t(ctypes.sizeof(attr)), ctypes.c_uint(0))
+    if ruleset < 0:
+        check_errno(ruleset, 'create Landlock device ruleset')
+    try:
+        root = os.open('/', os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+        try:
+            rule = PathBeneath(rights, root)
+            check_errno(lc.syscall(LANDLOCK_ADD, ctypes.c_int(ruleset), ctypes.c_int(LANDLOCK_PATH_BENEATH),
+                                   ctypes.byref(rule), ctypes.c_uint(0)), 'allow device filesystem rights below /')
+        finally:
+            os.close(root)
+        check_errno(lc.syscall(LANDLOCK_RESTRICT, ctypes.c_int(ruleset), ctypes.c_uint(0)), 'enter Landlock device domain')
+    finally:
+        os.close(ruleset)
 
 
 def precreate(state, uid, gid, names=MANDATORY_STATE_HIDES):
@@ -369,10 +422,12 @@ def main(argv):
         except OSError:
             cwd = '/'
         lc = libc()
+        abi = landlock_abi(lc)
         state = state_root()
         if state:
             precreate(state, uid, gid)
         hidden = hide(lc, uid, home, state)
+        isolate(lc, abi)
         drop(lc, uid, gid, nnp=(mode == 'run'))
         try:
             os.chdir(cwd)

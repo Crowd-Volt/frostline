@@ -17,7 +17,7 @@ import socket
 import stat
 import subprocess
 import sys
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Generator, Sequence
 from functools import partial
 from pathlib import Path
 from types import FrameType
@@ -151,30 +151,45 @@ def launch_prefix(build_record: str | Path, digest: str, state: Path) -> Path:
     return prefix
 
 
-def stable_view_key(
-    key: Mapping[str, object], base_receipt: str | None, rules: str
+def launch_stable_view_key(
+    state: Path,
+    runtime_dir: Path,
+    runtime_receipt: str,
+    base_receipt: str | None,
+    additions_receipt: str,
+    rules: str,
 ) -> str:
+    raw = (runtime_dir / "receipt.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != runtime_receipt:
+        raise ValueError("runtime composition receipt differs from its pin")
+    manifest = json.loads(raw)["manifest_sha256"]
+    if not isinstance(manifest, str) or not re.fullmatch(r"[0-9a-f]{64}", manifest):
+        raise ValueError("runtime composition receipt has an invalid manifest hash")
+
+    # Matches the installed runner's lsd-content/1 document.
     doc = {
         "schema": "lsd-content/1",
-        "runtime_tree": key.get("runtime_tree"),
+        "runtime_tree": "manifest:" + manifest,
         "runtime_base_layer_receipt": base_receipt,
-        "additions_receipt": key.get("additions_receipt"),
-        "namespace": key.get("namespace"),
-        "view_ls_bundles": rules is not None,
+        "additions_receipt": additions_receipt,
+        "namespace": str(state),
+        "view_ls_bundles": True,
         "ls_view_rules": rules,
     }
     return hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest()
 
 
 class ViewMounts:
-    def __init__(
-        self, state: Path, prefix: Path, base_receipt: str | None, rules: str | None
-    ) -> None:
+    def __init__(self, state: Path, prefix: Path, stable_key: str | None) -> None:
         self.state = state
         self.target = prefix / "runtime-resources"
-        self.base_receipt = base_receipt
-        self.rules = rules
-        self.stable: Path | None = None
+        if stable_key is not None and not re.fullmatch(r"[0-9a-f]{64}", stable_key):
+            raise ValueError("invalid stable view key")
+        self.stable = (
+            state / f"sr-{stable_key[:8]}/p/runtime-resources"
+            if stable_key is not None
+            else None
+        )
         self.source: Path | None = None
 
     def request(self, argv: object) -> list[int | str]:
@@ -186,9 +201,10 @@ class ViewMounts:
         if not mount and not (len(argv) == 2 and argv[0] == "umount"):
             raise ValueError("invalid view mount verb")
         target = Path(argv[-1])
-        if target not in (self.target, self.stable):
+        if target != self.target and (target != self.stable or self.source is None):
             raise ValueError("view target is outside this launch")
-        stable = None
+        if target == self.stable and not mount:
+            raise ValueError("the shared stable view cannot be unmounted by a launch")
         if mount:
             source = Path(argv[-2])
             if (
@@ -199,39 +215,9 @@ class ViewMounts:
                 raise ValueError("view source must name a stored generation")
             if target == self.stable and source != self.source:
                 raise ValueError("stable view source differs from this launch")
-            if target == self.target and self.rules is not None:
-                with directory_fd(source.parent) as generation:
-                    fd = os.open(
-                        "donor.json",
-                        os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
-                        dir_fd=generation,
-                    )
-                    with os.fdopen(fd) as record:
-                        if not stat.S_ISREG(os.fstat(fd).st_mode):
-                            raise ValueError(
-                                "view generation receipt is not a regular file"
-                            )
-                        receipt = decode_json(record.read(LIMIT))
-                        if not isinstance(receipt, dict):
-                            raise ValueError("invalid view generation receipt")
-                        key = receipt.get("key")
-                if not isinstance(key, dict):
-                    raise ValueError("invalid view generation key")
-                digest = hashlib.sha256(
-                    json.dumps(key, sort_keys=True).encode()
-                ).hexdigest()
-                if digest != source.parent.name or key.get("namespace") != str(
-                    self.state
-                ):
-                    raise ValueError("view generation key differs from its directory")
-                stable = (
-                    self.state
-                    / ("sr-" + stable_view_key(key, self.base_receipt, self.rules)[:8])
-                    / "p/runtime-resources"
-                )
         result = self.mount(argv)
         if mount and target == self.target and result.returncode == 0:
-            self.source, self.stable = source, stable
+            self.source = source
         return [result.returncode, result.stderr[-2000:].decode(errors="replace")]
 
     def mount(self, argv: list[str]) -> subprocess.CompletedProcess[bytes]:
@@ -504,13 +490,12 @@ def main(args: list[str]) -> int:
     mode, *rest = args
     try:
         if mode == "host":
-            plan = json.loads(Path("launch.json").read_text())
-            state = Path(plan["output_root"])
-            view = plan["host_views"]
+            state_arg, prefix, stable_key, *command = rest
+            state = Path(state_arg)
             views = ViewMounts(
-                state, Path(view["prefix"]), view["base_receipt"], view["rules"]
+                state, Path(prefix), None if stable_key == "-" else stable_key
             )
-            return host(state, Path.cwd(), views, rest)
+            return host(state, Path.cwd(), views, command)
         if mode == "view":
             with socket.socket(fileno=os.dup(0)) as channel:
                 packet(channel, rest)
