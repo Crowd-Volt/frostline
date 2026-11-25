@@ -63,13 +63,17 @@ class FrontDeviceFacing(unittest.TestCase):
                                    '127.0.0.1:%d' % upstream_port, os.path.join(self.tmp.name, 'front.log'), '60'],
                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (self.p.kill(), self.p.wait()))
-        end = time.time() + 10
+        # The management port listens before the front binds the device-facing address and writes metro-front.device (run.sh waits
+        # for that file too), so a connect is not "started": the file is. (FileNotFoundError on a busy box.)
+        end = time.time() + 60
         while time.time() < end:
             try:
                 socket.create_connection(('127.0.0.1', mgmt), timeout=1).close()
-                break
+                if os.path.exists(self.device_file):
+                    break
             except OSError:
-                time.sleep(0.05)
+                pass
+            time.sleep(0.05)
         else:
             self.fail('the front did not start')
         return mgmt
