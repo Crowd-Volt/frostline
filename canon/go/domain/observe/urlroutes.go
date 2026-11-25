@@ -21,6 +21,12 @@ const maxFixtureRoute = 120
 const (
 	maxPlistDepth   = 32
 	maxPlistObjects = 100_000
+	// plistDecodeShare bounds the string bytes a binary look decodes at 4 times the document's size (REVIEW-1614): the
+	// offset table can name one string body under many indices, which memoising by index cannot fold.
+	plistDecodeShare = 4
+	// maxSchemeWork bounds the scheme bytes a look checks: a binary list can name one long string many times, and each
+	// name is checked and lowered (REVIEW-1614). A look past it gives no schemes.
+	maxSchemeWork = 16 * MaxPlistBytes
 )
 
 var errPlist = errors.New("invalid property list")
@@ -35,6 +41,10 @@ func size(n int) uint64 { return uint64(n) } //nolint:gosec // lengths are not n
 // (CFBundleURLTypes, then CFBundleURLSchemes), lower case, unique and sorted. A
 // property list that cannot be read, or that has no such entries, gives none.
 // Both the binary and the XML format are read.
+//
+// Ruling 38: this parse of guest-authored bytes stays in the core as a bounded exception to ruling 36 rule 1. Its input
+// is at most MaxPlistBytes, read through adapters/guest; a binary list's objects are decoded once each, its strings
+// within plistDecodeShare times the input, and the names checked within maxSchemeWork.
 func URLSchemes(plist []byte) []string {
 	if len(plist) == 0 || len(plist) > MaxPlistBytes {
 		return []string{}
@@ -54,7 +64,8 @@ func URLSchemes(plist []byte) []string {
 	if !ok {
 		return []string{}
 	}
-	set := map[string]struct{}{}
+	set, work := map[string]struct{}{}, 0
+scan:
 	for _, entry := range types {
 		fields, isDict := entry.(map[string]any)
 		if !isDict {
@@ -65,7 +76,14 @@ func URLSchemes(plist []byte) []string {
 			continue
 		}
 		for _, name := range names {
-			if text, isString := name.(string); isString && validScheme(text) {
+			text, isString := name.(string)
+			if !isString {
+				continue
+			}
+			if work += len(text); work > maxSchemeWork {
+				break scan // the schemes collected so far stand, as the Python reader answers for a list it can read
+			}
+			if validScheme(text) {
 				set[strings.ToLower(text)] = struct{}{}
 			}
 		}
@@ -122,10 +140,13 @@ func FixtureRoutes(routes, schemes []string) []string {
 }
 
 type plistReader struct {
+	done    map[uint64]any // decoded objects by index, as plistlib's _objects: a shared string is decoded once
 	data    []byte
 	offsets []uint64
 	refSize int
 	visits  int
+	decoded uint64 // string bytes decoded so far
+	budget  uint64 // the most string bytes the look may decode
 }
 
 func parseBinaryPlist(data []byte) (any, error) {
@@ -141,7 +162,8 @@ func parseBinaryPlist(data []byte) (any, error) {
 		tableAt < 8 || tableAt > size(len(data)-32) || count*uint64(offsetSize) > size(len(data)-32)-tableAt {
 		return nil, errPlist
 	}
-	reader := &plistReader{data: data[:len(data)-32], refSize: refSize, offsets: make([]uint64, count)}
+	reader := &plistReader{data: data[:len(data)-32], refSize: refSize, offsets: make([]uint64, count), done: map[uint64]any{},
+		budget: plistDecodeShare * size(len(data))}
 	for i := range reader.offsets {
 		start := tableAt + size(i)*uint64(offsetSize)
 		reader.offsets[i] = readUint(data[start : start+uint64(offsetSize)])
@@ -179,11 +201,32 @@ func (r *plistReader) length(at *uint64, info byte) (uint64, error) {
 	return n, nil
 }
 
+// charge spends n bytes of the decode budget, or says the look has decoded all it may.
+func (r *plistReader) charge(n uint64) bool {
+	if n > r.budget-r.decoded {
+		return false
+	}
+	r.decoded += n
+	return true
+}
+
+// object is the object at index, decoded once: a later reference gets the same value (REVIEW-1614).
 func (r *plistReader) object(index uint64, depth int) (any, error) {
 	r.visits++
 	if depth > maxPlistDepth || r.visits > maxPlistObjects || index >= size(len(r.offsets)) {
 		return nil, errPlist
 	}
+	if v, ok := r.done[index]; ok {
+		return v, nil
+	}
+	v, err := r.decode(index, depth)
+	if err == nil {
+		r.done[index] = v
+	}
+	return v, err
+}
+
+func (r *plistReader) decode(index uint64, depth int) (any, error) {
 	at := r.offsets[index]
 	if at < 8 || at >= size(len(r.data)) {
 		return nil, errPlist
@@ -209,16 +252,15 @@ func (r *plistReader) object(index uint64, depth int) (any, error) {
 		body := r.data[at : at+n*width]
 		switch kind {
 		case 0x5:
-			if !utf8.Valid(body) {
+			if !utf8.Valid(body) || !r.charge(n) {
 				return nil, errPlist
 			}
 			return string(body), nil
 		case 0x6:
-			units := make([]uint16, n)
-			for i := range units {
-				units[i] = binary.BigEndian.Uint16(body[2*i:])
+			if !r.charge(3 * n) { // the text: at most 3 bytes a unit
+				return nil, errPlist
 			}
-			return string(utf16.Decode(units)), nil
+			return utf16Text(body), nil
 		}
 		return plistIgnored{}, nil
 	case 0xA, 0xC, 0xD:
@@ -263,6 +305,28 @@ func (r *plistReader) object(index uint64, depth int) (any, error) {
 		return out, nil
 	}
 	return nil, errPlist
+}
+
+// utf16Text decodes big-endian UTF-16 as utf16.Decode does (a lone surrogate is U+FFFD) into one buffer of 3 bytes a
+// unit, the size charged for it, without utf16.Decode's rune slice.
+func utf16Text(body []byte) string {
+	var text strings.Builder
+	text.Grow(3 * (len(body) / 2))
+	for i := 0; i+1 < len(body); i += 2 {
+		c := rune(binary.BigEndian.Uint16(body[i:]))
+		if utf16.IsSurrogate(c) {
+			pair := utf8.RuneError
+			if i+3 < len(body) {
+				pair = utf16.DecodeRune(c, rune(binary.BigEndian.Uint16(body[i+2:])))
+			}
+			if pair != utf8.RuneError {
+				i += 2
+			}
+			c = pair
+		}
+		text.WriteRune(c)
+	}
+	return text.String()
 }
 
 func parseXMLPlist(data []byte) (any, error) {

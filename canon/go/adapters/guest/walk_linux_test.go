@@ -567,3 +567,27 @@ func TestFollowDistrustsAForeignMark(t *testing.T) {
 		t.Fatalf("%v %d", f2.Restarted, len(got))
 	}
 }
+
+// REVIEW-1614: Exclusive allows a group-writable folder only when the group is the reader's own; a folder others or a
+// foreign group could write is not exclusive.
+func TestExclusiveAllowsOnlyTheReadersGroup(t *testing.T) {
+	own := uint32(os.Getegid()) //nolint:gosec // a gid
+	foreign := own + 1
+	for _, c := range []struct {
+		mode, gid uint32
+		want      bool
+	}{
+		{0o755, foreign, true},
+		{0o700, foreign, true},
+		{0o775, own, true},
+		{0o775, foreign, false},
+		{0o770, foreign, false},
+		{0o757, own, false},
+		{0o777, own, false},
+		{0o722, own, false},
+	} {
+		if got := (&Directory{mode: c.mode, gid: c.gid}).Exclusive(); got != c.want {
+			t.Errorf("mode %o gid own=%v: %v, want %v", c.mode, c.gid == own, got, c.want)
+		}
+	}
+}

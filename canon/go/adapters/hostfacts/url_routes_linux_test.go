@@ -1,11 +1,14 @@
 package hostfacts
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+
+	"frostline/domain/model"
 )
 
 const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
@@ -15,6 +18,7 @@ const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
 
 type appFixture struct {
 	state   string
+	dir     string // the bundle folder the session record names
 	session ControlSession
 }
 
@@ -37,13 +41,13 @@ func newAppFixture(t *testing.T) *appFixture {
 	if err := os.WriteFile(filepath.Join(bundle, "Info.plist"), []byte(infoPlist), 0o644); err != nil { //nolint:gosec // readable by all
 		t.Fatal(err)
 	}
-	return &appFixture{state: state, session: ControlSession{AppDir: dir, AppName: "hello.app",
+	return &appFixture{state: state, dir: dir, session: ControlSession{AppDir: model.NewGuestPath(dir), AppName: "hello.app",
 		FixtureRoutes: `["myapp://open","other://x","nope://y","myapp: bad"]`,
 		Endpoint:      ControlEndpoint{Root: state, UID: uint32(os.Getuid())}}} //nolint:gosec // uid
 }
 
 func (f *appFixture) routes() (schemes, fixture []string) {
-	return (&ObservationSession{session: f.session}).URLRoutes()
+	return (&ObservationSession{session: f.session}).URLRoutes(context.Background())
 }
 
 func TestURLRoutesReadTheInstalledBundleAndFilterFixtureRoutes(t *testing.T) {
@@ -60,7 +64,7 @@ func TestURLRoutesReadTheInstalledBundleAndFilterFixtureRoutes(t *testing.T) {
 
 func TestURLRoutesAreEmptyForEveryUnsafeLocation(t *testing.T) {
 	f := newAppFixture(t)
-	bundle := filepath.Join(f.session.AppDir, "expanded", "hello.app")
+	bundle := filepath.Join(f.dir, "expanded", "hello.app")
 	good := filepath.Join(bundle, "Info.plist")
 	other := t.TempDir()                           // a real bundle elsewhere, reachable only through a link or a wrong path
 	if err := os.Chmod(other, 0o755); err != nil { //nolint:gosec // readable by all
@@ -75,17 +79,21 @@ func TestURLRoutesAreEmptyForEveryUnsafeLocation(t *testing.T) {
 	empty := func(label string, mutate func(s *ControlSession)) {
 		session := f.session
 		mutate(&session)
-		if schemes, fixture := (&ObservationSession{session: session}).URLRoutes(); len(schemes) != 0 || len(fixture) != 0 || schemes == nil {
+		if schemes, fixture := (&ObservationSession{session: session}).URLRoutes(t.Context()); len(schemes) != 0 || len(fixture) != 0 || schemes == nil {
 			t.Errorf("%s: schemes %v fixture %v", label, schemes, fixture)
 		}
 	}
-	empty("app directory outside frostline-apps", func(s *ControlSession) { s.AppDir = other })
-	empty("relative app directory", func(s *ControlSession) { s.AppDir = "frostline-apps/dev.x-1234" })
-	empty("unclean app directory", func(s *ControlSession) { s.AppDir += "/../dev.x-1234" })
-	empty("nested app directory", func(s *ControlSession) { s.AppDir = filepath.Join(s.AppDir, "expanded") })
+	empty("app directory outside frostline-apps", func(s *ControlSession) { s.AppDir = model.NewGuestPath(other) })
+	empty("relative app directory", func(s *ControlSession) { s.AppDir = model.NewGuestPath("frostline-apps/dev.x-1234") })
+	empty("unclean app directory", func(s *ControlSession) { s.AppDir = model.NewGuestPath(f.dir + "/../dev.x-1234") })
+	empty("nested app directory", func(s *ControlSession) { s.AppDir = model.NewGuestPath(filepath.Join(f.dir, "expanded")) })
+	// a folder of the same name outside the store: the record must name the store's own child, not just its name
+	empty("app directory beside the store", func(s *ControlSession) {
+		s.AppDir = model.NewGuestPath(filepath.Join(f.state, "elsewhere", filepath.Base(f.dir)))
+	})
 	// Plant a real Info.plist where each bad app name would land, so only the name check can refuse it.
-	for _, place := range []string{filepath.Join(f.session.AppDir, "hello.app"), f.session.AppDir,
-		filepath.Join(f.session.AppDir, "expanded"), filepath.Join(f.session.AppDir, "expanded", "a", "b")} {
+	for _, place := range []string{filepath.Join(f.dir, "hello.app"), f.dir,
+		filepath.Join(f.dir, "expanded"), filepath.Join(f.dir, "expanded", "a", "b")} {
 		if err := os.MkdirAll(place, 0o755); err != nil { //nolint:gosec // readable by all
 			t.Fatal(err)
 		}
@@ -101,7 +109,7 @@ func TestURLRoutesAreEmptyForEveryUnsafeLocation(t *testing.T) {
 	if err := os.Symlink(other, link); err != nil {
 		t.Fatal(err)
 	}
-	empty("symlinked app directory", func(s *ControlSession) { s.AppDir = link })
+	empty("symlinked app directory", func(s *ControlSession) { s.AppDir = model.NewGuestPath(link) })
 	// A symlinked Info.plist that leads to a valid file.
 	if err := os.Remove(good); err != nil {
 		t.Fatal(err)
@@ -128,15 +136,54 @@ func TestURLRoutesAreEmptyForEveryUnsafeLocation(t *testing.T) {
 	if schemes, _ := f.routes(); len(schemes) != 2 {
 		t.Fatalf("the restored bundle should read again: %v", schemes)
 	}
-	if err := os.Chmod(filepath.Join(f.session.AppDir, "expanded"), 0o777); err != nil { //nolint:gosec // writable by anyone on purpose
+	if err := os.Chmod(filepath.Join(f.dir, "expanded"), 0o777); err != nil { //nolint:gosec // writable by anyone on purpose
 		t.Fatal(err)
 	}
 	empty("world-writable directory", func(*ControlSession) {})
-	if err := os.Chmod(filepath.Join(f.session.AppDir, "expanded"), 0o755); err != nil { //nolint:gosec // restores the layout
+	if err := os.Chmod(filepath.Join(f.dir, "expanded"), 0o755); err != nil { //nolint:gosec // restores the layout
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(good, []byte(infoPlist+strings.Repeat(" ", 1<<20)), 0o644); err != nil { //nolint:gosec // readable by all
 		t.Fatal(err)
 	}
 	empty("oversize Info.plist", func(*ControlSession) {})
+}
+
+// The store and the bundle folder must be writable by the host alone, as each folder below them must.
+func TestURLRoutesRefuseAStoreOthersCouldWrite(t *testing.T) {
+	for _, which := range []string{"store", "bundle"} {
+		f := newAppFixture(t)
+		dir := f.dir
+		if which == "store" {
+			dir = filepath.Dir(f.dir)
+		}
+		if err := os.Chmod(dir, 0o777); err != nil { //nolint:gosec // writable by anyone on purpose
+			t.Fatal(err)
+		}
+		if schemes, _ := f.routes(); len(schemes) != 0 {
+			t.Errorf("%s writable by others: %v", which, schemes)
+		}
+	}
+}
+
+// REVIEW-1614: the plist itself must be writable by the host alone, as the old reader's leaf check required.
+func TestURLRoutesRefuseAPlistOthersCouldWrite(t *testing.T) {
+	f := newAppFixture(t)
+	plist := filepath.Join(f.dir, "expanded", "hello.app", "Info.plist")
+	for _, mode := range []os.FileMode{0o664, 0o646, 0o666, 0o620} {
+		if err := os.Chmod(plist, mode); err != nil {
+			t.Fatal(err)
+		}
+		if schemes, _ := f.routes(); len(schemes) != 0 {
+			t.Errorf("Info.plist %o: %v", mode, schemes)
+		}
+	}
+	for _, mode := range []os.FileMode{0o644, 0o600, 0o400} {
+		if err := os.Chmod(plist, mode); err != nil {
+			t.Fatal(err)
+		}
+		if schemes, _ := f.routes(); len(schemes) != 2 {
+			t.Errorf("Info.plist %o: %v", mode, schemes)
+		}
+	}
 }

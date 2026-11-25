@@ -8,8 +8,8 @@ import (
 	"unique"
 )
 
-// GuestPath is a path a host-owned record names to a guest-writable folder: a device prefix, its frames folder, an
-// app record. The record is the host's, but what the path names is guest data, so the path is opaque here: only
+// GuestPath is a path a host-owned record names to a folder whose bytes a guest or a member authored: a device prefix,
+// its frames folder, an app record, an installed app bundle (member-uploaded, though the host put it in its store). The record is the host's, but what the path names is guest data, so the path is opaque here: only
 // adapters/guest opens it (archtest guest_paths_test.go), and a guest folder is read through that one door with a
 // per-call budget (ruling 36). The zero value names nothing.
 // It holds a unique.Handle: equal paths stay equal values (a session record read twice compares equal), and fmt

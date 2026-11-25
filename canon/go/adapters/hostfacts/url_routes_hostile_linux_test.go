@@ -21,7 +21,7 @@ import (
 // and never hand back a half-read file.
 
 func (f *appFixture) infoPath() string {
-	return filepath.Join(f.session.AppDir, "expanded", "hello.app", "Info.plist")
+	return filepath.Join(f.dir, "expanded", "hello.app", "Info.plist")
 }
 
 func (f *appFixture) within(t *testing.T, limit time.Duration, label string) (schemes []string) {
@@ -139,7 +139,7 @@ func TestURLRoutesRefuseLinksCyclesAndNonFiles(t *testing.T) {
 	swap("named pipe", func() error { return syscall.Mkfifo(info, 0o644) })
 	swap("directory in place of the file", func() error { return os.Mkdir(info, 0o755) }) //nolint:gosec // readable by all
 	// A directory link back up the tree in place of `expanded`.
-	expanded := filepath.Join(f.session.AppDir, "expanded")
+	expanded := filepath.Join(f.dir, "expanded")
 	if err := os.RemoveAll(info); err != nil {
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestURLRoutesRefuseLinksCyclesAndNonFiles(t *testing.T) {
 	if err := os.Rename(expanded, expanded+".real"); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(f.session.AppDir, expanded); err != nil {
+	if err := os.Symlink(f.dir, expanded); err != nil {
 		t.Fatal(err)
 	}
 	if got := f.within(t, time.Second, "expanded linked back to its parent"); len(got) != 0 {
@@ -191,7 +191,7 @@ func TestURLRoutesBoundAFileThatGrowsWhileItIsRead(t *testing.T) {
 		session := f.session
 		done := make(chan result, 1)
 		go func() {
-			data, readErr := readAppPlist(&session)
+			data, readErr := readAppPlist(t.Context(), &session)
 			done <- result{readErr, len(data)}
 		}()
 		select {

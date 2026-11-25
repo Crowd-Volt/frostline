@@ -125,7 +125,7 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 		skippedTree = true
 	}
 	width, height := geometry.Bounds(model.SpaceInterface)
-	schemes, fixture := device.URLRoutes()
+	schemes, fixture := device.URLRoutes(ctx)
 	out := lookLabelReply{URLSchemes: schemes, FixtureRoutes: fixture, State: "ready", Command: "look", Verdict: "ok",
 		Width: width, Height: height, AppScale: device.AppScale(), Scale: 1, OK: true, Rows: publicRows, Generation: generation}
 	if publicRows != nil {

@@ -103,7 +103,6 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/tokens.go:current",                                    // host: the member's own private token directory
 		"cli/serve/tokens.go:update",                                     // host: the member's own token file, rewritten under its lock
 		"cmd/treecensus/main.go:run",                                     // host: an offline tool reading the recorded tree files the operator names, never a live guest path
-		"adapters/hostfacts/url_routes_linux.go:readAppPlist",            // host: the installed app bundle's Info.plist in the core-written frostline-apps store, owner and links checked
 		"adapters/hostfacts/locales_linux.go:load",                       // host: the system's compiled locale archive, read once
 		"adapters/hostfacts/locales_linux.go:codeset",                    // host: a compiled system locale's LC_CTYPE (its codeset)
 		"cmd/schemagen/main.go:emit",                                     // host: the generator reads its own source tree

@@ -27,8 +27,8 @@ type ControlSession struct {
 	Frames model.GuestPath // the device's frames folder: guest-writable, opened only by adapters/guest
 	Run    string
 	// AppDir and AppName locate the installed app bundle's Info.plist; FixtureRoutes is the raw JSON list the
-	// session record advertises. They are text so that a ControlSession stays comparable.
-	AppDir        string
+	// session record advertises. All are comparable, so a ControlSession is (a GuestPath holds a unique handle).
+	AppDir        model.GuestPath // the installed bundle: member-authored bytes, read only through adapters/guest
 	AppName       string
 	FixtureRoutes string
 	Owner         model.Owner
@@ -122,8 +122,8 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 		Run    string          `json:"run"`
 		Owner  model.Owner     `json:"owner"`
 		App    struct {
-			Dir  string `json:"dir"`
-			Name string `json:"app_name"`
+			Dir  model.GuestPath `json:"dir"`
+			Name string          `json:"app_name"`
 		} `json:"app"`
 		FixtureRoutes json.RawMessage `json:"fixture_routes"`
 		Abandoned     json.RawMessage `json:"relaunch_abandoned"`

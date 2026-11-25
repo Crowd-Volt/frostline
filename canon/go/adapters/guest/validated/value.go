@@ -227,6 +227,7 @@ type Source struct {
 	Modified  syscall.Timespec
 	Changed   syscall.Timespec
 	UID       uint32
+	Mode      uint32 // permission bits when read (REVIEW-1614: a reader may refuse a file others could write)
 }
 
 // RGBA contains packed, validated RGBA8 pixels.

@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 // Both fixtures are Python plistlib's output for one document with three schemes in two entries.
@@ -95,6 +96,137 @@ func selfReferencingPlist(n int) []byte {
 	return append(out, trailer...)
 }
 
+// schemePlist is a binary property list whose one URL type lists refs as its schemes: object 6 is text, and objects 7 on
+// (aliases of them) name text's own bytes again, as a hostile offset table can.
+func schemePlist(text string, refs []int, aliases int) []byte {
+	return schemePlistOf(false, text, refs, aliases)
+}
+
+// schemePlistFirst is schemePlist with the scheme "first" (object 7) named before text's references.
+func schemePlistFirst(first, text string, refs []int) []byte {
+	return schemePlistOf(false, text, append([]int{7}, refs...), 0, first)
+}
+
+// schemePlistWide is schemePlist with text stored as UTF-16.
+func schemePlistWide(text string, refs []int, aliases int) []byte {
+	return schemePlistOf(true, text, refs, aliases)
+}
+
+func schemePlistOf(wide bool, text string, refs []int, aliases int, extra ...string) []byte {
+	be := func(n int) []byte { return binary.BigEndian.AppendUint32(nil, uint32(n)) } //nolint:gosec // small test sizes
+	head := func(kind byte, n int) []byte {
+		if n < 15 {
+			return []byte{kind<<4 | byte(n)}
+		}
+		return append([]byte{kind<<4 | 0xF, 0x12}, be(n)...)
+	}
+	list := func(refs ...int) []byte {
+		out := []byte{}
+		for _, r := range refs {
+			out = append(out, be(r)...)
+		}
+		return out
+	}
+	objects := [][]byte{
+		append(append(head(0xD, 1), list(1)...), list(2)...),
+		append(head(0x5, 16), "CFBundleURLTypes"...),
+		append(head(0xA, 1), list(3)...),
+		append(append(head(0xD, 1), list(4)...), list(5)...),
+		append(head(0x5, 18), "CFBundleURLSchemes"...),
+		append(head(0xA, len(refs)), list(refs...)...),
+		append(head(0x5, len(text)), text...),
+	}
+	for _, e := range extra {
+		objects = append(objects, append(head(0x5, len(e)), e...))
+	}
+	if wide {
+		units := utf16.Encode([]rune(text))
+		objects[6] = head(0x6, len(units))
+		for _, u := range units {
+			objects[6] = binary.BigEndian.AppendUint16(objects[6], u)
+		}
+	}
+	out, offsets := []byte("bplist00"), []int{}
+	for _, o := range objects {
+		offsets = append(offsets, len(out))
+		out = append(out, o...)
+	}
+	for range aliases {
+		offsets = append(offsets, offsets[6])
+	}
+	table := len(out)
+	out = append(out, list(offsets...)...)
+	trailer := make([]byte, 32)
+	trailer[6], trailer[7] = 4, 4
+	binary.BigEndian.PutUint64(trailer[8:], uint64(len(offsets)))
+	binary.BigEndian.PutUint64(trailer[24:], uint64(table)) //nolint:gosec // a small test offset
+	return append(out, trailer...)
+}
+
+func aliasRefs(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = 6 + i
+	}
+	return out
+}
+
+// sharedRefs names the text object n times.
+func sharedRefs(n int) []int {
+	out := make([]int, n)
+	for i := range out {
+		out[i] = 6
+	}
+	return out
+}
+
+// REVIEW-1614: a string named by many references is decoded once, so a real document that shares one stays within the
+// decode budget (4 times its size) and is read whole.
+func TestAStringSharedByManyReferencesIsDecodedOnce(t *testing.T) {
+	scheme := "MyApp" + strings.Repeat("x", 50_000)
+	plist := schemePlist(scheme, sharedRefs(100), 0)
+	if got := URLSchemes(plist); !reflect.DeepEqual(got, []string{strings.ToLower(scheme)}) {
+		t.Fatalf("schemes: %d", len(got))
+	}
+	// the same bytes under 100 indices are 100 strings: past the budget, the look gives none
+	if got := URLSchemes(schemePlist(scheme, aliasRefs(100), 99)); len(got) != 0 {
+		t.Fatalf("aliased: %d schemes", len(got))
+	}
+	if got := URLSchemes(schemePlistWide(scheme, sharedRefs(100), 0)); !reflect.DeepEqual(got, []string{strings.ToLower(scheme)}) {
+		t.Fatalf("UTF-16 schemes: %d", len(got))
+	}
+	if got := URLSchemes(schemePlistWide(scheme, aliasRefs(100), 99)); len(got) != 0 {
+		t.Fatalf("UTF-16 aliased: %d schemes", len(got))
+	}
+	// a name checked more times than the look's work allows: the schemes read up to there stand (REVIEW-1614 r2)
+	long := strings.Repeat("a", 200_000)
+	if got := URLSchemes(schemePlist(long, sharedRefs(maxSchemeWork/len(long)+1), 0)); !reflect.DeepEqual(got, []string{long}) {
+		t.Fatalf("past the work: %d schemes", len(got))
+	}
+	if got := URLSchemes(schemePlist(long, sharedRefs(maxSchemeWork/len(long)), 0)); len(got) != 1 {
+		t.Fatalf("within the work: %d schemes", len(got))
+	}
+}
+
+// utf16Text is utf16.Decode without its rune slice: pairs, lone and swapped surrogates, and an odd last byte.
+func TestUTF16TextDecodesAsTheStandardLibrary(t *testing.T) {
+	state := uint64(0x2545f4914f6cdd1d)
+	for range 20_000 {
+		units := make([]uint16, next(&state)%8)
+		body := make([]byte, 0, 2*len(units)+1)
+		for i := range units {
+			units[i] = uint16(next(&state)) //nolint:gosec // a unit of the generator's output
+			if next(&state)%2 == 0 {
+				units[i] = 0xD800 + uint16(next(&state)%0x800) //nolint:gosec // below 0x800
+			}
+			body = binary.BigEndian.AppendUint16(body, units[i])
+		}
+		if want := string(utf16.Decode(units)); utf16Text(body) != want || utf16Text(append(body, 0x41)) != want {
+			t.Fatalf("%x: %q, want %q", units, utf16Text(body), want)
+		}
+	}
+}
+
 // review of #1447 M1: a 200 KB plist made each look allocate about 173 MB, because every level sized its map for the
 // count the file claimed before the depth limit failed it. A guest app must not make the service allocate 860 times its size.
 func TestAHostilePlistCannotMakeTheReaderAllocateMuchMoreThanItsSize(t *testing.T) {
@@ -126,6 +258,12 @@ func TestPlistParserSurvivesHostileDocuments(t *testing.T) {
 	deepDict := strings.Repeat("<dict><key>k</key>", 5_000) + "<string>x</string>" + strings.Repeat("</dict>", 5_000)
 	hugeText := scheme("<string>" + strings.Repeat("a", MaxPlistBytes-400) + "</string>")
 	manyKeys := "<plist><dict>" + strings.Repeat("<key>k</key><true/>", 40_000) + "</dict></plist>"
+	// REVIEW-1614 r2: past the work cap the schemes read so far stand (an invalid name this long is not a scheme in the
+	// Python reader either, so the answer there is ["myapp"])
+	pastTheWork := schemePlistFirst("myapp", "1"+strings.Repeat("a", 199_999), sharedRefs(maxSchemeWork/200_000+2))
+	if got := URLSchemes(pastTheWork); !reflect.DeepEqual(got, []string{"myapp"}) {
+		t.Fatalf("past the work: %q", got)
+	}
 	invalidBinary := []byte("bplist00\xd1\x01\x02\x51\xff\x51\xfe" + strings.Repeat("\x00", 8))
 	for name, doc := range map[string][]byte{
 		"entity bomb":                   []byte(bomb),
@@ -143,6 +281,11 @@ func TestPlistParserSurvivesHostileDocuments(t *testing.T) {
 		"mismatched case in plist tag":  []byte("<PLIST><dict/></PLIST>"),
 		"processing instruction flood":  []byte("<plist>" + strings.Repeat("<?x y?>", 100_000) + "<dict/></plist>"),
 		"comment flood inside the dict": []byte("<plist><dict>" + strings.Repeat("<!-- c -->", 90_000) + "</dict></plist>"),
+		// REVIEW-1614: one 200 KB string named 99,000 times (decoded once), and under 1,000 indices (the decode budget)
+		"200 KB string shared 99k times":    schemePlist(strings.Repeat("a", 200_000), sharedRefs(99_000), 0),
+		"200 KB string under 1,000 indices": schemePlist(strings.Repeat("a", 200_000), aliasRefs(1000), 999),
+		"200 KB UTF-16 under 1,000 indices": schemePlistWide(strings.Repeat("a", 100_000), aliasRefs(1000), 999),
+		"myapp then a shared 200 KB name":   pastTheWork,
 	} {
 		var before, after runtime.MemStats
 		runtime.GC()

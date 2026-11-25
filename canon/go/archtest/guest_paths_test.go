@@ -24,12 +24,10 @@ var pathish = []string{"dir", "path", "prefix", "root", "frames", "run", "contai
 
 // hostRecordFields are the folder-like text fields of host records that are not guest folders, each with its reason.
 var hostRecordFields = map[string]string{ //nolint:gochecknoglobals // a fixed table
-	"adapters/hostfacts/control_session_linux.go:Run":    "host: the run folder the host records",
-	"adapters/hostfacts/status_linux.go:Run":             "host: the run folder the host records",
-	"domain/status/status.go:Run":                        "host: the run folder the host records, and status's answer for it",
-	"domain/status/status.go:Dir":                        "an app record's folder, printed in status's answer, never opened",
-	"adapters/hostfacts/control_session_linux.go:AppDir": "host: the installed bundle in the core-written frostline-apps store",
-	"adapters/hostfacts/control_session_linux.go:Dir":    "host: the record's app folder, AppDir once checked under frostline-apps",
+	"adapters/hostfacts/control_session_linux.go:Run": "host: the run folder the host records",
+	"adapters/hostfacts/status_linux.go:Run":          "host: the run folder the host records",
+	"domain/status/status.go:Run":                     "host: the run folder the host records, and status's answer for it",
+	"domain/status/status.go:Dir":                     "an app record's folder, printed in status's answer, never opened",
 }
 
 // ruling36Unwrap are the functions outside adapters/guest that still unwrap a guest path, with their number of calls,
@@ -39,6 +37,10 @@ var ruling36Unwrap = map[string]int{} //nolint:gochecknoglobals // a fixed table
 // ruling36Open are the allowlist entries root knows still read guest data in the core; each is to move into the device.
 var ruling36Open = []string{"cmd/frostline-core/archive_budget.go:accountAppDataUsage"} //nolint:gochecknoglobals // a fixed table
 
+// Ruling 38: observe.URLSchemes, the parse of an installed bundle's Info.plist for its URL schemes, stays in the core as
+// a bounded exception to ruling 36 rule 1. Its input comes through adapters/guest (readAppPlist), at most 1 MiB, and a
+// binary list's decode is memoised by index and budgeted at 4 times the input (REVIEW-1614). It is no allowlist entry.
+
 // hostPathMints are the functions that make a model.HostPath, with their number of calls: each wraps a configured host
 // root (the state folder, a control root), so a guest folder decoded some other way cannot be made one (REVIEW-1605
 // B3). One that changes fails.
@@ -47,6 +49,7 @@ var hostPathMints = map[string]int{ //nolint:gochecknoglobals // a fixed table
 	"adapters/hostfacts/control_linux.go:Dial":                       1,
 	"adapters/hostfacts/status_linux.go:ReadStatusSession":           1,
 	"adapters/hostfacts/observation_orientation_linux.go:OpenFrames": 1,
+	"adapters/hostfacts/url_routes_linux.go:readAppPlist":            1, // Endpoint.Root: the configured state folder
 }
 
 // guestPathTally gathers what checkGuestPaths sees across the tree; verify checks it whole, so a rule can use what other

@@ -81,6 +81,14 @@ type Directory struct {
 	file  *os.File
 	inode Inode
 	uid   uint32
+	mode  uint32 // permission bits when pinned
+	gid   uint32
+}
+
+// Exclusive says whether only its owner could have changed the folder when it was pinned: not writable by others, and
+// writable by its group only when that is the reader's own group (a store the host writes, such as frostline-apps).
+func (d *Directory) Exclusive() bool {
+	return d.mode&0o002 == 0 && (d.mode&0o020 == 0 || int64(d.gid) == int64(os.Getegid()))
 }
 
 type openHow struct {
@@ -182,7 +190,8 @@ func pinGuestDirectory(ctx context.Context, anchor *os.File, relative string, ui
 		_ = syscall.Close(fd)
 		return nil, ErrOwner
 	}
-	return &Directory{file: os.NewFile(uintptr(fd), relative), inode: inodeOf(&stat), uid: uid}, nil
+	return &Directory{file: os.NewFile(uintptr(fd), relative), inode: inodeOf(&stat), uid: uid, mode: stat.Mode & 0o7777,
+		gid: stat.Gid}, nil
 }
 
 // Close releases the pinned directory.
@@ -259,7 +268,7 @@ func (d *Directory) readFile(ctx context.Context, name string, limit int64, char
 	}
 	return Snapshot{data: data, source: Source{
 		Captured: time.Now(), Name: name, Directory: d.inode, File: inodeOf(&original), Size: original.Size,
-		Modified: original.Mtim, Changed: original.Ctim, UID: original.Uid,
+		Modified: original.Mtim, Changed: original.Ctim, UID: original.Uid, Mode: original.Mode & 0o7777,
 	}}, nil
 }
 

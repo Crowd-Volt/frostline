@@ -68,6 +68,36 @@ func OpenPath(ctx context.Context, state *os.File, stateDir model.HostPath, p mo
 	return pinGuestDirectory(ctx, anchor, ".", uid)
 }
 
+// OpenPathIn pins a folder a host record names that must be a direct child of folder, itself directly beneath the
+// pinned state folder (an installed app in frostline-apps), with no link on the way. The folder and the child must be
+// owned by uid and Exclusive: their bytes were authored by a member or a guest, but only the host may have put them
+// there.
+func OpenPathIn(ctx context.Context, state *os.File, stateDir model.HostPath, folder string, p model.GuestPath, uid uint32,
+) (*Directory, error) {
+	raw := p.UnsafeGuestPath()
+	if !validName(folder) || !filepath.IsAbs(raw) || filepath.Clean(raw) != raw ||
+		filepath.Dir(raw) != filepath.Join(stateDir.Path(), folder) || !validName(filepath.Base(raw)) {
+		return nil, ErrEscape
+	}
+	parent, err := OpenPath(ctx, state, stateDir, model.NewGuestPath(filepath.Join(stateDir.Path(), folder)), uid)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = parent.Close() }()
+	if !parent.Exclusive() {
+		return nil, ErrOwner
+	}
+	child, err := pinGuestDirectory(ctx, parent.file, filepath.Base(raw), uid)
+	if err != nil {
+		return nil, err
+	}
+	if !child.Exclusive() {
+		_ = child.Close()
+		return nil, ErrOwner
+	}
+	return child, nil
+}
+
 // Sub pins a subfolder of d (same owner, same mount, no link), spending one level of Depth.
 func (d *Directory) Sub(ctx context.Context, b *Budget, name string) (*Directory, error) {
 	if !validName(name) {
