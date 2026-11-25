@@ -69,6 +69,12 @@ ONLY_CHOICES = ('buttons', 'fields', 'text', 'all')
 TAKE_ACTIONS = ('start', 'stop')
 # inner-call failures that do not say whether the device-side command started (a lost or cut reply)
 AMBIGUOUS_ERRORS = ('timeout', 'cli', 'budget', 'protocol-error')
+MAX_KEPT_FAILURES = 64
+
+
+class MalformedCall(ValueError):
+    """A frame the prelude never sends: an unknown operation or device path, a bad envelope, a watch or artifacts action that is
+    neither of its two. A guest sending it is not using the API, so the run ends."""
 
 
 class RunTerminated(BaseException):
@@ -329,7 +335,7 @@ ARG_KEYS = {
     'devices': '', 'snapshot': 'timeout', 'rotate': 'orientation',
     'appearance': 'style', 'inspect': '',
 }
-GUEST_OPS = ('device', 'watch', 'tree', 'rows', 'artifacts', 'search')
+GUEST_OPS = ('device', 'watch', 'tree', 'rows', 'artifacts', 'search', 'uncaught')
 BOOL_KEYS = {'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native'}
 
 
@@ -510,7 +516,9 @@ class Broker:
         self.stopped_takes = set()
         self.cleaned = []      # what the teardown stopped
         self.leftover = []     # what it could not stop: a failure of the run
-        self.first_failure = None
+        self.first_failure: dict[str, Any] | None = None   # a failure that ends the run: every later call is answered `run-stopped`
+        self.uncaught: dict[str, Any] | None = None     # what the prelude reported its script died of (see _uncaught)
+        self.failures: dict[int, dict[str, Any]] = {}   # failures a script may catch, by call number; the run adopts the one its script dies of
         self.after_failure = 0
         self.hangup = False    # the loop closes the stream: the guest keeps sending after the run already failed
         self.closed = False
@@ -571,7 +579,7 @@ class Broker:
     def _translate(self, op, args):
         """Validate typed op+args -> (cli_argv, target_label, postprocess_kind)."""
         if not isinstance(op, str) or op not in ARG_KEYS:
-            raise ValueError('operation is not allowed by the run broker')
+            raise MalformedCall('operation is not allowed by the run broker')
         if not isinstance(args, dict):
             raise TypedArgsError(op, 'its argument is not an object')
         if unknown := sorted(set(args) - set(ARG_KEYS[op].split()), key=str):
@@ -897,35 +905,112 @@ class Broker:
         self.log_cursors[source] = cursor
         return out
 
-    def _reject(self, op: object, seq: int, t0: float, message: str, *, error: str = 'usage', terminal: bool = True, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _diagnose(self, op: object, res: dict[str, Any]) -> None:
+        """Attach the screen's rows to the failure that ended the run. The lookup is backend work: it is charged like a call."""
+        failure = self.first_failure
+        assert failure is not None
+        fail_rows = res.get('rows')
+        if not self.scoped and fail_rows is None and op not in PRIVATE_FAILURE_OPS | {'rows', 'logs', 'autopsy'}:
+            with self._lock:
+                self.calls += 1
+                over = self.calls > self.max_calls
+            try:
+                snap = None if over or (self.deadline is not None and time.monotonic() >= self.deadline) \
+                    else self._run_cli(['look', '--only', 'all'])
+                if isinstance(snap, dict) and snap.get('ok') and result_size(snap) <= MAX_CALL_REPLY_BYTES:
+                    fail_rows = snap.get('rows')
+            except Exception:   # noqa: BLE001
+                fail_rows = None
+        if fail_rows is not None:
+            res['rows'] = fail_rows
+        failure['rows'] = fail_rows
+
+    def adopt_uncaught(self) -> bool:
+        """The script died of a FrostlineError it did not catch: the run fails with that call's typed error and evidence, as if the
+        call had ended it. Only the prelude's own report counts (see _uncaught), never anything the script printed, so a failure
+        the script caught, an error of its own, a thrown string or null, or a forged stack is the script's (script-error)."""
+        report = self.uncaught
+        if self.first_failure is not None or report is None or report['kind'] != 'frostline':
+            return False
+        failure = self.failures.get(report['failure_id'])
+        if failure is None:
+            return False
+        self.first_failure = failure
+        self._diagnose(str(failure['call'].get('verb')), {})
+        return True
+
+    def _uncaught(self, req: dict[str, Any]) -> dict[str, Any]:
+        """the prelude's one report of how the script ended, sent from the handler of the script's rejection: {failure_id,
+        kind}, kind frostline (the value is a FrostlineError this prelude raised for that call) or other. Not a call: it is not
+        charged, not stopped by a failed run, and the last report wins."""
+        args = req.get('args')
+        valid = (isinstance(args, dict) and set(args) == {'failure_id', 'kind'} and args['kind'] in ('frostline', 'other')
+                 and (args['failure_id'] is None or type(args['failure_id']) is int)
+                 and (args['kind'] == 'frostline') == (args['failure_id'] is not None))
+        if not valid or len(req) != 2:
+            return {'ok': False, 'error': 'usage', 'message': 'uncaught takes failure_id and kind'}
+        with self._lock:
+            self.uncaught = {'failure_id': args['failure_id'], 'kind': args['kind']}
+        return {'ok': True}
+
+    def _record(self, seq: int, failure: dict[str, Any], terminal: bool) -> dict[str, Any]:
+        """the one place a failure is kept: it ends the run (first_failure) or waits to be caught (failures)"""
+        failure['id'] = seq
+        if terminal:
+            if self.first_failure is None:
+                self.first_failure = failure
+        else:
+            self.failures[seq] = failure
+            for old in sorted(self.failures)[:-MAX_KEPT_FAILURES]:
+                del self.failures[old]
+        return failure
+
+    def _reject(self, op: object, seq: int, t0: float, message: str, *, error: str = 'usage', terminal: bool | None = None,
+                from_verb: bool = False, extra: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Answer a failed call. TERMINAL None asks the classifier (ends_run); True is a malformed call."""
         dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
         verb = (op if isinstance(op, str) else type(op).__name__)[:40]
         entry = {'verb': verb, 'target': '', 'ms': dt_ms, 'settled': None, 'ok': False}
         self.trace.append(entry)
-        if terminal and error != 'scope':
-            self.first_failure = {'call': entry, 'error': error, 'message': message, **(extra or {})}
+        if terminal is None:
+            terminal = ends_run(verb, {'error': error, **(extra or {})}, from_verb)
+        self._record(seq, {'call': entry, 'error': error, 'message': message, **(extra or {})}, terminal)
         if self.journal:
             append_journal({'ts': time.time(), 'kind': 'run_call', 'run_id': self.run_id, 'seq': seq,
                             'device': self.device, 'verb': verb, 'target': '', 'ms': dt_ms,
                             'settled': None, 'ok': False, 'error': error})
-        return {'ok': False, 'error': error, 'message': message, **(extra or {})}
+        return {'ok': False, 'error': error, 'message': message, 'failure_id': seq, **(extra or {})}
 
-    def _watch_call(self, args):
+    @staticmethod
+    def _watch_ends(raw: object) -> bool:
+        """does the recorder's failed reply (or its absence) end the run? The same classifier as every other call"""
+        if not isinstance(raw, dict):
+            return True   # no reply at all: the transport lost it
+        return ends_run('watch', raw, 'cmd' in raw)
+
+    def _watch_done(self, result: dict[str, Any], seq: int, t0: float) -> dict[str, Any]:
+        """a watch result that failed is answered through the one failure path (its `_ends` is the classifier's verdict)"""
+        if result.get('ok') is not False:
+            return result
+        return self._reject('watch', seq, t0, str(result.get('message')), error=str(result.get('error')),
+                            terminal=bool(result.get('_ends')))
+
+    def _watch_call(self, args, seq: int, t0: float):
         if not isinstance(args, dict):
-            raise ValueError('watch needs options')
+            raise MalformedCall('watch needs options')
         action = args.get('action')
         if action == 'stop' and set(args) == {'action'}:
             if self.active_watch is None:
                 raise REGION.RegionError('capture', 'this script has no active watch')
-            return self._watch_finish()
-        if action != 'start' or args.keys() - {'action', 'target', 'frames', 'scale', 'expectedEnd'}:
-            raise ValueError('watch takes a target, optional frame count, scale and expected end rectangle')
+            return self._watch_done(self._watch_finish(), seq, t0)
+        if action != 'start':
+            raise MalformedCall('watch takes the action start or stop')
         if self.active_watch is not None:
             raise REGION.RegionError('busy', 'finish the current watch first')
         if not self.capture_images:
             raise REGION.RegionError('usage', 'watch needs execute or frostline watch to deliver the image')
         if not self._image_room():
-            raise REGION.RegionError('budget', 'execute may attach at most three images')
+            raise REGION.RegionError('image-budget', 'execute may attach at most three images')
         rec = self.token_policy
         if self.scoped and rec is not None:
             if AUTH.device_for(rec, self.device) != self.device:
@@ -965,7 +1050,8 @@ class Broker:
             return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
         if not isinstance(result, dict) or not result.get('ok'):
             self._watch_finish(publish=False)
-            return {'ok': False, 'error': 'capture-start', 'message': 'the region capture could not start'}
+            return self._watch_done({'ok': False, 'error': 'capture-start', 'message': 'the region capture could not start',
+                                     '_ends': self._watch_ends(result)}, seq, t0)
         return {'ok': True}
 
     def _watch_finish(self, publish=True, lease=None):
@@ -994,9 +1080,10 @@ class Broker:
         try:
             if not isinstance(stopped, dict) or not (stopped.get('ok') or stopped.get('error') == 'still'):
                 error = (stopped or {}).get('error') if isinstance(stopped, dict) else None
+                ends = self._watch_ends(stopped)
                 if error not in ('not-found', 'no-frames', 'tracking', 'ambiguous', 'unsupported', 'busy', 'budget'):
                     error = 'capture'
-                return {'ok': False, 'error': error, 'message': 'the region take did not complete'}
+                return {'ok': False, 'error': error, 'message': 'the region take did not complete', '_ends': ends}
             if not publish:
                 return {'ok': True}
             result, png = REGION.contact_strip(Path(directory), count, native, MAX_RUN_IMAGE_BYTES, expected)
@@ -1028,7 +1115,7 @@ class Broker:
 
     def _artifact_call(self, args):
         if not isinstance(args, dict):
-            raise ValueError('expected artifact options')
+            raise MalformedCall('expected artifact options')
         root = artifact_root(self.token_policy, state_dir())
         action = args.get('action')
         if action == 'list' and not args.keys() - {'action', 'cursor', 'limit'}:
@@ -1038,6 +1125,8 @@ class Broker:
             if isinstance(interval, dict) and not interval.keys() - {'offset', 'length'}:
                 return ART.read_artifact(root, args.get('id'), offset=interval.get('offset', 0),
                                          length=interval.get('length', ART.MAX_RANGE))
+        if action not in ('list', 'read'):
+            raise MalformedCall('artifacts takes the action list or read')
         raise ValueError('expected artifacts.list options or artifacts.read ID and range')
 
     def _motion_reference(self, root: Path) -> Path:
@@ -1083,7 +1172,7 @@ class Broker:
         if zoom and want_image:
             raise ValueError('choose one of image and zoom')
         if self.capture_images and (want_image or zoom) and not self._image_room():
-            return self._reject(name, seq, started, 'execute may attach at most three images', error='budget', terminal=False)
+            return self._reject(name, seq, started, 'execute may attach at most three images', error='image-budget')
         sidecar = bool(rec and rec.get('name') and rec.get('hash'))
         writes = route.get('writes') or any(flags.get(flag[2:]) for flag in route.get('writes_flags', []))
         targets = generic_outputs(route, options, root) if writes else []
@@ -1139,11 +1228,13 @@ class Broker:
             for target in targets:
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             reply = self._run_cli(argv, input_data=input_data, hot=hot)
-            if not isinstance(reply, dict) or result_size(reply) > MAX_CALL_REPLY_BYTES:
-                return self._reject(name, seq, started, 'verb reply exceeds its budget', error='budget', terminal=False)
+            if not isinstance(reply, dict):
+                return self._reject(name, seq, started, 'the verb returned no result object', error='protocol-error')
+            if result_size(reply) > MAX_CALL_REPLY_BYTES:
+                return self._reject(name, seq, started, 'verb reply exceeds its budget', error='budget')
             if screen and reply.get('ok'):
                 if issue := self._look_reply(reply, {'image': want_image, 'zoom': zoom}):
-                    return self._reject(name, seq, started, issue, error='budget', terminal=False) | {
+                    return self._reject(name, seq, started, issue, error='image-budget') | {
                         'image_reason': reply['image_reason']}
             if self.scoped and name in ('devices', 'ps', 'run-list'):
                 bounded = serve.filter_output({**(rec or {}), 'devices': [self.device]}, argv, self.device,
@@ -1179,11 +1270,10 @@ class Broker:
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
                 error = 'device-error'
             details = {key: reply[key] for key in ('image_reason', 'image_attached', 'image_error') if key in reply}
-            failed_expectation = name == 'expect' and error == 'expectation'
-            if failed_expectation:
+            if error == 'expectation':
                 details.update(project({key: reply[key] for key in ('first_unmet', 'screen') if key in reply}))
             rejected = self._reject(name, seq, started, '%s failed (%s)' % (name, error), error=error,
-                                    terminal=failed_expectation, extra=details)
+                                    from_verb='cmd' in reply, extra=details)
             return rejected | kept
         entry = {'verb': name, 'target': '', 'ms': round((time.monotonic() - started) * 1000.0, 1), 'settled': None, 'ok': True}
         if argv[0] in AUTH.EXPECT_ACTIONS:
@@ -1264,9 +1354,20 @@ class Broker:
             return 'tap', {**target, **args}, count, flags
         return None
 
+    def _stopped(self) -> dict[str, Any]:
+        """what every call after a run-ending failure is told: which call ended the run, why, and that nothing more runs"""
+        first = self.first_failure or {}
+        call = first.get('call') or {}
+        why = str(first.get('message') or first.get('error') or 'a failure')[:300]
+        return {'ok': False, 'error': 'run-stopped', 'cause': first.get('error'),
+                'message': 'the run was stopped by %s (%s): %s. A failure that leaves the device unverified, or a budget or '
+                           'security stop, ends the run; no later call runs.' % (call.get('verb') or 'a call', first.get('error'), why)}
+
     def handle(self, req):
-        """One guest envelope -> one reply. Every envelope is charged to the call budget, valid or not, and an invalid one ends
-        the run like any first failed call."""
+        """One guest envelope -> one reply. Every envelope is charged to the call budget, valid or not. An invalid envelope
+        and a failure that leaves the device unverified end the run; any other typed failure is the script's to catch."""
+        if isinstance(req, dict) and req.get('op') == 'uncaught':
+            return self._uncaught(req)
         with self._lock:
             if self.closed:
                 return {'ok': False, 'error': 'run-stopped', 'message': 'the run is over'}
@@ -1275,24 +1376,28 @@ class Broker:
                 self.after_failure += 1
                 if self.after_failure > MAX_AFTER_FAILURE:
                     self.hangup = True
-                return {'ok': False, 'error': 'run-stopped', 'message': 'the run stopped at its first failed call'}
+                return self._stopped()
             if self.calls >= self.max_calls:
                 self.limit_hit = True
-                return {'ok': False, 'error': 'call-limit', 'message': 'exceeded %d inner calls in one run' % self.max_calls}
+                limit = {'ok': False, 'error': 'call-limit', 'message': 'exceeded %d inner calls in one run' % self.max_calls}
+                verb = (req.get('op') if isinstance(req, dict) else None)
+                self._record(self.calls + 1, {'call': {'verb': str(verb)[:40], 'target': '', 'ms': 0, 'settled': None, 'ok': False},
+                                              'error': 'call-limit', 'message': limit['message']}, True)
+                return limit   # the next call is answered run-stopped, and counts toward the hangup
             self.calls += 1
             seq = self.calls
         t0 = time.monotonic()
         op = req.get('op') if isinstance(req, dict) else None
         typed_path = None
-        repeat, expect_flags, terminal = 1, {}, True
+        repeat, expect_flags = 1, {}
         try:
             if not isinstance(req, dict) or req.keys() - {'op', 'args'}:
-                raise ValueError('expected an operation and typed arguments')
+                raise MalformedCall('expected an operation and typed arguments')
             args = req.get('args') if 'args' in req else {}
             if self.deadline is not None and t0 >= self.deadline:
                 with self._lock:
-                    self.first_failure = {'call': {'verb': str(op)[:40], 'target': '', 'ms': 0, 'settled': None, 'ok': False},
-                                          'error': 'timeout', 'message': 'the run deadline passed before this call'}
+                    self._record(seq, {'call': {'verb': str(op)[:40], 'target': '', 'ms': 0, 'settled': None, 'ok': False},
+                                       'error': 'timeout', 'message': 'the run deadline passed before this call'}, True)
                 return {'ok': False, 'error': 'timeout', 'message': 'the run deadline passed before this call'}
             if op == 'screenshot':
                 if not isinstance(args, dict) or args.keys() - {'path', 'native', 'scale'}:
@@ -1307,12 +1412,12 @@ class Broker:
                 return {'ok': True, **CODE.search(args)}
             if op == 'device':
                 if not isinstance(args, dict) or set(args) != {'path', 'options'}:
-                    raise ValueError('expected a typed device method and its options')
-                typed_path = args['path'] if isinstance(args['path'], str) else None
-                spec = CODE.methods().get(typed_path or '')
-                if typed_path is None or spec is None or typed_path == 'watch':
-                    raise ValueError('operation is not allowed by the run broker')
-                terminal = spec['exposure'] == 'core'
+                    raise MalformedCall('expected a typed device method and its options')
+                path = args['path'] if isinstance(args['path'], str) else None
+                spec = CODE.methods().get(path or '')
+                if path is None or spec is None or path == 'watch':
+                    raise MalformedCall('operation is not allowed by the run broker')
+                typed_path = path   # only a validated method makes its refusals the script's to catch
                 args = args['options']
                 if (bad := CODE.mismatch(args, spec['args'])) is not None:
                     key = VERBS.shown_key(bad) if bad else 'options'
@@ -1324,7 +1429,7 @@ class Broker:
             if op == 'artifacts':
                 return self._artifact_call(args)
             if op == 'watch':
-                return self._watch_call(args)
+                return self._watch_call(args, seq, t0)
             if op == 'record':
                 return self._record_call(args, seq, t0)
             if op == 'snapshot':
@@ -1340,6 +1445,8 @@ class Broker:
             action_argv = _with_expect(argv, expect_flags)
             if self.scoped and self.token_policy is not None:
                 AUTH.authorize_code_call(self.token_policy, self.device, action_argv)
+        except MalformedCall as error:
+            return self._reject(op, seq, t0, str(error)[:200], terminal=True)
         except (ART.ArtifactError, REGION.RegionError) as error:
             return self._reject(op, seq, t0, str(error), error=error.code, terminal=False)
         except AUTH.Refused as error:
@@ -1354,7 +1461,7 @@ class Broker:
         except TypedArgsError as error:
             if typed_path and error.op != typed_path:
                 error = TypedArgsError(typed_path, 'refused its options')
-            return self._reject(typed_path or op, seq, t0, str(error), error=error.kind, terminal=terminal, extra=error.record())
+            return self._reject(typed_path or op, seq, t0, str(error), error=error.kind, terminal=typed_path is None and op != 'watch', extra=error.record())
         except (OSError, ValueError, OverflowError, TypeError, RecursionError) as e:
             if typed_path or op in ('artifacts', 'snapshot', 'screenshot', 'record', 'watch', 'search'):
                 accepted = call_declaration(typed_path or op)
@@ -1363,12 +1470,12 @@ class Broker:
                                     terminal=False, extra={'accepted': accepted} if accepted else None)
             accepted = call_declaration(op) if isinstance(op, str) else None
             return self._reject(op, seq, t0, (str(e)[:200] or 'invalid request') + (f'. Accepted: {accepted}' if accepted else ''),
-                                extra={'accepted': accepted} if accepted else None)
+                                terminal=True, extra={'accepted': accepted} if accepted else None)
 
         max_seconds = args.get('wait') if op == 'open_url' else args.get('timeout') if op == 'net_probe' else None
         if kind == 'look':
             if self.capture_images and (args.get('image') or args.get('zoom') is not None or args.get('diff')) and not self._image_room():
-                return self._reject(op, seq, t0, 'execute may attach at most three images', error='budget', terminal=False)
+                return self._reject(op, seq, t0, 'execute may attach at most three images', error='image-budget')
             if self.capture_images or args.get('diff'):
                 argv.append('--remember-frame')
             if args.get('image') and self.capture_images:
@@ -1379,6 +1486,8 @@ class Broker:
             res = self._run_cli(_with_expect(argv, expect_flags) if final else argv, max_seconds=max_seconds, hot=True)
             if not isinstance(res, dict) or not res.get('ok') or result_size(res) > MAX_CALL_REPLY_BYTES:
                 break
+        from_verb = isinstance(res, dict) and 'cmd' in res and result_size(res) <= MAX_CALL_REPLY_BYTES
+        verb_ok = from_verb and bool(res.get('ok'))
         dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
         if not isinstance(res, dict):
             res = {'ok': False, 'error': 'protocol-error', 'message': 'inner call returned no result object'}
@@ -1395,6 +1504,8 @@ class Broker:
             if self.scoped and op == 'devices' and isinstance(res.get('devices'), list):
                 res['devices'] = [row for row in res['devices'] if isinstance(row, dict) and row.get('device') == self.device]
             res = device_reply(op, res)
+        if verb_ok and not res.get('ok'):
+            from_verb = False   # the verb succeeded and the broker's own check failed it: not a verb's typed failure
         if not res.get('ok') and op in PRIVATE_FAILURE_OPS:
             error = res.get('error')
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
@@ -1407,7 +1518,7 @@ class Broker:
         self._expect_image(res)
         if kind == 'look' and res.get('ok'):
             if issue := self._look_reply(res, args):
-                return self._reject(op, seq, t0, issue, error='budget', terminal=False) | {
+                return self._reject(op, seq, t0, issue, error='image-budget') | {
                     'image_reason': res['image_reason']}
         if kind == 'action':
             self.after_action = ('unchanged' if (res.get('effect') or {}).get('screen_changed') is False else bool(res.get('ok')))
@@ -1463,28 +1574,37 @@ class Broker:
                 }
             self.last_rows = rows
 
-        if not ok and terminal and self.first_failure is None:
-            fail_rows = res.get('rows')
-            if not self.scoped and fail_rows is None and op not in PRIVATE_FAILURE_OPS | {'rows', 'logs', 'autopsy'}:
-                with self._lock:
-                    self.calls += 1   # the diagnostic lookup is backend work: it is charged like a call
-                    over = self.calls > self.max_calls
-                try:
-                    snap = None if over or (self.deadline is not None and time.monotonic() >= self.deadline) \
-                        else self._run_cli(['look', '--only', 'all'])
-                    if isinstance(snap, dict) and snap.get('ok') and result_size(snap) <= MAX_CALL_REPLY_BYTES:
-                        fail_rows = snap.get('rows')
-                except Exception:   # noqa: BLE001
-                    fail_rows = None
-            if fail_rows is not None:
-                res['rows'] = fail_rows
-            self.first_failure = {'call': entry, 'error': res.get('error'), 'message': res.get('message'), 'rows': fail_rows}
-            if op == 'down' and 'teardown' in res:
-                self.first_failure.update(teardown=res['teardown'], remaining_resources=res['remaining_resources'])
-            self.first_failure.update({key: res[key] for key in ('image_reason', 'image_attached', 'image_error') if key in res})
+        if not ok:
+            failure = {'call': entry, 'error': res.get('error'), 'message': res.get('message'),
+                       **{key: res[key] for key in ('image_reason', 'image_attached', 'image_error') if key in res}}
             if res.get('error') == 'expectation':
-                self.first_failure.update(VERBS.project({key: res[key] for key in ('first_unmet', 'screen') if key in res}))
+                failure.update(VERBS.project({key: res[key] for key in ('first_unmet', 'screen') if key in res}))
+            if op == 'down' and 'teardown' in res:
+                failure.update(teardown=res['teardown'], remaining_resources=res['remaining_resources'])
+            res['failure_id'] = seq
+            ending = ends_run(op, res, from_verb)
+            self._record(seq, failure, ending)
+            if ending and self.first_failure is failure:
+                self._diagnose(op, res)
         return res
+
+
+# THE classification of a failed call, used by every path that fails one (Broker._reject and the inline failure record):
+# - ends the run: the device state is unknown (a reply the transport lost, or one the broker itself had to fail, which carry no
+#   `cmd`: timeout, cli, budget, protocol-error), the tool or device broke, a teardown left resources, or the run hit its limit;
+# - everything else (not found, expectation unmet, busy, no effect, a refusal, a verb's own timeout, bad arguments, the image
+#   budget) is the script's to catch.
+DEVICE_BROKEN_ERRORS = ('internal', 'tool-failed', 'device-failed', 'cleanup-failed')
+RUN_ENDING_ERRORS = ('call-limit', 'run-stopped')
+
+
+def ends_run(op: object, res: dict[str, Any], from_verb: bool) -> bool:
+    """Does this failed reply end the run? FROM_VERB: the reply is the verb's own (it carries `cmd`) and the broker did not
+    replace it."""
+    error = res.get('error')
+    if error in RUN_ENDING_ERRORS or (error in AMBIGUOUS_ERRORS and not from_verb):
+        return True
+    return error in DEVICE_BROKEN_ERRORS or (op == 'down' and 'teardown' in res)
 
 
 def call_declaration(path: object) -> str | None:
@@ -1529,8 +1649,7 @@ def typescript_declaration():
 def guest_body(script: str) -> str:
     """the script as the body of an async function: top-level return and await work, and a returned value is printed.
     The wrapper adds no line, so line numbers in errors are the script's own."""
-    return ('(async () => {' + script + '\n})().then(value => { if (value !== undefined) '
-            'console.log(typeof value === "string" ? value : JSON.stringify(value)); });')
+    return '(async () => {' + script + '\n})().then(__flValue, __flUncaught);'
 
 
 SCRIPT_ERROR = re.compile(r'^(?:Possibly unhandled promise rejection: )?((?:[A-Z][A-Za-z]*)?Error: .{1,2048})$', re.M)
@@ -1642,22 +1761,73 @@ function settled(reply) {
     return reply;
 }
 
-function invoke(path, args) {
-    const reply = call("device", {path, options: args});
-    if (reply.error === "usage") {
-        throw usage(path, reply.argument ? "refused " + reply.argument : "refused its options");
-    }
-    if (!reply.ok && reply.error !== "scope" && !reply.artifact && !reply.teardown && !path.includes(".") &&
-        !(path === "look" && reply.error === "budget")) {
-        const error = new Error(reply.message || reply.error || "call failed");
-        error.code = reply.error;
-        if (reply.error === "expectation") {
-            error.first_unmet = reply.first_unmet;
-            error.screen = reply.screen;
+// One rule: a call that does not succeed throws a FrostlineError (code, message, reply and the verb's evidence); a call that
+// returns always has ok: true. Bad arguments throw a TypeError that prints the accepted shape.
+class FrostlineError extends Error {
+    constructor(path, reply) {
+        super(failureText(reply));
+        this.name = "FrostlineError";
+        this.code = typeof reply.error === "string" ? reply.error : "device-error";
+        this.call = path;
+        this.reply = reply;
+        for (const key of ["first_unmet", "screen", "rows", "teardown", "remaining_resources", "artifact", "image_reason", "url_schemes"]) {
+            if (Object.hasOwn(reply, key)) this[key] = reply[key];
         }
-        throw error;
     }
-    return settled(reply);
+}
+
+function failureText(reply) {
+    let text = typeof reply.message === "string" && reply.message ? reply.message : String(reply.error || "call failed");
+    if (typeof reply.first_unmet === "string" && !text.includes(reply.first_unmet)) text += ". Unmet: " + reply.first_unmet;
+    const labels = plainObject(reply.screen) && Array.isArray(reply.screen.labels) ? reply.screen.labels : null;
+    if (labels && labels.length) text += ". Screen shows: " + labels.slice(0, 8).map(String).join(" | ");
+    return text.slice(0, 1500);
+}
+
+function usageFailure(path, reply) {
+    if (reply.argument) return usage(path, "refused " + reply.argument);
+    const said = typeof reply.message === "string" ? reply.message.replace(/\s+/g, " ").slice(0, 400) : "";
+    if (!said) return usage(path, "refused its options");
+    const accepted = DECLARATIONS[path];
+    const error = new TypeError(said.includes("Accepted: ") || !accepted ? said : said + ". Accepted: " + accepted);
+    error.kind = error.code = "usage";
+    error.accepted = accepted;
+    return error;
+}
+
+function checked(path, reply) {
+    if (reply.ok) return reply;
+    throw reply.error === "usage" ? usageFailure(path, reply) : failures.register(new FrostlineError(path, reply), reply.failure_id);
+}
+
+// Which uncaught value is a FrostlineError this prelude raised for a call? Kept in a WeakMap nothing else can reach, not as a
+// property: a script can set any property, subclass FrostlineError or build one by hand, and none of that is registered here.
+const failures = (() => {
+    const ids = new WeakMap();
+    return {
+        register: (error, id) => { if (Number.isInteger(id)) ids.set(error, id); return error; },
+        idOf: value => (value !== null && typeof value === "object" ? ids.get(value) : undefined),
+    };
+})();
+const bridge = call;
+
+// The end of the script, reported to the broker over the bridge (the one structured channel: stdout is the script's own).
+// __flUncaught is the rejection handler guest_body chains on the script; __flValue prints a returned value.
+Object.defineProperties(globalThis, {
+    __flUncaught: {value: error => {
+        const id = failures.idOf(error);
+        try {
+            bridge("uncaught", {failure_id: id === undefined ? null : id, kind: id === undefined ? "other" : "frostline"});
+        } catch (_) { /* the run already ended: its own failure is the result */ }
+        throw error;
+    }},
+    __flValue: {value: value => {
+        if (value !== undefined) console.log(typeof value === "string" ? value : JSON.stringify(value));
+    }},
+});
+
+function invoke(path, args) {
+    return settled(checked(path, call("device", {path, options: args})));
 }
 
 function watch(...given) {
@@ -1665,9 +1835,7 @@ function watch(...given) {
     const {during, ...args} = options("watch", given[0]);
     if (typeof during !== "function") throw usage("watch", "needs a synchronous during callback");
     if (Object.hasOwn(args, "action")) throw usage("watch", "does not take action");
-    const start = call("watch", {...args, action: "start"});
-    if (start.error === "usage") throw usage("watch", "refused its options");
-    if (!start.ok) return settled(start);
+    checked("watch", call("watch", {...args, action: "start"}));
     let action, result;
     try {
         action = during();
@@ -1675,8 +1843,7 @@ function watch(...given) {
     } finally {
         result = call("watch", {action: "stop"});
     }
-    if (result.ok && action && action.ok === false)
-        return settled({...result, ok: false, error: "action-failed", message: "an action in the watch failed"});
+    checked("watch", result);
     return settled(result);
 }
 
@@ -1747,8 +1914,8 @@ const search = (query = {}) => {
 };
 
 const artifactAccess = Object.freeze({
-    list: (options = {}) => settled(call("artifacts", {...options, action: "list"})),
-    read: (id, options = {}) => settled(call("artifacts", {...options, id, action: "read"})),
+    list: (options = {}) => settled(checked("artifacts.list", call("artifacts", {...options, action: "list"}))),
+    read: (id, options = {}) => settled(checked("artifacts.read", call("artifacts", {...options, id, action: "read"}))),
 });
 for (const timer of ["setTimeout", "setInterval"])
     globalThis[timer] = () => { throw new TypeError(timer + " is unavailable. Wait with d.wait."); };
@@ -1759,26 +1926,11 @@ Object.defineProperty(globalThis, "fl", {
     configurable: true,
     get() {
         // inline, not eval: the worker removes eval and the code-from-string constructors (goru review finding 7)
-        // Reducers use a checked device API. Stop the helper at the first scope failure and return that reply.
-        const refused = new WeakSet();
-        const internal = {...d, tree: args => call("tree", args), rows: args => call("rows", args)};
-        const device = Object.freeze(Object.fromEntries(Object.entries(internal).filter(([, method]) => typeof method === "function").map(([op, invoke]) => [op, args => {
-            const reply = invoke(args);
-            if (!reply.ok && reply.error === "scope") {
-                refused.add(reply);
-                throw reply;
-            }
-            return reply;
-        }])));
+        // Reducers use the same checked device API: a failed call throws the same FrostlineError.
+        const internal = {...d, tree: args => checked("tree", call("tree", args)), rows: args => checked("rows", call("rows", args))};
+        const device = Object.freeze(Object.fromEntries(Object.entries(internal).filter(([, method]) => typeof method === "function")));
         const helpers = (device => { return %s })(device);
-        const reducers = Object.freeze({...Object.fromEntries(Object.entries(helpers).map(([name, helper]) => [name, (...args) => {
-            try {
-                return helper(...args);
-            } catch (error) {
-                if (refused.has(error)) return error;
-                throw error;
-            }
-        }])), artifacts: artifactAccess});
+        const reducers = Object.freeze({...helpers, artifacts: artifactAccess});
         Object.defineProperty(globalThis, "fl", {value: reducers, configurable: false});
         return reducers;
     }
@@ -2334,6 +2486,8 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
 
         rc = proc.returncode
         timed_out = timed_out or rc == 124 or (rc in (-signal.SIGKILL, 128 + signal.SIGKILL) and time.monotonic() >= deadline)
+        if rc != 0 and not timed_out and not broker.limit_hit:
+            broker.adopt_uncaught()   # a script that died of a FrostlineError it did not catch
         ok = (not timed_out and rc == 0 and final_msg is None and not bridge_failure
               and not broker.limit_hit and broker.first_failure is None)
         err_kind, err_msg = None, None

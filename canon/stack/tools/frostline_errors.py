@@ -539,7 +539,7 @@ ERROR_CLASSES = frozenset((
     'cleanup-failed', 'mismatch', 'not-navigated', 'not-running', 'member-cli', 'stopped', 'budget', 'disk', 'ambiguous', 'selection-changed', 'not-drawn',
     'metal-mismatch', 'session', 'flow-failed', 'missed-frames', 'cancelled', 'recording-not-ready', 'not-in-kit', 'update-refused',
     'internal', 'audit', 'still', 'not-ready', 'skipped', 'step-failed', 'unknown-tool', 'app-exited', 'covered',
-    'not-hittable', 'device-failed', 'tool-failed', 'script-error', 'cpu-limit',
+    'not-hittable', 'device-failed', 'tool-failed', 'script-error', 'cpu-limit', 'image-budget',
     'session-ended', 'recorder-gone', 'uncertain-start', 'no-project', 'dev-partial', 'native-rebuild-needed',
     # agent check files
     'file-not-found', 'file-too-large', 'file-not-text', 'file-kind', 'file-not-resolved', 'flow-header-missing', 'flow-invalid',

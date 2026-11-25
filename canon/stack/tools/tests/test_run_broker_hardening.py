@@ -296,7 +296,12 @@ class AggregateBounds(Base):
     def test_the_failure_lookup_is_charged_to_the_call_budget(self) -> None:
         def failing(argv: list[str], rid: str) -> dict[str, Any]:
             return (
-                {"ok": False, "error": "not-found", "message": "no such label"}
+                {
+                    "ok": False,
+                    "cmd": "tap-label",
+                    "error": "device-failed",
+                    "message": "gone",
+                }
                 if "tap-label" in argv
                 else {"ok": True, "rows": []}
             )

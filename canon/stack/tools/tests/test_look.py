@@ -315,7 +315,7 @@ class Cli(unittest.TestCase):
             native = bytes((10, 20, 30, 255)) * (W * H * 9)
             with mock.patch.object(F, 'native_frame', return_value=(native, W * 3, H * 3, {'scale': 3})):
                 self.assertTrue(call('look', zoom={'x': 20, 'y': 200, 'w': 20, 'h': 22})['image_attached'])
-            self.assertEqual(call('look', image=True)['error'], 'budget')
+            self.assertEqual(call('look', image=True)['error'], 'image-budget')
             self.assertTrue(call('look')['ok'])
             png = call('screenshot', path='out/proof.png')
             self.assertTrue(png['ok'], png)

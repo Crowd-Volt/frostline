@@ -463,8 +463,9 @@ class TypedBroker(unittest.TestCase):
         self.assertEqual(result["first_unmet"], "visible 'Done'")
         self.assertEqual(result["screen"], screen)
         self.assertNotIn("tree", result)
-        assert broker.first_failure is not None
-        self.assertEqual(broker.first_failure["screen"], screen)
+        # an unmet expectation is the script's to catch: the run goes on
+        self.assertIsNone(broker.first_failure)
+        self.assertEqual([f["screen"] for f in broker.failures.values()], [screen])
 
     def test_tap_type_gestures_and_validation(self) -> None:
         broker = self.broker("drive")

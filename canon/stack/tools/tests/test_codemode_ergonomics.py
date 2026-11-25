@@ -187,7 +187,7 @@ class GuestPrelude(unittest.TestCase):
 
     def run_guest(self, script: str) -> tuple[int, str, list]:
         bridge = (
-            "const frames = []; globalThis.call = (op, args) => { frames.push([op, args]);"
+            "const frames = []; globalThis.call = (op, args) => { if (op !== 'uncaught') frames.push([op, args]);"
             " return args.path === 'look' ? {ok: true, rows: []} : {ok: true, op: args.path || op}; };"
             " process.on('exit', () => process.stdout.write('\\nFRAMES ' + JSON.stringify(frames)));\n"
         )
@@ -377,16 +377,17 @@ class WorkerScriptBody(unittest.TestCase):
             calls.append(argv[1])
             if argv[1] == "status":
                 return {"ok": True, "state": "ready"}
-            return {"ok": False, "error": "timeout"}
+            return {"ok": False, "cmd": argv[1], "error": "timeout"}
 
         result = RUN.run_script(
             """
-            const failures = [
-                d.net.probe({url:"https://example.test"}), d.device.rotate({orientation:"portrait"}),
-                d.device.appearance({style:"dark"}), d.device.openUrl({url:"example:fixture"}),
-                d.device.list()
-            ];
-            return {errors: failures.map(x => x.error), state: d.status().state};
+            const errors = [];
+            for (const call of [
+                () => d.net.probe({url:"https://example.test"}), () => d.device.rotate({orientation:"portrait"}),
+                () => d.device.appearance({style:"dark"}), () => d.device.openUrl({url:"example:fixture"}),
+                () => d.device.list()
+            ]) { try { call() } catch (e) { errors.push(e.code) } }
+            return {errors, state: d.status().state};
             """,
             exec_cli,
             journal=False,

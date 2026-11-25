@@ -92,6 +92,10 @@ keep the Python runner. The launch worker log records why the runner stayed in P
   `/var/lib/frostline` passes. An install under such a path (for example inside a home folder) must move first: the root
   helpers open the state by name, so whoever can write a parent could swap it under them.
 
+## Code Mode, next release
+
+- **A failed call throws a `FrostlineError`; a call that returns has `ok: true`.** `d.*` namespace calls (`d.frame.freeze`, `d.device.openUrl`) used to return `ok: false` and the scope refusals of `d.*` and `fl.*` were returned too; they all throw now (`code`, `message`, `reply`). Not found, an unmet expectation, busy, no effect, a refusal and a verb's own timeout are catchable and the run goes on. A lost reply, a broken tool or device, a teardown that left resources, the call limit and the run deadline end the run, and every later call throws `run-stopped` naming the call that did. A script that dies of an error it did not catch fails the run with that call's code and screen evidence, as before.
+
 ## New in 4.37.12
 
 - **Pasteboard and Contacts.** The simulator starts the pasteboard and permission services for apps that need them.

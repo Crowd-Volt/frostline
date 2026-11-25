@@ -96,7 +96,7 @@ class ScreenReadAccounting(unittest.TestCase):
             ]
             self.assertEqual(
                 [x.get("image_attached", x.get("error")) for x in attached],
-                [True, True, True, "budget"],
+                [True, True, True, "image-budget"],
             )
             self.assertTrue(broker.handle({"op": "look"})["ok"])
             self.assertEqual(encode.call_count, 3)

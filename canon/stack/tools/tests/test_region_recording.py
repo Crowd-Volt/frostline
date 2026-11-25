@@ -341,7 +341,9 @@ class WatchBridge(unittest.TestCase):
                 goru_bin=str(_worker()),
                 token_policy={"scopes": ["drive"], "devices": ["fake"]},
             )
-            self.assertEqual(result["failed_call"]["verb"], "tap")
+            self.assertTrue(
+                result["ok"], result
+            )  # the generated script caught the miss: the run goes on and reports it in actions
             print(json.dumps(result))
 
         with (
@@ -359,7 +361,9 @@ class WatchBridge(unittest.TestCase):
             failed["actions"],
             [{"ok": False, "error": "not-found", "message": "Go is not visible"}],
         )
-        self.assertEqual(calls, ["start-ready", "tap-label", "stop"])
+        self.assertEqual(
+            calls, ["start-ready", "tap-label", "wait-stable", "stop"]
+        )  # a caught miss no longer skips the settle
         self.assertEqual(len(failed["_images"]), 1)
         self.assertTrue(
             base64.b64decode(failed["_images"][0]["data"]).startswith(b"\x89PNG")
@@ -381,5 +385,5 @@ class WatchBridge(unittest.TestCase):
             backend, run_id="watch", device="fake", capture_images=True, journal=False
         )
         broker.images.extend([{}, {}, {}])
-        self.assertEqual(broker.handle(request)["error"], "budget")
+        self.assertEqual(broker.handle(request)["error"], "image-budget")
         backend.assert_not_called()

@@ -238,11 +238,10 @@ class C1Mcp(unittest.TestCase):
                 sid = header['Mcp-Session-Id']
                 _, answer, _ = mcp(box, token, {'id': 2, 'method': 'tools/call', 'params': {
                     'name': 'execute', 'arguments': {'script': """
-                        return {
-                            frame: d.frame.status(),
-                            denied: d.device.trustAddRoot({certificate: "input/root.pem"}),
-                            found: search({namespace: "frame"})
-                        };
+                        const frame = d.frame.status();
+                        let denied;
+                        try { d.device.trustAddRoot({certificate: "input/root.pem"}); } catch (e) { denied = {error: e.code}; }
+                        return {frame: {ok: frame.ok, frozen: frame.frozen}, denied, found: search({namespace: "frame"})};
                     """},
                 }}, sid)
                 receipt = json.loads(answer['result']['content'][0]['text'])

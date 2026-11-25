@@ -63,7 +63,7 @@ def declaration(path: str, method: dict[str, Any], *, prefix: str = "d.") -> str
     elif args:
         optional = "?" if method.get("optional") else ""
         params = f"options{optional}: {typescript(args)}"
-    return f"{prefix}{path}({params}): {method['reply']} | {method['failure']}"
+    return f"{prefix}{path}({params}): {method['reply']}"
 
 
 def description(path: str, method: dict[str, Any]) -> str:
@@ -257,8 +257,8 @@ interface FrostlineArtifactChunk {
   ok: true; artifact: FrostlineArtifact; offset: number; bytes: number; data_b64: string; next: number | null;
 }
 interface FrostlineArtifacts {
-  list(options?: { cursor?: string; limit?: number }): FrostlineArtifactPage | FrostlineFailure;
-  read(id: string, options?: { range?: FrostlineArtifactRange }): FrostlineArtifactChunk | FrostlineFailure;
+  list(options?: { cursor?: string; limit?: number }): FrostlineArtifactPage;
+  read(id: string, options?: { range?: FrostlineArtifactRange }): FrostlineArtifactChunk;
 }
 """.strip()
 
@@ -271,6 +271,7 @@ def render_types(manifest: dict[str, Any], capabilities: tuple[str, ...] = ()) -
     lines = [
         "// Generated from verbs.json by generate_fl_types.py.",
         "// Device calls finish synchronously and their replies can also be awaited.",
+        *(f"// {line}" for line in catalog.get("conventions", ())),
         *(
             f"type {name} = {typescript(shape)};"
             for name, shape in catalog["types"].items()
@@ -290,9 +291,7 @@ def render_types(manifest: dict[str, Any], capabilities: tuple[str, ...] = ()) -
                 ]
             )
             for overload in method.get("overloads", ()):
-                lines.append(
-                    f"  {path}({overload}): {method['reply']} | {method['failure']};"
-                )
+                lines.append(f"  {path}({overload}): {method['reply']};")
     lines.extend(
         f"  readonly {ns}: Frostline{ns.title()}Namespace;" for ns in namespaces
     )

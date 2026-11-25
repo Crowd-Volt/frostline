@@ -269,8 +269,7 @@ class WorkerPictures(unittest.TestCase):
                 "script": """
             const attached = [];
             for (let i = 0; i < 4; i++) {
-                const reply = d.look({image: true});
-                attached.push(reply.image_attached ?? reply.error);
+                try { attached.push(d.look({image: true}).image_attached); } catch (e) { attached.push(e.code); }
             }
             attached.push(d.look().ok);
             console.log(JSON.stringify(attached));
@@ -281,7 +280,7 @@ class WorkerPictures(unittest.TestCase):
         metadata = record(answer)
         self.assertFalse(answer["isError"], metadata)
         self.assertEqual(
-            json.loads(metadata["stdout"]), [True, True, True, "budget", True]
+            json.loads(metadata["stdout"]), [True, True, True, "image-budget", True]
         )
         self.assertNotIn("_images", metadata)
         self.assertEqual(
@@ -434,12 +433,12 @@ class WorkerPictures(unittest.TestCase):
                             "execute",
                             {
                                 "script": """
-                            const up = d.up("settings");
-                            const frame = d.frame.status();
-                            const push = d.state.pushFile({app: "settings", source: "input/seed.txt"});
-                            const trust = d.device.trustAddRoot({certificate: "input/test.pem"});
-                            const down = d.down();
-                            return [up, frame, push, trust, down].map(x => x.ok || x.error);
+                            const outcome = call => { try { return call().ok; } catch (e) { return e.code; } };
+                            return [
+                                () => d.up("settings"), () => d.frame.status(),
+                                () => d.state.pushFile({app: "settings", source: "input/seed.txt"}),
+                                () => d.device.trustAddRoot({certificate: "input/test.pem"}), () => d.down(),
+                            ].map(outcome);
                         """,
                             },
                             invoke,
@@ -572,7 +571,9 @@ class WorkerPictures(unittest.TestCase):
                 "script": """
             const up = d.up({app: 'Settings'});
             const look = d.look();
-            const denied = d.device.trustAddRoot({certificate: 'input/test.pem'});
+            let denied;
+            try { d.device.trustAddRoot({certificate: 'input/test.pem'}); }
+            catch (e) { denied = {ok: e.reply.ok, error: e.code, message: e.message}; }
             const tap = d.tap({x: 10, y: 20});
             const down = d.down();
             console.log(JSON.stringify([up.ok, look.ok, denied, tap.ok, down.ok]));
@@ -596,10 +597,10 @@ class WorkerPictures(unittest.TestCase):
             [c.args[0][3] for c in cli.call_args_list], ["up", "look", "tap", "down"]
         )
 
-    def test_fl_helper_propagates_scope_denial_as_a_typed_reply(self) -> None:
+    def test_fl_helper_propagates_scope_denial_as_a_typed_error(self) -> None:
         cli = mock.Mock()
         result = RUN.run_script(
-            'console.log(JSON.stringify(fl.snapshot())); console.log("continued")',
+            'try { fl.snapshot() } catch (e) { console.log(JSON.stringify({error: e.code, name: e.name})) } console.log("continued")',
             cli,
             goru_bin=str(_worker()),
             device="d2",
