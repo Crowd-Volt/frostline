@@ -14,10 +14,17 @@ from .specs import StatusArgs as StatusArgs
 
 def run(a: StatusArgs, host: Host) -> Result:
     session = host.read_session()
-    if host.RUN_OWNER_ONLY and host.MULTI and session is None:
-        if refused := host.run_owner_refusal(host.DEVICE, "status"):
-            raise host.Fail("permission", refused[0])
-        return {"ok": True, "state": "none"}
+    if session is None and host.MULTI and not host.SOLO:
+        actor, service = host.USERS.read_actor()
+        owner = host.USERS.device_owner(host.AGENT_ROOT, host.DEVICE)
+        if actor is not None and not service and owner is None:
+            if any(member != actor for member in host.USERS.reserved_by(host.DEVICE)):
+                raise host.Fail(
+                    "permission", f"Device {host.DEVICE} is private to its owner."
+                )
+            if host.RUN_OWNER_ONLY or host.DEVICE != host.USERS.default_device(actor):
+                # An unclaimed device has no session data to deliver.
+                return {"ok": True, "state": "none", "limits": host.status_limits(None)}
     s = host.require_read(session, host.DEVICE)
     if not s:
         bg = host._background_state()

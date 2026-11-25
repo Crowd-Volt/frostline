@@ -6,7 +6,9 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from unittest import mock
 
@@ -20,6 +22,7 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_client_main as client  # noqa: E402
 import frostline_core as F  # noqa: E402
+import frostline_record as REC  # noqa: E402
 import frostline_run as RUN  # noqa: E402
 import frostline_users as member  # noqa: E402
 import frostline_users as users  # noqa: E402
@@ -126,24 +129,72 @@ class OwnerOnlyDispatch(unittest.TestCase):
 
 
 class IdleInspect(unittest.TestCase):
-    def test_generated_member_device_allows_idle_inspect_until_claimed(self) -> None:
-        import tempfile
-        from argparse import Namespace
+    def test_single_user_idle_keeps_host_status(self) -> None:
+        with (mock.patch.multiple(F, MULTI=False, RUN_OWNER_ONLY=False),
+              mock.patch.object(F, 'read_session', return_value=None),
+              mock.patch.object(F.USERS, 'multi_user', return_value=False)):
+            result = STATUS_SPEC.handler(STATUS_SPEC.bind(Namespace()), F.CommandHost(vars(F)))
+        self.assertIn('config', result)
+
+    def test_member_cli_distinguishes_unclaimed_own_and_foreign_devices(self) -> None:
+        from test_users_security import cli
 
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='fl-idle-inspect-')))
-        device = 'as-bob-abcdef'
-        target = root / 'devices' / device
-        target.mkdir(parents=True)
-        with (mock.patch.multiple(F, AGENT_ROOT=root, SESSION=target / 'session.json',
-                                  DEVICE=device, MULTI=True, RUN_OWNER_ONLY=True),
-              mock.patch.object(F.USERS, 'read_actor', return_value=('bob', False)),
-              mock.patch.object(F.USERS, 'may_start', return_value=True),
-              mock.patch.object(F, 'read_session', return_value=None)):
-            self.assertEqual(STATUS_SPEC.handler(STATUS_SPEC.bind(Namespace()), F.CommandHost(vars(F))), {'ok': True, 'state': 'none'})
-            (target / 'owner.json').write_text('{"owner":"alice"}')
-            with self.assertRaises(F.Fail) as error:
-                STATUS_SPEC.handler(STATUS_SPEC.bind(Namespace()), F.CommandHost(vars(F)))
-            self.assertEqual(error.exception.kind, 'permission')
+        devices = root / 'frostline-agent' / 'devices'
+        devices.mkdir(parents=True)
+        device = 'a-fc1234567801'
+        target = devices / device
+        detailed = {'config', 'shared_cache', 'background', 'shutdown_resources'}
+
+        def status(device: str, prefix: tuple[str, ...] = ()) -> tuple[int, dict, str]:
+            return cli([*prefix, '--device', device, 'status'], caller='flbob', state=root,
+                       members=('flalice', 'flbob'))
+
+        rc, reply, output = status('flbob')
+        self.assertEqual(rc, 0, output)
+        self.assertTrue(detailed <= reply.keys())
+        self.assertEqual(reply['limits']['take']['max_host_s'], REC.MAX_SECONDS)
+        rc, reply, output = status('flalice')
+        self.assertNotEqual(rc, 0, output)
+        self.assertEqual(reply.get('error'), 'permission')
+
+        rc, reply, output = status('unnamed', ('--run-owner-only',))
+        self.assertNotEqual(rc, 0, output)
+        self.assertEqual(reply.get('error'), 'permission')
+
+        for prefix in ((), ('--run-owner-only',)):
+            with self.subTest(prefix=prefix, owner=None):
+                rc, reply, output = status(device, prefix)
+                self.assertEqual(rc, 0, output)
+                self.assertEqual(reply['state'], 'none')
+                self.assertEqual(reply['limits']['take']['max_host_s'], REC.MAX_SECONDS)
+                self.assertGreater(reply['limits']['take']['frame_mb']['presented'], 0)
+                self.assertTrue((detailed | {'device', 'session'}).isdisjoint(reply))
+                self.assertFalse(target.exists())
+
+        F.USERS.claim(target, 'flbob')
+        for prefix in ((), ('--run-owner-only',)):
+            with self.subTest(prefix=prefix, owner='caller'):
+                rc, reply, output = status(device, prefix)
+                self.assertEqual(rc, 0, output)
+                self.assertEqual(reply['state'], 'none')
+                self.assertTrue(detailed <= reply.keys())
+                self.assertEqual(reply['limits']['take']['max_host_s'], REC.MAX_SECONDS)
+
+        F.USERS.claim(target, 'flalice')
+        for has_session in (False, True):
+            if has_session:
+                run = root / 'alice-run'
+                F.USERS.claim(run, 'flalice')
+                (target / 'session.json').write_text(
+                    json.dumps({'id': 'private', 'state': 'ended', 'run': str(run)})
+                )
+            for prefix in ((), ('--run-owner-only',)):
+                with self.subTest(prefix=prefix, owner='foreign', has_session=has_session):
+                    rc, reply, output = status(device, prefix)
+                    self.assertNotEqual(rc, 0, output)
+                    self.assertEqual(reply.get('error'), 'permission', output)
+                    self.assertTrue({'device', 'session', 'limits'}.isdisjoint(reply))
 
 
 if __name__ == '__main__':
