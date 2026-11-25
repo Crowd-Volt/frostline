@@ -980,7 +980,14 @@ class M2Audit(unittest.TestCase):
             self.assertEqual(len(lines), len(reqs), lines)
             self.assertTrue(all(len(json.dumps(l)) < 600 for l in lines))
             self.assertEqual(stat.S_IMODE(os.stat(S.AUDIT).st_mode), 0o600)
-            self.assertEqual([l['rc'] for l in lines][4], 400)   # NaN timeout refused, CLI not started
+            # One line per request, each with its own verb and status. The lines are written by the server's handler threads right
+            # after each response, so two requests in a row can land in the file in either order (the old test read the fifth
+            # line and got the 404 of the DELETE /mcp before it, "404 != 400", under load): compare what was written, not where.
+            seen = sorted((l['verb'] if not l['verb'].startswith('GET /AAAA') else 'GET /AAAA', l['rc']) for l in lines)
+            self.assertEqual(seen, sorted([
+                ('upload', 403), ('tap', 400), ('upload', 400), ('mcp', 404),
+                ('status', 400),          # NaN timeout refused, CLI not started
+                ('GET /AAAA', 401), ('status', 200)]), lines)
             self.assertEqual(len(b.argvs()), 1)
 
 
