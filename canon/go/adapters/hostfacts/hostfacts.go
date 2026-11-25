@@ -14,6 +14,8 @@ import (
 	"sort"
 	"strconv"
 	"syscall"
+
+	"frostline/internal/statelayout"
 )
 
 // The groups (frostline_users.USERS_GROUP, ADMIN_GROUP).
@@ -156,7 +158,7 @@ func (h Host) Owner(device string) (string, bool, error) {
 	if !deviceRE.MatchString(device) {
 		return "", false, fmt.Errorf("device name %q", device)
 	}
-	path := filepath.Join(h.State, "frostline-agent", "devices", device, "owner.json")
+	path := filepath.Join(statelayout.AgentRoot(h.State), "devices", device, "owner.json")
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // under the state folder, device name validated
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil

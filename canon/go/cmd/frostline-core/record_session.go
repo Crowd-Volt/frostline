@@ -15,6 +15,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/api/wire"
+	"frostline/internal/statelayout"
 	"frostline/internal/strictjson"
 )
 
@@ -57,9 +58,9 @@ func recordDeviceSession(ctx context.Context, state string, device wire.DeviceID
 		return recordSession{}, fmt.Errorf("pin recording state: %w", err)
 	}
 	defer func() { _ = unix.Close(root) }()
-	name := filepath.Join("frostline-agent", "devices", string(device), "session.json")
+	name := filepath.Join(statelayout.AgentRoot(""), "devices", string(device), "session.json")
 	if device == "solo" {
-		name = "frostline-agent/session.json"
+		name = filepath.Join(statelayout.AgentRoot(""), "session.json")
 	}
 	how := unix.OpenHow{
 		Flags:   unix.O_RDONLY | unix.O_NONBLOCK | unix.O_CLOEXEC,

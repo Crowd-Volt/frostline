@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"frostline/internal/statelayout"
 )
 
 // Reconcile rebuilds the device picture from the session files (root's ruling 6: W1 reconciles through the existing
@@ -17,7 +19,7 @@ import (
 // an error when the pass did not finish within limit or the state folder could not be read (the service is then Degraded).
 func Reconcile(state string, limit time.Duration) (int, error) {
 	end := time.Now().Add(limit)
-	agent := filepath.Join(state, "frostline-agent")
+	agent := statelayout.AgentRoot(state)
 	paths, err := filepath.Glob(filepath.Join(agent, "devices", "*", "session.json"))
 	if err != nil {
 		return 0, fmt.Errorf("reconcile: %w", err)
