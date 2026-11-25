@@ -27,6 +27,21 @@ def watch_window_seconds(
     return min(seconds, 0.98 * max_mb / (frame_mb * 1000.0 / interval_ms))
 
 
+def check_record_duration(duration: str | float, host: Host) -> None:
+    """Refuse take durations that cannot fit even at normal playback speed."""
+    import frostline_record as REC
+
+    requested = host.dur(duration, "--seconds", "s", n=1)
+    if requested <= 0:
+        raise host.Fail("usage", "--seconds must be more than 0")
+    if requested > REC.MAX_SECONDS:
+        raise host.Fail(
+            "usage",
+            f"--seconds {duration} exceeds the {REC.MAX_SECONDS:d} host seconds a take may last",
+            host_cap_s=REC.MAX_SECONDS,
+        )
+
+
 def record(
     a: RecordArgs | argparse.Namespace,
     host: Host,
@@ -217,15 +232,7 @@ def _record(
     # before resolving the device. App seconds can only add more wall time.
     default_duration = a.seconds is None
     duration = 10.0 if default_duration else a.seconds
-    requested = host.dur(duration, "--seconds", "s", n=1)
-    if requested <= 0:
-        raise host.Fail("usage", "--seconds must be more than 0")
-    if requested > REC.MAX_SECONDS:
-        raise host.Fail(
-            "usage",
-            f"--seconds {duration} exceeds the {REC.MAX_SECONDS:d} host seconds a take may last",
-            host_cap_s=REC.MAX_SECONDS,
-        )
+    check_record_duration(duration, host)
     if a.scale not in ("native", "1", "2", "3"):
         raise host.Fail("usage", "--scale native|1|2|3")
     video_format = getattr(a, "video_format", None)
@@ -299,12 +306,27 @@ def _record(
     interval_ms = host.record_interval_ms(a)
     native_rate = host.native_pacing_rate(s) if getattr(a, "native", False) else None
     out = Path(a.out).resolve()
+    if any(
+        os.path.lexists(out / x)
+        for x in (
+            "recorder.pid",
+            "session.json",
+            "recorder-identity.json",
+            "recording-complete.json",
+            "summary.json",
+            "frames",
+            "frames.raw",
+            "frames.json",
+        )
+    ):
+        raise host.Fail(
+            "ownership", "recording evidence already exists; use a new output directory"
+        )
     raw_out = getattr(a, "raw_out", None)
     stage = Path(raw_out) if raw_out and raw_out != a.out and not core_work else None
+    scratch = host.R / "tmp" if native_rate or crop else None
     try:
-        disk_use = REC.take_disk_use(
-            out, host.R / "tmp" if native_rate or crop else None, stage
-        )
+        disk_use = REC.take_disk_use(out, scratch, stage)
     except OSError as e:
         raise host.Fail("permission", f"cannot check recording space: {e}") from e
     if core_work and a.max_mb is not None and not 1 <= a.max_mb <= REC.CORE_MAX_MB:
@@ -364,10 +386,15 @@ def _record(
         needed = copies * a.max_mb + REC.DISK_RESERVE_MB
         if free < needed:
             budget = "--max-mb" if copies == 1 else f"{copies} × --max-mb"
+            next_hint = (
+                "frostline gc --dry-run, or a smaller --max-mb, or another directory"
+            )
+            if native_rate and (path == scratch or (path == out and copies == 2)):
+                next_hint = "frostline gc --yes   (raw frames of a killed native take), then a smaller --max-mb or --scale 2"
             raise host.Fail(
                 "disk",
                 f"less than {budget} + 2 GB free under {path} ({free / 1e3:.1f} GB free, {needed / 1e3:.1f} GB needed)",
-                next="frostline gc --dry-run, or a smaller --max-mb, or another directory",
+                next=next_hint,
             )
     host._stage_umask(out)
     if (
@@ -390,22 +417,6 @@ def _record(
             path=str(out),
             next="frostline record /tmp/take ...   (a directory you and Frostline can both write)",
         ) from None
-    if any(
-        os.path.lexists(out / x)
-        for x in (
-            "recorder.pid",
-            "session.json",
-            "recorder-identity.json",
-            "recording-complete.json",
-            "summary.json",
-            "frames",
-            "frames.raw",
-            "frames.json",
-        )
-    ):
-        raise host.Fail(
-            "ownership", "recording evidence already exists; use a new output directory"
-        )
     if (
         a.background
     ):  # the same command in its own session; --stop DIR (or DIR/stop) ends it
@@ -431,15 +442,24 @@ def _record(
             worker_env["FROSTLINE_RECORD_INSTANCE"] = a.core_record_instance
         with open(out / "recorder.json", "wb") as record_log:
             # the worker's progress lines would land in recorder.json (its stdout): it reports through DIR/live.json only
-            p = subprocess.Popen(
-                argv,
-                stdin=subprocess.DEVNULL,
-                stdout=record_log,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-                close_fds=True,
-                env=worker_env,
-            )
+            keep_scratch = True
+            try:
+                p = subprocess.Popen(
+                    argv,
+                    stdin=subprocess.DEVNULL,
+                    stdout=record_log,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    close_fds=True,
+                    env=worker_env,
+                )
+            except (OSError, ValueError):
+                keep_scratch = False
+                raise
+            finally:
+                # An interrupted launch may already have a detached child.
+                if keep_scratch and stage is not None and host.OUTS is not None:
+                    host.OUTS.forget(a.out)
         # The worker publishes its own PID with the rest of the take identity.
         # A parent-created PID file would collide with repeat-start refusal.
         deadline = time.time() + 5

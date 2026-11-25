@@ -910,9 +910,10 @@ class Outputs:
         self.map[str(s)] = p
         return str(s)
 
-    def dir(self, requested, key=None, existing=False):
+    def dir(self, requested, key=None, existing=False, *, skip_empty=False):
         """the folder the command writes instead of REQUESTED; KEY: a stable scratch (background recording); EXISTING: only
-        an existing scratch for KEY (record --stop), else StageError"""
+        an existing scratch for KEY (record --stop), else StageError. SKIP_EMPTY removes scratch without publishing when it
+        contains no results."""
         if requested is None:
             return None
         if self.agent_root and in_member_area(self.agent_root, self.user, requested):
@@ -926,7 +927,12 @@ class Outputs:
             if d.is_dir():
                 raise StageError(2, 'recording scratch already exists; retain it and use a new output', str(requested))
             d.mkdir(mode=0o700)
-        self.items.append(('dir', p, d, False))
+        # A background start owns temporary scratch until the recorder is launched.
+        # The later stop call registers that same path for publication.
+        kind = 'nonempty-dir' if skip_empty else 'dir'
+        if key and not existing:
+            kind = 'temp-dir'
+        self.items.append((kind, p, d, False))
         self.map[str(d)] = p
         return str(d)
 
@@ -948,7 +954,7 @@ class Outputs:
         import shutil
         for kind, p, s, copy_only in self.items:
             if not copy_only:
-                shutil.rmtree(s if kind == 'dir' else s.parent, ignore_errors=True)
+                shutil.rmtree(s if kind in ('dir', 'temp-dir', 'nonempty-dir') else s.parent, ignore_errors=True)
         self.items = []
 
     def forget(self, scratch):
@@ -1259,9 +1265,18 @@ class Outputs:
         for kind, p, s, copy_only in self.items:
             complete = False
             try:
-                if kind == 'temp':   # L4-0240: an input copy: only removed (finally)
+                if kind in ('temp', 'temp-dir'):   # temporary inputs and unlaunched takes are only removed
                     complete = True
                     continue
+                if kind == 'nonempty-dir':
+                    kind = 'dir'
+                    try:
+                        s.rmdir()
+                    except OSError as e:
+                        if e.errno != errno.ENOTEMPTY:
+                            raise
+                    else:
+                        continue
                 if kind != 'file' or os.path.lexists(s):
                     self._publish(kind, p, s, copy_only)
                 complete = True
@@ -1273,7 +1288,7 @@ class Outputs:
             finally:
                 if not copy_only and complete:
                     try:
-                        shutil.rmtree(s if kind == 'dir' else s.parent)
+                        shutil.rmtree(s if kind in ('dir', 'temp-dir') else s.parent)
                     except OSError as e:
                         problems.append('cleanup %s: %s' % (s, e.strerror or e))
                         self.recovery.append({'path': str(s), 'role': 'service-cleanup',

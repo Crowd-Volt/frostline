@@ -98,6 +98,79 @@ class Fit(unittest.TestCase):
         self.assertGreater(budget, 420)
         self.assertLessEqual(budget, 3500 - 2048)
 
+    def test_staged_background_output_is_kept_only_if_a_worker_may_own_it(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stage = root / 'stage'
+            stage.mkdir()
+            output = stage / 'take'
+            session = {'id': 'take-session', 'frames': str(frames_dir(1))}
+            with (mock.patch.object(F.USERS, 'stage_roots', return_value=[stage]),
+                  mock.patch.object(F.USERS, 'user_uid', return_value=os.getuid()),
+                  mock.patch.object(F.USERS, 'is_admin', return_value=False),
+                  mock.patch.multiple(F, MULTI=True, GATED=False, CALLER='member', AGENT_ROOT=root / 'agent', OUTS=None),
+                  mock.patch.object(F, 'require_read', return_value=session),
+                  mock.patch.object(REC, '_free_mb', return_value=REC.DEFAULT_MAX_MB * 4)):
+                cases = ((True, None), (False, None), (False, OSError), (False, KeyboardInterrupt))
+                for refuse, launch_error in cases:
+                    with self.subTest(refuse=refuse, launch_error=launch_error):
+                        argv = ['record', str(output), '--background', '--seconds', '1', '--max-mb', '1024']
+                        if refuse:
+                            argv += ['--min-frames', '0']
+                        a = F.parser().parse_args(argv)
+                        F._member_io(a)
+                        scratch = Path(a.out)
+                        self.assertNotEqual(scratch, output)
+
+                        def launch(*_args: object, error: type[BaseException] | None = launch_error,
+                                   work: Path = scratch, **_kwargs: object) -> mock.Mock:
+                            if error:
+                                raise error('fixture')
+                            (work / 'live.json').write_text('{}')
+                            return mock.Mock(pid=42, **{'poll.return_value': None})
+
+                        with (mock.patch.object(sys, 'argv', ['frostline', *argv]),
+                              mock.patch.object(F.subprocess, 'Popen', side_effect=launch) as spawn):
+                            if refuse:
+                                with self.assertRaisesRegex(F.Fail, '--min-frames'):
+                                    F.cmd_record(a, session=session)
+                                spawn.assert_not_called()
+                            elif launch_error:
+                                with self.assertRaises(launch_error):
+                                    F.cmd_record(a, session=session)
+                            else:
+                                result = F.cmd_record(a, session=session)
+                                self.assertTrue(result['ok'])
+                                self.assertEqual(result['pid'], 42)
+                        self.assertEqual(F._member_io_finish(), [])
+                        self.assertFalse(output.exists())
+                        self.assertEqual(scratch.exists(), not refuse and launch_error is not OSError)
+                        if scratch.exists():
+                            (scratch / 'recorder.json').unlink()
+                            (scratch / 'live.json').unlink(missing_ok=True)
+                            scratch.rmdir()
+
+    def test_existing_take_is_refused_before_checking_free_space(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / 'existing-take'
+            out.mkdir()
+            owner = out / 'recorder.pid'
+            owner.write_text('123')
+            session = {'id': 'take-session', 'frames': str(frames_dir(1))}
+            for budget in ([], ['--max-mb', '50000']):
+                with self.subTest(budget=budget):
+                    a = F.parser().parse_args(['record', str(out), '--seconds', '1', '--background', *budget])
+                    with (mock.patch.object(F, 'require_read', return_value=session),
+                          mock.patch.object(REC, '_free_mb', return_value=1024) as free,
+                          mock.patch.object(F.subprocess, 'Popen') as spawn,
+                          self.assertRaises(F.Fail) as refused):
+                        F.cmd_record(a, session=session)
+                    self.assertEqual(refused.exception.kind, 'ownership')
+                    self.assertEqual(list(out.iterdir()), [owner])
+                    self.assertEqual(owner.read_text(), '123')
+                    free.assert_not_called()
+                    spawn.assert_not_called()
+
     def test_native_raw_preflight_checks_peak_space_before_creating_output(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -109,8 +182,10 @@ class Fit(unittest.TestCase):
             class WorkerStarted(Exception):
                 pass
 
-            for layout, scratch_free in (('shared', 160_000), ('split', 130_000), ('small-scratch', 80_000)):
+            for layout, scratch_free in (('shared', 160_000), ('split', 130_000),
+                                         ('small-scratch', 80_000), ('small-output', 130_000)):
                 same_disk = layout == 'shared'
+                output_free = 80_000 if layout == 'small-output' else 160_000
                 for automatic in (True, False):
                     with self.subTest(layout=layout, automatic=automatic):
                         out = root / f'{layout}-{automatic}' / 'take'
@@ -127,8 +202,9 @@ class Fit(unittest.TestCase):
                                 return SimpleNamespace(st_mode=result.st_mode, st_dev=result.st_dev + 1)
                             return result
 
-                        def statvfs(path: str, scratch_mb: int = scratch_free) -> SimpleNamespace:
-                            free = scratch_mb if Path(path) == scratch else 160_000
+                        def statvfs(path: str, scratch_mb: int = scratch_free,
+                                    output_mb: int = output_free) -> SimpleNamespace:
+                            free = scratch_mb if Path(path) == scratch else output_mb
                             return SimpleNamespace(f_bavail=free, f_frsize=1_000_000)
 
                         with (mock.patch.object(Path, 'stat', stat),
@@ -147,12 +223,19 @@ class Fit(unittest.TestCase):
                                 self.assertFalse(out.parent.exists())
                                 if automatic:
                                     copies = 2 if same_disk else 1
-                                    self.assertLessEqual(a.max_mb * copies + REC.DISK_RESERVE_MB, scratch_free)
+                                    self.assertLessEqual(a.max_mb * copies + REC.DISK_RESERVE_MB,
+                                                         min(output_free, scratch_free))
                                     self.assertIn('native take is estimated to exceed', refused.exception.message)
-                                elif same_disk:
-                                    self.assertIn('2 × --max-mb + 2 GB', refused.exception.message)
                                 else:
-                                    self.assertIn(str(scratch), refused.exception.message)
+                                    hint = ('frostline gc --dry-run' if layout == 'small-output'
+                                            else 'raw frames of a killed native take')
+                                    self.assertIn(hint, refused.exception.extra['next'])
+                                    if same_disk:
+                                        self.assertIn('2 × --max-mb + 2 GB', refused.exception.message)
+                                    elif layout == 'small-scratch':
+                                        self.assertIn(str(scratch), refused.exception.message)
+                                    else:
+                                        self.assertIn(str(out), refused.exception.message)
 
     def test_member_stage_budgets_the_copy_even_with_separate_service_scratch(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

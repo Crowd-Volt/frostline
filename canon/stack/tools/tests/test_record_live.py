@@ -299,6 +299,42 @@ class NativeTest(unittest.TestCase):
             self.assertEqual(json.loads((out / 'live.json').read_text())['state'], 'done')
             self.assertFalse(host.exists())
 
+    def test_capped_native_take_reports_app_time_from_zero_through_encoding(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            host, out = root / 'host', root / 'take'
+            clock = mock.Mock(wraps=time, CLOCK_MONOTONIC=time.CLOCK_MONOTONIC)
+            now = 100.0
+
+            def sleep(_delay: float) -> None:
+                nonlocal now
+                now += 1.0
+
+            def native_switch(enabled: bool) -> None:
+                if not enabled:
+                    (host / REC.NATIVE_DONE).touch()
+
+            clock.monotonic.side_effect = lambda: now
+            clock.sleep.side_effect = sleep
+            recorder = REC.NativeRecorder(root, host, out, 8.0, time_scale=(2, 0), stream={'mode': 'full'}, watchdog=False)
+            sink = mock.Mock()
+            sink.bytes_out.return_value = 0
+            sink.kept_rows = []
+            sink.finish.side_effect = lambda _seconds, *, tick: tick(0) or True
+            summary = {'frames': 1, 'presented': 1, 'missed': 0, 'seconds': 2.0, 'still': True}
+            with (mock.patch.object(REC, 'time', clock), mock.patch.object(REC, 'Live') as live,
+                  mock.patch.object(REC, 'MAX_SECONDS', 4),
+                  mock.patch.object(recorder, '_switch', side_effect=native_switch),
+                  mock.patch.object(recorder, '_start_stream', side_effect=lambda _: setattr(recorder, 'fs', sink)),
+                  mock.patch.object(recorder, '_idx_frames', return_value=1),
+                  mock.patch.object(recorder, 'convert', return_value=summary),
+                  mock.patch.object(recorder, '_cleanup')):
+                live.return_value.frame_gap = None
+                recorder.run()
+            elapsed = [(call.args[0], call.kwargs['elapsed_s']) for call in live.return_value.update.call_args_list]
+            self.assertEqual(elapsed, [('recording', 0.0), ('recording', 0.5), ('recording', 1.0),
+                                       ('recording', 1.5), ('encoding', 2.0)])
+
     def test_first_frame_then_every_presented_frame(self):
         with tempfile.TemporaryDirectory() as d:
             fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'

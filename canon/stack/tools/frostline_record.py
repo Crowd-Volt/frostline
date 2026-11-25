@@ -1856,6 +1856,7 @@ class NativeRecorder:
         reason = 'seconds'
         wall_seconds = min(self.seconds * self.ts_n, MAX_SECONDS)
         end = None if self.start_on_motion else t_start + wall_seconds
+        elapsed_s = 0.0
         self.motion_wait_ms = None
         seen_c, moved = c0, []   # host times at which the present count was seen to have moved
         try:
@@ -1887,8 +1888,10 @@ class NativeRecorder:
                     elif now - t_start >= self.motion_timeout * self.ts_n:
                         reason = 'motion-timeout'
                         break
-                elif now >= end:
-                    break
+                if end is not None:
+                    elapsed_s = (wall_seconds - max(0.0, end - now)) / self.ts_n
+                    if now >= end:
+                        break
                 if self.stop or (self.control_out / 'stop').exists():
                     reason = 'stop'
                     break
@@ -1911,7 +1914,7 @@ class NativeRecorder:
                             behind=self.fs.behind_now if self.fs else None,
                             presented=None if c is None or c0 is None else c - c0,
                             age_ns=(dev_now - p) if p and self.clock_known else None,
-                            elapsed_s=(self.seconds - (end - now) / self.ts_n) if end is not None else 0.0)
+                            elapsed_s=elapsed_s)
                 time.sleep(0.1)
         finally:
             self._switch(False)
@@ -1923,7 +1926,7 @@ class NativeRecorder:
         c1 = self._present()[0]
         if self.fs:   # the take is over: encode what waits (a backlog is drained, not dropped), then close the encoder
             drained = self.fs.finish(self.stream_cfg.get('drain_s', 120.0), tick=lambda behind: live.update(
-                'encoding', len(self.fs.kept_rows) + (1 if first else 0), behind=behind, elapsed_s=self.seconds))
+                'encoding', len(self.fs.kept_rows) + (1 if first else 0), behind=behind, elapsed_s=elapsed_s))
             self.stream_drained = drained
         try:
             self.unrecorded = 0

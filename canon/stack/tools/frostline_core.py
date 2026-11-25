@@ -17317,9 +17317,8 @@ def _member_io(a):
                 a.out = OUTS.dir(raw, key=True, existing=True)
             elif a.background:
                 a.out = OUTS.dir(raw, key=True)
-                OUTS.forget(a.out)   # the recorder keeps writing it; record --stop DIR moves it into the stage
             else:
-                a.out = OUTS.dir(raw)
+                a.out = OUTS.dir(raw, skip_empty=True)
             a.raw_out = raw
         elif cmd == 'audio':
             a.out = OUTS.file(a.out)
@@ -17792,6 +17791,11 @@ def main(*, session_limit=None, headless_tree=None):
             selected = read_session()
             if selected and selected.get('state') not in ('ended', 'failed'):
                 require_read(selected, DEVICE)
+        if a.cmd == 'record' and a.background and a.seconds is not None and not (a.stop or a.status):
+            from frostline_commands.capture import check_record_duration
+
+            # Reject impossible starts before asking a member to stage an output.
+            check_record_duration(a.seconds, CommandHost(globals()))
         _member_io(a)
         if a.cmd in INPUT_COMMANDS - {'relaunch', 'test'}:
             _raise_if_app_exited(read_session() or {})

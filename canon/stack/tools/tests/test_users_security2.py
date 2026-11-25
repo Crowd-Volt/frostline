@@ -7,6 +7,7 @@ import ctypes
 import importlib.util
 import json
 import os
+import runpy
 import shutil
 import sys
 import tempfile
@@ -135,6 +136,56 @@ class N3Outputs(StageCase):
         left = list((self.state / 'frostline-agent' / 'outputs').glob('*')) if (self.state / 'frostline-agent' / 'outputs').exists() else []
         self.assertEqual(left, [])
 
+    def test_refused_background_record_can_retry_the_same_member_path(self) -> None:
+        take = self.stage / 'take'
+        command = ['record', str(take), '--background', '--seconds', '1']
+        scratch = self.state / 'frostline-agent' / 'outputs'
+        rc, out, text = self.run_cli([*command, '--min-frames', '0'])
+        self.assertEqual(rc, 2, text)
+        self.assertIn('--min-frames', out['message'])
+        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertFalse(take.exists())
+        _, out, text = self.run_cli(command)
+        self.assertEqual(out.get('error'), 'no-session', text)
+        self.assertEqual(list(scratch.iterdir()), [])
+        self.assertFalse(take.exists())
+
+    def test_refused_foreground_record_does_not_publish_empty_output(self) -> None:
+        take = self.stage / 'take'
+        scratch = self.state / 'frostline-agent' / 'outputs'
+        for extra, error in ((['--min-frames', '0'], 'usage'), ([], 'no-session')):
+            with self.subTest(error=error):
+                _, out, text = self.run_cli(['record', str(take), '--seconds', '1', *extra])
+                self.assertEqual(out.get('error'), error, text)
+                self.assertEqual(list(scratch.iterdir()), [])
+                self.assertFalse(take.exists())
+
+    def test_discarding_a_foreground_output_keeps_other_scratch(self) -> None:
+        with (mock.patch.object(U, 'stage_roots', return_value=[self.stage]),
+              mock.patch.object(U, 'user_uid', return_value=os.getuid())):
+            root = self.state / 'frostline-agent' / 'outputs'
+            refused = U.Outputs('flalice', root)
+            active = U.Outputs('flalice', root)
+            dead = Path(refused.dir(str(self.stage / 'refused'), skip_empty=True))
+            live = Path(active.dir(str(self.stage / 'active')))
+            refused.discard()
+            self.assertFalse(dead.exists())
+            self.assertTrue(live.is_dir())
+            active.discard()
+
+    def test_member_over_cap_probe_does_not_require_a_staged_path(self) -> None:
+        registry = runpy.run_path(str(HERE.parents[1] / 'valtools/common/user_check_registry.py'))
+
+        def raw(*argv: str, **_options: object) -> tuple[int, str, str]:
+            rc, reply, _ = self.run_cli(list(argv))
+            return rc, json.dumps(reply), ''
+
+        ctx = registry['CheckContext']('frostline', self.env, str(self.state), 'canon 4.37.19', lambda _: None)
+        with mock.patch.object(ctx, 'raw', side_effect=raw):
+            result = registry['chk_status_no_device_limits'](ctx)
+        self.assertTrue(result.ok, result.detail)
+        self.assertFalse((self.state / 'over-limit').exists())
+
     def test_own_run_by_session_id(self):
         """lab 4 t80 (MEASURED): a member's own session id was refused (looked up relative to their cwd)"""
         mine = self.state / 'runs' / 'alice-run'
@@ -158,7 +209,7 @@ class N3Outputs(StageCase):
             leaf.symlink_to(self.victim)   # planted between the check and the write
             w = o.file(str(leaf))
             Path(w).write_text('{"ok": true}')
-            d = o.dir(str(self.stage / 'take'))
+            d = o.dir(str(self.stage / 'take'), skip_empty=True)
             (Path(d) / 'frames').mkdir()
             (Path(d) / 'frames' / '0.png').write_bytes(b'p')
             os.link(self.victim, Path(d) / 'hard')   # a hard link to another file never gets the member's ACL
@@ -730,7 +781,7 @@ class CorePrivateIO(StateCase):
 
         def spawn(*unused: object, **options: object) -> object:
             self.assertIsInstance(options['env'], dict)
-            (output / 'frames.json').write_text('{}')
+            (output / 'live.json').write_text('{}')
             return process
 
         with mock.patch.object(core, 'R', self.state), mock.patch.object(core, 'GATED', False), \
