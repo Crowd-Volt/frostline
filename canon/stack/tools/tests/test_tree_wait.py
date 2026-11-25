@@ -188,13 +188,20 @@ class WaitFor(unittest.TestCase):
             self.assertNotIn('phase', failure.exception.extra)
 
     def test_ui_tree_names_a_stalled_observer_phase(self) -> None:
+        # The deadline is 0.04 s. In real time a box that took longer than that to reach the observer command (the lock, the
+        # counter, the files) passed it first, and the failure was named for the phase it was in: 'app-observer', not
+        # 'observer-pickup' (#1506 gate). The whole path runs on a fake clock that moves only when something sleeps: the
+        # command is sent, nothing takes it, the wait runs out.
+        sim = Sim()
         with tempfile.TemporaryDirectory() as root:
             s = {'id': 'tree', 'frames': root}
             with mock.patch.object(fl, 'live_session', return_value=s), \
                     mock.patch.object(fl, 'STATE', Path(root)), \
                     mock.patch.object(fl, 'app_pid', return_value=123), \
                     mock.patch.object(fl, 'text_cmd_timeout', return_value=0.04), \
-                    mock.patch.object(fl, 'stall_request'):
+                    mock.patch.object(fl, 'stall_request'), \
+                    mock.patch.object(fl.time, 'monotonic', sim.clock), \
+                    mock.patch.object(fl.time, 'sleep', sim.sleep):
                 with self.assertRaises(fl.Fail) as failure:
                     fl.cmd_ui_tree(fl.parser().parse_args(['ui-tree']))
             self.assertEqual(failure.exception.kind, 'timeout')
