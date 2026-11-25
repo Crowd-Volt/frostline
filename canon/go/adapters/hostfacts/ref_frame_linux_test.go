@@ -635,3 +635,36 @@ func TestTrustedDirectoryRule(t *testing.T) {
 		}
 	}
 }
+
+// The host's frame and screenshot helpers take one plain path element: a name that climbs out (REVIEW-1605 r3:
+// "../../devices/p/frames"), holds a slash, or is empty, . or .. is refused before any open.
+func TestHostFrameHelpersTakeOnePlainName(t *testing.T) {
+	state := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(state, "runs", "r1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(state, "elsewhere", "frames"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "elsewhere", "doc.json"), []byte(`{"gen":3}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.Open(filepath.Join(state, "runs", "r1")) //nolint:gosec // the test's own folder
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close() //nolint:errcheck // read only
+	uid := uint32(os.Getuid()) //nolint:gosec // the test's own uid
+	for _, name := range []string{"../../elsewhere/frames", "../../elsewhere/doc.json", "a/b", "..", ".", ""} {
+		if f, err := openShotDirectory(dir, name, uid); err == nil {
+			_ = f.Close()
+			t.Errorf("openShotDirectory(%q) opened", name)
+		}
+		if _, err := readRefDoc(dir, name, uid); err == nil {
+			t.Errorf("readRefDoc(%q) read", name)
+		}
+		if _, err := nextRefGeneration(dir, name, uid); err == nil {
+			t.Errorf("nextRefGeneration(%q) read", name)
+		}
+	}
+}

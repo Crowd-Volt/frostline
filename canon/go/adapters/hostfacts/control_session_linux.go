@@ -24,7 +24,7 @@ type SessionID string
 // ControlSession is the host-owned part of a running session record.
 type ControlSession struct {
 	ID     SessionID
-	Frames string
+	Frames model.GuestPath // the device's frames folder: guest-writable, opened only by adapters/guest
 	Run    string
 	// AppDir and AppName locate the installed app bundle's Info.plist; FixtureRoutes is the raw JSON list the
 	// session record advertises. They are text so that a ControlSession stays comparable.
@@ -115,12 +115,12 @@ func ReadControlSession(ctx context.Context, state string, uid uint32, device mo
 
 func decodeControlSession(state string, uid uint32, data []byte) (ControlSession, error) {
 	var session struct {
-		ID     string      `json:"id"`
-		Boot   string      `json:"boot_id"`
-		Phase  string      `json:"state"`
-		Frames string      `json:"frames"`
-		Run    string      `json:"run"`
-		Owner  model.Owner `json:"owner"`
+		ID     string          `json:"id"`
+		Boot   string          `json:"boot_id"`
+		Phase  string          `json:"state"`
+		Frames model.GuestPath `json:"frames"`
+		Run    string          `json:"run"`
+		Owner  model.Owner     `json:"owner"`
 		App    struct {
 			Dir  string `json:"dir"`
 			Name string `json:"app_name"`

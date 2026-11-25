@@ -36,3 +36,46 @@ the presentation record or AX tree. The service uses the sealed
 `model.ValidateObservation`. Raw bytes and Snapshot values stay in
 adapters. Privileged ports take host-authorized requests and receipts.
 They must never take a guest observation as authority.
+
+## Budgeted reads (ruling 36)
+
+Guest data is never bulk-read in the shared core. A scan or parse that
+grows with guest input runs in the device's own process, and the core
+reads that process's small host-owned result. Every guest read, there or
+here, goes through this package, and nothing else opens a guest folder:
+
+- A host record's path to a guest folder is a `model.GuestPath`, and
+  `OpenPath` pins it beneath the pinned state folder with no link on the
+  way. Only this package unwraps the path; the archtest
+  (`guest_paths_test.go`) fails any other reader, and every raw-read
+  allowlist entry names the host-owned thing it reads.
+- One `Budget` per call bounds every step a guest can lengthen: bytes
+  (`Follow`, `ReadFileIn`), folder entries (`List`), levels (`Sub`),
+  files, and lines or records a format reader parses (`Line`). The
+  context is the wall time. A spent budget makes the answer partial
+  (`Short`), never an error and never a read past the bound.
+- `Follow` reads append-only logs from a `Mark` (device, inode, birth
+  time, offset, and the 16 bytes before the offset) and never reads past
+  the size the file had when opened. It restarts a log that was replaced,
+  cut below its mark, or cut and written again past it (unless the 16
+  bytes before the mark happen to match). On a filesystem without birth
+  times, a new file that reuses the inode at a larger size is not told
+  apart. A log it could not move on (no more budget than a chunk may
+  keep) is left for the next call. `List` takes entry types from the
+  folder (no call per entry) and leaves out names that are not plain,
+  still spending them (a guest can hide only its own file that way).
+- `ReadFileIn` charges a file's whole size before it copies a byte, so a
+  file changing under the copy costs what it read. `Identify` names a
+  file without reading it and spends a file whether it opens or not.
+- A `GuestPath` never leaves as text: it prints as `<guest path>`, and
+  encoding it to JSON fails. The host's own path-taking helpers take a
+  `model.HostPath`. In the host record types, every folder-like field is
+  one of the two, or a named host field with its reason
+  (`archtest/guest_paths_test.go`); the rule covers folders a guest owns,
+  not host folders that hold guest-driven content (a run's logs).
+
+Before review, every new reader runs `guesttest.Check`: a huge folder,
+deep and wide nesting, a huge line, invalid UTF-8, links, cycles and
+magic links, special files, a file growing while it is read and one
+swapped while it is read. It must stay within its time and allocation
+bounds and never return text from outside the guest folder.

@@ -310,6 +310,7 @@ func serve(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}
+	*state = filepath.Clean(*state) // a configured state folder may end in a slash (REVIEW-1605 N11)
 	// The installer holds the core for the whole kit switch with this root-owned lock (install.sh CORE_HOLD_SH); the units
 	// carry the same condition. A start during the switch, by any route, ends here before the socket or the kit is used.
 	if err := switching(SwitchLock); err != nil {

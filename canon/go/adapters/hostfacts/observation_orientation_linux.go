@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -38,22 +37,22 @@ func (s *ObservationSession) Orientation(ctx context.Context) (model.Orientation
 	if s.displayPoints {
 		return model.Portrait, nil
 	}
-	path, err := filepath.Rel(s.state, s.session.Frames)
-	if err != nil || !filepath.IsLocal(path) || path == "." {
+	if s.session.Frames.IsZero() {
 		return 0, errOrientation
 	}
-	// The host-issued frames assignment can live on a separate mount.
-	// Pin that exact directory without following links before the guest adapter
-	// reads any of its contents.
-	fd, err := openControlDirectory(ctx, filepath.Join(s.state, path))
+	// The host-issued frames assignment can live on a separate mount. The guest
+	// adapter pins that exact folder beneath the pinned state folder, without
+	// following links, before it reads any of its contents.
+	stateDir := model.NewHostPath(s.state) // cleaned: a configured state folder may end in a slash (REVIEW-1605 N6)
+	fd, err := openControlDirectory(ctx, stateDir)
+	if err != nil {
+		return 0, fmt.Errorf("pin host state: %w", err)
+	}
+	state := os.NewFile(uintptr(fd), "state")
+	defer func() { _ = state.Close() }()
+	dir, err := guest.OpenPath(ctx, state, stateDir, s.session.Frames, s.uid)
 	if err != nil {
 		return 0, fmt.Errorf("pin host-assigned display root: %w", err)
-	}
-	anchor := os.NewFile(uintptr(fd), "assigned frames")
-	defer func() { _ = anchor.Close() }()
-	dir, err := guest.OpenAssigned(ctx, anchor, s.uid)
-	if err != nil {
-		return 0, fmt.Errorf("pin resident display directory: %w", err)
 	}
 	defer func() { _ = dir.Close() }()
 	snapshot, err := dir.ReadFile(ctx, "scene-orientation", maxOrientationBytes)

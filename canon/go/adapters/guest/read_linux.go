@@ -94,7 +94,14 @@ func openBeneath(dir int, name string, flags uint64) (int, error) {
 	if err != nil {
 		return -1, ErrEscape
 	}
-	how := openHow{flags: flags | syscall.O_CLOEXEC, resolve: resolveGuest}
+	return openat2(dir, path, openHow{flags: flags | syscall.O_CLOEXEC, resolve: resolveGuest})
+}
+
+// openat2 is the raw call; every open of a guest path goes through it, never following a controlling terminal.
+func openat2(dir int, path *byte, how openHow) (int, error) {
+	if how.flags&oPath == 0 {
+		how.flags |= syscall.O_NOCTTY
+	}
 	fd, _, errno := syscall.Syscall6(sysOpenat2, uintptr(dir), uintptr(unsafe.Pointer(path)), uintptr(unsafe.Pointer(&how)), unsafe.Sizeof(how), 0, 0) //nolint:gosec // Linux openat2 ABI
 	if errno == 0 {
 		return int(fd), nil
@@ -154,12 +161,6 @@ func Open(ctx context.Context, anchor *os.File, relative string, uid uint32) (*D
 	return pinGuestDirectory(ctx, anchor, relative, uid)
 }
 
-// OpenAssigned uses an already pinned directory supplied by a trusted host
-// assignment. All subsequent lookups stay within the descriptor's mount.
-func OpenAssigned(ctx context.Context, anchor *os.File, uid uint32) (*Directory, error) {
-	return pinGuestDirectory(ctx, anchor, ".", uid)
-}
-
 func pinGuestDirectory(ctx context.Context, anchor *os.File, relative string, uid uint32) (*Directory, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("pin guest directory: %w", err)
@@ -190,6 +191,12 @@ func (d *Directory) Close() error {
 
 // ReadFile copies and verifies a single regular file under the pinned directory.
 func (d *Directory) ReadFile(ctx context.Context, name string, limit int64) (Snapshot, error) {
+	return d.readFile(ctx, name, limit, nil)
+}
+
+// readFile is ReadFile; charge, when set, is told the size about to be copied before any byte is read, and refuses it
+// by returning false (a budget that pays for every copy it starts, finished or not).
+func (d *Directory) readFile(ctx context.Context, name string, limit int64, charge func(int64) bool) (Snapshot, error) {
 	if !validName(name) {
 		return Snapshot{}, ErrEscape
 	}
@@ -222,6 +229,9 @@ func (d *Directory) ReadFile(ctx context.Context, name string, limit int64) (Sna
 	}
 	if original.Size < 0 || original.Size > limit {
 		return Snapshot{}, ErrTooLarge
+	}
+	if charge != nil && !charge(original.Size) {
+		return Snapshot{}, ErrSpent
 	}
 
 	// Reopen the checked inode, never the guest name. A nonblocking open

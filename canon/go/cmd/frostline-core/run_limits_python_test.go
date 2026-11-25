@@ -12,6 +12,7 @@ import (
 
 	"frostline/adapters/hostfacts"
 	"frostline/domain/limits"
+	"frostline/domain/model"
 )
 
 func limitLine(name, extra string) string {
@@ -89,7 +90,7 @@ func TestRunLimitsMatchThePythonReader(t *testing.T) {
 	if jerr := json.Unmarshal(raw, &py); jerr != nil {
 		t.Fatal(jerr)
 	}
-	res, err := hostfacts.Host{State: state}.RunLimits(t.Context(), run, app, frames, nil)
+	res, err := hostfacts.Host{State: state}.RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), nil)
 	if err != nil || res.Partial {
 		t.Fatal(err, res.Partial)
 	}
@@ -129,7 +130,7 @@ func TestRunLimitsMatchThePythonReader(t *testing.T) {
 func TestRunLimitsReadNothingOutsideTheState(t *testing.T) {
 	state, run, app, frames := runFixture(t)
 	h := hostfacts.Host{State: filepath.Join(state, "runs")} // the app record and frames are now outside it
-	res, err := h.RunLimits(t.Context(), run, app, frames, nil)
+	res, err := h.RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,11 +145,11 @@ func TestRunLimitsReadNothingOutsideTheState(t *testing.T) {
 	if lerr := os.Symlink("prefix", linked); lerr != nil {
 		t.Fatal(lerr)
 	}
-	res, err = hostfacts.Host{State: state}.RunLimits(t.Context(), "", "", filepath.Join(linked, "frames"), nil)
+	res, err = hostfacts.Host{State: state}.RunLimits(t.Context(), "", model.GuestPath{}, model.NewGuestPath(filepath.Join(linked, "frames")), nil)
 	if err != nil || len(res.Rows) != 0 {
 		t.Fatalf("read through a linked folder: %v %v", res.Rows, err)
 	}
-	if _, err := (hostfacts.Host{State: "relative"}).RunLimits(t.Context(), run, app, frames, nil); err == nil {
+	if _, err := (hostfacts.Host{State: "relative"}).RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), nil); err == nil {
 		t.Fatal("a relative state folder was accepted")
 	}
 }

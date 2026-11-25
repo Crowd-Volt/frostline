@@ -27,6 +27,7 @@ func TestArchitecture(t *testing.T) {
 	}
 
 	files := token.NewFileSet()
+	tally := newGuestPathTally()
 	err = fs.WalkDir(root, ".", func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -62,11 +63,13 @@ func TestArchitecture(t *testing.T) {
 		checkDeclarations(t, files, dir, path, file)
 		checkGuestReads(t, files, path, file)
 		checkGuestMints(t, files, path, file)
+		checkGuestPaths(t, files, path, file, tally)
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	tally.verify(t, files)
 }
 
 func within(path, prefix string) bool {

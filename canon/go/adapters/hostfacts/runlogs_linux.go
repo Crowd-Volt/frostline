@@ -19,6 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/domain/limits"
+	"frostline/domain/model"
 )
 
 // The bounds of frostline_runs.limit_log_files, and the core's own (REVIEW-1595 B1-B5).
@@ -157,11 +158,13 @@ func (rc *runCache) cost() int64 {
 // the way and no controlling terminal; a guest's log also with one link only (the app record and the frames folder are
 // guest-writable); anything else is not read. The run's own logs (the files the host writes in the run folder) take
 // their listing, file slots, bytes and rows first. With a cache, each log is read from where the last call stopped.
-func (h Host) RunLimits(ctx context.Context, run, appRun, frames string, cache *LimitCache) (RunLimitsResult, error) {
+func (h Host) RunLimits(ctx context.Context, run string, appRunPath, framesPath model.GuestPath, cache *LimitCache) (RunLimitsResult, error) {
+	// ruling 36 open (archtest): the in-core fallback still reads the guest's folders itself; P2 moves it onto the door
+	appRun, frames := appRunPath.UnsafeGuestPath(), framesPath.UnsafeGuestPath()
 	if !filepath.IsAbs(h.State) || filepath.Clean(h.State) != h.State || h.State == "/" {
 		return RunLimitsResult{}, errOutsideState
 	}
-	root, err := openControlDirectory(ctx, h.State)
+	root, err := openControlDirectory(ctx, model.NewHostPath(h.State))
 	if err != nil {
 		return RunLimitsResult{}, fmt.Errorf("pin state: %w", err)
 	}

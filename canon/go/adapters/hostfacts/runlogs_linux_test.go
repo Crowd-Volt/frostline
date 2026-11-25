@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"frostline/domain/model"
 )
 
 func hit(name string) string { return "frostline-limit-hit name=" + name + " proc=App n=1\n" }
@@ -35,7 +37,7 @@ func newRunTree(t *testing.T) runTree {
 
 func (r runTree) read(t *testing.T, c *LimitCache) RunLimitsResult {
 	t.Helper()
-	res, err := Host{State: r.state}.RunLimits(t.Context(), r.run, r.app, r.frames, c)
+	res, err := Host{State: r.state}.RunLimits(t.Context(), r.run, model.NewGuestPath(r.app), model.NewGuestPath(r.frames), c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +146,7 @@ func TestRunLimitsWaitsForTheRunOnlyToItsDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 	t0 := time.Now()
-	if _, err := (Host{State: r.state}).RunLimits(ctx, r.run, r.app, r.frames, c); err == nil || time.Since(t0) > 5*time.Second {
+	if _, err := (Host{State: r.state}).RunLimits(ctx, r.run, model.NewGuestPath(r.app), model.NewGuestPath(r.frames), c); err == nil || time.Since(t0) > 5*time.Second {
 		t.Fatalf("%v after %v", err, time.Since(t0))
 	}
 }
@@ -187,7 +189,7 @@ func TestRunLimitsCancelledIsPartial(t *testing.T) {
 	put(t, filepath.Join(r.run, "run-sh.log"), hit("live-scenes"))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	res, err := Host{State: r.state}.RunLimits(ctx, r.run, r.app, r.frames, NewLimitCache())
+	res, err := Host{State: r.state}.RunLimits(ctx, r.run, model.NewGuestPath(r.app), model.NewGuestPath(r.frames), NewLimitCache())
 	if err == nil && !res.Partial {
 		t.Fatalf("%v %v", res, err)
 	}

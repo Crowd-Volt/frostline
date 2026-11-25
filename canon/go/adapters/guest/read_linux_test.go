@@ -322,7 +322,7 @@ func TestReopenedDescriptorIsNonblocking(t *testing.T) {
 	}
 }
 
-func TestOpenAssignedPinsAnExistingMountWithoutChangingLookupRules(t *testing.T) {
+func TestOpenRefusesToCrossAMount(t *testing.T) {
 	root, err := os.Open("/")
 	if err != nil {
 		t.Fatal(err)
@@ -356,13 +356,5 @@ func TestOpenAssignedPinsAnExistingMountWithoutChangingLookupRules(t *testing.T)
 	}
 	if !errors.Is(err, ErrEscape) {
 		t.Fatalf("ordinary lookup must reject the mount: %v", err)
-	}
-	assigned, err := OpenAssigned(t.Context(), proc, stat.Uid)
-	if err != nil {
-		t.Fatalf("verified mount root: %v", err)
-	}
-	defer func() { _ = assigned.Close() }()
-	if _, err := assigned.ReadFile(t.Context(), "../version", 4096); !errors.Is(err, ErrEscape) {
-		t.Fatalf("a pinned mount must still reject escaping names: %v", err)
 	}
 }

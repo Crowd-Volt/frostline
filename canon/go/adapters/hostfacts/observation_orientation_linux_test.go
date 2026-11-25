@@ -16,7 +16,7 @@ func TestOrientationReadsOnlyThePinnedAssignedFrames(t *testing.T) {
 	if err := os.Mkdir(frames, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	session := ObservationSession{state: state, session: ControlSession{Frames: frames}, uid: uint32(os.Getuid())} //nolint:gosec // uid
+	session := ObservationSession{state: state, session: ControlSession{Frames: model.NewGuestPath(frames)}, uid: uint32(os.Getuid())} //nolint:gosec // uid
 	ctx := t.Context()
 	if got, err := session.Orientation(ctx); err != nil || got != model.Portrait {
 		t.Fatalf("missing record: got %v, %v", got, err)
@@ -69,8 +69,24 @@ func TestOrientationReadsOnlyThePinnedAssignedFrames(t *testing.T) {
 	if err := os.Symlink(frames, alias); err != nil {
 		t.Fatal(err)
 	}
-	session.session.Frames = alias
+	session.session.Frames = model.NewGuestPath(alias)
 	if _, err := session.Orientation(ctx); err == nil || errors.Is(err, errOrientation) {
 		t.Fatalf("symlink assignment reached the record: %v", err)
+	}
+}
+
+// A configured state folder that ends in a slash reads the same record (REVIEW-1605 N6).
+func TestOrientationWithATrailingSlashState(t *testing.T) {
+	state := t.TempDir()
+	frames := filepath.Join(state, "frames")
+	if err := os.Mkdir(frames, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(frames, "scene-orientation"), []byte("4\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session := ObservationSession{state: state + "/", session: ControlSession{Frames: model.NewGuestPath(frames)}, uid: uint32(os.Getuid())} //nolint:gosec // uid
+	if got, err := session.Orientation(t.Context()); err != nil || got != model.LandscapeLeft {
+		t.Fatalf("got %v, %v", got, err)
 	}
 }

@@ -134,6 +134,9 @@ func ownedRegular(fd int, uid uint32) bool {
 // A file that is not a lone regular file owned by the host user, or that
 // exceeds MaxRefFrameBytes, is ErrInvalidRefFrame or errShotDirectory.
 func readRefDoc(dir *os.File, name string, uid uint32) ([]byte, error) {
+	if !plainName(name) {
+		return nil, errShotDirectory
+	}
 	fd, err := syscall.Openat(int(dir.Fd()), name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, syscall.ENOENT) {
@@ -242,6 +245,9 @@ func ExpireRefFrame(ctx context.Context, session *ControlSession, device model.D
 // unreadable frame starts a new random counter so independent sessions never
 // restart at e1~s1. A frame with the wrong owner, mode or link count is refused.
 func nextRefGeneration(dir *os.File, name string, uid uint32) (uint64, error) {
+	if !plainName(name) {
+		return 0, errShotDirectory
+	}
 	body, err := readRefDoc(dir, name, uid)
 	switch {
 	case err == nil:

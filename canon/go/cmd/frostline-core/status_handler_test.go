@@ -14,6 +14,7 @@ import (
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/limits"
+	"frostline/domain/model"
 	"frostline/domain/status"
 	"frostline/service"
 	"frostline/service/authz"
@@ -247,8 +248,8 @@ func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
 		kit:      func() *string { return nil },
 		facts:    statusFacts{},
 		now:      func() time.Time { return time.Unix(200, 0) },
-		limits: func(_ context.Context, run, app, frames string) (hostfacts.RunLimitsResult, error) {
-			asked = [3]string{run, app, frames}
+		limits: func(_ context.Context, run string, app, frames model.GuestPath) (hostfacts.RunLimitsResult, error) {
+			asked = [3]string{run, app.UnsafeGuestPath(), frames.UnsafeGuestPath()}
 			row, _ := limits.ParseLine([]byte("frostline-limit-hit name=live-scenes value=7 limit=6 action=refused n=2 proc=App"))
 			return hostfacts.RunLimitsResult{Rows: []limits.Row{row}}, nil
 		},

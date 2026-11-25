@@ -13,6 +13,7 @@ import (
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/limits"
+	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/domain/status"
 	"frostline/service"
@@ -23,7 +24,7 @@ import (
 type statusDeps struct {
 	session  func(ctx context.Context, device, account string) (hostfacts.StatusSession, error)
 	liveness func(pid int, id string) status.Liveness
-	limits   func(ctx context.Context, run, appRun, frames string) (hostfacts.RunLimitsResult, error)
+	limits   func(ctx context.Context, run string, appRun, frames model.GuestPath) (hostfacts.RunLimitsResult, error)
 	profiles func() ([]status.Profile, error)
 	kit      func() *string
 	locale   func(name string) bool // whether a caller's locale is installed on the host (the marks it gets)
@@ -40,7 +41,7 @@ func newStatusDeps(home, state string, facts hostfacts.Host) statusDeps {
 			return host.ReadStatusSession(ctx, device, account, uid, gid)
 		},
 		liveness: hostfacts.SupervisorLiveness,
-		limits: func(ctx context.Context, run, appRun, frames string) (hostfacts.RunLimitsResult, error) {
+		limits: func(ctx context.Context, run string, appRun, frames model.GuestPath) (hostfacts.RunLimitsResult, error) {
 			return host.RunLimits(ctx, run, appRun, frames, cache)
 		},
 		profiles: func() ([]status.Profile, error) { return hostfacts.ReadProfiles(home) },

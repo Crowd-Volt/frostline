@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"frostline/domain/model"
 )
 
 // The kit's constants (frostline_devices.DEFAULT_*, frostline_record.MAX_SECONDS, frostline_core.STATUS_RENDER_MS).
@@ -76,9 +78,9 @@ type Session struct {
 	Device      string                     `json:"device"`
 	State       string                     `json:"state"`
 	BootID      string                     `json:"boot_id"`
-	Prefix      string                     `json:"prefix"`
-	AppRun      string                     `json:"app_run"`
-	Frames      string                     `json:"frames"`
+	Prefix      model.GuestPath            `json:"prefix"`
+	AppRun      model.GuestPath            `json:"app_run"`
+	Frames      model.GuestPath            `json:"frames"`
 	Reason      json.RawMessage            `json:"reason"`
 	ReadyBy     json.RawMessage            `json:"ready_by"`
 	ReadyHold   json.RawMessage            `json:"ready_hold"`
@@ -624,7 +626,7 @@ func Build(in *Inputs) Result {
 		out.App, _ = json.Marshal(App{Display: orNull(s.App["display"]), Source: orNull(s.App["source"]), Dir: orNull(s.App["dir"]),
 			BundleID: orNull(s.App["bundle_id"]), ReceiptSHA256: orNull(s.App["receipt_sha256"]), Executable: orNull(s.App["executable"])})
 	}
-	if s.Prefix == "" {
+	if s.Prefix.IsZero() {
 		out.Dev = json.RawMessage("null")
 	}
 	if l := in.Limits; l != nil { // status.py: limits_hit always; limits_note only when the run has a limit entry

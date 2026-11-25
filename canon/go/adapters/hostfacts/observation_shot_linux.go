@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -69,6 +70,9 @@ func (s *ObservationSession) SaveScreenshot(ctx context.Context, sample *PNGSamp
 }
 
 func openShotDirectory(parent *os.File, name string, uid uint32) (*os.File, error) {
+	if !plainName(name) {
+		return nil, errShotDirectory
+	}
 	fd, err := syscall.Openat(int(parent.Fd()), name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, fmt.Errorf("pin screenshot directory: %w", err)
@@ -117,4 +121,10 @@ func writeShot(ctx context.Context, dir *os.File, name string, image *validated.
 		return fmt.Errorf("publish run screenshot: %w", publishErr)
 	}
 	return nil
+}
+
+// plainName says whether name is one plain path element: not empty, not . or .., no slash and no NUL (REVIEW-1605 r3:
+// "../../devices/p/frames" reached a guest folder through a host helper).
+func plainName(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }

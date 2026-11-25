@@ -1,0 +1,356 @@
+package archtest
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// Ruling 36: a guest folder is read only through adapters/guest, with a per-call budget. A host record's path to one
+// is a model.GuestPath, which only adapters/guest unwraps; the raw-read allowlist names only host-owned things.
+
+// guestRootFields are the record fields (by Go name or JSON name) that name guest-writable folders when they hold text.
+var guestRootFields = map[string]bool{"AppRun": true, "Frames": true, "Prefix": true, "app_run": true, "frames": true, "prefix": true} //nolint:gochecknoglobals // a fixed table
+
+// pathish are the endings of a record field's name that may name a folder: in a host record's types every such field
+// is a model.GuestPath, a model.HostPath, or one of hostRecordFields (REVIEW-1605: a guest folder under another name).
+var pathish = []string{"dir", "path", "prefix", "root", "frames", "run", "container", "home", "folder"} //nolint:gochecknoglobals // a fixed table
+
+// hostRecordFields are the folder-like text fields of host records that are not guest folders, each with its reason.
+var hostRecordFields = map[string]string{ //nolint:gochecknoglobals // a fixed table
+	"adapters/hostfacts/control_session_linux.go:Run":    "host: the run folder the host records",
+	"adapters/hostfacts/status_linux.go:Run":             "host: the run folder the host records",
+	"domain/status/status.go:Run":                        "host: the run folder the host records, and status's answer for it",
+	"domain/status/status.go:Dir":                        "an app record's folder, printed in status's answer, never opened",
+	"adapters/hostfacts/control_session_linux.go:AppDir": "host: the installed bundle in the core-written frostline-apps store",
+	"adapters/hostfacts/control_session_linux.go:Dir":    "host: the record's app folder, AppDir once checked under frostline-apps",
+}
+
+// ruling36Unwrap are the functions outside adapters/guest that still unwrap a guest path, with their number of calls,
+// each to move onto the door; one no longer used fails (REVIEW-1605 B2).
+var ruling36Unwrap = map[string]int{"adapters/hostfacts/runlogs_linux.go:RunLimits": 2} //nolint:gochecknoglobals // a fixed table
+
+// ruling36Open are the allowlist entries root knows still read guest data in the core; each is to move into the device.
+var ruling36Open = []string{"adapters/hostfacts/runlogs_linux.go:open", "cmd/frostline-core/archive_budget.go:accountAppDataUsage"} //nolint:gochecknoglobals // a fixed table
+
+// hostPathMints are the functions that make a model.HostPath, with their number of calls: each wraps a configured host
+// root (the state folder, a control root), so a guest folder decoded some other way cannot be made one (REVIEW-1605
+// B3). One that changes fails.
+var hostPathMints = map[string]int{ //nolint:gochecknoglobals // a fixed table
+	"adapters/hostfacts/runlogs_linux.go:RunLimits":                   1,
+	"adapters/hostfacts/control_linux.go:Dial":                        1,
+	"adapters/hostfacts/status_linux.go:ReadStatusSession":            1,
+	"adapters/hostfacts/observation_orientation_linux.go:Orientation": 1,
+}
+
+// guestPathTally gathers what checkGuestPaths sees across the tree; verify checks it whole, so a rule can use what other
+// files declare (a named text type in another file of the package).
+type guestPathTally struct {
+	unwraps map[string]int             // file:function -> UnsafeGuestPath calls outside the door
+	mints   map[string]int             // file:function -> NewHostPath calls outside domain/model
+	funcs   map[string]bool            // file:function of every declared function
+	texts   map[string]map[string]bool // package folder -> its named text types
+	files   []guestPathFile
+}
+
+type guestPathFile struct {
+	file    *ast.File
+	imports map[string]string // local name -> import path
+	source  string
+	model   string // the local name of frostline/domain/model, or ""
+}
+
+func newGuestPathTally() *guestPathTally {
+	return &guestPathTally{unwraps: map[string]int{}, mints: map[string]int{}, funcs: map[string]bool{},
+		texts: map[string]map[string]bool{}}
+}
+
+// verify checks the record fields and every pinned exception against the whole tree: an exception that no longer matches
+// the code (other calls, or a function gone) fails.
+func (g *guestPathTally) verify(t *testing.T, files *token.FileSet) {
+	t.Helper()
+	for i := range g.files {
+		g.checkFields(t, files, &g.files[i])
+	}
+	for k, n := range ruling36Unwrap {
+		if g.unwraps[k] != n {
+			t.Errorf("%s unwraps %d guest paths, pinned at %d: update ruling36Unwrap", k, g.unwraps[k], n)
+		}
+	}
+	for k, n := range g.mints {
+		if hostPathMints[k] != n {
+			t.Errorf("%s makes %d host paths, pinned at %d: a HostPath wraps a configured host root only (REVIEW-1605 B3)", k, n, hostPathMints[k])
+		}
+	}
+	for k, n := range hostPathMints {
+		if g.mints[k] != n {
+			t.Errorf("%s makes %d host paths, pinned at %d: update hostPathMints", k, g.mints[k], n)
+		}
+	}
+	for _, k := range ruling36Open {
+		if !g.funcs[k] {
+			t.Errorf("%s is pinned as ruling 36 open but no longer exists", k)
+		}
+	}
+}
+
+func (g *guestPathTally) checkFields(t *testing.T, files *token.FileSet, f *guestPathFile) {
+	t.Helper()
+	inModel := path.Dir(f.source) == "domain/model"
+	pathType := func(e ast.Expr, names ...string) bool {
+		if id, ok := e.(*ast.Ident); ok {
+			return inModel && slices.Contains(names, id.Name)
+		}
+		sel, ok := e.(*ast.SelectorExpr)
+		if !ok {
+			return false
+		}
+		x, ok := sel.X.(*ast.Ident)
+		return ok && f.model != "" && x.Name == f.model && slices.Contains(names, sel.Sel.Name)
+	}
+	texts := g.texts[path.Dir(f.source)]
+	// a named type of another package counts as text when that package declares it over text (ctrl.SessionKey), and
+	// json.RawMessage and json.Number are text
+	qualified := func(local, name string) bool {
+		switch p := f.imports[local]; {
+		case p == "encoding/json":
+			return name == "RawMessage" || name == "Number"
+		case strings.HasPrefix(p, "frostline/"):
+			return g.texts[strings.TrimPrefix(p, "frostline/")][name]
+		}
+		return false
+	}
+	record := hostRecordFile(f.source)
+	ast.Inspect(f.file, func(n ast.Node) bool {
+		st, ok := n.(*ast.StructType)
+		if !ok {
+			return true
+		}
+		for _, field := range st.Fields.List {
+			if guestRootField(field) && isText(field.Type, texts, qualified) && !pathType(field.Type, "GuestPath") {
+				t.Errorf("%s: a guest folder's path is a model.GuestPath (ruling 36)", files.Position(field.Pos()))
+			}
+			if record && pathishField(field) && !pathType(field.Type, "GuestPath", "HostPath") {
+				if _, ok := hostRecordFields[f.source+":"+fieldName(field)]; !ok {
+					t.Errorf("%s: a host record's folder field is a model.GuestPath or model.HostPath, or a host field "+
+						"in hostRecordFields with its reason (REVIEW-1605)", files.Position(field.Pos()))
+				}
+			}
+		}
+		return true
+	})
+}
+
+func checkGuestPaths(t *testing.T, files *token.FileSet, source string, f *ast.File, tally *guestPathTally) {
+	t.Helper()
+	if strings.HasSuffix(source, "_test.go") {
+		return
+	}
+	model := ""
+	imports := map[string]string{}
+	for _, i := range f.Imports {
+		p, err := strconv.Unquote(i.Path.Value)
+		if err != nil {
+			continue
+		}
+		local := path.Base(p)
+		if i.Name != nil {
+			local = i.Name.Name
+		}
+		imports[local] = p
+		if p == "frostline/domain/model" {
+			model = local
+			if local == "." { // a dot import would make GuestPath and UnsafeGuestPath plain names the rules do not see
+				t.Errorf("%s: frostline/domain/model is not dot-imported (ruling 36)", files.Position(i.Pos()))
+			}
+		}
+	}
+	tally.files = append(tally.files, guestPathFile{file: f, imports: imports, source: source, model: model})
+	dir := path.Dir(source)
+	if tally.texts[dir] == nil {
+		tally.texts[dir] = map[string]bool{}
+	}
+	for name := range textTypes(f) {
+		tally.texts[dir][name] = true
+	}
+	inModel, inDoor := dir == "domain/model", dir == "adapters/guest"
+	for _, decl := range f.Decls {
+		fn, isFunc := decl.(*ast.FuncDecl)
+		if isFunc {
+			tally.funcs[source+":"+fn.Name.Name] = true
+		}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok || inModel {
+				return true
+			}
+			switch {
+			case sel.Sel.Name == "UnsafeGuestPath" && !inDoor:
+				if !isFunc {
+					t.Errorf("%s: only adapters/guest opens a guest folder (ruling 36)", files.Position(sel.Pos()))
+					return true
+				}
+				key := source + ":" + fn.Name.Name
+				tally.unwraps[key]++
+				if _, ok := ruling36Unwrap[key]; !ok {
+					t.Errorf("%s: only adapters/guest opens a guest folder (ruling 36)", files.Position(sel.Pos()))
+				}
+			case sel.Sel.Name == "NewHostPath":
+				if !isFunc {
+					t.Errorf("%s: a HostPath is made only where a configured host root is (REVIEW-1605 B3)", files.Position(sel.Pos()))
+					return true
+				}
+				tally.mints[source+":"+fn.Name.Name]++
+			}
+			return true
+		})
+	}
+}
+
+// hostRecordFile says whether a file declares a host record's types (sessions, status): their folder fields are typed.
+func hostRecordFile(source string) bool {
+	base := path.Base(source)
+	return path.Dir(source) == "adapters/hostfacts" && (strings.Contains(base, "session") || strings.HasPrefix(base, "status")) ||
+		source == "domain/status/status.go"
+}
+
+func fieldName(field *ast.Field) string {
+	if len(field.Names) > 0 {
+		return field.Names[0].Name
+	}
+	return ""
+}
+
+// pathishField says whether a field's Go name or JSON name ends like a folder's.
+func pathishField(field *ast.Field) bool {
+	names := []string{}
+	for _, n := range field.Names {
+		names = append(names, strings.ToLower(n.Name))
+	}
+	if field.Tag != nil {
+		if tag, err := strconv.Unquote(field.Tag.Value); err == nil {
+			name, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ",")
+			names = append(names, strings.ReplaceAll(strings.ToLower(name), "_", ""))
+		}
+	}
+	for _, n := range names {
+		for _, end := range pathish {
+			if strings.HasSuffix(n, end) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// textTypes are the file's own named types over text (type P string, type B []byte): a path can hide in one.
+func textTypes(f *ast.File) map[string]bool {
+	out := map[string]bool{}
+	for _, decl := range f.Decls {
+		g, ok := decl.(*ast.GenDecl)
+		if !ok || g.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range g.Specs {
+			if ts, ok := spec.(*ast.TypeSpec); ok && isText(ts.Type, nil, nil) {
+				out[ts.Name.Name] = true
+			}
+		}
+	}
+	return out
+}
+
+// isText says whether a field holds text a path could be in: string, []byte, json.RawMessage, any, a pointer to one,
+// or a named text type of the same package. A guest-root name on a count or a flag is not a path.
+func isText(e ast.Expr, named map[string]bool, qualified func(local, name string) bool) bool {
+	if star, ok := e.(*ast.StarExpr); ok {
+		e = star.X
+	}
+	switch e := e.(type) {
+	case *ast.Ident:
+		return e.Name == "string" || e.Name == "any" || named[e.Name]
+	case *ast.InterfaceType:
+		return e.Methods == nil || len(e.Methods.List) == 0 // interface{}: any text fits
+	case *ast.ArrayType: // []byte, and []string (a path in a list)
+		id, ok := e.Elt.(*ast.Ident)
+		return e.Len == nil && ok && (id.Name == "byte" || id.Name == "uint8" || id.Name == "string")
+	case *ast.SelectorExpr:
+		x, ok := e.X.(*ast.Ident)
+		return ok && (x.Name == "json" && e.Sel.Name == "RawMessage" || qualified != nil && qualified(x.Name, e.Sel.Name))
+	}
+	return false
+}
+
+func guestRootField(field *ast.Field) bool {
+	for _, n := range field.Names {
+		if guestRootFields[n.Name] {
+			return true
+		}
+	}
+	if field.Tag == nil {
+		return false
+	}
+	tag, err := strconv.Unquote(field.Tag.Value)
+	if err != nil {
+		return false
+	}
+	name, _, _ := strings.Cut(reflect.StructTag(tag).Get("json"), ",")
+	return guestRootFields[name]
+}
+
+// Every raw-read allowlist entry names the host-owned thing it reads, or is one of the open ruling 36 exceptions.
+func TestGuestReadAllowlistNamesItsHostRoot(t *testing.T) {
+	files := token.NewFileSet()
+	f, err := parser.ParseFile(files, "guest_reads_test.go", nil, parser.ParseComments)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comments := map[int]string{}
+	for _, g := range f.Comments {
+		for _, c := range g.List {
+			comments[files.Position(c.Pos()).Line] = strings.TrimSpace(strings.TrimPrefix(c.Text, "//"))
+		}
+	}
+	var open []string
+	entries := 0
+	for _, decl := range f.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "hostReadHelper" {
+			continue
+		}
+		ast.Inspect(fn, func(n ast.Node) bool {
+			cc, ok := n.(*ast.CaseClause)
+			if !ok {
+				return true
+			}
+			for _, e := range cc.List {
+				lit, ok := e.(*ast.BasicLit)
+				if !ok {
+					continue
+				}
+				entries++
+				entry, _ := strconv.Unquote(lit.Value)
+				switch c := comments[files.Position(lit.Pos()).Line]; {
+				case strings.HasPrefix(c, "host: ") && len(c) > len("host: "):
+				case strings.HasPrefix(c, "ruling 36 open: "):
+					open = append(open, entry)
+				default:
+					t.Errorf("%s: %s names no host-owned root (// host: what it reads)", files.Position(lit.Pos()), entry)
+				}
+			}
+			return false
+		})
+	}
+	if entries == 0 {
+		t.Fatal("found no allowlist entries")
+	}
+	if slices.Sort(open); !slices.Equal(open, ruling36Open) {
+		t.Errorf("open ruling 36 exceptions changed: %v (root approves each)", open)
+	}
+}

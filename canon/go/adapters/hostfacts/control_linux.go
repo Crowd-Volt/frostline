@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"frostline/adapters/ctrl"
+	"frostline/domain/model"
 )
 
 const (
@@ -41,7 +42,7 @@ func (e ControlEndpoint) Dial(ctx context.Context) (net.Conn, error) {
 	if e.PID <= 0 || e.Key == "" || !filepath.IsAbs(e.Root) || filepath.Clean(e.Root) != e.Root || e.Root == "/" {
 		return nil, ErrControlPeer
 	}
-	folder, err := openControlDirectory(ctx, e.Root+"/control-socket")
+	folder, err := openControlDirectory(ctx, model.NewHostPath(e.Root+"/control-socket"))
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +79,11 @@ func (e ControlEndpoint) Dial(ctx context.Context) (net.Conn, error) {
 	return conn, nil
 }
 
-func openControlDirectory(ctx context.Context, absolute string) (int, error) {
+func openControlDirectory(ctx context.Context, root model.HostPath) (int, error) {
+	absolute := root.Path()
+	if !strings.HasPrefix(absolute, "/") || absolute == "/" {
+		return -1, fmt.Errorf("pin control directory: %w", errOutsideState)
+	}
 	flags := controlPathFlag | syscall.O_DIRECTORY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
 	fd, err := syscall.Open("/", flags, 0)
 	if err != nil {

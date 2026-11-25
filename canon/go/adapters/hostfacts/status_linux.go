@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"frostline/domain/model"
 	"frostline/internal/statelayout"
 	"frostline/internal/strictjson"
 )
@@ -47,7 +48,7 @@ func (h Host) ReadStatusSession(ctx context.Context, device, account string, uid
 	if !filepath.IsAbs(h.State) || filepath.Clean(h.State) != h.State || h.State == "/" {
 		return StatusSession{}, errStatusSession
 	}
-	root, err := openControlDirectory(ctx, h.State)
+	root, err := openControlDirectory(ctx, model.NewHostPath(h.State))
 	if err != nil {
 		return StatusSession{}, fmt.Errorf("pin registry: %w", err)
 	}
