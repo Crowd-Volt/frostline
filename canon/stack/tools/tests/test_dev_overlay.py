@@ -948,6 +948,7 @@ class CacheAndProvenance(unittest.TestCase):
             (source / "subdir").mkdir()
             recipes = SimpleNamespace(
                 tools={"clang", "ld"},
+                native_build=None,
                 verified_json=lambda rel: json.loads(
                     (root / rel.removeprefix("prebuilt/")).read_text()
                 ),
@@ -980,6 +981,314 @@ class CacheAndProvenance(unittest.TestCase):
             self.assertEqual(
                 run.call_args_list[0].args[0][2], str(root / "sources/test.c")
             )
+
+    # B10 (4.37.18) recipes name the compiler lane <NATIVE_BUILD>/...; the kit's verified compiler-lock root replaces it
+    # (webgl lane repro: dev_build refused every B10 recipe with "prebuilt tool differs from the installed kit compiler lane").
+    # These tests run the real InstalledRecipes over a temporary kit and a temporary compiler lane whose tools are scripts.
+    COMPILE = (
+        "#!/usr/bin/python3 -I\n"
+        "import hashlib, sys\n"
+        "a = sys.argv[1:]; sdk = a[a.index('-isysroot') + 1]; out = a[a.index('-o') + 1]; src = a[a.index('-c') + 1]\n"
+        "h = hashlib.sha256(open(sdk + '/lib.txt', 'rb').read() + open(src, 'rb').read()).hexdigest()\n"
+        "open(out, 'w').write('obj ' + h + '\\n')\n"
+    )
+    LINK = (
+        "#!/usr/bin/python3 -I\n"
+        "import sys\n"
+        "a = sys.argv[1:]; sdk = a[a.index('-syslibroot') + 1]; out = a[a.index('-o') + 1]\n"
+        "objs = [x for x in a if x.endswith('.o')]\n"
+        "open(out, 'wb').write(b'dylib\\n' + open(sdk + '/lib.txt', 'rb').read() + b''.join(open(o, 'rb').read() for o in objs))\n"
+    )
+    STEPS = (
+        (
+            "webkit-bridge-compile",
+            ["<SRC>/linux-webkit-bridge/webkit_bridge.m"],
+            "<RUN>/webkit_bridge.o",
+            [
+                "<NATIVE_BUILD>/tools/clang",
+                "-isysroot",
+                "<NATIVE_BUILD>/sdk",
+                "-c",
+                "<SRC>/linux-webkit-bridge/webkit_bridge.m",
+            ],
+        ),
+        (
+            "webkit-bridge-link",
+            ["<RUN>/webkit_bridge.o"],
+            "<RUN>/FrostlineWebKitBridge.dylib",
+            [
+                "<NATIVE_BUILD>/tools/ld",
+                "-syslibroot",
+                "<NATIVE_BUILD>/sdk",
+                "<RUN>/webkit_bridge.o",
+            ],
+        ),
+    )
+
+    def native_kit(
+        self, root: Path, compiler: dict | None = None
+    ) -> tuple[ModuleType, Path, Path, Path]:
+        """A temporary installed kit (inventory, recipe, compiler lock, two prebuilt steps) and compiler lane. Returns the
+        dev_build module wired to it, the launch result, the source checkout and the lane."""
+        builder = module("overlay_dev_build", ROOT / "canon/stack/kit/dev_build.py")
+        lane = root / "native-build"
+        (lane / "tools").mkdir(parents=True)
+        (lane / "sdk").mkdir()
+        (lane / "sdk/lib.txt").write_text("sdk 26.5\n")
+        (lane / "tools/clang-19").write_text(self.COMPILE)
+        (lane / "tools/clang").symlink_to("clang-19")  # a link inside the lane is fine
+        (lane / "tools/ld").write_text(self.LINK)
+        for tool in ("clang-19", "ld"):
+            (lane / "tools" / tool).chmod(0o755)
+        source = root / "runtime"
+        (source / "linux-webkit-bridge").mkdir(parents=True)
+        (source / "linux-webkit-bridge/webkit_bridge.m").write_text("int bridge;\n")
+        home = root / "kit"
+        files: dict[str, str] = {}
+
+        def put(relative: str, data: bytes) -> None:
+            (home / relative).parent.mkdir(parents=True, exist_ok=True)
+            (home / relative).write_bytes(data)
+            files[relative] = hashlib.sha256(data).hexdigest()
+
+        lock = (
+            {"root": str(lane), "clang": "tools/clang", "ld": "tools/ld", "sdk": "sdk"}
+            if compiler is None
+            else compiler
+        )
+        put(builder.COMPILER_LOCK, json.dumps({"compiler": lock}).encode())
+        keys = []
+        for i, (name, inputs, output, argv) in enumerate(self.STEPS):
+            keys.append(f"{i + 1:x}" * 64)
+            meta = {
+                "name": name,
+                "files": inputs,
+                "outputs": [{"path": output}],
+                "argv": argv + ["-o", output],
+            }
+            put(f"prebuilt/{keys[-1]}/meta.json", json.dumps(meta).encode())
+        content = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+        (home / "stack").mkdir()
+        (home / "stack/KIT-FILES.json").write_text(
+            json.dumps({"files": files, "content_sha256": content})
+        )
+        (home / "stack/core.json").write_text(
+            json.dumps({"kit": {"recipe_content_sha256": content}})
+        )
+        config = root / "home"
+        config.write_text(str(home) + "\n")
+        # the real root_bytes also requires root-owned files
+        vars(builder).update(
+            HOME_CONFIG=config, root_bytes=lambda path: path.read_bytes()
+        )
+        result = root / "result.json"
+        result.write_text(json.dumps({"steps": [{"prebuilt": key} for key in keys]}))
+        return builder, result, source, lane
+
+    def seal(self, root: Path, lane: Path, source: Path) -> bytes:
+        """What sealing the kit recorded for the bridge: the same two steps run by hand with the placeholders expanded."""
+        run = root / "seal"
+        run.mkdir()
+        for _, _, _, argv in self.STEPS:
+            argv = [
+                a.replace("<NATIVE_BUILD>", str(lane)).replace("<SRC>", str(source))
+                for a in argv
+            ]
+            output = (
+                "webkit_bridge.o"
+                if argv[0].endswith("clang")
+                else "FrostlineWebKitBridge.dylib"
+            )
+            argv = [a.replace("<RUN>", str(run)) for a in argv] + [
+                "-o",
+                str(run / output),
+            ]
+            subprocess.run(argv, check=True, cwd=run, env={"PATH": "/usr/bin:/bin"})
+        return (run / "FrostlineWebKitBridge.dylib").read_bytes()
+
+    def test_build_maps_native_build_to_the_kit_compiler_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            builder, result, source, lane = self.native_kit(root)
+            recorded = self.seal(root, lane, source)
+            recipes = builder.InstalledRecipes()
+            self.assertEqual(recipes.native_build, lane)
+            self.assertEqual(
+                recipes.tools, {str(lane / "tools/clang"), str(lane / "tools/ld")}
+            )
+            output = root / "FrostlineWebKitBridge.dylib"
+            with patch("builtins.print"):
+                builder.build("webkit_bridge", result, recipes, source, output)
+            # byte for byte what the seal recorded; the bytes depend on the SDK and the source, so a wrong mapping shows
+            self.assertEqual(output.read_bytes(), recorded)
+            self.assertIn(b"sdk 26.5", recorded)
+            (source / "linux-webkit-bridge/webkit_bridge.m").write_text(
+                "int changed;\n"
+            )
+            with patch("builtins.print"):
+                builder.build("webkit_bridge", result, recipes, source, output)
+            self.assertNotEqual(output.read_bytes(), recorded)
+
+    def test_installed_recipes_refuses_a_bad_compiler_lock(self) -> None:
+        for name, compiler, error in (
+            (
+                "missing root",
+                {"clang": "tools/clang", "ld": "tools/ld"},
+                "no compiler root",
+            ),
+            (
+                "null root",
+                {"root": None, "clang": "tools/clang", "ld": "tools/ld"},
+                "no compiler root",
+            ),
+            (
+                "empty root",
+                {"root": "", "clang": "tools/clang", "ld": "tools/ld"},
+                "no compiler root",
+            ),
+            (
+                "relative root",
+                {"root": "native-build", "clang": "tools/clang", "ld": "tools/ld"},
+                "absolute directory",
+            ),
+            (
+                "slash root",
+                {"root": "/", "clang": "tools/clang", "ld": "tools/ld"},
+                "absolute directory",
+            ),
+            (
+                "dotdot root",
+                {
+                    "root": "LANE/../native-build",
+                    "clang": "tools/clang",
+                    "ld": "tools/ld",
+                },
+                "absolute directory",
+            ),
+            (
+                "absent root",
+                {"root": "LANE-absent", "clang": "tools/clang", "ld": "tools/ld"},
+                "does not exist",
+            ),
+            (
+                "linked root",
+                {"root": "LINK", "clang": "tools/clang", "ld": "tools/ld"},
+                "link-free",
+            ),
+            (
+                "absolute tool",
+                {"root": "LANE", "clang": "/usr/bin/clang", "ld": "tools/ld"},
+                "compiler clang must be a relative",
+            ),
+            (
+                "dotdot tool",
+                {"root": "LANE", "clang": "tools/clang", "ld": "../outside/ld"},
+                "compiler ld must be a relative",
+            ),
+            (
+                "empty tool",
+                {"root": "LANE", "clang": "", "ld": "tools/ld"},
+                "compiler clang must be a relative",
+            ),
+            (
+                "missing tool",
+                {"root": "LANE", "clang": "tools/clang"},
+                "compiler ld must be a relative",
+            ),
+            (
+                "escaping tool",
+                {"root": "LANE", "clang": "tools/clang", "ld": "tools/foreign-ld"},
+                "leaves the compiler root",
+            ),
+        ):
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                lane = root / "native-build"
+                compiler = {
+                    k: v.replace("LANE", str(lane)).replace("LINK", str(root / "link"))
+                    if isinstance(v, str) and k == "root"
+                    else v
+                    for k, v in compiler.items()
+                }
+                builder, *_ = self.native_kit(root, compiler)
+                (root / "link").symlink_to(lane)
+                (root / "outside").mkdir()
+                (root / "outside/ld").write_text(self.LINK)
+                (lane / "tools/foreign-ld").symlink_to(root / "outside/ld")
+                with self.assertRaisesRegex(ValueError, error):
+                    builder.InstalledRecipes()
+
+    def test_build_refuses_native_build_paths_outside_the_compiler_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            builder, result, source, lane = self.native_kit(root)
+            recipes = builder.InstalledRecipes()
+            result.write_text(
+                json.dumps({"steps": [{"prebuilt": "c" * 64}]})
+            )  # one step: the recipe under test
+            (root / "host-sdk").mkdir()
+            (root / "host-sdk/lib.txt").write_text("foreign\n")
+            (lane / "sdk-link").symlink_to(root / "host-sdk")
+            for argument, error in (
+                (
+                    "<NATIVE_BUILD>/../host-sdk",
+                    "relative path inside the compiler root",
+                ),
+                (
+                    "<NATIVE_BUILD>/sdk/../../host-sdk",
+                    "relative path inside the compiler root",
+                ),
+                ("<NATIVE_BUILD>//host-sdk", "relative path inside the compiler root"),
+                ("<NATIVE_BUILD>", "relative path inside the compiler root"),
+                ("<NATIVE_BUILD>/", "relative path inside the compiler root"),
+                ("<NATIVE_BUILD>/sdk-link", "leaves the compiler root"),
+                ("<NATIVE_BUILD>/absent", "does not exist"),
+            ):
+                meta = {
+                    "name": "webkit-bridge-link",
+                    "files": [],
+                    "outputs": [{"path": "<RUN>/FrostlineWebKitBridge.dylib"}],
+                    "argv": [
+                        "<NATIVE_BUILD>/tools/ld",
+                        "-syslibroot",
+                        argument,
+                        "-o",
+                        "<RUN>/FrostlineWebKitBridge.dylib",
+                    ],
+                }
+                with (
+                    self.subTest(argument),
+                    patch.object(recipes, "verified_json", lambda _, meta=meta: meta),
+                    patch.object(builder.subprocess, "run") as spawn,
+                ):
+                    with self.assertRaisesRegex(ValueError, error):
+                        builder.build(
+                            "webkit_bridge", result, recipes, source, root / "artifact"
+                        )
+                    spawn.assert_not_called()
+            # a foreign tool under the placeholder is still not the kit's compiler, and a recipe needs a recorded root
+            for tool, native_build, error in (
+                ("<NATIVE_BUILD>/tools/clang-19", lane, "compiler lane"),
+                ("<NATIVE_BUILD>x/tools/clang", lane, "compiler lane"),
+                ("<NATIVE_BUILD>/tools/ld", None, "no compiler root"),
+            ):
+                meta = {
+                    "name": "x",
+                    "files": [],
+                    "outputs": [{"path": "<RUN>/FrostlineWebKitBridge.dylib"}],
+                    "argv": [tool, "-o", "<RUN>/FrostlineWebKitBridge.dylib"],
+                }
+                with (
+                    self.subTest(tool=tool, native_build=native_build),
+                    patch.object(recipes, "verified_json", lambda _, meta=meta: meta),
+                    patch.object(recipes, "native_build", native_build),
+                    patch.object(builder.subprocess, "run") as spawn,
+                ):
+                    with self.assertRaisesRegex(ValueError, error):
+                        builder.build(
+                            "webkit_bridge", result, recipes, source, root / "artifact"
+                        )
+                    spawn.assert_not_called()
 
     def test_display_records_native_digest_and_fresh_generation(self) -> None:
         start = block(
@@ -1354,6 +1663,13 @@ class CacheAndProvenance(unittest.TestCase):
                 ("ld", "<RUN>/DisplayHost", [], ["@sentinel"], "indirect"),
                 ("ld", "<RUN>/DisplayHost", ["<RUN>/DisplayHost"], [], "cycle"),
                 ("clang", "<RUN>/DisplayHost", [], ["<SRC>/example.c"], "link-free"),
+                (
+                    "clang",
+                    "<RUN>/DisplayHost",
+                    [],
+                    ["-I<NATIVE_BUILD>/inc"],
+                    "unsupported prebuilt argument",
+                ),
             ):
                 meta = dict(
                     name="test",
@@ -1362,7 +1678,9 @@ class CacheAndProvenance(unittest.TestCase):
                     outputs=[{"path": output}],
                 )
                 recipes = SimpleNamespace(
-                    tools={"clang", "ld"}, verified_json=lambda _, meta=meta: meta
+                    tools={"clang", "ld"},
+                    native_build=None,
+                    verified_json=lambda _, meta=meta: meta,
                 )
                 with (
                     self.subTest(error=error),

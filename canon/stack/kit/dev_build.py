@@ -46,8 +46,9 @@ class InstalledRecipes:
         recipe = json.loads(root_bytes(home / 'stack/core.json'))
         if content != manifest['content_sha256'] or content != recipe['kit']['recipe_content_sha256']:
             raise ValueError('installed kit inventory verification failed')
-        compiler = self.verified_json(COMPILER_LOCK)['compiler']
-        self.tools = {str(Path(compiler['root']) / compiler[name]) for name in ('clang', 'ld')}
+        compiler = self.verified_json(COMPILER_LOCK).get('compiler')
+        self.native_build = compiler_root(compiler)
+        self.tools = {str(under_root(self.native_build, compiler.get(name), f'compiler {name}')) for name in ('clang', 'ld')}
 
     def verified_json(self, relative):
         data = root_bytes(self.home / relative)
@@ -78,8 +79,54 @@ def checked_source(arg, source):
     return str(source / relative)
 
 
-def checked_step(meta, tools, source):
-    argv = meta['argv']
+NATIVE_BUILD = '<NATIVE_BUILD>'
+
+
+def compiler_root(compiler):
+    """The installed kit's compiler-lane root (its verified compiler lock): an absolute, existing, link-free directory other
+    than /. The lane lives on the build host, outside the kit (the lock records the native-build tree it was sealed with)."""
+    raw = compiler.get('root') if isinstance(compiler, dict) else None
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError('installed kit records no compiler root')
+    root = Path(raw)
+    if not root.is_absolute() or '..' in root.parts or root == Path(root.anchor):
+        raise ValueError(f'installed kit compiler root must be an absolute directory other than /: {raw!r}')
+    try:
+        if root.resolve(strict=True) != root or not root.is_dir():
+            raise ValueError(f'installed kit compiler root must be a link-free directory: {raw}')
+    except OSError as error:
+        raise ValueError(f'installed kit compiler root does not exist: {raw} ({error.strerror})') from None
+    return root
+
+
+def under_root(root, relative, what):
+    """ROOT/RELATIVE for a relative path that stays inside ROOT once resolved: no absolute path, no '..', no link that leaves
+    ROOT (links inside it, such as clang -> clang-19, are kept). The unresolved path is returned, as the recipes record it."""
+    if not isinstance(relative, str) or not relative or relative.startswith('/') or '..' in Path(relative).parts:
+        raise ValueError(f'{what} must be a relative path inside the compiler root: {relative!r}')
+    path = root / relative
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as error:
+        raise ValueError(f'{what} does not exist in the compiler root: {relative} ({error.strerror})') from None
+    if not resolved.is_relative_to(root):
+        raise ValueError(f'{what} leaves the compiler root through a link: {relative}')
+    return path
+
+
+def native_path(arg, native_build):
+    """Sealed kits record the compiler lane's root as <NATIVE_BUILD> (make_kit412) in prebuilt argv: the toolchain and the
+    SDK. NATIVE_BUILD is the installed kit's checked compiler root (compiler_root); only a whole leading path component is
+    replaced, and the rest must stay inside it (under_root)."""
+    if arg != NATIVE_BUILD and not arg.startswith(NATIVE_BUILD + '/'):
+        return arg
+    if native_build is None:
+        raise ValueError('recipe names <NATIVE_BUILD> but the installed kit records no compiler root')
+    return str(under_root(native_build, arg[len(NATIVE_BUILD) + 1:], f'recipe path {arg}'))
+
+
+def checked_step(meta, tools, source, native_build=None):
+    argv = [native_path(arg, native_build) for arg in meta['argv']]
     outputs = [item['path'] for item in meta['outputs']]
     for path in outputs:
         private_output(path)
@@ -137,7 +184,7 @@ def build(role, run_result, recipes, source, output):
             raise ValueError(f'unrecorded prebuilt input {path}')
         pending.add(path)
         meta = steps[path]
-        argv = checked_step(meta, recipes.tools, source)
+        argv = checked_step(meta, recipes.tools, source, recipes.native_build)
         dependencies = [dep for dep in meta['files'] if dep.startswith('<RUN>/')]
         for dep in dependencies:
             private_output(dep)
