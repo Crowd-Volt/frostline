@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -25,4 +26,17 @@ func flowEnvStdin(values map[string]string) (*strings.Reader, error) {
 		body.WriteString("\"\n")
 	}
 	return strings.NewReader(body.String()), nil
+}
+
+var errLaunchSecretStdin = errors.New("launch secrets require private up stdin")
+
+func launchSecretsStdin(values map[string]string) (*strings.Reader, error) {
+	if err := wire.ValidateLaunchSecrets(values); err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(values)
+	if err != nil {
+		return nil, errLaunchSecretStdin
+	}
+	return strings.NewReader(string(body)), nil
 }

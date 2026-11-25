@@ -783,3 +783,49 @@ func TestEmptyFlowEnvEncodesLikeAnOmittedField(t *testing.T) {
 		t.Fatalf("empty flow map changed a non-flow call: %s", got)
 	}
 }
+
+func TestLaunchSecretsAreScopedAndBounded(t *testing.T) {
+	call := sampleCall()
+	call.Verb = "up"
+	call.LaunchSecrets = map[string]string{"fixture.password": "line one\nline two"}
+	valid := payloadOf(t, call)
+	frame, err := Decode(FromClient, valid)
+	check(t, err)
+	decoded, ok := frame.(Call)
+	if !ok {
+		t.Fatalf("expected Call, got %T", frame)
+	}
+	if got := decoded.LaunchSecrets["fixture.password"]; got != "line one\nline two" {
+		t.Fatal("launch secret was not preserved")
+	}
+	call.Verb = "look"
+	if _, err := Encode(call); !errors.Is(err, ErrProtocol) {
+		t.Fatal("launch secrets scope was not enforced")
+	}
+
+	call.Verb = "up"
+	call.LaunchSecrets = nil
+	raw := string(payloadOf(t, call))
+	for _, invalid := range []string{"{}", "null", "[1]", "{\"key\":1}"} {
+		if _, err := Decode(FromClient, []byte(strings.TrimSuffix(raw, "}")+",\"launch_secrets\":"+invalid+"}")); !errors.Is(err, ErrProtocol) {
+			t.Fatal("accepted an explicit invalid launch secret map")
+		}
+	}
+	many := make(map[string]string)
+	for i := range 129 {
+		many[fmt.Sprintf("name%d", i)] = "value"
+	}
+	big := make(map[string]string)
+	for i := range 9 {
+		big[fmt.Sprintf("name%d", i)] = strings.Repeat("x", MaxEnvValue)
+	}
+	for _, invalid := range []map[string]string{
+		{}, many, big,
+		{strings.Repeat("x", 129): "value"}, {"": "value"},
+		{"key": strings.Repeat("x", MaxEnvValue+1)}, {"key": "sensitive\x00data"}, {"bad\x00key": "value"},
+	} {
+		if err := ValidateLaunchSecrets(invalid); !errors.Is(err, ErrProtocol) {
+			t.Fatal("launch secret guard accepted invalid input")
+		}
+	}
+}

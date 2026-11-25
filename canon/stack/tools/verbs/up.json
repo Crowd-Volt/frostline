@@ -386,7 +386,7 @@
         "nargs": null,
         "default": null,
         "required": false,
-        "help": "one more launch argument: the secret NAME's value, in order with --app-arg (repeatable; prefer --secret-env: arguments show in the host's process list)",
+        "help": "one more launch argument: the secret NAME's value, in order with --app-arg (repeatable; unavailable to team members, use --secret-env; visible to other local processes)",
         "metavar": "NAME",
         "const": null
       },

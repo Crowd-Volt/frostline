@@ -62,6 +62,7 @@ func TestDeviceBrokerAdmissionGuards(t *testing.T) {
 		{name: "fd", alter: func(c *wire.Call) { c.FDs = []wire.FDSpec{{Name: "payload", Kind: wire.FDInFile}} }},
 		{name: "env", alter: func(c *wire.Call) { c.Env = map[string]string{"PATH": "/tmp"} }},
 		{name: "flow env", alter: func(c *wire.Call) { c.FlowEnv = map[string]string{"TOKEN": "test"} }},
+		{name: "launch secrets", alter: func(c *wire.Call) { c.LaunchSecrets = map[string]string{"TOKEN": "test"} }},
 		{name: "cwd", alter: func(c *wire.Call) { c.Cwd = "/tmp" }},
 		{name: "origin", alter: func(c *wire.Call) { c.Origin = "mcp" }},
 		{name: "deadline", alter: func(c *wire.Call) { c.DeadlineMS = 100 }},

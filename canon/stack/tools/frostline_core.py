@@ -4149,6 +4149,8 @@ def _launch_secrets(a, sid):
         raise Fail('usage', CU.APP_ARG_URL_ERROR, next='frostline help up')
     sec_env = list(getattr(a, 'secret_env', None) or [])
     refs = [x for x in args_all if isinstance(x, _SecretRef)]
+    if refs and MULTI and not USERS.is_admin(CALLER):
+        raise Fail('permission', '--secret-arg is unavailable to team members; use --secret-env')
     if not refs and not sec_env:
         if getattr(a, 'secrets', None):
             raise Fail('usage', '--secrets needs --secret-env VAR=NAME or --secret-arg NAME')
@@ -4176,7 +4178,10 @@ def _launch_secrets(a, sid):
         var, eq, name = spec.partition('=')
         if not eq or not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', var) or not name:
             raise Fail('usage', '--secret-env takes VAR=NAME (got %r)' % var)
-        body['env'][var] = value(name)
+        secret = value(name)
+        if any(char in secret for char in "\t\n\r"):
+            raise Fail('usage', '--secret-env values cannot contain tabs or line breaks')
+        body['env'][var] = secret
         body['redact'][name] = body['env'][var]
     if refs:
         body['args'] = [value(x) if isinstance(x, _SecretRef) else str(x) for x in args_all]

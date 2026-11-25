@@ -3875,7 +3875,7 @@ class UpArgs:
         action=Converter.ORDERED_ARG,
         dest="app_arg",
         metavar="NAME",
-        help="one more launch argument: the secret NAME's value, in order with --app-arg (repeatable; prefer --secret-env: arguments show in the host's process list)",
+        help="one more launch argument: the secret NAME's value, in order with --app-arg (repeatable; unavailable to team members, use --secret-env; visible to other local processes)",
     )
     appearance: str | None = flag(
         None, "--appearance", choices=("light", "dark"), help="light or dark mode"

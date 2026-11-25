@@ -162,7 +162,7 @@ type brokerArgs struct {
 
 func decodeBrokerCall(call *wire.Call) (brokerArgs, bool) {
 	if !brokerDevice.MatchString(string(call.Device)) || len(call.Args) > brokerArgsMax || len(call.FDs) != 0 ||
-		len(call.Env) != 0 || len(call.FlowEnv) != 0 || call.Cwd != "/" || call.Origin != "" ||
+		len(call.Env) != 0 || len(call.FlowEnv) != 0 || len(call.LaunchSecrets) != 0 || call.Cwd != "/" || call.Origin != "" ||
 		call.DeadlineMS != 0 || call.RunOwnerOnly || call.TTY != (wire.TTY{}) ||
 		call.Reply != wire.ReplyTyped || call.Output != wire.OutputJSON {
 		return brokerArgs{}, false

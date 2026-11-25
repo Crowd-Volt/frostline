@@ -201,6 +201,13 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help flow", 2)
 		}
 	}
+	var launchSecrets map[string]string
+	if verb == "up" {
+		launchSecrets, err = callerio.LaunchSecrets(ctx, parsed.Args, home, app.stdin)
+		if err != nil {
+			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help up", 2)
+		}
+	}
 	transfer, err := callerio.Prepare(ctx, grammar, parsed.Args, home, app.isTeam())
 	if err != nil {
 		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help "+verb, 2)
@@ -217,7 +224,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	call := &wire.Call{
 		V: wire.Version, ID: wire.CallID(rand.Text()), Verb: wire.VerbName(verb), Args: args,
 		Device: device, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: cwd,
-		Env: keptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, Origin: origin, RunOwnerOnly: requireRunCustody(app.lookupEnv), FDs: transfer.Specs,
+		Env: keptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: requireRunCustody(app.lookupEnv), FDs: transfer.Specs,
 	}
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, os.Interrupt)

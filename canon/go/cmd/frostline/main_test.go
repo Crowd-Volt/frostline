@@ -766,3 +766,24 @@ func TestUpdateExecUsesInstalledKitEnvironment(t *testing.T) {
 		t.Fatalf("update result %d, handled %t", code, handled)
 	}
 }
+
+func TestLaunchSecretsStayOutOfWireArgsAndEnv(t *testing.T) {
+	const marker = "private-launch-value"
+	args := []string{"up", "Demo", "--secret-arg", "fixture.token", "--secrets=-"}
+	code, out := fakeDispatchWithInput(t, nil, args, strings.NewReader(`{"fixture":{"token":"`+marker+`"}}`), true,
+		func(conn *wire.Conn, call *wire.Call) error {
+			if call.Verb != "up" || call.LaunchSecrets["fixture.token"] != marker ||
+				bytes.Contains(call.Args, []byte(marker)) || bytes.Contains(call.Args, []byte(`"secrets"`)) {
+				return errors.New("invalid typed launch secret call")
+			}
+			for _, value := range call.Env {
+				if strings.Contains(value, marker) {
+					return errors.New("launch secret leaked to the call environment")
+				}
+			}
+			return conn.Send(wire.Exit{Code: 0})
+		})
+	if code != 0 || strings.Contains(out, marker) {
+		t.Fatal("launch failed or exposed the secret")
+	}
+}

@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -154,5 +158,157 @@ func TestSocketFlowEnvPreservesTypedSecretsAndDefaultAdmission(t *testing.T) {
 		}
 	default:
 		t.Fatal("flow handler was not called")
+	}
+}
+
+func TestLaunchSecretsUsePrivateStdin(t *testing.T) {
+	state := t.TempDir()
+	wrapper := filepath.Join(state, "wrapper")
+	must(t, os.WriteFile(wrapper, []byte(`#!/usr/bin/python3
+import json
+import os
+import sys
+from pathlib import Path
+
+assert sys.argv[1:3] == ["up", "--secrets=-"]
+assert "never-log-me" not in repr(sys.argv) + repr(dict(os.environ))
+for pid in (os.getpid(), os.getppid()):
+    for name in ("cmdline", "environ"):
+        assert b"never-log-me" not in (Path("/proc") / str(pid) / name).read_bytes()
+assert json.load(sys.stdin) == {"fixture.password": "never-log-me\nsecond line"}
+print("ok")
+`), 0o600))
+	must(t, os.Chmod(wrapper, 0o700)) //nolint:gosec // private test wrapper
+	bridge := legacyBridge{r: &legacy.Runner{Wrapper: wrapper, State: state}}
+	args, err := service.SchemaDecoder(catalog(), "up")([]byte(`{"target":"Demo","app_arg":[{"secret":"fixture.password"}]}`))
+	must(t, err)
+	var output, stderr bytes.Buffer
+	call := &service.Call{Verb: "up", Args: args, Stdout: &output, Stderr: &stderr,
+		LaunchSecrets: map[string]string{"fixture.password": "never-log-me\nsecond line"}}
+	if result := bridge.Run(t.Context(), call); result.Code != 0 || strings.TrimSpace(output.String()) != "ok" {
+		t.Fatalf("launch did not receive private stdin: code=%d error=%s", result.Code, stderr.String())
+	}
+	if strings.Contains(output.String()+stderr.String(), "never-log-me") {
+		t.Fatal("launch exposed a secret in subprocess output")
+	}
+	for _, values := range []map[string]string{
+		{"wrong.name": "value"},
+		{"fixture.password": "bad\x00value"},
+	} {
+		call.LaunchSecrets = values
+		if result := bridge.Run(t.Context(), call); result.Code == 0 || result.Started {
+			t.Fatal("launch accepted invalid or mismatched bridge values")
+		}
+	}
+	call.LaunchSecrets = map[string]string{"fixture.password": "valid"}
+
+	call.Stdin = strings.NewReader("raw input")
+	if result := bridge.Run(t.Context(), call); result.Code == 0 || result.Started {
+		t.Fatal("launch accepted raw stdin alongside typed secrets")
+	}
+}
+
+func TestSocketLaunchSecretsAdmission(t *testing.T) {
+	const ref = `{"secret_env":["TOKEN=key"]}`
+	received := make(chan map[string]string, 8)
+	handlers := map[string]service.Handler{"up": func(_ context.Context, c *service.Call) service.Outcome {
+		received <- c.LaunchSecrets
+		return service.Outcome{}
+	}}
+	b := newBoxWith(t, false, time.Second, handlers)
+	for name, tc := range map[string]struct {
+		values map[string]string
+		args   string
+	}{
+		"raw path":        {args: `{"secrets":"/private/launch.json"}`},
+		"raw stdin":       {args: `{"secrets":"-"}`},
+		"missing":         {args: ref},
+		"extra":           {args: ref, values: map[string]string{"key": "value", "extra": "value"}},
+		"mismatched":      {args: ref, values: map[string]string{"other": "value"}},
+		"tab":             {args: ref, values: map[string]string{"key": "tab\tvalue"}},
+		"newline":         {args: ref, values: map[string]string{"key": "line\nvalue"}},
+		"carriage return": {args: ref, values: map[string]string{"key": "line\rvalue"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := call("up", "", tc.args, nil)
+			c.LaunchSecrets = tc.values
+			r := roundTrip(t, b.sock, c)
+			if r.accepted || r.exit == nil || r.exit.Code != 2 {
+				t.Fatalf("invalid launch reached admission: %+v", r)
+			}
+		})
+	}
+	many := make(map[string]string)
+	var refs []string
+	for i := range 129 {
+		name := fmt.Sprintf("K%d", i)
+		refs = append(refs, name+"="+name)
+		many[name] = "value"
+	}
+	largeArgs, err := json.Marshal(map[string][]string{"secret_env": refs})
+	must(t, err)
+	for _, tc := range []struct {
+		values map[string]string
+		args   string
+	}{
+		{values: map[string]string{"key": "nul\x00value"}, args: ref},
+		{values: many, args: string(largeArgs)},
+	} {
+		// Bypass the client's encoder so the server validates the received frame.
+		c := call("up", "", tc.args, nil)
+		payload, encErr := wire.Encode(c)
+		must(t, encErr)
+		var fields map[string]json.RawMessage
+		must(t, json.Unmarshal(payload, &fields))
+		if fields == nil {
+			t.Fatal("encoded call is not an object")
+		}
+		fields["launch_secrets"], encErr = json.Marshal(tc.values)
+		must(t, encErr)
+		payload, encErr = json.Marshal(fields)
+		must(t, encErr)
+		conn, dialErr := net.DialUnix("unix", nil, &net.UnixAddr{Name: b.sock, Net: "unix"})
+		must(t, dialErr)
+		w := wire.NewClientConn(conn)
+		t.Cleanup(func() { _ = w.Close() })
+		must(t, w.SetReadDeadline(time.Now().Add(5*time.Second)))
+		_, writeErr := conn.Write(binary.BigEndian.AppendUint32(nil, uint32(len(payload)))) //nolint:gosec // small test frame
+		must(t, writeErr)
+		_, writeErr = conn.Write(payload)
+		must(t, writeErr)
+		if r := collect(t, w); r.accepted {
+			t.Fatal("invalid raw frame was accepted")
+		}
+	}
+	if len(received) != 0 {
+		t.Fatal("invalid launch reached the handler")
+	}
+	valid := call("up", "", ref, nil)
+	valid.LaunchSecrets = map[string]string{"key": "fixture"}
+	if r := roundTrip(t, b.sock, valid); !r.accepted || r.exit == nil || r.exit.Code != 0 {
+		t.Fatalf("valid launch was refused: %+v", r)
+	}
+	select {
+	case got := <-received:
+		if !maps.Equal(got, valid.LaunchSecrets) {
+			t.Fatal("launch secret map was lost in dispatch")
+		}
+	default:
+		t.Fatal("valid launch did not reach the handler")
+	}
+	if os.Geteuid() != 0 {
+		team := newBoxWith(t, true, time.Second, handlers)
+		c := call("up", "", `{"app_arg":[{"secret":"key"}]}`, nil)
+		c.LaunchSecrets = valid.LaunchSecrets
+		r := roundTrip(t, team.sock, c)
+		if r.accepted || r.exit == nil || r.exit.Code != 2 || !strings.Contains(r.errText, "use --secret-env") {
+			t.Fatalf("team secret argument not refused: %+v", r)
+		}
+	}
+}
+
+func TestLaunchSecretsStdinRevalidatesValues(t *testing.T) {
+	if _, err := launchSecretsStdin(map[string]string{"key": "invalid\x00value"}); err == nil {
+		t.Fatal("private stdin encoder accepts a NUL value")
 	}
 }

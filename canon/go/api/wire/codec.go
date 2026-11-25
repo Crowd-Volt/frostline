@@ -85,7 +85,7 @@ var table = map[Type]spec{
 		req: map[string]member{"t": m(kString), "v": m(kInt), "id": m(kString), "verb": m(kString), "args": m(kObject),
 			"reply": m(kString), "output": m(kString), "tty": nested(kNested, shapeTTY), "env": m(kStrMap),
 			"cwd": m(kString), "fds": nested(kList, shapeFD)},
-		opt: map[string]member{"device": explicit(kString), "deadline_ms": explicit(kInt), "run_owner_only": explicit(kBool), "origin": explicit(kString), "flow_env": explicit(kStrMap)},
+		opt: map[string]member{"device": explicit(kString), "deadline_ms": explicit(kInt), "run_owner_only": explicit(kBool), "origin": explicit(kString), "flow_env": explicit(kStrMap), "launch_secrets": explicit(kStrMap)},
 	}},
 	TStdin:    {dir: FromClient, max: MaxFrame, new: func() Frame { return &Stdin{} }, shape: typed(map[string]member{"b64": m(kB64)})},
 	TStdinEOF: {dir: FromClient, max: MaxFrame, new: func() Frame { return &StdinEOF{} }, shape: typed(map[string]member{})},

@@ -22,7 +22,7 @@ const (
 	MaxFDs         = 16
 	MaxEnv         = 64
 	MaxEnvValue    = 4096
-	MaxFlowEnvJSON = 32 << 10 // encoded value of Call.FlowEnv
+	MaxFlowEnvJSON = 32 << 10 // encoded value of either typed secret map
 	MaxPath        = 4096
 	MaxDeadline    = 24 * 60 * 60 * 1000 // ms
 	MaxMessage     = 64 << 10
@@ -146,20 +146,21 @@ func (o Origin) Restricted() bool { return o != "" && o != OriginCLI }
 
 // Call is the request. It carries no identity: the server takes identity from the kernel (design §3).
 type Call struct {
-	Env        map[string]string `json:"env"`
-	FlowEnv    map[string]string `json:"flow_env,omitempty"`
-	ID         CallID            `json:"id"`
-	Verb       VerbName          `json:"verb"`
-	Origin     Origin            `json:"origin,omitempty"`
-	Device     DeviceID          `json:"device,omitempty"`
-	Reply      ReplyMode         `json:"reply"`
-	Output     OutputMode        `json:"output"`
-	Cwd        string            `json:"cwd"`
-	Args       json.RawMessage   `json:"args"`
-	FDs        []FDSpec          `json:"fds"`
-	TTY        TTY               `json:"tty"`
-	V          int               `json:"v"`
-	DeadlineMS int64             `json:"deadline_ms,omitempty"`
+	Env           map[string]string `json:"env"`
+	FlowEnv       map[string]string `json:"flow_env,omitempty"`
+	LaunchSecrets map[string]string `json:"launch_secrets,omitempty"`
+	ID            CallID            `json:"id"`
+	Verb          VerbName          `json:"verb"`
+	Origin        Origin            `json:"origin,omitempty"`
+	Device        DeviceID          `json:"device,omitempty"`
+	Reply         ReplyMode         `json:"reply"`
+	Output        OutputMode        `json:"output"`
+	Cwd           string            `json:"cwd"`
+	Args          json.RawMessage   `json:"args"`
+	FDs           []FDSpec          `json:"fds"`
+	TTY           TTY               `json:"tty"`
+	V             int               `json:"v"`
+	DeadlineMS    int64             `json:"deadline_ms,omitempty"`
 	// RunOwnerOnly narrows the call to the run's own device and records (a Code Mode inner call, set by the front's
 	// broker). It can only take authority away, so the service honours it from any caller; absent means false.
 	RunOwnerOnly bool `json:"run_owner_only,omitempty"`
@@ -332,6 +333,14 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 			return err
 		}
 	}
+	if len(c.LaunchSecrets) > 0 {
+		if c.Verb != "up" {
+			return refuse("launch_secrets is only valid for up")
+		}
+		if err := ValidateLaunchSecrets(c.LaunchSecrets); err != nil {
+			return err
+		}
+	}
 	names := map[SlotName]bool{}
 	for _, f := range c.FDs {
 		if !reName.MatchString(string(f.Name)) || names[f.Name] {
@@ -349,14 +358,30 @@ func (c Call) check() error { //nolint:gocritic // a value receiver keeps Call a
 
 // ValidateFlowEnv checks the legacy stdin grammar and per-call secret work budget.
 func ValidateFlowEnv(values map[string]string) error {
+	return validateSecretMap("flow_env", values, func(key, value string) bool {
+		// The legacy env-file reader uses Python str.splitlines.
+		return reFlowEnv.MatchString(key) && !strings.ContainsAny(value, "\x00\n\r\v\f\x1c\x1d\x1e\u0085\u2028\u2029")
+	})
+}
+
+// ValidateLaunchSecrets checks resolved launch values at both sides of the
+// wire. Launch references may contain dots and are not shell variable names.
+func ValidateLaunchSecrets(values map[string]string) error {
+	if len(values) == 0 {
+		return refuse("launch_secrets must not be empty")
+	}
+	return validateSecretMap("launch_secrets", values, func(key, value string) bool {
+		return len(value) <= MaxEnvValue && !strings.ContainsRune(key, 0) && !strings.ContainsRune(value, 0)
+	})
+}
+
+func validateSecretMap(field string, values map[string]string, validEntry func(string, string) bool) error {
 	if len(values) > 128 {
-		return refuse("flow_env has too many entries")
+		return refuse(field + " has too many entries")
 	}
 	for key, value := range values {
-		// The legacy env-file reader uses Python str.splitlines. Refuse
-		// every separator it recognizes before a value reaches that reader.
-		if len(key) > 128 || !reFlowEnv.MatchString(key) || strings.ContainsAny(value, "\x00\n\r\v\f\x1c\x1d\x1e\u0085\u2028\u2029") {
-			return refuse("invalid flow_env entry")
+		if len(key) < 1 || len(key) > 128 || !validEntry(key, value) {
+			return refuse("invalid " + field + " entry")
 		}
 	}
 	var raw bytes.Buffer
@@ -364,7 +389,7 @@ func ValidateFlowEnv(values map[string]string) error {
 	encoder.SetEscapeHTML(false)
 	err := encoder.Encode(values)
 	if err != nil || len(asciiEscape(make([]byte, 0, raw.Len()), bytes.TrimSuffix(raw.Bytes(), []byte("\n")))) > MaxFlowEnvJSON {
-		return refuse("flow_env exceeds size limit")
+		return refuse(field + " exceeds size limit")
 	}
 	return nil
 }

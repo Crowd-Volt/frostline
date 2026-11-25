@@ -70,6 +70,7 @@ Every frame is an object with a string member `t`. The tables list the other mem
 | `device` | string | `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` |
 | `deadline_ms` | int | `1..86400000`; absent means the verb's `guard.default_deadline_s` |
 | `flow_env` | object of strings | optional for `flow` only. The front reads private caller files, merges values in file order (last wins), and sends the resulting map separately from process environment and argv. Explicit `-e` values keep precedence. Send a nonempty object with at most 128 entries and 32 KiB encoded. Keys use shell variable name syntax and contain at most 128 characters and values exclude NUL and Python line separators. |
+| `launch_secrets` | object of strings | optional for `up` only. Contains values resolved from the caller’s secret source by reference name. Send a nonempty object with at most 128 entries, 128 bytes per key, 4096 bytes per value and 32 KiB encoded. Keys and values exclude NUL. |
 | `run_owner_only` | `true` | optional; narrows the call to the run's own selected device and records (a Code Mode inner call, set by the front's broker). It only removes authority, so the service honours it from any caller |
 | `reply` | `"text"` \| `"typed"` | text: rendered stdout and stderr bytes (CLI); typed: `exit.result` (MCP, Code Mode) |
 | `output` | `"json"` \| `"human"` | |

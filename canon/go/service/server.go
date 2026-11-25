@@ -64,27 +64,28 @@ type Outcome struct {
 
 // Call is everything a handler gets. No handler reads package state.
 type Call struct {
-	Deadline     time.Time
-	Args         Args
-	Stderr       io.Writer
-	Stdin        io.Reader
-	InputFile    *os.File
-	InputApp     *os.File
-	InputKind    wire.FDKind
-	Stdout       io.Writer
-	Env          map[string]string
-	FlowEnv      map[string]string
-	Commit       func() error
-	Artifact     func(wire.Artifact, *os.File) error
-	Device       wire.DeviceID
-	Verb         wire.VerbName
-	Output       wire.OutputMode
-	Reply        wire.ReplyMode
-	ID           wire.CallID
-	Principal    local.Principal
-	TTY          wire.TTY
-	Gen          uint64
-	RunOwnerOnly bool
+	Deadline      time.Time
+	Args          Args
+	Stderr        io.Writer
+	Stdin         io.Reader
+	InputFile     *os.File
+	InputApp      *os.File
+	InputKind     wire.FDKind
+	Stdout        io.Writer
+	Env           map[string]string
+	FlowEnv       map[string]string
+	LaunchSecrets map[string]string
+	Commit        func() error
+	Artifact      func(wire.Artifact, *os.File) error
+	Device        wire.DeviceID
+	Verb          wire.VerbName
+	Output        wire.OutputMode
+	Reply         wire.ReplyMode
+	ID            wire.CallID
+	Principal     local.Principal
+	TTY           wire.TTY
+	Gen           uint64
+	RunOwnerOnly  bool
 }
 
 // Handler serves one verb.
@@ -623,6 +624,18 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 			inputApp = files[1]
 		}
 	}
+	if verb.Name == "up" {
+		if team && !authz.IsAdmin(caller, s.cfg.Facts) && hasLaunchSecretArgs(args) {
+			step(CeRefused)
+			s.refuse(c, string(w.Verb), w.Output, usage("--secret-arg is unavailable to team members; use --secret-env"), 2)
+			return
+		}
+		if err := CheckLaunchSecrets(args, w.LaunchSecrets); err != nil {
+			step(CeRefused)
+			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
+			return
+		}
+	}
 	step(CeDecoded)
 	env := map[string]string{}
 	for k, v := range w.Env {
@@ -719,7 +732,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	// commit is the last admission and authorization check, run by the handler (the legacy adapter: right before it
 	// starts the CLI) immediately before the call's external effect. See api/wire/SPEC.md, "Admission commit".
 	commit := func() error { return s.commitCheck(wc, p, &verb, w, args) }
-	call := &Call{Commit: commit, Artifact: func(a wire.Artifact, f *os.File) error { return c.send(a, f) }, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv,
+	call := &Call{Commit: commit, Artifact: func(a wire.Artifact, f *os.File) error { return c.send(a, f) }, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Principal: p, Deadline: deadline, ID: id, Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY, Gen: ticket.Gen}
 	mut := !isRead(verb.Name)

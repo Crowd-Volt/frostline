@@ -817,3 +817,26 @@ class Secrets(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class LaunchSecretPolicy(unittest.TestCase):
+    def test_member_secret_argument_is_refused_before_reading_input(self) -> None:
+        args = argparse.Namespace(app_arg=[fl._SecretRef("key")], secrets="-")
+        with (
+            mock.patch.object(fl, "MULTI", True),
+            mock.patch.object(fl, "CALLER", "alice"),
+            mock.patch.object(fl.USERS, "is_admin", return_value=False),
+            mock.patch.object(sys, "stdin", mock.Mock(read=mock.Mock(side_effect=AssertionError("read stdin")))),
+            self.assertRaisesRegex(fl.Fail, "use --secret-env"),
+        ):
+            fl._launch_secrets(args, "fixture")
+
+    def test_legacy_launch_env_rejects_line_separators(self) -> None:
+        args = argparse.Namespace(secret_env=["TOKEN=key"], secrets="-")
+        for sep in ("\t", "\n", "\r"):
+            with (
+                self.subTest(sep=sep),
+                mock.patch.object(sys, "stdin", io.StringIO(json.dumps({"key": "a" + sep + "b"}))),
+                self.assertRaisesRegex(fl.Fail, "cannot contain tabs or line breaks"),
+            ):
+                fl._launch_secrets(args, "fixture")

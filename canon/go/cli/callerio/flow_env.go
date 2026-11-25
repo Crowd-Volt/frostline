@@ -64,30 +64,40 @@ func FlowEnv(ctx context.Context, args schema.RawArgs, home string, stdin io.Rea
 	return values, nil
 }
 
+func privateSecretFile(ctx context.Context, path, home string, permissionErr error) (*os.File, error) {
+	absolute, _, err := absoluteValue(schema.EnvFile, "", path, home)
+	if err != nil {
+		return nil, fmt.Errorf("resolve private input: %w", err)
+	}
+	resolved, err := canonical(absolute)
+	if err != nil {
+		return nil, err
+	}
+	file, err := OpenFile(ctx, resolved)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("stat private input: %w", err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(stat.Uid) != os.Getuid() || info.Mode().Perm()&0o077 != 0 {
+		_ = file.Close()
+		return nil, fmt.Errorf("%w: %q", permissionErr, path)
+	}
+	return file, nil
+}
+
 func readFlowEnv(ctx context.Context, path, home string, stdin io.Reader, remaining *int64, values map[string]string) error {
 	source := stdin
 	if path != "-" {
-		absolute, _, err := absoluteValue(schema.EnvFile, "", path, home)
-		if err != nil {
-			return fmt.Errorf("resolve flow env file: %w", err)
-		}
-		resolved, err := canonical(absolute)
-		if err != nil {
-			return err
-		}
-		file, err := OpenFile(ctx, resolved)
+		file, err := privateSecretFile(ctx, path, home, errFlowEnvPrivate)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = file.Close() }()
-		info, err := file.Stat()
-		if err != nil {
-			return fmt.Errorf("stat flow env file: %w", err)
-		}
-		stat, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || int(stat.Uid) != os.Getuid() || info.Mode().Perm()&0o077 != 0 {
-			return fmt.Errorf("%w: %q", errFlowEnvPrivate, path)
-		}
 		source = file
 	}
 	if source == nil {

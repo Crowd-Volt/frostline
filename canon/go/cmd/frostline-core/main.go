@@ -96,6 +96,21 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 		}
 		stdin = input
 	}
+	if c.Verb == "up" {
+		if err := service.CheckLaunchSecrets(c.Args, c.LaunchSecrets); err != nil {
+			return artifactFailure(c, false, err)
+		}
+	}
+	if len(c.LaunchSecrets) > 0 {
+		if c.Verb != "up" || stdin != nil {
+			return artifactFailure(c, false, errLaunchSecretStdin)
+		}
+		input, err := launchSecretsStdin(c.LaunchSecrets)
+		if err != nil {
+			return artifactFailure(c, false, err)
+		}
+		stdin = input
+	}
 	var archiveLimit, appLimit int64
 	clean := true
 	if c.Verb == "add" || c.Verb == "test" || c.Verb == "flow" || c.Verb == "push-file" ||
@@ -209,6 +224,9 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 	argv = append(argv, string(c.Verb))
 	if len(c.FlowEnv) > 0 {
 		argv = append(argv, "--env-file=-")
+	}
+	if len(c.LaunchSecrets) > 0 {
+		argv = append(argv, "--secrets=-")
 	}
 	argv = append(argv, c.Args.Argv()...)
 	account := c.Principal.Account
