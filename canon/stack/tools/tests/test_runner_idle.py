@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 
 from _scratch import scratch_dir
@@ -224,24 +225,65 @@ class MonitorIdleAndRelease(unittest.TestCase):
                        FROSTLINE_DEVICE='d1', FROSTLINE_UI_MARKER='ms:did-finish-launching')
             p = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'monitor.py'), str(prefix), str(out), '30'],
                                  env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            import hashlib
+
+            def seen(sha: str) -> bool:
+                """whether the monitor has put a timeline row for this frame: it has READ the frame, which is what moves its last
+                change (a started process says nothing: Python under load can take seconds before its first pass)"""
+                try:
+                    lines = (out / 'timeline.jsonl').read_text().splitlines()
+                except OSError:
+                    return False
+                for line in lines:
+                    try:
+                        if json.loads(line).get('sha256') == sha:
+                            return True
+                    except ValueError:      # the monitor is writing this line right now
+                        pass
+                return False
+
+            def wait_for(cond: Callable[[], object], what: str, s: float = 90.0) -> None:
+                end = time.monotonic() + s
+                while time.monotonic() < end:
+                    if cond():
+                        return
+                    self.assertIsNone(p.poll(), 'the monitor ended before: ' + what)
+                    time.sleep(0.02)
+                self.fail('timed out waiting for ' + what)
             try:
-                time.sleep(0.4)
+                # The old test slept fixed times from the start of the process (0.4 s, then 5.8 s past ACTIVE_S) and read the
+                # monitor's wakeups after that: a monitor that started late was still in its fast cadence and "woke too
+                # often" (265 in 2.2 s). Every step now waits for what the monitor has DONE.
+                wait_for(lambda: seen(hashlib.sha256(b'\x11\x22\x33\xff' * (402 * 874)).hexdigest()), 'the first frame to be read')
                 (prefix / 'frames/display.present').write_bytes(struct.pack('<IIQQ', 0x52504c46, 1, 4, 2) + b'\0' * 48)
                 (prefix / 'frames/display.rgba').write_bytes(b'\x44\x55\x66\xff' * (402 * 874))
-                # Wait past ACTIVE_S (5s) so monitor enters idle cadence
-                time.sleep(5.8)
+                wait_for(lambda: seen(hashlib.sha256(b'\x44\x55\x66\xff' * (402 * 874)).hexdigest()), 'the changed frame to be read')
+                changed = time.monotonic()   # the monitor's last change is at or before this moment
+                # past ACTIVE_S (5 s) from the last change, so the monitor is in its idle cadence (its loop passes every 0.08 s
+                # until then): 1 s of margin for a pass that is late
+                time.sleep(max(0.0, changed + 5.0 + 1.0 - time.monotonic()))
                 v0 = _vcs(p.pid)
                 time.sleep(2.2)
                 v1 = _vcs(p.pid)
-                self.assertLessEqual((v1 - v0) / 2.2, 2.5, 'monitor woke too often while idle: %d in 2.2s' % (v1 - v0))
+                # Idle passes are 1 s apart and cost a few voluntary switches each (2 to 5 a second, MEASURED on a busy box); the
+                # fast cadence (a pass every 0.08 s) is 12 or more a second and was 44 to 200 when the monitor had not gone idle.
+                # 8 a second tells them apart; 2.5 was inside the idle monitor's own range under load.
+                self.assertLessEqual((v1 - v0) / 2.2, 8.0, 'monitor woke too often while idle: %d in 2.2s' % (v1 - v0))
                 # Mutate display.rgba while display.present stays frozen, then release -> late frame must be in timeline
                 late_raw = b'\x77\x88\x99\xff' * (402 * 874)
+                # The release must land just after a wake: the monitor is then at the start of its 1 s idle sleep, so a monitor
+                # that did NOT wake on the release would take most of that second (a release at a random moment of the sleep
+                # could be "answered at once" by luck, and was). The late frame is written after that wake, so that only the
+                # release's own pass can be the one that reads it.
+                wake = _vcs(p.pid)
+                wait_for(lambda: _vcs(p.pid) != wake, 'an idle wake of the monitor', s=10.0)
                 (prefix / 'frames/display.rgba').write_bytes(late_raw)
                 t0 = time.monotonic()
                 (out / 'release').write_text('1')
-                p.wait(timeout=3.0)
-                self.assertLess(time.monotonic() - t0, 0.5, 'inotify release wakeup was slow')
-                import hashlib
+                p.wait(timeout=30.0)
+                # woken by the release: the monitor's exit work only (0.6 s on a box at load 60 to 100). Not woken: the rest of
+                # its 1 s idle sleep, about 0.95 s from this wake. 0.8 s sits between them (0.5 s failed at 0.6 under load).
+                self.assertLess(time.monotonic() - t0, 0.8, 'inotify release wakeup was slow')
                 late_sha = hashlib.sha256(late_raw).hexdigest()
                 rows = [json.loads(l) for l in (out / 'timeline.jsonl').read_text().splitlines()]
                 self.assertTrue(any(r.get('sha256') == late_sha for r in rows), 'late frame with frozen display.present was missed')
