@@ -1147,10 +1147,11 @@ exec {install_lock}>>"$ROOT/install.lock"
 flock -n "$install_lock" || exit 90
 mktemp() { command mktemp -d "$ROOT/systemd.XXXXXXXX"; }
 systemd-run() {
-    local job='' stop='' options=" $* "
+    local job='' stop='' expansion=yes receipt status_fd options=" $* "
     while [[ "$1" != /bin/bash ]]; do
         case "$1" in
             --setenv=FROSTLINE_TEAM_UPDATE_JOB=*) job=${1#--setenv=FROSTLINE_TEAM_UPDATE_JOB=} ;;
+            --expand-environment=*) expansion=${1#--expand-environment=} ;;
             --property=ExecStopPost=*) stop=${1#--property=ExecStopPost=} ;;
         esac
         shift
@@ -1165,11 +1166,17 @@ systemd-run() {
     test "${*: -2}" = "--kit $KITS/$KIT_ID" || return 95
     echo 'worker progress'
     if [ "$STATUS" != missing ]; then
+        exec {status_fd}<"$job/status"
         EXIT_STATUS=$STATUS python3 -c '
 import shlex, subprocess, sys
-raise SystemExit(subprocess.call(shlex.split(sys.argv[1].replace("$$", "$"))))
-' "$stop"
+command = shlex.split(sys.argv[1])
+if sys.argv[2] != "no":
+    command = [word.replace("$$", "$") for word in command]
+raise SystemExit(subprocess.call(command))
+' "$stop" "$expansion" || return 97
         [ ! -e "$job" ] || return 97
+        read -r receipt <&"$status_fd" && [ "$receipt" = "$STATUS" ] || return 98
+        exec {status_fd}<&-
         touch "$ROOT/job-cleaned"
     fi
     [ "$STATUS" != 4 ] || return 1
@@ -1190,7 +1197,9 @@ raise SystemExit(subprocess.call(shlex.split(sys.argv[1].replace("$$", "$"))))
                     text=True,
                     timeout=5,
                 )
-                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual(
+                    result.returncode, expected, result.stdout + result.stderr
+                )
                 self.assertIn("worker progress", result.stdout)
                 if status == "missing":
                     self.assertIn("did not report its exit status", result.stderr)

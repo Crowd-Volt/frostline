@@ -1049,8 +1049,9 @@ run_detached_team_update() {
   fi
   # PID 1 receives the actual locked descriptor. All three streams are regular files, independent
   # of the SSH session. The follower can drain the last lines even after the unit removes the files.
+  # Environment expansion is off, so the stop hook receives single-dollar shell variables.
   systemd-run --quiet --wait --pipe --collect --service-type=exec --property=KillMode=process --expand-environment=no \
-    --property="ExecStopPost=/bin/sh -c 'echo \"\$\$EXIT_STATUS\" > \"\$\$1/status\"; rm -rf -- \"\$\$1\"' _ $job" \
+    --property="ExecStopPost=/bin/sh -c 'echo \"\$EXIT_STATUS\" > \"\$1/status\"; rm -rf -- \"\$1\"' _ $job" \
     "--setenv=FROSTLINE_TEAM_UPDATE_JOB=$job" \
     --unit="${job##*/}" "${pass_env[@]}" \
     /bin/bash "$candidate/install/install.sh" "${args[@]}" <&"$install_lock" >> "$job/progress" 2>&1 &
