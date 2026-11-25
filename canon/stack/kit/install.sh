@@ -1238,6 +1238,60 @@ fi
 # The sudo rules (step 5) as a function (REVIEW-1430 F4): written once the new kit is unpacked (before PREFIX flips, so its
 # helpers are named before anything runs them) and again right after prune, so a pruned or rolled-back kit drops out at
 # once. Each write is visudo-checked and replaces the file atomically.
+# A kit that predates versioned sudo rules (ruling 9: rules name the resolved kit folders, never the PREFIX link) asks sudo for
+# its helpers by the literal PREFIX path, so a rollback to it must carry the rules that kit itself writes. Only blocks that
+# were reviewed are used: the rules block of the target's installer is read once (no-follow from PREFIX-kits down, every
+# directory and the file root-owned and not group or world writable), hashed, and handed back only when its sha256 is on
+# this frozen list. Any other block, including a future kit's, gets the current rules alone.
+LEGACY_SUDOERS_BLOCKS=(
+  2e4bbafa1af922b1ee6249c7ffc96bdc8beac8a5de667def40a48fb738b8bafb   # alpha 4.37.10 and 4.37.14
+  4c5d12ef924003110869af19b00ba75ff229a7d8ddd8c83b780e66e25816d6c1   # alpha 4.37.17, 4.37.18 (B10) and 4.37.19 (B11, 7667c8f1b1b1): the same installer
+)
+LEGACY_RULES_PY='
+import hashlib, os, stat, sys
+kits, kit_id, root_uid = sys.argv[1], sys.argv[2], int(sys.argv[3])
+pins = set(sys.argv[4:])
+flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+def sealed(fd, directory):
+    st = os.fstat(fd)
+    kind = stat.S_ISDIR(st.st_mode) if directory else stat.S_ISREG(st.st_mode)
+    return kind and st.st_uid == root_uid and not st.st_mode & 0o022
+try:
+    fd = os.open(kits, flags | os.O_DIRECTORY)
+    if not sealed(fd, True):
+        sys.exit(2)
+    for part in (kit_id, "install"):
+        fd = os.open(part, flags | os.O_DIRECTORY, dir_fd=fd)
+        if not sealed(fd, True):
+            sys.exit(2)
+    fd = os.open("install.sh", flags, dir_fd=fd)
+    if not sealed(fd, False):
+        sys.exit(2)
+    with os.fdopen(fd, "rb") as handle:
+        data = handle.read()
+except OSError:
+    sys.exit(2)
+lines = data.split(b"\n")
+state = 0
+block = None
+for index, line in enumerate(lines):
+    if state == 0 and line.startswith(b"SUDOERS_APPLY_PY="):
+        state = 1
+    elif state == 1 and line == bytes([39]):
+        state = 2
+    elif state == 2 and line == b"{":
+        start, state = index, 3
+    elif state == 3 and line == b"} > \"$SUDOERS_TMP\"":
+        block = b"\n".join(lines[start:index]) + b"\n}\n"
+        break
+if block is None:
+    sys.exit(2)
+if hashlib.sha256(block).hexdigest() in pins:
+    sys.stdout.buffer.write(block)
+    sys.exit(0)
+sys.exit(3 if b"KIT_SWITCH_PY" in data else 4)
+'
+
 write_sudoers() {
   mapfile -t kit_roots < <(python3 -I -c "$KIT_SWITCH_PY" roots "$PREFIX" "$KITS" "$ROOT_UID" $([ "$PHASE" = apply ] || printf '%s' "$KIT_ID"))
   if [ ${#kit_roots[@]} -eq 0 ]; then bad "sudoers" "no checked kit directory to name in the sudo rules"; [ "$PHASE" = apply ] && exit 1; return 0; fi
@@ -1252,7 +1306,14 @@ if [ "$PHASE" = apply ]; then
 else
   SUDOERS_TMP=$(mktemp /tmp/frostline-sudoers.XXXXXXXX) || { echo "install.sh: cannot create a temporary file" >&2; exit 1; }
 fi
-trap 'rm -f "$SUDOERS_TMP"' EXIT
+legacy_rc=0
+legacy_block=$(python3 -I -c "$LEGACY_RULES_PY" "$KITS" "$KIT_ID" "$ROOT_UID" "${LEGACY_SUDOERS_BLOCKS[@]}" 2>/dev/null) || legacy_rc=$?
+[ "$legacy_rc" = 4 ] && warn "sudo rules" "$KIT_ID predates versioned rules and its rules are not pinned: run that kit's own installer after the switch"
+[ "$legacy_rc" = 2 ] && [ "$PHASE" = apply ] && warn "sudo rules" "the rules block of ${KIT_ID}'s installer could not be read (not found, or not sealed): the current rules apply"
+[ "$legacy_rc" = 0 ] || legacy_block=""
+# Keep an EXIT trap that is already set (the team-update abort): run ours first, then it.
+exit_trap=$(trap -p EXIT); set -- ""; [ -z "$exit_trap" ] || eval "set -- $exit_trap"; saved_exit=${3:-}
+trap 'rc=$?; rm -f "$SUDOERS_TMP"; (exit "$rc"); '"$saved_exit" EXIT   # the abort gets the exit status, not rm's
 # review 20: fsync the validated candidate, then rename it into place; the parent directory is fsynced too so the rename is
 # durable. A cross-filesystem move would copy-then-unlink and expose a window with no file or a half-written one.
 SUDOERS_APPLY_PY='
@@ -1325,9 +1386,15 @@ EOF
   fi
 } > "$SUDOERS_TMP"
 # SUDOERS_DRAFT_END
+# A pinned pre-versioned-rules kit being activated (a rollback to B10): its own reviewed block is ADDED to the rules above, which
+# keep naming every kit in use, so a device still running on the kit rolled back from keeps its sudo and a failed switch leaves
+# the current rules intact. The next install of a versioned kit rewrites the file without it.
+if [ -n "$legacy_block" ]; then ( eval "$legacy_block" ) >> "$SUDOERS_TMP"; fi
 if [ -e "$SUDOERS" ] && cmp -s "$SUDOERS" "$SUDOERS_TMP"; then ok "sudoers" "$SUDOERS"; rm -f "$SUDOERS_TMP"
 else doit "Sudo rules${ADMIN:+ (incl. $ADMIN runs frostline)}" sh -c 'chmod 0440 "$1" && visudo -c -f "$1" >/dev/null && python3 -I -c "$2" "$1" "$3"' _ "$SUDOERS_TMP" "$SUDOERS_APPLY_PY" "$SUDOERS"; fi
 rm -f "$SUDOERS_TMP"   # L4-0240: a plan run (or a refused draft) leaves no file behind
+[ -z "$legacy_block" ] || ok "sudo rules" "also the pinned rules block of ${KIT_ID}'s installer (it predates versioned rules)"
+if [ -n "$saved_exit" ]; then trap -- "$saved_exit" EXIT; else trap - EXIT; fi
 }
 
 # ---- 6. files ---------------------------------------------------------------------------------------------------------
