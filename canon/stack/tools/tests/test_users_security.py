@@ -41,6 +41,9 @@ SHIM = textwrap.dedent('''
         from pathlib import Path
         U.stage_roots = lambda u: [Path(x) for x in json.loads(os.environ['T_STAGE'])]
         U.user_uid = lambda u: os.getuid()
+    if os.environ.get('T_HIDE_HOST_PROCS'):   # the launch preflight reads every /proc/N/comm for a process named mldr: not the box's
+        _listdir = os.listdir
+        os.listdir = lambda p='.': [str(os.getpid())] if str(p) == '/proc' else _listdir(p)
     sys.argv = ['frostline.py'] + json.loads(os.environ['T_ARGV'])
     runpy.run_path(%r, run_name='__main__')
 ''') % (str(HERE), ADMINS, str(HERE / 'frostline.py'))

@@ -84,7 +84,10 @@ class R3Inputs(StageCase):
         self.bob_app.chmod(0o700)
         args = ['up', '--app', str(self.bob_app)]
         with mock.patch.dict(os.environ, SUDO_USER='flalice'):
-            _, service, output = self.run_cli(args, caller=None, extra_env={'FROSTLINE_MIN_FREE_GB': '0'})
+            # The launch's preflight refuses while ANY process on the box is named mldr or DisplayHost, and the gate runs other
+            # tests' fixtures (and other lanes' devices) beside this one: "Another launch is running on this box" (#1471, #1502 and
+            # #1505 gates). The child does not look at the host's processes; the box is not what this test is about.
+            _, service, output = self.run_cli(args, caller=None, extra_env={'FROSTLINE_MIN_FREE_GB': '0', 'T_HIDE_HOST_PROCS': '1'})
         # The fixture has no runtime (and the launch's free-space gate is off: the box's disk is not the subject). The path passes staging and reaches launch.
         self.assertIn('FileNotFoundError', service.get('message', ''), output)
         self.refused(args)
