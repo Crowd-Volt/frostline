@@ -128,6 +128,7 @@ class Box:
             if sess is not None:
                 (self.runs / n / 'session.json').write_text(json.dumps(sess))
         self.toks = {}
+        self.before = set(threading.enumerate())
         self.srv = getattr(S, 'Server', S.ThreadingHTTPServer)(('127.0.0.1', 0), S.H)   # (the pre-review serve had no Server)
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.port = self.srv.server_address[1]
@@ -137,9 +138,19 @@ class Box:
         self.srv.shutdown(); self.srv.server_close()
         for s in list(S.MCP_SESSIONS.values()):
             s.close()
+        self.wait_for_handlers()
         for p in reversed(self.patches):
             p.stop()
         self.td.cleanup()
+
+    def wait_for_handlers(self, bound: float = 10.0) -> None:
+        """The serve's handler threads are daemons, so server_close() does not wait for them, and the audit line is written
+        after the response is sent: a handler that is slow under load would recreate the temp folder (audit makes CONF with
+        parents) after cleanup removed it (a leftover entry in the check, 2026-11-25). Wait, bounded, for the ones this box
+        started, while the patches still point at its folder."""
+        end = time.monotonic() + bound
+        for t in [t for t in threading.enumerate() if t not in self.before and 'process_request_thread' in t.name]:
+            t.join(max(0.0, end - time.monotonic()))
 
     def token(self, name, scopes, devices=None):
         tok = 'tok-' + name
@@ -959,6 +970,77 @@ class M1Options(unittest.TestCase):
             self.assertEqual(b.cli(d, ['type', '--', '-rf'])[0], 200)
             self.assertEqual(b.argvs()[-2][-1], '/etc/passwd')
             self.assertEqual(b.argvs()[-1][-2:], ['--', '-rf'])
+
+
+class BoxTeardown(unittest.TestCase):
+    """audit() reads CONF (the box's folder) and only then calls CONF.mkdir(parents=True). A handler that is descheduled
+    between the two, after the box was cleaned up, recreates the removed folder: the leftover entry of 2026-11-25."""
+
+    def hold_audit_in_mkdir(self, release_after: float) -> tuple:
+        real_mkdir = Path.mkdir
+        folder, entered, release = {}, threading.Event(), threading.Event()
+
+        def mkdir(path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+            if folder and path.parent == folder['path'] and path.name == 'conf':
+                entered.set()
+                release.wait(release_after)
+            real_mkdir(path, mode, parents, exist_ok)
+
+        return mkdir, folder, entered, release
+
+    @staticmethod
+    def settle(release: threading.Event) -> None:
+        """let a held handler finish, then wait for every handler, so what it did after the box is visible"""
+        release.set()
+        for t in threading.enumerate():
+            if 'process_request_thread' in t.name:
+                t.join(5)
+
+    def test_leaving_a_box_waits_for_a_handler_that_audits_late(self) -> None:
+        mkdir, folder, entered, release = self.hold_audit_in_mkdir(30)
+        # released 2 s after it is held: after the server's own shutdown (up to 0.5 s) and the folder's removal, if the box
+        # does not wait for it
+        timer = threading.Timer(2.0, release.set)
+        try:
+            with mock.patch.object(Path, 'mkdir', mkdir):
+                with Box() as b:
+                    folder['path'] = Path(b.td.name)
+                    b.req('GET', '/v1/health')
+                    self.assertTrue(entered.wait(5), 'the handler never reached its audit write')
+                    timer.start()
+        finally:
+            timer.cancel()
+        self.settle(release)
+        self.assertFalse(folder['path'].exists(), 'a late handler recreated the temp folder after cleanup')
+
+    def test_the_wait_is_bounded(self) -> None:
+        mkdir, folder, entered, release = self.hold_audit_in_mkdir(30)
+        with mock.patch.object(Path, 'mkdir', mkdir):
+            try:
+                with Box() as b:
+                    folder['path'] = Path(b.td.name)
+                    b.req('GET', '/v1/health')
+                    self.assertTrue(entered.wait(5))
+                    t0 = time.monotonic()
+                    b.wait_for_handlers(bound=0.3)
+                    self.assertLess(time.monotonic() - t0, 3)
+                    release.set()
+            finally:
+                release.set()
+        self.settle(release)
+        self.assertFalse(folder['path'].exists())
+
+    def test_the_wait_happens_while_the_box_is_still_in_place(self) -> None:
+        seen, real = [], Box.wait_for_handlers
+
+        def spy(box: Box, bound: float = 10.0) -> None:
+            seen.append((S.CONF == Path(box.td.name) / 'conf', Path(box.td.name).exists()))
+            real(box, bound)
+
+        with mock.patch.object(Box, 'wait_for_handlers', spy):
+            with Box() as b:
+                b.req('GET', '/v1/health')
+        self.assertEqual(seen, [(True, True)])
 
 
 class M2Audit(unittest.TestCase):
