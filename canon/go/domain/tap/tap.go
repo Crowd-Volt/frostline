@@ -8,6 +8,21 @@ import (
 // ControlMaxHoldMS is the longest hold the control socket route accepts. Longer holds use the mailbox.
 const ControlMaxHoldMS = 10_000
 
+// OutsideScreen carries the point and dimensions used by the planner.
+type OutsideScreen struct {
+	Point  model.Point
+	Width  int64
+	Height int64
+}
+
+func (e *OutsideScreen) Error() string {
+	return "point is outside the screen"
+}
+
+func (e *OutsideScreen) Unwrap() error {
+	return model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, e.Error())
+}
+
 // Plan turns tap arguments into an InputPlan for the slot's live generation, or returns a model.CommandError. A value
 // that breaks a domain invariant returns *model.InvalidValue.
 func Plan(args model.TapArgs, slot model.Slot, geometry model.Geometry, mode model.DeviceMode) (model.InputPlan, error) {
@@ -45,8 +60,7 @@ func Plan(args model.TapArgs, slot model.Slot, geometry model.Geometry, mode mod
 	x, y := args.Point.X, args.Point.Y
 	boundWidth, boundHeight := geometry.Bounds(args.Point.Space)
 	if x < 0 || x >= float64(boundWidth) || y < 0 || y >= float64(boundHeight) {
-		return model.InputPlan{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone,
-			"point is outside the screen")
+		return model.InputPlan{}, &OutsideScreen{Point: args.Point, Width: boundWidth, Height: boundHeight}
 	}
 	switch orientation {
 	case model.LandscapeRight:

@@ -43,10 +43,10 @@ var ruling36Open = []string{"adapters/hostfacts/runlogs_linux.go:open", "cmd/fro
 // root (the state folder, a control root), so a guest folder decoded some other way cannot be made one (REVIEW-1605
 // B3). One that changes fails.
 var hostPathMints = map[string]int{ //nolint:gochecknoglobals // a fixed table
-	"adapters/hostfacts/runlogs_linux.go:RunLimits":                   1,
-	"adapters/hostfacts/control_linux.go:Dial":                        1,
-	"adapters/hostfacts/status_linux.go:ReadStatusSession":            1,
-	"adapters/hostfacts/observation_orientation_linux.go:Orientation": 1,
+	"adapters/hostfacts/runlogs_linux.go:RunLimits":                  1,
+	"adapters/hostfacts/control_linux.go:Dial":                       1,
+	"adapters/hostfacts/status_linux.go:ReadStatusSession":           1,
+	"adapters/hostfacts/observation_orientation_linux.go:OpenFrames": 1,
 }
 
 // guestPathTally gathers what checkGuestPaths sees across the tree; verify checks it whole, so a rule can use what other

@@ -18,6 +18,7 @@ import (
 
 	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/model"
 	"frostline/service/authz"
 )
 
@@ -55,10 +56,12 @@ func exitFor(c wire.Code) int {
 
 // Outcome is what a handler reports when it ends.
 type Outcome struct {
-	Err      *wire.Error
+	Err *wire.Error
+	// Stages names the stages of the call in nanoseconds, for handlers that measure them (tap).
+	Stages   map[string]int64
 	Result   json.RawMessage
-	Code     int
 	DeviceNS int64
+	Code     int
 	Started  bool
 }
 
@@ -82,6 +85,7 @@ type Call struct {
 	Output        wire.OutputMode
 	Reply         wire.ReplyMode
 	ID            wire.CallID
+	RequestID     model.RequestID
 	Principal     local.Principal
 	TTY           wire.TTY
 	Gen           uint64
@@ -756,7 +760,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	// starts the CLI) immediately before the call's external effect. See api/wire/SPEC.md, "Admission commit".
 	commit := func() error { return s.commitCheck(wc, p, &verb, w, args) }
 	call := &Call{Commit: commit, Artifact: func(a wire.Artifact, f *os.File) error { return c.send(a, f) }, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
-		Principal: p, Deadline: deadline, ID: id, Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
+		Principal: p, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY, Gen: ticket.Gen, Team: team}
 	mut := !isRead(verb.Name)
 	s.mu.Lock()
@@ -817,7 +821,8 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		step(CeFinished)
 	}
 	_ = c.send(wire.Exit{Code: out.Code, Result: out.Result, Error: out.Err,
-		Timing: wire.Timing{DispatchNS: time.Since(started).Nanoseconds() - out.DeviceNS, DeviceNS: out.DeviceNS}})
+		Timing: wire.Timing{DispatchNS: time.Since(started).Nanoseconds() - out.DeviceNS, DeviceNS: out.DeviceNS,
+			StagesNS: out.Stages}})
 }
 
 const (

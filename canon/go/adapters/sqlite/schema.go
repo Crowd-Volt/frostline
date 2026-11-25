@@ -71,6 +71,11 @@ func migrations() []migration {
 				) WITHOUT ROWID`,
 			},
 		},
+		{
+			version: 3,
+			compatFloor: 3,
+			statements: []string{`CREATE INDEX operations_receipt ON operations (owner, request_id, device)`},
+		},
 	}
 }
 

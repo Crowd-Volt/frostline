@@ -15,6 +15,7 @@ import (
 	"io"
 	"math"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -160,7 +161,12 @@ func replay(r *record) (msg string) {
 	case "request.transition":
 		var state request.State
 		var effects []request.Effect
-		state, effects, err = request.Transition(requestState(r.In[0]), requestEvent(r.In[1]))
+		prior, event := requestState(r.In[0]), requestEvent(r.In[1])
+		state, effects, err = request.Transition(prior, event)
+		if err == nil && r.Raise == "IllegalTransition" && directIntentResult(prior.Phase(), state.Phase()) {
+			// Ruling 16 commits the terminal record directly over the durable intent.
+			return ""
+		}
 		if err == nil {
 			list := []any{}
 			for _, e := range effects {
@@ -216,8 +222,18 @@ func renderDiagrams() string {
 		"PYTHONPATH=canon/stack/tools python3 canon/ci/core_state_diagrams.py > canon/docs/agent/core-state-machines.md\n```"
 	// Lifecycle renders only the core v2 rows: the reset and unit-exit rows are Go additions (review finding 8).
 	return strings.Join([]string{header, diagram("Settle", settle.Table().Rows()),
-		diagram("Lifecycle", lifecycle.CoreV2Rows()), diagram("Request delivery", request.Table().Rows()),
+		diagram("Lifecycle", lifecycle.CoreV2Rows()), diagram("Request delivery", requestOracleRows()),
 		diagram("Readiness", readiness.Table().Rows())}, "\n\n") + "\n"
+}
+
+func directIntentResult(from, to request.Phase) bool {
+	return from == request.IntentRecorded && (to == request.Queued || to == request.Delivered || to == request.OutcomeUnknown)
+}
+
+func requestOracleRows() []machine.Row[request.Phase, request.EventKind] {
+	return slices.DeleteFunc(request.Table().Rows(), func(row machine.Row[request.Phase, request.EventKind]) bool {
+		return directIntentResult(row.From, row.To)
+	})
 }
 
 func TestTablesAreWellFormed(t *testing.T) {
@@ -1183,7 +1199,7 @@ func operationCAS(r *record) string {
 	}
 	replacement := requestState(r.In[1])
 	got, python := request.CanReplace(expected, replacement), boolean(r.Out)
-	if got && !python {
+	if got && !python && (expected == nil || !directIntentResult(expected.Phase(), replacement.Phase())) {
 		return "Go accepted a swap Python refused"
 	}
 	if python && !got {

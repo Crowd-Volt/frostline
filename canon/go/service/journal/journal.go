@@ -1,24 +1,4 @@
-// Package journal runs one admitted mutation through its durable intent record, so that a lost reply, a crash or a
-// retried request id can never inject twice.
-//
-// The sequence for a new request id is:
-//
-//  1. IntentRecorded is committed. A request id that already has a record never reaches the injector: the journal
-//     answers from the record (receipt, rejection or OutcomeUnknown).
-//  2. Injected is committed before the injector is called.
-//  3. The caller's recheck runs against the current generation, right before the external effect.
-//  4. The injector is called once. Its receipt, refusal or loss is committed as the result.
-//
-// The generation is fenced three times. The store refuses the intent and the Injected record unless the device's
-// live snapshot is the operation's generation and epoch (checked in the write's own transaction), the recheck runs
-// right before the send, and the receiver refuses a plan for another generation (ports.Device.Inject). So a reset
-// that publishes generation N+1 cannot be overtaken by a send for N.
-//
-// Everything after the send is bookkeeping the caller cannot cancel: it runs on a detached context with its own
-// deadline, so a disconnect after the receipt arrives still records it.
-//
-// After a restart, Reconcile settles every record a crash left pending: an intent that never reached step 2 is
-// rejected with no effect, and an Injected record becomes OutcomeUnknown.
+// Package journal durably records a mutation before sending it once, and commits its receipt and settlement together.
 package journal
 
 import (
@@ -28,9 +8,9 @@ import (
 	"time"
 
 	"frostline/domain/budget"
-	"frostline/domain/machine"
 	"frostline/domain/model"
 	"frostline/domain/request"
+	"frostline/domain/settle"
 	"frostline/ports"
 )
 
@@ -56,12 +36,14 @@ func (j *Journal) bookkeeping(ctx context.Context) (context.Context, context.Can
 
 // Mutation is one admitted operation and the effects the journal runs around its durable records.
 type Mutation struct {
-	// Recheck revalidates authority and generation; it is required. It runs after Injected is durable and immediately
+	// Recheck revalidates authority and generation; it is required. It runs after the intent is durable and immediately
 	// before Inject, and again before a stored receipt is returned to a repeated request. A model.CommandError return
 	// rejects the mutation with no effect; any other error is treated the same way with a stale-session refusal.
 	Recheck func(ctx context.Context) error
 	// Inject performs the external effect once (see ports.Device.Inject for the error contract).
 	Inject func(ctx context.Context) (model.ActionReceipt, error)
+	// Settle runs for a validated delivered receipt before the final write. Its phase is persisted with the receipt.
+	Settle func(ctx context.Context, receipt model.DeliveredReceipt) (settle.Phase, error)
 	Op     request.Operation
 	Budget model.Budget
 }
@@ -82,18 +64,33 @@ func deadline() model.CommandError {
 		"request deadline reached before injection")
 }
 
-// Run executes m and returns its receipt or a model.CommandError. It returns *model.InvalidValue for an invalid
-// operation. Every other failure, including a store failure after injection, is a CommandError.
+// Run executes m and returns its receipt or the command failure.
 func (j *Journal) Run(ctx context.Context, m *Mutation) (model.ActionReceipt, error) {
+	state, err := j.RunSettled(ctx, m)
+	if err != nil {
+		return nil, err
+	}
+	switch state := state.(type) {
+	case request.DeliveredState:
+		return state.Receipt, nil
+	case request.QueuedState:
+		return state.Receipt, nil
+	case request.RejectedState:
+		return nil, state.Error
+	case request.AdmittedState, request.IntentRecordedState, request.InjectedState, request.OutcomeUnknownState:
+	}
+	return nil, Unknown()
+}
+
+// RunSettled executes m and returns its persisted terminal record. A settlement error can accompany a
+// delivered record when the call is interrupted after delivery.
+func (j *Journal) RunSettled(ctx context.Context, m *Mutation) (request.State, error) {
 	if m.Recheck == nil || m.Inject == nil {
 		return nil, &model.InvalidValue{Field: "mutation recheck and inject"}
 	}
-	if err := m.Op.Validate(); err != nil {
-		return nil, err
-	}
 	intent, _, err := request.Transition(request.AdmittedState{Op: m.Op}, request.Persist{})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("plan intent: %w", err)
 	}
 	recorded, err := j.store.CompareAndSwapOperation(ctx, nil, intent)
 	switch {
@@ -106,66 +103,36 @@ func (j *Journal) Run(ctx context.Context, m *Mutation) (model.ActionReceipt, er
 	case !recorded:
 		return j.replay(ctx, m)
 	}
-
 	if budget.Exhausted(m.Budget, j.clock.Now()) {
-		rejected, _, rejectErr := request.Transition(intent, request.InjectionRejected{Error: deadline()})
-		if rejectErr != nil {
-			return nil, rejectErr
-		}
-		// Nothing was sent, so the refusal stands even if a concurrent writer moved the record first.
-		if _, casErr := j.store.CompareAndSwapOperation(ctx, intent, rejected); casErr != nil {
-			return nil, Unknown()
-		}
-		return nil, deadline()
-	}
-
-	injected, _, err := request.Transition(intent, request.BeginInjection{})
-	if err != nil {
-		return nil, err
-	}
-	active, isInjected := injected.(request.InjectedState)
-	if !isInjected {
-		return nil, Unknown()
-	}
-	// Injected is durable before the effect: after a crash it can only resolve to OutcomeUnknown, never a resend.
-	ok, casErr := j.store.CompareAndSwapOperation(ctx, intent, active)
-	if errors.Is(casErr, ports.ErrStaleGeneration) {
-		return j.refuse(ctx, intent, Stale())
-	}
-	if casErr != nil || !ok {
-		return nil, Unknown()
+		return j.finish(ctx, intent, request.InjectionRejected{Error: deadline()})
 	}
 	if refusal := recheck(ctx, m); refusal != nil {
-		return j.finish(ctx, &active, request.InjectionRejected{Error: *refusal})
+		return j.finish(ctx, intent, request.InjectionRejected{Error: *refusal})
 	}
-	if budget.Exhausted(m.Budget, j.clock.Now()) {
-		return j.finish(ctx, &active, request.InjectionRejected{Error: deadline()})
+	if ctx.Err() != nil || budget.Exhausted(m.Budget, j.clock.Now()) {
+		return j.finish(ctx, intent, request.InjectionRejected{Error: deadline()})
 	}
 	receipt, err := m.Inject(ctx)
 	var refused model.CommandError
 	switch {
-	case err == nil && model.ValidateReceipt(receipt) == nil:
-		return j.finish(ctx, &active, request.ReceiptArrived{Receipt: receipt})
+	case err == nil:
+		delivered, isDelivered := receipt.(model.DeliveredReceipt)
+		event := request.ReceiptArrived{Receipt: receipt}
+		if m.Settle != nil && isDelivered {
+			if _, _, validationErr := request.Transition(intent, event); validationErr == nil {
+				event.Settlement, err = m.Settle(ctx, delivered)
+			}
+		}
+		state, commitErr := j.finish(ctx, intent, event)
+		if commitErr != nil {
+			return nil, commitErr
+		}
+		return state, err
 	case errors.As(err, &refused) && refused.Effect == model.EffectNone && refused.Validate() == nil:
-		return j.finish(ctx, &active, request.InjectionRejected{Error: refused})
+		return j.finish(ctx, intent, request.InjectionRejected{Error: refused})
 	default:
-		return j.finish(ctx, &active, request.LostReceipt{})
+		return j.finish(ctx, intent, request.LostReceipt{})
 	}
-}
-
-// refuse records a no-effect refusal of an unsent intent and returns it.
-func (j *Journal) refuse(ctx context.Context, intent request.State, refusal model.CommandError) (model.ActionReceipt,
-	error) {
-	rejected, _, err := request.Transition(intent, request.InjectionRejected{Error: refusal})
-	if err != nil {
-		return nil, err
-	}
-	detached, cancel := j.bookkeeping(ctx)
-	defer cancel()
-	if _, err := j.store.CompareAndSwapOperation(detached, intent, rejected); err != nil {
-		return nil, Unknown()
-	}
-	return nil, refusal
 }
 
 // recheck runs the caller's recheck and normalizes its refusal to a no-effect CommandError.
@@ -183,7 +150,7 @@ func recheck(ctx context.Context, m *Mutation) *model.CommandError {
 }
 
 // replay answers a request id that already has a record. It never injects.
-func (j *Journal) replay(ctx context.Context, m *Mutation) (model.ActionReceipt, error) {
+func (j *Journal) replay(ctx context.Context, m *Mutation) (request.State, error) {
 	prior, found, err := j.store.Operation(ctx, ports.KeyOf(&m.Op))
 	if errors.Is(err, ports.ErrReceiptEvicted) {
 		return nil, model.Fail(model.CodeOutcomeUnknown, model.StagePlan, model.EffectUnknown,
@@ -192,52 +159,44 @@ func (j *Journal) replay(ctx context.Context, m *Mutation) (model.ActionReceipt,
 	if err != nil || !found {
 		return nil, Unknown()
 	}
-	if request.OperationOf(prior) != m.Op {
+	if request.OperationOf(prior).Plan != m.Op.Plan {
 		return nil, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone,
 			"request id already belongs to another operation")
 	}
 	switch prior := prior.(type) {
 	case request.QueuedState:
 		if recheck(ctx, m) == nil {
-			return prior.Receipt, nil
+			return prior, nil
 		}
 	case request.DeliveredState:
 		if recheck(ctx, m) == nil {
-			return prior.Receipt, nil
+			return prior, nil
 		}
 	case request.RejectedState:
-		return nil, prior.Error
+		return prior, nil
 	case request.AdmittedState, request.IntentRecordedState, request.InjectedState, request.OutcomeUnknownState:
 	}
 	return nil, Unknown()
 }
 
-// finish commits the injector's result. A receipt for another generation, epoch or request id is a lost receipt.
-func (j *Journal) finish(ctx context.Context, active *request.InjectedState, event request.Event) (
-	model.ActionReceipt, error) {
-	after, _, err := request.Transition(*active, event)
-	var illegal *machine.IllegalTransition
-	if errors.As(err, &illegal) {
-		after, _, err = request.Transition(*active, request.LostReceipt{})
+// finish commits the outcome. An invalid or foreign receipt cannot establish delivery.
+func (j *Journal) finish(ctx context.Context, intent request.State, event request.Event) (request.State, error) {
+	after, _, err := request.Transition(intent, event)
+	if err != nil {
+		after, _, err = request.Transition(intent, request.LostReceipt{})
 	}
 	if err != nil {
 		return nil, Unknown()
 	}
 	detached, cancel := j.bookkeeping(ctx)
 	defer cancel()
-	if ok, casErr := j.store.CompareAndSwapOperation(detached, *active, after); casErr != nil || !ok {
+	if ok, casErr := j.store.CompareAndSwapOperation(detached, intent, after); casErr != nil || !ok {
 		return nil, Unknown()
 	}
-	switch after := after.(type) {
-	case request.QueuedState:
-		return after.Receipt, nil
-	case request.DeliveredState:
-		return after.Receipt, nil
-	case request.RejectedState:
-		return nil, after.Error
-	case request.AdmittedState, request.IntentRecordedState, request.InjectedState, request.OutcomeUnknownState:
+	if after.Phase() == request.OutcomeUnknown {
+		return after, Unknown()
 	}
-	return nil, Unknown()
+	return after, nil
 }
 
 // Lookup returns the record of a request, or found == false. It backs `frostline receipt ID`.
@@ -252,12 +211,27 @@ func (j *Journal) Lookup(ctx context.Context, key ports.OperationKey) (request.S
 	return state, found, nil
 }
 
+// LookupID returns a receipt owned by the authenticated caller, including after the session ends.
+func (j *Journal) LookupID(ctx context.Context, owner model.Owner, id model.RequestID, device model.DeviceID) (
+	request.State, bool, error) {
+	if owner == "" || len(id) == 0 || len(id) > request.MaxRequestID {
+		return nil, false, &model.InvalidValue{Field: "receipt lookup identity"}
+	}
+	state, found, err := j.store.FindOperation(ctx, owner, id, device)
+	if err != nil {
+		return nil, false, fmt.Errorf("receipt lookup: %w", err)
+	}
+	return state, found, nil
+}
+
 // Reconciled counts what Reconcile settled.
 type Reconciled struct {
 	// Unsent intents rejected with no effect.
 	Unsent int
 	// Unknown injections that may have been delivered.
 	Unknown int
+	// Stale counts intents whose receiver generation changed.
+	Stale int
 }
 
 // Restarted is the rejection recorded for an intent the service never sent before it restarted.
@@ -267,7 +241,7 @@ func Restarted() model.CommandError {
 }
 
 // Reconcile settles every pending record after a restart. Run it before the service accepts calls.
-func (j *Journal) Reconcile(ctx context.Context) (Reconciled, error) {
+func (j *Journal) Reconcile(ctx context.Context, open func(context.Context, model.Owner, ports.Scope) (ports.RequestLog, error)) (Reconciled, error) {
 	pending, err := j.store.PendingOperations(ctx)
 	if err != nil {
 		return Reconciled{}, fmt.Errorf("reconcile: %w", err)
@@ -277,17 +251,18 @@ func (j *Journal) Reconcile(ctx context.Context) (Reconciled, error) {
 		op := request.OperationOf(state)
 		var event request.Event
 		switch state.(type) {
-		case request.IntentRecordedState:
-			event = request.InjectionRejected{Error: Restarted()}
-		case request.InjectedState:
-			event = request.LostReceipt{}
+		case request.IntentRecordedState, request.InjectedState:
+			event = recoverIntent(ctx, &op, open)
 		case request.AdmittedState, request.QueuedState, request.DeliveredState, request.RejectedState,
 			request.OutcomeUnknownState:
 			continue
 		}
 		after, _, err := request.Transition(state, event)
 		if err != nil {
-			return done, fmt.Errorf("reconcile %v: %w", ports.KeyOf(&op), err)
+			after, _, err = request.Transition(state, request.LostReceipt{})
+			if err != nil {
+				return done, fmt.Errorf("reconcile %v: %w", ports.KeyOf(&op), err)
+			}
 		}
 		ok, err := j.store.CompareAndSwapOperation(ctx, state, after)
 		if err != nil {
@@ -296,11 +271,49 @@ func (j *Journal) Reconcile(ctx context.Context) (Reconciled, error) {
 		if !ok {
 			continue
 		}
-		if after.Phase() == request.Rejected {
-			done.Unsent++
-		} else {
+		switch after := after.(type) {
+		case request.RejectedState:
+			if after.Error.Code == model.CodeStaleSession {
+				done.Stale++
+			} else {
+				done.Unsent++
+			}
+		case request.DeliveredState, request.QueuedState:
+		case request.OutcomeUnknownState:
 			done.Unknown++
+		case request.AdmittedState, request.IntentRecordedState, request.InjectedState:
 		}
 	}
 	return done, nil
+}
+
+// recoverIntent resolves acceptance, fencing a late send before reporting a known unsent request.
+func recoverIntent(ctx context.Context, op *request.Operation,
+	open func(context.Context, model.Owner, ports.Scope) (ports.RequestLog, error)) request.Event {
+	if open == nil || op.Receiver.Validate() != nil {
+		return request.LostReceipt{}
+	}
+	scope := ports.Scope{Session: op.Plan.Session, AppEpoch: op.Plan.AppEpoch}
+	log, err := open(ctx, op.Owner, scope)
+	if err != nil || log == nil {
+		return request.LostReceipt{}
+	}
+	status, err := log.Seen(ctx, scope, op.Receiver, op.RequestID)
+	if errors.Is(err, ports.ErrStaleGeneration) {
+		return request.InjectionRejected{Error: Stale()}
+	}
+	if err != nil {
+		return request.LostReceipt{}
+	}
+	switch status {
+	case ports.RequestTombstoned:
+		return request.InjectionRejected{Error: Restarted()}
+	case ports.RequestNotSeen:
+		blocked, err := log.Tombstone(ctx, scope, op.Receiver, op.RequestID)
+		if err == nil && blocked {
+			return request.InjectionRejected{Error: Restarted()}
+		}
+	case ports.RequestSeen:
+	}
+	return request.LostReceipt{}
 }

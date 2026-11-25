@@ -1,0 +1,90 @@
+package frames
+
+import (
+	"fmt"
+	"hash/crc32"
+	"io"
+
+	"frostline/adapters/guest/validated"
+	"frostline/domain/model"
+)
+
+const tileColumns, tileRows, statusRows = 6, 12, 100
+
+// Tiles caches the content tile hashes of a checked capture.
+type Tiles struct {
+	width, height int
+	hashes        [tileColumns * tileRows]uint32
+}
+
+// ReadTiles computes the same content grid and row subsampling as the legacy settle watch.
+func ReadTiles(capture *validated.Validated[validated.RGBA], geometry model.Geometry) (Tiles, error) {
+	pixels, ok := capture.Value()
+	size := pixels.Size()
+	if !ok || int64(size.X) != geometry.Width || int64(size.Y) != geometry.Height ||
+		size.X < tileColumns || size.Y < statusRows+tileRows {
+		return Tiles{}, &model.InvalidValue{Field: "settle pixel dimensions"}
+	}
+	body, err := io.ReadAll(pixels.Reader())
+	if err != nil {
+		return Tiles{}, fmt.Errorf("read settle pixels: %w", err)
+	}
+	if len(body) != size.X*size.Y*4 {
+		return Tiles{}, &model.InvalidValue{Field: "settle pixel size"}
+	}
+	tiles := Tiles{width: size.X, height: size.Y}
+	tw, th := tiles.width/tileColumns, (tiles.height-statusRows)/tileRows
+	for ty := range tileRows {
+		y0 := statusRows + ty*th
+		y1 := y0 + th
+		if ty == tileRows-1 {
+			y1 = tiles.height
+		}
+		for y := y0; y < y1; y += 2 {
+			for tx := range tileColumns {
+				x0, x1 := tx*tw, (tx+1)*tw
+				if tx == tileColumns-1 {
+					x1 = tiles.width
+				}
+				index := ty*tileColumns + tx
+				tiles.hashes[index] = crc32.Update(tiles.hashes[index], crc32.IEEETable, body[(y*tiles.width+x0)*4:(y*tiles.width+x1)*4])
+			}
+		}
+	}
+	return tiles, nil
+}
+
+// Diff reports the damaged grid cells and their bounding rectangle.
+func (t *Tiles) Diff(previous *Tiles) (model.PixelDiff, error) {
+	if previous.width != t.width || previous.height != t.height {
+		return model.PixelDiff{}, nil
+	}
+	var changed []int64
+	left, top, right, bottom := tileColumns, tileRows, -1, -1
+	for i, sum := range t.hashes {
+		if sum == previous.hashes[i] {
+			continue
+		}
+		changed = append(changed, int64(i))
+		col, row := i%tileColumns, i/tileColumns
+		left, top, right, bottom = min(left, col), min(top, row), max(right, col), max(bottom, row)
+	}
+	if len(changed) == 0 {
+		return model.PixelDiff{}, nil
+	}
+	tw, th := t.width/tileColumns, (t.height-statusRows)/tileRows
+	x0, y0 := left*tw, statusRows+top*th
+	x1, y1 := (right+1)*tw, statusRows+(bottom+1)*th
+	if right == tileColumns-1 {
+		x1 = t.width
+	}
+	if bottom == tileRows-1 {
+		y1 = t.height
+	}
+	damage, err := model.NewTileDamage(changed, tileColumns*tileRows)
+	if err != nil {
+		return model.PixelDiff{}, fmt.Errorf("compute settle tile damage: %w", err)
+	}
+	return model.PixelDiff{TileDamage: &damage, Changed: &model.Rect{X: int64(x0), Y: int64(y0),
+		Width: int64(x1 - x0), Height: int64(y1 - y0), Space: model.SpaceDisplay}}, nil
+}

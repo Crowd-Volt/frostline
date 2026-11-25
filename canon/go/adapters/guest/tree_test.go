@@ -203,3 +203,126 @@ func TestTreeReaderSurvivesHostileReplies(t *testing.T) {
 		t.Fatalf("a flood of odd nodes: %v, %d recorded", err, len(decoded.Skipped))
 	}
 }
+
+func TestLocatorNodesMarkTransientUIAsPythonDoes(t *testing.T) {
+	data := []byte(`{"status":"ok","nodes":[
+		{"i":0,"p":-1,"cls":"UIWindow"},
+		{"i":1,"p":0,"cls":"UIButton","label":"Log In","vis":true,"c":[200,800],"f":[24,776,354,44],"button":true},
+		{"i":2,"p":0,"cls":"UIEditMenuInteractionView","vis":true,"c":[200,300],"f":[0,280,400,40]},
+		{"i":3,"p":2,"cls":"UILabel","label":"Look Around","vis":true,"c":[200,300],"f":[0,280,100,40]},
+		{"i":4,"p":0,"cls":"UIKeyboardImpl","vis":true,"c":[200,700],"f":[0,600,400,260]},
+		{"i":5,"p":4,"cls":"UIKBKeyView","label":"q","vis":true,"c":[20,640],"f":[0,620,40,50]},
+		{"i":6,"p":0,"cls":"UILabel","label":"Copy","vis":true,"c":[100,100],"f":[80,90,40,20]}
+	]}`)
+	checked, err := ValidateTree(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, _ := checked.Value()
+	got := map[string]bool{}
+	for _, n := range tree.LocatorNodes() {
+		got[n.Label+"/"+n.Class] = n.Transient
+	}
+	want := map[string]bool{
+		"Log In/UIButton":            false, // an ordinary button
+		"/UIEditMenuInteractionView": true,  // an edit menu itself
+		"Look Around/UILabel":        true,  // under an edit menu
+		"/UIKeyboardImpl":            true,  // the keyboard
+		"q/UIKBKeyView":              true,  // a key under it
+		"Copy/UILabel":               true,  // an edit-menu word, wherever it sits
+	}
+	for key, transient := range want {
+		if has, ok := got[key]; !ok || has != transient {
+			t.Errorf("%s: transient = %v (present %v), want %v", key, has, ok, transient)
+		}
+	}
+}
+
+func TestLocatorNodesAParentLoopDoesNotHang(t *testing.T) {
+	data := []byte(`{"status":"ok","nodes":[
+		{"i":1,"p":2,"cls":"UIView","label":"A","vis":true,"c":[1,1],"f":[0,0,2,2]},
+		{"i":2,"p":1,"cls":"UIView","label":"B","vis":true,"c":[2,2],"f":[0,0,2,2]}
+	]}`)
+	checked, err := ValidateTree(data)
+	if err != nil {
+		t.Skipf("validation refuses a parent loop: %v", err)
+	}
+	tree, _ := checked.Value()
+	for _, n := range tree.LocatorNodes() {
+		if n.Transient {
+			t.Errorf("%s: a loop of plain views is not transient", n.Label)
+		}
+	}
+}
+
+func TestLocatorNodesMarkTheStatusBarAsPythonDoes(t *testing.T) {
+	data := []byte(`{"status":"ok","nodes":[
+		{"i":0,"p":-1,"cls":"UIWindow"},
+		{"i":1,"p":0,"cls":"_UIStatusBarTimeItemView","label":"x","vis":true,"c":[68,31],"f":[40,20,56,22]},
+		{"i":2,"p":0,"cls":"UILabel","label":"5:57 PM","vis":true,"c":[68,31],"f":[40,20,56,22]},
+		{"i":3,"p":0,"cls":"UIImageView","label":"3 of 3 Wi-Fi bars","vis":true,"c":[309,31],"f":[290,20,40,22]},
+		{"i":4,"p":0,"cls":"UIView","label":"Wi-Fi","vis":true,"c":[200,45],"f":[100,30,200,30]},
+		{"i":5,"p":0,"cls":"UILabel","label":"0:59","vis":true,"c":[200,700],"f":[100,690,100,20]},
+		{"i":6,"p":0,"cls":"MyStatusBarCard","label":"Card","vis":true,"c":[200,300],"f":[0,280,400,40]},
+		{"i":7,"p":0,"cls":"UIStatusBar_Modern","label":"y","vis":true,"c":[200,500],"f":[0,480,400,40]}
+	]}`)
+	checked, err := ValidateTree(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, _ := checked.Value()
+	want := map[string]bool{
+		"x":                 true,  // a UIKit status bar class, whatever its name
+		"5:57 PM":           true,  // a clock above the title zone (U+202F before PM)
+		"3 of 3 Wi-Fi bars": true,  // the Wi-Fi item
+		"Wi-Fi":             false, // a title at y 45 is the app's
+		"0:59":              false, // a countdown in the content
+		"Card":              false, // a class that only contains StatusBar
+		"y":                 true,  // UIStatusBar prefix
+	}
+	got := map[string]bool{}
+	for _, n := range tree.LocatorNodes() {
+		got[n.Label] = n.StatusBar
+	}
+	for label, status := range want {
+		if has, ok := got[label]; !ok || has != status {
+			t.Errorf("%q: StatusBar = %v (present %v), want %v", label, has, ok, status)
+		}
+	}
+}
+
+func TestLocatorNodesTreatSnackbarsAndToastsAsTransient(t *testing.T) {
+	data := []byte(`{"status":"ok","nodes":[
+		{"i":0,"p":-1,"cls":"RCTSnackbarView","vis":true,"c":[1,1],"f":[0,0,2,2]},
+		{"i":1,"p":0,"cls":"UILabel","label":"Undo","vis":true,"c":[1,1],"f":[0,0,2,2]},
+		{"i":2,"p":-1,"cls":"UIToastLabel","label":"Saved","vis":true,"c":[2,2],"f":[0,0,2,2]}
+	]}`)
+	checked, err := ValidateTree(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, _ := checked.Value()
+	for _, n := range tree.LocatorNodes() {
+		if !n.Transient {
+			t.Errorf("%s/%s: not transient", n.Label, n.Class)
+		}
+	}
+}
+
+func TestLocatorNodesCarryTheirFrame(t *testing.T) {
+	checked, err := ValidateTree([]byte(`{"status":"ok","nodes":[
+		{"i":0,"p":-1,"cls":"UIButton","label":"Back","vis":true,"c":[40,80],"f":[24,64,32,32],"button":true}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, _ := checked.Value()
+	nodes := tree.LocatorNodes()
+	if len(nodes) != 1 || len(nodes[0].Frame) != 4 || nodes[0].Frame[0] != 24 || nodes[0].Frame[3] != 32 {
+		t.Fatalf("frame lost: %+v", nodes)
+	}
+	nodes[0].Frame[0] = 99
+	again := tree.LocatorNodes()
+	if again[0].Frame[0] != 24 {
+		t.Fatal("a caller changed the tree through the node's frame")
+	}
+}

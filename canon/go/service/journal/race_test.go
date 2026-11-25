@@ -81,16 +81,14 @@ func (s *hookStore) CompareAndSwapOperation(ctx context.Context, expected, repla
 	return ok, err
 }
 
-// TestResetBetweenIntentAndInjectedIsFencedByTheStore: the reset lands after the intent; the Injected write is refused
-// in the store's own transaction, so nothing is sent.
-func TestResetBetweenIntentAndInjectedIsFencedByTheStore(t *testing.T) {
+// TestResetBetweenIntentAndSendIsFencedByRecheck verifies that a reset after the intent prevents injection.
+func TestResetBetweenIntentAndSendIsFencedByRecheck(t *testing.T) {
 	clock := fake.NewClock(100)
 	store := &hookStore{Store: fake.NewStore(0), after: request.IntentRecorded}
 	store.hook = func() { resetSession(t, store.Store) }
 	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})
 	c := newContext(t, store, device, clock, model.ModeControl)
-	c.Mutation = &sync.Mutex{}
-	_, err := runWithoutRecheck(t, c)
+	_, err := execute(t.Context(), c, command())
 	if refused := commandError(t, err); refused.Code != model.CodeStaleSession || refused.Effect != model.EffectNone {
 		t.Fatalf("reply %v", refused)
 	}
@@ -102,19 +100,18 @@ func TestResetBetweenIntentAndInjectedIsFencedByTheStore(t *testing.T) {
 	}
 }
 
-// TestResetBetweenInjectedAndSendIsFencedByTheReceiver: the reset lands after Injected is durable and after the
-// recheck; the receiver refuses the plan for the old generation with no effect.
-func TestResetBetweenInjectedAndSendIsFencedByTheReceiver(t *testing.T) {
+// TestResetBetweenRecheckAndSendIsFencedByTheReceiver resets the device immediately before the send.
+func TestResetBetweenRecheckAndSendIsFencedByTheReceiver(t *testing.T) {
 	clock := fake.NewClock(100)
-	store := &hookStore{Store: fake.NewStore(0), after: request.Injected}
+	store := fake.NewStore(0)
 	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})
 	device.SetLive(domaintest.Session(), 2)
-	store.hook = func() {
-		reset := resetSession(t, store.Store)
+	resetBeforeSend := func() {
+		reset := resetSession(t, store)
 		device.SetLive(reset.Session, 0)
 	}
 	c := newContext(t, store, device, clock, model.ModeControl)
-	_, err := runWithoutRecheck(t, c)
+	_, err := runWithSendHook(t, c, resetBeforeSend)
 	if refused := commandError(t, err); refused.Code != model.CodeStaleSession || refused.Effect != model.EffectNone {
 		t.Fatalf("reply %v", refused)
 	}
@@ -126,9 +123,8 @@ func TestResetBetweenInjectedAndSendIsFencedByTheReceiver(t *testing.T) {
 	}
 }
 
-// runWithoutRecheck runs the default command through the journal with a recheck that always passes, so only the
-// store and receiver fences stand between a reset and a stale send.
-func runWithoutRecheck(t *testing.T, c *tapContext) (model.ActionReceipt, error) {
+// runWithSendHook lets the reset race with the receiver independently of the service recheck.
+func runWithSendHook(t *testing.T, c *tapContext, hook func()) (model.ActionReceipt, error) {
 	t.Helper()
 	plan := domaintest.Plan()
 	plan.Wait = model.WaitImmediate
@@ -137,6 +133,7 @@ func runWithoutRecheck(t *testing.T, c *tapContext) (model.ActionReceipt, error)
 		Op: op, Budget: domaintest.Budget(),
 		Recheck: func(context.Context) error { return nil },
 		Inject: func(ctx context.Context) (model.ActionReceipt, error) {
+			hook()
 			return c.Device.Inject(ctx, &plan, op.RequestID, domaintest.Budget())
 		},
 	})
@@ -228,7 +225,7 @@ func (s *service) current(t *testing.T) *journal.Journal {
 	if s.store.crashed.Load() {
 		s.store.crashed.Store(false)
 		s.journal = journal.New(s.store, s.clock)
-		if _, err := s.journal.Reconcile(context.Background()); err != nil {
+		if _, err := s.journal.Reconcile(context.Background(), nil); err != nil {
 			t.Error(err)
 		}
 	}

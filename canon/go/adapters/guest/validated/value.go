@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"regexp"
 	"slices"
+	"strings"
 	"syscall"
 	"time"
 
+	"frostline/domain/locator"
+	"frostline/domain/model"
 	"frostline/domain/observe"
 )
 
@@ -72,6 +76,111 @@ func (t Tree) RefRows(opts observe.LabelOptions, scope string, generation uint64
 		return nil, fmt.Errorf("project accessibility refs: %w", err)
 	}
 	return rows, nil
+}
+
+// LocatorNodes returns detached accessibility targets in observation order. Strings are the guest's raw text: the locator
+// compares them as Python does, and nothing here prints them. Transient follows Python's _transient_target: an edit-menu label,
+// or a node under a keyboard key, keyboard, edit menu, callout or context menu.
+func (t Tree) LocatorNodes() []locator.Node {
+	byID := make(map[observe.NodeID]int, len(t.nodes))
+	for i := range t.nodes {
+		byID[t.nodes[i].ID] = i
+	}
+	nodes := make([]locator.Node, 0, len(t.nodes))
+	for i := range t.nodes {
+		n := &t.nodes[i]
+		if n.Visible != nil && !*n.Visible || len(n.Center) != 2 {
+			continue
+		}
+		node := locator.Node{Center: &model.Point{X: n.Center[0], Y: n.Center[1], Space: model.SpaceInterface},
+			ID: locator.Identifier(n.Identifier), Label: n.Label, Text: n.Text, Class: n.Class,
+			Frame: slices.Clone(n.Frame), Visible: true, Secure: n.Secure || n.IsSecure, Button: n.Button, Transient: t.transient(i, byID), StatusBar: statusBarNode(n)}
+		if node.Secure {
+			node.Label, node.Text = "", ""
+		}
+		nodes = append(nodes, node)
+	}
+	return withStatusBarContext(nodes)
+}
+
+// withStatusBarContext keeps the status-bar mark of a node found by name only when the screen shows the status bar some other
+// way: a status-bar class node, or a Wi-Fi, battery or carrier item in the band. A clock-looking label alone is the app's (a
+// full-screen HUD timer "0:42" with no status bar over it changes when it ticks). This is Python's status_bar_ids.
+func withStatusBarContext(nodes []locator.Node) []locator.Node {
+	anchored := false
+	for i := range nodes {
+		if nodes[i].StatusBar && (statusBarClass.MatchString(nodes[i].Class) || !statusClock.MatchString(nodeName(&nodes[i]))) {
+			anchored = true
+			break
+		}
+	}
+	if !anchored {
+		for i := range nodes {
+			nodes[i].StatusBar = false
+		}
+	}
+	return nodes
+}
+
+func nodeName(n *locator.Node) string {
+	if n.Label != "" {
+		return n.Label
+	}
+	return n.Text
+}
+
+// transient reports whether node i is UI that may be gone after a wait, so a tap must not wait for a quiet screen first.
+func (t Tree) transient(i int, byID map[observe.NodeID]int) bool {
+	if isEditMenuLabel(t.nodes[i].Label) {
+		return true
+	}
+	cur := i
+	for hops := 0; hops < 40; hops++ {
+		class := t.nodes[cur].Class
+		for _, marker := range []string{"UIKBKey", "UIKeyboard", "EditMenu", "UICallout", "_UIContextMenu", "Snackbar", "Toast"} {
+			if strings.Contains(class, marker) {
+				return true
+			}
+		}
+		next, ok := byID[t.nodes[cur].Parent]
+		if !ok || next == cur {
+			return false
+		}
+		cur = next
+	}
+	return false
+}
+
+var (
+	statusBarClass = regexp.MustCompile(`^(_?UIStatusBar|STUIStatusBar)`)
+	statusBarName  = regexp.MustCompile(`(?i)wi-?fi|battery|cellular|signal|carrier|\bbars?\b|airplane|\bvpn\b|\blte\b|\b[345]g\b`)
+	statusClock    = regexp.MustCompile(`(?i)^\d{1,2}:\d{2}(?:[\s\p{Z}]?[AP]M)?$`)
+)
+
+// titleZoneTop is where the navigation bar's title zone starts (Python's NAV_TITLE_ZONE): by name, only an item above it is the
+// status bar's, so a title named "Wi-Fi" is the app's.
+const titleZoneTop = 40
+
+// statusBarNode mirrors Python's status_bar_node: a UIKit status-bar class, or a clock, Wi-Fi, battery or carrier label whose centre
+// is above the title zone.
+func statusBarNode(n *observe.Node) bool {
+	if statusBarClass.MatchString(n.Class) {
+		return true
+	}
+	name := n.Label
+	if name == "" {
+		name = n.Text
+	}
+	return len(n.Center) == 2 && n.Center[1] < titleZoneTop && name != "" && (statusClock.MatchString(name) || statusBarName.MatchString(name))
+}
+
+func isEditMenuLabel(label string) bool {
+	switch label {
+	case "Select All", "Select", "Copy", "Cut", "Paste", "Delete", "Look Up", "Translate", "Share…", "Share...", "AutoFill",
+		"Replace…", "Format", "Undo", "Redo", "Scan Text", "Insert from iPhone":
+		return true
+	}
+	return false
 }
 
 // PNG contains a validated compressed frame.

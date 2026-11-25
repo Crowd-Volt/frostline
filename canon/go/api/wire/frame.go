@@ -221,8 +221,10 @@ type Chunk struct {
 
 // Timing splits the call's service time: dispatch overhead and time inside device ports.
 type Timing struct {
-	DispatchNS int64 `json:"dispatch_ns"`
-	DeviceNS   int64 `json:"device_ns"`
+	// StagesNS names the stages of a call that reports them, in host monotonic nanoseconds. Absent for the rest.
+	StagesNS   map[string]int64 `json:"stages_ns,omitempty"`
+	DispatchNS int64            `json:"dispatch_ns"`
+	DeviceNS   int64            `json:"device_ns"`
 }
 
 // Exit is the last frame of every call. Code is the process exit status the front exits with.

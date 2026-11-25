@@ -80,8 +80,10 @@ type injectionKey struct {
 // requires: a plan for another generation or epoch is refused with no effect.
 type Device struct {
 	live         *ports.Scope
+	receiver     model.ReceiverIdentity
 	clock        ports.Clock
-	injected     map[injectionKey]bool
+	accepted     map[injectionKey]struct{}
+	tombstones   map[injectionKey]struct{}
 	observations []ObserveStep
 	receipts     []ReceiptStep
 	observed     []Observation
@@ -98,6 +100,17 @@ func (d *Device) SetLive(session model.SessionKey, epoch model.AppEpoch) {
 	d.live = &ports.Scope{Session: session, AppEpoch: epoch}
 }
 
+// SetReceiver sets the identity of the fake's current request log.
+func (d *Device) SetReceiver(receiver model.ReceiverIdentity) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.receiver != receiver {
+		clear(d.accepted)
+		clear(d.tombstones)
+		d.receiver = receiver
+	}
+}
+
 // Fenced counts plans refused for another generation.
 func (d *Device) Fenced() int {
 	d.mu.Lock()
@@ -111,7 +124,8 @@ func NewDevice(clock ports.Clock, observations []ObserveStep, receipts []Receipt
 		clock:        clock,
 		observations: append([]ObserveStep(nil), observations...),
 		receipts:     append([]ReceiptStep(nil), receipts...),
-		injected:     map[injectionKey]bool{},
+		accepted:     make(map[injectionKey]struct{}),
+		tombstones:   make(map[injectionKey]struct{}),
 	}
 }
 
@@ -148,11 +162,14 @@ func (d *Device) Inject(_ context.Context, plan *model.InputPlan, requestID mode
 			"plan is for another generation")
 	}
 	key := injectionKey{session: plan.Session, requestID: requestID}
-	if d.injected[key] {
+	if _, tombstoned := d.tombstones[key]; tombstoned {
+		return nil, model.Fail(model.CodeServiceRestarting, model.StageInject, model.EffectNone, "request was fenced during restart")
+	}
+	if _, accepted := d.accepted[key]; accepted {
 		d.duplicates++
 		return nil, ErrDuplicateInjection
 	}
-	d.injected[key] = true
+	d.accepted[key] = struct{}{}
 	d.injections = append(d.injections, Injection{Plan: *plan, RequestID: requestID, Budget: b})
 	if len(d.receipts) == 0 {
 		return nil, model.Fail(model.CodeOutcomeUnknown, model.StageInject, model.EffectUnknown, "no scripted receipt")
@@ -160,6 +177,44 @@ func (d *Device) Inject(_ context.Context, plan *model.InputPlan, requestID mode
 	step := d.receipts[0]
 	d.receipts = d.receipts[1:]
 	return step.Receipt, step.Err
+}
+
+// Seen reports whether the receiver accepted or fenced the request.
+func (d *Device) Seen(_ context.Context, scope ports.Scope, receiver model.ReceiverIdentity, id model.RequestID) (ports.RequestStatus, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.receiver.Epoch != receiver.Epoch {
+		return 0, ErrReceiverChanged
+	}
+	if d.receiver.Generation != receiver.Generation || d.live != nil && scope != *d.live {
+		return 0, ports.ErrStaleGeneration
+	}
+	key := injectionKey{session: scope.Session, requestID: id}
+	if _, tombstoned := d.tombstones[key]; tombstoned {
+		return ports.RequestTombstoned, nil
+	}
+	if _, accepted := d.accepted[key]; accepted {
+		return ports.RequestSeen, nil
+	}
+	return ports.RequestNotSeen, nil
+}
+
+// ErrReceiverChanged means the fake's request log belongs to a different receiver epoch.
+var ErrReceiverChanged = errors.New("fake receiver changed")
+
+// Tombstone fences an unseen id before a late injection reaches the fake device.
+func (d *Device) Tombstone(_ context.Context, scope ports.Scope, receiver model.ReceiverIdentity, id model.RequestID) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.receiver != receiver || d.live != nil && scope != *d.live {
+		return false, ports.ErrStaleGeneration
+	}
+	key := injectionKey{session: scope.Session, requestID: id}
+	if _, accepted := d.accepted[key]; accepted {
+		return false, nil
+	}
+	d.tombstones[key] = struct{}{}
+	return true, nil
 }
 
 // Observations returns the Observe calls so far.
@@ -274,6 +329,39 @@ func (s *Store) Operation(ctx context.Context, key ports.OperationKey) (request.
 	}
 	state, ok := s.operations[key]
 	return state, ok, nil
+}
+
+// FindOperation looks up an ID owned by the caller, optionally scoped to device.
+func (s *Store) FindOperation(ctx context.Context, owner model.Owner, id model.RequestID, device model.DeviceID) (
+	request.State, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	matches := func(key ports.OperationKey) bool {
+		return key.Owner == owner && key.RequestID == id && (device == "" || key.Session.DeviceID == device)
+	}
+	var state request.State
+	var count int
+	for key, operation := range s.operations {
+		if matches(key) {
+			count++
+			state = operation
+		}
+	}
+	for key := range s.tombstones {
+		if matches(key) {
+			count++
+		}
+	}
+	switch {
+	case count > 1:
+		return nil, false, ports.ErrReceiptAmbiguous
+	case count == 1 && state == nil:
+		return nil, false, ports.ErrReceiptEvicted
+	}
+	return state, state != nil, nil
 }
 
 // CompareAndSwapOperation replaces the record when the stored one equals expected and the request policy and the

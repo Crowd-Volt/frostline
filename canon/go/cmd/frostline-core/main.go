@@ -24,6 +24,7 @@ import (
 	"frostline/adapters/legacy"
 	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/model"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -347,7 +348,7 @@ func serve(args []string) error {
 	decoders := service.SchemaDecoders(&cat)
 	maps.Copy(decoders, service.NativeDecoders(&cat)) // _blob and later Go verbs
 	facts := hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd"}
-	srv, err := service.NewServer(&service.Config{
+	cfg := service.Config{
 		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: decoders,
 		Facts:  facts,
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
@@ -355,7 +356,15 @@ func serve(args []string) error {
 		// Late-gated reads: each handler applies its read gate itself (authz.StatusRead for status, authz.ReadDenial for
 		// look and screenshot). Status stays dark until the catalog routes it to Go.
 		LateReadHandlers: lateReadHandlers(*home, *state, facts, bridge),
-	})
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	closeTap, tapErr := configureNativeTap(ctx, &cfg, &cat, *state, uint32(os.Getuid()), model.Owner(svcName)) //nolint:gosec // a uid
+	cancel()
+	if tapErr != nil {
+		return tapErr
+	}
+	defer func() { _ = closeTap() }()
+	srv, err := service.NewServer(&cfg)
 	if err != nil {
 		return err
 	}

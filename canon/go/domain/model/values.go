@@ -165,6 +165,28 @@ func ValidateSlot(s Slot) error {
 	return &InvalidValue{Field: "slot"}
 }
 
+// ReceiverEpoch identifies one incarnation of a device control server.
+type ReceiverEpoch string
+
+// ReceiverIdentity is the scope the control server uses for its request log.
+type ReceiverIdentity struct {
+	Epoch      ReceiverEpoch
+	Generation Generation
+}
+
+// Validate checks the control protocol's epoch and generation.
+func (r ReceiverIdentity) Validate() error {
+	if len(r.Epoch) != 32 || r.Generation < 1 {
+		return &InvalidValue{Field: "receiver identity"}
+	}
+	for _, digit := range r.Epoch {
+		if (digit < '0' || digit > '9') && (digit < 'a' || digit > 'f') {
+			return &InvalidValue{Field: "receiver epoch"}
+		}
+	}
+	return nil
+}
+
 // Snapshot is the authoritative record of one claimed device session.
 type Snapshot struct {
 	Owner     Owner

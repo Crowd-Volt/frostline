@@ -23,6 +23,7 @@ import (
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/domain/request"
+	"frostline/domain/settle"
 	"frostline/ports"
 
 	// Registers the pure-Go "sqlite" database/sql driver.
@@ -222,6 +223,47 @@ func (s *Store) Operation(ctx context.Context, key ports.OperationKey) (request.
 		return nil, false, fmt.Errorf("%w: %w", ports.ErrJournalUnavailable, err)
 	}
 	return state, found, nil
+}
+
+// FindOperation implements ports.OperationStore.
+func (s *Store) FindOperation(ctx context.Context, owner model.Owner, id model.RequestID, device model.DeviceID) (
+	request.State, bool, error) {
+	query := `SELECT device, generation, phase, payload FROM operations WHERE owner = ? AND request_id = ?`
+	args := []any{owner, id}
+	if device != "" {
+		query += ` AND device = ?`
+		args = append(args, device)
+	}
+	rows, err := s.db.QueryContext(ctx, query+` LIMIT 2`, args...)
+	if err != nil {
+		return nil, false, fmt.Errorf("sqlite: find receipt: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	key := ports.OperationKey{Owner: owner, RequestID: id}
+	var phase, payload string
+	found := rows.Next()
+	if found {
+		if scanErr := rows.Scan(&key.Session.DeviceID, &key.Session.Generation, &phase, &payload); scanErr != nil {
+			return nil, false, fmt.Errorf("sqlite: scan receipt: %w", scanErr)
+		}
+		if rows.Next() {
+			return nil, false, ports.ErrReceiptAmbiguous
+		}
+	}
+	if readErr := rows.Err(); readErr != nil {
+		return nil, false, fmt.Errorf("sqlite: read receipt: %w", readErr)
+	}
+	if !found {
+		return nil, false, nil
+	}
+	if phase == evictedPhase {
+		return nil, false, ports.ErrReceiptEvicted
+	}
+	state, err := decodeOperation(key, phase, payload)
+	if err != nil {
+		return nil, false, fmt.Errorf("sqlite: decode receipt: %w", err)
+	}
+	return state, true, nil
 }
 
 type querier interface {
@@ -579,21 +621,26 @@ func rollback(tx *sql.Tx) error {
 
 // payload is the stored form of an operation. Identity (owner, device, generation, request id) is in the key columns.
 type payload struct {
-	ReceiptAt    *int64   `json:"receipt_at,omitempty"`
-	Route        string   `json:"route"`
-	Wait         string   `json:"wait"`
-	Expectations []string `json:"expectations"`
-	Error        []string `json:"error,omitempty"`
-	X            float64  `json:"x"`
-	Y            float64  `json:"y"`
-	Epoch        int64    `json:"epoch"`
-	Hold         int64    `json:"hold"`
-	InjectorPlan int64    `json:"injector_plan,omitempty"`
+	ReceiptAt          *int64              `json:"receipt_at,omitempty"`
+	Route              string              `json:"route"`
+	Wait               string              `json:"wait"`
+	ReceiverEpoch      model.ReceiverEpoch `json:"receiver_epoch,omitempty"`
+	Expectations       []string            `json:"expectations"`
+	Error              []string            `json:"error,omitempty"`
+	X                  float64             `json:"x"`
+	Y                  float64             `json:"y"`
+	Epoch              int64               `json:"epoch"`
+	Hold               int64               `json:"hold"`
+	InjectorPlan       int64               `json:"injector_plan,omitempty"`
+	ReceiverGeneration model.Generation    `json:"receiver_generation,omitempty"`
+	Settlement         settle.Phase        `json:"settlement,omitempty"`
 }
 
 func encodeOperation(state request.State) (string, error) {
-	plan := request.OperationOf(state).Plan
+	op := request.OperationOf(state)
+	plan := op.Plan
 	p := payload{
+		ReceiverEpoch: op.Receiver.Epoch, ReceiverGeneration: op.Receiver.Generation,
 		Epoch: int64(plan.AppEpoch), X: plan.Point.X, Y: plan.Point.Y, Hold: int64(plan.Hold),
 		Route: plan.Route.String(), Wait: plan.Wait.String(), Expectations: []string{},
 	}
@@ -606,6 +653,7 @@ func encodeOperation(state request.State) (string, error) {
 		receipt = &state.Receipt.Receipt
 	case request.DeliveredState:
 		receipt = &state.Receipt.Receipt
+		p.Settlement = state.Settlement
 	case request.RejectedState:
 		e := state.Error
 		p.Error = []string{e.Code.String(), e.Phase.String(), e.Effect.String(), e.Reason}
@@ -669,7 +717,10 @@ func decodeOperation(key ports.OperationKey, phaseName, raw string) (request.Sta
 		}
 		plan.Expectation |= model.Expect(r)
 	}
-	op := request.Operation{Owner: key.Owner, RequestID: key.RequestID, Plan: plan}
+	op := request.Operation{
+		Owner: key.Owner, RequestID: key.RequestID, Plan: plan,
+		Receiver: model.ReceiverIdentity{Epoch: p.ReceiverEpoch, Generation: p.ReceiverGeneration},
+	}
 	state, err := stateOf(phase, &op, &p)
 	if err != nil {
 		return nil, err
@@ -687,6 +738,8 @@ func consistent(phase request.Phase, p *payload) error {
 	switch {
 	case (p.ReceiptAt != nil) != hasReceipt:
 		return corrupt("receipt fields do not match phase %s", phase)
+	case p.Settlement != 0 && phase != request.Delivered:
+		return corrupt("settlement without a delivered receipt")
 	case p.InjectorPlan != 0 && !hasReceipt:
 		return corrupt("injector plan without a receipt")
 	case (p.Error != nil) != (phase == request.Rejected):
@@ -715,7 +768,7 @@ func stateOf(phase request.Phase, op *request.Operation, p *payload) (request.St
 		return request.QueuedState{Op: *op, Receipt: model.QueuedReceipt{Receipt: r}}, err
 	case request.Delivered:
 		r, err := receipt()
-		return request.DeliveredState{Op: *op, Receipt: model.DeliveredReceipt{Receipt: r}}, err
+		return request.DeliveredState{Op: *op, Receipt: model.DeliveredReceipt{Receipt: r}, Settlement: p.Settlement}, err
 	case request.Rejected:
 		e, err := decodeError(p.Error)
 		return request.RejectedState{Op: *op, Error: e}, err

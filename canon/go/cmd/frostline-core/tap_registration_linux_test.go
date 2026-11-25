@@ -1,0 +1,37 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"testing"
+
+	"frostline/schema"
+	"frostline/service"
+)
+
+func TestNativeTapRegistersItsDecoder(t *testing.T) {
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := catalog.Verbs["tap"]
+	row.Impl = string(service.ImplGo)
+	catalog.Verbs["tap"] = row
+	cfg := service.Config{Decoders: service.SchemaDecoders(&catalog)}
+	closeTap, err := configureNativeTap(t.Context(), &cfg, &catalog, t.TempDir(), uint32(os.Getuid()), "owner") //nolint:gosec // a uid
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := closeTap(); err != nil {
+			t.Error(err)
+		}
+	})
+	decode := cfg.Decoders["tap"]
+	if decode == nil || cfg.Handlers["tap"] == nil {
+		t.Fatal("native tap is missing its handler or decoder")
+	}
+	if _, err := decode(json.RawMessage(`{"x":201,"y":800,"no_wait":true}`)); err != nil {
+		t.Fatalf("decode native tap: %v", err)
+	}
+}

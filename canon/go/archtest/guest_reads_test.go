@@ -36,6 +36,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/observation_shot_linux.go:SaveScreenshot",    // host: opens the configured host state root
 		"adapters/hostfacts/observation_shot_linux.go:openShotDirectory", // host: the run's host-owned shots folder
 		"adapters/hostfacts/observation_shot_linux.go:writeShot",         // host: creates a file inside the pinned host run
+		"adapters/hostfacts/cpu_burst_linux.go:cpuBurstEnabled",          // host: the admin's root-owned opt-in file, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 16 bytes
+		"adapters/hostfacts/cpu_burst_linux.go:readRunRecord",            // host: the session record under the pinned runs folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
+		"adapters/hostfacts/cpu_burst_linux.go:setUnitAffinity",          // host: the device unit's cgroup.procs and /proc task lists
 		"adapters/hostfacts/hostfacts.go:groups",                         // host: the host's group file
 		"adapters/hostfacts/hostfacts.go:passwd",                         // host: the host's passwd file
 		"adapters/hostfacts/hostfacts.go:Owner",                          // host: the host's device owner record

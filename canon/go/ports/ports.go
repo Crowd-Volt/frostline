@@ -30,6 +30,9 @@ var ErrStaleGeneration = errors.New("operation generation is not live")
 // tombstone for it, so the id can never be admitted again; its outcome is unknown to the caller.
 var ErrReceiptEvicted = errors.New("receipt was evicted")
 
+// ErrReceiptAmbiguous means a caller reused the same ID in more than one session.
+var ErrReceiptAmbiguous = errors.New("receipt ID matches more than one session")
+
 // Channel is an evidence channel a settle probe asks for.
 type Channel uint8
 
@@ -152,6 +155,9 @@ type SnapshotStore interface {
 
 // OperationStore is the durable intent journal's storage.
 type OperationStore interface {
+	// FindOperation looks up a caller's receipt by request ID. With a device, it only searches that device.
+	// It refuses ambiguous matches and reports ErrReceiptEvicted for a matching tombstone.
+	FindOperation(ctx context.Context, owner model.Owner, id model.RequestID, device model.DeviceID) (request.State, bool, error)
 	// Operation returns the record, or found == false when there is none, or ErrReceiptEvicted.
 	Operation(ctx context.Context, key OperationKey) (state request.State, found bool, err error)
 	// CompareAndSwapOperation replaces the record when it equals expected (nil: no record, and no tombstone) and
@@ -267,4 +273,22 @@ type AX interface {
 type HID interface {
 	Send(ctx context.Context, plan *model.InputPlan, requestID model.RequestID, budget model.Budget) (
 		model.ActionReceipt, error)
+}
+
+// RequestStatus reports whether the receiver accepted a request or fenced it.
+type RequestStatus uint8
+
+// Request log states.
+const (
+	RequestNotSeen RequestStatus = iota + 1
+	RequestSeen
+	RequestTombstoned
+)
+
+// RequestLog reports only host-side log state. Guest injector evidence is never a receipt here.
+type RequestLog interface {
+	// Seen validates the original epoch and generation before reporting status.
+	Seen(ctx context.Context, scope Scope, receiver model.ReceiverIdentity, id model.RequestID) (RequestStatus, error)
+	// Tombstone reports true only when the receiver confirmed the fence at the original epoch and generation.
+	Tombstone(ctx context.Context, scope Scope, receiver model.ReceiverIdentity, id model.RequestID) (bool, error)
 }

@@ -18,6 +18,7 @@ import (
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
 	"frostline/domain/request"
+	"frostline/domain/settle"
 	"frostline/ports"
 	"frostline/ports/fake"
 )
@@ -402,8 +403,7 @@ func BenchmarkSnapshotLoad(b *testing.B) {
 	}
 }
 
-// TestJournalWriteLatency measures one journaled mutation's three durable writes (intent, Injected, Delivered) and
-// logs the per-write distribution. It has no threshold: it records the cost of synchronous=NORMAL.
+// TestJournalWriteLatency measures the tap's two commits with synchronous=NORMAL.
 func TestJournalWriteLatency(t *testing.T) {
 	ctx := t.Context()
 	store := open(t, filepath.Join(t.TempDir(), "state.sqlite"), sqlite.Options{Capacity: 4096})
@@ -412,15 +412,17 @@ func TestJournalWriteLatency(t *testing.T) {
 		t.Fatal(err)
 	}
 	const mutations = 300
-	durations := make([]time.Duration, 0, 3*mutations)
+	writes := make([]time.Duration, 0, 2*mutations)
+	taps := make([]time.Duration, 0, mutations)
 	for i := range mutations {
 		o := op()
 		o.RequestID = model.RequestID(fmt.Sprintf("r%d", i))
 		receipt := domaintest.Receipt()
 		receipt.RequestID = o.RequestID
 		var state request.State
-		for _, event := range []request.Event{request.Persist{}, request.BeginInjection{},
-			request.ReceiptArrived{Receipt: receipt}} {
+		var total time.Duration
+		for _, event := range []request.Event{request.Persist{},
+			request.ReceiptArrived{Receipt: receipt, Settlement: settle.Settled}} {
 			from := state
 			if from == nil {
 				from = request.AdmittedState{Op: o}
@@ -433,12 +435,20 @@ func TestJournalWriteLatency(t *testing.T) {
 			if ok, err := store.CompareAndSwapOperation(ctx, state, next); !ok || err != nil {
 				t.Fatalf("write %d: %v", i, err)
 			}
-			durations = append(durations, time.Since(start))
+			sample := time.Since(start)
+			writes = append(writes, sample)
+			total += sample
 			state = next
 		}
+		taps = append(taps, total)
 	}
-	slices.Sort(durations)
-	n := len(durations)
-	t.Logf("journal write over %d writes: p50 %v p95 %v p99 %v max %v", n, durations[n/2], durations[n*95/100],
-		durations[n*99/100], durations[n-1])
+	for _, sample := range []struct {
+		kind      string
+		durations []time.Duration
+	}{{"write", writes}, {"tap", taps}} {
+		slices.Sort(sample.durations)
+		n := len(sample.durations)
+		t.Logf("journal %s over %d: p50 %v p95 %v p99 %v max %v", sample.kind, n, sample.durations[n/2],
+			sample.durations[n*95/100], sample.durations[n*99/100], sample.durations[n-1])
+	}
 }

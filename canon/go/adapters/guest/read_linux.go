@@ -109,6 +109,10 @@ func openat2(dir int, path *byte, how openHow) (int, error) {
 	return -1, classifyOpenError(errno)
 }
 
+// IsMissing reports whether err says the guest file does not exist. Callers outside this package must not import the filesystem
+// packages to ask.
+func IsMissing(err error) bool { return errors.Is(err, fs.ErrNotExist) }
+
 func classifyOpenError(err error) error {
 	if errors.Is(err, syscall.ELOOP) {
 		return fmt.Errorf("%w: %w", ErrEscape, ErrLink)

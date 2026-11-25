@@ -25,7 +25,7 @@ const (
 // ReadOnly reports READ_ONLY membership.
 func ReadOnly(v string) bool {
 	switch v {
-	case "devices", "wait", "ps", "apps", "help", "selftest", "version", "skill", "_shot":
+	case "devices", "wait", "ps", "apps", "help", "selftest", "version", "skill", "_shot", "receipt":
 		return true
 	}
 	return false
@@ -380,6 +380,8 @@ func decide(c Caller, r *Request, v *view) Verdict {
 	answer := Verdict(Allowed{ok: true})
 	if r.Read {
 		switch {
+		case r.Verb == "receipt":
+			// The journal scopes every lookup to the authenticated caller, including for an ended device.
 		case !DeviceReads(r.Verb) || lateReadGate(r.Verb) || r.Device == "":
 			answer = LegacyOnly{ok: true} // resolved later by the verb against its own sources
 		default:

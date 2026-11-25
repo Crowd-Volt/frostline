@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -32,7 +33,7 @@ func main() {
 	if w.SetReadDeadline(time.Now().Add(120*time.Second)) != nil {
 		os.Exit(70)
 	}
-	call := wire.Call{V: 1, ID: "b", Verb: wire.VerbName(os.Args[2]), Args: json.RawMessage(os.Args[3]), Reply: wire.ReplyText,
+	call := wire.Call{V: 1, ID: wire.CallID(rand.Text()), Verb: wire.VerbName(os.Args[2]), Args: json.RawMessage(os.Args[3]), Reply: wire.ReplyText,
 		Output: wire.OutputJSON, Cwd: "/"}
 	if len(os.Args) == 5 {
 		call.Device = wire.DeviceID(os.Args[4])
@@ -51,8 +52,14 @@ func main() {
 		case wire.Err:
 			_, _ = os.Stderr.Write(v.B64)
 		case wire.Exit:
-			if side := os.NewFile(3, "timing"); side != nil && os.Getenv("CALLONE_TIMING_FD") == "3" {
-				_, _ = side.WriteString(strconv.FormatInt(v.Timing.DeviceNS, 10))
+			if v.Error != nil {
+				_, _ = fmt.Fprintln(os.Stderr, v.Error)
+			}
+			if fd, parseErr := strconv.ParseUint(os.Getenv("CALLONE_TIMING_FD"), 10, 31); parseErr == nil && fd >= 3 {
+				if side := os.NewFile(uintptr(fd), "timing"); side != nil {
+					_, _ = side.WriteString(strconv.FormatInt(v.Timing.DeviceNS, 10))
+					_ = side.Close()
+				}
 			}
 			if os.Getenv("FROSTLINE_BUDGET_COLLECT") == "1" {
 				sample := []metrics.Sample{{Name: "/gc/heap/allocs:objects"}}

@@ -1,8 +1,7 @@
 // Package request owns the delivery of one mutation through a durable intent and generation-scoped receipts.
 //
-// The service records IntentRecorded, then Injected, before it calls the injector. After a restart an Injected record
-// cannot tell whether the gesture reached the device, so it ends OutcomeUnknown. No path leads from a terminal or
-// unknown outcome back to injection, so a lost reply can never cause a second gesture.
+// The service commits the intent before injection and the result after injection. The receiver's request log
+// resolves a pending intent after restart. No terminal outcome leads back to injection.
 package request
 
 import (
@@ -10,6 +9,7 @@ import (
 
 	"frostline/domain/machine"
 	"frostline/domain/model"
+	"frostline/domain/settle"
 )
 
 // MaxRequestID is the longest request id, in bytes.
@@ -71,6 +71,7 @@ func (p Phase) Pending() bool { return p == IntentRecorded || p == Injected }
 type Operation struct {
 	Owner     model.Owner
 	RequestID model.RequestID
+	Receiver  model.ReceiverIdentity
 	Plan      model.InputPlan
 }
 
@@ -78,6 +79,11 @@ type Operation struct {
 func (o *Operation) Validate() error {
 	if o.Owner == "" || len(o.RequestID) == 0 || len(o.RequestID) > MaxRequestID {
 		return &model.InvalidValue{Field: "request identity"}
+	}
+	if o.Receiver != (model.ReceiverIdentity{}) {
+		if err := o.Receiver.Validate(); err != nil {
+			return err
+		}
 	}
 	return o.Plan.Validate()
 }
@@ -94,9 +100,9 @@ type State interface {
 type (
 	// AdmittedState is a planned operation with no durable record yet.
 	AdmittedState struct{ Op Operation }
-	// IntentRecordedState is a durable intent that has not been sent.
+	// IntentRecordedState is durable and may already have reached the receiver.
 	IntentRecordedState struct{ Op Operation }
-	// InjectedState is durable before the injector is called: the gesture may have been delivered.
+	// InjectedState represents a possible delivery in older journal records.
 	InjectedState struct{ Op Operation }
 	// QueuedState holds a queued receipt.
 	QueuedState struct {
@@ -105,8 +111,9 @@ type (
 	}
 	// DeliveredState holds a delivered receipt.
 	DeliveredState struct {
-		Receipt model.DeliveredReceipt
-		Op      Operation
+		Receipt    model.DeliveredReceipt
+		Op         Operation
+		Settlement settle.Phase
 	}
 	// RejectedState means the injector refused with no effect.
 	RejectedState struct {
@@ -177,6 +184,9 @@ func ValidateState(s State) error {
 		receipt = &s.Receipt.Receipt
 	case DeliveredState:
 		receipt = &s.Receipt.Receipt
+		if err := validateSettlement(s.Settlement); err != nil {
+			return err
+		}
 	case RejectedState:
 		if err := rejection(s.Error); err != nil {
 			return err
@@ -198,6 +208,15 @@ func ValidateState(s State) error {
 		}
 	}
 	return nil
+}
+
+func validateSettlement(phase settle.Phase) error {
+	switch phase {
+	case 0, settle.Settled, settle.MovingAtDeadline, settle.EvidenceUnavailable, settle.Invalidated:
+		return nil
+	case settle.Sampling, settle.NotDelivered:
+	}
+	return &model.InvalidValue{Field: "delivered settlement"}
 }
 
 // belongs reports whether a receipt answers the operation: same generation, app epoch and request id.
@@ -257,7 +276,10 @@ type (
 	// BeginInjection starts the one injection after the intent is durable.
 	BeginInjection struct{}
 	// ReceiptArrived carries the injector's receipt.
-	ReceiptArrived struct{ Receipt model.ActionReceipt }
+	ReceiptArrived struct {
+		Receipt    model.ActionReceipt
+		Settlement settle.Phase
+	}
 	// InjectionRejected is a refusal that had no effect on the device.
 	InjectionRejected struct{ Error model.CommandError }
 	// LostReceipt means delivery cannot be determined from the available receipts.
@@ -298,7 +320,13 @@ func ValidateEvent(e Event) error {
 	case Persist, BeginInjection, LostReceipt:
 		return nil
 	case ReceiptArrived:
-		return model.ValidateReceipt(e.Receipt)
+		if err := model.ValidateReceipt(e.Receipt); err != nil {
+			return err
+		}
+		if _, queued := e.Receipt.(model.QueuedReceipt); queued && e.Settlement != 0 {
+			return &model.InvalidValue{Field: "queued settlement"}
+		}
+		return validateSettlement(e.Settlement)
 	case InjectionRejected:
 		return rejection(e.Error)
 	}
@@ -313,6 +341,9 @@ var table = machine.New(
 	machine.R(Admitted, KindInjectionRejected, Rejected),
 	machine.R(IntentRecorded, KindBeginInjection, Injected),
 	machine.R(IntentRecorded, KindInjectionRejected, Rejected),
+	machine.R(IntentRecorded, KindQueuedReceipt, Queued),
+	machine.R(IntentRecorded, KindDeliveredReceipt, Delivered),
+	machine.R(IntentRecorded, KindLostReceipt, OutcomeUnknown),
 	machine.R(Injected, KindQueuedReceipt, Queued),
 	machine.R(Injected, KindDeliveredReceipt, Delivered),
 	machine.R(Injected, KindInjectionRejected, Rejected),
@@ -329,8 +360,7 @@ type Effect interface{ isEffect() }
 type (
 	// RecordIntent persists the intent.
 	RecordIntent struct{ State IntentRecordedState }
-	// Inject calls the injector once. Persist State before interpreting this effect, so recovery can distinguish an
-	// unsent durable intent from a possibly delivered gesture.
+	// Inject describes the historical Injected transition.
 	Inject struct{ State InjectedState }
 	// RecordResult persists a Queued, Delivered, Rejected or OutcomeUnknown result.
 	RecordResult struct{ State State }
@@ -375,7 +405,7 @@ func Transition(state State, event Event) (State, []Effect, error) {
 		case model.QueuedReceipt:
 			result = QueuedState{Op: op, Receipt: receipt}
 		case model.DeliveredReceipt:
-			result = DeliveredState{Op: op, Receipt: receipt}
+			result = DeliveredState{Op: op, Receipt: receipt, Settlement: event.Settlement}
 		}
 	case InjectionRejected:
 		result = RejectedState{Op: op, Error: event.Error}
