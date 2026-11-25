@@ -2,7 +2,9 @@ package hostfacts
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 
 	"frostline/adapters/ctrl"
 	"frostline/adapters/guest"
@@ -22,6 +24,12 @@ type ObservationSession struct {
 	displayPoints bool
 }
 
+// ErrNoControlSocket means the session is ready but its resident control socket is not there: the supervisor publishes it
+// only for a launch made with FROSTLINE_CTRL_SOCKET=1 (still opt-in), so on an ordinary install no read can go native. The
+// caller falls back to the Python route, which reads the same evidence from the device's files (canary 5af290ea9: every
+// native look failed as evidence-unavailable).
+var ErrNoControlSocket = errors.New("the device has no resident control socket")
+
 // OpenObservation resolves a running session and verifies its native endpoint.
 func OpenObservation(ctx context.Context, state string, uid uint32, device model.DeviceID) (*ObservationSession, error) {
 	session, err := ReadControlSession(ctx, state, uid, device)
@@ -30,6 +38,9 @@ func OpenObservation(ctx context.Context, state string, uid uint32, device model
 	}
 	client := ctrl.Client{Dial: session.Endpoint.Dial}
 	identity, err := client.Ping(ctx)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %w", ErrNoControlSocket, err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("identify resident observer: %w", err)
 	}

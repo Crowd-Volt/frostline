@@ -437,7 +437,7 @@ func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[str
 	history := &lookHistory{}
 	return map[string]service.Handler{
 		"look": func(ctx context.Context, call *service.Call) service.Outcome {
-			return renderObservationFailure(call, lookLabels(ctx, call, state, uid, history))
+			return renderObservationFailure(call, lookLabels(ctx, call, state, uid, history, bridge.lookWithoutSocket))
 		},
 		"screenshot": func(ctx context.Context, call *service.Call) service.Outcome {
 			return renderObservationFailure(call, bridge.screenshotToCaller(ctx, call, uid))

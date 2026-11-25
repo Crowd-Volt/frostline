@@ -61,7 +61,10 @@ type lookLabelReply struct {
 	treeSkipped bool
 }
 
-func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, history *lookHistory) service.Outcome {
+// lookLabels serves look from the resident control socket. When the device has none (ErrNoControlSocket: the socket is opt-in at
+// up), it hands the call to legacy, the Python look, which reads the same evidence from the device's files.
+func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, history *lookHistory,
+	legacy func(context.Context, *service.Call) service.Outcome) service.Outcome {
 	args, ok := service.TypedArguments(c.Args).(*schema.LookArgs)
 	if !ok {
 		return observeError(wire.CodeUsage, "invalid look arguments", 2)
@@ -86,6 +89,9 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 	started := time.Now()
 	device, sessionErr := hostfacts.OpenObservation(ctx, state, uid, model.DeviceID(c.Device))
 	if sessionErr != nil {
+		if legacy != nil && errors.Is(sessionErr, hostfacts.ErrNoControlSocket) {
+			return legacy(ctx, c)
+		}
 		return captureFailure(sessionErr)
 	}
 	if c.RunOwnerOnly && !ownsDevice(&c.Principal, device.Owner()) {
