@@ -19,6 +19,7 @@ src="$darling/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_sy
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
@@ -72,6 +73,7 @@ static int sys_open(const char *path, int flags, int mode) { (void)path; (void)f
 static long sys_getdirentries(int fd, char *buf, int n, long *base) { (void)fd; (void)buf; (void)n; (void)base; return -EBADF; }
 static long sys_read(int fd, char *buf, int n) { (void)fd; (void)buf; (void)n; return -EBADF; }
 static void close_internal(int fd) { (void)fd; }
+static int errno_linux_to_bsd(int err) { return err; }   /* the real one keeps the sign and maps the number; the test only needs the name */
 #define KERN_PROCSLOP_STUB 5
 /* sysctl_kern.c's __fl_kern_proc_start with the time scale at 1: kern.boottime (realtime minus boottime) plus the time since boot at the start */
 static int __fl_kern_proc_start(unsigned long long ticks, long long *sec, int *usec)
@@ -148,6 +150,22 @@ int main(void)
     assert(buf[0].kp_eproc.e_ppid == parent);
     check_stat_fields(&buf[0]);
 
+    /* a process that names itself so that the first ')' of its stat line is not the end of comm (D282 N4): its own entry is still
+     * right (parent, group, state) because comm ends at the last ')' */
+    {
+        char saved[17] = {0};
+        prctl(PR_GET_NAME, saved);
+        assert(prctl(PR_SET_NAME, "a) S 9 9 9 9") == 0);
+        memset(buf, 0, sizeof(buf));
+        len = sizeof(buf[0]);
+        assert(_sysctl_proc(KERN_PROC_PID, self, buf, &len) == 0 && len == sizeof(struct kinfo_proc));
+        assert(strncmp(buf[0].kp_proc.p_comm, "a) S 9 9 9 9", 12) == 0);
+        assert(buf[0].kp_eproc.e_ppid == parent);
+        assert(buf[0].kp_eproc.e_pgid == (int)getpgrp());
+        check_stat_fields(&buf[0]);
+        prctl(PR_SET_NAME, saved);
+    }
+
     /* the size-only query (oldp NULL): the incoming length is not read, and the answer carries XNU's KERN_PROCSLOP, five entries */
     len = sizeof(buf[0]);
     assert(_sysctl_proc(KERN_PROC_PID, self, NULL, &len) == 0);
@@ -207,4 +225,4 @@ PROBE
 } > "$tmp/probe.c"
 "${CC:-cc}" -std=gnu11 -Wall -Wextra -Wno-unused-function -Wno-unused-parameter -Werror "$tmp/probe.c" -o "$tmp/probe"
 "$tmp/probe"
-echo 'PASS kern.proc.* reads the host /proc, KERN_PROC_PID needs no listing, size-only answers carry the slop, a short buffer gets ENOMEM and the entries that fit, priority, nice and start time come from the right stat fields, other prefixes tasks stay hidden'
+echo 'PASS kern.proc.* reads the host /proc, KERN_PROC_PID needs no listing, size-only answers carry the slop, a short buffer gets ENOMEM and the entries that fit, priority, nice and start time come from the right stat fields, comm ends at the last paren, other prefixes tasks stay hidden'

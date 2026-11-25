@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Wed, 25 Nov 2026 22:18:14 +0000
+Subject: [PATCH] fix(sysctl): translate the /proc open error and end comm at
+ the last paren (D282)
+
+Two small follow-ups from review r1 of D281 (#1610):
+- _sysctl_proc() returned the raw negative Linux errno when it could not open the host's /proc; it now goes through
+  errno_linux_to_bsd() like every other path. (The numbers that can happen here are the same on BSD, so no caller changes.)
+- next_stat_elem() ended comm at the first ')' of /proc/<pid>/stat. A process that names itself "x) S 1 ..." shifted every later
+  field of its own entry (parent, group, state, start time). comm now ends at the last ')' of the line, as proc(5) advises.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../xnu_syscall/bsd/helper/misc/sysctl_proc.c    | 16 +++++++++++++---
+ 1 file changed, 13 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
+index bf40241..a8bec31 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/helper/misc/sysctl_proc.c
+@@ -13,6 +13,7 @@
+ #include <darling/emulation/common/simple.h>
+ #include <darling/emulation/conversion/dirent/getdirentries.h>
+ #include <darling/emulation/conversion/fcntl/open.h>
++#include <darling/emulation/conversion/errno.h>
+ 
+ #include <darlingserver/rpc.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>   /* lab 2 C21 */
+@@ -96,7 +97,7 @@ int _sysctl_proc(int what, int flag, struct kinfo_proc* out, unsigned long* bufl
+ 		int fd = LINUX_SYSCALL(__NR_openat, -100 /* AT_FDCWD */, "/proc", LINUX_O_RDONLY | LINUX_O_DIRECTORY | LINUX_O_CLOEXEC, 0);
+ 
+ 		if (fd < 0)
+-			return fd;
++			return errno_linux_to_bsd(fd);   // D282 N2: the raw Linux errno, translated like every other path
+ 
+ 		while ((n = LINUX_SYSCALL(__NR_getdents64, fd, dents, sizeof(dents))) > 0)
+ 		{
+@@ -205,14 +206,23 @@ const char* next_stat_elem(char** buf)
+ 	else if (*start == '(')
+ 	{
+ 		char* end;
++		char* last = NULL;
+ 
+ 		start++;
+ 		end = start;
+ 
+-		while (*end != ')' && *end)
++		// D282 N4: comm ends at the LAST ')' of the line (proc(5)); a process may name itself "x) S 1 ..." and the first ')' would
++		// end the name there and shift every later field of its own entry
++		while (*end)
++		{
++			if (*end == ')')
++				last = end;
+ 			end++;
++		}
++		if (last != NULL)
++			end = last;
+ 		*end = '\0';
+-		*buf = end+2;
++		*buf = last != NULL ? end+2 : end;
+ 	}
+ 	else
+ 	{
+-- 
+2.43.0
+
