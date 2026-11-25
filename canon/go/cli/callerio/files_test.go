@@ -200,3 +200,55 @@ func TestWriteDirKeepsApplyingAfterEntryFails(t *testing.T) {
 		t.Fatalf("later entry not published: %v", statErr)
 	}
 }
+
+func TestPrepareLocalAppLaunchAndRegistryName(t *testing.T) {
+	home := t.TempDir()
+	app := filepath.Join(home, "Demo.app")
+	if err := os.Mkdir(app, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app, "Info.plist"), []byte("fixture"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		verb string
+		slot wire.SlotName
+		path string
+	}{
+		"up positional": {verb: "up", slot: "target", path: "~/Demo.app"},
+		"up option":     {verb: "up", slot: "app", path: "~/Demo.app"},
+		"relaunch":      {verb: "relaunch", slot: "app", path: "~/Demo.app"},
+		"registry":      {verb: "up", slot: "target", path: "alice/Demo"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, marshalErr := json.Marshal(tc.path)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			args := schema.RawArgs{string(tc.slot): raw}
+			transfer, prepErr := callerio.Prepare(t.Context(), catalog.Parser(tc.verb), args, home, true)
+			if prepErr != nil {
+				t.Fatal(prepErr)
+			}
+			defer transfer.Close()
+			if name == "registry" {
+				if len(transfer.Files) != 0 || len(transfer.Specs) != 0 || string(args[string(tc.slot)]) != string(raw) {
+					t.Fatal("registry name was treated as a local app")
+				}
+				return
+			}
+			if len(transfer.Files) != 1 || len(transfer.Specs) != 1 ||
+				transfer.Specs[0] != (wire.FDSpec{Name: tc.slot, Kind: wire.FDInDir}) {
+				t.Fatalf("unexpected app transfer specs: %+v", transfer.Specs)
+			}
+			header, readErr := tar.NewReader(transfer.Files[0]).Next()
+			if readErr != nil || header.Name != "Info.plist" {
+				t.Fatalf("staged app archive header = %v, err = %v", header, readErr)
+			}
+		})
+	}
+}

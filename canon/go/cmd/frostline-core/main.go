@@ -98,7 +98,8 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 	}
 	var archiveLimit, appLimit int64
 	clean := true
-	if c.Verb == "add" || c.Verb == "test" || c.Verb == "flow" || c.Verb == "push-file" {
+	if c.Verb == "add" || c.Verb == "test" || c.Verb == "flow" || c.Verb == "push-file" ||
+		((c.Verb == "up" || c.Verb == "relaunch") && c.InputFile != nil) {
 		if c.InputFile == nil {
 			return artifactFailure(c, false, errArchiveInput)
 		}

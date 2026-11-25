@@ -127,7 +127,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 			t.Errorf("registered %s without a generated status", name)
 		}
 	}
-	if !slices.Equal(coreOnly, []string{"add", "back", "flow", "key", "multitouch", "push-file", "record", "screenshot", "swipe", "tap", "tap-label", "test", "type", "up", "wait"}) {
+	if !slices.Equal(coreOnly, []string{"add", "back", "flow", "key", "multitouch", "push-file", "record", "relaunch", "screenshot", "swipe", "tap", "tap-label", "test", "type", "up", "wait"}) {
 		t.Fatalf("core-only dispatch set %v", coreOnly)
 	}
 	if !slices.Equal(got, want) {

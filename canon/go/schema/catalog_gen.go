@@ -1745,7 +1745,7 @@ var coreRoutes = map[string]RouteStatus{
 	"ps":           "",
 	"push-file":    "core",
 	"record":       "core",
-	"relaunch":     "",
+	"relaunch":     "core",
 	"remove":       "",
 	"report":       "",
 	"rotate":       "",

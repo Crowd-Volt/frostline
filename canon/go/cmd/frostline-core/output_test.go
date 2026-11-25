@@ -260,3 +260,51 @@ func TestPushStorageFailuresConcealPrivatePaths(t *testing.T) {
 		t.Fatalf("unsafe failure message: %q", output.String())
 	}
 }
+
+func TestLocalAppLaunchArchivesReserveAndCleanUp(t *testing.T) {
+	for _, verb := range []string{"up", "relaunch"} {
+		t.Run(verb, func(t *testing.T) {
+			state := t.TempDir()
+			script := filepath.Join(state, "wrapper")
+			must(t, os.WriteFile(script, []byte(`#!/bin/sh
+set -eu
+test "$(stat -c %a "$FROSTLINE_CORE_IO_DIR")" = 700
+test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
+`), 0o600))
+			must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test wrapper
+			path := filepath.Join(state, "app.tar")
+			must(t, os.WriteFile(path, []byte("archive"), 0o600))
+			input, err := os.Open(path) //nolint:gosec // private test fixture
+			must(t, err)
+			defer func() { _ = input.Close() }()
+			args, err := service.SchemaDecoders(catalog())[verb]([]byte(`{"app":"/caller/Demo.app"}`))
+			must(t, err)
+			const uid = 1000
+			b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script}, archives: archiveBudget{
+				probe: func(string) (archiveUsage, uint64, error) {
+					return archiveUsage{bytes: 64 << 30, inodes: 1_000_000}, 4096, nil
+				},
+			}}
+			c := &service.Call{Verb: wire.VerbName(verb), Args: args, InputFile: input, InputKind: wire.FDInDir,
+				Principal: local.Principal{UID: uid, Account: "alice"}, Stdout: io.Discard, Stderr: io.Discard}
+			must(t, b.archives.reserve(t.Context(), state, "alice", uid, 7))
+			if outcome := b.Run(t.Context(), c); outcome.Code == 0 || outcome.Started {
+				t.Fatalf("quota refusal crossed staging: %+v", outcome)
+			}
+			if _, statErr := os.Stat(filepath.Join(state, "core-io")); !os.IsNotExist(statErr) {
+				t.Fatalf("quota refusal created a staging root: %v", statErr)
+			}
+			b.archives.release(uid)
+			if outcome := b.Run(t.Context(), c); outcome.Code != 0 || !outcome.Started {
+				t.Fatalf("launch bridge did not stage archive: %+v", outcome)
+			}
+			entries, err := os.ReadDir(filepath.Join(state, "core-io"))
+			must(t, err)
+			if len(entries) != 0 {
+				t.Fatalf("launch left staging directories: %v", entries)
+			}
+			must(t, b.archives.reserve(t.Context(), state, "alice", uid, 7))
+			b.archives.release(uid)
+		})
+	}
+}

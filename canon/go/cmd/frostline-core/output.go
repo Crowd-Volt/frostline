@@ -42,6 +42,11 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Call, archiveLi
 			return "", errors.New("gesture file is missing")
 		}
 		pattern = "gesture-"
+	case "up", "relaunch":
+		if c.InputFile == nil {
+			return "", nil
+		}
+		pattern = "archive-"
 	case "add", "test", "flow", "push-file":
 		if c.InputFile == nil {
 			return "", errArchiveInput
@@ -60,7 +65,7 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Call, archiveLi
 		stageErr = b.gestures.run(ctx, c.Principal.UID, c.InputFile, func(ctx context.Context, input *os.File) error {
 			return prepareGesture(ctx, work, input)
 		})
-	case "add", "test":
+	case "add", "test", "up", "relaunch":
 		stageErr = stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit)
 	case "flow":
 		stageErr = stageInput(ctx, filepath.Join(work, "plan.yaml"), c.InputFile, wire.FDInFile, archiveLimit)

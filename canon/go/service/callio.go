@@ -20,6 +20,14 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		switch verb.Name {
 		case "multitouch":
 			expected = wire.FDSpec{Name: "path", Kind: wire.FDInFile}
+		case "up", "relaunch":
+			if len(specs) == 0 && len(files) == 0 {
+				return nil
+			}
+			if len(specs) != 1 || len(files) != 1 || specs[0].Kind != wire.FDInDir {
+				return errFileSlot
+			}
+			return wire.CheckFD(wire.FDInDir, files[0])
 		case "add":
 			expected = wire.FDSpec{Name: "source", Kind: wire.FDInDir}
 		case "test":
@@ -84,6 +92,29 @@ func checkMemberAddNamespace(args Args, account string) error {
 		if owner, _, qualified := strings.Cut(*add.Name, "/"); qualified && owner != account {
 			return errMemberAddNamespace
 		}
+	}
+	return nil
+}
+
+// checkLaunchAppBinding pairs one quarantined app bundle with the selected field.
+func checkLaunchAppBinding(args Args, specs []wire.FDSpec) error {
+	app, target := FileArgument(args, "app"), FileArgument(args, "target")
+	if app != "" && target != "" {
+		return errFileSlot
+	}
+	path, slot := app, wire.SlotName("app")
+	if target != "" {
+		path, slot = target, "target"
+	}
+	if len(specs) == 0 {
+		if filepath.IsAbs(path) || strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") || strings.HasPrefix(path, "~/") {
+			return errFileSlot
+		}
+		return nil
+	}
+	if specs[0].Name != slot || !filepath.IsAbs(path) || filepath.Clean(path) != path ||
+		strings.ContainsRune(path, 0) || filepath.Ext(path) != ".app" || filepath.Base(path) == ".app" {
+		return errFileSlot
 	}
 	return nil
 }

@@ -478,6 +478,7 @@
     "multitouch": "core",
     "push-file": "core",
     "record": "core",
+    "relaunch": "core",
     "screenshot": "core",
     "swipe": "core",
     "tap": "core",

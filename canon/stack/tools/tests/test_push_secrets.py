@@ -135,6 +135,119 @@ class PushFile(unittest.TestCase):
                 for path in (self.d / 'appdata', self.d / 'appdata/default'):
                     self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o700)
 
+    def test_core_launch_app_path_uses_the_installed_snapshot(self) -> None:
+        caller = '/no-service-read/Demo.app'
+        for verb, args in (
+            ('up', argparse.Namespace(cmd='up', target=caller, app=None)),
+            ('relaunch', argparse.Namespace(cmd='relaunch', app=caller)),
+        ):
+            with self.subTest(verb=verb):
+                work = self.d / 'core-io' / ('archive-' + verb)
+                work.mkdir(mode=0o700, parents=True)
+                installed = self.d / 'apps' / 'alice' / 'Demo.app'
+                with (
+                    mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}),
+                    mock.patch.object(fl, 'GATED', False),
+                    mock.patch.object(fl, 'OUTS', None),
+                    mock.patch.object(fl.USERS, 'user_uid', return_value=os.getuid()),
+                    mock.patch.object(Path, 'read_text', return_value='fixture-service'),
+                    mock.patch.object(fl.USERS, 'extract_app_archive') as extract,
+                    mock.patch.object(fl, 'cmd_add', return_value={'path': str(installed)}) as add,
+                ):
+                    fl._member_io(args)
+                tree = work / 'Demo.app'
+                extract.assert_called_once_with(work / 'source.tar', tree, owner=os.getuid())
+                install_args = add.call_args.args[0]
+                self.assertEqual(install_args.source, str(tree))
+                self.assertEqual(install_args._core_app_work, work)
+                self.assertTrue(install_args.no_warm)
+                self.assertEqual(args.app, str(installed))
+                self.assertEqual(args._member_app_snapshot, str(installed))
+                self.assertIsNone(getattr(args, 'target', None))
+
+    def test_core_launch_member_upload_stays_in_its_registry_namespace(self) -> None:
+        import plistlib
+        from types import SimpleNamespace
+
+        shared = self.d / 'apps' / 'Demo.app'
+        shared.mkdir(parents=True)
+        (shared / 'shared-marker').write_bytes(b'untouched')
+        archive_source = self.d / 'member-build'
+        archive_source.mkdir()
+        (archive_source / 'Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIdentifier': 'org.example.member', 'CFBundleExecutable': 'Demo',
+        }))
+        (archive_source / 'Demo').write_bytes(b'member executable')
+        for verb in ('up', 'relaunch'):
+            with self.subTest(verb=verb):
+                work = self.d / 'core-io' / ('archive-' + verb)
+                work.mkdir(mode=0o700, parents=True)
+                with tarfile.open(work / 'source.tar', 'w') as archive:
+                    for entry in archive_source.iterdir():
+                        archive.add(entry, arcname=entry.name)
+                (work / 'source.tar').chmod(0o600)
+                args = argparse.Namespace(cmd=verb, app='/caller/Demo.app')
+                with (
+                    mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}),
+                    mock.patch.object(fl, 'GATED', False),
+                    mock.patch.object(fl, 'IN_RUN', False),
+                    mock.patch.object(fl, 'MULTI', True),
+                    mock.patch.object(fl, 'CALLER', 'alice'),
+                    mock.patch.object(fl, 'OUTS', None),
+                    mock.patch.object(fl, 'UIO', mock.Mock(live=False)),
+                    mock.patch.object(fl, 'CFG', SimpleNamespace(state=self.d)),
+                    mock.patch.object(fl.USERS, 'is_admin', return_value=False),
+                    mock.patch.object(fl.USERS, 'user_uid', return_value=os.getuid()),
+                    mock.patch.object(Path, 'read_text', return_value='fixture-service'),
+                ):
+                    fl._member_io(args)
+                installed = self.d / 'apps' / 'alice' / 'Demo.app'
+                self.assertEqual(args.app, str(installed))
+                self.assertEqual((installed / 'Demo').read_bytes(), b'member executable')
+                self.assertEqual(sorted(path.name for path in shared.iterdir()), ['shared-marker'])
+                self.assertEqual((shared / 'shared-marker').read_bytes(), b'untouched')
+
+    def test_core_launch_archive_cannot_install_in_code_mode(self) -> None:
+        work = self.d / 'core-io' / 'archive-launch'
+        work.mkdir(mode=0o700, parents=True)
+        with (
+            mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}),
+            mock.patch.object(fl, 'GATED', False),
+            mock.patch.object(fl, 'IN_RUN', True),
+            mock.patch.object(fl, 'OUTS', None),
+            mock.patch.object(fl.USERS, 'user_uid', return_value=os.getuid()),
+            mock.patch.object(Path, 'read_text', return_value='fixture-service'),
+            mock.patch.object(fl.USERS, 'extract_app_archive') as extract,
+            mock.patch.object(fl, 'emit') as emit,
+            self.assertRaises(SystemExit),
+        ):
+            fl._member_io(argparse.Namespace(cmd='up', target='/caller/Demo.app'))
+        extract.assert_not_called()
+        self.assertIn('code mode launches require a registered app', emit.call_args.args[0]['message'])
+
+    def test_core_launch_name_is_resolved_only_in_the_registry(self) -> None:
+        from frostline_commands.specs import RELAUNCH, UP
+
+        for verb in ('up', 'relaunch'):
+            with (
+                self.subTest(verb=verb),
+                mock.patch.dict(os.environ, {'FROSTLINE_CORE_NONDUMPABLE': '1'}),
+                mock.patch.object(fl, 'MULTI', False),
+                mock.patch.object(fl.H, 'resolve_app', side_effect=AssertionError('service filesystem lookup')),
+                mock.patch.object(fl.H, 'resolve_registry_app', return_value='/registry/Demo.app') as registry,
+            ):
+                args = argparse.Namespace(cmd=verb, app='alice/Demo.app')
+                fl._member_io(args)
+                name = args.target if verb == 'up' else args.app
+                self.assertEqual(fl._member_inputs(args), [])
+                bound = (UP if verb == 'up' else RELAUNCH).bind(args)
+                self.assertEqual(fl._resolve_caller_app(bound, name), '/registry/Demo.app')
+                registry.assert_called_once_with(fl.CFG, 'alice/Demo.app')
+                if verb == 'relaunch':
+                    registry.return_value = None
+                    with self.assertRaises(fl.Fail):
+                        fl._resolve_caller_app(bound, name)
+
     def bound_push(self, work: Path, app: str, source: str, dest: str | None = None) -> dict:
         args = self.ns(cmd='push-file', app=app, source=source, dest=dest)
         with (

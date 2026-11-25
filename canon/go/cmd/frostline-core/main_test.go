@@ -99,6 +99,8 @@ func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]
 	}
 	rows := []service.Verb{
 		{Name: "add", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
+		{Name: "up", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
+		{Name: "relaunch", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "flow", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "push-file", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
 		{Name: "forward", Impl: service.ImplLegacy},
@@ -615,5 +617,26 @@ func TestAddRejectsForeignNamespaceBeforeAccept(t *testing.T) {
 	must(t, w.Send(c, input))
 	if r := collect(t, w); !r.accepted || r.exit == nil || r.exit.Code != 3 {
 		t.Fatalf("group admin did not reach the fixture launcher: %+v", r)
+	}
+}
+
+func TestCodeModeLaunchArchiveIsRefusedBeforeAccept(t *testing.T) {
+	b := newBox(t, true, time.Second)
+	path := filepath.Join(t.TempDir(), "source.tar")
+	must(t, os.WriteFile(path, []byte("must not stage"), 0o600))
+	input, err := os.Open(path) //nolint:gosec // test fixture
+	must(t, err)
+	defer func() { _ = input.Close() }()
+	for _, verb := range []string{"up", "relaunch"} {
+		c := call(verb, "", `{"app":"/caller/Demo.app"}`, nil)
+		c.RunOwnerOnly = true
+		c.FDs = []wire.FDSpec{{Name: "app", Kind: wire.FDInDir}}
+		w := dial(t, b.sock)
+		must(t, w.Send(c, input))
+		r := collect(t, w)
+		if r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeUsage ||
+			!strings.Contains(r.exit.Error.Message, "code mode launches require a registered app") || r.accepted {
+			t.Fatalf("code mode launch archive crossed admission: %+v", r)
+		}
 	}
 }

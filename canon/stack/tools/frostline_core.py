@@ -4377,6 +4377,13 @@ def _checked_member_app_path(a, path):
 
 
 def _resolve_caller_app(a, name):
+    if route := getattr(a, '_core_registry_app', None):
+        if name == getattr(a, '_member_app_snapshot', None):
+            return name
+        hit = H.resolve_registry_app(CFG, name)
+        if hit is None and route == 'relaunch':
+            raise Fail('not-found', 'no added app matches --app', next='frostline apps')
+        return hit
     if IN_RUN:
         return H.resolve_registry_app(CFG, name)
     if MULTI and not USERS.is_admin(CALLER):
@@ -17532,12 +17539,17 @@ def _member_io(a):
     single-user boxes are unchanged. Verified admin flow stages use the same private publication boundary."""
     global FLOW_CORE_INPUT, OUTS
     a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
+    a._core_registry_app = (
+        a.cmd if a.cmd in ('up', 'relaunch') and os.environ.get('FROSTLINE_CORE_NONDUMPABLE') == '1' else None
+    )
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('add', 'multitouch', 'test', 'flow', 'record', 'push-file') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
+    bound_io = a.cmd in ('add', 'up', 'relaunch', 'multitouch', 'test', 'flow', 'record', 'push-file') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
     if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
         prefix, name = {
             'add': ('archive-', 'source.tar'),
+            'up': ('archive-', 'source.tar'),
+            'relaunch': ('archive-', 'source.tar'),
             'test': ('archive-', 'source.tar'),
             'flow': ('archive-', 'plan.yaml'),
             'record': ('take-', 'output'),
@@ -17558,19 +17570,37 @@ def _member_io(a):
         except (OSError, ValueError):
             _refuse(a.cmd, ('invalid private caller I/O directory', 'retry through the frostline command'))
         OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs')
-        if a.cmd == 'add':
+        if a.cmd in ('add', 'up', 'relaunch'):
+            if a.cmd != 'add' and IN_RUN:
+                _refuse(a.cmd, ('code mode launches require a registered app', 'frostline apps'))
+            app = getattr(a, 'app', None)
+            target = getattr(a, 'target', None) if a.cmd == 'up' else None
+            selected = a.source if a.cmd == 'add' else (app or target)
             try:
-                requested = Path(a.source)
-                if not requested.is_absolute() or requested.suffix != '.app':
+                if not selected or (app and target):
+                    raise ValueError('choose one app source')
+                requested = Path(selected)
+                if not requested.is_absolute() or requested.suffix != '.app' or '..' in requested.parts:
                     raise ValueError('the directory source must be an absolute .app path')
                 tree = work / requested.name
                 tree.mkdir(mode=0o700)
                 USERS.extract_app_archive(work / name, tree, owner=os.getuid())
             except (OSError, ValueError, RuntimeError):
-                _refuse(a.cmd, ('invalid app input archive', 'retry through the frostline command'))
-            OUTS.map[str(tree)] = a.source
-            a.source = str(tree)
-            a._core_app_work = work
+                _refuse(a.cmd, ('could not stage app: invalid app input archive', 'retry through the frostline command'))
+            OUTS.map[str(tree)] = selected
+            if a.cmd == 'add':
+                a.source = str(tree)
+                a._core_app_work = work
+            else:
+                try:
+                    installed = cmd_add(argparse.Namespace(
+                        source=str(tree), name=None, no_warm=True, _core_app_work=work,
+                    ))
+                except (Fail, OSError, ValueError, RuntimeError):
+                    _refuse(a.cmd, ('could not install the selected app', 'frostline add PATH'))
+                a.app = a._member_app_snapshot = str(Path(installed['path']).resolve())
+                if a.cmd == 'up':
+                    a.target = None
             return
         if a.cmd == 'test':
             try:
@@ -17682,6 +17712,9 @@ def _member_io(a):
         OUTS.map[private] = a.path
         a.path = private
         return
+    if a._core_registry_app and a.cmd == 'up' and getattr(a, 'app', None):
+        a.target, a.app = a.app, None
+
     member_route = MULTI and not GATED and not USERS.is_admin(CALLER)
     staged_admin_flow = False
     if MULTI and not GATED and CALLER and not member_route and a.cmd == 'flow' and a.output:
@@ -17794,6 +17827,8 @@ def _pathish(x):
 
 def _member_inputs(a):
     """lab 4 L4-0240 (#438 review #3 R3): the input paths of this command a member names (checked by USERS.member_may_read)"""
+    if getattr(a, '_core_registry_app', None):
+        return []
     cmd, out = a.cmd, []
     if cmd == 'add' and a.source not in (None, '-'):
         out.append(a.source)

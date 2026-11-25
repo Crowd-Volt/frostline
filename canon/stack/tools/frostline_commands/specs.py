@@ -3229,6 +3229,7 @@ class RelaunchArgs:
         "build needs a full relaunch)",
     )
     _member_app_snapshot: str | None = None
+    _core_registry_app: str | None = None
 
 
 RELAUNCH = Command[RelaunchArgs, Host, Result](
@@ -4078,6 +4079,7 @@ class UpArgs:
     dev_overlay: str | None = None
     owner_force: bool = False
     _member_app_snapshot: str | None = None
+    _core_registry_app: str | None = None
 
 
 UP = Command[UpArgs, Host, Result](
