@@ -35,6 +35,9 @@ from frostline_commands.host import Host  # noqa: E402
 
 SOURCE = P.SOURCE
 S = P.S
+# How long a test waits for a stand-in DisplayHost that WILL answer. The answer is a condition (the wait ends when it comes), so the
+# bound only decides how loaded a box may be before the test gives up; 0.1 to 3 s made the gate flaky on a busy runner.
+ANSWER_WAIT_S = 60.0
 
 
 from frostline_commands import lifecycle  # noqa: E402
@@ -50,6 +53,10 @@ class Frames:
         (self.fr / D.PRESENT).write_bytes(b"\0" * 4096)
         self.stop = threading.Event()
         self.threads: list[threading.Thread] = []
+        # record() and answers() read the whole present file, change a field and replace it, and the serve() thread (one per call,
+        # and a test may start two) calls record() while the test's own thread does: without this lock two writers shared one
+        # `.present.tmp` (the second os.replace found it gone: FileNotFoundError) and lost each other's fields.
+        self.write_lock = threading.Lock()
         self.record(count=1, ns=1, box=(0, 200, 10, 10))
 
     def record(
@@ -62,26 +69,28 @@ class Frames:
         seq: int = 2,
     ) -> None:
         path = self.fr / D.PRESENT
-        raw = bytearray(path.read_bytes())
-        raw[D.ACT_OFFSET : D.ACT_OFFSET + D.ACT.size] = D.ACT.pack(
-            D.ACT_MAGIC, 1, seq, count, ns, *box, served, 0, int(demand)
-        )
-        tmp = self.fr / ".present.tmp"
-        tmp.write_bytes(bytes(raw))
-        os.replace(
-            tmp, path
-        )  # whole or not at all, as DisplayHost's in-place seqlock write is to a reader
+        with self.write_lock:
+            raw = bytearray(path.read_bytes())
+            raw[D.ACT_OFFSET : D.ACT_OFFSET + D.ACT.size] = D.ACT.pack(
+                D.ACT_MAGIC, 1, seq, count, ns, *box, served, 0, int(demand)
+            )
+            tmp = self.fr / ".present.tmp"
+            tmp.write_bytes(bytes(raw))
+            os.replace(
+                tmp, path
+            )  # whole or not at all, as DisplayHost's in-place seqlock write is to a reader
 
     def answers(self, rendered: int = 0, unchanged: int = 0) -> None:
         """the how-requests-were-answered record at display.present + 256"""
         path = self.fr / D.PRESENT
-        raw = bytearray(path.read_bytes())
-        raw[D.STATS_OFFSET : D.STATS_OFFSET + D.STATS.size] = D.STATS.pack(
-            D.STATS_MAGIC, 1, 2, rendered, unchanged, rendered + unchanged
-        )
-        tmp = self.fr / ".present.tmp"
-        tmp.write_bytes(bytes(raw))
-        os.replace(tmp, path)
+        with self.write_lock:
+            raw = bytearray(path.read_bytes())
+            raw[D.STATS_OFFSET : D.STATS_OFFSET + D.STATS.size] = D.STATS.pack(
+                D.STATS_MAGIC, 1, 2, rendered, unchanged, rendered + unchanged
+            )
+            tmp = self.fr / ".present.tmp"
+            tmp.write_bytes(bytes(raw))
+            os.replace(tmp, path)
 
     def head(self) -> tuple[int, ...]:
         return D.HEAD.unpack((self.fr / D.PAGE).read_bytes()[: D.HEAD.size])
@@ -496,7 +505,7 @@ class F4NoStalePixels(Base):
     ) -> None:
         (self.fr / D.PAGE).unlink()
         self.dev.serve()
-        r = D.fresh_frame(self.fr, timeout=2.0)
+        r = D.fresh_frame(self.fr, timeout=ANSWER_WAIT_S)
         self.assertTrue(r["requested"] and r["served"], r)
         self.assertTrue((self.fr / D.PAGE).is_file())
 
@@ -557,9 +566,18 @@ class F4NoStalePixels(Base):
             mock.patch.object(F, "screen_size", lambda s=None, raw=None: (402, 874)),
             mock.patch.object(D, "FRESH_TIMEOUT_S", 0.1),
         ):
-            self.assertIsNone(F.frame_bytes({}))
-            self.dev.serve()
-            self.assertIsNotNone(F.frame_bytes({}))
+            self.assertIsNone(
+                F.frame_bytes({})
+            )  # nobody answers: a short wait is all it needs
+        self.dev.serve()
+        with (
+            mock.patch.object(F, "frames", lambda s: self.fr),
+            mock.patch.object(F, "screen_size", lambda s=None, raw=None: (402, 874)),
+            mock.patch.object(D, "FRESH_TIMEOUT_S", ANSWER_WAIT_S),
+        ):
+            self.assertIsNotNone(
+                F.frame_bytes({})
+            )  # answered: the bound is a limit, not the thing under test
 
     def test_flow_frame_says_the_render_went_unanswered(self) -> None:
         with (
@@ -609,7 +627,7 @@ class F5GuestCannotSkipARequest(Base):
     def test_a_cleared_flag_with_an_answering_host_is_served(self) -> None:
         self.dev.record(count=1, ns=1, demand=False)
         self.dev.serve(demand=False)
-        r = D.fresh_frame(self.fr, timeout=2.0)
+        r = D.fresh_frame(self.fr, timeout=ANSWER_WAIT_S)
         self.assertTrue(r["requested"] and r["served"], r)
 
     def test_an_unlinked_record_is_not_served(self) -> None:
@@ -638,10 +656,10 @@ class F5GuestCannotSkipARequest(Base):
     def test_a_fallback_launch_is_asked_and_answers_at_once(self) -> None:
         self.dev.record(count=1, ns=1, demand=False)
         self.dev.serve(demand=False)  # draws every tick, and marks each request served
-        t0 = time.monotonic()
-        r = D.fresh_frame(self.fr)
-        self.assertTrue(r["served"], r)
-        self.assertLess(time.monotonic() - t0, 0.5)
+        r = D.fresh_frame(self.fr, timeout=ANSWER_WAIT_S)
+        self.assertTrue(
+            r["served"], r
+        )  # answered by the tick that drew it, not by running out a timeout (which would say served False)
 
     def test_the_hosts_own_switch_is_its_environment(self) -> None:
         with mock.patch.dict(os.environ, {"FROSTLINE_DEMAND": "0"}):

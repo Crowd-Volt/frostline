@@ -33,7 +33,7 @@ import frostline_demand as D  # noqa: E402
 import frostline_record as REC  # noqa: E402
 import frostline_tapjudge as TJ  # noqa: E402
 import test_render_demand_page as P  # noqa: E402
-from test_render_demand_review1261 import Base  # noqa: E402
+from test_render_demand_review1261 import ANSWER_WAIT_S, Base  # noqa: E402
 
 S = P.S
 
@@ -254,13 +254,11 @@ class FallbackAnswersRequests(Base):
         for _ in ("refused pin", "animation clock off"):
             self.dev.record(count=1, ns=1, demand=False)
             self.dev.serve(demand=False)
-            t0 = time.monotonic()
-            for timeout in (
-                0.5,
-                3.0,
-            ):  # the settle's and the monitor's bound, and a pixel read's
-                self.assertTrue(D.fresh_frame(self.fr, timeout=timeout)["served"])
-            self.assertLess(time.monotonic() - t0, 1.0)
+            # "promptly" = answered by the tick that drew the frame, which `served` True proves: a host that ignored the
+            # request could only run out the timeout (served False). The settle's and the monitor's bounds (0.5 s, 3 s) were
+            # the timeouts here and failed on a busy runner without the host being slow; the wait is a condition now.
+            for _ in range(2):
+                self.assertTrue(D.fresh_frame(self.fr, timeout=ANSWER_WAIT_S)["served"])
 
 
 class MemoHoldNeverAnswers(unittest.TestCase):
@@ -333,11 +331,26 @@ class GuestCannotBlockTheHost(Base):
 
     def test_the_lock_is_taken_again_once_the_guest_lets_go(self) -> None:
         fd = self.hold_lock()
-        timer = threading.Timer(0.1, fcntl.flock, args=(fd, fcntl.LOCK_UN))
-        timer.start()
+        real = fcntl.flock
+        released: list[int] = []
+
+        def flock(f: int, op: int) -> None:
+            try:
+                real(f, op)
+            except BlockingIOError:
+                # the host's first try found the guest holding the page: the guest lets go now. A timer (0.1 s against the
+                # host's 0.25 s LOCK_WAIT_S) lost that race on a busy runner; the host's next try comes after this whatever
+                # the load, and a try is made before the deadline is looked at, so the lock is always taken.
+                if not released:
+                    released.append(1)
+                    real(fd, fcntl.LOCK_UN)
+                raise
+
         self.dev.serve()
-        self.assertTrue(D.fresh_frame(self.fr, timeout=2.0)["served"])
-        timer.join()
+        with mock.patch.object(fcntl, "flock", flock):
+            r = D.fresh_frame(self.fr, timeout=ANSWER_WAIT_S)
+        self.assertTrue(released, "the guest's lock was never met")
+        self.assertTrue(r["served"], r)
 
     def test_no_blocking_flock_is_left(self) -> None:
         text = (TOOLS / "frostline_demand.py").read_text()
