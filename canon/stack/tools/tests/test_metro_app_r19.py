@@ -119,7 +119,9 @@ class FrontApp(unittest.TestCase):
         b = self.wait(lambda: (self.app(port)['bundle'] or {}).get('state') == 'loaded' and self.app(port), 'bundle not loaded')
         self.assertEqual((b['bundle']['status'], b['bundle_active']), (200, 0))
         self.assertGreater(b['bundle']['seconds'], 1.0)
-        self.assertTrue(any(r['level'] == 'info' and 'loaded the JavaScript bundle' in r['message'] for r in self.rows()))
+        # the front flips the state first and writes the event row just after (Track.end): wait for the row, do not read it once
+        self.wait(lambda: any(r['level'] == 'info' and 'loaded the JavaScript bundle' in r['message'] for r in self.rows()),
+                  'no "loaded the JavaScript bundle" event')
 
     def test_a_dead_metro_is_an_error_row_and_a_failed_bundle(self):
         dead = free_port()
@@ -210,43 +212,60 @@ class FrontApp(unittest.TestCase):
         # load. Deterministic: Metro's own fetch is HELD until the app's request is provably in the front's relay, then
         # released (its copy lands seconds before the front's own MANIFEST_WAIT_S); Metro never answers the app's relay,
         # so the fallback fires on the front's own constant, with no clock margin of the test's.
+        # r19 flake fix (11-25): the test also depended on the ORDER of the arrivals. (1) The app's request was started as
+        # soon as the front listened, so on a loaded box it could reach Metro before the front's own fetch: the roles
+        # swapped, the app was answered by Metro and not from the copy. The app's request now starts only once the
+        # front's own fetch is in. (2) The front's kick fetch (r24) runs after the app's request was relayed, so it fires
+        # only while no copy is held: the release came too soon on a loaded box and `n` stayed 2. The release now waits
+        # until the kick's fetch is in too. The two later requests (the app's and the kick's) are interchangeable, so both
+        # are parked and neither is told apart by order.
+        WAIT = 60       # every wait below is a condition, not a delay: a loaded box only makes it longer, never fail-prone
         class SlowSecondFirstFast(FakeMetro):
             n = 0
-            release = None
-            app_seen = None
+            release = threading.Event()
+            fetch_seen = threading.Event()
+            parked = threading.Event()
+            lock = threading.Lock()
 
             def serve(self, c):
                 head = c.recv(65536, socket.MSG_PEEK)
                 if head.split(b' ')[1] == b'/':
-                    type(self).n += 1
-                    if type(self).n == 1:
-                        self.release.wait(timeout=15)   # the front's own fetch: held until the app's request is in
-                    elif type(self).n == 2:
-                        self.app_seen.set()             # the app's relay: parked; the front's fallback answers it
-                        time.sleep(30)                        # Metro never starts answering the app's request
+                    with self.lock:
+                        type(self).n += 1
+                        n = type(self).n
+                    if n == 1:
+                        self.fetch_seen.set()
+                        self.release.wait(timeout=WAIT)   # the front's own fetch: held until the app's request and the kick are in
+                    else:
+                        if n == 3:
+                            self.parked.set()           # the app's relay and the kick are both in
+                        time.sleep(WAIT + 30)           # Metro never starts answering either: the front's fallback answers the app
                 super().serve(c)
         m = SlowSecondFirstFast()
-        m.release, m.app_seen = threading.Event(), threading.Event()
-        os.environ['FRONT_MANIFEST_WAIT_S'] = '3'
+        # the front's wait must outlast the kick's arrival at Metro (a thread and a connect after the relay): 6 s, not 3, so that
+        # a box at load 100 still has seconds to spare; the test takes that long because the fallback is the front's own timer
+        os.environ['FRONT_MANIFEST_WAIT_S'] = '6'
         self.addCleanup(lambda: os.environ.pop('FRONT_MANIFEST_WAIT_S', None))
         port = self.start(m.port, prewarm=True)
-        t0, result = time.time(), {}
+        self.assertTrue(m.fetch_seen.wait(timeout=WAIT), 'the front never fetched the manifest itself; its log:\n'
+                        + open(os.path.join(self.tmp.name, 'front.log'), errors='replace').read()[-3000:])
+        result = {}
 
         def app_request():
             req = urllib.request.Request('http://127.0.0.1:%d/' % port, headers={'Host': '127.0.0.1:%d' % m.port,
                                                                                  'Expo-Platform': 'ios',
                                                                                  'Accept': 'application/expo+json,application/json'})
             try:
-                with urllib.request.urlopen(req, timeout=20) as r:
+                with urllib.request.urlopen(req, timeout=WAIT) as r:
                     result['d'] = json.loads(r.read())
             except Exception as e:   # noqa: BLE001
                 result['error'] = repr(e)
 
         th = threading.Thread(target=app_request)
         th.start()
-        self.assertTrue(m.app_seen.wait(timeout=15), 'the app request never reached the front\'s relay')
-        m.release.set()                                          # the front's fetch lands, inside its wait by seconds
-        th.join(30)
+        self.assertTrue(m.parked.wait(timeout=WAIT), 'the app request and the front\'s kick fetch never both reached Metro')
+        m.release.set()                                          # the front's fetch lands, inside the app's wait by seconds
+        th.join(WAIT + 10)
         self.assertIn('d', result, result.get('error'))
         d = result['d']
         self.assertEqual(m.n, 3)                                    # the front's fetch, the app's relay, and r24's own kick fetch
