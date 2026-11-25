@@ -74,12 +74,15 @@ static int is_plan(const char *name, void *ctx) { (void)ctx; return !strncmp(nam
 static void publish(const char *path) { int f = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644); if (f >= 0) { (void)!write(f, "x", 1); close(f); } }
 static int claim(void) { return unlink(PLAN) == 0; }
 /* the plan reader's loop: claim, else wait; returns ms from `since` to the claim, or -1 after limit_ms */
+static int timeouts_seen;   /* waits that ended with nothing: an armed watch blocks until the event, an unarmed one returns every fast_ms */
 static double reader(fl_dir_watch *w, uint64_t since, int limit_ms, int *rescans, int wait_first) {
     for (;;) {
         if (!wait_first && claim()) return ms(since, fl_dw_now_ns());
         wait_first = 0;
         if (ms(since, fl_dw_now_ns()) > limit_ms) return -1;
-        if (fl_dir_watch_wait(w, fast_ms, 1000, is_plan, NULL) == FL_DW_RESCAN && rescans) ++*rescans;
+        int r = fl_dir_watch_wait(w, fast_ms, 1000, is_plan, NULL);
+        if (r == FL_DW_RESCAN && rescans) ++*rescans;
+        if (r == FL_DW_TIMEOUT) timeouts_seen++;
     }
 }
 static int fd_count(void) { int n = 0; DIR *d = opendir("/proc/self/fd"); struct dirent *e; while ((e = readdir(d))) n++; closedir(d); return n; }
@@ -87,14 +90,14 @@ static void fill(int count) {
     char p[600];
     for (int i = 0; i < count; i++) { snprintf(p, sizeof(p), "%s/junk-%d", D, i); int f = open(p, O_CREAT | O_WRONLY, 0644); if (f >= 0) close(f); }
 }
+static uint64_t published_at;   /* when the plan was about to be created: the claim is never earlier */
 static void *replace_later(void *arg) {
     (void)arg; char old[600]; snprintf(old, sizeof(old), "%s.old", D);
     usleep(20000); rename(D, old);
     usleep(40000); mkdir(D, 0755);
-    usleep(20000); publish(PLAN);
+    usleep(20000); published_at = fl_dw_now_ns(); publish(PLAN);
     return NULL;
 }
-static uint64_t published_at;
 static void *publish_later(void *arg) { usleep((useconds_t)(long)arg * 1000); published_at = fl_dw_now_ns(); publish(PLAN); return NULL; }
 
 int main(int argc, char **argv) {
@@ -119,12 +122,13 @@ int main(int argc, char **argv) {
         double lat = reader(&w, t1, 3000, &rescans, 0);   /* unarmed: claimed by the fast poll */
         uint64_t t2 = fl_dw_now_ns();
         while (!fl_dir_watch_armed(&w) && ms(t2, fl_dw_now_ns()) < 2000) fl_dir_watch_wait(&w, fast_ms, 1000, is_plan, NULL);
-        double arm_ms = ms(t2, fl_dw_now_ns()); int armed = fl_dir_watch_armed(&w); double next = -1;
+        double arm_ms = ms(t2, fl_dw_now_ns()); int armed = fl_dir_watch_armed(&w); double next = -1; int next_timeouts = -1;
         if (armed) { pthread_t th; pthread_create(&th, NULL, publish_later, (void *)20L);
+            timeouts_seen = 0;
             uint64_t t3 = fl_dw_now_ns(); double t = reader(&w, t3, 3000, NULL, 0); pthread_join(th, NULL);
-            next = t < 0 ? -1 : t - ms(t3, published_at); }
-        printf("{\"init_ms\":%.2f,\"armed0\":%d,\"latency_ms\":%.2f,\"arm_ms\":%.2f,\"armed\":%d,\"next_ms\":%.2f}\n",
-               init_ms, armed0, lat, arm_ms, armed, next);
+            next = t < 0 ? -1 : t - ms(t3, published_at); next_timeouts = timeouts_seen; }
+        printf("{\"init_ms\":%.2f,\"armed0\":%d,\"latency_ms\":%.2f,\"arm_ms\":%.2f,\"armed\":%d,\"next_ms\":%.2f,\"next_timeouts\":%d}\n",
+               init_ms, armed0, lat, arm_ms, armed, next, next_timeouts);
         return 0;
     }
     if (!strcmp(mode, "flood") || !strcmp(mode, "flood-match")) {   /* a queue that never empties */
@@ -178,7 +182,7 @@ int main(int argc, char **argv) {
         pthread_t th; pthread_create(&th, NULL, replace_later, NULL);
         uint64_t t0 = fl_dw_now_ns();
         double t = reader(&w, t0, 3000, &rescans, 0); pthread_join(th, NULL);
-        lat = t < 0 ? -1 : t - 80.0;   /* from the publish, 80 ms after t0 */
+        lat = t < 0 ? -1 : t - ms(t0, published_at);   /* from the publish: its real time, not 80 ms after t0 (a late t0 made it negative) */
     } else if (!strcmp(mode, "nval")) {
         close(w.fd);   /* the descriptor goes away under the reader */
         struct rusage a, b; getrusage(RUSAGE_SELF, &a);
@@ -279,7 +283,7 @@ class DirWatch(unittest.TestCase):
             d.mkdir()
         try:
             p = subprocess.run([str(self.bins[which]), mode, str(d), str(FAST_MS), str(max_queued())], capture_output=True,
-                               text=True, timeout=60)
+                               text=True, timeout=600)   # the overflow cases create max_queued_events files (65536 here): 10 s alone, over 60 s under load
             if expect_rc is None:
                 return p.returncode
             self.assertEqual(p.returncode, expect_rc, p.stdout + p.stderr)
@@ -384,7 +388,12 @@ class DirWatch(unittest.TestCase):
         self.assertLess(r['latency_ms'], FAST_MS + 30, r)   # the fast poll claims it, nothing waits for a watch
         self.assertEqual(r['armed'], 1, r)
         self.assertLess(r['arm_ms'], 3 * 100 + 200, r)   # two more failures at the 100 ms backoff, then armed
-        self.assertLess(r['next_ms'], 5, r)
+        # Once armed, the next event wakes the blocked wait: no wait returns empty before it. An unarmed (polling) reader returns
+        # every FAST_MS, so with 20 ms to the event it would time out at least once (when it runs at all). That is what "next_ms
+        # < 5" was standing for, and a wake latency under CPU load is not: it read 22 ms in a gate and 60 ms on a loaded box.
+        self.assertEqual(r['next_timeouts'], 0, r)
+        self.assertGreaterEqual(r['next_ms'], 0, r)
+        self.assertLess(r['next_ms'], 500, r)   # never the 1 s re-check
 
     def test_mutation_without_the_overflow_reopen_fails(self):
         # Without overflow recovery, the reader misses the rescan or the next event.
