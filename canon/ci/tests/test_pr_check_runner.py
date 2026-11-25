@@ -124,6 +124,19 @@ class Runner(unittest.TestCase):
             self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1)
             run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={})
 
+    def test_code_mode_input_runs_go_gate(self) -> None:
+        spec = importlib.util.spec_from_file_location('pr_check_go_code_mode', SRC)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        go = self.repo / 'canon/go'
+        go.mkdir(parents=True)
+        for changed in ('canon/stack/tools/verbs.json', 'canon/stack/tools/fl.js', 'canon/stack/tools/frostline_run.py'):
+            with (patch.object(mod, 'REPO', self.repo),
+                  patch.object(mod, 'changed_paths', return_value=[changed]),
+                  patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run):
+                self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1, changed)
+                run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={})
+
     def test_clean_worktree_runs_the_exact_commit(self):
         self.git('add', '-A')
         self.git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'checked head')
