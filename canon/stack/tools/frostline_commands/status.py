@@ -71,7 +71,12 @@ def run(a: StatusArgs, host: Host) -> Result:
     }
     if s.get("ready_hold"):
         out["ready_hold"] = s["ready_hold"]
+    if s.get("ready_reason") and (
+        s.get("ready_hold") or s.get("ready_wait_ms") is not None
+    ):
         out["ready_reason"] = s.get("ready_reason")
+    if s.get("ready_wait_ms") is not None:
+        out["ready_wait_ms"] = s["ready_wait_ms"]
     if hasattr(host, "session_device_type"):
         dt = host.session_device_type(s)
         dw, dh = dt["points"]

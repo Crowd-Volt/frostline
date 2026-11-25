@@ -1095,9 +1095,18 @@ def wait_for_launch(
     last_phase = 0.0
     transient = {"orphan_reads": 0, "foreign_reads": 0}  # L4-0250
     try:
-        while time.monotonic() < deadline:
+        while True:
             s = host.read_session() or {}
             verdict = host.up_poll_verdict(s, sid, proc.poll() is None)
+            confirming_until = (
+                s.get("ready_confirm_until") if s.get("id") == sid else None
+            )
+            # The short receipt grace covers publication after the app-clock wait ends.
+            confirming = (
+                confirming_until is not None and time.time() < confirming_until + 0.5
+            )
+            if time.monotonic() >= deadline and not confirming:
+                break
             if verdict in transient:
                 transient[verdict] += 1
                 time.sleep(0.05)
@@ -1200,6 +1209,10 @@ def wait_for_launch(
         "app_data": s.get("app_data"),
         "exec_host": s.get("exec_host"),
     }  # canon4.25 goals 1 and 6
+    if s.get("ready_wait_ms") is not None:
+        out["ready_wait_ms"] = s["ready_wait_ms"]
+        if out["ready_reason"] is None:
+            del out["ready_reason"]
     if s.get("dev_overlay"):
         out["dev_overlay"] = s["dev_overlay"]
     if getattr(a, "_warm", None):

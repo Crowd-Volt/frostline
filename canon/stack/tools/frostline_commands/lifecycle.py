@@ -1032,7 +1032,11 @@ def _relaunch(
         watch, host.ReadyWatch
     )  # lab 4 L4-0140 (build stream rung 2, ask 2)
     while (
-        host.time.time() < deadline
+        (
+            host.time.time() < deadline
+            or isinstance(watch, host.ReadyWatch)
+            and watch.deferred_candidate is not None
+        )
         and watch.ready() is None
         and not (until_first and watch.first_ui)
     ):
@@ -1104,6 +1108,10 @@ def _relaunch(
             stable_ready_s=round(watch.ready() - t0, 2) if watch.ready() else None,
             ready_frame=watch.frame_wait,
         )
+        if watch.ready_wait_ms is not None:
+            phase["ready_wait_ms"] = watch.ready_wait_ms
+            if watch.reason:
+                phase["ready_reason"] = watch.reason
     rec = {
         "generation": host._generation(fr),
         "t0": t0,
@@ -1115,6 +1123,9 @@ def _relaunch(
         if watch.tree and (not watch.pixel or watch.tree <= watch.pixel)
         else "pixel",
     }
+    rec.update(
+        {key: phase[key] for key in ("ready_wait_ms", "ready_reason") if key in phase}
+    )
     cur = host.read_session() or s
     cur.update(
         state="ready",
@@ -1229,7 +1240,7 @@ def _relaunch_app_only(
     until_first = getattr(a, "until", None) == "first-ui"
     deadline = host.time.time() + a.timeout
     while (
-        host.time.time() < deadline
+        (host.time.time() < deadline or watch.deferred_candidate is not None)
         and watch.ready() is None
         and not (until_first and watch.first_ui)
     ):
@@ -1255,6 +1266,10 @@ def _relaunch_app_only(
             stable_ready_s=round(watch.ready() - t0, 3) if watch.ready() else None,
             ready_frame=watch.frame_wait,
         )
+        if watch.ready_wait_ms is not None:
+            phase["ready_wait_ms"] = watch.ready_wait_ms
+            if watch.reason:
+                phase["ready_reason"] = watch.reason
     rec = {
         "generation": gen,
         "t0": t0,
@@ -1267,6 +1282,9 @@ def _relaunch_app_only(
         else phase.get("stable_ready_s"),
         "until": "first-ui" if until_first else "ready",
     }
+    rec.update(
+        {key: phase[key] for key in ("ready_wait_ms", "ready_reason") if key in phase}
+    )
     cur = host.read_session() or s
     cur.update(state="ready", generation=gen)
     ctx = host.context_id(fr)

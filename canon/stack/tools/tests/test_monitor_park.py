@@ -126,6 +126,7 @@ def scenario(go):
         L = Launch(Path(td), 60, go)
         try:
             assert L.first_ui(), L.rows()
+            assert (L.out / 'first-presented.rgba').read_bytes() == frame(b'\x11\x22\x33\xff')
             if go:
                 assert wait_for(lambda: comm(L.p.pid) == 'frostline-resid'), (Path(td) / 'monitor.stderr').read_text()
             L.log('bootstrap-reply service=com.apple.diagnosticd a\nbootstrap-reply service=b\nother line\n'

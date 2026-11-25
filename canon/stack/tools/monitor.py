@@ -125,7 +125,8 @@ if os.environ.get('FROSTLINE_FIXTURE'):
 UI_MARKER = os.environ.get('FROSTLINE_UI_MARKER') or 'evaluateJavaScript'
 MS_RX = __import__('re').compile(rb'frostline-milestone name=([a-z-]+)[ \n]')
 # lab 4 L4-0129: what the monitor keeps of each new unique frame. Detection only needs the frame hashes (timeline rows), so the
-# default writes no frame files. Before, every unique frame was saved raw (1.4 MB each, up to 200 per launch): MEASURED lab 4
+# default keeps only the launch's first presentation for readiness. Before, every unique frame was saved raw
+# (1.4 MB each, up to 200 per launch): MEASURED lab 4
 # turn 33, 6-34 frames (8-48 MB) in a launch plus 20 s on its first screen, ~134 MB per scoreboard session in turn 32; read
 # back by nothing but valtools (arttl, c4stats: run them with monframes).
 # Variant tokens (CANON3_VARIANT, from drive.py): monframes = the raw frame-NN.rgba files as before; monpng = frame-NN.png
@@ -607,6 +608,14 @@ while not (RESUME is not None and RESUME.get('event') == 'end') and time.time() 
                 emit(event='frame-repeat', sha256=digest, known=known_name(digest, raw))
             if first_frame is None and not known_name(digest, raw):
                 first_frame = time.time()
+                # Preserve the launch's first presentation for readiness readers that attach later.
+                baseline = OUT / 'first-presented.rgba'
+                try:
+                    staged = baseline.with_suffix('.tmp')
+                    staged.write_bytes(raw)
+                    staged.replace(baseline)
+                except OSError:
+                    pass   # readiness can use AX when recording the baseline is unavailable
                 emit(event='first-frame', sha256=digest)
             if eval_at is not None and not known_name(digest, raw):
                 if ui_first is None:

@@ -72,7 +72,7 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from functools import cache as _cache
 from functools import partial as _warm_partial
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from typing import Any, TYPE_CHECKING, Protocol
 import frostline_frame as FRAME   # noqa: E402
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
@@ -1049,7 +1049,9 @@ class ReadyWatch:
     """canon4.11 H13 (causal readiness, audit rank 13): a generic app is ready when it says so: the observer's ui-ready
     milestone (P115: active, a foreground-active scene's visible key window with its root view loaded and laid out, the main
     run loop idle after Core Animation's commit), then a fresh screen request. The app's stderr is read from `offset`
-    (a relaunch starts at the current end). No marker within `grace` s: frame-stable fallback, with the reason recorded.
+    (a relaunch starts at the current end). For deferred labelled content, the marker is a candidate until the
+    presented body moves past launch and settles, or the bounded confirmation wait expires. No marker within
+    `grace` s: frame-stable fallback.
     canon4.21 (goal 2, settle): an app that is drawn but never reports ui-ready (MEASURED canon4.20 VMs: iSH 3 of 8 `up`s,
     milestones up to main-runloop at 8.2 s, then 120 s; lab route: Kickstarter's onboarding, up 80-98 s with first UI at 10-15 s)
     no longer waits out the grace. An app without deferred content (no embedded script bundle, no deferred-content milestone)
@@ -1070,6 +1072,11 @@ class ReadyWatch:
     QUIET_S = float(os.environ.get('FROSTLINE_READY_QUIET_S', '2'))
     CAP_S = float(os.environ.get('FROSTLINE_READY_CAP_S', '25'))
     POLL_FAST_S = float(os.environ.get('FROSTLINE_READY_POLL_FAST_S', '0.05'))
+    DEFERRED_FRAME_S = 0.25
+    DEFERRED_STABLE_S = 0.75
+    DEFERRED_WAIT_S = 3.0
+    DEFERRED_CHANGE_SHARE = 0.01
+    DEFERRED_LABEL_TIMEOUT_S = 0.075
 
     def __init__(self, s, grace=60.0, from_end=False, settle=True, previous_context=None):
         self.s, self.grace, self.t0 = s, grace, time.time()
@@ -1085,18 +1092,117 @@ class ReadyWatch:
         self.anchor = None   # lab 4 L4-0095: body of the streak's first frame
         self.first_ui = None   # canon4.11 (lab 4 L4-0043): first nonblank frame with a scene context
         self.alert = None   # lab 5 r9: (time, title) of a system alert shown before the app reported ui-ready
-        self.frame_wait = None
+        self.frame_wait = self.ready_wait_ms = None
         self.previous_context = previous_context
         self.hold_config = None
         self.hold_started = self.hold_sampled = self.hold_changed_at = 0.0
         self.hold_first = self.hold_last = self.hold_detail = None
+        self.deferred_candidate = self.deferred_launch_body = self.deferred_anchor = None
+        self.deferred_launch_labels = self.deferred_last_present = None
+        self.deferred_past_launch = self.deferred_labels_sampled = False
+        self.deferred_candidate_at = self.deferred_sample_at = self.deferred_still_since = 0.0
+        self.app_clock_scale = session_time_scale(s)
 
-    def _mark_ready(self, detail, now) -> None:
+    def _mark_ready(self, detail, now, raw: bytes | None = None, *, request_frame=True) -> None:
         self.marker, self.detail = now, detail.decode(errors='replace')[:300]
         # An acknowledged request includes an unchanged screen when the committed tree is already drawn.
-        raw = frame_bytes(self.s, timeout=1.0)
+        if raw is None and request_frame:
+            raw = frame_bytes(self.s, timeout=1.0)
         self.frame_wait = 'served' if raw else 'timeout'
         self.tree, self.sha, self.by = time.time(), hashlib.sha256(raw).hexdigest() if raw else None, 'ui-ready'
+
+    def _ready_labels(self, width: int, height: int) -> set[str] | None:
+        # Read the observer's existing accessibility labels without loading the lazy AX bundles at launch.
+        timeout = self.DEFERRED_LABEL_TIMEOUT_S
+        if self.deferred_candidate is not None:
+            timeout = min(timeout, self.deferred_deadline() - time.time())
+        if timeout <= 0:
+            return None
+        try:
+            tree = text_cmd(self.s, 'tree', 'noax', timeout=timeout, pinned_frames=frames(self.s),
+                            deadline=time.monotonic() + timeout)
+            if tree.get('status') != 'ok':
+                return None
+            return {label for node in tree.get('nodes', []) if node.get('vis')
+                    and isinstance(label := node.get('label') or node.get('text'), str) and label.strip()
+                    and (center := node.get('c')) and 0 <= center[0] < width and STATUS_ROWS <= center[1] < height}
+        except (Fail, OSError, ValueError, TypeError, AttributeError, IndexError, KeyError):
+            return None
+
+    def _launch_frame_body(self, width: int, height: int) -> bytes | None:
+        # Relaunches may reuse the runner and its first-frame record. Never read the previous app's frame.
+        if self.from_end or self.s.get('relaunches') or not (run := self.s.get('run')):
+            return None
+        size = width * height * 4
+        try:
+            with (Path(run) / 'run' / 'first-presented.rgba').open('rb') as f:
+                raw = f.read(size + 1)
+            return (raw[STATUS_ROWS * width * 4:] or None) if len(raw) == size else None
+        except OSError:
+            return None
+
+    def _check_deferred_frame(self, raw: bytes | None, body: bytes, width: int, labels: set[str] | None, now: float) -> None:
+        if not body:
+            self.deferred_anchor = None
+            return
+        self.deferred_last_present = raw
+        comparable = labels is not None and self.deferred_launch_labels is not None
+        labels_changed = comparable and labels != self.deferred_launch_labels
+        limit = int(len(body) // 4 * self.DEFERRED_CHANGE_SHARE)
+        baseline = self.deferred_launch_body
+        moved = baseline is not None and not small_change(baseline, body, limit, w=width)
+        past_launch = labels_changed or (moved and (not comparable or not self._same_picture(baseline, body)))
+        pixels = len(body) // 4
+        if past_launch != self.deferred_past_launch or not small_change(
+                self.deferred_anchor, body, int(pixels * HOME_STABLE_SHARE), w=width):
+            self.deferred_anchor, self.deferred_still_since = body, now
+            self.deferred_past_launch = past_launch
+            return
+        if past_launch and self._deferred_settled(now):
+            self._finish_deferred(now, 'no-baseline' if self.deferred_launch_body is None else None)
+
+    @staticmethod
+    def _same_picture(baseline: bytes | None, body: bytes) -> bool:
+        """A whole-screen fade changes colors by the same transform everywhere."""
+        if baseline is None or len(baseline) != len(body):
+            return False
+        stride = 4 * max(1, len(body) // (4 * 256))
+        for channel in range(3):
+            pairs = list(zip(baseline[channel::stride], body[channel::stride], strict=True))
+            lo, lo_new = min(pairs)
+            hi, hi_new = max(pairs)
+            if hi == lo:
+                if hi_new - lo_new > 2:
+                    return False
+            else:
+                scale = (hi_new - lo_new) / (hi - lo)
+                if scale < 0 or any(abs(lo_new + scale * (before - lo) - after) > 2 for before, after in pairs):
+                    return False
+        return True
+
+    def _deferred_settled(self, now: float) -> bool:
+        return self.deferred_anchor is not None and now - self.deferred_still_since >= self.DEFERRED_STABLE_S * self.app_clock_scale
+
+    def _finish_deferred(self, now, reason=None):
+        self._mark_ready(self.deferred_candidate, now, raw=self.deferred_last_present, request_frame=False)
+        self.ready_wait_ms = round((self.tree - self.deferred_candidate_at) * 1000 / self.app_clock_scale)
+        self.reason = reason
+
+    def deferred_deadline(self):
+        return self.deferred_candidate_at + self.DEFERRED_WAIT_S * self.app_clock_scale
+
+    def finish_deferred_wait(self, now):
+        if self.ready() is not None or self.deferred_candidate is None:
+            return
+        if now < self.deferred_deadline():
+            return
+        if self.deferred_launch_body is None or self.deferred_last_present is None:
+            reason = 'no-baseline'
+        elif not self._deferred_settled(now):
+            reason = 'still-changing'
+        else:
+            reason = 'static'
+        self._finish_deferred(now, reason)
 
     def hold_deadline(self):
         if self.hold_detail is None or self.hold_config is None:
@@ -1167,6 +1273,39 @@ class ReadyWatch:
 
     def poll(self):
         now = time.time()
+        self.finish_deferred_wait(now)
+        if self.deferred_candidate is not None and self.ready() is not None:
+            return
+        early = self.settle and not self.deferred and self.tree is None and self.pixel is None and now - self.t0 > min(self.EARLY_S, self.grace)
+        sample_deferred = self.deferred and self.ready() is None and now >= self.deferred_sample_at
+        wants_frame = sample_deferred or (self.deferred_candidate is None and self.hold_detail is None and (
+            self.first_ui is None or early or (self.tree is None and now - self.t0 > self.grace)))
+        raw = None
+        if wants_frame and self._screen_context() is not None:
+            timeout = self.DEFERRED_FRAME_S if sample_deferred else None
+            if sample_deferred and self.deferred_candidate is not None:
+                timeout = min(self.DEFERRED_FRAME_S, self.deferred_deadline() - time.time())
+            if timeout is None:
+                raw = frame_bytes(self.s)
+            elif timeout > 0:
+                raw = frame_bytes(self.s, timeout=timeout)
+        sw, sh = screen_size(self.s, raw=raw) if raw else (SCREEN_W, SCREEN_H)
+        body = raw[STATUS_ROWS * sw * 4:] if raw else b''
+        content = bool(body) and body != body[:4] * (len(body) // 4)
+        if content and self.first_ui is None:
+            self.first_ui = time.time()
+        labels = None
+        sample_baseline_labels = False
+        if sample_deferred:
+            self.deferred_sample_at = now + self.DEFERRED_FRAME_S
+            if content:
+                if self.deferred_launch_body is None:
+                    self.deferred_launch_body = self._launch_frame_body(sw, sh)
+                sample_baseline_labels = not self.deferred_labels_sampled and (
+                    body == self.deferred_launch_body or self.deferred_launch_body is None and self.deferred_candidate is None)
+                if sample_baseline_labels or self.deferred_launch_labels is not None:
+                    labels = self._ready_labels(sw, sh)
+        # Sample the presented screen before consuming any milestone written during this poll.
         if self.tree is None and self._find():
             data, self.offset = _milestone_lines(self.path, self.offset)
             if b'frostline-milestone name=deferred-content' in data:
@@ -1181,31 +1320,37 @@ class ReadyWatch:
                 if al:
                     self.alert = (now, al.group(1).decode(errors='replace')[:120])
             m = re.search(rb'frostline-milestone name=ui-ready ([^\n]*)', data)
-            if m and self.hold_detail is None:
+            if m and self.hold_detail is None and self.deferred_candidate is None:
                 if self.hold_config and re.search(rb'(?:^| )content=timeout(?: |$)', m.group(1)):
                     self.hold_detail = m.group(1)
                     self.hold_started = self.hold_sampled = self.hold_changed_at = now
                     self.hold_first = self.hold_last = self._hold_frame()
                     data = data[m.end():]
+                elif self.deferred and re.search(rb'(?:^| )content=content(?: |$)', m.group(1)):
+                    self.deferred_candidate = m.group(1)
+                    self.deferred_candidate_at = time.time()
                 else:
                     self._mark_ready(m.group(1), now)
             self._poll_hold(data, now)
         if self.hold_detail is not None:
             self.poll_first()
             return
-        early = self.settle and not self.deferred and self.tree is None and self.pixel is None and now - self.t0 > min(self.EARLY_S, self.grace)
-        wants_frame = self.first_ui is None or early or (self.tree is None and now - self.t0 > self.grace)
-        raw = frame_bytes(self.s) if wants_frame and self._screen_context() is not None else None
-        sw = screen_size(self.s, raw=raw)[0] if raw else SCREEN_W
-        body = raw[STATUS_ROWS * sw * 4:] if raw else b''
-        content = bool(body) and body != body[:4] * (len(body) // 4)
-        if content and self.first_ui is None:
-            self.first_ui = time.time()
+        if sample_baseline_labels and (
+            (self.deferred_launch_body is not None and body == self.deferred_launch_body)
+            or (self.deferred_launch_body is None and self.deferred_candidate is None)
+        ):
+            self.deferred_labels_sampled = True
+            self.deferred_launch_labels = labels
         if self.alert and self.tree is None and self.pixel is None and self.first_ui is not None and now - self.alert[0] >= self.ALERT_S:
             raw = raw or frame_bytes(self.s)
             self.pixel, self.sha, self.by = now, hashlib.sha256(raw).hexdigest() if raw else None, 'system-alert'
             self.reason = ('a system alert is on screen (%s): the app is inactive behind it until it is answered, so it '
                            'has not reported ui-ready. Answer it: frostline ui-tree --compact, then tap-label a button' % self.alert[1])
+            return
+        if self.deferred_candidate is not None:
+            if sample_deferred:
+                self._check_deferred_frame(raw, body if content else b'', sw, labels, time.time())
+                self.finish_deferred_wait(time.time())
             return
         if self.tree is None and now - self.t0 > self.grace:
             if raw and content:
@@ -1240,25 +1385,33 @@ class ReadyWatch:
         """canon4.23: the supervisor's sleep between polls: POLL_FAST_S while only the marker is awaited, 0.25 s once the
         settle (native, after EARLY_S) or grace (frame-stable) phase samples frames"""
         window = min(self.EARLY_S, self.grace) if (self.settle and not self.deferred) else self.grace
+        if self.deferred_candidate is not None and self.ready() is None:
+            return max(0.0, min(self.DEFERRED_FRAME_S, self.deferred_deadline() - time.time()))
         if self.hold_detail is not None:
-            return 0.25
+            return self.DEFERRED_FRAME_S
+        if self.deferred and self.ready() is None:
+            return self.DEFERRED_FRAME_S
         if self.tree is None and self.pixel is None and time.time() - self.t0 < window:
             return max(0.01, min(self.POLL_FAST_S, 0.25))
         return 0.25
 
 
-def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf):
+def _wait_app_ready(watch, proc, stop_file, limit, claim_deadline=math.inf, on_candidate=None):
     while proc.poll() is None and watch.ready() is None and not stop_file.exists():
         hold_deadline = watch.hold_deadline()
         now = time.time()
-        if now >= max(limit, min(hold_deadline, claim_deadline)):
+        if watch.deferred_candidate is None and now >= max(limit, min(hold_deadline, claim_deadline)):
             if hold_deadline and now >= hold_deadline:
                 watch.poll()
             break
         if DEVICE:
             _repin_follow(watch.s['id'])   # self-limited to every 2 s
         watch.poll()
-        time.sleep(watch.interval())
+        if watch.deferred_candidate is not None and on_candidate is not None:
+            on_candidate(ready_confirm_until=watch.deferred_deadline())
+            on_candidate = None
+        if watch.ready() is None:
+            time.sleep(watch.interval())
 
 
 def small_change(a, b, limit, w=None):
@@ -4726,6 +4879,47 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
     return 0 if stopped and not cleanup_failed else 8
 
 
+def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, update: Callable[..., None],
+                         run: Path, deadline: float):
+    watch = ReadyWatch(s, grace=60.0)
+    claim_deadline = deadline if (s.get('standby') or {}).get('claimed_at') else math.inf
+    limit = min(time.time() + 120, claim_deadline)
+    _wait_app_ready(watch, proc, stop_file, limit, claim_deadline, on_candidate=update)
+    home_wall = watch.ready()
+    update(ready_by=watch.by or 'timeout', ready_detail=watch.detail,
+           ready_wait_ms=watch.ready_wait_ms,
+           **({'ready_reason': watch.reason} if watch.reason else {}),
+           **({'ready_hold': watch.hold_config} if watch.hold_started else {}))
+    if home_wall is None and watch.deferred_candidate is not None:
+        return supervise_tail(s, proc, stop_file, update, run, None)
+    ctx = None
+    for _ in range(40):   # lab 2 wave 1b (H13): as the fixture path, wait up to 10 s for the context id
+        if claim_deadline != math.inf and (time.time() >= limit or stop_file.exists()):
+            break
+        ctx = context_id(Path(s['frames']))
+        if ctx:
+            break
+        time.sleep(0.25)
+    _claim_bound_check(s, stop_file, update)
+    if stop_file.exists():
+        return supervise_tail(s, proc, stop_file, update, run, None)
+    boot = boot_breakdown(s, home_wall)
+    milestones = boot['milestones']
+    if watch.deferred_candidate is not None and 'ui-ready' in milestones:
+        milestones['ui-ready-candidate'] = milestones.pop('ui-ready')
+        if watch.by == 'ui-ready':
+            milestones['ui-ready'] = boot['home_ready']
+    if watch.ready_wait_ms is not None:
+        boot['ready_wait_ms'] = watch.ready_wait_ms
+        if watch.reason:
+            boot['ready_reason'] = watch.reason
+    update(state='ready', ui=True, ready_at=time.time(), home_wall=home_wall, home_sha=watch.sha, boot=boot,
+           context=ctx, ready_confirm_until=None,
+           bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds']))
+    (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
+    return supervise_tail(s, proc, stop_file, update, run, None)
+
+
 def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_source=None):
     if step:
         return _supervise_step(sid, step)
@@ -4897,32 +5091,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         except OSError:
             pass
     if app:
-        # canon4.11 H13: generic app: ready at the app's own ui-ready milestone (P115) and the next frame; without it
-        # within 60 s of first UI, frame-stable (1.5 s) with the reason recorded (was: frame-stable, or 60 s anyway)
-        rw = ReadyWatch(s, grace=60.0)
-        limit = min(time.time() + 120, deadline) if (s.get('standby') or {}).get('claimed_at') else time.time() + 120
-        _wait_app_ready(rw, proc, stop_file, limit,
-                        deadline if (s.get('standby') or {}).get('claimed_at') else math.inf)
-        t_home, home_sha = rw.ready(), rw.sha
-        update(ready_by=rw.by or 'timeout', ready_detail=rw.detail, ready_reason=rw.reason,
-               **({'ready_hold': rw.hold_config} if rw.hold_started else {}))
-        ctx = None
-        for _ in range(40):   # lab 2 wave 1b (H13): as the fixture path, wait up to 10 s for the context id
-            if (s.get('standby') or {}).get('claimed_at') and (time.time() >= limit or stop_file.exists()):
-                break
-            ctx = context_id(Path(s['frames']))
-            if ctx:
-                break
-            time.sleep(0.25)
-        _claim_bound_check(s, stop_file, update)
-        if stop_file.exists():
-            return supervise_tail(s, proc, stop_file, update, run, None)
-        boot = boot_breakdown(s, t_home)
-        update(state='ready', ui=True, ready_at=time.time(), home_wall=t_home, home_sha=home_sha, boot=boot,
-               context=ctx,
-               bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds']))
-        (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
-        return supervise_tail(s, proc, stop_file, update, run, None)
+        return _supervise_app_ready(s, proc, stop_file, update, run, deadline)
     watch = HomeWatch(s)   # the lab fixture's session (its harness's criteria)
     deadline = time.time() + 300
     while time.time() < deadline and proc.poll() is None and not stop_file.exists() and watch.ready() is None:
@@ -10006,11 +10175,13 @@ def cmd_wait_stable(a):
 def watch_home(s, timeout, tree_period=0.5):
     watch = HomeWatch(s, tree_period) if fixture(s) else ReadyWatch(s, grace=0.0)   # canon4.11 H13
     deadline = time.time() + timeout
-    while time.time() < deadline and watch.ready() is None:
+    while watch.ready() is None and (time.time() < deadline or
+            isinstance(watch, ReadyWatch) and watch.deferred_candidate is not None):
         watch.poll()
         if not app_pid(s):
             raise Fail('gone', ERR.app_gone(s, DEVICE)[0], **ERR.app_gone(s, DEVICE)[1])
-        time.sleep(0.25)
+        if watch.ready() is None:
+            time.sleep(watch.interval() if isinstance(watch, ReadyWatch) else 0.25)
     return watch
 
 

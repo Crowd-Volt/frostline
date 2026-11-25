@@ -639,11 +639,16 @@ def wait_home(a: WaitHomeArgs | argparse.Namespace, host: Host) -> Result:
     w = host.watch_home(s, timeout * host.session_time_scale(s))  # lab 3 v61 L3-0331
     if w.ready() is None:
         raise host.Fail("timeout", f"home not detected within {timeout:.0f} s")
-    return {
+    out = {
         "ok": True,
         "by": getattr(w, "by", None)
         or ("tree" if w.tree and (not w.pixel or w.tree <= w.pixel) else "pixel"),
     }
+    if getattr(w, "ready_wait_ms", None) is not None:
+        out["ready_wait_ms"] = w.ready_wait_ms
+        if w.reason:
+            out["ready_reason"] = w.reason
+    return out
 
 
 def expect(a: ExpectArgs | argparse.Namespace, host: Host) -> Result:
