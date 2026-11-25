@@ -2109,6 +2109,56 @@ def audio_as_caller(head, rest, opts, json_out, interactive):
             shutil.rmtree(stage, ignore_errors=True)
 
 
+MULTITOUCH_VALUE_OPTIONS = ('--semantics', '--only', '--settle-timeout', '--surprise-key', '--keep-target',
+                            '--surprise-config', '--deadline', '--timeout')
+MULTITOUCH_SWITCHES = ('--no-wait', '--verify-settle', '--strict', '-h', '--help')
+
+
+def multitouch_path_index(rest):
+    """Locate the gesture positional without confusing it with a waiting option's value."""
+    valued = MULTITOUCH_VALUE_OPTIONS
+    options = valued + MULTITOUCH_SWITCHES
+    k = 0
+    while k < len(rest):
+        tok = rest[k]
+        if tok == '--':
+            return k + 1 if k + 1 < len(rest) else None
+        if not tok.startswith('-') or tok == '-':
+            return k
+        flag, eq, _ = tok.partition('=')
+        matches = [flag] if flag in options else [opt for opt in options if opt.startswith(flag)]
+        if len(matches) != 1 or matches[0] in ('-h', '--help'):
+            return None   # let the service parser diagnose invalid options or print help
+        k += 2 if matches[0] in valued and not eq else 1
+    return None
+
+
+def multitouch_over_stdin(argv, index, interactive, json_out):
+    """Send a bounded copy from the caller-opened file on the existing stdin route."""
+    import stat
+
+    from frostline_guard import MULTITOUCH_INPUT_BYTES
+
+    label = argv[index]
+    try:
+        fd = open_source(Path(label).expanduser().absolute())
+        with os.fdopen(fd, 'rb') as source:
+            st = os.fstat(source.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                raise OSError('gesture input must be a regular file')
+            if st.st_size > MULTITOUCH_INPUT_BYTES:
+                raise OSError('gesture input exceeds 16 MiB')
+            data = source.read(MULTITOUCH_INPUT_BYTES + 1)
+            if len(data) > MULTITOUCH_INPUT_BYTES:
+                raise OSError('gesture input exceeds 16 MiB')
+    except (OSError, ValueError, RuntimeError) as e:
+        kind, code = stage_failure(e)
+        return _out_fail('multitouch', json_out, 'could not stage %s as you: %s' % (label, getattr(e, 'strerror', None) or e),
+                         'frostline multitouch FILE', code=code, error=kind)
+    routed = _set_value(argv, index, None, '-')
+    return subprocess.run(sudo_argv(routed, interactive), input=data, env=env_for(json_out)).returncode
+
+
 def secrets_over_stdin(raw, interactive, json_out):
     """canon4.26 goal 2: `up/relaunch --secrets FILE`: FILE (a JSON object of name -> value, e.g. a fixture's 0600 secrets.json)
     is read as you and handed over on stdin (`--secrets -`), never on a command line or in the environment."""
@@ -3181,21 +3231,11 @@ def main():
     if argv and argv[:2] == ['photos', 'add'] and len(argv) > 2 and '-' not in argv[2:]:   # canon4.26: images read as you
         imgs = [x for x in argv[2:] if not x.startswith('-')]
         sys.exit(stream_sources(['photos', 'add', '-'] + [x for x in argv[2:] if x.startswith('-')], imgs, flags, interactive))
-    if argv and argv[0] == 'multitouch' and len(argv) > 1 and argv[1] != '-' and must_stage(Path(argv[1]).expanduser()):
-        # L4-0233: the CLI reads it from your stage. lab 4 t93: also on a single-user box when the service user cannot read it
-        # (a path in a mode-750 home): it was handed over as is and failed "PermissionError(13)", so every multitouch step of the
-        # scoreboard and diffsmoke run by an admin account played nothing (MEASURED lab 4, t92 and t93 swipe replays).
-        try:
-            staged, d = stage_copy(Path(argv[1]).expanduser())
-        except OSError as e:
-            kind, code = stage_failure(e)
-            sys.exit(_out_fail('multitouch', json_out, 'could not stage %s as you: %s' % (argv[1], e.strerror or e), 'frostline multitouch FILE',
-                               code=code, error=kind))
-        k = passthrough.index(argv[1], passthrough.index('multitouch') + 1)
-        passthrough[k] = str(staged)
-        import atexit
-        atexit.register(shutil.rmtree, d, True)
-        STAGED.append(True)
+    if cmd == 'multitouch' and not CU.help_requested(argv[1:]):
+        index = multitouch_path_index(argv[1:])
+        if index is not None and argv[index + 1] != '-':
+            globals_ = ['--' + name for name, enabled in flags.items() if enabled]
+            sys.exit(multitouch_over_stdin(globals_ + argv, len(globals_) + index + 1, interactive, json_out))
     if argv and argv[0] == 'mcp' and '--connect' not in argv and not_service_user() and not CU.help_requested(argv[1:]):
         sys.exit(mcp_staged(argv, interactive, json_out))
     if argv[:1] == ['doctor'] and caller_is_not_the_recorded_service_user() and doctor_checks_host(argv[1:]) \

@@ -7272,7 +7272,13 @@ def cmd_multitouch(a):
     s = live_session()
     sz = screen_size(s)
     try:
-        d = json.load(sys.stdin) if a.path == '-' else json.loads(Path(a.path).read_text())
+        if a.path == '-':
+            raw = sys.stdin.buffer.read(G.MULTITOUCH_INPUT_BYTES + 1)
+            if len(raw) > G.MULTITOUCH_INPUT_BYTES:
+                raise Fail('usage', 'multitouch: gesture input exceeds 16 MiB')
+            d = json.loads(raw)
+        else:
+            d = json.loads(Path(a.path).read_text())
     except FileNotFoundError:
         raise Fail('not-found', 'no file %s on the machine frostline runs on' % a.path, next='frostline help multitouch')
     except ValueError as e:
@@ -17348,7 +17354,7 @@ def _member_io(a):
         elif cmd == 'test':
             a.junit = OUTS.file(a.junit)
             a.evidence_dir = OUTS.dir(getattr(a, 'evidence_dir', None))
-        elif cmd == 'multitouch':
+        elif cmd == 'multitouch' and a.path != '-':
             os.close(USERS.stage_open(CALLER, a.path, os.O_RDONLY | os.O_NONBLOCK))
         # lab 4 L4-0240 (#438 review #3 R3): input paths are read as the service user: only what the member could read
         inputs = _member_inputs(a)
