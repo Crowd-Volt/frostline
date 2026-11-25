@@ -3227,6 +3227,7 @@ class RelaunchArgs:
         help="keep the device's display and system services running; restart only the app process (same bundle id, Info.plist and entitlements; refused, with the reason, when the "
         "build needs a full relaunch)",
     )
+    _member_app_snapshot: str | None = None
 
 
 RELAUNCH = Command[RelaunchArgs, Host, Result](

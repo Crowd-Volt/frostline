@@ -60,6 +60,36 @@ class StageCase(StateCase):
         self.assertEqual(self.victim.read_bytes(), self.before, "another member's owner.json changed")
 
 
+class MemberRelaunchInput(StageCase):
+    def test_relaunch_keeps_the_authenticated_head_app_snapshot_after_binding(self) -> None:
+        with mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(self.state), 'FROSTLINE_HOME': str(self.state)}), \
+                mock.patch.object(sys, 'argv', ['frostline.py']):
+            import frostline_core as core
+        from frostline_commands.specs import RELAUNCH
+
+        head = self.stage / 'Head.app'
+        head.mkdir()
+        (head / 'Info.plist').write_bytes(b'head app fixture')
+        FCL.snapshot_archive(head)
+        agent = self.state / 'frostline-agent'
+        opts = core.parser().parse_args(['relaunch', '--app', str(head), '--clear-state'])
+        with (mock.patch.multiple(core, CALLER='flalice', MULTI=True, GATED=False, AGENT_ROOT=agent, OUTS=None),
+              mock.patch.object(U, 'is_admin', return_value=False),
+              mock.patch.object(U, 'stage_roots', return_value=[self.stage]),
+              mock.patch.object(U, 'user_uid', return_value=os.getuid())):
+            core._member_io(opts)
+            outputs = core.OUTS
+            assert outputs is not None
+            self.addCleanup(outputs.discard)
+            private = Path(opts.app)
+            self.assertNotEqual(private, head)
+            self.assertTrue(private.is_relative_to(agent / 'outputs'))
+            self.assertEqual((private / 'Info.plist').read_bytes(), b'head app fixture')
+            with self.assertRaisesRegex(core.Fail, 'input must be in your own stage or readable by you'):
+                core._checked_member_app_path(RELAUNCH.bind(argparse.Namespace(app=str(private))), str(private))
+            self.assertEqual(core._checked_member_app_path(RELAUNCH.bind(opts), opts.app), str(private))
+
+
 class N1Diag(StageCase):
     """N1: exec --diag FILE put FILE's folder in the tool's Landlock write set, unchecked"""
 
