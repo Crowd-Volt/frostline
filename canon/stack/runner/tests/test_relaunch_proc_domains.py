@@ -240,6 +240,16 @@ def inspect(
             assert scan(matches, {env_pid, argv_pid}) == ([], [])
             sent.assert_not_called()
 
+        # A signal request can complete while its target is still alive.
+        procs.write_text(own)
+        with (
+            mock.patch.object(signal, "pidfd_send_signal") as sent,
+            mock.patch.object(runner["time"], "sleep"),
+        ):
+            assert scan(matches, {env_pid}) == ([argv_pid], [argv_pid])
+            sent.assert_called_once()
+        assert matches(argv_pid)
+
         for contents in (None, "corrupt\n", f"{argv_pid}\n", f"{os.getpid()}\n-1\n"):
             if contents is None:
                 procs.unlink()
@@ -266,8 +276,7 @@ def inspect(
                     )
                 assert Path(f"/proc/{child}/cmdline").read_bytes()
             assert generation == {
-                "leftover_sweep_error": {
-                    "code": "census-unavailable",
+                "census_unavailable": {
                     "path": str(procs),
                     "errno": errno.ENOENT if contents is None else errno.EINVAL,
                 }
@@ -291,8 +300,7 @@ def inspect(
             ):
                 assert relaunch(prefix, True, None, source_root, generation) == ([], [])
             assert generation == {
-                "leftover_sweep_error": {
-                    "code": "census-unavailable",
+                "census_unavailable": {
                     "path": "/proc/self/cgroup",
                     "errno": errno.ENOENT,
                 }
@@ -311,8 +319,7 @@ def inspect(
         generation = {}
         assert relaunch(prefix, True, None, source_root, generation) == ([], [])
         assert generation == {
-            "leftover_sweep_error": {
-                "code": "census-unavailable",
+            "census_unavailable": {
                 "path": "/proc/self/cgroup",
                 "errno": errno.EACCES,
             }
