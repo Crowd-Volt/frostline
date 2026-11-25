@@ -15916,6 +15916,12 @@ def cmd_cache_build(a):
             rec.update(restale=rows, restale_s=round(time.time() - t, 1), restale_at=time.time())
             _bg_write(rec)
             out['restale'] = rows
+        kbd = None if BG_WANT.exists() else _bg_keyboard(me, env)   # lab 6: missing or stale first-keyboard profile
+        if kbd is not None:
+            rec = _bg_record()
+            rec.update(keyboard=kbd)
+            _bg_write(rec)
+            out['keyboard'] = kbd
         os.close(fd)   # canon4.24: the lock goes before a queued build starts
         out['yielded_to_build'] = _bg_yield_to_build()
         return out
@@ -15984,6 +15990,15 @@ def cmd_cache_build(a):
         _bg_holder_write('ls')
         _bg_ls_drain(env)
         rec = _bg_record()
+    # lab 6: the first-keyboard profile of the generation just admitted. After the LaunchServices preps (REVIEW-1547 #1): an `up` of
+    # an app added during the build waits for its prep, and it must not also wait for this pass
+    if ok and not BG_WANT.exists():
+        _bg_holder_write('reorder')
+        kbd = _bg_keyboard(me, env)
+        if kbd is not None:
+            rec = _bg_record()
+            rec.update(keyboard=kbd)
+            _bg_write(rec)
     if not BG_WANT.exists() and _bg_restale_drain(me, env) is not None:
         rec = _bg_record()
     # canon4.24 (lab 3 v52/v53): a build (the next kit's key) queued while this build's order pass ran goes next, not after
@@ -16074,6 +16089,10 @@ def _cache_reorder_kick():
     if stale:
         return dict(_cache_spawn(stale[0]['app'], stale[0].get('variant') or '', why='stale order records (%d)' % len(stale),
                                  reorder_only=True), stale=len(stale))
+    why = _kbd_needed()   # lab 6: an install whose generation was admitted before this kit recorded keyboards
+    if why:
+        return dict(_cache_spawn(rec.get('app') or '', rec.get('variant') or '', why='first-keyboard profile ' + why,
+                                 reorder_only=True), keyboard=why)
     return None
 
 
@@ -16194,6 +16213,179 @@ def _bg_record_one(me, env, rp, old, path, variant, gen_seeds, deadline, recheck
             pass
         row = dict(row, discarded='a foreground session started while recording')
     return row
+
+
+# ---- first keyboard (lab 6, 11-24) ---------------------------------------------------------------------------------------
+# A cold device's first keyboard faulted 0.69 s of the CoreGlyphs catalog and 0.12 s of the shared cache on the app's main thread
+# (first post-key reply 1.286 s). Those pages are shared by every app's keyboard, so they are recorded once per runtime and
+# shared-cache generation, from the runtime's own Settings (no file of ours, no app of the user's), and the boot replay reads
+# them first (readahead.py boot-replay). Recorded on the background device on a quiet host, after a generation is admitted
+# and after a foreground `down` that finds the profile missing; at most KBD_TRIES recordings per generation.
+
+KBD_TRIES = 2
+# MEASURED lab 3 (11-25), first try: 3 s settle, keyboard daemon prewarm off, 1.5 s tail -> 149.6 MB (114 MB shared cache, 8.4 MB
+# CoreGlyphs, ConversationKit): the daemon's whole start, Settings' late launch work and its search results were in the window.
+# The daemon is prewarmed at first UI in every default launch, so it starts before the window here too.
+KBD_SETTLE_S = 8.0   # after first UI: the launch's late work and the keyboard daemon prewarm finish before the window opens
+# Second try on lab 3: `type` waits for the field to stay still, so Settings' search results for the typed letter were recorded too
+# (53-115 MB between captures). The window now ends at the first reply that shows the key: what a first key waits for.
+KBD_ECHO_S = 10.0    # the most the pass waits for the key to show in the field
+KBD_LAST = '.kbd-last.json'
+
+
+def _kbd_target() -> tuple[Path, str, str, Path] | None:
+    """(profile path, runtime receipt, generation key, Settings app) for the generation the active kit admitted, else None"""
+    ra = readahead_dir()
+    if ra is None or not INSTALLED:
+        return None
+    key = _admitted_shared_cache()
+    if not key:
+        return None
+    try:
+        machine = json.loads((R / 'machine.json').read_text())
+        runtime = machine['runtime_base']['receipt_sha256']
+        app = Path(machine['runtime_base']['path']) / 'RuntimeRoot/Applications/Preferences.app'
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if not isinstance(runtime, str) or not re.fullmatch(r'[0-9a-f]{64}', runtime) or not (app / 'Info.plist').is_file():
+        return None
+    return ra / _ra().kbd_name(runtime, key), runtime, key, app
+
+
+def _kbd_last() -> dict[str, Any]:
+    try:
+        d = json.loads((readahead_dir() / KBD_LAST).read_text())
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _kbd_needed() -> str | None:
+    """why the first-keyboard profile of the admitted generation needs recording, or None (current, gave up, or no target)"""
+    if os.environ.get('FROSTLINE_READAHEAD_KBD', 'on') == 'off':
+        return None
+    t = _kbd_target()
+    if t is None:
+        return None
+    why = _ra().kbd_current(t[0], t[1], t[2])
+    if why is None:
+        return None
+    last = _kbd_last()
+    if last.get('generation') == t[2] and int(last.get('tries') or 0) >= KBD_TRIES:
+        return None
+    return why
+
+
+def _kbd_field(nodes: list[dict[str, Any]] | None) -> list[float] | None:
+    """the centre of the first visible text input of a ui-tree (Settings: its search field)"""
+    for n in nodes or ():
+        c = n.get('c')
+        cls = str(n.get('cls') or '').lower()
+        if n.get('vis') is False or not c or n.get('secure'):
+            continue
+        if n.get('field') or 'textfield' in cls or 'searchfield' in cls:
+            return c
+    return None
+
+
+def _kbd_foreground_since(t: float) -> bool:
+    """a foreground session file was written since T (started, ended or live)"""
+    for sp in session_files():
+        try:
+            if sp.stat().st_mtime >= t - 1 and json.loads(sp.read_text()).get('device') != BG_DEVICE:
+                return True
+        except (OSError, ValueError):
+            continue
+    return False
+
+
+def _kbd_echo(nodes: list[dict[str, Any]] | None, text: str) -> bool:
+    """a visible text input of a ui-tree holds TEXT (the first key reached the field)"""
+    for n in nodes or ():
+        cls = str(n.get('cls') or '').lower()
+        if n.get('vis') is False or not (n.get('field') or 'textfield' in cls or 'searchfield' in cls):
+            continue
+        if any(str(n.get(k) or '').strip().lower() == text for k in ('value', 'text')):
+            return True
+    return False
+
+
+def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
+    """record the first-keyboard profile of the admitted generation when it is missing or stale (see the block comment)"""
+    why = _kbd_needed()
+    if why is None:
+        return None
+    target = _kbd_target()
+    if target is None:
+        return None
+    path, runtime, key, app = target
+    if _ls_pending():   # REVIEW-1547 #1: queued LaunchServices preps go first (an `up` waits for them); a later kick records
+        return {'skipped': 'LaunchServices preps are queued'}
+    if not _wait_fg_quiet(time.time() + REORDER_WAIT_S):
+        return {'skipped': 'the host stayed busy'}
+    last = _kbd_last()
+    tries = (int(last.get('tries') or 0) if last.get('generation') == key else 0) + 1
+    row: dict[str, Any] = {'generation': key, 'tries': tries, 'why': why, 'started': time.time()}
+    _ra_json_edit(KBD_LAST[:-5], lambda _: dict(row, state='recording'), dict)
+    # the pass acts as the service user, not as whoever's `down` started it: a member's SUDO_USER made `up` check the runtime's
+    # Settings against that member's read rights and refuse it (MEASURED lab 3, 11-25: "on a shared box an input must be in your
+    # own stage or readable by you")
+    drop = ('FROSTLINE_DYLD_CACHE_GENERATE', 'FROSTLINE_READAHEAD_TRACE', 'SUDO_USER', 'FROSTLINE_CALLER')
+    env = {k: v for k, v in env.items() if k not in drop}
+    name = 'kbd-' + time.strftime('%Y%m%dT%H%M%S', time.gmtime())
+    out, _, rc, err = _bg_launch(me + ['up', '--ephemeral', '--name', name, '--app', str(app), '--minutes', '10', '--timeout', '400',
+                                       '--ui-timeout', '400', '--cpus', _bg_cpus()], env, 520)
+    try:
+        try:
+            up = json.loads(out.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            up = {}
+        if not up.get('ok'):
+            row.update(result={'refused': 'Settings did not reach its first screen', 'exit_status': rc, 'error': err,
+                               'up': {k: up.get(k) for k in ('error', 'message') if up.get(k)}})
+            return row
+        try:
+            prefix = json.loads((AGENT_ROOT / 'devices' / BG_DEVICE / 'session.json').read_text())['prefix']
+        except (OSError, ValueError, KeyError, TypeError):
+            prefix = None
+        time.sleep(KBD_SETTLE_S)
+        tree_out, _, _, _ = _bg_launch(me + ['ui-tree'], env, 90)
+        try:
+            point = _kbd_field(json.loads(tree_out.strip().splitlines()[-1]).get('nodes'))
+        except (ValueError, IndexError, AttributeError):
+            point = None
+        if not prefix or not point:
+            row.update(result={'refused': 'no session prefix' if not prefix else 'no text field on the first screen'})
+            return row
+        roots = [CFG.protected / 'dyld' / key] + [R / p for p in _ra().BOOT_CACHE_DIRS] + [CFG.home]
+        window = _ra().KeyboardWindow(prefix, roots)
+        row['window_start'] = window.start()
+        _, _, tap_rc, _ = _bg_launch(me + ['tap', str(round(point[0], 1)), str(round(point[1], 1))], env, 60)
+        _, _, key_rc, _ = _bg_launch(me + ['key', 'a', '--no-wait'], env, 60)
+        echo, until = None, time.monotonic() + KBD_ECHO_S
+        while not tap_rc and not key_rc and echo is None and time.monotonic() < until:
+            out, _, _, _ = _bg_launch(me + ['ui-tree'], env, 30)
+            try:
+                echo = _kbd_echo(json.loads(out.strip().splitlines()[-1]).get('nodes'), 'a') or None
+            except (ValueError, IndexError, AttributeError):
+                echo = None
+        # no keyboard came up, or the key never showed: the window is not a first keyboard, and nothing is written
+        failed = (f'tap exit {tap_rc}, key exit {key_rc}' if tap_rc or key_rc else
+                  None if echo else f'the key did not show within {KBD_ECHO_S:g} s')
+        res = window.finish(None if failed else path, runtime, key)
+        if failed:
+            res['refused'] = failed
+        row.update(result=res)
+        return row
+    finally:
+        _bg_launch(me + down_own(name, 'first-keyboard profile: its own launch'), env, 180)
+        row.update(finished=time.time(), seconds=round(time.time() - row['started'], 1),
+                   state='done' if dict(row.get('result') or {}).get('written') else 'failed')
+        # REVIEW-1547 #2: a foreground session that started, ended or ran meanwhile ended this pass (_bg_stop_recording) or shared
+        # the host with it: that run is no try, as a stopped build is none (the order pass checks the same session files)
+        if row['state'] != 'done' and _kbd_foreground_since(row['started']):
+            row.update(state='interrupted', tries=row['tries'] - 1)
+        _ra_json_edit(KBD_LAST[:-5], lambda _: row, dict)
 
 
 def _bg_restale(me, env):

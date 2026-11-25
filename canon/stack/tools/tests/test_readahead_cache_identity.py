@@ -69,12 +69,25 @@ class CacheIdentity(unittest.TestCase):
         dyld = directory.parent / 'dyld'
         self.root.rename(dyld)
         record = directory / ('o' + 'a' * 31 + '.order.marshal')
-        generation = directory / '.gen-last.json'
-        generation.write_text(json.dumps({'': K1}))
+        # lab 6: the generation is the active kit's entry in the admission index (dyld/kit-generations.json)
+        self.kit = state / 'kit'
+        self.kit.mkdir()
+        (self.kit / 'KIT-MANIFEST.sha256').write_text('kit manifest\n')
+        (state / 'machine.json').write_text(json.dumps({'runtime_base': {'receipt_sha256': 'e' * 64}}))
+        generation = dyld / ra.KITS_FILE
+        self.admit(generation, K1)
         lock = state / 'LAUNCH.lock'
         lock.touch()
         main = dyld / K1 / ra.CACHE_BASE
         return state, record, generation, lock, main
+
+    def admit(self, index: Path, key: str) -> None:
+        import hashlib
+        kit_id = 'manifest:' + hashlib.sha256((self.kit / 'KIT-MANIFEST.sha256').read_bytes()).hexdigest()
+        index.write_text(json.dumps({kit_id: {'key': key, 'at': 1}, 'manifest:' + 'f' * 64: {'key': K0, 'at': 2}}))
+
+    def boot(self, state: Path) -> dict:
+        return ra.boot_replay(state, self.kit)
 
     def write_boot_record(self, record: Path, *rows: object, **extras: object) -> None:
         record.write_bytes(marshal.dumps({'version': 2, 'order': list(rows), **extras}))
@@ -82,15 +95,16 @@ class CacheIdentity(unittest.TestCase):
     def test_boot_replay_requires_current_generation_and_yields_to_launch(self) -> None:
         state, record, generation, lock, main = self.boot_fixture()
         self.write_boot_record(record, entry(main, 4096))
-        generation.write_text(json.dumps({'': K0}))
-        self.assertEqual(ra.boot_replay(state), {'skipped': 'no current order record'})
-        generation.write_text(json.dumps({'': K1}))
+        self.admit(generation, K0)
+        self.assertEqual(self.boot(state)['launch'], {'skipped': 'no current order record'})
+        self.admit(generation, K1)
         with lock.open('r') as launch:
             fcntl.flock(launch, fcntl.LOCK_SH)
-            self.assertEqual(ra.boot_replay(state), {'skipped': 'foreground launch'})
-        self.assertEqual(ra.boot_replay(state)['read_bytes'], 4096)
+            self.assertEqual(self.boot(state), {'skipped': 'foreground launch'})
+        self.assertEqual(self.boot(state)['read_bytes'], 4096)
+        self.assertEqual(ra.boot_replay(state), {'skipped': 'no admitted shared cache'})   # no kit, no admission index entry
         main.unlink()
-        self.assertEqual(ra.boot_replay(state), {'skipped': 'no admitted shared cache'})
+        self.assertEqual(self.boot(state), {'skipped': 'no admitted shared cache'})
 
     def test_boot_drops_outside_paths_symlinks_and_special_files(self) -> None:
         state, record, _, _, main = self.boot_fixture()
@@ -106,7 +120,7 @@ class CacheIdentity(unittest.TestCase):
         self.write_boot_record(record, entry(main, 4096), entry(outside / 'file', 4096),
                                entry(root / 'leaf', 4096), entry(root / 'parent/file', 4096),
                                pipe, dirs=[(str(outside), 0)])
-        self.assertEqual(ra.boot_replay(state)['read_bytes'], 4096)
+        self.assertEqual(self.boot(state)['read_bytes'], 4096)
         anchor = os.open('/', os.O_PATH)
         try:
             with self.assertRaises(ValueError):
@@ -128,7 +142,7 @@ class CacheIdentity(unittest.TestCase):
                 return pread(fd, size, offset)
 
             with mock.patch.multiple(ra, QD=1, CHUNK=1024), mock.patch.object(ra.os, 'pread', side_effect=read):
-                self.assertEqual(ra.boot_replay(state)['read_bytes'], 1024)
+                self.assertEqual(self.boot(state)['read_bytes'], 1024)
 
     def test_boot_rechecks_deadline_after_file_open(self) -> None:
         state, record, _, _, main = self.boot_fixture()
@@ -147,7 +161,7 @@ class CacheIdentity(unittest.TestCase):
 
         with mock.patch.object(ra.time, 'monotonic', side_effect=lambda: clock), mock.patch.object(
                 ra, '_boot_file', side_effect=open_file), mock.patch.object(ra, 'QD', 1):
-            self.assertEqual(ra.boot_replay(state)['read_bytes'], 0)
+            self.assertEqual(self.boot(state)['read_bytes'], 0)
 
     def test_boot_cli_deadline_terminates_blocked_worker(self) -> None:
         code = """
@@ -190,9 +204,9 @@ ra.main()
         state, record, _, _, main = self.boot_fixture()
         self.write_boot_record(record, entry(main, 4096))
         with mock.patch.multiple(ra, QD=1, CHUNK=1024):
-            charged = int(str(ra.boot_replay(state)['charged_bytes']))
+            charged = int(str(self.boot(state)['charged_bytes']))
             with mock.patch.object(ra, 'BUDGET', charged - 1):
-                result = ra.boot_replay(state)
+                result = self.boot(state)
                 self.assertEqual(result['read_bytes'], 3072)
                 self.assertGreater(result['charged_bytes'], result['read_bytes'])
 
@@ -203,6 +217,8 @@ ra.main()
         for setting in ('After=frostline-image.service', 'IOSchedulingClass=idle', 'CPUQuota=100%', 'RuntimeMaxSec=90'):
             self.assertIn(setting, unit)
         self.assertIn('readahead.py boot-replay', unit)
+        # lab 6: the boot generation comes from the admission index, which exists before any foreground launch noted one
+        self.assertIn('ConditionPathExists=$STATE/protected/dyld/kit-generations.json', unit)
         self.assertLess(script.index('doit "Active kit: $PREFIX -> $KITS/$KIT_ID"'), start)
         upgrade = script.split('doit "Hold the Frostline core for the switch"', 1)[1]
         legacy = upgrade.index('if [ "$LEGACY" = 1 ]; then')

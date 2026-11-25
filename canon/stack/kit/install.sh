@@ -1500,7 +1500,7 @@ if [ "$PHASE" = preflight ] || grep -q "boot-replay" "$PREFIX/stack/tools/readah
 Description=Frostline: prefetch recorded runtime pages
 Requires=frostline-image.service
 After=frostline-image.service
-ConditionPathExists=$STATE/protected/readahead/.gen-last.json
+ConditionPathExists=$STATE/protected/dyld/kit-generations.json
 
 [Service]
 Type=simple

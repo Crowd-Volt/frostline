@@ -51,16 +51,25 @@ never maps while the one it does map pages in on demand (+5 s per cold launch). 
                   and the share of its bytes whose file identity (dev, inode, size, mtime) still matches. Stat only (~25-40 ms).
   replay-order DIR KEY V1KEY [GEN_DIR]  with GEN_DIR (the generation the device's last launch admitted), ranges in any other
                   generation under the same root are not read.
+
+First keyboard (lab 6, 11-24). A cold device's first keyboard paid 0.69 s of main-thread faults on the CoreGlyphs catalog and
+0.12 s on the shared cache (first post-key observer reply 1.286 s). Launch records cannot carry those pages: the keyboard draws
+after first UI, when every tracer has stopped. KeyboardWindow records the shared-file pages that become present in a device's
+processes from just before a field takes focus until after the first key's reply, minus the pages already present before focus
+(the reference launch's own). The result is a small profile (kind 'first-keyboard') keyed to the runtime receipt and the
+shared-cache generation (kbd_name). boot-replay reads it first, before the launch record, for the generation the active kit
+admitted (kit-generations.json): a profile of another runtime or generation is never read.
 """
 import ctypes
 import fcntl
+import hashlib
 import json
 import marshal
 import os
 import re
 import stat
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 import struct
 import sys
@@ -957,10 +966,208 @@ def _warm_sample(jobs):
     return {'resident_frac': round(res / tot, 3) if tot else 0.0, 'ranges': len(sample), 'limit': limit, 'sampled_bytes': tot}
 
 
+# ---- first keyboard (lab 6, 11-24): the shared pages a first keyboard maps, recorded once per runtime and generation ------
+
+KBD_KIND = 'first-keyboard'
+# MEASURED lab 3 (11-25): profiles of 36.8-61.9 MB (the window ending at the key's echo); 115-150 MB when Settings' search work was
+# in the window. A window larger than this recorded something besides a keyboard, and is not kept (REVIEW-1547 5a: 64 MiB left
+# little headroom over 61.9 MB).
+KBD_LIMIT = int(os.environ.get('FROSTLINE_READAHEAD_KBD_LIMIT', 96 << 20))
+KBD_GAP = 16 * PAGE   # fault-around maps 64 KiB; a smaller gap would only split reads the disk serves in one
+KBD_SAMPLE_S = float(os.environ.get('FROSTLINE_READAHEAD_KBD_SAMPLE_MS', 250)) / 1000
+KBD_KEEP = 4
+KBD_NAME = re.compile(r'k[a-f0-9]{31}\.kbd\.marshal')
+KITS_FILE = 'kit-generations.json'   # runtime/ui-runtime-inputs/dyld_cache.py: {kit id: {"key", "at"}} written at admission
+
+
+def kbd_name(runtime: str, generation: str) -> str:
+    """The profile file of one runtime receipt and one shared-cache generation."""
+    return 'k' + hashlib.sha256(f'{runtime}:{generation}'.encode()).hexdigest()[:31] + '.kbd.marshal'
+
+
+def kbd_rows(record: object, runtime: str, generation: str) -> tuple[list, str | None]:
+    """(rows, None) when RECORD is a first-keyboard profile of RUNTIME and GENERATION within KBD_LIMIT, else ([], reason)."""
+    if type(record) is not dict or record.get('version') != 2 or record.get('kind') != KBD_KIND:
+        return [], 'not a first-keyboard profile'
+    if record.get('runtime') != runtime:
+        return [], 'another runtime'
+    if record.get('generation') != generation:
+        return [], 'another shared-cache generation'
+    rows = record.get('order')
+    if not isinstance(rows, (list, tuple)) or not rows:
+        return [], 'empty'
+    total = 0
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) != 7 or type(row[6]) not in (list, tuple):
+            return [], 'malformed'
+        for span in row[6]:
+            if type(span) not in (list, tuple) or len(span) != 2 or type(span[1]) is not int:
+                return [], 'malformed'
+            total += max(0, span[1])
+    if total > KBD_LIMIT:
+        return [], f'over the size bound ({total} > {KBD_LIMIT} bytes)'
+    return list(rows), None
+
+
+def kbd_current(path: str | Path, runtime: str, generation: str) -> str | None:
+    """None when PATH is a usable profile of RUNTIME and GENERATION whose files still have their recorded identity, else why
+    not (the capture pass records again)."""
+    try:
+        with open(path, 'rb') as f:
+            record = marshal.load(f)
+    except FileNotFoundError:
+        return 'missing'
+    except (OSError, EOFError, ValueError, TypeError):
+        return 'unreadable'
+    rows, why = kbd_rows(record, runtime, generation)
+    if why:
+        return why
+    total = ok = 0
+    for _, name, dev, ino, size, mtime, ranges in rows:
+        n = sum(length for _, length in ranges)
+        total += n
+        try:
+            st = os.stat(name)
+        except OSError:
+            continue
+        if _same_file((st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns), (dev, ino, size, mtime)):
+            ok += n
+    return None if total and ok / total >= FRESH_IDENT_MIN else 'files changed'
+
+
+class KeyboardWindow:
+    """Pages of shared files that become present in a device's processes between start() and finish(): the processes that map
+    a file below PREFIX and their descendants (record()'s set), sampled every KBD_SAMPLE_S so a mapping that comes and goes in
+    the window is seen. Pages present anywhere at start() are the reference launch's own and are left out; any app's launch
+    maps its own. Only files under ROOTS (the boot replay's roots) are kept: no app bundle, no per-device state."""
+
+    def __init__(self, prefix: str | Path, roots: list[str | Path]) -> None:
+        self.prefix = str(prefix)
+        self.roots = [os.path.realpath(r).rstrip('/') + '/' for r in roots]
+        self.ident: dict[str, tuple[int, int, int, int] | None] = {}
+        self.base: dict[tuple[int, int], set[int]] = {}
+        self.seen: dict[tuple[int, int], set[int]] = {}
+        self.names: dict[tuple[int, int], str] = {}
+        self.binds: set[tuple[str, str]] = set()
+        self.samples = 0
+        self.max_sample_ms = 0.0
+        self.stop = threading.Event()
+        self.thread: threading.Thread | None = None
+        self.t0 = 0.0
+
+    def _snap(self) -> dict[tuple[int, int], set[int]]:
+        t = time.monotonic()
+        out: dict[tuple[int, int], set[int]] = {}
+        self.binds.update(_bind_roots())
+        for name, ranges in present(launch_processes(self.prefix)).items():
+            if name not in self.ident:
+                try:
+                    st = os.stat(name)
+                    self.ident[name] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) if stat.S_ISREG(st.st_mode) else None
+                except OSError:
+                    self.ident[name] = None
+            ident = self.ident[name]
+            if ident is None:
+                continue
+            key = ident[:2]
+            self.names.setdefault(key, name)
+            out.setdefault(key, set()).update(start // PAGE for start, _ in ranges)
+        self.samples += 1
+        self.max_sample_ms = max(self.max_sample_ms, round((time.monotonic() - t) * 1000, 1))
+        return out
+
+    def _add(self, snap: dict[tuple[int, int], set[int]]) -> None:
+        for key, pages in snap.items():
+            self.seen.setdefault(key, set()).update(pages)
+
+    def _run(self) -> None:
+        _name_thread('fl-kbd-window')
+        while not self.stop.wait(KBD_SAMPLE_S):
+            self._add(self._snap())
+
+    def start(self) -> dict[str, object]:
+        self.t0 = time.monotonic()
+        self.base = self._snap()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+        self.thread.start()
+        return {'processes': len(launch_processes(self.prefix)), 'files': len(self.base), 'ms': self.max_sample_ms}
+
+    def rows(self) -> list[tuple]:
+        """the window's new pages as order rows (t 0), at stable paths, inside ROOTS only"""
+        rows = []
+        for key, pages in self.seen.items():
+            new = sorted(pages - self.base.get(key, set()))
+            if not new:
+                continue
+            name = self.names[key]
+            ident = self.ident[name]
+            if ident is None:
+                continue
+            dev, ino, size, mtime = ident
+            ranges = [(a, min(b, size) - a) for a, b in _merge([(p * PAGE, (p + 1) * PAGE) for p in new], KBD_GAP) if a < size]
+            if ranges:
+                rows.append((0, name, dev, ino, size, mtime, ranges))
+        rows = _stable_paths(rows, self.binds)
+        rows = [r for r in rows if any(os.path.realpath(r[1]).startswith(root) for root in self.roots)]
+        rows.sort(key=lambda r: r[1])
+        return rows
+
+    def finish(self, out: str | Path | None, runtime: str, generation: str) -> dict[str, object]:
+        """Stop sampling, take the last sample and write the profile to OUT when it is within KBD_LIMIT; else (or OUT None: the
+        caller saw no keyboard) write nothing."""
+        self.stop.set()
+        if self.thread is not None:
+            self.thread.join()
+        self._add(self._snap())
+        rows = self.rows()
+        total = sum(n for r in rows for _, n in r[6])
+        stats = {'files': len(rows), 'bytes': total, 'samples': self.samples, 'max_sample_ms': self.max_sample_ms,
+                 'window_s': round(time.monotonic() - self.t0, 2),
+                 'largest': [{'path': r[1], 'bytes': sum(n for _, n in r[6])}
+                             for r in sorted(rows, key=lambda r: -sum(n for _, n in r[6]))[:5]]}
+        if not rows:
+            return dict(stats, refused='the window mapped no new shared page')
+        if total > KBD_LIMIT:
+            return dict(stats, refused=f'over the size bound ({total} > {KBD_LIMIT} bytes)')
+        if out is None:
+            return stats
+        kbd_write(out, rows, runtime, generation, stats)
+        return dict(stats, written=str(out))
+
+
+def kbd_write(out: str | Path, rows: list, runtime: str, generation: str, stats: dict[str, object]) -> None:
+    out = Path(out)
+    record = {'version': 2, 'kind': KBD_KIND, 'runtime': runtime, 'generation': generation, 'recorded': time.time(),
+              'stats': stats, 'order': rows}
+    if kbd_rows(record, runtime, generation)[1]:
+        raise ValueError('refusing to write an invalid first-keyboard profile')
+    tmp = out.with_name(f'.{out.name}.{os.getpid()}.tmp')
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as f:
+        marshal.dump(record, f)
+    os.replace(tmp, out)
+    # profiles of generations no longer admitted: keep the newest few (a rollback finds its own)
+    old = sorted((p for p in out.parent.iterdir() if KBD_NAME.fullmatch(p.name) and p.name != out.name),
+                 key=lambda p: p.stat().st_mtime, reverse=True)
+    for p in old[KBD_KEEP - 1:]:
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+
 BOOT_METADATA = 4096  # conservatively charge one page per metadata operation
 BOOT_PROFILE_LIMIT = 8 << 20
 BOOT_SCAN_LIMIT = 256
+BOOT_INDEX_LIMIT = 1 << 20
 BootIdentity = tuple[int, int, int, int]
+
+
+def _same_file(a: tuple[int, ...], b: tuple[int, ...]) -> bool:
+    """(dev, inode, size, mtime_ns) identities name the same file content: inode, size and mtime agree. Not the device number:
+    it is the block device's enumeration, which a reboot can change (MEASURED lab 3, 11-25, Azure deallocate/start: the root
+    filesystem was st_dev 2049 on one boot and 2065 on the next). With it compared, every recorded file looked changed on about
+    every other boot and the boot replay read nothing. Paths are confined beneath fixed roots, so the device adds no safety."""
+    return tuple(a[1:4]) == tuple(b[1:4])
 BOOT_CACHE_DIRS = ('cache/runtimes', 'derived', 'protected/views')
 
 
@@ -1009,10 +1216,12 @@ def _boot_entry(row: object, roots: list[Path]) -> tuple[Path, BootIdentity, lis
 
 
 def boot_replay(state: Path, kit: Path | None = None) -> dict[str, object]:
-    """Replay only the admitted generation against securely opened runtime files."""
+    """Replay the first-keyboard profile, then the newest current launch record, for the shared-cache generation the active kit
+    admitted, against securely opened runtime files."""
     from concurrent.futures import ThreadPoolExecutor
 
-    end = time.monotonic() + DEADLINE
+    started = time.monotonic()
+    end = started + DEADLINE
     left = BUDGET
     guard = threading.Lock()
     directory = state / 'protected/readahead'
@@ -1041,10 +1250,18 @@ def boot_replay(state: Path, kit: Path | None = None) -> dict[str, object]:
 
     try:
         try:
-            generations = set(json.loads(metadata(directory / '.gen-last.json', BOOT_METADATA)).values())
-            generation, = generations
+            # lab 6 (11-24): the generation the ACTIVE kit admitted (the native runner's admission index, keyed by the kit's
+            # manifest digest), not the set of values in .gen-last.json: that maps every variant ever launched (MEASURED lab 6:
+            # 34 entries, nine generations), so a one-value test skipped every boot.
+            if kit is None:
+                raise ValueError('no kit')
+            kit_id = 'manifest:' + hashlib.sha256(metadata(kit / 'KIT-MANIFEST.sha256', BOOT_PROFILE_LIMIT)).hexdigest()
+            generation = json.loads(metadata(state / 'protected/dyld' / KITS_FILE, BOOT_INDEX_LIMIT))[kit_id]['key']
             if not isinstance(generation, str) or not re.fullmatch(r'[a-f0-9]{64}', generation):
                 raise ValueError('invalid generation')
+            runtime = json.loads(metadata(state / 'machine.json', BOOT_INDEX_LIMIT))['runtime_base']['receipt_sha256']
+            if not isinstance(runtime, str) or not re.fullmatch(r'[a-f0-9]{64}', runtime):
+                raise ValueError('invalid runtime receipt')
             cache = state / 'protected/dyld' / generation
             main = cache / CACHE_BASE
             if not charge(BOOT_METADATA * len(main.parts)):
@@ -1058,7 +1275,7 @@ def boot_replay(state: Path, kit: Path | None = None) -> dict[str, object]:
             if not charge(BOOT_METADATA * len(lock_path.parts)):
                 return {'skipped': 'budget exhausted'}
             lock = _boot_file(anchor, lock_path)
-        except (OSError, ValueError, TypeError, AttributeError):
+        except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError):
             return {'skipped': 'no admitted shared cache'}
 
         def idle() -> bool:
@@ -1070,75 +1287,33 @@ def boot_replay(state: Path, kit: Path | None = None) -> dict[str, object]:
                 fcntl.flock(lock, fcntl.LOCK_UN)
                 return True
 
-        try:
-            if not idle():
-                return {'skipped': 'foreground launch'}
-            roots = [cache] + [state / path for path in BOOT_CACHE_DIRS]
-            if kit is not None:
-                roots.append(kit)
-            candidates = []
-            dfd = _beneath(anchor, str(directory).lstrip('/'), os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                with os.scandir(dfd) as entries:
-                    for i, candidate in enumerate(entries):
-                        if i >= BOOT_SCAN_LIMIT or not charge(BOOT_METADATA):
-                            break
-                        if re.fullmatch(r'o[a-f0-9]{31}\.order\.marshal', candidate.name):
-                            try:
-                                candidates.append((candidate.stat(follow_symlinks=False).st_mtime_ns, candidate.name))
-                            except OSError:
-                                continue
-            finally:
-                os.close(dfd)
-
-            for _, name in sorted(candidates, reverse=True)[:4]:
-                try:
-                    record = marshal.loads(metadata(directory / name, BOOT_PROFILE_LIMIT))
-                    if type(record) is not dict or record.get('version') != 2 or record.get('provisional'):
-                        continue
-                    rows = record.get('order')
-                    if type(rows) not in (list, tuple):
-                        continue
-                    for row in rows:
-                        if not charge(BOOT_METADATA):
-                            return {'skipped': 'budget exhausted'}
-                        item = _boot_entry(row, roots)
-                        if item is not None and item[:2] == (main, cache_ident):
-                            break
-                    else:
-                        continue
-                except (OSError, ValueError, EOFError, TypeError, RecursionError):
+        def jobs(rows: list) -> Iterator[tuple[Path, BootIdentity, int, int]]:
+            for row in rows:
+                if not charge(BOOT_METADATA):
+                    return
+                item = _boot_entry(row, roots)
+                if item is None:
                     continue
-                break
-            else:
-                return {'skipped': 'no current order record'}
-
-            def jobs() -> Iterator[tuple[Path, BootIdentity, int, int]]:
-                for row in rows:
+                path, expected, ranges = item
+                for span in ranges:
                     if not charge(BOOT_METADATA):
                         return
-                    item = _boot_entry(row, roots)
-                    if item is None:
+                    if (type(span) not in (list, tuple) or len(span) != 2
+                            or any(type(n) is not int for n in span)):
                         continue
-                    path, expected, ranges = item
-                    for span in ranges:
-                        if not charge(BOOT_METADATA):
+                    offset, length = span
+                    if offset < 0 or length <= 0 or offset + length > expected[2]:
+                        continue
+                    while length:
+                        n = min(length, CHUNK)
+                        if not charge(n + BOOT_METADATA * len(path.parts)):
                             return
-                        if (type(span) not in (list, tuple) or len(span) != 2
-                                or any(type(n) is not int for n in span)):
-                            continue
-                        offset, length = span
-                        if offset < 0 or length <= 0 or offset + length > expected[2]:
-                            continue
-                        while length:
-                            n = min(length, CHUNK)
-                            if not charge(n + BOOT_METADATA * len(path.parts)):
-                                return
-                            yield path, expected, offset, n
-                            offset += n
-                            length -= n
+                        yield path, expected, offset, n
+                        offset += n
+                        length -= n
 
-            pending = jobs()
+        def run(rows: list) -> int:
+            pending = jobs(rows)
             dispatch = threading.Lock()
 
             def worker() -> int:
@@ -1152,7 +1327,7 @@ def boot_replay(state: Path, kit: Path | None = None) -> dict[str, object]:
                     try:
                         fd = _boot_file(anchor, path)
                         try:
-                            if identity(fd) != expected:
+                            if not _same_file(identity(fd), expected):
                                 continue
                             if time.monotonic() >= end or not idle():
                                 return read
@@ -1163,14 +1338,90 @@ def boot_replay(state: Path, kit: Path | None = None) -> dict[str, object]:
                         continue
 
             with ThreadPoolExecutor(max_workers=min(QD, 8)) as pool:
-                reads = list(pool.map(lambda _: worker(), range(min(QD, 8))))
-            return {'mode': 'boot', 'read_bytes': sum(reads), 'charged_bytes': BUDGET - left}
+                return sum(pool.map(lambda _: worker(), range(min(QD, 8))))
+
+        try:
+            if not idle():
+                return {'skipped': 'foreground launch'}
+            roots = [cache] + [state / path for path in BOOT_CACHE_DIRS]
+            if kit is not None:
+                roots.append(kit)
+
+            # lab 6: the first keyboard's shared pages first. They are small and the first key needs them; the launch record
+            # below can be a gigabyte and finishes a minute after boot (MEASURED lab 6: 1.35-1.41 GB, 47-80 s).
+            keyboard: dict[str, object]
+            try:
+                name = kbd_name(runtime, generation)
+                kbd, why = kbd_rows(marshal.loads(metadata(directory / name, BOOT_PROFILE_LIMIT)), runtime, generation)
+            except FileNotFoundError:
+                kbd, why = [], 'missing'
+            except (OSError, ValueError, EOFError, TypeError, RecursionError):
+                kbd, why = [], 'unreadable'
+            if why:
+                keyboard = {'skipped': why}
+            else:
+                got = run(kbd)
+                keyboard = {'read_bytes': got, 'profile_bytes': sum(n for r in kbd for _, n in r[6]),
+                            'finished_s': round(time.monotonic() - started, 3), 'uptime_s': _uptime()}
+
+            for _, name in sorted(_order_candidates(anchor, directory, charge), reverse=True)[:4]:
+                try:
+                    record = marshal.loads(metadata(directory / name, BOOT_PROFILE_LIMIT))
+                    if type(record) is not dict or record.get('version') != 2 or record.get('provisional'):
+                        continue
+                    rows = record.get('order')
+                    if type(rows) not in (list, tuple):
+                        continue
+                    for row in rows:
+                        if not charge(BOOT_METADATA):
+                            return {'mode': 'boot', 'keyboard': keyboard, 'launch': {'skipped': 'budget exhausted'},
+                                    'read_bytes': keyboard.get('read_bytes', 0), 'charged_bytes': BUDGET - left}
+                        item = _boot_entry(row, roots)
+                        if item is not None and item[0] == main and _same_file(item[1], cache_ident):
+                            break
+                    else:
+                        continue
+                except (OSError, ValueError, EOFError, TypeError, RecursionError):
+                    continue
+                launch = {'read_bytes': run(rows), 'finished_s': round(time.monotonic() - started, 3)}
+                break
+            else:
+                launch = {'skipped': 'no current order record'}
+            return {'mode': 'boot', 'keyboard': keyboard, 'launch': launch,
+                    'read_bytes': sum(int(str(part.get('read_bytes', 0))) for part in (keyboard, launch)),
+                    'charged_bytes': BUDGET - left}
         finally:
             os.close(lock)
     except (OSError, ValueError):
         return {'skipped': 'unavailable boot replay inputs'}
     finally:
         os.close(anchor)
+
+
+def _order_candidates(anchor: int, directory: Path, charge: Callable[[int], bool]) -> list[tuple[int, str]]:
+    candidates = []
+    dfd = _beneath(anchor, str(directory).lstrip('/'), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with os.scandir(dfd) as entries:
+            for i, candidate in enumerate(entries):
+                if i >= BOOT_SCAN_LIMIT or not charge(BOOT_METADATA):
+                    break
+                if re.fullmatch(r'o[a-f0-9]{31}\.order\.marshal', candidate.name):
+                    try:
+                        candidates.append((candidate.stat(follow_symlinks=False).st_mtime_ns, candidate.name))
+                    except OSError:
+                        continue
+    finally:
+        os.close(dfd)
+    return candidates
+
+
+def _uptime() -> float | None:
+    try:
+        with open('/proc/uptime') as f:
+            return round(float(f.read().split()[0]), 2)
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def replay_order(directory, key, v1key, gen_dir=None):
@@ -1353,7 +1604,8 @@ def main():
         import signal
         signal.signal(signal.SIGALRM, signal.SIG_DFL)
         signal.setitimer(signal.ITIMER_REAL, DEADLINE + HARD_GRACE)
-        print(json.dumps(boot_replay(Path(sys.argv[2]), Path(sys.argv[3]))), flush=True)
+        # the active kit is a symlink to its versioned directory; the beneath-lookups refuse symlinks, so resolve it once here
+        print(json.dumps(boot_replay(Path(sys.argv[2]), Path(os.path.realpath(sys.argv[3])))), flush=True)
     elif cmd == 'working-set':
         print(json.dumps(working_set(sys.argv[2])), flush=True)
     elif cmd == 'fresh':   # L4-0133
