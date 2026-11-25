@@ -20,7 +20,11 @@ class RelaunchTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             fr, out = Path(d) / 'frames', Path(d) / 'out'
             fr.mkdir()
-            first = FakeCompositor(fr, 40, 1 / 100.0)
+            # Each compositor presents its next frame once the recorder has taken the last one (taken=), so what is asserted is what
+            # the recorder does with each present and with the relaunch, not that its thread gets CPU within 10 ms: on a busy box it
+            # missed frames and "frames after the relaunch were lost" (35 of 45 runs at load 45). The second generation counts from 1
+            # again, so its pacing looks only at the rows made from its own presents on.
+            first = FakeCompositor(fr, 40, 1 / 100.0, taken=lambda: rec.rows[-1]['count'] if rec.rows else 0)
             rec = REC.Recorder(fr, out, 10.0, writers=2)
             t = threading.Thread(target=lambda: setattr(self, 'summ', rec.run()))
             t.start()
@@ -31,7 +35,8 @@ class RelaunchTest(unittest.TestCase):
             fr.rename(Path(d) / 'frames.g1')   # the runner keeps generation 1 ...
             time.sleep(0.3)                     # ... a moment with no frames/ at all ...
             fr.mkdir()                          # ... and DisplayHost 2 starts on a fresh one
-            second = FakeCompositor(fr, 40, 1 / 100.0)
+            second = FakeCompositor(fr, 40, 1 / 100.0, taken=lambda: max(
+                (r['count'] for r in list(rec.rows) if second.times and r['present_ns'] >= second.times[0]), default=0))
             second.start()
             second.join()
             time.sleep(0.3)
