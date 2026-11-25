@@ -1,0 +1,326 @@
+From 8d709d3c6d9f1c3b3e28d1caab7f349dbdd5b48b Mon Sep 17 00:00:00 2001
+From: Frostline webgl lane <noreply@frostline.invalid>
+Date: Tue, 24 Nov 2026 20:36:05 +0000
+Subject: [PATCH 68/69] fix(indium): getBytes and replaceRegion on a texture
+ view go to its parent (0068)
+
+A view of a texture with the same texel size shares its parent's bytes (a
+pixel-format view reinterprets the bits; the swizzle applies to sampling only),
+so the two calls go to the parent at the view's first level and slice. Before,
+both threw. ANGLE reads every WebGL drawing buffer back through a view, so
+readPixels returned zeros.
+---
+ private-include/indium/texture.private.hpp    |   3 +
+ src/indium/texture.cpp                        |  35 +++-
+ test/CMakeLists.txt                           |   1 +
+ test/texture-view-bytes/CMakeLists.txt        |  14 ++
+ .../texture-view-bytes/texture-view-bytes.cpp | 179 ++++++++++++++++++
+ 5 files changed, 226 insertions(+), 6 deletions(-)
+ create mode 100644 test/texture-view-bytes/CMakeLists.txt
+ create mode 100644 test/texture-view-bytes/texture-view-bytes.cpp
+
+diff --git a/private-include/indium/texture.private.hpp b/private-include/indium/texture.private.hpp
+index 9c8e1c2..494d537 100644
+--- a/private-include/indium/texture.private.hpp
++++ b/private-include/indium/texture.private.hpp
+@@ -115,6 +115,9 @@ namespace Indium {
+ 		VkImageAspectFlags _imageAspect;
+ 		Range<size_t> _levels;
+ 		Range<size_t> _layers;
++		// the levels and slices this view covers, clamped to its parent as in its VkImageView, relative to _original
++		// (slices in _original's units: faces for a cube); getBytes/replaceRegion check and offset by these
++		size_t _baseLevel = 0, _levelCount = 0, _baseSlice = 0, _sliceCount = 0;
+ 		TextureSwizzleChannels _swizzle;
+ 
+ 	public:
+diff --git a/src/indium/texture.cpp b/src/indium/texture.cpp
+index 7c9e4d4..1d957ab 100644
+--- a/src/indium/texture.cpp
++++ b/src/indium/texture.cpp
+@@ -123,6 +123,11 @@ Indium::TextureView::TextureView(std::shared_ptr<PrivateTexture> original, Pixel
+ 
+ 	bool isCube = _textureType == TextureType::eCube || _textureType == TextureType::eCubeArray;
+ 
++	_baseLevel = levelStart - parentLevelStart;
++	_levelCount = levelEnd - levelStart + 1;
++	_baseSlice = (layerStart - parentLayerStart) * (isCube ? 6 : 1);
++	_sliceCount = (layerEnd - layerStart + 1) * (isCube ? 6 : 1);
++
+ 	VkImageViewCreateInfo info {};
+ 	info.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+ 	info.image = _original->image();
+@@ -134,9 +139,9 @@ Indium::TextureView::TextureView(std::shared_ptr<PrivateTexture> original, Pixel
+ 	info.components.a = textureSwizzleToVkComponentSwizzle(_swizzle.alpha);
+ 	info.subresourceRange.aspectMask = _imageAspect;
+ 	info.subresourceRange.baseMipLevel = levelStart;
+-	info.subresourceRange.levelCount = levelEnd - levelStart + 1;
++	info.subresourceRange.levelCount = _levelCount;
+ 	info.subresourceRange.baseArrayLayer = layerStart;
+-	info.subresourceRange.layerCount = (layerEnd - layerStart + 1) * (isCube ? 6 : 1);
++	info.subresourceRange.layerCount = _sliceCount;
+ 
+ 	if (DynamicVK::vkCreateImageView(std::dynamic_pointer_cast<PrivateDevice>(_original->device())->device(), &info, nullptr, &_imageView) != VK_SUCCESS) {
+ 		// TODO
+@@ -250,20 +255,38 @@ std::shared_ptr<Indium::BinarySemaphore> Indium::TextureView::synchronizePresent
+ 	return _original->synchronizePresentation();
+ };
+ 
++// A view moves its parent's texels. Metal's replaceRegion/getBytes copy raw bytes, which a view shares with its parent when
++// their texel sizes match (a pixel-format view reinterprets the same bits; the swizzle applies to sampling only), so they go
++// to the parent at the view's first level and slice. ANGLE reads every WebGL drawing buffer back through a view (readPixels).
++static void checkViewBytes(const char* what, Indium::PixelFormat view, Indium::PixelFormat parent) {
++	size_t viewBytes = Indium::pixelFormatToByteCount(view);
++	if (viewBytes == 0 || viewBytes != Indium::pixelFormatToByteCount(parent)) {
++		throw std::runtime_error(std::string(what) + " on a texture view needs a format with its parent's texel size");
++	}
++};
++
+ void Indium::TextureView::replaceRegion(Indium::Region region, size_t mipmapLevel, const void* bytes, size_t bytesPerRow) {
+-	throw std::runtime_error("TODO: support replaceRegion on texture views");
++	return replaceRegion(region, mipmapLevel, 0, bytes, bytesPerRow, 0);
+ };
+ 
+ void Indium::TextureView::replaceRegion(Indium::Region region, size_t mipmapLevel, size_t slice, const void* bytes, size_t bytesPerRow, size_t bytesPerImage) {
+-	throw std::runtime_error("TODO: support replaceRegion on texture views");
++	checkViewBytes("replaceRegion", _pixelFormat, _original->pixelFormat());
++	if (mipmapLevel >= _levelCount || slice >= _sliceCount) {
++		throw std::runtime_error("replaceRegion on a texture view: level or slice outside the view");
++	}
++	return _original->replaceRegion(region, _baseLevel + mipmapLevel, _baseSlice + slice, bytes, bytesPerRow, bytesPerImage);
+ };
+ 
+ void Indium::TextureView::getBytes(Indium::Region region, size_t mipmapLevel, void* bytes, size_t bytesPerRow) {
+-	throw std::runtime_error("TODO: support getBytes on texture views");
++	return getBytes(region, mipmapLevel, 0, bytes, bytesPerRow, 0);
+ };
+ 
+ void Indium::TextureView::getBytes(Indium::Region region, size_t mipmapLevel, size_t slice, void* bytes, size_t bytesPerRow, size_t bytesPerImage) {
+-	throw std::runtime_error("TODO: support getBytes on texture views");
++	checkViewBytes("getBytes", _pixelFormat, _original->pixelFormat());
++	if (mipmapLevel >= _levelCount || slice >= _sliceCount) {
++		throw std::runtime_error("getBytes on a texture view: level or slice outside the view");
++	}
++	return _original->getBytes(region, _baseLevel + mipmapLevel, _baseSlice + slice, bytes, bytesPerRow, bytesPerImage);
+ };
+ 
+ // PrivateTexture declares these to complete its vtable; the readback that has an
+diff --git a/test/CMakeLists.txt b/test/CMakeLists.txt
+index 2e8496e..11205aa 100644
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -19,6 +19,7 @@ add_subdirectory(encoder-interface)
+ add_subdirectory(device-info)
+ add_subdirectory(lazy-device)
+ add_subdirectory(texture-readback)
++add_subdirectory(texture-view-bytes)
+ add_subdirectory(multisample-resolve)
+ add_subdirectory(render-pass-key)
+ add_subdirectory(encoder-scratch)
+diff --git a/test/texture-view-bytes/CMakeLists.txt b/test/texture-view-bytes/CMakeLists.txt
+new file mode 100644
+index 0000000..99dd1a6
+--- /dev/null
++++ b/test/texture-view-bytes/CMakeLists.txt
+@@ -0,0 +1,14 @@
++project(indium-test-texture-view-bytes)
++
++add_executable(indium-test-texture-view-bytes texture-view-bytes.cpp)
++
++target_link_libraries(indium-test-texture-view-bytes PRIVATE
++	indium
++)
++
++set_target_properties(indium-test-texture-view-bytes
++	PROPERTIES
++		CXX_STANDARD 17
++		CXX_STANDARD_REQUIRED ON
++		CXX_EXTENSIONS OFF
++)
+diff --git a/test/texture-view-bytes/texture-view-bytes.cpp b/test/texture-view-bytes/texture-view-bytes.cpp
+new file mode 100644
+index 0000000..e4c4275
+--- /dev/null
++++ b/test/texture-view-bytes/texture-view-bytes.cpp
+@@ -0,0 +1,179 @@
++// Copyright (C) 2026 Darling Developers
++//
++// getBytes and replaceRegion on a texture view move its parent's texels (0068):
++//  - a view of a whole texture reads what a render pass cleared through the view (WebGL readPixels through ANGLE);
++//  - a view of one level and slice of an array texture reads and writes exactly that level and slice of the parent;
++//  - a pixel-format view of the same texel size (BGRA8 of RGBA8) moves the same bytes (no channel reordering);
++//  - a cube view reads and writes every face (slice = face); a cube-array view of one cube maps its faces to that cube's;
++//  - a level or slice outside the view is refused, including past a range that was clamped to the parent.
++
++#include <indium/indium.hpp>
++
++#include <atomic>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <exception>
++#include <stdexcept>
++#include <thread>
++#include <unistd.h>
++#include <vector>
++
++namespace {
++
++unsigned failures = 0;
++
++void report(bool ok, const char* what) {
++	std::printf("%s %s\n", ok ? "PASS" : "FAIL", what);
++	std::fflush(stdout);
++	failures += !ok;
++}
++
++// whether FN throws a runtime_error whose message contains WANT
++template <typename F> bool refusedWith(F fn, const char* want) {
++	try { fn(); } catch (const std::runtime_error& e) { return std::strstr(e.what(), want) != nullptr; }
++	return false;
++}
++
++std::vector<uint8_t> pattern(size_t n, uint8_t seed) {
++	std::vector<uint8_t> p(n);
++	for (size_t i = 0; i < n; i++) p[i] = (uint8_t)(i * 13 + seed);
++	return p;
++}
++
++}
++
++int main() {
++	std::thread([]() { std::this_thread::sleep_for(std::chrono::seconds(30)); std::printf("FAIL timed out\n"); std::fflush(stdout); _exit(1); }).detach();
++	Indium::init(nullptr, 0, false);
++	{
++		auto device = Indium::createSystemDefaultDevice();
++		if (!device) { std::printf("SKIP no device\n"); return 0; }
++		std::atomic<bool> polling { true };
++		std::thread poller([device, &polling]() { while (polling.load()) device->pollEvents(10000000); });
++		auto queue = device->newCommandQueue();
++
++		{   // a render pass clears through a view; the view reads it back
++			auto d = Indium::TextureDescriptor::texture2DDescriptor(Indium::PixelFormat::RGBA8Unorm, 5, 3, false);
++			d.usage = Indium::TextureUsage::RenderTarget | Indium::TextureUsage::ShaderRead;
++			d.resourceOptions = Indium::ResourceOptions::StorageModeShared;
++			auto texture = device->newTexture(d);
++			auto view = texture->newTextureView(Indium::PixelFormat::RGBA8Unorm);
++			Indium::RenderPassDescriptor pass {};
++			pass.colorAttachments.emplace_back();
++			pass.colorAttachments.back().texture = view;
++			pass.colorAttachments.back().loadAction = Indium::LoadAction::Clear;
++			pass.colorAttachments.back().storeAction = Indium::StoreAction::Store;
++			pass.colorAttachments.back().clearColor = Indium::ClearColor(1, 0, 0, 1);
++			auto cb = queue->commandBuffer();
++			cb->renderCommandEncoder(pass)->endEncoding();
++			cb->commit();
++			cb->waitUntilCompleted();
++			std::vector<uint32_t> px(5 * 3, 0);
++			bool ok = true;
++			try { view->getBytes(Indium::Region::make2D(0, 0, 5, 3), 0, px.data(), 5 * 4); } catch (const std::exception& e) { std::printf("  %s\n", e.what()); ok = false; }
++			for (auto p: px) ok = ok && p == 0xff0000ffu;
++			report(ok, "getBytes on a view reads a clear made through it");
++		}
++
++		{   // one level and slice of an array texture, through a BGRA8 view
++			auto d = Indium::TextureDescriptor::texture2DDescriptor(Indium::PixelFormat::RGBA8Unorm, 8, 4, true);
++			d.textureType = Indium::TextureType::e2DArray;
++			d.arrayLength = 3;
++			d.usage = Indium::TextureUsage::ShaderRead | Indium::TextureUsage::PixelFormatView;
++			d.resourceOptions = Indium::ResourceOptions::StorageModeShared;
++			auto texture = device->newTexture(d);
++			for (size_t slice = 0; slice < 3; slice++) for (size_t level = 0; level < 2; level++) {
++				size_t w = 8 >> level, h = 4 >> level;
++				auto p = pattern(w * h * 4, (uint8_t)(slice * 2 + level));
++				texture->replaceRegion(Indium::Region::make2D(0, 0, w, h), level, slice, p.data(), w * 4, 0);
++			}
++			auto view = texture->newTextureView(Indium::PixelFormat::BGRA8Unorm, Indium::TextureType::e2DArray, { 1, 1 }, { 2, 1 });
++			std::vector<uint8_t> got(4 * 2 * 4, 0), want = pattern(4 * 2 * 4, 2 * 2 + 1);
++			bool ok = true;
++			try { view->getBytes(Indium::Region::make2D(0, 0, 4, 2), 0, 0, got.data(), 4 * 4, 0); } catch (const std::exception& e) { std::printf("  %s\n", e.what()); ok = false; }
++			report(ok && got == want, "getBytes on a level/slice view reads that level and slice, bytes unchanged");
++
++			auto write = pattern(4 * 2 * 4, 99);
++			ok = true;
++			try { view->replaceRegion(Indium::Region::make2D(0, 0, 4, 2), 0, 0, write.data(), 4 * 4, 0); } catch (const std::exception& e) { std::printf("  %s\n", e.what()); ok = false; }
++			std::vector<uint8_t> parent(4 * 2 * 4, 0), other(4 * 2 * 4, 0);
++			texture->getBytes(Indium::Region::make2D(0, 0, 4, 2), 1, 2, parent.data(), 4 * 4, 0);
++			texture->getBytes(Indium::Region::make2D(0, 0, 4, 2), 1, 1, other.data(), 4 * 4, 0);
++			report(ok && parent == write && other == pattern(4 * 2 * 4, 1 * 2 + 1), "replaceRegion on a view writes only its level and slice");
++
++			auto outside = "level or slice outside the view";
++			report(refusedWith([&]() { view->getBytes(Indium::Region::make2D(0, 0, 2, 1), 1, 0, got.data(), 2 * 4, 0); }, outside)
++			       && refusedWith([&]() { view->getBytes(Indium::Region::make2D(0, 0, 2, 1), 0, 1, got.data(), 2 * 4, 0); }, outside)
++			       && refusedWith([&]() { view->replaceRegion(Indium::Region::make2D(0, 0, 2, 1), 0, 1, got.data(), 2 * 4, 0); }, outside),
++			       "a level or slice outside the view is refused");
++
++			// levels {1, 8} and slices {2, 5} reach past the parent (4 levels, 3 slices): the view is clamped to levels 1-3, slice 2
++			auto clamped = texture->newTextureView(Indium::PixelFormat::RGBA8Unorm, Indium::TextureType::e2DArray, { 1, 8 }, { 2, 5 });
++			ok = true;
++			try { clamped->getBytes(Indium::Region::make2D(0, 0, 4, 2), 0, 0, got.data(), 4 * 4, 0); } catch (const std::exception& e) { std::printf("  %s\n", e.what()); ok = false; }
++			report(ok && got == write, "an oversized range reads the clamped level and slice");
++			report(refusedWith([&]() { clamped->getBytes(Indium::Region::make2D(0, 0, 1, 1), 3, 0, got.data(), 1 * 4, 0); }, outside)
++			       && refusedWith([&]() { clamped->getBytes(Indium::Region::make2D(0, 0, 2, 1), 0, 1, got.data(), 2 * 4, 0); }, outside)
++			       && refusedWith([&]() { clamped->replaceRegion(Indium::Region::make2D(0, 0, 2, 1), 0, 2, got.data(), 2 * 4, 0); }, outside),
++			       "an oversized range refuses levels and slices past the parent");
++		}
++
++		{   // a cube view: slice = face, all six
++			auto d = Indium::TextureDescriptor::textureCubeDescriptor(Indium::PixelFormat::RGBA8Unorm, 4, false);
++			d.usage = Indium::TextureUsage::ShaderRead | Indium::TextureUsage::PixelFormatView;
++			d.resourceOptions = Indium::ResourceOptions::StorageModeShared;
++			auto cube = device->newTexture(d);
++			for (size_t face = 0; face < 6; face++) {
++				auto p = pattern(4 * 4 * 4, (uint8_t)(40 + face));
++				cube->replaceRegion(Indium::Region::make2D(0, 0, 4, 4), 0, face, p.data(), 4 * 4, 0);
++			}
++			auto view = cube->newTextureView(Indium::PixelFormat::BGRA8Unorm);
++			bool ok = true;
++			for (size_t face = 0; face < 6; face++) {
++				std::vector<uint8_t> got(4 * 4 * 4, 0);
++				try { view->getBytes(Indium::Region::make2D(0, 0, 4, 4), 0, face, got.data(), 4 * 4, 0); } catch (const std::exception& e) { std::printf("  face %zu: %s\n", face, e.what()); ok = false; }
++				ok = ok && got == pattern(4 * 4 * 4, (uint8_t)(40 + face));
++			}
++			report(ok, "getBytes on a cube view reads all six faces");
++			auto write = pattern(4 * 4 * 4, 77);
++			ok = true;
++			try { view->replaceRegion(Indium::Region::make2D(0, 0, 4, 4), 0, 3, write.data(), 4 * 4, 0); } catch (const std::exception& e) { std::printf("  %s\n", e.what()); ok = false; }
++			std::vector<uint8_t> face3(4 * 4 * 4, 0);
++			cube->getBytes(Indium::Region::make2D(0, 0, 4, 4), 0, 3, face3.data(), 4 * 4, 0);
++			report(ok && face3 == write, "replaceRegion on a cube view writes that face");
++			std::vector<uint8_t> got(4 * 4, 0);
++			report(refusedWith([&]() { view->getBytes(Indium::Region::make2D(0, 0, 1, 1), 0, 6, got.data(), 4, 0); }, "level or slice outside the view"),
++			       "a cube view refuses a seventh face");
++		}
++
++		{   // a cube-array view of the second cube: its faces are the parent's faces 6..11
++			auto d = Indium::TextureDescriptor::textureCubeDescriptor(Indium::PixelFormat::RGBA8Unorm, 4, false);
++			d.textureType = Indium::TextureType::eCubeArray;
++			d.arrayLength = 2;
++			d.usage = Indium::TextureUsage::ShaderRead | Indium::TextureUsage::PixelFormatView;
++			d.resourceOptions = Indium::ResourceOptions::StorageModeShared;
++			auto cubes = device->newTexture(d);
++			for (size_t face = 0; face < 12; face++) {
++				auto p = pattern(4 * 4 * 4, (uint8_t)(100 + face));
++				cubes->replaceRegion(Indium::Region::make2D(0, 0, 4, 4), 0, face, p.data(), 4 * 4, 0);
++			}
++			auto view = cubes->newTextureView(Indium::PixelFormat::BGRA8Unorm, Indium::TextureType::eCubeArray, { 0, 1 }, { 1, 1 });
++			bool ok = true;
++			for (size_t face = 0; face < 6; face++) {
++				std::vector<uint8_t> got(4 * 4 * 4, 0);
++				try { view->getBytes(Indium::Region::make2D(0, 0, 4, 4), 0, face, got.data(), 4 * 4, 0); } catch (const std::exception& e) { std::printf("  face %zu: %s\n", face, e.what()); ok = false; }
++				ok = ok && got == pattern(4 * 4 * 4, (uint8_t)(106 + face));
++			}
++			report(ok, "getBytes on a cube-array view reads its cube's faces");
++			std::vector<uint8_t> got(4 * 4, 0);
++			report(refusedWith([&]() { view->getBytes(Indium::Region::make2D(0, 0, 1, 1), 0, 6, got.data(), 4, 0); }, "level or slice outside the view"),
++			       "a cube-array view refuses a face past its cube");
++		}
++		polling = false;
++		poller.join();
++	}
++	Indium::finit();
++	return failures ? 1 : 0;
++}
+-- 
+2.43.0
+

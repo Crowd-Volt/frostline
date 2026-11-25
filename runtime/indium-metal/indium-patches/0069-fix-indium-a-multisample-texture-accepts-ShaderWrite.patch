@@ -1,0 +1,57 @@
+From e30e6c23e32550f6071567c262d9f219904426fb Mon Sep 17 00:00:00 2001
+From: Frostline webgl lane <noreply@frostline.invalid>
+Date: Tue, 24 Nov 2026 20:36:14 +0000
+Subject: [PATCH 69/69] fix(indium): a multisample texture accepts ShaderWrite
+ usage without storage (0069)
+
+MSL has no shader write to a multisample texture (texture2d_ms is read-only),
+so ShaderWrite on one asks for nothing a shader can use. It is accepted and
+gives the image no storage usage, instead of failing the texture. ANGLE asks
+for it on every antialiased WebGL drawing buffer, WebGL's default, and the
+context was lost.
+---
+ src/indium/texture.cpp               | 8 ++++----
+ test/texture-usage/texture-usage.cpp | 8 ++++++++
+ 2 files changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/src/indium/texture.cpp b/src/indium/texture.cpp
+index 1d957ab..fc48a78 100644
+--- a/src/indium/texture.cpp
++++ b/src/indium/texture.cpp
+@@ -469,10 +469,10 @@ Indium::ConcreteTexture::ConcreteTexture(std::shared_ptr<PrivateDevice> device,
+ 		(unknownUsage && (features & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT))) {
+ 		info.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
+ 	}
+-	if ((descriptor.usage & TextureUsage::ShaderWrite) != TextureUsage::Unknown) {
+-		if (_descriptor.sampleCount > 1) {
+-			throw std::runtime_error("Multisample shader-write textures are unsupported");
+-		}
++	// Metal has no shader write to a multisample texture (texture2d_ms is read-only in MSL), so ShaderWrite on one asks for
++	// nothing a shader can use: it is accepted and gives no storage usage. ANGLE asks for it on every WebGL antialiased
++	// drawing buffer (the default); refusing it lost the context.
++	if ((descriptor.usage & TextureUsage::ShaderWrite) != TextureUsage::Unknown && _descriptor.sampleCount == 1) {
+ 		info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+ 	} else if (unknownUsage && _descriptor.sampleCount == 1 && (features & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT)) {
+ 		info.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
+diff --git a/test/texture-usage/texture-usage.cpp b/test/texture-usage/texture-usage.cpp
+index 8cb1468..0ba70de 100644
+--- a/test/texture-usage/texture-usage.cpp
++++ b/test/texture-usage/texture-usage.cpp
+@@ -23,6 +23,14 @@ int main() {
+   auto texture=device->newTexture(descriptor);bool pass=texture && observed==test.expected;
+   std::printf("%s %s usage=%x expected=%x\n",pass?"PASS":"FAIL",test.name,observed,test.expected);failures+=!pass;
+  }
++ { // 0069: MSL cannot write a multisample texture, so ShaderWrite on one gives no storage usage (ANGLE asks for it on every antialiased WebGL drawing buffer)
++  auto ms=Indium::TextureDescriptor::texture2DDescriptor(Indium::PixelFormat::BGRA8Unorm,16,12,false);ms.textureType=Indium::TextureType::e2DMultisample;ms.sampleCount=4;
++  ms.usage=Indium::TextureUsage::ShaderRead|Indium::TextureUsage::ShaderWrite|Indium::TextureUsage::RenderTarget;ms.resourceOptions=Indium::ResourceOptions::StorageModePrivate;
++  std::shared_ptr<Indium::Texture> texture;try{texture=device->newTexture(ms);}catch(const std::exception& e){std::printf("  %s\n",e.what());}
++  const VkImageUsageFlags expected=transfer|VK_IMAGE_USAGE_SAMPLED_BIT|VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT|VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT;
++  bool pass=texture && texture->sampleCount()==4 && observed==expected;
++  std::printf("%s multisample shader write: no storage usage=%x expected=%x\n",pass?"PASS":"FAIL",observed,expected);failures+=!pass;
++ }
+  auto unknown=Indium::TextureDescriptor::texture2DDescriptor(Indium::PixelFormat::Depth32Float,16,12,false);unknown.resourceOptions=Indium::ResourceOptions::StorageModePrivate;unknown.usage=Indium::TextureUsage::Unknown;
+  auto texture=device->newTexture(unknown);VkImageFormatProperties properties{};
+  auto status=Indium::DynamicVK::vkGetPhysicalDeviceImageFormatProperties(std::static_pointer_cast<Indium::PrivateDevice>(device)->physicalDevice(),VK_FORMAT_D32_SFLOAT,VK_IMAGE_TYPE_2D,VK_IMAGE_TILING_OPTIMAL,observed,0,&properties);
+-- 
+2.43.0
+
