@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shlex
 import signal
 import subprocess
 import sys
@@ -131,6 +132,12 @@ class Matrix(unittest.TestCase):
         file.write_text(source)
         file.chmod(0o755)
         return file
+
+    def test_help_names_the_direct_kit_path_once(self) -> None:
+        result = subprocess.run([self.extension, '--help'], capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f'usage: {shlex.quote(str(self.extension))}', result.stdout)
+        self.assertEqual(result.stdout.count(str(self.extension)), 1)
 
     def command(self, flags, *, mode=''):
         self.run_number += 1

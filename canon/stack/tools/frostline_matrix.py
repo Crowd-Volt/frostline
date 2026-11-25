@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -412,7 +413,7 @@ def write_reports(out, receipt):
 
 
 def parser():
-    p = argparse.ArgumentParser(prog='frostline matrix', allow_abbrev=False,
+    p = argparse.ArgumentParser(prog=shlex.quote(str(Path(__file__).resolve())), allow_abbrev=False,
                                 description='Capture and compare visual checks across devices.')
     p.add_argument('--app', type=Path, required=True, metavar='PATH.app')
     p.add_argument('--base-app', type=Path, metavar='OLD.app')
@@ -505,7 +506,7 @@ def main():
         try:
             write_reports(out, receipt)
         except OSError as exc:
-            p.exit(1, f'frostline matrix: could not write reports ({exc})\n')
+            p.exit(1, f'{p.prog}: could not write reports ({exc})\n')
         if args.json or os.environ.get('FROSTLINE_JSON') == '1':
             print(json.dumps(dict(ok=receipt['ok'], passed=passed, total=len(cells), out=str(out),
                                   interrupted=receipt['interrupted'])))
