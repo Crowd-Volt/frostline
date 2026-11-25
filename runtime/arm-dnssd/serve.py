@@ -96,14 +96,14 @@ def dns_input():
             'bytes': len(data), 'edited': False}
 
 
-def multicast_listeners():
+def multicast_listeners(port=5353, proc=Path('/proc')):
     result = []
     for name in ('udp', 'udp6'):
-        path = Path('/proc/net') / name
+        path = proc / 'net' / name
         if path.exists():
             for line in path.read_text().splitlines()[1:]:
                 fields = line.split()
-                if len(fields) > 9 and int(fields[1].rsplit(':', 1)[1], 16) == 5353:
+                if len(fields) > 9 and int(fields[1].rsplit(':', 1)[1], 16) == port:
                     result.append({'table': name, 'local_address': fields[1], 'uid': fields[7], 'inode': fields[9]})
     return result
 
@@ -141,52 +141,66 @@ def describe_listener(x):
     return {'address': '%s:%d' % (addr, int(port, 16)), 'who': who}
 
 
-def frostline_mdnsd_sockets():
-    """lab 4 L4-0097: socket inodes held by other Frostline DNS-SD daemons (this uid's processes whose executable is a
-    per-launch build, ROOT/arm-dnssd/task7-dn-<8 hex>/product/bin/mdnsd). With concurrent devices each device's daemon holds
-    UDP/5353 (mDNSPosix binds it with SO_REUSEPORT); only a listener outside this set is a foreign responder."""
-    out = {}
-    for pid in os.listdir('/proc'):
-        if not pid.isdigit():
-            continue
-        try:
-            if os.stat('/proc/' + pid).st_uid != os.getuid():
-                continue
-            exe = os.readlink('/proc/%s/exe' % pid)
-            if not re.fullmatch(re.escape(str(ROOT)) + r'/arm-dnssd/task7-dn-[0-9a-f]{8}/product/bin/mdnsd', exe):
-                continue
-            for fd in os.listdir('/proc/%s/fd' % pid):
-                link = os.readlink('/proc/%s/fd/%s' % (pid, fd))
-                if link.startswith('socket:['):
-                    out[link[8:-1]] = int(pid)
-        except OSError:
-            continue
-    return out
-
-
 MDNSD_ARGV0 = re.compile(r'(?:/[^/\0]+)+/arm-dnssd/task7-dn-[0-9a-f]{8}/product/bin/mdnsd')
 
 
-def frostline_mdnsd_uids():
-    """canon4.23: other uids that run a Frostline DNS-SD daemon. The installed route (the frostline service user) and the
-    lab route (the lab user) both hold UDP/5353; mDNSPosix binds it with SO_REUSEADDR on Linux, which the kernel shares
-    across uids (MEASURED: a frostline-uid and a rowan-uid socket both bind 0.0.0.0:5353), so they coexist like
-    concurrent devices do. Another uid's /proc/PID/fd and exe are not readable: its daemon is recognised by its argv
-    (a per-launch build .../arm-dnssd/task7-dn-<8 hex>/product/bin/mdnsd -debug, exec'd by the source guard)."""
-    out = set()
-    for pid in os.listdir('/proc'):
+def frostline_mdnsd_daemons(proc=Path('/proc')):
+    """-> (sockets, uids): the other Frostline DNS-SD daemons on this host, which share UDP/5353 with this one.
+
+    sockets {inode: pid}: the sockets of each daemon whose /proc/PID/fd this process can read (lab 4 L4-0097: concurrent
+    devices of this uid; mDNSPosix binds UDP/5353 so that the kernel shares it).
+    uids {uid}: the uids running a daemon whose sockets cannot be named, so a UDP/5353 listener of that uid counts as theirs:
+      - another uid (canon4.23: the installed route's service user and the lab user coexist; MEASURED both bind 0.0.0.0:5353);
+      - this uid in a sibling device tree. Since #1467 every launch tree is its own Landlock domain, and Landlock's ptrace
+        rule refuses /proc/PID/fd and /proc/PID/exe of a process in another domain (EACCES, same uid). A background cache
+        device's daemon then looked foreign and the foreground launch refused to start (canary RED-20261125T021049Z).
+    A daemon is recognised by its argv, which stays readable across uids and domains: a per-launch build
+    .../arm-dnssd/task7-dn-<8 hex>/product/bin/mdnsd -debug, exec'd by the source guard; or, for this uid, by its executable
+    ROOT/arm-dnssd/task7-dn-<8 hex>/product/bin/mdnsd. Anything else holding UDP/5353 stays a foreign responder."""
+    own_exe = re.compile(re.escape(str(ROOT)) + r'/arm-dnssd/task7-dn-[0-9a-f]{8}/product/bin/mdnsd')
+    me = os.getuid()
+    sockets, uids = {}, set()
+    for pid in os.listdir(proc):
         if not pid.isdigit():
             continue
+        d = proc / pid
         try:
-            uid = os.stat('/proc/' + pid).st_uid
-            if uid == os.getuid():
-                continue
-            argv = Path('/proc/%s/cmdline' % pid).read_bytes().split(b'\0')
-            if len(argv) >= 2 and argv[1] == b'-debug' and MDNSD_ARGV0.fullmatch(os.fsdecode(argv[0])):
-                out.add(uid)
+            uid = d.stat().st_uid
+            argv = (d / 'cmdline').read_bytes().split(b'\0')
         except OSError:
             continue
-    return out
+        daemon = len(argv) >= 2 and argv[1] == b'-debug' and MDNSD_ARGV0.fullmatch(os.fsdecode(argv[0])) is not None
+        if uid == me and not daemon:
+            try:
+                daemon = own_exe.fullmatch(os.readlink(d / 'exe')) is not None
+            except OSError:
+                pass
+        if not daemon:
+            continue
+        if uid == me:
+            try:
+                for fd in os.listdir(d / 'fd'):
+                    link = os.readlink(d / 'fd' / fd)
+                    if link.startswith('socket:['):
+                        sockets[link[8:-1]] = int(pid)
+                continue
+            except PermissionError:
+                pass   # a sibling device's daemon (its own Landlock domain): its uid stands in for its sockets
+            except OSError:
+                continue   # exited
+        uids.add(uid)
+    return sockets, uids
+
+
+def shared_port_check(listeners, proc=Path('/proc')):
+    """-> (foreign listeners, record fields). lab 4 L4-0097: other devices' Frostline daemons share UDP/5353; canon4.23: the
+    installed and lab routes share it too; #1467: so do sibling device trees (frostline_mdnsd_daemons). Anything else is
+    refused as before."""
+    ours, others = frostline_mdnsd_daemons(proc) if listeners else ({}, set())
+    foreign = [x for x in listeners if x['inode'] not in ours and int(x['uid']) not in others]
+    return foreign, {'host_udp5353_frostline_daemons': sorted({ours[x['inode']] for x in listeners if x['inode'] in ours}),
+                     'host_udp5353_frostline_uids': sorted({int(x['uid']) for x in listeners
+                                                            if x['inode'] not in ours and int(x['uid']) in others})}
 
 
 def main():
@@ -244,11 +258,8 @@ def main():
         listeners = multicast_listeners()
         record['host_udp5353_before'] = listeners
         # lab 4 L4-0097: other devices' Frostline daemons share UDP/5353 (SO_REUSEPORT); anything else is refused as before
-        ours = frostline_mdnsd_sockets() if listeners else {}
-        others = frostline_mdnsd_uids() if listeners else set()   # canon4.23: the installed and lab routes share UDP/5353
-        foreign = [x for x in listeners if x['inode'] not in ours and int(x['uid']) not in others]
-        record['host_udp5353_frostline_daemons'] = sorted({ours[x['inode']] for x in listeners if x['inode'] in ours})
-        record['host_udp5353_frostline_uids'] = sorted({int(x['uid']) for x in listeners if int(x['uid']) in others})
+        foreign, shared = shared_port_check(listeners)
+        record.update(shared)
         if foreign:
             # canon4.24 (wave 4): name the listeners (address, uid/user, and the process when this uid can see it)
             record['host_udp5353_foreign'] = [dict(x, **describe_listener(x)) for x in foreign]
