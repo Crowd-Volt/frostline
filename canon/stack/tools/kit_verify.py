@@ -6,7 +6,7 @@ content digest); STATE/machine.json was derived for this kit; the runtime layer'
 inventory is the kit pin; every derived input's receipt is the kit pin (the composed runtime's is this machine's, recorded
 by derive). Nothing outside FROSTLINE_HOME, FROSTLINE_STATE and FROSTLINE_CACHE is read.
 """
-import hashlib, json, os, sys
+import hashlib, json, os, sys, time
 from pathlib import Path
 
 HOME = Path(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])
@@ -21,7 +21,7 @@ def sha(p):
     return h.hexdigest()
 
 
-# lab 3 0224: a kit file whose stat fingerprint (device, inode, size, mtime_ns, ctime_ns) equals the one recorded when its
+# lab 3 0224: a kit file whose stat fingerprint (device token, inode, size, mtime_ns, ctime_ns) equals the one recorded when its
 # content last matched the pin is not read again. Any write, rename-over, chmod or touch changes ctime (which only the
 # kernel sets), so a changed file is always re-hashed. The record lives in the protected state root (0700, this user's),
 # as canon's runtime-layer fast mode does for the runtime. MEASURED lab 3: every `up` hashed 1,308 files / 188 MB, 1.8 s
@@ -29,9 +29,57 @@ def sha(p):
 STAT_CACHE = STATE / 'protected' / 'kit-verify' / 'stat.json'
 
 
+# coldstart: the stat record names the file system, not the device number. A reboot that enumerates the disks in another order
+# renumbers st_dev (MEASURED lab-board1: 4 of 8 boots), which re-hashed all 1,308 kit files (188 MB) on the first start.
+# The naming is the statfs f_fsid of ext2/3/4, btrfs and f2fs (derived from the file system's UUID); any other file system keeps
+# the device number. This is a copy of ui-runtime-inputs/verdicts.py device_token on purpose: the verifier must not execute a kit
+# file before it has checked every kit file (verdicts.py included), so it stays stdlib-only and loads nothing from the kit.
+# test_kit_verify_device_token.py holds the two copies to the same answers.
+STABLE_FSID = frozenset({'ext2', 'ext3', 'ext4', 'btrfs', 'f2fs'})
+TOKEN_TTL_S = 30.0
+_TOKENS: dict = {}   # st_dev -> (token, monotonic time resolved)
+
+
+def _mount_points() -> dict:
+    """(major, minor) -> (mount point, file system type) from /proc/self/mountinfo (the first mount of each device)."""
+    import re
+    out = {}
+    try:
+        with open('/proc/self/mountinfo') as f:
+            for line in f:
+                left, _, right = line.partition(' - ')
+                fields = left.split()
+                major, minor = fields[2].split(':')
+                point = re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), fields[4])   # octal-escaped space, tab, newline, backslash
+                out.setdefault((int(major), int(minor)), (point, right.split()[0]))
+    except (OSError, IndexError, ValueError):
+        pass
+    return out
+
+
+def device_token(dev: int) -> int | str:
+    """A name for the file system holding st_dev that survives a reboot; the raw device number when none exists."""
+    hit = _TOKENS.get(dev)
+    now = time.monotonic()
+    if hit is not None and now - hit[1] < TOKEN_TTL_S:
+        return hit[0]
+    token: int | str = dev
+    where = _mount_points().get((os.major(dev), os.minor(dev)))
+    if where is not None and where[1] in STABLE_FSID:
+        try:
+            if os.stat(where[0]).st_dev == dev:   # the mount point still shows this device (not covered by another mount)
+                fsid = os.statvfs(where[0]).f_fsid
+                if fsid:
+                    token = f'{where[1]}:{fsid:x}'
+        except OSError:
+            pass
+    _TOKENS[dev] = (token, now)
+    return token
+
+
 def fingerprint(p):
     st = os.stat(p, follow_symlinks=False)
-    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode]
+    return [device_token(st.st_dev), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_mode]
 
 
 def load_stat_cache(content):

@@ -6,7 +6,7 @@ four pinned loader images and every compile-cache input. After a page-cache drop
 checked object cannot have changed.
 
 File verdict. A full sha256 of one regular file is recorded against its identity
-    (st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)
+    (device_token(st_dev), st_ino, st_size, st_mtime_ns, st_ctime_ns)
 and a later check of the same identity returns the recorded digest without reading the file. The kernel updates
 st_ctime on every data write (including writes through a shared mapping), truncate, chmod/chown, xattr change, link
 count change and rename of the inode; an unprivileged process cannot set it (utimensat sets atime/mtime only). A
@@ -35,7 +35,7 @@ from pathlib import Path
 import stat
 import time
 
-VERSION = 2   # v2: file verdicts keyed by (st_dev, st_ino)
+VERSION = 2   # v2: file verdicts keyed by (device, st_ino); coldstart: the device is device_token(st_dev), older entries just miss
 LOCAL_FS = frozenset({'ext4', 'ext3', 'ext2', 'xfs', 'btrfs', 'tmpfs', 'f2fs'})
 RACY_S = 2.0
 MAX_AGE_S = float(os.environ.get('FROSTLINE_VERDICT_MAX_AGE_S', 7 * 24 * 3600))
@@ -63,6 +63,57 @@ def _mount_types():
     except (OSError, IndexError, ValueError):
         pass
     return out
+
+
+# coldstart: the device number is not a persistent name. A VM with two or more disks enumerates them in a different order on
+# some boots (MEASURED lab-board1, 8 boots on 2026-11-25: the 256 GB OS disk was sda1 on 4 and sdb1 on 4, because a 512 GB
+# data disk attaches at the same time), and device-mapper, NVMe and USB minors move the same way. A verdict, a custody record
+# or a view generation that named st_dev then missed on every boot that renumbered the disk: the 135 s base-layer walk, the
+# runtime-before content check (+27 s) and a view-cache revoke, all paid again for an unchanged tree. device_token() names the
+# filesystem instead: the statfs f_fsid of ext2/3/4, btrfs and f2fs is derived from the filesystem UUID, so it is the same
+# after a reboot and different for another filesystem. Any other filesystem (xfs derives f_fsid from the device number, tmpfs
+# has none) keeps the raw device number, exactly as before.
+STABLE_FSID = frozenset({'ext2', 'ext3', 'ext4', 'btrfs', 'f2fs'})
+TOKEN_TTL_S = 30.0
+_TOKENS = {}   # st_dev -> (token, monotonic time resolved)
+
+
+def _mount_points():
+    """(major, minor) -> (mount point, file system type) from /proc/self/mountinfo (the first mount of each device)."""
+    import re
+    out = {}
+    try:
+        with open('/proc/self/mountinfo') as f:
+            for line in f:
+                left, _, right = line.partition(' - ')
+                fields = left.split()
+                major, minor = fields[2].split(':')
+                point = re.sub(r'\\([0-7]{3})', lambda m: chr(int(m.group(1), 8)), fields[4])   # mountinfo octal-escapes space, tab, newline, backslash
+                out.setdefault((int(major), int(minor)), (point, right.split()[0]))
+    except (OSError, IndexError, ValueError):
+        pass
+    return out
+
+
+def device_token(dev):
+    """A name for the file system holding st_dev that survives a reboot (see above); the raw device number when none exists.
+    Re-resolved every TOKEN_TTL_S, so a device number reused by another file system inside one long process is noticed."""
+    hit = _TOKENS.get(dev)
+    now = time.monotonic()
+    if hit is not None and now - hit[1] < TOKEN_TTL_S:
+        return hit[0]
+    token = dev
+    where = _mount_points().get((os.major(dev), os.minor(dev)))
+    if where is not None and where[1] in STABLE_FSID:
+        try:
+            if os.stat(where[0]).st_dev == dev:   # the mount point still shows this device (not covered by another mount)
+                fsid = os.statvfs(where[0]).f_fsid
+                if fsid:
+                    token = f'{where[1]}:{fsid:x}'
+        except OSError:
+            pass
+    _TOKENS[dev] = (token, now)
+    return token
 
 
 def _within(path, root):
@@ -148,7 +199,7 @@ def protected(directory, writable_roots):
 
 
 def _identity(s):
-    return (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+    return (device_token(s.st_dev), s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
 
 
 def _load(path):
@@ -203,16 +254,16 @@ class Store:
 
     def sha(self, path):
         """sha256 of the regular file path names (links followed), from a verdict when that file's identity is unchanged.
-        Verdicts are keyed by (st_dev, st_ino): the identity of the file actually read, whatever path reached it."""
+        Verdicts are keyed by (device_token(st_dev), st_ino): the identity of the file actually read, whatever path reached it."""
         now = time.time()
         if self.enabled and self.content:
             s = os.stat(path)
-            hit = self._files.get((s.st_dev, s.st_ino))
+            key = (device_token(s.st_dev), s.st_ino)
+            hit = self._files.get(key)
             if (hit is not None and stat.S_ISREG(s.st_mode) and hit[0] == _identity(s) and now - hit[2] < MAX_AGE_S
                     and self._local(s.st_dev)):
                 self.hits += 1
                 self.hit_bytes += s.st_size
-                key = (s.st_dev, s.st_ino)
                 if now - max(hit[2], self._used.get(key, 0.0)) > USE_LOG_S:
                     self._touched[key] = self._used[key] = now
                     self._dirty.add('content')
@@ -233,7 +284,8 @@ class Store:
         self.read_bytes += before.st_size
         if (self.enabled and self.content and _identity(before) == _identity(after) and self._local(before.st_dev)
                 and now - before.st_ctime > RACY_S):
-            self._files[(before.st_dev, before.st_ino)] = self._new[(before.st_dev, before.st_ino)] = (_identity(before), digest, now)
+            key = (device_token(before.st_dev), before.st_ino)
+            self._files[key] = self._new[key] = (_identity(before), digest, now)
             self._dirty.add('content')
             self.recorded += 1
         return digest

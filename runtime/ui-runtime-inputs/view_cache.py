@@ -61,12 +61,28 @@ def _sha(path):
 # the identity is (device, inode, size, mtime): a content write still changes it, another link does not. Everything else keeps
 # the full lstat identity (ctime included). The kind enters the key, so views recorded with the old identity are rebuilt, not
 # revoked.
-IDENTITY_KIND = 'lstat-shared-inode-tolerant/2'
+IDENTITY_KIND = 'lstat-shared-inode-tolerant/3'   # /3: the device is device_token(st_dev); /2 views are rebuilt once
 # lab 3 v73 (L3-0381): /2 = a symlink's identity is (device, inode, size, mtime) too, whatever its link count: its target text
 # is fixed for the life of the inode (no write reaches it; replacing it is a new inode), and view reuse (L3-0380) hard-links one
 # generation's symlink inodes into the next, which changes their ctime. Without this the donor view's own background check
 # would revoke it at its next launch (as C15 found for shared regular files). The kind is in the key: /1 views are not reused
 # as donors and are rebuilt once.
+
+
+_VERDICTS_MODULE = []
+
+
+def _device_token(dev):
+    """coldstart: the persisted view identity names the file system by verdicts.device_token (the UUID-derived statfs id on ext4),
+    not by st_dev, which a reboot that enumerates the disks in another order changes (MEASURED lab-board1: the stored view was
+    revoked by its own background check on every such boot, and the next launch rebuilt 81k entries)."""
+    if not _VERDICTS_MODULE:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('runtime_verdicts_view', Path(__file__).with_name('verdicts.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _VERDICTS_MODULE.append(module)
+    return _VERDICTS_MODULE[0].device_token(dev)
 
 
 def _link_tolerant(tree_identity):
@@ -77,7 +93,7 @@ def _link_tolerant(tree_identity):
         root = os.path.realpath(root)
         h = hashlib.sha256()
         s = os.lstat(root)
-        h.update(('.\0%o\0%r\n' % (s.st_mode, (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns))).encode())
+        h.update(('.\0%o\0%r\n' % (s.st_mode, (_device_token(s.st_dev), s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns))).encode())
         count = 0
         stack = ['']
         while stack:
@@ -90,7 +106,7 @@ def _link_tolerant(tree_identity):
                 if st.st_dev != s.st_dev:
                     return None, 0
                 shared = (stat.S_ISREG(st.st_mode) and st.st_nlink > 1) or stat.S_ISLNK(st.st_mode)   # lab 3 v73 (L3-0381)
-                ident = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) + (() if shared else (st.st_ctime_ns,))
+                ident = (_device_token(st.st_dev), st.st_ino, st.st_size, st.st_mtime_ns) + (() if shared else (st.st_ctime_ns,))
                 h.update(('%s\0%o\0%r\n' % (p, st.st_mode, ident)).encode('utf-8', 'surrogateescape'))
                 count += 1
                 if stat.S_ISDIR(st.st_mode):

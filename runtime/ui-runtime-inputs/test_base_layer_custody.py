@@ -5,6 +5,7 @@ A check that could not complete (here: the real fingerprint() whose walker proce
 is stopped) must leave custody in place and never revoke; only a completed scan with a different fingerprint revokes.
 """
 import importlib.util
+import json
 import os
 from pathlib import Path
 import signal
@@ -170,6 +171,47 @@ class CustodyCheckTests(unittest.TestCase):
         self.assertFalse(cpath.exists())
         self.assertTrue(cpath.with_suffix('.revoked').exists())
 
+    # ---- a walk's result is written only over the record it was about
+    def test_a_confirmed_walk_does_not_write_back_a_record_another_process_dropped_or_replaced(self):
+        for replacement in (None, dict(self.record, fingerprint='9' * 64, established=time.time())):
+            blc._store(self.path, self.record)
+            gate = threading.Event()
+
+            def walk():
+                assert gate.wait(30)
+                return self.record['fingerprint'], self.record['entries']
+            status = blc._background_check(self.layer, self.record, self.path, None, fingerprint_fn=walk, delay_override=0.0)
+            if replacement is None:
+                os.unlink(self.path)   # revoked or dropped by another process
+            else:
+                blc._store(self.path, replacement)   # renewed after a change, by another process
+            gate.set()
+            self.assertTrue(self.wait_for(lambda: status.get('done')))
+            self.assertEqual(status['state'], 'confirmed')
+            if replacement is None:
+                self.assertFalse(self.path.exists())
+            else:
+                self.assertEqual(blc._load(self.path), replacement)
+
+    def test_a_revoking_walk_unlinks_only_the_record_it_was_about(self):
+        newer = dict(self.record, fingerprint='9' * 64, established=time.time())
+        blc._store(self.path, newer)   # another process's newer record
+        status = blc._background_check(self.layer, self.record, self.path, self.revoked.append, fingerprint_fn=lambda: ('0' * 64, 3), delay_override=0.0)
+        self.assertTrue(self.wait_for(lambda: status.get('done')))
+        self.assertEqual(status['state'], 'revoked')
+        self.assertEqual(blc._load(self.path), newer)   # kept
+        gone = blc._load(self.path.with_suffix('.revoked'))
+        self.assertEqual((gone['expected'], gone['found']), (self.record['fingerprint'], '0' * 64))
+        self.assertEqual(self.revoked, ['base layer fingerprint differs from its custody record'])   # the launch is still stopped
+
+    def test_done_is_set_after_the_revoke_callbacks_have_run(self):
+        seen = []
+        status = blc._background_check(self.layer, self.record, self.path, lambda reason: seen.append(dict(status)),
+                                       fingerprint_fn=lambda: ('0' * 64, 3), delay_override=0.0)
+        self.assertTrue(self.wait_for(lambda: status.get('done')))
+        self.assertEqual([s.get('done') for s in seen], [None])   # while the callback ran, the walk was not yet `done`
+
+
     def test_force_full_after_mismatch_bypasses_fast_seal_and_propagates_verify_failure(self):
         root = Path(self.tmp.name)
         deep = self.layer / 'RuntimeRoot' / 'a' / 'b' / 'c' / 'd'
@@ -251,7 +293,8 @@ class CustodyCheckTests(unittest.TestCase):
             cpath = blc._custody_path(verdict_dir, digest)
             rec = blc._load(cpath)
             blc._store(cpath, dict(rec, established=time.time() - 60))
-            with mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_SYNC_MAX_AGE_S': '10'}):
+            # FROSTLINE_CUSTODY_STALE=sync: the synchronous walk for every stale record (coldstart made the seal-based renewal the default)
+            with mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_SYNC_MAX_AGE_S': '10', 'FROSTLINE_CUSTODY_STALE': 'sync'}):
                 with self.assertRaisesRegex(RuntimeError, 'deep tamper rejected synchronously'):
                     blc.custody_verify(FakeModule(True), mod_path, self.layer, digest, cache_dir, verdict_dir, [])
         self.assertEqual(calls, [False, True])
@@ -295,8 +338,7 @@ class CustodyCheckTests(unittest.TestCase):
 
     def test_rearmed_check_walks_with_the_same_status_and_revokes(self):
         import pickle
-        status = blc._background_check(self.layer, self.record, self.path, _Revokes(), fingerprint_fn=lambda: ('0' * 64, 3),
-                                       delay_override=30)
+        status = blc._background_check(self.layer, self.record, self.path, _Revokes(), delay_override=30)
         self.assertTrue(self.wait_for(lambda: blc.sleeping_idents()))
         entries = blc.park_sleepers({'base-layer-custody-check'})
         try:
@@ -345,6 +387,719 @@ class CustodyCheckTests(unittest.TestCase):
         self.assertIn('1', called['argv'])
         if os.access('/usr/bin/ionice', os.X_OK):
             self.assertEqual(called['argv'][:3], ['/usr/bin/ionice', '-c', '3'])
+
+
+class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
+    """coldstart: the first start after a boot paid a 135 s serial `find` (MEASURED lab-board1, 500 IOPS) because (1) the custody
+    record named st_dev, which a reboot renumbers on a VM whose disks enumerate in another order, (2) the full path's lines came
+    from a serial `find` although the same layer walks in 12.5 s with the fork pool, and (3) a custody miss forced base_layer.verify
+    again although the fresh full fingerprint already named a stored verify record."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.layer = root / 'layer'
+        self.deep = self.layer / 'RuntimeRoot' / 'a' / 'b' / 'c' / 'd'
+        self.deep.mkdir(parents=True)
+        for idx in range(40):
+            (self.deep / ('f%02d.bin' % idx)).write_bytes(b'ok')
+        (self.deep / 'link').symlink_to('f00.bin')
+        (self.layer / 'receipt.json').write_text('{"ok":true}\n')
+        (self.layer / 'inventory.jsonl.xz').write_bytes(b'inv')
+        self.cache_dir, self.verdict_dir = root / 'cache', root / 'verdicts'
+        self.cache_dir.mkdir(mode=0o700)
+        self.verdict_dir.mkdir(mode=0o700)
+        self.mod_path = root / 'base_layer.py'
+        self.mod_path.write_text('# synthetic\n')
+        self.digest = 'c' * 64
+        self.calls = []
+        verdicts = mock.MagicMock(MAX_AGE_S=7 * 86400, protected=lambda p, g: None)
+        patch = mock.patch.object(blc, '_verdicts_module', return_value=verdicts)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def module(self, fail=False):
+        calls = self.calls
+
+        class FakeModule:
+            def verify(self, d, r):
+                calls.append(fail)
+                if fail:
+                    raise RuntimeError('layer rejected')
+                (_, n), _ = blc.fingerprint_lines(d)
+                return {'receipt_sha256': r, 'stat_digest': 's', 'entries': ['e'] * (n - 1)}
+        return FakeModule()
+
+    def custody(self, **kwargs):
+        return blc.custody_verify(self.module(kwargs.pop('fail', False)), self.mod_path, self.layer, self.digest, self.cache_dir,
+                                  self.verdict_dir, [], **kwargs)
+
+
+    # ---- one parallel walk: the fingerprint and the seal's lines
+    def test_fingerprint_lines_is_the_walk_the_custody_and_background_checks_compute(self):
+        (fp, n), lines = blc.fingerprint_lines(self.layer)
+        self.assertEqual((fp, n), blc.fingerprint(self.layer))
+        self.assertEqual(len(lines), n)
+        self.assertEqual(len(set(lines)), n)
+        self.assertEqual(sorted(lines)[0].split('\0')[0], '')   # RuntimeRoot itself
+        self.assertTrue(all(isinstance(line, str) and not line.endswith('\n') for line in lines))
+
+    def test_every_sealed_line_is_what_the_slice_check_reads_now(self):
+        _, lines = blc.fingerprint_lines(self.layer)
+        root = str(self.layer / 'RuntimeRoot')
+        for line in lines:
+            self.assertEqual(blc._line_now(root, line.split('\0', 1)[0]), line)
+
+    def test_a_full_verify_seals_and_every_slice_then_passes(self):
+        _, info = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir)
+        self.assertEqual((info['mode'], info['sealed']), ('full', True))
+        for _ in range(blc.SLICES):
+            k, checked, diff = blc._check_slice(self.layer, self.cache_dir, info['fast_key'])
+            self.assertIsNone(diff)
+        # and a second launch takes the fast path on the same seal
+        _, again = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir)
+        self.assertEqual((again['mode'], again['cache']), ('fast', 'hit'))
+        self.assertEqual(again['fingerprint'], info['fingerprint'])
+
+    def test_the_background_walk_agrees_with_the_seal_and_catches_a_change(self):
+        _, info = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir)
+        fk = info['fast_key']
+        blc._bgcheck(self.layer, self.cache_dir, fk, 0)
+        import json
+        done = json.loads((self.cache_dir / (fk + '.bg.json')).read_text())
+        self.assertTrue(done['ok'], done)   # before: the seal held find's fingerprint and the walk another, so this never agreed
+        self.assertEqual(done['fingerprint'], info['fingerprint'])
+        self.assertTrue((self.cache_dir / (fk + '.seal')).is_file())
+        (self.deep / 'f17.bin').write_bytes(b'TAMPERED-CONTENT')
+        blc._bgcheck(self.layer, self.cache_dir, fk, 0)
+        self.assertFalse(json.loads((self.cache_dir / (fk + '.bg.json')).read_text())['ok'])
+        self.assertTrue((self.cache_dir / (fk + '.bad')).is_file())
+
+    def test_a_reseal_of_the_same_layer_leaves_the_slices_alone(self):
+        _, info = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir, skip_seal=True)
+        slice0 = self.cache_dir / ('%s.slice-00' % info['fast_key'])
+        before = slice0.stat()
+        _, info = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir, skip_seal=True)
+        self.assertTrue(info['sealed'])
+        self.assertEqual((slice0.stat().st_ino, slice0.stat().st_mtime_ns), (before.st_ino, before.st_mtime_ns))
+
+    # ---- custody across a reboot that renumbers the device
+    def renumber(self, offset):
+        real_lstat, layer = os.lstat, str(self.layer)
+
+        def lstat(p, *a, **k):
+            st = real_lstat(p, *a, **k)
+            if not str(p).startswith(layer):
+                return st
+            fields = list(st[:10])
+            fields[2] += offset
+            return os.stat_result(fields + [st.st_atime, st.st_mtime, st.st_ctime, st.st_atime_ns, st.st_mtime_ns, st.st_ctime_ns])
+        return mock.patch.object(blc.os, 'lstat', lstat)
+
+    def test_custody_survives_a_renumbered_device_when_the_file_system_is_the_same(self):
+        stable = mock.patch.object(blc, '_device_token', lambda dev: 'fs-uuid-1')
+        with stable:
+            _, first = self.custody()
+            self.assertEqual(first['custody'], 'recorded')
+            with self.renumber(16):
+                _, second = self.custody()
+        self.assertEqual(second['cache'], 'custody', second)
+        self.assertEqual(second['fingerprint'], first['fingerprint'])
+        self.assertEqual(self.calls, [False])   # base_layer.verify ran once, at the first start
+
+    def test_custody_is_refused_on_another_file_system_and_by_the_raw_device_number(self):
+        with mock.patch.object(blc, '_device_token', lambda dev: 'fs-uuid-1'):
+            self.custody()
+        with mock.patch.object(blc, '_device_token', lambda dev: 'fs-uuid-2'):
+            _, other = self.custody()
+        self.assertEqual((other.get('cache'), other['mode']), ('hit', 'full'))   # a full walk, not custody
+        # the behaviour before: the raw device number in the identity, and a renumbered device is a miss
+        self.tearDown_state()
+        raw = mock.patch.object(blc, '_device_token', lambda dev: dev)
+        with raw:
+            self.custody()
+            with self.renumber(16):
+                _, second = self.custody()
+        self.assertNotEqual(second.get('cache'), 'custody')
+
+    def tearDown_state(self):
+        for d in (self.cache_dir, self.verdict_dir):
+            for p in list(d.iterdir()):
+                p.unlink()
+        self.calls.clear()
+
+    def test_the_record_holds_no_device_number(self):
+        with mock.patch.object(blc, '_device_token', lambda dev: 'fs-uuid-1'):
+            self.custody()
+        record = blc._load(blc._custody_path(self.verdict_dir, self.digest))
+        self.assertEqual({identity[2] for identity in record['identities']}, {'fs-uuid-1'})
+
+    # ---- a miss does not run base_layer.verify again when the fresh fingerprint names a stored record
+    def test_a_custody_miss_on_an_unchanged_layer_walks_in_full_and_does_not_verify_again(self):
+        _, first = self.custody()
+        cpath = blc._custody_path(self.verdict_dir, self.digest)
+        cpath.unlink()   # e.g. the record aged past the sync bound, or the kit was reinstalled with the same modules
+        _, second = self.custody()
+        self.assertEqual((second['mode'], second['cache'], second['custody']), ('full', 'hit', 'recorded'))
+        self.assertEqual(second['fingerprint'], first['fingerprint'])
+        self.assertEqual(self.calls, [False])
+        self.assertEqual(blc._load(cpath)['fingerprint'], first['fingerprint'])
+        self.assertEqual(second['custody_fingerprint_s'], 0.0)   # one walk, not two
+
+    def test_a_forced_full_verify_runs_base_layer_verify_again(self):
+        self.custody()
+        blc._custody_path(self.verdict_dir, self.digest).unlink()
+        self.custody(force_full=True)
+        self.assertEqual(self.calls, [False, False])
+
+    def test_the_reverify_switch_restores_base_layer_verify_on_every_miss(self):
+        self.custody()
+        blc._custody_path(self.verdict_dir, self.digest).unlink()
+        with mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_REVERIFY': '1'}):
+            self.custody()
+        self.assertEqual(self.calls, [False, False])
+
+    def test_a_killed_runners_scratch_is_swept_and_a_fresh_one_is_not(self):
+        old, fresh = self.cache_dir / '.blc-lines-old', self.cache_dir / '.blc-lines-fresh'
+        for d in (old, fresh):
+            d.mkdir()
+            (d / 'lines').write_bytes(b'x')
+        os.utime(old, (time.time() - 7200, time.time() - 7200))
+        blc.fingerprint_lines(self.layer, scratch=self.cache_dir)
+        self.assertFalse(old.exists())
+        self.assertTrue(fresh.exists())
+        self.assertEqual([p.name for p in self.cache_dir.iterdir() if p.name.startswith('.blc-lines-') and p != fresh], [])
+
+    def test_a_changed_layer_is_a_miss_that_verifies_and_rejects(self):
+        self.custody()
+        blc._custody_path(self.verdict_dir, self.digest).unlink()
+        (self.deep / 'f17.bin').write_bytes(b'TAMPERED-CONTENT')   # nothing a directory or the fast key shows
+        with self.assertRaisesRegex(RuntimeError, 'layer rejected'):
+            self.custody(fail=True)
+        self.assertEqual(self.calls, [False, True])
+        self.assertFalse(blc._custody_path(self.verdict_dir, self.digest).exists())
+
+    def test_a_stale_custody_record_walks_the_layer_in_full_before_admitting_it(self):
+        self.custody()
+        cpath = blc._custody_path(self.verdict_dir, self.digest)
+        blc._store(cpath, dict(blc._load(cpath), established=time.time() - 7 * 3600))
+        (self.deep / 'f17.bin').write_bytes(b'TAMPERED-CONTENT')
+        with mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_STALE': 'sync'}):   # the default renews from the seal (tests below)
+            with self.assertRaisesRegex(RuntimeError, 'layer rejected'):
+                self.custody(fail=True)
+
+    # ---- a stale record (older than the 6 h synchronous bound) is renewed from the seal, with the walk after admission
+    def age(self, seconds=7 * 3600):
+        cpath = blc._custody_path(self.verdict_dir, self.digest)
+        blc._store(cpath, dict(blc._load(cpath), established=time.time() - seconds))
+        return cpath
+
+    def slice0(self):
+        fk = blc.fast_key(self.layer)[0]
+        return blc._load(self.cache_dir / ('%s.slice-00' % fk))
+
+    def stale_launch(self, revoked=None, fail=False, stride=1, delay=0.0):
+        env = {'FROSTLINE_CUSTODY_CHECK_DELAY_S': str(delay), 'FROSTLINE_CUSTODY_RETRY_S': '0'}
+        with mock.patch.dict(os.environ, env), mock.patch.object(blc, 'STALE_CHECK_DELAY_S', delay), \
+                mock.patch.object(blc, 'WALK_POLL_S', 0.05), \
+                mock.patch.object(blc, 'STALE_WALK_PROCESSES', 2), mock.patch.object(blc, 'STALE_SLICE_STRIDE', stride):
+            return self.custody(fail=fail, revoke=(revoked.append if hasattr(revoked, 'append') else revoked))
+
+    def wait_done(self, info, seconds=30):
+        deadline = time.monotonic() + seconds
+        while not info['background'].get('done') and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(info['background'].get('done'), info['background'])
+
+    def test_a_stale_record_is_renewed_from_the_seal_without_walking_before_the_launch(self):
+        self.custody()
+        cpath = self.age()
+        walks = []
+        real = blc.fingerprint
+        main = threading.current_thread()
+
+        def counting(*a, **k):
+            walks.append(threading.current_thread() is main)
+            return real(*a, **k)
+        with mock.patch.object(blc, 'fingerprint', counting):
+            rec, info = self.stale_launch()
+            self.assertNotIn(True, walks)   # nothing walked on the launch's own thread before it was admitted
+            self.assertEqual((info['cache'], info['custody_renewal'], info['mode']), ('custody', True, 'fast'))
+            self.assertEqual(self.calls, [False])   # base_layer.verify did not run again
+            self.assertGreater(info['custody_age_s'], 6 * 3600)
+            self.wait_done(info)
+        self.assertEqual(walks, [False])   # the one full walk ran in the background thread
+        self.assertEqual(info['background']['state'], 'confirmed')
+        record = blc._load(cpath)
+        self.assertLess(time.time() - record['established'], 60)   # renewed by the completed walk
+        self.assertNotIn('renewing', record)
+
+    def test_a_stale_record_over_a_changed_deep_entry_is_admitted_and_then_revoked_by_the_walk(self):
+        """what the renewal admits that the synchronous walk did not: a change the one slice does not see, caught by the walk"""
+        self.custody()
+        cpath = self.age()
+        in_slice = {line.split('\0', 1)[0] for line in self.slice0()}
+        victim = next(name for name in sorted(p.name for p in self.deep.iterdir() if p.name.startswith('f'))
+                      if 'a/b/c/d/' + name not in in_slice)
+        (self.deep / victim).write_bytes(b'TAMPERED-CONTENT')   # size and mtime change; no directory identity does
+        revoked = []
+        rec, info = self.stale_launch(revoked)
+        self.assertEqual((info['cache'], info['custody_renewal']), ('custody', True))   # admitted
+        self.wait_done(info)
+        self.assertEqual(info['background']['state'], 'revoked')
+        self.assertEqual(revoked, ['base layer fingerprint differs from its custody record'])
+        self.assertFalse(cpath.exists())
+        self.assertTrue(cpath.with_suffix('.revoked').exists())
+
+    def test_a_stale_record_over_a_change_in_the_checked_slice_walks_before_the_launch(self):
+        self.custody()
+        self.age()
+        files = [line.split('\0', 1)[0] for line in self.slice0() if line.split('\0')[1] == 'f']
+        self.assertTrue(files, 'the layer of this test must put a file in slice 0')
+        (self.layer / 'RuntimeRoot' / files[0]).write_bytes(b'TAMPERED-CONTENT')
+        with self.assertRaisesRegex(RuntimeError, 'layer rejected'):
+            self.stale_launch(fail=True)
+        self.assertEqual(self.calls, [False, True])
+
+    def test_the_renewal_checks_an_eighth_of_the_slice_and_rotates_through_all_of_it(self):
+        self.custody()
+        self.age()
+        fk = blc.fast_key(self.layer)[0]
+        whole = len(self.slice0())
+        _, info = self.stale_launch(stride=8)
+        self.assertEqual(info['slice_entries'], len(range(0, whole, 8)))
+        self.wait_done(info)
+        # the stride offset follows the slice index, so successive launches sample different lines of different slices
+        seen = set()
+        for k in range(blc.SLICES):
+            lines = blc._load(self.cache_dir / ('%s.slice-%02d' % (fk, k)))
+            seen.update(lines[k % 8::8])
+        self.assertGreater(len(seen), 0)
+        self.assertEqual(blc._check_slice(self.layer, self.cache_dir, fk, 8)[2], None)
+
+    def test_a_stale_record_over_a_new_directory_at_depth_three_walks_before_the_launch(self):
+        self.custody()
+        self.age()
+        (self.layer / 'RuntimeRoot' / 'a' / 'b' / 'c' / 'new').mkdir()   # the fast key sees it, the custody identities do not
+        with self.assertRaisesRegex(RuntimeError, 'layer rejected'):
+            self.stale_launch(fail=True)
+
+    def test_the_stale_switch_restores_the_synchronous_walk(self):
+        self.custody()
+        self.age()
+        in_slice = {line.split('\0', 1)[0] for line in self.slice0()}
+        victim = next(p.name for p in sorted(self.deep.iterdir()) if p.name.startswith('f') and 'a/b/c/d/' + p.name not in in_slice)
+        (self.deep / victim).write_bytes(b'TAMPERED-CONTENT')
+        with mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_STALE': 'sync'}):
+            with self.assertRaisesRegex(RuntimeError, 'layer rejected'):
+                self.custody(fail=True)
+
+    def test_a_stale_record_without_a_seal_or_past_seven_days_walks_before_the_launch(self):
+        self.custody()
+        self.age()
+        for seal in self.cache_dir.glob('*.seal'):
+            seal.unlink()
+        (self.deep / 'f17.bin').write_bytes(b'TAMPERED-CONTENT')
+        with self.assertRaisesRegex(RuntimeError, 'layer rejected'):
+            self.stale_launch(fail=True)
+        self.tearDown_state()
+        self.custody()
+        self.age(8 * 86400)
+        (self.deep / 'f18.bin').write_bytes(b'TAMPERED-CONTENT')
+        with self.assertRaisesRegex(RuntimeError, 'layer rejected'):
+            self.stale_launch(fail=True)
+
+    def gated_walk(self):
+        """patches blc.fingerprint so every walk waits on the returned event, and counts the walks that were started"""
+        gate, started, real = threading.Event(), [], blc.fingerprint
+        self.real_fingerprint = real
+
+        def walk(*a, **k):
+            started.append(1)
+            assert gate.wait(30)
+            return real(*a, **k)
+        patch = mock.patch.object(blc, 'fingerprint', walk)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return gate, started
+
+    def tamper_outside_the_sample(self):
+        in_slice = {line.split('\0', 1)[0] for line in self.slice0()}
+        victim = next(p.name for p in sorted(self.deep.iterdir()) if p.name.startswith('f') and 'a/b/c/d/' + p.name not in in_slice)
+        (self.deep / victim).write_bytes(b'TAMPERED-CONTENT')
+
+    def test_launches_of_one_process_that_arrive_in_the_delay_share_the_check_and_are_all_stopped(self):
+        self.custody()
+        self.age()
+        self.tamper_outside_the_sample()
+        gate, started = self.gated_walk()
+        first, second = [], []
+        _, a = self.stale_launch(first, delay=1.0)
+        _, b = self.stale_launch(second, delay=1.0)
+        self.assertIs(a['background'], b['background'])   # the second launch joined the first one's check while it waited out its delay
+        gate.set()
+        self.wait_done(a)
+        self.assertEqual(a['background']['state'], 'revoked')
+        self.assertEqual(started, [1])
+        self.assertEqual((first, second), (['base layer fingerprint differs from its custody record'],) * 2)   # each stopped, once
+
+    def test_a_launch_that_arrives_while_the_walk_runs_waits_for_it_and_is_stopped_by_its_outcome(self):
+        self.custody()
+        self.age()
+        self.tamper_outside_the_sample()
+        gate, started = self.gated_walk()
+        first, second = [], []
+        _, a = self.stale_launch(first)
+        self.assertTrue(self.until(lambda: started))   # the first walk is running (holding the lock)
+        _, b = self.stale_launch(second)
+        self.assertIsNot(a['background'], b['background'])   # not joined: a running walk may have a result in hand
+        time.sleep(0.3)
+        self.assertEqual(second, [])   # waiting, not walking
+        gate.set()
+        self.wait_done(a)
+        self.wait_done(b)
+        self.assertEqual(started, [1])   # one walk on the box
+        self.assertEqual((first, second), (['base layer fingerprint differs from its custody record'],) * 2)
+
+    def test_the_other_launch_confirms_when_the_walk_confirms_and_does_not_walk(self):
+        self.custody()
+        self.age()
+        gate, started = self.gated_walk()
+        _, a = self.stale_launch()
+        self.assertTrue(self.until(lambda: started))
+        _, b = self.stale_launch()
+        gate.set()
+        self.wait_done(a)
+        self.wait_done(b)
+        self.assertEqual((a['background']['state'], b['background']['state']), ('confirmed', 'confirmed'))
+        self.assertEqual(started, [1])
+
+    def test_a_launch_admitted_in_the_gap_after_the_walk_revoked_is_stopped_without_its_own_walk(self):
+        """the walk has decided and unlinked the record, its callbacks are still running; a launch that read the record before that
+        is admitted now. It must not walk (about 2 minutes on a changed layer) but be stopped by what the walk settled."""
+        self.custody()
+        cpath = self.age()
+        self.tamper_outside_the_sample()
+        early = blc._load(cpath)   # what the late launch read before the revoke unlinked the record
+        gate, started = self.gated_walk()
+        inside, release, late = threading.Event(), threading.Event(), []
+
+        def slow_revoke(reason):
+            inside.set()
+            assert release.wait(30)
+        _, a = self.stale_launch(slow_revoke)
+        gate.set()
+        self.assertTrue(inside.wait(30))   # the walk revoked: record unlinked, callbacks running, `done` not yet set
+        self.assertFalse(cpath.exists())
+        self.assertFalse(a['background'].get('done'))
+        with mock.patch.object(blc, 'STALE_CHECK_DELAY_S', 0.0), mock.patch.object(blc, 'WALK_POLL_S', 0.05), \
+                mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_CHECK_DELAY_S': '0'}):
+            joined = blc._renew_stale(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir, early, cpath, late.append, 7 * 3600, time.monotonic())
+        self.assertIsNotNone(joined)
+        self.assertTrue(self.until(lambda: late))
+        self.assertEqual(late, ['base layer fingerprint differs from its custody record'])
+        self.assertEqual(started, [1])   # it did not start a walk of its own
+        release.set()
+        self.wait_done(a)
+
+    def test_a_launch_that_read_a_different_record_does_not_join_the_walk_of_another(self):
+        self.custody()
+        cpath = self.age()
+        gate, started = self.gated_walk()
+        first = []
+        _, a = self.stale_launch(first, delay=4.0)
+        # the layer changed in a way the fast key does not show and was verified again: a new fingerprint, its own seal and record
+        (self.deep / 'f17.bin').write_bytes(b'LEGITIMATELY-REPLACED')
+        with mock.patch.object(blc, 'fingerprint', self.real_fingerprint):
+            _, fresh = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir, skip_seal=True)
+        blc._store(cpath, dict(blc._load(cpath), fingerprint=fresh['fingerprint'], key=fresh['key'], established=time.time() - 7 * 3600))
+        second = []
+        _, b = self.stale_launch(second, delay=4.0)
+        self.assertEqual(a['background']['state'], 'scheduled')   # the first is still in its delay: joining was possible
+        self.assertIsNot(a['background'], b['background'])   # another record: its own check
+        gate.set()
+        self.wait_done(a)
+        self.wait_done(b)
+        # the first walk found the layer changed and revoked ITS record; the other process's newer record stayed and was confirmed
+        self.assertEqual((a['background']['state'], b['background']['state']), ('revoked', 'confirmed'))
+        self.assertEqual(blc._load(cpath)['fingerprint'], fresh['fingerprint'])
+
+    def test_the_walk_lock_is_close_on_exec(self):
+        self.custody()
+        self.age()
+        seen = []
+        real = blc.fingerprint
+
+        def look(*a, **k):
+            for fd in os.listdir('/proc/self/fd'):
+                try:
+                    target = os.readlink('/proc/self/fd/' + fd)
+                except OSError:
+                    continue
+                if target.endswith('.walk.lock'):
+                    with open('/proc/self/fdinfo/' + fd) as f:
+                        flags = int([line for line in f if line.startswith('flags:')][0].split()[1], 8)
+                    seen.append(flags & os.O_CLOEXEC)
+            return real(*a, **k)
+        with mock.patch.object(blc, 'fingerprint', look):
+            _, info = self.stale_launch()
+            self.wait_done(info)
+        self.assertEqual(seen, [os.O_CLOEXEC])
+
+    def test_the_renewal_walk_is_handed_over_with_a_parked_runner_and_still_walks_under_the_lock(self):
+        import pickle
+        self.custody()
+        cpath = self.age()
+        with mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_CHECK_DELAY_S': '30'}), mock.patch.object(blc, 'STALE_CHECK_DELAY_S', 30.0):
+            _, info = self.custody()
+        self.assertTrue(self.until(lambda: blc.sleeping_idents()))
+        entries = blc.park_sleepers({'base-layer-custody-check'})
+        try:
+            with mock.patch.dict(sys.modules, {blc.__name__: blc}):
+                handed = pickle.loads(pickle.dumps({'status': info['background'], 'entries': entries}))
+        finally:
+            blc.release_sleepers()
+        self.assertIsInstance(handed['entries'][0]['walk'], blc._RenewalWalk)
+        handed['entries'][0]['wake_monotonic'] = time.monotonic() - 1
+        with mock.patch.object(blc, 'WALK_POLL_S', 0.05):
+            blc.rearm(handed['entries'])
+            self.assertTrue(self.until(lambda: handed['status'].get('done')))
+        self.assertEqual(handed['status']['state'], 'confirmed')
+        self.assertLess(time.time() - blc._load(cpath)['established'], 60)
+        self.assertTrue(cpath.with_suffix('.walk.lock').exists())   # the resumed check walked under the lock, not as a plain walk
+
+    def test_a_launch_settles_on_nothing_but_this_records_confirmation_or_revocation(self):
+        self.custody()
+        cpath = self.age()
+        record = blc._load(cpath)
+        walk = blc._RenewalWalk(self.layer, cpath, record)
+        revoked = cpath.with_suffix('.revoked')
+        self.assertIsNone(walk.outcome())   # nothing settled
+        blc._store(cpath, dict(record, established=record['established']))
+        self.assertIsNone(walk.outcome())   # the same record, not renewed
+        blc._store(cpath, dict(record, established=time.time(), fingerprint='9' * 64))
+        self.assertIsNone(walk.outcome())   # another record is not this one's confirmation
+        blc._store(cpath, dict(record, established=time.time()))
+        self.assertEqual(walk.outcome(), (record['fingerprint'], record['entries']))   # renewed: confirmed
+        cpath.unlink()
+        blc._store(revoked, {'at': time.time(), 'expected': '9' * 64, 'found': '1' * 64})
+        self.assertIsNone(walk.outcome())   # another fingerprint's revocation
+        blc._store(revoked, {'at': record['established'] - 60, 'expected': record['fingerprint'], 'found': '1' * 64})
+        self.assertIsNone(walk.outcome())   # a revocation from before this record was established
+        blc._store(revoked, {'at': time.time(), 'expected': record['fingerprint'], 'found': '1' * 64})
+        self.assertEqual(walk.outcome(), ('1' * 64, record['entries']))   # revoked since: it returns what was found
+
+    def test_a_launch_that_joins_after_the_walk_revoked_is_stopped_at_once(self):
+        fanout, first, late = blc._RevokeFanout(first=None), [], []
+        fanout.add(first.append)
+        fanout('differs')
+        fanout.add(late.append)
+        self.assertEqual((first, late), (['differs'], ['differs']))
+        self.assertEqual(fanout.fired, 'differs')
+
+    def test_a_failing_revoke_callback_does_not_keep_the_others_from_stopping(self):
+        calls = []
+
+        def boom(reason):
+            raise RuntimeError('app already gone')
+        fanout = blc._RevokeFanout(boom)
+        fanout.add(calls.append)
+        with self.assertRaisesRegex(RuntimeError, 'app already gone'):
+            fanout('differs')
+        self.assertEqual(calls, ['differs'])
+
+    def test_the_fanout_survives_a_park(self):
+        import pickle
+        got = []
+        fanout = blc._RevokeFanout(_Revokes())
+        with mock.patch.dict(sys.modules, {blc.__name__: blc}):   # how the runner's loader names the module its objects are pickled by
+            again = pickle.loads(pickle.dumps(fanout))
+        _Revokes.calls.clear()
+        again('differs')
+        self.assertEqual(_Revokes.calls, ['differs'])
+        again.add(got.append)
+        self.assertEqual(got, ['differs'])
+
+    def test_no_renewal_marker_is_written_and_a_legacy_one_is_dropped(self):
+        self.custody()
+        cpath = self.age()
+        _, info = self.stale_launch()
+        self.assertNotIn('renewing', blc._load(cpath))   # nothing for another process to trust
+        self.wait_done(info)
+        self.assertNotIn('renewing', blc._load(cpath))
+        # a record written with the marker of an earlier build: dropped by a confirmed walk and by an inconclusive one
+        legacy = dict(blc._load(cpath), renewing={'pid': 1, 'at': time.time()})
+        blc._store(cpath, legacy)
+        blc._note_inconclusive(cpath, legacy, {})
+        self.assertNotIn('renewing', blc._load(cpath))
+        blc._store(cpath, legacy)
+        status = blc._background_check(self.layer, legacy, cpath, None, fingerprint_fn=lambda: (legacy['fingerprint'], legacy['entries']),
+                                       delay_override=0.0)
+        deadline = time.monotonic() + 30
+        while not status.get('done') and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(status['state'], 'confirmed')
+        self.assertNotIn('renewing', blc._load(cpath))
+
+    # ---- the renewal's own guards: the seal must vouch for exactly this record
+    def test_a_seal_that_names_another_verify_key_does_not_renew_the_record(self):
+        self.custody()
+        cpath = self.age()
+        blc._store(cpath, dict(blc._load(cpath), key='0' * 64))
+        _, info = self.stale_launch()
+        self.assertNotIn('custody_renewal', info)
+        self.assertEqual(info['mode'], 'full')   # the synchronous walk, which writes the record again
+        self.assertEqual(blc._load(cpath)['key'], info['key'])
+
+    def test_a_seal_that_names_another_fingerprint_does_not_renew_the_record(self):
+        self.custody()
+        cpath = self.age()
+        blc._store(cpath, dict(blc._load(cpath), fingerprint='f' * 64))
+        _, info = self.stale_launch()
+        self.assertNotIn('custody_renewal', info)
+        self.assertEqual(info['mode'], 'full')
+        self.assertNotEqual(blc._load(cpath)['fingerprint'], 'f' * 64)
+
+    def test_a_seal_is_left_alone_only_when_every_field_still_names_this_layer(self):
+        _, info = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir)
+        fk, fp, key = info['fast_key'], info['fingerprint'], info['key']
+        seal_path = self.cache_dir / (fk + '.seal')
+        good = blc._load(seal_path)
+        self.assertTrue(blc._sealed_already(self.cache_dir, fk, fp, key))
+        self.assertFalse(blc._sealed_already(self.cache_dir, fk, 'e' * 64, key))   # another fingerprint, the same key
+        self.assertFalse(blc._sealed_already(self.cache_dir, fk, fp, 'e' * 64))
+        for field, value in (('fast_version', blc.FAST_VERSION - 1), ('slices', blc.SLICES // 2), ('fingerprint', 'e' * 64), ('verify_key', 'e' * 64)):
+            blc._store(seal_path, dict(good, **{field: value}))
+            self.assertFalse(blc._sealed_already(self.cache_dir, fk, fp, key), field)
+        blc._store(seal_path, good)
+        (self.cache_dir / ('%s.slice-07' % fk)).unlink()
+        self.assertFalse(blc._sealed_already(self.cache_dir, fk, fp, key))
+        seal_path.unlink()
+        self.assertFalse(blc._sealed_already(self.cache_dir, fk, fp, key))
+
+    def test_a_changed_layer_replaces_the_seal_and_its_slices(self):
+        _, info = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir, skip_seal=True)
+        fk = info['fast_key']
+        (self.deep / 'f17.bin').write_bytes(b'TAMPERED-CONTENT')   # the fast key does not see it
+        _, again = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir, skip_seal=True)
+        self.assertEqual(again['fast_key'], fk)
+        self.assertNotEqual(again['fingerprint'], info['fingerprint'])
+        self.assertEqual(blc._load(self.cache_dir / (fk + '.seal'))['fingerprint'], again['fingerprint'])
+        sealed = [line for k in range(blc.SLICES) for line in blc._load(self.cache_dir / ('%s.slice-%02d' % (fk, k)))]
+        self.assertIn(blc._line_now(str(self.layer / 'RuntimeRoot'), 'a/b/c/d/f17.bin'), sealed)
+
+    def test_custody_is_not_recorded_when_the_layer_directories_change_while_it_is_verified(self):
+        layer = self.layer
+
+        class Racing:
+            def verify(self, d, r):
+                (_, n), _ = blc.fingerprint_lines(d)
+                (layer / 'RuntimeRoot' / 'a').rename(layer / 'RuntimeRoot' / 'a2')   # a directory identity moves mid-verify
+                return {'receipt_sha256': r, 'stat_digest': 's', 'entries': ['e'] * (n - 1)}
+        _, info = blc.custody_verify(Racing(), self.mod_path, self.layer, self.digest, self.cache_dir, self.verdict_dir, [])
+        self.assertTrue(info['custody'].startswith('not recorded'), info['custody'])
+        self.assertFalse(blc._custody_path(self.verdict_dir, self.digest).exists())
+
+
+    # ---- one walker on the box: real processes
+    DRIVER = '''
+import sys, os, json, time, importlib.util
+from pathlib import Path
+from unittest import mock
+a = json.loads(sys.argv[1])
+spec = importlib.util.spec_from_file_location('blc_child', a['blc']); blc = importlib.util.module_from_spec(spec); spec.loader.exec_module(blc)
+blc.WALK_POLL_S, blc.STALE_CHECK_DELAY_S, blc.STALE_WALK_PROCESSES = 0.1, 0.0, 2
+os.environ['FROSTLINE_CUSTODY_CHECK_DELAY_S'] = '0'
+d, real = Path(a['dir']), blc.fingerprint
+def walk(*x, **k):
+    with open(d / 'walks.txt', 'a') as f:
+        f.write('%d\\n' % os.getpid())
+    if a['hold']:
+        time.sleep(600)
+    while not (d / 'go').exists():
+        time.sleep(0.05)
+    return real(*x, **k)
+blc.fingerprint = walk
+fake = mock.MagicMock(MAX_AGE_S=7 * 86400, protected=lambda p, g: None)
+blc._verdicts_module = lambda: fake
+class M:
+    def verify(self, directory, receipt):
+        raise RuntimeError('must not verify')
+reasons = []
+rec, info = blc.custody_verify(M(), Path(a['mod']), Path(a['layer']), a['digest'], Path(a['cache']), Path(a['verdicts']), [], revoke=reasons.append)
+(d / ('admitted-' + a['name'])).write_text(str(info.get('custody_renewal')))
+st = info['background']
+end = time.time() + 90
+while not st.get('done') and time.time() < end:
+    time.sleep(0.05)
+(d / ('result-' + a['name'] + '.json')).write_text(json.dumps({'state': st.get('state'), 'revoked': reasons}))
+'''
+
+    def child(self, name, hold=False):
+        args = {'blc': str(Path(blc.__file__)), 'dir': str(self.work), 'name': name, 'hold': hold, 'mod': str(self.mod_path),
+                'layer': str(self.layer), 'digest': self.digest, 'cache': str(self.cache_dir), 'verdicts': str(self.verdict_dir)}
+        proc = subprocess.Popen([sys.executable, '-B', '-c', self.DRIVER, json.dumps(args)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+        def reap():
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            if proc.stderr:
+                proc.stderr.close()
+        self.addCleanup(reap)
+        return proc
+
+    def until(self, cond, seconds=60):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def two_process_setup(self):
+        self.work = Path(self.tmp.name) / 'work'
+        self.work.mkdir()
+        self.custody()
+        self.age()
+        self.tamper_outside_the_sample()
+        self.reason = 'base layer fingerprint differs from its custody record'
+
+    def result(self, name):
+        return json.loads((self.work / ('result-%s.json' % name)).read_text())
+
+    def test_two_processes_one_walk_and_both_launches_are_stopped(self):
+        self.two_process_setup()
+        c1 = self.child('one')
+        self.assertTrue(self.until(lambda: (self.work / 'walks.txt').exists()), c1.poll())   # c1 holds the lock, walk gated
+        c2 = self.child('two')
+        self.assertTrue(self.until(lambda: (self.work / 'admitted-two').exists()), c2.poll())   # admitted, waiting
+        (self.work / 'go').write_text('')
+        self.assertTrue(self.until(lambda: (self.work / 'result-one.json').exists() and (self.work / 'result-two.json').exists()))
+        self.assertEqual(len((self.work / 'walks.txt').read_text().split()), 1)   # one walk on the box
+        for name in ('one', 'two'):
+            self.assertEqual(self.result(name), {'state': 'revoked', 'revoked': [self.reason]}, name)
+        c1.wait(30)
+        c2.wait(30)
+
+    def test_a_waiter_takes_over_when_the_walker_is_killed_mid_walk(self):
+        self.two_process_setup()
+        (self.work / 'go').write_text('')
+        c1 = self.child('one', hold=True)   # takes the lock and never finishes
+        self.assertTrue(self.until(lambda: (self.work / 'walks.txt').exists()), c1.poll())
+        c2 = self.child('two')
+        self.assertTrue(self.until(lambda: (self.work / 'admitted-two').exists()), c2.poll())
+        self.assertFalse((self.work / 'result-two.json').exists())   # waiting on the lock
+        os.kill(c1.pid, signal.SIGKILL)   # exactly this process
+        c1.wait(30)
+        self.assertTrue(self.until(lambda: (self.work / 'result-two.json').exists()))
+        self.assertEqual(self.result('two'), {'state': 'revoked', 'revoked': [self.reason]})
+        pids = (self.work / 'walks.txt').read_text().split()
+        self.assertEqual(len(pids), 2)   # the dead walker's and the waiter's own
+        self.assertEqual(pids[0], str(c1.pid))
+        self.assertEqual(pids[1], str(c2.pid))
+        c2.wait(30)
 
 
 if __name__ == '__main__':

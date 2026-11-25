@@ -30,6 +30,32 @@ What custody lets past until the background walk finishes (seconds warm, about a
 process of this user, or by root, to an entry below CUSTODY_DEPTH that leaves those directories' identities alone (an
 in-place chmod/utime or data write of an existing layer file). Guests cannot write the layer (Landlock) once it is
 outside their roots. Bit rot is outside every stat check here (base_layer verify --deep).
+
+coldstart (first start after a boot): what is verified, and when. Nothing below is weaker than before, except as stated.
+  custody hit (no walk)   the record is younger than min(MAX_AGE_S, CUSTODY_SYNC_MAX_AGE_S = 6 h), names this receipt and these two
+                          modules, and the kernel identity of the layer directory, receipt, inventory and every RuntimeRoot
+                          directory down to depth 2 equals the recorded one. The device in that identity is the file system's
+                          verdicts.device_token (the UUID-derived statfs id on ext4/btrfs/f2fs), not st_dev: a reboot that
+                          enumerates the disks in another order renumbers st_dev and used to refuse a valid record, so the first
+                          start after such a boot walked all 727,771 entries (135 s on a 500 IOPS disk). A full walk still
+                          runs in the background after CUSTODY_CHECK_DELAY_S, at most once per CUSTODY_RECHECK_S.
+  stale record (older than 6 h, otherwise valid: same receipt, modules, kernel identities and file system; younger than 7 days)
+                          renewed from the seal (see STALE_* below): the fast key and one rotating slice (1/32 of the entries,
+                          threaded, inode order; a 1/8 sample of it) must equal the seal's, then the launch is admitted and the full walk runs in the
+                          background after 20 s; a disagreement revokes the record and stops the app. This is the one place the
+                          change admits something the synchronous walk did not (a change of an entry outside the slice, until the
+                          walk completes, about 2 minutes cold). FROSTLINE_CUSTODY_STALE=sync restores the synchronous walk.
+  miss (no record, older than 7 days, another receipt/module/identity, another file system, no matching seal, a seal check that
+        disagrees, or force_full)
+                          the full walk runs BEFORE the launch is admitted, as before, now with the fork pool in 12-14 s warm
+                          (107 s on a 500 IOPS disk after a deallocate) instead of a serial find (127 s).
+                          Its fingerprint (one value: the seal's, custody's and the background check's)
+                          names the stored base_layer.verify result: unchanged entries = the result recorded for exactly these
+                          metadata, any changed entry = another key = base_layer.verify runs and may refuse.
+                          FROSTLINE_CUSTODY_REVERIFY=1 runs base_layer.verify on every miss, as before.
+  not recorded            the custody record is written only if the kernel identities read before the walk equal those read after it.
+  unchanged               the 6 h bound, the hourly background walk, revocation, the fast seal + 1/32 slice path (taken only when
+                          custody is refused, e.g. a guest-writable layer directory), no content hashing.
 """
 import hashlib
 import json
@@ -77,7 +103,7 @@ def _entry_line(rel, st, full):
 
 
 def _subtree(task):
-    root, rel = task
+    root, rel, collect = task
     lines, stack = [], [rel]
     while stack:
         d = stack.pop()
@@ -92,11 +118,13 @@ def _subtree(task):
     h = hashlib.sha256()
     for line in lines:
         h.update(line.encode('utf-8', 'surrogateescape'))
-    return rel, h.hexdigest(), len(lines)
+    return rel, h.hexdigest(), len(lines), (lines if collect else None)
 
 
-def walk_digest(root, processes=None, split_depth=3):
-    """(sha256, entries) over root ('') and every entry below it, in canonical order; fork pool of processes."""
+def walk_digest(root, processes=None, split_depth=3, collect=False):
+    """(sha256, entries) over root ('') and every entry below it, in canonical order; fork pool of processes.
+    collect=True returns (sha256, entries, lines): every entry's line, in no particular order, for sealing (coldstart: the
+    seal's lines used to come from a second, serial `find` that took 132 s of the first start after a boot)."""
     import multiprocessing
     root = str(root)
     # IO concurrency, not CPU: the walk is metadata-read bound when cold (MEASURED lab 4: 8 processes 39 s,
@@ -115,19 +143,24 @@ def walk_digest(root, processes=None, split_depth=3):
                         nxt.append(p)
         frontier = nxt
     with multiprocessing.get_context('fork').Pool(processes) as pool:
-        parts = sorted(pool.imap_unordered(_subtree, [(root, d) for d in frontier], chunksize=4))
+        parts = sorted(pool.imap_unordered(_subtree, [(root, d, collect) for d in frontier], chunksize=4), key=lambda part: part[0])
     h = hashlib.sha256()
     top.sort()
     for line in top:
         h.update(line.encode('utf-8', 'surrogateescape'))
     n = len(top)
-    for rel, digest, count in parts:
+    for rel, digest, count, _ in parts:
         h.update(('%s %s %d\n' % (rel, digest, count)).encode('utf-8', 'surrogateescape'))
         n += count
+    if collect:
+        lines = [line[:-1] for line in top]
+        for part in parts:
+            lines.extend(line[:-1] for line in part[3])
+        return h.hexdigest(), n, lines
     return h.hexdigest(), n
 
 
-def _fingerprint_local(directory, processes=None):
+def _fingerprint_local(directory, processes=None, lines_path=None):
     d = Path(directory)
     h = hashlib.sha256()
     h.update(('v%d.%d\n' % (VERSION, FINGERPRINT_VERSION)).encode())
@@ -135,16 +168,23 @@ def _fingerprint_local(directory, processes=None):
     h.update(('\n'.join(sorted(os.listdir(d))) + '\n').encode())
     for name in ('receipt.json', 'inventory.jsonl.xz'):
         h.update((name + ' ' + _sha(d / name) + '\n').encode())
-    digest, n = walk_digest(d / 'RuntimeRoot', processes)
+    if lines_path:
+        digest, n, lines = walk_digest(d / 'RuntimeRoot', processes, collect=True)
+        _store(Path(lines_path), lines)
+    else:
+        digest, n = walk_digest(d / 'RuntimeRoot', processes)
     h.update(('RuntimeRoot %s %d\n' % (digest, n)).encode())
     return h.hexdigest(), n
 
 
-def fingerprint(directory, processes=None, nice=0, ionice_idle=False):
-    """the v2 fingerprint from a fresh single-threaded interpreter (its fork pool never forks the caller's threads)."""
+def fingerprint(directory, processes=None, nice=0, ionice_idle=False, lines_path=None):
+    """the v2 fingerprint from a fresh single-threaded interpreter (its fork pool never forks the caller's threads);
+    lines_path: the walker also stores every entry's line there (marshal), for sealing."""
     argv = [os.sys.executable, '-B', '-I', str(Path(__file__).resolve()), 'fingerprint', str(Path(directory))]
     if processes:
         argv += ['--processes', str(processes)]
+    if lines_path:
+        argv += ['--lines', str(lines_path)]
     if nice:
         argv = ['nice', '-n', str(nice)] + argv
     if ionice_idle and os.access('/usr/bin/ionice', os.X_OK):
@@ -213,7 +253,7 @@ _PREFETCH = {}
 # directory alone (a file rewritten in place after a chmod) is caught by its slice within 32 launches or by the
 # background check of the same launch, and then by the next launch's full path. P80 never hashed contents either.
 SLICES = 32
-FAST_VERSION = 2
+FAST_VERSION = 3   # 3: the sealed lines are the walk's (mtime_ns), not find's, and the fingerprint is the walk's
 BG_DELAY_S = 90
 SLICE_THREADS = 32
 SLICE_PROBE = 512
@@ -236,37 +276,38 @@ def fast_key(directory):
     return h.hexdigest(), p.stdout.count(b'\n')
 
 
-def _find_time(ns):
-    return '%d.%09d0' % (ns // 1000000000, ns % 1000000000)   # GNU find %T@ (10 fractional digits)
-
-
-_TYPES = {0o040000: 'd', 0o100000: 'f', 0o120000: 'l', 0o010000: 'p', 0o140000: 's', 0o020000: 'c', 0o060000: 'b'}
-
-
 def _line_now(root, rel):
+    """one entry's line as the walk (walk_digest) writes it, without the newline; the sealed lines and this one must agree"""
     p = os.path.join(root, rel) if rel else root
-    s = os.lstat(p)
-    kind = _TYPES.get(s.st_mode & 0o170000, '?')
-    link = os.readlink(p) if kind == 'l' else ''
-    return '%s\0%s\0%o\0%d\0%s\0%d\0%s' % (rel, kind, s.st_mode & 0o7777, s.st_size, _find_time(s.st_mtime_ns), s.st_ino, link)
+    return _entry_line(rel, os.lstat(p), p)[1][:-1]
 
 
-def fingerprint_lines(directory):
-    """fingerprint() and the find output lines (bytes), for sealing."""
-    d = Path(directory)
-    h = hashlib.sha256()
-    h.update(('v%d\n' % VERSION).encode())
-    h.update(('\n'.join(sorted(os.listdir(d))) + '\n').encode())
-    for name in ('receipt.json', 'inventory.jsonl.xz'):
-        h.update((name + ' ' + _sha(d / name) + '\n').encode())
-    p = subprocess.run(['find', str(d / 'RuntimeRoot'), '-printf', '%P\\0%y\\0%m\\0%s\\0%T@\\0%i\\0%l\\n'],
-                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, cwd='/')
-    assert p.returncode == 0, 'find over the base layer failed'
-    h.update(p.stdout)
-    lines = p.stdout.split(b'\n')
-    if lines and lines[-1] == b'':
-        lines.pop()
-    return (h.hexdigest(), len(lines)), lines
+def _sweep_scratch(scratch, older_than_s=3600.0):
+    """remove .blc-lines-* directories a killed runner left behind (each holds up to 80 MB of a walker's lines)"""
+    import shutil
+    try:
+        for entry in os.scandir(scratch):
+            if entry.name.startswith('.blc-lines-') and entry.is_dir(follow_symlinks=False) and time.time() - entry.stat(follow_symlinks=False).st_mtime > older_than_s:
+                shutil.rmtree(entry.path, ignore_errors=True)
+    except OSError:
+        pass
+
+
+def fingerprint_lines(directory, processes=None, scratch=None):
+    """fingerprint() and every entry's line (str), for sealing: one parallel walk (it was a serial `find` after the fast key,
+    132 s of the 150 s the first start after a boot spent authenticating the base layer on a 500 IOPS disk, MEASURED
+    lab-board1; the same layer walks in 12.5 s with the fork pool). The fingerprint is the one custody and the background
+    check compute (it used to be a second one, so the background check could never agree with the seal).
+    scratch: a directory only this user writes (the cache directory), where the walker hands the lines back."""
+    import tempfile
+    if scratch is not None:
+        _sweep_scratch(scratch)
+    with tempfile.TemporaryDirectory(prefix='.blc-lines-', dir=scratch) as tmp:
+        path = Path(tmp) / 'lines'
+        fp, n = fingerprint(directory, processes=processes, lines_path=path)
+        lines = _load(path)
+    assert len(lines) == n, 'the walk returned %d lines for %d entries' % (len(lines), n)
+    return (fp, n), lines
 
 
 def _seal(cache_dir, fk, fp, n, verify_key, lines):
@@ -281,8 +322,21 @@ def _seal(cache_dir, fk, fp, n, verify_key, lines):
         pass
 
 
-def _check_slice(directory, cache_dir, fk):
-    """Compares the next rotating slice with the sealed find output. Returns (k, checked, first difference or None)."""
+def _sealed_already(cache_dir, fk, fp, key):
+    """True when the seal on disk is for exactly this fingerprint and verify key and all its slices exist"""
+    try:
+        old = _load(Path(cache_dir) / (fk + '.seal'))
+        return (old.get('fingerprint') == fp and old.get('verify_key') == key and old.get('fast_version') == FAST_VERSION
+                and old.get('slices') == SLICES
+                and all((Path(cache_dir) / ('%s.slice-%02d' % (fk, k))).is_file() for k in range(SLICES)))
+    except (OSError, EOFError, ValueError, TypeError, AttributeError):
+        return False
+
+
+def _check_slice(directory, cache_dir, fk, stride=1):
+    """Compares the next rotating slice with the sealed lines. Returns (k, checked, first difference or None).
+    stride > 1 checks every stride-th line of that slice (offset k % stride), so a launch that cannot afford the whole slice
+    (a stale record's renewal, below) still rotates through every entry over SLICES * stride launches."""
     cache_dir = Path(cache_dir)
     nxt = cache_dir / (fk + '.next')
     try:
@@ -291,6 +345,8 @@ def _check_slice(directory, cache_dir, fk):
         k = 0
     root = str(Path(directory) / 'RuntimeRoot')
     lines = _load(cache_dir / ('%s.slice-%02d' % (fk, k)))
+    if stride > 1:
+        lines = lines[k % stride::stride]
     # lab 4 L4-0112: the same comparison of every slice entry, made by SLICE_THREADS threads in inode order. The slice is every
     # 32nd entry of find order, so a serial walk after a page-cache drop paid one random metadata read per entry at queue
     # depth 1 (MEASURED c414p: 22,743 entries, 7.8-9.0 s cold, 0.13 s warm). Inode order puts entries that share an inode
@@ -298,12 +354,12 @@ def _check_slice(directory, cache_dir, fk):
     # The first difference in slice order is still the one reported.
     def ino(raw):
         try:
-            return int(raw.split(b'\0')[5])
+            return int(raw.split('\0')[5])
         except (IndexError, ValueError):
             return 0
 
     def check(i):
-        want = lines[i].decode('utf-8', 'surrogateescape')
+        want = lines[i]
         rel = want.split('\0', 1)[0]
         try:
             now = _line_now(root, rel)
@@ -389,9 +445,13 @@ def _fast(directory):
     return box['result'], round(time.monotonic() - started, 2)
 
 
-def verify(module, module_path, directory, digest, cache_dir, force_full=False, *, read_only=False):
+def verify(module, module_path, directory, digest, cache_dir, force_full=False, *, read_only=False, skip_seal=False, fast_only=False, slice_stride=1):
     """base_layer.verify(directory, digest) through the cache (canon4.10 fast path, then P80/P84).
-    force_full=True bypasses and invalidates any fast seal so a known mismatch never reuses a rotating slice."""
+    force_full=True bypasses and invalidates any fast seal so a known mismatch never reuses a rotating slice, and runs
+    base_layer.verify again whatever is stored. skip_seal=True takes the full walk without the fast path (and leaves the seal
+    alone): the walk's fresh fingerprint names the stored verify record, so a layer that changed in any entry misses it.
+    fast_only=True takes the fast seal path or nothing: (None, info) when it is not taken, never the full walk, and no detached
+    background walk (the caller owns the background check). slice_stride: see _check_slice."""
     t0 = time.monotonic()
     cache_dir = Path(cache_dir)
     if not read_only:
@@ -405,14 +465,14 @@ def verify(module, module_path, directory, digest, cache_dir, force_full=False, 
             os.replace(seal_path, cache_dir / (fk + '.bad'))
         except OSError:
             pass
-    if not read_only and not force_full and seal_path.is_file():
+    if not read_only and not force_full and not skip_seal and seal_path.is_file():
         seal = _load(seal_path)
         key = hashlib.sha256(('%s\n%s\n%s\n' % (digest, module_sha, seal['fingerprint'])).encode()).hexdigest()
         path = cache_dir / (key + '.verify')
         entries_path = path.with_suffix('.entries')
         if seal.get('fast_version') == FAST_VERSION and key == seal['verify_key'] and path.is_file() and entries_path.is_file():
             t1 = time.monotonic()
-            k, checked, diff = _check_slice(directory, cache_dir, fk)
+            k, checked, diff = _check_slice(directory, cache_dir, fk, slice_stride)
             info.update(slice=k, slice_entries=checked, slice_s=round(time.monotonic() - t1, 2))
             rec = _load(path)
             if diff is None and rec.get('receipt_sha256') == digest and rec.get('cache_version') == VERSION:
@@ -420,13 +480,15 @@ def verify(module, module_path, directory, digest, cache_dir, force_full=False, 
                 rec.pop('entries_split', None)
                 info.update(fingerprint=seal['fingerprint'], fingerprint_entries=seal['entries'], key=key, cache='hit',
                             mode='fast', entries='lazy', seconds=round(time.monotonic() - t0, 2),
-                            background=_background(directory, cache_dir, fk))
+                            background=None if fast_only else _background(directory, cache_dir, fk))
                 return _LazyEntries({k2: v for k2, v in rec.items() if k2 != 'entries'}, entries_path), info
             info['slice_difference'] = diff
             os.replace(seal_path, cache_dir / (fk + '.bad'))
+    if fast_only:
+        return None, info
     # full path: the P80 fingerprint (now with its lines, for the seal), then the P80/P84 verify cache
     t1 = time.monotonic()
-    (fp, n), lines = fingerprint_lines(directory)
+    (fp, n), lines = fingerprint_lines(directory, scratch=None if read_only else cache_dir)
     key = hashlib.sha256(('%s\n%s\n%s\n' % (digest, module_sha, fp)).encode()).hexdigest()
     info.update(fingerprint=fp, fingerprint_entries=n, fingerprint_s=round(time.monotonic() - t1, 2), key=key, mode='full')
     path = cache_dir / (key + '.verify')
@@ -449,7 +511,8 @@ def verify(module, module_path, directory, digest, cache_dir, force_full=False, 
             _store_split(path, rec)
         info['cache'] = 'miss'
     if not read_only and fast_key(directory)[0] == fk:   # nothing moved under the full path: seal it for the fast key
-        _seal(cache_dir, fk, fp, n, key, lines)
+        if not _sealed_already(cache_dir, fk, fp, key):   # else leave the seal's 32 slices (80 MB) alone
+            _seal(cache_dir, fk, fp, n, key, lines)
         info['sealed'] = True
     info['seconds'] = round(time.monotonic() - t0, 2)
     return rec, info
@@ -538,19 +601,24 @@ def compact_plan(plan, base_dirs):
 
 # ---------------------------------------------------------------------------------------------- lab 4 L4-0048 custody
 
-def _identity(path):
+def _identity(path, token):
     s = os.lstat(path)
-    return (str(path), s.st_mode, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+    return (str(path), s.st_mode, token(s.st_dev), s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
 
 
-def _custody_identities(directory):
+def _custody_identities(directory, token=None):
+    """the kernel identity of the layer directory, receipt, inventory and every directory down to CUSTODY_DEPTH. The device is
+    named by verdicts.device_token (the file system's UUID-derived id on ext4), never by st_dev: a reboot that enumerates the
+    disks in another order renumbers st_dev, and a record naming it was refused on every such boot (coldstart, MEASURED
+    lab-board1: 4 of 8 boots), which cost the whole 135 s walk on the first start."""
+    token = token or _device_token
     d = Path(directory).resolve(strict=True)
-    out = [_identity(d)] + [_identity(d / n) for n in ('receipt.json', 'inventory.jsonl.xz')]
+    out = [_identity(d, token)] + [_identity(d / n, token) for n in ('receipt.json', 'inventory.jsonl.xz')]
     frontier = [d / 'RuntimeRoot']
     for _ in range(CUSTODY_DEPTH + 1):
         nxt = []
         for p in frontier:
-            out.append(_identity(p))
+            out.append(_identity(p, token))
             with os.scandir(p) as it:
                 nxt += sorted(Path(e.path) for e in it if e.is_dir(follow_symlinks=False))
         frontier = nxt
@@ -561,12 +629,27 @@ def _custody_path(verdict_dir, digest):
     return Path(verdict_dir) / ('base-custody-%s-v%d.marshal' % (digest, FINGERPRINT_VERSION))
 
 
-def _verdicts_module():
+_TOKEN_MODULE = []
+
+
+def _device_token(dev):
+    """verdicts.device_token, loaded once and apart from _verdicts_module() (a record must hold plain data, whatever the
+    verdict store is replaced with)."""
+    if not _TOKEN_MODULE:
+        _TOKEN_MODULE.append(_load_verdicts())
+    return _TOKEN_MODULE[0].device_token(dev)
+
+
+def _load_verdicts():
     import importlib.util
     spec = importlib.util.spec_from_file_location('runtime_verdicts_custody', Path(__file__).with_name('verdicts.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def _verdicts_module():
+    return _load_verdicts()
 
 
 def custody_verify(module, module_path, directory, digest, cache_dir, verdict_dir, guest_roots, revoke=None, force_full=False, *, read_only=False):
@@ -588,10 +671,10 @@ def custody_verify(module, module_path, directory, digest, cache_dir, verdict_di
     if record is not None:
         age_s = time.time() - record.get('established', 0)
         sync_max_age = float(os.environ.get('FROSTLINE_CUSTODY_SYNC_MAX_AGE_S', CUSTODY_SYNC_MAX_AGE_S))
-        valid = (isinstance(record, dict) and record.get('receipt') == digest
-                 and tuple(record.get('modules', ())) == module_digests
-                 and 0 <= age_s < min(verdicts.MAX_AGE_S, sync_max_age)
-                 and record.get('identities') == _custody_identities(directory))
+        same_layer = (isinstance(record, dict) and record.get('receipt') == digest
+                      and tuple(record.get('modules', ())) == module_digests
+                      and record.get('identities') == _custody_identities(directory))
+        valid = same_layer and 0 <= age_s < min(verdicts.MAX_AGE_S, sync_max_age)
         verify_path = Path(cache_dir) / (str(record.get('key', '')) + '.verify') if valid else None
         if valid and verify_path.is_file() and verify_path.with_suffix('.entries').is_file():
             rec = _load(verify_path)
@@ -615,22 +698,210 @@ def custody_verify(module, module_path, directory, digest, cache_dir, verdict_di
                         'seconds': round(time.monotonic() - t0, 3), 'entries': 'lazy',
                         'background': bg}
                 return _LazyEntries({k: v for k, v in rec.items() if k != 'entries'}, verify_path.with_suffix('.entries')), info
+        # coldstart: a record that names this very layer (receipt, modules, kernel identities, file system) but is older than the
+        # synchronous bound is renewed from the seal instead of walking the layer before the launch (see STALE_* below)
+        if (same_layer and not valid and not read_only and 0 <= age_s < verdicts.MAX_AGE_S
+                and os.environ.get('FROSTLINE_CUSTODY_STALE', 'fast') != 'sync'):
+            renewed = _renew_stale(module, module_path, directory, digest, cache_dir, record, path, revoke, age_s, t0)
+            if renewed is not None:
+                return renewed
     # When recording a new custody record (miss or forced re-verify), never trust an old fast seal / rotating slice:
     # force_full=True runs the full fingerprint + base_layer.verify so a changed layer is never recorded under an old key.
-    rec, info = verify(module, module_path, directory, digest, cache_dir, force_full=force_full or (not refused), read_only=read_only)
+    # The kernel identities are read BEFORE the walk and again after it: a record is written only if nothing at those levels moved.
+    identities = _custody_identities(directory) if not refused and not read_only else None
+    # skip_seal: the fast seal and its rotating slice never stand in for a full verification of a record about to be written. The
+    # full walk's own fingerprint still names the stored verify record, so an unchanged layer (the same fingerprint, so the same
+    # base_layer.verify result) does not run base_layer.verify again (coldstart: it was forced on every miss, +15-25 s);
+    # force_full alone runs it again whatever is stored.
+    reverify = os.environ.get('FROSTLINE_CUSTODY_REVERIFY') == '1'   # the behaviour before coldstart: base_layer.verify on every miss
+    rec, info = verify(module, module_path, directory, digest, cache_dir, force_full=force_full or (reverify and not refused),
+                       read_only=read_only, skip_seal=not refused)
     info['custody'] = ('refused: ' + '; '.join(refused)) if refused else 'recorded'
     if read_only:
         info['custody'] = 'read-only'
     if not refused and not read_only:
-        # canon4.11 fix: the custody record holds the FULL v2 fingerprint, the value the background walk recomputes.
-        info['custody_fingerprint_s'] = time.monotonic()
-        full_fp, full_n = fingerprint(directory)
-        info['custody_fingerprint_s'] = round(time.monotonic() - info['custody_fingerprint_s'], 2)
-        _store(path, {'receipt': digest, 'modules': module_digests, 'fingerprint': full_fp,
-                      'entries': full_n, 'key': info['key'], 'established': time.time(),
-                      'identities': _custody_identities(directory)})
+        # canon4.11 fix: the custody record holds the FULL fingerprint, the value the background walk recomputes. verify() just
+        # computed it (coldstart: one walk, not two); only a verdict that did not walk (it cannot here) would need another.
+        if info.get('mode') == 'full' and 'fingerprint' in info:
+            full_fp, full_n = info['fingerprint'], info['fingerprint_entries']
+            info['custody_fingerprint_s'] = 0.0
+        else:
+            info['custody_fingerprint_s'] = time.monotonic()
+            full_fp, full_n = fingerprint(directory)
+            info['custody_fingerprint_s'] = round(time.monotonic() - info['custody_fingerprint_s'], 2)
+        if _custody_identities(directory) != identities:
+            info['custody'] = 'not recorded: the layer directories changed while it was verified'
+        else:
+            _store(path, {'receipt': digest, 'modules': module_digests, 'fingerprint': full_fp,
+                          'entries': full_n, 'key': info['key'], 'established': time.time(),
+                          'identities': identities})
     return rec, info
 
+
+
+# coldstart: a stale record. CUSTODY_SYNC_MAX_AGE_S (6 h) makes a launch with no completed full verification in the last 6 hours
+# walk the layer BEFORE it is admitted. A board that was idle, stopped or deallocated overnight meets that on its first start and
+# pays the whole walk: 107 s on a 500 IOPS disk with the fork pool, 127 s with the serial find (MEASURED lab-board1, cold after a
+# deallocate). The seal made by the last full verification names the same layer, so a record that is stale but otherwise valid is
+# renewed from it:
+#   before the launch  receipt, both module digests and the kernel identities of the layer directory, receipt, inventory and every
+#                      RuntimeRoot directory down to CUSTODY_DEPTH equal the record's (the same test as a fresh record); the fast
+#                      key (mode, mtime, ctime, inode of the 12,138 directories down to depth 3, receipt and inventory hashes) and
+#                      one rotating slice sample (1/256 of the entries: every 8th of the next 1/32 slice, lstat by threads in inode order) equal the seal's; the seal's
+#                      verify key and fingerprint are the record's own. Any difference: the synchronous full walk, as before.
+#   after admission    the full fingerprint runs in the background (nice 19, idle I/O, STALE_CHECK_DELAY_S after the launch); a
+#                      completed walk that agrees renews the record (established = now), one that disagrees revokes it and stops
+#                      the app (the revoke callback), exactly as for a fresh record's background check.
+# What that admits that the synchronous walk did not: until the background walk completes (about 2 minutes cold, seconds warm), an
+# in-place metadata change of one of the other 31/32 entries below depth 3 that leaves every directory identity alone, made by the
+# service user or root during the idle gap (guests cannot write the layer: Landlock, and custody is refused when the layer is inside
+# a guest-writable root). The 6 h bound, the hourly background walk, and the 7-day bound for any record are unchanged. One process
+# walks per record on the box (flock), however many launches were admitted on it.
+# FROSTLINE_CUSTODY_STALE=sync restores the synchronous walk for every stale record.
+STALE_CHECK_DELAY_S = 20.0
+# MEASURED lab-board1 cold after a deallocate (500 IOPS): the whole 1/32 slice (22.7k entries spread over ~20k directories) took 37 s,
+# the walk it stands in for 107 s; a launch checks 1/8 of that slice (2.8k entries), and the walk after the launch is the real check.
+STALE_SLICE_STRIDE = 8
+STALE_WALK_PROCESSES = 8
+
+
+class _RevokeFanout:
+    """The revoke callback of one renewal walk, shared by every launch of this process admitted on that walk: a revoke stops all of
+    them, once, and a launch that joins after the walk has revoked is stopped at once. Picklable (a parked runner hands it over)."""
+
+    def __init__(self, first=None):
+        self.callbacks = [first] if first is not None else []
+        self.fired = None   # the reason, once the walk has revoked
+        self._lock = threading.Lock()
+
+    def __getstate__(self):
+        return {'callbacks': self.callbacks, 'fired': self.fired}
+
+    def __setstate__(self, state):
+        self.callbacks, self.fired, self._lock = state['callbacks'], state['fired'], threading.Lock()
+
+    def add(self, callback):
+        with self._lock:
+            if self.fired is None:
+                if callback is not None:
+                    self.callbacks.append(callback)
+                return
+            reason = self.fired
+        if callback is not None:
+            callback(reason)
+
+    def __call__(self, reason):
+        with self._lock:
+            self.fired = reason
+            callbacks = list(self.callbacks)
+        failure = None
+        for callback in callbacks:   # one failing callback never keeps the others from stopping their launch
+            try:
+                callback(reason)
+            except BaseException as error:
+                failure = failure or error
+        if failure is not None:
+            raise failure
+
+
+# One walker per stale record, on the box: _RenewalWalk (below) takes <custody>.walk.lock and walks; every other launch waits for the
+# outcome and is stopped by its own revoke callback if the walk finds a difference. Launches of one process that arrive while the
+# first one is still in its delay share its check and fan-out (_RevokeFanout: every callback fires once). The record carries no
+# marker for another process to trust: a walker that was stopped, or a process id reused after a reboot, can suppress nothing (the
+# lock goes with the process).
+_RENEWALS = {}   # str(custody path) -> {'fingerprint', 'fanout', 'status'}
+_RENEWALS_LOCK = threading.Lock()
+
+
+WALK_POLL_S = 3.0           # how often a launch that is not the walker looks at the outcome
+WALK_MAX_WAIT_S = 2400.0    # longer than the walker's own timeout (fingerprint(): 1800 s)
+
+
+class _RenewalWalk:
+    """The walk of a stale record's renewal, as a fingerprint_fn for _background_check: ONE process walks per record. The holder of
+    <custody>.walk.lock (flock, close-on-exec, so nothing the runner starts inherits it; released when the holder ends, however it
+    ends) runs the full fingerprint. A launch that does not get the lock polls every WALK_POLL_S for the outcome:
+      a newer `established` on a record with the same fingerprint   -> confirmed (it returns the fingerprint it expects)
+      `.revoked` naming that fingerprint, written since the record was established -> revoked (it returns what was found, so its
+                                                                         own _background_check fires its own revoke callback)
+      the lock free and neither present                              -> the walker died; take the lock and walk.
+    Picklable (a parked runner hands it over with the check)."""
+
+    def __init__(self, directory, custody_path, record):
+        self.directory, self.custody_path = str(directory), str(custody_path)
+        self.fingerprint, self.entries, self.established = record['fingerprint'], record['entries'], record.get('established', 0)
+
+    def outcome(self):
+        """(fingerprint, entries) another launch's walk settled, or None"""
+        path = Path(self.custody_path)
+        try:
+            cur = _load(path)
+            if isinstance(cur, dict) and cur.get('fingerprint') == self.fingerprint and cur.get('established', 0) > self.established:
+                return self.fingerprint, self.entries
+        except (OSError, EOFError, ValueError, TypeError):
+            pass
+        try:
+            gone = _load(path.with_suffix('.revoked'))
+            if isinstance(gone, dict) and gone.get('expected') == self.fingerprint and gone.get('at', 0) >= self.established:
+                return str(gone.get('found') or 'revoked'), self.entries
+        except (OSError, EOFError, ValueError, TypeError):
+            pass
+        return None
+
+    def __call__(self):
+        import fcntl
+        lock = Path(self.custody_path).with_suffix('.walk.lock')
+        deadline = time.monotonic() + WALK_MAX_WAIT_S
+        while True:
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    held = False
+                else:
+                    held = True
+                done = self.outcome()   # the walker may have finished just before the lock came free
+                if done is not None:
+                    return done
+                if held:
+                    return fingerprint(self.directory, processes=STALE_WALK_PROCESSES, nice=19, ionice_idle=True)
+            finally:
+                os.close(fd)   # the lock goes with the descriptor, after the walk
+            if time.monotonic() > deadline:
+                raise TimeoutError('the renewal walk of another launch did not finish in %d s' % WALK_MAX_WAIT_S)
+            time.sleep(WALK_POLL_S)
+
+
+def _renew_stale(module, module_path, directory, digest, cache_dir, record, custody_path, revoke, age_s, t0):
+    """(record, info) for a launch admitted on a stale-but-valid custody record, or None when the seal does not vouch for it"""
+    try:
+        rec, info = verify(module, module_path, directory, digest, cache_dir, fast_only=True, slice_stride=STALE_SLICE_STRIDE)
+    except (OSError, EOFError, ValueError, TypeError, KeyError, AssertionError):
+        return None
+    if rec is None or info.get('mode') != 'fast' or info.get('key') != record.get('key') \
+            or info.get('fingerprint') != record.get('fingerprint'):
+        return None
+    key = str(custody_path)
+    with _RENEWALS_LOCK:
+        shared = _RENEWALS.get(key)
+        # join the walk of an earlier launch of this process only while it is still waiting out its delay: after that it may
+        # have a result in hand, and a launch that arrives then waits on the lock like any other process (outcome() knows what
+        # was settled since this record was established)
+        if shared is not None and shared['fingerprint'] == record['fingerprint'] and shared['status'].get('state') == 'scheduled':
+            shared['fanout'].add(revoke)
+            bg = shared['status']
+        else:
+            fanout = _RevokeFanout(revoke)
+            bg = _background_check(directory, record, custody_path, fanout, fingerprint_fn=_RenewalWalk(directory, custody_path, record),
+                                   delay_override=min(float(os.environ.get('FROSTLINE_CUSTODY_CHECK_DELAY_S', CUSTODY_CHECK_DELAY_S)), STALE_CHECK_DELAY_S),
+                                   recheck_s=0.0)
+            _RENEWALS[key] = {'fingerprint': record['fingerprint'], 'fanout': fanout, 'status': bg}
+    info = {k: v for k, v in info.items() if k not in ('background', 'cache')}
+    info.update(cache='custody', custody_renewal=True, custody_age_s=round(age_s, 1), custody_established=record['established'],
+                fingerprint=record['fingerprint'], fingerprint_entries=record['entries'], key=record['key'], entries='lazy',
+                seconds=round(time.monotonic() - t0, 3), background=bg)
+    return rec, info
 
 # lab 3 v151: a background check that could not complete (the scan was killed when its launch ended, timed out, or its
 # walker exited with an error) is INCONCLUSIVE, not a difference. Before, it revoked custody like a real mismatch, so the next
@@ -671,7 +942,7 @@ def _note_inconclusive(custody_path, record, status):
             os.unlink(custody_path)   # not a revoke: no .revoked file, no app stop; the next launch verifies in full
             status['record'] = 'dropped'
         else:
-            _store(custody_path, dict(current, inconclusive=count))
+            _store(custody_path, dict({k: v for k, v in current.items() if k != 'renewing'}, inconclusive=count))
             status['record'] = 'kept'
     except OSError:
         status['record'] = 'unwritable'
@@ -699,7 +970,7 @@ def _background_check(directory, record, custody_path, revoke, fingerprint_fn=No
         me = threading.get_ident()
         wait = delay_s
         while wait > 0:
-            entry = {'directory': directory, 'record': record, 'custody_path': custody_path, 'revoke': revoke,
+            entry = {'directory': directory, 'record': record, 'custody_path': custody_path, 'revoke': revoke, 'walk': fingerprint_fn,
                      'recheck_s': recheck_s, 'status': status, 'wake_monotonic': time.monotonic() + wait}
             with _SLEEP_LOCK:
                 SLEEPING[me] = entry
@@ -742,25 +1013,33 @@ def _background_check(directory, record, custody_path, revoke, fingerprint_fn=No
         if fp == record['fingerprint']:
             status['state'] = 'confirmed'
             if not read_only:
+                # the record on disk, not this launch's copy: another process may have renewed it already (keep its fields) or
+                # revoked and dropped it (never write it back)
                 try:
-                    _store(custody_path, dict({k: v for k, v in record.items() if k != 'inconclusive'}, established=time.time()))
-                except OSError:
+                    cur = _load(custody_path)
+                    if isinstance(cur, dict) and cur.get('fingerprint') == record['fingerprint']:
+                        _store(custody_path, dict({k: v for k, v in cur.items() if k not in ('inconclusive', 'renewing')}, established=time.time()))
+                except (OSError, EOFError, ValueError, TypeError):
                     pass
             status['done'] = True
             return
         status.update(state='revoked', fingerprint=fp)   # a completed scan found a real difference
         if not read_only:
-            try:
-                os.unlink(custody_path)
-            except OSError:
+            try:   # only the record this scan was about: a newer record from another process stays
+                cur = _load(custody_path)
+                if isinstance(cur, dict) and cur.get('fingerprint') == record['fingerprint']:
+                    os.unlink(custody_path)
+            except (OSError, EOFError, ValueError, TypeError):
                 pass
             try:
                 _store(custody_path.with_suffix('.revoked'), {'at': time.time(), 'expected': record['fingerprint'], 'found': fp})
             except OSError:
                 pass
-        status['done'] = True
-        if revoke is not None:
-            revoke('base layer fingerprint differs from its custody record')
+        try:
+            if revoke is not None:
+                revoke('base layer fingerprint differs from its custody record')
+        finally:
+            status['done'] = True   # done means every launch on this walk has been stopped
     threading.Thread(target=run, name='base-layer-custody-check', daemon=True).start()
     return status
 
@@ -802,7 +1081,8 @@ def rearm(entries):
     now = time.monotonic()
     for e in entries:
         _background_check(e['directory'], e['record'], Path(e['custody_path']), e['revoke'],
-                          delay_override=max(e['wake_monotonic'] - now, 0.001), recheck_s=e['recheck_s'], status=e['status'])
+                          fingerprint_fn=e.get('walk'), delay_override=max(e['wake_monotonic'] - now, 0.001), recheck_s=e['recheck_s'],
+                          status=e['status'])
 
 
 if __name__ == '__main__':   # canon4.11: one entry point (canon P97 bgcheck + lab 4 L4-0048 fingerprint workers)
@@ -816,6 +1096,7 @@ if __name__ == '__main__':   # canon4.11: one entry point (canon P97 bgcheck + l
         f = sub.add_parser('fingerprint')
         f.add_argument('directory')
         f.add_argument('--processes', type=int)
+        f.add_argument('--lines')
         a = ap.parse_args()
-        fp, n = _fingerprint_local(a.directory, a.processes)
+        fp, n = _fingerprint_local(a.directory, a.processes, a.lines)
         print(fp, n)
