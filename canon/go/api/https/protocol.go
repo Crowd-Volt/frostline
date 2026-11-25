@@ -52,10 +52,15 @@ const (
 // TokenName names a token in limits and audit lines. It is never the secret.
 type TokenName string
 
-// Grant is what an authenticated token allows. Devices empty means every device the account itself may use.
+// Scope names a class of verbs a token may call. The transport only carries scopes to the policy; serve's policy decides.
+type Scope string
+
+// Grant is what an authenticated token allows. Devices empty means every device the account itself may use. Scopes are
+// read by the policy only.
 type Grant struct {
 	Name    TokenName
 	Devices []wire.DeviceID
+	Scopes  []Scope
 }
 
 // BlobState is what the server holds of one blob.
@@ -115,6 +120,9 @@ const (
 	KindSpace        Kind = "space"
 	KindUnavailable  Kind = "unavailable"
 	KindNotFound     Kind = "not_found"
+	// KindDuplicate refuses a call whose id this token already sent: the first one may have run, so its effect is
+	// unknown and nothing is run twice.
+	KindDuplicate Kind = "duplicate"
 )
 
 // Sentinel errors that stores, authenticators and policies return, and that the client's typed errors match.
@@ -132,6 +140,8 @@ var (
 	ErrEndpoint = errors.New("https: invalid endpoint")
 	// ErrArtifact reports an inline artifact larger than the client accepts.
 	ErrArtifact = errors.New("https: artifact over the inline budget")
+	// ErrDuplicate reports a call id the server already received from this token. The first call may have run.
+	ErrDuplicate = errors.New("https: the call id was already used; the first call may have run")
 )
 
 // RemoteError is a refusal from serve, before the call reached the core.
@@ -152,7 +162,7 @@ func (e *RemoteError) Error() string {
 func (k Kind) known() bool {
 	switch k {
 	case KindAuth, KindClientUpdate, KindScope, KindLimit, KindProtocol, KindBlobMissing, KindBlobMismatch, KindBlobRange,
-		KindSpace, KindUnavailable, KindNotFound:
+		KindSpace, KindUnavailable, KindNotFound, KindDuplicate:
 		return true
 	}
 	return false
@@ -171,6 +181,8 @@ func (e *RemoteError) Is(target error) bool {
 		return target == ErrDigestMismatch
 	case KindBlobRange:
 		return target == ErrBlobRange
+	case KindDuplicate:
+		return target == ErrDuplicate
 	case KindClientUpdate, KindLimit, KindProtocol, KindSpace, KindUnavailable, KindNotFound:
 		return false
 	}

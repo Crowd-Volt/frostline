@@ -22,3 +22,29 @@ func BlobRefusalKind(r wire.BlobRefusal) Kind {
 	}
 	return KindUnavailable
 }
+
+// BlobError is a core _blob refusal carried out of a BlobStore. Serve answers it with BlobRefusalKind(Refusal), so a
+// refused admission stays space (507) and a malformed request stays protocol. It matches the sentinels of the blob kinds.
+type BlobError struct {
+	Refusal wire.BlobRefusal
+	Message string
+}
+
+func (e *BlobError) Error() string {
+	return "blob store refused (" + string(e.Refusal) + "): " + e.Message
+}
+
+// Is matches ErrBlobMissing, ErrDigestMismatch and ErrBlobRange for those refusals.
+func (e *BlobError) Is(target error) bool {
+	switch e.Refusal {
+	case wire.BlobMissing:
+		return target == ErrBlobMissing
+	case wire.BlobMismatch:
+		return target == ErrDigestMismatch
+	case wire.BlobRange:
+		return target == ErrBlobRange
+	case wire.BlobInput, wire.BlobSpace, wire.BlobInterrupted, wire.BlobStore:
+		return false
+	}
+	return false
+}

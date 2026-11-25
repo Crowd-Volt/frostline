@@ -397,7 +397,7 @@ func TestStreamCapPerConnection(t *testing.T) {
 	release := make(chan struct{})
 	var mu sync.Mutex
 	active, peak := map[string]int{}, 0
-	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, limits: Limits{PerToken: 64, Total: 64},
+	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, limits: Limits{PerToken: 64, Total: 64, Member: 64},
 		wrap: func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v2/call" {

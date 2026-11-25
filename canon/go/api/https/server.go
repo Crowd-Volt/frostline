@@ -23,8 +23,11 @@ import (
 
 // Limits bound concurrent requests and stalled streams. Zero values take the defaults.
 type Limits struct {
-	PerToken int           // concurrent requests of one token (default 8)
-	Total    int           // concurrent requests of the server, counted before authentication (default 64)
+	PerToken int // concurrent requests of one token (default 8)
+	Total    int // concurrent requests of the server, counted before authentication (default 64)
+	// Member bounds the authenticated requests of the serving member across all of its tokens (default 16). Serve runs as
+	// one member, so this is the per-member cap of ruling 36; Total, counted before authentication, only bounds strangers.
+	Member   int
 	CallHead time.Duration // time to receive the call frame (default 10 s)
 	Body     time.Duration // longest a PUT body may go without a byte arriving (default 30 s)
 	// BodyCap is the longest one PUT body may take in all (default 15 min). A full 8 MiB request therefore needs about
@@ -49,12 +52,32 @@ type Config struct {
 	Unpinned bool
 }
 
-// Server serves the /v2 routes. It holds per-token and total request counts.
+// Server serves the /v2 routes. It holds per-token and total request counts and the call ids each token sent recently.
 type Server struct {
-	inUse map[TokenName]int
-	cfg   Config
-	total int
-	mu    sync.Mutex
+	inUse  map[TokenName]int
+	seen   map[TokenName]*callLog
+	now    func() time.Time
+	cfg    Config
+	total  int
+	member int
+	mu     sync.Mutex
+}
+
+// Call id dedupe: a client may resend a call frame when HTTP/2 refused its stream, and a stream reset after serve read
+// the frame cannot be told apart from one before. Serve remembers each token's call ids for dedupeWindow (at most
+// dedupeCap per token, oldest dropped first) and refuses a repeat, so no call runs twice. A resend follows its refusal
+// within seconds, so dropping old ids early loses nothing. At most dedupeTokens tokens are tracked; a new one replaces
+// the token whose newest id is oldest. Memory is bounded per member (ruling 36): ids are at most 64 bytes.
+const (
+	dedupeWindow = 15 * time.Minute
+	dedupeCap    = 1024
+	dedupeTokens = 256
+)
+
+// callLog is one token's recent call ids, oldest first.
+type callLog struct {
+	at  map[wire.CallID]time.Time
+	ids []wire.CallID
 }
 
 // NewServer checks the configuration, snapshots the build pins and fills in default limits.
@@ -75,10 +98,13 @@ func NewServer(config *Config) (*Server, error) {
 		}
 	}
 	cfg.Builds = maps.Clone(cfg.Builds) // the caller may reuse its map; live requests read this copy only
-	defaults := Limits{PerToken: 8, Total: 64, CallHead: 10 * time.Second, Body: 30 * time.Second, BodyCap: 15 * time.Minute,
+	defaults := Limits{PerToken: 8, Total: 64, Member: 16, CallHead: 10 * time.Second, Body: 30 * time.Second, BodyCap: 15 * time.Minute,
 		Stall: 30 * time.Second}
 	if cfg.Limits.PerToken <= 0 {
 		cfg.Limits.PerToken = defaults.PerToken
+	}
+	if cfg.Limits.Member <= 0 {
+		cfg.Limits.Member = defaults.Member
 	}
 	if cfg.Limits.Total <= 0 {
 		cfg.Limits.Total = defaults.Total
@@ -95,7 +121,7 @@ func NewServer(config *Config) (*Server, error) {
 	if cfg.Limits.Stall <= 0 {
 		cfg.Limits.Stall = defaults.Stall
 	}
-	return &Server{cfg: cfg, inUse: make(map[TokenName]int)}, nil
+	return &Server{cfg: cfg, inUse: make(map[TokenName]int), seen: make(map[TokenName]*callLog), now: time.Now}, nil
 }
 
 // HTTPServer returns an HTTP/2-only server for the handler with header, idle and size limits.
@@ -177,6 +203,11 @@ func (s *Server) guard(next handler) http.Handler {
 			return
 		}
 		defer s.releaseToken(grant.Name)
+		if !s.acquireMember() {
+			refuse(w, KindLimit, "too many concurrent requests for this account")
+			return
+		}
+		defer s.releaseMember()
 		next(w, r, grant)
 	})
 }
@@ -223,12 +254,92 @@ func (s *Server) acquireToken(name TokenName) bool {
 	return true
 }
 
+func (s *Server) acquireMember() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.member >= s.cfg.Limits.Member {
+		return false
+	}
+	s.member++
+	return true
+}
+
+func (s *Server) releaseMember() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.member--
+}
+
 func (s *Server) releaseToken(name TokenName) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.inUse[name]--; s.inUse[name] == 0 {
 		delete(s.inUse, name)
 	}
+}
+
+// firstUse records a call id for a token and reports whether the token had not sent it within the window.
+func (s *Server) firstUse(name TokenName, id wire.CallID) bool {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	recent := s.seen[name]
+	if recent == nil {
+		if len(s.seen) >= dedupeTokens {
+			s.forgetStalestToken()
+		}
+		recent = &callLog{at: make(map[wire.CallID]time.Time)}
+		s.seen[name] = recent
+	}
+	for len(recent.ids) > 0 && (len(recent.ids) >= dedupeCap || now.Sub(recent.at[recent.ids[0]]) > dedupeWindow) {
+		delete(recent.at, recent.ids[0])
+		recent.ids = recent.ids[1:]
+	}
+	if _, seen := recent.at[id]; seen {
+		return false
+	}
+	for other, log := range s.seen { // drop other tokens' logs whose ids have all expired (revoked or idle names)
+		if n := len(log.ids); other != name && (n == 0 || now.Sub(log.at[log.ids[n-1]]) > dedupeWindow) {
+			delete(s.seen, other)
+		}
+	}
+	recent.at[id] = now
+	recent.ids = append(recent.ids, id)
+	return true
+}
+
+// forget removes a call id recorded by firstUse, and the token's log once it is empty (REVIEW-1599-r1 B1, N2).
+func (s *Server) forget(name TokenName, id wire.CallID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	recent := s.seen[name]
+	if recent == nil {
+		return
+	}
+	if _, ok := recent.at[id]; ok {
+		delete(recent.at, id)
+		recent.ids = slices.DeleteFunc(recent.ids, func(other wire.CallID) bool { return other == id })
+	}
+	if len(recent.ids) == 0 {
+		delete(s.seen, name)
+	}
+}
+
+// forgetStalestToken drops the call log whose newest id is oldest. The caller holds s.mu.
+func (s *Server) forgetStalestToken() {
+	var stalest TokenName
+	var newest time.Time
+	first := true
+	for name, recent := range s.seen {
+		var last time.Time
+		if n := len(recent.ids); n > 0 {
+			last = recent.at[recent.ids[n-1]]
+		}
+		if first || last.Before(newest) {
+			stalest, newest, first = name, last, false
+		}
+	}
+	delete(s.seen, stalest)
 }
 
 // ForceScope applies a token's device scope to a call: a pinned token's single device is filled in, and a device
@@ -276,6 +387,18 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 		refuse(w, KindProtocol, "the transport cannot clear the read deadline")
 		return
 	}
+	if !s.firstUse(grant.Name, call.ID) {
+		refuse(w, KindDuplicate, "this call id was already received; the first call may have run")
+		return
+	}
+	// A refusal before the call frame is sent to the core leaves nothing run: forget the id, so the client's resend (after
+	// a re-upload, a policy or core restart) is accepted. Once the send is attempted the outcome is ambiguous: keep it.
+	sent := false
+	defer func() {
+		if !sent {
+			s.forget(grant.Name, call.ID)
+		}
+	}()
 	if err = s.admit(ctx, grant, call); err != nil {
 		if errors.Is(err, ErrScope) {
 			refuse(w, KindScope, err.Error())
@@ -287,9 +410,15 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 	}
 	files, err := s.openSlots(ctx, slots)
 	if err != nil {
-		if errors.Is(err, ErrBlobMissing) {
+		var refused *BlobError
+		switch {
+		case errors.Is(err, ErrBlobMissing):
 			refuse(w, KindBlobMissing, err.Error())
-		} else {
+		case errors.As(err, &refused):
+			refuse(w, BlobRefusalKind(refused.Refusal), refused.Message)
+		case errors.Is(err, ErrScope):
+			refuse(w, KindScope, "the box refused this account the blob store")
+		default:
 			s.cfg.Log.ErrorContext(ctx, "blob open failed", "err", err)
 			refuse(w, KindUnavailable, "the blob store failed")
 		}
@@ -305,6 +434,7 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() }) // a reset stream cancels the call, from the first byte on
 	defer stop()
 	defer func() { _ = conn.Close() }()
+	sent = true
 	err = s.send(conn, call, files)
 	closeAll(files)
 	if err != nil {
@@ -324,7 +454,8 @@ func (s *Server) admit(ctx context.Context, grant Grant, call *wire.Call) error 
 	}
 	device, fds := call.Device, slices.Clone(call.FDs)
 	view := grant
-	view.Devices = slices.Clone(grant.Devices) // the authenticator may share its slice across requests
+	view.Devices = slices.Clone(grant.Devices) // the authenticator may share its slices across requests
+	view.Scopes = slices.Clone(grant.Scopes)
 	if err := s.cfg.Policy.Admit(ctx, view, call); err != nil {
 		return err //nolint:wrapcheck // the policy's sentinel decides the refusal kind
 	}
@@ -580,6 +711,15 @@ func (s *Server) blobStat(w http.ResponseWriter, r *http.Request, _ Grant) {
 	}
 	st, err := s.cfg.Blobs.Stat(r.Context(), d)
 	if err != nil {
+		var refused *BlobError
+		if errors.As(err, &refused) {
+			refuse(w, BlobRefusalKind(refused.Refusal), refused.Message)
+			return
+		}
+		if errors.Is(err, ErrScope) {
+			refuse(w, KindScope, "the box refused this account the blob store")
+			return
+		}
 		s.cfg.Log.ErrorContext(r.Context(), "blob stat failed", "err", err)
 		refuse(w, KindUnavailable, "the blob store failed")
 		return
@@ -591,18 +731,39 @@ func (s *Server) blobStat(w http.ResponseWriter, r *http.Request, _ Grant) {
 // bodyReader bounds an upload body by progress: each read that brings bytes moves the read deadline to idle from now,
 // never past the overall cap. A slow link that keeps sending is fine; a silent one is cut off. It remembers why the body
 // failed, so a stalled or short upload is told apart from a store failure.
+//
+// The store may go on reading after Write returns (the core client's stdin pump is not joined), but nothing may touch the
+// request or its ResponseController after the handler returns. So the handler calls stop when Write returns: later reads
+// fail at once, a blocked read is woken by an immediate deadline, and stop waits for any read in progress
+// (REVIEW-1599-r1 S1).
 type bodyReader struct {
 	r        io.Reader
 	err      error
 	rc       *http.ResponseController
 	extended time.Time
 	cap      time.Time
+	reading  sync.WaitGroup
 	idle     time.Duration
+	mu       sync.Mutex
+	stopped  bool
 }
 
+// errBodyStopped is what a read after stop returns.
+var errBodyStopped = errors.New("https: the upload request has ended")
+
 func (b *bodyReader) Read(p []byte) (int, error) {
+	b.mu.Lock()
+	if b.stopped {
+		b.mu.Unlock()
+		return 0, errBodyStopped
+	}
+	b.reading.Add(1)
+	b.mu.Unlock()
+	defer b.reading.Done()
 	n, err := b.r.Read(p)
-	if n > 0 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if n > 0 && !b.stopped {
 		if now := time.Now(); now.Sub(b.extended) >= b.idle/4 { // a deadline per read would cost a round trip each
 			b.extended = now
 			if derr := b.rc.SetReadDeadline(earlier(now.Add(b.idle), b.cap)); derr != nil && err == nil {
@@ -610,10 +771,23 @@ func (b *bodyReader) Read(p []byte) (int, error) {
 			}
 		}
 	}
-	if err != nil && !errors.Is(err, io.EOF) {
+	if err != nil && !errors.Is(err, io.EOF) && b.err == nil && !b.stopped { // a read stop woke is not the client's fault
 		b.err = err
 	}
 	return n, err //nolint:wrapcheck // a reader passes its source's errors through
+}
+
+// stop ends reading: it wakes a blocked read and returns once no read is in progress. The handler then owns the request
+// and its controller again. It returns the first read error the store saw.
+func (b *bodyReader) stop() error {
+	b.mu.Lock()
+	b.stopped = true
+	b.mu.Unlock()
+	_ = b.rc.SetReadDeadline(time.Now()) // wakes a read blocked on the request body
+	b.reading.Wait()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.err
 }
 
 func earlier(a, b time.Time) time.Time {
@@ -650,6 +824,8 @@ func (s *Server) blobPut(w http.ResponseWriter, r *http.Request, _ Grant) {
 		return
 	}
 	st, err := s.cfg.Blobs.Write(r.Context(), d, total, start, body)
+	bodyErr := body.stop()
+	var refused *BlobError
 	if derr := rc.SetReadDeadline(time.Time{}); derr != nil && err == nil {
 		err = derr
 	}
@@ -660,9 +836,15 @@ func (s *Server) blobPut(w http.ResponseWriter, r *http.Request, _ Grant) {
 	case errors.Is(err, ErrBlobRange):
 		refuse(w, KindBlobRange, err.Error())
 		return
-	case err != nil && body.err != nil:
+	case err != nil && bodyErr != nil:
 		// Retryable: the store may keep a durable prefix, and the client re-reads the state and continues from it.
 		refuse(w, KindUnavailable, "the upload body stalled or ended early")
+		return
+	case errors.As(err, &refused):
+		refuse(w, BlobRefusalKind(refused.Refusal), refused.Message)
+		return
+	case errors.Is(err, ErrScope):
+		refuse(w, KindScope, "the box refused this account the blob store")
 		return
 	case err != nil:
 		s.cfg.Log.ErrorContext(r.Context(), "blob write failed", "err", err)
@@ -702,7 +884,7 @@ func status(k Kind) int {
 	switch k {
 	case KindAuth:
 		return http.StatusUnauthorized
-	case KindClientUpdate:
+	case KindClientUpdate, KindDuplicate:
 		return http.StatusConflict
 	case KindScope:
 		return http.StatusForbidden

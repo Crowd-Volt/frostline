@@ -69,6 +69,8 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/io_namespace_linux.go:fullIdentityMaps",
 		"cmd/frostline-core/output.go:sendScreenshot",
 		"cmd/frostline-core/observe_output.go:publishScreenshot", // creates a fixed file in the core-owned artifact directory
+		"cli/serve/tokens.go:current",                            // serve reads the member's own private token directory
+		"cli/serve/tokens.go:update",                             // serve rewrites the member's own token file under its lock
 		"cli/callerio/input.go:OpenFile",                         // opens the caller's own input file
 		"cli/callerio/output.go:openOutputRoot",                  // opens the caller's own output directory
 		"cmd/frostline/device.go:sessionRecordDevice",            // reads the caller-owned session record

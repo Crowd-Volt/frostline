@@ -3,6 +3,7 @@ package https
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"io"
 	"log/slog"
@@ -224,6 +225,7 @@ type harnessOpts struct {
 	policy Policy
 	auth   Authenticator
 	dialer Dialer
+	store  BlobStore // replaces the in-memory store when set
 	wrap   func(http.Handler) http.Handler
 	builds map[Target]Digest
 	script func(t *testing.T, conn *wire.Conn, call *wire.Call, fds []*os.File)
@@ -265,8 +267,12 @@ func newHarness(t *testing.T, o *harnessOpts) *harness {
 	if o.dialer != nil {
 		core = o.dialer
 	}
+	var blobs BlobStore = h.blobs
+	if o.store != nil {
+		blobs = o.store
+	}
 	srv, err := NewServer(&Config{
-		Auth: o.auth, Policy: o.policy, Blobs: h.blobs, Core: core, Builds: o.builds, Unpinned: o.builds == nil,
+		Auth: o.auth, Policy: o.policy, Blobs: blobs, Core: core, Builds: o.builds, Unpinned: o.builds == nil,
 		Log: slog.New(slog.NewTextHandler(&lockedWriter{w: h.log}, nil)), Limits: o.limits,
 	})
 	if err != nil {
@@ -326,7 +332,7 @@ func testCall(device wire.DeviceID, fds ...wire.FDSpec) *wire.Call {
 	if fds == nil {
 		fds = []wire.FDSpec{}
 	}
-	return &wire.Call{V: wire.Version, ID: "c1", Verb: "tap", Args: []byte(`{}`), Device: device, Reply: wire.ReplyText,
+	return &wire.Call{V: wire.Version, ID: wire.CallID(rand.Text()), Verb: "tap", Args: []byte(`{}`), Device: device, Reply: wire.ReplyText,
 		Output: wire.OutputHuman, Env: map[string]string{}, Cwd: "/", FDs: fds, Origin: wire.OriginCLI}
 }
 

@@ -264,11 +264,12 @@ func TestContentRange(t *testing.T) {
 }
 
 // Root's condition for merging this package before serve exists (Q1): no installed binary may reach it, so no command
-// imports it until S3 wires serve and the remote front together.
+// imports it, or serve's personality (cli/serve), until S3's cutover wires serve and the remote front together. Tests
+// are not built into a binary, so a command's tests may use both.
 func TestNoCommandImportsTheTransportYet(t *testing.T) {
 	root := filepath.Join("..", "..", "cmd")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") {
+		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 			return err
 		}
 		file, perr := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
@@ -276,8 +277,8 @@ func TestNoCommandImportsTheTransportYet(t *testing.T) {
 			return perr
 		}
 		for _, spec := range file.Imports {
-			if p, _ := strconv.Unquote(spec.Path.Value); p == "frostline/api/https" {
-				t.Errorf("%s imports the HTTPS transport before serve is wired (S3)", path)
+			if p, _ := strconv.Unquote(spec.Path.Value); p == "frostline/api/https" || p == "frostline/cli/serve" {
+				t.Errorf("%s imports %s before serve is wired (S3)", path, p)
 			}
 		}
 		return nil

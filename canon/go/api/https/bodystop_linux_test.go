@@ -1,0 +1,117 @@
+package https
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+// REVIEW-1599-r1 S1: stop wakes a read blocked on a stalled request body and returns only after it ended, later reads
+// fail at once without touching the request, and the read stop woke is not reported as the client's body error. So no
+// goroutine of the store reads the request or moves its deadline after the handler returns.
+func TestBodyReaderStopJoinsReads(t *testing.T) {
+	type outcome struct {
+		readAfterStop error
+		stopErr       error
+		joined        bool
+		quick         bool
+	}
+	results := make(chan outcome, 1)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		now := time.Now()
+		body := &bodyReader{r: r.Body, rc: rc, idle: time.Minute, extended: now, cap: now.Add(time.Hour)}
+		got := make([]byte, 4)
+		if _, err := io.ReadFull(body, got); err != nil { // the first bytes arrive
+			t.Errorf("first read: %v", err)
+		}
+		ended := make(chan struct{})
+		go func() { // the store's unjoined pump, now blocked: the client sends nothing more
+			defer close(ended)
+			_, _ = body.Read(make([]byte, 16))
+		}()
+		time.Sleep(50 * time.Millisecond)
+		start := time.Now()
+		var o outcome
+		o.stopErr = body.stop()
+		select {
+		case <-ended:
+			o.joined = true
+		default:
+		}
+		o.quick = time.Since(start) < 5*time.Second
+		_, o.readAfterStop = body.Read(make([]byte, 1))
+		results <- o
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	defer srv.Close()
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	go func() { _, _ = pw.Write([]byte("abcd")) }() // then stall
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, srv.URL, pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := srv.Client()
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.ProtoMajor != 2 {
+		t.Fatalf("protocol %s", resp.Proto)
+	}
+	o := <-results
+	if !o.joined || !o.quick {
+		t.Fatalf("stop returned before the blocked read ended (joined %v, quick %v)", o.joined, o.quick)
+	}
+	if !errors.Is(o.readAfterStop, errBodyStopped) {
+		t.Fatalf("a read after stop: %v", o.readAfterStop)
+	}
+	if o.stopErr != nil {
+		t.Fatalf("the read stop woke was reported as a body error: %v", o.stopErr)
+	}
+}
+
+// pumpingBlobs answers each write at once (range) and leaves a goroutine reading the body, as the core client's
+// unjoined stdin pump does; it records whether that goroutine was ever told the request had ended.
+type pumpingBlobs struct {
+	*memBlobs
+	stopped chan bool
+}
+
+func (p pumpingBlobs) Write(_ context.Context, _ Digest, _, _ int64, body io.Reader) (BlobState, error) {
+	go func() {
+		buf := make([]byte, 4096)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			if _, err := body.Read(buf); errors.Is(err, errBodyStopped) {
+				p.stopped <- true
+				return
+			} else if errors.Is(err, io.EOF) {
+				break
+			}
+		}
+		p.stopped <- false
+	}()
+	return BlobState{}, ErrBlobRange
+}
+
+// blobPut stops the body before it answers: the store's leftover reader is told the request ended instead of reading a
+// request whose handler returned.
+func TestPutStopsTheStoreReadsBeforeAnswering(t *testing.T) {
+	store := pumpingBlobs{memBlobs: newMemBlobs(t), stopped: make(chan bool, 64)}
+	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, store: store})
+	h.client.retry = nil // one PUT
+	_, _ = h.client.Upload(context.Background(), tempFile(t, bytes.Repeat([]byte("x"), 1<<20)))
+	if !<-store.stopped {
+		t.Fatal("the store's reader was never stopped by the handler")
+	}
+}

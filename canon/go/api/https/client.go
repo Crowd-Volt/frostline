@@ -395,7 +395,8 @@ func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, st
 	// GetBody lets the transport resend the call when its stream was refused, which Go judges unprocessed: REFUSED_STREAM,
 	// an unprocessed GOAWAY, or a peer's PROTOCOL_ERROR before any response. That serve never ran such a call rests on serve
 	// being the direct peer and Go's h2 server, which resets with PROTOCOL_ERROR only on a stream over its limit, before any
-	// handler runs. Serve does not deduplicate call ids yet (S3 adds an idempotency key per call).
+	// handler runs. Serve also refuses a call id it already dispatched (duplicate), so even a resend of a call that did
+	// reach the core never runs twice.
 	req.GetBody = body.retry
 	req.Header.Set(HeaderSlots, formatSlots(slots))
 	req.Header.Set("Content-Type", frames)

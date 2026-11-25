@@ -32,7 +32,7 @@ type burstHarness struct {
 func newBurstHarness(t *testing.T, limit int) *burstHarness {
 	t.Helper()
 	b := &burstHarness{release: make(chan struct{}), active: map[string]int{}}
-	b.harness = newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, limits: Limits{PerToken: limit, Total: limit},
+	b.harness = newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, limits: Limits{PerToken: limit, Total: limit, Member: limit},
 		wrap: func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/v2/call" {
