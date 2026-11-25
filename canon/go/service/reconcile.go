@@ -17,11 +17,12 @@ import (
 // an error when the pass did not finish within limit or the state folder could not be read (the service is then Degraded).
 func Reconcile(state string, limit time.Duration) (int, error) {
 	end := time.Now().Add(limit)
-	paths, err := filepath.Glob(filepath.Join(state, "devices", "*", "session.json"))
+	agent := filepath.Join(state, "frostline-agent")
+	paths, err := filepath.Glob(filepath.Join(agent, "devices", "*", "session.json"))
 	if err != nil {
 		return 0, fmt.Errorf("reconcile: %w", err)
 	}
-	paths = append(paths, filepath.Join(state, "session.json"))
+	paths = append(paths, filepath.Join(agent, "session.json"))
 	live := 0
 	for _, p := range paths {
 		if time.Now().After(end) {
