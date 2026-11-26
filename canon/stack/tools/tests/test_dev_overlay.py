@@ -1357,7 +1357,7 @@ class CacheAndProvenance(unittest.TestCase):
             with patch.object(verdicts, "protected", return_value=None):
                 store = verdicts.Store(protected, [], read_only=True)
             store._trees["test"] = (1, 2, b"overlay", 4)
-            store._dirty.add("tree")
+            store._trees_dirty = True
             store.flush()
             ctx: dict[str, Any] = {
                 "s": {"dev_overlay": {"requested": {"display_host": KIT}}},

@@ -170,7 +170,7 @@ class StageAppTree(unittest.TestCase):
         full.sha(self.app / "Demo")
         full.flush()
         trees = self.module.Store(self.verdicts, [], content=False)
-        self.assertEqual(trees._files, {})
+        self.assertIsNone(trees._files)
         before = sorted(p.name for p in self.verdicts.iterdir())
         self.assertEqual(
             trees.sha(self.app / "Demo"), hashlib.sha256(b"v1").hexdigest()

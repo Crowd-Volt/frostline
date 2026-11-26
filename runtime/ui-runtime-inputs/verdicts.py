@@ -32,23 +32,119 @@ import hashlib
 import marshal
 import os
 from pathlib import Path
+import sqlite3
 import stat
+import threading
 import time
+import urllib.parse
 
-VERSION = 2   # v2: file verdicts keyed by (device, st_ino); coldstart: the device is device_token(st_dev), older entries just miss
+VERSION = 2   # v2: tree verdicts; coldstart: the device is device_token(st_dev), older entries just miss
+CONTENT_DB = 'content-verdicts-v3.sqlite'   # file verdicts, one row per (device, inode), read one row at a time
 LOCAL_FS = frozenset({'ext4', 'ext3', 'ext2', 'xfs', 'btrfs', 'tmpfs', 'f2fs'})
 RACY_S = 2.0
 MAX_AGE_S = float(os.environ.get('FROSTLINE_VERDICT_MAX_AGE_S', 7 * 24 * 3600))
-# lab 4 L4-0129: file verdicts are written as small per-process deltas next to the base store, merged into it (with pruning)
-# once DELTA_COMPACT deltas exist. Before, every launch that recorded even one new verdict re-read and rewrote the whole store
-# (MEASURED lab 4 turn 33: 193,043 entries / 26 MB after 9 hours of scoreboard runs, rewritten twice per launch = 26 MB of
-# writes and ~1.5 s between dns-sd-ready and launch-ready). Most entries name inodes that no longer exist (67 of 80 sampled):
-# per-launch files that died with their launch. Compaction drops entries past MAX_AGE_S (never usable) and entries neither
-# recorded nor used for UNUSED_S; a used entry's last use is logged at most once per USE_LOG_S. A pruned live file is
-# simply hashed again. FROSTLINE_VERDICT_DELTAS=0 restores the old whole-store rewrite.
-DELTA_COMPACT = int(os.environ.get('FROSTLINE_VERDICT_DELTAS', 32))
+# launch CPU: file verdicts are an indexed table, so a launch reads only the rows it asks for. The earlier store was one marshal
+# of every file the machine had checked, loaded whole by every launch: MEASURED lab 6, 2026-11-26, 120,561 entries (18 MB),
+# 1.0 CPU-s to load, of which one launch asked for 655. A flush is one transaction (concurrent writers keep each other's rows).
+# Once per PRUNE_EVERY_S a flush deletes rows past MAX_AGE_S (never usable) and rows neither recorded nor used for UNUSED_S;
+# a used row's last use is written at most once per USE_LOG_S. A pruned live file is simply hashed again.
 UNUSED_S = float(os.environ.get('FROSTLINE_VERDICT_UNUSED_S', 3 * 24 * 3600))
 USE_LOG_S = 3600.0
+PRUNE_EVERY_S = 3600.0
+# A lock held by someone else (another launch's flush, or any process that can open the file read-only) must cost a launch
+# little: wait at most BUSY_S, then treat it as a miss (the file is hashed) and try the database again on the next call.
+BUSY_S = 0.25
+SCHEMA = ('CREATE TABLE IF NOT EXISTS file (dev TEXT, ino INTEGER, size INTEGER, mtime_ns INTEGER, ctime_ns INTEGER,'
+          ' digest TEXT, recorded REAL, used REAL, PRIMARY KEY (dev, ino)) WITHOUT ROWID',
+          'CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value REAL) WITHOUT ROWID')
+
+
+class FileVerdicts:
+    """the content table in one store directory. Advisory: any database error means a miss (the file is hashed); a file that
+    is not a database is removed by a writer, so the next launch starts a new one."""
+
+    def __init__(self, directory, read_only):
+        self.path = Path(directory) / CONTENT_DB
+        self.read_only = read_only
+        self.error = None
+        self.pruned = None
+        self._db = None
+        self._lock = threading.Lock()
+
+    def _connect(self):
+        if self._db is not None or self.error is not None:
+            return self._db
+        try:
+            if not self.read_only:   # 0600 under any umask, before sqlite would create it with the umask's mode
+                os.close(os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600))
+            s = os.lstat(self.path)
+            if not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o022:
+                self.error = 'not a file of this user without group/other write: %s' % self.path
+                return None
+            uri = 'file:%s?mode=%s' % (urllib.parse.quote(str(self.path)), 'ro' if self.read_only else 'rw')
+            db = sqlite3.connect(uri, uri=True, timeout=BUSY_S, check_same_thread=False)
+            if not self.read_only:
+                db.execute('PRAGMA synchronous=NORMAL')
+                with db:
+                    for statement in SCHEMA:
+                        db.execute(statement)
+            self._db = db
+        except (OSError, sqlite3.Error) as error:
+            self._failed(error)
+        return self._db
+
+    def _failed(self, error):
+        if type(error) is sqlite3.OperationalError and ('locked' in str(error) or 'busy' in str(error)):
+            self.busy = getattr(self, 'busy', 0) + 1   # transient: a miss now, the connection stays usable
+            return
+        self.error = repr(error)[:200]
+        corrupt = type(error) is sqlite3.DatabaseError   # "not a database" / "malformed"; a busy lock is an OperationalError
+        if self._db is not None:
+            self._db.close()
+            self._db = None
+        if corrupt and not self.read_only:
+            try:
+                self.path.unlink()
+            except OSError:
+                pass
+
+    def get(self, key):
+        """(size, mtime_ns, ctime_ns, digest, recorded, used) or None"""
+        with self._lock:
+            db = self._connect()
+            if db is None:
+                return None
+            try:
+                return db.execute('SELECT size, mtime_ns, ctime_ns, digest, recorded, used FROM file WHERE dev = ? AND ino = ?',
+                                  (str(key[0]), key[1])).fetchone()
+            except (sqlite3.Error, OverflowError) as error:
+                self._failed(error)
+                return None
+
+    def write(self, new, touched):
+        """new: {key: (size, mtime_ns, ctime_ns, digest, recorded)}; touched: {key: last use}. -> True when committed"""
+        with self._lock:
+            db = self._connect()
+            if db is None or self.read_only:
+                return False
+            try:
+                with db:
+                    db.executemany('INSERT OR REPLACE INTO file VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                                   [(str(k[0]), k[1], *v, v[4]) for k, v in new.items()])
+                    db.executemany('UPDATE file SET used = ? WHERE dev = ? AND ino = ?',
+                                   [(when, str(k[0]), k[1]) for k, when in touched.items()])
+                    self._prune(db, time.time())
+            except (sqlite3.Error, OverflowError) as error:
+                self._failed(error)
+                return False
+            return True
+
+    def _prune(self, db, now):
+        last = db.execute("SELECT value FROM meta WHERE name = 'pruned'").fetchone()
+        if last is not None and 0 <= now - last[0] < PRUNE_EVERY_S:
+            return
+        self.pruned = db.execute('DELETE FROM file WHERE recorded <= ? OR used <= ?', (now - MAX_AGE_S, now - UNUSED_S)).rowcount
+        db.execute("INSERT OR REPLACE INTO meta VALUES ('pruned', ?)", (now,))
 
 
 def _mount_types():
@@ -212,9 +308,8 @@ def _load(path):
 
 
 class Store:
-    """File and tree verdicts in DIR (content-verdicts-v1.marshal, tree-verdicts-v1.marshal). CONTENT False (lab 3 v196): tree
-    verdicts only. The file verdicts are one marshal of every file the machine checked (MEASURED lab 3: 107,299 entries, 16 MB,
-    0.87 s to load), which a caller that only asks whether one tree is unchanged need not read; sha() then hashes every file."""
+    """File and tree verdicts in DIR (CONTENT_DB, tree-verdicts-v2.marshal). CONTENT False (lab 3 v196): tree verdicts only;
+    sha() then hashes every file."""
 
     def __init__(self, directory, writable_roots, *, read_only=False, content=True):
         self.directory = Path(directory) if directory is not None else None
@@ -223,31 +318,15 @@ class Store:
         self.read_only = read_only
         self.hits = self.misses = self.recorded = 0
         self.hit_bytes = self.read_bytes = 0
-        self._files, self._trees, self._dirty = {}, {}, set()
-        self._used, self._new, self._touched = {}, {}, {}   # L4-0129: last use per file key; this process's new and used keys
-        self.compacted = None
+        self._trees, self._trees_dirty = {}, False
+        self._new, self._touched = {}, {}   # this process's unflushed file verdicts and logged uses
         self.content = content
+        self._files = FileVerdicts(self.directory, read_only) if self.enabled and content else None
         self._types = _mount_types()
         if self.enabled:
-            for name, attr in (('content', '_files'), ('tree', '_trees')):
-                if name == 'content' and not content:
-                    continue
-                data = _load(self.directory / ('%s-verdicts-v%d.marshal' % (name, VERSION)))
-                if data:
-                    setattr(self, attr, data['entries'])
-                    if name == 'content':
-                        self._used = data.get('used') or {}
-            for path in self._deltas() if content else ():
-                data = _load(path)
-                if data:
-                    self._files.update(data['entries'])
-                    self._used.update(data.get('used') or {})
-
-    def _deltas(self):
-        try:
-            return sorted(self.directory.glob('content-verdicts-v%d.delta.*.marshal' % VERSION))
-        except OSError:
-            return []
+            data = _load(self.directory / ('tree-verdicts-v%d.marshal' % VERSION))
+            if data:
+                self._trees = data['entries']
 
     def _local(self, dev):
         return self._types.get((os.major(dev), os.minor(dev))) in LOCAL_FS
@@ -256,18 +335,18 @@ class Store:
         """sha256 of the regular file path names (links followed), from a verdict when that file's identity is unchanged.
         Verdicts are keyed by (device_token(st_dev), st_ino): the identity of the file actually read, whatever path reached it."""
         now = time.time()
-        if self.enabled and self.content:
+        if self.enabled and self._files is not None:
             s = os.stat(path)
             key = (device_token(s.st_dev), s.st_ino)
-            hit = self._files.get(key)
-            if (hit is not None and stat.S_ISREG(s.st_mode) and hit[0] == _identity(s) and now - hit[2] < MAX_AGE_S
+            row = self._new.get(key)
+            hit = (*row, row[4]) if row is not None else self._files.get(key)
+            if (hit is not None and stat.S_ISREG(s.st_mode) and tuple(hit[:3]) == _identity(s)[2:] and now - hit[4] < MAX_AGE_S
                     and self._local(s.st_dev)):
                 self.hits += 1
                 self.hit_bytes += s.st_size
-                if now - max(hit[2], self._used.get(key, 0.0)) > USE_LOG_S:
-                    self._touched[key] = self._used[key] = now
-                    self._dirty.add('content')
-                return hit[1]
+                if now - max(hit[4], self._touched.get(key, hit[5])) > USE_LOG_S:
+                    self._touched[key] = now
+                return hit[3]
         fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
         try:
             before = os.fstat(fd)
@@ -282,11 +361,9 @@ class Store:
             os.close(fd)
         self.misses += 1
         self.read_bytes += before.st_size
-        if (self.enabled and self.content and _identity(before) == _identity(after) and self._local(before.st_dev)
+        if (self.enabled and self._files is not None and _identity(before) == _identity(after) and self._local(before.st_dev)
                 and now - before.st_ctime > RACY_S):
-            key = (device_token(before.st_dev), before.st_ino)
-            self._files[key] = self._new[key] = (_identity(before), digest, now)
-            self._dirty.add('content')
+            self._new[(device_token(before.st_dev), before.st_ino)] = (*_identity(before)[2:], digest, now)
             self.recorded += 1
         return digest
 
@@ -339,77 +416,28 @@ class Store:
         if time.time() - newest <= RACY_S:
             return False
         self._trees[name] = (binding, before[0], payload, time.time())
-        self._dirty.add('tree')
+        self._trees_dirty = True
         return True
 
     def flush(self):
-        """merge this process's new verdicts into the store (atomic replace; concurrent writers keep each other's)."""
+        """merge this process's new verdicts into the store (concurrent writers keep each other's)."""
         if not self.enabled or self.read_only:
             return
-        for name, attr in (('content', '_files'), ('tree', '_trees')):
-            if name not in self._dirty:
-                continue
-            if name == 'content' and DELTA_COMPACT > 0:
-                self._flush_delta()
-                continue
-            path = self.directory / ('%s-verdicts-v%d.marshal' % (name, VERSION))
+        if self._trees_dirty:
+            path = self.directory / ('tree-verdicts-v%d.marshal' % VERSION)
             current = (_load(path) or {}).get('entries', {})
-            current.update(getattr(self, attr))
+            current.update(self._trees)
             tmp = path.with_name('.%s.%d.tmp' % (path.name, os.getpid()))
             with open(tmp, 'wb') as f:
                 marshal.dump({'version': VERSION, 'entries': current}, f)
             os.replace(tmp, path)
-        self._dirty.clear()
-
-    def _flush_delta(self):
-        """L4-0129: this process's new verdicts and logged uses as one small delta file; compact when DELTA_COMPACT exist."""
-        if self._new or self._touched:
-            name = 'content-verdicts-v%d.delta.%d.%d.marshal' % (VERSION, time.time_ns(), os.getpid())
-            tmp = self.directory / ('.' + name + '.tmp')
-            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600), 'wb') as f:   # any umask
-                marshal.dump({'version': VERSION, 'entries': self._new, 'used': self._touched}, f)
-            os.replace(tmp, self.directory / name)
+            self._trees_dirty = False
+        if (self._new or self._touched) and self._files.write(self._new, self._touched):
             self._new, self._touched = {}, {}
-        if len(self._deltas()) >= DELTA_COMPACT:
-            self.compacted = self.compact()
-
-    def compact(self):
-        """Merge the deltas into the base store and prune it, under an exclusive lock (another compactor: skip).
-        Returns {'kept', 'pruned', 'deltas'} or None when skipped."""
-        import fcntl
-        lock = os.open(self.directory / '.content-verdicts.lock', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-        try:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:
-                return None
-            path = self.directory / ('content-verdicts-v%d.marshal' % VERSION)
-            base = _load(path) or {}
-            entries, used = base.get('entries', {}), base.get('used') or {}
-            deltas = self._deltas()
-            for d in deltas:
-                data = _load(d)
-                if data:
-                    entries.update(data['entries'])
-                    used.update(data.get('used') or {})
-            now = time.time()
-            kept = {k: v for k, v in entries.items()
-                    if now - v[2] < MAX_AGE_S and now - max(v[2], used.get(k, 0.0)) < UNUSED_S}
-            tmp = path.with_name('.%s.%d.tmp' % (path.name, os.getpid()))
-            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_CLOEXEC, 0o600), 'wb') as f:
-                marshal.dump({'version': VERSION, 'entries': kept, 'used': {k: t for k, t in used.items() if k in kept}}, f)
-            os.replace(tmp, path)
-            for d in deltas:
-                try:
-                    d.unlink()
-                except OSError:
-                    pass
-            return {'kept': len(kept), 'pruned': len(entries) - len(kept), 'deltas': len(deltas)}
-        finally:
-            os.close(lock)
 
     def summary(self):
         return {'enabled': self.enabled, 'reason': self.reason, 'hits': self.hits, 'misses': self.misses,
                 'recorded': self.recorded, 'hit_bytes': self.hit_bytes, 'read_bytes': self.read_bytes,
                 'store': str(self.directory) if self.directory else None, 'max_age_s': MAX_AGE_S,
-                'deltas': DELTA_COMPACT > 0, **({'compacted': self.compacted} if self.compacted else {})}
+                **({'pruned': self._files.pruned} if self._files is not None and self._files.pruned else {}),
+                **({'content_error': self._files.error} if self._files is not None and self._files.error else {})}
