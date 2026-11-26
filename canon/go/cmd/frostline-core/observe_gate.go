@@ -51,7 +51,8 @@ func readGated(d statusDeps, verb string, next service.Handler) service.Handler 
 			subject.HasSession = true // another member's run, or one with no owner record: the gate refuses it
 		case errors.Is(err, os.ErrNotExist):
 		default:
-			return observeError(wire.CodeDeviceFailure, "the device's session record could not be read; nothing was done", 20)
+			return renderObservationFailure(c, observeError(wire.CodeDeviceFailure,
+				"the device's session record could not be read; nothing was done", 20))
 		}
 		if denial := authz.ReadDenial(caller, subject, c.RunOwnerOnly, d.facts); denial != nil {
 			return readDenied(c, verb, denial)

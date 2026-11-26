@@ -35,7 +35,8 @@ type statusDeps struct {
 func newStatusDeps(home, state string, facts hostfacts.Host) statusDeps {
 	cache := hostfacts.NewLimitCache()                   // per run, how far its logs were read (REVIEW-1595 B2)
 	uid, gid := uint32(os.Getuid()), uint32(os.Getgid()) //nolint:gosec // the service's own ids
-	host := hostfacts.Host{State: state, GroupFile: facts.GroupFile, PasswdFile: facts.PasswdFile}
+	host := facts                                        // with its ownership store: ReadStatusSession reads the run owner there
+	host.State = state
 	return statusDeps{
 		session: func(ctx context.Context, device, account string) (hostfacts.StatusSession, error) {
 			return host.ReadStatusSession(ctx, device, account, uid, gid)
