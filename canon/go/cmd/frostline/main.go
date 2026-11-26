@@ -165,6 +165,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			return code
 		}
 	}
+	if len(tokens) > 2 && tokens[0] == "_enroll" && tokens[1] == "mint" && restrictedOrigin(app.lookupEnv) {
+		return writeCommandError(app.stdout, app.stderr, "_enroll", jsonMode, render.ClientPermission, "invites require a direct shell as your Unix account", "ask an administrator at a direct shell", 2)
+	}
 	if forwardMutation(tokens) && restrictedOrigin(app.lookupEnv) {
 		return writeCommandError(app.stdout, app.stderr, "forward", jsonMode, render.ClientPermission, "forward changes require a direct shell as your Unix account", "frostline forward ls", 2)
 	}

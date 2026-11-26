@@ -72,9 +72,9 @@ func migrations() []migration {
 			},
 		},
 		{
-			version: 3,
+			version:     3,
 			compatFloor: 3,
-			statements: []string{`CREATE INDEX operations_receipt ON operations (owner, request_id, device)`},
+			statements:  []string{`CREATE INDEX operations_receipt ON operations (owner, request_id, device)`},
 		},
 		{
 			// The owner of each device and each run: the only ownership authority (REVIEW-1660 finding 4; root ruling
@@ -89,6 +89,20 @@ func migrations() []migration {
 					updated INTEGER NOT NULL,
 					PRIMARY KEY (kind, name)
 				) WITHOUT ROWID`,
+			},
+		},
+		{
+			// One-time invites for a member's own serve (design W2-serve §4): only the sha256 of a code is kept, against the
+			// member's uid. A core on schema 4 never reads it, so the floor stays 3.
+			version:     5,
+			compatFloor: 3,
+			statements: []string{
+				`CREATE TABLE enroll_codes (
+					digest TEXT NOT NULL PRIMARY KEY CHECK (length(digest) = 64),
+					uid INTEGER NOT NULL,
+					expires INTEGER NOT NULL
+				) WITHOUT ROWID`,
+				`CREATE INDEX enroll_codes_uid ON enroll_codes (uid, expires)`,
 			},
 		},
 	}

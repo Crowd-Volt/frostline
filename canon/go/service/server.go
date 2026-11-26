@@ -82,6 +82,7 @@ type Call struct {
 	Commit        func() error
 	InputKind     wire.FDKind
 	Device        wire.DeviceID
+	Origin        wire.Origin
 	Verb          wire.VerbName
 	Output        wire.OutputMode
 	Reply         wire.ReplyMode
@@ -821,7 +822,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		return c.send(a)
 	}
 	call := &Call{Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
-		Principal: p, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
+		Principal: p, Origin: w.Origin, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY, Gen: ticket.Gen, Team: team}
 	mut := !isRead(verb.Name)
 	s.mu.Lock()

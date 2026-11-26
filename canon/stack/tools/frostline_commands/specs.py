@@ -9,6 +9,7 @@ from .defaults import EXPECT_TIMEOUT_S as EXPECT_TIMEOUT_S
 from .defaults import KICK_MS, KICK_PT, LOOP_SHARE, SCROLL_MAX_PAGES, WAIT_STILL_S
 from .host import Host
 from .interactive_specs import BLOB as BLOB
+from .interactive_specs import ENROLL as ENROLL
 from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
 from .interactive_specs import OWNER as OWNER
@@ -3503,7 +3504,17 @@ LOGS_COMMANDS = (LOGS,)
 # Observation
 
 
-OBSERVATION_COMMANDS = (SCREENSHOT, STATS, LOOK, UI_TREE, SHOT, BLOB, OWNER, EVIDENCE)
+OBSERVATION_COMMANDS = (
+    SCREENSHOT,
+    STATS,
+    LOOK,
+    UI_TREE,
+    SHOT,
+    BLOB,
+    OWNER,
+    ENROLL,
+    EVIDENCE,
+)
 
 
 # Status

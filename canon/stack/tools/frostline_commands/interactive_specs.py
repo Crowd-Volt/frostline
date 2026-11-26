@@ -693,6 +693,56 @@ OWNER = Command[OwnerArgs, Host, Result | None](
 
 
 @dataclass(frozen=True, slots=True)
+class EnrollArgs:
+    action: str | None = flag(
+        None, "action"
+    )  # mint | redeem; frostline-core's handler checks it
+    value: str | None = flag(
+        None, "value"
+    )  # mint: the member's account name; redeem: the invite code
+
+
+# One-time invites for a member's own serve (design W2-serve §4): served natively by frostline-core (cmd/frostline-core
+# enroll_handler.go). An admin mints a code for a member; the member's serve redeems it as that member. The Python CLI never
+# executes it.
+ENROLL = Command[EnrollArgs, Host, Result | None](
+    name="_enroll",
+    args_type=EnrollArgs,
+    handler=LazyHandler("observation", "enroll"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER)),
+    manifest_verbs={
+        "_enroll": {
+            "parser": "frostline.parser",
+            "json": "global",
+            "human": "frostline_human.render:fallback",
+            "mcp": {},
+            "guard": {
+                "device_gate": "exempt",
+                "shared_box": "member",
+                "stdin": False,
+                "default_deadline_s": 300,
+                "serve_scope": [],
+            },
+            "kit": [
+                "frostline.py",
+                "frostline_commands/host.py",
+                "frostline_commands/observation.py",
+                "frostline_commands/schema.py",
+                "frostline_core.py",
+                "frostline_guard.py",
+                "frostline_human.py",
+                "frostline_parser.py",
+            ],
+            "policy": None,
+            "skill": False,
+            "cli_only": "This route has no dedicated tool in the current MCP surface.",
+            "not_in_skill": "Internal entry point.",
+        }
+    },
+)
+
+
+@dataclass(frozen=True, slots=True)
 class EvidenceArgs:
     name: str | None = flag(None, "name")
 

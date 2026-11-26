@@ -17,6 +17,7 @@ import frostline_users as USERS
 
 from .host import Host
 from .interactive_specs import BLOB as BLOB
+from .interactive_specs import ENROLL as ENROLL
 from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
 from .interactive_specs import OWNER as OWNER
@@ -360,6 +361,14 @@ def owner(_a: object, host: Host) -> Result | None:
     raise host.Fail(
         "usage",
         "_owner is served by the box service (frostline-core), not by the frostline CLI.",
+    )
+
+
+def enroll(_a: object, host: Host) -> Result | None:
+    """_enroll is served by frostline-core itself (a Go handler); the Python CLI never runs it."""
+    raise host.Fail(
+        "usage",
+        "_enroll is served by the box service (frostline-core), not by the frostline CLI.",
     )
 
 

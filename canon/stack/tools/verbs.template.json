@@ -362,6 +362,7 @@
     "_shot": "@@verb:_shot@@",
     "_blob": "@@verb:_blob@@",
     "_owner": "@@verb:_owner@@",
+    "_enroll": "@@verb:_enroll@@",
     "_supervise": "@@verb:_supervise@@",
     "_views-gc": "@@verb:_views-gc@@",
     "_warm-wait": "@@verb:_warm-wait@@",

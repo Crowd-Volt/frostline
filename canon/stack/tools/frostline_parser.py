@@ -14,6 +14,7 @@ _REGISTERED_NAMES = {
     "SHOT": "_shot",
     "BLOB": "_blob",
     "OWNER": "_owner",
+    "ENROLL": "_enroll",
     "EVIDENCE": "_evidence",
 }
 
@@ -76,6 +77,7 @@ def build_parser(
             "SHOT",
             "BLOB",
             "OWNER",
+            "ENROLL",
             "EVIDENCE",
         ):
             from frostline_commands import interactive_specs as specs
@@ -419,6 +421,7 @@ def build_parser(
     registered("SHOT")
     registered("BLOB")
     registered("OWNER")
+    registered("ENROLL")
     registered("EVIDENCE")
     registered("RELAUNCH")
     registered("FLOW")

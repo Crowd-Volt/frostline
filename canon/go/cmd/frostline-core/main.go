@@ -377,7 +377,8 @@ func serve(args []string) error {
 		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: decoders,
 		Facts:  facts,
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
-		Handlers: map[string]service.Handler{"_blob": blobHandler(blobs), "_owner": ownerHandler(store)},
+		Handlers: map[string]service.Handler{"_blob": blobHandler(blobs), "_owner": ownerHandler(store),
+			"_enroll": enrollHandler(store, boxMember(policies, local.SystemAccounts()))},
 		Park: func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error) {
 			return blobs.parkArtifact(ctx, p.Account, p.UID, size, src)
 		},
