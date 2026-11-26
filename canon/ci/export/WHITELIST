@@ -66,6 +66,7 @@ canon/stack/kit/variants.txt
 canon/stack/legal/
 canon/stack/lifecycle/
 canon/stack/runner/
+canon/stack/scoreboard/tools/boardmember.py
 canon/stack/scoreboard/tools/buildvariant.py
 canon/stack/scoreboard/tools/compare.py
 canon/stack/scoreboard/tools/diffsmoke.py

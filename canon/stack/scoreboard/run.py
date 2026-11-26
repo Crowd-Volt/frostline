@@ -79,6 +79,7 @@ import argparse, html, json, os, queue, re, shutil, signal, subprocess, sys, thr
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'tools'))
 import label_coverage   # lab 4 L4-0105
+import boardmember   # noqa: E402
 import diskaware   # lab 4 L4-0128: cold-launch gate, flow-first order, IO sampler
 import drawn   # lab 4 L4-0138 (TRIAGE #35): a pass needs drawn content
 import buildvariant   # lab 4 L4-0139: xcode vs linux-built bundles of one app
@@ -143,18 +144,7 @@ ADDED = {}   # canon4.16: installed-block apps added this run (name -> add resul
 def board_devices(count):
     if ENV.get('FROSTLINE_BOARD_MEMBER') != '1':
         return ['d%d' % (i + 1) for i in range(count)]
-    tools = Path(ENV['FROSTLINE_HOME']) / 'stack/tools'
-    names = subprocess.check_output([
-        sys.executable, '-I', '-B', '-c',
-        'import json, os, pwd, sys; sys.path.insert(0, sys.argv[1]); '
-        'from frostline_users import own_devices; '
-        'print(json.dumps(own_devices(pwd.getpwuid(os.getuid()).pw_name)))',
-        str(tools),
-    ], text=True, timeout=10)
-    devices = json.loads(names)
-    if len(devices) < count:
-        raise ValueError('the board account does not have enough named devices')
-    return devices[:count]
+    return boardmember.devices(ENV['FROSTLINE_HOME'], count)
 
 
 def add_all(registry, how):
@@ -2706,7 +2696,10 @@ def main():
         a.devices = 1
         if a.out == str(here / 'results'):
             a.out = str(here / 'results' / 'flows')
-    a.device_names = board_devices(a.devices) if not a.cli or a.cli_device else ['d1']
+    try:
+        a.device_names = board_devices(a.devices) if not a.cli or a.cli_device else ['d1']
+    except ValueError as e:
+        sys.exit('board preflight: %s' % e)
     global AUTO_ALLOW_ALERTS
     AUTO_ALLOW_ALERTS = bool(a.auto_allow_alerts)
     variants = buildvariant.parse(a.build_variant)
