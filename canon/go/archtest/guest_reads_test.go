@@ -75,6 +75,7 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/observe_output.go:publishScreenshot",         // host: creates a fixed file in the core-owned artifact directory
 		"cli/callerio/input.go:OpenFile",                                 // host: opens the caller's own input file
 		"cli/callerio/output.go:openOutputRoot",                          // host: opens the caller's own output directory
+		"cli/callerio/transfer.go:installedState",                        // host: reads installed host configuration
 		"cmd/frostline/device.go:sessionRecordDevice",                    // host: reads the caller-owned session record
 		"cmd/frostline/extension_linux.go:openExtension",                 // host: opens the caller's extension file without following links
 		"cmd/frostline/main.go:ReadKitFile",                              // host: reads fixed metadata names in the installed kit

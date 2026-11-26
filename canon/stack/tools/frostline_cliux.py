@@ -73,6 +73,10 @@ VERB_HINTS = {
     'scroll': 'frostline swipe X1 Y1 X2 Y2 [MS]', 'input': 'frostline type TEXT', 'text': 'frostline type TEXT',
     'info': 'frostline status', 'state': 'frostline status', 'sessions': 'frostline devices',
     'reload': 'frostline relaunch', 'restart': 'frostline relaunch',
+    'photos': 'frostline push-file APP PHOTO.jpg --to files   (frostline help media)',
+    'videos': 'frostline push-file APP CLIP.mov --to files   (frostline help media)',
+    'contacts': 'frostline push-file APP people.vcf   (frostline help media)',
+    'media': 'frostline push-file APP FILE --to files   (frostline help media)',
     'upgrade': 'frostline update', 'check': 'frostline doctor', 'diagnose': 'frostline doctor',
 }
 

@@ -1487,6 +1487,7 @@ class FlowArgs:
     )
     owner_force: bool = False
     _member_app_snapshot: str | None = None
+    _installed_apps: tuple[str, ...] = ()
 
 
 FLOW = Command[FlowArgs, Host, Result](
@@ -3224,6 +3225,7 @@ class RelaunchArgs:
         "build needs a full relaunch)",
     )
     _member_app_snapshot: str | None = None
+    _installed_apps: tuple[str, ...] = ()
     _core_registry_app: str | None = None
     # the global --deadline (no flag of its own): relaunch plans its waits inside the caller's limit (REVIEW-1586 B3)
     deadline: float | None = None
@@ -4076,6 +4078,7 @@ class UpArgs:
     dev_overlay: str | None = None
     owner_force: bool = False
     _member_app_snapshot: str | None = None
+    _installed_apps: tuple[str, ...] = ()
     _core_registry_app: str | None = None
 
 

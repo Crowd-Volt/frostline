@@ -16,6 +16,35 @@ import (
 
 var errArtifact = errors.New("unexpected artifact")
 
+// stateFile names the service's state folder; tests point it elsewhere.
+var stateFile = "/etc/frostline/state"
+
+// installedState reads the installed host configuration's state folder ("" when there is none).
+func installedState() string {
+	raw, err := os.ReadFile(stateFile)
+	if err != nil {
+		return ""
+	}
+	state, _, _ := strings.Cut(string(raw), "\n")
+	return strings.TrimSpace(state)
+}
+
+// installedAppPath reports whether path names an app in the service's installed-app folder (STATE/apps/[OWNER/]NAME.app).
+// A member cannot read that folder, so the value goes to the service as written: it maps the caller's own app to its name
+// and refuses anyone else's, without opening it.
+func installedAppPath(path string) bool {
+	state := installedState()
+	if !filepath.IsAbs(state) {
+		return false
+	}
+	rel, err := filepath.Rel(filepath.Join(filepath.Clean(state), "apps"), filepath.Clean(path))
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	return len(parts) <= 2 && strings.HasSuffix(parts[len(parts)-1], ".app")
+}
+
 type destination struct {
 	path      string
 	kind      wire.ArtifactKind
@@ -86,7 +115,7 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 	}
 	if kind == schema.AppOrPath {
 		info, statErr := os.Stat(path)
-		if errors.Is(statErr, os.ErrNotExist) {
+		if errors.Is(statErr, os.ErrNotExist) || errors.Is(statErr, os.ErrPermission) && installedAppPath(path) {
 			return value, nil
 		}
 		if statErr != nil {

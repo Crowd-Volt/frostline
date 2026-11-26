@@ -172,13 +172,33 @@ frostline report --out /tmp --json            # scrubbed .tar.gz bug bundle; pri
 - `doctor` lists the app's own errors first; known runtime noise comes last.
 - `report` writes the bundle where you are (or `--out DIR`) as your file. It never uploads; give the path to the user.
 - A command that hangs: every verb takes `--deadline S` (wall seconds) and fails with `timeout` (exit 5) instead. On verbs that wait for a condition (`wait-for`, `expect`, `wait`, `wait-stable`) `--timeout` is that condition's limit; on the others it is the same option as `--deadline`. To bound an `--expect-*` check use `--expect-timeout`, a label wait `--wait` (4.37.6; `--timeout` alone since 4.37.5).
+## guide: media
+
+_Photos, videos, contacts and other fixtures for an app_
+
+```sh
+frostline push-file MyApp beach.jpg --to files                 # On My iPhone: the app's document picker lists it
+frostline push-file MyApp clips/ --to files                    # a whole folder (end DEST with / to name a folder)
+frostline push-file MyApp people.vcf                           # the app's Documents (Files > On My iPhone > MyApp)
+frostline push-file MyApp seed.json "Library/Application Support/seed.json" --to home
+```
+
+- `push-file` is the way to give an app photos, videos, contacts (a .vcf) or any other file: put it where the app reads it. `--to documents` (the default) is the app's Documents, `--to files` is On My iPhone, `--to home` takes a path inside the app's home.
+- There is no photo library or contacts verb: the system Photos library and contacts store cannot be filled from the CLI. Test the import path the app offers (a document picker, Files) with files pushed `--to files`.
+- The source is read with your permissions; `-` reads a tar on stdin. For whole app data (a logged-in state) use `frostline snapshot save` and `snapshot restore`, or `frostline up APP --from DEVICE`.
+
 '''
 
-GUIDE_TOPICS = ('record', 'motion', 'test', 'update', 'mcp', 'shared', 'releases', 'check', 'trouble')
+GUIDE_TOPICS = ('record', 'motion', 'test', 'update', 'mcp', 'shared', 'releases', 'check', 'trouble', 'media')
+# Topics that are not verbs (`frostline help TOPIC` prints only the guide), and the words an agent tries for one of them (team box
+# 11-26: `help media` and `help photos` were refused as `no verb`).
+TOPICS_NOT_VERBS = ('shared', 'releases', 'check', 'trouble', 'media')
+GUIDE_ALIASES = {'photos': 'media', 'photo': 'media', 'videos': 'media', 'video': 'media', 'contacts': 'media', 'fixtures': 'media'}
 
 
 def guide(topic, root=None):
     """Return the text of one reference guide, or None for an unknown topic."""
+    topic = GUIDE_ALIASES.get(topic, topic)
     if topic not in GUIDE_TOPICS:
         return None
     out, keep = [], False

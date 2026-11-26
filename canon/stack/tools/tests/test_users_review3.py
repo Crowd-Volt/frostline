@@ -71,14 +71,23 @@ class R3Inputs(StageCase):
         self.assertIn('own stage or readable by you', text, args)
         return text
 
+    def refused_installed(self, args: list[str]) -> str:
+        """team papercut 11-26: another member's installed-app path is refused by where it is, without being opened"""
+        code, out, text = self.run_cli(args)
+        self.assertNotEqual(code, 0, text)
+        self.assertEqual(out.get('error'), 'permission', text)
+        self.assertIn('installed for another member', text, args)
+        self.assertNotIn('secret build', text)
+        return text
+
     def test_add_from_another_members_apps(self):
         self.refused(['add', str(self.bob_app), '--name', 'x'])
         self.assertFalse((self.state / 'apps' / 'flalice').exists())
 
     def test_up_and_relaunch_app_path(self):
-        self.refused(['up', '--app', str(self.bob_app)])
-        self.refused(['up', str(self.bob_app)])
-        self.refused(['relaunch', '--app', str(self.bob_app)])
+        self.refused_installed(['up', '--app', str(self.bob_app)])
+        self.refused_installed(['up', str(self.bob_app)])
+        self.refused_installed(['relaunch', '--app', str(self.bob_app)])
 
     def test_service_user_can_pass_a_private_app_path(self):
         self.bob_app.chmod(0o700)
@@ -90,7 +99,7 @@ class R3Inputs(StageCase):
             _, service, output = self.run_cli(args, caller=None, extra_env={'FROSTLINE_MIN_FREE_GB': '0', 'T_HIDE_HOST_PROCS': '1'})
         # The fixture has no runtime (and the launch's free-space gate is off: the box's disk is not the subject). The path passes staging and reaches launch.
         self.assertIn('FileNotFoundError', service.get('message', ''), output)
-        self.refused(args)
+        self.refused_installed(args)
 
     def test_sudo_member_without_snapshot_gets_identity_hint(self):
         app = self.stage / 'Staged.app'
@@ -108,7 +117,7 @@ class R3Inputs(StageCase):
 
     def test_trust_push_file_data_clear(self):
         self.refused(['trust', 'add-root', str(self.cert)])
-        self.refused(['push-file', str(self.bob_app), '-'])
+        self.refused_installed(['push-file', str(self.bob_app), '-'])
         self.refused(['data', 'clear', str(self.bob_app)])
 
     def test_exec_program(self):

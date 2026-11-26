@@ -4700,7 +4700,8 @@ def _timezone_variant(a):
 
 
 def _checked_member_app_path(a, path):
-    if not MULTI or USERS.is_admin(CALLER) or path == getattr(a, '_flow_app_selection', None):
+    if not MULTI or USERS.is_admin(CALLER) or path == getattr(a, '_flow_app_selection', None) \
+            or path in getattr(a, '_installed_apps', ()):
         return path
     resolved = str(Path(path).expanduser().resolve())
     if resolved != getattr(a, '_member_app_snapshot', None):
@@ -4712,6 +4713,8 @@ def _checked_member_app_path(a, path):
 
 
 def _resolve_caller_app(a, name):
+    if name in getattr(a, '_installed_apps', ()):   # already the registry's answer (_installed_app): no second lookup
+        return name
     if route := getattr(a, '_core_registry_app', None):
         if name == getattr(a, '_member_app_snapshot', None):
             return name
@@ -18250,6 +18253,80 @@ def _own_run(arg):
     return str(Path(p).resolve())
 
 
+def _lexical_path(value: str | Path) -> str:
+    """VALUE as an absolute path by its spelling alone (nothing on disk is looked at); `//x` and `///x` are `/x`"""
+    return '/' + os.path.abspath(os.path.expanduser(value)).lstrip('/')
+
+
+def _under(path: str, roots: tuple[str, ...]) -> tuple[str, ...] | None:
+    """the components of PATH below one of ROOTS (() for a root itself), None when it is under none: strings only"""
+    for root in roots:
+        if path == root:
+            return ()
+        if path.startswith(root + '/'):
+            return tuple(path[len(root) + 1:].split('/'))
+    return None
+
+
+def _passes_through(value: str, roots: tuple[str, ...]) -> bool:
+    """whether the spelling of VALUE goes below one of ROOTS on the way, `..` included: strings only"""
+    current = '/'
+    for part in os.path.join(os.getcwd(), os.path.expanduser(value)).split('/'):
+        if part == '..':
+            current = os.path.dirname(current)
+        elif part not in ('', '.'):
+            current = os.path.join(current, part)
+            if _under(current, roots):
+                return True
+    return False
+
+
+def _installed_app(value: str | None) -> str | None:
+    """team papercut (11-26, a member's agent on the team box, 8 times in a night): `up --app STATE/apps/<you>/<name>.app`, the
+    path where your own added app is installed, was refused as an input you cannot read (members cannot read STATE/apps).
+
+    A member's value that points into STATE/apps is decided by its spelling, so nothing a member names there is ever looked at
+    as the service user (the answer for a target that exists is the answer for one that does not). Your own
+    STATE/apps/<you>/<name>.app and a shared STATE/apps/<name>.app select the registry's app at exactly that path (never
+    another app with the same or a longer name): that path is returned. Everything else there is refused. None: the value
+    does not point into STATE/apps (a name, or a path elsewhere)."""
+    if not value or value == '-' or not ('/' in value or value.startswith('~') or value.endswith('.app')):
+        return None
+    apps = H.apps_dir(CFG)
+    try:
+        roots = tuple(dict.fromkeys((_lexical_path(apps), _lexical_path(os.path.realpath(apps)))))
+        parts = _under(_lexical_path(value), roots)
+        if parts is None and not _passes_through(value, roots):
+            return None
+    except OSError:   # a relative value and your current folder is gone
+        return None
+    mine = parts is not None and len(parts) == 2 and parts[0] == CALLER
+    shared = parts is not None and len(parts) == 1
+    if (mine or shared) and parts[-1].endswith('.app') and not parts[-1].startswith('.'):
+        wanted = str(apps.joinpath(*parts))
+        if any(row['path'] == wanted for row in H.list_apps(CFG)):
+            return wanted
+        raise Fail('not-found', 'no added app is installed at that path', next='frostline apps   (your apps and the shared ones, by name)')
+    if parts is not None and len(parts) > 1 and parts[0] != CALLER and not parts[0].endswith('.app'):
+        message = 'that path is an app installed for another member; you can launch your own apps and the shared ones'
+    else:
+        message = 'that path is in the installed-app folder but does not name an app of yours or a shared one'
+    raise Fail('permission', message, next='frostline apps   (your apps and the shared ones, by name)')
+
+
+def _member_installed_apps(a: argparse.Namespace) -> None:
+    """select the installed apps a member names by path (see _installed_app), before any input check. The selected paths are
+    recorded in a._installed_apps: they are resolved, so no later step reads one as a name or as a path of the caller's"""
+    a._installed_apps = ()
+    if not MULTI or USERS.is_admin(CALLER) or a.cmd not in ('up', 'relaunch', 'flow', 'push-file'):
+        return
+    for attr in ('app', 'target') if a.cmd == 'up' else ('app',):
+        selected = _installed_app(getattr(a, attr, None))
+        if selected is not None:
+            setattr(a, attr, selected)
+            a._installed_apps += (selected,)
+
+
 def _member_io(a):
     """lab 4 L4-0233 (#438 second review N1/N3/N6/N7): on a shared box every path a member names is the service user's to
     act on, so it goes through one place: output paths must be in the caller's stage and are written to a scratch of the
@@ -18261,6 +18338,7 @@ def _member_io(a):
     a._core_registry_app = (
         a.cmd if a.cmd in ('up', 'relaunch') and os.environ.get('FROSTLINE_CORE_NONDUMPABLE') == '1' else None
     )
+    _member_installed_apps(a)
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
     bound_io = a.cmd in ('add', 'up', 'relaunch', 'multitouch', 'test', 'flow', 'record', 'push-file') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
@@ -18551,15 +18629,17 @@ def _member_inputs(a):
     if getattr(a, '_core_registry_app', None):
         return []
     cmd, out = a.cmd, []
+    installed = getattr(a, '_installed_apps', ())   # selected apps, not files of yours, whatever your current folder holds
     if cmd == 'add' and a.source not in (None, '-'):
         out.append(a.source)
     elif cmd in ('up', 'relaunch', 'flow'):
-        out += [x for x in (getattr(a, 'app', None), getattr(a, 'target', None) if cmd == 'up' else None) if _pathish(x)]
+        out += [x for x in (getattr(a, 'app', None), getattr(a, 'target', None) if cmd == 'up' else None)
+                if x not in installed and _pathish(x)]
     elif cmd == 'test':
         out += [x for x in (a.target, getattr(a, 'xctestrun', None)) if x]
     elif cmd == 'trust' and a.action == 'add-root' and a.target:
         out.append(a.target)
-    elif cmd == 'push-file' and _pathish(a.app):
+    elif cmd == 'push-file' and a.app not in installed and _pathish(a.app):
         out.append(a.app)
     elif cmd == 'data' and a.action == 'clear' and _pathish(a.target):
         out.append(a.target)
@@ -18836,7 +18916,7 @@ def main(*, session_limit=None, headless_tree=None):
     if argv[:1] == ['help'] and (GFLAGS['json'] or len(argv) > 1):   # tooling lane (audit row 14)
         topic = next((x for i, x in enumerate(argv[1:], 1) if not x.startswith('-') and argv[i - 1] not in ('--deadline', '--timeout')), None)   # r25 T9: not an option's value
         import frostline_skill as SK   # prefix pass: the reference guides moved out of SKILL.md (frostline_skill.GUIDES_MD)
-        text = SK.guide(topic) if topic in ('shared', 'releases', 'check', 'trouble') else None
+        text = SK.guide(topic) if SK.GUIDE_ALIASES.get(topic, topic) in SK.TOPICS_NOT_VERBS else None
         if text:   # a topic that is not a verb
             if GFLAGS['json']:
                 print(json.dumps({'ok': True, 'cmd': 'help', 'topic': topic, 'guide': text}), flush=True)

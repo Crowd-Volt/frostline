@@ -77,7 +77,7 @@ class SnapshotBounds(unittest.TestCase):
             users.is_admin.return_value = False
             users.snapshot_input.side_effect = RecursionError('decoy')
             ns: dict[str, Any] = dict(os=os, MULTI=True, GATED=False, USERS=users, CALLER=ME, AGENT_ROOT=Path(d),
-                      _member_inputs=lambda a: ['foo'], _refuse=mock.Mock(side_effect=ValueError('refused')))
+                      _member_inputs=lambda a: ['foo'], _member_installed_apps=lambda a: None, _refuse=mock.Mock(side_effect=ValueError('refused')))
             exec(compile(ast.Module(body=[node], type_ignores=[]), str(source), 'exec'), ns)
             with self.assertRaises(ValueError):
                 ns['_member_io'](types.SimpleNamespace(cmd='up'))
