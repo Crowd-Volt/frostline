@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -65,6 +66,60 @@ func TestLookWithoutAControlSocketIsServedByTheLegacyRoute(t *testing.T) {
 				t.Errorf("the legacy wrapper got %q (%v)", args2, readErr)
 			}
 		})
+	}
+}
+
+// Canary 5.38 (4.38 candidate, check 5): the first fix was tested against a stub wrapper, so it never met the Python CLI, which
+// refused a direct look ("direct look runs through the Go core") while the core sent look to it: the two pointed at each other.
+// This runs the real legacy adapter and the real Python CLI on the same no-socket state shape and expects a look result. The
+// public route keeps its refusal: the same CLI run without the core's marker still says usage.
+func TestLookWithoutAControlSocketRunsTheRealPythonCLI(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("no python3")
+	}
+	tools, err := filepath.Abs(filepath.Join("..", "..", "..", "stack", "tools"))
+	must(t, err)
+	home := filepath.Dir(tools)
+	state := t.TempDir()
+	must(t, os.Chmod(state, 0o700)) //nolint:gosec // owner-only state root for the pinned-directory check
+	agent := filepath.Join(state, "frostline-agent")
+	must(t, os.MkdirAll(agent, 0o700))
+	frames := filepath.Join(state, "frames")
+	must(t, os.MkdirAll(frames, 0o700))
+	// The Python CLI treats a supervisor it did not see start as alive inside its grace window: this process stands in for it.
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	must(t, err)
+	doc, err := json.Marshal(map[string]any{"id": "s1", "boot_id": strings.TrimSpace(string(boot)), "state": "ready", "frames": frames, "run": state, "app_run": state,
+		"t_up": float64(time.Now().Unix()), "supervisor_pid": os.Getpid(), "supervisor_t": float64(time.Now().Unix())})
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(agent, "session.json"), doc, 0o600))
+	wrapper := filepath.Join(state, "wrapper")
+	script := "#!/bin/sh\nexec " + python + " -B " + filepath.Join(tools, "frostline.py") + " \"$@\"\n"
+	must(t, os.WriteFile(wrapper, []byte(script), 0o700)) //nolint:gosec // private test wrapper
+	uid := uint32(os.Getuid())                            //nolint:gosec // a process uid is not negative
+	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Home: home, Wrapper: wrapper,
+		SvcName: "frostline", SvcHome: state, RuntimeDir: state}}
+	handler := observationHandlers(state, bridge, uid)["look"]
+	args, decodeErr := service.SchemaDecoder(catalog(), "look")(json.RawMessage(`{"labels":0}`))
+	must(t, decodeErr)
+	var stdout, stderr bytes.Buffer
+	call := &service.Call{Verb: "look", Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &stdout, Stderr: &stderr,
+		Commit: func() error { return nil }, Principal: local.Principal{UID: uid, Role: local.RoleService}}
+	outcome := handler(t.Context(), call)
+	got := stdout.String()
+	if outcome.Err != nil || outcome.Code != 0 || !strings.Contains(got, `"cmd": "look"`) && !strings.Contains(got, `"cmd":"look"`) ||
+		strings.Contains(got, "direct look runs through the Go core") || strings.Contains(got, `"error"`) {
+		t.Fatalf("outcome %+v, stdout %q, stderr %q: the legacy look must return a look result", outcome, got, stderr.String())
+	}
+	// A real direct call, and a caller that sets the marker itself, still get the refusal.
+	for _, env := range [][]string{nil, {"FROSTLINE_CORE_LOOK=1"}} {
+		cmd := exec.CommandContext(t.Context(), wrapper, "--json", "look", "--labels", "0") //nolint:gosec // private test wrapper
+		cmd.Env = append([]string{"FROSTLINE_HOME=" + home, "FROSTLINE_STATE=" + state, "PATH=" + os.Getenv("PATH")}, env...)
+		raw, _ := cmd.CombinedOutput()
+		if !strings.Contains(string(raw), "direct look runs through the Go core") {
+			t.Errorf("a direct look (%v) got %q, want the usage refusal", env, raw)
+		}
 	}
 }
 

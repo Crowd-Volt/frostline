@@ -18717,6 +18717,14 @@ def tap_shadow_for(a: argparse.Namespace, enabled: str | None, held: bool, settl
         return None
 
 
+def core_look_call():
+    """True for the Go core's own hand-off of look to this route (a device with no control socket). The core marks that call
+    with FROSTLINE_CORE_LOOK (with its FROSTLINE_CORE_NONDUMPABLE), and the adapter strips both names from callers' env, so
+    a public direct look is still refused."""
+    marked = os.environ.pop('FROSTLINE_CORE_LOOK', '') == '1'
+    return marked and os.environ.get('FROSTLINE_CORE_NONDUMPABLE') == '1'
+
+
 def main(*, session_limit=None, headless_tree=None):
     if os.environ.get('FROSTLINE_CORE_NONDUMPABLE') == '1':
         # Exec resets dumpability. Restore it before starting any legacy work.
@@ -18975,7 +18983,7 @@ def main(*, session_limit=None, headless_tree=None):
                 pass
         tap_shadow = tap_shadow_for(a, os.environ.get('FROSTLINE_TAP_SHADOW'), bool(held), settle is not None)
         if a.cmd == 'look':
-            if session_limit is None:
+            if session_limit is None and not core_look_call():
                 raise Fail('usage', 'direct look runs through the Go core', next='use the installed frostline frontend')
             out = cmd_look(a)
         elif registered is not None:

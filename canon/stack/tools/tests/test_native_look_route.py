@@ -32,7 +32,9 @@ class NativeLookRouteTest(unittest.TestCase):
         self.assertEqual(len(branches), 1)
         gate, call = branches[0].body
         assert isinstance(gate, ast.If)
-        self.assertEqual(ast.unparse(gate.test), "session_limit is None")
+        self.assertEqual(
+            ast.unparse(gate.test), "session_limit is None and (not core_look_call())"
+        )
         self.assertIsInstance(gate.body[0], ast.Raise)
         self.assertEqual(ast.unparse(call), "out = cmd_look(a)")
         for source in TOOLS.glob("*.py"):

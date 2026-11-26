@@ -47,6 +47,9 @@ type Request struct {
 	Output  string
 	Argv    []string
 	Cols    int
+	// CoreLook marks the call as the Go core's own hand-off of look (a device with no control socket). The Python CLI
+	// refuses a direct look and accepts it only with this marker, which the core alone sets.
+	CoreLook bool
 }
 
 // Result is how the process ended.
@@ -60,7 +63,7 @@ type Result struct {
 // variable when the call names no device.
 func stripped(name string) bool {
 	return strings.HasPrefix(name, "SUDO_") || name == "FROSTLINE_GATED" || name == "FROSTLINE_CORE_IO_DIR" ||
-		name == "FROSTLINE_CORE_NONDUMPABLE" ||
+		name == "FROSTLINE_CORE_NONDUMPABLE" || name == "FROSTLINE_CORE_LOOK" ||
 		name == "FROSTLINE_DEVICE"
 }
 
@@ -76,6 +79,9 @@ func (r *Runner) Environ(req *Request) []string {
 	}
 	env["FROSTLINE_OUTPUT"] = req.Output
 	env["FROSTLINE_CORE_NONDUMPABLE"] = "1"
+	if req.CoreLook {
+		env["FROSTLINE_CORE_LOOK"] = "1"
+	}
 	if req.Cols > 0 {
 		env["COLUMNS"] = strconv.Itoa(req.Cols)
 	}
