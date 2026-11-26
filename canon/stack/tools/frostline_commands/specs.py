@@ -657,6 +657,10 @@ WAIT = Command[WaitArgs, Host, Result](
                 "stdin": False,
                 "default_deadline_s": 300,
                 "serve_scope": ["drive"],
+                "serve_pinned": {
+                    "values": {"--for": ["run-done"]},
+                    "unprivileged_values": {"--for": ["file"]},
+                },
             },
             "kit": [
                 "frostline.py",
@@ -1537,6 +1541,7 @@ PS = Command[PsArgs, Host, Result](
                 "stdin": False,
                 "default_deadline_s": 300,
                 "serve_scope": ["drive"],
+                "serve_pinned": {"refuse": True},
             },
             "kit": [
                 "frostline.py",
@@ -1603,6 +1608,7 @@ DEVICES = Command[DevicesArgs, Host, Result](
                 "stdin": False,
                 "default_deadline_s": 30,
                 "serve_scope": ["drive"],
+                "serve_pinned": {"refuse": True},
             },
             "kit": [
                 "frostline.py",
@@ -1800,6 +1806,7 @@ DOCTOR = Command[DoctorArgs, Host, Result](
                 "stdin": False,
                 "default_deadline_s": 300,
                 "serve_scope": ["drive"],
+                "serve_pinned": {"refuse": True},
             },
             "kit": [
                 "frostline.py",
@@ -2935,6 +2942,7 @@ DOWN = Command[DownArgs, Host, Result](
                 "stdin": False,
                 "default_deadline_s": 300,
                 "serve_scope": ["drive"],
+                "serve_pinned": {"flags": ["--all", "--session"]},
             },
             "kit": [
                 "frostline.py",
@@ -3046,6 +3054,7 @@ RELAUNCH = Command[RelaunchArgs, Host, Result](
                 "stdin": False,
                 "default_deadline_s": 300,
                 "serve_scope": ["drive"],
+                "serve_pinned": {"flags": ["--state-from"]},
             },
             "kit": [
                 "frostline.py",
@@ -3465,6 +3474,9 @@ LOGS = Command[LogsArgs, Host, Result](
                 "stdin": False,
                 "default_deadline_s": 60,
                 "serve_scope": ["drive"],
+                "serve_pinned": {
+                    "flags": ["--all", "--run", "--launcher", "--service"]
+                },
             },
             "kit": [
                 "frostline.py",
@@ -3957,6 +3969,7 @@ UP = Command[UpArgs, Host, Result](
                 "stdin": False,
                 "default_deadline_s": 300,
                 "serve_scope": ["drive"],
+                "serve_pinned": {"flags": ["--from", "--take-over-data"]},
             },
             "kit": [
                 "frostline.py",

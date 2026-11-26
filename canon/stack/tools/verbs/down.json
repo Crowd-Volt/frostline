@@ -16,7 +16,13 @@
       "default_deadline_s": 300,
       "serve_scope": [
         "drive"
-      ]
+      ],
+      "serve_pinned": {
+        "flags": [
+          "--all",
+          "--session"
+        ]
+      }
     },
     "kit": [
       "frostline.py",

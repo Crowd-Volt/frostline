@@ -430,3 +430,18 @@ func TestTokenRevokeFromAnotherProcessIsSeenByValid(t *testing.T) {
 		t.Fatal("serve still honours a token the shell revoked")
 	}
 }
+
+// An admin token is never pinned to devices: pinning would only look like a limit, since the admin-only verbs carry their own
+// device and run selectors (REVIEW-1676-1678-1679, #1679 finding 2).
+func TestTokenStoreRefusesAnAdminTokenPinnedToDevices(t *testing.T) {
+	store := NewTokens(tokenDir(t), time.Now)
+	for _, scopes := range [][]https.Scope{{ScopeAdmin}, {ScopeDrive, ScopeAdmin}} {
+		_, _, err := store.Create(context.Background(), CreateRequest{Name: "pinned-admin", Scopes: scopes, Devices: []wire.DeviceID{"d1"}})
+		if !errors.Is(err, ErrTokenRequest) {
+			t.Errorf("scopes %v with a device: %v", scopes, err)
+		}
+	}
+	if _, _, err := store.Create(context.Background(), CreateRequest{Name: "admin", Scopes: []https.Scope{ScopeAdmin}}); err != nil {
+		t.Fatalf("an unpinned admin token: %v", err)
+	}
+}

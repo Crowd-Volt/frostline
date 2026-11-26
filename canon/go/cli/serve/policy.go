@@ -1,7 +1,9 @@
 package serve
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -37,6 +39,7 @@ const childEnvPrefix = "FROSTLINE_CHILD_ENV_"
 // catalog at construction, so no route can exist for a verb whose scope is not known.
 type Policy struct {
 	scopes map[string][]https.Scope
+	pinned map[string]schema.PinnedRule
 	keep   []string
 }
 
@@ -47,7 +50,11 @@ func NewPolicy(cat *schema.Catalog) (*Policy, error) {
 	if err != nil {
 		return nil, fmt.Errorf("serve: %w", err)
 	}
-	p := &Policy{scopes: make(map[string][]https.Scope, len(declared)), keep: slices.Clone(cat.EnvKeep)}
+	pinned, err := cat.ServePinned()
+	if err != nil {
+		return nil, fmt.Errorf("serve: %w", err)
+	}
+	p := &Policy{scopes: make(map[string][]https.Scope, len(declared)), pinned: pinned, keep: slices.Clone(cat.EnvKeep)}
 	for verb, names := range declared {
 		scopes := make([]https.Scope, 0, len(names))
 		for _, n := range names {
@@ -69,9 +76,20 @@ func (p *Policy) Admit(_ context.Context, grant https.Grant, call *wire.Call) er
 	if !ok || len(need) == 0 {
 		return fmt.Errorf("%w: %s is not available through serve", https.ErrScope, verb)
 	}
-	admin := slices.Contains(grant.Scopes, ScopeAdmin)
-	if !admin && !slices.ContainsFunc(need, func(s https.Scope) bool { return slices.Contains(grant.Scopes, s) }) {
+	// A pinned grant is never an administrator, whatever its scopes: the admin-only verbs carry their own device and run
+	// selectors (run -c d.on(...), mcp --device, autopsy --run) that the pin cannot narrow, so a pinned admin token (the store
+	// refuses to mint one; an old file may hold one) is held to its non-admin scopes (REVIEW-1676-1678-1679, #1679 finding 2).
+	pinned := len(grant.Devices) > 0
+	held := grant.Scopes
+	if pinned {
+		held = slices.DeleteFunc(slices.Clone(held), func(s https.Scope) bool { return s == ScopeAdmin })
+	}
+	admin := !pinned && slices.Contains(grant.Scopes, ScopeAdmin)
+	if !admin && !slices.ContainsFunc(need, func(s https.Scope) bool { return slices.Contains(held, s) }) {
 		return fmt.Errorf("%w: %s requires %s permission", https.ErrScope, verb, strings.Join(scopeNames(need), " or "))
+	}
+	if err := p.pinnedAdmit(verb, call, pinned, admin); err != nil {
+		return err
 	}
 	if !admin && (len(call.LaunchSecrets) > 0 || len(call.FlowEnv) > 0) {
 		return fmt.Errorf("%w: launch secrets and flow environment need admin permission", https.ErrScope)
@@ -95,4 +113,65 @@ func scopeNames(scopes []https.Scope) []string {
 		names[i] = string(s)
 	}
 	return names
+}
+
+// pinnedAdmit refuses what a device-pinned token may not do whatever its scope: the transport already forced the call's own
+// device, but a verb whose default is another device's run or that lists every device, a flag that names another device's run
+// or state, or a value that names a run would reach past it. A rule's unprivileged values bind every non-admin token. The core
+// is not told about tokens, so serve is where this is decided.
+func (p *Policy) pinnedAdmit(verb string, call *wire.Call, pinned, admin bool) error {
+	rule, ok := p.pinned[verb]
+	if !ok || (!pinned && (admin || len(rule.Unprivileged) == 0)) {
+		return nil
+	}
+	if pinned && rule.Refuse {
+		return fmt.Errorf("%w: %s reaches other devices' runs; a token pinned to a device cannot use it (try status or logs)", https.ErrScope, verb)
+	}
+	var given map[string]json.RawMessage
+	if err := json.Unmarshal(call.Args, &given); err != nil {
+		return fmt.Errorf("%w: the arguments are not an object", https.ErrScope)
+	}
+	if pinned {
+		for _, flag := range slices.Sorted(maps.Keys(rule.Args)) {
+			if set(given[rule.Args[flag]]) {
+				return fmt.Errorf("%w: %s %s reaches past the device this token is pinned to", https.ErrScope, verb, flag)
+			}
+		}
+		if err := refusedWord(verb, given, rule.Values, "a token pinned to a device cannot name another device's run"); err != nil {
+			return err
+		}
+	}
+	if !admin {
+		return refusedWord(verb, given, rule.Unprivileged, "it names a box path, which only an admin token may do")
+	}
+	return nil
+}
+
+// refusedWord refuses a call whose string argument starts with one of the refused words (the condition kind of wait --for).
+func refusedWord(verb string, given map[string]json.RawMessage, refused map[string][]string, why string) error {
+	for _, member := range slices.Sorted(maps.Keys(refused)) {
+		var values []string // a repeatable flag arrives as a list, a single one as a string
+		var one string
+		if json.Unmarshal(given[member], &values) != nil {
+			if json.Unmarshal(given[member], &one) != nil {
+				continue
+			}
+			values = []string{one}
+		}
+		for _, value := range values {
+			if fields := strings.Fields(value); len(fields) > 0 && slices.Contains(refused[member], fields[0]) {
+				return fmt.Errorf("%w: %s %q: %s", https.ErrScope, verb, fields[0], why)
+			}
+		}
+	}
+	return nil
+}
+
+// set reports whether a typed argument was given: anything but absent, null, false, an empty string or an empty list.
+func set(raw json.RawMessage) bool {
+	switch string(bytes.TrimSpace(raw)) {
+	case "", "null", "false", `""`, "[]":
+		return false
+	}
+	return true
 }

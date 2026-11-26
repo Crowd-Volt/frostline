@@ -10,6 +10,7 @@ import (
 
 	"frostline/api/https"
 	"frostline/api/wire"
+	"frostline/cli/argparse"
 	"frostline/schema"
 )
 
@@ -198,6 +199,98 @@ func TestCatalogScopesAndTokenScopesAgree(t *testing.T) {
 	for _, s := range []https.Scope{ScopeDrive, ScopeInstall, ScopeForward, ScopeAdmin} {
 		if !used[s] {
 			t.Errorf("no verb is served under the %s scope", s)
+		}
+	}
+}
+
+// realArgs is what the front sends for argv: the parsed arguments, encoded as the call carries them.
+func realArgs(t *testing.T, argv ...string) *wire.Call {
+	t.Helper()
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := argparse.Parse(&cat, argv, argparse.Options{})
+	if err != nil {
+		t.Fatalf("%v: %v", argv, err)
+	}
+	args, err := schema.EncodeArgs(parsed.Verb, parsed.Args)
+	if err != nil {
+		t.Fatalf("%v: %v", argv, err)
+	}
+	return &wire.Call{Verb: wire.VerbName(parsed.Verb), Env: map[string]string{}, Args: args, Origin: wire.OriginServe}
+}
+
+// A device-pinned token cannot list every device of the account nor name another device's run or state (REVIEW-1664). The
+// same arguments from an unpinned token are the member's own business.
+func TestPolicyDevicePinnedTokenCannotReachPastItsDevice(t *testing.T) {
+	p := testPolicy(t)
+	pinned := https.Grant{Name: "agent", Scopes: []https.Scope{ScopeDrive}, Devices: []wire.DeviceID{"alice-2"}}
+	free := https.Grant{Name: "agent", Scopes: []https.Scope{ScopeDrive}}
+	for _, c := range []struct {
+		argv []string
+		deny bool
+	}{
+		{[]string{"devices"}, true}, {[]string{"ps"}, true},
+		{[]string{"down"}, false}, {[]string{"down", "--all"}, true}, {[]string{"stop", "--all"}, true}, {[]string{"down", "--session", "s1"}, true},
+		{[]string{"logs", "--tail", "5"}, false}, {[]string{"logs", "--run", "r1"}, true}, {[]string{"logs", "--all"}, true},
+		{[]string{"report"}, true}, {[]string{"report", "--run", "r1"}, true}, {[]string{"doctor"}, true}, {[]string{"doctor", "r1"}, true},
+		{[]string{"logs", "--launcher"}, true}, {[]string{"logs", "--service", "list"}, true},
+		{[]string{"wait", "--for", "run-done r1"}, true}, {[]string{"wait", "--for", "settled", "--for", "run-done r1"}, true},
+		{[]string{"relaunch"}, false}, {[]string{"relaunch", "--state-from", "bob-1"}, true},
+		{[]string{"up", "MyApp"}, false}, {[]string{"up", "MyApp", "--from", "bob-1"}, true}, {[]string{"up", "MyApp", "--take-over-data", "s1"}, true},
+		{[]string{"tap", "1", "2"}, false},
+	} {
+		err := p.Admit(context.Background(), pinned, realArgs(t, c.argv...))
+		if (err != nil) != c.deny || (err != nil && !errors.Is(err, https.ErrScope)) {
+			t.Errorf("pinned %v: %v, want denied=%v", c.argv, err, c.deny)
+		}
+		if err := p.Admit(context.Background(), free, realArgs(t, c.argv...)); err != nil {
+			t.Errorf("unpinned %v: %v", c.argv, err)
+		}
+	}
+	// A pinned token is never an administrator, whatever its scopes: no admin-only verb passes, and the store will not mint one.
+	admin := https.Grant{Name: "root", Scopes: []https.Scope{ScopeAdmin}, Devices: []wire.DeviceID{"alice-2"}}
+	for _, argv := range [][]string{{"down", "--all"}, {"down"}, {"run", "-c", "1"}, {"mcp"}} {
+		if err := p.Admit(context.Background(), admin, realArgs(t, argv...)); !errors.Is(err, https.ErrScope) {
+			t.Errorf("pinned admin %v: %v", argv, err)
+		}
+	}
+}
+
+// wait --for file stats a box path as the service account: only an unpinned admin token may use it, and a run condition names
+// another device's run for a pinned one (REVIEW-1676-1678-1679, #1679 finding 3).
+func TestPolicyWaitConditionsByToken(t *testing.T) {
+	p := testPolicy(t)
+	drive := https.Grant{Name: "d", Scopes: []https.Scope{ScopeDrive}}
+	admin := https.Grant{Name: "a", Scopes: []https.Scope{ScopeAdmin}}
+	for _, c := range []struct { //nolint:govet // a test table read top to bottom
+		grant https.Grant
+		cond  string
+		deny  bool
+	}{
+		{drive, "file /etc/passwd", true}, {drive, "run-done r1", false}, {drive, "settled", false},
+		{admin, "file /etc/passwd", false}, {admin, "run-done r1", false},
+	} {
+		err := p.Admit(context.Background(), c.grant, realArgs(t, "wait", "--for", c.cond))
+		if (err != nil) != c.deny || (err != nil && !errors.Is(err, https.ErrScope)) {
+			t.Errorf("%v wait --for %q: %v, want denied=%v", c.grant.Scopes, c.cond, err, c.deny)
+		}
+	}
+}
+
+func TestPinnedRulesNameFlagsTheGrammarHas(t *testing.T) {
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := cat.ServePinned()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, verb := range []string{"devices", "ps", "down", "stop", "logs", "report", "relaunch", "up"} {
+		if _, ok := rules[verb]; !ok {
+			t.Errorf("%s has no serve_pinned rule", verb)
 		}
 	}
 }

@@ -246,6 +246,9 @@ func (t *Tokens) validate(req CreateRequest) (TokenInfo, error) {
 			return TokenInfo{}, fmt.Errorf("%w: device %q", ErrTokenRequest, d)
 		}
 	}
+	if len(devices) > 0 && slices.Contains(scopes, ScopeAdmin) {
+		return TokenInfo{}, fmt.Errorf("%w: an admin token is not pinned to devices: drop --device or the admin scope", ErrTokenRequest)
+	}
 	ttl := req.TTL
 	if ttl == 0 {
 		ttl = DefaultTokenTTL
