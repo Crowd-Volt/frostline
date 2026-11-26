@@ -161,6 +161,36 @@ def _cache_lock(root, mode=fcntl.LOCK_EX, *, timeout=None):
         os.close(fd)
 
 
+# coldstart: a receipt or admission verdict that names st_dev is refused on every boot that enumerates the disks in another order
+# (MEASURED lab-board1: sda1/sdb1 on half the boots), which re-verifies or relocates a cache whose inodes did not move. What is
+# stored names the file system (verdicts.device_token: the UUID-derived statfs id on ext4, btrfs and f2fs; the device number
+# elsewhere); what is compared in the same call (dyld_sim's own device/inode/mtime test, the live rebinding) stays the live
+# device number, because that is what dyld_sim sees. The cache bytes hold only inode and mtime, never a device.
+# The limit #1619 accepted applies here too: two file systems with the same UUID (a cloud snapshot of the disk attached and
+# mounted beside it) share a token, where st_dev told them apart. Only root can mount one.
+_VERDICTS = []
+
+
+def _token(dev):
+    if not _VERDICTS:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('runtime_verdicts_dyld', Path(__file__).with_name('verdicts.py'))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _VERDICTS.append(module)
+    return _VERDICTS[0].device_token(dev)
+
+
+def _persist(ident):
+    """an image identity [st_dev, st_ino, ...] as a receipt stores it: the device named by its file system"""
+    return [_token(ident[0])] + list(ident[1:])
+
+
+def _device_is(stored, dev):
+    """a stored device (a token, or the raw number of a receipt made before) is the live device st_dev"""
+    return stored == _token(dev) or stored == dev
+
+
 def _instance(path):
     try:
         st = path.lstat()
@@ -520,7 +550,7 @@ ADMISSION_VERDICT_VERSION = 1
 
 def _receipt_identity(p):
     s = os.lstat(p)
-    return [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
+    return [_token(s.st_dev), s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns]
 
 
 def _verdict_path(verdict_dir, gen_key):
@@ -646,7 +676,7 @@ def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=N
         bound = {'version': ADMISSION_VERDICT_VERSION, 'key': key(gen), 'receipt': _receipt_identity(receipt_path),
                  'files': {r['name']: _receipt_identity(directory / r['name']) for r in receipt['files']},
                  'host': {n: _receipt_identity(host / n) for n in HOST}, 'view_key': view_binding['key'],
-                 'view_identity': view_binding['identity'], 'view_root_dev': os.stat(Path(view_root) / 'usr/lib/dyld_sim').st_dev}
+                 'view_identity': view_binding['identity'], 'view_root_dev': _token(os.stat(Path(view_root) / 'usr/lib/dyld_sim').st_dev)}
         vp = _verdict_path(verdict_dir, bound['key'])
         try:
             vs = vp.lstat()
@@ -669,7 +699,7 @@ def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=N
     timing['image_identities_s'] = round(time.monotonic() - t_start, 4)
     dev = os.stat(Path(view_root) / 'usr/lib/dyld_sim').st_dev
     identities = receipt.get('identities', {})
-    if (problems or any(ident[0] != dev for ident in identities.values())) and identities:
+    if (problems or any(not _device_is(ident[0], dev) for ident in identities.values())) and identities:
         if not relocate:
             raise MovedCache('cache image identities require verification')
         relocation = _relocate(directory, receipt, view_root, sha, protection, writable_roots)
@@ -693,8 +723,8 @@ def _admit(root, gen, sha, protection, writable_roots, view_root, view_binding=N
             relocation = _relocate(directory, receipt, view_root, sha, protection, writable_roots)
             return dict(_admit(root, gen, sha, protection, writable_roots, view_root, view_binding=view_binding,
                               verdict_dir=verdict_dir), relocation=relocation)
-        if [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns] != ident:
-            if strict or [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns] != list(ident[:4]):
+        if not (_device_is(ident[0], s.st_dev) and [s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns] == list(ident[1:5])):
+            if strict or not (_device_is(ident[0], s.st_dev) and [s.st_ino, s.st_size, s.st_mtime_ns] == list(ident[1:4])):
                 raise RebuildRequired('image file changed since generation: ' + name)
             ctime_only += 1
     if ctime_only:
@@ -992,7 +1022,7 @@ def _carry_check(directory, receipt, view_root, protection, writable_roots, line
             continue
         if relocating and s.st_dev != device:
             return 'cached images, host copies and dyld_sim must share a filesystem'
-        if relocating or [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns] != list(ident[:4]):
+        if relocating or not (_device_is(ident[0], s.st_dev) and [s.st_ino, s.st_size, s.st_mtime_ns] == list(ident[1:4])):
             # another file: acceptable only as a copy of the very bytes the generation cached (then its identity is rebound)
             if s.st_size != ident[2] or name not in digests:
                 raise RebuildRequired('cached image file differs: ' + name)
@@ -1101,7 +1131,7 @@ def _relocate(directory, receipt, view_root, sha, protection, writable_roots, ge
         if problems:
             raise ValueError('rebound image identity differs: %s: %s' % problems[0])
         out = staged / 'receipt.json'
-        out.write_text(json.dumps(dict(receipt, generation=gen, identities=identities, files=files, matched=matched, absent=absent),
+        out.write_text(json.dumps(dict(receipt, generation=gen, identities={n: _persist(v) for n, v in identities.items()}, files=files, matched=matched, absent=absent),
                                   indent=1, sort_keys=True))
         out.chmod(0o444)
         _admit(work, gen, sha, protection, writable_roots, view_root, read_only=True)
@@ -1183,7 +1213,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
             _verify_cache_files(p, r, sha, protection, writable_roots, read_only=True)
             dev = (Path(view_root) / 'usr/lib/dyld_sim').stat().st_dev
             if r['generation'].get('base_receipt') != gen.get('base_receipt') or any(
-                    ident[0] != dev for ident in r['identities'].values()):
+                    not _device_is(ident[0], dev) for ident in r['identities'].values()):
                 out = _relocate(p, r, view_root, sha, protection, writable_roots, generation=gen)
                 out['seconds'] = round(time.monotonic() - started, 2)
                 return out
@@ -1221,7 +1251,7 @@ def _carry(root, gen, sha, protection, writable_roots, view_root, lineage):
                     raise RebuildRequired('host-support copy differs: ' + n)
             if (p / 'cache.map').is_file():
                 os.link(p / 'cache.map', staging / 'cache.map')
-            receipt = dict(r, generation=gen, identities=full, created=time.time(), files=[files[n] for n in sorted(files)],
+            receipt = dict(r, generation=gen, identities={n: _persist(v) for n, v in full.items()}, created=time.time(), files=[files[n] for n in sorted(files)],
                            carried={'from': p.name, 'from_view': (r.get('generation') or {}).get('view'), 'check_s': round(t_check, 2),
                                     'rebound': sorted(rebind),
                                     'rule': 'same runtime, host libraries, tools, generator; cached images (same file, or a copy '
@@ -1831,7 +1861,7 @@ def generate(root, gen, sha, protection, writable_roots, prefix, view_root, tool
                    'aliases': added,
                    # admission checks more than dyld_sim does (inode and mtime seconds): a replacement that reuses the inode
                    # within the same second still changes size, mtime_ns or ctime_ns
-                   'identities': {name: list(full[name]) for name, _, _ in rows if name in full},
+                   'identities': {name: _persist(full[name]) for name, _, _ in rows if name in full},
                    'digests': digests,
                    'identity_source': 'builder input copies rebound to the view files they were copied from', 'builder_rc': rc, 'log_bytes': logged,
                    'build_s': round(built - started, 1), 'created': time.time()}
