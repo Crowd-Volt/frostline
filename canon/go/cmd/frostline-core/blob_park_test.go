@@ -164,8 +164,12 @@ func TestServeParksALargeOutput(t *testing.T) {
 		return service.Outcome{Started: true}
 	}
 	native := map[string]service.Handler{"_blob": blobHandler(s), "mcp": handler}
+	released := make(chan []string, 4)
 	b := newBoxPark(t, true, time.Second, native, nil, func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error) {
 		return s.parkArtifact(ctx, p.Account, p.UID, size, src)
+	}, func(p local.Principal, shas []string) {
+		s.releaseParked(p.UID, shas)
+		released <- shas
 	})
 
 	// A local caller keeps the descriptor, whatever its size.
@@ -249,5 +253,20 @@ func TestServeParksALargeOutput(t *testing.T) {
 	}
 	if st, serr := s.stat(t.Context(), uid, digestOf(big)); serr != nil || !st.Committed || st.Size != int64(len(big)) {
 		t.Fatalf("the parked output is not in the member's store: %+v %v", st, serr)
+	}
+	// The call's end hands the service's hold back (REVIEW-1666 item 4): once, with exactly what the call announced.
+	select {
+	case shas := <-released:
+		if len(shas) != 1 || shas[0] != digestOf(big).String() {
+			t.Fatalf("released %v, want the one parked output", shas)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call ended without releasing its parked output")
+	}
+	s.heldMu.Lock()
+	holds := len(s.held)
+	s.heldMu.Unlock()
+	if holds != 0 {
+		t.Fatalf("%d holds left after the call ended", holds)
 	}
 }

@@ -97,12 +97,13 @@ func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]
 // newBoxLate also registers late read handlers (service.Config.LateReadHandlers); their verbs are Go verbs too.
 func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[string]service.Handler) *box {
 	t.Helper()
-	return newBoxPark(t, team, drain, native, late, nil)
+	return newBoxPark(t, team, drain, native, late, nil, nil)
 }
 
-// newBoxPark also sets service.Config.Park, the hook that stores a remote call's large output.
+// newBoxPark also sets service.Config.Park, the hook that stores a remote call's large output, and Release, which hears
+// of the parked blobs a call announced when it ends.
 func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[string]service.Handler,
-	park func(context.Context, local.Principal, int64, *os.File) (string, error),
+	park func(context.Context, local.Principal, int64, *os.File) (string, error), release func(local.Principal, []string),
 ) *box {
 	t.Helper()
 	dir := t.TempDir()
@@ -169,7 +170,7 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 	}
 	srv, err := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
 		Decoders: decoders(native, late), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd, Owners: owners},
-		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Handlers: native, LateReadHandlers: late, Park: park})
+		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Handlers: native, LateReadHandlers: late, Park: park, Release: release})
 	if err != nil || srv == nil {
 		t.Fatalf("new server: %v", err)
 	}

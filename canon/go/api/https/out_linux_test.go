@@ -269,6 +269,7 @@ func TestOutRangeSemantics(t *testing.T) {
 	data := outBytes(t, 1<<20)
 	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, script: parkedScript()})
 	d := h.parkOn(data)
+	_ = h.srv.announce(Grant{Name: "x"}, d) // as a call of this token would have
 	size := int64(len(data))
 	type answer struct {
 		header http.Header
@@ -330,6 +331,7 @@ func TestOutRangeSemantics(t *testing.T) {
 		t.Fatalf("HEAD: %d, %d body bytes, length %d", resp.status, len(body), resp.length)
 	}
 	missing := Digest(sha256.Sum256([]byte("absent")))
+	_ = h.srv.announce(Grant{Name: "x"}, missing)
 	req, _ := h.client.request(t.Context(), http.MethodGet, "/v2/out/"+missing.String(), http.NoBody)
 	resp, err := h.client.do(req)
 	if err != nil {
@@ -346,6 +348,7 @@ func TestOutWriterThatStopsReadingFreesItsSlot(t *testing.T) {
 	data := outBytes(t, 16<<20)
 	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, script: parkedScript(), limits: Limits{PerToken: 1, Stall: 300 * time.Millisecond}})
 	d := h.parkOn(data)
+	_ = h.srv.announce(Grant{Name: "x"}, d)
 	req, err := h.client.request(t.Context(), http.MethodGet, "/v2/out/"+d.String(), http.NoBody)
 	if err != nil {
 		t.Fatal(err)

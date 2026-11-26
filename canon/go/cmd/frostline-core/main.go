@@ -74,8 +74,9 @@ func switching(lock string) error {
 // legacyBridge turns a service call into the adapter's request.
 type legacyBridge struct {
 	owners   hostfacts.OwnerBook
-	procRoot string
 	r        *legacy.Runner
+	blobs    *blobStore
+	procRoot string
 	gestures gestureCopies
 	archives archiveBudget
 }
@@ -214,6 +215,7 @@ func (b *legacyBridge) run(ctx context.Context, c *service.Call, coreLook bool) 
 			return artifactFailure(c, false, err)
 		}
 		defer recording.Close()
+		recording.blobs = b.blobs
 		iodir = recording.path
 		commit = func() error {
 			if c.Commit != nil {
@@ -370,6 +372,7 @@ func serve(args []string) error {
 	maps.Copy(decoders, service.NativeDecoders(&cat)) // _blob and later Go verbs
 	facts := hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd", Owners: store}
 	blobs := newBlobStore(*state, &bridge.archives) // uploads, assemblies and parked outputs share one archive reservation
+	bridge.blobs = blobs
 	cfg := service.Config{
 		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: decoders,
 		Facts:  facts,
@@ -378,6 +381,7 @@ func serve(args []string) error {
 		Park: func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error) {
 			return blobs.parkArtifact(ctx, p.Account, p.UID, size, src)
 		},
+		Release: func(p local.Principal, shas []string) { blobs.releaseParked(p.UID, shas) },
 		// Late-gated reads: each handler applies its read gate itself (authz.StatusRead for status, authz.ReadDenial for
 		// look and screenshot). Status stays dark until the catalog routes it to Go.
 		LateReadHandlers: lateReadHandlers(*home, *state, facts, bridge),

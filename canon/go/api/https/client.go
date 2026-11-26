@@ -569,7 +569,8 @@ func (c *Client) CallInputs(ctx context.Context, call *wire.Call, inputs []Input
 		if cause := context.Cause(ctx); errors.Is(cause, ErrInterrupted) {
 			return wire.Exit{}, cause
 		}
-		return wire.Exit{}, perr
+		// The call is over and ran: its exit code is real even though the output is not here (REVIEW-1666 item 4).
+		return exit, &OutputError{Exit: exit, Err: perr}
 	}
 	return exit, nil
 }
@@ -957,8 +958,9 @@ func write(w io.Writer, b []byte) error {
 }
 
 // artifact reads exactly the announced size of non-empty chunk frames into a private unlinked file, checks that no chunk
-// follows, and only then hands the file to the sink. An artifact the caller did not ask for, or one over the inline
-// budget, is refused before anything is written locally.
+// follows, and only then hands the file to the sink. With no sink an artifact is refused before anything is written
+// locally, and so is an inline one over the inline budget. A parked artifact is not: it is fetched after the call (at most
+// 4 GiB), so the sink can refuse it by name only after those bytes are on the laptop.
 func (c *Client) artifact(ctx context.Context, in *frameReader, a wire.Artifact, sink ArtifactSink, budget *int64,
 	parked *parkedList,
 ) error {

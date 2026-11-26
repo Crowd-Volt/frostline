@@ -152,7 +152,7 @@ func TestTotalLimitBeforeTheToken(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	for _, token := range []string{"other-token", "nobody"} {
-		c, err := NewClient(h.server.URL, h.pin, token, Build{}, t.TempDir())
+		c, err := NewClient(h.server.URL, h.pin, "token-b", Build{}, t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -218,28 +218,23 @@ func TestLostPutAckResumes(t *testing.T) {
 	}
 }
 
-// Another upload of the same blob moved it on: the client's PUT is out of range, and it continues from the durable state.
-func TestUploadContinuesAfterAnotherUploaderMovedTheBlob(t *testing.T) {
+// Another credential's partial upload of the same blob is not this token's to finish (REVIEW-1671 finding 1): the tail of
+// a blob it does not hold would give it the head. The PUT is refused as out of range, and no byte reaches the store.
+func TestUploadRefusesToContinueAnotherUploadersPartial(t *testing.T) {
 	data := make([]byte, MaxBlobRequest+100)
 	if _, err := rand.Read(data); err != nil {
 		t.Fatal(err)
 	}
 	d := Digest(sha256.Sum256(data))
-	var blobs *memBlobs
-	var puts atomic.Int32
-	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}, wrap: func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Method == http.MethodPut && puts.Add(1) == 1 { // the other uploader lands first
-				if _, err := blobs.Write(r.Context(), d, int64(len(data)), 0, bytes.NewReader(data[:MaxBlobRequest])); err != nil {
-					panic(err)
-				}
-			}
-			next.ServeHTTP(w, r)
-		})
-	}})
-	blobs = h.blobs
-	if got, err := h.client.Upload(context.Background(), tempFile(t, data)); err != nil || got != d {
-		t.Fatalf("upload after a concurrent uploader moved the blob: %v", err)
+	h := newHarness(t, &harnessOpts{grant: Grant{Name: "x"}})
+	if _, err := h.blobs.Write(context.Background(), d, int64(len(data)), 0, bytes.NewReader(data[:MaxBlobRequest])); err != nil {
+		t.Fatal(err)
+	}
+	h.blobs.received = 0
+	_, err := h.client.Upload(context.Background(), tempFile(t, data))
+	var remote *RemoteError
+	if !errors.As(err, &remote) || remote.Kind != KindBlobRange || h.blobs.received != 0 {
+		t.Fatalf("a foreign partial: err %v, %d bytes reached the store", err, h.blobs.received)
 	}
 }
 

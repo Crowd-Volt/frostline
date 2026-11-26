@@ -42,6 +42,9 @@ type Limits struct {
 	// Revalidate is how often a live request's token is checked again (default 2 s, at most MaxRevalidate). A revoked or
 	// expired token ends its streams within one interval plus the time to wake a blocked read or write.
 	Revalidate time.Duration
+	// ParkTTL is how long a blob stays usable by the token it was announced or uploaded to after its call or upload ends
+	// (default 1 h). It should equal the core's pin window: a longer one offers blobs the core may have evicted.
+	ParkTTL time.Duration
 }
 
 // MaxRevalidate bounds Limits.Revalidate: serve promises that a revoke cuts live streams within 5 s.
@@ -63,13 +66,15 @@ type Config struct {
 
 // Server serves the /v2 routes. It holds per-token and total request counts and the call ids each token sent recently.
 type Server struct {
-	inUse  map[TokenName]int
-	seen   map[TokenName]*callLog
-	now    func() time.Time
-	cfg    Config
-	total  int
-	member int
-	mu     sync.Mutex
+	inUse    map[TokenName]int
+	seen     map[TokenName]*callLog
+	holds    map[holdKey]*hold
+	perToken map[tokenKey]int
+	now      func() time.Time
+	cfg      Config
+	total    int
+	member   int
+	mu       sync.Mutex
 }
 
 // Call id dedupe: a client may resend a call frame when HTTP/2 refused its stream, and a stream reset after serve read
@@ -130,13 +135,16 @@ func NewServer(config *Config) (*Server, error) {
 	if cfg.Limits.Stall <= 0 {
 		cfg.Limits.Stall = defaults.Stall
 	}
+	if cfg.Limits.ParkTTL <= 0 {
+		cfg.Limits.ParkTTL = time.Hour
+	}
 	if cfg.Limits.Revalidate <= 0 {
 		cfg.Limits.Revalidate = 2 * time.Second
 	}
 	if cfg.Limits.Revalidate > MaxRevalidate {
 		return nil, fmt.Errorf("%w: revalidation every %s is over the %s a revoke may take", ErrConfig, cfg.Limits.Revalidate, MaxRevalidate)
 	}
-	return &Server{cfg: cfg, inUse: make(map[TokenName]int), seen: make(map[TokenName]*callLog), now: time.Now}, nil
+	return &Server{cfg: cfg, inUse: make(map[TokenName]int), seen: make(map[TokenName]*callLog), holds: make(map[holdKey]*hold), perToken: make(map[tokenKey]int), now: time.Now}, nil
 }
 
 // HTTPServer returns an HTTP/2-only server for the handler with header, idle and size limits.
@@ -508,7 +516,22 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 		}
 		return
 	}
-	files, err := s.openSlots(ctx, slots)
+	var rewrite func(*wire.Exit)
+	if call.Verb == "_blob" {
+		if rewrite, err = s.bundleGuard(ctx, grant, call); err != nil {
+			switch {
+			case errors.Is(err, ErrScope):
+				deny(KindScope, err.Error())
+			case errors.Is(err, ErrBlobMissing):
+				deny(KindBlobMissing, err.Error())
+			default:
+				s.cfg.Log.ErrorContext(ctx, "bundle check failed", "err", err)
+				deny(KindUnavailable, "the blob store failed")
+			}
+			return
+		}
+	}
+	files, err := s.openSlots(ctx, grant, slots)
 	if err != nil {
 		var refused *BlobError
 		switch {
@@ -541,7 +564,7 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 		deny(KindUnavailable, "the box service refused the call")
 		return
 	}
-	ev.Outcome, ev.Exit = s.relay(ctx, w, rc, r.Body, conn, grant)
+	ev.Outcome, ev.Exit = s.relay(ctx, w, rc, r.Body, conn, grant, rewrite)
 }
 
 // admit forces origin and device, runs the policy on that call with its own copy of the grant, and refuses a call whose
@@ -591,7 +614,12 @@ func sameSlots(fds []wire.FDSpec, slots []Slot) bool {
 	return true
 }
 
-func (s *Server) openSlots(ctx context.Context, slots []Slot) ([]*os.File, error) {
+func (s *Server) openSlots(ctx context.Context, grant Grant, slots []Slot) ([]*os.File, error) {
+	for _, slot := range slots {
+		if !s.usable(grant, slot.Blob) { // not this token's: as good as unknown (REVIEW-1671 finding 1)
+			return nil, fmt.Errorf("slot %s: %w", slot.Name, ErrBlobMissing)
+		}
+	}
 	files := make([]*os.File, 0, len(slots))
 	for _, slot := range slots {
 		f, err := s.cfg.Blobs.Open(ctx, slot.Blob)
@@ -642,7 +670,7 @@ func (o *stream) write(b []byte) error {
 // response started ends the stream without an exit frame, which the client always reports as an error. On return the
 // request body and the core connection are closed and the client pump has stopped.
 func (s *Server) relay(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, body io.ReadCloser,
-	conn *wire.Conn, grant Grant,
+	conn *wire.Conn, grant Grant, rewrite func(*wire.Exit),
 ) (outcome string, code int) {
 	out := &stream{ctx: ctx, w: w, rc: rc, stall: s.cfg.Limits.Stall}
 	w.Header().Set("Content-Type", frames)
@@ -655,16 +683,40 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, rc *http.Resp
 		defer close(pumped)
 		pumpClient(ctx, body, conn)
 	}()
+	var announced []Digest
 	defer func() {
 		_ = body.Close()
 		_ = conn.Close()
 		<-pumped
+		s.endAnnounced(grant, announced)
 	}()
 	for {
 		frame, fds, err := conn.Recv()
 		if err != nil {
 			s.cfg.Log.WarnContext(ctx, "core stream ended", "token", grant.Name, "err", err)
 			return cutOutcome(ctx), 0
+		}
+		if a, isArtifact := frame.(wire.Artifact); isArtifact && a.Out != "" {
+			d, perr := ParseDigest(a.Out)
+			if perr != nil {
+				closeAll(fds)
+				s.cfg.Log.WarnContext(ctx, "core announced a malformed output", "token", grant.Name, "err", perr)
+				return cutOutcome(ctx), 0
+			}
+			if aerr := s.announce(grant, d); aerr != nil { // before the frame goes out: the client fetches only after it
+				// Not offered: the call goes on and its exit code reaches the client, with a note saying why.
+				closeAll(fds)
+				note := "frostline: output " + string(a.Name) + " was not offered: " + aerr.Error() + "\n"
+				if b, eerr := wire.AppendFrame(nil, wire.Err{B64: []byte(note)}); eerr == nil {
+					_ = out.write(b)
+				}
+				continue
+			}
+			announced = append(announced, d)
+		}
+		if exit, isExit := frame.(wire.Exit); isExit && rewrite != nil {
+			rewrite(&exit)
+			frame = exit
 		}
 		err = s.forward(ctx, out, frame, fds)
 		closeAll(fds)
@@ -824,28 +876,67 @@ func pollable(f *os.File) (*os.File, error) {
 	return os.NewFile(uintptr(fd), f.Name()), nil //nolint:gosec // G115: a valid descriptor is non-negative
 }
 
-func (s *Server) blobStat(w http.ResponseWriter, r *http.Request, _ Grant) {
+// blobReq is the audit state of one blob request (REVIEW-1666 item 2): token, sha, range, bytes and outcome go to the same
+// Auditor as a call, when the handler returns.
+type blobReq struct {
+	started time.Time
+	w       http.ResponseWriter
+	s       *Server
+	ev      Event
+}
+
+func (s *Server) audited(route string, grant Grant, w http.ResponseWriter) *blobReq {
+	return &blobReq{s: s, w: w, started: time.Now(), ev: Event{Token: grant.Name, Route: route, Outcome: "refused:" + string(KindProtocol)}}
+}
+
+// deny refuses the request and records the refusal's kind.
+func (b *blobReq) deny(k Kind, message string) {
+	b.ev.Outcome = "refused:" + string(k)
+	refuse(b.w, k, message)
+}
+
+// finish records the event. Handlers defer it.
+func (b *blobReq) finish() {
+	if b.s.cfg.Audit != nil {
+		b.ev.At, b.ev.Elapsed = b.started, time.Since(b.started)
+		b.s.cfg.Audit.Record(&b.ev)
+	}
+}
+
+func (s *Server) blobStat(w http.ResponseWriter, r *http.Request, grant Grant) {
+	a := s.audited("blob_head", grant, w)
+	defer a.finish()
 	d, err := ParseDigest(r.PathValue("digest"))
 	if err != nil {
-		refuse(w, KindProtocol, err.Error())
+		a.deny(KindProtocol, err.Error())
+		return
+	}
+	a.ev.Sha = d.String()
+	if mine := s.uploadState(grant, d); !mine.usable && !mine.partial {
+		// Not this token's blob (or not yet): the box answers "missing" whatever it holds, so a token learns nothing of the
+		// member's other tokens. An upload of this token's that is only being proven reports how far it got.
+		blobHeaders(w, BlobState{Offset: mine.off, Size: mine.total})
+		a.ev.Outcome = "ok"
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 	st, err := s.cfg.Blobs.Stat(r.Context(), d)
 	if err != nil {
 		var refused *BlobError
 		if errors.As(err, &refused) {
-			refuse(w, BlobRefusalKind(refused.Refusal), refused.Message)
+			a.deny(BlobRefusalKind(refused.Refusal), refused.Message)
 			return
 		}
 		if errors.Is(err, ErrScope) {
-			refuse(w, KindScope, "the box refused this account the blob store")
+			a.deny(KindScope, "the box refused this account the blob store")
 			return
 		}
 		s.cfg.Log.ErrorContext(r.Context(), "blob stat failed", "err", err)
-		refuse(w, KindUnavailable, "the blob store failed")
+		a.deny(KindUnavailable, "the blob store failed")
 		return
 	}
 	blobHeaders(w, st)
+	a.ev.Outcome = "ok"
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -923,23 +1014,27 @@ func earlier(a, b time.Time) time.Time {
 	return b
 }
 
-func (s *Server) blobPut(w http.ResponseWriter, r *http.Request, _ Grant) {
+func (s *Server) blobPut(w http.ResponseWriter, r *http.Request, grant Grant) {
+	a := s.audited("blob_put", grant, w)
+	defer a.finish()
 	d, err := ParseDigest(r.PathValue("digest"))
 	if err != nil {
-		refuse(w, KindProtocol, err.Error())
+		a.deny(KindProtocol, err.Error())
 		return
 	}
+	a.ev.Sha = d.String()
+	a.ev.Range = r.Header.Get("Content-Range")
 	var start, end, total int64
 	if v := r.Header.Get("Content-Range"); v == "bytes */0" {
 		start, end, total = 0, -1, 0
 	} else if start, end, total, err = contentRange(v); err != nil {
-		refuse(w, KindProtocol, err.Error())
+		a.deny(KindProtocol, err.Error())
 		return
 	}
 	n := end - start + 1
 	onWire, err := uploadBodySize(r, n)
 	if err != nil {
-		refuse(w, KindProtocol, err.Error())
+		a.deny(KindProtocol, err.Error())
 		return
 	}
 	rc := http.NewResponseController(w)
@@ -953,10 +1048,10 @@ func (s *Server) blobPut(w http.ResponseWriter, r *http.Request, _ Grant) {
 		src = decoded
 	}
 	if err = rc.SetReadDeadline(earlier(now.Add(s.cfg.Limits.Body), body.cap)); err != nil {
-		refuse(w, KindProtocol, "the transport cannot bound the upload body")
+		a.deny(KindProtocol, "the transport cannot bound the upload body")
 		return
 	}
-	st, err := s.cfg.Blobs.Write(r.Context(), d, total, start, src)
+	st, err := s.putBlob(r.Context(), grant, d, total, start, src, n)
 	bodyErr := body.stop()
 	var refused *BlobError
 	if derr := rc.SetReadDeadline(time.Time{}); derr != nil && err == nil {
@@ -964,31 +1059,35 @@ func (s *Server) blobPut(w http.ResponseWriter, r *http.Request, _ Grant) {
 	}
 	switch {
 	case errors.Is(err, ErrDigestMismatch):
-		refuse(w, KindBlobMismatch, err.Error())
+		a.deny(KindBlobMismatch, err.Error())
 		return
 	case errors.Is(err, ErrBlobRange):
-		refuse(w, KindBlobRange, err.Error())
+		a.deny(KindBlobRange, err.Error())
+		return
+	case errors.Is(err, errHoldsFull):
+		a.deny(KindLimit, err.Error())
 		return
 	case err != nil && bodyErr == nil && decoded != nil && decoded.failure() != nil:
 		// The bytes arrived but are not the gzip stream of exactly the Content-Range span: the client is wrong, not the link.
-		refuse(w, KindProtocol, decoded.failure().Error())
+		a.deny(KindProtocol, decoded.failure().Error())
 		return
 	case err != nil && bodyErr != nil:
 		// Retryable: the store may keep a durable prefix, and the client re-reads the state and continues from it.
-		refuse(w, KindUnavailable, "the upload body stalled or ended early")
+		a.deny(KindUnavailable, "the upload body stalled or ended early")
 		return
 	case errors.As(err, &refused):
-		refuse(w, BlobRefusalKind(refused.Refusal), refused.Message)
+		a.deny(BlobRefusalKind(refused.Refusal), refused.Message)
 		return
 	case errors.Is(err, ErrScope):
-		refuse(w, KindScope, "the box refused this account the blob store")
+		a.deny(KindScope, "the box refused this account the blob store")
 		return
 	case err != nil:
 		s.cfg.Log.ErrorContext(r.Context(), "blob write failed", "err", err)
-		refuse(w, KindUnavailable, "the blob store failed")
+		a.deny(KindUnavailable, "the blob store failed")
 		return
 	}
 	blobHeaders(w, st)
+	a.ev.Outcome, a.ev.Bytes = "ok", n
 	w.WriteHeader(http.StatusOK)
 }
 

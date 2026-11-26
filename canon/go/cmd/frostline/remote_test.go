@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -87,6 +89,7 @@ type recorded struct {
 
 type fakeRemote struct {
 	got  *recorded
+	err  error
 	exit wire.Exit
 }
 
@@ -99,7 +102,7 @@ func (f *fakeRemote) Call(_ context.Context, call *wire.Call, t *callerio.Transf
 		}
 	}
 	_, _ = io.WriteString(streams.Stdout, "ran on the box\n")
-	return f.exit, nil
+	return f.exit, f.err
 }
 
 type rig struct {
@@ -497,6 +500,26 @@ func TestDispatchRefusesAContext(t *testing.T) {
 		code := r.run(t, append(argv, "--json")...)
 		if code != 2 || !strings.Contains(r.stdout.String(), "_dispatch runs on this machine") || *r.local != 0 || r.got.n != 0 {
 			t.Errorf("%v: status %d, %d local, %d remote, stdout %s", argv, code, *r.local, r.got.n, r.stdout)
+		}
+	}
+}
+
+// A remote call that exited but whose parked output could not be fetched fails the command with the call's own code when it
+// is not zero, and says the code either way (REVIEW-1666 item 4).
+func TestAFailedOutputFetchKeepsTheCallsExitCode(t *testing.T) {
+	for _, tc := range []struct{ exit, want int }{{7, 7}, {0, 125}} {
+		r := newRig(t, "")
+		r.save(t, "one", "d1")
+		r.app.dial = func(remote.Resolved) (remoteCaller, error) {
+			exit := wire.Exit{Code: tc.exit}
+			return &fakeRemote{got: r.got, exit: exit, err: &https.OutputError{Exit: exit, Err: errors.New("the box no longer holds this output")}}, nil
+		}
+		code := r.run(t, "tap", "1", "2")
+		if code != tc.want || !strings.Contains(r.stderr.String(), "exited with code "+strconv.Itoa(tc.exit)) {
+			t.Errorf("exit %d: code %d, stderr %q", tc.exit, code, r.stderr)
+		}
+		if code = r.run(t, "tap", "1", "2", "--json"); code != tc.want || !strings.Contains(r.stdout.String(), "exited with code "+strconv.Itoa(tc.exit)) {
+			t.Errorf("--json, exit %d: code %d, stdout %q", tc.exit, code, r.stdout)
 		}
 	}
 }

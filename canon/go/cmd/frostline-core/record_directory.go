@@ -34,6 +34,7 @@ type takeIdentity struct {
 type recordDirectory struct {
 	take   *os.Root
 	lock   *os.File
+	blobs  *blobStore // the member stores a remote stop moves its archive into; nil parks nothing
 	path   string
 	action recordAction
 }

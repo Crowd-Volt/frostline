@@ -40,10 +40,19 @@ func parseRange(v string, size int64) (first, last int64, err error) {
 // outGet serves a parked output: a committed blob of the serving member's own store, by digest, with one byte range. The
 // client resumes an interrupted fetch with a further range and checks the digest itself. A write that makes no progress
 // within Limits.Stall ends the answer; the route never reads from the client after its headers.
-func (s *Server) outGet(w http.ResponseWriter, r *http.Request, _ Grant) {
+func (s *Server) outGet(w http.ResponseWriter, r *http.Request, grant Grant) {
+	a := s.audited("out", grant, w)
+	defer a.finish()
 	d, err := ParseDigest(r.PathValue("digest"))
 	if err != nil {
-		refuse(w, KindProtocol, err.Error())
+		a.deny(KindProtocol, err.Error())
+		return
+	}
+	a.ev.Sha, a.ev.Range = d.String(), r.Header.Get("Range")
+	if !s.announced(grant, d) {
+		// One answer for a sha never announced to this token, an uploaded input, another token's output and an expired
+		// announcement: the route does not say which blobs exist.
+		a.deny(KindScope, "this token was not sent that output, or the box no longer offers it")
 		return
 	}
 	f, err := s.cfg.Blobs.Open(r.Context(), d)
@@ -51,27 +60,27 @@ func (s *Server) outGet(w http.ResponseWriter, r *http.Request, _ Grant) {
 		var refused *BlobError
 		switch {
 		case errors.As(err, &refused):
-			refuse(w, BlobRefusalKind(refused.Refusal), refused.Message)
+			a.deny(BlobRefusalKind(refused.Refusal), refused.Message)
 		case errors.Is(err, ErrBlobMissing):
-			refuse(w, KindBlobMissing, "the box no longer holds this output")
+			a.deny(KindBlobMissing, "the box no longer holds this output")
 		case errors.Is(err, ErrScope):
-			refuse(w, KindScope, "the box refused this account the blob store")
+			a.deny(KindScope, "the box refused this account the blob store")
 		default:
 			s.cfg.Log.ErrorContext(r.Context(), "output open failed", "err", err)
-			refuse(w, KindUnavailable, "the blob store failed")
+			a.deny(KindUnavailable, "the blob store failed")
 		}
 		return
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		refuse(w, KindUnavailable, "the blob store failed")
+		a.deny(KindUnavailable, "the blob store failed")
 		return
 	}
 	size := info.Size()
 	first, last, err := parseRange(r.Header.Get("Range"), size)
 	if err != nil {
-		refuse(w, KindProtocol, err.Error())
+		a.deny(KindProtocol, err.Error())
 		return
 	}
 	h := w.Header()
@@ -80,6 +89,7 @@ func (s *Server) outGet(w http.ResponseWriter, r *http.Request, _ Grant) {
 	if first >= size {
 		h.Set("Content-Range", "bytes */"+strconv.FormatInt(size, 10))
 		h.Set(HeaderError, string(KindProtocol))
+		a.ev.Outcome = "refused:" + string(KindProtocol)
 		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
 		return
 	}
@@ -92,8 +102,16 @@ func (s *Server) outGet(w http.ResponseWriter, r *http.Request, _ Grant) {
 		w.WriteHeader(http.StatusPartialContent)
 	}
 	if r.Method == http.MethodHead {
+		a.ev.Outcome = "ok"
 		return
 	}
+	sentAll := false
+	ctx := r.Context()
+	defer func() { // a cut ends the body short of Content-Length: name why
+		if !sentAll {
+			a.ev.Outcome = cutOutcome(ctx)
+		}
+	}()
 	rc := http.NewResponseController(w)
 	buf := make([]byte, min(n, maxChunk))
 	for at := first; at <= last; {
@@ -113,5 +131,8 @@ func (s *Server) outGet(w http.ResponseWriter, r *http.Request, _ Grant) {
 			return
 		}
 		at += int64(m)
+		a.ev.Bytes += int64(m)
 	}
+	sentAll = true
+	a.ev.Outcome = "ok"
 }

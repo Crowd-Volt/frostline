@@ -145,7 +145,10 @@ func TestUploadResumesFromDurableOffset(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := Digest(sha256.Sum256(data))
-	// An earlier, interrupted upload left the first request durable.
+	// An earlier, interrupted upload of this same token left the first request durable.
+	if err := h.srv.markUpload(Grant{Name: "x"}, d, false); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := h.blobs.Write(context.Background(), d, int64(len(data)), 0, bytes.NewReader(data[:MaxBlobRequest])); err != nil {
 		t.Fatal(err)
 	}

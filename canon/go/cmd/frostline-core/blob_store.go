@@ -109,12 +109,14 @@ func (s blobState) state() string {
 type blobStore struct {
 	budget     *archiveBudget
 	now        func() time.Time
-	assembled  map[assembledKey]blobDigest // a manifest's last assembled output, reused while it is committed
+	assembled  map[assembledKey]blobDigest
+	held       map[heldKey]heldEntry
 	state      string
 	uidBytes   uint64
 	uidEntries int
 	stall      time.Duration
-	mu         sync.Mutex // guards assembled
+	mu         sync.Mutex
+	heldMu     sync.Mutex
 }
 
 type assembledKey struct {
@@ -124,6 +126,7 @@ type assembledKey struct {
 
 func newBlobStore(state string, budget *archiveBudget) *blobStore {
 	return &blobStore{state: state, budget: budget, now: time.Now, uidBytes: blobUIDBytes, uidEntries: blobUIDEntries,
+		held:  make(map[heldKey]heldEntry),
 		stall: blobStall}
 }
 
@@ -572,6 +575,7 @@ func (s *blobStore) open(uid uint32, d blobDigest) (*os.File, error) {
 // holding it. The caller holds the archive ledger's mutex.
 func (s *blobStore) evict(ctx context.Context, dir string, incoming uint64, keep map[blobDigest]bool) error {
 	now := s.now()
+	keep = s.withHeld(dir, now, keep) // a parked output of a call still running is never a candidate
 	plan, err := s.budget.blobLedger().evictPlan(ctx, dir, now, incoming, s.uidBytes, s.uidEntries, keep)
 	if err != nil {
 		return err

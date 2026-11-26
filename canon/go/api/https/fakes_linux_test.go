@@ -213,6 +213,7 @@ func socketPair(t *testing.T) (*wire.Conn, *wire.Conn) {
 }
 
 type harness struct {
+	srv    *Server
 	core   *fakeCore
 	blobs  *memBlobs
 	client *Client
@@ -279,6 +280,7 @@ func newHarness(t *testing.T, o *harnessOpts) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	h.srv = srv
 	hs := srv.HTTPServer(&id)
 	handler := hs.Handler
 	if o.wrap != nil {

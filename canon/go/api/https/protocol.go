@@ -95,10 +95,13 @@ type Event struct {
 	Token   TokenName
 	Verb    wire.VerbName
 	Device  wire.DeviceID
-	Route   string // "call"
-	Outcome string // "exit", "refused:<kind>", "stream_failed" or "revoked"
+	Route   string
+	Outcome string
+	Sha     string
+	Range   string
 	Elapsed time.Duration
-	Exit    int // the call's exit code when Outcome is "exit"
+	Exit    int
+	Bytes   int64
 }
 
 // Auditor records finished requests. Record must not block for long: it runs on the request's goroutine.
@@ -176,6 +179,19 @@ var (
 	// ErrDuplicate reports a call id the server already received from this token. The first call may have run.
 	ErrDuplicate = errors.New("https: the call id was already used; the first call may have run")
 )
+
+// OutputError reports a call that ran to its exit frame but whose parked output could not be fetched afterwards. Exit is the
+// call's own answer, so a caller can still show and return its code; Client.Call returns it beside the error.
+type OutputError struct {
+	Err  error
+	Exit wire.Exit
+}
+
+func (e *OutputError) Error() string {
+	return fmt.Sprintf("the call exited with code %d, but its output could not be fetched: %v", e.Exit.Code, e.Err)
+}
+
+func (e *OutputError) Unwrap() error { return e.Err }
 
 // RemoteError is a refusal from serve, before the call reached the core.
 type RemoteError struct {

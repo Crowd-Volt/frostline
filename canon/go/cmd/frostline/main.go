@@ -340,6 +340,16 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	if publication != nil {
 		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, publication.Error(), "check the output path", 125)
 	}
+	var lost *https.OutputError
+	if errors.As(err, &lost) {
+		// The call ran and exited; only its parked output is missing. A failing call keeps its own code; a call that
+		// succeeded is refused like any other output that could not be published.
+		code := lost.Exit.Code
+		if code == 0 {
+			code = 125
+		}
+		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, err.Error(), "run the command again", code)
+	}
 	if err != nil {
 		if app.remote != nil {
 			return app.remoteFailure(verb, parsed.JSON, err)

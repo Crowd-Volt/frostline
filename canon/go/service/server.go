@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"runtime/pprof"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,15 +72,15 @@ type Call struct {
 	Args          Args
 	Stderr        io.Writer
 	Stdin         io.Reader
+	Stdout        io.Writer
+	Artifact      func(wire.Artifact, *os.File) error
 	InputFile     *os.File
 	InputApp      *os.File
-	InputKind     wire.FDKind
-	Stdout        io.Writer
 	Env           map[string]string
 	FlowEnv       map[string]string
 	LaunchSecrets map[string]string
 	Commit        func() error
-	Artifact      func(wire.Artifact, *os.File) error
+	InputKind     wire.FDKind
 	Device        wire.DeviceID
 	Verb          wire.VerbName
 	Output        wire.OutputMode
@@ -89,9 +90,9 @@ type Call struct {
 	Principal     local.Principal
 	TTY           wire.TTY
 	Gen           uint64
+	Remote        bool
 	RunOwnerOnly  bool
-	// Team is the connection's team mode (the policy names the users group): the late read gates read it.
-	Team bool
+	Team          bool
 }
 
 // Handler serves one verb.
@@ -116,7 +117,10 @@ type Config struct {
 	LateReadHandlers map[string]Handler
 	// Park stores a remote call's artifact over wire.MaxInlineArtifact in the caller's own blob store and returns the sha256
 	// the artifact frame announces. Without it such an artifact is sent with its descriptor, which a remote front refuses.
-	Park     func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error)
+	Park func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error)
+	// Release is told, when a call ends, which parked blobs it announced (by Park or by a handler that parked its own). The
+	// store holds each of them against eviction while the call runs and keeps them pinned for the pin window after this.
+	Release  func(p local.Principal, shas []string)
 	Log      *slog.Logger
 	Notify   func(state string)
 	Policies local.PolicySource
@@ -776,7 +780,34 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	// commit is the last admission and authorization check, run by the handler (the legacy adapter: right before it
 	// starts the CLI) immediately before the call's external effect. See api/wire/SPEC.md, "Admission commit".
 	commit := func() error { return s.commitCheck(wc, p, &verb, w, args) }
+	var parkedMu sync.Mutex
+	var parked []string
+	noteParked := func(sha string) {
+		parkedMu.Lock()
+		parked = append(parked, sha)
+		parkedMu.Unlock()
+	}
+	if s.cfg.Release != nil {
+		defer func() {
+			parkedMu.Lock()
+			shas := slices.Clone(parked)
+			parkedMu.Unlock()
+			if len(shas) > 0 {
+				s.cfg.Release(p, shas)
+			}
+		}()
+	}
 	artifact := func(a wire.Artifact, f *os.File) error {
+		if a.Out != "" {
+			// A handler that parked its own output (record stop moves its archive into the store) announces the blob. It is
+			// noted first: the handler holds the blob against eviction, and the call's end releases that hold whatever
+			// happens to the announcement.
+			noteParked(a.Out)
+			if w.Origin != wire.OriginServe || s.cfg.Park == nil || strings.HasPrefix(string(w.Verb), "_") {
+				return errors.New("service: only a remote call's handler announces a parked output")
+			}
+			return c.send(a)
+		}
 		// Serve's own plumbing (_blob get) always gets the descriptor: it streams the blob to the client itself.
 		if w.Origin != wire.OriginServe || s.cfg.Park == nil || a.Size <= wire.MaxInlineArtifact || strings.HasPrefix(string(w.Verb), "_") {
 			return c.send(a, f)
@@ -785,10 +816,11 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		if perr != nil {
 			return fmt.Errorf("park output: %w", perr)
 		}
+		noteParked(out)
 		a.Out = out
 		return c.send(a)
 	}
-	call := &Call{Commit: commit, Artifact: artifact, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+	call := &Call{Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Principal: p, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY, Gen: ticket.Gen, Team: team}
 	mut := !isRead(verb.Name)

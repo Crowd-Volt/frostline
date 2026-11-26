@@ -61,6 +61,25 @@ func TestAuditWritesOneLinePerCallWithoutArguments(t *testing.T) {
 	}
 }
 
+// A blob request's line names the blob, the range and the bytes that moved, and only then: a call's line stays eight fields.
+func TestAuditWritesBlobRequestFields(t *testing.T) {
+	dir := tokenDir(t)
+	a, err := OpenAudit(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := strings.Repeat("ab", 32)
+	a.Record(&https.Event{At: time.Unix(1_700_000_000, 0), Token: "agent", Route: "out", Outcome: "ok", Sha: sha, Range: "bytes=10-19", Bytes: 10})
+	if err = a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lines := readAudit(t, filepath.Join(dir, auditFile))
+	if len(lines) != 1 || lines[0]["route"] != "out" || lines[0]["sha"] != sha || lines[0]["range"] != "bytes=10-19" ||
+		lines[0]["bytes"] != float64(10) || lines[0]["outcome"] != "ok" {
+		t.Fatalf("lines %v", lines)
+	}
+}
+
 func TestAuditBoundsAndEscapesHostileNames(t *testing.T) {
 	dir := tokenDir(t)
 	a, err := OpenAudit(dir, nil)

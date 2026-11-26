@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,6 +24,10 @@ const maxRecordArtifact = 4 << 30
 const maxRecordEntries = 50_000
 
 const recordTarName = "artifact.tar"
+
+// recordParkedName is a note in a finished take: "<sha256> <size>" of its archive, which a remote stop moved into the
+// member's blob store. A repeated stop announces that blob again instead of building a second archive.
+const recordParkedName = "parked"
 
 func (d *recordDirectory) send(ctx context.Context, c *service.Call) error {
 	if c.Artifact == nil {
@@ -52,6 +57,9 @@ func (d *recordDirectory) send(ctx context.Context, c *service.Call) error {
 	}
 	reader, err := d.take.OpenFile(recordTarName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
+		if handled, announceErr := d.reannounce(ctx, c); handled {
+			return announceErr
+		}
 		if buildErr := d.buildArtifact(ctx); buildErr != nil {
 			return buildErr
 		}
@@ -68,7 +76,57 @@ func (d *recordDirectory) send(ctx context.Context, c *service.Call) error {
 	if exportErr := d.markExported(); exportErr != nil {
 		return exportErr
 	}
+	if c.Remote && d.blobs != nil && st.Size() > wire.MaxInlineArtifact {
+		// A remote stop's archive is announced as a parked blob. Moving the archive into the store keeps it charged once;
+		// copying it (streamRecording, then the service parks the copy) would charge the take's archive and the blob.
+		sum, adoptErr := d.blobs.adopt(ctx, c.Principal.UID, reader, filepath.Join(d.path, recordTarName), st.Size())
+		if adoptErr == nil {
+			note := sum.String() + " " + strconv.FormatInt(st.Size(), 10)
+			_ = d.take.WriteFile(recordParkedName, []byte(note), 0o600) // best effort: without it a repeat rebuilds
+			return announceParked(c, sum, st.Size())
+		}
+		if ctx.Err() != nil {
+			return fmt.Errorf("park recording: %w", adoptErr)
+		}
+		// Not movable (another filesystem, a swapped name): the old route copies it.
+	}
 	return streamRecording(ctx, c, reader, st.Size())
+}
+
+func announceParked(c *service.Call, sum blobDigest, size int64) error {
+	return c.Artifact(wire.Artifact{Name: "out", Kind: wire.ArtifactDir, Size: size, Out: sum.String()}, nil)
+}
+
+// reannounce answers a repeated remote stop whose archive already moved into the member's store, when that blob is still
+// there. handled is false when there is nothing to reuse (not remote, no note, blob evicted): the caller builds the
+// archive again.
+func (d *recordDirectory) reannounce(_ context.Context, c *service.Call) (handled bool, err error) {
+	if !c.Remote || d.blobs == nil {
+		return false, nil
+	}
+	raw, readErr := d.take.ReadFile(recordParkedName)
+	if readErr != nil {
+		return false, nil //nolint:nilerr // no note: nothing was moved
+	}
+	text, sizeText, ok := strings.Cut(strings.TrimSpace(string(raw)), " ")
+	sum, sumErr := parseBlobDigest(text)
+	size, sizeErr := strconv.ParseInt(sizeText, 10, 64)
+	if !ok || sumErr != nil || sizeErr != nil || size < 1 {
+		return false, nil //nolint:nilerr // a malformed note is no note
+	}
+	f, openErr := d.blobs.open(c.Principal.UID, sum) // pins it for the pin window
+	if openErr != nil {
+		return false, nil //nolint:nilerr // evicted or gone: build the archive again
+	}
+	info, statErr := f.Stat()
+	_ = f.Close()
+	if statErr != nil || info.Size() != size {
+		return false, nil //nolint:nilerr // not the archive that was moved
+	}
+	if holdErr := d.blobs.holdFor(c.Principal.UID, sum); holdErr != nil {
+		return true, holdErr
+	}
+	return true, announceParked(c, sum, size)
 }
 
 // The caller receives only a pipe. It cannot keep the archive inode alive.

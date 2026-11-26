@@ -152,15 +152,28 @@ func TestServeUploadAndCallThroughTheCore(t *testing.T) {
 	if st, serr := s.stat(t.Context(), uid, blobDigest(d)); serr != nil || !st.Committed || st.Size != int64(len(data)) {
 		t.Fatalf("upload is not committed in the member's store: %+v %v", st, serr)
 	}
-	args, _ := json.Marshal(map[string]string{"action": "stat", "sha": d.String()}) //nolint:errchkjson // strings
+	// A call through serve reaches the core: `_blob need` of an uploaded one-directory manifest. The probes stat and get are not
+	// served over a call: the sha would be a capability across the member's tokens.
+	manifest := filepath.Join(t.TempDir(), "manifest.json")
+	must(t, os.WriteFile(manifest, []byte(`{"v":1,"entries":[{"path":"a","dir":true}]}`), 0o600))
+	mf, err := os.Open(manifest) // #nosec G304 -- test directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = mf.Close() }()
+	md, err := client.Upload(t.Context(), mf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := json.Marshal(map[string]string{"action": "need", "sha": md.String()}) //nolint:errchkjson // strings
 	call := &wire.Call{V: wire.Version, ID: "e2e1", Verb: "_blob", Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON,
 		Env: map[string]string{}, FDs: []wire.FDSpec{}, Origin: wire.OriginCLI, Cwd: "/"}
 	exit, err := client.Call(t.Context(), call, nil, https.Streams{Stdout: io.Discard, Stderr: io.Discard}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if exit.Code != 0 || !strings.Contains(string(exit.Result), `"committed"`) {
-		t.Fatalf("stat through serve: %+v %s", exit, exit.Result)
+	if exit.Code != 0 || !strings.Contains(string(exit.Result), `"missing"`) {
+		t.Fatalf("need through serve: %+v %s", exit, exit.Result)
 	}
 	// The same id again is refused before the core.
 	if _, err = client.Call(t.Context(), call, nil, https.Streams{Stdout: io.Discard, Stderr: io.Discard}, nil, nil); !errors.Is(err, https.ErrDuplicate) {
@@ -232,10 +245,13 @@ func TestServeRefusesMidBodyOverHTTPS(t *testing.T) {
 			t.Fatalf("upload %d: want space, got %v", i, err)
 		}
 	}
-	args, _ := json.Marshal(map[string]string{"action": "stat", "sha": strings.Repeat("ab", 32)}) //nolint:errchkjson // strings
+	args, _ := json.Marshal(map[string]string{"action": "need", "sha": strings.Repeat("ab", 32)}) //nolint:errchkjson // strings
 	call := &wire.Call{V: wire.Version, ID: "after1", Verb: "_blob", Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON,
 		Env: map[string]string{}, FDs: []wire.FDSpec{}, Origin: wire.OriginCLI, Cwd: "/"}
-	if exit, cerr := client.Call(t.Context(), call, nil, https.Streams{Stdout: io.Discard, Stderr: io.Discard}, nil, nil); cerr != nil || exit.Code != 0 {
-		t.Fatalf("serve after the refused uploads: %+v %v", exit, cerr)
+	// Serve still answers after the refused uploads, with a typed refusal: this token holds no such manifest.
+	var refused *https.RemoteError
+	if _, cerr := client.Call(t.Context(), call, nil, https.Streams{Stdout: io.Discard, Stderr: io.Discard}, nil, nil); !errors.As(cerr, &refused) ||
+		refused.Kind != https.KindBlobMissing {
+		t.Fatalf("serve after the refused uploads: %v", cerr)
 	}
 }

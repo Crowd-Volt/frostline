@@ -27,8 +27,8 @@ const (
 // ErrAudit reports an audit log that is not private to this account or cannot be opened.
 var ErrAudit = errors.New("serve: the audit log is not private or not writable")
 
-// Audit appends one JSON line per finished call to dir/audit.jsonl: when, token name, verb, device, outcome, exit and
-// milliseconds. It never writes arguments, typed text, file names or a secret. The file and directory are this
+// Audit appends one JSON line per finished call or blob request to dir/audit.jsonl: when, token name, route, verb, device,
+// outcome, exit and milliseconds, and for a blob request its sha, range and bytes. It never writes arguments, typed text, file names or a secret. The file and directory are this
 // account's alone (0600 in 0700); a symlink in place of the file is refused. A failed write is counted and logged, never
 // blocks or fails the call; Dropped reports how many lines were lost.
 type Audit struct {
@@ -83,14 +83,18 @@ type auditLine struct {
 	Verb    string `json:"verb"`
 	Device  string `json:"device"`
 	Outcome string `json:"outcome"`
+	Sha     string `json:"sha,omitempty"`
+	Range   string `json:"range,omitempty"`
 	Exit    int    `json:"exit"`
 	MS      int64  `json:"ms"`
+	Bytes   int64  `json:"bytes,omitempty"`
 }
 
 // Record appends the event.
 func (a *Audit) Record(ev *https.Event) {
 	line, err := json.Marshal(auditLine{At: ev.At.UTC().Format(time.RFC3339Nano), Token: clip(string(ev.Token)), Route: clip(ev.Route),
-		Verb: clip(string(ev.Verb)), Device: clip(string(ev.Device)), Outcome: clip(ev.Outcome), Exit: ev.Exit, MS: ev.Elapsed.Milliseconds()})
+		Verb: clip(string(ev.Verb)), Device: clip(string(ev.Device)), Outcome: clip(ev.Outcome), Exit: ev.Exit, MS: ev.Elapsed.Milliseconds(),
+		Sha: clip(ev.Sha), Range: clip(ev.Range), Bytes: ev.Bytes})
 	if err == nil {
 		err = a.append(append(line, '\n'))
 	}
