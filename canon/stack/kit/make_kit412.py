@@ -398,7 +398,7 @@ for _d in sorted(STAGE.glob('docs/**/*.md')):
 # `--variant indiummetal` ready 12.5 s (indiummetal is also on by itself for every Metal app on the board). ksm / noksm only
 # set or clear the KSM prctl mark (ksm_plan); measured on the installed 4.37.17 kit before its seal.
 _DOC_VARIANTS_ON_DEFAULT = {'noindiummetal', 'nopwkbd', 'notccprompt', 'nonetstate', 'pwkbd', 'lean',
-                            'device', 'dhcache', 'ksm', 'noksm', 'indiummetal'}
+                            'device', 'dhcache', 'ksm', 'noksm', 'indiummetal', 'noframestep'}
 for _d in sorted(STAGE.glob('docs/**/*.md')):
     for _tok in re.findall(r'--variant[ =]([a-z0-9.]+(?:\+[a-z0-9.]+)*)', _d.read_text()):
         for _t in _tok.split('+'):
