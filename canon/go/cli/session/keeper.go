@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -160,6 +161,21 @@ func lastAnswer(stdout []byte) Answer {
 	return answer
 }
 
+// keeperEnv is the keeper's environment. It never names a pipe's audit descriptor: in a keeper that number is the
+// session's lock. A keeper started from a pipe keeps the pipe's mark under PipeKeeper's value, not the pipe's id.
+func keeperEnv(base []string) []string {
+	piped := false
+	kept := slices.DeleteFunc(slices.Clone(base), func(entry string) bool {
+		name, value, _ := strings.Cut(entry, "=")
+		piped = piped || (name == PipeEnv && value != "")
+		return name == PipeEnv || name == PipeAuditEnv
+	})
+	if piped {
+		kept = append(kept, PipeEnv+"="+PipeKeeper)
+	}
+	return kept
+}
+
 // StartKeeper starts one keeper per session: the front's own executable running KeeperCommand in its own session,
 // holding the keeper lock so a second start does nothing. It reports whether it started one.
 func (s *Store) StartKeeper(ctx context.Context, id ID, client string) (bool, error) {
@@ -183,9 +199,7 @@ func (s *Store) StartKeeper(ctx context.Context, id ID, client string) (bool, er
 	// The keeper outlives this process: it is released, never waited for or cancelled with the caller.
 	command := exec.CommandContext(context.WithoutCancel(ctx), client, KeeperCommand, string(id)) // #nosec G204 -- the front starts its own keeper entry
 	command.ExtraFiles = []*os.File{lock}
-	if os.Getenv(PipeEnv) != "" {
-		command.Env = append(os.Environ(), PipeEnv+"="+PipeKeeper) // the last value wins
-	}
+	command.Env = keeperEnv(os.Environ())
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := command.Start(); err != nil {
 		return false, fmt.Errorf("start the session keeper: %w", err)

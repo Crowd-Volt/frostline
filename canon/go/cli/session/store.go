@@ -39,10 +39,12 @@ const PipeKeeper = "keeper"
 const PipeAuditEnv = "FROSTLINE_SERVE_PIPE_AUDIT"
 
 // The outcomes of a ToolReport: the call began, ended well, or ended with an error of a known class ("error:CLASS").
+// ToolCut is serve's own: the call had not ended well when serve cut its session, whatever the front then made of it.
 const (
 	ToolStarted = "start"
 	ToolOK      = "ok"
 	ToolFailed  = "error:"
+	ToolCut     = "cut"
 )
 
 // ToolReport is one tool call of a piped session as it starts and as it ends. It carries names and numbers only: never

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -57,6 +58,9 @@ var (
 	pipeReportOutcome = regexp.MustCompile(`^(?:start|ok|error:[a-z][a-z-]{0,31}|invalid)$`) //nolint:gochecknoglobals // a compiled constant
 )
 
+// errNoAuditor: the audit of each tool call is a security control, so a pipe wired without it opens nothing.
+var errNoAuditor = errors.New("serve: the mcp pipe has no auditor, so it opens no session")
+
 // MCPPipe is the box end of a laptop's `frostline mcp`: the https.Pipe for the verb mcp. It runs one `frostline mcp` as
 // the serving member and carries its standard streams over the call, so the transport's authentication, policy,
 // revocation and audit apply to the session as to any call, and it audits each tool call the front reports. The policy
@@ -68,7 +72,7 @@ var (
 // SIGKILL if it is still there after Grace. Only a session keeper, which takes the device down later, stays.
 type MCPPipe struct {
 	Log      *slog.Logger  // nil discards
-	Audit    https.Auditor // nil drops the tool audit
+	Audit    https.Auditor // required: Open refuses without it, so that no session runs unaudited
 	open     map[https.TokenName]int
 	Front    string        // the front binary to run
 	Dir      string        // each session works in a new private folder under it ("" is the system's temporary folder)
@@ -89,6 +93,9 @@ func (p *MCPPipe) Wait() { p.live.Wait() }
 // Open returns the transport's end of a new session for grant, which counts against grant's limit until every process of
 // the session is gone. The session ends when that connection closes, which the transport does when ctx ends.
 func (p *MCPPipe) Open(ctx context.Context, grant https.Grant) (*wire.Conn, error) {
+	if p.Audit == nil {
+		return nil, errNoAuditor
+	}
 	if err := p.acquire(grant.Name); err != nil {
 		return nil, err
 	}
@@ -459,6 +466,13 @@ func (p *MCPPipe) serve(ctx context.Context, token https.TokenName, conn *wire.C
 			p.warn(ctx, "mcp pipe: processes outlived SIGKILL", fmt.Errorf("%d of session %s", left, id))
 		}
 	})
+	var exited, cut atomic.Bool // the front has ended; serve cut the session while it had not
+	cutShort := func() {
+		if !exited.Load() {
+			cut.Store(true) // before any signal: every report a signal causes is read after this
+		}
+		end()
+	}
 	ended := make(chan struct{}) // the session's processes are gone
 	var carried sync.WaitGroup
 	for i, to := range []pipeOut{stdout, stderr} {
@@ -469,18 +483,19 @@ func (p *MCPPipe) serve(ctx context.Context, token https.TokenName, conn *wire.C
 			}
 		})
 	}
-	carried.Go(func() { p.auditCalls(afterEnd{streams[2].read, ended}, token, busy) })
+	carried.Go(func() { p.auditCalls(afterEnd{streams[2].read, ended}, token, busy, &cut) })
 	done := make(chan struct{})
 	reading.Go(func() { queue.drain(input) })
-	reading.Go(func() { pumpSession(conn, queue, busy, stderr, &reading, end) })
+	reading.Go(func() { pumpSession(conn, queue, busy, stderr, &reading, cutShort) })
 	reading.Go(func() {
 		idle := orDefault(p.Idle, pipeIdle)
 		busy.watch(done, idle, func() {
 			stderr.say(fmt.Sprintf("session closed after %s idle", idle))
-			end()
+			cutShort()
 		})
 	})
 	waitErr := command.Wait()
+	exited.Store(true)
 	close(done)
 	queue.close()
 	end() // whatever the session left running, however it ended
@@ -531,15 +546,14 @@ func pumpSession(conn *wire.Conn, queue *pipeIn, busy *activity, stderr pipeOut,
 
 // auditCalls records each tool call the front reports, as it starts and as it ends. Every word is checked again here:
 // the log gets a tool and a device name and an outcome class, never text a caller chose. A call the session ended under
-// gets its end line here (the front answers one call at a time).
-func (p *MCPPipe) auditCalls(reports io.Reader, token https.TokenName, busy *activity) {
+// gets its end line here (the front answers one call at a time). Once cut is set, a call that did not end well is logged
+// as cut: serve's signals stop it, and the front may report that as a timeout or any other failure.
+func (p *MCPPipe) auditCalls(reports io.Reader, token https.TokenName, busy *activity, cut *atomic.Bool) {
 	var open *session.ToolReport
 	var began time.Time
 	record := func(call session.ToolReport) {
-		if p.Audit != nil {
-			p.Audit.Record(&https.Event{At: time.Now(), Token: token, Route: "mcp", Verb: wire.VerbName("mcp:" + call.Tool),
-				Device: wire.DeviceID(call.Device), Outcome: call.Outcome, Elapsed: time.Duration(max(call.MS, 0)) * time.Millisecond})
-		}
+		p.Audit.Record(&https.Event{At: time.Now(), Token: token, Route: "mcp", Verb: wire.VerbName("mcp:" + call.Tool),
+			Device: wire.DeviceID(call.Device), Outcome: call.Outcome, Elapsed: time.Duration(max(call.MS, 0)) * time.Millisecond})
 	}
 	lines := bufio.NewScanner(reports)
 	lines.Buffer(make([]byte, pipeReportLine), pipeReportLine)
@@ -564,12 +578,18 @@ func (p *MCPPipe) auditCalls(reports io.Reader, token https.TokenName, busy *act
 		} else {
 			open = nil
 			busy.note(-1)
+			if call.Outcome != session.ToolOK && cut.Load() {
+				call.Outcome = session.ToolCut
+			}
 		}
 		record(call)
 	}
 	_, _ = io.Copy(io.Discard, reports) // an unreadable line must not leave the front blocked on a full pipe
 	if open != nil {
 		open.Outcome, open.MS = session.ToolFailed+"session-ended", time.Since(began).Milliseconds()
+		if cut.Load() {
+			open.Outcome = session.ToolCut
+		}
 		record(*open)
 	}
 }

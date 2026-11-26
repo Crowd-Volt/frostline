@@ -30,7 +30,7 @@ func TestRemoteMCPIsAPipe(t *testing.T) {
 	if err := os.WriteFile(front, []byte("#!/bin/sh\necho \"$*\" >&2\nwhile read -r line; do printf '%s\\n' \"$line\"; done\n"), 0o700); err != nil { //nolint:gosec // a test's own program
 		t.Fatal(err)
 	}
-	pipe := &serve.MCPPipe{Front: front, Dir: box, Env: []string{"PATH=/usr/bin:/bin"}}
+	pipe := &serve.MCPPipe{Front: front, Dir: box, Audit: &auditEvents{}, Env: []string{"PATH=/usr/bin:/bin"}}
 	t.Cleanup(pipe.Wait)
 	tls := filepath.Join(box, "tls")
 	if err := os.Mkdir(tls, 0o700); err != nil {

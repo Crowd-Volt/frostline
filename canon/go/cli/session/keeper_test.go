@@ -285,3 +285,43 @@ func TestKeeperKeepsTheSessionWhenTheDownDoesNotFinish(t *testing.T) {
 		t.Fatal("the session was ended although its down never ran")
 	}
 }
+
+// A keeper started from a pipe keeps the pipe's mark, under its own value, and never the audit descriptor's name.
+func TestStartedKeeperGetsACleanEnvironment(t *testing.T) {
+	for name, c := range map[string]struct{ mark, want string }{
+		"from a pipe":  {"pipe-id", PipeEnv + "=" + PipeKeeper + "\n"},
+		"from a shell": {"", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			front, seen := filepath.Join(dir, "frostline"), filepath.Join(dir, "env")
+			script := "#!/bin/sh\nenv | grep -E '^(FROSTLINE_SERVE_PIPE|KEPT)' | sort > " + seen + ".new\nmv " + seen + ".new " + seen + "\n"
+			if err := os.WriteFile(front, []byte(script), 0o700); err != nil { //nolint:gosec // a test executable
+				t.Fatal(err)
+			}
+			if c.mark != "" {
+				t.Setenv(PipeEnv, c.mark)
+			} else {
+				t.Setenv(PipeEnv, "")
+			}
+			t.Setenv(PipeAuditEnv, "3")
+			t.Setenv("KEPT", "yes")
+			if started, err := testStore(t).StartKeeper(t.Context(), "agent1", front); err != nil || !started {
+				t.Fatalf("start: %v %v", started, err)
+			}
+			var data []byte
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				var err error
+				if data, err = os.ReadFile(seen); err == nil { //nolint:gosec // the test's own file
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the keeper did not run")
+				}
+			}
+			if want := c.want + "KEPT=yes\n"; string(data) != want {
+				t.Fatalf("the keeper's environment:\n%s", data)
+			}
+		})
+	}
+}

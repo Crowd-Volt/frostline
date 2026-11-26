@@ -473,7 +473,7 @@ func TestMCPPipeLosesNoOutputOfAFrontThatEnded(t *testing.T) {
 			if err := os.WriteFile(front, []byte(script), 0o700); err != nil { //nolint:gosec // a test's own program
 				t.Fatal(err)
 			}
-			pipe := &MCPPipe{Front: front, Dir: dir, Env: []string{"PATH=/usr/bin:/bin"}}
+			pipe := &MCPPipe{Front: front, Dir: dir, Audit: noAudit{}, Env: []string{"PATH=/usr/bin:/bin"}}
 			conn, err := pipe.Open(t.Context(), https.Grant{Name: "slow"})
 			if err != nil {
 				t.Fatal(err)
@@ -522,5 +522,59 @@ func TestMCPPipeDoesNotWaitForAHolderItDoesNotStop(t *testing.T) {
 	pipe.Wait()
 	if err != nil || exit.Code != 0 || stdout.String() != "said\n" || time.Since(begin) > 5*time.Second || !processAlive(holder) {
 		t.Fatalf("after %s: %v %+v %q, holder alive %v", time.Since(begin), err, exit, stdout.String(), processAlive(holder))
+	}
+}
+
+type noAudit struct{}
+
+func (noAudit) Record(*https.Event) {}
+
+// A pipe wired without an auditor opens nothing: the front never starts, and no place is taken (REVIEW-1685b).
+func TestMCPPipeNeedsAnAuditor(t *testing.T) {
+	mark := filepath.Join(t.TempDir(), "ran")
+	b, pipe := pipeBox(t, "touch "+mark+"\n", func(p *MCPPipe, _ *https.Config) { p.Audit = nil })
+	conn, err := pipe.Open(context.Background(), https.Grant{Name: "admin"})
+	if !errors.Is(err, errNoAuditor) || conn != nil {
+		t.Fatalf("open: %v %v, want the auditor refusal", conn, err)
+	}
+	_, err = run(b.token(t, "admin", nil, ScopeAdmin), mcpCall(`{}`, ""))
+	var refused *https.RemoteError
+	if !errors.As(err, &refused) || refused.Kind != https.KindUnavailable {
+		t.Fatalf("through serve: %v, want an unavailable refusal", err)
+	}
+	pipe.Wait()
+	if _, err := os.Stat(mark); err == nil || len(pipe.open) != 0 || pipe.total != 0 {
+		t.Fatalf("the front ran (%v) or a place was taken (%v, %d)", err, pipe.open, pipe.total)
+	}
+}
+
+// A tool call running when serve cuts its session is logged as cut: when the front then reports it as a timeout, and
+// when the front is killed before it reports. A call that failed in a session that ended by itself keeps its own error
+// (TestMCPPipeAuditHoldsOnlyNames).
+func TestMCPPipeLogsACutCallAsCut(t *testing.T) {
+	report := func(outcome string) string {
+		return `echo '{"tool":"execute","device":"d1","outcome":"` + outcome + `","ms":5}' >&3`
+	}
+	for name, onTerm := range map[string]string{
+		"reported": "trap '" + strings.ReplaceAll(report("error:timeout"), "'", `'\''`) + "; exit 0' TERM\n",
+		"killed":   "trap '' TERM\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, pipe := pipeBox(t, onTerm+report("start")+"\necho up\nsleep 60 &\nwait\n")
+			s := openSession(t, b.token(t, "admin", nil, ScopeAdmin))
+			eventually(t, "the session", func() bool { return s.stdout.String() == "up\n" })
+			s.cancel()
+			_ = s.end(t)
+			pipe.Wait()
+			var got []string
+			for _, line := range readAudit(t, b.audit) {
+				if line["route"] == "mcp" {
+					got = append(got, fmt.Sprint(line["verb"], " ", line["device"], " ", line["outcome"]))
+				}
+			}
+			if want := []string{"mcp:execute d1 start", "mcp:execute d1 cut"}; !slices.Equal(got, want) {
+				t.Fatalf("audit %q", got)
+			}
+		})
 	}
 }
