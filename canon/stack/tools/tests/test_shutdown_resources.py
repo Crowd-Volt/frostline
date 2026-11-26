@@ -57,6 +57,50 @@ class Resources(unittest.TestCase):
         self.write()
         self.assertFalse(self.inspect(rows=[])['cleanup_verified'])
 
+    def test_a_launch_without_a_stable_root_is_verified_by_its_private_view(self) -> None:
+        """the XCTest runner path (no lsd token, runner/launch.py) records no stable_simulator_root; its down is not a failure"""
+        self.receipt['view_cache'] = dict(key=self.generation, state='reused', mount={'mount_id': '395'})
+        for absent in (True, False):   # the key left out (as run.py writes it) and written as null
+            with self.subTest(absent=absent):
+                receipt: dict[str, Any] = self.receipt
+                if absent:
+                    receipt.pop('stable_simulator_root', None)
+                else:
+                    receipt['stable_simulator_root'] = None
+                self.write()
+                out = self.inspect(rows=[])
+                self.assertTrue(out['cleanup_verified'], out)
+                self.assertEqual(out['errors'], [])
+                self.assertEqual(out['retained_shared_caches'], [])
+                self.assertIn('no stable simulator root', out['shared_cache_identity'])
+        self.receipt['view_cache']['state'] = 'mounted'
+        self.write()
+        self.assertTrue(self.inspect(rows=[])['cleanup_verified'])
+
+    def test_a_launch_without_a_stable_root_still_needs_a_matching_private_view_and_clean_mounts(self) -> None:
+        self.receipt.pop('stable_simulator_root')
+        self.receipt['view_cache'] = dict(key=self.generation, state='reused')
+        self.write()
+        good = json.loads(json.dumps(self.receipt))
+        self.assertTrue(self.inspect(rows=[])['cleanup_verified'])
+        private = dict(self.mount, target=str(Path(self.state) / 'dn-12345678/p/runtime-resources'))
+        self.assertFalse(self.inspect(rows=[private])['cleanup_verified'])   # its private mount is still there
+        for label, edit in [('another cache key', lambda r: r['view_cache'].update(key='b' * 64)),
+                            ('an unknown cache state', lambda r: r['view_cache'].update(state='stolen')),
+                            ('no view cache', lambda r: r.pop('view_cache')),
+                            ('another view root', lambda r: r['resource_view'].update(view_root='/elsewhere')),
+                            ('another generation home', lambda r: r['resource_view']['view_generation'].update(home='/elsewhere')),
+                            ('a malformed key', lambda r: [r['view_cache'].update(key='x'), r['resource_view']['view_generation'].update(key='x')])]:
+            with self.subTest(label):
+                broken = json.loads(json.dumps(good))
+                edit(broken)
+                self.receipt.clear()
+                self.receipt.update(broken)
+                self.write()
+                out = self.inspect(rows=[])
+                self.assertFalse(out['cleanup_verified'])
+                self.assertEqual(out['errors'], ['run-receipt-or-cache-identity-unverified'])
+
     def test_reused_receipt_has_only_mount_id(self):
         self.receipt['stable_simulator_root'].update(state='reused', mount={'mount_id': '574'})
         self.write()

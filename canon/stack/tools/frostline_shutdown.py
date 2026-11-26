@@ -160,6 +160,20 @@ def inspect(state, session, app_run, runtime_stopped, custody=True):
             out['shared_cache_identity'] = 'read-only view; no retained stable mount'
             out['cleanup_verified'] = runtime_stopped is True and out['private_mounts'] == 'clean'
             return out
+        if receipt.get('stable_simulator_root') is None:
+            # A launch without the lsd services token (the XCTest runner path, runner/launch.py) keeps its private view alone and
+            # records no stable root: the view generation and its view cache are then the whole identity (as for an overlay).
+            view = mapping(receipt['resource_view'])
+            generation = mapping(view['view_generation'])
+            key = generation['key']
+            cache = mapping(receipt['view_cache'])
+            if (not re.fullmatch('[0-9a-f]{64}', key) or cache['key'] != key or cache['state'] not in ('reused', 'mounted')
+                    or view['view_root'] != str(prefix / 'runtime-resources')
+                    or generation['home'] != str(state / 'protected/views' / key)):
+                raise ValueError('private view receipt mismatch')
+            out['shared_cache_identity'] = 'private view; this launch has no stable simulator root'
+            out['cleanup_verified'] = runtime_stopped is True and out['private_mounts'] == 'clean'
+            return out
         stable = mapping(receipt['stable_simulator_root'])
         if stable.get('state') == 'fallback':   # the shared stable view was held by another generation: this launch kept its private view
             if not isinstance(stable.get('reason'), str):
