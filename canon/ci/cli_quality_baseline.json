@@ -75,9 +75,9 @@
     "ruff:unformatted": 1
   },
   "canon/stack/tools/frostline_client_main.py": {
-    "ruff:ANN001": 214,
-    "ruff:ANN201": 73,
-    "ruff:ANN202": 35,
+    "ruff:ANN001": 203,
+    "ruff:ANN201": 71,
+    "ruff:ANN202": 31,
     "ruff:ANN204": 1,
     "ruff:B007": 1,
     "ruff:B904": 1,
@@ -85,7 +85,7 @@
     "ruff:F841": 2,
     "ruff:I001": 1,
     "ruff:UP022": 1,
-    "ruff:UP031": 113,
+    "ruff:UP031": 99,
     "ruff:unformatted": 1,
     "ty:missing-attribute": 1,
     "ty:missing-union-attribute": 6,
@@ -139,7 +139,7 @@
     "ruff:UP034": 2,
     "ruff:unformatted": 1,
     "ty:import-not-found": 2,
-    "ty:invalid-argument-type": 60,
+    "ty:invalid-argument-type": 22,
     "ty:invalid-assignment": 2,
     "ty:invalid-context-manager": 1,
     "ty:lost-keyword-for-regular-parameter": 1,
@@ -545,7 +545,7 @@
     "ruff:UP022": 1,
     "ruff:UP031": 88,
     "ruff:unformatted": 1,
-    "ty:missing-union-attribute": 5,
+    "ty:missing-union-attribute": 3,
     "ty:no-matching-overload": 1
   },
   "canon/stack/tools/frostline_runs.py": {
@@ -561,20 +561,20 @@
     "ty:unsupported-operator": 3
   },
   "canon/stack/tools/frostline_serve.py": {
-    "ruff:ANN001": 189,
-    "ruff:ANN002": 3,
-    "ruff:ANN201": 92,
-    "ruff:ANN202": 23,
-    "ruff:ANN204": 7,
+    "ruff:ANN001": 129,
+    "ruff:ANN002": 2,
+    "ruff:ANN201": 71,
+    "ruff:ANN202": 17,
+    "ruff:ANN204": 4,
     "ruff:B904": 10,
     "ruff:B905": 1,
-    "ruff:E702": 33,
-    "ruff:UP031": 45,
+    "ruff:E702": 32,
+    "ruff:UP031": 37,
     "ruff:unformatted": 1,
     "ty:incompatible-method-override": 1,
     "ty:invalid-argument-type": 1,
     "ty:missing-attribute": 9,
-    "ty:missing-union-attribute": 8,
+    "ty:missing-union-attribute": 6,
     "ty:no-matching-overload": 1,
     "ty:redundant-condition": 1
   },
@@ -691,16 +691,15 @@
     "ty:missing-union-attribute": 3
   },
   "canon/stack/tools/frostline_users.py": {
-    "ruff:ANN001": 145,
+    "ruff:ANN001": 144,
     "ruff:ANN002": 1,
-    "ruff:ANN201": 46,
+    "ruff:ANN201": 45,
     "ruff:ANN202": 17,
     "ruff:ANN204": 2,
     "ruff:ANN205": 1,
     "ruff:B007": 1,
     "ruff:B904": 1,
     "ruff:E731": 1,
-    "ruff:F401": 1,
     "ruff:UP031": 48,
     "ruff:unformatted": 1,
     "ty:missing-attribute": 1,
@@ -1432,13 +1431,9 @@
     "ty:not-callable": 1
   },
   "canon/stack/tools/tests/test_extension_seam_stack_agnostic.py": {
-    "ruff:ANN001": 17,
-    "ruff:ANN002": 2,
-    "ruff:ANN003": 1,
-    "ruff:ANN201": 18,
-    "ruff:ANN202": 8,
-    "ruff:B023": 2,
-    "ruff:E741": 1,
+    "ruff:ANN002": 1,
+    "ruff:ANN201": 6,
+    "ruff:ANN202": 1,
     "ruff:unformatted": 1
   },
   "canon/stack/tools/tests/test_first_hour.py": {
@@ -1474,7 +1469,7 @@
     "ruff:ANN001": 25,
     "ruff:ANN002": 1,
     "ruff:ANN003": 1,
-    "ruff:ANN201": 17,
+    "ruff:ANN201": 16,
     "ruff:ANN202": 3,
     "ruff:UP031": 1,
     "ruff:unformatted": 1
@@ -1651,7 +1646,6 @@
     "ruff:ANN204": 2,
     "ruff:ANN206": 1,
     "ruff:E402": 5,
-    "ruff:F401": 1,
     "ruff:I001": 2,
     "ruff:UP031": 19,
     "ruff:unformatted": 1,
@@ -1782,7 +1776,6 @@
     "ruff:UP041": 1,
     "ruff:unformatted": 1,
     "ty:invalid-argument-type": 5,
-    "ty:missing-attribute": 1,
     "ty:missing-union-attribute": 2
   },
   "canon/stack/tools/tests/test_frostline_test_catlist.py": {
@@ -2218,7 +2211,6 @@
     "ruff:ANN001": 18,
     "ruff:ANN201": 19,
     "ruff:ANN204": 1,
-    "ruff:I001": 1,
     "ruff:UP031": 7,
     "ruff:unformatted": 1
   },
@@ -2952,8 +2944,7 @@
   },
   "canon/stack/tools/tests/test_users.py": {
     "ruff:ANN001": 2,
-    "ruff:ANN201": 24,
-    "ruff:I001": 2,
+    "ruff:ANN201": 23,
     "ruff:unformatted": 1,
     "ty:invalid-argument-type": 1,
     "ty:missing-union-attribute": 2
@@ -3002,7 +2993,6 @@
   "canon/stack/tools/tests/test_users_security.py": {
     "ruff:ANN001": 8,
     "ruff:ANN201": 29,
-    "ruff:F401": 1,
     "ruff:UP031": 9,
     "ruff:unformatted": 1,
     "ty:invalid-argument-type": 2,
@@ -3011,7 +3001,7 @@
   "canon/stack/tools/tests/test_users_security2.py": {
     "ruff:ANN001": 2,
     "ruff:ANN003": 1,
-    "ruff:ANN201": 38,
+    "ruff:ANN201": 37,
     "ruff:ANN202": 1,
     "ruff:UP031": 8,
     "ruff:unformatted": 1

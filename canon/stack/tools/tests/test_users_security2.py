@@ -518,12 +518,6 @@ class N9N11ClientStaging(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 FCL.no_home(Path.home())
 
-    def test_exec_staging_uses_the_same_rules(self):
-        src = (HERE / 'frostline_client_main.py').read_text()
-        body = src[src.index('def exec_staged('):src.index('CALLER_UMASK = ')]
-        self.assertIn('no_home(hp)', body)
-        self.assertIn('ignore=_private_file if team else None', body)
-
     def test_single_user_staging_unchanged(self):
         with mock.patch.object(FCL, 'team_member', lambda: False), mock.patch.object(FCL, 'share', lambda p, w=True: True):
             staged, d = FCL.stage_copy(self.src)

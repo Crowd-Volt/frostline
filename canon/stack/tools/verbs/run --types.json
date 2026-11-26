@@ -30,8 +30,8 @@
       "frostline_parser.py",
       "frostline_report.py",
       "frostline_run.py",
+      "frostline_run_policy.py",
       "frostline_run_session.py",
-      "frostline_serve_policy.py",
       "frostline_users.py"
     ],
     "policy": [

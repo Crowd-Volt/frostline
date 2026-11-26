@@ -41,11 +41,10 @@
       "frostline_region_record.py",
       "frostline_report.py",
       "frostline_run.py",
+      "frostline_run_policy.py",
       "frostline_run_session.py",
       "frostline_run_verbs.py",
       "frostline_runs.py",
-      "frostline_serve.py",
-      "frostline_serve_policy.py",
       "frostline_users.py"
     ],
     "policy": [

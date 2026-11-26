@@ -49,7 +49,7 @@ class OnePolicyDecision(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue().strip().splitlines()[-1])['error'], 'permission')
 
     def test_a_pinned_token_cannot_admit_another_members_device(self):
-        from frostline_serve_policy import MCP_AUTH_ENV
+        from frostline_run_policy import MCP_AUTH_ENV
 
         inventory = {'ok': True, 'devices': [{'device': 'other-phone', 'owner': 'different-member'}]}
         authority = {'uid': os.getuid(), 'scopes': ['drive'], 'devices': ['other-phone']}

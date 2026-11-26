@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import frostline_artifacts as artifacts
-import frostline_serve_policy as auth
+import frostline_run_policy as auth
 
 MANIFEST = Path(__file__).with_name("verbs.json")
 MAX_TEXT = 4096
@@ -592,9 +592,7 @@ def project(result: dict[str, Any]) -> dict[str, Any]:
 def artifact_root(rec: dict[str, Any] | None, state: Path) -> Path:
     if rec is None or "name" not in rec:
         return (state / "code-mode-files").resolve()
-    from frostline_serve import area
-
-    return area(rec).resolve()
+    return auth.area(rec).resolve()
 
 
 def generic_outputs(

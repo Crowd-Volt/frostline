@@ -9,7 +9,7 @@ from unittest import mock
 
 import frostline_code_mode as code
 import frostline_run as run
-import frostline_serve as serve
+import frostline_run_policy as run_policy
 from frostline_commands import capture, up, up_effects
 from frostline_commands.host import Host
 from test_flow_maestro import F
@@ -91,7 +91,7 @@ class TypedBroker(unittest.TestCase):
         )
         self.room = self.enterContext(
             mock.patch.object(
-                serve, "room", side_effect=lambda *a, **k: contextlib.nullcontext()
+                run_policy, "room", side_effect=lambda *a, **k: contextlib.nullcontext()
             )
         )
 
@@ -443,7 +443,7 @@ class TypedBroker(unittest.TestCase):
             self.assertEqual(
                 self.call(self.broker("admin"), path, **args)["error"], "unsupported"
             )
-        with mock.patch.object(serve, "area", return_value=self.root):
+        with mock.patch.object(run_policy, "area", return_value=self.root):
             self.assertEqual(
                 self.call(self.broker("drive"), "test.artifacts")["artifacts"], []
             )

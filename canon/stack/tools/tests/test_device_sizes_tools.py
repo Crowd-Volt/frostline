@@ -375,7 +375,7 @@ class CrossToolContracts(unittest.TestCase):
         self.assertIn('--device-type=iPhone 16 Pro', FS.checked_argv(rec, ['up', 'Demo', '--device-type', 'iPhone 16 Pro']))
         self.assertEqual(FS.checked_argv(rec, ['devices', 'types']), ['devices', 'types'])
         types_payload = json.dumps({'ok': True, 'types': [{'id': 'iphone-16'}]}).encode()
-        self.assertEqual(FS.only_my_devices(types_payload, ['d1']), types_payload)
+        self.assertEqual(FS.RP.only_my_devices(types_payload, ['d1']), types_payload)
 
     def test_make_kit_ships_frostline_devices(self):
         src = (REPO / 'canon/stack/kit/make_kit412.py').read_text()

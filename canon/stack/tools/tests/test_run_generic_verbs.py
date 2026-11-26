@@ -10,8 +10,8 @@ from typing import Any
 from unittest.mock import Mock, patch
 
 import frostline_run as run
+import frostline_run_policy as auth
 import frostline_run_verbs as verbs
-import frostline_serve_policy as auth
 from test_flow_maestro import F
 
 

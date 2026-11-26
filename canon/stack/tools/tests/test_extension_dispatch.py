@@ -460,7 +460,7 @@ sys.exit(37)
         cli = self.executable(self.bin, 'frostline', 'printf "%s" "$FROSTLINE_SERVE_CHILD"')
         rec = {'hash': 'fixture-admin', 'scopes': ['admin']}
         args = SERVE.checked_argv(rec, ['custom'])
-        with mock.patch.object(SERVE, 'RES', {}), mock.patch.dict(os.environ, {'PATH': str(self.bin)}, clear=True):
+        with mock.patch.object(SERVE.RP, 'RES', {}), mock.patch.dict(os.environ, {'PATH': str(self.bin)}, clear=True):
             for command in (cli.name, str(cli)):
                 with self.subTest(command=command):
                     self.assertEqual(SERVE.run_cli(rec, [command, *args], None, 3, self.cwd), (0, b'1', b''))

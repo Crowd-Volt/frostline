@@ -725,10 +725,10 @@ class PutMode(unittest.TestCase):
             tokens_file = conf_dir / 'tokens.json'
             tokens_file.write_text(json.dumps({tok_hash: {'name': 'tok1', 'scopes': ['install', 'drive'], 'devices': []}}))
             os.chmod(tokens_file, 0o600)
-            with mock.patch.object(FS, 'CONF', conf_dir), \
-                    mock.patch.object(FS, 'SPOOL', spool), \
+            with mock.patch.object(FS.RP, 'CONF', conf_dir), \
+                    mock.patch.object(FS.RP, 'SPOOL', spool), \
                     mock.patch.object(FS, 'TOKENS', tokens_file), \
-                    mock.patch.object(FS, 'MIN_FREE', 0), \
+                    mock.patch.object(FS.RP, 'MIN_FREE', 0), \
                     mock.patch.object(FS, 'AUDIT', conf_dir / 'audit.jsonl'):
                 srv = FS.Server(('127.0.0.1', 0), FS.H)
                 port = srv.server_address[1]

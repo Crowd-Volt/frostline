@@ -19,7 +19,7 @@ unittest.addModuleCleanup(_STATE.cleanup)
 os.environ.setdefault("FROSTLINE_STATE", _STATE.name)
 import frostline_core as F  # noqa: E402
 import frostline_ext as X  # noqa: E402
-import frostline_serve as S  # noqa: E402
+import frostline_run_policy as S  # noqa: E402
 
 
 class PostureVerb(unittest.TestCase):

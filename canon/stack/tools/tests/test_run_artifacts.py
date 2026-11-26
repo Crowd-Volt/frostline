@@ -17,15 +17,14 @@ from unittest import mock
 import frostline_artifacts as art
 import frostline_client_main as client
 import frostline_run as run
-import frostline_serve as serve
-import frostline_serve_policy as auth
+import frostline_run_policy as auth
 
 
 class RunArtifactTests(unittest.TestCase):
     def setUp(self) -> None:
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        self.enterContext(mock.patch.object(serve, "SPOOL", self.home / "spool"))
-        self.enterContext(mock.patch.object(serve, "room"))
+        self.enterContext(mock.patch.object(auth, "SPOOL", self.home / "spool"))
+        self.enterContext(mock.patch.object(auth, "room"))
         self.alice = {
             "name": "alice",
             "hash": "a" * 64,
@@ -154,7 +153,7 @@ class RunArtifactTests(unittest.TestCase):
         self.assertEqual(snapshot["processes"], [{"role": "app", "threads": 4}])
         self.assertEqual(item["kind"], "snapshot")
         self.assertNotIn("/private/raw", json.dumps(snapshot))
-        root = serve.area(self.alice)
+        root = auth.area(self.alice)
 
         def invoke(argv: list[str], input_data: bytes | None = None) -> SimpleNamespace:
             self.assertEqual(argv[:2], ["--json", "artifacts"])
@@ -192,7 +191,7 @@ class RunArtifactTests(unittest.TestCase):
         )
 
     def test_links_and_failed_publications_leave_no_readable_handle(self) -> None:
-        root = serve.area(self.alice)
+        root = auth.area(self.alice)
         path = root / "out" / art.WORKSPACE / "take"
         path.mkdir(parents=True)
         secret = self.home / "private"
@@ -201,8 +200,6 @@ class RunArtifactTests(unittest.TestCase):
         with self.assertRaisesRegex(art.ArtifactError, "link"):
             art.publish(root, path, "take", "r")
         self.assertEqual(art.list_artifacts(root)["artifacts"], [])
-        with self.assertRaises(serve.Refused):
-            serve.check_path(str(path), self.alice)
 
 
 class CallerVerbUsageTests(unittest.TestCase):

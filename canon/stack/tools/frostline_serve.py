@@ -78,24 +78,38 @@ from typing import Any, BinaryIO
 from urllib.parse import parse_qs, urlsplit
 
 import frostline_artifacts as ART
+import frostline_run_policy as RP
 import frostline_users as USERS
 from frostline_cliux import BUILD_LOCALLY, removed_box_command
-from frostline_serve_policy import (
+from frostline_run_policy import (
     APPNAME,
     DEVICE,
-    GLOBAL_FLAGS,
     MCP_AUTH_ENV,
     RUNNAME,
     SCOPES,
     WAIT_CONDS,
     WORD,
     Refused,
+    add_allowed,
+    area,
     device_for,
+    filter_output,
     is_admin,
+    kill_group,
+    last_json,
+    list_limit,
+    note_app,
+    own_runs,
     require_verb_scope,
+    room,
+    run_cli,
     scopes_of,
+    source_bytes,
+    terminate_group,
 )
-from frostline_serve_policy import VERBS as VERBS
+from frostline_run_policy import VERBS as VERBS
+
+GLOBAL_FLAGS = {"--json"}
 
 MEMBER_WRAPPER = '/usr/local/bin/frostline'
 AGENT_TOKEN_PREFIX = 'flad_'
@@ -104,13 +118,10 @@ AGENT_TTL_MAX = 86400
 AGENT_JOURNAL_MAX = 4 << 20
 
 VERSION = '0.2.0'
-CONF = Path(os.environ.get('FROSTLINE_SERVE_HOME') or Path.home() / '.config' / 'frostline-serve')
-TOKENS = CONF / 'tokens.json'
-AUDIT = CONF / 'audit.jsonl'
-SPOOL = Path(os.environ.get('FROSTLINE_SERVE_SPOOL') or Path.home() / '.local' / 'share' / 'frostline-serve' / 'spool')
+TOKENS = RP.CONF / 'tokens.json'
+AUDIT = RP.CONF / 'audit.jsonl'
 MAX_UPLOAD = 2 << 30
 MAX_JSON = 8 << 20
-AREA_QUOTA = int(os.environ.get('FROSTLINE_SERVE_SPOOL_GB', '20')) << 30   # per token: uploads, trees and outputs together
 UPLOAD_TTL_S = float(os.environ.get('FROSTLINE_SERVE_UPLOAD_TTL_S', '3600'))   # abandoned uploads swept after 1 h with no live session
 _LAST_SWEEP = [0.0]
 
@@ -156,7 +167,7 @@ def sweep_expired_uploads(spool_root=None, ttl_s=None, now=None, has_live_sessio
     if (has_live_session or _any_live_session)():
         return []
     t_now = time.time() if now is None else float(now)
-    root = Path(SPOOL if spool_root is None else spool_root)
+    root = Path(RP.SPOOL if spool_root is None else spool_root)
     removed = []
     if not root.is_dir() or root.is_symlink():
         return removed
@@ -223,7 +234,6 @@ def _maybe_sweep_uploads():
             sweep_expired_uploads()
         except Exception:
             pass
-MIN_FREE = 10 << 30                                                          # never fill the box's disk below this
 MAX_CONNECTIONS = 1024     # open connections (beyond it: 503 at once)
 PREAUTH_MAX = 256          # connections still sending their request line + headers; a new one evicts the oldest (review 3 T1:
                            # 256 idle unauthenticated sockets gave every token 503; now idle sockets cannot starve a client
@@ -231,22 +241,11 @@ PREAUTH_MAX = 256          # connections still sending their request line + head
 MAX_AUTHED = 64            # concurrent requests with a valid token
 MAX_PER_TOKEN = 8          # concurrent requests per token
 HEADER_S = 3               # the whole request line + headers must arrive within this (review 2 N5, review 3 T1)
-MAX_CHILDREN = 4           # concurrent CLI calls per token
 UPLOAD_BASE_S, UPLOAD_RATE = 60, 256 << 10   # an upload's body must arrive within 60 s + 1 s per 256 KiB
 MAX_SESSIONS = 4           # MCP sessions per token
 AUDIT_MAX = 64 << 20       # past this audit.jsonl is renamed audit-<UTC time>.jsonl (never deleted: review 2 N6)
 UNAUTH_PER_MIN = 60        # audit lines per minute for requests without a valid token; the rest are counted in one line
 NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$')
-def area(rec):
-    """the token's own spool area (700)"""
-    d = SPOOL / rec['name']
-    SPOOL.mkdir(parents=True, mode=0o700, exist_ok=True)
-    d.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(SPOOL, 0o700)
-    os.chmod(d, 0o700)
-    return d
-
-
 def inside(path, root):
     p, r = os.path.realpath(path), os.path.realpath(root)
     return p == r or p.startswith(r + '/')
@@ -411,9 +410,9 @@ def checked_argv(rec, argv):
 
 # ------------------------------------------------------------------------------------------------------------- token store
 def _lock():
-    CONF.mkdir(parents=True, exist_ok=True)
-    os.chmod(CONF, 0o700)
-    fd = os.open(CONF / '.lock', os.O_RDWR | os.O_CREAT, 0o600)
+    RP.CONF.mkdir(parents=True, exist_ok=True)
+    os.chmod(RP.CONF, 0o700)
+    fd = os.open(RP.CONF / '.lock', os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(fd, fcntl.LOCK_EX)
     return fd
 
@@ -426,9 +425,9 @@ def _load():
 
 
 def _save(d):
-    CONF.mkdir(parents=True, exist_ok=True)
-    os.chmod(CONF, 0o700)
-    tmp = CONF / ('.tokens.%s' % secrets.token_hex(6))
+    RP.CONF.mkdir(parents=True, exist_ok=True)
+    os.chmod(RP.CONF, 0o700)
+    tmp = RP.CONF / ('.tokens.%s' % secrets.token_hex(6))
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, 'w') as f:
         json.dump(d, f, indent=1)
@@ -455,6 +454,12 @@ def agent_record_valid(rec):
     created, expires = rec.get('created'), rec.get('expires')
     return (type(created) in (int, float) and type(expires) in (int, float)
             and created <= time.time() < expires and 0 < expires - created <= AGENT_TTL_MAX)
+
+
+def admit_agent(rec):
+    """before an agent call's child starts: its token still stands"""
+    if not agent_record_valid(_load().get(rec['hash'])):
+        raise Refused(401, 'unauthorized', 'A valid member and device token is required')
 
 
 def token_lookup(tok):
@@ -503,14 +508,14 @@ def audit(rec, verb, device, rc, ms, phase=None, surface=None, session=None):
         if not lines:
             return
         try:
-            CONF.mkdir(parents=True, exist_ok=True)
+            RP.CONF.mkdir(parents=True, exist_ok=True)
             try:
                 if os.path.getsize(AUDIT) > AUDIT_MAX:
                     base = time.strftime('audit-%Y%m%dT%H%M%S', time.gmtime())
                     k = 0
-                    while (CONF / ('%s-%d.jsonl' % (base, k))).exists():   # review 3 L6: never replace a rotated file
+                    while (RP.CONF / ('%s-%d.jsonl' % (base, k))).exists():   # review 3 L6: never replace a rotated file
                         k += 1
-                    os.rename(AUDIT, CONF / ('%s-%d.jsonl' % (base, k)))
+                    os.rename(AUDIT, RP.CONF / ('%s-%d.jsonl' % (base, k)))
             except OSError:
                 pass
             fd = os.open(AUDIT, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -524,16 +529,14 @@ def audit(rec, verb, device, rc, ms, phase=None, surface=None, session=None):
 
 
 # ---------------------------------------------------------------------------------------------- per-token resources, revoke
-RES_LOCK = threading.Lock()
 PREAUTH = __import__('collections').OrderedDict()   # connections still sending headers, oldest first
 PREAUTH_LOCK = threading.Lock()
 AUTHED = threading.BoundedSemaphore(MAX_AUTHED)
-RES = {}   # token hash -> {'children': set(Popen), 'socks': set(socket)}
 
 
 def res(th):
-    with RES_LOCK:
-        return RES.setdefault(th, {'children': set(), 'socks': set()})
+    with RP.RES_LOCK:
+        return RP.RES.setdefault(th, {'children': set(), 'socks': set()})
 
 
 @contextmanager
@@ -541,11 +544,11 @@ def delta_decoder(rec: dict[str, Any], command: list[str], *, stdin: BinaryIO | 
                   stdout: int | None = None, stderr: int | None = None,
                   pass_fds: tuple[int, ...] = ()) -> Generator[subprocess.Popen[bytes]]:
     """Register the decoder before revoke can observe and terminate its token's children."""
-    with RES_LOCK:
+    with RP.RES_LOCK:
         if rec['hash'] not in valid_hashes():
             raise Refused(401, 'unauthorized', 'a valid bearer token')
-        resources = RES.setdefault(rec['hash'], {'children': set(), 'socks': set()})
-        if len(resources['children']) >= MAX_CHILDREN:
+        resources = RP.RES.setdefault(rec['hash'], {'children': set(), 'socks': set()})
+        if len(resources['children']) >= RP.MAX_CHILDREN:
             raise Refused(429, 'busy', 'too many running calls for this token')
         process = subprocess.Popen(command, stdin=stdin, stdout=stdout, stderr=stderr,
                                    pass_fds=pass_fds, start_new_session=True)
@@ -554,7 +557,7 @@ def delta_decoder(rec: dict[str, Any], command: list[str], *, stdin: BinaryIO | 
         with process:
             yield process
     finally:
-        with RES_LOCK:
+        with RP.RES_LOCK:
             resources['children'].discard(process)
 
 
@@ -576,8 +579,8 @@ def revoker(endpoint=None):
 
 
 def revoke_resources(live: set[str]) -> None:
-    with RES_LOCK:
-        dead = [RES.pop(th) for th in list(RES) if th not in live]
+    with RP.RES_LOCK:
+        dead = [RP.RES.pop(th) for th in list(RP.RES) if th not in live]
         snapshots = [(tuple(row['socks']), tuple(row['children'])) for row in dead]
     for sockets, children in snapshots:
         for connection in sockets:
@@ -588,116 +591,6 @@ def revoke_resources(live: set[str]) -> None:
         for child in children:
             kill_group(child)
 
-
-
-INODE_COST = 4096   # review 3 L2: an empty file or folder costs this much of the quota
-
-
-def area_bytes(d):
-    n = 0
-    for r, ds, fs in os.walk(d):
-        n += INODE_COST * len(ds)
-        for f in fs:
-            try:
-                n += os.lstat(os.path.join(r, f)).st_size + INODE_COST
-            except OSError:
-                pass
-    return n
-
-
-_ROOM_LOCK = threading.Lock()
-
-
-@contextmanager
-def room_ledger():
-    """Serialize reservation changes across the HTTP daemon and its MCP children."""
-    CONF.mkdir(mode=0o700, parents=True, exist_ok=True)
-    path = CONF / 'space-reservations.json'
-    fd = os.open(CONF / '.space-reservations.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        try:
-            with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as source:
-                if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                    raise ValueError('invalid ledger')
-                data = source.read((1 << 20) + 1)
-            if len(data) > 1 << 20:
-                raise ValueError('large ledger')
-            entries = json.loads(data)
-            if not isinstance(entries, dict):
-                raise ValueError('invalid ledger')
-            entries = {key: row for key, row in entries.items()
-                       if row.get('birth') and process_birth(row['pid']) == row['birth']}
-        except FileNotFoundError:
-            entries = {}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            raise Refused(507, 'space', 'the shared disk reservation ledger is unavailable') from None
-        yield entries
-        tmp = CONF / ('.space-%s' % secrets.token_hex(8))
-        try:
-            out = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(out, 'w') as target:
-                json.dump(entries, target, separators=(',', ':'))
-            os.replace(tmp, path)
-        finally:
-            tmp.unlink(missing_ok=True)
-    finally:
-        os.close(fd)
-
-
-def process_birth(pid):
-    if type(pid) is not int or pid <= 0:
-        return None
-    try:
-        return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[19]
-    except (OSError, IndexError):
-        return None
-
-
-class room:
-    """reserve N bytes of the token's own quota (and of the disk above MIN_FREE) for one request; 507 when they are not there.
-    A context manager: the reservation ends with the request (what was written then counts in area_bytes).
-    - floor=False only for verbs that write nothing (NOFLOOR): cleanup works on a full disk, writers do not (review 4 F1).
-    - The area is walked once, when the request starts, outside any lock; the figure is kept here (review 4 F3: each upload
-      receive walked the whole area under the global lock).
-    - An up-front reservation (outputs, add/push-file sources) also counts against the disk floor for every token while it is
-      held (review 4 F4); an upload's reservation grows in 1 MiB steps as the bytes arrive (`more`), against the token's own
-      quota, and does not block other tokens (review 3 T3)."""
-    def __init__(self, rec, n, floor=True, upfront=True):
-        self.name, self.n, self.a, self.floor, self.upfront = rec['name'], 0, area(rec), floor, upfront
-        self.base = area_bytes(self.a)
-        self.key = secrets.token_hex(16)
-        self.more(n, initial=True)
-
-    def more(self, n, initial=False):
-        if n <= 0 and not (initial and self.floor):
-            return
-        with _ROOM_LOCK:
-            with room_ledger() as ledger:
-                st = os.statvfs(self.a)
-                held = sum(row['n'] for row in ledger.values() if row['upfront']) if self.upfront else 0
-                if self.floor and st.f_bavail * st.f_frsize - held - n < MIN_FREE:
-                    raise Refused(507, 'space', 'the box disk is full (below its free-space floor)')
-                reserved = sum(row['n'] for row in ledger.values() if row['name'] == self.name)
-                if self.base + reserved + n > AREA_QUOTA:
-                    raise Refused(507, 'space', 'your area quota is full')
-                if n:
-                    pid = os.getpid()
-                    birth = process_birth(pid)
-                    if birth is None:
-                        raise Refused(507, 'space', 'the reservation owner could not be verified')
-                    ledger[self.key] = {'pid': pid, 'birth': birth, 'n': self.n + n,
-                                        'name': self.name, 'upfront': self.upfront}
-            self.n += n
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        if not self.n:
-            return
-        with _ROOM_LOCK, room_ledger() as ledger:
-            ledger.pop(self.key, None)
 
 
 # review 4 F1: the verbs that write nothing (or only free space) may run below the disk floor; every other one meets it
@@ -714,23 +607,7 @@ def needs_floor(argv):
     return not (argv[0] in NOFLOOR or (argv[0] == 'screenshot' and argv[-1] == '-'))
 
 
-def source_bytes(rec, argv):
-    """review 4 F1: add and push-file copy their source out of the area (app store, app container): reserve its size"""
-    if argv[0] not in ('add', 'push-file'):
-        return 0
-    src = next((x for x in argv[1:] if x.startswith('/')), None)
-    if not src:
-        return 0
-    try:
-        if os.path.isdir(src):
-            return area_bytes(src)
-        return os.path.getsize(src)
-    except OSError:
-        return 0
-
-
 OUT_VERBS = {'record', 'screenshot', 'motion', 'report', 'doctor', 'audio'}
-ADD_MAX = int(os.environ.get('FROSTLINE_SERVE_ADD_MAX', '20'))   # review 3 T2: app-store copies a token may make
 
 
 def output_reserve(rec, argv):
@@ -747,332 +624,6 @@ def output_reserve(rec, argv):
             mb = 512
         return int(float(mb)) << 20
     return 64 << 20
-
-
-_APPS_LOCK = threading.Lock()
-
-
-def _apps_file(rec):
-    """review 4 F2: the token's live apps, kept under CONF (the token cannot write there), not in its area"""
-    d = CONF / 'apps'
-    d.mkdir(parents=True, mode=0o700, exist_ok=True)
-    return d / (token_id(rec) + '.json')
-
-
-def _apps(rec):
-    """the token's live app names; None when the list cannot be read (then the token counts as full)"""
-    f = _apps_file(rec)
-    if not f.exists():
-        return []
-    try:
-        lst = json.loads(f.read_text())
-        return lst if isinstance(lst, list) and all(isinstance(x, str) for x in lst) else None
-    except (OSError, ValueError):
-        return None
-
-
-def _save_apps(rec, lst):
-    f = _apps_file(rec)
-    tmp = f.with_name('.%s.%s' % (f.name, secrets.token_hex(4)))
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'w') as fo:
-        json.dump(lst, fo)
-    os.replace(tmp, f)
-
-
-def app_name(argv):
-    """the name an add / remove acts on (scoped add needs --name: review 4 F2), without an owner/ prefix"""
-    if argv[0] == 'add':
-        n = next((x.split('=', 1)[1] for x in argv if x.startswith('--name=')), None)
-    else:
-        n = next((x for x in argv[1:] if not x.startswith('-')), None)
-    return n.split('/')[-1] if n else None
-
-
-def add_allowed(rec, argv):
-    """review 3 T2 / review 4 F2: each add copies the app into the box's app store, outside the area: at most ADD_MAX live
-    apps per token. A name already listed (a replace) is free; any other add needs room; remove takes the name off"""
-    name = app_name(argv)
-    if not name:
-        raise Refused(400, 'usage', 'add needs --name NAME for this token (the app count is kept by name)')
-    with _APPS_LOCK:
-        lst = _apps(rec)
-        if lst is None:
-            raise Refused(507, 'space', 'this token\'s app list cannot be read: ask the box admin')
-        if name not in lst and len(lst) >= ADD_MAX:
-            raise Refused(507, 'space', 'this token has %d apps (the most it may): remove one first' % len(lst))
-
-
-def note_app(rec, argv, ok):
-    """after a successful add or remove: keep the live list"""
-    if not ok:
-        return
-    name = app_name(argv)
-    if not name:
-        return
-    with _APPS_LOCK:
-        lst = _apps(rec)
-        if lst is None:
-            return
-        if argv[0] == 'add' and name not in lst:
-            lst.append(name)
-        elif argv[0] == 'remove' and name in lst:
-            lst.remove(name)
-        _save_apps(rec, lst)
-
-
-def _same_device(a, b):
-    return (a or None) == (b or None)
-
-
-def run_device(path):
-    """the device a run record was made on (RUN/session.json 'device'; the default device has none), or False when the record
-    cannot be read (then it is nobody's: fail closed)"""
-    try:
-        if not isinstance(path, str) or not path.startswith('/'):
-            return False
-        s = json.loads((Path(path) / 'session.json').read_text())
-        return s.get('device') if isinstance(s, dict) else False
-    except (OSError, ValueError):
-        return False
-
-
-def run_names(argv):
-    """the indexes in ARGV of run names a scoped call reads (run show NAME, logs --run=NAME, wait --for run-done NAME), and
-    whether the call reads the device's last run without naming it (run show, logs --service/--launcher)"""
-    at, implicit = [], False
-    if argv[0] == 'run' and len(argv) > 1 and 'show' in argv:
-        k = argv.index('show')
-        if k + 1 < len(argv) and not argv[k + 1].startswith('-'):
-            at.append(k + 1)
-        else:
-            implicit = True
-    if argv[0] == 'logs':
-        k = next((j for j, x in enumerate(argv) if x.startswith('--run=')), None)
-        if k is not None:
-            at.append(k)
-        elif any(x.startswith('--service=') or x == '--launcher' for x in argv):
-            implicit = True
-    if argv[0] == 'wait' and '--for' in argv:
-        k = argv.index('--for')
-        if argv[k + 1:k + 2] == ['run-done']:
-            at.append(k + 2)
-    return at, implicit
-
-
-def resolve_run(rec, device, name, cwd):
-    """the run NAME means for this call (through the CLI: `run show NAME --json` on the call's device), refused unless it was
-    made on that device. -> the run's own name (pinned: a later `up` cannot change what the call reads)"""
-    cmd = ['frostline'] + (['--device', device] if device else []) + ['run', 'show', name, '--json']
-    rc, out, _ = run_cli(rec, cmd, None, 60, cwd)
-    try:
-        r = json.loads(out.decode(errors='replace').strip().split('\n')[-1])
-    except (ValueError, IndexError):
-        r = None
-    if rc != 0 or not isinstance(r, dict) or not r.get('ok'):
-        raise Refused(404, 'not-found', 'no run %s on this device (frostline run list)' % name[:80])
-    dev = run_device(r.get('path'))
-    got = os.path.basename(str(r.get('path') or '').rstrip('/'))
-    if dev is False or not _same_device(dev, device) or not RUNNAME.fullmatch(got or '-'):
-        raise Refused(403, 'run', 'run %s is not one of this device\'s runs' % name[:80])
-    return got
-
-
-def own_runs(rec, device, argv, cwd):
-    """scoped calls read only runs made on their own device (pinned: the token's device; else the device field). A named or
-    implicit run (last, --service, --launcher) is resolved and checked, then passed by name. -> (argv, the resolved name)"""
-    if is_admin(rec) or not argv:
-        return argv, None
-    at, implicit = run_names(argv)
-    got = None
-    for k in at:
-        v = argv[k].split('=', 1)[1] if argv[k].startswith('--run=') else argv[k]
-        got = resolve_run(rec, device, v, cwd)
-        argv[k] = '--run=' + got if argv[k].startswith('--run=') else got
-    if implicit:
-        got = resolve_run(rec, device, 'last', cwd)
-        if argv[0] == 'run':
-            argv.insert(argv.index('show') + 1, got)
-        else:
-            argv.append('--run=' + got)
-    return argv, got
-
-
-def _last_json(out):
-    lines = out.decode(errors='replace').rstrip('\n').split('\n')
-    return lines, json.loads(lines[-1])
-
-
-def only_my_ps(out, devs):
-    """`ps` for a pinned token: its own devices, no other device's leftovers, not the box's live count"""
-    try:
-        lines, r = _last_json(out)
-        rows = [d for d in r.get('devices') or [] if isinstance(d, dict) and d.get('device') in devs]
-        r = {'ok': r.get('ok', True), 'devices': rows, 'live': len(rows), 'leftover': [], 'clean': True}
-        if rows:
-            r['next'] = 'frostline down   (each of your devices; --all is the box admin\'s)'
-        lines[-1] = json.dumps(r)
-        return '\n'.join(lines).encode()
-    except (ValueError, IndexError, AttributeError):
-        return json.dumps({'ok': False, 'error': 'filtered', 'message': 'ps not readable'}).encode()
-
-
-def only_my_runs(out, device, limit):
-    """`run list` for a scoped token: the runs made on the call's device, at most LIMIT"""
-    try:
-        lines, r = _last_json(out)
-        rows = [x for x in r.get('runs') or [] if isinstance(x, dict) and _same_device(run_device(x.get('path')), device)
-                and run_device(x.get('path')) is not False][:limit]
-        r = {'ok': r.get('ok', True), 'runs': rows, 'count': len(rows), 'next': 'frostline run show NAME'}
-        lines[-1] = json.dumps(r)
-        return '\n'.join(lines).encode()
-    except (ValueError, IndexError, AttributeError):
-        return json.dumps({'ok': False, 'error': 'filtered', 'message': 'run list not readable'}).encode()
-
-
-RUN_LIST_SCAN = 200   # a scoped run list asks the CLI for this many, then keeps the device's own
-
-
-def list_limit(rec, argv):
-    """a scoped run list: ask the CLI for RUN_LIST_SCAN rows (others' are dropped after), keep the caller's --limit"""
-    if is_admin(rec) or not argv or argv[0] != 'run' or 'list' not in argv:
-        return None
-    want = 20
-    for j, x in enumerate(argv):
-        if x.startswith('--limit='):
-            want = max(1, min(200, int(float(x.split('=', 1)[1]))))
-            argv[j] = '--limit=%d' % RUN_LIST_SCAN
-            break
-    else:
-        argv.insert(1, '--limit=%d' % RUN_LIST_SCAN)
-    return want
-
-
-def filter_output(rec, argv, device, out, want=None):
-    """what a scoped token may read of a call's answer (review 2 N12 for devices; ps and run list the same way)"""
-    if is_admin(rec) or not argv:
-        return out
-    if argv[0] == 'devices' and rec.get('devices'):
-        return only_my_devices(out, rec['devices'])
-    if argv[0] == 'ps' and rec.get('devices'):
-        return only_my_ps(out, rec['devices'])
-    if argv[0] == 'run' and 'list' in argv:
-        return only_my_runs(out, device, want or 20)
-    return out
-
-
-def only_my_devices(out, devs):
-    """`devices` for a pinned token lists its own devices only"""
-    lines = out.decode(errors='replace').rstrip('\n').split('\n')
-    try:
-        r = json.loads(lines[-1])
-        if isinstance(r.get('types'), list):
-            return out
-        r = {'ok': r.get('ok', True), 'devices': [d for d in r.get('devices') or [] if isinstance(d, dict) and d.get('device') in devs]}
-        lines[-1] = json.dumps(r)   # review 3 L4: not the box's live count or CPU set either
-        return '\n'.join(lines).encode()
-    except (ValueError, IndexError, AttributeError):
-        return json.dumps({'ok': False, 'error': 'filtered', 'message': 'device list not readable'}).encode()
-
-
-def run_cli(rec, cmd, stdin, timeout, cwd, *, connected=None, env=None):
-    """one CLI call as a registered child of the token (killed if the token is revoked); at most MAX_CHILDREN at once"""
-    with RES_LOCK:
-        if connected is not None and not agent_record_valid(_load().get(rec['hash'])):
-            raise Refused(401, 'unauthorized', 'A valid member and device token is required')
-        r = RES.setdefault(rec['hash'], {'children': set(), 'socks': set()})
-        if len(r['children']) >= MAX_CHILDREN:
-            raise Refused(429, 'busy', 'at most %d calls at once per token' % MAX_CHILDREN)
-        # review 3 L3: its own process group, so a revoke or a timeout ends the CLI's children too
-        # Every CLI wrapper must carry the token origin through dispatch.
-        child_env = dict(os.environ if env is None else env, FROSTLINE_SERVE_CHILD='1') if os.path.basename(cmd[0]) == 'frostline' else env
-        p = subprocess.Popen(cmd, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, cwd=str(cwd), env=child_env, start_new_session=True)
-        r['children'].add(p)
-    bufs, over = {'out': [], 'err': []}, []
-
-    def pump(f, key, cap):
-        n = 0
-        while True:
-            b = f.read(1 << 16)
-            if not b:
-                break
-            n += len(b)
-            if n > cap:   # review 3 L9: output held in memory is capped
-                over.append(key)
-                kill_group(p)
-                break
-            bufs[key].append(b)
-    th = [threading.Thread(target=pump, args=(p.stdout, 'out', MAX_OUTPUT), daemon=True),
-          threading.Thread(target=pump, args=(p.stderr, 'err', 1 << 20), daemon=True)]
-    for x in th:
-        x.start()
-    try:
-        if stdin is not None:
-            try:
-                p.stdin.write(stdin); p.stdin.close()
-            except OSError:
-                pass
-        try:
-            if connected is None:
-                p.wait(timeout=timeout)
-            else:
-                deadline = time.monotonic() + timeout
-                while p.poll() is None:
-                    if not connected():
-                        terminate_group(p)
-                        raise Refused(499, 'cancelled', 'Client disconnected')
-                    try:
-                        p.wait(timeout=min(0.25, max(0, deadline - time.monotonic())))
-                    except subprocess.TimeoutExpired:
-                        if time.monotonic() >= deadline:
-                            raise
-            code = p.returncode
-        except subprocess.TimeoutExpired:
-            kill_group(p)
-            code = 124
-        for x in th:
-            x.join(2)   # a grandchild holding the pipes does not keep the answer
-        if over:
-            return 125, b'', b'output larger than %d bytes: stopped' % MAX_OUTPUT
-        return code, b''.join(bufs['out']), (b''.join(bufs['err']) if code != 124 else b'timeout')
-    finally:
-        # (no group kill after a normal exit: background jobs a verb starts, such as a recorder, may share the group)
-        with RES_LOCK:
-            r['children'].discard(p)
-
-
-MAX_OUTPUT = 64 << 20
-
-
-def terminate_group(p):
-    import signal
-    try:
-        os.killpg(p.pid, signal.SIGTERM)
-        p.wait(timeout=3)
-    except PermissionError:
-        # A sudo monitor cannot be signalled by Serve. Its stdin owner must send EOF.
-        pass
-    except subprocess.TimeoutExpired:
-        kill_group(p)
-    except ProcessLookupError:
-        pass
-    try:
-        p.wait(timeout=3)
-    except subprocess.TimeoutExpired:
-        pass
-
-
-def kill_group(p):
-    """end a CLI call's whole process group (its own children too): on timeout, revoke and output overflow"""
-    try:
-        os.killpg(p.pid, 9)
-    except OSError:
-        pass
-    try:
-        p.kill()
-    except OSError:
-        pass
 
 
 # ------------------------------------------------------------------------------------------------------------------ sync
@@ -1246,10 +797,10 @@ class McpSession:
 
     def _read(self):
         while True:
-            line = self.p.stdout.readline(MAX_OUTPUT + 1)
+            line = self.p.stdout.readline(RP.MAX_OUTPUT + 1)
             if not line:
                 break
-            if len(line) > MAX_OUTPUT:   # review 4 (L9 on MCP): an answer larger than the cap ends the session
+            if len(line) > RP.MAX_OUTPUT:   # review 4 (L9 on MCP): an answer larger than the cap ends the session
                 self.close()
                 break
             try:
@@ -1302,11 +853,6 @@ def mcp_check(sess, msg):
         args['device'] = dev
         params['arguments'] = args
     return tool, dev
-
-
-def token_id(rec):
-    """a fixed-length id for a token's names in shared folders (16 hex digits: no name can be a prefix of another's)"""
-    return 't' + hashlib.sha256(rec['name'].encode()).hexdigest()[:16]
 
 
 _DEV = r'[0-9A-Za-z][0-9A-Za-z-]{0,39}'
@@ -1476,7 +1022,7 @@ class H(BaseHTTPRequestHandler):
                 if not AUTHED.acquire(blocking=False):
                     raise Refused(503, 'busy', 'the endpoint is busy: try again')
                 r = res(rec['hash'])
-                with RES_LOCK:
+                with RP.RES_LOCK:
                     if r.setdefault('requests', 0) >= MAX_PER_TOKEN:
                         AUTHED.release()
                         raise Refused(429, 'busy', 'at most %d requests at once per token' % MAX_PER_TOKEN)
@@ -1486,7 +1032,7 @@ class H(BaseHTTPRequestHandler):
 
             def __exit__(self_, *a):
                 r = res(rec['hash'])
-                with RES_LOCK:
+                with RP.RES_LOCK:
                     r['requests'] = r.get('requests', 1) - 1
                     r['socks'].discard(h.connection)
                 AUTHED.release()
@@ -1582,8 +1128,8 @@ class H(BaseHTTPRequestHandler):
             argv.extend(['--name', name])
         if os.environ.get('FROSTLINE_SERVE_FORWARD_LOCALHOST') == '1':
             argv.append('--localhost')
-        with RES_LOCK:
-            resources = RES.setdefault(rec['hash'], {'children': set(), 'socks': set()})
+        with RP.RES_LOCK:
+            resources = RP.RES.setdefault(rec['hash'], {'children': set(), 'socks': set()})
             channels = resources.setdefault('forwards', set())
             if len(channels) >= MAX_PER_TOKEN - 2:
                 raise Refused(429, 'busy', 'too many open forward streams for this token')
@@ -1666,7 +1212,7 @@ class H(BaseHTTPRequestHandler):
                 outbound_pipe.close()
                 error_pipe.close()
             finally:
-                with RES_LOCK:
+                with RP.RES_LOCK:
                     channels.discard(child)
                     resources['socks'].discard(self.connection)
 
@@ -1830,7 +1376,7 @@ class H(BaseHTTPRequestHandler):
         d.mkdir(mode=0o700)
         left = n
         try:
-            with room(rec, INODE_COST * 2, upfront=False) as rm:
+            with room(rec, RP.INODE_COST * 2, upfront=False) as rm:
                 got = 0
                 fd = os.open(d / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 with os.fdopen(fd, 'wb') as f:
@@ -1841,8 +1387,8 @@ class H(BaseHTTPRequestHandler):
                         if not b:
                             break
                         got += len(b)
-                        if got > rm.n - INODE_COST * 2:   # reserve in 1 MiB steps (review 4 F3)
-                            rm.more(max(1 << 20, got - (rm.n - INODE_COST * 2)))
+                        if got > rm.n - RP.INODE_COST * 2:   # reserve in 1 MiB steps (review 4 F3)
+                            rm.more(max(1 << 20, got - (rm.n - RP.INODE_COST * 2)))
                         f.write(b); left -= len(b)
             if left:
                 raise Refused(400, 'usage', 'the body ended early')
@@ -1867,8 +1413,8 @@ class H(BaseHTTPRequestHandler):
         path = Path(source)
         if path.name != 'assembled.tar' or path.parent.parent != area(rec) / 'up':
             raise Refused(400, 'usage', 'push requires an app delta staging path')
-        CONF.mkdir(parents=True, mode=0o700, exist_ok=True)
-        lock_path = CONF / ('.push-' + hashlib.sha256((device or '').encode()).hexdigest()[:16])
+        RP.CONF.mkdir(parents=True, mode=0o700, exist_ok=True)
+        lock_path = RP.CONF / ('.push-' + hashlib.sha256((device or '').encode()).hexdigest()[:16])
         fd = os.open(lock_path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
         try:
             if not stat.S_ISREG(os.fstat(fd).st_mode):
@@ -1956,7 +1502,7 @@ class H(BaseHTTPRequestHandler):
                 output = incoming.with_name('assembled.tar')
                 expanded = sum((row[1] if len(row) == 3 else 0) + 12288 for row in rows.values()) + (32 << 10)
                 frame_space = max((size for size, codec in wire.values() if codec is not None), default=0)
-                write_space = expanded + frame_space + sum(blobs[key] + INODE_COST for key in sent)
+                write_space = expanded + frame_space + sum(blobs[key] + RP.INODE_COST for key in sent)
                 with store.locked(), room(rec, write_space, floor=True):
                     absent = set(store.missing(blobs, touch=True))
                     if absent.difference(sent):
@@ -2364,13 +1910,14 @@ class AgentDeviceHandler(H):
         watch.register(self.connection, events)
         if watch.poll(0):
             raise self.adapter.Failure(499, 'CANCELLED', 'Client disconnected')
+        assert self.member_token is not None and self.device is not None   # authenticated before any call
         argv = [MEMBER_WRAPPER, '--device', self.device, *args, '--json']
         rc, out, _ = run_cli(self.member_token, argv, None, timeout, Path.home(),
-                             connected=lambda: not watch.poll(0), env=agent_wrapper_env())
+                             admit=partial(admit_agent, self.member_token), connected=lambda: not watch.poll(0), env=agent_wrapper_env())
         if rc == 124:
             raise self.adapter.Failure(504, 'TIMEOUT', 'The Frostline call reached its deadline')
         try:
-            _, data = _last_json(out)
+            _, data = last_json(out)
         except (ValueError, IndexError):
             data = {}
         if not isinstance(data, dict) or rc or not data.get('ok', False):
@@ -2400,7 +1947,7 @@ def require_private_device_reads():
     try:
         result = subprocess.run([MEMBER_WRAPPER, '--version', '--json'], stdin=subprocess.DEVNULL,
                                 capture_output=True, check=True, timeout=5, env=agent_wrapper_env())
-        _, version = _last_json(result.stdout)
+        _, version = last_json(result.stdout)
         if isinstance(version, dict) and version.get('private_device_reads') is True:
             return version.get('version') or VERSION
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -2496,8 +2043,8 @@ def serve_agent_device():
     version = require_private_device_reads()
     os.umask(0o077)
     os.close(_lock())
-    SPOOL.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(SPOOL, 0o700)
+    RP.SPOOL.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(RP.SPOOL, 0o700)
     def stop(signum, frame):
         raise SystemExit(0)
 
@@ -2555,8 +2102,8 @@ def main():
                                      'anyway add --i-know-install-is-experimental')
                 if 'admin' in scopes and a.device:
                     raise SystemExit('token create: an admin token is not pinned to devices (review 2 N15): drop --device or admin')
-                if (SPOOL / a.name).exists():
-                    raise SystemExit('token create: %s still exists (an older token\'s area): remove it first' % (SPOOL / a.name))
+                if (RP.SPOOL / a.name).exists():
+                    raise SystemExit('token create: %s still exists (an older token\'s area): remove it first' % (RP.SPOOL / a.name))
                 ttl = ttl_seconds(a.ttl or ('8h' if a.agent_device else '30d'))
                 binding = {}
                 if a.agent_device:
@@ -2586,9 +2133,9 @@ def main():
                 # review 2 N9: a later token with the same name must not inherit the output area
                 left = []
                 if NAME.fullmatch(a.name):
-                    shutil.rmtree(SPOOL / a.name, ignore_errors=True)
-                    if (SPOOL / a.name).exists():
-                        left.append(str(SPOOL / a.name))
+                    shutil.rmtree(RP.SPOOL / a.name, ignore_errors=True)
+                    if (RP.SPOOL / a.name).exists():
+                        left.append(str(RP.SPOOL / a.name))
                 if left:
                     print(json.dumps({'ok': False, 'revoked': a.name, 'left': left,
                                       'next': 'remove these by hand (sudo rm -rf ...) before a new token takes this name'}))
@@ -2615,12 +2162,12 @@ def main():
     # the CLI and flb run as children: a 077 umask inherited from the shell made flb's .app folders 700, which the CLI (as the
     # service user) cannot read; secrets here are written with explicit modes
     os.umask(0o022)
-    SPOOL.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(SPOOL, 0o700)
+    RP.SPOOL.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(RP.SPOOL, 0o700)
     threading.Thread(target=revoker, daemon=True).start()
     Server.address_family = socket.AF_INET6 if ':' in host else socket.AF_INET
     srv = Server((host, int(port)), H)
-    sys.stderr.write('frostline-serve %s on http://%s:%s/ (spool %s)\n' % (VERSION, host, port, SPOOL))
+    sys.stderr.write('frostline-serve %s on http://%s:%s/ (spool %s)\n' % (VERSION, host, port, RP.SPOOL))
     srv.serve_forever()
 
 

@@ -93,8 +93,8 @@ class EndpointHTTP(unittest.TestCase):
         self.audit = self.conf / 'audit.jsonl'
         self.socket_path = str(Path(scratch) / 'http.sock')
         self.journal = Path(scratch) / 'agent-calls.jsonl'
-        self.enterContext(mock.patch.multiple(serve, CONF=self.conf, TOKENS=self.store, AUDIT=self.audit,
-                                              SPOOL=Path(scratch) / 'spool', RES={}))
+        self.enterContext(mock.patch.multiple(serve, TOKENS=self.store, AUDIT=self.audit))
+        self.enterContext(mock.patch.multiple(serve.RP, CONF=self.conf, SPOOL=Path(scratch) / 'spool', RES={}))
         self.enterContext(mock.patch.object(serve, 'agent_device_member', return_value=(UID, DEVICE)))
         self.enterContext(mock.patch.object(serve.USERS, 'own_devices', return_value=[DEVICE]))
         self.fake = FakeDevice()
@@ -476,7 +476,7 @@ class Boundary(unittest.TestCase):
     def test_plain_serve_starts_without_agent_device_module(self):
         with tempfile.TemporaryDirectory(prefix='fl-ad-legacy-') as tmp:
             isolated = Path(tmp)
-            for name in ('frostline_serve.py', 'frostline_serve_policy.py', 'frostline_users.py',
+            for name in ('frostline_serve.py', 'frostline_run_policy.py', 'frostline_users.py',
                          'frostline_artifacts.py', 'frostline_cliux.py'):
                 (isolated / name).write_bytes((TOOLS / name).read_bytes())
             env = dict(os.environ, FROSTLINE_SERVE_SPOOL=str(isolated / 'spool'), PYTHONPATH='')

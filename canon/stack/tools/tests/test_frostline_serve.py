@@ -36,7 +36,14 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-serve-test-'))
 spec = importlib.util.spec_from_file_location('frostline_serve', TOOLS / 'frostline_serve.py')
 S = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(S)
-S.MIN_FREE = 0   # the box's free space is not this file's subject (under 10 GiB free, 16 tests here answered 507); the tests of the floor set MIN_FREE themselves
+# the box's free space is not this file's subject (under 10 GiB free, 16 tests here answered 507); the tests of the floor set MIN_FREE themselves
+_NO_FLOOR = mock.patch.object(S.RP, 'MIN_FREE', 0)
+
+
+def setUpModule() -> None:
+    _NO_FLOOR.start()
+    unittest.addModuleCleanup(_NO_FLOOR.stop)
+
 
 FAKE = r'''#!/usr/bin/env python3
 import json, os, sys
@@ -102,6 +109,15 @@ print(json.dumps({'ok': True, 'argv': argv}))
 '''
 
 
+class RetainedArtifacts(unittest.TestCase):
+    def test_a_path_into_the_retained_files_is_refused(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='fl-serve-kept-'))).resolve()
+        with mock.patch.object(S.RP, 'SPOOL', root / 'spool'):
+            rec = {'name': 'alice'}
+            with self.assertRaises(S.Refused):
+                S.check_path(str(S.area(rec) / 'out' / S.ART.WORKSPACE / 'take'), rec)
+
+
 class Box:
     """a serve on loopback with fake CLI tools; tokens by name"""
     def __enter__(self):
@@ -114,11 +130,11 @@ class Box:
         # each box starts with its own unauthenticated-line budget: the per-minute counter is module state, and tests that ran
         # before in the same process and minute had used it up (M2Audit lost the line of its unauthenticated request, 2026-11-22)
         self.patches = [mock.patch.dict(S._UNAUTH, {'minute': -1, 'n': 0}),
-                        mock.patch.object(S, 'CONF', d / 'conf'), mock.patch.object(S, 'TOKENS', d / 'conf' / 'tokens.json'),
-                        mock.patch.object(S, 'AUDIT', d / 'conf' / 'audit.jsonl'), mock.patch.object(S, 'SPOOL', d / 'spool'),
+                        mock.patch.object(S.RP, 'CONF', d / 'conf'), mock.patch.object(S, 'TOKENS', d / 'conf' / 'tokens.json'),
+                        mock.patch.object(S, 'AUDIT', d / 'conf' / 'audit.jsonl'), mock.patch.object(S.RP, 'SPOOL', d / 'spool'),
                         mock.patch.dict(os.environ, {'PATH': '%s:%s' % (self.bin, os.environ['PATH']), 'FAKE_LOG': str(self.log),
                                                      'FAKE_RUNS': str(d / 'runs')}),
-                        mock.patch.object(S, 'MCP_SESSIONS', {}), mock.patch.object(S, 'RES', {}, create=True)]
+                        mock.patch.object(S, 'MCP_SESSIONS', {}), mock.patch.object(S.RP, 'RES', {}, create=True)]
         for p in self.patches:
             p.start()
         (d / 'spool').mkdir()   # (the pre-review serve made it only in main)
@@ -306,7 +322,7 @@ INSTALL_VERBS = ['add', 'remove', 'push-file', 'data']
 # #695-#714, lab 5 #685 #703) are skipped while missing here; FROSTLINE_SERVE_TEST_TREE=<a checkout with them> checks them all.
 TREE = os.environ.get('FROSTLINE_SERVE_TEST_TREE')
 AHEAD_VERBS = {'ps', 'look', 'stats', 'wait', 'expect', 'run', 'appearance'}
-from frostline_serve_policy import _EXPECT_OPTS, EXPECT_ACTIONS, SETTLE_ACTIONS  # noqa: E402 - fixture loads the tools directory
+from frostline_run_policy import _EXPECT_OPTS, EXPECT_ACTIONS, SETTLE_ACTIONS  # noqa: E402 - fixture loads the tools directory
 
 AHEAD_OPTS = {('logs', o) for o in ('--run', '--service', '--launcher', '--all')} | {('swipe', '--curve'), ('swipe', '--no-kick'),
               ('wait-stable', '--whole'), ('up', '--framestats'), ('ui-tree', '--text')} | \
@@ -366,7 +382,7 @@ class H1Devices(unittest.TestCase):
     def test_the_table_covers_the_listed_verbs(self):
         self.assertEqual(set(S.VERBS), set(DRIVE_VERBS + INSTALL_VERBS))
 
-    @mock.patch.object(S, 'MIN_FREE', 0)
+    @mock.patch.object(S.RP, 'MIN_FREE', 0)
     def test_every_scoped_verb_forces_the_pinned_device(self):
         with Box() as b:
             tok = {'drive': b.token('dr', ['drive'], ['d1']), 'install': b.token('in', ['install'], ['d1'])}
@@ -394,7 +410,7 @@ class H1Devices(unittest.TestCase):
 
 
 class H2Areas(unittest.TestCase):
-    @mock.patch.object(S, 'MIN_FREE', 0)
+    @mock.patch.object(S.RP, 'MIN_FREE', 0)
     def test_tokens_cannot_read_each_other(self):
         with Box() as b:
             a, c = b.token('a', ['install']), b.token('c', ['drive'], ['d1'])
@@ -403,9 +419,9 @@ class H2Areas(unittest.TestCase):
             p = r['path']
             self.assertEqual(b.req('GET', '/v1/files?path=' + p, a)[1], b'SECRET')
             self.assertEqual(b.req('GET', '/v1/files?path=' + p, c)[0], 403)
-            self.assertEqual(b.req('GET', '/v1/files?path=' + str(S.SPOOL), c)[0], 403)
-            self.assertEqual(b.req('GET', '/v1/files?path=' + str(S.SPOOL / 'a'), c)[0], 403)
-            st, tarb, _ = b.req('GET', '/v1/files?path=' + str(S.SPOOL / 'c'), c)
+            self.assertEqual(b.req('GET', '/v1/files?path=' + str(S.RP.SPOOL), c)[0], 403)
+            self.assertEqual(b.req('GET', '/v1/files?path=' + str(S.RP.SPOOL / 'a'), c)[0], 403)
+            st, tarb, _ = b.req('GET', '/v1/files?path=' + str(S.RP.SPOOL / 'c'), c)
             self.assertEqual(st, 200)
             self.assertNotIn(b'SECRET', tarb)
             self.assertEqual(b.cli(c, ['motion', 'list', p])[0], 403)   # nor through a path argument
@@ -449,8 +465,8 @@ class H2Areas(unittest.TestCase):
                 self.assertEqual(read(bob)['error'], 'not-found')
 
     def test_spool_is_not_the_clients_folder(self):
-        src = (TOOLS / 'frostline_serve.py').read_text()
-        self.assertNotIn("'.frostline-remote'", src.split("SPOOL = ")[1].split('\n')[0])
+        src = (TOOLS / 'frostline_run_policy.py').read_text()
+        self.assertNotIn('.frostline-remote', src.split('SPOOL = Path(')[1].split('\n)\n')[0])
 
 
 class AppDeltaRoutes(unittest.TestCase):
@@ -539,10 +555,10 @@ class AppDeltaRoutes(unittest.TestCase):
         token_hash = 'decoder-test-hash'
         with mock.patch.object(S, 'valid_hashes', return_value={token_hash}):
             with S.delta_decoder({'hash': token_hash}, [sys.executable, '-c', 'import time; time.sleep(60)']) as child:
-                self.assertIn(child, S.RES[token_hash]['children'])
-                S.revoke_resources(set(S.RES) - {token_hash})
+                self.assertIn(child, S.RP.RES[token_hash]['children'])
+                S.revoke_resources(set(S.RP.RES) - {token_hash})
                 self.assertNotEqual(child.wait(timeout=5), 0)
-        self.assertNotIn(token_hash, S.RES)
+        self.assertNotIn(token_hash, S.RP.RES)
 
     def test_old_archive_cache_routes_are_gone(self) -> None:
         with Box() as box:
@@ -574,7 +590,7 @@ class AppDeltaRoutes(unittest.TestCase):
         first_entered, release = threading.Event(), threading.Event()
         with Box() as box:
             token = box.token('push', ['admin'])
-            folder = S.SPOOL / 'push' / 'up' / 'app'
+            folder = S.RP.SPOOL / 'push' / 'up' / 'app'
             folder.mkdir(parents=True)
             source = folder / 'assembled.tar'
             source.touch()
@@ -600,7 +616,7 @@ class AppDeltaRoutes(unittest.TestCase):
     def test_push_audit_records_outer_route_after_relaunch(self) -> None:
         with Box() as box:
             token = box.token('push', ['admin'])
-            folder = S.SPOOL / 'push' / 'up' / 'app'
+            folder = S.RP.SPOOL / 'push' / 'up' / 'app'
             folder.mkdir(parents=True)
             source = folder / 'assembled.tar'
             source.touch()
@@ -630,12 +646,12 @@ class AppDeltaRoutes(unittest.TestCase):
                 self.assertEqual(box.req('POST', '/v1/app-delta', token, rows)[0], 413)
             with mock.patch.object(S, 'MAX_UPLOAD', 10):
                 self.assertEqual(box.req('PUT', '/v1/app-delta', token, header + b'content')[0], 413)
-            with mock.patch.object(S, 'AREA_QUOTA', 8192):
+            with mock.patch.object(S.RP, 'AREA_QUOTA', 8192):
                 self.assertEqual(box.req('PUT', '/v1/app-delta', token, header + b'content')[0], 507)
-            with mock.patch.object(S, 'MIN_FREE', 1 << 60):
+            with mock.patch.object(S.RP, 'MIN_FREE', 1 << 60):
                 self.assertEqual(box.req('PUT', '/v1/app-delta', token, header + b'content')[0], 507)
             self.assertEqual(box.req('PUT', '/v1/app-delta', token, header + b'content')[0], 200)
-            asset = str(S.SPOOL / 'installer' / '.app-blobs' / digest)
+            asset = str(S.RP.SPOOL / 'installer' / '.app-blobs' / digest)
             for method in ('GET', 'DELETE'):
                 self.assertEqual(box.req(method, '/v1/files?path=' + asset, token)[0], 403)
             self.assertEqual(box.cli(token, ['add', asset, '--name', 'Demo'])[0], 403)
@@ -721,7 +737,7 @@ class ForwardStream(unittest.TestCase):
                 stream.stdin.flush()
                 self.assertEqual(stream.stdout.read(14), b'forward frames')
                 digest = hashlib.sha256(token.encode()).hexdigest()
-                resources = S.RES[digest]
+                resources = S.RP.RES[digest]
                 self.assertEqual(len(resources['socks']), 1)
                 self.assertEqual(len(resources['forwards']), 1)
                 S._save({})
@@ -832,16 +848,16 @@ class H4Framing(unittest.TestCase):
 
 
 class H5Sizes(unittest.TestCase):
-    @mock.patch.object(S, 'MIN_FREE', 0)
+    @mock.patch.object(S.RP, 'MIN_FREE', 0)
     def test_negative_length_and_compressed_sync(self):
-        with Box() as b, mock.patch.object(S, 'AREA_QUOTA', 1 << 20, create=True), \
+        with Box() as b, mock.patch.object(S.RP, 'AREA_QUOTA', 1 << 20, create=True), \
                 mock.patch.object(S, 'SPOOL_QUOTA', 1 << 20, create=True):
             a = b.token('ad', ['admin'])
             i = b.token('in', ['install'])
             out = b.raw(b'POST /v1/upload?name=x HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: -1\r\n\r\n'
                         % i.encode() + b'A' * (2 << 20))
             self.assertIn(b' 400 ', out.split(b'\r\n')[0])
-            self.assertLess(S.area_bytes(S.SPOOL / 'in') if (S.SPOOL / 'in').exists() else 0, 1 << 20)
+            self.assertLess(S.RP.area_bytes(S.RP.SPOOL / 'in') if (S.RP.SPOOL / 'in').exists() else 0, 1 << 20)
             buf = io.BytesIO()
             with tarfile.open(fileobj=buf, mode='w') as tf:
                 man = json.dumps({'files': ['big'], 'hash': 'h'}).encode()
@@ -851,9 +867,9 @@ class H5Sizes(unittest.TestCase):
             self.assertLess(len(bomb), 1 << 20)
             st, r, _ = b.req('POST', '/v1/flows?tree=t', a, bomb)
             self.assertEqual(st, 400)
-            self.assertFalse((S.SPOOL / 'ad' / 'src' / 't' / 'big').exists())
+            self.assertFalse((S.RP.SPOOL / 'ad' / 'src' / 't' / 'big').exists())
 
-    @mock.patch.object(S, 'MIN_FREE', 0)
+    @mock.patch.object(S.RP, 'MIN_FREE', 0)
     def test_sparse_member_refused(self):
         with Box() as b:
             a = b.token('ad', ['admin'])
@@ -888,7 +904,7 @@ class SyncMembers(unittest.TestCase):
     def test_tree_rules(self):
         with Box() as b:
             a = b.token('ad', ['admin'])
-            top = S.SPOOL / 'ad' / 'src' / 't1'
+            top = S.RP.SPOOL / 'ad' / 'src' / 't1'
             def sync(base, body) -> tuple[int, dict[str, Any], dict[str, Any]]:
                 return b.req('POST', '/v1/flows?tree=t1&base=%s' % base, a, body)
             st, r, _ = sync('', _tar(['a.yaml', 'x/b.yaml', 'old.yaml', 'run.yaml'], [('a.yaml', 'file', b'A'), ('x/b.yaml', 'file', b'B'),
@@ -903,7 +919,7 @@ class SyncMembers(unittest.TestCase):
                         _tar(['h.yaml'], [('h.yaml', 'hard', '/etc/passwd')]), _tar(['d.yaml'], [('d.yaml', 'dev', None)]), _tar(['f.yaml'], [('f.yaml', 'fifo', None)]),
                         _tar(['a.yaml'], [('b.yaml', 'file', b'B')]), _tar(['/abs.yaml'], [('/abs.yaml', 'file', b'X')])):
                 self.assertEqual(sync('', bad)[0], 400)
-            out = S.SPOOL / 'outside'
+            out = S.RP.SPOOL / 'outside'
             out.mkdir()
             os.symlink(out, top / 'x2')
             self.assertEqual(sync('', _tar(['x2/c.yaml'], [('x2/c.yaml', 'file', b'C')]))[0], 200)
@@ -940,7 +956,7 @@ class M1Options(unittest.TestCase):
                 b.cli(d, argv)
             for a in b.argvs():
                 for x in a[1:]:
-                    self.assertFalse(x.startswith('/') and not x.startswith(str(S.SPOOL)), a)
+                    self.assertFalse(x.startswith('/') and not x.startswith(str(S.RP.SPOOL)), a)
                     self.assertNotIn('..', x.split('/'), a)
 
     def test_text_is_text(self):
@@ -1014,7 +1030,7 @@ class BoxTeardown(unittest.TestCase):
         seen, real = [], Box.wait_for_handlers
 
         def spy(box: Box, bound: float = 10.0) -> None:
-            seen.append((S.CONF == Path(box.td.name) / 'conf', Path(box.td.name).exists()))
+            seen.append((S.RP.CONF == Path(box.td.name) / 'conf', Path(box.td.name).exists()))
             real(box, bound)
 
         with mock.patch.object(Box, 'wait_for_handlers', spy):
@@ -1083,7 +1099,7 @@ class M3Limits(unittest.TestCase):
             st, r, _ = b.req('GET', '/v1/health')
             self.assertEqual(set(r), {'ok', 'service'})
             st, r, _ = b.req('GET', '/v1/health', b.token('dr', ['drive']))
-            self.assertEqual(r['spool'], str(S.SPOOL / 'dr'))
+            self.assertEqual(r['spool'], str(S.RP.SPOOL / 'dr'))
 
 
 class ScreenshotRoute(unittest.TestCase):
@@ -1182,7 +1198,7 @@ class EndToEndClient(unittest.TestCase):
             for s in (a, b):
                 s.shutdown(); s.server_close()
 
-    @mock.patch.object(S, 'MIN_FREE', 0)
+    @mock.patch.object(S.RP, 'MIN_FREE', 0)
     def test_client_stages_flow_tree_over_http(self):
         rc_src = Path(__file__).resolve().parents[3] / 'remote' / 'frostline'
         loader = importlib.machinery.SourceFileLoader('frostline_remote_e2e', str(rc_src))
@@ -1194,7 +1210,7 @@ class EndToEndClient(unittest.TestCase):
                 t = R.HttpTransport('http://127.0.0.1:%d' % b.port, b.token('ad', ['admin']))
                 (src / 'App' / 'A.yaml').write_text('a'); (src / 'App' / 'B.yaml').write_text('b')
                 os.symlink('/etc/hostname', src / 'App' / 'key')   # review M5: a link is never followed
-                remote = str(S.SPOOL / 'ad' / 'src' / 'App-1234')
+                remote = str(S.RP.SPOOL / 'ad' / 'src' / 'App-1234')
                 self.assertEqual(t.sync_tree(src, remote), 2)
                 self.assertEqual(t.sync_tree(src, remote), 0)
                 (src / 'App' / 'B.yaml').unlink(); (src / 'App' / 'C.yaml').write_text('c')
@@ -1220,9 +1236,9 @@ class R2N1Runs(unittest.TestCase):
 
 
 class R2N3Quota(unittest.TestCase):
-    @mock.patch.object(S, 'MIN_FREE', 0)
+    @mock.patch.object(S.RP, 'MIN_FREE', 0)
     def test_parallel_uploads_and_output_caps(self):
-        with Box() as b, mock.patch.object(S, 'AREA_QUOTA', 1 << 20):
+        with Box() as b, mock.patch.object(S.RP, 'AREA_QUOTA', 1 << 20):
             i = b.token('in', ['install'])
             codes = []
 
@@ -1231,7 +1247,7 @@ class R2N3Quota(unittest.TestCase):
             th = [threading.Thread(target=up) for _ in range(6)]
             [x.start() for x in th]; [x.join() for x in th]
             self.assertLessEqual(codes.count(200), 1, codes)
-            self.assertLessEqual(S.area_bytes(S.SPOOL / 'in'), 1 << 20)
+            self.assertLessEqual(S.RP.area_bytes(S.RP.SPOOL / 'in'), 1 << 20)
         with Box() as b:
             d = b.token('dr', ['drive'])
             self.assertEqual(b.cli(d, ['record', 'take', '--raw', '--seconds', '600', '--max-mb', '100000000'])[0], 403)
@@ -1282,7 +1298,7 @@ class R2N6Audit(unittest.TestCase):
             for _ in range(80):
                 b.req('GET', '/x')
             time.sleep(0.3)
-            text = ''.join(f.read_text() for f in S.CONF.glob('audit*.jsonl'))
+            text = ''.join(f.read_text() for f in S.RP.CONF.glob('audit*.jsonl'))
             self.assertIn('"token": "dr"', text)
             self.assertLessEqual(text.count('"verb": "GET /x"'), 6)
 
@@ -1303,7 +1319,7 @@ class R2N9N15Tokens(unittest.TestCase):
             self.assertEqual(b.req('POST', '/v1/upload?name=x', a, b'OLD')[0], 200)
             with mock.patch.object(sys, 'argv', ['serve', 'token', 'revoke', 'old']):
                 S.main()
-            self.assertFalse((S.SPOOL / 'old').exists())
+            self.assertFalse((S.RP.SPOOL / 'old').exists())
             with mock.patch.object(sys, 'argv', ['serve', 'token', 'create', '--name', 'ad', '--scope', 'admin', '--device', 'd1']), \
                     self.assertRaises(SystemExit) as e:
                 S.main()
@@ -1321,14 +1337,14 @@ class R2N10Text(unittest.TestCase):
 
 
 class R2M1Exact(unittest.TestCase):
-    @mock.patch.object(S, 'MIN_FREE', 0)
+    @mock.patch.object(S.RP, 'MIN_FREE', 0)
     def test_composite_values_are_rebuilt_inside_the_area(self):
         with Box() as b:
             d = b.token('dr', ['drive'])
             self.assertEqual(b.cli(d, ['record', 'A=/etc/shadow'])[0], 200)
-            self.assertEqual(b.argvs()[-1][-1], str(S.SPOOL / 'dr' / 'A=/etc/shadow'))
+            self.assertEqual(b.argvs()[-1][-1], str(S.RP.SPOOL / 'dr' / 'A=/etc/shadow'))
             self.assertEqual(b.cli(d, ['motion', 'list', 'k:/etc/shadow'])[0], 200)
-            self.assertEqual(b.argvs()[-1][-1], str(S.SPOOL / 'dr' / 'k:/etc/shadow'))
+            self.assertEqual(b.argvs()[-1][-1], str(S.RP.SPOOL / 'dr' / 'k:/etc/shadow'))
 
 
 class R2SyncCompression(unittest.TestCase):
@@ -1368,7 +1384,7 @@ class R2TableKinds(unittest.TestCase):
 class R3T2T3Room(unittest.TestCase):
 
     def test_cleanup_verbs_work_on_a_full_disk(self):
-        with Box() as b, mock.patch.object(S, 'MIN_FREE', 1 << 62):   # the disk is "below the floor"
+        with Box() as b, mock.patch.object(S.RP, 'MIN_FREE', 1 << 62):   # the disk is "below the floor"
             d, i = b.token('dr', ['drive']), b.token('in', ['install'])
             for t, argv in ((d, ['down']), (d, ['tap', '1', '2']), (i, ['remove', 'App'])):
                 self.assertEqual(b.cli(t, argv)[0], 200, argv)
@@ -1378,10 +1394,10 @@ class R3T2T3Room(unittest.TestCase):
 
     def test_one_tokens_trickle_does_not_block_another(self):
         with Box() as b:
-            st = os.statvfs(S.SPOOL)
+            st = os.statvfs(S.RP.SPOOL)
             free = st.f_bavail * st.f_frsize
-            q = mock.patch.object(S, 'AREA_QUOTA', 1 << 40)
-            f = mock.patch.object(S, 'MIN_FREE', free - (2 << 30) - (32 << 20))   # the review's case: 2 GiB + 32 MiB above the floor
+            q = mock.patch.object(S.RP, 'AREA_QUOTA', 1 << 40)
+            f = mock.patch.object(S.RP, 'MIN_FREE', free - (2 << 30) - (32 << 20))   # the review's case: 2 GiB + 32 MiB above the floor
             q.start(); f.start()
             self.addCleanup(q.stop); self.addCleanup(f.stop)
             i, d = b.token('in', ['install']), b.token('dr', ['drive'])
@@ -1401,13 +1417,13 @@ class R3T2T3Room(unittest.TestCase):
             self.assertEqual(b.cli(d, ['tap', '1', '2', '--text', '--contains'])[0], 403)   # review 4: a value that is a flag
 
     def test_empty_uploads_cost_quota(self):
-        with Box() as b, mock.patch.object(S, 'AREA_QUOTA', 64 << 10):
+        with Box() as b, mock.patch.object(S.RP, 'AREA_QUOTA', 64 << 10):
             i = b.token('in', ['install'])
             codes = [b.req('POST', '/v1/upload?name=e', i, b'')[0] for _ in range(20)]
             self.assertIn(507, codes)
 
     def test_add_count_is_capped(self):
-        with Box() as b, mock.patch.object(S, 'ADD_MAX', 2, create=True):
+        with Box() as b, mock.patch.object(S.RP, 'ADD_MAX', 2, create=True):
             i = b.token('in', ['install', 'drive'])
             codes = [b.cli(i, ['add', 'x.app', '--name', 'a%d' % k])[0] for k in range(3)]
             self.assertEqual(codes, [200, 200, 507])
@@ -1419,7 +1435,7 @@ class R3T2T3Room(unittest.TestCase):
             self.assertEqual(b.cli(i, ['remove', 'a0'])[0], 200)
             self.assertEqual(b.cli(i, ['add', 'x.app', '--name', 'a9'])[0], 200)
             self.assertEqual(b.cli(i, ['add', 'x.app'])[0], 400)   # a name is needed to count it
-            for f in (S.CONF / 'apps').iterdir():
+            for f in (S.RP.CONF / 'apps').iterdir():
                 f.write_text('not json')
             self.assertEqual(b.cli(i, ['add', 'x.app', '--name', 'a1', '--replace'])[0], 507)   # unreadable = full
 
@@ -1458,7 +1474,7 @@ class R3Audit(unittest.TestCase):
             for _ in range(12):
                 b.cli(d, ['status'])
             time.sleep(0.3)
-            lines = [json.loads(l) for f in S.CONF.glob('audit*.jsonl') for l in f.read_text().splitlines()]
+            lines = [json.loads(l) for f in S.RP.CONF.glob('audit*.jsonl') for l in f.read_text().splitlines()]
             self.assertEqual(sum(1 for l in lines if l.get('phase') == 'start'), 12)
             self.assertEqual(sum(1 for l in lines if l.get('phase') != 'start' and l['verb'] == 'status'), 12)
 
@@ -1494,16 +1510,16 @@ class R4Room(unittest.TestCase):
         with Box() as b:
             i = b.token('in', ['install'])
             calls = []
-            real = S.area_bytes
-            with mock.patch.object(S, 'area_bytes', lambda d: calls.append(d) or real(d)):
+            real = S.RP.area_bytes
+            with mock.patch.object(S.RP, 'area_bytes', lambda d: calls.append(d) or real(d)):
                 self.assertEqual(b.req('POST', '/v1/upload?name=x', i, b'A' * (5 << 20))[0], 200)
             self.assertLessEqual(len(calls), 2)
 
     def test_floor_counts_reservations_in_flight(self):
         with Box() as b:
-            st = os.statvfs(S.SPOOL)
+            st = os.statvfs(S.RP.SPOOL)
             free = st.f_bavail * st.f_frsize
-            with mock.patch.object(S, 'MIN_FREE', free - (3 << 30)), mock.patch.object(S, 'AREA_QUOTA', 1 << 40):
+            with mock.patch.object(S.RP, 'MIN_FREE', free - (3 << 30)), mock.patch.object(S.RP, 'AREA_QUOTA', 1 << 40):
                 a, c = {'name': 'a'}, {'name': 'c'}
                 with S.room(a, 2 << 30):
                     with self.assertRaises(S.Refused):
@@ -1516,7 +1532,7 @@ class R4Room(unittest.TestCase):
         scope = {'name': 'fixture'}
         env = dict(os.environ, PYTHONPATH=str(TOOLS), FROSTLINE_SERVE_HOME=str(work / 'conf'),
                    FROSTLINE_SERVE_SPOOL=str(work / 'spool'))
-        script = '''import frostline_serve as s
+        script = '''import frostline_run_policy as s
 s.AREA_QUOTA, s.MIN_FREE = 100, 0
 try:
     with s.room({"name": "fixture"}, 60): pass
@@ -1525,7 +1541,7 @@ except s.Refused as error:
 else:
     print("reserved")
 '''
-        with mock.patch.multiple(S, CONF=work / 'conf', SPOOL=work / 'spool', MIN_FREE=0, AREA_QUOTA=100):
+        with mock.patch.multiple(S.RP, CONF=work / 'conf', SPOOL=work / 'spool', MIN_FREE=0, AREA_QUOTA=100):
             with S.room(scope, 50):
                 child = subprocess.check_output([sys.executable, '-B', '-c', script], env=env, text=True, timeout=10)
                 self.assertEqual(child.strip(), 'space')
@@ -1545,7 +1561,7 @@ else:
             out = s.recv(200)
             s.close()
             self.assertIn(b' 408 ', out.split(b'\r\n')[0])
-            self.assertFalse(list((S.SPOOL / 'in' / 'up').glob('*/slow')))
+            self.assertFalse(list((S.RP.SPOOL / 'in' / 'up').glob('*/slow')))
 
 
 
@@ -1557,7 +1573,7 @@ class R4Leftovers(unittest.TestCase):
             self.assertEqual(set(got), {'ok', 'devices'})
 
     def test_output_cap(self):
-        with Box() as b, mock.patch.object(S, 'MAX_OUTPUT', 1000):
+        with Box() as b, mock.patch.object(S.RP, 'MAX_OUTPUT', 1000):
             d = b.token('dr', ['drive'])
             st, r, _ = b.cli(d, ['type', 'bigout'])
             self.assertEqual(r['rc'], 125)
@@ -1624,7 +1640,7 @@ class ToolingVerbs(unittest.TestCase):
     def test_drive_runs_the_new_verbs_with_kinds(self):
         with Box() as b:
             t = b.token('p', ['drive'], ['d1'])
-            area = str(S.SPOOL / 'p')
+            area = str(S.RP.SPOOL / 'p')
             for argv in (['ps'], ['stats', '--seconds', '5'], ['look', '--labels', '10'], ['look', '--all-labels'], ['wait', '--for', 'ready', '--timeout', '30'],
                          ['wait', '--for', 'file', 'out/done.json'],
                          ['expect', '--visible', 'Done', '--visible', 'Saved', '--gone', 'Loading', '--timeout', 'wall:5', '--step', 's1'],
@@ -1688,7 +1704,7 @@ class ToolingVerbs(unittest.TestCase):
             self.assertEqual((ps['leftover'], ps['live']), ([], 1))
             st, ans, _ = b.cli(t, ['run', 'list', '--limit', '5'])
             self.assertEqual([r['run'] for r in out_of(ans)['runs']], ['r1-d1'])
-            self.assertIn(['frostline', '--device', 'd1', 'run', '--limit=%d' % S.RUN_LIST_SCAN, 'list'], b.argvs())
+            self.assertIn(['frostline', '--device', 'd1', 'run', '--limit=%d' % S.RP.RUN_LIST_SCAN, 'list'], b.argvs())
             u = b.token('u', ['drive'])   # not pinned: the runs of the device it names (here the default device)
             self.assertEqual([r['run'] for r in out_of(b.cli(u, ['run', 'list'])[1])['runs']], ['r4-default'])
             a = b.token('a', ['admin'])

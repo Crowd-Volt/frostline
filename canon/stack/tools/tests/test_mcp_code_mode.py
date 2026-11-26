@@ -285,8 +285,7 @@ class WorkerPictures(unittest.TestCase):
         import pwd
 
         import frostline_client_main as client
-        import frostline_serve as serve
-        import frostline_serve_policy as auth
+        import frostline_run_policy as auth
         import frostline_users as member
         import frostline_users as users
 
@@ -348,7 +347,7 @@ class WorkerPictures(unittest.TestCase):
             mock.patch.object(RUN, "run_script", side_effect=fixture_run),
             mock.patch.object(RUN, "run_capped", side_effect=inner),
             mock.patch.multiple(
-                serve, SPOOL=root / "spool", CONF=root / "serve", MIN_FREE=0
+                auth, SPOOL=root / "spool", CONF=root / "serve", MIN_FREE=0
             ),
         ):
             for scope, expected, calls in (

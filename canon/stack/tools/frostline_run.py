@@ -29,8 +29,8 @@ from typing import Any
 import frostline_artifacts as ART
 import frostline_code_mode as CODE
 import frostline_region_record as REGION
+import frostline_run_policy as AUTH
 import frostline_run_verbs as VERBS
-import frostline_serve_policy as AUTH
 from frostline_run_verbs import artifact_root
 
 RUN_POLICY_FILE = Path('/etc/frostline/run')
@@ -1119,9 +1119,8 @@ class Broker:
         expected = REGION.point_rect(args['expectedEnd']) if 'expectedEnd' in args else None
         directory = self._new_take_dir()
         reservation = contextlib.ExitStack()
-        if self.scoped and rec.get('name') and rec.get('hash'):
-            import frostline_serve as serve
-            reservation.enter_context(serve.room(rec, (576 if native else 160) << 20, floor=True))
+        if self.scoped and rec and rec.get('name') and rec.get('hash'):
+            reservation.enter_context(AUTH.room(rec, (576 if native else 160) << 20, floor=True))
         lease = (directory, count, native, expected, reservation)
         with self._lock:
             closed = self.closed
@@ -1229,7 +1228,6 @@ class Broker:
         return workspace / f'.motion-last-{key}'
 
     def _generic_call(self, args, seq, started, *, hot=False):
-        import frostline_serve as serve
         from frostline_run_verbs import (
             artifact_path,
             generic_outputs,
@@ -1295,9 +1293,9 @@ class Broker:
             argv[-1] = '-'
         if sidecar:
             if self.scoped and name == 'add':
-                serve.add_allowed(rec, argv)
-            argv, _ = serve.own_runs(rec, self.device, argv, root)
-            limit = serve.list_limit(rec, argv) if argv else None
+                AUTH.add_allowed(rec, argv)
+            argv, _ = AUTH.own_runs(rec, self.device, argv, root)
+            limit = AUTH.list_limit(rec, argv) if argv else None
         else:
             limit = None
         if screen:
@@ -1312,7 +1310,7 @@ class Broker:
         # When a directory is archived its headers need a little extra space.
         publish_limit = min(ART.MAX_ARTIFACT, amount + (32 << 20))
         reserve = amount + (publish_limit if publishing else 0)
-        reservation = (serve.room(rec, reserve + (serve.source_bytes(rec, argv) if argv else 0), floor=True)
+        reservation = (AUTH.room(rec, reserve + (AUTH.source_bytes(rec, argv) if argv else 0), floor=True)
                        if sidecar and writes else contextlib.nullcontext())
         handles = []
         with reservation:
@@ -1328,11 +1326,11 @@ class Broker:
                     return self._reject(name, seq, started, issue, error='image-budget') | {
                         'image_reason': reply['image_reason']}
             if self.scoped and name in ('devices', 'ps', 'run-list'):
-                bounded = serve.filter_output({**(rec or {}), 'devices': [self.scope_device]}, argv, self.scope_device,
+                bounded = AUTH.filter_output({**(rec or {}), 'devices': [self.scope_device]}, argv, self.scope_device,
                                               json.dumps(reply).encode(), limit)
                 reply = json.loads(bounded.splitlines()[-1])
             if self.scoped and sidecar and name == 'add':
-                serve.note_app(rec, argv, bool(reply.get('ok')))
+                AUTH.note_app(rec, argv, bool(reply.get('ok')))
             if reply.get('ok') or name in ('record', 'take') and reply.get('error') in ('still', 'expectation', 'step-failed'):
                 kind = {'record': 'recording', 'doctor': 'report'}.get(name, name)
                 if kind not in ART.KINDS:
