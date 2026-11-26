@@ -171,7 +171,10 @@ func attached(f Frame, n int) error {
 			return refuse("call declares a different number of descriptors than it attaches")
 		}
 	case Artifact:
-		if n != 1 {
+		if v.Out != "" && n != 0 {
+			return refuse("a parked artifact attaches no descriptor")
+		}
+		if v.Out == "" && n != 1 {
 			return refuse("an artifact attaches exactly one descriptor")
 		}
 	default:

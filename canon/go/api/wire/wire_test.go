@@ -204,6 +204,10 @@ func TestDecodeRefusals(t *testing.T) {
 		{"artifact path name", `{"t":"artifact","name":"../x","kind":"out-file","size":1,"mode":420}`, FromServer},
 		{"artifact setuid mode", `{"t":"artifact","name":"x","kind":"out-file","size":1,"mode":2541}`, FromServer},
 		{"bad base64", `{"t":"out","b64":"%%%"}`, FromServer},
+		{"parked digest not hex", `{"t":"artifact","name":"x","kind":"out-file","out":"XYZ","size":5242880,"mode":420}`, FromServer},
+		{"parked digest upper case", `{"t":"artifact","name":"x","kind":"out-file","out":"` + strings.Repeat("AB", 32) + `","size":5242880,"mode":420}`, FromServer},
+		{"parked below the inline limit", `{"t":"artifact","name":"x","kind":"out-file","out":` + `"abababababababababababababababababababababababababababababababab"` + `,"size":4194304,"mode":420}`, FromServer},
+		{"parked out is not a string", `{"t":"artifact","name":"x","kind":"out-file","out":1,"size":5242880,"mode":420}`, FromServer},
 	}
 	for _, c := range cases {
 		if _, err := Decode(c.dir, []byte(c.payload)); !errors.Is(err, ErrProtocol) {
@@ -835,5 +839,29 @@ func TestLaunchSecretsAreScopedAndBounded(t *testing.T) {
 		if err := ValidateLaunchSecrets(invalid); !errors.Is(err, ErrProtocol) {
 			t.Fatal("launch secret guard accepted invalid input")
 		}
+	}
+}
+
+// A parked artifact names its blob and attaches nothing; every other artifact attaches exactly one descriptor.
+func TestParkedArtifactAttachesNoDescriptor(t *testing.T) {
+	out := strings.Repeat("ab", 32)
+	parked := Artifact{Name: "rec", Kind: ArtifactFile, Out: out, Size: MaxInlineArtifact + 1, Mode: 0o644}
+	if err := attached(parked, 0); err != nil {
+		t.Fatalf("a parked artifact with no descriptor: %v", err)
+	}
+	if err := attached(parked, 1); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("a parked artifact with a descriptor: %v", err)
+	}
+	plain := Artifact{Name: "rec", Kind: ArtifactFile, Size: 5, Mode: 0o644}
+	if err := attached(plain, 0); !errors.Is(err, ErrProtocol) {
+		t.Fatalf("an inline artifact without a descriptor: %v", err)
+	}
+	payload, err := Encode(parked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Decode(FromServer, payload)
+	if a, ok := got.(Artifact); err != nil || !ok || a != parked {
+		t.Fatalf("round trip: %v %v", got, err)
 	}
 }

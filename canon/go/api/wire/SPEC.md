@@ -91,7 +91,7 @@ protocol refusal.
 | `out` | `b64` | stdout bytes, copied verbatim by the front |
 | `err` | `b64` | stderr bytes |
 | `event` | `kind`, `data?` | `kind` `[a-z][a-z0-9_.-]{0,31}`; `data` an object (progress for `up`, `record`, `wait`; MCP and Code Mode streams) |
-| `artifact` | `name`, `kind`, `size`, `mode` | one descriptor attached (local); `name` one path component; `kind` `out-file` \| `out-dir` (tar stream); `mode` permission bits only (≤ `0o777`) |
+| `artifact` | `name`, `kind`, `size`, `mode`, `out?` | one descriptor attached (local); `name` one path component; `kind` `out-file` \| `out-dir` (tar stream); `mode` permission bits only (≤ `0o777`); `out` (a remote call's output over 4 MiB, `size` > 4 MiB): the lower-case hex sha256 of the blob the core parked in the caller's blob store, and then no descriptor is attached; the front fetches it with `GET /v2/out/<sha>` after the call |
 | `chunk` | `b64` | HTTPS only: the artifact body |
 | `exit` | `code`, `result?`, `error?`, `timing` | last frame; `code` 0..255 is the front's exit status; `timing` `{dispatch_ns, device_ns}` |
 
@@ -107,7 +107,7 @@ protocol refusal.
 
 - Descriptors travel in the same `sendmsg` as the first byte of their frame. The receiver reads that byte alone, and a
   descriptor that arrives with any later byte of the frame fails the frame. A `call` carries exactly `len(fds)`
-  descriptors, and an `artifact` carries exactly one. Any other frame carries none.
+  descriptors, and an `artifact` carries exactly one (none when it names a parked blob in `out`). Any other frame carries none.
 - A receiver refuses the following and closes every descriptor that arrived with the frame: a count mismatch, more than
   16 descriptors, a truncated control message (`MSG_CTRUNC`), or a control message other than `SCM_RIGHTS`.
 - Received descriptors are close-on-exec.

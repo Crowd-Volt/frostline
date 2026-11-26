@@ -56,6 +56,7 @@ type Client struct {
 	inline     int64
 	perCall    int64
 	hashChunk  int
+	outIdle    time.Duration
 	exitGrace  time.Duration
 	slotNotice time.Duration
 	refusals   atomic.Int64
@@ -92,7 +93,7 @@ func clientTransport(pin Pin, pingEvery, pingTimeout time.Duration) *http.Transp
 func newClient(u *url.URL, hc *http.Client, token string, build Build, tempDir string) *Client {
 	return &Client{base: u, http: hc, token: token, build: build, tempDir: tempDir,
 		retry:  []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second},
-		inline: MaxInlineArtifact, perCall: maxCallArtifacts, hashChunk: 1 << 20, exitGrace: 10 * time.Second, slotNotice: 2 * time.Second,
+		inline: MaxInlineArtifact, perCall: maxCallArtifacts, hashChunk: 1 << 20, outIdle: outIdle, exitGrace: 10 * time.Second, slotNotice: 2 * time.Second,
 		streams: make(chan struct{}, MaxStreams), uploads: make(chan struct{}, MaxUploads)}
 }
 
@@ -555,12 +556,20 @@ func (c *Client) CallInputs(ctx context.Context, call *wire.Call, inputs []Input
 	req.GetBody = body.retry
 	req.Header.Set(HeaderSlots, formatSlots(slots))
 	req.Header.Set("Content-Type", frames)
-	exit, err := c.exchange(ctx, req, body, streams, artifacts, cancel)
+	var parked parkedList
+	exit, err := c.exchange(ctx, req, body, streams, artifacts, cancel, &parked)
 	if err != nil {
 		if cause := context.Cause(ctx); errors.Is(cause, ErrInterrupted) || errors.Is(cause, errStdin) {
 			return wire.Exit{}, cause
 		}
 		return wire.Exit{}, err
+	}
+	// The call's stream ended and its slot is free: parked outputs are fetched now, never from inside the call.
+	if perr := c.publishParked(ctx, parked.items, artifacts); perr != nil {
+		if cause := context.Cause(ctx); errors.Is(cause, ErrInterrupted) {
+			return wire.Exit{}, cause
+		}
+		return wire.Exit{}, perr
 	}
 	return exit, nil
 }
@@ -591,7 +600,7 @@ func (c *Client) uploadInputs(ctx context.Context, call *wire.Call, inputs []Inp
 // exchange sends the call and relays its stream. stdin is pumped only once the response has started: serve answers
 // after the call reached the core, and until then the transport may still retry a stream that serve refused.
 func (c *Client) exchange(ctx context.Context, req *http.Request, body *callBody, streams Streams, artifacts ArtifactSink,
-	cancel context.CancelCauseFunc,
+	cancel context.CancelCauseFunc, parked *parkedList,
 ) (wire.Exit, error) {
 	resp, err := c.send(req) // Call holds the slot
 	body.started()
@@ -612,7 +621,7 @@ func (c *Client) exchange(ctx context.Context, req *http.Request, body *callBody
 		}()
 		defer stopPump(streams.Stdin, body, pumped)
 	}
-	return c.receive(ctx, resp.Body, streams, artifacts)
+	return c.receive(ctx, resp.Body, streams, artifacts, parked)
 }
 
 // do sends one request once a stream slot is free and holds the slot until the response body is closed. One Client keeps
@@ -891,7 +900,9 @@ func streamError(err error) error {
 	return fmt.Errorf("https: %w", err)
 }
 
-func (c *Client) receive(ctx context.Context, body io.ReadCloser, streams Streams, artifacts ArtifactSink) (wire.Exit, error) {
+func (c *Client) receive(ctx context.Context, body io.ReadCloser, streams Streams, artifacts ArtifactSink,
+	parked *parkedList,
+) (wire.Exit, error) {
 	in := &frameReader{r: body}
 	budget := c.perCall
 	for {
@@ -909,7 +920,7 @@ func (c *Client) receive(ctx context.Context, body io.ReadCloser, streams Stream
 				return wire.Exit{}, err
 			}
 		case wire.Artifact:
-			if err := c.artifact(ctx, in, f, artifacts, &budget); err != nil {
+			if err := c.artifact(ctx, in, f, artifacts, &budget, parked); err != nil {
 				return wire.Exit{}, err
 			}
 		case wire.Event:
@@ -948,9 +959,14 @@ func write(w io.Writer, b []byte) error {
 // artifact reads exactly the announced size of non-empty chunk frames into a private unlinked file, checks that no chunk
 // follows, and only then hands the file to the sink. An artifact the caller did not ask for, or one over the inline
 // budget, is refused before anything is written locally.
-func (c *Client) artifact(ctx context.Context, in *frameReader, a wire.Artifact, sink ArtifactSink, budget *int64) error {
+func (c *Client) artifact(ctx context.Context, in *frameReader, a wire.Artifact, sink ArtifactSink, budget *int64,
+	parked *parkedList,
+) error {
 	if sink == nil {
 		return fmt.Errorf("%w: unexpected artifact %s", wire.ErrProtocol, a.Name)
+	}
+	if a.Out != "" {
+		return parked.add(a) // fetched after the call
 	}
 	if a.Size > c.inline || a.Size > *budget {
 		return fmt.Errorf("%w: artifact %s is %d bytes", ErrArtifact, a.Name, a.Size)

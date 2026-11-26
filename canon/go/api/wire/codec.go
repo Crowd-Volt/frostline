@@ -95,8 +95,9 @@ var table = map[Type]spec{
 	TErr:      {dir: FromServer, max: MaxFrame, new: func() Frame { return &Err{} }, shape: typed(map[string]member{"b64": m(kB64)})},
 	TEvent: {dir: FromServer, max: MaxFrame, new: func() Frame { return &Event{} }, shape: &shape{
 		req: map[string]member{"t": m(kString), "kind": m(kString)}, opt: map[string]member{"data": m(kObject)}}},
-	TArtifact: {dir: FromServer, fds: true, max: MaxFrame, new: func() Frame { return &Artifact{} }, shape: typed(
-		map[string]member{"name": m(kString), "kind": m(kString), "size": m(kInt), "mode": m(kInt)})},
+	TArtifact: {dir: FromServer, fds: true, max: MaxFrame, new: func() Frame { return &Artifact{} }, shape: &shape{
+		req: map[string]member{"t": m(kString), "name": m(kString), "kind": m(kString), "size": m(kInt), "mode": m(kInt)},
+		opt: map[string]member{"out": m(kString)}}},
 	TChunk: {dir: FromServer, max: MaxFrame, new: func() Frame { return &Chunk{} }, shape: typed(map[string]member{"b64": m(kB64)})},
 	TExit: {dir: FromServer, max: MaxFrame, new: func() Frame { return &Exit{} }, shape: &shape{
 		req: map[string]member{"t": m(kString), "code": m(kInt), "timing": nested(kNested, shapeTiming)},

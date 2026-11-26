@@ -16,16 +16,18 @@ const (
 
 // Caps (design §3, §4). Sizes are payload bytes, excluding the 4-byte length prefix.
 const (
-	MaxRequest     = 64 << 10 // the call frame
-	MaxFrame       = 1 << 20  // every other frame, both directions
-	MaxChunk       = 512 << 10
-	MaxFDs         = 16
-	MaxEnv         = 64
-	MaxEnvValue    = 4096
-	MaxFlowEnvJSON = 32 << 10 // encoded value of either typed secret map
-	MaxPath        = 4096
-	MaxDeadline    = 24 * 60 * 60 * 1000 // ms
-	MaxMessage     = 64 << 10
+	MaxRequest = 64 << 10 // the call frame
+	MaxFrame   = 1 << 20  // every other frame, both directions
+	MaxChunk   = 512 << 10
+	// MaxInlineArtifact is the largest artifact a remote call streams as chunk frames; a larger one is parked (Artifact.Out).
+	MaxInlineArtifact = 4 << 20
+	MaxFDs            = 16
+	MaxEnv            = 64
+	MaxEnvValue       = 4096
+	MaxFlowEnvJSON    = 32 << 10 // encoded value of either typed secret map
+	MaxPath           = 4096
+	MaxDeadline       = 24 * 60 * 60 * 1000 // ms
+	MaxMessage        = 64 << 10
 )
 
 // Type names a frame. Every frame is a JSON object whose "t" member is its type.
@@ -206,10 +208,13 @@ type Event struct {
 	Data json.RawMessage `json:"data,omitempty"`
 }
 
-// Artifact announces an output the front writes as the caller; locally its descriptor is attached.
+// Artifact announces an output the front writes as the caller; locally its descriptor is attached. A remote call's output
+// over MaxInlineArtifact is parked in the caller's blob store instead: the frame then names its sha256 in Out and attaches
+// no descriptor, and the front fetches the blob after the call.
 type Artifact struct {
 	Name SlotName     `json:"name"`
 	Kind ArtifactKind `json:"kind"`
+	Out  string       `json:"out,omitempty"`
 	Size int64        `json:"size"`
 	Mode uint32       `json:"mode"`
 }
@@ -281,14 +286,15 @@ func (Chunk) sealed()    {}
 func (Exit) sealed()     {}
 
 var (
-	reID      = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	reVerb    = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,39}$`)
-	reDevice  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	reEnv     = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
-	reFlowEnv = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
-	reName    = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
-	reKind    = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,31}$`)
-	rePhase   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+	reID        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	reVerb      = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,39}$`)
+	reDevice    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	reEnv       = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,63}$`)
+	reFlowEnv   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	reName      = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
+	reKind      = regexp.MustCompile(`^[a-z][a-z0-9_.-]{0,31}$`)
+	reOutDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	rePhase     = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 )
 
 func isObject(raw json.RawMessage) bool {
@@ -441,6 +447,10 @@ func (a Artifact) check() error {
 		return refuse("invalid artifact size")
 	case a.Mode > 0o777:
 		return refuse("artifact mode carries more than permission bits")
+	case a.Out != "" && !reOutDigest.MatchString(a.Out):
+		return refuse("invalid parked artifact digest")
+	case a.Out != "" && a.Size <= MaxInlineArtifact:
+		return refuse("only an artifact over the inline limit is parked")
 	}
 	return nil
 }

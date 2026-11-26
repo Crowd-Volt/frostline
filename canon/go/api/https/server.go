@@ -183,6 +183,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /v2/call", s.guard(s.call))
 	mux.Handle("HEAD /v2/blob/{digest}", s.guard(s.blobStat))
 	mux.Handle("PUT /v2/blob/{digest}", s.guard(s.blobPut))
+	mux.Handle("GET /v2/out/{digest}", s.guard(s.outGet))
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		refuse(w, KindNotFound, "no such route")
 	})
@@ -706,6 +707,15 @@ func pumpClient(ctx context.Context, body io.Reader, conn *wire.Conn) {
 func (s *Server) forward(ctx context.Context, out *stream, frame wire.Frame, fds []*os.File) error {
 	artifact, isArtifact := frame.(wire.Artifact)
 	var src *os.File
+	if isArtifact && artifact.Out != "" {
+		// Parked in the member's blob store by the core: the frame goes on as it is, and the client fetches the blob with
+		// GET /v2/out after the call. Nothing is streamed inside this call.
+		buf, err := wire.AppendFrame(nil, frame)
+		if err != nil {
+			return fmt.Errorf("https: encode: %w", err)
+		}
+		return out.write(buf)
+	}
 	if isArtifact {
 		if len(fds) != 1 {
 			return errors.New("https: an artifact arrived without its descriptor")

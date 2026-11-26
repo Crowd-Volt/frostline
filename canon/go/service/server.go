@@ -114,11 +114,14 @@ type Config struct {
 	// against the host records it reads (authz.StatusRead for status), so it may run on a deferral. Any other Go handler
 	// runs only on a positive grant.
 	LateReadHandlers map[string]Handler
-	Log              *slog.Logger
-	Notify           func(state string)
-	Policies         local.PolicySource
-	EnvKeep          EnvKeep
-	DrainCap         time.Duration
+	// Park stores a remote call's artifact over wire.MaxInlineArtifact in the caller's own blob store and returns the sha256
+	// the artifact frame announces. Without it such an artifact is sent with its descriptor, which a remote front refuses.
+	Park     func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error)
+	Log      *slog.Logger
+	Notify   func(state string)
+	Policies local.PolicySource
+	EnvKeep  EnvKeep
+	DrainCap time.Duration
 }
 
 // MaxConnections bounds the connections served at once, before anything is known about them.
@@ -773,7 +776,19 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	// commit is the last admission and authorization check, run by the handler (the legacy adapter: right before it
 	// starts the CLI) immediately before the call's external effect. See api/wire/SPEC.md, "Admission commit".
 	commit := func() error { return s.commitCheck(wc, p, &verb, w, args) }
-	call := &Call{Commit: commit, Artifact: func(a wire.Artifact, f *os.File) error { return c.send(a, f) }, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+	artifact := func(a wire.Artifact, f *os.File) error {
+		// Serve's own plumbing (_blob get) always gets the descriptor: it streams the blob to the client itself.
+		if w.Origin != wire.OriginServe || s.cfg.Park == nil || a.Size <= wire.MaxInlineArtifact || strings.HasPrefix(string(w.Verb), "_") {
+			return c.send(a, f)
+		}
+		out, perr := s.cfg.Park(ctx, p, a.Size, f)
+		if perr != nil {
+			return fmt.Errorf("park output: %w", perr)
+		}
+		a.Out = out
+		return c.send(a)
+	}
+	call := &Call{Commit: commit, Artifact: artifact, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Principal: p, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY, Gen: ticket.Gen, Team: team}
 	mut := !isRead(verb.Name)

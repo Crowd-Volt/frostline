@@ -318,3 +318,39 @@ func TestRevalidateIntervalIsBounded(t *testing.T) {
 		t.Fatal("an interval that cannot keep the 5 s promise is accepted")
 	}
 }
+
+// A revoked token's output fetch ends too: the route is under the same guard, and a write blocked on a client that stopped
+// reading is woken and not re-armed.
+func TestRevokeCutsAnOutFetch(t *testing.T) {
+	auth := newRevocable(Grant{Name: "laptop"})
+	left := make(chan struct{})
+	h := newHarness(t, &harnessOpts{auth: auth, limits: Limits{Revalidate: 50 * time.Millisecond, Stall: time.Minute},
+		wrap: func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					defer close(left)
+				}
+				next.ServeHTTP(w, r)
+			})
+		}, script: parkedScript()})
+	d := h.parkOn(outBytes(t, 32<<20))
+	req, err := h.client.request(t.Context(), http.MethodGet, "/v2/out/"+d.String(), http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := h.client.do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }() // never read: flow control stops serve's writes
+	begin := time.Now()
+	auth.revoked.Store(true)
+	select {
+	case <-left:
+	case <-time.After(5 * time.Second):
+		t.Fatal("a revoked token's output fetch is still being served after 5 s")
+	}
+	if took := time.Since(begin); took > 5*time.Second {
+		t.Fatalf("the cut took %s", took)
+	}
+}

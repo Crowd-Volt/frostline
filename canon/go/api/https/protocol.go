@@ -44,7 +44,7 @@ const (
 	MaxBlob = 4 << 30
 	// MaxInlineArtifact bounds an artifact streamed as chunk frames. A larger output is parked by the core and fetched
 	// with GET /v2/out and Range (S3, design §2).
-	MaxInlineArtifact = 4 << 20
+	MaxInlineArtifact = wire.MaxInlineArtifact
 	// maxCallArtifacts bounds the inline artifact bytes of one call on the client.
 	maxCallArtifacts = 64 << 20
 	// maxChunk is the largest chunk body the wire accepts.
@@ -171,6 +171,8 @@ var (
 	ErrEndpoint = errors.New("https: invalid endpoint")
 	// ErrArtifact reports an inline artifact larger than the client accepts.
 	ErrArtifact = errors.New("https: artifact over the inline budget")
+	// ErrOutMismatch reports a fetched parked output whose bytes do not hash to the digest the call announced.
+	ErrOutMismatch = errors.New("https: the fetched output does not match its digest")
 	// ErrDuplicate reports a call id the server already received from this token. The first call may have run.
 	ErrDuplicate = errors.New("https: the call id was already used; the first call may have run")
 )
