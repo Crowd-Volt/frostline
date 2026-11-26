@@ -45,7 +45,7 @@ Metal, SceneKit and SpriteKit drawing are not affected.
 ## Idle runner memory
 
 The installed runner can park in the Go worker on an ordinary DeviceHost app session. Add `device` to `--variant`,
-for example `--variant device+dhcache`, and leave relaunch enabled. The handoff waits for the guest policy check,
+for example `--variant device`, and leave relaunch enabled. The handoff waits for the guest policy check,
 four task snapshots and active background checks to finish. Launch secrets and XCTest
 keep the Python runner. The launch worker log records why the runner stayed in Python.
 

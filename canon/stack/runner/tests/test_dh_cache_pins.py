@@ -477,6 +477,14 @@ class RunnerWiring(unittest.TestCase):
             env, rec, calls, _r = self.env_of(verdict=self.PASS, args_extra=extra)
             self.assertEqual((env, rec, calls), ({'LINUX_CHILD_DYLD_CACHE_DIR': '/Volumes/SystemRoot/cache/new'}, None, []), extra)   # the app's, as before
 
+    def test_a_run_time_uncached_retry_downgrades_the_record(self):
+        # REVIEW-1675 #1: launcher.c restarts DisplayHost uncached (stderr line) after run.py recorded `mapped`
+        src = (ROOT / 'runtime/demoapp-launch/run.py').read_text()
+        launcher = (ROOT / 'runtime/arm-display/launcher.c').read_text()
+        self.assertIn('frostline-dhcache uncached retry pid=', launcher)
+        self.assertIn("line.startswith('frostline-dhcache uncached retry')", src)
+        self.assertIn("state='uncached-retry', retried=dh_retries", src)
+
     def test_launch_tokens(self):
         src = (ROOT / 'canon/stack/runner/launch.py').read_text()
         self.assertIn("'dhcache', 'nodhcache'", src)
