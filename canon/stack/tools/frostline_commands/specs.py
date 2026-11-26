@@ -269,6 +269,7 @@ RECORD = Command[RecordArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -377,6 +378,7 @@ MOTION = Command[MotionArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -404,6 +406,7 @@ MOTION = Command[MotionArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -431,6 +434,7 @@ MOTION = Command[MotionArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -458,6 +462,7 @@ MOTION = Command[MotionArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -485,6 +490,7 @@ MOTION = Command[MotionArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -512,6 +518,7 @@ MOTION = Command[MotionArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -539,6 +546,7 @@ MOTION = Command[MotionArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -566,6 +574,7 @@ MOTION = Command[MotionArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -646,6 +655,7 @@ WAIT = Command[WaitArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -751,6 +761,7 @@ WAIT_FOR = Command[WaitForArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -856,6 +867,7 @@ WAIT_STABLE = Command[WaitStableArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -947,6 +959,7 @@ EXPECT = Command[ExpectArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -1056,6 +1069,7 @@ RUN = Command[RunArgs, Host, Result](
                 "stdin": True,
                 "default_deadline_s": 300,
                 "run_owner_check": "_run_arg / list_runs(owner=...)",
+                "serve_scope": ["admin"],
             },
             "kit": [
                 "frostline.py",
@@ -1082,6 +1096,7 @@ RUN = Command[RunArgs, Host, Result](
                 "stdin": True,
                 "default_deadline_s": 300,
                 "caller_handler": "run_as_caller",
+                "serve_scope": ["admin"],
             },
             "kit": [
                 "fl.js",
@@ -1127,6 +1142,7 @@ RUN = Command[RunArgs, Host, Result](
                 "stdin": True,
                 "default_deadline_s": 300,
                 "caller_handler": "run_as_caller",
+                "serve_scope": ["admin"],
             },
             "kit": [
                 "fl.d.ts",
@@ -1161,6 +1177,7 @@ RUN = Command[RunArgs, Host, Result](
                 "stdin": True,
                 "default_deadline_s": 300,
                 "caller_handler": "run_as_caller",
+                "serve_scope": ["admin"],
             },
             "kit": [
                 "fl.js",
@@ -1206,6 +1223,7 @@ RUN = Command[RunArgs, Host, Result](
                 "stdin": True,
                 "default_deadline_s": 300,
                 "run_owner_check": "_run_arg / list_runs(owner=...)",
+                "serve_scope": ["admin"],
             },
             "kit": [
                 "frostline.py",
@@ -1234,6 +1252,7 @@ RUN = Command[RunArgs, Host, Result](
                 "stdin": True,
                 "default_deadline_s": 300,
                 "run_owner_check": "_run_arg / list_runs(owner=...)",
+                "serve_scope": ["admin"],
             },
             "kit": [
                 "frostline.py",
@@ -1279,6 +1298,7 @@ READ_RUN = Command[ReadRunArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": [],
             },
             "kit": [
                 "frostline.py",
@@ -1414,6 +1434,7 @@ FLOW = Command[FlowArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
+                "serve_scope": ["admin"],
             },
             "kit": [
                 "frostline.py",
@@ -1466,6 +1487,7 @@ APPS = Command[AppsArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 30,
+                "serve_scope": ["drive", "install"],
             },
             "kit": [
                 "frostline.py",
@@ -1513,6 +1535,7 @@ PS = Command[PsArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -1578,6 +1601,7 @@ DEVICES = Command[DevicesArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 30,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -1675,6 +1699,7 @@ GC = Command[GcArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["admin"],
             },
             "kit": [
                 "frostline.py",
@@ -1773,6 +1798,7 @@ DOCTOR = Command[DoctorArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -1864,6 +1890,7 @@ ROTATE = Command[RotateArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -1951,6 +1978,7 @@ PINCH = Command[PinchArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -2087,6 +2115,7 @@ SWIPE = Command[SwipeArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -2229,6 +2258,7 @@ TYPE = Command[TypeArgs, Host, Result](
                 "stdin": False,
                 "stdin_when": {"secret": True},
                 "default_deadline_s": 120,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -2337,6 +2367,7 @@ KEY = Command[KeyArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -2473,6 +2504,7 @@ TAP_LABEL = Command[TapLabelArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -2541,6 +2573,7 @@ BACK = Command[BackArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -2626,6 +2659,7 @@ ADD = Command[AddArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
+                "serve_scope": ["install"],
             },
             "kit": [
                 "frostline.py",
@@ -2678,6 +2712,7 @@ REMOVE = Command[RemoveArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
+                "serve_scope": ["install"],
             },
             "kit": [
                 "frostline.py",
@@ -2757,6 +2792,7 @@ DATA = Command[DataArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
+                "serve_scope": ["install"],
             },
             "kit": [
                 "frostline.py",
@@ -2784,6 +2820,7 @@ DATA = Command[DataArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
+                "serve_scope": ["install"],
             },
             "kit": [
                 "frostline.py",
@@ -2811,6 +2848,7 @@ DATA = Command[DataArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
+                "serve_scope": ["install"],
             },
             "kit": [
                 "frostline.py",
@@ -2895,6 +2933,7 @@ DOWN = Command[DownArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -3005,6 +3044,7 @@ RELAUNCH = Command[RelaunchArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -3263,6 +3303,7 @@ TEST = Command[TestArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
+                "serve_scope": ["admin"],
             },
             "kit": [
                 "frostline.py",
@@ -3291,6 +3332,7 @@ TEST = Command[TestArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
+                "serve_scope": ["admin"],
             },
             "kit": [
                 "frostline.py",
@@ -3421,6 +3463,7 @@ LOGS = Command[LogsArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -3479,6 +3522,7 @@ STATUS = Command[StatusArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 30,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -3911,6 +3955,7 @@ UP = Command[UpArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",

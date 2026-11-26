@@ -11,7 +11,10 @@
       "device_gate": "owner",
       "shared_box": "member",
       "stdin": false,
-      "default_deadline_s": 30
+      "default_deadline_s": 30,
+      "serve_scope": [
+        "drive"
+      ]
     },
     "kit": [
       "frostline.py",

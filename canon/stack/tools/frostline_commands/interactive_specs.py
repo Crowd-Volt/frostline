@@ -82,6 +82,7 @@ SCREENSHOT = Command[ScreenshotArgs, Host, Result | None](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
+                "serve_scope": ["drive"],
             },
             "errors": {
                 "relaunch-abandoned": RELAUNCH_ABANDONED,
@@ -204,6 +205,7 @@ LOOK = Command[LookArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "errors": {
                 "relaunch-abandoned": RELAUNCH_ABANDONED,
@@ -368,6 +370,7 @@ TAP = Command[TapArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -438,6 +441,7 @@ STATS = Command[StatsArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -524,6 +528,7 @@ UI_TREE = Command[UiTreeArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",
@@ -566,6 +571,7 @@ SHOT = Command[ShotArgs, Host, Result | None](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": [],
             },
             "kit": [
                 "frostline.py",
@@ -615,6 +621,7 @@ BLOB = Command[BlobArgs, Host, Result | None](
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
+                "serve_scope": [],
             },
             "kit": [
                 "frostline.py",
@@ -656,6 +663,7 @@ EVIDENCE = Command[EvidenceArgs, Host, Result | None](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+                "serve_scope": [],
             },
             "kit": [
                 "frostline.py",

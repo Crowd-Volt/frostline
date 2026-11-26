@@ -12,7 +12,10 @@
       "shared_box": "member",
       "stdin": true,
       "default_deadline_s": 300,
-      "run_owner_check": "_run_arg / list_runs(owner=...)"
+      "run_owner_check": "_run_arg / list_runs(owner=...)",
+      "serve_scope": [
+        "admin"
+      ]
     },
     "kit": [
       "frostline.py",

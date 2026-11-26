@@ -13,7 +13,10 @@
       "device_gate": "exempt",
       "shared_box": "member",
       "stdin": true,
-      "default_deadline_s": 300
+      "default_deadline_s": 300,
+      "serve_scope": [
+        "admin"
+      ]
     },
     "kit": [
       "frostline-front"

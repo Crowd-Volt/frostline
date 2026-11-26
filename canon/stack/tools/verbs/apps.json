@@ -14,7 +14,11 @@
       "device_gate": "exempt",
       "shared_box": "member",
       "stdin": false,
-      "default_deadline_s": 30
+      "default_deadline_s": 30,
+      "serve_scope": [
+        "drive",
+        "install"
+      ]
     },
     "kit": [
       "frostline.py",

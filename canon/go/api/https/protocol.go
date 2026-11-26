@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"frostline/api/wire"
 )
@@ -63,6 +64,9 @@ type Grant struct {
 	Name    TokenName
 	Devices []wire.DeviceID
 	Scopes  []Scope
+	// Key identifies the credential this grant came from (a prefix of its digest, never the secret), so a Revalidator can
+	// tell a token that was revoked and made again under the same name from the one a stream authenticated with.
+	Key uint64
 }
 
 // BlobState is what the server holds of one blob.
@@ -75,6 +79,31 @@ type BlobState struct {
 // Authenticator maps a bearer token to its grant. It returns ErrAuth for an unknown, expired or revoked token.
 type Authenticator interface {
 	Authenticate(ctx context.Context, token string) (Grant, error)
+}
+
+// Revalidator is implemented by an Authenticator whose grants can be withdrawn while a request runs (revoke, expiry). The
+// server asks it about every live request at least every Limits.Revalidate and cuts the request when it answers false. An
+// authenticator that does not implement it never withdraws a grant.
+type Revalidator interface {
+	Valid(ctx context.Context, grant Grant) bool
+}
+
+// Event is one finished request, as an Auditor records it. It carries names and numbers only: never arguments, typed
+// text, file names or the token secret.
+type Event struct {
+	At      time.Time
+	Token   TokenName
+	Verb    wire.VerbName
+	Device  wire.DeviceID
+	Route   string // "call"
+	Outcome string // "exit", "refused:<kind>", "stream_failed" or "revoked"
+	Elapsed time.Duration
+	Exit    int // the call's exit code when Outcome is "exit"
+}
+
+// Auditor records finished requests. Record must not block for long: it runs on the request's goroutine.
+type Auditor interface {
+	Record(ev *Event)
 }
 
 // Policy admits a call after the transport has forced its origin and device. It may narrow fields the transport does not

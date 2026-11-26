@@ -14,7 +14,10 @@
       "shared_box": "member",
       "stdin": true,
       "default_deadline_s": 300,
-      "caller_handler": "run_as_caller"
+      "caller_handler": "run_as_caller",
+      "serve_scope": [
+        "admin"
+      ]
     },
     "kit": [
       "fl.js",

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -114,7 +115,34 @@ func (t *Tokens) Authenticate(ctx context.Context, secret string) (https.Grant, 
 	if found == nil || t.now().Unix() >= found.Expires {
 		return https.Grant{}, https.ErrAuth
 	}
-	return https.Grant{Name: found.Name, Devices: found.Devices, Scopes: found.Scopes}, nil
+	return https.Grant{Name: found.Name, Key: grantKey(sum[:]), Devices: found.Devices, Scopes: found.Scopes}, nil
+}
+
+// Valid reports whether grant still stands: the token it came from is in the file, under the same name, and has not
+// expired. A revoke applies on the next call, since the file is re-read whenever it changed; a token revoked and made
+// again under the same name has a new digest, so the old grant is withdrawn. An unreadable store withdraws every grant:
+// serve refuses every token in that state too.
+func (t *Tokens) Valid(ctx context.Context, grant https.Grant) bool {
+	tokens, err := t.current(ctx)
+	if err != nil {
+		return false
+	}
+	for digest, info := range tokens {
+		raw, err := hex.DecodeString(digest)
+		if err == nil && grantKey(raw) == grant.Key && info.Name == grant.Name {
+			return t.now().Unix() < info.Expires
+		}
+	}
+	return false
+}
+
+// grantKey is the first eight bytes of a token digest: enough to tell tokens apart under one name, small enough that a
+// Grant stays a small value.
+func grantKey(digest []byte) uint64 {
+	if len(digest) < 8 {
+		return 0
+	}
+	return binary.BigEndian.Uint64(digest[:8])
 }
 
 // current returns the parsed file, re-reading it only when its inode, size or mtime changed. A missing file is an empty

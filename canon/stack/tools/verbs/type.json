@@ -14,7 +14,10 @@
       "stdin_when": {
         "secret": true
       },
-      "default_deadline_s": 120
+      "default_deadline_s": 120,
+      "serve_scope": [
+        "drive"
+      ]
     },
     "kit": [
       "frostline.py",

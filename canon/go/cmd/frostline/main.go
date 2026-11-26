@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -387,15 +386,6 @@ func takeSolo(argv []string) ([]string, bool) {
 	return argv, false
 }
 
-// localeName is a plain locale name (C, POSIX, en_US.UTF-8, de_DE@euro): the only form the core reads from LANG,
-// LC_ALL and LC_CTYPE, to choose between its two sets of status marks.
-var localeName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.@+-]{0,63}$`)
-
-// localeVariable names the locale settings the front forwards only when their value is a plain locale name.
-func localeVariable(name string) bool {
-	return name == "LANG" || name == "LC_ALL" || name == "LC_CTYPE"
-}
-
 // soloServedByFront names the route when the front answers it itself, which cannot carry --solo to the core or Python.
 func soloServedByFront(tokens []string) (string, bool) {
 	if len(tokens) == 0 {
@@ -442,15 +432,8 @@ func keptEnvironment(keep []string) map[string]string {
 	env := make(map[string]string)
 	for _, entry := range os.Environ() {
 		name, value, _ := strings.Cut(entry, "=")
-		if localeVariable(name) && !localeName.MatchString(value) {
-			continue
-		}
-		for _, pattern := range keep {
-			prefix, wildcard := strings.CutSuffix(pattern, "*")
-			if name == pattern || (wildcard && strings.HasPrefix(name, prefix)) {
-				env[name] = value
-				break
-			}
+		if schema.EnvKept(keep, name, value) {
+			env[name] = value
 		}
 	}
 	return env

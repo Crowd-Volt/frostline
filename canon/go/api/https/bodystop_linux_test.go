@@ -46,7 +46,7 @@ func TestBodyReaderStopJoinsReads(t *testing.T) {
 		rc := http.NewResponseController(w)
 		now := time.Now()
 		tracked := &inFlight{r: r.Body}
-		body := &bodyReader{r: tracked, rc: rc, idle: time.Minute, extended: now, cap: now.Add(time.Hour)}
+		body := &bodyReader{ctx: r.Context(), r: tracked, rc: rc, idle: time.Minute, extended: now, cap: now.Add(time.Hour)}
 		got := make([]byte, 4)
 		if _, err := io.ReadFull(body, got); err != nil { // the first bytes arrive
 			t.Errorf("first read: %v", err)

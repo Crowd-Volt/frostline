@@ -341,3 +341,92 @@ func TestTokenCacheRereadsAYoungFile(t *testing.T) {
 		t.Fatalf("a revoke hidden by an equal cache key: %v", err)
 	}
 }
+
+func TestTokenValidWithdrawsRevokedExpiredAndRemadeGrants(t *testing.T) {
+	ctx := context.Background()
+	c := &clock{now: time.Unix(1_700_000_000, 0)}
+	store := NewTokens(tokenDir(t), c.Now)
+	secret, _, err := store.Create(ctx, CreateRequest{Name: "laptop", Scopes: []https.Scope{ScopeDrive}, TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := store.Authenticate(ctx, secret)
+	if err != nil || grant.Key == 0 {
+		t.Fatalf("grant %+v %v", grant, err)
+	}
+	if !store.Valid(ctx, grant) {
+		t.Fatal("a fresh grant is withdrawn")
+	}
+	other := grant
+	other.Name = "someone-else"
+	if store.Valid(ctx, other) {
+		t.Fatal("a grant under another name stands")
+	}
+	other = grant
+	other.Key ^= 1
+	if store.Valid(ctx, other) {
+		t.Fatal("a grant under an unknown key stands")
+	}
+	// Revoked, then made again under the same name: the old grant is withdrawn, the new one stands.
+	if err = store.Revoke(ctx, "laptop"); err != nil {
+		t.Fatal(err)
+	}
+	if store.Valid(ctx, grant) {
+		t.Fatal("a revoked grant stands")
+	}
+	secret2, _, err := store.Create(ctx, CreateRequest{Name: "laptop", Scopes: []https.Scope{ScopeDrive}, TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant2, err := store.Authenticate(ctx, secret2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.Valid(ctx, grant) || !store.Valid(ctx, grant2) {
+		t.Fatal("the old token stands, or the new one does not")
+	}
+	c.add(2 * time.Hour)
+	if store.Valid(ctx, grant2) {
+		t.Fatal("an expired grant stands")
+	}
+	// A store that cannot be read withdraws every grant, as it refuses every token.
+	c.add(-2 * time.Hour)
+	if !store.Valid(ctx, grant2) {
+		t.Fatal("setup")
+	}
+	if err = os.Chmod(filepath.Join(store.dir, tokensFile), 0o644); err != nil { //nolint:gosec // the test's wrong mode
+		t.Fatal(err)
+	}
+	store2 := NewTokens(store.dir, c.Now)
+	if store2.Valid(ctx, grant2) {
+		t.Fatal("a grant stands over a world-readable token file")
+	}
+}
+
+func TestTokenRevokeFromAnotherProcessIsSeenByValid(t *testing.T) {
+	ctx := context.Background()
+	dir := tokenDir(t)
+	serveSide := NewTokens(dir, time.Now)
+	secret, _, err := serveSide.Create(ctx, CreateRequest{Name: "laptop", Scopes: []https.Scope{ScopeDrive}, TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := serveSide.Authenticate(ctx, secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aged := time.Now().Add(-time.Minute) // past tokenSettle, so serve is on its cached copy
+	if err = os.Chtimes(filepath.Join(dir, tokensFile), aged, aged); err != nil {
+		t.Fatal(err)
+	}
+	if !serveSide.Valid(ctx, grant) {
+		t.Fatal("setup")
+	}
+	shell := NewTokens(dir, time.Now) // `frostline token revoke` in a shell on the box is another store on the same file
+	if err = shell.Revoke(ctx, "laptop"); err != nil {
+		t.Fatal(err)
+	}
+	if serveSide.Valid(ctx, grant) {
+		t.Fatal("serve still honours a token the shell revoked")
+	}
+}

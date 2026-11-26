@@ -9,12 +9,14 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -37,7 +39,13 @@ type Limits struct {
 	// Stall is the longest one write to the client or the core, or one read of an artifact descriptor, may go without
 	// progress (default 30 s). A healthy stream may be idle between frames for as long as the call runs.
 	Stall time.Duration
+	// Revalidate is how often a live request's token is checked again (default 2 s, at most MaxRevalidate). A revoked or
+	// expired token ends its streams within one interval plus the time to wake a blocked read or write.
+	Revalidate time.Duration
 }
+
+// MaxRevalidate bounds Limits.Revalidate: serve promises that a revoke cuts live streams within 5 s.
+const MaxRevalidate = 3 * time.Second
 
 // Config is what a Server needs. Builds are the client binaries the box's kit pins: any other client is refused with
 // client_update before its request is read. Builds must name at least one build unless Unpinned, which only tests set.
@@ -48,6 +56,7 @@ type Config struct {
 	Core     Dialer
 	Builds   map[Target]Digest
 	Log      *slog.Logger
+	Audit    Auditor // optional: records every authenticated /v2/call (serve always sets it)
 	Limits   Limits
 	Unpinned bool
 }
@@ -121,6 +130,12 @@ func NewServer(config *Config) (*Server, error) {
 	if cfg.Limits.Stall <= 0 {
 		cfg.Limits.Stall = defaults.Stall
 	}
+	if cfg.Limits.Revalidate <= 0 {
+		cfg.Limits.Revalidate = 2 * time.Second
+	}
+	if cfg.Limits.Revalidate > MaxRevalidate {
+		return nil, fmt.Errorf("%w: revalidation every %s is over the %s a revoke may take", ErrConfig, cfg.Limits.Revalidate, MaxRevalidate)
+	}
 	return &Server{cfg: cfg, inUse: make(map[TokenName]int), seen: make(map[TokenName]*callLog), now: time.Now}, nil
 }
 
@@ -137,8 +152,22 @@ func (s *Server) HTTPServer(id *Identity) *http.Server {
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          slog.NewLogLogger(s.cfg.Log.Handler(), slog.LevelWarn),
+		ConnContext:       WithConn,
 	}
 }
+
+type connKey struct{}
+
+// WithConn records a connection in the context of its requests, so a revoke can close one whose client stopped reading.
+// HTTPServer sets it; a test that replaces ConnContext must call it too.
+func WithConn(ctx context.Context, c net.Conn) context.Context {
+	return context.WithValue(ctx, connKey{}, c)
+}
+
+// revokeGrace is how long a handler may take to leave after its token was revoked before its connection is closed. A
+// client whose TCP connection is frozen blocks serve's write below any HTTP/2 deadline, so the deadlines alone cannot
+// promise the cut; closing the connection can (the other streams of that connection end too, and the client reconnects).
+const revokeGrace = time.Second
 
 // serverHTTP2 is the HTTP/2 configuration of serve. Few streams per connection keep one unauthenticated connection from
 // holding the total cap; small DATA frames let the body deadline see progress on a slow link (a client sends frames up to
@@ -208,8 +237,63 @@ func (s *Server) guard(next handler) http.Handler {
 			return
 		}
 		defer s.releaseMember()
-		next(w, r, grant)
+		ctx, cancel := context.WithCancelCause(r.Context())
+		defer cancel(nil)
+		defer s.watch(ctx, cancel, w, grant)()
+		next(w, r.WithContext(ctx), grant)
 	})
+}
+
+// errRevoked is the cause of a request cut because its token was revoked or expired.
+var errRevoked = errors.New("https: the token was revoked")
+
+// watch asks the authenticator about grant every Limits.Revalidate while the request runs. When the grant is withdrawn it
+// cancels the request's context with errRevoked and wakes a blocked read or write on the connection. The returned func
+// stops the watcher and waits for it, so nothing touches w after the handler returns.
+func (s *Server) watch(ctx context.Context, cancel context.CancelCauseFunc, w http.ResponseWriter, grant Grant) func() {
+	rv, ok := s.cfg.Auth.(Revalidator)
+	if !ok {
+		return func() {}
+	}
+	rc := http.NewResponseController(w)
+	conn, _ := ctx.Value(connKey{}).(net.Conn)
+	var closer atomic.Pointer[time.Timer]
+	done := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		tick := time.NewTicker(s.cfg.Limits.Revalidate)
+		defer tick.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-tick.C:
+				if rv.Valid(ctx, grant) {
+					continue
+				}
+				if ctx.Err() != nil {
+					return // the request ended on its own: that is not a revoke
+				}
+				cancel(errRevoked) // first: a write that sets its deadline after the next lines sees the cancel
+				_ = rc.SetReadDeadline(time.Now())
+				_ = rc.SetWriteDeadline(time.Now())
+				if conn != nil {
+					closer.Store(time.AfterFunc(revokeGrace, func() { _ = conn.Close() }))
+				}
+				return
+			}
+		}
+	}()
+	return func() {
+		close(done)
+		<-stopped
+		if t := closer.Load(); t != nil {
+			t.Stop() // the handler left in time
+		}
+	}
 }
 
 // authenticate checks the bearer token. Its error is the refusal message.
@@ -363,32 +447,45 @@ func ForceScope(grant Grant, call *wire.Call) error {
 func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 	ctx := r.Context()
 	rc := http.NewResponseController(w)
+	started := time.Now()
+	ev := Event{Token: grant.Name, Route: "call", Outcome: "refused:" + string(KindProtocol)}
+	defer func() {
+		if s.cfg.Audit != nil {
+			ev.At, ev.Elapsed = started, time.Since(started)
+			s.cfg.Audit.Record(&ev)
+		}
+	}()
+	deny := func(k Kind, message string) {
+		ev.Outcome = "refused:" + string(k)
+		refuse(w, k, message)
+	}
 	if err := rc.SetReadDeadline(time.Now().Add(s.cfg.Limits.CallHead)); err != nil {
-		refuse(w, KindProtocol, "the transport cannot bound the call frame")
+		deny(KindProtocol, "the transport cannot bound the call frame")
 		return
 	}
 	slots, err := parseSlots(r.Header.Get(HeaderSlots))
 	if err != nil {
-		refuse(w, KindProtocol, err.Error())
+		deny(KindProtocol, err.Error())
 		return
 	}
 	frame, err := wire.ReadFrame(r.Body, wire.FromClient, true)
 	if err != nil {
-		refuse(w, KindProtocol, "the request must start with a call frame")
+		deny(KindProtocol, "the request must start with a call frame")
 		return
 	}
 	decoded, ok := frame.(wire.Call)
 	call := &decoded
 	if !ok || !sameSlots(call.FDs, slots) {
-		refuse(w, KindProtocol, "the call's descriptors and the slot header differ")
+		deny(KindProtocol, "the call's descriptors and the slot header differ")
 		return
 	}
+	ev.Verb, ev.Device = call.Verb, call.Device
 	if err = rc.SetReadDeadline(time.Time{}); err != nil {
-		refuse(w, KindProtocol, "the transport cannot clear the read deadline")
+		deny(KindProtocol, "the transport cannot clear the read deadline")
 		return
 	}
 	if !s.firstUse(grant.Name, call.ID) {
-		refuse(w, KindDuplicate, "this call id was already received; the first call may have run")
+		deny(KindDuplicate, "this call id was already received; the first call may have run")
 		return
 	}
 	// A refusal before the call frame is sent to the core leaves nothing run: forget the id, so the client's resend (after
@@ -399,12 +496,14 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 			s.forget(grant.Name, call.ID)
 		}
 	}()
-	if err = s.admit(ctx, grant, call); err != nil {
+	err = s.admit(ctx, grant, call)
+	ev.Device = call.Device // as the token forced it
+	if err != nil {
 		if errors.Is(err, ErrScope) {
-			refuse(w, KindScope, err.Error())
+			deny(KindScope, err.Error())
 		} else {
 			s.cfg.Log.ErrorContext(ctx, "policy failed", "err", err)
-			refuse(w, KindUnavailable, "the policy could not decide")
+			deny(KindUnavailable, "the policy could not decide")
 		}
 		return
 	}
@@ -413,14 +512,14 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 		var refused *BlobError
 		switch {
 		case errors.Is(err, ErrBlobMissing):
-			refuse(w, KindBlobMissing, err.Error())
+			deny(KindBlobMissing, err.Error())
 		case errors.As(err, &refused):
-			refuse(w, BlobRefusalKind(refused.Refusal), refused.Message)
+			deny(BlobRefusalKind(refused.Refusal), refused.Message)
 		case errors.Is(err, ErrScope):
-			refuse(w, KindScope, "the box refused this account the blob store")
+			deny(KindScope, "the box refused this account the blob store")
 		default:
 			s.cfg.Log.ErrorContext(ctx, "blob open failed", "err", err)
-			refuse(w, KindUnavailable, "the blob store failed")
+			deny(KindUnavailable, "the blob store failed")
 		}
 		return
 	}
@@ -428,7 +527,7 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 	if err != nil {
 		closeAll(files)
 		s.cfg.Log.ErrorContext(ctx, "core unreachable", "err", err)
-		refuse(w, KindUnavailable, "the box service is not answering")
+		deny(KindUnavailable, "the box service is not answering")
 		return
 	}
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() }) // a reset stream cancels the call, from the first byte on
@@ -438,10 +537,10 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 	err = s.send(conn, call, files)
 	closeAll(files)
 	if err != nil {
-		refuse(w, KindUnavailable, "the box service refused the call")
+		deny(KindUnavailable, "the box service refused the call")
 		return
 	}
-	s.relay(ctx, w, rc, r.Body, conn, grant)
+	ev.Outcome, ev.Exit = s.relay(ctx, w, rc, r.Body, conn, grant)
 }
 
 // admit forces origin and device, runs the policy on that call with its own copy of the grant, and refuses a call whose
@@ -513,6 +612,7 @@ func closeAll(files []*os.File) {
 // stream writes response frames. Every write carries the stall deadline, cleared once it completes, so a peer that stops
 // reading frees the stream while an idle one between frames is left alone.
 type stream struct {
+	ctx   context.Context //nolint:containedctx // the request's own context, the stream lives no longer than it
 	w     io.Writer
 	rc    *http.ResponseController
 	stall time.Duration
@@ -520,6 +620,9 @@ type stream struct {
 
 func (o *stream) write(b []byte) error {
 	if err := o.rc.SetWriteDeadline(time.Now().Add(o.stall)); err != nil {
+		return fmt.Errorf("https: %w", err)
+	}
+	if err := context.Cause(o.ctx); err != nil { // after the deadline: a revoke that wakes this write cannot be undone by it
 		return fmt.Errorf("https: %w", err)
 	}
 	if _, err := o.w.Write(b); err != nil {
@@ -539,12 +642,12 @@ func (o *stream) write(b []byte) error {
 // request body and the core connection are closed and the client pump has stopped.
 func (s *Server) relay(ctx context.Context, w http.ResponseWriter, rc *http.ResponseController, body io.ReadCloser,
 	conn *wire.Conn, grant Grant,
-) {
-	out := &stream{w: w, rc: rc, stall: s.cfg.Limits.Stall}
+) (outcome string, code int) {
+	out := &stream{ctx: ctx, w: w, rc: rc, stall: s.cfg.Limits.Stall}
 	w.Header().Set("Content-Type", frames)
 	w.WriteHeader(http.StatusOK)
 	if err := out.write(nil); err != nil {
-		return // the client sees a stream without an exit, which it reports as an error
+		return cutOutcome(ctx), 0 // the client sees a stream without an exit, which it reports as an error
 	}
 	pumped := make(chan struct{})
 	go func() {
@@ -560,18 +663,26 @@ func (s *Server) relay(ctx context.Context, w http.ResponseWriter, rc *http.Resp
 		frame, fds, err := conn.Recv()
 		if err != nil {
 			s.cfg.Log.WarnContext(ctx, "core stream ended", "token", grant.Name, "err", err)
-			return
+			return cutOutcome(ctx), 0
 		}
 		err = s.forward(ctx, out, frame, fds)
 		closeAll(fds)
 		if err != nil {
 			s.cfg.Log.WarnContext(ctx, "client stream failed", "token", grant.Name, "err", err)
-			return
+			return cutOutcome(ctx), 0
 		}
-		if _, done := frame.(wire.Exit); done {
-			return
+		if exit, done := frame.(wire.Exit); done {
+			return "exit", exit.Code
 		}
 	}
+}
+
+// cutOutcome names why a stream ended without an exit frame.
+func cutOutcome(ctx context.Context) string {
+	if errors.Is(context.Cause(ctx), errRevoked) {
+		return "revoked"
+	}
+	return "stream_failed"
 }
 
 // pumpClient forwards stdin, stdin_eof and cancel frames. A malformed frame or a send failure closes the core connection,
@@ -737,6 +848,7 @@ func (s *Server) blobStat(w http.ResponseWriter, r *http.Request, _ Grant) {
 // fail at once, a blocked read is woken by an immediate deadline, and stop waits for any read in progress
 // (REVIEW-1599-r1 S1).
 type bodyReader struct {
+	ctx      context.Context //nolint:containedctx // the request's own context
 	r        io.Reader
 	err      error
 	rc       *http.ResponseController
@@ -756,6 +868,10 @@ func (b *bodyReader) Read(p []byte) (int, error) {
 	if b.stopped {
 		b.mu.Unlock()
 		return 0, errBodyStopped
+	}
+	if err := context.Cause(b.ctx); err != nil { // a revoked token reads no more
+		b.mu.Unlock()
+		return 0, err //nolint:wrapcheck // the request's own cancellation
 	}
 	b.reading.Add(1)
 	b.mu.Unlock()
@@ -818,7 +934,7 @@ func (s *Server) blobPut(w http.ResponseWriter, r *http.Request, _ Grant) {
 	}
 	rc := http.NewResponseController(w)
 	now := time.Now()
-	body := &bodyReader{r: http.MaxBytesReader(w, r.Body, onWire), rc: rc, idle: s.cfg.Limits.Body, extended: now,
+	body := &bodyReader{ctx: r.Context(), r: http.MaxBytesReader(w, r.Body, onWire), rc: rc, idle: s.cfg.Limits.Body, extended: now,
 		cap: now.Add(s.cfg.Limits.BodyCap)}
 	var src io.Reader = body
 	var decoded *decoder

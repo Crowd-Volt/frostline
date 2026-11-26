@@ -11,7 +11,10 @@
       "device_gate": "owner",
       "shared_box": "member",
       "stdin": false,
-      "default_deadline_s": 60
+      "default_deadline_s": 60,
+      "serve_scope": [
+        "drive"
+      ]
     },
     "errors": {
       "relaunch-abandoned": "exit 3: a relaunch ended without finishing and nothing will finish it. Run `frostline relaunch` (or `frostline down`)."

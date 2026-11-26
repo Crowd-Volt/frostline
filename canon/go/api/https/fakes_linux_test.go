@@ -225,6 +225,7 @@ type harnessOpts struct {
 	policy Policy
 	auth   Authenticator
 	dialer Dialer
+	audit  Auditor
 	store  BlobStore // replaces the in-memory store when set
 	wrap   func(http.Handler) http.Handler
 	builds map[Target]Digest
@@ -273,7 +274,7 @@ func newHarness(t *testing.T, o *harnessOpts) *harness {
 	}
 	srv, err := NewServer(&Config{
 		Auth: o.auth, Policy: o.policy, Blobs: blobs, Core: core, Builds: o.builds, Unpinned: o.builds == nil,
-		Log: slog.New(slog.NewTextHandler(&lockedWriter{w: h.log}, nil)), Limits: o.limits,
+		Log: slog.New(slog.NewTextHandler(&lockedWriter{w: h.log}, nil)), Limits: o.limits, Audit: o.audit,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -297,8 +298,10 @@ func newHarness(t *testing.T, o *harnessOpts) *harness {
 	if o.conn != nil {
 		h.server.Config.ConnContext = func(ctx context.Context, c net.Conn) context.Context {
 			o.conn(c)
-			return ctx
+			return WithConn(ctx, c)
 		}
+	} else {
+		h.server.Config.ConnContext = WithConn
 	}
 	h.server.EnableHTTP2 = true
 	h.server.TLS = ServerTLS(&id.Cert)
