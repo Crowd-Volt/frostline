@@ -162,6 +162,17 @@ type Dialer interface {
 	Dial(ctx context.Context) (*wire.Conn, error)
 }
 
+// Pipe answers a verb inside serve, in place of the box service. A pipe lasts as long as its client wants it, so it holds
+// its own limit: once opened, the request gives back its per-token and per-member slots.
+type Pipe interface {
+	// Open returns the transport's end of a session for one admitted call of grant. ErrPipeBusy refuses it before
+	// anything ran.
+	Open(ctx context.Context, grant Grant) (*wire.Conn, error)
+}
+
+// ErrPipeBusy is a pipe at its own limit.
+var ErrPipeBusy = errors.New("https: too many open sessions")
+
 // Kind classifies a refusal the server sends before any frame.
 type Kind string
 

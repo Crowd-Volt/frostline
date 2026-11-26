@@ -10,8 +10,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -280,8 +282,35 @@ func replaceEnvAll(env []string, values map[string]string) []string {
 	return kept
 }
 
+// pipeReport opens the descriptor serve named for the tool audit, closed to every child this front starts. Without one
+// it drops the reports.
+func pipeReport(name string) (report func(session.ToolReport), done func()) {
+	fd, err := strconv.Atoi(name)
+	if err != nil || fd < 3 {
+		return nil, func() {}
+	}
+	syscall.CloseOnExec(fd)
+	out := os.NewFile(uintptr(fd), "pipe-audit")
+	return func(event session.ToolReport) {
+		if line, err := json.Marshal(event); err == nil {
+			_, _ = out.Write(append(line, '\n')) // a lost line must not stop the call; serve logs what it receives
+		}
+	}, func() { _ = out.Close() }
+}
+
 // serveMCP is mcp_staged: one connection is one agent session with its own device.
 func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, options mcpOptions, device wire.DeviceID, kit string) int {
+	var report func(session.ToolReport)
+	if app.getenv(session.PipeEnv) != "" {
+		// serve cuts a session with SIGTERM after closing its input: stop the running tool call, whose process group
+		// would otherwise outlive this one. A client's own MCP server keeps the default and dies at once.
+		var stop context.CancelFunc
+		ctx, stop = signal.NotifyContext(ctx, syscall.SIGTERM)
+		defer stop()
+		var closeReport func()
+		report, closeReport = pipeReport(app.getenv(session.PipeAuditEnv))
+		defer closeReport() // before anything is started: the descriptor must reach no child
+	}
 	store, err := session.Open(app.getenv)
 	if err != nil {
 		_, _ = fmt.Fprintf(app.stderr, "frostline mcp: %s\n", err)
@@ -330,7 +359,9 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 		return session.DeviceOf(record.ID)
 	}
 	env := replaceEnvAll(os.Environ(), map[string]string{session.Env: string(record.ID), "FROSTLINE_MCP_CHILD": "1"})
+	env = slices.DeleteFunc(env, func(entry string) bool { return strings.HasPrefix(entry, session.PipeAuditEnv+"=") })
 	server := &mcp.Server{
+		Report:  report,
 		Surface: surface, Invoker: selfInvoker{path: app.self(), env: env}, Journal: mcp.NewJournal(app.getenv),
 		Device: currentDevice, Version: kitRelease(kit), ClientFiles: options.clientFile,
 		Instructions: mcp.Instructions + fmt.Sprintf("\nAgent session %s uses device %s. Reconnect with frostline mcp --session %s.",

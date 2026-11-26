@@ -188,6 +188,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			if device == "" && !solo {
 				device = wire.DeviceID(rc.Device)
 			}
+			if command == "mcp" {
+				return app.remoteMCP(ctx, tokens, device, jsonMode)
+			}
 		}
 	}
 	if !dispatchOnly && app.remote == nil {

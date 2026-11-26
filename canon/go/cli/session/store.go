@@ -26,6 +26,34 @@ import (
 // Env names the caller's session.
 const Env = "FROSTLINE_SESSION"
 
+// PipeEnv marks the front that serve runs for a laptop's `frostline mcp`, and everything that front starts. Its value is
+// the pipe's own id, by which serve finds the processes to stop when the session ends. It never changes a call's origin: a
+// tool call in the pipe is an MCP child like any other.
+const PipeEnv = "FROSTLINE_SERVE_PIPE"
+
+// PipeKeeper is PipeEnv's value for a session keeper started from a pipe: it keeps what the mark means (it stays on the
+// box) and is not one of the pipe's processes, because it must outlive the pipe to take the device down.
+const PipeKeeper = "keeper"
+
+// PipeAuditEnv names the descriptor on which a piped front reports its tool calls to serve, one ToolReport a line.
+const PipeAuditEnv = "FROSTLINE_SERVE_PIPE_AUDIT"
+
+// The outcomes of a ToolReport: the call began, ended well, or ended with an error of a known class ("error:CLASS").
+const (
+	ToolStarted = "start"
+	ToolOK      = "ok"
+	ToolFailed  = "error:"
+)
+
+// ToolReport is one tool call of a piped session as it starts and as it ends. It carries names and numbers only: never
+// arguments, results or any text a caller chose beyond a valid device name.
+type ToolReport struct {
+	Tool    string `json:"tool"`
+	Device  string `json:"device"`
+	Outcome string `json:"outcome"`
+	MS      int64  `json:"ms"`
+}
+
 // Grace bounds, in seconds: how long a session's device outlives its connection.
 const (
 	GraceDefaultSeconds = 120

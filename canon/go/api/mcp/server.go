@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"frostline/cli/codemode"
+	agentsession "frostline/cli/session"
 )
 
 // Protocols are the MCP revisions this server speaks, newest first.
@@ -50,17 +51,15 @@ var ErrInvokeTimeout = errors.New("the command timed out")
 
 // Server is one MCP connection.
 type Server struct {
-	Surface *codemode.Surface
-	Invoker Invoker
-	Journal *Journal
-	// Device is the device calls go to when they name none.
-	Device func() string
-	// ReadFile reads an agent check file where the agent is; nil uses the local file system.
+	Invoker      Invoker
+	Surface      *codemode.Surface
+	Journal      *Journal
+	Device       func() string
 	ReadFile     func(path string, limit int) ([]byte, error)
+	Report       func(agentsession.ToolReport)
 	Instructions string
 	Version      string
-	// ClientFiles: the laptop client started this server and sends check files as text; a file path is refused.
-	ClientFiles bool
+	ClientFiles  bool
 }
 
 // Serve answers each request line until in ends.
@@ -92,13 +91,16 @@ func readLine(reader *bufio.Reader) ([]byte, error) {
 			for errors.Is(err, bufio.ErrBufferFull) {
 				_, err = reader.ReadSlice('\n')
 			}
-			return []byte("\x00"), nonEOF(err)
+			return []byte(overlong), nonEOF(err)
 		}
 		if !errors.Is(err, bufio.ErrBufferFull) {
 			return line, err //nolint:wrapcheck // io.EOF is matched by the caller
 		}
 	}
 }
+
+// overlong stands for a line over maxLineBytes, which is answered as a parse error.
+const overlong = "\x00"
 
 func nonEOF(err error) error {
 	if errors.Is(err, io.EOF) {
@@ -220,9 +222,36 @@ func (s *Server) request(ctx context.Context, item any) *rpcResponse {
 	tool, _ := params["name"].(string)
 	started := time.Now()
 	monotonic := s.Journal.monotonic()
+	finish := s.report(tool, args, started)
 	result := s.callTool(ctx, tool, args)
+	finish(result)
 	s.Journal.toolCall(params["name"], monotonic, started, time.Since(started), result, s.deviceFor(args))
 	return response(id, result.wire(), nil)
+}
+
+// report tells Report that a call began and returns what tells it how the call ended.
+func (s *Server) report(tool string, args map[string]any, started time.Time) func(toolResult) {
+	if s.Report == nil {
+		return func(toolResult) {}
+	}
+	event := agentsession.ToolReport{Tool: "unknown", Outcome: agentsession.ToolStarted}
+	if tool == codemode.ToolExecute || tool == codemode.ToolSearch {
+		event.Tool = tool
+	}
+	if device := s.deviceFor(args); device != nil {
+		event.Device = *device
+		if deviceNameProblem(*device) != "" {
+			event.Device = "invalid" // whatever the caller put there is not logged
+		}
+	}
+	s.Report(event)
+	return func(result toolResult) {
+		event.Outcome, event.MS = agentsession.ToolOK, time.Since(started).Milliseconds()
+		if result.isError {
+			event.Outcome = agentsession.ToolFailed + errorClass(result.record)
+		}
+		s.Report(event)
+	}
 }
 
 // deviceFor is the journal's device: args.get("device", device()); nil when it is not a string or there is none.

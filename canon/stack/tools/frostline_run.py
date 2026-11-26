@@ -1389,6 +1389,10 @@ class Broker:
             if path == 'test.flow':
                 if Path(args['file']).is_absolute() or not args['file'].endswith(('.yaml', '.yml')):
                     raise ValueError('flow takes a staged Maestro YAML file')
+                if os.environ.get(AUTH.PIPE_ENV):
+                    source = VERBS.artifact_path(artifact_root(self.token_policy, state_dir()), args['file'])
+                    if why := AUTH.piped_flow_refusal(VERBS.read_plan(source).decode('utf-8')):
+                        raise ValueError(why)
                 options['flags'].setdefault('output', f'out/{self.run_id}-{seq}')
             return self._generic_call({'name': spec['route'], 'args': options}, seq, started)
         custom = spec['custom']

@@ -66,6 +66,7 @@ type Config struct {
 	Blobs    BlobStore
 	Core     Dialer
 	Builds   map[Target]Digest
+	Pipes    map[wire.VerbName]Pipe // verbs this process answers itself, not the box service; admitted like any call
 	Log      *slog.Logger
 	Audit    Auditor       // optional: records every authenticated /v2/call (serve always sets it)
 	Journal  UploadJournal // optional: keeps each credential's partial uploads across a restart
@@ -278,20 +279,27 @@ func (s *Server) guard(next handler) http.Handler {
 			refuse(w, KindLimit, "too many concurrent requests for this token")
 			return
 		}
-		defer s.releaseToken(grant.Name)
 		if !s.acquireMember() {
+			s.releaseToken(grant.Name)
 			s.noteRefusal(r, grant.Name, KindLimit)
 			refuse(w, KindLimit, "too many concurrent requests for this account")
 			return
 		}
-		defer s.releaseMember()
+		release := sync.OnceFunc(func() {
+			s.releaseMember()
+			s.releaseToken(grant.Name)
+		})
+		defer release()
 		s.markAuthed(r.Context())
-		ctx, cancel := context.WithCancelCause(r.Context())
+		ctx, cancel := context.WithCancelCause(context.WithValue(r.Context(), slotsKey{}, release))
 		defer cancel(nil)
 		defer s.watch(ctx, cancel, w, grant)()
 		next(w, r.WithContext(ctx), grant)
 	})
 }
+
+// slotsKey holds the func that gives back a request's per-token and per-member slots, once.
+type slotsKey struct{}
 
 // errRevoked is the cause of a request cut because its token was revoked or expired.
 var errRevoked = errors.New("https: the token was revoked")
@@ -587,9 +595,13 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 		}
 		return
 	}
-	conn, err := s.cfg.Core.Dial(ctx)
+	conn, err := s.open(ctx, grant, call.Verb)
 	if err != nil {
 		closeAll(files)
+		if errors.Is(err, ErrPipeBusy) {
+			deny(KindLimit, err.Error())
+			return
+		}
 		s.cfg.Log.ErrorContext(ctx, "core unreachable", "err", err)
 		deny(KindUnavailable, "the box service is not answering")
 		return
@@ -605,6 +617,19 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 		return
 	}
 	ev.Outcome, ev.Exit = s.relay(ctx, w, rc, r.Body, conn, grant, rewrite)
+}
+
+// open connects an admitted call to where it goes: its pipe, else the box service.
+func (s *Server) open(ctx context.Context, grant Grant, verb wire.VerbName) (*wire.Conn, error) {
+	pipe, ok := s.cfg.Pipes[verb]
+	if !ok {
+		return s.cfg.Core.Dial(ctx) //nolint:wrapcheck // the caller reports it
+	}
+	conn, err := pipe.Open(ctx, grant)
+	if release, held := ctx.Value(slotsKey{}).(func()); held && err == nil {
+		release() // the pipe's own limit holds it from here (REVIEW-1685 finding 5)
+	}
+	return conn, err //nolint:wrapcheck // ErrPipeBusy is matched by the caller
 }
 
 // admit forces origin and device, runs the policy on that call with its own copy of the grant, and refuses a call whose

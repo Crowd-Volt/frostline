@@ -183,6 +183,9 @@ func (s *Store) StartKeeper(ctx context.Context, id ID, client string) (bool, er
 	// The keeper outlives this process: it is released, never waited for or cancelled with the caller.
 	command := exec.CommandContext(context.WithoutCancel(ctx), client, KeeperCommand, string(id)) // #nosec G204 -- the front starts its own keeper entry
 	command.ExtraFiles = []*os.File{lock}
+	if os.Getenv(PipeEnv) != "" {
+		command.Env = append(os.Environ(), PipeEnv+"="+PipeKeeper) // the last value wins
+	}
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := command.Start(); err != nil {
 		return false, fmt.Errorf("start the session keeper: %w", err)

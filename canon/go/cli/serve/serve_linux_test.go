@@ -35,7 +35,7 @@ type box struct {
 	once    sync.Once
 }
 
-func newBox(t *testing.T, hold bool) *box {
+func newBox(t *testing.T, hold bool, with ...func(*https.Config)) *box {
 	t.Helper()
 	b := &box{core: make(chan seenCall, 16), release: make(chan struct{})}
 	t.Cleanup(func() { b.once.Do(func() { close(b.release) }) })
@@ -82,8 +82,12 @@ func newBox(t *testing.T, hold bool) *box {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := https.NewServer(&https.Config{Auth: b.tokens, Policy: policy, Blobs: NewBlobs(sock), Core: Core{Socket: sock}, Audit: audit,
-		Unpinned: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Limits: https.Limits{Revalidate: 50 * time.Millisecond}})
+	config := &https.Config{Auth: b.tokens, Policy: policy, Blobs: NewBlobs(sock), Core: Core{Socket: sock}, Audit: audit,
+		Unpinned: true, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Limits: https.Limits{Revalidate: 50 * time.Millisecond}}
+	for _, change := range with {
+		change(config)
+	}
+	srv, err := https.NewServer(config)
 	if err != nil {
 		t.Fatal(err)
 	}

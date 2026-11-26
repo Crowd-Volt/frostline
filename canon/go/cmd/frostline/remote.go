@@ -14,6 +14,7 @@ import (
 	"frostline/cli/callerio"
 	"frostline/cli/local"
 	"frostline/cli/remote"
+	"frostline/cli/session"
 	"frostline/render"
 	"frostline/schema"
 )
@@ -384,10 +385,16 @@ func (app *frontend) remoteFailure(verb string, jsonMode bool, err error) int {
 	}
 }
 
+// underServe reports a front that serve runs on the box, or that such a front started: a pipe's tool calls included.
+func (app *frontend) underServe() bool {
+	return app.getenv(session.PipeEnv) != "" || app.getenv("FROSTLINE_SERVE_CHILD") != ""
+}
+
 // resolveRemote picks the call's context (the --context flag, FROSTLINE_CONTEXT, else the current one) and dials it. It
 // returns nil for a local call.
 func (app *frontend) resolveRemote(name string) (remoteCaller, remote.Resolved, error) {
-	if !app.contextsAllowed() {
+	// What serve runs on the box stays on the box: a context saved there would send a remote caller's work elsewhere.
+	if !app.contextsAllowed() || (name == "" && app.underServe()) {
 		return nil, remote.Resolved{}, nil // never opens the store
 	}
 	if name == "" {
@@ -421,7 +428,9 @@ func (app *frontend) resolveRemote(name string) (remoteCaller, remote.Resolved, 
 // answers do (registered core or public). The rest still run on the box (or in a local extension) and move in later slices.
 func remoteRefusal(command string) string {
 	switch command {
-	case "mcp", "serve", "forward", "update", "help", "context", "login":
+	case "mcp":
+		return "" // a pipe to the box's MCP server (remoteMCP)
+	case "serve", "forward", "update", "help", "context", "login":
 		return "frostline " + command + " does not run through a context yet"
 	}
 	// Core and public verbs are registered with the core; the rest still run in Python on the box.

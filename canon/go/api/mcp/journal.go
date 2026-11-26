@@ -49,14 +49,22 @@ func setErrorClass(entry, record *codemode.Record) {
 		entry.SetNull("error_class")
 		return
 	}
+	entry.SetString("error_class", errorClass(record))
+}
+
+// errorClass names a failed result by a known class, so no text of its own is logged.
+func errorClass(record *codemode.Record) string {
+	if !record.IsObject() {
+		return "other"
+	}
 	kind := record.Text("error")
 	switch {
 	case strings.HasPrefix(kind, "unknown tool"):
-		entry.SetString("error_class", "unknown-tool")
+		return "unknown-tool"
 	case slices.Contains(errorClasses, kind):
-		entry.SetString("error_class", kind)
+		return kind
 	default:
-		entry.SetString("error_class", "other")
+		return "other"
 	}
 }
 

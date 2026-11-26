@@ -368,6 +368,39 @@ def is_admin(rec: dict[str, Any]) -> bool:
 
 
 MCP_AUTH_ENV = "FROSTLINE_MCP_RUN_AUTH"
+# set by serve for a laptop's piped `frostline mcp`, and so for every process of that session
+PIPE_ENV = "FROSTLINE_SERVE_PIPE"
+
+
+def piped_flow_refusal(text: str) -> str | None:
+    """Why a flow may not run in a piped session, or None. Only a check's own text reaches the box, so a `runFlow:` or
+    `retry:` file could name nothing but a file already on the box, and the flow engine opens it wherever it points.
+    Inline `commands:` stay. The flow is read with the engine's own YAML loader, so both see the same document."""
+    import yaml  # ty: ignore
+
+    try:
+        pending: list[object] = list(yaml.load_all(text, Loader=yaml.SafeLoader))
+    except (yaml.YAMLError, ValueError, OverflowError, RecursionError):
+        return "the flow is not readable YAML"
+    seen: set[int] = set()  # aliases share nodes, and may form a cycle
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, (dict, list, tuple)) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if not isinstance(node, dict):
+            pending.extend(node)
+            continue
+        for command in ("runFlow", "retry"):
+            argument = node.get(command, {})
+            if not isinstance(argument, dict) or "file" in argument:
+                return (
+                    f"{command} cannot open a file through a remote `frostline mcp`: only this check's text is on the box. "
+                    f"Use {command}: {{commands: [...]}}"
+                )
+        pending.extend(node.keys())
+        pending.extend(node.values())
+    return None
 
 
 def require_verb_scope(
