@@ -90,6 +90,7 @@ func statusNormalized(t *testing.T, raw json.RawMessage) any {
 
 // The native answer matches the real Python status, key for key, on every host fact it reports.
 func TestStatusMatchesThePythonCommandOnHostFacts(t *testing.T) {
+	t.Parallel()
 	const now = 1_000_000.0
 	base := func(extra map[string]any) map[string]any {
 		s := map[string]any{"id": "agent-a-d1", "run": "/state/runs/agent-a-d1", "device": "d1", "state": "ready",
@@ -196,6 +197,7 @@ func compareStatus(t *testing.T, i int, got *status.Result, py map[string]json.R
 
 // No session: the no-session answer's host keys match.
 func TestNoSessionMatchesThePythonCommand(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}

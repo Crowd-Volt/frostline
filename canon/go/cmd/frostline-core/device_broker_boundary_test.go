@@ -14,6 +14,7 @@ import (
 )
 
 func TestDeviceBrokerStaysDark(t *testing.T) {
+	t.Parallel()
 	const owner = "go/cmd/frostline-core/device_broker_linux.go"
 	canon := os.DirFS("../../..")
 	for _, dir := range []string{"go", "stack/kit/systemd"} {

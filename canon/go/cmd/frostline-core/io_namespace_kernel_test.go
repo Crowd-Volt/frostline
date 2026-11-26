@@ -22,6 +22,7 @@ import (
 const identityMap = "         0          0 4294967295\n"
 
 func TestFullIdentityMapsRequireBothCompleteKernelMaps(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"uid_map", "gid_map"} {
 		for _, data := range []string{"", "0 0 65536\n", "0 1 4294967295\n", identityMap + "\n", "0 0 invalid\n"} {
 			t.Run(name+"/"+strconv.Quote(data), func(t *testing.T) {
@@ -43,6 +44,7 @@ func TestFullIdentityMapsRequireBothCompleteKernelMaps(t *testing.T) {
 }
 
 func TestMaskedPeerDoesNotFallBackWhenNamespaceLinkIsMissing(t *testing.T) {
+	t.Parallel()
 	proc := hostProcFixture(t)
 	peer := filepath.Join(proc, "123", "task", "123")
 	must(t, os.MkdirAll(filepath.Join(peer, "ns"), 0o700))
@@ -62,6 +64,7 @@ func TestMaskedPeerDoesNotFallBackWhenNamespaceLinkIsMissing(t *testing.T) {
 }
 
 func TestPinnedThreadCannotMixReusedNames(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "123")
 	must(t, os.Mkdir(path, 0o700))
 	must(t, os.WriteFile(filepath.Join(path, "status"), []byte("original"), 0o600))
@@ -79,6 +82,7 @@ func TestPinnedThreadCannotMixReusedNames(t *testing.T) {
 }
 
 func TestPinnedThreadExitDuringInspectionIsIgnored(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	status := filepath.Join(dir, "status")
 	must(t, os.WriteFile(status, []byte("original"), 0o600))
@@ -89,6 +93,7 @@ func TestPinnedThreadExitDuringInspectionIsIgnored(t *testing.T) {
 }
 
 func TestKernelMaskedResidentNamespaceAdmission(t *testing.T) {
+	t.Parallel()
 	if os.Getenv("FROSTLINE_TEST_BUILD_PARTIAL_NAMESPACE") == "1" {
 		runRootBuiltPartialNamespace(t)
 		return

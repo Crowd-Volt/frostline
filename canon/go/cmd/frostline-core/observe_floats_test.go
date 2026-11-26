@@ -14,6 +14,7 @@ import (
 // review of #1447, parity mask: whole numbers in a look reply are floats to a Python caller (55.0, not 55). The native look
 // writes the label rows Python recorded, number for number, from the nodes those rows came from.
 func TestNativeLabelRowsWriteTheNumbersPythonWrote(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "python_look_labels.json"))
 	if err != nil {
 		t.Fatal(err)

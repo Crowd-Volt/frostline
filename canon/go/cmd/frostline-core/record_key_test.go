@@ -9,6 +9,7 @@ import (
 )
 
 func TestRecordKeyBindsPathAndUIDAcrossActions(t *testing.T) {
+	t.Parallel()
 	path, other := "/caller/take", "/caller/other"
 	yes := true
 	key, action, err := recordKey(1000, &schema.RecordArgs{Out: &path, Background: &yes})
@@ -39,6 +40,7 @@ func TestRecordKeyBindsPathAndUIDAcrossActions(t *testing.T) {
 }
 
 func TestRecordKeyRejectsImplicitOrAmbiguousRequests(t *testing.T) {
+	t.Parallel()
 	yes, absolute := true, "/caller/take"
 	for _, path := range []string{"", "-", "relative", "/", "/caller/../take", "/caller//take", "/caller/take/", "/caller/a\x00b", "/" + strings.Repeat("x", 4095)} {
 		_, _, err := recordKey(1000, &schema.RecordArgs{Out: &path, Status: &yes})

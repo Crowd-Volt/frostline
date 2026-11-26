@@ -11,6 +11,7 @@ import (
 )
 
 func TestObservationHandlersMatchNativeCatalog(t *testing.T) {
+	t.Parallel()
 	handlers := observationHandlers("", nil, 0)
 	for name, entry := range catalog().Verbs {
 		if name == "_blob" {
@@ -27,6 +28,7 @@ func TestObservationHandlersMatchNativeCatalog(t *testing.T) {
 }
 
 func TestObservationErrorsPreserveClasses(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		input error
 		code  wire.Code

@@ -35,6 +35,7 @@ func (f *lookPixelFixture) Orientation(context.Context) (model.Orientation, erro
 func (*lookPixelFixture) LookHistoryKey() string { return "run:resident:2" }
 
 func TestLookBrokerImageAndRememberedPixels(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	raw := []byte{0, 2, 4, 255, 6, 8, 10, 255}
 	pixels, err := guest.ValidatePixels(ctx, bytes.NewReader(raw), image.Pt(2, 1), int64(len(raw)), guest.RGBA8, sha256.Sum256(raw))
@@ -62,6 +63,7 @@ func TestLookBrokerImageAndRememberedPixels(t *testing.T) {
 }
 
 func TestLookReadsTheTreeUnlessTheLimitIsZero(t *testing.T) {
+	t.Parallel()
 	zero, fifty := 0, 50
 	zoom := "Continue"
 	for name, tc := range map[string]struct {
@@ -86,6 +88,7 @@ func TestLookReadsTheTreeUnlessTheLimitIsZero(t *testing.T) {
 }
 
 func TestLookRowsAreTerminalSafeAndTheStoredRowsStayRaw(t *testing.T) {
+	t.Parallel()
 	label := "Pay\x1b[31m now\x1b]0;title\a\nnext"
 	rows := []observe.RefRow{
 		{Label: &label, Role: "button", Base: "@e1", Ref: "@e1~s9", Center: [2]float64{1, 2},
@@ -119,6 +122,7 @@ func TestLookRowsAreTerminalSafeAndTheStoredRowsStayRaw(t *testing.T) {
 // The presented image is attached only for a picture request, a sparse, alarmed or blank screen
 // whose tree was read. A look that skipped the tree or asked for a zoom takes the analysis alone.
 func TestLookImageAttachmentFollowsThePythonRules(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	raw := make([]byte, 4*4*4)
 	for i := range raw {

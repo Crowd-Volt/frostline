@@ -16,6 +16,7 @@ import (
 )
 
 func TestBoundedLookZoomPadsAndClipsToDisplay(t *testing.T) {
+	t.Parallel()
 	box, ok := parseZoom("0, 1, 20, 30")
 	if !ok {
 		t.Fatal("valid rectangle was rejected")
@@ -38,6 +39,7 @@ func (*zoomSessionFixture) MatchLabels(context.Context, string, bool) ([]observe
 }
 
 func TestLookZoomRejectsDimensionAndOrientationChanges(t *testing.T) {
+	t.Parallel()
 	size := image.Pt(12, 12)
 	raw := bytes.Repeat([]byte{25, 50, 75, 255}, size.X*size.Y)
 	pixels, err := guest.ValidatePixels(t.Context(), bytes.NewReader(raw), size, int64(len(raw)), guest.RGBA8, sha256.Sum256(raw))

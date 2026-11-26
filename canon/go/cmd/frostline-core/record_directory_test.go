@@ -96,7 +96,7 @@ func TestDeferredRecordDirectoryBindsIdentityAcrossCalls(t *testing.T) {
 func TestLegacyDeferredRecordPublishesOnlyOnSuccessfulStop(t *testing.T) {
 	state := t.TempDir()
 	script := filepath.Join(state, "wrapper")
-	must(t, os.WriteFile(script, []byte(`#!/bin/sh
+	must(t, writeExec(script, []byte(`#!/bin/sh
 set -eu
 case " $* " in
   *" --background "*) printf '{}' > "$FROSTLINE_CORE_IO_DIR/output/summary.json";;

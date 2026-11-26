@@ -479,6 +479,7 @@ func TestBlobAssemblyCrashModel(t *testing.T) {
 // A simple-fold-only pair (s and LONG S) is refused as a case collision, by the namespace check itself and not by the
 // tree-size backstop behind it.
 func TestManifestFoldCollisionIsNamed(t *testing.T) {
+	t.Parallel()
 	_, err := parseManifest(t.Context(), []byte(`{"v":1,"entries":[{"path":"s","dir":true},{"path":"ſ","dir":true}]}`))
 	if !errors.Is(err, errBlobInput) || !strings.Contains(err.Error(), "differ only in case") {
 		t.Fatalf("s and LONG S: %v", err)

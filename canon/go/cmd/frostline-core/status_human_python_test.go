@@ -52,6 +52,7 @@ func humanOracle(t *testing.T, cases []humanCase) [][]string {
 // of the status lines, the device label, frame sampling, a failed cache build, URL schemes and a stale-screen effect,
 // with Unicode and ASCII marks.
 func TestStatusHumanLinesMatchThePythonRenderer(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
@@ -108,6 +109,7 @@ func TestStatusHumanLinesMatchThePythonRenderer(t *testing.T) {
 // The refusal's sentence is frostline_human._sentence: first letter up, a full stop unless it ends in . ? ! or ), the
 // message stripped of Python's whitespace (REVIEW-1596 S3: never compared before).
 func TestSentenceMatchesThePythonOne(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
@@ -129,6 +131,7 @@ func TestSentenceMatchesThePythonOne(t *testing.T) {
 // The human lines of bodies the native handler itself built (ready, failed, ended, orphaned, unclaimed) are the ones
 // the Python renderer prints for the same bodies (REVIEW-1596 S3).
 func TestHumanLinesOfBuiltBodiesMatchThePythonRenderer(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
@@ -207,6 +210,7 @@ func TestHumanLinesOfBuiltBodiesMatchThePythonRenderer(t *testing.T) {
 // The first letter a refusal's sentence starts with is upper-cased as Python's str.upper does it, for every character
 // that has an upper case (the generated table holds the ones that become longer).
 func TestUpperTableIsPythons(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}

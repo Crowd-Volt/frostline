@@ -551,6 +551,7 @@ func TestManifestGuards(t *testing.T) {
 }
 
 func TestWalkLessIsTheWalkOrder(t *testing.T) {
+	t.Parallel()
 	ordered := []string{"A", "a", "a/b", "a/b/c", "a/c", "a.txt", "a0", "b"}
 	for i := range ordered {
 		for j := range ordered {
@@ -693,6 +694,7 @@ func TestBlobDropKeepsAReplacedBlob(t *testing.T) {
 
 // validate_link's hop bound: a chain of 40 links resolves, 41 is refused.
 func TestManifestLinkHops(t *testing.T) {
+	t.Parallel()
 	chain := func(n int) []byte {
 		var rows []string
 		for i := range n {
@@ -749,6 +751,9 @@ func TestBlobAssemblyCountsAgainstTheEntryCap(t *testing.T) {
 // End to end through core.sock as a team member: the schema decoder, the member grant and the Go handler, for put
 // (bytes as stdin frames), need and assemble, landing in the caller's own store.
 func TestBlobVerbEndToEndAsAMember(t *testing.T) {
+	if inOwnProcess(t) { // its store steps take flocks that earlier steps released
+		return
+	}
 	s, _ := testBlobStore(t, 1<<30)
 	b := newBoxWith(t, true, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
 	uid, _, _ := me(t)
@@ -946,6 +951,7 @@ func (c *errAfter) Err() error {
 // Both phases of a parse stop with the call's context: the entry loop (a manifest with no links), and the link checks
 // (a context that ends after the entry loop's one check of a manifest under 1,024 entries).
 func TestManifestParseStopsInEachPhase(t *testing.T) {
+	t.Parallel()
 	dirs := make([]string, 2000)
 	for i := range dirs {
 		dirs[i] = fmt.Sprintf(`{"path":"d%05d","dir":true}`, i)
@@ -1076,6 +1082,7 @@ func oracleResolve(path string, links map[string]string) error {
 // The memoised walk (phantom depth, no node inserted) accepts and refuses exactly what the per-link string resolver
 // does, over random trees with links through links, "..", ".", empty parts, case variants and missing names.
 func TestManifestLinksMatchTheOracle(t *testing.T) {
+	t.Parallel()
 	rng := mathrand.New(mathrand.NewSource(1552)) //nolint:gosec // a reproducible sequence
 	names := []string{"a", "b", "A", "c"}
 	parts := []string{"a", "b", "A", "B", "c", "x", "..", ".", "", "l", "L", "m"}
@@ -1169,6 +1176,9 @@ func nodeBomb() []byte {
 // node bomb allocates no more than an honest file manifest of the same size (JSON decoding dominates both); the
 // inserting walk it replaces allocated about 2 GB for it.
 func TestManifestNodeBombStaysSmall(t *testing.T) {
+	if inOwnProcess(t) { // it measures this process's allocations
+		return
+	}
 	sha := digestOf([]byte("x")).String()
 	var rows []string
 	for size := 0; len(rows) < 49_000 && size < manifestMaxBytes-8192; {

@@ -38,6 +38,7 @@ func newGateProbe(owners map[string]string, sess *hostfacts.StatusSession, sessE
 // review of #1447 B1: a member's look and screenshot run on her default device, or on a device nothing owns yet, and are
 // refused on another member's, exactly where Python's read gate (frostline_users.code_read_denial) refuses them.
 func TestReadGatedAppliesTheReadGateAndResolvesTheDefaultDevice(t *testing.T) {
+	t.Parallel()
 	owners := map[string]string{"alice": "alice", "bob": "bob"}
 	live := hostfacts.StatusSession{ID: "s1", Owner: "alice"}
 	for _, tc := range []struct {
@@ -110,6 +111,7 @@ func TestReadGatedAppliesTheReadGateAndResolvesTheDefaultDevice(t *testing.T) {
 }
 
 func TestReadGatedFailsClosedOnAnUnreadableSessionRecord(t *testing.T) {
+	t.Parallel()
 	probe := newGateProbe(map[string]string{"alice": "alice"}, &hostfacts.StatusSession{}, os.ErrPermission)
 	ran := false
 	c := statusCall(t, "alice", true, "alice")
@@ -122,6 +124,7 @@ func TestReadGatedFailsClosedOnAnUnreadableSessionRecord(t *testing.T) {
 // The whole route: look and screenshot reach their handlers on the read gate's deferral, as a member on her default
 // device (nothing says "needs a check Frostline cannot make yet"), and the handler's gate refuses another member's device.
 func TestLookAndScreenshotReachTheirHandlersForAMemberOnATeamBox(t *testing.T) {
+	t.Parallel()
 	_, _, name := me(t)
 	owners := map[string]string{"alice": "alice"}
 	for _, verb := range []string{"look", "screenshot"} {
@@ -158,6 +161,7 @@ func TestLookAndScreenshotReachTheirHandlersForAMemberOnATeamBox(t *testing.T) {
 // review of #1447 r3: the production pair of registries goes through NewServer, which refuses a verb in both maps or a late
 // handler that is not a late-gated read. A verb added to both coreHandlers and lateReadHandlers fails here.
 func TestTheProductionHandlerRegistriesPassNewServer(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	bridge := &legacyBridge{}
 	native := coreHandlers(state, bridge)

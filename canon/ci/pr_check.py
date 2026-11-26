@@ -48,6 +48,13 @@ dev-box to 26 GB of 40 and the out-of-memory killer took other tenants' processe
 check whose scratch is RAM does not start (exit 2); on disk it runs without a budget and says so.
 FROSTLINE_PR_CHECK_BUDGET=off runs without a budget (a box of your own, or the measurement); never on a shared box.
 
+The Go gate (2026-11-26). It runs for a change to the Go tree, a worker built from it or the Code Mode inputs, and for every
+release (FROSTLINE_KIT_RELEASE). go-pins.sh, inside it, builds the pinned binaries twice when an input of one changed, for a
+release and when git cannot say what changed. canon/go/tools/check.py runs lint, pins and tests in lanes at once when the
+memory it can reach holds them. A full check on a runner with 14 GB free asks for 7 GB (2 GB of scratch) and runs the gate
+beside the suites when each running check has 8 CPUs; every other check keeps the budget below and runs them in turn
+(measurements: canon/valtools/release-driver/budget/OVERLAP.md).
+
 `--wait` is the form for a lane that has nothing else to do while it runs (and for `run_in_background`): it queues, runs, keeps the
 whole output in a log file and prints at most 15 lines: PASS or FAIL with the time, the failing tests, the RERUN-PASSED names and the log
 path. Same exit status. Nothing needs polling: start it once, read it once (lane trace audit 1120, pattern 7).
@@ -716,7 +723,10 @@ def worker_allowance(own_slot=True):
     if fixed_workers():
         return fixed_workers()
     n = max(1, active_checks() + (0 if own_slot else 1))
-    return max(1, min(MAX_WORKERS, int(cpu_count() * WORKERS_PER_CPU) // n))
+    share = max(1, min(MAX_WORKERS, int(cpu_count() * WORKERS_PER_CPU) // n))
+    if GO_BESIDE.is_set():
+        share = max(1, share - share // 4)   # the gate's compilers and tests take the rest; idle CPU still admits extras
+    return share
 
 
 class CpuMeter:
@@ -1290,7 +1300,7 @@ def changed_paths(base=None):
             break
     if not mb:
         return None
-    diff, new = git('diff', '--name-only', mb), git('ls-files', '--others', '--exclude-standard')
+    diff, new = git('diff', '--name-only', '--no-renames', mb), git('ls-files', '--others', '--exclude-standard')
     if diff is None or new is None:
         return None
     return sorted({p for p in (diff + '\n' + new).splitlines() if p})
@@ -1301,20 +1311,123 @@ GO_CODE_MODE_INPUTS = ('canon/stack/tools/verbs.json', 'canon/stack/tools/fl.js'
                        'canon/stack/tools/frostline_code_mode.py', 'canon/stack/tools/frostline_run.py')
 
 
-def go_check(env, *, do_lint, do_tests):
+# What a pinned binary is built from (canon/stack/kit/go-pins.sh and the four build.sh it runs).
+GO_PIN_INPUTS = ('canon/go/', 'canon/stack/tools/resident-worker/', 'canon/stack/tools/goru-worker/')
+GO_PIN_SCRIPT = 'canon/stack/kit/go-pins.sh'
+
+
+def go_plan(env, *, do_lint, do_tests):
+    """(argv, env) for the Go gate, or None when this diff needs none. It always runs for a release
+    (FROSTLINE_KIT_RELEASE) and when git cannot say what changed; go-pins, inside it, runs then too and whenever an input
+    of a pinned binary changed."""
     root = REPO / 'canon/go'
     release = bool(env.get('FROSTLINE_KIT_RELEASE'))
     paths = None if release else changed_paths()
-    if paths is not None and not any(path.startswith(('canon/go/', 'canon/stack/tools/verbs/', 'canon/stack/tools/resident-worker/',
-            'canon/stack/tools/goru-worker/'))
-            or path in ('canon/ci/pr_check.py', 'canon/stack/kit/go-pins.sh') + GO_CODE_MODE_INPUTS for path in paths):
-        return 0
+    if paths is not None and not any(path.startswith(GO_PIN_INPUTS + ('canon/stack/tools/verbs/',))
+            or path in ('canon/ci/pr_check.py', GO_PIN_SCRIPT) + GO_CODE_MODE_INPUTS for path in paths):
+        return None
     if not root.is_dir():
-        return 0
+        return None
     mode = 'all' if do_lint and do_tests else 'lint' if do_lint else 'tests'
-    result = subprocess.run([sys.executable, str(root / 'tools/check.py'), mode], env=env)
-    say('PR-CHECK Go ' + ('PASS' if result.returncode == 0 else 'FAIL'))
-    return int(result.returncode != 0)
+    pins = paths is None or any(path.startswith(GO_PIN_INPUTS) or path == GO_PIN_SCRIPT for path in paths)
+    return [sys.executable, str(root / 'tools/check.py'), mode], dict(env, FROSTLINE_GO_PINS='1' if pins else '0')
+
+
+def go_verdict(returncode, started):
+    say('PR-CHECK Go ' + ('PASS' if returncode == 0 else 'FAIL') + f' {time.monotonic() - started:.0f}s')
+    return int(returncode != 0)
+
+
+def go_check(env, *, do_lint, do_tests):
+    plan = go_plan(env, do_lint=do_lint, do_tests=do_tests)
+    if plan is None:
+        return 0
+    started = time.monotonic()
+    return go_verdict(subprocess.run(plan[0], env=plan[1]).returncode, started)
+
+
+# ---- the Go gate beside the Python suites ----------------------------------------------------------------------------------
+# MEASURED 2026-11-26 on the arm64 runners, memory the kernel cannot reclaim: the gate's two lanes together about 4.1 GiB
+# (nilaway 2.3, go test -race 1.7, go-pins 0.1), the Python suites alone 1.75 GiB. Under the 3 GB budget the three run one
+# after the other. A full check on a runner with the room gets OVERLAP_MEM_MAX and runs the gate beside the suites; the
+# figures are in canon/valtools/release-driver/budget/OVERLAP.md.
+OVERLAP_MEM_MAX = '7G'
+OVERLAP_SCRATCH_MAX = '2G'               # the lanes' Go work folders live at once: 825 MB measured, too near SCRATCH_MAX
+OVERLAP_NEEDS = int(6.0 * 2**30)         # headroom inside this check's own cgroup before it overlaps
+OVERLAP_HOST_FREE = int(14 * 2**30)      # MemAvailable on the box before a check asks for the larger budget
+OVERLAP_CPUS = 8                         # CPUs per running check: below this the gate and the suites only slow each other
+
+
+def go_tools():
+    """canon/go/tools/check.py as a module (its memory_headroom is the gate's own measure)."""
+    spec = importlib.util.spec_from_file_location('frostline_go_check', REPO / 'canon/go/tools/check.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def budget_default(argv, env):
+    """The MemoryMax this check asks for when FROSTLINE_PR_CHECK_MEM_MAX does not say: OVERLAP_MEM_MAX for a full check on a
+    runner that will run the Go gate and has the memory free, else MEM_MAX."""
+    full = not any(a.split('=', 1)[0] in ('--lint', '--tests', '--suite', '--only', '--changed', '--affected', '--record-impact')
+                   for a in argv)
+    if not (full and env.get('FROSTLINE_PR_CHECK_ON_RUNNER') and (REPO / 'canon/go/tools/check.py').is_file()):
+        return MEM_MAX
+    try:
+        free = int(re.search(r'^MemAvailable:\s+(\d+) kB', Path('/proc/meminfo').read_text(), re.M).group(1)) * 1024
+    except (OSError, AttributeError):
+        return MEM_MAX
+    if free < OVERLAP_HOST_FREE or go_plan(env, do_lint=True, do_tests=True) is None:
+        return MEM_MAX
+    return OVERLAP_MEM_MAX
+
+
+def scratch_default(mem_default):
+    """The scratch cap that goes with budget_default's answer."""
+    return OVERLAP_SCRATCH_MAX if mem_default == OVERLAP_MEM_MAX else SCRATCH_MAX
+
+
+def overlap_room(checks, cpus, headroom):
+    """May the gate run beside the suites: enough CPUs for each running check, and enough memory left in this one's budget."""
+    return cpus // max(1, checks) >= OVERLAP_CPUS and headroom is not None and headroom >= OVERLAP_NEEDS
+
+
+GO_BESIDE = threading.Event()   # set while a Go gate runs beside the suites: the pool then takes a smaller share of the CPUs
+
+
+class GoBeside:
+    """The Go gate in a process group of its own while the suites run. Its lines are printed through say(), so they never
+    cut one of the check's own lines."""
+    def __init__(self, argv, env):
+        self.started = time.monotonic()
+        self.p = subprocess.Popen(argv, env=dict(env, FROSTLINE_GO_GATE_PARALLEL='1', PYTHONUNBUFFERED='1'),
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace',
+                                  start_new_session=True)
+        self.rc = None
+        GO_BESIDE.set()
+        self.thread = threading.Thread(target=self._pump, daemon=True)
+        self.thread.start()
+
+    def _pump(self):
+        for line in self.p.stdout:
+            with _say_lock:
+                say(line.rstrip('\n'))
+        rc = self.p.wait()
+        GO_BESIDE.clear()
+        with _say_lock:
+            self.rc = go_verdict(rc, self.started)
+
+    def wait(self):
+        while self.thread.is_alive():
+            self.thread.join(0.5)
+        return 1 if self.rc is None else self.rc
+
+    def stop(self):
+        """Nothing the gate started outlives the check."""
+        if self.p.poll() is None:
+            kill_group(self.p)
+        self.thread.join(10)
+        GO_BESIDE.clear()
 
 
 def affected_tests(changed, suites):
@@ -1754,8 +1867,9 @@ def scope_oom_logged(unit, started, env, wait=None):
 def budgeted(argv, *, fast_checked=False):
     """Run this script again with ARGV inside a memory-capped scope; watch it; clean up; say what happened. -> exit status,
     or None when there is no budget to run under and the check may run without one (it then runs in the caller)"""
-    mem = size_arg(os.environ.get('FROSTLINE_PR_CHECK_MEM_MAX') or MEM_MAX)
-    cap = size_arg(os.environ.get('FROSTLINE_PR_CHECK_SCRATCH_MAX') or SCRATCH_MAX)
+    default = budget_default(argv, os.environ)
+    mem = size_arg(os.environ.get('FROSTLINE_PR_CHECK_MEM_MAX') or default)
+    cap = size_arg(os.environ.get('FROSTLINE_PR_CHECK_SCRATCH_MAX') or scratch_default(default))
     parent = tempfile.gettempdir()
     kind = fs_type(parent)
     child_env = dict(os.environ, FROSTLINE_PR_CHECK_BUDGET_HELD='1')
@@ -2477,6 +2591,7 @@ def main(argv=None):
     given = os.environ.get('FROSTLINE_PR_CHECK_RUN_DIR')   # made by the budget's supervisor, which removes it after the scope
     scratch = given if given and os.path.isdir(given) else tempfile.mkdtemp(prefix=RUN_PREFIX, dir=parent)
     reruns, left = [], []
+    go = None
     try:
         if not given:
             (Path(scratch) / 'owner.pid').write_text('%d\n' % os.getpid())
@@ -2488,8 +2603,14 @@ def main(argv=None):
         env.pop('FROSTLINE_PR_CHECK_RUN_DIR', None)   # this run's folder: a nested check a test starts makes its own (inside this budget)
         env.pop(RUNNER_ENV, None)                    # a local fallback must also keep nested fixture checks local
         env.pop('FROSTLINE_PR_CHECK_REQUIRE_RUNNER', None)
+        beside = None
         if (do_lint or do_tests) and not (a.suite or a.only or a.changed or a.affected):
-            rc = max(rc, go_check(env, do_lint=do_lint, do_tests=do_tests))
+            plan = go_plan(env, do_lint=do_lint, do_tests=do_tests) if do_lint and do_tests and a.record_impact is None else None
+            if plan and overlap_room(active_checks(), cpu_count(), go_tools().memory_headroom()):
+                say('PR-CHECK Go gate runs beside the suites')
+                beside = go = GoBeside(*plan)
+            else:
+                rc = max(rc, go_check(env, do_lint=do_lint, do_tests=do_tests))
         if do_lint:
             rc = max(rc, lint(env))
         if do_tests:
@@ -2506,6 +2627,8 @@ def main(argv=None):
                 if TRACE['dir']:
                     force_rmtree(TRACE['dir'])
             rc = max(rc, trc)
+            if beside:
+                rc = max(rc, beside.wait())     # before the leftover verdict and the scratch's removal: the gate writes there
             if left:
                 say(f'PR-CHECK temp FAIL: {len(left)} entries left in the suites\' temporary folders (they are removed now; '
                     f'the test must remove its own):')
@@ -2518,6 +2641,8 @@ def main(argv=None):
             else:
                 say('PR-CHECK temp PASS: 0 leftover entries')
     finally:
+        if go:
+            go.stop()
         force_rmtree(scratch)      # every way out: pass, fail, Ctrl-C, SIGTERM or SIGHUP (raised as SystemExit below)
         if _short['made'] and _short['dir']:
             force_rmtree(_short['dir'])

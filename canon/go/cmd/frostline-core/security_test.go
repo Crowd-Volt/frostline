@@ -86,6 +86,7 @@ func exitOf(w *wire.Conn, c wire.Call) int { //nolint:gocritic // a test helper
 
 // A connection handed to a sandboxed process carries no authority: the call it writes is refused.
 func TestAConnectionHandedToASandboxedChildIsRefused(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, false, time.Second)
 	c, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: b.sock, Net: "unix"})
 	must(t, err)
@@ -111,6 +112,7 @@ func errorsAs(err error, ee **exec.ExitError) bool {
 
 // A sender that sandboxes itself while its call waits in the device queue is refused when the call would run.
 func TestASenderThatSandboxesItselfWhileQueuedIsRefusedAtDispatch(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
 		"tap": func(_ context.Context, c *service.Call) service.Outcome {
@@ -143,6 +145,7 @@ func TestASenderThatSandboxesItselfWhileQueuedIsRefusedAtDispatch(t *testing.T) 
 
 // A native handler runs only on a positive grant: a call only the legacy CLI may decide is refused for a Go verb.
 func TestANativeHandlerNeverRunsOnADeferral(t *testing.T) {
+	t.Parallel()
 	ran := false
 	var mu sync.Mutex
 	b := newBoxWith(t, true, time.Second, map[string]service.Handler{
@@ -162,6 +165,7 @@ func TestANativeHandlerNeverRunsOnADeferral(t *testing.T) {
 }
 
 func TestRunOwnerOnlyReachesTheCLIAndTheGate(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, false, time.Second)
 	c := call("tap", "d1", `{}`, nil)
 	c.RunOwnerOnly = true
@@ -177,6 +181,7 @@ func TestRunOwnerOnlyReachesTheCLIAndTheGate(t *testing.T) {
 }
 
 func TestDeviceNamesAreValidatedBeforeAnythingIsQueued(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, false, time.Second)
 	for _, d := range []string{"abcdefghijklmnopq", "a_b", "x.y"} {
 		r := roundTrip(t, b.sock, call("tap", d, `{}`, nil))
@@ -194,6 +199,11 @@ func TestDeviceNamesAreValidatedBeforeAnythingIsQueued(t *testing.T) {
 func TestTenThousandSequentialCallsDoNotGrow(t *testing.T) {
 	if testing.Short() {
 		t.Skip("long")
+	}
+	// It counts this process's goroutines. Its calls are one after another, and under the race detector more Ps only add
+	// contention between them: MEASURED 2026-11-26 on a 16-CPU arm64 box, 45.5 s with 16 and 23.4 s with 2.
+	if inOwnProcess(t, "GOMAXPROCS=2") {
+		return
 	}
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
 		"tap": func(context.Context, *service.Call) service.Outcome { return service.Outcome{Code: 0} },
@@ -227,6 +237,7 @@ func TestTenThousandSequentialCallsDoNotGrow(t *testing.T) {
 
 // Stopping while connections keep arriving neither panics nor leaves an accepted connection unanswered.
 func TestStopRacesWithArrivingConnections(t *testing.T) {
+	t.Parallel()
 	for range 5 {
 		b := newBoxWith(t, false, 200*time.Millisecond, map[string]service.Handler{
 			"tap": func(context.Context, *service.Call) service.Outcome { return service.Outcome{Code: 0} },
@@ -267,6 +278,7 @@ var _ = json.RawMessage{}
 // A handler that does not read its stdin never stops the call from seeing its caller's cancel: stdin is queued, the frame
 // reader is never blocked on the handler.
 func TestCancelIsReadWhileStdinIsBackedUp(t *testing.T) {
+	t.Parallel()
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
 		"mcp": func(ctx context.Context, _ *service.Call) service.Outcome {
 			<-ctx.Done() // never reads stdin
@@ -293,6 +305,7 @@ func TestCancelIsReadWhileStdinIsBackedUp(t *testing.T) {
 // The commit check decides admission and authorization from ONE snapshot of the caller policy: a policy change between
 // two reads (a revoked principal, a different team flag) can never be split across the two halves.
 func TestTheCommitCheckReadsThePolicyOnce(t *testing.T) {
+	t.Parallel()
 	type seen struct {
 		err   error
 		reads int64
@@ -345,6 +358,7 @@ func TestServeIsRefusedDuringAKitSwitch(t *testing.T) {
 // The handed-connection refusal happens when the call arrives, before it is queued: a sandboxed writer is refused at once
 // even while its device is busy, never parked in the device queue until dispatch.
 func TestAHandedConnectionIsRefusedBeforeItIsQueued(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
 		"tap": func(_ context.Context, c *service.Call) service.Outcome {
@@ -378,6 +392,7 @@ func TestAHandedConnectionIsRefusedBeforeItIsQueued(t *testing.T) {
 }
 
 func TestCodeModeOriginForcesTheLiveCustodyCheck(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, true, time.Second)
 	c := call("tap", "free1", `{}`, nil)
 	c.Origin = wire.OriginCodeMode
@@ -387,6 +402,7 @@ func TestCodeModeOriginForcesTheLiveCustodyCheck(t *testing.T) {
 }
 
 func TestRestrictedOriginRefusesForward(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, false, time.Second)
 	for _, origin := range []wire.Origin{wire.OriginServe, wire.OriginCodeMode, wire.OriginMCP,
 		wire.OriginSSHForced, wire.OriginJournal, wire.OriginGated, wire.OriginExtension} {
@@ -400,6 +416,7 @@ func TestRestrictedOriginRefusesForward(t *testing.T) {
 }
 
 func TestSoloIsRefusedUntilAVerbMapsIt(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, false, time.Second)
 	c := call("devices", "", `{}`, nil)
 	c.Solo = true

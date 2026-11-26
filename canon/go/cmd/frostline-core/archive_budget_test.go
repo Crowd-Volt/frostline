@@ -16,6 +16,7 @@ import (
 )
 
 func TestSecondArchiveCannotCrossFloorBeforeQuarantine(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state}}
 	b.archives.probe = func(string) (archiveUsage, uint64, error) {
@@ -43,6 +44,7 @@ func TestSecondArchiveCannotCrossFloorBeforeQuarantine(t *testing.T) {
 }
 
 func TestArchiveInstalledAppsCountAgainstCaller(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	dir := filepath.Join(state, "apps", "alice", "Existing.app")
 	must(t, os.MkdirAll(dir, 0o700))
@@ -65,12 +67,13 @@ func archiveTestCall(t *testing.T, input *os.File, stdout, stderr io.Writer) *se
 }
 
 func TestKilledInstallerLeavesNoCallStaging(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	script := filepath.Join(state, "frostline")
 	body := "#!/bin/sh\nmkdir -p \"$FROSTLINE_CORE_IO_DIR/install\"\n" +
 		"echo partial > \"$FROSTLINE_CORE_IO_DIR/install/unfinished\"\n" +
 		"kill -KILL $$\n"
-	must(t, os.WriteFile(script, []byte(body), 0o600))
+	must(t, writeExec(script, []byte(body), 0o600))
 	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test executable
 	b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script}}
 	b.archives.probe = func(string) (archiveUsage, uint64, error) {
@@ -96,6 +99,7 @@ func TestKilledInstallerLeavesNoCallStaging(t *testing.T) {
 }
 
 func TestPushChargesAppDataOnlyToItsOwnerAndChecksFreeSpace(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	dir := filepath.Join(state, "appdata", "@alice@alice-2", "app", "home")
 	must(t, os.MkdirAll(dir, 0o700))
@@ -127,10 +131,11 @@ func TestPushChargesAppDataOnlyToItsOwnerAndChecksFreeSpace(t *testing.T) {
 }
 
 func TestPushQuarantinesAndReleasesOnExit(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	script := filepath.Join(state, "frostline")
 	payload := []byte("#!/bin/sh\nset -eu\ntest \"$(cat \"$FROSTLINE_CORE_IO_DIR/source.bin\")\" = fixture\nkill -KILL $$\n")
-	must(t, os.WriteFile(script, payload, 0o600))
+	must(t, writeExec(script, payload, 0o600))
 	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test wrapper
 	var b legacyBridge
 	b.procRoot = hostProcFixture(t)
@@ -177,6 +182,7 @@ func TestPushQuarantinesAndReleasesOnExit(t *testing.T) {
 }
 
 func TestPushReservationAccountsForThreeCopiesAndDirectories(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	b := archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
@@ -190,6 +196,7 @@ func TestPushReservationAccountsForThreeCopiesAndDirectories(t *testing.T) {
 }
 
 func TestInstalledUsageSkipsVanishedSaveEntriesAndChargesTheRest(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "@alice")
 	must(t, os.Mkdir(dir, 0o700))
@@ -219,6 +226,7 @@ func TestInstalledUsageSkipsVanishedSaveEntriesAndChargesTheRest(t *testing.T) {
 }
 
 func TestInstalledUsageRefusesOtherWalkErrors(t *testing.T) {
+	t.Parallel()
 	walk := func(root string, visit fs.WalkDirFunc) error {
 		return visit(filepath.Join(root, "@alice"), nil, fs.ErrPermission)
 	}
@@ -228,6 +236,7 @@ func TestInstalledUsageRefusesOtherWalkErrors(t *testing.T) {
 }
 
 func TestAccountAppDataUsageStopsAtCallerCap(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	dir := filepath.Join(root, "@alice")
 	must(t, os.Mkdir(dir, 0o700))
@@ -240,6 +249,7 @@ func TestAccountAppDataUsageStopsAtCallerCap(t *testing.T) {
 }
 
 func TestPushQuotaToleratesConcurrentAppDataSave(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	store := filepath.Join(state, "appdata", "@alice", "app")
 	active, next, retired := filepath.Join(store, "home"), filepath.Join(store, "home.new"), filepath.Join(store, "home.old")
@@ -286,6 +296,7 @@ func TestPushQuotaToleratesConcurrentAppDataSave(t *testing.T) {
 }
 
 func TestPushReservesAndQuarantinesAppMetadata(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	script := filepath.Join(state, "frostline")
 	body := `#!/bin/sh
@@ -294,7 +305,7 @@ test "$(cat "$FROSTLINE_CORE_IO_DIR/source.bin")" = source
 test "$(cat "$FROSTLINE_CORE_IO_DIR/app/Info.plist")" = metadata
 test "$(stat -c %a "$FROSTLINE_CORE_IO_DIR/app")" = 700
 `
-	must(t, os.WriteFile(script, []byte(body), 0o600))
+	must(t, writeExec(script, []byte(body), 0o600))
 	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test wrapper
 	b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script}}
 	open := func(name, content string) *os.File {
@@ -363,6 +374,7 @@ test "$(stat -c %a "$FROSTLINE_CORE_IO_DIR/app")" = 700
 }
 
 func TestPushTreeReservesQuarantineExtractionAndBothHomes(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	const size = 2048
 	const depth = 2
@@ -382,6 +394,7 @@ func TestPushTreeReservesQuarantineExtractionAndBothHomes(t *testing.T) {
 }
 
 func TestPushTreeBudgetIsAppliedBeforeStaging(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state}}
 	b.archives.probe = func(string) (archiveUsage, uint64, error) {
@@ -405,6 +418,7 @@ func TestPushTreeBudgetIsAppliedBeforeStaging(t *testing.T) {
 }
 
 func TestPushTreeReservationCapsInodeEstimate(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	const size = maxPushBytes
 	const nodes = 12 + 3*archiveInodeLimit

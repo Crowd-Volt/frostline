@@ -6,6 +6,7 @@ import (
 )
 
 func TestLookHistoryIsScopedAndReportsPixelChanges(t *testing.T) {
+	t.Parallel()
 	var history lookHistory
 	reply := func(key string, first byte) lookLabelReply {
 		return lookLabelReply{

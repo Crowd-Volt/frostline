@@ -25,6 +25,9 @@ import (
 // Serve's blob store is the core's: every Stat, Write and Open is a _blob call on core.sock as the member, landing in the
 // caller's own store, and each refusal keeps its kind (design W2-serve §2, S3a).
 func TestServeBlobsAreTheCoreStore(t *testing.T) {
+	if inOwnProcess(t) { // its store steps take flocks that earlier steps released
+		return
+	}
 	s, _ := testBlobStore(t, 1<<30)
 	b := newBoxWith(t, true, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
 	uid, _, _ := me(t)
@@ -87,6 +90,9 @@ func TestServeBlobsAreTheCoreStore(t *testing.T) {
 
 // A refused admission is space, so serve answers 507 and the client does not retry it.
 func TestServeBlobsSpaceRefusal(t *testing.T) {
+	if inOwnProcess(t) { // its store steps take flocks that earlier steps released
+		return
+	}
 	s, _ := testBlobStore(t, 0)
 	b := newBoxWith(t, true, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
 	data := bytes.Repeat([]byte("y"), 1<<20)
@@ -100,6 +106,9 @@ func TestServeBlobsSpaceRefusal(t *testing.T) {
 // End to end over TLS: the remote client uploads through serve into the core's store, then a call relayed by serve reaches
 // the core as the member with origin serve and sees the committed blob.
 func TestServeUploadAndCallThroughTheCore(t *testing.T) {
+	if inOwnProcess(t) { // its second upload takes the flock the first one released
+		return
+	}
 	s, _ := testBlobStore(t, 1<<30)
 	b := newBoxWith(t, true, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
 	dir := filepath.Join(t.TempDir(), "tls")
@@ -181,6 +190,7 @@ func (admitAll) Admit(context.Context, https.Grant, *wire.Call) error { return n
 // read that the handler's stop woke is not a stalled body), and serve keeps answering afterwards. Under -race this also
 // shows no read touches the request after its handler returned.
 func TestServeRefusesMidBodyOverHTTPS(t *testing.T) {
+	t.Parallel()
 	s, _ := testBlobStore(t, 0)
 	b := newBoxWith(t, true, time.Second, map[string]service.Handler{"_blob": blobHandler(s)})
 	dir := filepath.Join(t.TempDir(), "tls")

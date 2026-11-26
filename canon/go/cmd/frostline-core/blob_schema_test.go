@@ -12,6 +12,7 @@ import (
 // The generated _blob grammar (canon/stack/tools/verbs/_blob.json, impl go) decodes stat, put and get into an argument
 // vector the handler reads as intended, and refuses what the handler would refuse.
 func TestBlobSchemaArgvMatchesTheHandler(t *testing.T) {
+	t.Parallel()
 	cat, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)

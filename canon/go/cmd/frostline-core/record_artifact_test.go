@@ -19,6 +19,7 @@ import (
 )
 
 func TestPackRecordingEmitsOnlyRelativeContentAndExecuteBits(t *testing.T) {
+	t.Parallel()
 	path := t.TempDir()
 	summary := filepath.Join(path, "summary.json")
 	must(t, os.WriteFile(summary, []byte("{}"), 0o600))
@@ -59,6 +60,7 @@ func TestPackRecordingEmitsOnlyRelativeContentAndExecuteBits(t *testing.T) {
 }
 
 func TestRecordingTarBudgetIncludesFraming(t *testing.T) {
+	t.Parallel()
 	root, err := os.OpenRoot(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +74,7 @@ func TestRecordingTarBudgetIncludesFraming(t *testing.T) {
 }
 
 func TestPackRecordingRejectsInvalidTreeEntries(t *testing.T) {
+	t.Parallel()
 	for _, kind := range []string{"fifo", "backslash", "depth"} {
 		t.Run(kind, func(t *testing.T) {
 			path := t.TempDir()
@@ -97,12 +100,14 @@ func TestPackRecordingRejectsInvalidTreeEntries(t *testing.T) {
 }
 
 func TestRecordArtifactRequiresReceiver(t *testing.T) {
+	t.Parallel()
 	if err := (&recordDirectory{}).send(t.Context(), &service.Call{}); !errors.Is(err, errRecordArtifact) {
 		t.Fatalf("accepted missing receiver: %v", err)
 	}
 }
 
 func TestRecordingTarRefusesTooManyEntries(t *testing.T) {
+	t.Parallel()
 	root, err := os.OpenRoot(t.TempDir())
 	must(t, err)
 	defer func() { _ = root.Close() }()
@@ -115,6 +120,7 @@ func TestRecordingTarRefusesTooManyEntries(t *testing.T) {
 }
 
 func TestAClientThatKeepsThePipeWithoutReadingCancelsCleanly(t *testing.T) {
+	t.Parallel()
 	input, err := os.CreateTemp(t.TempDir(), "tar")
 	must(t, err)
 	defer func() { _ = input.Close() }()

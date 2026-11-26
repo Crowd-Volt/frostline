@@ -73,6 +73,7 @@ func runFixture(t *testing.T) (state, run, app, frames string) {
 // RunLimits and Aggregate answer as frostline_runs.run_limits does on a whole run (no cache): which logs, which lines,
 // the cgroup records, and the hit that 108 KiB of later log lines would have hidden from a tail read.
 func TestRunLimitsMatchThePythonReader(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("no python3")
 	}
@@ -128,6 +129,7 @@ func TestRunLimitsMatchThePythonReader(t *testing.T) {
 
 // Paths outside the state folder are not read at all.
 func TestRunLimitsReadNothingOutsideTheState(t *testing.T) {
+	t.Parallel()
 	state, run, app, frames := runFixture(t)
 	h := hostfacts.Host{State: filepath.Join(state, "runs")} // the app record and frames are now outside it
 	res, err := h.RunLimits(t.Context(), run, model.NewGuestPath(app), model.NewGuestPath(frames), ownUID(), nil)

@@ -12,6 +12,7 @@ import (
 
 // The text is what Python writes: compared with json.dumps over a spread of values, including exponent forms.
 func TestPyFloatMatchesPythonJSONDumps(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
 	}

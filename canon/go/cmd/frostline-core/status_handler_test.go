@@ -22,6 +22,7 @@ import (
 
 // A late-gated read handler runs on the read gate's deferral (an unowned device): it applies the gate itself.
 func TestTheStatusLateHandlerRunsOnTheReadDeferral(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var got *service.Call
 	b := newBoxLate(t, true, time.Second, nil, map[string]service.Handler{
@@ -46,6 +47,7 @@ func TestTheStatusLateHandlerRunsOnTheReadDeferral(t *testing.T) {
 // The late registry is only for late-gated reads: NewServer refuses tap there, and status registered both ways
 // (REVIEW-1573-r1 N2). A misplaced entry can never run, on a deferral or on a grant.
 func TestNewServerRefusesAMisplacedLateReadHandler(t *testing.T) {
+	t.Parallel()
 	h := func(context.Context, *service.Call) service.Outcome { return service.Outcome{} }
 	for _, tc := range []struct {
 		native, late map[string]service.Handler
@@ -66,6 +68,7 @@ func TestNewServerRefusesAMisplacedLateReadHandler(t *testing.T) {
 
 // An ordinary Go handler for a late-gated read still needs a positive grant: on a deferral it never runs.
 func TestAnOrdinaryHandlerForALateReadNeedsAGrant(t *testing.T) {
+	t.Parallel()
 	ran := false
 	var mu sync.Mutex
 	b := newBoxLate(t, true, time.Second, map[string]service.Handler{
@@ -87,6 +90,7 @@ func TestAnOrdinaryHandlerForALateReadNeedsAGrant(t *testing.T) {
 // The effect-time recheck applies the same late-read rule as dispatch: a registered late handler that commits on the
 // read gate's deferral is still authorized at commit (REVIEW-1573-r1 N1).
 func TestALateReadHandlerCommitsOnTheDeferral(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var commitErr error
 	committed := false
@@ -153,6 +157,7 @@ func session(t *testing.T, fields map[string]any) hostfacts.StatusSession {
 }
 
 func TestTheStatusHandlerAppliesTheReadGateAndAnswersFromHostFacts(t *testing.T) {
+	t.Parallel()
 	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "alice", "state": "ready", "supervisor_pid": 7,
 		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
 	for _, tc := range []struct {
@@ -238,6 +243,7 @@ func TestTheStatusHandlerAppliesTheReadGateAndAnswersFromHostFacts(t *testing.T)
 // The run's limit hits reach status: limits_hit always, limits_note with the lines (root, 11-25: the Go status reads
 // them itself).
 func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
+	t.Parallel()
 	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7,
 		"t_up": 100.0, "boot_id": "b", "app_run": "/state/r/1", "frames": "/state/p/frames"}
 	var asked [3]string
@@ -276,6 +282,7 @@ func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
 // Human output is frostline_human.render's lines on stdout; a human refusal is frostline_human.failure's on stderr; a
 // typed reply carries the answer and writes nothing.
 func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
+	t.Parallel()
 	deps := statusDeps{
 		session: func(context.Context, string, string) (hostfacts.StatusSession, error) {
 			return hostfacts.StatusSession{}, os.ErrNotExist
@@ -310,6 +317,7 @@ func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
 
 // Status's canonical argv is nothing or its --deadline; anything else is refused (REVIEW-1573 N4).
 func TestStatusArgvAcceptsOnlyItsDeadline(t *testing.T) {
+	t.Parallel()
 	for argv, want := range map[string]bool{"": true, "--deadline=2.5": true, "--solo": false, "--deadline=1 --x": false, "x": false} {
 		if got := statusArgv(strings.Fields(argv)); got != want {
 			t.Errorf("%q: %v", argv, got)
@@ -330,6 +338,7 @@ func (failingFacts) Owner(string) (string, bool, error) {
 // a member and an admin on another member's device, a caller whose locale prints ASCII marks, and a host fact that
 // could not be read, which keeps its own next step (REVIEW-1596 S3, N1, N2).
 func TestTheStatusHandlerRefusals(t *testing.T) {
+	t.Parallel()
 	deps := statusDeps{
 		session: func(context.Context, string, string) (hostfacts.StatusSession, error) {
 			s := session(t, map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "bob", "state": "ready"})
@@ -390,6 +399,7 @@ func TestTheStatusHandlerRefusals(t *testing.T) {
 
 // The status lines carry the marks of the caller's locale, as the CLI printed them.
 func TestTheStatusHandlerPrintsTheCallersMarks(t *testing.T) {
+	t.Parallel()
 	ready := map[string]any{"id": "s1", "run": "/state/runs/s1", "device": "solo", "state": "ready", "supervisor_pid": 7,
 		"t_up": 100.0, "ready_at": 110.0, "boot_id": "b"}
 	deps := statusDeps{
@@ -414,6 +424,7 @@ func TestTheStatusHandlerPrintsTheCallersMarks(t *testing.T) {
 
 // A refusal's next step is printed without terminal controls too.
 func TestStatusDeniedEscapesItsNextStep(t *testing.T) {
+	t.Parallel()
 	c := statusCall(t, "alice", true, "bob")
 	c.Output = wire.OutputHuman
 	var errOut statusOut

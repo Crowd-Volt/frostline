@@ -20,6 +20,7 @@ import (
 // root ruling after #1586: a record left in `relaunching` with `relaunch_abandoned` reads as abandoned, and the observation
 // verbs say so and name the command that finishes it, instead of "no current device session".
 func TestAnAbandonedRelaunchIsNamedWithTheCommandToRun(t *testing.T) {
+	t.Parallel()
 	abandoned := fmt.Errorf("read session: %w", &hostfacts.RelaunchError{Abandoned: true})
 	out := captureFailure(abandoned)
 	if out.Err == nil || out.Err.Code != wire.CodeNoSession || out.Code != 3 || !strings.Contains(out.Err.Message, "abandoned") {
@@ -45,6 +46,7 @@ func TestAnAbandonedRelaunchIsNamedWithTheCommandToRun(t *testing.T) {
 }
 
 func TestALiveRelaunchAndAMissingSessionStaySeparate(t *testing.T) {
+	t.Parallel()
 	live := captureFailure(&hostfacts.RelaunchError{})
 	if live.Err == nil || live.Err.Code != wire.CodeNoSession || !strings.Contains(live.Err.Message, "is relaunching") || strings.Contains(live.Err.Message, "abandoned") {
 		t.Fatalf("live relaunch: %+v", live)
@@ -68,6 +70,7 @@ func TestALiveRelaunchAndAMissingSessionStaySeparate(t *testing.T) {
 // (OpenObservation, captureFailure, the reply), so the order of the cases that read the error is pinned too: an abandoned
 // relaunch must not fall into "no current device session" because RelaunchError also matches ErrNoControlSession.
 func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		want      []string

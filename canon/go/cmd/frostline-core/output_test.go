@@ -18,6 +18,7 @@ import (
 )
 
 func TestScreenshotRefusesSubstitutedOutput(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	victim := filepath.Join(dir, "victim")
 	must(t, os.WriteFile(victim, []byte("private"), 0o600))
@@ -38,6 +39,7 @@ func TestScreenshotRefusesSubstitutedOutput(t *testing.T) {
 }
 
 func TestGestureUsesABoundedPrivateCopy(t *testing.T) {
+	t.Parallel()
 	sourceDir, work := t.TempDir(), t.TempDir()
 	path := filepath.Join(sourceDir, "caller.json")
 	must(t, os.WriteFile(path, []byte("original"), 0o600))
@@ -58,6 +60,7 @@ func TestGestureUsesABoundedPrivateCopy(t *testing.T) {
 }
 
 func TestScreenshotSizeCap(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	partial := filepath.Join(state, "path.png")
 	must(t, os.WriteFile(partial, nil, 0o600))
@@ -73,6 +76,7 @@ func TestScreenshotSizeCap(t *testing.T) {
 }
 
 func TestCoreIOSweepRemovesTransientDirs(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	root := filepath.Join(state, "core-io")
 	for _, name := range []string{"shot-stale", "gesture-stale", "other"} {
@@ -87,6 +91,7 @@ func TestCoreIOSweepRemovesTransientDirs(t *testing.T) {
 }
 
 func TestGestureBridgeRejectsMissingOrInvalidInputBeforeSpawn(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	path := filepath.Join(state, "gesture.json")
 	must(t, os.WriteFile(path, []byte(`[[[0,10,10],[1e9,20,20]]]`), 0o600))
@@ -103,6 +108,7 @@ func TestGestureBridgeRejectsMissingOrInvalidInputBeforeSpawn(t *testing.T) {
 }
 
 func TestGestureStagingRestrictsAndClosesTheInput(t *testing.T) {
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "gesture.json")
 	writable, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // private test fixture
 	must(t, err)
@@ -126,6 +132,7 @@ func TestGestureStagingRestrictsAndClosesTheInput(t *testing.T) {
 	t.Fatal("cancelled input was not closed")
 }
 func TestArchiveQuotaRefusesASecondCallBeforeStaging(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	path := filepath.Join(state, "snapshot.tar")
 	must(t, os.WriteFile(path, []byte("archive"), 0o600))
@@ -147,9 +154,10 @@ func TestArchiveQuotaRefusesASecondCallBeforeStaging(t *testing.T) {
 }
 
 func TestStaticBundleStagingReservesBeforeWritesAndCleansOnExit(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	script := filepath.Join(state, "wrapper")
-	must(t, os.WriteFile(script, []byte(`#!/bin/sh
+	must(t, writeExec(script, []byte(`#!/bin/sh
 set -eu
 case "$FROSTLINE_CORE_IO_DIR" in */core-io/archive-*) ;; *) exit 10;; esac
 test "$(stat -c %a "$FROSTLINE_CORE_IO_DIR")" = 700
@@ -207,6 +215,7 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 }
 
 func TestPushStorageFailuresConcealPrivatePaths(t *testing.T) {
+	t.Parallel()
 	var output bytes.Buffer
 	c := &service.Call{Verb: "push-file", Stderr: &output}
 	path := "/private/core-io/archive-abc/app/Info.plist"
@@ -217,11 +226,12 @@ func TestPushStorageFailuresConcealPrivatePaths(t *testing.T) {
 }
 
 func TestLocalAppLaunchArchivesReserveAndCleanUp(t *testing.T) {
+	t.Parallel()
 	for _, verb := range []string{"up", "relaunch"} {
 		t.Run(verb, func(t *testing.T) {
 			state := t.TempDir()
 			script := filepath.Join(state, "wrapper")
-			must(t, os.WriteFile(script, []byte(`#!/bin/sh
+			must(t, writeExec(script, []byte(`#!/bin/sh
 set -eu
 test "$(stat -c %a "$FROSTLINE_CORE_IO_DIR")" = 700
 test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive

@@ -87,6 +87,7 @@ func line(fields string) []byte { return []byte(fields) }
 
 // A number beyond 64 bits is read as absent; Python keeps it (no Frostline layer writes one).
 func TestLimitsReadAnOutOfRangeNumberAsAbsent(t *testing.T) {
+	t.Parallel()
 	r, ok := limits.ParseLine([]byte("name=unit-memory n=99999999999999999999 value=9223372036854775808"))
 	if !ok || r.N != 1 || r.Value != nil {
 		t.Fatalf("%+v %v", r, ok)
@@ -95,6 +96,7 @@ func TestLimitsReadAnOutOfRangeNumberAsAbsent(t *testing.T) {
 
 // The Go limit reader answers as frostline_runs does, row for row and entry for entry, on fixed and generated lines.
 func TestLimitsMatchThePythonReader(t *testing.T) {
+	t.Parallel()
 	fixed := [][]string{
 		{"name=live-scenes lane=lab2 pid=41 proc=App value=7 limit=6 action=refused n=3 t_us=1000 real=unbounded"},
 		{"name=live-scenes pid=41 proc=App n=1 t_us=50", "name=live-scenes pid=41 proc=App n=4 t_us=90 value=9",

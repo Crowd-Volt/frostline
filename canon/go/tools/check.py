@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the Go gate with pinned, cached tools on Linux and macOS."""
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -12,6 +13,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +23,11 @@ GOLANGCI = '2.6.2'
 # Executions per fuzz target (about 40,000 a second on an idle core pair): a PR gate (~1 s idle), the release check (~30 s idle),
 # and the nightly `check.py fuzz` (~5 min idle, where long fuzzing belongs).
 FUZZ_EXECS = {'pr': 50_000, 'release': 1_500_000, 'nightly': 10_000_000}
+# The lint lane and the test lane run at once only when the memory they can reach holds both. MEASURED 2026-11-26 on
+# lab-check2 (arm64, 16 CPUs), each step alone, memory the kernel cannot reclaim (anon + shmem + kernel, 0.5 s samples):
+# golangci-lint 2.10 GiB, nilaway 2.28 GiB, go test -race ./... 1.67 GiB, go-pins 0.11 GiB, go vet 0.29 GiB. The lint lane
+# runs its two big steps one after the other, so the lanes together need about 2.3 + 1.7 + 0.1 = 4.1 GiB.
+PARALLEL_NEEDS = int(4.5 * 2**30)
 # Published checksums from go.dev/dl and the golangci-lint v2.6.2 release.
 CHECKSUMS = {
     'linux-amd64': (
@@ -63,14 +71,127 @@ def install(cache, name, url, digest, archive_root):
     return target
 
 
-def run(*args, env, capture=False):
-    print(f'Go gate: {" ".join(map(str, args))}', flush=True)
-    result = subprocess.run(args, cwd=ROOT, env=env, stdout=subprocess.PIPE if capture else None, text=True)
-    if result.returncode:
-        if capture:
-            print(result.stdout, end='', flush=True)
-        raise subprocess.CalledProcessError(result.returncode, args)
-    return result.stdout
+def install_nilaway(cache, host, env):
+    """The nilaway binary built from tools/go.mod, kept in the cache. The folder name holds every input of that build: the
+    module graph (go.mod, and go.sum with its hashes), the Go version and the host."""
+    inputs = b''.join((ROOT / 'tools' / name).read_bytes() + b'\0' for name in ('go.mod', 'go.sum'))
+    key = hashlib.sha256(inputs + f'{GO} {host}'.encode()).hexdigest()[:16]
+    target = cache / f'nilaway-{key}'
+    if (target / 'nilaway').is_file():
+        return target / 'nilaway'
+    with tempfile.TemporaryDirectory(prefix='.nilaway-', dir=cache) as tmp:
+        built = Path(tmp) / 'build'
+        # Go checks every module against go.sum; -mod=readonly keeps go.mod as committed.
+        run('go', '-C', ROOT / 'tools', 'install', 'go.uber.org/nilaway/cmd/nilaway',
+            env=dict(env, GOBIN=str(built), GOFLAGS='-mod=readonly'))
+        try:
+            built.rename(target)   # whole or not at all: a gate running beside this one never sees half a binary
+        except OSError:
+            if not (target / 'nilaway').is_file():
+                raise
+    return target / 'nilaway'
+
+
+class Steps:
+    """Runs the gate's commands. With `buffered`, several run at once: each command's output is kept in a file and printed
+    in one block when it ends, so the logs of two lanes never interleave. After a failure no further step starts."""
+
+    def __init__(self, buffered=False):
+        self.buffered = buffered
+        self.failed = threading.Event()
+        self.lock = threading.Lock()
+
+    def __call__(self, *args, env, capture=False):
+        line = " ".join(map(str, args))
+        if self.failed.is_set():
+            raise Skipped(line)
+        self.say(f'Go gate: {line}\n')
+        t0 = time.monotonic()
+        with tempfile.TemporaryFile(mode='w+', errors='replace') as log:
+            out = subprocess.PIPE if capture else log if self.buffered else None
+            result = subprocess.run(args, cwd=ROOT, env=env, stdout=out,
+                                    stderr=subprocess.STDOUT if self.buffered and not capture else None, text=True,
+                                    errors='replace')
+            log.seek(0)
+            text = log.read()
+        if result.returncode:
+            self.failed.set()
+            if capture:
+                text += result.stdout
+        verdict = 'FAIL' if result.returncode else 'done'
+        self.say(text + (f'Go gate: {verdict} {time.monotonic() - t0:.1f}s: {line}\n'))
+        if result.returncode:
+            raise subprocess.CalledProcessError(result.returncode, args)
+        return result.stdout
+
+    def say(self, text):
+        with self.lock:
+            sys.stdout.write(text)
+            sys.stdout.flush()
+
+
+class Skipped(Exception):
+    """A step not started because another lane's step had already failed."""
+
+
+run = Steps()
+
+
+def memory_headroom():
+    """Bytes this process may still take: the smaller of the host's available memory and what is left under the memory limit
+    of any cgroup above it (pr_check's MemoryMax). None where the box cannot say."""
+    try:
+        got = re.search(r'^MemAvailable:\s+(\d+) kB', Path('/proc/meminfo').read_text(), re.M)
+        room = int(got.group(1)) * 1024
+        group = Path('/sys/fs/cgroup') / Path('/proc/self/cgroup').read_text().split('::', 1)[1].strip().lstrip('/')
+    except (OSError, AttributeError, IndexError, ValueError):
+        return None
+    while group != group.parent and str(group).startswith('/sys/fs/cgroup'):
+        try:
+            limit = (group / 'memory.max').read_text().strip()
+            if limit != 'max':
+                stat = dict(l.split() for l in (group / 'memory.stat').read_text().splitlines())
+                used = sum(int(stat.get(k, 0)) for k in ('anon', 'shmem', 'kernel'))
+                room = min(room, int(limit) - used)
+        except (OSError, ValueError):
+            pass
+        group = group.parent
+    return room
+
+
+def cpus():
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 1
+
+
+def lanes_at_once(env):
+    """True: lint and tests run at the same time. FROSTLINE_GO_GATE_PARALLEL=0 or 1 decides; else the memory and the CPUs."""
+    asked = env.get('FROSTLINE_GO_GATE_PARALLEL', '')
+    if asked in ('0', '1'):
+        return asked == '1'
+    room = memory_headroom()
+    return cpus() >= 4 and room is not None and room >= PARALLEL_NEEDS
+
+
+def run_lanes(lanes, parallel):
+    """Run each lane's steps in order; the lanes at once when `parallel`. The first failure is raised after every lane has
+    stopped."""
+    run.buffered = parallel and len(lanes) > 1
+    if not run.buffered:
+        for lane in lanes:
+            lane()
+        return
+    with ThreadPoolExecutor(len(lanes)) as pool:
+        futures = [pool.submit(lane) for lane in lanes]
+    errors = [e for e in (f.exception() for f in futures) if e is not None]
+    run.buffered = False
+    for error in errors:
+        if not isinstance(error, Skipped):
+            raise error
+    if errors:
+        raise ValueError(f'a step was skipped with no failure: {errors[0]}')
 
 
 def check(mode):
@@ -86,46 +207,82 @@ def check(mode):
     for key in ('GOROOT', 'GOOS', 'GOARCH'):
         env.pop(key, None)
 
-    if mode in ('all', 'lint'):
+    def lint_lane():
         release = f'golangci-lint-{GOLANGCI}-{host}'
         lint = install(cache, release,
                        f'https://github.com/golangci/golangci-lint/releases/download/v{GOLANGCI}/{release}.tar.gz',
                        lint_sum, release)
         run(lint / 'golangci-lint', 'run', './...', env=env)
-        # Install atomically through Go, with the module graph locked by go.mod and go.sum.
-        with tempfile.TemporaryDirectory(prefix='nilaway-') as bin_dir:
-            tool_env = dict(env, GOBIN=bin_dir, GOFLAGS='-mod=readonly')
-            run('go', '-C', ROOT / 'tools', 'install', 'go.uber.org/nilaway/cmd/nilaway', env=tool_env)
-            # GOMEMLIMIT keeps nilaway under pr_check's 3 GB cap: MEASURED 2.50 -> 1.90 GiB on main b8a0e0616 and
-            # 2.92 -> 2.02 GiB with net/http linked (PR #1489), +4 s wall (inbox/go-core/w2-serve-nilaway-peak.txt).
-            run(Path(bin_dir) / 'nilaway', '-include-pkgs=frostline/', './...', env={**env, 'GOMEMLIMIT': '1800MiB'})
-    if mode in ('all', 'tests'):
-        run('bash', ROOT.parent / 'stack/kit/go-pins.sh', env=env)
+        nilaway = install_nilaway(cache, host, env)
+        # GOMEMLIMIT keeps nilaway under pr_check's 3 GB cap: MEASURED 2.50 -> 1.90 GiB on main b8a0e0616 and
+        # 2.92 -> 2.02 GiB with net/http linked (PR #1489), +4 s wall (inbox/go-core/w2-serve-nilaway-peak.txt).
+        run(nilaway, '-include-pkgs=frostline/', './...', env={**env, 'GOMEMLIMIT': '1800MiB'})
+
+    def pins_lane():
+        # pr_check says 0 when the diff changes nothing a pinned binary is built from; anything else builds them.
+        if env.get('FROSTLINE_GO_PINS') == '0':
+            run.say('Go gate: go-pins not run: no input of a pinned binary changed (pr_check decides; a release always runs it)\n')
+        else:
+            run('bash', ROOT.parent / 'stack/kit/go-pins.sh', env=env)
+
+    def test_lane():
         run('go', 'vet', './...', env=env)
         # The seed corpus of every fuzz target runs here as ordinary tests, under the race detector.
         run('go', 'test', '-race', '-shuffle=on', './...', env=env)
+
+    parallel = lanes_at_once(env)
+    lanes = []
+    if mode in ('all', 'lint'):
+        lanes.append(lint_lane)
+    if mode in ('all', 'tests'):
+        lanes += [pins_lane, test_lane]
+    run.say(f'Go gate: lanes {"at the same time" if parallel and len(lanes) > 1 else "one after the other"}\n')
+    run_lanes(lanes, parallel)
     if mode in ('all', 'tests', 'fuzz'):
         budget = 'nightly' if mode == 'fuzz' else 'release' if env.get('FROSTLINE_KIT_RELEASE') else 'pr'
-        fuzz(env, FUZZ_EXECS[budget], override=env.get('FROSTLINE_FUZZ_EXECS', ''))
+        fuzz(env, FUZZ_EXECS[budget], override=env.get('FROSTLINE_FUZZ_EXECS', ''),
+             at_once=max(1, cpus() // 4) if parallel else 1)
 
 
-def fuzz(env, execs, override=''):
+def fuzz(env, execs, override='', at_once=1):
     """Fuzz every target for `execs` executions in total (`-fuzztime=Nx`), never for a span of wall time.
 
     A wall-time budget is what flaked: when `-fuzztime=2s` ends while a worker still has a call in flight, the Go fuzz
     coordinator can report its own `context deadline exceeded` as the test's failure (seen on a loaded check-pool runner as
     FuzzReadFrame, FuzzTransition and FuzzAdvance, 2026-11-24/25; reproduced with a CPU-saturated box). An execution count
     sets no deadline, so the verdict depends on the code under test and not on the load: a slow box fuzzes for longer, it does
-    not fail. FROSTLINE_FUZZ_EXECS overrides the count (a number, optionally ending in `x`)."""
+    not fail. For the same reason `at_once` targets may share the box. FROSTLINE_FUZZ_EXECS overrides the count (a number,
+    optionally ending in `x`)."""
     count = override.removesuffix('x') or str(execs)
     if not count.isdigit() or int(count) < 1:
         raise ValueError(f'FROSTLINE_FUZZ_EXECS must be a positive number of executions, got {count!r}')
     output = run('go', 'test', '-json', '-list=^Fuzz', './...', env=env, capture=True)
+    targets = []
     for line in output.splitlines():
         event = json.loads(line)
         name = event.get('Output', '').strip()
         if event['Action'] == 'output' and re.fullmatch(r'Fuzz\w+', name):
-            run('go', 'test', '-run=^$', '-fuzz=^' + name + '$', f'-fuzztime={count}x', '-parallel=2', event['Package'], env=env)
+            targets.append((name, event['Package']))
+
+    def one(target):
+        name, package = target
+        return lambda: run('go', 'test', '-run=^$', '-fuzz=^' + name + '$', f'-fuzztime={count}x', '-parallel=2', package, env=env)
+
+    if at_once <= 1:
+        run_lanes([one(t) for t in targets], False)
+        return
+    pending = list(targets)
+    lock = threading.Lock()
+
+    def worker():
+        while True:
+            with lock:
+                if not pending:
+                    return
+                target = pending.pop(0)
+            one(target)()
+
+    run_lanes([worker] * min(at_once, len(targets)), True)
 
 
 if __name__ == '__main__':

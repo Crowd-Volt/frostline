@@ -55,6 +55,9 @@ func plant(t *testing.T, s *blobStore, name string, data []byte, mode os.FileMod
 
 // F1: a _blob put whose connection drops mid-body returns, and the partial's lock is released (the review's probe).
 func TestBlobPutEndsWhenTheCallIsCancelled(t *testing.T) {
+	if inOwnProcess(t) { // it takes the flock the cancelled put released
+		return
+	}
 	s, _ := testBlobStore(t, 1<<30)
 	data := bytes.Repeat([]byte{'z'}, 1<<20)
 	d := digestOf(data)
@@ -546,6 +549,9 @@ func TestBlobCancelDuringVerifyKeepsTheUpload(t *testing.T) {
 // r2 S1: the stall deadline counts only waits on the client. Every byte is already there while another admission holds
 // the ledger for longer than the deadline: the put commits.
 func TestBlobStallCountsOnlyClientSilence(t *testing.T) {
+	if inOwnProcess(t) { // its second put takes a flock-guarded store
+		return
+	}
 	s, budget := testBlobStore(t, 1<<30)
 	s.stall = time.Second // wide margins: the slow client below sends every 0.4 x stall, so compile load cannot flake it
 	h := blobHandler(s)

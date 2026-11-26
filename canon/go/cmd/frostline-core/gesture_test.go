@@ -7,6 +7,7 @@ import (
 )
 
 func TestGestureBounds(t *testing.T) {
+	t.Parallel()
 	valid := `[[[0,10,10],[600000,20,20]]]`
 	if err := validateGesture([]byte(valid)); err != nil {
 		t.Fatal(err)

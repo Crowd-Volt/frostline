@@ -14,6 +14,7 @@ func intPtr(v int) *int { return &v }
 
 // soak 11-25 (B18): a look whose tree the observer cut says so, in JSON and in words; one that was not cut says nothing.
 func TestALookSaysWhenItsTreeWasCut(t *testing.T) {
+	t.Parallel()
 	var plain lookLabelReply
 	plain.noteTreeCut(nil)
 	body, err := json.Marshal(&plain)
@@ -47,6 +48,7 @@ func TestALookSaysWhenItsTreeWasCut(t *testing.T) {
 
 // The words are the Python reader's (frostline_human.tree_cut), word for word.
 func TestTheCutWordsMatchPython(t *testing.T) {
+	t.Parallel()
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 is not installed")
 	}

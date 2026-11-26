@@ -47,6 +47,7 @@ func (f oracleFacts) Owner(d string) (string, bool, error) {
 // real readGated wrapper with the principal's real role: the verdict, the words and, for a named account, the device the
 // handler reads must all agree. Both verbs go through the same wrapper.
 func TestReadGatedMatchesTheReviewersOracle(t *testing.T) {
+	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "service", "authz", "testdata", "read_oracle_cases.json"))
 	if err != nil {
 		t.Fatal(err)

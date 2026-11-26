@@ -11,6 +11,7 @@ import (
 )
 
 func TestBlockedGestureCopyReleasesCallButRetainsWorkerPermit(t *testing.T) {
+	t.Parallel()
 	source, err := os.CreateTemp(t.TempDir(), "gesture")
 	must(t, err)
 	defer func() { _ = source.Close() }()

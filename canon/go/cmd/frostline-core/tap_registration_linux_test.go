@@ -10,6 +10,7 @@ import (
 )
 
 func TestNativeTapRegistersItsDecoder(t *testing.T) {
+	t.Parallel()
 	catalog, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)

@@ -87,7 +87,7 @@ func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[s
 	dir := t.TempDir()
 	uid, gid, name := me(t)
 	cli := filepath.Join(dir, "frostline")
-	must(t, os.WriteFile(cli, []byte(fakeCLI), 0o700)) //nolint:gosec // test script
+	must(t, writeExec(cli, []byte(fakeCLI), 0o700))
 	state := filepath.Join(dir, "state")
 	must(t, os.MkdirAll(filepath.Join(state, "frostline-agent", "devices", "alice"), 0o700))
 	must(t, os.WriteFile(filepath.Join(state, "frostline-agent", "devices", "alice", "owner.json"), []byte(`{"owner":"alice"}`), 0o600))
@@ -228,6 +228,7 @@ func roundTrip(t *testing.T, sock string, c wire.Call) reply { //nolint:gocritic
 }
 
 func TestLegacyTapThroughTheService(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, false, time.Second)
 	r := roundTrip(t, b.sock, call("tap", "d1", `{"x":10,"y":20.5,"hold":600}`, map[string]string{"NO_COLOR": "1"}))
 	if r.exit == nil || r.exit.Code != 3 || !r.accepted {
@@ -242,6 +243,7 @@ func TestLegacyTapThroughTheService(t *testing.T) {
 }
 
 func TestThreatModel(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, true, time.Second)
 	_, _, name := me(t)
 	t.Run("a member's call carries the member's identity to the CLI", func(t *testing.T) {
@@ -328,6 +330,7 @@ func TestThreatModel(t *testing.T) {
 }
 
 func TestNoNewPrivsPeerGetsTheRefusal(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, false, time.Second)
 	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^$") //nolint:gosec // the test binary itself
 	cmd.Env = append(os.Environ(), "FROSTLINE_TEST_NNP_DIAL="+b.sock)
@@ -368,6 +371,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestPerUIDConnectionCap(t *testing.T) {
+	t.Parallel()
 	uid, _, _ := me(t)
 	if uid == 0 {
 		t.Skip("root is exempt from the per-UID connection cap")
@@ -405,6 +409,7 @@ func TestPerUIDConnectionCap(t *testing.T) {
 }
 
 func TestDrainEndsCallsInFlight(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, false, 300*time.Millisecond)
 	var wg sync.WaitGroup
 	replies := make([]reply, 2)
@@ -455,13 +460,15 @@ func shortSocket(t *testing.T) string {
 	return filepath.Join(dir, "s")
 }
 
-func catalog() *schema.Catalog {
+// catalog is the generated command grammar, decoded once: under the race detector one decode takes about 20 ms, and
+// every box and every row of a table test asks for it. Its users only read it (a write would be a reported race).
+var catalog = sync.OnceValue(func() *schema.Catalog {
 	c, err := schema.Commands()
 	if err != nil {
 		return &schema.Catalog{}
 	}
 	return &c
-}
+})
 
 // decoders: the legacy verbs', and the schema decoder of every native verb a test registers.
 func decoders(handlers ...map[string]service.Handler) map[string]service.ArgsDecoder {
@@ -477,6 +484,7 @@ func decoders(handlers ...map[string]service.Handler) map[string]service.ArgsDec
 }
 
 func TestPushRefusesUnauthorizedDevicesAndInvalidDestinationBeforeAccept(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, true, time.Second)
 	path := filepath.Join(t.TempDir(), "source")
 	must(t, os.WriteFile(path, []byte("fixture"), 0o600))
@@ -509,6 +517,7 @@ func TestPushRefusesUnauthorizedDevicesAndInvalidDestinationBeforeAccept(t *test
 }
 
 func TestPushRejectsMismatchedDescriptorBindingsBeforeAccept(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, true, time.Second)
 	path := filepath.Join(t.TempDir(), "source")
 	must(t, os.WriteFile(path, []byte("fixture"), 0o600))
@@ -540,6 +549,7 @@ func TestPushRejectsMismatchedDescriptorBindingsBeforeAccept(t *testing.T) {
 }
 
 func TestPushStagesBothCallerDescriptorsThroughTheSocket(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, false, time.Second)
 	script := filepath.Join(filepath.Dir(b.state), "frostline")
 	body := `#!/bin/sh
@@ -570,6 +580,7 @@ echo staged
 }
 
 func TestLegacyLaunchClaimAuthorizesOwner(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	h := hostfacts.Host{State: filepath.Join(dir, "state"), GroupFile: filepath.Join(dir, "group"), PasswdFile: filepath.Join(dir, "passwd")}
 	must(t, os.WriteFile(h.GroupFile, []byte("frostline-users:x:500:alice,bob\n"), 0o600))
@@ -612,6 +623,7 @@ func TestLegacyLaunchClaimAuthorizesOwner(t *testing.T) {
 }
 
 func TestAddRejectsForeignNamespaceBeforeAccept(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses member app namespace authorization")
 	}
@@ -647,6 +659,7 @@ func TestAddRejectsForeignNamespaceBeforeAccept(t *testing.T) {
 }
 
 func TestCodeModeLaunchArchiveIsRefusedBeforeAccept(t *testing.T) {
+	t.Parallel()
 	b := newBox(t, true, time.Second)
 	path := filepath.Join(t.TempDir(), "source.tar")
 	must(t, os.WriteFile(path, []byte("must not stage"), 0o600))

@@ -13,6 +13,7 @@ import (
 )
 
 func TestRowsInteroperateWithPython(t *testing.T) {
+	t.Parallel()
 	wantRaw, err := os.ReadFile("../../domain/observe/testdata/rows-python.json")
 	if err != nil {
 		t.Fatal(err)
@@ -54,6 +55,7 @@ assert same_row(row, live)
 }
 
 func TestRefRowsCarryOptionalTraitsWithoutSecureValues(t *testing.T) {
+	t.Parallel()
 	raw := []byte(`{"status":"ok","nodes":[
 		{"i":0,"p":-1,"cls":"UIKeyboard"},
 		{"i":1,"p":0,"cls":"UITextField","label":"Search","value":"Query","placeholder":"Type here",
@@ -87,6 +89,7 @@ func TestRefRowsCarryOptionalTraitsWithoutSecureValues(t *testing.T) {
 // tree. Unnamed secure nodes follow the unnamed filter, guest control
 // characters stay in the stored row, and coordinates round like round(x, 1).
 func TestRowsMatchPythonOnEdgeTrees(t *testing.T) {
+	t.Parallel()
 	type edgeCase struct {
 		Name  string          `json:"name"`
 		Scope string          `json:"scope"`

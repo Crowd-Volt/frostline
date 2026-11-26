@@ -1,0 +1,315 @@
+"""The Go gate inside canon/ci/pr_check.py and canon/go/tools/check.py (2026-11-26, pr-check-speed r4).
+
+What must hold: the gate runs for every Go change and every release; go-pins runs whenever an input of a pinned binary
+changed, on a release and when git cannot say what changed; the gate overlaps the Python suites, and its lanes each other,
+only with memory and CPUs to spare; a failing step in one lane fails the gate and no further step starts; nothing the gate
+started outlives the check; and only a documentation change that nothing in a suite reads leaves that suite out."""
+import contextlib
+import importlib.util
+import io
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+CI = Path(__file__).resolve().parents[1]
+GATE = CI.parent / 'go/tools/check.py'
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PC = load('pr_check_go_gate_under_test', Path(os.environ.get('FL_PR_CHECK_SRC') or CI / 'pr_check.py'))
+
+
+class Tree(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix='gogate-')
+        self.addCleanup(scratch.cleanup)
+        self.repo = Path(scratch.name)
+        (self.repo / 'canon/go/tools').mkdir(parents=True)
+
+    def plan(self, paths, env=None, lint=True, tests=True):
+        with mock.patch.object(PC, 'REPO', self.repo), mock.patch.object(PC, 'changed_paths', return_value=paths):
+            return PC.go_plan(env or {}, do_lint=lint, do_tests=tests)
+
+
+class Plan(Tree):
+    def test_a_change_to_anything_a_pinned_binary_is_built_from_builds_the_pins(self):
+        for path in ('canon/go/domain/model/rect.go', 'canon/go/go.mod', 'canon/go/vendor/modules.txt',
+                     'canon/go/cmd/frostline/linux-arm64.sha256', 'canon/stack/tools/resident-worker/main.go',
+                     'canon/stack/tools/goru-worker/go.sum', 'canon/stack/kit/go-pins.sh'):
+            argv, env = self.plan([path])
+            self.assertEqual(argv[-2:], [str(self.repo / 'canon/go/tools/check.py'), 'all'], path)
+            self.assertEqual(env['FROSTLINE_GO_PINS'], '1', path)
+
+    def test_a_gate_input_that_no_binary_holds_runs_the_gate_without_the_pins(self):
+        for path in ('canon/stack/tools/verbs/update.json', 'canon/ci/pr_check.py') + PC.GO_CODE_MODE_INPUTS:
+            _argv, env = self.plan([path])
+            self.assertEqual(env['FROSTLINE_GO_PINS'], '0', path)
+
+    def test_a_release_runs_the_gate_and_the_pins_whatever_changed(self):
+        for paths in ([], ['canon/docs/X.md']):
+            argv, env = self.plan(paths, {'FROSTLINE_KIT_RELEASE': '4.38', 'FROSTLINE_GO_PINS': '0'})
+            self.assertEqual((argv[-1], env['FROSTLINE_GO_PINS']), ('all', '1'), paths)
+
+    def test_an_unknown_diff_runs_the_gate_and_the_pins(self):
+        _argv, env = self.plan(None, {'FROSTLINE_GO_PINS': '0'})
+        self.assertEqual(env['FROSTLINE_GO_PINS'], '1')
+
+    def test_a_caller_cannot_switch_the_pins_off_for_a_go_change(self):
+        _argv, env = self.plan(['canon/go/domain/x.go'], {'FROSTLINE_GO_PINS': '0'})
+        self.assertEqual(env['FROSTLINE_GO_PINS'], '1')
+
+    def test_no_go_change_no_gate(self):
+        for paths in ([], ['canon/docs/X.md'], ['canon/stack/tools/frostline.py']):
+            self.assertIsNone(self.plan(paths), paths)
+
+    def test_the_mode_follows_what_the_check_was_asked_for(self):
+        self.assertEqual(self.plan(['canon/go/x.go'], tests=False)[0][-1], 'lint')
+        self.assertEqual(self.plan(['canon/go/x.go'], lint=False)[0][-1], 'tests')
+
+    def test_a_file_moved_out_of_the_go_tree_is_a_go_change(self):
+        def git(*args):
+            subprocess.run(['git'] + list(args), cwd=self.repo, check=True, capture_output=True,
+                           env=dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1'))
+        git('init', '-q', '-b', 'main')
+        (self.repo / 'canon/go/a.go').write_text('package a\n' * 20)
+        git('add', '-A'), git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'base')
+        git('checkout', '-q', '-b', 'work'), git('mv', 'canon/go/a.go', 'moved.txt')
+        git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'move')
+        with mock.patch.object(PC, 'REPO', self.repo):
+            self.assertEqual(PC.changed_paths(), ['canon/go/a.go', 'moved.txt'])
+
+
+class Room(Tree):
+    def budget(self, argv=(), env=None, free_gib=29, paths=('canon/go/x.go',)):
+        (self.repo / 'canon/go/tools/check.py').write_text('')
+        real = Path.read_text
+
+        def read_text(path, *a, **k):
+            return 'MemAvailable: %d kB\n' % (free_gib << 20) if str(path) == '/proc/meminfo' else real(path, *a, **k)
+        with mock.patch.object(PC, 'REPO', self.repo), mock.patch.object(PC, 'changed_paths', return_value=list(paths)), \
+                mock.patch.object(Path, 'read_text', read_text):
+            return PC.budget_default(list(argv), {'FROSTLINE_PR_CHECK_ON_RUNNER': '1'} if env is None else env)
+
+    def test_only_a_full_check_on_a_runner_with_a_gate_to_run_and_free_memory_gets_the_larger_budget(self):
+        self.assertEqual(self.budget(), PC.OVERLAP_MEM_MAX)
+        self.assertEqual(self.budget(argv=['--profile', 'p.json']), PC.OVERLAP_MEM_MAX)
+        self.assertEqual(self.budget(env={}), PC.MEM_MAX)                       # not a runner: the shared box keeps 3 GB
+        self.assertEqual(self.budget(free_gib=13), PC.MEM_MAX)
+        self.assertEqual(self.budget(paths=['canon/docs/X.md']), PC.MEM_MAX)    # no gate, nothing to overlap
+        for argv in (['--tests'], ['--lint'], ['--suite', 's'], ['--suite=s'], ['--changed'], ['--affected']):
+            self.assertEqual(self.budget(argv=argv), PC.MEM_MAX, argv)
+
+    def test_the_gate_overlaps_only_with_cpus_for_every_running_check_and_room_in_the_budget(self):
+        enough = PC.OVERLAP_NEEDS
+        self.assertTrue(PC.overlap_room(1, 8, enough))
+        self.assertTrue(PC.overlap_room(2, 16, enough))
+        self.assertFalse(PC.overlap_room(2, 8, enough))
+        self.assertFalse(PC.overlap_room(1, 4, enough))
+        self.assertFalse(PC.overlap_room(1, 16, enough - 1))
+        self.assertFalse(PC.overlap_room(1, 16, None))
+
+    def test_the_scratch_cap_grows_only_with_the_larger_memory_budget(self):
+        self.assertEqual(PC.scratch_default(PC.OVERLAP_MEM_MAX), PC.OVERLAP_SCRATCH_MAX)
+        self.assertEqual(PC.scratch_default(PC.MEM_MAX), PC.SCRATCH_MAX)
+
+    def test_the_ordinary_budget_is_too_small_to_overlap(self):
+        self.assertLess(PC.size_arg(PC.MEM_MAX), PC.OVERLAP_NEEDS)
+        self.assertGreater(PC.size_arg(PC.OVERLAP_MEM_MAX), PC.OVERLAP_NEEDS)
+
+    def test_the_pool_takes_a_smaller_share_while_the_gate_runs_beside_it(self):
+        with mock.patch.object(PC, 'cpu_count', return_value=8), mock.patch.object(PC, 'active_checks', return_value=1), \
+                mock.patch.object(PC, 'fixed_workers', return_value=None), \
+                mock.patch.object(PC, 'MAX_WORKERS', 8), mock.patch.object(PC, 'WORKERS_PER_CPU', 1.0):   # a runner sets its own
+            alone = PC.worker_allowance()
+            PC.GO_BESIDE.set()
+            self.addCleanup(PC.GO_BESIDE.clear)
+            self.assertEqual((alone, PC.worker_allowance()), (8, 6))
+
+
+class Beside(unittest.TestCase):
+    def start(self, code):
+        out = io.StringIO()
+        patch = mock.patch.object(PC, 'say', side_effect=lambda line: out.write(line + '\n'))
+        patch.start()
+        self.addCleanup(patch.stop)
+        beside = PC.GoBeside([sys.executable, '-c', code], dict(os.environ))
+        self.addCleanup(beside.stop)
+        return beside, out
+
+    def test_the_gates_lines_and_verdict_come_through_and_a_failure_fails_the_check(self):
+        for code, rc, word in (('print("Go gate: one")', 0, 'PASS'), ('import sys; print("Go gate: one"); sys.exit(1)', 1, 'FAIL')):
+            beside, out = self.start(code)
+            self.assertEqual(beside.wait(), rc)
+            self.assertRegex(out.getvalue(), r'Go gate: one\nPR-CHECK Go %s \d+s\n' % word)
+            self.assertFalse(PC.GO_BESIDE.is_set())
+
+    def test_it_is_asked_to_run_its_lanes_at_once(self):
+        beside, out = self.start('import os; print(os.environ["FROSTLINE_GO_GATE_PARALLEL"])')
+        self.assertEqual(beside.wait(), 0)
+        self.assertEqual(out.getvalue().splitlines()[0], '1')
+
+    def test_stop_ends_the_gate_and_what_it_started(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mark = Path(tmp) / 'child'
+            beside, _out = self.start(
+                'import subprocess, sys, time, pathlib\n'
+                'c = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])\n'
+                f'pathlib.Path({str(mark)!r}).write_text(str(c.pid))\ntime.sleep(60)')
+            deadline = time.monotonic() + 20
+            while not (mark.exists() and mark.read_text()) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            pid = int(mark.read_text())
+            beside.stop()
+            self.assertIsNotNone(beside.p.poll())
+
+            def running():
+                try:
+                    return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+                except OSError:
+                    return False
+            while running() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertFalse(running())
+
+
+@unittest.skipUnless(GATE.is_file(), 'the Go tree is not in this export')
+class Gate(unittest.TestCase):
+    def setUp(self):
+        self.G = load('frostline_go_check_under_test', GATE)
+        scratch = tempfile.TemporaryDirectory(prefix='gogate-')
+        self.addCleanup(scratch.cleanup)
+        self.tmp = Path(scratch.name)
+
+    def quiet(self, call):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            call()
+        return out.getvalue()
+
+    def step(self, code):
+        return lambda: self.G.run(sys.executable, '-c', code, env=dict(os.environ))
+
+    def test_lanes_at_once_both_run_and_each_steps_output_stays_in_one_block(self):
+        self.G.ROOT = self.tmp
+        # each lane's step prints, waits for the other to have started, and prints again: only lanes that overlap can pass
+        both = ('import pathlib, time, sys\nme, other = sys.argv[1:]\nprint(me, 1, flush=True)\npathlib.Path(me).touch()\n'
+                'end = time.monotonic() + 30\n'
+                'while not pathlib.Path(other).exists():\n    assert time.monotonic() < end\n    time.sleep(0.01)\nprint(me, 2)')
+
+        def lane(me, other):
+            return lambda: self.G.run(sys.executable, '-c', both, me, other, env=dict(os.environ))
+        out = self.quiet(lambda: self.G.run_lanes([lane('a', 'b'), lane('b', 'a')], True))
+        self.assertIn('a 1\na 2\n', out)
+        self.assertIn('b 1\nb 2\n', out)
+
+    def test_a_failing_step_fails_the_gate_and_no_further_step_starts(self):
+        for parallel in (False, True):
+            self.G = load('frostline_go_check_under_test', GATE)
+            self.G.ROOT = self.tmp
+            ran = threading.Event()
+
+            def failing():
+                self.step('import sys; print("boom"); sys.exit(3)')()
+
+            def other():
+                self.assertTrue(self.G.run.failed.wait(30) if parallel else True)
+                self.step('pass')()
+                ran.set()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(subprocess.CalledProcessError) as caught:
+                self.G.run_lanes([failing, other], parallel)
+            self.assertEqual(caught.exception.returncode, 3, parallel)
+            self.assertFalse(ran.is_set(), parallel)
+            self.assertIn('Go gate: FAIL', out.getvalue())
+            if parallel:
+                self.assertIn('boom', out.getvalue())
+
+    def test_what_the_environment_asks_decides_and_otherwise_memory_and_cpus_do(self):
+        with mock.patch.object(self.G, 'cpus', return_value=8):
+            for room, want in ((self.G.PARALLEL_NEEDS, True), (self.G.PARALLEL_NEEDS - 1, False), (3 << 30, False), (None, False)):
+                with mock.patch.object(self.G, 'memory_headroom', return_value=room):
+                    self.assertEqual(self.G.lanes_at_once({}), want, room)
+                    self.assertTrue(self.G.lanes_at_once({'FROSTLINE_GO_GATE_PARALLEL': '1'}))
+                    self.assertFalse(self.G.lanes_at_once({'FROSTLINE_GO_GATE_PARALLEL': '0'}))
+        with mock.patch.object(self.G, 'cpus', return_value=2), mock.patch.object(self.G, 'memory_headroom', return_value=64 << 30):
+            self.assertFalse(self.G.lanes_at_once({}))
+
+    def gate(self, env, mode='all'):
+        """The commands `check.py MODE` runs, with every tool a stand-in."""
+        ran = []
+
+        def run(*args, env, capture=False):
+            ran.append(' '.join(map(str, args)))
+            return ''
+        with mock.patch.object(self.G, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
+                mock.patch.object(self.G, 'install_nilaway', return_value=Path('/cache/nilaway')), \
+                mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)), \
+                mock.patch.dict(os.environ, dict(env, XDG_CACHE_HOME=str(self.tmp)), clear=False):
+            self.quiet(lambda: self.G.check(mode))
+        return ran
+
+    def test_every_step_of_the_gate_runs_with_the_lanes_at_once_or_not(self):
+        for parallel in ('0', '1'):
+            ran = '\n'.join(self.gate({'FROSTLINE_GO_GATE_PARALLEL': parallel}))
+            for want in ('golangci-lint run ./...', 'nilaway -include-pkgs=frostline/ ./...', 'go-pins.sh', 'go vet ./...',
+                         'go test -race -shuffle=on ./...', 'go test -json -list=^Fuzz ./...'):
+                self.assertIn(want, ran, (parallel, want))
+
+    def test_only_an_explicit_0_leaves_the_pins_out(self):
+        for value, runs in (('0', False), ('1', True), ('', True)):
+            ran = self.gate({'FROSTLINE_GO_PINS': value}, 'tests')
+            self.assertEqual(any('go-pins.sh' in r for r in ran), runs, value)
+
+    def test_every_fuzz_target_runs_its_full_count_one_at_a_time_or_several(self):
+        listing = ''.join('{"Action":"output","Package":"p/%d","Output":"Fuzz%s\\n"}\n' % (i, n) for i, n in enumerate('ABCDE'))
+        for at_once in (1, 2, 8):
+            ran = []
+
+            def run(*args, env, capture=False):
+                if capture:
+                    return listing
+                ran.append(args)
+                return ''
+            run_mock = mock.MagicMock(side_effect=run)
+            with mock.patch.object(self.G, 'run', run_mock):
+                self.quiet(lambda: self.G.fuzz({}, 1234, at_once=at_once))
+            self.assertEqual(sorted((a[3], a[4], a[5], a[6]) for a in ran),
+                             [('-fuzz=^Fuzz%s$' % n, '-fuzztime=1234x', '-parallel=2', 'p/%d' % i)
+                              for i, n in enumerate('ABCDE')], at_once)
+
+    def test_nilaway_is_built_once_for_one_module_graph_and_again_when_it_changes(self):
+        root, cache = self.tmp / 'go', self.tmp / 'cache'
+        (root / 'tools').mkdir(parents=True), cache.mkdir()
+        (root / 'tools/go.mod').write_text('module t\n'), (root / 'tools/go.sum').write_text('a h1:1\n')
+        builds = []
+
+        def run(*args, env, capture=False):
+            builds.append(env['GOFLAGS'])
+            Path(env['GOBIN']).mkdir()
+            (Path(env['GOBIN']) / 'nilaway').write_text('binary %d' % len(builds))
+        with mock.patch.object(self.G, 'ROOT', root), mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)):
+            first = self.G.install_nilaway(cache, 'linux-arm64', {})
+            self.assertEqual(self.G.install_nilaway(cache, 'linux-arm64', {}), first)
+            self.assertEqual((builds, first.read_text()), (['-mod=readonly'], 'binary 1'))
+            (root / 'tools/go.sum').write_text('a h1:2\n')
+            second = self.G.install_nilaway(cache, 'linux-arm64', {})
+            self.assertNotEqual(second, first)
+            self.assertNotEqual(self.G.install_nilaway(cache, 'linux-amd64', {}), second)
+        self.assertEqual(len(builds), 3)
+        self.assertEqual(sorted(p.name.startswith('nilaway-') for p in cache.iterdir()), [True] * 3)   # no partial builds left
+
+
+if __name__ == '__main__':
+    unittest.main()

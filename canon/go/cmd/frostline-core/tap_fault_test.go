@@ -20,6 +20,7 @@ import (
 )
 
 func TestCtrlTapLostReplyPublishesOnePlan(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	store := fake.NewStore(0)
 	snap := domaintest.Snapshot()

@@ -278,6 +278,7 @@ func blobCall(args ...string) *service.Call {
 }
 
 func TestParseBlobArgs(t *testing.T) {
+	t.Parallel()
 	sha := strings.Repeat("ab", 32)
 	for _, ok := range [][]string{{"stat", sha}, {"get", sha}, {"put", sha, "--size", "10", "--offset", "0"}, {"put", sha, "--offset=3", "--size=10"}} {
 		if _, err := parseBlobArgs(ok); err != nil {

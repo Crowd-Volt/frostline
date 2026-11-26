@@ -8,6 +8,7 @@ import (
 )
 
 func TestOwnsDevice(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		role    local.Role
 		account string

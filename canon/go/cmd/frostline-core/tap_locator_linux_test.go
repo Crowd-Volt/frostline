@@ -8,6 +8,7 @@ import (
 )
 
 func TestSavedScreenOfKeepsRowsAndFrameFields(t *testing.T) {
+	t.Parallel()
 	label := "Log\nIn"
 	frame := observe.RefFrame{
 		Rows:  map[string]observe.RefRow{"@e3": {Label: &label, Role: "button", Base: "@e3", Ref: "@e3~s7", Center: [2]float64{201, 798}}},
@@ -24,6 +25,7 @@ func TestSavedScreenOfKeepsRowsAndFrameFields(t *testing.T) {
 }
 
 func TestSavedScreenOfAnEmptyFrameHasNoRows(t *testing.T) {
+	t.Parallel()
 	got := savedScreenOf(&observe.RefFrame{})
 	if len(got.Rows) != 0 || got.Active || got.Generation != 0 {
 		t.Fatalf("screen = %+v", got)

@@ -60,6 +60,7 @@ var (
 )
 
 func TestQuietWaitDoesNotWaitOnAQuietScreen(t *testing.T) {
+	t.Parallel()
 	clock := fake.NewClock(10_000 * ms)
 	s := &script{steps: []reading{look(1_000*ms, 5, nil, false)}}
 	result, took := wait(t, clock, false, s)
@@ -69,6 +70,7 @@ func TestQuietWaitDoesNotWaitOnAQuietScreen(t *testing.T) {
 }
 
 func TestQuietWaitIgnoresARecordTimeInTheFuture(t *testing.T) {
+	t.Parallel()
 	// min(first.At, now): a record time after the host's now proves nothing, so it counts as a change at once
 	clock := fake.NewClock(10_000 * ms)
 	s := &script{steps: []reading{look(50_000*ms, 5, nil, false)}}
@@ -79,6 +81,7 @@ func TestQuietWaitIgnoresARecordTimeInTheFuture(t *testing.T) {
 }
 
 func TestQuietWaitCountsQuietFromTheStartOfTheWait(t *testing.T) {
+	t.Parallel()
 	// the screen changed 100 ms ago; the quiet time is 250 ms from now, not 150 ms
 	clock := fake.NewClock(10_000 * ms)
 	s := &script{steps: []reading{look(9_900*ms, 5, nil, false)}}
@@ -89,6 +92,7 @@ func TestQuietWaitCountsQuietFromTheStartOfTheWait(t *testing.T) {
 }
 
 func TestQuietWaitWaitsForTheContentToStopChanging(t *testing.T) {
+	t.Parallel()
 	clock := fake.NewClock(10_000 * ms)
 	s := &script{steps: []reading{look(9_900*ms, 5, nil, false), look(10_030*ms, 6, content, false), look(10_030*ms, 6, content, false)}}
 	result, took := wait(t, clock, false, s)
@@ -98,6 +102,7 @@ func TestQuietWaitWaitsForTheContentToStopChanging(t *testing.T) {
 }
 
 func TestQuietWaitIgnoresACaretBlink(t *testing.T) {
+	t.Parallel()
 	clock := fake.NewClock(10_000 * ms)
 	steps := []reading{look(9_900*ms, 5, nil, false)}
 	for i := range int64(40) {
@@ -110,6 +115,7 @@ func TestQuietWaitIgnoresACaretBlink(t *testing.T) {
 }
 
 func TestQuietWaitIgnoresTheStatusBar(t *testing.T) {
+	t.Parallel()
 	// the Log In case: the clock and Wi-Fi labels draw in the status rows after launch
 	clock := fake.NewClock(10_000 * ms)
 	steps := []reading{look(9_900*ms, 5, nil, false)}
@@ -123,6 +129,7 @@ func TestQuietWaitIgnoresTheStatusBar(t *testing.T) {
 }
 
 func TestQuietWaitTreatsAJumpOfSeveralUpdatesAsAChange(t *testing.T) {
+	t.Parallel()
 	// the record keeps only the last update's box: after a jump that box says nothing about the others
 	clock := fake.NewClock(10_000 * ms)
 	steps := []reading{look(9_900*ms, 5, nil, false), look(10_100*ms, 9, statusBar, false), look(10_100*ms, 9, statusBar, false)}
@@ -133,6 +140,7 @@ func TestQuietWaitTreatsAJumpOfSeveralUpdatesAsAChange(t *testing.T) {
 }
 
 func TestQuietWaitHoldsWhileAnAnimationRuns(t *testing.T) {
+	t.Parallel()
 	clock := fake.NewClock(10_000 * ms)
 	// the display last changed 1 s ago, so the age shortcut cannot end it... use a recent change so the loop runs
 	s := &script{steps: []reading{look(9_900*ms, 5, nil, true)}}
@@ -143,6 +151,7 @@ func TestQuietWaitHoldsWhileAnAnimationRuns(t *testing.T) {
 }
 
 func TestQuietWaitLetsACaretBlinkOutrankAnAnimationFlag(t *testing.T) {
+	t.Parallel()
 	clock := fake.NewClock(10_000 * ms)
 	steps := []reading{look(9_900*ms, 5, nil, true)}
 	for i := range int64(40) {
@@ -155,6 +164,7 @@ func TestQuietWaitLetsACaretBlinkOutrankAnAnimationFlag(t *testing.T) {
 }
 
 func TestQuietWaitStopsAtTheLimit(t *testing.T) {
+	t.Parallel()
 	clock := fake.NewClock(10_000 * ms)
 	steps := []reading{look(9_900*ms, 5, nil, false)}
 	for i := range int64(500) {
@@ -167,6 +177,7 @@ func TestQuietWaitStopsAtTheLimit(t *testing.T) {
 }
 
 func TestQuietWaitObservesTheScreenOnATimeScaledDevice(t *testing.T) {
+	t.Parallel()
 	// the record's clock is the device's: its age against the host clock proves nothing, so it never shortcuts
 	clock := fake.NewClock(10_000 * ms)
 	s := &script{steps: []reading{look(1_000*ms, 5, nil, false)}}
@@ -177,6 +188,7 @@ func TestQuietWaitObservesTheScreenOnATimeScaledDevice(t *testing.T) {
 }
 
 func TestQuietWaitWithNoTimeInTheRecordObservesToo(t *testing.T) {
+	t.Parallel()
 	clock := fake.NewClock(10_000 * ms)
 	s := &script{steps: []reading{look(0, 5, nil, false)}}
 	result, took := wait(t, clock, false, s)
@@ -186,6 +198,7 @@ func TestQuietWaitWithNoTimeInTheRecordObservesToo(t *testing.T) {
 }
 
 func TestQuietWaitWithoutARecordWaitsOutTheLimit(t *testing.T) {
+	t.Parallel()
 	// as Python's None path: a missing record is never quiet
 	clock := fake.NewClock(10_000 * ms)
 	result, took := wait(t, clock, false, &script{fail: true})
@@ -195,6 +208,7 @@ func TestQuietWaitWithoutARecordWaitsOutTheLimit(t *testing.T) {
 }
 
 func TestQuietWaitStartsAgainAfterAGapInTheRecord(t *testing.T) {
+	t.Parallel()
 	clock := fake.NewClock(10_000 * ms)
 	flaky := &gappy{good: look(9_900*ms, 5, nil, false), failOn: map[int]bool{3: true}}
 	start := clock.Now()
@@ -222,6 +236,7 @@ func (g *gappy) read() (reading, error) {
 }
 
 func TestQuietWaitEndsWithItsContext(t *testing.T) {
+	t.Parallel()
 	clock := fake.NewClock(10_000 * ms)
 	s := &script{steps: []reading{look(9_900*ms, 5, nil, false)}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -232,6 +247,7 @@ func TestQuietWaitEndsWithItsContext(t *testing.T) {
 }
 
 func TestQuietWaitReportsWhatItFound(t *testing.T) {
+	t.Parallel()
 	clock := fake.NewClock(10_000 * ms)
 	result, _ := wait(t, clock, false, &script{steps: []reading{look(9_900*ms, 5, nil, false)}})
 	if !result.Waited || !result.Quiet || result.Wait < tapQuiet || result.LastPresent != 100*time.Millisecond {
@@ -245,6 +261,7 @@ func TestQuietWaitReportsWhatItFound(t *testing.T) {
 }
 
 func TestCaretBlinkIsThinAndShort(t *testing.T) {
+	t.Parallel()
 	cases := map[string]struct {
 		damage *model.Rect
 		want   bool
@@ -265,6 +282,7 @@ func TestCaretBlinkIsThinAndShort(t *testing.T) {
 }
 
 func TestCaretMaskIsTheFirstThinBoxAndLaterBlinksMustFitIt(t *testing.T) {
+	t.Parallel()
 	var mask caretMask
 	first := &model.Rect{X: 100, Y: 300, Width: 2, Height: 20}
 	if !mask.blink(first) {
@@ -290,6 +308,7 @@ func TestCaretMaskIsTheFirstThinBoxAndLaterBlinksMustFitIt(t *testing.T) {
 }
 
 func TestCaretMaskStopsGrowingAtTheCaretLimits(t *testing.T) {
+	t.Parallel()
 	var mask caretMask
 	if !mask.blink(&model.Rect{X: 100, Y: 300, Width: 4, Height: 60}) {
 		t.Fatal("a 4 by 60 box is a caret")
@@ -301,6 +320,7 @@ func TestCaretMaskStopsGrowingAtTheCaretLimits(t *testing.T) {
 }
 
 func TestQuietWaitIsBrokenByAThinBoxAwayFromTheCaret(t *testing.T) {
+	t.Parallel()
 	clock := fake.NewClock(10_000 * ms)
 	steps := []reading{look(9_900*ms, 5, nil, false), look(10_000*ms, 6, caret, false)}
 	other := &model.Rect{X: caret.X + 200, Y: caret.Y + 200, Width: caret.Width, Height: caret.Height}
@@ -345,6 +365,7 @@ func resolveWith(t *testing.T, trees []string, quiet quietResult, label string) 
 }
 
 func TestResolveAfterAWaitTapsWhereTheTargetIsNow(t *testing.T) {
+	t.Parallel()
 	point, ready, err := resolveWith(t, []string{logIn800, logIn790}, quietResult{Waited: true, Quiet: true, Wait: 400 * time.Millisecond}, "Log In")
 	if err != nil || point.Y != 790 {
 		t.Fatalf("point = %+v, err = %v; want the moved target at 790", point, err)
@@ -355,6 +376,7 @@ func TestResolveAfterAWaitTapsWhereTheTargetIsNow(t *testing.T) {
 }
 
 func TestResolveAfterAWaitDoesNotTapAVanishedTargetsOldPlace(t *testing.T) {
+	t.Parallel()
 	point, _, err := resolveWith(t, []string{logIn800, signUp}, quietResult{Waited: true, Quiet: true}, "Log In")
 	if err == nil {
 		t.Fatalf("tapped %+v where the target used to be", point)
@@ -366,6 +388,7 @@ func TestResolveAfterAWaitDoesNotTapAVanishedTargetsOldPlace(t *testing.T) {
 }
 
 func TestResolveWithoutAWaitReadsOnce(t *testing.T) {
+	t.Parallel()
 	point, ready, err := resolveWith(t, []string{logIn800, logIn790}, quietResult{}, "Log In")
 	if err != nil || point.Y != 800 || ready.Waited {
 		t.Fatalf("point %+v, ready %+v, err %v", point, ready, err)
@@ -373,6 +396,7 @@ func TestResolveWithoutAWaitReadsOnce(t *testing.T) {
 }
 
 func TestResolveDoesNotWaitForATransientTarget(t *testing.T) {
+	t.Parallel()
 	snackbar := `{"i":1,"p":-1,"cls":"RCTSnackbarView","label":"Undo","vis":true,"c":[201,700],"f":[24,676,354,44],"button":true}`
 	waited := false
 	e := &tapEvidence{tapReady: true, ready: &tap.Ready{}, session: hostfacts.ControlSession{Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}}}
@@ -385,6 +409,7 @@ func TestResolveDoesNotWaitForATransientTarget(t *testing.T) {
 }
 
 func TestAClockWithNoStatusBarIsTheApps(t *testing.T) {
+	t.Parallel()
 	// a full-screen HUD timer: no status-bar class and no Wi-Fi or battery item, so its tick is a change
 	hud := targetTree(t, `{"i":0,"p":-1,"cls":"UILabel","label":"0:42","vis":true,"c":[68,20],"f":[40,10,56,22]},
 		{"i":1,"p":-1,"cls":"UILabel","label":"Score","vis":true,"c":[201,300],"f":[24,280,354,44]}`)
@@ -410,6 +435,7 @@ func TestAClockWithNoStatusBarIsTheApps(t *testing.T) {
 }
 
 func TestAppNodesDropsTheStatusBar(t *testing.T) {
+	t.Parallel()
 	tree := targetTree(t, `{"i":0,"p":-1,"cls":"UIButton","label":"Log In","vis":true,"c":[201,800],"f":[24,776,354,44]},
 		{"i":1,"p":-1,"cls":"UILabel","label":"5:57 PM","vis":true,"c":[68,31],"f":[40,20,56,22]},
 		{"i":2,"p":-1,"cls":"UILabel","label":"3 of 3 Wi-Fi bars","vis":true,"c":[330,31],"f":[300,20,60,22]}`)
@@ -489,6 +515,7 @@ func (d *displayDir) open() *guest.Directory {
 }
 
 func TestReadDisplaySetsTheAnimationFlagFromTheRealRecord(t *testing.T) {
+	t.Parallel()
 	d := newDisplayDir(t)
 	d.set(7, 5_000_000_000, [4]int32{0, 300, 100, 100}, "1\n")
 	got, err := readDisplay(t.Context(), d.open(), 402, 874)
@@ -503,6 +530,7 @@ func TestReadDisplaySetsTheAnimationFlagFromTheRealRecord(t *testing.T) {
 }
 
 func TestQuietWaitHoldsOnTheRealAnimationFlag(t *testing.T) {
+	t.Parallel()
 	d := newDisplayDir(t)
 	clock := fake.NewClock(10_000 * ms)
 	dir := d.open()
@@ -516,6 +544,7 @@ func TestQuietWaitHoldsOnTheRealAnimationFlag(t *testing.T) {
 }
 
 func TestQuietWaitEndsWhenTheRealAnimationFlagGoesAway(t *testing.T) {
+	t.Parallel()
 	d := newDisplayDir(t)
 	clock := fake.NewClock(10_000 * ms)
 	dir := d.open()
@@ -535,6 +564,7 @@ func TestQuietWaitEndsWhenTheRealAnimationFlagGoesAway(t *testing.T) {
 }
 
 func TestQuietWaitIgnoresRealStatusBarDamage(t *testing.T) {
+	t.Parallel()
 	d := newDisplayDir(t)
 	clock := fake.NewClock(10_000 * ms)
 	dir := d.open()

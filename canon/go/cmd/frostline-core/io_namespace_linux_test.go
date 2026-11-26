@@ -19,6 +19,7 @@ import (
 )
 
 func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
+	t.Parallel()
 	const target = "/state with spaces/core-io"
 	const host = "24 1 0:19 / / rw - overlay overlay rw\n"
 	const mask = `25 24 0:20 / /state\040with\040spaces/core-io ro,nosuid,nodev,noexec - tmpfs frostline-nsguard ro` + "\n"
@@ -115,6 +116,7 @@ func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
 }
 
 func TestCoreIODumpabilityBlocksUnguardedSameUIDPeer(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root may bypass proc-root restrictions with CAP_SYS_PTRACE")
 	}
@@ -171,6 +173,7 @@ func hostProcFixture(t *testing.T) string {
 }
 
 func TestUnmaskedNamespaceRefusesStagingBeforeCreatingWork(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	proc := hostProcFixture(t)
 	peer := filepath.Join(proc, "123", "task", "123")
@@ -192,6 +195,7 @@ func TestUnmaskedNamespaceRefusesStagingBeforeCreatingWork(t *testing.T) {
 }
 
 func TestExitedProcessErrorsAreIgnored(t *testing.T) {
+	t.Parallel()
 	for _, errno := range []error{syscall.ESRCH, syscall.ENOENT} {
 		if !processGone(&os.PathError{Op: "read", Path: "status", Err: errno}) {
 			t.Errorf("process disappearance refused: %v", errno)
@@ -203,6 +207,7 @@ func TestExitedProcessErrorsAreIgnored(t *testing.T) {
 }
 
 func TestCoreMainWiresDumpabilityBeforeServe(t *testing.T) {
+	t.Parallel()
 	src, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
 	if src == nil || err != nil {
 		t.Fatalf("parse core startup: %v", err)
@@ -244,6 +249,7 @@ func TestCoreMainWiresDumpabilityBeforeServe(t *testing.T) {
 }
 
 func TestRootVisibilityRefusesPermissionErrorsAndEmptyState(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	host, err := os.Stat(dir)
 	must(t, err)
@@ -264,6 +270,7 @@ func TestRootVisibilityRefusesPermissionErrorsAndEmptyState(t *testing.T) {
 }
 
 func TestBackstopChecksLiveThreadWithExitedLeader(t *testing.T) {
+	t.Parallel()
 	proc := hostProcFixture(t)
 	group := filepath.Join(proc, "123")
 	leader := filepath.Join(group, "task", "123")
@@ -283,6 +290,7 @@ func TestBackstopChecksLiveThreadWithExitedLeader(t *testing.T) {
 }
 
 func TestMaskedParity2RuntimeBindsDoNotExposePrivateIO(t *testing.T) {
+	t.Parallel()
 	const target = "/var/lib/frostline/core-io"
 	host := "367 366 8:1 / / rw,relatime master:1 - ext4 /dev/root rw,discard,errors=remount-ro,commit=30\n"
 	// Relevant entries from the mldr mount table collected on parity2.
@@ -327,6 +335,7 @@ func TestMaskedParity2RuntimeBindsDoNotExposePrivateIO(t *testing.T) {
 }
 
 func TestMaskedPeerWithUnreadableNamespaceLinks(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root can read mode-000 fixture directories")
 	}
@@ -378,6 +387,7 @@ func TestMaskedPeerWithUnreadableNamespaceLinks(t *testing.T) {
 }
 
 func TestOverlayLayerPaths(t *testing.T) {
+	t.Parallel()
 	const state = "/var/lib/frostline:space dir"
 	for _, tc := range []struct {
 		name, options string
@@ -407,6 +417,7 @@ func TestOverlayLayerPaths(t *testing.T) {
 }
 
 func TestNondumpableHostMountCoverageDuringScan(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root can read mode-000 fixture directories")
 	}

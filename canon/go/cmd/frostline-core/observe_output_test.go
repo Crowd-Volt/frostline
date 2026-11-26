@@ -18,6 +18,7 @@ import (
 )
 
 func TestPublishCheckedScreenshot(t *testing.T) {
+	t.Parallel()
 	pixel := []byte{4, 8, 12, 255}
 	ctx := t.Context()
 	frame, err := guest.ValidatePixels(ctx, bytes.NewReader(pixel), image.Pt(1, 1), int64(len(pixel)), guest.RGBA8, sha256.Sum256(pixel))

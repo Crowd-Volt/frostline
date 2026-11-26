@@ -20,6 +20,7 @@ func stallError(data string) error {
 // soak 11-25: a timed-out read says why. The sentence is built here from three words and bounded numbers the resident reports,
 // so nothing the guest could write reaches the reply.
 func TestATimedOutLookSaysWhereTheTimeWent(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		data  string
@@ -82,6 +83,7 @@ func TestATimedOutLookSaysWhereTheTimeWent(t *testing.T) {
 
 // A timeout whose data is missing, from an older resident, or not what the resident writes keeps the plain answer.
 func TestATimeoutWithoutAUsableReportKeepsThePlainAnswer(t *testing.T) {
+	t.Parallel()
 	for name, data := range map[string]string{
 		"no data": ``, "null": `null`, "not an object": `[1]`, "an unknown state": `{"read_state":"stuck","waited_ms":5}`,
 		"no state": `{"waited_ms":5}`, "a state in the wrong type": `{"read_state":1,"waited_ms":5}`,

@@ -23,6 +23,7 @@ import (
 // that install: a ready session, a control-socket folder with only the headless test endpoints and no <hash>.sock for the
 // device. look must be served by the legacy route, never fail as evidence-unavailable.
 func TestLookWithoutAControlSocketIsServedByTheLegacyRoute(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		reply wire.ReplyMode
@@ -41,8 +42,8 @@ func TestLookWithoutAControlSocketIsServedByTheLegacyRoute(t *testing.T) {
 			must(t, os.WriteFile(filepath.Join(sockets, "test-0123456789abcdef01234567.sock"), nil, 0o600))
 			seen := filepath.Join(state, "wrapper-args")
 			wrapper := filepath.Join(state, "wrapper")
-			must(t, os.WriteFile(wrapper, []byte("#!/bin/sh\necho \"$@\" > "+seen+"\necho '{\"ok\": true, \"cmd\": \"look\", \"legacy\": true}'\n"), 0o700)) //nolint:gosec // private test wrapper
-			uid := uint32(os.Getuid())                                                                                                                       //nolint:gosec // a process uid is not negative
+			must(t, writeExec(wrapper, []byte("#!/bin/sh\necho \"$@\" > "+seen+"\necho '{\"ok\": true, \"cmd\": \"look\", \"legacy\": true}'\n"), 0o700)) //nolint:gosec // private test wrapper
+			uid := uint32(os.Getuid())                                                                                                                    //nolint:gosec // a process uid is not negative
 			bridge := &legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: wrapper}}
 			handler := observationHandlers(state, bridge, uid)["look"]
 			args, decodeErr := service.SchemaDecoder(catalog(), "look")(json.RawMessage(`{}`))
@@ -74,6 +75,7 @@ func TestLookWithoutAControlSocketIsServedByTheLegacyRoute(t *testing.T) {
 // This runs the real legacy adapter and the real Python CLI on the same no-socket state shape and expects a look result. The
 // public route keeps its refusal: the same CLI run without the core's marker still says usage.
 func TestLookWithoutAControlSocketRunsTheRealPythonCLI(t *testing.T) {
+	t.Parallel()
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skip("no python3")
@@ -96,8 +98,8 @@ func TestLookWithoutAControlSocketRunsTheRealPythonCLI(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(agent, "session.json"), doc, 0o600))
 	wrapper := filepath.Join(state, "wrapper")
 	script := "#!/bin/sh\nexec " + python + " -B " + filepath.Join(tools, "frostline.py") + " \"$@\"\n"
-	must(t, os.WriteFile(wrapper, []byte(script), 0o700)) //nolint:gosec // private test wrapper
-	uid := uint32(os.Getuid())                            //nolint:gosec // a process uid is not negative
+	must(t, writeExec(wrapper, []byte(script), 0o700)) //nolint:gosec // private test wrapper
+	uid := uint32(os.Getuid())                         //nolint:gosec // a process uid is not negative
 	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Home: home, Wrapper: wrapper,
 		SvcName: "frostline", SvcHome: state, RuntimeDir: state}}
 	handler := observationHandlers(state, bridge, uid)["look"]
@@ -126,6 +128,7 @@ func TestLookWithoutAControlSocketRunsTheRealPythonCLI(t *testing.T) {
 // A control socket that is there but is not the resident's (wrong kind of file) is an untrusted endpoint: a real failure, never a
 // reason to take the other route.
 func TestLookWithAnUntrustedControlSocketStaysAFailure(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	must(t, os.Chmod(state, 0o700)) //nolint:gosec // owner-only state root for the pinned-directory check
 	agent := filepath.Join(state, "frostline-agent")

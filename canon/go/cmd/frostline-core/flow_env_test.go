@@ -21,6 +21,7 @@ import (
 )
 
 func TestFlowEnvUsesPrivateStdinAndPreservesLegacyValues(t *testing.T) {
+	t.Parallel()
 	home, err := filepath.Abs("../../../stack")
 	if err != nil {
 		t.Fatal(err)
@@ -41,7 +42,7 @@ from frostline_core import flow_env_file
 assert flow_env_file("-") == {"LOWER_key": "  café \"quo'te\"  ", "EMPTY": ""}
 print("ok")
 `
-	must(t, os.WriteFile(wrapper, []byte(script), 0o600))
+	must(t, writeExec(wrapper, []byte(script), 0o600))
 	must(t, os.Chmod(wrapper, 0o700)) //nolint:gosec // executable fixture in private directory
 	source := filepath.Join(state, "caller.yaml")
 	must(t, os.WriteFile(source, []byte("fixture"), 0o600))
@@ -89,6 +90,7 @@ print("ok")
 }
 
 func TestFlowEnvRefusesRawPathsAndInvalidSecretShapesBeforeSpawning(t *testing.T) {
+	t.Parallel()
 	const secret = "sensitive-fixture-value"
 	defaultArgs := []byte(`{"file":"/caller/steps.yaml","dry_run":true}`)
 	flow, err := service.SchemaDecoder(catalog(), "flow")(defaultArgs)
@@ -132,6 +134,7 @@ func TestFlowEnvRefusesRawPathsAndInvalidSecretShapesBeforeSpawning(t *testing.T
 }
 
 func TestSocketFlowEnvPreservesTypedSecretsAndDefaultAdmission(t *testing.T) {
+	t.Parallel()
 	const secret = "sensitive-fixture-value"
 	c := call("flow", "d0", `{"file":"/caller/steps.yaml","dry_run":true}`, nil)
 	c.FlowEnv = map[string]string{"NAME": secret}
@@ -162,9 +165,10 @@ func TestSocketFlowEnvPreservesTypedSecretsAndDefaultAdmission(t *testing.T) {
 }
 
 func TestLaunchSecretsUsePrivateStdin(t *testing.T) {
+	t.Parallel()
 	state := t.TempDir()
 	wrapper := filepath.Join(state, "wrapper")
-	must(t, os.WriteFile(wrapper, []byte(`#!/usr/bin/python3
+	must(t, writeExec(wrapper, []byte(`#!/usr/bin/python3
 import json
 import os
 import sys
@@ -209,6 +213,7 @@ print("ok")
 }
 
 func TestSocketLaunchSecretsAdmission(t *testing.T) {
+	t.Parallel()
 	const ref = `{"secret_env":["TOKEN=key"]}`
 	received := make(chan map[string]string, 8)
 	handlers := map[string]service.Handler{"up": func(_ context.Context, c *service.Call) service.Outcome {
@@ -308,6 +313,7 @@ func TestSocketLaunchSecretsAdmission(t *testing.T) {
 }
 
 func TestLaunchSecretsStdinRevalidatesValues(t *testing.T) {
+	t.Parallel()
 	if _, err := launchSecretsStdin(map[string]string{"key": "invalid\x00value"}); err == nil {
 		t.Fatal("private stdin encoder accepts a NUL value")
 	}
@@ -316,6 +322,7 @@ func TestLaunchSecretsStdinRevalidatesValues(t *testing.T) {
 // The payload is as large as the values the budget measured: HTML characters are not escaped six bytes each (REVIEW-1561-r1
 // nit 4), and the Python reader still gets the same object back.
 func TestLaunchSecretsStdinMatchesTheMeasuredBudget(t *testing.T) {
+	t.Parallel()
 	value := strings.Repeat("<>&", 1000)
 	in, err := launchSecretsStdin(map[string]string{"key": value})
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 // The service maps a member's device name into their namespace before anything reads it: the rules, a native handler
 // and the forwarded legacy verb all see u<uid>-NAME. An admin's names stay as they are.
 func TestAMembersDeviceNameIsMappedForHandlersAndTheLegacyVerb(t *testing.T) {
+	t.Parallel()
 	uid, gid, name := me(t)
 	mine := "u" + strconv.Itoa(int(uid)) + "-b"
 	for _, tc := range []struct {

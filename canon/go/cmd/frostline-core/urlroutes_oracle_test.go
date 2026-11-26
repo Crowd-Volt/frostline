@@ -39,6 +39,7 @@ json.dump(out, sys.stdout)
 `
 
 func TestURLRoutesMatchPython(t *testing.T) {
+	t.Parallel()
 	rng := rand.New(rand.NewPCG(7, 11)) //nolint:gosec // a fixed seed picks the same test inputs every run
 	words := []string{"myapp", "MyApp", "x-callback-url", "a.b+c", "fb123", "9bad", "bad scheme", "", "ünï", "ok\n", "+x", "good-one", "a_b", "A", "z9"}
 	entry := func() any {

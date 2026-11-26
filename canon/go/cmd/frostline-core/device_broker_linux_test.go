@@ -37,6 +37,7 @@ func brokerCall(verb wire.VerbName, args string) wire.Call {
 }
 
 func TestDeviceBrokerAdmissionGuards(t *testing.T) {
+	t.Parallel()
 	valid := brokerCall("device-ping", `{"session":"agent-test-session"}`)
 	resolveCalls := 0
 	b := deviceBroker{
@@ -115,6 +116,7 @@ type retryTestAcceptor struct {
 func (l retryTestAcceptor) AcceptUnix() (*net.UnixConn, error) { return l.accept() }
 
 func TestDeviceBrokerRetriesResourcePressure(t *testing.T) {
+	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
 	listener := brokerListener(t)
 	b := deviceBroker{coreUID: uid, resolve: func(context.Context, wire.DeviceID, ctrl.SessionKey) (hostfacts.ControlEndpoint, error) {
@@ -141,6 +143,7 @@ func TestDeviceBrokerRetriesResourcePressure(t *testing.T) {
 }
 
 func TestDeviceBrokerPreparesListenerCredentials(t *testing.T) {
+	t.Parallel()
 	if os.Getuid() == 0 {
 		t.Skip("the production broker refuses to run as root")
 	}
@@ -181,6 +184,7 @@ func TestDeviceBrokerPreparesListenerCredentials(t *testing.T) {
 }
 
 func TestDeviceBrokerStopsOnTerminalAcceptError(t *testing.T) {
+	t.Parallel()
 	listener := brokerListener(t)
 	b := deviceBroker{}
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
@@ -193,6 +197,7 @@ func TestDeviceBrokerStopsOnTerminalAcceptError(t *testing.T) {
 }
 
 func TestDeviceBrokerCancellationClosesInFlightRead(t *testing.T) {
+	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
 	listener := brokerListener(t)
 	_ = dialTestBroker(t, listener)
@@ -217,6 +222,7 @@ func TestDeviceBrokerCancellationClosesInFlightRead(t *testing.T) {
 }
 
 func TestDeviceBrokerRejectsInvalidActivation(t *testing.T) {
+	t.Parallel()
 	listener := brokerListener(t)
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
 	resolver := func(context.Context, wire.DeviceID, ctrl.SessionKey) (hostfacts.ControlEndpoint, error) {
@@ -246,6 +252,7 @@ func TestDeviceBrokerRejectsInvalidActivation(t *testing.T) {
 }
 
 func TestDeviceBrokerIdentityRequiresDistinctUnprivilegedUIDs(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		uid, effective int
 		core, device   uint32
@@ -265,6 +272,7 @@ func TestDeviceBrokerIdentityRequiresDistinctUnprivilegedUIDs(t *testing.T) {
 }
 
 func TestDeviceBrokerConnectionRequiresCoreUID(t *testing.T) {
+	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
 	listener := brokerListener(t)
 	want := deviceBroker{coreUID: uid + 1}
@@ -281,6 +289,7 @@ func TestDeviceBrokerConnectionRequiresCoreUID(t *testing.T) {
 }
 
 func TestDeviceBrokerAdmissionDeadline(t *testing.T) {
+	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
 	listener := brokerListener(t)
 	serveTestBroker(t, deviceBroker{coreUID: uid}, listener)
@@ -292,6 +301,7 @@ func TestDeviceBrokerAdmissionDeadline(t *testing.T) {
 }
 
 func TestDeviceBrokerRejectsInputDescriptors(t *testing.T) {
+	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
 	listener := brokerListener(t)
 	serveTestBroker(t, deviceBroker{
@@ -337,6 +347,7 @@ func TestDeviceBrokerRejectsInputDescriptors(t *testing.T) {
 }
 
 func TestDeviceBrokerBoundsConcurrentAdmission(t *testing.T) {
+	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
 	listener := brokerListener(t)
 	admitted := make(chan struct{}, brokerConcurrency+1)
@@ -378,6 +389,7 @@ func TestDeviceBrokerBoundsConcurrentAdmission(t *testing.T) {
 }
 
 func TestDeviceBrokerTransportAndResidentFence(t *testing.T) {
+	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
 	resident := brokerResident(t)
 	methods := make(chan string, 16)
@@ -463,6 +475,7 @@ func TestDeviceBrokerTransportAndResidentFence(t *testing.T) {
 }
 
 func TestDeviceBrokerWriteDeadline(t *testing.T) {
+	t.Parallel()
 	uid := uint32(os.Getuid()) //nolint:gosec // nonnegative kernel UID
 	resident := brokerResident(t)
 	methods := make(chan string, 3)

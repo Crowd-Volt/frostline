@@ -13,6 +13,7 @@ import (
 )
 
 func TestInstalledAgentRegistryReaders(t *testing.T) {
+	t.Parallel()
 	state := filepath.Join(t.TempDir(), "var", "lib", "frostline")
 	named := filepath.Join(state, "frostline-agent", "devices", "canary-core")
 	solo := filepath.Join(state, "frostline-agent")
