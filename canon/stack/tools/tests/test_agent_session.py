@@ -1,5 +1,6 @@
-"""R13 piece 1: an agent session is an MCP connection or a CLI caller with FROSTLINE_SESSION; its device is fixed by its name (a-<id>); the
-default device belongs to the session, never to the account (root's ruling 1, 11-20). The records are the caller's own files.
+"""R13 piece 1: an agent session is one MCP connection (`frostline mcp` makes it and hands its calls FROSTLINE_SESSION); its device
+is a-<id>. The default device belongs to the session, never to the account (root's ruling 1, 11-20). The records are the caller's own
+files; their lifetime is the Go front's (canon/go/cli/session).
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_agent_session"""
 import importlib.util
 import io
@@ -32,6 +33,11 @@ def _load(name):
 C = _load('frostline_client_main')
 
 
+def record(session_id, **fields):
+    """a record as `frostline mcp` writes it"""
+    return SES.write(dict({'id': session_id, 'device': SES.device_of(session_id), 'kind': 'mcp'}, **fields))
+
+
 class Base(unittest.TestCase):
     def setUp(self):
         self.td = tempfile.TemporaryDirectory()
@@ -45,30 +51,9 @@ class Base(unittest.TestCase):
 
 
 class Records(Base):
-    def test_a_session_has_a_device_named_from_it_and_its_record_is_private(self):
-        rec = SES.start()
-        self.assertRegex(rec['id'], r'^[0-9a-f]{8}$')
-        self.assertEqual(rec['device'], 'a-' + rec['id'])
-        self.assertIsNone(USERS.device_name_error(rec['device'], allow_auto=False))
-        p = SES.path_of(rec['id'])
-        self.assertEqual(stat.S_IMODE(p.parent.stat().st_mode), 0o700)
-        self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o600)
-        named = SES.start('dj-lane')
-        self.assertEqual(named['device'], 'a-dj-lane')
-        self.assertEqual(SES.start('dj-lane')['created'], named['created'])   # a second start is a reconnect, not a new session
-
-    def test_names_that_are_not_device_names_are_refused(self):
-        for bad in ('../x', 'a b', 'x' * 15, '-x', 'x/y'):
-            with self.subTest(bad=bad), self.assertRaises(SES.SessionError):
-                SES.start(bad)
-        with self.assertRaises(SES.SessionError):
-            SES.start(grace=2)
-        with self.assertRaises(SES.SessionError):
-            SES.start(grace=100000)
-        self.assertEqual(SES.start('x' * 14)['device'], 'a-' + 'x' * 14)   # the longest: 16 characters, still a device name
 
     def test_a_record_that_is_not_yours_or_is_a_link_is_not_read(self):
-        rec = SES.start('mine')
+        rec = record('mine')
         p = SES.path_of('mine')
         target = Path(self.td.name) / 'elsewhere.json'
         target.write_text(p.read_text())
@@ -80,36 +65,36 @@ class Records(Base):
             p.write_text(json.dumps(rec))
             self.assertIsNone(SES.read('mine'))
 
-    def test_the_environment_names_the_session_and_creates_it_once(self):
+
+    def test_the_environment_names_the_session_and_reading_it_writes_nothing(self):
         self.assertIsNone(SES.device())
         os.environ[SES.ENV] = 'agent7'
         self.assertEqual(SES.device(), 'a-agent7')
-        self.assertTrue(SES.path_of('agent7').is_file())
+        self.assertFalse(SES.path_of('agent7').exists())
         os.environ[SES.ENV] = 'bad name'
         with self.assertRaises(SES.SessionError):
-            SES.current()
+            SES.device()
 
 
 class DefaultDevice(Base):
-    # The `use` and `session` verbs (their words, output and refusals) are the Go front's (canon/go/cli/session,
-    # canon/go/cmd/frostline session tests); the session's default device that the Python client reads is held here.
 
     def test_there_is_no_default_device_without_a_session(self):
         self.assertIsNone(C.read_default_device())
         self.assertFalse(C.write_default_device('d2'))
 
-    def test_with_a_session_the_default_is_its_device_and_writing_changes_and_restores_it(self):
+    def test_with_a_session_the_default_is_its_device_until_up_picks_another(self):
+        record('abc12345')
         os.environ[SES.ENV] = 'abc12345'
         self.assertEqual(C.read_default_device(), 'a-abc12345')
         self.assertTrue(C.write_default_device('bob-2'))
         self.assertEqual(C.read_default_device(), 'bob-2')
-        self.assertTrue(C.clear_default_device())
-        self.assertEqual(C.read_default_device(), 'a-abc12345')
         for bad in ('auto', '../x'):
             self.assertFalse(C.write_default_device(bad), bad)
-        self.assertEqual(C.read_default_device(), 'a-abc12345')
+        self.assertEqual(C.read_default_device(), 'bob-2')
 
     def test_two_sessions_of_one_account_never_share_a_default(self):
+        record('one')
+        record('two')
         os.environ[SES.ENV] = 'one'
         C.write_default_device('bob-2')
         os.environ[SES.ENV] = 'two'
@@ -203,7 +188,7 @@ class ServiceSide(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(emitted[0]['devices'], ['a-1b2c3d4e', 'bob'])
         self.assertEqual(emitted[0]['error'], 'usage')
-        self.assertIn('session start', emitted[0]['next'])
+        self.assertIn('export FROSTLINE_DEVICE=NAME', emitted[0]['next'])
         self.assertEqual(setter, [])
         for cmd in ('look', 'tap', 'down', 'screenshot'):
             self.assertEqual(self.call(cmd, {'bob': 'bob', 'a-x': 'bob'})[0], 2, cmd)
@@ -220,223 +205,6 @@ class ServiceSide(unittest.TestCase):
         self.assertEqual(self.call('status', {}), (None, [], []))
         for cmd in ('apps', 'devices', 'add', 'help', 'session', 'svc', 'ps'):
             self.assertEqual(self.call(cmd, two), (None, [], []), cmd)
-
-
-class Leaving(Base):
-    """the keeper: nothing while the connection lives; the device goes when it has been gone for the grace"""
-    def loop(self, sid, script, grace=None, polls=60, **kw):
-        """run keep_loop with a clock that moves one second per poll; script(poll_number, clock) may change the world; -> (why, teardowns)"""
-        now = [1000.0]
-        seen = []
-        n = [0]
-
-        def sleep(_s):
-            n[0] += 1
-            now[0] += 1.0
-            if n[0] > polls:
-                SES.end(sid)   # a test that never ends the loop ends the session
-            script(n[0], now[0])
-
-        with mock.patch.object(SES, 'teardown', lambda rec, client, say=None, **k: (seen.append((rec['id'], rec.get('device'), dict(rec), now[0])) or (0, [], {}))):
-            why = SES.keep_loop(sid, '/client', poll=0, clock=lambda: now[0], sleep=sleep, **kw)
-        return why, seen
-
-    def session(self, sid='k1', grace=10, **more):
-        SES.start(sid, grace=grace, kind='mcp', pid=os.getpid())
-        if more:
-            SES.update(sid, **more)
-        return sid
-
-    def test_a_connection_that_lives_is_never_torn_down(self):
-        sid = self.session()
-        why, seen = self.loop(sid, lambda n, now: None, polls=30)
-        self.assertEqual((why, seen), ('ended', []))
-
-    def test_a_connection_that_comes_back_within_the_grace_keeps_its_device(self):
-        sid = self.session(grace=10)
-        state = {'up': True}
-
-        def script(n, now):
-            if n == 3:
-                state['up'] = False
-            if n == 9:   # gone 6 polls of 10
-                state['up'] = True
-            if n == 12:
-                state['cleared'] = (SES.read(sid) or {}).get('gone_at') is None
-            if n == 25:
-                SES.end(sid)
-        with mock.patch.object(SES, 'connected', lambda rec: state['up']):
-            why, seen = self.loop(sid, script)
-        self.assertEqual((why, seen), ('ended', []))
-        self.assertTrue(state.get('cleared'), 'the mark of the connection that left stayed after it came back')
-
-    def test_a_connection_gone_for_the_grace_takes_its_device_down_once_and_ends_the_session(self):
-        sid = self.session(grace=10)
-        state = {'up': True, 'gone_at': None}
-
-        def script(n, now):
-            if n == 3:
-                state['up'] = False
-            if not state['up'] and not state['gone_at'] and (SES.read(sid) or {}).get('gone_at'):
-                state['gone_at'] = now
-        with mock.patch.object(SES, 'connected', lambda rec: state['up']):
-            why, seen = self.loop(sid, script)
-        self.assertEqual(why, 'left')
-        self.assertEqual([x[:2] for x in seen], [('k1', 'a-k1')])
-        self.assertIsNone(SES.read(sid))
-
-    def test_the_grace_is_the_records_or_two_minutes_and_not_a_poll_sooner(self):
-        for grace, expected in ((None, 120), (30, 30)):
-            sid = 'g%s' % (grace or 0)
-            SES.start(sid, grace=grace, kind='mcp', pid=os.getpid())
-            with mock.patch.object(SES, 'connected', lambda rec: False):
-                why, seen = self.loop(sid, lambda n, now: None, polls=300)
-            self.assertEqual((why, len(seen)), ('left', 1))
-            waited = seen[0][3] - seen[0][2]['gone_at']
-            self.assertGreaterEqual(waited, expected)
-            self.assertLessEqual(waited, expected + 1)
-
-    def test_keep_and_a_cli_session_are_never_torn_down(self):
-        SES.start('kept', keep=True, kind='mcp', pid=os.getpid())
-        self.assertEqual(self.loop('kept', lambda n, now: None)[0], 'kept')
-        SES.start('cli1', kind='cli')
-        self.assertEqual(self.loop('cli1', lambda n, now: None)[0], 'cli')
-
-    def test_a_reconnect_in_the_instant_of_the_teardown_wins(self):
-        sid = self.session(grace=5)
-        real_locked, inside = SES.locked, [False]
-
-        @__import__('contextlib').contextmanager
-        def locked(session_id):
-            with real_locked(session_id):
-                inside[0] = True
-                try:
-                    yield
-                finally:
-                    inside[0] = False
-        # the connection is gone for every poll, and is back when the keeper looks again under the lock
-        with mock.patch.object(SES, 'connected', lambda rec: inside[0]), mock.patch.object(SES, 'locked', locked):
-            why, seen = self.loop(sid, lambda n, now: SES.end(sid) if n > 40 else None)
-        self.assertEqual(seen, [])
-
-
-class KeeperProcess(Base):
-    """a real keeper process, a real connection process killed with SIGKILL, a stand-in client that records what it was asked"""
-    def setUp(self):
-        super().setUp()
-        self.client = Path(self.td.name) / 'client.py'
-        self.calls = Path(self.td.name) / 'calls.txt'
-        self.client.write_text('import sys\nopen(%r, "a").write(" ".join(sys.argv[1:]) + "\\n")\n' % str(self.calls))
-        self.procs = []
-        self.addCleanup(lambda: [p.kill() for p in self.procs if p.poll() is None])
-
-    def connection(self):
-        import subprocess
-        p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])
-        self.procs.append(p)
-        return p
-
-    def keeper(self, sid):
-        import subprocess
-        p = subprocess.Popen([sys.executable, '-B', str(TOOLS / 'frostline_session.py'), '_keep', sid, str(self.client)],
-                             env=dict(os.environ, HOME=self.td.name), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.procs.append(p)
-        return p
-
-    def test_a_killed_connection_nobody_has_collected_yet_is_gone(self):
-        import signal
-        import time
-        conn = self.connection()
-        SES.start('zomb1', kind='mcp', pid=conn.pid)
-        self.assertTrue(SES.connected(SES.read('zomb1')))
-        os.kill(conn.pid, signal.SIGKILL)   # a zombie until the parent (this test) waits for it: its /proc entry is still there
-        deadline = time.time() + 5
-        while SES.pid_stat(conn.pid) and SES.pid_stat(conn.pid)[0] != 'Z' and time.time() < deadline:
-            time.sleep(0.02)
-        self.assertEqual(SES.pid_stat(conn.pid)[0], 'Z')
-        self.assertFalse(SES.connected(SES.read('zomb1')))
-        conn.wait()
-        self.assertFalse(SES.connected(SES.read('zomb1')))
-        self.assertIsNone(SES.connected({'id': 'x'}))
-        self.assertFalse(SES.connected({'id': 'x', 'pid': conn.pid, 'pid_start': 1}))   # a later process with the number
-
-    def test_ensure_keeper_starts_one_watcher_per_session(self) -> None:
-        conn = self.connection()
-
-        def close_keepers() -> None:
-            for key in ('own1', 'own2'):
-                if child := SES._KEEPERS.pop(key, None):
-                    child.terminate()
-                    child.wait(timeout=5)
-
-        self.addCleanup(close_keepers)
-        SES.start('own1', kind='mcp', pid=conn.pid)
-        self.assertTrue(SES.ensure_keeper('own1', str(self.client)))
-        self.assertFalse(SES.ensure_keeper('own1', str(self.client)))
-        argv = SES._KEEPERS['own1'].args
-        assert isinstance(argv, list)
-        self.assertIn('_keep', argv)
-        SES.start('own2', kind='mcp', pid=conn.pid)
-        self.assertTrue(SES.ensure_keeper('own2', str(self.client)))
-
-    def test_kill_the_connection_and_the_device_goes_at_the_grace_not_before(self):
-        import time
-        conn = self.connection()
-        SES.start('real1', grace=5, kind='mcp', pid=conn.pid)
-        keeper = self.keeper('real1')
-        time.sleep(2.5)
-        self.assertFalse(self.calls.exists())
-        conn.kill()
-        killed = time.time()
-        conn.wait()
-        keeper.wait(timeout=30)
-        took = time.time() - killed
-        self.assertEqual(keeper.returncode, 0)
-        # down-by-session: the keeper names the connection's time, so a session started on the device after it left is not stopped
-        self.assertRegex(self.calls.read_text().strip(), r'^--device a-real1 down --json --why session keeper: agent session real1 left '
-                         r'\(connection gone since [0-9.]+\) --started-before [0-9.]+$')
-        self.assertGreaterEqual(took, 4.5, 'the device left before the grace')
-        self.assertLessEqual(took, 5 + 5, 'the device left more than 5 s after the grace')
-        self.assertIsNone(SES.read('real1'))
-
-    def test_a_session_nobody_named_takes_its_saved_data_with_it_and_a_named_one_keeps_it(self):
-        import time
-        conn = self.connection()
-        anon = SES.start(kind='mcp', grace=5, pid=conn.pid)
-        self.assertTrue(anon['anon'])
-        self.assertNotIn('anon', SES.start('named1', kind='mcp', grace=5, pid=conn.pid))
-        self.assertTrue(SES.start(anon['id'], kind='mcp')['anon'])    # a reconnect to it stays what it was
-        keepers = [self.keeper(anon['id']), self.keeper('named1')]
-        conn.kill()
-        conn.wait()
-        for k in keepers:
-            k.wait(timeout=30)
-        lines = self.calls.read_text().splitlines()
-        downs = lambda dev: [x for x in lines if x.startswith('--device %s down --json ' % dev) and ' --started-before ' in x]   # noqa: E731
-        self.assertEqual(len(downs(anon['device'])), 1)
-        self.assertIn('--device %s data clear --all --json' % anon['device'], lines)
-        self.assertEqual(len(downs('a-named1')), 1)
-        self.assertNotIn('--device a-named1 data clear --all --json', lines)
-
-    def test_a_connection_that_returns_before_the_grace_keeps_everything(self):
-        import time
-        first, second = self.connection(), self.connection()
-        SES.start('real2', grace=8, kind='mcp', pid=first.pid)
-        keeper = self.keeper('real2')
-        time.sleep(1.5)
-        first.kill()
-        first.wait()
-        time.sleep(3)
-        self.assertIsNotNone(SES.read('real2').get('gone_at'))
-        SES.start('real2', pid=second.pid)    # `frostline mcp --session real2`
-        time.sleep(3)
-        self.assertIsNone(SES.read('real2').get('gone_at'))
-        self.assertIsNone(keeper.poll())
-        self.assertFalse(self.calls.exists())
-        second.kill()
-        second.wait()
-        keeper.wait(timeout=30)
-        self.assertTrue(self.calls.exists())   # and it leaves for the second connection's end, as for the first
 
 
 if __name__ == '__main__':

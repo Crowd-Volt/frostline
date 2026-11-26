@@ -12,7 +12,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
-import frostline_do as DO  # noqa: E402
 import frostline_tapjudge as TJ  # noqa: E402
 
 LABEL = {
@@ -139,76 +138,6 @@ class AfterAnimation(unittest.TestCase):
             )
         )
         self.assertIn("kept animating", str(effect["unjudged"]))
-
-
-class DoVerdict(unittest.TestCase):
-    def test_dj_false_failures_no_longer_stop_a_sequence(self) -> None:
-        # B10: tap 201 200 changed the screen and the tree; the tree's hittable guess was wrong
-        raw = {
-            "ok": True,
-            "cmd": "tap",
-            "effect": {
-                "screen_changed": True,
-                "tree_changed": True,
-                "target_hittable": False,
-                "covered": None,
-            },
-        }
-        self.assertIsNone(DO.action_failure(raw))
-        self.assertIsNone(
-            DO.action_failure(dict(raw, effect=dict(raw["effect"], covered=True)))
-        )
-        # B16: a target that kept animating is unjudged
-        self.assertIsNone(
-            DO.action_failure(
-                {
-                    "ok": True,
-                    "cmd": "tap-label",
-                    "effect": {
-                        "screen_changed": False,
-                        "tree_changed": False,
-                        "target_animating": True,
-                        "unjudged": "kept animating",
-                    },
-                }
-            )
-        )
-
-    def test_real_failures_still_fail(self) -> None:
-        nothing = {"screen_changed": False, "tree_changed": False}
-        self.assertEqual(
-            DO.action_failure({"ok": True, "cmd": "tap", "effect": nothing}),
-            "no-effect",
-        )
-        self.assertEqual(
-            DO.action_failure(
-                {
-                    "ok": True,
-                    "cmd": "tap",
-                    "effect": dict(nothing, target_hittable=False),
-                }
-            ),
-            "not-hittable",
-        )
-        # a labelled tap that went to another view stays covered, change or not
-        self.assertEqual(
-            DO.action_failure(
-                {
-                    "ok": True,
-                    "cmd": "tap-label",
-                    "effect": {
-                        "screen_changed": True,
-                        "tree_changed": True,
-                        "covered": True,
-                        "target_hittable": False,
-                    },
-                }
-            ),
-            "covered",
-        )
-        self.assertEqual(
-            DO.action_failure({"ok": False, "error": "not-found"}), "not-found"
-        )
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 """Device sizes step 1 (tools): dynamic screen geometry across all 5 iPhone profiles,
 `up --device-type`, `devices types`, status geometry, readiness/screenshot/tap/flow,
-MCP/serve/dev/report/lookdiff/explore contracts."""
+MCP/serve/dev/report/lookdiff contracts."""
 import argparse
 import importlib.util
 import json
@@ -25,7 +25,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ds-tools-'))
 
 import frostline_core as F  # noqa: E402
 import frostline_devices as DEV  # noqa: E402
-import frostline_explore as FX  # noqa: E402
 import frostline_human as FH  # noqa: E402
 import frostline_lookdiff as LD  # noqa: E402
 import frostline_report as FR  # noqa: E402
@@ -343,11 +342,10 @@ class CliAndStatusContracts(unittest.TestCase):
         lim_pm = F.status_limits({'variant': 'devicetype.iphone-17-pro-max'})['take']['frame_mb']
         self.assertEqual(lim_pm, {'presented': 1.68, 'native_2x': 6.7, 'native_3x': 15.1})
 
-    def test_up_test_explore_parsers_accept_device_type(self):
+    def test_up_and_test_parsers_accept_device_type(self):
         p = F.parser()
         self.assertEqual(p.parse_args(['up', 'settings', '--device-type', 'iphone-16']).device_type, 'iphone-16')
         self.assertEqual(p.parse_args(['test', '/tmp/x', '--device-type', '420x912']).device_type, '420x912')
-        self.assertEqual(p.parse_args(['explore', 'Demo', '--device-type', 'iphone-air']).device_type, 'iphone-air')
 
 
 class CrossToolContracts(unittest.TestCase):
@@ -372,16 +370,12 @@ class CrossToolContracts(unittest.TestCase):
         self.assertEqual(m['status-bar'], (0, 0, 393, 59))
         self.assertEqual(m['home-indicator'], (0, 818, 393, 34))
 
-    def test_serve_dev_explore_plumbing(self):
+    def test_serve_dev_plumbing(self):
         rec = {'name': 'u', 'scopes': ['drive'], 'devices': ['d1'], 'hash': 'h'}
         self.assertIn('--device-type=iPhone 16 Pro', FS.checked_argv(rec, ['up', 'Demo', '--device-type', 'iPhone 16 Pro']))
         self.assertEqual(FS.checked_argv(rec, ['devices', 'types']), ['devices', 'types'])
         types_payload = json.dumps({'ok': True, 'types': [{'id': 'iphone-16'}]}).encode()
         self.assertEqual(FS.only_my_devices(types_payload, ['d1']), types_payload)
-
-
-        img = FX.Image(1179, 2556, b'', points_w=393.0)
-        self.assertAlmostEqual(img.scale, 3.0)
 
     def test_make_kit_ships_frostline_devices(self):
         src = (REPO / 'canon/stack/kit/make_kit412.py').read_text()

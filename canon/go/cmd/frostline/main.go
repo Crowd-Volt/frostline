@@ -174,9 +174,6 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		}
 	}
 	if !dispatchOnly {
-		if code, handled := app.routeAgentSession(ctx, tokens, jsonMode); handled {
-			return code
-		}
 		if code, handled := app.routeMCP(ctx, tokens, device, kit); handled {
 			return code
 		}
@@ -353,7 +350,7 @@ func soloServedByFront(tokens []string) (string, bool) {
 		return "", false
 	}
 	switch tokens[0] {
-	case "mcp", "use", "session", "serve", "version", "--version":
+	case "mcp", "serve", "version", "--version":
 		return tokens[0], true
 	case "forward":
 		if len(tokens) > 1 && tokens[1] == "agent" {

@@ -296,9 +296,9 @@ class C1Mcp(unittest.TestCase):
 
 
 
-DRIVE_VERBS = ['up', 'down', 'relaunch', 'tap', 'double-tap', 'swipe', 'pinch', 'multitouch', 'hold', 'type', 'key', 'back',
+DRIVE_VERBS = ['up', 'down', 'relaunch', 'tap', 'swipe', 'pinch', 'multitouch', 'type', 'key', 'back',
                'snapshot', 'rotate', 'screenshot', 'record', 'watch', 'ui-tree', 'find', 'tap-label', 'wait-for', 'wait-stable',
-               'ocr', 'status', 'devices', 'logs', 'motion', 'strip', 'report', 'doctor', 'audio', 'apps', 'version',
+               'ocr', 'status', 'devices', 'logs', 'motion', 'report', 'doctor', 'audio', 'apps', 'version',
                'ps', 'look', 'stats', 'wait', 'expect', 'run', 'appearance', 'posture', 'open-url']
 INSTALL_VERBS = ['add', 'remove', 'push-file', 'data']
 
@@ -408,7 +408,7 @@ class H2Areas(unittest.TestCase):
             st, tarb, _ = b.req('GET', '/v1/files?path=' + str(S.SPOOL / 'c'), c)
             self.assertEqual(st, 200)
             self.assertNotIn(b'SECRET', tarb)
-            self.assertEqual(b.cli(c, ['strip', p])[0], 403)   # nor through a path argument
+            self.assertEqual(b.cli(c, ['motion', 'list', p])[0], 403)   # nor through a path argument
 
     def test_artifact_payloads_are_private_to_the_bounded_route(self):
         with Box() as b:
@@ -947,7 +947,7 @@ class M1Options(unittest.TestCase):
             d, i = b.token('dr', ['drive']), b.token('in', ['install'])
             for t, argv in ((d, ['up', 'settings', '--solo']), (d, ['up', 'settings', '--exec-host']), (d, ['up', 'settings', '--sigtrace']),
                             (d, ['up', 'settings', '--variant', 'x']), (d, ['up', 'settings', '--cpus', 'all']),
-                            (i, ['remove', 'alice/App', '--force']), (i, ['add', 'x.app', '--shared']), (d, ['strip', '-e/etc/passwd']),
+                            (i, ['remove', 'alice/App', '--force']), (i, ['add', 'x.app', '--shared']), (d, ['motion', '-e/etc/passwd']),
                             (d, ['test', 'x']), (d, ['flow', 'x']), (d, ['logs', '--grep=x', '--path-alias', 'A=/etc/shadow'])):
                 self.assertEqual(b.cli(t, argv)[0], 403, argv)
             self.assertEqual(b.argvs(), [])
@@ -956,7 +956,7 @@ class M1Options(unittest.TestCase):
         with Box() as b:
             d = b.token('dr', ['drive'])
             for argv in (['record', 'A=/etc/shadow'], ['record', 'k:/etc/shadow'], ['screenshot', 'file:///etc/passwd'],
-                         ['motion', 'stop', '../../../etc'], ['strip', '/etc/passwd'], ['record', '--seconds', '1', '/etc/x']):
+                         ['motion', 'stop', '../../../etc'], ['motion', 'list', '/etc/passwd'], ['record', '--seconds', '1', '/etc/x']):
                 b.cli(d, argv)
             for a in b.argvs():
                 for x in a[1:]:
@@ -1347,7 +1347,7 @@ class R2M1Exact(unittest.TestCase):
             d = b.token('dr', ['drive'])
             self.assertEqual(b.cli(d, ['record', 'A=/etc/shadow'])[0], 200)
             self.assertEqual(b.argvs()[-1][-1], str(S.SPOOL / 'dr' / 'A=/etc/shadow'))
-            self.assertEqual(b.cli(d, ['strip', 'k:/etc/shadow'])[0], 200)
+            self.assertEqual(b.cli(d, ['motion', 'list', 'k:/etc/shadow'])[0], 200)
             self.assertEqual(b.argvs()[-1][-1], str(S.SPOOL / 'dr' / 'k:/etc/shadow'))
 
 
@@ -1720,7 +1720,7 @@ class ToolingVerbs(unittest.TestCase):
             d, i = b.token('dr', ['drive'], ['d1']), b.token('in', ['install'])
             for t in (d, i):
                 for argv in (['gc'], ['gc', '--dry-run'], ['gc', '--yes'], ['down', '--all'], ['down', '--all', '--wait'],
-                             ['capture', 'clip', '--app', 'A', '--flow', 'f.yaml'], ['flow', 'f.yaml'], ['ps'] if t == i else ['gc']):
+                             ['take', 'clip', '--flow', 'f.yaml'], ['flow', 'f.yaml'], ['ps'] if t == i else ['gc']):
                     self.assertEqual(b.cli(t, argv)[0], 403, argv)
             self.assertEqual(b.argvs(), [])
             a = b.token('a', ['admin'])

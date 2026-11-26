@@ -1369,9 +1369,14 @@ def _run_step(dev, st, adir, remaining):
         r = fl(dev, ka, min(30 + _hold_s(st), remaining))
     elif k == 'hold':   # L4-0155: {"hold": [X, Y], "ms": "20s", "to": [X2, Y2], "move_ms": "500ms", "after_ms": "10s"}: one finger
         # held (a joystick or pedal), optionally dragged and held again; any length fits one plan
-        ha = ['hold', v[0], v[1], '--ms', str(st.get('ms', 1000))]
         if st.get('to'):
-            ha += ['--to', st['to'][0], st['to'][1], '--move-ms', str(st.get('move_ms', 300)), '--after-ms', str(st.get('after_ms', 0))]
+            ha = ['swipe', v[0], v[1], st['to'][0], st['to'][1], str(st.get('move_ms', 300)), '--hold', str(st.get('ms', 1000)),
+                  '--after', str(st.get('after_ms', 0))]
+        else:   # tap --hold takes whole app-time ms: never turn a form _hold_s cannot read into a hold of 0
+            held = _hold_s({'hold': str(st.get('ms', 1000)).strip().removeprefix('app:')})
+            if held <= 0:
+                return {'ok': False, 'error': 'hold "ms" %r: without "to" it is app time, as 600, "800ms" or "20s"' % st['ms']}
+            ha = ['tap', v[0], v[1], '--hold', str(int(round(held * 1000)))]
         r = fl(dev, ha, min(30 + _hold_s({'hold': st.get('ms', 1000)}) + _hold_s({'hold': st.get('after_ms', 0)}) +
                             _hold_s({'hold': st.get('move_ms', 0)}), remaining))
     elif k == 'key_timeline':   # L4-0155: "up@0-3000,left@1000-1800" = overlapping holds on one schedule (drive a game)

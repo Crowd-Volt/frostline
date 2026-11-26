@@ -22,7 +22,6 @@ IO_KINDS = {
     "autopsy": {"run": "in-dir"},
     "bench": {"budgets": "in-file"},
     "audio": {"out": "out-file", "mux": "in-dir"},
-    "capture": {"out": "out-dir", "app": "app-or-path", "flow": "in-file"},
     "compare": {
         "base_app": "app-or-path",
         "head_app": "app-or-path",
@@ -31,7 +30,6 @@ IO_KINDS = {
     },
     "data": {"target": "app-or-path"},
     "doctor": {"out": "out-dir", "redact": "in-file"},
-    "explore": {"out": "out-dir", "sign_in_flow": "in-file", "sign_in_env": "env-file"},
     "flow": {
         "file": "in-file",
         "output": "out-dir",
@@ -56,7 +54,6 @@ IO_KINDS = {
     "run": {"action": "in-file"},
     "screenshot": {"path": "out-file"},
     "snapshot": {"out": "out-dir"},
-    "strip": {"recording": "in-dir", "out": "out-dir"},
     "test": {
         "target": "test-bundle",
         "xctestrun": "in-file",

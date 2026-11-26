@@ -7,10 +7,9 @@ from typing import TypedDict, cast
 
 import frostline_cliux as CU
 import frostline_guard as G
-from frostline_commands.defaults import EXPECT_TIMEOUT_S, TEAM_CACHE_WARM_TIMEOUT_S
+from frostline_commands.defaults import TEAM_CACHE_WARM_TIMEOUT_S
 
 _REGISTERED_NAMES = {
-    "DO_COMMAND": "do",
     "READ_RUN": "_read-run",
     "SHOT": "_shot",
     "BLOB": "_blob",
@@ -290,7 +289,6 @@ def build_parser(
         fwp.add_argument("--why", help=argparse.SUPPRESS)
         fwp.add_argument("--localhost", action="store_true", help=argparse.SUPPRESS)
     registered("STATS")
-    registered("DO_COMMAND")
     if wanted("open-url"):
         import frostline_open_url as URL
 
@@ -329,7 +327,6 @@ def build_parser(
         )
         oc.add_argument("--text", help="only the places showing this text")
         oc.add_argument("--contains", action="store_true")
-    registered("DOUBLE_TAP")
     registered("PINCH")
     if wanted("multitouch"):
         mt = sub.add_parser("multitouch", help="up to 5 fingers from a JSON path list ")
@@ -342,255 +339,20 @@ def build_parser(
         )
     registered("SWIPE")
     registered("RECORD")
-    if wanted("capture"):
-        cp = sub.add_parser(
-            "capture",
-            help="one command: run a flow with the recorder on at the native scale and encode at --fps (real time; --time-scale auto picks a slowed clock)",
-            **ex(
-                "frostline capture /tmp/clip --app SampleApp --flow pan.yaml --scale 3 --fps 60",
-                'frostline capture /tmp/clip --app SampleApp --setup open-map.yaml --check "visible:Search" --flow pan.yaml',
-                "frostline capture /tmp/clip --app SampleApp --flow pan.yaml --time-scale auto   (a slowed clock for a smooth 60 fps clip)",
-                "frostline capture /tmp/clip --app SampleApp --flow pan.yaml --time-scale 16 --no-rehearse",
-            ),
-        )
-        cp.add_argument(
-            "out",
-            help="a new directory: capture.mp4, capture.json, take-tsN/ (frames + times), flow-tsN/ (the flow report)",
-        )
-        cp.add_argument(
-            "--app", required=True, help="the added app name (frostline apps)"
-        )
-        cp.add_argument(
-            "--flow",
-            required=True,
-            help="the flow to capture (.yaml Maestro subset, or .json run with --live)",
-        )
-        cp.add_argument(
-            "--setup",
-            metavar="FLOW",
-            help="a flow that reaches the screen first; it runs before the recorder starts and is not in the clip",
-        )
-        cp.add_argument(
-            "--check",
-            action="append",
-            metavar="COND",
-            help="must hold before the recorder starts (after --setup), else nothing is recorded and capture fails with "
-            "exit 16 and a screenshot: visible:LABEL, gone:LABEL or pixel:X,Y,W,H=RRGGBB@P (frostline expect --help). "
-            "Repeatable; checked in the rehearsal and in every take",
-        )
-        cp.add_argument(
-            "--check-timeout",
-            type=duration,
-            default=None,
-            help=f"app seconds to wait for --check (default {EXPECT_TIMEOUT_S:g})",
-        )
-        cp.add_argument(
-            "--retries",
-            type=int,
-            default=None,
-            metavar="K",
-            help="takes to add at the next time scale when the app's own present rate shows the scale was too low "
-            "(more than 10 %% of its motion intervals late) or frames were missed (default 1 with --time-scale auto, 0 with N)",
-        )
-        cp.add_argument(
-            "--scale",
-            default="3",
-            choices=("1", "2", "3"),
-            help="the screen scale the app sees and the clip has (default 3)",
-        )
-        cp.add_argument(
-            "--fps", type=int, default=60, help="the clip's frame rate (default 60)"
-        )
-        cp.add_argument(
-            "--time-scale",
-            default="1",
-            help="1 (default): the app's clock runs in real time, as for a user; the clip is what a real run looks like, "
-            "with the frames this box could present. N, or auto (from a rehearsal's measured frame cost), slows the app's clock for a smooth clip: "
-            "opt in, because a slowed clock breaks what an app times (undo windows, debounces, toasts)",
-        )
-        cp.add_argument(
-            "--rehearse",
-            action="store_true",
-            help="with --time-scale 1 or N: also rehearse the flow once first (auto always does)",
-        )
-        cp.add_argument(
-            "--seconds",
-            type=float,
-            help="the longest take in app seconds (default up to 120 within the raw frame budget)",
-        )
-        cp.add_argument(
-            "--max-missed",
-            type=int,
-            default=None,
-            help="presented frames the take may miss before capture fails (default 0 with --time-scale auto or N; with 1 the missed frames are reported, not failed: the clip shows real time)",
-        )
-        cp.add_argument(
-            "--max-mb",
-            type=int,
-            default=24576,
-            help="the take fails when its frames pass this before the flow ends (default 24576: about 30 s of 3x at 60 fps)",
-        )
-        cp.add_argument(
-            "--no-rehearse",
-            action="store_true",
-            help="skip the rehearsal of --time-scale auto (needs --time-scale N)",
-        )
-        cp.add_argument(
-            "--up-arg",
-            action="append",
-            metavar="ARG",
-            help="an extra argument for both launches, repeatable "
-            "(--up-arg=--location --up-arg=25.8,-80.2 --up-arg=--variant --up-arg=alertallow)",
-        )
     if wanted("take", "frame"):
         import frostline_frame as FRAME
 
         FRAME.add_parsers(sub, legacy_examples, command=command)
 
     registered("TYPE")
-    registered("HOLD")
     registered("KEY")
-    if wanted("locate"):
-        loc = sub.add_parser(
-            "locate",
-            help="deterministic element locator over current rows (label, role, position, next-to, ordinals); returns up to 5 candidates with scores and resolved/ambiguous",
-            **ex(
-                'frostline locate "the past tab"',
-                'frostline tap --locate "top right button"',
-                'frostline type --locate "username field" "alice"',
-            ),
-        )
-        loc.add_argument("query", help="plain description of the element to locate")
     registered("WAIT_STABLE")
-    registered("WAIT_HOME")
     registered("LOGS")
     registered("WAIT")
     registered("RUN")
     registered("UI_TREE")
     registered("WAIT_FOR")
     registered("MOTION")
-    if wanted("explore"):
-        xp = sub.add_parser(
-            "explore",
-            help="crawl an app within a budget and report what looks wrong on every screen",
-            **ex(
-                "frostline explore Wikipedia --out /tmp/x3",
-                "frostline explore Wikipedia --scale 1 --out /tmp/x1",
-                "frostline explore diff /tmp/x3 /tmp/x1 --names 3x,1x",
-            ),
-        )
-        xp.add_argument(
-            "app",
-            help='an added app (frostline apps), or "diff" with two explore directories',
-        )
-        xp.add_argument("more", nargs="*", help=argparse.SUPPRESS)
-        xp.add_argument(
-            "--out",
-            help="directory for explore.json, sheet.md, sheet.html and the pictures",
-        )
-        xp.add_argument(
-            "--screens",
-            type=int,
-            default=40,
-            help="stop recording new screens after this many (default 40)",
-        )
-        xp.add_argument(
-            "--depth",
-            type=int,
-            default=3,
-            help="tap nothing on screens this many taps from the first screen (default 3); they are still recorded and judged",
-        )
-        xp.add_argument(
-            "--minutes",
-            type=float,
-            default=10,
-            help="stop tapping after this many wall minutes (default 10)",
-        )
-        xp.add_argument(
-            "--per-screen",
-            type=int,
-            default=10,
-            help="taps tried per screen (default 10)",
-        )
-        xp.add_argument(
-            "--scale",
-            type=int,
-            choices=(1, 2, 3),
-            help="the screen scale for this crawl (default: the device default)",
-        )
-        xp.add_argument(
-            "--device-type",
-            metavar="NAME",
-            help="device screen size and identity (as frostline up --device-type)",
-        )
-        xp.add_argument(
-            "--skip",
-            metavar="REGEX",
-            help="also never tap labels matching this (added to the built-in list)",
-        )
-        xp.add_argument("--only", metavar="REGEX", help="tap only labels matching this")
-        xp.add_argument(
-            "--alerts",
-            choices=("allow", "deny"),
-            default="allow",
-            help="how permission alerts are answered (default allow)",
-        )
-        xp.add_argument(
-            "--clear-state",
-            action="store_true",
-            help="start from a fresh install of the app",
-        )
-        xp.add_argument(
-            "--sign-in-flow",
-            metavar="LOGIN.yaml",
-            help="run a Maestro flow before crawling a local test account",
-        )
-        xp.add_argument(
-            "--signed-in",
-            metavar="LABEL",
-            help="visible label that confirms successful sign-in",
-        )
-        xp.add_argument(
-            "--sign-in-env",
-            metavar="FILE",
-            help="private KEY=VALUE credentials file or - for stdin, as for frostline flow",
-        )
-        xp.add_argument("--names", help="diff: names for the two crawls, e.g. 3x,1x")
-        xp.add_argument(
-            "--quiet-progress", action="store_true", help="no progress lines on stderr"
-        )
-    if wanted("strip"):
-        st = sub.add_parser(
-            "strip",
-            help="contact sheet of a recording at fixed app-time steps (PNG)",
-            **ex(
-                "frostline strip /tmp/take",
-                "frostline strip /tmp/take --every 50 --from 200 --to 900",
-                'frostline strip /tmp/take --element "Card" --count 8',
-            ),
-        )
-        st.add_argument("recording", help="a frostline record directory")
-        st.add_argument(
-            "--out", help="directory for strip.png (default: the recording)"
-        )
-        st.add_argument("--name", help=argparse.SUPPRESS)
-        st.add_argument("--every", type=float, help="one tile every MS of app time")
-        st.add_argument(
-            "--count", type=int, default=12, help="tiles over the window (default 12)"
-        )
-        st.add_argument(
-            "--from", type=float, help="window start, ms from the first frame"
-        )
-        st.add_argument("--to", type=float, help="window end, ms from the first frame")
-        st.add_argument("--cols", type=int)
-        st.add_argument("--crop", help="x,y,w,h in points")
-        st.add_argument(
-            "--element",
-            help="crop to this element's bounds over the window (needs a motion export)",
-        )
-        st.add_argument(
-            "--motion", help="the motion export (default: RECORDING/motion)"
-        )
     registered("TAP_LABEL")
     registered(
         "TAP_LABEL",
@@ -657,49 +419,6 @@ def build_parser(
     registered("EVIDENCE")
     registered("RELAUNCH")
     registered("FLOW")
-    if wanted("use"):
-        us = sub.add_parser(
-            "use",
-            help="set, show or clear the default device of your agent session (needs one: frostline session start); a session starts on its own device a-ID",
-            **ex("frostline use", "frostline use d2", "frostline use --clear"),
-        )
-        us.add_argument(
-            "name",
-            nargs="?",
-            help="device name to make the session's default for subsequent commands",
-        )
-        us.add_argument(
-            "--clear", action="store_true", help="back to the session's own device a-ID"
-        )
-    if wanted("session"):
-        ss = sub.add_parser(
-            "session",
-            help="one agent = one session = its own device: start a session (prints the line that makes a shell it), list yours, end one",
-            **ex(
-                "eval $(frostline session start)",
-                "frostline session start --name dj-lane",
-                "frostline session list",
-                "frostline session end ID",
-            ),
-        )
-        ss.add_argument(
-            "action", nargs="?", default="list", choices=("start", "list", "end")
-        )
-        ss.add_argument("id", nargs="?", help="the session to end")
-        ss.add_argument(
-            "--name",
-            help="start: the session's name instead of a random id (letters, digits, hyphens, 14 at most); its device is a-NAME",
-        )
-        ss.add_argument(
-            "--keep",
-            action="store_true",
-            help="start: the session is not ended when its connection goes (frostline session end does)",
-        )
-        ss.add_argument(
-            "--grace",
-            metavar="S",
-            help="start: seconds after the connection goes before the device is stopped (default 120)",
-        )
     if wanted("compare"):
         cm = sub.add_parser(
             "compare",

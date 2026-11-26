@@ -19,7 +19,7 @@ os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-ready-hold-"))
 import frostline_core as core  # noqa: E402
 import frostline_markers as markers  # noqa: E402
-from frostline_commands import conditions, lifecycle, status, up_effects  # noqa: E402
+from frostline_commands import lifecycle, status, up_effects  # noqa: E402
 
 
 class DeferredReady(unittest.TestCase):
@@ -548,7 +548,7 @@ class PresentedDeferredContent(unittest.TestCase):
         self.assertEqual(self.watch.ready_wait_ms, 3000)
         self.assertEqual(self.watch.ready(), 107.0)
 
-    def test_up_status_and_wait_home_expose_the_wait_and_reason(self) -> None:
+    def test_up_and_status_expose_the_wait_and_reason(self) -> None:
         self.poll(100, self.splash)
         self.poll(101, self.splash, self.mount + self.candidate)
         self.poll(104, self.splash)
@@ -604,8 +604,7 @@ class PresentedDeferredContent(unittest.TestCase):
         pause.assert_called_once_with(0.05)
         host.read_session.side_effect = None
         inspected = status.run(status.StatusArgs(), host)
-        waited = conditions.wait_home(Namespace(timeout="3"), host)
-        for receipt in (result, inspected, waited):
+        for receipt in (result, inspected):
             self.assertEqual(receipt["ready_wait_ms"], 3000)
             self.assertEqual(receipt["ready_reason"], self.watch.reason)
 

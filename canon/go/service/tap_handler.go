@@ -148,9 +148,9 @@ func tapStages(into map[string]int64, from *tapservice.Stages) {
 }
 
 func coordinateInput(args *schema.TapArgs) (model.TapArgs, error) {
-	selected := args.Locate != nil || args.Text != nil
+	selected := args.Text != nil
 	ref := args.X != nil && args.X.Text != nil
-	if args.Locate != nil && args.Text != nil || selected && (args.X != nil || args.Y != nil) ||
+	if selected && (args.X != nil || args.Y != nil) ||
 		ref && args.Y != nil || !selected && !ref && (args.X == nil || args.X.Number == nil || args.Y == nil) {
 		return model.TapArgs{}, errTapAim
 	}
@@ -166,6 +166,9 @@ func coordinateInput(args *schema.TapArgs) (model.TapArgs, error) {
 		len(args.ExpectVisible)+len(args.ExpectGone)+len(args.ExpectPixel) != 0 || args.Only != nil && !noWait ||
 		args.Strict != nil && *args.Strict || (len(args.SurpriseConfig) != 0 && string(args.SurpriseConfig) != "null") || args.SurpriseKey != nil || len(args.KeepTarget) != 0 {
 		return model.TapArgs{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "tap evidence options unavailable")
+	}
+	if args.Count != nil && *args.Count != 1 || args.Gap != nil {
+		return model.TapArgs{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "double tap unavailable")
 	}
 	hold := int64(80)
 	if args.Hold != nil {

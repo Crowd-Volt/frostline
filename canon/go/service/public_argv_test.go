@@ -1,7 +1,6 @@
 package service
 
 import (
-	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -19,18 +18,12 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		"add":        {"/demo.app"},
 		"appearance": {"dark"},
 		"artifacts":  {"list", "--cursor=--device=foreign"},
-		"capture":    {"--app", "demo", "--flow", "/flow", "/out"},
 		"data":       {"list"},
 		"devices":    {"--", "types"},
-		"do":         {"-"},
-		"double-tap": {"-1", "2"},
-		"explore":    {"demo"},
 		"find":       {"Continue"},
 		"flow":       {"/flow"},
 		"forward":    {"ls"},
 		"frame":      {"status"},
-		"hold":       {"1", "2"},
-		"locate":     {"Continue"},
 		"motion":     {"list"},
 		"multitouch": {"--surprise-key=--", "/gesture"},
 		"net":        {"probe", "https://example.com/", "--contains=--"},
@@ -42,7 +35,6 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		"remove":     {"demo"},
 		"rotate":     {"left"},
 		"snapshot":   {"list"},
-		"strip":      {"/recording"},
 		"take":       {"/out"},
 		"tap-label":  {"Continue"},
 		"test":       {"/suite.xctestrun"},
@@ -71,12 +63,6 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 				t.Fatal(err)
 			}
 			args, err := route.decoder(mustArgs(t, parsed.Args))
-			if name == "do" {
-				if !errors.Is(err, ErrUnencodable) {
-					t.Fatalf("unbound stdin positional should be refused: %v", err)
-				}
-				return
-			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -90,7 +76,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		})
 		delete(custom, name)
 	}
-	if count != 70 || len(custom) != 0 {
+	if count != 60 || len(custom) != 0 {
 		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
 	}
 }

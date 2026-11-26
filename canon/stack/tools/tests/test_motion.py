@@ -260,8 +260,6 @@ class CliTest(unittest.TestCase):
         self.assertEqual((a.cmd, a.action, a.dir, a.element), ('motion', 'analyze', '/tmp/m', 'Card'))
         a = p.parse_args(['record', '/tmp/t', '--slowmo', '8', '--strip'])
         self.assertEqual((a.slowmo, a.strip), (8, True))
-        a = p.parse_args(['strip', '/tmp/t', '--every', '50', '--from', '100'])
-        self.assertEqual((a.every, getattr(a, 'from')), (50.0, 100.0))
         a = p.parse_args(['wait-for', 'Done', '--gone', '--timeout', '5'])
         self.assertTrue(a.gone)
         a = p.parse_args(['ui-tree', '--diff'])

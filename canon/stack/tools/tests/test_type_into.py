@@ -19,7 +19,6 @@ sys.dont_write_bytecode = True
 _argv = sys.argv
 sys.argv = ['frostline']
 import frostline_core as F  # noqa: E402
-import frostline_do as DO  # noqa: E402
 import frostline_look as LK  # noqa: E402
 
 sys.argv = _argv
@@ -253,13 +252,6 @@ class Unchanged(unittest.TestCase):
         self.assertTrue(F.parser().parse_args(['type', '--replace', 'x']).replace)
         a = F.parser().parse_args(['type', '--submit=go', 'x'])
         self.assertEqual(a.submit, 'go')
-        self.assertEqual(DO.argv_for('type', {'text': 'hello', 'into': '<secure field>', 'submit': 'return', 'index': 0}),
-                         ['type', '--into=<secure field>', '--submit=return', '--index=0', '--', 'hello'])
-        self.assertEqual(DO.argv_for('type', {'text': 'hi'}), ['type', '--', 'hi'])
-        self.assertEqual(DO.argv_for('type', {'text': 'hi', 'replace': True}), ['type', '--replace', '--', 'hi'])
-        props = DO.STEP_SCHEMAS['type']['properties']
-        self.assertTrue({'into', 'submit', 'index'} <= set(props))
-        self.assertIn('type', DO.THEN_LOOK_TOOLS)   # `then: "look"` as for the other verbs
 
 
 if __name__ == '__main__':

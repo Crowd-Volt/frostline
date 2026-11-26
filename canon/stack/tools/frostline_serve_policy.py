@@ -18,9 +18,7 @@ _DRIVE_WAIT = {"--timeout": "N"}
 # lab 5 r5 (#685): every action can say what must happen after it
 EXPECT_ACTIONS = (
     "tap",
-    "double-tap",
     "swipe",
-    "hold",
     "key",
     "type",
     "tap-label",
@@ -93,6 +91,8 @@ VERBS = {
         ["N", "N"],
         {
             "--hold": "N",
+            "--count": "N",
+            "--gap": "N",
             "--text": "T",
             "--contains": "F",
             "--nth": "N",
@@ -100,15 +100,13 @@ VERBS = {
             "--ocr-only": "F",
         },
     ),
-    "double-tap": ("drive", ["N", "N"], {"--hold": "N", "--gap": "N"}),
-    "swipe": ("drive", ["N", "N", "N", "N", "N"], {"--duration": "N", "--ease": "W"}),
+    "swipe": (
+        "drive",
+        ["N", "N", "N", "N", "N"],
+        {"--duration": "N", "--ease": "W", "--hold": "W", "--after": "W"},
+    ),
     "pinch": ("drive", ["N", "N", "N", "N"], {"--distance": "N", "--angle": "N"}),
     "multitouch": ("drive", ["PI"], {}),
-    "hold": (
-        "drive",
-        ["N", "N"],
-        {"--ms": "W", "--to": "N2", "--move-ms": "W", "--after-ms": "W"},
-    ),
     "type": (
         "drive",
         ["T"],
@@ -238,22 +236,6 @@ VERBS = {
             "--max-mb": "N:2048",
         },
     ),
-    "strip": (
-        "drive",
-        ["PI"],
-        {
-            "--out": "PO",
-            "--name": "W",
-            "--every": "N",
-            "--count": "N:200",
-            "--from": "N",
-            "--to": "N",
-            "--cols": "N:50",
-            "--crop": "W",
-            "--element": "W",
-            "--motion": "PI",
-        },
-    ),
     # review 2 N1: no --run / run positional: a session id names any device's run (screenshots, logs); the default is the
     # forced device's last session
     "report": ("drive", [], {"--out": "PO", "--max-mb": "N:200", "--shots": "N:50"}),
@@ -335,9 +317,7 @@ for _v in EXPECT_ACTIONS:
 # lab 5 r6 (#703): input verbs wait for changed-then-still; and the small options of the same train
 SETTLE_ACTIONS = (
     "tap",
-    "double-tap",
     "swipe",
-    "hold",
     "key",
     "type",
     "tap-label",

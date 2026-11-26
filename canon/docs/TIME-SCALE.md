@@ -21,7 +21,7 @@ table on the box.
 
 A fixed sleep is wrong twice under a time scale: too short on a slow step, N times too long everywhere else.
 
-- Input verbs (`tap`, `swipe`, `type`, `key`, `hold`, `back`) return when the screen has changed and is still again, and
+- Input verbs (`tap`, `swipe`, `type`, `key`, `back`) return when the screen has changed and is still again, and
   say what happened in `effect` (`screen_changed`, `tree_changed`). `--strict` turns "nothing changed" into exit 18
   (`no-effect`). `--no-wait` returns as soon as the input is delivered.
 - `frostline expect --visible LABEL | --gone LABEL | --pixel COND | --change | --navigated` stops a drive at the step
@@ -50,38 +50,6 @@ present time on the app clock.
 - `summary.json`: `footage_s` (app seconds of motion), `fps` (the app's own present rate), `missed` (presented frames
   the recorder did not get; 0 is the goal).
 - Do not read the ui-tree or take screenshots during a take: each read costs the app a frame.
-
-## One command: capture
-
-```
-frostline capture /tmp/clip --app NAME --scale 3 --fps 60 \
-    --setup reach.yaml --check "visible:Search" --check "pixel:0,160,402,540=d03020~70@2" --flow action.yaml
-```
-
-1. Rehearsal at time scale 1: launch, run `--setup`, hold every `--check`, record `--flow` with the native recorder.
-   The frame cost (p90 of render + write) is measured here.
-2. The time scale is the smallest whose frame slot (16.7 ms x N) holds that cost with 30 % to spare.
-3. The take at that scale: launch, `--setup`, every `--check`, then the recorder, then `--flow`.
-4. The app's own present intervals are read from the take. If more than 10 % of the intervals inside a motion are late
-   for `--fps` (pauses do not count), or frames were missed, the take is made once more at the next scale and the better
-   one is kept (`--retries K`; `tries` in the result has both).
-5. Encode at a constant `--fps` on the app clock: `capture.mp4`. Numbers and the log: `capture.json`.
-
-`--check` exists so a take never starts on the wrong screen. When a check does not hold, nothing is recorded: exit 16,
-`<stage>-check-failed.png` beside the result, and the labels that were visible. A setup flow that fails ends the same
-way with the flow report. Extra launch options go through `--up-arg` (`--up-arg=--location --up-arg=25.8,-80.2`).
-
-**Where the time goes.** The setup flow runs again in every take, at the take's scale, so it costs N times its real
-time: a 74 s setup is 5 minutes at scale 16 and 24 minutes at scale 32. MEASURED on the Factory Town capture (lab 5 r8): 36
-host minutes in all, 24 of them the setup flow at scale 32, for 5 s of clip. Running the setup at scale 1 and only the
-recorded flow at the picked scale would cut that to about 5 minutes, and it is not possible today: the time scale is a
-property of the device, fixed when `up` creates it (the device's clocks start from one epoch at one rate, and every timer
-the app has armed is on that clock). Changing the rate of a running device needs a kernel-side verb that rebases every
-clock and armed timer at one instant; that verb does not exist yet. Until it does: keep `--setup` short, give
-`--time-scale N --no-rehearse` when you already know the scale (saves the rehearsal and the rejected take), and remember
-`capture` has no time limit of its own (`--timeout S` sets one).
-
-Put flows and the output directory where the Frostline service can read and write them (`/tmp`, `/var/tmp`).
 
 ## Network and timers under a time scale
 
@@ -123,8 +91,7 @@ is set. On kits before it:
 
 What to do today:
 
-- Keep the take short and start it soon after the screen has loaded; `capture` does this (the setup runs right before
-  the recorder).
+- Keep the take short and start it soon after the screen has loaded (run the setup right before the recorder).
 - Do not judge network behaviour (timeouts, retries, offline notices) under a time scale. Test those at scale 1.
 - A long drive at a high scale can see stalled requests after its first minutes. Prefer the smallest scale that
-  holds the frame cost; `capture --time-scale auto` picks it.
+  holds the frame cost.

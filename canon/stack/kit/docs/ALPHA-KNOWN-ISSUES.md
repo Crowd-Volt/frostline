@@ -15,6 +15,26 @@ B11 retires `svc`, `job`, box-side source staging, and backend injection. Start 
 the client runs. Use the local client for trusted build hooks, and upload a built app for each side of a comparison. Older release notes below describe the commands available
 in those releases.
 
+## Removed commands (after 4.38)
+
+Each old spelling answers with `removed` and the line below. Older release notes keep their history without the commands.
+
+| Removed | Use instead |
+|---|---|
+| double tap | `frostline tap 201 437 --count 2` (`--gap MS`, `--hold MS`) |
+| press and hold | `frostline tap 105 165 --hold 20000` |
+| drag after a hold | `frostline swipe 105 165 186 110 500 --hold 300ms` (`--after 15s` keeps the finger down at the end) |
+| wait for the first screen | `frostline wait --for first-ui` |
+| inline step lists | `frostline run check.ts` or `frostline flow FILE.yaml` |
+| locator queries, also on `tap` and `type` | `frostline look --only buttons`, then `frostline tap @e2~s1` |
+| agent sessions and their default device | `--device NAME` on each call, or `export FROSTLINE_DEVICE=NAME`; `frostline mcp` still gives each connection its own device |
+| recording a contact sheet afterwards | `frostline record /tmp/take --seconds 5 --strip` |
+| one-command clip of a flow | `frostline record /tmp/take --seconds 5 --video` while the app is driven |
+| app crawl and crawl diff | a script: `frostline run check.ts` with `d.look` and `d.tap` |
+
+Without an agent session a shell has no automatic teardown when it goes away: pass `--minutes N` to `up`, and run
+`frostline down` when you finish.
+
 ## WebGL in web views
 
 `WKWebView` content cannot use WebGL: `canvas.getContext('webgl')` and `'webgl2'` return `null` ("Could not create a WebGL
@@ -175,11 +195,8 @@ Newer tools on the 4.37.9 runtime: the core, the prebuilt files, the launcher an
 4.37.9, so an update keeps the shared cache and takes seconds (33 s on our 8-CPU machine; back and forward again 2 s
 each).
 
-- **`frostline locate "General"`** finds an element from a plain description and answers with where it is and how
-  sure it is; `frostline tap --locate "General"` taps it. When the description fits several elements about equally,
-  it names up to five candidates and taps nothing.
 - **Your default device is remembered.** `up` saves the device it started; commands without `--device` then go to
-  it, and `frostline use` shows which one that is. Read "Known in 4.37.9.1" before several agents share an account.
+  it. Read "Known in 4.37.9.1" before several agents share an account.
 - **Errors an agent can branch on.** A failure of `screenshot`, `push-file`, `ocr`, `dev`, `multitouch`, `bench` or
   `help` is now one JSON object with a documented error class and exit status: the twelve gaps that a generated suite
   of about 2,000 calls (every verb and option, through the command line and MCP) had found in 4.37.8.4 are closed.
@@ -332,16 +349,12 @@ Newer tools again on the 4.37.8 runtime: the core, the prebuilt files, the launc
   result's `encode` says how many frames were encoded, how many the encoder could not keep up with, and its CPU time per
   frame. `record --stop` no longer waits for an encode, and a take that ends early for any reason has a finished video.
   **This changes what a native take leaves behind: a video, not one PNG file per frame.** Pass `--quality full` for the
-  PNG frames. Takes that need the frames choose it themselves (`--strip`, `--slowmo`, `--trim-idle`, `--video-format`,
-  and `frostline capture`).
+  PNG frames. Takes that need the frames choose it themselves (`--strip`, `--slowmo`, `--trim-idle`, `--video-format`).
 - **Expo and React Native development builds use the shipped extension.** Start Metro on the same machine as
   the Frostline command, then run `frostline rn up MyApp --port 8081 --wait-for Home`. Use a label from your app's
   first usable screen. Keep the command running while you drive the device.
   Use a normal SSH context from a laptop. If your key uses a forced command, run Metro and the command on the box
   in a direct member shell. The Go client will remove this limitation with HTTPS forwarding and the `forward` token scope.
-- **`do` accepts the step shapes agents write**: `{"tap_label": "General"}` and `"tap-label General"` beside
-  `{"tool": ..., "arguments": ...}`; a step it does not know answers with a valid one to copy. Maestro steps you have in
-  hand go to `do` as they are; `cli` with `flow -` says so, and a flow file that is not there says "no such file".
 - **`tap-label "<secure field>"`** and `wait-for` accept the label that `look` prints for a password field.
 - **Errors are sentences.** An unexpected failure no longer reaches you as an exception text such as
   `KeyError('still_region')`, and a record folder that is not on the Frostline machine says that paths are on that machine.
@@ -389,8 +402,8 @@ Newer tools again on the 4.37.8 runtime: the core, the prebuilt files, the launc
   budget refills on the app's clock, N times slower on the host, so a busy slowed take may not recover before it ends.
   The fix is a runtime change, planned for the next full release. (An earlier text here said swipes stop scrolling: the
   scrolling went on, the picture did not.)
-- **A native take without `--quality full` has no PNG frames**, so `frostline strip DIR` on it afterwards has nothing to
-  cut. Record with `--strip`, or with `--quality full`, when you want a strip.
+- **A native take without `--quality full` has no PNG frames**, so no contact sheet can be cut from it afterwards. Record
+  with `--strip`, or with `--quality full`, when you want a strip.
 
 ## New in 4.37.8.2
 
@@ -558,9 +571,7 @@ else changes (same runtime core, same compiled parts).
   stored in a buffer), now translate.
 - **The app guard also blocks abstract sockets and signals** to processes outside the app's own device (Landlock, on
   kernels that support it). It is still not a security boundary: see "Works, with caveats".
-- **New commands and options (tools):** `frostline explore APP` crawls an app within a budget (taps every hittable
-  element breadth first, records each screen, runs detectors, writes a report; `explore diff A B` compares two crawls);
-  through MCP, `tap_label` and `type` take `strict` and `no_wait`; `screenshot --native` without a path writes a file;
+- **New commands and options (tools):** through MCP, `tap_label` and `type` take `strict` and `no_wait`; `screenshot --native` without a path writes a file;
   `status` says `app-exited` when the app's process is gone but the session is still up (it said `ready`).
 - **What we measured on 4.37.7:** our 9-app comparison with Apple's simulator: 46 of 59 steps agree (45 on 4.37.6), 57 of
   57 hittable, no hittable check fails here that passes on Apple's. Our 27-app board: all 27 usable, 25 core flows pass
@@ -626,7 +637,6 @@ else changes (same runtime core, same compiled parts).
     last session, a launch whose runner may still be alive, or a pinned run. On a team box this is by design box-wide: any member's
     launch triggers the cleanup over every member's records, as the service user. The administrator can change the bounds for the
     service user with `FROSTLINE_RUNS_MAX_AGE_H` and `FROSTLINE_RUNS_MAX_GB` (0 = off), or turn it off with `FROSTLINE_GC_AUTO=0`.
-  - `frostline capture` goes from a flow to a native-scale clip in one command, at a time scale it measures first.
   - Every command takes `--deadline S` and ends with `timeout` (exit 5) instead of hanging.
 - **Input commands wait until the screen changed and is still again, and say what happened.** `tap`, `swipe`, `type`
   and the others return `effect` (`screen_changed`, `tree_changed`); `--strict` makes "nothing changed" an error
@@ -964,8 +974,7 @@ else changes (same runtime core, same compiled parts).
   pixels before each step.
 - **Recording:** a background recording belongs to the session that started it, a second recording into the same folder is
   refused, and `frostline down` checks its own cleanup and says what it kept (caches) and what it could not remove.
-- **`frostline motion`** and
-  **`frostline strip`** (per-element motion timelines and frame strips from a recording), and more of the CLI over MCP.
+- **`frostline motion`** (per-element motion timelines and frame strips from a recording), and more of the CLI over MCP.
 - **Permission prompts:** apps that declare microphone or motion use get the system's real permission prompt
   (`--variant notccprompt` turns the automatic part off).
 - **UI tests of Metal and Flutter apps** draw: the app under test now gets the Metal layer, as it does when launched

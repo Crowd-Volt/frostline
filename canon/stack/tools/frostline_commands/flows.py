@@ -6,32 +6,19 @@ import signal
 from pathlib import Path
 from typing import TypeVar
 
-import frostline_do as DO
 import frostline_maestro as MAE
 import frostline_report as FR
 
 from .host import Host
 from .schema import Result
-from .specs import DO_COMMAND as DO_COMMAND
 from .specs import FLOW as FLOW
 from .specs import READ_RUN as READ_RUN
 from .specs import RUN as RUN
-from .specs import DoArgs as DoArgs
 from .specs import FlowArgs as FlowArgs
 from .specs import ReadRunArgs as ReadRunArgs
 from .specs import RunArgs as RunArgs
 
 Redacted = TypeVar("Redacted")
-
-
-def do(a: DoArgs, host: Host) -> Result:
-    return DO.command(
-        argparse.Namespace(only=a.only),
-        host._DEV_ARG,
-        lambda args, **kwargs: flow(args, host, **kwargs),
-        host.Fail,
-        host.FOCUSED_TAP_NOTE,
-    )
 
 
 def run(a: RunArgs | argparse.Namespace, host: Host) -> Result:

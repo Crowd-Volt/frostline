@@ -55,13 +55,10 @@ def detach_stdin(argv):
 # these is the caller's (a test run, a flow, an install), and stopping them half-way would leave more behind than waiting.
 DEFAULT_S = {
     'watch': 90, 'artifacts': 20, 'status': 30, 'devices': 30, 'apps': 30, 'logs': 60, 'ui-tree': 60, 'ocr': 120, 'find': 60, 'screenshot': 60,
-    'audio': 120, 'strip': 300, 'doctor': 300, 'autopsy': 30, 'selftest': 300, 'report': 600, 'remove': 120, 'data': 120, 'trust': 120,
-    'tap': 60, 'tap-label': 60, 'double-tap': 60, 'swipe': 60, 'pinch': 60, 'multitouch': 60, 'hold': 60, 'key': 60,
+    'audio': 120, 'doctor': 300, 'autopsy': 30, 'selftest': 300, 'report': 600, 'remove': 120, 'data': 120, 'trust': 120,
+    'tap': 60, 'tap-label': 60, 'swipe': 60, 'pinch': 60, 'multitouch': 60, 'key': 60,
     'type': 120, 'rotate': 60, 'motion': 300, 'push-file': 600,
     'add': None, 'test': None, 'flow': None, 'record': None, 'ls-prep': None, 'forward': None,
-    'explore': None,   # lab 5 r14: bounded by its own --minutes (plus up, the returns and the sheet)
-    'capture': None,   # lab 5 r8: it runs the caller's flows up to three times (rehearsal, take, a take at the next scale): the generic
-                       # 300 s stopped a Factory Town capture during its second take, after 9 minutes of good work
 }
 GENERIC_S = 300
 _DUR = re.compile(r'\s*(?:app:|wall:)?\s*([0-9]*\.?[0-9]+)\s*(ms|s)?\s*')
@@ -82,10 +79,12 @@ def _ms(value, unit='ms'):
 def requested_ms(a):
     """the app-time length this command itself asks for (a 20 s hold, a 4 s swipe, find --wait 10), in ms"""
     total = 0.0
-    for name, unit in (('hold', 'ms'), ('ms', 'ms'), ('duration', 'ms'), ('gap', 'ms'), ('move_ms', 'ms'), ('after_ms', 'ms'),
+    for name, unit in (('hold', 'ms'), ('ms', 'ms'), ('duration', 'ms'), ('gap', 'ms'), ('after', 'ms'),
                        ('wait', 's'), ('seconds', 's')):
         v = _ms(getattr(a, name, None), unit)
         total += 60000.0 if v is None else v
+    if getattr(a, 'cmd', '') == 'tap' and getattr(a, 'hold', None) is None:
+        total += 80.0   # the default press
     total *= max(1, int(getattr(a, 'count', 1) or 1)) if getattr(a, 'cmd', '') == 'key' else 1
     if getattr(a, 'cmd', '') == 'type' and isinstance(getattr(a, 'text', None), str):
         total += 250.0 * len(a.text)

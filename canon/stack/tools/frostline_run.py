@@ -401,7 +401,6 @@ ARG_KEYS = {
     'wait': 'label gone contains still ms timeout or_after',
     'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff allLabels',
     'screenshot': 'path native scale',
-    'locate': 'query',
     'take': 'action seconds video dir',
     'open_url': 'url wait', 'logs': 'source tail grep since_last',
     'net_probe': 'url timeout', 'autopsy': '', 'forward_status': '',
@@ -825,10 +824,6 @@ class Broker:
             elif args.get('labels') is not None:
                 argv += ['--labels', str(_int(args['labels'], 'labels', 0, 200))]
             return argv, args.get('only') or 'look', 'look'
-
-        if op == 'locate':
-            q = _str(args.get('query'), 'query', 256)
-            return ['locate', '--', q], q[:40], 'read'
 
         if op == 'up':
             app = _str(args.get('app'), 'app', 129)
@@ -1289,7 +1284,7 @@ class Broker:
             amount = int(flags.get('limit-mib', 2048) or 2048) << 20
         if name == 'motion':
             amount = math.ceil(max(flags.get('mb', 64), flags.get('max-mb', 512) if options['pos'][0] == 'stop' else 0) * (1 << 20))
-        if name in ('report', 'doctor', 'strip', 'explore', 'snapshot') and writes and 'out' not in flags:
+        if name in ('report', 'doctor', 'snapshot') and writes and 'out' not in flags:
             dest = Path(artifact_path(root, f'out/{self.run_id}-{seq}', output=True))
             dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             argv.append('--out=' + str(dest))
@@ -1672,7 +1667,7 @@ class Broker:
                 AUTH.authorize_code_call(self.token_policy, self.scope_device, ['record'])
             argv, target, kind = self._translate(op, args)
             if repeat == 2 and op == 'tap' and ('ref' in args or 'x' in args):
-                argv, repeat = ['double-tap', *argv[1:]], 1
+                argv, repeat = [*argv, '--count', '2'], 1
             action_argv = _with_expect(argv, expect_flags)
             if self.scoped and self.token_policy is not None:
                 AUTH.authorize_code_call(self.token_policy, self.scope_device, action_argv)

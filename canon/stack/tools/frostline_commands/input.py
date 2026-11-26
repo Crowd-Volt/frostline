@@ -17,8 +17,6 @@ from .host import Host
 from .schema import Result
 from .specs import BACK as BACK
 from .specs import CURVES as CURVES
-from .specs import DOUBLE_TAP as DOUBLE_TAP
-from .specs import HOLD as HOLD
 from .specs import KEY as KEY
 from .specs import PINCH as PINCH
 from .specs import ROTATE as ROTATE
@@ -26,8 +24,6 @@ from .specs import SWIPE as SWIPE
 from .specs import TAP_LABEL as TAP_LABEL
 from .specs import TYPE as TYPE
 from .specs import BackArgs as BackArgs
-from .specs import DoubleTapArgs as DoubleTapArgs
-from .specs import HoldArgs as HoldArgs
 from .specs import KeyArgs as KeyArgs
 from .specs import PinchArgs as PinchArgs
 from .specs import RotateArgs as RotateArgs
@@ -77,32 +73,6 @@ def rotate(a: RotateArgs | argparse.Namespace, host: Host) -> Result:
         "followed": after == expect if expect else None,
         "plan": n,
         "injector": r.get("status"),
-    }
-
-
-def double_tap(a: DoubleTapArgs | argparse.Namespace, host: Host) -> Result:
-    """lab 2 P111: two taps in one injector plan (down hold, up, gap, down hold, up), so UIKit sees a double tap."""
-    s = host.live_session()
-    sz = host.screen_size(s)
-    o = host.scene_orientation(s)  # lab 2 C119
-    iw, ih = host.interface_size(o, size=sz)
-    px, py, target = host.action_point(s, a, "double-tap")
-    host.point_check(iw, ih, (px, py))
-    x, y = host.to_display(o, px, py, size=sz)
-    plan = [
-        host.step(host.STEP_DOWN, x, y, a.hold),
-        host.step(host.STEP_UP, x, y, a.gap),
-        host.step(host.STEP_DOWN, x, y, a.hold),
-        host.step(host.STEP_UP, x, y, 0),
-    ]
-    n, r = host.send_plan(s, plan)
-    return {
-        "ok": host.FRAME.plan_done(r),
-        "x": px,
-        "y": py,
-        "plan": n,
-        "injector": r.get("status"),
-        **target,
     }
 
 
@@ -172,6 +142,13 @@ def swipe(a: SwipeArgs | argparse.Namespace, host: Host) -> Result:
         raise host.Fail("usage", "swipe takes X1 Y1 X2 Y2 or --between REF REF")
     raw = a.duration if a.duration is not None else a.ms
     curve_name = getattr(a, "curve", None)
+    hold, after = getattr(a, "hold", None), getattr(a, "after", None)
+    if after is not None and hold is None:
+        raise host.Fail("usage", "--after goes with --hold (a drag after a hold)")
+    if hold is not None and (curve_name or a.ease):
+        raise host.Fail(
+            "usage", "a drag after --hold moves at constant speed: no --ease or --curve"
+        )
     if curve_name and a.ease:
         raise host.Fail(
             "usage",
@@ -207,6 +184,8 @@ def swipe(a: SwipeArgs | argparse.Namespace, host: Host) -> Result:
             )
         )
     )  # lab 3 v122: was 10 000 ms
+    if hold is not None:
+        return drag(a, host, s, ms, host.parse_ms(hold, "--hold"), after)
     plan = host.plan_swipe(a.x1, a.y1, a.x2, a.y2, ms, a.ease, kick)
     if o != 1:
         plan = host.plan_swipe(
@@ -251,6 +230,43 @@ def swipe(a: SwipeArgs | argparse.Namespace, host: Host) -> Result:
     return out
 
 
+def drag(
+    a: argparse.Namespace,
+    host: Host,
+    s: dict[str, Any],
+    ms: int,
+    hold_ms: int,
+    after: object,
+) -> Result:
+    """lab 4 L4-0155: one finger down at X1 Y1, held --hold (app time), moved to X2 Y2 over the swipe's duration, held there
+    --after, then up. Holds of any length fit one plan (stationary frames merge; a keep-alive frame every 250 ms)."""
+    after_ms = 0 if after is None else host.parse_ms(after, "--after")
+    path = [(0.0, a.x1, a.y1), (float(hold_ms), a.x1, a.y1)]
+    path.append((float(hold_ms + ms), a.x2, a.y2))
+    if after_ms:
+        path.append((float(hold_ms + ms + after_ms), a.x2, a.y2))
+    sz = host.screen_size(s)
+    o = host.scene_orientation(s)
+    path = [(t, *map(float, host.to_display(o, x, y, size=sz))) for t, x, y in path]
+    plan, _ = host.plan_multitouch_fit([path], 16, size=sz)
+    total = path[-1][0]
+    n, r = host.send_plan(
+        s, plan, timeout=10 + total / 1000.0 * host.session_time_scale(s)
+    )
+    return {
+        "ok": host.FRAME.plan_done(r),
+        "from": [a.x1, a.y1],
+        "to": [a.x2, a.y2],
+        "hold_ms": hold_ms,
+        "after_ms": after_ms,
+        "duration_ms": total,
+        "frames": host._frames(plan),
+        "steps": len(plan),
+        "plan": n,
+        "injector": r.get("status"),
+    }
+
+
 def type_text(
     a: TypeArgs | argparse.Namespace, host: Host, *, secret_text: str | None = None
 ) -> Result:
@@ -279,37 +295,6 @@ def type_text(
 
         if LK.is_ref(a.text):
             a.into, a.text = a.text, None
-    located_hit = None
-    if getattr(a, "locate", None) is not None:
-        if getattr(a, "into", None) is not None:
-            raise host.Fail(
-                "usage",
-                "type takes --into or --locate, not both",
-                next="frostline help type",
-            )
-        import frostline_look as LK
-
-        s0 = host.live_session()
-        loc, rows = host._locate_on_screen(s0, a.locate, target="field")
-        if not loc["resolved"]:
-            raise host.Fail(
-                "ambiguous",
-                "locate {!r} is ambiguous (best score {:.2f}, need >= {:.1f} and lead >= {:.1f}): acted on nothing".format(
-                    a.locate,
-                    loc["candidates"][0]["score"] if loc["candidates"] else 0.0,
-                    0.8,
-                    0.2,
-                ),
-                query=a.locate,
-                resolved=False,
-                ambiguous=True,
-                candidates=loc["candidates"],
-                gen=loc.get("gen"),
-                rows=[LK.public_row(x) for x in rows[:60]],
-                next="pick a field ref from candidates above",
-            )
-        located_hit = loc["match"]
-        a.into = located_hit["ref"]
     into, submit, replace = (
         getattr(a, "into", None),
         getattr(a, "submit", None),
@@ -348,48 +333,9 @@ def type_text(
             out.get("field_secure") in (None, "unknown") and info.get("secure") is False
         ):
             out["field_secure"] = False
-    if located_hit:
-        out["located"] = located_hit
     if submit and out.get("ok", True):
         out["submit"] = host._submit_key(s, submit)
     return out
-
-
-def hold(a: HoldArgs | argparse.Namespace, host: Host) -> Result:
-    """lab 4 L4-0155: one finger down at X Y, held --ms (app time), optionally moved to --to X2 Y2 over --move-ms (then held
-    --after-ms), then up. Holds of any length fit one plan (stationary frames merge; a keep-alive frame every 250 ms)."""
-    ms = host.parse_ms(a.ms, "--ms")
-    s = host.live_session()
-    x, y, target = host.action_point(s, a, "hold")
-    path = [(0.0, x, y), (float(ms), x, y)]
-    if a.to:
-        mv = host.parse_ms(a.move_ms, "--move-ms")
-        after = host.parse_ms(a.after_ms, "--after-ms")
-        path += [(float(ms + mv), a.to[0], a.to[1])] + (
-            [(float(ms + mv + after), a.to[0], a.to[1])] if after else []
-        )
-    sz = host.screen_size(s)
-    o = host.scene_orientation(
-        s
-    )  # canon4.31: lab 2 C119 interface points, like tap/swipe/multitouch (L4-0157 too)
-    path = [(t, *map(float, host.to_display(o, x, y, size=sz))) for t, x, y in path]
-    plan, fm = host.plan_multitouch_fit([path], 16, size=sz)
-    dur = path[-1][0]
-    n, r = host.send_plan(
-        s, plan, timeout=10 + dur / 1000.0 * host.session_time_scale(s)
-    )
-    return {
-        "ok": host.FRAME.plan_done(r),
-        "at": [x, y],
-        **target,
-        "hold_ms": ms,
-        "to": a.to,
-        "duration_ms": dur,
-        "frames": host._frames(plan),
-        "steps": len(plan),
-        "plan": n,
-        "injector": r.get("status"),
-    }
 
 
 def key(a: KeyArgs | argparse.Namespace, host: Host) -> Result:

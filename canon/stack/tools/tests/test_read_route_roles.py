@@ -15,7 +15,7 @@ OTHER = {'T_OTHER_UID_USER': 'flbob'}   # the test runner stands in for every ac
 
 
 class OwnTree(Base):
-    """strip, motion and audio --mux read a folder the caller names: no links, and the files are the caller's"""
+    """motion and audio --mux read a folder the caller names: no links, and the files are the caller's"""
 
     def take(self, name='take', link=False, *, source: str = 'flalice'):
         d = self.state / name
@@ -33,8 +33,7 @@ class OwnTree(Base):
         return d
 
     def read_verbs(self, d):
-        return {'strip': ['strip', str(d), '--out', str(self.state / 'strip-out')],
-                'motion-list': ['motion', 'list', str(d)],
+        return {'motion-list': ['motion', 'list', str(d)],
                 'audio-mux': ['audio', '--mux', str(d), '--out', str(self.state / 'mux.mp4')]}
 
     def test_an_owned_plain_folder_is_read_not_refused(self):
@@ -132,26 +131,10 @@ class AudioMuxRoles(Base):
                     self.assertEqual(res.get('error'), 'permission', text[-300:])
 
 
-class ExploreRoles(Base):
-    def test_a_crawl_is_the_callers(self):
-        d = self.state / 'crawl'
-        d.mkdir()
-        (d / 'explore.json').write_text(json.dumps({'ok': True, 'run': {'app': 'x', 'seconds': 1, 'relaunches': 0, 'stop': 'b', 'up_s': 1},
-                                                   'counts': {'screens': 0, 'taps': 0, 'findings': 0, 'by_detector': {}}, 'screens': [], 'findings': []}))
-        for role in ROLES:
-            with self.subTest(role=role):
-                actor, allowed = self.role(role)
-                rc, res, text = run_cli(['explore', 'diff', str(d), str(d)], self.state, actor, extra_env={'T_OTHER_UID_USER': 'flbob'})
-                # files are the runner's: a crawl is readable by the account that owns it (flalice, the runner), whatever a share says
-                # another account's crawl answers as a missing one (not-found): the error is never `permission` for a crawl, whoever asks
-                want = None if role in ('owner', 'service') else 'permission' if role == 'missing' else 'not-found'   # an account that does not resolve is refused first
-                self.assertEqual(res.get('error') if role not in ('owner', 'service') else None, want, (role, text[-200:]))
-
-
 class DeviceVerbRoles(Base):
     """the live-device reads, at dispatch: the grant decides before any device is asked"""
     VERBS = {'screenshot': ['screenshot', '-'], 'look': ['look'], 'ui-tree': ['ui-tree'], 'ocr': ['ocr'], 'find': ['find', 'x'],
-             'wait-for': ['wait-for', 'x', '--timeout', '1'], 'wait-stable': ['wait-stable', '--timeout', '1'], 'wait-home': ['wait-home', '--timeout', '1'],
+             'wait-for': ['wait-for', 'x', '--timeout', '1'], 'wait-stable': ['wait-stable', '--timeout', '1'],
              'stats': ['stats'], 'expect': ['expect', '--visible', 'x', '--timeout', '1'], 'snapshot': ['snapshot', '--timeout', '1'], 'status': ['status'],
              'evidence': ['_evidence', '000001-x.png']}
 
@@ -229,14 +212,3 @@ class LookSuccessAndRoot(Base):
             self.assertEqual(U.read_actor({'SUDO_USER': 'bad name; rm'}, 0), (None, False))
         with mock.patch.object(U.pwd, 'getpwuid', return_value=mock.Mock(pw_name='flalice')):
             self.assertEqual(U.read_actor({'SUDO_USER': 'flbob'}, 1000), ('flalice', False), 'SUDO_USER means nothing unless root or the service account is the process')
-
-    def test_a_crawl_that_is_missing_unreadable_or_another_members_answers_the_same(self):
-        """the two last messages that confirmed another member's file or run exists (explore diff, the test evidence verb) say what a missing one says"""
-        d = self.state / 'bobs-crawl'
-        d.mkdir()
-        (d / 'explore.json').write_text('{}')
-        answers = []
-        for path in (d, self.state / 'no-such-crawl'):   # the first is a file flbob does not own (the runner stands for every other account)
-            rc, res, text = run_cli(['explore', 'diff', str(path), str(path)], self.state, 'flbob', extra_env=OTHER)
-            answers.append((res.get('error'), (res.get('message') or '').replace(str(path), 'PATH')))
-        self.assertEqual(answers[0], answers[1], answers)

@@ -1,4 +1,4 @@
-"""Ruling 34: mcp, session and use run in the Go front (canon/go/cmd/frostline). The Python client and the service
+"""Ruling 34: mcp runs in the Go front (canon/go/cmd/frostline). The Python client and the service
 account answer them with where they run; `frostline run FILE` still reads its check file where the caller is.
 Run: python3 -m unittest canon/stack/tools/tests/test_go_front_verbs.py"""
 
@@ -51,7 +51,7 @@ def run(main: Callable[[], object], args: list[str]) -> tuple[object, str, str]:
 
 class PythonClient(unittest.TestCase):
     def test_go_front_verbs_name_where_they_run(self) -> None:
-        for verb in ("mcp", "session", "use"):
+        for verb in ("mcp",):
             with (
                 self.subTest(verb=verb),
                 mock.patch("frostline_users.member_process_problem", return_value=None),

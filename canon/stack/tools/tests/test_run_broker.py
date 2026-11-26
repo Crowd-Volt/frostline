@@ -227,17 +227,6 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nesting"):
             RUN.recv_frame(sock)
 
-    def test_run_recipe_variables_need_a_header_declaration(self) -> None:
-        import frostline_recipes as recipes
-
-        recipe = self.jpath.with_suffix(".yaml")
-        recipe.write_text(
-            "appId: example\nenv:\n  LABEL: Default\n---\n- assertVisible: ${LABEL}\n"
-        )
-        recipes.check_run_env({"file": recipe}, ["-e", "LABEL=New value"])
-        with self.assertRaisesRegex(recipes.RecipeError, "variables declared"):
-            recipes.check_run_env({"file": recipe}, ["-e", "PATH=/foo"])
-
     def test_member_devices_up_counts_own_live_devices_only(self) -> None:
         import frostline_client_main as client
 

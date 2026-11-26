@@ -701,7 +701,7 @@ class room:
 
 
 # review 4 F1: the verbs that write nothing (or only free space) may run below the disk floor; every other one meets it
-NOFLOOR = {'down', 'remove', 'data', 'tap', 'double-tap', 'swipe', 'pinch', 'hold', 'type', 'key', 'back', 'rotate', 'ui-tree',
+NOFLOOR = {'down', 'remove', 'data', 'tap', 'swipe', 'pinch', 'type', 'key', 'back', 'rotate', 'ui-tree',
            'find', 'tap-label', 'wait-for', 'wait-stable', 'ocr', 'status', 'devices', 'apps', 'version', 'logs',
            'ps', 'stats', 'wait', 'expect', 'run', 'appearance', 'look'}
 
@@ -729,7 +729,7 @@ def source_bytes(rec, argv):
         return 0
 
 
-OUT_VERBS = {'record', 'screenshot', 'motion', 'strip', 'report', 'doctor', 'audio'}
+OUT_VERBS = {'record', 'screenshot', 'motion', 'report', 'doctor', 'audio'}
 ADD_MAX = int(os.environ.get('FROSTLINE_SERVE_ADD_MAX', '20'))   # review 3 T2: app-store copies a token may make
 
 

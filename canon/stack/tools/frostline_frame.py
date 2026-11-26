@@ -486,8 +486,9 @@ def take_frame_step(
         if words[0] == "tap-label" and (
             len(words) == 2 or (len(words) == 3 and words[1] == "--")
         ):
-            rc, r = cli._capture_child(["locate", *words[1:]], 60, log)
-            m = r.get("match") or {}
+            rc, r = cli._capture_child(["find", "--unique", *words[1:]], 60, log)
+            matches = r.get("matches") or []
+            m = matches[0] if len(matches) == 1 else {}
             label = words[-1]
             if rc or not m.get("c"):
                 raise cli.Fail(
@@ -502,9 +503,7 @@ def take_frame_step(
             )
         elif words[0] in (
             "tap",
-            "double-tap",
             "swipe",
-            "hold",
             "pinch",
             "multitouch",
             "key",
@@ -514,7 +513,7 @@ def take_frame_step(
             raise cli.Fail(
                 "usage",
                 f"--step {words[0]} needs the screen or the keyboard to answer, which a frame-step take holds still; steps here are "
-                "tap, tap-label, double-tap, swipe, hold, pinch, multitouch and key",
+                "tap, tap-label, swipe, pinch, multitouch and key",
             )
     motion = bool(a.motion)
     if motion:

@@ -161,13 +161,35 @@ def canonical(argv):
 
 RUN_LOCALLY = 'Run it yourself on your machine and use `frostline forward PORT`.'
 BUILD_LOCALLY = 'Build on your machine or build service, then upload the app with `frostline add PATH`.'
+NAME_THE_DEVICE = ('Name the device on each call with `--device NAME`, or `export FROSTLINE_DEVICE=NAME`; '
+                   '`frostline mcp` still gives each connection its own device.')
+LOOK_THEN_TAP = 'Use `frostline look --only buttons`, then `frostline tap REF`.'
+# a removed verb -> the command that does its job now (canon/go/cmd/frostline/refusals.go holds the same lines)
+REPLACED = {
+    'recipe': 'Use `frostline flow FILE`.',
+    'use': NAME_THE_DEVICE,
+    'session': NAME_THE_DEVICE,
+    'explore': 'Walk the app from a script: `frostline run check.ts` (d.look, d.tap).',
+    'strip': 'Use `frostline record DIR --seconds N --strip`.',
+    'capture': 'Drive the app while `frostline record DIR --seconds N --video` runs.',
+    'locate': LOOK_THEN_TAP,
+    'wait-home': 'Use `frostline wait --for first-ui`.',
+    'do': 'Save the steps as a file: `frostline run check.ts` or `frostline flow FILE.yaml`.',
+    'double-tap': 'Use `frostline tap X Y --count 2`.',
+    'hold': 'Press and hold: `frostline tap X Y --hold MS`. Drag after a hold: `frostline swipe X1 Y1 X2 Y2 MS --hold MS`.',
+}
 
 
 def removed_box_command(argv: list[str]) -> str | None:
     if not argv:
         return None
     verb = argv[0]
+    if verb in REPLACED:
+        return REPLACED[verb]
     flags = {word.partition('=')[0] for word in argv[1:]}
+    typed = argv[1:argv.index('--')] if '--' in argv else argv[1:]
+    if verb in ('tap', 'type') and any(word.partition('=')[0] == '--locate' for word in typed):
+        return LOOK_THEN_TAP
     if verb in ('svc', 'job', 'exec') or (verb in ('dev', 'compare') and '--backend' in flags):
         return RUN_LOCALLY
     if verb == 'wait':
@@ -175,8 +197,6 @@ def removed_box_command(argv: list[str]) -> str | None:
                           for i, word in enumerate(argv[1:], 1) if word == '--for' or word.startswith('--for=')), '')
         if condition == 'job' or condition.startswith('job:'):
             return RUN_LOCALLY
-    if verb == 'recipe':
-        return 'Use `frostline flow FILE`.'
     if verb in ('dev', 'flb', 'project') or (verb == 'down' and '--purge' in flags):
         return BUILD_LOCALLY
     if verb == 'compare' and flags & {'--base', '--head', '--repo', '--trust-source'}:
@@ -315,12 +335,10 @@ EXAMPLES = {
     'devices': ['frostline devices', 'frostline devices types', 'frostline --device d2 up MyApp'],
     'audio': ['frostline audio --window 0.5 --per-window', 'frostline audio --out sound.wav'],
     'ocr': ['frostline ocr --json', 'frostline ocr --text "Continue" --contains'],
-    'double-tap': ['frostline double-tap 201 437'],
     'pinch': ['frostline pinch 201 437 1.5', 'frostline pinch 201 437 0.5 800'],
     'multitouch': ['frostline multitouch paths.json'],
     'wait-stable': ['frostline wait-stable 500 --timeout 15', 'frostline wait-stable 500 --or-after 5',
                     'frostline wait-stable 500 --ignore 0,100,402,300'],
-    'wait-home': ['frostline wait-home --timeout 60'],
     'back': ['frostline back', 'frostline back --expect-visible "Home"'],
     'relaunch': ['frostline relaunch', 'frostline relaunch --clear-state'],
     'ls-prep': ['frostline ls-prep MyApp'],
@@ -453,7 +471,7 @@ LOOP_FORMS = [{'name': 'say: tap a field, type, send',
   'tool': 'execute',
   'arguments': {'script': 'd.tap({label: "Open"}); console.log(d.look());'}},
  {'name': 'tap a ref, wait for a late tab, return only buttons',
-  'cli': 'frostline do --only buttons - < steps.json',
+  'cli': 'frostline run check.ts',
   'instead_of': 'multiple calls and a tree filter. Use a ref from the current filtered look',
   'tool': 'execute',
   'arguments': {'script': 'd.tap({ref: "@e1~s42"}); d.tap({label: "Past", wait: 30}); console.log(d.look({only: "buttons"}));'}},
@@ -511,7 +529,6 @@ SINCE = {
     'client': '4.37.7',
     'expect': '4.37.5', 'help': '4.37.5',
     'wait': '4.37.6', 'look': '4.37.6', 'stats': '4.37.6', 'ps': '4.37.6', 'gc': '4.37.6', 'run': '4.37.6',
-    'capture': '4.37.6',
 }
 SINCE_FLAGS = {   # (verb, flag): release
     ('up', '--minutes'): '4.37.5',          # any whole number of minutes
@@ -539,9 +556,9 @@ SUMMARIES = {
     'status': 'is something running, since when, how long it has left, shared-cache state',
     'screenshot': 'save the screen as PNG (PATH, or - for PNG on stdout)', 'tap': 'tap a point, or visible text with --text',
     'swipe': 'swipe from one point to another over MS (app time)', 'record': 'record every presented frame (and a video with --video)',
-    'type': 'type text into the focused field', 'hold': 'press and hold a point, optionally drag',
+    'type': 'type text into the focused field',
     'key': 'press a key or chord (return, escape, ctrl+left)', 'wait-stable': 'wait until the screen stops changing',
-    'wait-home': "wait until the app's first screen is ready", 'logs': "the app's logs: JS console, native stderr, stdout",
+    'logs': "the app's logs: JS console, native stderr, stdout",
     'ui-tree': 'what is on screen: labels, buttons, positions', 'tap-label': 'tap the element with this label',
     'find': 'find the element with this label (like tap-label, without the tap)', 'back': 'go back one screen',
     'relaunch': 'restart the app process on the running device', 'doctor': 'check this machine, or explain the last launch',

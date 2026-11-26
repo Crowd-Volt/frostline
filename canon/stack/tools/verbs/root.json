@@ -70,7 +70,6 @@
         "gc",
         "forward",
         "stats",
-        "do",
         "open-url",
         "look",
         "tap",
@@ -79,28 +78,21 @@
         "appearance",
         "audio",
         "ocr",
-        "double-tap",
         "pinch",
         "multitouch",
         "swipe",
         "record",
-        "capture",
         "take",
         "frame",
         "type",
-        "hold",
         "key",
-        "locate",
         "wait-stable",
-        "wait-home",
         "logs",
         "wait",
         "run",
         "ui-tree",
         "wait-for",
         "motion",
-        "explore",
-        "strip",
         "tap-label",
         "find",
         "back",
@@ -113,8 +105,6 @@
         "_evidence",
         "relaunch",
         "flow",
-        "use",
-        "session",
         "compare",
         "_scrub",
         "ls-prep",
@@ -244,11 +234,6 @@
           "metavar": "stats"
         },
         {
-          "name": "do",
-          "help": "run a JSON sequence of input actions and label checks from stdin",
-          "metavar": "do"
-        },
-        {
           "name": "open-url",
           "help": "open a URL on the selected device and capture a fresh presentation",
           "metavar": "open-url"
@@ -284,11 +269,6 @@
           "metavar": "ocr"
         },
         {
-          "name": "double-tap",
-          "help": "two taps close together, as one gesture",
-          "metavar": "double-tap"
-        },
-        {
           "name": "pinch",
           "help": "two-finger pinch at (x, y): scale > 1 zooms in, < 1 out ",
           "metavar": "pinch"
@@ -299,11 +279,6 @@
           "metavar": "multitouch"
         },
         {
-          "name": "capture",
-          "help": "one command: run a flow with the recorder on at the native scale and encode at --fps (real time; --time-scale auto picks a slowed clock)",
-          "metavar": "capture"
-        },
-        {
           "name": "take",
           "help": "one call: start the recorder, run the steps, wait until the screen is still, return numbers, flags and one strip",
           "metavar": "take"
@@ -312,11 +287,6 @@
           "name": "frame",
           "help": "freeze the device clock, advance exactly N frames, resume: every frame rendered and kept",
           "metavar": "frame"
-        },
-        {
-          "name": "locate",
-          "help": "deterministic element locator over current rows (label, role, position, next-to, ordinals); returns up to 5 candidates with scores and resolved/ambiguous",
-          "metavar": "locate"
         },
         {
           "name": "wait",
@@ -344,16 +314,6 @@
           "metavar": "motion"
         },
         {
-          "name": "explore",
-          "help": "crawl an app within a budget and report what looks wrong on every screen",
-          "metavar": "explore"
-        },
-        {
-          "name": "strip",
-          "help": "contact sheet of a recording at fixed app-time steps (PNG)",
-          "metavar": "strip"
-        },
-        {
           "name": "expect",
           "help": "stop a drive here unless the screen is what the next step assumes (exit 16, screenshot + tree)",
           "metavar": "expect"
@@ -372,16 +332,6 @@
           "name": "flow",
           "help": "run a flow: a scoreboard flow (.json, the canonical format) or a Maestro subset (.yaml)",
           "metavar": "flow"
-        },
-        {
-          "name": "use",
-          "help": "set, show or clear the default device of your agent session (needs one: frostline session start); a session starts on its own device a-ID",
-          "metavar": "use"
-        },
-        {
-          "name": "session",
-          "help": "one agent = one session = its own device: start a session (prints the line that makes a shell it), list yours, end one",
-          "metavar": "session"
         },
         {
           "name": "compare",

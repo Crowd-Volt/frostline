@@ -877,52 +877,6 @@ WAIT_STABLE = Command[WaitStableArgs, Host, Result](
 
 
 @dataclass(frozen=True, slots=True)
-class WaitHomeArgs:
-    timeout: float | str = flag(
-        60,
-        "--timeout",
-        convert=Converter.DURATION,
-        help="app seconds (default 60); wall:S = host seconds",
-    )
-
-
-WAIT_HOME = Command[WaitHomeArgs, Host, Result](
-    name="wait-home",
-    args_type=WaitHomeArgs,
-    handler=LazyHandler("conditions", "wait_home"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs={
-        "wait-home": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/conditions.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["wait-home", "free"],
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
 class ExpectArgs:
     visible: tuple[str, ...] | None = flag(
         None,
@@ -1017,65 +971,11 @@ CONDITIONS_COMMANDS = (
     WAIT,
     WAIT_FOR,
     WAIT_STABLE,
-    WAIT_HOME,
     EXPECT,
 )
 
 
 # Flows
-
-
-@dataclass(frozen=True, slots=True)
-class DoArgs:
-    source: str | None = flag(
-        None, "source", choices=("-",), help="read the JSON step sequence from stdin"
-    )
-    only: str | None = flag(
-        None,
-        "--only",
-        choices=("buttons", "fields", "text", "all"),
-        help="return compact rows from the last screen",
-    )
-
-
-DO_COMMAND = Command[DoArgs, Host, Result](
-    name="do",
-    args_type=DoArgs,
-    handler=LazyHandler("flows", "do"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="run a JSON sequence of input actions and label checks from stdin",
-    examples=("frostline do --json - < steps.json",),
-    manifest_verbs={
-        "do": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/flows.py",
-                "frostline_commands/host.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_do.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_maestro.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["do", "free"],
-            "skill": False,
-            "not_in_skill": "Inline steps are not a check: agents keep checks as files and run them (frostline run FILE, execute({file})).",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1534,7 +1434,7 @@ FLOW = Command[FlowArgs, Host, Result](
 )
 
 
-FLOWS_COMMANDS = (DO_COMMAND, RUN, READ_RUN, FLOW)
+FLOWS_COMMANDS = (RUN, READ_RUN, FLOW)
 
 
 # Host Reads
@@ -1985,73 +1885,6 @@ ROTATE = Command[RotateArgs, Host, Result](
 
 
 @dataclass(frozen=True, slots=True)
-class DoubleTapArgs:
-    x: float | str | None = flag(None, "x", convert=Converter.COORD_OR_REF)
-    y: float | None = flag(None, "y", nargs="?", convert=float)
-    hold: int = flag(40, "--hold", convert=int)
-    gap: int = flag(90, "--gap", convert=int)
-
-
-DOUBLE_TAP = Command[DoubleTapArgs, Host, Result](
-    name="double-tap",
-    args_type=DoubleTapArgs,
-    handler=LazyHandler("input", "double_tap"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="two taps close together, as one gesture",
-    manifest_routes={
-        "double-tap": {
-            "cli": ["double-tap"],
-            "scope": "drive",
-            "pos": ["C", "N"],
-            "flags": {
-                "--hold": "N",
-                "--gap": "N",
-                "--expect-visible": "T+",
-                "--expect-gone": "T+",
-                "--expect-change": "F",
-                "--expect-navigated": "F",
-                "--expect-contains": "F",
-                "--expect-timeout": "W",
-                "--step": "W",
-                "--no-wait": "F",
-                "--settle-timeout": "W",
-                "--strict": "F",
-            },
-            "min_pos": 1,
-        }
-    },
-    manifest_verbs={
-        "double-tap": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.RENDER.double-tap.r_point",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/input.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["double-tap", "free"],
-            "skill": False,
-            "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
 class PinchArgs:
     x: float | None = flag(None, "x", nargs="?", convert=float)
     y: float | None = flag(None, "y", nargs="?", convert=float)
@@ -2180,7 +2013,19 @@ class SwipeArgs:
         "--no-kick",
         action="store_true",
         help=f"a slow or eased drag normally covers its first {int(KICK_PT)} pt in {int(KICK_MS)} ms of app time, so iOS reads a pan and not a "
-        "long press; this keeps the resting start (for a long press then drag use hold --to)",
+        "long press; this keeps the resting start (for a long press then drag use --hold)",
+    )
+    hold: str | None = flag(
+        None,
+        "--hold",
+        metavar="DUR",
+        help="drag after a hold: keep the finger still at X1 Y1 this long first (800ms, 20s of app time), then move over the swipe's duration",
+    )
+    after: str | None = flag(
+        None,
+        "--after",
+        metavar="DUR",
+        help="with --hold: keep the finger at X2 Y2 this long before lifting",
     )
 
 
@@ -2189,7 +2034,10 @@ SWIPE = Command[SwipeArgs, Host, Result](
     args_type=SwipeArgs,
     handler=LazyHandler("input", "swipe"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
-    examples=("frostline swipe 200 700 200 200   (scroll down)",),
+    examples=(
+        "frostline swipe 200 700 200 200   (scroll down)",
+        "frostline swipe 105 165 186 110 500 --hold 300ms --after 15s   (hold, drag, then keep it there)",
+    ),
     code_mode=CodeMode(
         (
             (
@@ -2223,6 +2071,8 @@ SWIPE = Command[SwipeArgs, Host, Result](
                 "--strict": "F",
                 "--curve": "W",
                 "--no-kick": "F",
+                "--hold": "W",
+                "--after": "W",
             },
         }
     },
@@ -2275,12 +2125,6 @@ class TypeArgs:
         "--into",
         metavar="LABEL",
         help='the field to type into, by the label look prints ("<secure field>" for a password field): it is tapped first unless it has focus',
-    )
-    locate: str | None = flag(
-        None,
-        "--locate",
-        metavar="QUERY",
-        help="locate the target field deterministically (acts only when score >= 0.8 and lead >= 0.2)",
     )
     index: int | None = flag(
         None,
@@ -2367,7 +2211,6 @@ TYPE = Command[TypeArgs, Host, Result](
                 "--submit": "W",
                 "--replace": "F",
                 "--into": "T",
-                "--locate": "T",
                 "--index": "N",
                 "--into-wait": "W",
             },
@@ -2400,91 +2243,6 @@ TYPE = Command[TypeArgs, Host, Result](
                 "frostline_tapjudge.py",
             ],
             "policy": ["type", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
-            "cli_only": "Use code mode for typed device operations.",
-        }
-    },
-)
-
-
-@dataclass(frozen=True, slots=True)
-class HoldArgs:
-    x: float | str | None = flag(None, "x", convert=Converter.COORD_OR_REF)
-    y: float | None = flag(None, "y", nargs="?", convert=float)
-    ms: str = flag("1000", "--ms", help="hold before any move: 800ms, 20s (app time)")
-    to: tuple[float, ...] | None = flag(
-        None,
-        "--to",
-        nargs=2,
-        metavar=("X2", "Y2"),
-        help="then move there",
-        convert=float,
-    )
-    move_ms: str = flag(
-        "300", "--move-ms", help="the move takes this long (default 300ms)"
-    )
-    after_ms: str = flag(
-        "0", "--after-ms", help="hold at X2 Y2 this long before lifting"
-    )
-
-
-HOLD = Command[HoldArgs, Host, Result](
-    name="hold",
-    args_type=HoldArgs,
-    handler=LazyHandler("input", "hold"),
-    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    examples=(
-        "frostline hold 105 165 --ms 20s   (a 20 s press: a joystick, a gas pedal)",
-        "frostline hold 105 165 --ms 300 --to 186 110 --move-ms 500 --after-ms 15s   (drag, then keep it there)",
-    ),
-    manifest_routes={
-        "hold": {
-            "cli": ["hold"],
-            "scope": "drive",
-            "pos": ["C", "N"],
-            "flags": {
-                "--ms": "W",
-                "--to": "N2",
-                "--move-ms": "W",
-                "--after-ms": "W",
-                "--expect-visible": "T+",
-                "--expect-gone": "T+",
-                "--expect-change": "F",
-                "--expect-navigated": "F",
-                "--expect-contains": "F",
-                "--expect-timeout": "W",
-                "--step": "W",
-                "--no-wait": "F",
-                "--settle-timeout": "W",
-                "--strict": "F",
-            },
-            "min_pos": 1,
-        }
-    },
-    manifest_verbs={
-        "hold": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 60,
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/input.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": ["hold", "free"],
             "skill": False,
             "not_in_skill": "See the CLI help for this command.",
             "cli_only": "Use code mode for typed device operations.",
@@ -2803,7 +2561,7 @@ BACK = Command[BackArgs, Host, Result](
 )
 
 
-INPUT_COMMANDS = (ROTATE, DOUBLE_TAP, PINCH, SWIPE, TYPE, HOLD, KEY, TAP_LABEL, BACK)
+INPUT_COMMANDS = (ROTATE, PINCH, SWIPE, TYPE, KEY, TAP_LABEL, BACK)
 
 
 # Lifecycle

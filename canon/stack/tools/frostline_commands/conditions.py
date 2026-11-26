@@ -12,12 +12,10 @@ from .schema import Result
 from .specs import EXPECT as EXPECT
 from .specs import WAIT as WAIT
 from .specs import WAIT_FOR as WAIT_FOR
-from .specs import WAIT_HOME as WAIT_HOME
 from .specs import WAIT_STABLE as WAIT_STABLE
 from .specs import ExpectArgs as ExpectArgs
 from .specs import WaitArgs as WaitArgs
 from .specs import WaitForArgs as WaitForArgs
-from .specs import WaitHomeArgs as WaitHomeArgs
 from .specs import WaitStableArgs as WaitStableArgs
 from .specs import _rect_arg as _rect_arg
 
@@ -690,24 +688,6 @@ def wait_stable(a: WaitStableArgs | argparse.Namespace, host: Host) -> Result:
         next=nxt + ", or frostline wait-for LABEL --timeout 20",
         **m,
     )
-
-
-def wait_home(a: WaitHomeArgs | argparse.Namespace, host: Host) -> Result:
-    s = host.live_session()
-    timeout = host.dur(a.timeout, "--timeout", "s", n=host.session_time_scale(s))
-    w = host.watch_home(s, timeout * host.session_time_scale(s))  # lab 3 v61 L3-0331
-    if w.ready() is None:
-        raise host.Fail("timeout", f"home not detected within {timeout:.0f} s")
-    out = {
-        "ok": True,
-        "by": getattr(w, "by", None)
-        or ("tree" if w.tree and (not w.pixel or w.tree <= w.pixel) else "pixel"),
-    }
-    if getattr(w, "ready_wait_ms", None) is not None:
-        out["ready_wait_ms"] = w.ready_wait_ms
-        if w.reason:
-            out["ready_reason"] = w.reason
-    return out
 
 
 def expect(a: ExpectArgs | argparse.Namespace, host: Host) -> Result:

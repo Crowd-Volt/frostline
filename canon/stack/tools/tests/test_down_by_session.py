@@ -32,7 +32,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='down-by-session-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
-import frostline_session as SES  # noqa: E402
 
 
 class Box:
@@ -235,149 +234,6 @@ class AddressedDown(unittest.TestCase):
         with self.assertRaises(F.Fail) as e:
             self.box.down('default', all=True, session='x')
         self.assertEqual(e.exception.kind, 'usage')
-
-
-class Keeper(unittest.TestCase):
-    """the session keeper tears a device down after its connection has been gone for the grace (frostline_session.keep_loop)"""
-
-    def setUp(self):
-        self.box = Box(self)
-        td = tempfile.TemporaryDirectory()
-        self.addCleanup(td.cleanup)
-        st = ExitStack()
-        self.addCleanup(st.close)
-        st.enter_context(mock.patch.dict(os.environ, {'XDG_STATE_HOME': td.name}))
-        st.enter_context(mock.patch.object(SES.subprocess, 'run', self.box.run_cli))
-        st.enter_context(mock.patch.object(SES, 'connected', lambda rec: False))
-
-    def keep(self, sid, publish_at):
-        """the connection of SID is gone from t=1000; at clock PUBLISH_AT (None: never) the device's next `up` publishes a session.
-        -> the keeper's answer"""
-        SES.start(sid, grace=10, kind='mcp', pid=os.getpid())
-        now, said = [1000.0], []
-
-        def sleep(_s):
-            now[0] += 1.0
-            if publish_at is not None and now[0] == publish_at:
-                self.box.publish(SES.device_of(sid), 'next-up', state='launching', t_up=now[0])
-            if now[0] > 1100:
-                SES.end(sid)
-        with mock.patch.object(F.time, 'time', lambda: now[0]):
-            why = SES.keep_loop(sid, '/client', poll=0, clock=lambda: now[0], sleep=sleep, say=said.append)
-        return why, said
-
-    def test_B8_a_session_started_after_the_connection_left_is_left_alone(self):
-        self.box.publish('a-t715chk', 'mcp-own', t_up=900.0)   # the device session the connection used, before it left
-        why, said = self.keep('t715chk', publish_at=1005.0)   # the chain's next `up settings`, 5 s after the connection left
-        self.assertEqual(why, 'left')
-        self.box.untouched(self, 'a-t715chk', 'next-up')
-        self.assertIn('left alone', said[-1])
-        refused = self.box.requests('next-up')
-        self.assertEqual(refused[0]['action'], 'refused')
-        self.assertIn('session keeper', refused[0]['why'])
-        self.assertIsNone(SES.read('t715chk'))
-
-    def test_the_connections_own_session_is_still_torn_down(self):
-        self.box.publish('a-k2', 'mine', t_up=990.0)
-        why, said = self.keep('k2', publish_at=None)
-        self.assertEqual(why, 'left')
-        rec = self.box.record('a-k2')
-        self.assertEqual(rec['state'], 'ended')
-        self.assertIn('session keeper: agent session k2 left', rec['stop_by']['why'])
-        self.assertEqual(rec['stop_by']['addressed'], {'started_before': 1000.0})
-
-
-    def test_F1_an_up_inside_the_keepers_poll_second_is_left_alone(self):
-        """REVIEW-1286 F1: the connection said it left at 1000.2 (mark_left, its input ended); a script's next `up` began at 1000.3;
-        the keeper, on a 1 s poll, first saw the process gone at 1001.0. Before the fix gone_at was 1001.0 and the up was stopped"""
-        box = self.box
-        box.publish('a-f1', 'mcp-own', t_up=900.0)
-        SES.start('f1', grace=10, kind='mcp', pid=os.getpid())
-        self.assertIsNone(SES.mark_left('f1', os.getpid() + 1, clock=lambda: 999.0), 'another process may not say this one left')
-        SES.mark_left('f1', os.getpid(), clock=lambda: 1000.2)
-        box.publish('a-f1', 'next-up', state='launching', t_up=1000.3)
-        now, said = [1001.0], []
-
-        def sleep(_s):
-            now[0] += 1.0
-            if now[0] > 1100:
-                SES.end('f1')
-        with mock.patch.object(F.time, 'time', lambda: now[0]):
-            why = SES.keep_loop('f1', '/client', poll=1.0, clock=lambda: now[0], sleep=sleep, say=said.append)
-        self.assertEqual(why, 'left')
-        box.untouched(self, 'a-f1', 'next-up')
-
-    def test_F1_the_keeper_wakes_when_the_connection_ends_not_on_its_next_poll(self):
-        """real time, real pidfd: the connection is killed at +0.3 s and the next `up` begins at +0.8 s; a keeper polling every
-        1 s would stamp the leaving at about +1.0 s, after that up began"""
-        import threading
-        box = self.box
-        box.publish('a-f1b', 'mcp-own', t_up=time.time() - 60)
-        child = subprocess.Popen(['sleep', '30'])
-        self.addCleanup(lambda: (child.kill(), child.wait()))
-        SES.start('f1b', grace=5, kind='mcp', pid=child.pid)
-        stamps = {}
-
-        def leave_then_up():
-            stamps['killed'] = time.time()
-            child.kill()
-            time.sleep(0.5)
-            stamps['next_up'] = time.time()
-            box.publish('a-f1b', 'next-up', state='launching', t_up=stamps['next_up'])
-        timer = threading.Timer(0.3, leave_then_up)
-        timer.start()
-        self.addCleanup(timer.cancel)
-        real_connected = SES.__dict__['connected'] if not isinstance(SES.connected, mock.Mock) else None
-        with mock.patch.object(SES, 'connected', REAL_CONNECTED):
-            why = SES.keep_loop('f1b', '/client', poll=1.0)
-        self.assertIsNotNone(real_connected)
-        self.assertEqual(why, 'left')
-        box.untouched(self, 'a-f1b', 'next-up')
-        refused = box.requests('next-up')
-        self.assertLess(refused[0]['addressed']['started_before'], stamps['next_up'])
-
-    def test_F3_session_end_teardown_stops_what_runs_on_the_sessions_device_even_with_a_stale_gone_at(self):
-        """REVIEW-1286 F3: gone_at from a disconnect earlier in the grace; the agent came back as a CLI caller and started a session
-        on its device; `frostline session end` reported success, deleted the record and left that device up. The `session end`
-        verb is the Go front's (canon/go/cmd/frostline session tests); its teardown, without a started-before bound, is this one."""
-        box = self.box
-        SES.start('s1', kind='mcp', pid=os.getpid())
-        SES.update('s1', gone_at=1000.0)
-        box.publish('a-s1', 'live', t_up=1010.0)
-        rc, stopped, answer = SES.teardown(SES.read('s1'), '/client', why='session end: agent session s1')
-        self.assertEqual(rc, 0, answer)
-        self.assertEqual(box.record('a-s1')['state'], 'ended')
-        self.assertTrue(box.record('a-s1')['stop_by']['why'].startswith('session end'))
-
-    def test_F5a_the_keeper_leaves_the_services_and_data_of_a_session_that_superseded_its_own(self):
-        """REVIEW-1286 F5a: the keeper's down reads A (began before the connection left) and waits; A ends and B publishes; down
-        answers superseded_by B. Before the fix the keeper then stopped every service of the device and cleared its saved data"""
-        box = self.box
-        box.publish('a-s5', 'A', t_up=900.0)
-        polls = [0]
-
-        def a_ends_b_starts():
-            polls[0] += 1
-            if polls[0] == 2:
-                box.alive['A'] = False
-                box.publish('a-s5', 'B', state='launching', t_up=1120.1)
-                box.device('a-s5')
-        box.waits['A'] = a_ends_b_starts
-        SES.start('s5', grace=10, kind='mcp', pid=os.getpid())
-        SES.update('s5', anon=True)
-        why, said = self.keep('s5', publish_at=None)
-        self.assertEqual(why, 'left')
-        box.untouched(self, 'a-s5', 'B')
-        self.assertEqual(box.others, [], 'the keeper cleared the saved data of the newer session')
-
-    def test_F5b_keeper_leaves_host_processes_and_newer_caller_data_alone(self):
-        box = self.box
-        box.publish('a-s6', 'A', state='ended', t_up=900.0, alive=False)
-        SES.start('s6', grace=10, kind='mcp', pid=os.getpid())
-        SES.update('s6', anon=True)
-        why, said = self.keep('s6', publish_at=None)
-        self.assertEqual(why, 'left')
-        self.assertEqual(box.others, [], 'saved data a newer up may be staging for was cleared')
 
 
 class InternalCallers(unittest.TestCase):
@@ -678,7 +534,6 @@ class Leftovers(unittest.TestCase):
 
 
 REAL_STOP_EXECS = F.stop_execs
-REAL_CONNECTED = SES.connected
 
 
 if __name__ == '__main__':

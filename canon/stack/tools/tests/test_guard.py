@@ -85,7 +85,7 @@ class Timeout(unittest.TestCase):
         self.assertEqual(G.limit_s(p.parse_args(['status'])), 30)
         self.assertEqual(G.limit_s(p.parse_args(['tap', '1', '2'])), 60 + 2 * 0.08)
         self.assertEqual(G.limit_s(p.parse_args(['tap', '1', '2', '--hold', '20000']), time_scale=8), 60 + 2 * 20 * 8)
-        self.assertEqual(G.limit_s(p.parse_args(['hold', '1', '2', '--ms', '20s'])), 60 + 2 * 20.3)
+        self.assertEqual(G.limit_s(p.parse_args(['swipe', '1', '2', '3', '4', '--hold', '20s'])), 60 + 2 * 20.3)
         self.assertEqual(G.limit_s(p.parse_args(['swipe', '1', '2', '3', '4', '4000']), time_scale=16), 60 + 2 * 4 * 16)
         self.assertIsNone(G.limit_s(p.parse_args(['test', 'X'])))
         self.assertIsNone(G.limit_s(p.parse_args(['flow', 'f.yaml'])))

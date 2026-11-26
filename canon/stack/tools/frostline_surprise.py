@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 import tempfile
 
-ACTIONS = frozenset(('tap', 'double-tap', 'tap-label', 'swipe', 'hold', 'pinch', 'multitouch', 'key', 'type', 'back'))
+ACTIONS = frozenset(('tap', 'tap-label', 'swipe', 'pinch', 'multitouch', 'key', 'type', 'back'))
 KEY = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}')
 MAX_PINS = 6
 LIKELY_PINS = 3

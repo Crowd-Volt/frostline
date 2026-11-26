@@ -1,4 +1,4 @@
-"""frostline_motion.py (lab 4 L4-0196, L4-0197): `frostline motion` and `frostline strip`. Pure Python (no numpy), so it runs wherever the CLI runs.
+"""frostline_motion.py (lab 4 L4-0196, L4-0197): `frostline motion` and the contact strip of `record --strip`. Pure Python (no numpy), so it runs wherever the CLI runs.
 
 Source: the app's per-frame layer export (text_input.m verb "motion", L4-0196). Every display-link tick of the app, the observer
 writes the layers whose presentation values changed (frame in screen points, opacity, effective opacity, transform scale /

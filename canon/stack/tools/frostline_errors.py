@@ -268,9 +268,9 @@ def home_not_ready(budget, ph, cache, state=None):
     if name in ('first-ui', 'home'):
         nxt = 'frostline wait-stable --timeout 60   (the app is drawing; then frostline screenshot)'
     elif slow or name in ('app-main', 'app-spawn'):
-        nxt = 'frostline wait-home --timeout 300   (still starting: wait), or frostline down to stop it'
+        nxt = 'frostline wait --for first-ui --timeout 300   (still starting: wait), or frostline down to stop it'
     else:
-        nxt = 'frostline status   (state and stage); frostline wait-home --timeout 300 to keep waiting, frostline down to stop it'
+        nxt = 'frostline status   (state and stage); frostline wait --for first-ui --timeout 300 to keep waiting, frostline down to stop it'
     return (msg, {'stage': name, 'stage_age_s': age, 'shared_cache_state': cache_state, 'session_state': state, 'next': nxt,
                   'next_options': ['frostline down   (stop this launch)', 'frostline doctor --last   (if it never gets there)']})
 

@@ -12,7 +12,7 @@ import (
 	"frostline/api/wire"
 )
 
-const invalidSession = "FROSTLINE_SESSION is a session id: letters, digits and hyphens, at most 14 characters (frostline session start makes one)"
+const invalidSession = "FROSTLINE_SESSION is a session id: letters, digits and hyphens, at most 14 characters (`frostline mcp` makes one)"
 
 func namedDevice(value string, limit int) bool {
 	if len(value) == 0 || len(value) > limit {

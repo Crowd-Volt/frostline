@@ -163,8 +163,10 @@ class GenericVerbs(unittest.TestCase):
                 "/input/touches.json"
             )
         )
-        self.assertIn("--to", self.entry("hold", pos=[1, 2], to=[30, 40], ms="0.5"))
-        self.assertEqual(self.entry("double-tap", pos=[30, 40])[-2:], ["30", "40"])
+        drag = self.entry("swipe", pos=[1, 2, 30, 40, 300], hold="500ms", after="1s")
+        self.assertTrue({"--hold=500ms", "--after=1s"} <= set(drag), drag)
+        double = self.entry("tap", pos=[30, 40], count=2)
+        self.assertIn("--count=2", double)
 
     def test_basic_actions_accept_their_declared_options(self) -> None:
         for name, opts in {
@@ -189,10 +191,6 @@ class GenericVerbs(unittest.TestCase):
         self.assertIn("--gone", self.entry("wait-for", pos=["Loading"], gone=True))
         self.assertEqual(self.entry("wait-stable", pos=[300])[-1], "300")
         self.assertIn("--visible=Page", self.entry("expect", visible=["Page"]))
-        plan = self.root / "frostline" / "code-mode-files" / "input" / "do.json"
-        plan.parent.mkdir(parents=True)
-        plan.write_text('{"steps":[{"tap_label":"General"}]}')
-        self.assertTrue(self.entry("do", "admin", ["input/do.json"])[-1] == "-")
 
     def test_recording_operations(self) -> None:
         self.assertIn(
@@ -203,11 +201,6 @@ class GenericVerbs(unittest.TestCase):
         self.assertEqual(
             self.entry("motion", pos=["stutter", "input/motion"])[0], "motion"
         )
-        self.assertTrue(
-            self.entry("strip", pos=["input/take"], out="out/strip.png")[-1].endswith(
-                "/input/take"
-            )
-        )
 
     def test_reports_history_and_logs(self) -> None:
         for name in ("report", "doctor", "gc-plan", "run-show", "run-list", "logs"):
@@ -215,11 +208,9 @@ class GenericVerbs(unittest.TestCase):
                 self.assertTrue(self.entry(name, "admin"))
         self.assertIn("--run=last", self.entry("logs", **{"run": "last"}))
 
-    def test_flows_tests_exploration_and_manual(self) -> None:
+    def test_flows_tests_and_manual(self) -> None:
         for name, pos in (
             ("test", ["input/tests.xctestrun"]),
-            ("explore", ["Wallet"]),
-            ("explore-diff", ["input/before", "input/after"]),
             ("help", ["up"]),
             ("first-hour", []),
             ("skill", []),

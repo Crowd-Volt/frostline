@@ -21,6 +21,7 @@ os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-take-fs-"))
 sys.argv = ["frostline"]
 sys.dont_write_bytecode = True
+import frostline_cliux as CU  # noqa: E402
 import frostline_core as F  # noqa: E402
 import frostline_frame as FRAME  # noqa: E402
 import frostline_motion as MO  # noqa: E402
@@ -190,6 +191,7 @@ class TakeFixture(unittest.TestCase):
             "frames": str(self.frames),
         }
         self.calls = []
+        self.found = (0, {"ok": True, "matches": [{"i": 3, "c": [200.0, 320.0]}]})
         self.take_index = 0
 
     def child(
@@ -201,8 +203,10 @@ class TakeFixture(unittest.TestCase):
     ) -> tuple[int, dict[str, Any]]:
         args = [str(x) for x in args]
         self.calls.append((args, os.environ.get(FRAME.FRAME_STEP_ENV)))
-        if args[0] == "locate":
-            return 0, {"ok": True, "match": {"ref": "@e3", "c": [200.0, 320.0]}}
+        # a removed verb answers the real CLI with `removed`: a take must never run one
+        self.assertNotIn(args[0], CU.REPLACED)
+        if args[0] == "find":
+            return self.found
         if args[0] == "tap":
             n = len(list(self.frames.glob("frostline-input-plan-*"))) + 1
             (self.frames / (f"frostline-input-plan-{n}.bin")).write_bytes(b"plan")
@@ -269,7 +273,7 @@ class TakeFrameStep(TakeFixture):
             (60, 6, 1, "go", "all"),
         )
         # tap-label became a point with the live clock (no variable), the taps ran with the take's id set, both before go
-        self.assertEqual(self.calls[0], (["locate", "General"], None))
+        self.assertEqual(self.calls[0], (["find", "--unique", "General"], None))
         self.assertEqual(
             [c[0] for c in self.calls[1:]],
             [["tap", "200.0", "320.0"], ["tap", "10", "20"]],
@@ -318,8 +322,78 @@ class TakeFrameStep(TakeFixture):
             'tap-label -- "Animate spring"',
         )
         self.assertTrue(r["ok"], r)
-        self.assertEqual(self.calls[0], (["locate", "--", "Animate spring"], None))
+        self.assertEqual(
+            self.calls[0], (["find", "--unique", "--", "Animate spring"], None)
+        )
         self.assertEqual(runner.go_seen, {"frostline-input-plan-1.bin"})
+
+    def test_label_step_command_parses_in_the_real_cli_and_reads_its_reply(
+        self,
+    ) -> None:
+        # the fake above answers for the CLI: check the argv it was given against the real parser and the real find reply
+        for words in (["General"], ["--", "--odd label"]):
+            a = F.parser().parse_args(["find", "--unique", *words])
+            self.assertEqual((a.unique, a.label), (True, words[-1]))
+        node = {
+            "i": 3,
+            "label": "General",
+            "c": [200.0, 320.0],
+            "f": [0, 0, 400, 640],
+            "cls": "UIButton",
+        }
+        with (
+            mock.patch.object(F, "live_session", return_value=self.session),
+            mock.patch.object(F, "find_nodes", return_value=([node], [node])),
+            mock.patch.object(F, "hit_annotate"),
+            mock.patch.object(F, "scene_orientation", return_value=1),
+            mock.patch.object(F, "screen_size", return_value=(402, 874)),
+            mock.patch.object(
+                F, "nodes_to_interface", side_effect=lambda _o, hits, size: hits
+            ),
+        ):
+            reply = F.cmd_find(F.parser().parse_args(["find", "--unique", "General"]))
+        self.found = (0, reply)
+        r, _ = self.take(
+            "--frame-step", "60", "--frames", "6", "--step", 'tap-label "General"'
+        )
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.calls[1][0], ["tap", "200.0", "320.0"])
+
+    def test_label_step_refuses_zero_or_several_matches_before_the_take(self) -> None:
+        two = [{"c": [1.0, 2.0]}, {"c": [3.0, 4.0]}]
+        for found in (
+            (
+                1,
+                {
+                    "ok": False,
+                    "error": "not-found",
+                    "message": "no visible node labelled 'General'",
+                },
+            ),
+            (
+                1,
+                {
+                    "ok": False,
+                    "error": "ambiguous",
+                    "message": "expected one visible match",
+                },
+            ),
+            (0, {"ok": True, "matches": []}),
+            (0, {"ok": True, "matches": two}),
+        ):
+            with self.subTest(found=found):
+                self.found, self.calls = found, []
+                with self.assertRaises(F.Fail) as refused:
+                    self.take(
+                        "--frame-step",
+                        "60",
+                        "--frames",
+                        "6",
+                        "--step",
+                        'tap-label "General"',
+                    )
+                self.assertEqual(refused.exception.kind, "not-found")
+                self.assertEqual([c[0][0] for c in self.calls], ["find"])
 
     def test_motion_is_started_before_the_request_and_stopped_after_the_reply(
         self,

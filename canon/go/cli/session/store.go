@@ -18,9 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -45,7 +43,6 @@ type Kind string
 
 // Session kinds.
 const (
-	KindCLI Kind = "cli"
 	KindMCP Kind = "mcp"
 )
 
@@ -313,53 +310,6 @@ func (s *Store) MarkLeft(id ID, pid int) error {
 	record.LeftAt, record.LeftPID = &left, pid
 	_, err = s.write(record)
 	return err
-}
-
-// Current is the session named by FROSTLINE_SESSION, created when it has no record yet; nil without one.
-func (s *Store) Current(getenv func(string) string) (*Record, error) {
-	id := getenv(Env)
-	if id == "" {
-		return nil, nil //nolint:nilnil // no session is not an error
-	}
-	if !Valid(id) {
-		return nil, ErrInvalidEnv
-	}
-	if record := s.Read(ID(id)); record != nil {
-		return record, nil
-	}
-	return s.Start(ID(id), StartOptions{Kind: KindCLI})
-}
-
-// SetDevice makes name the session's device; an empty name puts it back to a-<id>.
-func (s *Store) SetDevice(id ID, name string) (bool, error) {
-	if name == "" {
-		name = DeviceOf(id)
-	}
-	record, err := s.Update(id, func(r *Record) { r.Device = name })
-	return record != nil, err
-}
-
-// List returns the caller's sessions, sorted by id.
-func (s *Store) List() []*Record {
-	entries, err := os.ReadDir(s.root)
-	if err != nil {
-		return nil
-	}
-	var names []string
-	for _, entry := range entries {
-		name := entry.Name()
-		if strings.HasSuffix(name, ".json") && !strings.HasPrefix(name, ".") {
-			names = append(names, strings.TrimSuffix(name, ".json"))
-		}
-	}
-	slices.Sort(names)
-	var records []*Record
-	for _, name := range names {
-		if record := s.Read(ID(name)); record != nil {
-			records = append(records, record)
-		}
-	}
-	return records
 }
 
 // End removes a session's record.

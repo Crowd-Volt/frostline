@@ -60,6 +60,51 @@ func TestCallerRefusalBeforeSocket(t *testing.T) {
 	}
 }
 
+// A removed verb or flag answers, as a team member would type it, with the command that does its job now.
+func TestRemovedSpellingsNameTheirReplacement(t *testing.T) {
+	for _, test := range []struct {
+		line string
+		want string
+	}{
+		{"use d2", "--device NAME"},
+		{"session start", "export FROSTLINE_DEVICE=NAME"},
+		{"explore Wikipedia --out /tmp/x", "frostline run check.ts"},
+		{"strip /tmp/take", "frostline record DIR --seconds N --strip"},
+		{"capture /tmp/clip --app A --flow f.yaml", "frostline record DIR --seconds N --video"},
+		{"locate the-past-tab", "frostline look --only buttons"},
+		{"tap --locate past", "frostline tap REF"},
+		{"type --locate=user alice", "frostline look --only buttons"},
+		{"wait-home --timeout 60", "frostline wait --for first-ui"},
+		{"do steps.json", "frostline flow FILE.yaml"},
+		{"double-tap 201 437", "frostline tap X Y --count 2"},
+		{"hold 105 165 --ms 20s", "frostline swipe X1 Y1 X2 Y2 MS --hold MS"},
+		{"recipe save login", "frostline flow FILE"},
+	} {
+		t.Run(test.line, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
+				lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return true },
+				isService: func() bool { return false }, uid: func() int { return 1000 },
+				exec:   func(string, []string, []string) int { t.Error("exec route"); return 125 },
+				legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
+				client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
+			if status := app.run(t.Context(), append(strings.Fields(test.line), "--json")); status != 2 {
+				t.Fatalf("status %d, stderr %s", status, stderr.String())
+			}
+			var reply struct {
+				Kind    string `json:"error"`
+				Message string `json:"message"`
+			}
+			if err := json.Unmarshal(stdout.Bytes(), &reply); err != nil || reply.Kind != "removed" || !strings.Contains(reply.Message, test.want) {
+				t.Fatalf("%s: %s (%v)", test.line, stdout.String(), err)
+			}
+		})
+	}
+	if text := removedCommand([]string{"type", "--", "--locate"}); text != "" {
+		t.Fatalf("typed text read as a flag: %q", text)
+	}
+}
+
 func TestExtensionConsumesOnlyPrefixFlags(t *testing.T) {
 	name, argv, device, jsonMode := extensionCommand([]string{"--device=outer", "--json", "my-ext", "-v", "--device=inner"})
 	if name != "my-ext" || device != "outer" || !jsonMode || len(argv) != 3 || argv[1] != "-v" || argv[2] != "--device=inner" {
@@ -588,7 +633,7 @@ func TestLegacyFallbackRatchet(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := strings.Fields(string(data))
-	const fallbackLimit = 69
+	const fallbackLimit = 59
 	if len(expected) != fallbackLimit || len(fallback) != fallbackLimit || !slices.Equal(expected, fallback) {
 		t.Fatalf("fallback verbs (%d) = %v, want ratchet (%d) %v", len(fallback), fallback, len(expected), expected)
 	}
@@ -908,7 +953,7 @@ func TestLocaleIsForwardedOnlyAsAPlainName(t *testing.T) {
 
 func TestSoloIsRefusedOnRoutesTheFrontServes(t *testing.T) {
 	for _, argv := range [][]string{
-		{"mcp"}, {"mcp", "call", "execute"}, {"forward", "agent"}, {"serve"}, {"use"}, {"session", "list"}, {"version"},
+		{"mcp"}, {"mcp", "call", "execute"}, {"forward", "agent"}, {"serve"}, {"version"},
 	} {
 		for _, placed := range [][]string{append([]string{"--solo"}, argv...), append(append([]string{}, argv...), "--solo")} {
 			t.Run(strings.Join(placed, " "), func(t *testing.T) {

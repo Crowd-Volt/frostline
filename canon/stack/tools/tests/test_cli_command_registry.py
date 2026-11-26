@@ -202,8 +202,5 @@ class Plans(unittest.TestCase):
         self.assertEqual(tap.plan(tap.TapArgs(x=1, y=2)), tap.Target.POINT)
         self.assertEqual(tap.plan(tap.TapArgs(x="@e5~s1")), tap.Target.POINT)
         self.assertEqual(tap.plan(tap.TapArgs(text="Example")), tap.Target.TEXT)
-        self.assertEqual(
-            tap.plan(tap.TapArgs(locate="the list button")), tap.Target.LOCATOR
-        )
-        with self.assertRaisesRegex(ValueError, "takes --text or --locate"):
-            tap.plan(tap.TapArgs(text="text", locate="button"))
+        with self.assertRaisesRegex(ValueError, "tap takes X Y or REF"):
+            tap.plan(tap.TapArgs(x=1))

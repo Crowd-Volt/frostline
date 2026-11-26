@@ -312,8 +312,8 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 	}
 	if !record.Keep {
 		if _, keeperErr := store.StartKeeper(ctx, record.ID, app.self()); keeperErr != nil {
-			_, _ = fmt.Fprintf(app.stderr, "frostline mcp: no keeper for session %s (%s): its device stays up after a disconnect; frostline session end %s ends it\n",
-				record.ID, keeperErr, record.ID)
+			_, _ = fmt.Fprintf(app.stderr, "frostline mcp: no keeper for session %s (%s): its device stays up after a disconnect; frostline --device %s down stops it\n",
+				record.ID, keeperErr, record.DeviceName())
 		}
 	}
 	explicit := string(device)

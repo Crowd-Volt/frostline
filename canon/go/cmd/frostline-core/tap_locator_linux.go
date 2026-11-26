@@ -20,8 +20,6 @@ import (
 	"frostline/service/tap"
 )
 
-var tapLocator = locator.New()
-
 func (e *tapEvidence) resolveTarget(ctx context.Context, args *schema.TapArgs) (model.Point, error) {
 	if args.OcrOnly != nil && *args.OcrOnly {
 		return model.Point{}, missingTapText()
@@ -62,8 +60,6 @@ func (e *tapEvidence) resolveTarget(ctx context.Context, args *schema.TapArgs) (
 	if e.session.Geometry.Orientation != model.Portrait {
 		return model.Point{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "tap needs a portrait observation")
 	}
-	width, height := e.session.Geometry.Bounds(model.SpaceInterface)
-	labels := tree.Labels(observe.LabelOptions{Width: int(width), Height: int(height), Verbose: true}).Labels
 	if args.X != nil && args.X.Text != nil {
 		frame, readErr := e.savedScreen()
 		if readErr != nil {
@@ -86,23 +82,7 @@ func (e *tapEvidence) resolveTarget(ctx context.Context, args *schema.TapArgs) (
 		e.refGeneration = frame.Generation
 		return point, nil
 	}
-	if args.Locate == nil {
-		return model.Point{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "tap needs a live screen row")
-	}
-	rows := make([]locator.Row, 0, len(labels))
-	for i := range labels {
-		row := &labels[i]
-		point := model.Point{X: float64(row.X), Y: float64(row.Y), Space: model.SpaceInterface}
-		rows = append(rows, locator.Row{Label: &row.Label, Role: row.Role, Center: point})
-	}
-	result, err := tapLocator.Locate(rows, *args.Locate, float64(width), float64(height), locator.InteractiveTarget)
-	if err != nil {
-		return model.Point{}, fmt.Errorf("locate tap target: %w", err)
-	}
-	if !result.Resolved {
-		return model.Point{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "tap locator is ambiguous")
-	}
-	return rows[result.Candidates[0].Index].Center, nil
+	return model.Point{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "tap needs a live screen row")
 }
 
 // readTree and waitQuiet are the live reads; tests replace them.

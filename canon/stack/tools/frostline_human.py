@@ -1098,17 +1098,6 @@ def r_find(ui, o, cfg):
     return [_ok(ui, 'Found %d: %s' % (len(m), ', '.join('%s at %d,%d' % (x.get('label'), x['c'][0], x['c'][1]) for x in m[:5])))]
 
 
-def r_locate(ui, o, cfg):
-    cands = o.get('candidates') or []
-    tag = 'resolved' if o.get('resolved') else 'ambiguous'
-    lines = [_ok(ui, 'Locate %r (%s, %d candidate(s))' % (o.get('query', ''), tag, len(cands)))]
-    for c in cands:
-        txt = ('"%s"' % c['label'][:36]) if c.get('label') else c.get('desc', '')
-        lines.append('  %.2f  %-8s %-9s %-38s %g,%g  (%s)' % (
-            c['score'], c['ref'], '[%s]' % c['role'], txt, c['c'][0], c['c'][1], c.get('why', '')))
-    return lines
-
-
 def r_taplabel(ui, o, cfg):
     return [_ok(ui, 'Tapped %s' % json.dumps(o.get('label') or o.get('tapped') or ''))]
 
@@ -1299,9 +1288,9 @@ def r_autopsy(ui: object, o: dict, cfg: object) -> list[str]:
     return AU.render_human(o)
 
 
-RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'devices': r_devices, 'screenshot': r_screenshot, 'tap': r_point, 'double-tap': r_point,
+RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'devices': r_devices, 'screenshot': r_screenshot, 'tap': r_point, 
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
-          'look': r_look, 'locate': r_locate, 'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
+          'look': r_look, 'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still' if o.get('still', True) else _sentence(o.get('note') or 'still animating'))],
           'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
           'report': r_report, 'autopsy': r_autopsy, 'gc': r_gc}
@@ -1426,10 +1415,7 @@ HELP = [
                               ('status', 'is something running? the background job and when it is due'),
                               ('gc --dry-run', 'disk: what can be removed (gc --yes removes it)')]),
     ('Workflows', [('compare', 'compare two app builds with the same flow'),
-                   ('explore', 'explore an app and collect a screen map'),
-                   ('flow FILE.yaml', 'run a Maestro flow'),
-                   ('session', 'start, list or end agent sessions'),
-                   ('use', 'set the default device for this session')]),
+                   ('flow FILE.yaml', 'run a Maestro flow')]),
     ('Agents and CI', [('skill [--install]', 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code'),
                        ('mcp', 'MCP server on stdio (Claude Code: frostline mcp --connect)'),
                        ('test DIR', 'run XCTest bundles, write JUnit XML')]),

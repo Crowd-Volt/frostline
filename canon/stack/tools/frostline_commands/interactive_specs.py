@@ -230,17 +230,29 @@ LOOK = Command[LookArgs, Host, Result](
 class TapArgs:
     x: float | str | None = flag(None, "x", nargs="?", convert=Converter.COORD_OR_REF)
     y: float | None = flag(None, "y", nargs="?", convert=float)
-    hold: int = flag(80, "--hold", convert=int)
+    hold: int | None = flag(
+        None,
+        "--hold",
+        help="press length in ms of app time (default 80; 40 with --count 2)",
+        convert=int,
+    )
+    count: int = flag(
+        1,
+        "--count",
+        help="2: a double tap, both taps in one gesture so UIKit sees them as one",
+        choices=(1, 2),
+        convert=int,
+    )
+    gap: int | None = flag(
+        None,
+        "--gap",
+        help="with --count 2: ms of app time between the taps (default 90)",
+        convert=int,
+    )
     text: str | None = flag(
         None,
         "--text",
         help="tap this visible text: a ui-tree label first, else OCR of the current frame (lab 4 L4-0109)",
-    )
-    locate: str | None = flag(
-        None,
-        "--locate",
-        metavar="QUERY",
-        help='deterministic locator query (e.g. "the past tab"); acts only when best >= 0.8 and leads by >= 0.2',
     )
     contains: bool = flag(
         False,
@@ -301,6 +313,8 @@ TAP = Command[TapArgs, Host, Result](
             "pos": ["C", "N"],
             "flags": {
                 "--hold": "N",
+                "--count": "N",
+                "--gap": "N",
                 "--text": "T",
                 "--contains": "F",
                 "--nth": "N",
@@ -316,7 +330,6 @@ TAP = Command[TapArgs, Host, Result](
                 "--no-wait": "F",
                 "--settle-timeout": "W",
                 "--strict": "F",
-                "--locate": "T",
             },
         },
         "tap-text": {
@@ -374,7 +387,6 @@ TAP = Command[TapArgs, Host, Result](
                 "frostline_domain/tap.py",
                 "frostline_guard.py",
                 "frostline_human.py",
-                "frostline_look.py",
                 "frostline_parser.py",
                 "frostline_tapjudge.py",
             ],

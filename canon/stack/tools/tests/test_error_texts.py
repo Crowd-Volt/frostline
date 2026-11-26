@@ -121,7 +121,7 @@ class Others(unittest.TestCase):
         self.assertIn('home not ready within 240 s; the session keeps booting', msg)
         self.assertIn('the app process was spawned (app-spawn, 30 s ago)', msg)
         self.assertIn('shared cache: building', msg)
-        self.assertIn('frostline wait-home --timeout 300', x['next'])
+        self.assertIn('frostline wait --for first-ui --timeout 300', x['next'])
         self.assertIn('frostline down', x['next'])
         msg, x = ERR.home_not_ready(240, {'first-ui': now - 5}, {'state': 'ready'})
         self.assertIn('wait-stable', x['next'])

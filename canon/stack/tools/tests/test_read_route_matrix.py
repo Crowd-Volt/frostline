@@ -274,52 +274,6 @@ class AudioMux(Base):
         self.assertEqual(res.get('error'), 'permission', text)
 
 
-class ExploreCrawls(Base):
-    """finding 5: a saved crawl is read only when the caller owns it (the process holds the service account's permissions)"""
-
-    def crawl(self):
-        d = self.state / 'crawl-a'
-        d.mkdir()
-        (d / 'explore.json').write_text(json.dumps({
-            'ok': True, 'run': {'app': 'com.example.private', 'seconds': 1, 'relaunches': 0, 'stop': 'budget', 'up_s': 1},
-            'counts': {'screens': 1, 'taps': 0, 'findings': 1, 'by_detector': {}},
-            'screens': [{'id': 1, 'sig': [], 'title': SECRET, 'via': 'launch'}],
-            'findings': [{'detector': 'error-text', 'confidence': 'high', 'screens': [1], 'what': SECRET}]}))
-        return d
-
-    def test_diff_and_board_by_owner_and_other(self):
-        d = self.crawl()
-        for verb in ('diff', 'board'):
-            more = [str(d), str(d)] if verb == 'diff' else [str(d), '--out', str(self.state / 'board-out')]
-            other = {'T_OTHER_UID_USER': 'flbob'}
-            with self.subTest(verb=verb, who='owner'):
-                rc, out, text = run_cli(['explore', verb] + more, self.state, 'flalice', extra_env=other)
-                self.assertEqual(rc, 0, text)   # the caller's own crawl is read
-                self.assertTrue(out.get('ok'), text)
-            with self.subTest(verb=verb, who='other member'):
-                rc, out, text = run_cli(['explore', verb] + more, self.state, 'flbob', extra_env=other)
-                self.assertNotEqual(rc, 0, text)
-                # diff reads two crawls by path: another member's answers as a missing one (second read, Low); board names no crawl of its own
-                self.assertEqual(out.get('error'), 'not-found' if verb == 'diff' else 'permission', text)
-                self.assertNotIn(SECRET, text)
-                self.assertNotIn('com.example.private', text)
-                self.assertNotIn('belongs to another', text)
-            with self.subTest(verb=verb, who='unresolved'):
-                rc, out, text = run_cli(['explore', verb] + more, self.state, 'none')
-                self.assertNotEqual(rc, 0, text)
-                self.assertNotIn(SECRET, text)
-
-    def test_a_link_to_a_crawl_is_not_followed(self):
-        d = self.crawl()
-        link = self.state / 'crawl-link'
-        link.symlink_to(d)
-        rc, out, text = run_cli(['explore', 'diff', str(link), str(link)], self.state, 'flalice')
-        self.assertNotEqual(rc, 0, text)
-        self.assertNotIn(SECRET, text)
-
-
-
-
 class ReadRunProbe(Base):
     """the hidden `_read-run` probe the MCP continuation uses answers for exactly the roles that may read the run"""
 

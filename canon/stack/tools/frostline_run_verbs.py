@@ -632,6 +632,9 @@ def condition_flags(args: dict[str, Any], *, prefix: str = "") -> dict[str, Any]
     return flags
 
 
+DRAG_HOLD_MS = 1000
+
+
 def gesture_args(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     kind = args["kind"]
     if kind == "multitouch":
@@ -645,14 +648,13 @@ def gesture_args(args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         if "durationMs" in args:
             flags["duration"] = f"{args['durationMs']}ms"
         return "pinch", {"pos": pos, "flags": flags}
-    flags["to"] = [args["to"]["x"], args["to"]["y"]]
-    for key, flag in (("holdMs", "ms"), ("moveMs", "move-ms"), ("afterMs", "after-ms")):
-        if key in args:
-            flags[flag] = f"{args[key]}ms"
-    return "hold", {
-        "pos": [args["fromPoint"]["x"], args["fromPoint"]["y"]],
-        "flags": flags,
-    }
+    flags["hold"] = f"{args.get('holdMs', DRAG_HOLD_MS)}ms"
+    if "afterMs" in args:
+        flags["after"] = f"{args['afterMs']}ms"
+    pos = [args[end][axis] for end in ("fromPoint", "to") for axis in ("x", "y")]
+    if "moveMs" in args:
+        pos.append(args["moveMs"])
+    return "swipe", {"pos": pos, "flags": flags}
 
 
 def watch_duration(value: object, unit: str) -> float:

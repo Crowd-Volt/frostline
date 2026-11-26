@@ -511,8 +511,9 @@ class Endpoint:
         else:
             raise unsupported('selector_unsupported', 'Use a ref from snapshot -i or x y coordinates.')
         hold = flags.get('holdMs', flags.get('hold'))
-        verb = 'double-tap' if (flags.get('double') or flags.get('doubleTap')) else 'tap'
-        tap = (verb, str(x), str(y), '--no-wait')
+        tap = ('tap', str(x), str(y), '--no-wait')
+        if flags.get('double') or flags.get('doubleTap'):
+            tap += ('--count', '2')
         if hold is not None:
             tap += ('--hold', str(int(number(hold, 1, 10000))))
         options = session.options

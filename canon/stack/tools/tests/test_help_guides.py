@@ -82,7 +82,7 @@ class SetupAndTroubleshootingGuides(unittest.TestCase):
             self.assertIn(word, guide)
 
 class MediaTopic(unittest.TestCase):
-    def test_media_and_its_aliases_point_to_push_file(self):
+    def test_media_and_its_aliases_point_to_push_file(self) -> None:
         """team box 11-26: `help media` and `help photos` were refused as `no verb`"""
         for topic in ('media', 'photos', 'videos', 'contacts', 'fixtures'):
             rc, out, err = cli('help', topic)
@@ -94,7 +94,7 @@ class MediaTopic(unittest.TestCase):
             self.assertIn('push-file', doc['guide'], topic)
         self.assertIn('frostline help media', (KIT / 'docs/agent/SKILL.md').read_text())
 
-    def test_a_guessed_media_verb_names_push_file(self):
+    def test_a_guessed_media_verb_names_push_file(self) -> None:
         import frostline_cliux as CU
         for word in ('photos', 'videos', 'contacts', 'media'):
             self.assertIn('push-file', CU.VERB_HINTS[word], word)

@@ -109,7 +109,6 @@ class N3Outputs(StageCase):
             (['audio', '--out', x], 2),
             (['report', '--out', x], 2),
             (['flow', str(y), '--output', x, '--dry-run'], 2),
-            (['strip', str(rec), '--out', x], 2),
             (['motion', 'analyze', str(rec), '--plot', x], 2),
             (['motion', 'stop', x], 2),
             (['screenshot', x], 2),
@@ -245,7 +244,7 @@ class N3Outputs(StageCase):
         src = (HERE / 'frostline_core.py').read_text()
         body = src[src.index('def _member_io(a):'):src.index('def _member_io_finish():')]
         for needle in ("a.out = OUTS.dir(a.out or '.')", 'a.out = OUTS.dir(raw', 'a.out = OUTS.file(a.out)',
-                       'a.out = OUTS.dir(a.out or a.recording)', 'a.dir = OUTS.dir(a.dir)', 'a.plot = OUTS.file(a.plot)',
+                       'a.dir = OUTS.dir(a.dir)', 'a.plot = OUTS.file(a.plot)',
                        'a.output = OUTS.dir(a.output)', 'a.path = OUTS.file(a.path)', 'a.junit = OUTS.file(a.junit)'):
             self.assertIn(needle, body)
         ex = (HERE / 'frostline_exec.py').read_text()
@@ -570,7 +569,7 @@ class CorePrivateIO(StateCase):
                 self.assertEqual(Path(a.path), work / 'path.png')
                 outputs = core.OUTS
                 assert outputs is not None
-                self.assertEqual(core._unmask_all({'path': a.path}, outputs.map), {'path': original})
+                self.assertEqual(outputs.map[str(a.path)], original)
                 self.assertNotIn('FROSTLINE_CORE_IO_DIR', os.environ)
                 self.assertFalse(Path(original).exists())
 

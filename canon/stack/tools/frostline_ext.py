@@ -22,15 +22,17 @@ from typing import TypedDict
 # Keep in sync with frostline.py's top-level parser. Early verbs, aliases and the
 # separate serve entry point are reserved by the client too.
 PARSER_VERBS = frozenset("""
-    add appearance apps artifacts audio autopsy back bench capture compare data devices do
-    doctor double-tap down expect explore find flow forward frame gc help hold key
-    locate logs look ls-prep motion multitouch net ocr open-url pinch posture prewarm ps push-file
+    add appearance apps artifacts audio autopsy back bench compare data devices
+    doctor down expect find flow forward frame gc help key
+    logs look ls-prep motion multitouch net ocr open-url pinch posture prewarm ps push-file
     record relaunch remove report rotate run screenshot
-    selftest session snapshot stats status strip swipe take tap tap-label test
-    trust type ui-tree up use wait wait-for wait-home wait-stable watch
+    selftest snapshot stats status swipe take tap tap-label test
+    trust type ui-tree up wait wait-for wait-stable watch
 """.split())
+# removed verbs stay reserved: each still answers with the command that does its job now
+REMOVED_VERBS = frozenset('capture do double-tap explore hold locate session strip use wait-home'.split())
 LAPTOP_VERBS = frozenset('context control dev exec flb job project push recipe restart-app svc'.split())
-SHIPPED_WORKFLOWS = frozenset(("compare", "explore"))
+SHIPPED_WORKFLOWS = frozenset(("compare",))
 NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
 MANIFEST_SUFFIX = '.ext.json'
 MAX_MANIFEST_BYTES = 4096
@@ -51,7 +53,7 @@ def extension_dir(prefix: str | Path | None = None) -> Path:
 def is_reserved(name: str) -> bool:
     from frostline_cliux import ALIASES, EXTRA_VERBS
 
-    return name in PARSER_VERBS or name in LAPTOP_VERBS or name in ALIASES or name in EXTRA_VERBS or name == 'serve'
+    return name in PARSER_VERBS or name in LAPTOP_VERBS or name in REMOVED_VERBS or name in ALIASES or name in EXTRA_VERBS or name == 'serve'
 
 
 def _manifest_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:

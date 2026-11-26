@@ -16,11 +16,11 @@ help.
 | `status`, `apps`, `ps`, `devices`, `doctor`, `gc` | [status.py](frostline_commands/status.py) reads one session. [host_reads.py](frostline_commands/host_reads.py) reads inventories, diagnostics, and cleanup plans. |
 | `add`, `remove`, `data`, `relaunch`, `down`, `test` | [lifecycle.py](frostline_commands/lifecycle.py) owns app, data, and device lifecycle handlers. |
 | `look`, `ui-tree`, `screenshot`, `stats` | [observation.py](frostline_commands/observation.py) owns observation and the internal `_shot` and `_evidence` routes. |
-| `tap`, `tap-label`, `double-tap`, `swipe`, `hold`, `pinch`, `rotate`, `type`, `key`, `back` | [tap.py](frostline_commands/tap.py) owns coordinate and reference taps. [input.py](frostline_commands/input.py) owns the other input handlers. |
-| `wait`, `wait-for`, `wait-stable`, `wait-home`, `expect`, `logs` | [conditions.py](frostline_commands/conditions.py) owns waits and assertions. [logs.py](frostline_commands/logs.py) owns log reads. |
-| `record`, `motion`, `take`, `frame`, `capture`, `strip` | [capture.py](frostline_commands/capture.py) owns recording and motion. [frostline_frame.py](frostline_frame.py) owns `take` and frame stepping. [frostline_core.py](frostline_core.py) runs `capture` and `strip`. |
-| `flow`, `do`, `run` | [flows.py](frostline_commands/flows.py) owns declarations and handlers. [frostline_core.py](frostline_core.py) executes Maestro flows. [frostline_client_main.py](frostline_client_main.py) handles caller-side staging and code-mode run admission. |
-| `compare`, `dev`, `project`, `session`, `use`, `explore` | [workflows.py](../extensions/workflows.py) and [explore_workflow.py](../extensions/explore_workflow.py) run in the calling account. Saved-crawl reads and `restart-app` remain in [frostline_core.py](frostline_core.py). |
+| `tap`, `tap-label`, `swipe`, `pinch`, `rotate`, `type`, `key`, `back` | [tap.py](frostline_commands/tap.py) owns coordinate and reference taps. [input.py](frostline_commands/input.py) owns the other input handlers. |
+| `wait`, `wait-for`, `wait-stable`, `expect`, `logs` | [conditions.py](frostline_commands/conditions.py) owns waits and assertions. [logs.py](frostline_commands/logs.py) owns log reads. |
+| `record`, `motion`, `take`, `frame` | [capture.py](frostline_commands/capture.py) owns recording and motion. [frostline_frame.py](frostline_frame.py) owns `take` and frame stepping. |
+| `flow`, `run` | [flows.py](frostline_commands/flows.py) owns declarations and handlers. [frostline_core.py](frostline_core.py) executes Maestro flows. [frostline_client_main.py](frostline_client_main.py) handles caller-side staging and code-mode run admission. |
+| `compare`, `dev`, `project` | [workflows.py](../extensions/workflows.py) runs in the calling account. |
 
 The [registry](frostline_commands/registry.py) collects typed commands.
 [Schema declarations](frostline_commands/schema.py) define their arguments

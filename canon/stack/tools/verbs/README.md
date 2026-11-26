@@ -14,7 +14,7 @@ When a verb moves into the Go front (`canon/go/cmd/frostline`), its paths go in 
 ```python
 FRONT = {
     'mcp': ('go:cmd/frostline/mcp.go:routeMCP', 'protocol'),
-    'use': ('go:cmd/frostline/session.go:use', 'global'),
+    'mcp call': ('go:cmd/frostline/mcp.go:mcpCall', 'protocol'),
     ...
 }
 ```

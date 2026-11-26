@@ -311,7 +311,7 @@ class ExtensionDispatch(unittest.TestCase):
 
     def test_reserved_verbs_and_help_do_not_resolve_extensions(self):
         with mock.patch.object(EXT, 'resolve_open') as resolve_open:
-            for verb in EXT.PARSER_VERBS | EXT.LAPTOP_VERBS | CU.EXTRA_VERBS.keys() | CU.ALIASES.keys() | {'serve'}:
+            for verb in EXT.PARSER_VERBS | EXT.LAPTOP_VERBS | EXT.REMOVED_VERBS | CU.EXTRA_VERBS.keys() | CU.ALIASES.keys() | {'serve'}:
                 with self.subTest(verb=verb):
                     C.dispatch_extension(['--json', verb, '--help'], None, None)
             for flag in ('-h', '--help', '--help-all', '--version', '--', '--unknown-flag'):

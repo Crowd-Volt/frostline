@@ -49,7 +49,7 @@ APP_ALIAS_LIMIT = 200
 APP_ALIAS_BYTES = 255 - len('.source.json.') - 10
 # A read is authorized against the content source at delivery. Input keeps its own owner check.
 READ_ONLY = {'devices', 'wait', 'ps', 'apps', 'help', 'selftest', 'version', 'skill', '_shot'}
-DEVICE_READS = {'status', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'wait-home',
+DEVICE_READS = {'status', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable',
                 'look', 'stats', 'logs', 'record', 'audio', 'snapshot', '_evidence', 'expect'}
 RESOLVED_READS = {'devices', 'ps', 'run', 'wait', 'doctor', 'report', '_read-run', '_shot'}
 # commands that never act on a device (box-wide, or checked inside the command itself: add/remove check the app's owner)
@@ -391,7 +391,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
             own = own_devices(user)
             return ('device %s is not one of yours: on a shared box you start devices named %s, %s ... %s' % (
                         device, own[0], own[1], own[-1]),
-                    'frostline --device %s %s ...%s' % (own[0], cmd, '   (or --device auto: the first free one of yours, or an agent session: eval $(frostline session start); '
+                    'frostline --device %s %s ...%s' % (own[0], cmd, '   (or --device auto: the first free one of yours, or export FROSTLINE_DEVICE=NAME; '
                                                                      '--label NAME shows your own name beside it)' if cmd == 'up' else ''))
         else:
             return None   # an unused device: free to claim

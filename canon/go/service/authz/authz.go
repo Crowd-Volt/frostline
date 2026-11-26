@@ -35,7 +35,7 @@ func ReadOnly(v string) bool {
 // DeviceReads reports DEVICE_READS membership.
 func DeviceReads(v string) bool {
 	switch v {
-	case "status", "screenshot", "ui-tree", "ocr", "find", "wait-for", "wait-stable", "wait-home", "look", "stats", "logs",
+	case "status", "screenshot", "ui-tree", "ocr", "find", "wait-for", "wait-stable", "look", "stats", "logs",
 		"record", "audio", "snapshot", "_evidence", "expect":
 		return true
 	}

@@ -151,21 +151,6 @@
         "const": null
       },
       {
-        "name": "locate",
-        "flags": [
-          "--locate"
-        ],
-        "action": "store",
-        "type": "str",
-        "choices": null,
-        "nargs": null,
-        "default": null,
-        "required": false,
-        "help": "locate the target field deterministically (acts only when score >= 0.8 and lead >= 0.2)",
-        "metavar": "QUERY",
-        "const": null
-      },
-      {
         "name": "index",
         "flags": [
           "--index"
@@ -525,36 +510,35 @@
           9,
           10,
           11,
-          12,
-          29
+          28
         ]
       },
       {
         "title": "expectation (the command fails, exit 16, with a screenshot, unless this happens after it)",
         "description": null,
         "members": [
+          12,
           13,
           14,
           15,
           16,
           17,
           18,
-          19,
-          20
+          19
         ]
       },
       {
         "title": "waiting (on by default: return when the screen has changed and is still again)",
         "description": null,
         "members": [
+          20,
           21,
           22,
           23,
           24,
           25,
           26,
-          27,
-          28
+          27
         ]
       }
     ],
