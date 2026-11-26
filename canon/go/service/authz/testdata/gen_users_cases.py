@@ -20,7 +20,7 @@ MEMBERS = sorted(UIDS)
 OWNERS = {'alice': 'alice', 'shared1': 'carol', 'd1': 'bob', 'd12': 'alice', 'a-xyz': 'bob', 'bob': 'alice',
           'u-d1': 'd1'}
 DEVICES = ['alice', 'bob', 'carol', 'd1', 'd12', 'd3', 'bgcache', 'shared1', 'free1', 'flb-u1001', 'flb-u1002', 'a-xyz',
-           'a-new', 'bob-smith-1004', 'bob-smith-1005', 'bob-smith', 'u-d1', 'u-Bgcache']
+           'a-new', 'bob-smith-1004', 'bob-smith-1005', 'bob-smith', 'u-d1', 'u-Bgcache', 'u1001-a', 'u1002-a', 'u1003-a']
 CMDS = [('up', None), ('down', None), ('tap', None), ('forward', None), ('data', 'list'), ('data', 'clear'),
         ('relaunch', None), ('devices', None), ('add', None), ('look', None), ('_supervise', None), ('screenshot', None),
         ('logs', None)]

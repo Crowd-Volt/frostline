@@ -33,6 +33,7 @@ host = SimpleNamespace(
     _bg_stop_recording=lambda: None,
     readahead_start=lambda args: None,
     read_session=lambda: None,
+    _member_cap_check=lambda device: None,
     capacity_check=lambda **kwargs: None,
     preflight=lambda: 1.0,
     _launch_lock=fcntl.flock,

@@ -85,6 +85,9 @@ interface FrostlineDevice {
   relaunch(options: Record<string, never>): FrostlineLifecycle;
   /** Check the selected device and app lifecycle. */
   status(): FrostlineLifecycle;
+  /** Another device of yours with this same API; d stays the run's device. d.on("b").up("App") starts or attaches it, d.on("b").tap(...) drives it, d.on("b").down() stops it. On a shared box NAME is in your own namespace (two members' "b" are two devices), only you can see, drive or stop it, and your devices up at once are capped, 3 unless the box's admin set another ("device cap reached (N)"; frostline devices lists them). d.watch runs only on the run's device. */
+  on(options: { name: string }): FrostlineDevice;
+  on(name: string): FrostlineDevice;
   /** Read the screen, attach an image or zoom, or inspect a change since the previous observation. The reply lists labels (label, role, x, y); with only it lists rows instead. */
   look(options?: { image?: boolean; labels?: number; allLabels?: boolean; only?: "buttons" | "fields" | "text" | "all"; zoom?: string | Rect; diff?: boolean }): FrostlineLook;
   /** Track a region and its motion while the synchronous callback acts. */

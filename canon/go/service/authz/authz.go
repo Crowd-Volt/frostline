@@ -11,6 +11,7 @@ package authz
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -125,8 +126,10 @@ var (
 	deviceRE  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,15}$`)
 	slotRE    = regexp.MustCompile(`^[dt][0-9]{1,2}$`)
 	sessionRE = regexp.MustCompile(`^a-[0-9A-Za-z][0-9A-Za-z-]{0,13}$`)
-	ownerRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
-	nonDev    = regexp.MustCompile(`[^0-9A-Za-z-]+`)
+	// memberSpaceRE: a member's own device namespace, u<uid>-NAME (MemberDevice); never the start of an account's folded name
+	memberSpaceRE = regexp.MustCompile(`^u[0-9]+-`)
+	ownerRE       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
+	nonDev        = regexp.MustCompile(`[^0-9A-Za-z-]+`)
 )
 
 // Facts are the host facts the rules read. Every method reports a read failure as an error: the rules then deny.
@@ -254,7 +257,7 @@ func Fold(account string) string {
 	if n == "" {
 		n = "user"
 	}
-	if Reserved(strings.ToLower(n)) || slotRE.MatchString(n) || !deviceRE.MatchString(n) {
+	if Reserved(strings.ToLower(n)) || slotRE.MatchString(n) || !deviceRE.MatchString(n) || memberSpaceRE.MatchString(n+"-") {
 		n = "u-" + n
 		if len(n) > 16 {
 			n = n[:16]
@@ -325,7 +328,52 @@ func mayStart(c Caller, admin bool, device, owner string, v *view) bool {
 		}
 	}
 	td, ok := toolDevice(c.Account, v)
+	if uid, found := v.uid(c.Account); found && strings.HasPrefix(device, memberSpace(uid)) {
+		return true
+	}
 	return (ok && td == device) || owner == c.Account || sessionRE.MatchString(device)
+}
+
+func memberSpace(uid uint32) string { return fmt.Sprintf("u%d-", uid) }
+
+// MemberDevice is frostline_users.member_device: the device a member's name means. Their own names stay (the default
+// device and NAME-2.., the flb tool device, an agent session's device, a name already in their namespace, a device they
+// own), and so does another member's device (their default or tool device, or one with an owner), for the owner check
+// to refuse; any other name becomes u<uid>-NAME, so two members' "a" are two devices. Admins and single-owner boxes keep plain
+// names. problem is a usage refusal for a name too long once prefixed.
+func MemberDevice(c Caller, device string, f Facts) (mapped, problem string, err error) {
+	if device == "" || device == "auto" || c.Account == "" || !c.Team || DeviceNameError(device, false) != "" {
+		return device, "", nil
+	}
+	v := &view{f: f}
+	if isAdmin(c, v) {
+		return device, "", v.err
+	}
+	if slices.Contains(ownDevices(c.Account, v), device) || sessionRE.MatchString(device) {
+		return device, "", v.err
+	}
+	if td, ok := toolDevice(c.Account, v); ok && td == device {
+		return device, "", v.err
+	}
+	if slotRE.MatchString(device) || Reserved(strings.ToLower(device)) {
+		return device, "", v.err // the box's numbered slots and the runtime's own devices mean the same to everyone
+	}
+	if v.owner(device) != "" || slices.ContainsFunc(reservedBy(device, v), func(m string) bool { return m != c.Account }) {
+		return device, "", v.err // their own device, or another member's: the owner check decides
+	}
+	uid, found := v.uid(c.Account)
+	if !found {
+		return device, "", v.err
+	}
+	prefix := memberSpace(uid)
+	if strings.HasPrefix(device, prefix) {
+		return device, "", v.err
+	}
+	if DeviceNameError(prefix+device, false) != "" {
+		return device, fmt.Sprintf("device %s is too long: on a shared box your device names are at most %d characters (they "+
+			"live under %s)", device, 16-len(prefix), prefix), v.err
+	}
+	return prefix + device, "", v.err
 }
 
 func reservedBy(device string, v *view) []string {

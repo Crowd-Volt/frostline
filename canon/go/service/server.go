@@ -598,6 +598,20 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		s.deny(c, w, caller.Account, d)
 		return
 	}
+	// A member's device names live in their own namespace (authz.MemberDevice): the call carries the mapped name from here
+	// on, to the rules, the native handlers and the legacy verb alike.
+	mapped, problem, mapErr := authz.MemberDevice(caller, string(w.Device), s.cfg.Facts)
+	if mapErr != nil {
+		step(CeRefused)
+		s.deny(c, w, caller.Account, &authz.Denial{Message: authz.FactErrorMessage, Next: "frostline doctor   (or ask an admin)"})
+		return
+	}
+	if problem != "" {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, usage(problem), 2)
+		return
+	}
+	w.Device = wire.DeviceID(mapped)
 	decode := s.cfg.Decoders[verb.Name]
 	if decode == nil {
 		step(CeRefused)

@@ -567,7 +567,8 @@ class Broker:
         self.session_cli = session_cli or exec_cli
         self.cleanup_cli = cleanup_cli or exec_cli   # the teardown has its own time budget, past the run's deadline
         self.run_id = run_id
-        self.device = device
+        self._device = device   # the run's device: d.*
+        self._call_device = None   # the device of the call in progress, when the script named one (d.on(NAME).*)
         self.max_calls = max_calls
         self.journal = journal
         self.started = time.monotonic()
@@ -661,8 +662,8 @@ class Broker:
         """The device's --time-scale N, read from the verb's own reply before any projection strips it (every CLI result carries
         `time_scale` when N > 1). A reply of a session verb (up, relaunch, status, down) that says none means real time again:
         a script that restarts a scaled device unscaled must not keep dividing by the old N."""
-        if not isinstance(raw, dict) or 'cmd' not in raw:
-            return
+        if self._call_device is not None or not isinstance(raw, dict) or 'cmd' not in raw:
+            return   # d.on(NAME): another device's scale is not the run's
         scale = raw.get('time_scale')
         with self._lock:
             if type(scale) is int and 1 <= scale <= 1000:
@@ -1332,7 +1333,7 @@ class Broker:
                     return self._reject(name, seq, started, issue, error='image-budget') | {
                         'image_reason': reply['image_reason']}
             if self.scoped and name in ('devices', 'ps', 'run-list'):
-                bounded = serve.filter_output({**(rec or {}), 'devices': [self.device]}, argv, self.device,
+                bounded = serve.filter_output({**(rec or {}), 'devices': [self.scope_device]}, argv, self.scope_device,
                                               json.dumps(reply).encode(), limit)
                 reply = json.loads(bounded.splitlines()[-1])
             if self.scoped and sidecar and name == 'add':
@@ -1468,13 +1469,56 @@ class Broker:
             return 'tap', {**target, **args}, count, flags
         return None
 
+    @property
+    def device(self) -> str | None:
+        """the device the current call acts on: the one the script named with d.on(NAME), else the run's"""
+        return self._call_device or self._device
+
+    @device.setter
+    def device(self, name: str | None) -> None:
+        self._device = name
+
+    @property
+    def scope_device(self) -> str | None:
+        """the device a scoped token is checked against. A d.on(NAME) call carries NAME as the script wrote it (the core maps
+        it); a token pinned to a member's devices stores the mapped names, so the check maps NAME the same way"""
+        if self._call_device is None:
+            return self._device
+        import frostline_users as USERS
+        if not USERS.multi_user():
+            return self._call_device
+        import pwd
+        try:
+            return USERS.member_device(pwd.getpwuid(os.getuid()).pw_name, self._call_device, Path('/nonexistent'))
+        except ValueError:
+            return self._call_device
+
+    def _bound(self, req: object) -> tuple[object, str | None, dict[str, Any] | None]:
+        """a typed call made through d.on(NAME) carries its device: take it off the envelope. The name goes through as the
+        script wrote it: the core maps it into a member's namespace, as for --device, and checks the owner call by call"""
+        if not (isinstance(req, dict) and req.get('op') == 'device' and isinstance(req.get('args'), dict)
+                and 'device' in req['args']):
+            return req, None, None
+        args = dict(req['args'])
+        name = args.pop('device')
+        import frostline_users as USERS
+        if not isinstance(name, str) or USERS.device_name_error(name, allow_auto=False) is not None:
+            return req, None, {'ok': False, 'error': 'usage', 'message': 'd.on takes a device name: ' + (
+                USERS.device_name_error(name, allow_auto=False) if isinstance(name, str) else 'a string')}
+        return {**req, 'args': args}, name, None
+
     def handle(self, req: object) -> dict[str, Any]:
         """One guest envelope -> one reply, stamped with the run's elapsed time (the sandbox has no clock of its own). The one
         clock: time.monotonic, in app time (SKILL.md: durations are app time) so a --time-scale N device reads 1/N of the wall,
         rounded here and nowhere else, and never moving backwards."""
         t0 = time.monotonic()
         before = self.time_scale
-        reply = self._handle(req)
+        req, bound, refused = self._bound(req)
+        self._call_device = bound
+        try:
+            reply = refused if refused is not None else self._handle(req)
+        finally:
+            self._call_device = None
         if isinstance(reply, dict):
             if not (reply.get('ok') and self._pages(req)):   # only a successful page's `next` is an offset or cursor
                 self.clean_next(reply)   # the one choke point: every reply a script can read, direct calls included, passes here
@@ -1600,7 +1644,7 @@ class Broker:
                     raise MalformedCall('expected a typed device method and its options')
                 path = args['path'] if isinstance(args['path'], str) else None
                 spec = CODE.methods().get(path or '')
-                if path is None or spec is None or path == 'watch':
+                if path is None or spec is None or path in ('watch', 'on'):   # both run in the prelude
                     raise MalformedCall('operation is not allowed by the run broker')
                 typed_path = path   # only a validated method makes its refusals the script's to catch
                 args = args['options']
@@ -1625,13 +1669,13 @@ class Broker:
                 seconds = _num(args.get('timeout', 20), 'timeout', 1, 30)
                 return self._generic_call({'name': 'snapshot', 'args': {'flags': {'timeout': seconds}}}, seq, t0)
             if self.scoped and self.token_policy is not None and op == 'take':
-                AUTH.authorize_code_call(self.token_policy, self.device, ['record'])
+                AUTH.authorize_code_call(self.token_policy, self.scope_device, ['record'])
             argv, target, kind = self._translate(op, args)
             if repeat == 2 and op == 'tap' and ('ref' in args or 'x' in args):
                 argv, repeat = ['double-tap', *argv[1:]], 1
             action_argv = _with_expect(argv, expect_flags)
             if self.scoped and self.token_policy is not None:
-                AUTH.authorize_code_call(self.token_policy, self.device, action_argv)
+                AUTH.authorize_code_call(self.token_policy, self.scope_device, action_argv)
         except MalformedCall as error:
             return self._reject(op, seq, t0, str(error)[:200], terminal=True)
         except (ART.ArtifactError, REGION.RegionError) as error:
@@ -1689,7 +1733,7 @@ class Broker:
             res = self._logs_reply(res, target, args.get('tail', RUN_LOG_LINES))
         if res.get('ok') and kind == 'device':
             if self.scoped and op == 'devices' and isinstance(res.get('devices'), list):
-                res['devices'] = [row for row in res['devices'] if isinstance(row, dict) and row.get('device') == self.device]
+                res['devices'] = [row for row in res['devices'] if isinstance(row, dict) and row.get('device') == self.scope_device]
             res = device_reply(op, res)
         if verb_ok and not res.get('ok'):
             from_verb = False   # the verb succeeded and the broker's own check failed it: not a verb's typed failure
@@ -2092,8 +2136,8 @@ Object.defineProperties(globalThis, {
     }},
 });
 
-function invoke(path, args) {
-    return settled(checked(path, rpc("device", {path, options: args})));
+function invoke(path, args, device = null) {
+    return settled(checked(path, rpc("device", device === null ? {path, options: args} : {path, options: args, device})));
 }
 
 function watch(...given) {
@@ -2185,12 +2229,12 @@ function waitFor(predicate, second) {
     throw error;
 }
 
-function wait(...given) {
+function wait(device, given) {
     if (typeof given[0] === "function") {
         if (given.length > 2) throw usage("wait", "takes a predicate and optional options");
         return waitFor(given[0], given[1]);
     }
-    return invoke("wait", shaped("wait", given));
+    return invoke("wait", shaped("wait", given), device);
 }
 
 const INSTEAD = Object.freeze({
@@ -2240,18 +2284,42 @@ function deviceObject(fields, namespace = "") {
     });
 }
 
-const d = (() => {
+// d is the run's device; d.on(NAME) is the same API on another device of the caller's (on a shared box, NAME is in the
+// caller's own namespace, and the service checks every call against its owner).
+function makeDevice(device) {
     const core = {};
     const groups = Object.fromEntries(NAMESPACES.map(namespace => [namespace, {}]));
     for (const path of Object.keys(DECLARATIONS)) {
         const [first, second] = path.split(".");
-        const method = path === "watch" ? watch : path === "wait" ? wait : (...given) => invoke(path, shaped(path, given));
+        let method;
+        if (path === "watch") {
+            method = device === null ? watch : () => {
+                throw usage("watch", "runs on the run's own device: use d.watch, or run execute with device " + JSON.stringify(device));
+            };
+        } else if (path === "wait") {
+            method = (...given) => wait(device, given);
+        } else if (path === "on") {
+            method = on;
+        } else {
+            method = (...given) => invoke(path, shaped(path, given), device);
+        }
         if (second) groups[first][second] = method;
         else core[first] = method;
     }
     for (const [name, group] of Object.entries(groups)) core[name] = deviceObject(group, name);
     return deviceObject(core);
-})();
+}
+
+function on(...given) {
+    const named = given.length === 1 && plainObject(given[0]) && Object.keys(given[0]).join() === "name";
+    const name = named ? given[0].name : given[0];
+    if (given.length !== 1 || typeof name !== "string" || !/^[0-9A-Za-z][0-9A-Za-z-]{0,15}$/.test(name)) {
+        throw usage("on", "takes one device name: letters, digits and hyphens, at most 16 characters");
+    }
+    return makeDevice(name);
+}
+
+const d = makeDevice(null);
 
 const search = (query = {}) => {
     const reply = rpc("search", typeof query === "string" ? {query} : query);

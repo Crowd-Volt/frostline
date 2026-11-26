@@ -182,8 +182,8 @@ Object.defineProperties(globalThis, {
     }},
 });
 
-function invoke(path, args) {
-    return settled(checked(path, rpc("device", {path, options: args})));
+function invoke(path, args, device = null) {
+    return settled(checked(path, rpc("device", device === null ? {path, options: args} : {path, options: args, device})));
 }
 
 function watch(...given) {
@@ -275,12 +275,12 @@ function waitFor(predicate, second) {
     throw error;
 }
 
-function wait(...given) {
+function wait(device, given) {
     if (typeof given[0] === "function") {
         if (given.length > 2) throw usage("wait", "takes a predicate and optional options");
         return waitFor(given[0], given[1]);
     }
-    return invoke("wait", shaped("wait", given));
+    return invoke("wait", shaped("wait", given), device);
 }
 
 const INSTEAD = Object.freeze({
@@ -330,18 +330,42 @@ function deviceObject(fields, namespace = "") {
     });
 }
 
-const d = (() => {
+// d is the run's device; d.on(NAME) is the same API on another device of the caller's (on a shared box, NAME is in the
+// caller's own namespace, and the service checks every call against its owner).
+function makeDevice(device) {
     const core = {};
     const groups = Object.fromEntries(NAMESPACES.map(namespace => [namespace, {}]));
     for (const path of Object.keys(DECLARATIONS)) {
         const [first, second] = path.split(".");
-        const method = path === "watch" ? watch : path === "wait" ? wait : (...given) => invoke(path, shaped(path, given));
+        let method;
+        if (path === "watch") {
+            method = device === null ? watch : () => {
+                throw usage("watch", "runs on the run's own device: use d.watch, or run execute with device " + JSON.stringify(device));
+            };
+        } else if (path === "wait") {
+            method = (...given) => wait(device, given);
+        } else if (path === "on") {
+            method = on;
+        } else {
+            method = (...given) => invoke(path, shaped(path, given), device);
+        }
         if (second) groups[first][second] = method;
         else core[first] = method;
     }
     for (const [name, group] of Object.entries(groups)) core[name] = deviceObject(group, name);
     return deviceObject(core);
-})();
+}
+
+function on(...given) {
+    const named = given.length === 1 && plainObject(given[0]) && Object.keys(given[0]).join() === "name";
+    const name = named ? given[0].name : given[0];
+    if (given.length !== 1 || typeof name !== "string" || !/^[0-9A-Za-z][0-9A-Za-z-]{0,15}$/.test(name)) {
+        throw usage("on", "takes one device name: letters, digits and hyphens, at most 16 characters");
+    }
+    return makeDevice(name);
+}
+
+const d = makeDevice(null);
 
 const search = (query = {}) => {
     const reply = rpc("search", typeof query === "string" ? {query} : query);

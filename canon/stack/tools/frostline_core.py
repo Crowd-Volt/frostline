@@ -210,6 +210,13 @@ READ_GATE = False
 READ_SOURCES = {}
 if MULTI and not GATED and not _DEV_ARG and not SOLO and not any(x in ('setup', 'update') for x in sys.argv[1:2]):
     _DEV_ARG = USERS.default_device(CALLER)
+# a member's device names live in their own namespace (frostline_users.member_device): two members' "a" never meet
+MEMBER_DEVICE_ERROR = None
+if MULTI and not GATED and _DEV_ARG:
+    try:
+        _DEV_ARG = USERS.member_device(CALLER, _DEV_ARG, AGENT_ROOT / 'devices')
+    except ValueError as _too_long:
+        MEMBER_DEVICE_ERROR, _DEV_ARG = str(_too_long), None
 os.environ[USERS.GATE_ENV] = CALLER or '-'
 if _DEV_ARG:
     os.environ['FROSTLINE_DEVICE'] = _DEV_ARG   # children (supervisor, run.sh, the MCP's CLI calls) inherit it
@@ -4159,6 +4166,11 @@ def app_data_fork(source, store, bundle_id, limit_mib=None):
         return dict(_clone_app_data(snapshot, store, limit_mib), snapshot=source)
     if problem := USERS.device_name_error(source, allow_auto=False):
         raise Fail('usage', '--from: ' + problem)
+    if MULTI:   # the same namespace as --device: a member's `b` is u<uid>-b; the data key below is the caller's whatever the name
+        try:
+            source = USERS.member_device(CALLER, source, AGENT_ROOT / 'devices')
+        except ValueError as error:
+            raise Fail('usage', '--from: ' + str(error)) from None
     if source == DEVICE:
         raise Fail('usage', '--from names this device: it needs another device of yours')
     src = app_data_store(bundle_id, app_data_device(source))
@@ -18125,6 +18137,54 @@ def version_lines(v):
     return lines
 
 
+def _member_cap_check(dev: str | None) -> None:
+    """a member's devices up at once are capped (frostline_users.member_device_cap), so one member's agents leave room on a
+    shared box: a further device is refused, naming the member's devices that are up. The count includes launches written
+    but not yet supervised, so under devices/CPUS.lock it and the session write that follows are one step. Only the warm
+    pool's own free standbys are left out (they are the host's until claimed)."""
+    if not MULTI or GATED or not dev or dev in (BG_DEVICE, LS_DEVICE) or CALLER is None or USERS.is_admin(CALLER):
+        return
+    held = set()
+    for path, x in _sessions_reserving():
+        standby = x.get('standby') or {}
+        if standby.get('pool') and not standby.get('claimed_at'):
+            continue
+        row = _holder(path, x)
+        if row['device'] not in (None, dev, BG_DEVICE, LS_DEVICE) and row.get('owner') == CALLER:
+            held.add(row['device'])
+    cap = USERS.member_device_cap()
+    if len(held) < cap:
+        return
+    shown = sorted(USERS.shown_device(CALLER, d) or d for d in held)
+    raise Fail('full', 'device cap reached (%d): your devices %s are up; stop one first (frostline --device NAME down)'
+               % (cap, ', '.join(shown)), next='frostline devices', devices=shown, cap=cap)
+
+
+@contextlib.contextmanager
+def _member_cap_held(dev: str | None) -> Generator[None]:
+    """the cap re-counted under devices/CPUS.lock, held while the caller publishes what the next count must see"""
+    if not MULTI:
+        yield
+        return
+    (AGENT_ROOT / 'devices').mkdir(parents=True, exist_ok=True)
+    fd = os.open(AGENT_ROOT / 'devices' / 'CPUS.lock', os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _member_cap_check(dev)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _member_cap_gate(cmd: str, dev: str) -> None:
+    """the early answer of _member_cap_check, before anything is staged (up_effects and the standby claim check again)"""
+    try:
+        _member_cap_check(dev)
+    except Fail as error:
+        emit({'ok': False, 'cmd': cmd, 'error': error.kind, 'message': error.message, **error.extra})
+        sys.exit(EXIT['full'])
+
+
 def _owner_gate(cmd, force, sub=None):
     """lab 4 L4-0224: in multi-user mode another caller's device is theirs (frostline_users.py): one JSON line and exit 2
     when CMD may not run on this command's device; the caller's own unowned device is claimed on first use"""
@@ -18153,6 +18213,8 @@ def _owner_gate(cmd, force, sub=None):
         emit({'ok': False, 'cmd': cmd, 'error': 'permission', 'message': refused[0], 'next': refused[1],
               'device': dev, 'owner': USERS.read_owner(devdir), 'caller': CALLER})
         sys.exit(EXIT['permission'])
+    if cmd == 'up' and dev and not live and not USERS.is_admin(CALLER):
+        _member_cap_gate(cmd, dev)
     if dev and dev == USERS.default_device(CALLER) and not live and USERS.read_owner(devdir) is None:
         USERS.claim(devdir, CALLER)   # the caller's own device is theirs from their first command on it
 
@@ -18657,7 +18719,7 @@ def main(*, session_limit=None, headless_tree=None):
     G.detach_stdin(argv)   # tooling lane: stdin is /dev/null unless this command reads it (no `< /dev/null` needed)
     # lab 4 L4-0228 (#438 review C3): the device name is checked before anything uses it (exec and test --headless run
     # before the parser, and --device ../x pointed STATE at a folder the caller made)
-    if problem := USERS.device_name_error(_DEV_ARG, allow_auto=argv[:1] != ['add']):
+    if problem := MEMBER_DEVICE_ERROR or USERS.device_name_error(_DEV_ARG, allow_auto=argv[:1] != ['add']):
         emit({'ok': False, 'cmd': argv[0] if argv else '', 'error': 'usage', 'message': problem})
         sys.exit(EXIT['usage'])
     if removed := CU.removed_box_command(argv):

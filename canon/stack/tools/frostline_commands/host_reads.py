@@ -167,6 +167,16 @@ def devices(a: DevicesArgs | argparse.Namespace, host: Host) -> Result:
                 else None,
             }
         )
+    for row in (
+        rows
+    ):  # a member's u<uid>-NAME device is NAME to them (frostline_users.member_device)
+        owner, name = row["owner"], row["device"]
+        if (
+            isinstance(owner, str)
+            and isinstance(name, str)
+            and (shown := USERS.shown_device(owner, name)) != name
+        ):
+            row["name"] = shown
     if host.IN_RUN and host.MULTI:
         actor = USERS.read_actor()[0]
         rows = [

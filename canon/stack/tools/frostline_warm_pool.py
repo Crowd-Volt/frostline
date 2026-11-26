@@ -628,13 +628,15 @@ def _up_warm(fl: ModuleType, a: argparse.Namespace) -> Record:
             },
         )
         try:
-            # lab 3 v198 (REVIEW-1266 P2-6): only over the free standby record read above; a refused write publishes nothing
-            if not fl.write_session(
-                cur,
-                fields=("state", "standby", "app_data", "app"),
-                expect={"state": "standby"},
-            ):
-                raise fl.Fail("no-session", "the standby is no longer free")
+            # lab 3 v198 (REVIEW-1266 P2-6): only over the free standby record read above; a refused write publishes nothing.
+            # A claim makes the standby one of the member's devices: counted and published under one lock.
+            with fl._member_cap_held(fl.DEVICE):
+                if not fl.write_session(
+                    cur,
+                    fields=("state", "standby", "app_data", "app"),
+                    expect={"state": "standby"},
+                ):
+                    raise fl.Fail("no-session", "the standby is no longer free")
             fl.control_write(
                 cfd,
                 "frostline-claim.req",

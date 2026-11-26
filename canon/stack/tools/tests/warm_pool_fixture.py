@@ -37,6 +37,10 @@ def load(
     ):
         namespace.setdefault(name, import_module(name))
     namespace.setdefault("Path", Path)
+    # the member cap is test_member_devices' subject: a claim here holds no lock
+    namespace.setdefault(
+        "_member_cap_held", lambda _dev: import_module("contextlib").nullcontext()
+    )
     namespace.setdefault("DEFAULT_UI_TIMEOUT", 300)
     namespace.setdefault("__file__", str(source))
     for path in (source, source.with_name("frostline_warm_pool.py")):

@@ -3,6 +3,7 @@ finding; each test failed on 281d5a627 (before the fixes) and passes after. The 
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -11,6 +12,7 @@ import threading
 import time
 import unittest
 from argparse import Namespace
+from collections.abc import Generator
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -472,6 +474,29 @@ class P2ClaimCommitsTheObservedRecord(unittest.TestCase):
         with self.assertRaises(Fail):
             ns["_up_warm"](T.up_args(no_wait=True))
         self.assertEqual(cf.published, [])
+
+    def test_a_member_at_the_device_cap_cannot_claim_a_standby(self) -> None:
+        """the claim turns the standby into one of the member's devices: it is counted and
+        published under _member_cap_held, so a member at the cap is refused before publication"""
+        box = T.Box(self)
+        cf = ClaimFakes(self, box)
+        ns = box_ns(self, box, _real_claim=True, **cf.fakes)
+        claimable(box, ns)
+        held: list[object] = []
+
+        @contextlib.contextmanager
+        def at_cap(device: object) -> Generator[None]:
+            held.append(device)
+            raise Fail("full", "device cap reached (3)")
+            yield
+
+        ns["_member_cap_held"] = at_cap
+        with self.assertRaises(Fail) as caught:
+            ns["_up_warm"](T.up_args(no_wait=True))
+        self.assertEqual(caught.exception.kind, "full")
+        self.assertEqual(held, [ns["DEVICE"]])
+        self.assertEqual(cf.published, [])
+        self.assertEqual((box.read() or {}).get("state"), "standby")
 
     def test_the_result_never_reports_a_successor(self) -> None:
         box = T.Box(self)

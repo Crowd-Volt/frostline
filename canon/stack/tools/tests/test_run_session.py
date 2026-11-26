@@ -45,6 +45,11 @@ class PipeTests(unittest.TestCase):
             on_start()
             for args in hot_verbs:
                 self.assertTrue(session_cli(args, run_id)["ok"])
+            # d.on(NAME): the session drives the run's device only, so a call
+            # that names another one must not reach it
+            for name in ("fixture", "other"):
+                args = ["--json", "--device", name, "tap", "9", "9"]
+                self.assertTrue(session_cli(args, run_id)["ok"])
             return {"ok": True}
 
         with (
@@ -53,7 +58,9 @@ class PipeTests(unittest.TestCase):
             mock.patch.object(users, "multi_user", return_value=False),
             mock.patch.object(run, "policy_status", return_value={}),
             mock.patch.object(run, "run_script", side_effect=run_script),
-            mock.patch.object(run, "run_capped") as legacy,
+            mock.patch.object(
+                run, "run_capped", return_value=(b'{"ok":true}\n', 0, None)
+            ) as legacy,
             mock.patch.object(
                 SESSION.Client, "call", return_value=(b'{"ok":true}\n', 0, None)
             ) as session,
@@ -62,10 +69,12 @@ class PipeTests(unittest.TestCase):
             self.assertEqual(
                 caller.run_as_caller(["run", "-c", "d.look()"], True, False), 0
             )
-        legacy.assert_not_called()
         self.assertEqual(
-            [call.args[0] for call in session.call_args_list], list(hot_verbs)
+            [call.args[0] for call in session.call_args_list],
+            [*hot_verbs, ["tap", "9", "9"]],
         )
+        legacy.assert_called_once()
+        self.assertIn("other", legacy.call_args.args[0])
 
     def test_scope_launcher_keeps_service_pipes_out_of_worker(self) -> None:
         client = SESSION.Client(

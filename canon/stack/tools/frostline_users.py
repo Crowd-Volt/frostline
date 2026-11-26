@@ -154,7 +154,9 @@ def fold(user):
     """an account name folded into DEVICE_RE (16 characters; reserved names and slot names get a u- prefix so they never
     collide with the runtime's devices)"""
     n = re.sub(r'[^0-9A-Za-z-]+', '-', user).strip('-')[:16].rstrip('-') or 'user'
-    if n.lower() in RESERVED or re.fullmatch(SLOT_RE, n) or not re.fullmatch(DEVICE_RE, n):
+    # a member namespace prefix (u<uid>-, member_device) is never an account's own name, so the two can never meet
+    if (n.lower() in RESERVED or re.fullmatch(SLOT_RE, n) or not re.fullmatch(DEVICE_RE, n)
+            or re.match(MEMBER_SPACE_RE, n + '-')):
         n = ('u-' + n)[:16].rstrip('-')
     return n
 
@@ -210,6 +212,60 @@ def own_devices(user, _members=None):
 
 
 SESSION_DEVICE_RE = r'a-[0-9A-Za-z][0-9A-Za-z-]{0,13}'   # r13: an agent session's device (frostline_session.py): free to claim, owned after
+MEMBER_SPACE_RE = r'u[0-9]+-'   # a member's own device namespace: u<uid>-NAME (member_device)
+MEMBER_DEVICE_CAP = 3            # devices one member may have up at once, unless /etc/frostline/member-device-cap says otherwise
+MEMBER_DEVICE_CAP_FILE = Path('/etc/frostline/member-device-cap')
+
+
+def member_space(uid: int) -> str:
+    """the prefix of a member's own device names"""
+    return f'u{uid}-'
+
+
+def member_device(user: str | None, name: str | None, devices: Path | str,
+                  _members: list[str] | None = None) -> str | None:
+    """The device a member's NAME means. Their own names stay as they are: the default device and NAME-2.., the flb tool
+    device, an agent session's device, a name already in their namespace, and a device they already own. Any other name is
+    theirs in their own namespace, u<uid>-NAME: two members' "a" are two devices, and neither can reach the other's.
+    Admins (and single-owner boxes) address devices by their plain names. Raises ValueError for a name too long once
+    prefixed (16 characters in all)."""
+    if not name or name == 'auto' or user is None or device_name_error(name) is not None or is_admin(user):
+        return name   # an invalid name is refused as it was given
+    if (name in own_devices(user, _members) or name == tool_device(user)
+            or re.fullmatch(SESSION_DEVICE_RE, name) is not None):
+        return name
+    if re.fullmatch(SLOT_RE, name) or name.lower() in RESERVED:
+        return name   # the box's numbered slots and the runtime's own devices mean the same to everyone
+    owner = read_owner(Path(devices) / name)
+    if owner is not None or any(m != user for m in reserved_by(name)):
+        return name   # their own device, or another member's (their default or tool device, or one they own): refused as theirs
+    uid = user_uid(user)
+    if uid is None:
+        return name
+    prefix = member_space(uid)
+    if name.startswith(prefix):
+        return name
+    if device_name_error(prefix + name) is not None:
+        raise ValueError(f'device {name} is too long: on a shared box your device names are at most '
+                         f'{DEVICE_NAME_LIMIT - len(prefix)} characters (they live under {prefix})')
+    return prefix + name
+
+
+def member_device_cap() -> int:
+    """how many devices one member may have up at once: the admin's /etc/frostline/member-device-cap, else MEMBER_DEVICE_CAP"""
+    try:
+        cap = int(MEMBER_DEVICE_CAP_FILE.read_text().strip())
+    except (OSError, ValueError):
+        return MEMBER_DEVICE_CAP
+    return cap if 0 < cap <= 64 else MEMBER_DEVICE_CAP
+
+
+def shown_device(user: str | None, device: str | None) -> str | None:
+    """a member's device as they named it: u<uid>-NAME is NAME to its owner, every other name is itself"""
+    uid = user_uid(user) if user else None
+    if device and uid is not None and device.startswith(member_space(uid)):
+        return device[len(member_space(uid)):]
+    return device
 
 
 def may_start(user, device, devdir):
@@ -217,8 +273,10 @@ def may_start(user, device, devdir):
     device, or a device they already own. Admins (and the service user) may start any free device."""
     if is_admin(user) or device is None:
         return True
+    uid = user_uid(user)
     return (device in own_devices(user) or device == tool_device(user) or read_owner(devdir) == user
-            or re.fullmatch(SESSION_DEVICE_RE, device or '') is not None)
+            or re.fullmatch(SESSION_DEVICE_RE, device or '') is not None
+            or (uid is not None and device.startswith(member_space(uid))))
 
 
 def reserved_by(device):

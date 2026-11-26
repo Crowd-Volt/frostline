@@ -469,6 +469,10 @@ def reserve_launch(
             next=nxt,
             why="One app runs per device (or in the solo session) at a time.",
         )
+    if not getattr(a, "_pool", None):
+        # the device is chosen now, however it was chosen (named, moved off the
+        # tool devices, --device auto, a dev overlay): the early gate skips some
+        host._member_cap_check(host.DEVICE)
     host.capacity_check(
         evict=not getattr(a, "standby", False)
     )  # lab 4 L4-0245: answer at once when the box is full (checked again under CPUS.lock below)
@@ -880,6 +884,21 @@ def stage_launch(
         host.CALLER
     ):  # L4-0228 (#438 review L1): a member cannot shrink everyone's CPU blocks
         slots = min(max(slots, 0), os.cpu_count() or 1)
+    publish_session(a, host, s, want, slots, label_fd)
+    return StagedLaunch(s, sid, run, launch_secrets_file, app_seconds, lifetime)
+
+
+def publish_session(
+    a: argparse.Namespace,
+    host: Host,
+    s: dict[str, Any],
+    want: str | None,
+    slots: int,
+    label_fd: int | None,
+) -> None:
+    """Count and publish in one step under devices/CPUS.lock (LABEL_FD, when given,
+    already holds it): the box's capacity and a member's device cap are re-counted,
+    and the session the next count must see is written before the lock is dropped."""
     cpu_fd = None
     if want and label_fd is None:
         (host.AGENT_ROOT / "devices").mkdir(parents=True, exist_ok=True)
@@ -890,6 +909,8 @@ def stage_launch(
         if cpu_fd is not None:
             fcntl.flock(cpu_fd, fcntl.LOCK_EX)
         if want:
+            if not getattr(a, "_pool", None):
+                host._member_cap_check(host.DEVICE)  # again, under CPUS.lock
             host.capacity_check(evict=False)
             cpus, s["cpu_budget"] = host.allocate_cpus(want, slots)
             if cpus is not None:
@@ -923,7 +944,6 @@ def stage_launch(
     finally:
         if cpu_fd is not None:
             os.close(cpu_fd)
-    return StagedLaunch(s, sid, run, launch_secrets_file, app_seconds, lifetime)
 
 
 def start_supervisor(

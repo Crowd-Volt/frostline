@@ -8,7 +8,6 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -83,27 +82,12 @@ class Inventory(unittest.TestCase):
             reads.append(1)
             return {
                 "ok": True,
-                "devices": [{"device": "d-other", "owner": "someone-else"}],
+                "devices": [{"device": "a-0ther1", "owner": "someone-else"}],
             }
 
         with self.assertRaisesRegex(ValueError, r"run needs a device owned by"):
-            client.run_device("d-other", inventory)
+            client.run_device("a-0ther1", inventory)  # another account's session device
         self.assertEqual(len(reads), 1)
-
-    def test_the_refusal_says_how_to_get_a_device(self) -> None:
-        """friction C: a fresh member over MCP read "Use NAME" as an owner, not a device, and had no shell to start one"""
-        inventory = lambda: {"ok": True, "devices": []}  # noqa: E731
-        with mock.patch.object(
-            client, "read_default_device", return_value="a-582c9c2a"
-        ):
-            with self.assertRaises(ValueError) as refused:
-                client.run_device("w2c", inventory)
-        message = str(refused.exception)
-        self.assertIn(
-            "w2c is not one. Leave the device out to use your session's device (a-582c9c2a)",
-            message,
-        )
-        self.assertIn("frostline --device w2c up APP", message)
 
     def test_the_refusal_carries_the_reason(self) -> None:
         with self.assertRaisesRegex(

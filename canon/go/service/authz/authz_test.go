@@ -280,3 +280,45 @@ func TestLookAndScreenshotDeferOnlyWhatNeedsTheSession(t *testing.T) {
 		}
 	}
 }
+
+// A member's names live in their own namespace (frostline_users.member_device): two members' "a" are two devices, a
+// member's own names stay, admins keep plain names, and a name too long once prefixed is a usage refusal.
+func TestMemberDeviceNamespacesAMembersNames(t *testing.T) {
+	fx := load(t) // alice 1001, bob 1002, carol (admin) 1003
+	alice, bob, carol := Caller{Account: "alice", Team: true}, Caller{Account: "bob", Team: true}, Caller{Account: "carol", Team: true}
+	for _, test := range []struct {
+		device, want  string
+		problemPrefix string
+		caller        Caller
+	}{
+		{"a", "u1001-a", "", alice},
+		{"a", "u1002-a", "", bob},
+		{"alice", "alice", "", bob},     // another member's own device stays theirs, and is refused
+		{"shared1", "shared1", "", bob}, // a device with an owner stays as it is
+		{"zz", "u1002-zz", "", bob},
+		{"d15", "d15", "", bob},         // a numbered slot is the box's
+		{"bgcache", "bgcache", "", bob}, // so is a runtime device
+		{"u1001-a", "u1002-u1001-a", "", bob},
+		{"bob-2", "bob-2", "", bob},
+		{"flb-u1002", "flb-u1002", "", bob},
+		{"a-xyz", "a-xyz", "", bob},
+		{"u1002-a", "u1002-a", "", bob},
+		{"d1", "d1", "", bob}, // a device bob already owns
+		{"", "", "", bob},
+		{"auto", "auto", "", bob},
+		{"a", "a", "", carol},
+		{"a", "a", "", Caller{Account: "bob"}}, // single-owner box
+		{"abcdefghijk", "abcdefghijk", "device abcdefghijk is too long: on a shared box your device names are at most 10", bob},
+	} {
+		got, problem, err := MemberDevice(test.caller, test.device, fx)
+		if err != nil || got != test.want || !strings.HasPrefix(problem, test.problemPrefix) || (test.problemPrefix == "") != (problem == "") {
+			t.Errorf("MemberDevice(%s, %q) = %q, %q, %v; want %q, %q", test.caller.Account, test.device, got, problem, err, test.want, test.problemPrefix)
+		}
+	}
+	if Fold("u1001") != "u-u1001" || Fold("u10a") != "u10a" {
+		t.Fatalf("Fold(u1001) = %q, Fold(u10a) = %q", Fold("u1001"), Fold("u10a"))
+	}
+	if !mayStart(bob, false, "u1002-x", "", &view{f: fx}) || mayStart(bob, false, "u1001-x", "", &view{f: fx}) {
+		t.Fatal("a member may start only their own namespace")
+	}
+}
