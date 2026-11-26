@@ -162,6 +162,44 @@ def present(pids):
     return files
 
 
+# coldstart: a record that names st_dev replays nothing after a boot that enumerates the disks in another order (MEASURED
+# lab-board1: sda/sdb flipped on about half the boots; the replay read 0 bytes, skipped ~2,400 files, and the first start took
+# 74-81 s against 38-46 s). What a record stores names the file system through the shared verdicts.device_token (the UUID-derived
+# statfs id on ext4, btrfs and f2fs), as its 64-bit integer because the record validators take integers only; elsewhere it stays the
+# device number. boot_replay compares content identity without the device (_same_file) and needs none of this.
+_DEVICE_TOKEN: list[Callable[[int], "int | str"]] = []
+
+
+def _load_device_token() -> "Callable[[int], int | str]":
+    here = Path(__file__).resolve()
+    for path in (here.parents[2] / 'frostline/runtime/ui-runtime-inputs/verdicts.py',   # the installed kit
+                 here.parents[3] / 'runtime/ui-runtime-inputs/verdicts.py'):           # the repository
+        if path.is_file():
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('readahead_verdicts', path)
+            assert spec is not None and spec.loader is not None
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            return module.device_token
+    return lambda dev: dev   # prefetch is advisory: without the module a record is matched by the device number, as before
+
+
+def _dev_id(dev: int) -> int:
+    """st_dev as a record stores it"""
+    if not _DEVICE_TOKEN:
+        _DEVICE_TOKEN.append(_load_device_token())
+    token = _DEVICE_TOKEN[0](dev)
+    return int(token.rsplit(':', 1)[1], 16) if isinstance(token, str) else token
+
+
+def _matches(st: os.stat_result, stored: "tuple[int, ...] | list[int]") -> bool:
+    """the file st describes is the one a record's (device, inode, size, mtime_ns) names: the file system's id, or the raw device
+    number of a record made before it (which then matches until the disks are renumbered, and is recorded again)"""
+    if (st.st_ino, st.st_size, st.st_mtime_ns) != (stored[1], stored[2], stored[3]):
+        return False
+    return stored[0] == st.st_dev or stored[0] == _dev_id(st.st_dev)
+
+
 def record(pids, path):
     files = present(pids)
     out = []
@@ -171,7 +209,7 @@ def record(pids, path):
         except OSError:
             continue
         merged = [(a, min(b, s.st_size) - a) for a, b in _merge(ranges) if a < s.st_size]
-        out.append((name, s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, merged))
+        out.append((name, _dev_id(s.st_dev), s.st_ino, s.st_size, s.st_mtime_ns, merged))
     out.sort(key=lambda e: -sum(n for _, n in e[5]))
     tmp = Path(path).with_name('.%s.%d.tmp' % (Path(path).name, os.getpid()))
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as f:
@@ -213,7 +251,7 @@ def replay(directory, key):
             continue
         try:
             s = os.fstat(fd)
-            if (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) != (dev, ino, size, mtime_ns):
+            if not _matches(s, (dev, ino, size, mtime_ns)):
                 skipped += 1
                 continue
             for start, length in ranges:
@@ -263,7 +301,7 @@ class _Resident:
         if not stat.S_ISREG(st.st_mode) or st.st_size == 0:
             os.close(self.fd)
             raise OSError('not a regular non-empty file')
-        self.ident = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+        self.ident = (_dev_id(st.st_dev), st.st_ino, st.st_size, st.st_mtime_ns)
         self.pages = (st.st_size + PAGE - 1) // PAGE
         self.addr = _libc.mmap(None, st.st_size, 1, 1, self.fd, 0)   # PROT_READ, MAP_SHARED
         os.close(self.fd)   # the mapping keeps the file; no descriptor per watched file
@@ -445,7 +483,7 @@ def _stable_paths(order, seen=()):
                     cand = src + path[len(mp):]
                     try:
                         s = os.stat(cand)
-                        if (s.st_dev, s.st_ino) == (e[2], e[3]):
+                        if s.st_ino == e[3] and e[2] in (s.st_dev, _dev_id(s.st_dev)):
                             memo[path] = cand
                     except OSError:
                         pass
@@ -577,7 +615,7 @@ def trace(out, stop, seeds):
                             continue
                         if st.st_ino != int(f[4]):
                             continue
-                        ident[path] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+                        ident[path] = (_dev_id(st.st_dev), st.st_ino, st.st_size, st.st_mtime_ns)
                         ino.watch(os.path.dirname(path))
                     t_mapped.setdefault(path, t)
                     try:
@@ -725,7 +763,7 @@ def cache_identity(dyld_root, key):
         st = os.stat(path)
     except OSError:
         return None
-    return (path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
+    return (path, _dev_id(st.st_dev), st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 def freshness(record, dyld_root, key):
@@ -751,11 +789,10 @@ def freshness(record, dyld_root, key):
         cur = ident.get(e[1], ident)   # one stat per file (a record has ~3 entries per file, one per time bucket)
         if cur is ident:
             try:
-                s = os.stat(e[1])
-                cur = ident[e[1]] = (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
+                cur = ident[e[1]] = os.stat(e[1])
             except OSError:
                 cur = ident[e[1]] = None
-        if cur == tuple(e[2:6]):
+        if cur is not None and _matches(cur, e[2:6]):
             ok += n
     ident = round(ok / total, 3) if total else 0.0
     # lab 4 L4-0140 (root note 2026-11-10): the generation test above needs KEY, and a launch that ran without the cache (lab 3
@@ -770,7 +807,7 @@ def freshness(record, dyld_root, key):
     elif cur is not None:
         if not caches:
             why_cache = 'the record names no shared cache; the launch mapped %s' % key[:12]
-        elif cur not in caches:
+        elif not any(c[0] == cur[0] and _matches(os.stat(cur[0]), c[1:]) for c in caches):
             why_cache = 'the record names another shared cache file (%s) than the one the launch mapped (%s)' % (
                 ', '.join(sorted(os.path.relpath(c[0], root).split('/', 1)[0][:12] + ('' if os.path.exists(c[0]) else ' (gone)') for c in caches)), key[:12])
     try:   # L4-0140: a provisional record (add over its budget kept the warm launch's) is stale until recorded again
@@ -936,7 +973,7 @@ def _warm_sample(jobs):
                 try:
                     fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
                     st = os.fstat(fd)
-                    if (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) != ident:
+                    if not _matches(st, ident):
                         os.close(fd)
                         fd = None
                 except OSError:
@@ -1063,7 +1100,7 @@ class KeyboardWindow:
             if name not in self.ident:
                 try:
                     st = os.stat(name)
-                    self.ident[name] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns) if stat.S_ISREG(st.st_mode) else None
+                    self.ident[name] = (_dev_id(st.st_dev), st.st_ino, st.st_size, st.st_mtime_ns) if stat.S_ISREG(st.st_mode) else None
                 except OSError:
                     self.ident[name] = None
             ident = self.ident[name]
@@ -1474,7 +1511,7 @@ def replay_order(directory, key, v1key, gen_dir=None):
             try:
                 fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC)
                 s = os.fstat(fd)
-                if (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns) != ident:
+                if not _matches(s, ident):
                     os.close(fd)
                     state['skipped'].add(path)
                     return None, False
