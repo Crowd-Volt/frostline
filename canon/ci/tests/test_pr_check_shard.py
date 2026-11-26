@@ -412,7 +412,8 @@ class Shard(unittest.TestCase):
             time.sleep(0.05)
         time.sleep(1)
         p.terminate()
-        self.assertEqual(p.wait(timeout=30), 128 + 15)
+        rc = p.wait(timeout=30)
+        self.assertEqual(rc, 128 + 15, '' if rc == 128 + 15 else p.stdout.read())   # the output only when it is needed
         self.assertEqual(os.listdir(self.tmp), [])
         self.assertEqual(os.listdir(self.short), [], 'the short folders are removed too')
 
