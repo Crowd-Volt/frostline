@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"frostline/adapters/ctrl"
@@ -170,8 +171,31 @@ func captureFailure(err error) service.Outcome {
 	case code == "device-failed":
 		return observeError(wire.CodeDeviceFailure, "the resident could not observe the device", 20)
 	default:
-		return observeError(wire.CodeEvidenceUnavailable, "the resident could not supply checked evidence", 21)
+		return observeDetail(wire.CodeEvidenceUnavailable, "the resident could not supply checked evidence", 21,
+			&observeFields{Error: "evidence-unavailable", Why: evidenceWhy(err)})
 	}
+}
+
+const evidenceWhyMax = 200
+
+// evidenceWhy says which step of a read failed, for the failure reply: the error chain as the wrapped messages spell it
+// ("read resident tree: ..."), made printable and cut short, since its last words can come from the device. Without it every
+// failed read of a different step looked the same (canary 5af290ea9: every native look, `evidence-unavailable`).
+func evidenceWhy(err error) string {
+	if err == nil {
+		return ""
+	}
+	var why strings.Builder
+	for _, r := range err.Error() {
+		if why.Len() >= evidenceWhyMax {
+			break
+		}
+		if r < ' ' || r > '~' {
+			r = '?'
+		}
+		why.WriteRune(r)
+	}
+	return why.String()
 }
 
 // observeNext is observeError with the public error name and the command to run next, which the text and JSON replies show.
@@ -187,6 +211,8 @@ type observeFields struct {
 	Error     string `json:"error"`
 	Next      string `json:"next"`
 	ReadState string `json:"read_state,omitempty"`
+	// Why names the step a read failed at when no better class fits (evidence-unavailable).
+	Why string `json:"why,omitempty"`
 }
 
 func observeDetail(code wire.Code, message string, exit int, fields *observeFields) service.Outcome {
@@ -289,6 +315,9 @@ func renderObservationFailure(call *service.Call, outcome service.Outcome) servi
 	}
 	if call.Output != wire.OutputJSON {
 		_, _ = fmt.Fprintf(call.Stderr, "x %s\n", outcome.Err.Message)
+		if detail.Why != "" {
+			_, _ = fmt.Fprintf(call.Stderr, "  Why:   %s\n", detail.Why)
+		}
 		if detail.Next != "" {
 			_, _ = fmt.Fprintf(call.Stderr, "  Next:  %s\n", detail.Next)
 		}
@@ -302,8 +331,9 @@ func renderObservationFailure(call *service.Call, outcome service.Outcome) servi
 		Message   string        `json:"message"`
 		Next      string        `json:"next,omitempty"`
 		ReadState string        `json:"read_state,omitempty"`
+		Why       string        `json:"why,omitempty"`
 		OK        bool          `json:"ok"`
-	}{Command: call.Verb, Error: failure, Message: outcome.Err.Message, Next: detail.Next, ReadState: detail.ReadState,
+	}{Command: call.Verb, Error: failure, Message: outcome.Err.Message, Next: detail.Next, ReadState: detail.ReadState, Why: detail.Why,
 		QueuedMS: detail.QueuedMS, WaitedMS: detail.WaitedMS})
 	return outcome
 }

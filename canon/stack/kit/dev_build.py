@@ -62,8 +62,8 @@ def private_output(path):
         raise ValueError(f'prebuilt output must stay in build directory: {path!r}')
 
 
-def checked_source(arg, source):
-    relative = Path(arg.removeprefix('<SRC>/'))
+def checked_source(arg, source, mark='<SRC>'):
+    relative = Path(arg.removeprefix(mark + '/'))
     current = source
     if relative.is_absolute():
         raise ValueError(f'source input must stay inside the checkout: {arg}')
@@ -125,8 +125,29 @@ def native_path(arg, native_build):
     return str(under_root(native_build, arg[len(NATIVE_BUILD) + 1:], f'recipe path {arg}'))
 
 
-def checked_step(meta, tools, source, native_build=None):
-    argv = [native_path(arg, native_build) for arg in meta['argv']]
+def extension_root(source):
+    """<EXT> in a recipe is the shipped extensions' observer sources (B10: the ui_observer link takes rn/observer/js_console.m):
+    canon/extensions beside the runtime checkout, the layout the kit is recorded from."""
+    return source.parent / 'canon/extensions'
+
+
+RNSKIA_PLACEHOLDERS = {'<RNSKIAROOT>': 'stack/rnskia', '<RNSKIA>': 'stack/rnskia/cpp/skia'}
+
+
+def kit_path(arg, home):
+    """A recipe names the React Native Skia headers of the installed kit as <RNSKIA> (cpp/skia) and <RNSKIAROOT> (its parent's
+    parent): the skia-raster compile of the ui_observer link takes them as include folders. They are the installed kit's own
+    folders; only a whole leading path component is replaced, and the rest must stay inside the kit (under_root)."""
+    for mark, relative in RNSKIA_PLACEHOLDERS.items():
+        if arg == mark or arg.startswith(mark + '/'):
+            if home is None:
+                raise ValueError(f'recipe names {mark} but the installed kit is not known')
+            return str(under_root(home, relative + arg[len(mark):], f'recipe path {arg}'))
+    return arg
+
+
+def checked_step(meta, tools, source, native_build=None, home=None):
+    argv = [kit_path(native_path(arg, native_build), home) for arg in meta['argv']]
     outputs = [item['path'] for item in meta['outputs']]
     for path in outputs:
         private_output(path)
@@ -142,6 +163,8 @@ def checked_step(meta, tools, source, native_build=None):
             raise ValueError(f'indirect or additional-output build option: {arg}')
         if arg.startswith('<SRC>/'):
             arg = checked_source(arg, source)
+        elif arg.startswith('<EXT>/'):
+            arg = checked_source(arg, extension_root(source), '<EXT>')
         elif arg.startswith('<RUN>/'):
             private_output(arg)
         elif '<' in arg or '>' in arg or arg.startswith('-o') and arg != '-o':
@@ -150,6 +173,8 @@ def checked_step(meta, tools, source, native_build=None):
     for dep in meta['files']:
         if dep.startswith('<SRC>/'):
             checked_source(dep, source)
+        elif dep.startswith('<EXT>/'):
+            checked_source(dep, extension_root(source), '<EXT>')
     return checked
 
 
@@ -184,7 +209,7 @@ def build(role, run_result, recipes, source, output):
             raise ValueError(f'unrecorded prebuilt input {path}')
         pending.add(path)
         meta = steps[path]
-        argv = checked_step(meta, recipes.tools, source, recipes.native_build)
+        argv = checked_step(meta, recipes.tools, source, recipes.native_build, getattr(recipes, 'home', None))
         dependencies = [dep for dep in meta['files'] if dep.startswith('<RUN>/')]
         for dep in dependencies:
             private_output(dep)

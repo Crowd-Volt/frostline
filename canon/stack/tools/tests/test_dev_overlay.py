@@ -1622,6 +1622,73 @@ class CacheAndProvenance(unittest.TestCase):
             )
             stop.assert_not_called()
 
+    def test_build_maps_extension_sources_to_the_checkouts_extensions(self) -> None:
+        # B10: the ui_observer link records <EXT>/rn/observer/js_console.m; dev_build refused it as an unsupported argument
+        builder = module("overlay_dev_build", ROOT / "canon/stack/kit/dev_build.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "runtime"
+            source.mkdir()
+            observer = root / "canon/extensions/rn/observer"
+            observer.mkdir(parents=True)
+            (observer / "js_console.m").write_text("int console;\n")
+            (root / "secret.m").write_text("int outside;\n")
+
+            def step(argument: str) -> dict:
+                return dict(
+                    name="test",
+                    argv=["clang", "-c", argument, "-o", "<RUN>/js_console.o"],
+                    files=[argument],
+                    outputs=[{"path": "<RUN>/js_console.o"}],
+                )
+
+            argv = builder.checked_step(
+                step("<EXT>/rn/observer/js_console.m"), {"clang"}, source
+            )
+            self.assertEqual(argv[2], str(observer / "js_console.m"))
+            with self.assertRaisesRegex(ValueError, "escapes the checkout"):
+                builder.checked_step(step("<EXT>/../../secret.m"), {"clang"}, source)
+            (observer / "linked.m").symlink_to(root / "secret.m")
+            with self.assertRaisesRegex(ValueError, "link-free"):
+                builder.checked_step(
+                    step("<EXT>/rn/observer/linked.m"), {"clang"}, source
+                )
+
+    def test_build_maps_react_native_skia_folders_to_the_installed_kit(self) -> None:
+        # B10: the skia-raster compile of the ui_observer link takes <RNSKIA> and <RNSKIAROOT> as include folders
+        builder = module("overlay_dev_build", ROOT / "canon/stack/kit/dev_build.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "runtime"
+            source.mkdir()
+            kit = root / "kit"
+            (kit / "stack/rnskia/cpp/skia").mkdir(parents=True)
+            meta = dict(
+                name="test",
+                argv=[
+                    "clang",
+                    "-I",
+                    "<RNSKIAROOT>",
+                    "-I",
+                    "<RNSKIA>",
+                    "-o",
+                    "<RUN>/s.o",
+                ],
+                files=[],
+                outputs=[{"path": "<RUN>/s.o"}],
+            )
+            argv = builder.checked_step(meta, {"clang"}, source, None, kit)
+            self.assertEqual(argv[2], str(kit / "stack/rnskia"))
+            self.assertEqual(argv[4], str(kit / "stack/rnskia/cpp/skia"))
+            with self.assertRaisesRegex(ValueError, "installed kit is not known"):
+                builder.checked_step(meta, {"clang"}, source)
+            outside = root / "outside"
+            outside.mkdir()
+            (kit / "stack/rnskia/cpp/skia").rmdir()
+            (kit / "stack/rnskia/cpp/skia").symlink_to(outside)
+            with self.assertRaisesRegex(ValueError, "leaves the compiler root"):
+                builder.checked_step(meta, {"clang"}, source, None, kit)
+
     def test_build_rejects_unsafe_recipes_before_spawning(self) -> None:
         builder = module("overlay_dev_build", ROOT / "canon/stack/kit/dev_build.py")
         with tempfile.TemporaryDirectory() as tmp:
