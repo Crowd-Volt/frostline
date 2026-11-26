@@ -811,19 +811,26 @@ func (s *Server) blobPut(w http.ResponseWriter, r *http.Request, _ Grant) {
 		return
 	}
 	n := end - start + 1
-	if n > MaxBlobRequest || r.ContentLength != n {
-		refuse(w, KindProtocol, "the body must be the Content-Range span, at most 8 MiB")
+	onWire, err := uploadBodySize(r, n)
+	if err != nil {
+		refuse(w, KindProtocol, err.Error())
 		return
 	}
 	rc := http.NewResponseController(w)
 	now := time.Now()
-	body := &bodyReader{r: http.MaxBytesReader(w, r.Body, n), rc: rc, idle: s.cfg.Limits.Body, extended: now,
+	body := &bodyReader{r: http.MaxBytesReader(w, r.Body, onWire), rc: rc, idle: s.cfg.Limits.Body, extended: now,
 		cap: now.Add(s.cfg.Limits.BodyCap)}
+	var src io.Reader = body
+	var decoded *decoder
+	if r.Header.Get("Content-Encoding") == encodingGzip {
+		decoded = &decoder{src: body, remaining: n}
+		src = decoded
+	}
 	if err = rc.SetReadDeadline(earlier(now.Add(s.cfg.Limits.Body), body.cap)); err != nil {
 		refuse(w, KindProtocol, "the transport cannot bound the upload body")
 		return
 	}
-	st, err := s.cfg.Blobs.Write(r.Context(), d, total, start, body)
+	st, err := s.cfg.Blobs.Write(r.Context(), d, total, start, src)
 	bodyErr := body.stop()
 	var refused *BlobError
 	if derr := rc.SetReadDeadline(time.Time{}); derr != nil && err == nil {
@@ -835,6 +842,10 @@ func (s *Server) blobPut(w http.ResponseWriter, r *http.Request, _ Grant) {
 		return
 	case errors.Is(err, ErrBlobRange):
 		refuse(w, KindBlobRange, err.Error())
+		return
+	case err != nil && bodyErr == nil && decoded != nil && decoded.failure() != nil:
+		// The bytes arrived but are not the gzip stream of exactly the Content-Range span: the client is wrong, not the link.
+		refuse(w, KindProtocol, decoded.failure().Error())
 		return
 	case err != nil && bodyErr != nil:
 		// Retryable: the store may keep a durable prefix, and the client re-reads the state and continues from it.

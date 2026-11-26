@@ -1,0 +1,502 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"frostline/api/https"
+	"frostline/api/wire"
+	"frostline/cli/callerio"
+	"frostline/cli/local"
+	"frostline/cli/remote"
+)
+
+const loginToken = "tok-abc123"
+
+type emptyStore struct{}
+
+func (emptyStore) Stat(context.Context, https.Digest) (https.BlobState, error) {
+	return https.BlobState{}, nil
+}
+func (emptyStore) Write(context.Context, https.Digest, int64, int64, io.Reader) (https.BlobState, error) {
+	return https.BlobState{}, https.ErrBlobRange
+}
+func (emptyStore) Open(context.Context, https.Digest) (*os.File, error) {
+	return nil, https.ErrBlobMissing
+}
+
+type oneToken struct{}
+
+func (oneToken) Authenticate(_ context.Context, t string) (https.Grant, error) {
+	if t != loginToken {
+		return https.Grant{}, https.ErrAuth
+	}
+	return https.Grant{Name: "t"}, nil
+}
+
+type openPolicy struct{}
+
+func (openPolicy) Admit(context.Context, https.Grant, *wire.Call) error { return nil }
+
+type noCore struct{}
+
+func (noCore) Dial(context.Context) (*wire.Conn, error) { return nil, os.ErrInvalid }
+
+// aBox is a serve that knows one token and nothing else; enough for a login.
+func aBox(t *testing.T) (url, pin string) {
+	t.Helper()
+	dir := filepath.Join(t.TempDir(), "tls")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	id, err := https.LoadIdentity(t.Context(), dir, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := https.NewServer(&https.Config{Auth: oneToken{}, Policy: openPolicy{}, Blobs: emptyStore{}, Core: noCore{}, Unpinned: true,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hs := srv.HTTPServer(&id)
+	ts := httptest.NewUnstartedServer(hs.Handler)
+	ts.Config.HTTP2 = hs.HTTP2
+	ts.EnableHTTP2 = true
+	ts.TLS = https.ServerTLS(&id.Cert)
+	ts.StartTLS()
+	t.Cleanup(ts.Close)
+	return ts.URL, id.Pin.String()
+}
+
+type recorded struct {
+	call    wire.Call
+	bundles int
+	n       int
+}
+
+type fakeRemote struct {
+	got  *recorded
+	exit wire.Exit
+}
+
+func (f *fakeRemote) Call(_ context.Context, call *wire.Call, t *callerio.Transfer, streams local.Streams, _ <-chan os.Signal, _ local.ArtifactSink) (wire.Exit, error) {
+	f.got.n++
+	f.got.call = *call
+	for _, b := range t.Bundles {
+		if b != nil {
+			f.got.bundles++
+		}
+	}
+	_, _ = io.WriteString(streams.Stdout, "ran on the box\n")
+	return f.exit, nil
+}
+
+type rig struct {
+	app    *frontend
+	stdout *bytes.Buffer
+	stderr *bytes.Buffer
+	got    *recorded
+	local  *int
+	conf   string
+}
+
+func newRig(t *testing.T, stdin string) *rig {
+	t.Helper()
+	conf := filepath.Join(t.TempDir(), "cfg")
+	r := &rig{stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}, got: &recorded{}, conf: conf, local: new(int)}
+	absent := filepath.Join(t.TempDir(), "absent.sock")
+	r.app = &frontend{stdin: strings.NewReader(stdin), stdout: r.stdout, stderr: r.stderr, getenv: func(k string) string {
+		if k == "FROSTLINE_OUTPUT" {
+			return "human"
+		}
+		return ""
+	},
+		lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return false }, isService: func() bool { return false },
+		uid: func() int { return 1000 }, client: local.Client{Socket: absent},
+		confDir:   func() (string, error) { return conf, nil },
+		selfBuild: func() (https.Build, error) { return https.Build{Target: "linux-arm64"}, nil },
+		dial: func(remote.Resolved) (remoteCaller, error) {
+			return &fakeRemote{got: r.got}, nil
+		},
+		legacy: func(string, []string) int { *r.local++; return 99 },
+		exec:   func(string, []string, []string) int { *r.local++; return 98 },
+	}
+	return r
+}
+
+func (r *rig) run(t *testing.T, args ...string) int {
+	t.Helper()
+	r.stdout.Reset()
+	r.stderr.Reset()
+	return r.app.run(t.Context(), args)
+}
+
+func (r *rig) save(t *testing.T, name, device string) {
+	t.Helper()
+	store, err := remote.OpenStore(r.conf, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err = store.Save(&remote.Context{Name: name, URL: "https://box.example:7401", Pin: https.Pin{7}.String(), Device: device}, loginToken); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLoginSavesAContextFromAPipedToken(t *testing.T) {
+	url, pin := aBox(t)
+	r := newRig(t, loginToken+"\n")
+	if code := r.run(t, "login", url, "--pin", pin, "--name", "box", "--default-device", "d1", "--json"); code != 0 {
+		t.Fatalf("login: %d %s %s", code, r.stdout, r.stderr)
+	}
+	if strings.Contains(r.stdout.String()+r.stderr.String(), loginToken) {
+		t.Fatal("login printed the token")
+	}
+	store, err := remote.OpenStore(r.conf, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	rc, chosen, err := store.Resolve("")
+	if err != nil || !chosen || rc.Name != "box" || rc.Device != "d1" || rc.Token != loginToken {
+		t.Fatalf("saved: %+v, %v", rc, err)
+	}
+	if code := r.run(t, "context", "ls", "--json"); code != 0 {
+		t.Fatalf("ls: %d %s", code, r.stderr)
+	}
+	var ls struct {
+		Current  string       `json:"current"`
+		Contexts []contextRow `json:"contexts"`
+	}
+	if err = json.Unmarshal(r.stdout.Bytes(), &ls); err != nil || ls.Current != "box" || len(ls.Contexts) != 1 || !ls.Contexts[0].Current {
+		t.Fatalf("ls: %s (%v)", r.stdout, err)
+	}
+	if strings.Contains(r.stdout.String(), loginToken) {
+		t.Fatal("context ls printed the token")
+	}
+}
+
+func TestLoginReadsATokenFile(t *testing.T) {
+	url, pin := aBox(t)
+	file := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(file, []byte(loginToken+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := newRig(t, "")
+	if code := r.run(t, "login", url, "--pin="+pin, "--token-file", file); code != 0 {
+		t.Fatalf("login: %d %s %s", code, r.stdout, r.stderr)
+	}
+	if code := r.run(t, "context", "ls"); code != 0 || !strings.Contains(r.stdout.String(), "* 127.0.0.1") {
+		t.Fatalf("ls (the host names the context): %d %s", code, r.stdout)
+	}
+}
+
+func TestLoginRefusals(t *testing.T) {
+	url, pin := aBox(t)
+	for name, tc := range map[string]struct {
+		stdin string
+		args  []string
+		uid   int
+	}{
+		"no pin":              {loginToken, []string{"login", url}, 1000},
+		"no address":          {loginToken, []string{"login", "--pin", pin}, 1000},
+		"no token":            {"", []string{"login", url, "--pin", pin}, 1000},
+		"a bad token":         {"nope", []string{"login", url, "--pin", pin}, 1000},
+		"a token with spaces": {"two words", []string{"login", url, "--pin", pin}, 1000},
+		"an extra argument":   {loginToken, []string{"login", url, "extra", "--pin", pin}, 1000},
+		"an unknown flag":     {loginToken, []string{"login", url, "--pin", pin, "--insecure"}, 1000},
+		"http":                {loginToken, []string{"login", "http://127.0.0.1:1", "--pin", pin, "--name", "x"}, 1000},
+		"as root":             {loginToken, []string{"login", url, "--pin", pin}, 0},
+	} {
+		r := newRig(t, tc.stdin)
+		r.app.uid = func() int { return tc.uid }
+		if code := r.run(t, append(tc.args, "--json")...); code == 0 {
+			t.Errorf("%s: logged in", name)
+		}
+		if store, err := remote.OpenStore(r.conf, false); err == nil {
+			if list, _, _ := store.List(); len(list) != 0 {
+				t.Errorf("%s: saved %+v", name, list)
+			}
+			store.Close()
+		}
+	}
+}
+
+func TestLoginWithTheWrongTokenOrPinSavesNothing(t *testing.T) {
+	url, pin := aBox(t)
+	r := newRig(t, "not-the-token\n")
+	if code := r.run(t, "login", url, "--pin", pin, "--json"); code != 2 || !strings.Contains(r.stdout.String(), `"permission"`) {
+		t.Fatalf("wrong token: %d %s", code, r.stdout)
+	}
+	r = newRig(t, loginToken+"\n")
+	if code := r.run(t, "login", url, "--pin", https.Pin{9}.String(), "--json"); code != 2 || !strings.Contains(r.stdout.String(), "pin") {
+		t.Fatalf("wrong pin: %d %s", code, r.stdout)
+	}
+	if store, err := remote.OpenStore(r.conf, false); err == nil {
+		defer store.Close()
+		if list, _, _ := store.List(); len(list) != 0 {
+			t.Fatalf("saved %+v", list)
+		}
+	}
+}
+
+func TestContextVerbs(t *testing.T) {
+	r := newRig(t, "")
+	if code := r.run(t, "context", "ls"); code != 0 || !strings.Contains(r.stdout.String(), "no contexts") {
+		t.Fatalf("empty ls: %d %s", code, r.stdout)
+	}
+	r.save(t, "one", "")
+	r.save(t, "two", "")
+	if code := r.run(t, "context", "use", "two"); code != 0 {
+		t.Fatalf("use: %d %s", code, r.stderr)
+	}
+	if code := r.run(t, "context", "ls"); code != 0 || !strings.Contains(r.stdout.String(), "* two") || !strings.Contains(r.stdout.String(), "  one") {
+		t.Fatalf("ls: %d %s", code, r.stdout)
+	}
+	for _, bad := range [][]string{{"context"}, {"context", "use"}, {"context", "use", "x", "y"}, {"context", "ls", "x"}, {"context", "rm", "ghost"}, {"context", "use", "ghost"}, {"context", "frobnicate", "x"}} {
+		if code := r.run(t, bad...); code != 2 {
+			t.Errorf("%v: status %d", bad, code)
+		}
+	}
+	if code := r.run(t, "context", "rm", "two"); code != 0 {
+		t.Fatalf("rm: %d", code)
+	}
+	if code := r.run(t, "context", "ls", "--json"); code != 0 || !strings.Contains(r.stdout.String(), `"current":""`) {
+		t.Fatalf("after rm: %d %s", code, r.stdout)
+	}
+}
+
+// With a context a core verb goes to the box through the remote caller: no local socket, a neutral cwd, the context's
+// default device, and a directory argument as a bundle.
+func TestACoreVerbRunsThroughTheContext(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "d1")
+	app := filepath.Join(t.TempDir(), "My.app")
+	if err := os.MkdirAll(app, 0o755); err != nil { //nolint:gosec // G301: a bundle directory is 0755
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(app, "Info.plist"), []byte("<plist/>"), 0o644); err != nil { //nolint:gosec // G306: a bundle file is 0644
+		t.Fatal(err)
+	}
+	if code := r.run(t, "add", app); code != 0 {
+		t.Fatalf("add: %d %s %s", code, r.stdout, r.stderr)
+	}
+	call := r.got.call
+	if r.got.n != 1 || call.Verb != "add" || call.Cwd != "/" || call.Device != "d1" || r.got.bundles != 1 || *r.local != 0 {
+		t.Fatalf("calls %d verb %q cwd %q device %q bundles %d local %d", r.got.n, call.Verb, call.Cwd, call.Device, r.got.bundles, *r.local)
+	}
+	if !strings.Contains(r.stdout.String(), "ran on the box") {
+		t.Fatalf("stdout %q", r.stdout)
+	}
+	// An explicit device wins over the context's.
+	if code := r.run(t, "tap", "--device", "d2", "1", "2"); code != 0 || r.got.call.Device != "d2" {
+		t.Fatalf("tap: %d device %q (%s)", code, r.got.call.Device, r.stderr)
+	}
+}
+
+func TestContextSelection(t *testing.T) {
+	var picked []string
+	r := newRig(t, "")
+	r.save(t, "one", "")
+	r.save(t, "two", "")
+	r.app.dial = func(rc remote.Resolved) (remoteCaller, error) {
+		picked = append(picked, rc.Name)
+		return &fakeRemote{got: r.got}, nil
+	}
+	if code := r.run(t, "tap", "1", "2"); code != 0 {
+		t.Fatalf("current: %d %s", code, r.stderr)
+	}
+	if code := r.run(t, "--context", "two", "tap", "1", "2"); code != 0 {
+		t.Fatalf("flag: %d %s", code, r.stderr)
+	}
+	if code := r.run(t, "--context=two", "tap", "1", "2"); code != 0 {
+		t.Fatalf("inline flag: %d %s", code, r.stderr)
+	}
+	r.app.getenv = func(k string) string {
+		if k == "FROSTLINE_CONTEXT" {
+			return "two"
+		}
+		return ""
+	}
+	if code := r.run(t, "tap", "1", "2"); code != 0 {
+		t.Fatalf("env: %d %s", code, r.stderr)
+	}
+	if code := r.run(t, "--context", "one", "tap", "1", "2"); code != 0 { // the flag beats the environment
+		t.Fatalf("flag over env: %d %s", code, r.stderr)
+	}
+	if got := strings.Join(picked, " "); got != "one two two two one" {
+		t.Fatalf("contexts used: %s", got)
+	}
+	for _, bad := range [][]string{{"--context", "ghost", "tap", "1", "2"}, {"--context"}} {
+		if code := r.run(t, bad...); code != 2 {
+			t.Errorf("%v: status %d", bad, code)
+		}
+	}
+}
+
+// What still runs on the box, or in a local extension, is refused with a typed error and runs nothing locally.
+func TestARemoteContextRefusesWhatDoesNotRunThroughIt(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "")
+	for _, argv := range [][]string{{"mcp"}, {"serve"}, {"forward", "ls"}, {"update"}, {"apps"}, {"status"}, {"rn", "up"}, {"nonsense"}} {
+		if code := r.run(t, append(argv, "--json")...); code != 2 || !strings.Contains(r.stdout.String(), "does not run through a context yet") {
+			t.Errorf("%v: status %d, stdout %s", argv, code, r.stdout)
+		}
+	}
+	if r.got.n != 0 || *r.local != 0 {
+		t.Fatalf("a refused command ran: %d remote, %d local", r.got.n, *r.local)
+	}
+}
+
+// Without a context every command still goes to the local core, as before.
+func TestNoContextMeansTheLocalCore(t *testing.T) {
+	r := newRig(t, "")
+	code := r.run(t, "look")
+	if code == 0 || r.got.n != 0 {
+		t.Fatalf("look with no core socket: status %d, remote calls %d", code, r.got.n)
+	}
+	if out := r.stderr.String() + r.stdout.String(); !strings.Contains(out, "connect to Frostline core") {
+		t.Fatalf("output %q", out)
+	}
+}
+
+// A context file with loose permissions stops the command before any call is made.
+func TestALooseContextFileStopsTheCall(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "")
+	if err := os.Chmod(filepath.Join(r.conf, "contexts", "one.token"), 0o644); err != nil { //nolint:gosec // G302: the refusal under test
+		t.Fatal(err)
+	}
+	if code := r.run(t, "tap", "1", "2"); code == 0 || r.got.n != 0 {
+		t.Fatalf("status %d, remote calls %d", code, r.got.n)
+	}
+	_ = syscall.Getpid()
+}
+
+// The names of the flags a front takes before the verb are the front's; after the verb a --context is the verb's own.
+func TestTakeContextOnlyTakesFrontFlags(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ctx  string
+		argv []string
+		want []string
+		ok   bool
+	}{
+		{name: "leading", argv: []string{"--context", "one", "tap", "1", "2"}, want: []string{"tap", "1", "2"}, ctx: "one", ok: true},
+		{name: "inline", argv: []string{"--context=one", "tap"}, want: []string{"tap"}, ctx: "one", ok: true},
+		{name: "after other front flags", argv: []string{"--json", "--device", "d1", "--context", "one", "tap"}, want: []string{"--json", "--device", "d1", "tap"}, ctx: "one", ok: true},
+		{name: "typed text", argv: []string{"type", "--context=one"}, want: []string{"type", "--context=one"}, ctx: "", ok: true},
+		{name: "typed text with a space", argv: []string{"type", "--context", "one"}, want: []string{"type", "--context", "one"}, ctx: "", ok: true},
+		{name: "after the separator", argv: []string{"type", "--", "--context=one"}, want: []string{"type", "--", "--context=one"}, ctx: "", ok: true},
+		{name: "leading separator", argv: []string{"--", "--context=one"}, want: []string{"--", "--context=one"}, ctx: "", ok: true},
+		{name: "no name", argv: []string{"--context"}, want: []string{"--context"}, ctx: "", ok: false},
+		{name: "none", argv: []string{"tap", "1", "2"}, want: []string{"tap", "1", "2"}, ctx: "", ok: true},
+	} {
+		got, ctx, ok := takeContext(c.argv)
+		if !slices.Equal(got, c.want) || ctx != c.ctx || ok != c.ok {
+			t.Errorf("%s: %v %q %v, want %v %q %v", c.name, got, ctx, ok, c.want, c.ctx, c.ok)
+		}
+	}
+	// End to end: the text a user types is not mistaken for the flag.
+	r := newRig(t, "")
+	r.save(t, "one", "d1")
+	if code := r.run(t, "type", "--", "--context=one"); code != 0 || r.got.n != 1 || !strings.Contains(string(r.got.call.Args), "--context=one") {
+		t.Fatalf("type lost its text: status %d, remote calls %d, args %s, stderr %s", code, r.got.n, r.got.call.Args, r.stderr)
+	}
+	// Before the separator and after the verb, the flag is the verb's: the parser refuses it rather than dropping it.
+	if code := r.run(t, "type", "--context=one"); code != 2 || r.got.n != 1 {
+		t.Fatalf("a --context after the verb: status %d, remote calls %d", code, r.got.n)
+	}
+}
+
+// Contexts never run as the service user or root: HTTPS and tokens do not (ruling 5), and a device tree's process could plant a
+// context in the service user's home. Neither identity opens the store, whatever names the context.
+func TestContextsAreRefusedForRootAndTheServiceUser(t *testing.T) {
+	for _, id := range []struct {
+		name    string
+		uid     int
+		service bool
+	}{{"root", 0, false}, {"the service user", 990, true}, {"root as the service user", 0, true}} {
+		for _, argv := range [][]string{{"tap", "1", "2"}, {"--context", "one", "tap", "1", "2"}, {"login", "https://box:7401", "--pin", "x"},
+			{"context", "ls"}, {"context", "use", "one"}, {"context", "rm", "one"}, {"--context=one", "status"}} {
+			r := newRig(t, loginToken+"\n")
+			r.save(t, "one", "d1")
+			opened := 0
+			r.app.uid, r.app.isService = func() int { return id.uid }, func() bool { return id.service }
+			r.app.confDir = func() (string, error) { opened++; return r.conf, nil }
+			r.app.dial = func(remote.Resolved) (remoteCaller, error) {
+				t.Errorf("%s %v: dialled a box", id.name, argv)
+				return &fakeRemote{got: r.got}, nil
+			}
+			r.run(t, append(argv, "--json")...)
+			if opened != 0 || r.got.n != 0 {
+				t.Errorf("%s %v: opened the store %d times, %d remote calls", id.name, argv, opened, r.got.n)
+			}
+			if argv[0] == "login" || argv[0] == "context" || argv[0] == "--context" || argv[0] == "--context=one" {
+				if code := r.run(t, append(argv, "--json")...); code != 2 || !strings.Contains(r.stdout.String(), "root and the service user never use them") {
+					t.Errorf("%s %v: status %d, stdout %s", id.name, argv, code, r.stdout)
+				}
+			}
+		}
+		// The environment's context is an explicit one too.
+		r := newRig(t, "")
+		r.save(t, "one", "d1")
+		opened := 0
+		r.app.uid, r.app.isService = func() int { return id.uid }, func() bool { return id.service }
+		r.app.confDir = func() (string, error) { opened++; return r.conf, nil }
+		base := r.app.getenv
+		r.app.getenv = func(k string) string {
+			if k == "FROSTLINE_CONTEXT" {
+				return "one"
+			}
+			return base(k)
+		}
+		r.app.dial = func(remote.Resolved) (remoteCaller, error) {
+			t.Errorf("%s: dialled a box", id.name)
+			return &fakeRemote{got: r.got}, nil
+		}
+		if code := r.run(t, "tap", "1", "2", "--json"); code != 2 || opened != 0 || r.got.n != 0 || !strings.Contains(r.stdout.String(), "never use them") {
+			t.Errorf("%s FROSTLINE_CONTEXT: status %d opened %d remote %d stdout %s", id.name, code, opened, r.got.n, r.stdout)
+		}
+	}
+}
+
+// With a saved context, the service user's and root's plain call still goes where it always went: the local route.
+func TestServiceUserAndRootStillRunLocallyWithASavedContext(t *testing.T) {
+	for _, id := range []struct {
+		name    string
+		uid     int
+		service bool
+	}{{"root", 0, false}, {"the service user", 990, true}} {
+		r := newRig(t, "")
+		r.save(t, "one", "d1")
+		r.app.uid, r.app.isService = func() int { return id.uid }, func() bool { return id.service }
+		r.run(t, "tap", "1", "2")
+		if r.got.n != 0 {
+			t.Errorf("%s: reached the box through a saved context", id.name)
+		}
+	}
+}
+
+// _dispatch is the legacy handoff and always runs here: a context cannot be honoured, so it is refused, not dropped.
+func TestDispatchRefusesAContext(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "d1")
+	for _, argv := range [][]string{{"_dispatch", "--", "--context", "one", "tap", "1", "2"}, {"_dispatch", "--", "--context=one", "tap", "1", "2"}} {
+		code := r.run(t, append(argv, "--json")...)
+		if code != 2 || !strings.Contains(r.stdout.String(), "_dispatch runs on this machine") || *r.local != 0 || r.got.n != 0 {
+			t.Errorf("%v: status %d, %d local, %d remote, stdout %s", argv, code, *r.local, r.got.n, r.stdout)
+		}
+	}
+}

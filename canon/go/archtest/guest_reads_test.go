@@ -103,6 +103,9 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/blob_assemble.go:createLocked",               // host: creates and flocks the assembly file under the cache lock
 		"cli/serve/tokens.go:current",                                    // host: the member's own private token directory
 		"cli/serve/tokens.go:update",                                     // host: the member's own token file, rewritten under its lock
+		"cli/remote/caller.go:SelfBuild",                                 // host: the caller's own executable, hashed to name this build to the box
+		"cli/remote/context.go:OpenStore",                                // host: the caller's own private contexts directory
+		"cli/remote/context.go:List",                                     // host: the caller's own private contexts directory
 		"cmd/treecensus/main.go:run",                                     // host: an offline tool reading the recorded tree files the operator names, never a live guest path
 		"adapters/hostfacts/locales_linux.go:load",                       // host: the system's compiled locale archive, read once
 		"adapters/hostfacts/locales_linux.go:codeset",                    // host: a compiled system locale's LC_CTYPE (its codeset)

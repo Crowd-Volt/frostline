@@ -18,10 +18,12 @@ import (
 	"syscall"
 	"unsafe"
 
+	"frostline/api/https"
 	"frostline/api/wire"
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
 	"frostline/cli/local"
+	"frostline/cli/remote"
 	"frostline/cli/session"
 	"frostline/render"
 	"frostline/schema"
@@ -30,25 +32,26 @@ import (
 const coreSocket = "/run/frostline/core.sock"
 
 type frontend struct {
-	stdin     io.Reader
-	stdout    io.Writer
-	stderr    io.Writer
-	getenv    func(string) string
-	lookupEnv func(string) (string, bool)
-	isTeam    func() bool
-	isService func() bool
-	uid       func() int
-	updater   string
-	// executable is the front's own path (empty: os.Executable); session teardown and keepers run it.
-	executable string
+	stdin      io.Reader
+	stdout     io.Writer
+	stderr     io.Writer
+	remote     remoteCaller
 	exec       func(string, []string, []string) int
+	confDir    func() (string, error)
+	isService  func() bool
+	uid        func() int
+	isTeam     func() bool
+	getenv     func(string) string
+	lookupEnv  func(string) (string, bool)
 	legacy     func(string, []string) int
-	// extension runs a public extension (empty: runExtension) and shipped says whether the kit ships one (empty:
-	// shippedExtension); tests replace them.
-	extension func(*extensionCall) (int, bool)
-	shipped   func(kit, name string) bool
-	client    local.Client
-	tty       wire.TTY
+	extension  func(*extensionCall) (int, bool)
+	shipped    func(kit, name string) bool
+	dial       func(remote.Resolved) (remoteCaller, error)
+	selfBuild  func() (https.Build, error)
+	updater    string
+	client     local.Client
+	executable string
+	tty        wire.TTY
 }
 
 func main() {
@@ -69,6 +72,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	raw := argv
 	argv, solo := takeSolo(argv)
+	argv, contextName, contextOK := takeContext(argv)
 	_, explicitDevice := takeDevice(argv, "")
 	argv, device := takeDevice(argv, app.getenv("FROSTLINE_DEVICE"))
 	if solo {
@@ -103,6 +107,16 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if device == "" && session != "" && command != "mcp" && !solo {
 		device = sessionDevice(session)
 	}
+	if !contextOK {
+		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, "--context needs a context name", "frostline context ls", 2)
+	}
+	switch {
+	case dispatchOnly && contextName != "":
+		// _dispatch is the legacy handoff: it always runs on this machine, so a context cannot be honoured. Refuse, never drop it.
+		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, "_dispatch runs on this machine; --context is not accepted", "", 2)
+	case !dispatchOnly && !app.contextsAllowed() && (contextName != "" || app.getenv("FROSTLINE_CONTEXT") != ""):
+		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientPermission, contextsRefused, "run frostline from your own account", 2)
+	}
 	kit := configuredKit()
 	if command == "version" || command == "--version" {
 		if problem := deviceProblem(device, command); problem != "" {
@@ -113,6 +127,11 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			return writeFailure(app.stderr, err)
 		}
 		return 0
+	}
+	if !dispatchOnly {
+		if code, handled := app.routeContexts(ctx, tokens, jsonMode); handled {
+			return code
+		}
 	}
 	if command == "" || command == "-h" || command == "--help" || command == "--help-all" {
 		return app.legacy(kit, raw)
@@ -141,6 +160,21 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return writeFailure(app.stderr, err)
 	}
 	if !dispatchOnly {
+		caller, rc, rerr := app.resolveRemote(contextName)
+		if rerr != nil {
+			return app.remoteFailure(command, jsonMode, rerr)
+		}
+		if caller != nil {
+			if refusal := remoteRefusal(command); refusal != "" {
+				return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, refusal, "frostline context ls", 2)
+			}
+			app.remote = caller
+			if device == "" && !solo {
+				device = wire.DeviceID(rc.Device)
+			}
+		}
+	}
+	if !dispatchOnly && app.remote == nil {
 		name, extensionArgs, extensionDevice, extensionJSON := extensionCommand(raw)
 		if len(extensionArgs) > 0 && name != "" && !builtIn(&catalog, name) && !reservedExtension(name) && restrictedOrigin(app.lookupEnv) && app.shipsExtension(kit, name) {
 			// A gated origin (MCP, a member gate) never runs an extension; say so instead of "no verb".
@@ -168,17 +202,17 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		code, _ := app.routeForward(kit, tokens, device)
 		return code
 	}
-	if !dispatchOnly {
+	if !dispatchOnly && app.remote == nil {
 		if code, handled := app.routeCaller(kit, raw, argv, device, opts.JSON); handled {
 			return code
 		}
 	}
-	if !dispatchOnly {
+	if !dispatchOnly && app.remote == nil {
 		if code, handled := app.routeMCP(ctx, tokens, device, kit); handled {
 			return code
 		}
 	}
-	if status, known := schema.CoreRoute(command); status != schema.RoutePublic && (known || builtIn(&catalog, command)) {
+	if status, known := schema.CoreRoute(command); app.remote == nil && status != schema.RoutePublic && (known || builtIn(&catalog, command)) {
 		return app.legacy(kit, raw)
 	}
 	parsed, err := argparse.Parse(&catalog, argv, opts)
@@ -242,7 +276,12 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 			return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help up", 2)
 		}
 	}
-	transfer, err := callerio.Prepare(ctx, grammar, parsed.Args, home, app.isTeam())
+	var transfer *callerio.Transfer
+	if app.remote != nil {
+		transfer, err = callerio.PrepareRemote(ctx, grammar, parsed.Args, home)
+	} else {
+		transfer, err = callerio.Prepare(ctx, grammar, parsed.Args, home, app.isTeam())
+	}
 	if err != nil {
 		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help "+verb, 2)
 	}
@@ -255,9 +294,13 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	if parsed.JSON {
 		mode = wire.OutputJSON
 	}
+	callCwd := cwd
+	if app.remote != nil {
+		callCwd = "/" // a laptop path means nothing on the box: every path argument is a slot
+	}
 	call := &wire.Call{
 		V: wire.Version, ID: wire.CallID(rand.Text()), Verb: wire.VerbName(verb), Args: args,
-		Device: device, Solo: target.solo, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: cwd,
+		Device: device, Solo: target.solo, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: callCwd,
 		Env: keptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: requireRunCustody(app.lookupEnv), FDs: transfer.Specs,
 	}
 	interrupts := make(chan os.Signal, 2)
@@ -272,13 +315,19 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		streams.Stdin = app.stdin
 	}
 	var publication error
-	reply, err := app.client.Call(ctx, call, transfer.Files, streams, interrupts, func(ctx context.Context, frame wire.Artifact, file *os.File) error {
+	publish := func(ctx context.Context, frame wire.Artifact, file *os.File) error {
 		publication = transfer.Artifact(ctx, frame, file)
 		if shot != nil && publication == nil {
 			shot.published = true
 		}
 		return publication
-	})
+	}
+	var reply wire.Exit
+	if app.remote != nil {
+		reply, err = app.remote.Call(ctx, call, transfer, streams, interrupts, publish)
+	} else {
+		reply, err = app.client.Call(ctx, call, transfer.Files, streams, interrupts, publish)
+	}
 	if errors.Is(err, local.ErrInterrupted) {
 		return 130
 	}
@@ -286,6 +335,9 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, publication.Error(), "check the output path", 125)
 	}
 	if err != nil {
+		if app.remote != nil {
+			return app.remoteFailure(verb, parsed.JSON, err)
+		}
 		return writeFailure(app.stderr, err)
 	}
 	if shot != nil {

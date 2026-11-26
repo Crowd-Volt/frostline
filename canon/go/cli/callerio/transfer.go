@@ -55,12 +55,26 @@ type destination struct {
 type Transfer struct {
 	destinations map[wire.SlotName]*destination
 	Specs        []wire.FDSpec
-	Files        []*os.File
+	// Files is one entry per Specs entry. With bundles on (a remote call), a directory input has no file: its slot is nil
+	// here and its Bundle is at the same index of Bundles.
+	Files   []*os.File
+	Bundles []*Bundle
+	bundles bool
 }
 
 // Prepare opens input descriptors, canonicalizes path arguments, and records output targets.
 func Prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, home string, team bool) (*Transfer, error) {
-	result := &Transfer{destinations: make(map[wire.SlotName]*destination)}
+	return prepare(ctx, grammar, args, home, team, false)
+}
+
+// PrepareRemote is Prepare for a call that goes over a remote context. A directory is not archived: it becomes a Bundle
+// the transport sends by content. The tree rules are those of team mode.
+func PrepareRemote(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, home string) (*Transfer, error) {
+	return prepare(ctx, grammar, args, home, true, true)
+}
+
+func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, home string, team, bundles bool) (*Transfer, error) {
+	result := &Transfer{destinations: make(map[wire.SlotName]*destination), bundles: bundles}
 	if grammar == nil {
 		return result, nil
 	}
@@ -141,16 +155,32 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 	}
 	switch kind {
 	case schema.InFile, schema.EnvFile, schema.TestBundle, schema.InDir:
-		file, fdKind, openErr := openInput(ctx, kind, path, home, team)
+		var bundle *Bundle
+		file, fdKind, openErr := (*os.File)(nil), wire.FDKind(""), error(nil)
+		if t.bundles && (kind == schema.InDir || kind == schema.TestBundle) && !isIPA(kind, path) {
+			if kind == schema.TestBundle {
+				path = filepath.Dir(path)
+			}
+			bundle, openErr = PrepareBundle(ctx, path, home)
+			fdKind = wire.FDInDir
+		} else {
+			file, fdKind, openErr = openInput(ctx, kind, path, home, team)
+		}
 		if openErr != nil {
 			return "", openErr
 		}
 		if len(t.Files) >= wire.MaxFDs {
-			_ = file.Close()
+			if file != nil {
+				_ = file.Close()
+			}
+			if bundle != nil {
+				bundle.Close()
+			}
 			return "", errInputLimit
 		}
 		t.Specs = append(t.Specs, wire.FDSpec{Name: wire.SlotName(name), Kind: fdKind})
 		t.Files = append(t.Files, file)
+		t.Bundles = append(t.Bundles, bundle)
 
 	case schema.OutFile:
 		t.destinations[wire.SlotName(name)] = &destination{path: path, kind: wire.ArtifactFile}
@@ -190,7 +220,7 @@ func openInput(ctx context.Context, kind schema.IOKind, path, home string, team 
 		if kind == schema.TestBundle {
 			path = filepath.Dir(path)
 		}
-		if kind == schema.InDir && strings.EqualFold(filepath.Ext(path), ".ipa") {
+		if isIPA(kind, path) {
 			file, err := OpenFile(ctx, path)
 			return file, wire.FDInFile, err
 		}
@@ -200,6 +230,10 @@ func openInput(ctx context.Context, kind schema.IOKind, path, home string, team 
 		return nil, "", errInputType
 	}
 	return nil, "", errInputType
+}
+
+func isIPA(kind schema.IOKind, path string) bool {
+	return kind == schema.InDir && strings.EqualFold(filepath.Ext(path), ".ipa")
 }
 
 // Artifact validates the binding and takes responsibility for publishing a server artifact.
@@ -220,7 +254,14 @@ func (t *Transfer) Artifact(ctx context.Context, frame wire.Artifact, source *os
 // Close releases the input descriptors.
 func (t *Transfer) Close() {
 	for _, file := range t.Files {
-		_ = file.Close()
+		if file != nil {
+			_ = file.Close()
+		}
+	}
+	for _, bundle := range t.Bundles {
+		if bundle != nil {
+			bundle.Close()
+		}
 	}
 }
 

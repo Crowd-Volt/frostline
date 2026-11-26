@@ -1,6 +1,8 @@
 package https
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -45,17 +47,19 @@ type ArtifactSink func(context.Context, wire.Artifact, *os.File) error
 type Client struct {
 	base       *url.URL
 	http       *http.Client
-	streams    chan struct{} // one token per open request (see MaxStreams)
-	retry      []time.Duration
+	streams    chan struct{}
+	uploads    chan struct{}
 	token      string
 	tempDir    string
+	retry      []time.Duration
 	build      Build
-	inline     int64         // largest inline artifact accepted
-	perCall    int64         // inline artifact bytes accepted per call
-	hashChunk  int           // bytes hashed between cancellation checks
-	exitGrace  time.Duration // how long the stream may stay open after the exit frame
-	slotNotice time.Duration // how long a call waits for a stream slot before saying so on its Stderr
-	refusals   atomic.Int64  // call attempts the transport retried after serve refused the stream
+	inline     int64
+	perCall    int64
+	hashChunk  int
+	exitGrace  time.Duration
+	slotNotice time.Duration
+	refusals   atomic.Int64
+	plain      bool
 }
 
 // NewClient pins the server key and sends the token and the running build with every request. tempDir holds unlinked
@@ -89,7 +93,7 @@ func newClient(u *url.URL, hc *http.Client, token string, build Build, tempDir s
 	return &Client{base: u, http: hc, token: token, build: build, tempDir: tempDir,
 		retry:  []time.Duration{500 * time.Millisecond, time.Second, 2 * time.Second, 4 * time.Second},
 		inline: MaxInlineArtifact, perCall: maxCallArtifacts, hashChunk: 1 << 20, exitGrace: 10 * time.Second, slotNotice: 2 * time.Second,
-		streams: make(chan struct{}, MaxStreams)}
+		streams: make(chan struct{}, MaxStreams), uploads: make(chan struct{}, MaxUploads)}
 }
 
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
@@ -141,20 +145,93 @@ func refused(resp *http.Response) error {
 // Upload sends a regular file as a content-addressed blob and returns its digest. It resumes from the server's durable
 // offset, so an interrupted upload continues where it stopped, across reconnects and serve restarts. After a failed or
 // unacknowledged write it re-reads the durable state instead of resending blindly. One retry budget covers every
-// reconciliation and write; it is refilled whenever the durable offset advances.
+// reconciliation and write; it is refilled whenever the durable offset advances. At most MaxUploads uploads of one Client
+// run at once; the others wait.
 func (c *Client) Upload(ctx context.Context, f *os.File) (Digest, error) {
-	info, err := f.Stat()
-	if err != nil {
-		return Digest{}, fmt.Errorf("https: %w", err)
+	if err := c.acquireUpload(ctx); err != nil {
+		return Digest{}, err
 	}
-	size := info.Size()
-	if !info.Mode().IsRegular() || size > MaxBlob {
-		return Digest{}, fmt.Errorf("https: %s is not a regular file of at most 8 GiB", f.Name())
-	}
-	d, err := c.hash(ctx, f, size)
+	defer c.releaseUpload()
+	info, err := regularSize(f)
 	if err != nil {
 		return Digest{}, err
 	}
+	d, err := c.hash(ctx, f, info)
+	if err != nil {
+		return Digest{}, err
+	}
+	return d, c.send1(ctx, f, d, info)
+}
+
+// UploadAs sends a regular file whose digest the caller already computed (a bundle manifest names every file's digest
+// before any upload). The box verifies the digest when the last byte arrives, so a file that changed since it was hashed
+// ends the upload with ErrDigestMismatch and leaves nothing committed.
+func (c *Client) UploadAs(ctx context.Context, f *os.File, d Digest) error {
+	if err := c.acquireUpload(ctx); err != nil {
+		return err
+	}
+	defer c.releaseUpload()
+	size, err := regularSize(f)
+	if err != nil {
+		return err
+	}
+	return c.send1(ctx, f, d, size)
+}
+
+// UploadAll uploads every file, at most MaxUploads at once, and returns their digests in order. The first failure cancels
+// the others and is returned.
+func (c *Client) UploadAll(ctx context.Context, files []*os.File) ([]Digest, error) {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	digests := make([]Digest, len(files))
+	errs := make([]error, len(files))
+	var wg sync.WaitGroup
+	for i, f := range files {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			digests[i], errs[i] = c.Upload(ctx, f)
+			if errs[i] != nil {
+				cancel(errs[i])
+			}
+		}()
+	}
+	wg.Wait()
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		return nil, cause
+	}
+	for _, err := range errs {
+		if err != nil {
+			return nil, err
+		}
+	}
+	return digests, nil
+}
+
+func (c *Client) acquireUpload(ctx context.Context) error {
+	select {
+	case c.uploads <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("https: %w", context.Cause(ctx))
+	}
+}
+
+func (c *Client) releaseUpload() { <-c.uploads }
+
+func regularSize(f *os.File) (int64, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("https: %w", err)
+	}
+	if !info.Mode().IsRegular() || info.Size() > MaxBlob {
+		return 0, fmt.Errorf("https: %s is not a regular file of at most 4 GiB", f.Name())
+	}
+	return info.Size(), nil
+}
+
+// send1 uploads the blob d of size bytes held by f, from whatever the box already has.
+func (c *Client) send1(ctx context.Context, f *os.File, d Digest, size int64) error {
 	budget := c.retries()
 	st, err := c.stat(ctx, d, budget)
 	high := st.Offset // the furthest durable offset seen, from any uploader
@@ -186,7 +263,7 @@ func (c *Client) Upload(ctx context.Context, f *os.File) (Digest, error) {
 			}
 		}
 	}
-	return d, err
+	return err
 }
 
 // checkProgress checks a server state against the local file: the same total, an offset inside it.
@@ -240,16 +317,32 @@ func (c *Client) stat(ctx context.Context, d Digest, budget *retries) (BlobState
 	}
 }
 
-// put sends one request of at most MaxBlobRequest bytes from offset.
+// put sends one request of at most MaxBlobRequest bytes from offset, gzipped when that makes it smaller.
 func (c *Client) put(ctx context.Context, f *os.File, d Digest, size, offset int64) (BlobState, error) {
 	n := min(size-offset, MaxBlobRequest)
-	req, err := c.request(ctx, http.MethodPut, "/v2/blob/"+d.String(), io.NewSectionReader(f, offset, n))
+	var body io.Reader = io.NewSectionReader(f, offset, n)
+	replay := func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(f, offset, n)), nil }
+	length, encoded := n, false
+	if n > 0 && !c.plain {
+		packed, err := compress(ctx, io.NewSectionReader(f, offset, n), n)
+		if err != nil {
+			return BlobState{}, err
+		}
+		if packed != nil {
+			body, length, encoded = bytes.NewReader(packed), int64(len(packed)), true
+			replay = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(packed)), nil }
+		}
+	}
+	req, err := c.request(ctx, http.MethodPut, "/v2/blob/"+d.String(), body)
 	if err != nil {
 		return BlobState{}, err
 	}
 	// A stream serve refused never reached it: the transport resends the same range.
-	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(io.NewSectionReader(f, offset, n)), nil }
-	req.ContentLength = n
+	req.GetBody = replay
+	req.ContentLength = length
+	if encoded {
+		req.Header.Set("Content-Encoding", encodingGzip)
+	}
 	if size == 0 {
 		req.Body, req.ContentLength = http.NoBody, 0
 		req.Header.Set("Content-Range", "bytes */0")
@@ -259,10 +352,48 @@ func (c *Client) put(ctx context.Context, f *os.File, d Digest, size, offset int
 	return c.blobAnswer(req)
 }
 
-// blobAnswer sends a blob request and validates the state headers of a 200 answer.
+// compress gzips n bytes and returns the stream, or nil when it is not enough smaller than the bytes to be worth sending
+// (a stream that is no smaller than the bytes it carries only costs the box a decode).
+func compress(ctx context.Context, src io.Reader, n int64) ([]byte, error) {
+	var out bytes.Buffer
+	zw, err := gzip.NewWriterLevel(&out, gzip.BestSpeed)
+	if err != nil {
+		return nil, fmt.Errorf("https: %w", err)
+	}
+	buf := make([]byte, 256<<10)
+	for {
+		if err = ctx.Err(); err != nil {
+			return nil, fmt.Errorf("https: %w", err)
+		}
+		k, rerr := src.Read(buf)
+		if _, err = zw.Write(buf[:k]); err != nil {
+			return nil, fmt.Errorf("https: gzip: %w", err)
+		}
+		if int64(out.Len()) >= n-n/16 { // already not worth it: stop spending CPU
+			return nil, nil
+		}
+		if errors.Is(rerr, io.EOF) {
+			break
+		}
+		if rerr != nil {
+			return nil, fmt.Errorf("https: read upload: %w", rerr)
+		}
+	}
+	if err = zw.Close(); err != nil {
+		return nil, fmt.Errorf("https: gzip: %w", err)
+	}
+	if int64(out.Len()) >= n-n/16 {
+		return nil, nil
+	}
+	return out.Bytes(), nil
+}
+
 func (c *Client) blobAnswer(req *http.Request) (BlobState, error) {
 	resp, err := c.do(req)
 	if err != nil {
+		if errors.Is(err, ErrPin) { // another key answered: retrying reaches the same box
+			return BlobState{}, err
+		}
 		return BlobState{}, transient{err}
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -338,13 +469,41 @@ type deadliner interface {
 	SetReadDeadline(t time.Time) error
 }
 
+// Input is one descriptor of a call: a file to upload, or a blob already committed on the box (a bundle the caller
+// assembled there). Exactly one is set.
+type Input struct {
+	File *os.File
+	Blob *Digest
+}
+
+// Files returns one Input per file.
+func Files(files []*os.File) []Input {
+	inputs := make([]Input, len(files))
+	for i, f := range files {
+		inputs[i] = Input{File: f}
+	}
+	return inputs
+}
+
 // Call uploads the call's descriptors, then runs the call over one stream and returns its exit frame. The first interrupt
 // sends cancel; the second resets the stream and returns ErrInterrupted.
 func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, streams Streams, interrupts <-chan os.Signal,
 	artifacts ArtifactSink,
 ) (wire.Exit, error) {
-	if len(files) != len(call.FDs) {
-		return wire.Exit{}, errors.New("https: one file per call descriptor is required")
+	return c.CallInputs(ctx, call, Files(files), streams, interrupts, artifacts)
+}
+
+// CallInputs is Call with inputs that may already be on the box. Files are uploaded at most MaxUploads at once.
+func (c *Client) CallInputs(ctx context.Context, call *wire.Call, inputs []Input, streams Streams, interrupts <-chan os.Signal,
+	artifacts ArtifactSink,
+) (wire.Exit, error) {
+	if len(inputs) != len(call.FDs) {
+		return wire.Exit{}, errors.New("https: one input per call descriptor is required")
+	}
+	for _, in := range inputs {
+		if (in.File == nil) == (in.Blob == nil) {
+			return wire.Exit{}, errors.New("https: an input is a file or a blob")
+		}
 	}
 	first, err := wire.AppendFrame(nil, *call)
 	if err != nil {
@@ -358,16 +517,12 @@ func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, st
 	body := newCallBody(first, &c.refusals)
 	defer body.close(nil)
 	go watch(done, uploaded, interrupts, body, cancel)
-	slots := make([]Slot, len(files))
-	for i, f := range files {
-		d, uerr := c.Upload(ctx, f)
-		if uerr != nil {
-			if errors.Is(context.Cause(ctx), ErrInterrupted) {
-				return wire.Exit{}, ErrInterrupted // nothing was sent to the device
-			}
-			return wire.Exit{}, uerr
+	slots, err := c.uploadInputs(ctx, call, inputs)
+	if err != nil {
+		if errors.Is(context.Cause(ctx), ErrInterrupted) {
+			return wire.Exit{}, ErrInterrupted // nothing was sent to the device
 		}
-		slots[i] = Slot{Name: call.FDs[i].Name, Blob: d}
+		return wire.Exit{}, err
 	}
 	// The call's stream slot is taken before the call counts as started, so a first interrupt while it waits behind
 	// MaxStreams open calls aborts it here instead of queueing a cancel for a verb that has not run.
@@ -408,6 +563,29 @@ func (c *Client) Call(ctx context.Context, call *wire.Call, files []*os.File, st
 		return wire.Exit{}, err
 	}
 	return exit, nil
+}
+
+// uploadInputs puts every file input on the box, at most MaxUploads at once, and names each input's blob.
+func (c *Client) uploadInputs(ctx context.Context, call *wire.Call, inputs []Input) ([]Slot, error) {
+	slots := make([]Slot, len(inputs))
+	var files []*os.File
+	var at []int
+	for i, in := range inputs {
+		slots[i].Name = call.FDs[i].Name
+		if in.Blob != nil {
+			slots[i].Blob = *in.Blob
+			continue
+		}
+		files, at = append(files, in.File), append(at, i)
+	}
+	digests, err := c.UploadAll(ctx, files)
+	if err != nil {
+		return nil, err
+	}
+	for k, i := range at {
+		slots[i].Blob = digests[k]
+	}
+	return slots, nil
 }
 
 // exchange sends the call and relays its stream. stdin is pumped only once the response has started: serve answers
@@ -813,4 +991,14 @@ func (c *Client) artifact(ctx context.Context, in *frameReader, a wire.Artifact,
 		return fmt.Errorf("https: artifact copy: %w", err)
 	}
 	return sink(ctx, a, f)
+}
+
+// emptyDigest is the digest of no bytes.
+var emptyDigest = Digest(sha256.Sum256(nil))
+
+// Check makes the cheapest authenticated request there is, a HEAD of the empty blob, so a login can prove the pinned key,
+// the token and this build before it saves anything. The box answers 200 with the blob's state, or the refusal.
+func (c *Client) Check(ctx context.Context) error {
+	_, err := c.stat(ctx, emptyDigest, c.retries())
+	return err
 }

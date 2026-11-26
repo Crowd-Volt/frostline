@@ -1,0 +1,418 @@
+// Package remote carries the front's calls to a member's serve over HTTPS: the contexts that name a box, the login that
+// saves one, and the caller that sends a call's inputs by content and runs the call over one stream.
+//
+// Design: inbox/go-core/DESIGN-w2-serve.md §1, §2 and §4. A context is a box address, the SPKI pin of its serve key, a token
+// in its own 0600 file and an optional default device, kept under ~/.config/frostline/contexts/.
+package remote
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+
+	"frostline/api/https"
+	"frostline/internal/strictjson"
+)
+
+var (
+	// ErrContext reports a context that is missing, malformed or kept with loose permissions.
+	ErrContext = errors.New("remote context")
+	// ErrNoContext is returned for a name that no saved context has.
+	ErrNoContext = fmt.Errorf("%w: no such context", ErrContext)
+)
+
+const (
+	maxFile   = 16 << 10
+	maxToken  = 4096
+	currentFn = "current"
+)
+
+var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+// Context is one saved box.
+type Context struct {
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Pin    string `json:"pin"`
+	Device string `json:"device,omitempty"`
+	V      int    `json:"v"`
+}
+
+// Resolved is a context with its token read.
+type Resolved struct {
+	Token string
+	Context
+}
+
+// Store keeps contexts in one private directory. Every file is 0600 and every name is checked without following a link, as
+// the serve identity and token files are.
+type Store struct {
+	root *os.Root
+	dir  string
+}
+
+// ConfigDir is where the front keeps its contexts: FROSTLINE_CONFIG, else $XDG_CONFIG_HOME/frostline, else
+// ~/.config/frostline.
+func ConfigDir(getenv func(string) string) (string, error) {
+	if d := getenv("FROSTLINE_CONFIG"); d != "" {
+		return filepath.Clean(d), nil
+	}
+	if d := getenv("XDG_CONFIG_HOME"); filepath.IsAbs(d) {
+		return filepath.Join(d, "frostline"), nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	return filepath.Join(home, ".config", "frostline"), nil
+}
+
+// OpenStore opens dir's contexts directory, creating it (0700) when create is set. A directory that does not exist and is
+// not created is an empty store (Empty reports it): nothing is saved, nothing can be read, nothing is created.
+func OpenStore(dir string, create bool) (*Store, error) {
+	contexts := filepath.Join(dir, "contexts")
+	if create {
+		if err := os.MkdirAll(contexts, 0o700); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrContext, err)
+		}
+	}
+	info, err := os.Lstat(contexts)
+	if errors.Is(err, fs.ErrNotExist) && !create {
+		return &Store{dir: contexts}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	if verr := privateInfo(contexts, info, true); verr != nil {
+		return nil, verr
+	}
+	root, err := os.OpenRoot(contexts)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	// The directory actually opened is checked too: a swap after the path check is refused.
+	if opened, serr := root.Stat("."); serr != nil || privateInfo(contexts, opened, true) != nil {
+		_ = root.Close()
+		return nil, fmt.Errorf("%w: %s is not a private directory", ErrContext, contexts)
+	}
+	return &Store{root: root, dir: contexts}, nil
+}
+
+// Empty reports a store whose directory does not exist.
+func (s *Store) Empty() bool { return s.root == nil }
+
+// Close releases the directory.
+func (s *Store) Close() {
+	if s.root != nil {
+		_ = s.root.Close()
+	}
+}
+
+func privateInfo(path string, info fs.FileInfo, dir bool) error {
+	want := fs.FileMode(0o600)
+	if dir {
+		want = fs.ModeDir | 0o700
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != os.Geteuid() || info.Mode() != want {
+		return fmt.Errorf("%w: %s must be %v and yours (it is %v)", ErrContext, path, want, info.Mode())
+	}
+	return nil
+}
+
+// Validate checks a context before it is saved.
+func (c *Context) Validate() error {
+	if !nameRE.MatchString(c.Name) {
+		return fmt.Errorf("%w: a context name is letters, digits, . _ - (got %q)", ErrContext, truncate(c.Name))
+	}
+	u, err := url.Parse(c.URL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.Port() == "" || u.Path != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return fmt.Errorf("%w: want https://HOST:PORT, got %q", ErrContext, truncate(c.URL))
+	}
+	if _, err = https.ParsePin(c.Pin); err != nil {
+		return fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	if c.Device != "" && !nameRE.MatchString(c.Device) {
+		return fmt.Errorf("%w: a device name is letters, digits, . _ - (got %q)", ErrContext, truncate(c.Device))
+	}
+	return nil
+}
+
+func truncate(s string) string {
+	if len(s) > 40 {
+		return s[:40] + "…"
+	}
+	return s
+}
+
+// ValidToken reports whether s can be a token: one line of visible ASCII.
+func ValidToken(s string) bool {
+	if s == "" || len(s) > maxToken {
+		return false
+	}
+	for _, r := range s {
+		if r <= ' ' || r > '~' {
+			return false
+		}
+	}
+	return true
+}
+
+// Save writes the context and its token, token first, each by temporary file and rename, and makes it current when no
+// context is.
+func (s *Store) Save(c *Context, token string) error {
+	c.V = 1
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if !ValidToken(token) {
+		return fmt.Errorf("%w: the token must be one line of printable characters", ErrContext)
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	if err := s.write(c.Name+".token", []byte(token+"\n")); err != nil {
+		return err
+	}
+	if err := s.write(c.Name+".json", data); err != nil {
+		return err
+	}
+	if cur, cerr := s.Current(); cerr != nil || cur == "" {
+		return s.write(currentFn, []byte(c.Name+"\n"))
+	}
+	return nil
+}
+
+func (s *Store) write(name string, data []byte) error {
+	if s.root == nil {
+		return fmt.Errorf("%w: there is no contexts directory", ErrContext)
+	}
+	tmp := "." + name + ".tmp"
+	if err := s.root.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	f, err := s.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	if err = f.Chmod(0o600); err == nil {
+		_, err = f.Write(data)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = s.root.Rename(tmp, name)
+	}
+	if err != nil {
+		_ = s.root.Remove(tmp)
+		return fmt.Errorf("%w: write %s: %w", ErrContext, name, err)
+	}
+	return nil
+}
+
+// read returns a private file's bytes: not a link, not a FIFO, mine, 0600, small.
+func (s *Store) read(name string) ([]byte, error) {
+	if s.root == nil {
+		return nil, fs.ErrNotExist
+	}
+	// os.Root follows a relative symlink that stays inside the directory even with O_NOFOLLOW, so check the name first.
+	if link, err := s.root.Lstat(name); err == nil && !link.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrContext, name)
+	}
+	f, err := s.root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, err //nolint:wrapcheck // callers test for fs.ErrNotExist
+		}
+		return nil, fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	if verr := privateInfo(filepath.Join(s.dir, name), info, false); verr != nil {
+		return nil, verr
+	}
+	if info.Size() > maxFile+maxToken {
+		return nil, fmt.Errorf("%w: %s is too large", ErrContext, name)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, info.Size()))
+	if err != nil {
+		return nil, fmt.Errorf("%w: read %s: %w", ErrContext, name, err)
+	}
+	return data, nil
+}
+
+// Current names the current context, or "" when none is chosen.
+func (s *Store) Current() (string, error) {
+	data, err := s.read(currentFn)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	name := strings.TrimSpace(string(data))
+	if !nameRE.MatchString(name) {
+		return "", fmt.Errorf("%w: %s names no context", ErrContext, currentFn)
+	}
+	return name, nil
+}
+
+// Get reads one context and its token.
+func (s *Store) Get(name string) (*Resolved, error) {
+	if !nameRE.MatchString(name) {
+		return nil, fmt.Errorf("%w: a context name is letters, digits, . _ - (got %q)", ErrContext, truncate(name))
+	}
+	data, err := s.read(name + ".json")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("%w: %s", ErrNoContext, name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	var c Context
+	if verr := strictjson.Validate(data); verr != nil {
+		return nil, fmt.Errorf("%w: %s.json: %w", ErrContext, name, verr)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err = dec.Decode(&c); err != nil || c.V != 1 || c.Name != name {
+		return nil, fmt.Errorf("%w: %s.json is not a context file", ErrContext, name)
+	}
+	if verr := c.Validate(); verr != nil {
+		return nil, verr
+	}
+	raw, err := s.read(name + ".token")
+	if err != nil {
+		return nil, fmt.Errorf("%w: the token of %s: %w", ErrContext, name, err)
+	}
+	token := strings.TrimSuffix(string(raw), "\n")
+	if !ValidToken(token) {
+		return nil, fmt.Errorf("%w: the token file of %s is malformed", ErrContext, name)
+	}
+	return &Resolved{Context: c, Token: token}, nil
+}
+
+// List returns every saved context, in name order, and the current one's name.
+func (s *Store) List() ([]Context, string, error) {
+	if s.root == nil {
+		return nil, "", nil
+	}
+	entries, err := fs.ReadDir(s.root.FS(), ".")
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	var out []Context
+	for _, e := range entries {
+		name, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || !nameRE.MatchString(name) {
+			continue
+		}
+		r, gerr := s.Get(name)
+		if gerr != nil {
+			return nil, "", gerr
+		}
+		out = append(out, r.Context)
+	}
+	slices.SortFunc(out, func(a, b Context) int { return strings.Compare(a.Name, b.Name) })
+	cur, err := s.Current()
+	return out, cur, err
+}
+
+// Use makes a saved context current.
+func (s *Store) Use(name string) error {
+	if _, err := s.Get(name); err != nil {
+		return err
+	}
+	return s.write(currentFn, []byte(name+"\n"))
+}
+
+// Remove deletes a context and its token. The current choice goes with it.
+func (s *Store) Remove(name string) error {
+	if _, err := s.Get(name); err != nil {
+		return err
+	}
+	if cur, _ := s.Current(); cur == name {
+		if err := s.root.Remove(currentFn); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %w", ErrContext, err)
+		}
+	}
+	for _, n := range []string{name + ".json", name + ".token"} {
+		if err := s.root.Remove(n); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%w: %w", ErrContext, err)
+		}
+	}
+	return nil
+}
+
+// Resolve picks the context a call uses: the one named (--context or FROSTLINE_CONTEXT), else the current one. It reports
+// false when no context is chosen, which means the box's own core.sock. A name that no saved context has is an error.
+func (s *Store) Resolve(name string) (Resolved, bool, error) {
+	if name == "" {
+		var err error
+		if name, err = s.Current(); err != nil || name == "" {
+			return Resolved{}, false, err
+		}
+	}
+	r, err := s.Get(name)
+	if err != nil {
+		return Resolved{}, false, err
+	}
+	return *r, true, nil
+}
+
+// HostName is the context name a login uses when none is given: the box's host.
+func HostName(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(host); ip != nil && ip.To4() == nil {
+		return "" // an IPv6 literal is not a name
+	}
+	return host
+}
+
+// Login proves a box's pinned key, the token and this build with one authenticated request, and only then saves the
+// context.
+func Login(ctx context.Context, store *Store, c *Context, token string, build https.Build) error {
+	c.V = 1
+	if err := c.Validate(); err != nil {
+		return err
+	}
+	if !ValidToken(token) {
+		return fmt.Errorf("%w: the token must be one line of printable characters", ErrContext)
+	}
+	pin, err := https.ParsePin(c.Pin)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	client, err := https.NewClient(c.URL, pin, token, build, "")
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	if err = client.Check(ctx); err != nil {
+		return fmt.Errorf("login to %s: %w", c.URL, err)
+	}
+	return store.Save(c, token)
+}

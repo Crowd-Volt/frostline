@@ -1,0 +1,379 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"frostline/api/https"
+	"frostline/api/wire"
+	"frostline/cli/callerio"
+	"frostline/cli/local"
+	"frostline/cli/remote"
+	"frostline/render"
+	"frostline/schema"
+)
+
+// remoteCaller sends one call to a member's serve; remote.Caller is the production one.
+type remoteCaller interface {
+	Call(ctx context.Context, call *wire.Call, t *callerio.Transfer, streams local.Streams, interrupts <-chan os.Signal, artifacts local.ArtifactSink) (wire.Exit, error)
+}
+
+const contextsRefused = "contexts are for your own account: root and the service user never use them"
+
+const (
+	loginUsage   = "frostline login URL --pin PIN [--name NAME] [--default-device DEVICE] [--token-file FILE]"
+	contextUsage = "frostline context ls | use NAME | rm NAME"
+	maxTokenRead = 4097
+)
+
+// takeContext removes the global --context NAME (or --context=NAME) from the flags that come before the verb. A --context
+// after the verb is the verb's own: `type --context=one` types that text. It stops at "--".
+func takeContext(argv []string) ([]string, string, bool) {
+	for i := 0; i < len(argv); i++ {
+		token := argv[i]
+		switch {
+		case token == "--":
+			return argv, "", true
+		case token == "--context" && i+1 < len(argv):
+			return append(append([]string{}, argv[:i]...), argv[i+2:]...), argv[i+1], true
+		case strings.HasPrefix(token, "--context="):
+			return append(append([]string{}, argv[:i]...), argv[i+1:]...), strings.TrimPrefix(token, "--context="), true
+		case token == "--context":
+			return argv, "", false // a --context with no name
+		case token == "--device" || token == "--session":
+			i++ // a front flag with its value
+		case strings.HasPrefix(token, "-"):
+			// another front flag (--solo, --json, --verbose, --device=X): the verb has not started
+		default:
+			return argv, "", true // the verb: everything after it belongs to the verb
+		}
+	}
+	return argv, "", true
+}
+
+// contextsAllowed reports whether this identity may use remote contexts. Root and the service user never do: HTTPS and
+// tokens never run as the service uid (ruling 5), and every service-uid process may be a device tree's (ruling 2), which
+// could plant a context under the service user's home. Neither identity opens a context store.
+func (app *frontend) contextsAllowed() bool {
+	return (app.uid == nil || app.uid() != 0) && (app.isService == nil || !app.isService())
+}
+
+func (app *frontend) configDir() (string, error) {
+	if app.confDir != nil {
+		return app.confDir()
+	}
+	return remote.ConfigDir(app.getenv)
+}
+
+func (app *frontend) build() (https.Build, error) {
+	if app.selfBuild != nil {
+		return app.selfBuild()
+	}
+	return remote.SelfBuild()
+}
+
+func (app *frontend) openStore(create bool) (*remote.Store, error) {
+	dir, err := app.configDir()
+	if err != nil {
+		return nil, err
+	}
+	return remote.OpenStore(dir, create)
+}
+
+// routeContexts answers `login` and `context`, which belong to the laptop front and never reach a box.
+func (app *frontend) routeContexts(ctx context.Context, tokens []string, jsonMode bool) (int, bool) {
+	if len(tokens) == 0 || (tokens[0] != "login" && tokens[0] != "context") {
+		return 0, false
+	}
+	usage := loginUsage
+	if tokens[0] == "context" {
+		usage = contextUsage
+	}
+	fail := func(kind render.ClientErrorKind, message, next string) (int, bool) {
+		return writeCommandError(app.stdout, app.stderr, tokens[0], jsonMode, kind, message, next, 2), true
+	}
+	if helpRequested(tokens[1:]) {
+		_, _ = fmt.Fprintln(app.stdout, "usage: "+usage)
+		return 0, true
+	}
+	if !app.contextsAllowed() {
+		return fail(render.ClientPermission, contextsRefused, usage)
+	}
+	if tokens[0] == "login" {
+		return app.login(ctx, tokens[1:], jsonMode, fail)
+	}
+	return app.contextVerb(tokens[1:], jsonMode, fail)
+}
+
+type failFn = func(render.ClientErrorKind, string, string) (int, bool)
+
+type loginOptions struct {
+	url, pin, name, device, tokenFile string
+}
+
+func parseLogin(args []string) (loginOptions, string) {
+	var o loginOptions
+	for i := 0; i < len(args); i++ {
+		flag, value, inline := strings.Cut(args[i], "=")
+		take := func() (string, bool) {
+			if inline {
+				return value, true
+			}
+			if i+1 < len(args) {
+				i++
+				return args[i], true
+			}
+			return "", false
+		}
+		var ok bool
+		switch flag {
+		case "--pin":
+			o.pin, ok = take()
+		case "--name":
+			o.name, ok = take()
+		case "--default-device":
+			o.device, ok = take()
+		case "--token-file":
+			o.tokenFile, ok = take()
+		default:
+			if strings.HasPrefix(args[i], "-") || o.url != "" {
+				return o, "unexpected argument " + args[i]
+			}
+			o.url, ok = args[i], true
+		}
+		if !ok {
+			return o, flag + " needs a value"
+		}
+	}
+	switch {
+	case o.url == "":
+		return o, "a box address is required"
+	case o.pin == "":
+		return o, "--pin is required: the box's key fingerprint, from its admin or `frostline serve` (there is no certificate authority to ask)"
+	}
+	return o, ""
+}
+
+func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fail failFn) (int, bool) {
+	opts, problem := parseLogin(args)
+	if problem != "" {
+		return fail(render.ClientUsage, problem, loginUsage)
+	}
+	if opts.name == "" {
+		if opts.name = remote.HostName(opts.url); opts.name == "" {
+			return fail(render.ClientUsage, "name this context with --name", loginUsage)
+		}
+	}
+	token, err := app.readToken(ctx, opts.tokenFile)
+	if err != nil {
+		return fail(render.ClientUsage, err.Error(), loginUsage)
+	}
+	build, err := app.build()
+	if err != nil {
+		return fail(render.ClientUsage, err.Error(), loginUsage)
+	}
+	store, err := app.openStore(true)
+	if err != nil {
+		return fail(render.ClientUsage, err.Error(), loginUsage)
+	}
+	defer store.Close()
+	c := &remote.Context{Name: opts.name, URL: opts.url, Pin: opts.pin, Device: opts.device}
+	if err = remote.Login(ctx, store, c, token, build); err != nil {
+		return app.remoteFailure("login", jsonMode, err), true
+	}
+	current, _ := store.Current()
+	return app.printResult(jsonMode, struct {
+		Command string `json:"cmd"`
+		Name    string `json:"name"`
+		URL     string `json:"url"`
+		Current string `json:"current"`
+		OK      bool   `json:"ok"`
+	}{"login", c.Name, c.URL, current, true}, fmt.Sprintf("logged in to %s as context %s (current: %s)", c.URL, c.Name, current)), true
+}
+
+// readToken takes the token from a file, or from stdin: a pipe is read whole, a terminal is asked without echo.
+func (app *frontend) readToken(ctx context.Context, file string) (string, error) {
+	var raw string
+	switch {
+	case file != "":
+		f, err := callerio.OpenFile(ctx, file)
+		if err != nil {
+			return "", err
+		}
+		defer func() { _ = f.Close() }()
+		data, err := io.ReadAll(io.LimitReader(f, maxTokenRead))
+		if err != nil {
+			return "", fmt.Errorf("read %s: %w", file, err)
+		}
+		raw = string(data)
+	default:
+		if in, ok := app.stdin.(*os.File); ok && in != nil {
+			if isTTY, _ := terminal(in); isTTY {
+				_, _ = fmt.Fprint(app.stderr, "Token (from `frostline serve token create`, not shown as you paste it): ")
+				line, err := readHidden(in)
+				_, _ = fmt.Fprintln(app.stderr)
+				if err != nil {
+					return "", fmt.Errorf("read the token: %w", err)
+				}
+				raw = line
+				break
+			}
+		}
+		if app.stdin == nil {
+			return "", errors.New("pass the token on stdin or with --token-file")
+		}
+		data, err := io.ReadAll(io.LimitReader(bufio.NewReader(app.stdin), maxTokenRead))
+		if err != nil {
+			return "", fmt.Errorf("read the token: %w", err)
+		}
+		raw = string(data)
+	}
+	token := strings.TrimSpace(raw)
+	if !remote.ValidToken(token) {
+		return "", errors.New("the token must be one line of printable characters (at most 4096)")
+	}
+	return token, nil
+}
+
+type contextRow struct {
+	Name    string `json:"name"`
+	URL     string `json:"url"`
+	Pin     string `json:"pin"`
+	Device  string `json:"device,omitempty"`
+	Current bool   `json:"current"`
+}
+
+func (app *frontend) contextVerb(args []string, jsonMode bool, fail failFn) (int, bool) {
+	if len(args) == 0 || (args[0] != "ls" && len(args) != 2) || (args[0] == "ls" && len(args) != 1) {
+		return fail(render.ClientUsage, "usage: "+contextUsage, contextUsage)
+	}
+	store, err := app.openStore(false)
+	if err != nil {
+		return fail(render.ClientUsage, err.Error(), contextUsage)
+	}
+	defer store.Close()
+	if store.Empty() && args[0] != "ls" {
+		return fail(render.ClientUsage, "no context "+args[1], "frostline login URL --pin PIN")
+	}
+	switch args[0] {
+	case "ls":
+		rows := []contextRow{}
+		current := ""
+		if !store.Empty() {
+			list, cur, lerr := store.List()
+			if lerr != nil {
+				return fail(render.ClientUsage, lerr.Error(), contextUsage)
+			}
+			current = cur
+			for _, c := range list {
+				rows = append(rows, contextRow{Name: c.Name, URL: c.URL, Pin: c.Pin, Device: c.Device, Current: c.Name == cur})
+			}
+		}
+		var human strings.Builder
+		for _, r := range rows {
+			mark := "  "
+			if r.Current {
+				mark = "* "
+			}
+			fmt.Fprintf(&human, "%s%s  %s\n", mark, r.Name, r.URL)
+		}
+		if len(rows) == 0 {
+			human.WriteString("no contexts: calls go to this machine's own core (frostline login URL --pin PIN adds a box)\n")
+		}
+		return app.printResult(jsonMode, struct {
+			Command  string       `json:"cmd"`
+			Current  string       `json:"current"`
+			Contexts []contextRow `json:"contexts"`
+			OK       bool         `json:"ok"`
+		}{"context ls", current, rows, true}, strings.TrimRight(human.String(), "\n")), true
+	case "use":
+		if err = store.Use(args[1]); err != nil {
+			return fail(render.ClientUsage, err.Error(), "frostline context ls")
+		}
+		return app.printResult(jsonMode, struct {
+			Command string `json:"cmd"`
+			Current string `json:"current"`
+			OK      bool   `json:"ok"`
+		}{"context use", args[1], true}, "using context "+args[1]), true
+	case "rm":
+		if err = store.Remove(args[1]); err != nil {
+			return fail(render.ClientUsage, err.Error(), "frostline context ls")
+		}
+		return app.printResult(jsonMode, struct {
+			Command string `json:"cmd"`
+			Name    string `json:"name"`
+			OK      bool   `json:"ok"`
+		}{"context rm", args[1], true}, "removed context "+args[1]), true
+	}
+	return fail(render.ClientUsage, "usage: "+contextUsage, contextUsage)
+}
+
+// remoteFailure reports a failed remote step with the typed kind the box gave, and the next step it implies.
+func (app *frontend) remoteFailure(verb string, jsonMode bool, err error) int {
+	var update *https.UpdateRequired
+	var refused *https.RemoteError
+	switch {
+	case errors.As(err, &update):
+		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, err.Error(), "frostline update", 2)
+	case errors.Is(err, https.ErrAuth):
+		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientPermission, "the box refused the token", "ask the box's admin for a new token", 2)
+	case errors.Is(err, https.ErrPin):
+		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, "the box's key does not match the pin", "check the fingerprint with the box's admin", 2)
+	case errors.As(err, &refused), errors.Is(err, remote.ErrContext):
+		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, err.Error(), "frostline context ls", 2)
+	default:
+		return writeFailure(app.stderr, err)
+	}
+}
+
+// resolveRemote picks the call's context (the --context flag, FROSTLINE_CONTEXT, else the current one) and dials it. It
+// returns nil for a local call.
+func (app *frontend) resolveRemote(name string) (remoteCaller, remote.Resolved, error) {
+	if !app.contextsAllowed() {
+		return nil, remote.Resolved{}, nil // never opens the store
+	}
+	if name == "" {
+		name = app.getenv("FROSTLINE_CONTEXT")
+	}
+	store, err := app.openStore(false)
+	if err != nil {
+		return nil, remote.Resolved{}, err
+	}
+	defer store.Close()
+	rc, chosen, err := store.Resolve(name)
+	if err != nil || !chosen {
+		return nil, remote.Resolved{}, err
+	}
+	if app.dial != nil {
+		caller, derr := app.dial(rc)
+		return caller, rc, derr
+	}
+	build, err := app.build()
+	if err != nil {
+		return nil, remote.Resolved{}, err
+	}
+	caller, err := remote.Dial(&rc, build, "")
+	if err != nil {
+		return nil, remote.Resolved{}, err
+	}
+	return caller, rc, nil
+}
+
+// remoteRefusal says why a command cannot run through a remote context, or "" when it can: only verbs the member's core
+// answers do (registered core or public). The rest still run on the box (or in a local extension) and move in later slices.
+func remoteRefusal(command string) string {
+	switch command {
+	case "mcp", "serve", "forward", "update", "help", "context", "login":
+		return "frostline " + command + " does not run through a context yet"
+	}
+	// Core and public verbs are registered with the core; the rest still run in Python on the box.
+	if status, known := schema.CoreRoute(command); !known || (status != schema.RouteCore && status != schema.RoutePublic) {
+		return "frostline " + command + " does not run through a context yet"
+	}
+	return ""
+}

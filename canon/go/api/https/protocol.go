@@ -35,6 +35,8 @@ const (
 	// client transport learns the server's limit only from its SETTINGS frame, after a burst on a new connection may
 	// already have opened more streams; serve refuses those. The build pin keeps both ends on the same value.
 	MaxStreams = 32
+	// MaxUploads bounds the blob uploads one Client runs at once (the default per-token request cap of serve).
+	MaxUploads = 8
 	// MaxBlobRequest bounds one PUT: an interrupted upload resumes at most this far back.
 	MaxBlobRequest = 8 << 20
 	// MaxBlob bounds one blob: the core's archive cap and its blob store's per-blob cap (design rev 2.4).

@@ -155,6 +155,23 @@ func TestLoadIdentityRefusesAFIFO(t *testing.T) {
 	}
 }
 
+// A relative symlink to a good identity inside the key directory is refused: os.Root would follow it despite O_NOFOLLOW.
+func TestLoadIdentityRefusesASymlink(t *testing.T) {
+	dir := privateDir(t)
+	if _, err := LoadIdentity(context.Background(), dir, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(dir, identityFile), filepath.Join(dir, "real.pem")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real.pem", filepath.Join(dir, identityFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadIdentity(context.Background(), dir, time.Now()); !errors.Is(err, ErrPrivate) {
+		t.Fatalf("a symlinked identity was accepted: %v", err)
+	}
+}
+
 // A first start that died after writing its temporary file does not stop the next start.
 func TestLoadIdentityRecoversFromAFailedFirstWrite(t *testing.T) {
 	dir := privateDir(t)
@@ -263,10 +280,10 @@ func TestContentRange(t *testing.T) {
 	}
 }
 
-// Root's condition for merging this package before serve exists (Q1): no installed binary may reach it, so no command
-// imports it, or serve's personality (cli/serve), until S3's cutover wires serve and the remote front together. Tests
-// are not built into a binary, so a command's tests may use both.
-func TestNoCommandImportsTheTransportYet(t *testing.T) {
+// Root's condition for merging this package before serve exists (Q1): no installed binary reaches serve's personality
+// (cli/serve) until S3c wires it, and the only command that imports the transport is the front (S3b), which uses it only
+// for a saved context. Tests are not built into a binary, so a command's tests may use both.
+func TestOnlyTheFrontImportsTheTransportYet(t *testing.T) {
 	root := filepath.Join("..", "..", "cmd")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -277,8 +294,10 @@ func TestNoCommandImportsTheTransportYet(t *testing.T) {
 			return perr
 		}
 		for _, spec := range file.Imports {
-			if p, _ := strconv.Unquote(spec.Path.Value); p == "frostline/api/https" || p == "frostline/cli/serve" {
-				t.Errorf("%s imports %s before serve is wired (S3)", path, p)
+			p, _ := strconv.Unquote(spec.Path.Value)
+			front := strings.HasPrefix(filepath.ToSlash(path), "../../cmd/frostline/")
+			if (p == "frostline/api/https" && !front) || p == "frostline/cli/serve" {
+				t.Errorf("%s imports %s: only the front dials the transport, and serve is not wired until S3c", path, p)
 			}
 		}
 		return nil

@@ -173,6 +173,11 @@ func readPrivate(ctx context.Context, root *os.Root, name string) ([]byte, error
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("https: %w", err)
 	}
+	// os.Root follows a relative symlink that stays inside the directory even with O_NOFOLLOW, so check the name first; only
+	// this account can change the 0700 directory between the check and the open. A name that is not there is the open's to report.
+	if link, lerr := root.Lstat(name); lerr == nil && !link.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s is not a regular file", ErrPrivate, name)
+	}
 	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("https: %w", err)
