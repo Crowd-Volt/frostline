@@ -394,8 +394,11 @@ for _d in sorted(STAGE.glob('docs/**/*.md')):
 # MEASURED on installed 4.37.16 d67146c8151b, lab 4, 2026-11-23: `up settings --variant device+dhcache` ready 45.5 s,
 # `--variant indiummetal` ready 12.5 s (indiummetal is also on by itself for every Metal app on the board). ksm / noksm only
 # set or clear the KSM prctl mark (ksm_plan); measured on the installed 4.37.17 kit before its seal.
+# canon4.38.1 (#1667): ALPHA-KNOWN-ISSUES documents `--variant pwpicker+pwsharingd`. They only drop the child-env entry
+# that defers the picker extension / sharingd to first use (launch.py picker_prewarm_child_env, device_profile): no compile
+# or link step. INFERRED from the code; the canary's install of the first 4.38.1 kit with them is the measurement.
 _DOC_VARIANTS_ON_DEFAULT = {'noindiummetal', 'nopwkbd', 'notccprompt', 'nonetstate', 'pwkbd', 'lean',
-                            'device', 'dhcache', 'ksm', 'noksm', 'indiummetal', 'noframestep'}
+                            'device', 'dhcache', 'ksm', 'noksm', 'indiummetal', 'noframestep', 'pwpicker', 'pwsharingd'}
 for _d in sorted(STAGE.glob('docs/**/*.md')):
     for _tok in re.findall(r'--variant[ =]([a-z0-9.]+(?:\+[a-z0-9.]+)*)', _d.read_text()):
         for _t in _tok.split('+'):
