@@ -402,5 +402,25 @@ class Effect(unittest.TestCase):
         self.assertEqual(sum(a != b for a, b in zip(cur, base)), 1)
 
 
+class ScrollBarEdge(unittest.TestCase):
+    def test_only_the_right_eight_columns_are_left_out_of_a_settle(self) -> None:
+        """a scroll bar that fades after a push does not hold the settle; full-frame (--verify-settle) still sees it"""
+        still = bytes(402 * 874 * 4)
+
+        def changed(x: int) -> bytes:
+            raw = bytearray(still)
+            for y in range(120, 720):
+                raw[(y * 402 + x) * 4] = 24
+            return bytes(raw)
+
+        for x, seen in ((393, True), (394, False), (396, False), (401, False), (0, True)):
+            with self.subTest(x=x):
+                self.assertEqual(F.tile_hashes(changed(x), size=(402, 874)) != F.tile_hashes(still, size=(402, 874)), seen)
+                self.assertNotEqual(F.tile_hashes(changed(x), full_frame=True, size=(402, 874)),
+                                    F.tile_hashes(still, full_frame=True, size=(402, 874)))
+        with mock.patch.dict(F.os.environ, {'FROSTLINE_SETTLE_SCROLLBAR': '1'}):
+            self.assertNotEqual(F.tile_hashes(changed(397), size=(402, 874)), F.tile_hashes(still, size=(402, 874)))
+
+
 if __name__ == '__main__':
     unittest.main()

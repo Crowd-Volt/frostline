@@ -10784,7 +10784,7 @@ def action_rows_requested(a):
 
 
 def tile_hashes(raw, *, full_frame=False, clock_rect=None, size=None):
-    """one small hash per screen tile of a display.rgba frame (None without a frame). Full-frame mode includes every pixel"""
+    """a hash per screen tile (None without a frame). Full-frame: every pixel; else no status rows and no 8 pt right edge (scroll bar)"""
     import zlib
 
     if not raw:
@@ -10792,7 +10792,7 @@ def tile_hashes(raw, *, full_frame=False, clock_rect=None, size=None):
     sw, sh = size or screen_size(raw=raw)
     row_bytes = sw * 4
     mv = memoryview(raw)
-    start_row = 0 if full_frame else STATUS_ROWS
+    start_row, edge = (0, sw) if full_frame else (STATUS_ROWS, sw - (0 if os.environ.get('FROSTLINE_SETTLE_SCROLLBAR') == '1' else 8))
     rows = sh - start_row
     th, tw = rows // TILE_ROWS, sw // TILE_COLS
     out = []
@@ -10803,7 +10803,7 @@ def tile_hashes(raw, *, full_frame=False, clock_rect=None, size=None):
         for y in range(y0, y1, 1 if full_frame else 2):
             base = y * row_bytes
             for tx in range(TILE_COLS):
-                x1 = sw if tx == TILE_COLS - 1 else (tx + 1) * tw
+                x1 = edge if tx == TILE_COLS - 1 else (tx + 1) * tw
                 x0 = tx * tw
                 if clock_rect and clock_rect[1] <= y < clock_rect[3]:
                     left = min(x1, max(x0, clock_rect[0]))
@@ -11602,21 +11602,12 @@ class Expect:
 
     def arm(self):
         """before the action: what the screen is now"""
-        if self.change:   # two checks 50 ms apart: a screen that is already moving makes "it changed" prove nothing
-            # r7: the activity signal (a prepared CA update damaged the content), never a frame
-            seen = []
-
-            def read():
-                seen.append(screen_activity(self.s))
-                return seen[-1]
-            busy = DEMAND.ActivityWatch(read, size=self.size, status_rows=STATUS_ROWS)
-            busy.feed(time.monotonic())
-            time.sleep(0.05)
-            self.busy = busy.feed(time.monotonic()).changed
-            # the base is the second check: "it changed" is measured from there (one read, not a third)
-            first = [seen[-1]]
-            self.base_sha = DEMAND.ActivityWatch(lambda: first.pop() if first else screen_activity(self.s), size=self.size,
+        if self.change:   # r7: the activity signal (a prepared CA update damaged the content), never a frame
+            self.base_sha = DEMAND.ActivityWatch(lambda: screen_activity(self.s), size=self.size,
                                                  status_rows=STATUS_ROWS).feed(time.monotonic())
+            # damage in the 50 ms behind us (no wait ahead): a screen already moving makes "it changed" prove nothing
+            age = _last_present_age(self.s)
+            self.busy = age is not None and age < 0.05
         if self.navigated:
             self.base_nodes = get_tree(self.s).get('nodes', [])
         return self

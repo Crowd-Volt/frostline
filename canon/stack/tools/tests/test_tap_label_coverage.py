@@ -38,6 +38,23 @@ class TapLabelCoverage(unittest.TestCase):
         self.assertEqual(result['covered_by'], [{'cls': 'SheetBackdrop', 'frame': self.overlay['f']}])
         self.assertNotIn('occluded_tap', result)
 
+    def test_the_quiet_wait_is_skipped_only_for_a_screen_that_was_already_still(self) -> None:
+        """age of the last screen change, animation pending, FROSTLINE_TAP_CREDIT -> whether tap-label watches the screen"""
+        cases = ((0.3, False, None, False), (0.25, False, None, False), (0.2, False, None, True), (None, False, None, True),
+                 (9.0, True, None, True), (9.0, False, '0', True))
+        for age, pending, flag, waits in cases:
+            env = {} if flag is None else {'FROSTLINE_TAP_CREDIT': flag}
+            with self.subTest(age=age, pending=pending, flag=flag), mock.patch.dict(os.environ, env), \
+                    mock.patch.object(F, 'live_session', return_value={}), \
+                    mock.patch.object(F, 'find_nodes', return_value=([self.switch], [self.switch])) as find, \
+                    mock.patch.object(F, '_last_present_age', return_value=age), \
+                    mock.patch.object(F, 'animation_pending', return_value=pending), \
+                    mock.patch.object(F, 'watch_screen', return_value={'wall_ms': 250, 'settled': True}) as watch, \
+                    mock.patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})):
+                result = F.cmd_tap_label(self.args)
+            self.assertEqual((watch.call_count, find.call_count), (1, 2) if waits else (0, 1))
+            self.assertEqual(result['settle']['waited_ms'], 250 if waits else 0)
+
     def test_strict_hit_reports_the_receiver_without_dispatching_the_tap(self):
         self.args.strict_hit = self.args.no_settle = True
         with mock.patch.object(F, 'live_session', return_value={}), \

@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import os
 import time
 from collections.abc import Callable
 from dataclasses import asdict
@@ -649,13 +650,12 @@ def tap_label(a: TapLabelArgs | argparse.Namespace, host: Host) -> Result:
                     f"no visible node labelled {a.label!r} after scrolling it out from under the keyboard",
                 )
     node = pick(pool)
-    # lab 2 C60: tap once what is on screen has stopped moving. The ui-tree frame is the model frame, final as soon as a sheet starts
-    # presenting, while the sheet is still sliding into place (MEASURED canon4.17 seal A and lab 2 t21cvn3/4: a script-driven app's "Share via"
-    # tapped the moment it appeared, the system share sheet never came up: core step 7 "Copy not visible"). Give the target
-    # area time to settle, re-read the node, and flag a target that was moving when the wait ran out.
-    settle = {"waited_ms": 0, "stable": None}
-    target_animating = False
-    if not getattr(a, "no_settle", False):
+    # lab 2 C60: tap once the screen stops moving (a sheet's tree frame is final while it still slides): wait, re-read the node,
+    # flag a target still moving. Skipped when the screen already was still that long (FROSTLINE_TAP_CREDIT=0: always wait).
+    settle, target_animating = {"waited_ms": 0, "stable": None}, False
+    credit = os.environ.get("FROSTLINE_TAP_CREDIT") != "0"
+    still = credit and (host._last_present_age(s) or 0) >= host.TAP_QUIET_S
+    if not (getattr(a, "no_settle", False) or still and not host.animation_pending(s)):
         sz = host.screen_size(s)
         target_tiles = host.tiles_in(node["f"], size=sz)
         w = host.watch_screen(

@@ -255,20 +255,20 @@ class Expectations(unittest.TestCase):
         self.assertEqual(x.exception.extra["unmet"], ["the screen changes"])
 
     def test_change_on_a_screen_that_was_already_moving_is_flagged(self):
-        d = self.device()
-        looks = iter([b"A", b"B", b"C", b"C"])
-
-        def moving() -> dict[str, object]:
-            d.pixels = next(looks, d.pixels)
-            return d.activity()
-
-        with mock.patch.object(fl, "screen_activity", side_effect=lambda s: moving()):
-            r = (
-                fl.Expect({"run": d.run}, change=True, timeout=2, step="tap")
-                .arm()
-                .check()
+        """the record's last damage is 10 ms old: moving. 200 ms old: still, no note. No sleep either way."""
+        for age, flagged in ((0.01, True), (0.2, False), (None, False)):
+            d = self.device()
+            with (
+                mock.patch.object(fl, "_last_present_age", return_value=age),
+                mock.patch.object(
+                    fl.time, "sleep", side_effect=AssertionError("arm waits")
+                ),
+            ):
+                e = fl.Expect({"run": d.run}, change=True, timeout=2, step="tap").arm()
+            d.pixels = b"B"
+            self.assertEqual(
+                "already changing" in e.check().get("note", ""), flagged, age
             )
-        self.assertIn("already changing", r["note"])
 
     def test_gone_and_navigated(self):
         d = self.device()
