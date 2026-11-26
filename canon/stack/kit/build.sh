@@ -82,28 +82,14 @@ OUT=$(cd "$OUT" && pwd)
 KIT="$OUT/frostline-kit-canon4.12$SUFFIX"
 AGAIN="$OUT/frostline-kit-canon4.12.again$SUFFIX"
 
-# Refresh pins in the composed tree after seal verification. Keep the source
-# checkout intact for callers that re-use the composed tree.
-go_pin_work=$(mktemp -d "${TMPDIR:-/tmp}/fl-kit-pins.XXXXXXXX")
-go_pins_applied=()
-restore_go_pins() {
-  for pin in "${go_pins_applied[@]}"; do
-    cp -p -- "$go_pin_work/original/$pin" "$CANON/$pin"
-  done
-  rm -rf -- "$go_pin_work"
-}
-trap restore_go_pins EXIT
-bash "$HERE/go-pins.sh" "$go_pin_work/generated" "$CANON"
-while read -r _ pin; do
-  mkdir -p "$go_pin_work/original/$(dirname "$pin")"
-  cp -p -- "$CANON/$pin" "$go_pin_work/original/$pin"
-  go_pins_applied+=("$pin")
-  cp -- "$go_pin_work/generated/$pin" "$CANON/$pin"
-done < "$go_pin_work/generated/SHA256SUMS"
+# Every kit build proves the Go binaries reproducible and hands this run's digests to make_kit412.py.
+go_pins=$(mktemp -d "${TMPDIR:-/tmp}/fl-kit-pins.XXXXXXXX")
+trap 'rm -rf -- "$go_pins"' EXIT
+bash "$HERE/go-pins.sh" "$go_pins" "$CANON"
 
 build_once() {   # build_once STAGE TAR [CPUS [UMASK]]: CPUS = a taskset list the whole build runs on (default: what this shell
   local stage=$1 tar=$2 cpus=${3:-} um=${4:-$(umask)}   # may use); UMASK = the umask it runs under (default: this shell's)
-  ( umask "$um"; ${cpus:+taskset -c "$cpus"} python3 -B "$HERE/make_kit412.py" "$stage" --canon "$CANON" "${KIT_FLAGS[@]}" > "$stage.log" 2>&1 ) || { tail -5 "$stage.log"; exit 4; }
+  ( umask "$um"; ${cpus:+taskset -c "$cpus"} python3 -B "$HERE/make_kit412.py" "$stage" --canon "$CANON" --go-pins "$go_pins" "${KIT_FLAGS[@]}" > "$stage.log" 2>&1 ) || { tail -5 "$stage.log"; exit 4; }
   ( cd "$stage" && find . -type f ! -name KIT-MANIFEST.sha256 -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > KIT-MANIFEST.sha256 )
   ( cd "$stage" && tar "${TAR_COMPRESS[@]}" --sort=name --owner=0 --group=0 --numeric-owner --mode=a+rX,go-w --mtime=@"$EPOCH" --format=gnu -cf "$tar" . )
 }

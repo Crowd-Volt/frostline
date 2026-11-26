@@ -13,6 +13,7 @@ import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 import frostline_derive as derive
@@ -25,16 +26,119 @@ RELEASE = STACK.parent / 'ci/release.py'
 OVERLAYS = ('additions', 'additions-glass', 'additions-xct', 'additions-car')
 
 
+# Each Go binary the kit ships: its source directory, then the kit paths of the binary and of its digest.
+GO_BINARIES = {
+    'go/cmd/frostline-core': ('libexec/frostline-core', 'libexec/frostline-core.sha256'),
+    'go/cmd/frostline': ('libexec/frostline-client/frostline-linux-arm64', 'libexec/frostline-client/linux-arm64.sha256'),
+    'stack/tools/resident-worker': ('stack/tools/frostline-resident', 'stack/tools/frostline-resident.sha256'),
+    'stack/tools/goru-worker': ('stack/tools/frostline-goru', 'stack/tools/frostline-goru.sha256'),
+}
+
+
+def write_go_builders(canon: Path, body: str = 'printf "mock worker" > "$out"') -> None:
+    """A build.sh per Go source that runs BODY with $out = the binary to write (the front's takes an output directory)."""
+    for source in GO_BINARIES:
+        (canon / source).mkdir(parents=True, exist_ok=True)
+        out = '$1/frostline-linux-arm64' if source == 'go/cmd/frostline' else '$1'
+        mkdir = 'mkdir -p "$1"\n' if source == 'go/cmd/frostline' else ''
+        (canon / source / 'build.sh').write_text(f'{mkdir}out="{out}"\n{body}\n')
+
+
 def builder_functions(stage):
     # The builder stages the production kit at import time. Load only the functions that write fixture files.
     path = KIT_TOOLS / 'make_kit412.py'
     tree = ast.parse(path.read_text())
-    names = {'put', 'portable_prebuilt_meta', 'stage_overlay', 'launch_runtime_receipt', 'stage_setup_vendor'}
+    names = {'put', 'portable_prebuilt_meta', 'stage_overlay', 'launch_runtime_receipt', 'stage_setup_vendor',
+             'sha', 'go_pin', 'put_core', 'put_front', 'put_resident_worker', 'put_goru_worker'}
     tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in names
                  or isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == 'BACKUP' for t in node.targets)]
-    scope = dict(STAGE=stage, Path=Path, os=os, shutil=shutil, re=re, json=json)
+    scope = dict(STAGE=stage, Path=Path, os=os, shutil=shutil, re=re, json=json, hashlib=hashlib, subprocess=subprocess,
+                 tempfile=tempfile)
     exec(compile(tree, str(path), 'exec'), scope)
     return scope
+
+
+class GoReproducibility(unittest.TestCase):
+    """No Go binary digest is committed. go-pins.sh proves each kit build reproducible and make_kit412.py packs only
+    the binaries it proved."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.canon = self.root / 'canon'
+        self.pins = self.root / 'pins'
+        write_go_builders(self.canon)
+
+    def go_pins(self) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ, TMPDIR=str(self.root), GOCACHE=str(self.root / 'ambient-cache'))
+        return subprocess.run(['bash', str(KIT_TOOLS / 'go-pins.sh'), str(self.pins), str(self.canon)],
+                              capture_output=True, text=True, env=env, timeout=30)
+
+    def test_no_go_binary_digest_is_committed(self) -> None:
+        self.assertEqual(sorted(str(p.relative_to(STACK.parent)) for p in STACK.parent.rglob('linux-arm64.sha256')), [])
+
+    def test_two_equal_builds_publish_their_digests(self) -> None:
+        done = self.go_pins()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        digest = hashlib.sha256(b'mock worker').hexdigest() + '\n'
+        self.assertEqual({str(p.parent.relative_to(self.pins)): p.read_text() for p in self.pins.rglob('linux-arm64.sha256')},
+                         dict.fromkeys(GO_BINARIES, digest))
+
+    def assert_not_reproducible(self, body: str) -> None:
+        for source in GO_BINARIES:
+            with self.subTest(source=source):
+                write_go_builders(self.canon)
+                script = self.canon / source / 'build.sh'
+                script.write_text(script.read_text().replace('printf "mock worker" > "$out"', body))
+                done = self.go_pins()
+                self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
+                self.assertIn('linux/arm64 builds differ', done.stdout)
+                self.assertEqual(list(self.pins.iterdir()), [])
+
+    def test_output_that_depends_on_the_go_cache_fails(self) -> None:
+        self.assert_not_reproducible('printf "%s" "$GOCACHE" > "$out"')
+
+    def test_output_that_depends_on_the_source_path_fails(self) -> None:
+        self.assert_not_reproducible('(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) > "$out"')
+
+    def test_a_failed_hash_tool_fails_instead_of_comparing_two_empty_digests(self) -> None:
+        broken = self.root / 'broken-bin'
+        broken.mkdir()
+        (broken / 'shasum').write_text('#!/bin/sh\nexit 1\n')
+        (broken / 'shasum').chmod(0o755)
+        with mock.patch.dict(os.environ, {'PATH': f'{broken}:{os.environ["PATH"]}'}):
+            done = self.go_pins()
+        self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertIn('has no sha256', done.stdout)
+        self.assertEqual(list(self.pins.rglob('linux-arm64.sha256')), [])
+
+    def test_packer_ships_only_the_binary_go_pins_proved(self) -> None:
+        stage = self.root / 'stage'
+        builder = builder_functions(stage)
+        builder.update(S=self.canon / 'stack', GO_PINS=self.pins)
+        unit = self.canon / 'stack/kit/systemd'
+        unit.mkdir(parents=True)
+        for name in ('frostline-core.socket', 'frostline-core.service'):
+            (unit / name).write_text(name)
+        write_go_builders(self.canon, 'printf "mock worker" > "$out"\n[ -z "${2:-}" ] || [ "$2" = linux-arm64 ] || echo notice > "$2"')
+        packers = {'go/cmd/frostline-core': 'put_core', 'go/cmd/frostline': 'put_front',
+                   'stack/tools/resident-worker': 'put_resident_worker', 'stack/tools/goru-worker': 'put_goru_worker'}
+        for source, packer in packers.items():
+            with self.subTest(source=source):
+                with self.assertRaises(FileNotFoundError):   # no go-pins.sh digest for this build
+                    builder[packer]()
+                pin = self.pins / source / 'linux-arm64.sha256'
+                pin.parent.mkdir(parents=True)
+                pin.write_text('0' * 64 + '\n')
+                with self.assertRaisesRegex(RuntimeError, 'differs from the one go-pins.sh built twice'):
+                    builder[packer]()
+                binary, sidecar = (stage / rel for rel in GO_BINARIES[source])
+                self.assertFalse(binary.exists())
+                pin.write_text(hashlib.sha256(b'mock worker').hexdigest() + '\n')
+                builder[packer]()
+                self.assertEqual(binary.read_bytes(), b'mock worker')
+                self.assertEqual(sidecar.read_text(), pin.read_text())
 
 
 class KitArchive(unittest.TestCase):
@@ -63,7 +167,10 @@ class KitArchive(unittest.TestCase):
         (tool / 'make_kit412.py').write_text(
             'import os, shutil, sys\nfrom pathlib import Path\n'
             'src, dest = Path(os.environ["KIT_FIXTURE"]), Path(sys.argv[1])\n'
-            'for pin in Path(sys.argv[3]).rglob("linux-arm64.sha256"):\n'
+            'assert sys.argv[4] == "--go-pins", sys.argv\n'
+            'pins = list(Path(sys.argv[5]).rglob("linux-arm64.sha256"))\n'
+            'assert len(pins) == int(os.environ["KIT_GO_COUNT"]), pins\n'
+            'for pin in pins:\n'
             '    assert pin.read_text().strip() == os.environ["KIT_GO_DIGEST"]\n'
             'for p in sorted(src.rglob("*")):\n'
             '    d = dest / p.relative_to(src)\n'
@@ -80,21 +187,13 @@ class KitArchive(unittest.TestCase):
         canon = out / 'canon'
         (canon / 'stack').mkdir(parents=True)
         (canon / 'stack/seal.py').write_text('print("verify: OK")\n')
-        pins = []
-        for source in ('go/cmd/frostline-core', 'stack/tools/resident-worker', 'stack/tools/goru-worker'):
-            target = canon / source
-            target.mkdir(parents=True)
-            (target / 'build.sh').write_text('printf "mock worker" > "$1"\n')
-            pin = target / 'linux-arm64.sha256'
-            pin.write_text('stale\n')
-            pins.append(pin)
+        write_go_builders(canon)
         env = dict(os.environ, PATH=f'{tool}:{os.environ["PATH"]}', KIT_FIXTURE=str(self.stage),
-                   KIT_GO_DIGEST=hashlib.sha256(b'mock worker').hexdigest())
+                   KIT_GO_COUNT=str(len(GO_BINARIES)), KIT_GO_DIGEST=hashlib.sha256(b'mock worker').hexdigest())
         flags = ['--zstd'] if compressed else []
         subprocess.run(['bash', str(tool / 'build.sh'), '--out', str(out), '--canon', str(canon),
                         '--check-reproducible', *flags], check=True, env=env, capture_output=True)
-        for pin in pins:
-            self.assertEqual(pin.read_text(), 'stale\n')
+        self.assertEqual(list(canon.rglob('*.sha256')), [], 'the kit build writes nothing into the source tree')
         kit = out / ('frostline-kit-canon4.12.tar.zst' if compressed else 'frostline-kit-canon4.12.tar')
         subprocess.run(['sha256sum', '-c', str(kit) + '.sha256'], check=True, capture_output=True)
         return kit

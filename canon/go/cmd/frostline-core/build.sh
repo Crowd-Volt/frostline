@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the box service for the kit: Go 1.25.5 (GOTOOLCHAIN), vendored modules only, reproducible (-trimpath, no VCS stamp,
-# empty build id). make_kit412.py checks the result against linux-arm64.sha256.
+# empty build id). No digest is committed: stack/kit/go-pins.sh builds twice and compares.
 set -euo pipefail
 if [[ $# != 1 ]]; then
     echo "usage: $0 OUTPUT" >&2

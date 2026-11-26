@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the installed-mode Frostline kit from the pinned inputs on the build lab.
 
-  make_kit412.py STAGE_DIR [--include-ipsw]   (FROSTLINE_PREBUILT_RECORD = the recorded store)
+  make_kit412.py STAGE_DIR --go-pins DIR [--include-ipsw]   (FROSTLINE_PREBUILT_RECORD = the recorded store)
 
 The kit unpacks into FROSTLINE_HOME (install.sh: /opt/frostline) with stack/ at the top. It contains Frostline code and
 Frostline-made metadata only: no Apple file. Everything Apple comes from the user's own `frostline setup` (the genuine
@@ -23,9 +23,11 @@ RECORD = Path(os.environ.get('FROSTLINE_PREBUILT_RECORD') or LABR / 'tmp/frostli
 parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 parser.add_argument('stage', type=Path)
 parser.add_argument('--canon', type=Path, default=C, help='composed kit source tree')
+parser.add_argument('--go-pins', type=Path, required=True, help="go-pins.sh's output: the digests of its two Go builds")
 parser.add_argument('--include-ipsw', action='store_true', help='bundle the pinned executable for offline legacy setup')
 args = parser.parse_args()
 STAGE = args.stage
+GO_PINS = args.go_pins.resolve()
 C = args.canon.resolve()
 S = C / 'stack'
 # canon4.11 (fresh-VM K3): every variant the CLI/MCP documents must have recorded entries (build.sh --record-prebuilt)
@@ -190,6 +192,14 @@ COMMAND_TOOLS = [
 TOOLS.extend(COMMAND_TOOLS)
 
 
+def go_pin(source, binary):
+    """The digest file go-pins.sh wrote for SOURCE after its two builds agreed; BINARY, built here to be packed, must match."""
+    pin = GO_PINS / source / 'linux-arm64.sha256'
+    if sha(binary) != pin.read_text().strip():
+        raise RuntimeError(f'{source}: the linux/arm64 binary to pack differs from the one go-pins.sh built twice')
+    return pin
+
+
 def put_goru_worker():
     worker = S / 'tools/goru-worker'
     with tempfile.TemporaryDirectory(prefix='frostline-goru-kit-') as scratch:
@@ -197,9 +207,7 @@ def put_goru_worker():
         env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.5', GOFLAGS='')
         notices = Path(scratch) / 'frostline-goru-NOTICES.txt'
         subprocess.run(['bash', str(worker / 'build.sh'), str(binary), str(notices)], env=env, check=True)
-        pin = worker / 'linux-arm64.sha256'
-        if sha(binary) != pin.read_text().strip():
-            raise RuntimeError('frostline-goru linux/arm64 digest differs from the kit pin')
+        pin = go_pin('stack/tools/goru-worker', binary)
         put('stack/tools/frostline-goru', binary, mode=0o755)
         put('stack/tools/frostline-goru-NOTICES.txt', notices)
         put('stack/tools/frostline-goru.sha256', pin)
@@ -207,31 +215,27 @@ def put_goru_worker():
 
 def put_resident_worker():
     """go-device-worker: the per-device resident Go worker (stack/tools/frostline-resident), built with the pinned Go
-    toolchain (GOTOOLCHAIN=go1.25.5, standard library only) and checked against its linux/arm64 pin."""
+    toolchain (GOTOOLCHAIN=go1.25.5, standard library only) and checked against this build's go-pins.sh digest."""
     import tempfile
     worker = S / 'tools/resident-worker'
     with tempfile.TemporaryDirectory(prefix='frostline-resident-kit-') as scratch:
         binary = Path(scratch) / 'frostline-resident'
         env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.5', GOFLAGS='', CGO_ENABLED='0')
         subprocess.run(['bash', str(worker / 'build.sh'), str(binary)], env=env, check=True)
-        pin = worker / 'linux-arm64.sha256'
-        if sha(binary) != pin.read_text().split()[0].strip():
-            raise RuntimeError('frostline-resident linux/arm64 digest differs from the kit pin')
+        pin = go_pin('stack/tools/resident-worker', binary)
         put('stack/tools/frostline-resident', binary, mode=0o755)
         put('stack/tools/frostline-resident.sha256', pin)
 
 
 def put_core():
-    """The box service (libexec/frostline-core), built from canon/go with the pinned Go toolchain and checked against its
-    linux/arm64 pin, and its systemd units (install.sh fills in the service user and prefix)."""
+    """The box service (libexec/frostline-core), built from canon/go with the pinned Go toolchain and checked against this
+    build's go-pins.sh digest, and its systemd units (install.sh fills in the service user and prefix)."""
     source = S.parent / 'go/cmd/frostline-core'
     with tempfile.TemporaryDirectory(prefix='frostline-core-kit-') as scratch:
         binary = Path(scratch) / 'frostline-core'
         env = dict(os.environ, GOOS='linux', GOARCH='arm64', GOARM64='v8.0', GOTOOLCHAIN='go1.25.5', GOFLAGS='', CGO_ENABLED='0')
         subprocess.run(['bash', str(source / 'build.sh'), str(binary)], env=env, check=True)
-        pin = source / 'linux-arm64.sha256'
-        if sha(binary) != pin.read_text().split()[0].strip():
-            raise RuntimeError('frostline-core linux/arm64 digest differs from the kit pin')
+        pin = go_pin('go/cmd/frostline-core', binary)
         put('libexec/frostline-core', binary, mode=0o755)
         put('libexec/frostline-core.sha256', pin)
     for unit in ('frostline-core.socket', 'frostline-core.service'):
@@ -244,11 +248,9 @@ def put_front():
         target = 'linux-arm64'
         subprocess.run(['bash', str(source / 'build.sh'), scratch, target], check=True)
         binary = Path(scratch) / f'frostline-{target}'
-        pin = source / f'{target}.sha256'
-        if sha(binary) != pin.read_text().strip():
-            raise RuntimeError(f'frostline front {target} digest differs from the kit pin')
+        pin = go_pin('go/cmd/frostline', binary)
         put(f'libexec/frostline-client/{binary.name}', binary, mode=0o755)
-        put(f'libexec/frostline-client/{pin.name}', pin)
+        put(f'libexec/frostline-client/{target}.sha256', pin)
 
 
 put_core()

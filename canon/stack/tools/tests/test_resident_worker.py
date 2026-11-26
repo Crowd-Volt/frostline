@@ -109,8 +109,6 @@ class VerifiedBinary(unittest.TestCase):
         mk = (STACK / 'kit/make_kit412.py').read_text()
         self.assertIn("'frostline_resident.py', 'frostline-resident'", mk)
         self.assertIn("put('stack/tools/frostline-resident.sha256', pin)", mk)
-        pin = (WORKER_SRC / 'linux-arm64.sha256').read_text().split()[0]
-        self.assertRegex(pin, r'^[0-9a-f]{64}$')
         self.assertEqual((WORKER_SRC / 'go.mod').read_text().count('require'), 0, 'standard library only')
 
 
