@@ -16,10 +16,11 @@ import stat
 import sys
 import time
 from collections import deque
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from typing import Any
 
 import frostline_cliux as CU
 import frostline_ui as U
@@ -1014,6 +1015,37 @@ def r_type(ui, o, cfg):
     return [_ok(ui, 'Typed %s' % json.dumps(o.get('text') or o.get('typed') or ''))]
 
 
+TREE_CAP_NODES, TREE_CAP_VISITED = 5000, 30000   # the observer's own limits for one tree read (text_input.m TREE_MAX_*); its reply says them when it can
+
+
+def tree_cut(reply: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The plain words for a tree read the observer cut (soak 11-25, B18), or None when it was not cut. A cut keeps the part it
+    read first, and the observer reads the app from the bottom of the z-order up, so what it loses is the frontmost layer (a sheet,
+    an alert, the top window) unless it kept that layer on purpose (`frontmost_nodes`). An agent that is told the list is complete
+    would conclude that the sheet it sees on the screenshot has no controls. Returns note and next."""
+    if not reply.get('truncated'):
+        return None
+
+    def count(key: str, default: int) -> int:
+        v = reply.get(key)
+        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else default
+
+    nodes, visited = count('cap_nodes', TREE_CAP_NODES), count('cap_visited', TREE_CAP_VISITED)
+    kept = reply.get('frontmost_nodes')
+    limit = f'at most {nodes} nodes listed or {visited} views read'
+    if isinstance(kept, int) and not isinstance(kept, bool) and kept >= 0:
+        note = (f"This screen is bigger than one tree read keeps ({limit}), so part of it is not listed. The frontmost layer "
+                f"(the top window, a sheet, an alert) was read last on purpose and its {kept} nodes are here, but it may still be "
+                "incomplete.")
+    else:
+        note = (f"This screen is bigger than one tree read keeps ({limit}), so the list is cut. This observer reads the app first and "
+                "the frontmost layer (the top window, a sheet, an alert) last, so those controls may be missing.")
+    note += " tap-label, wait-for and find search this same cut list, so a control that is not listed is not found by them either."
+    nxt = ("take a screenshot to see the screen, or narrow it: ui-tree without --all lists only what is on screen (--all lists "
+           "off-screen views too and is cut sooner); a very long list is the usual cause, so scroll it or close it first")
+    return {'truncated': True, 'note': note, 'next': nxt}
+
+
 def r_look(ui, o, cfg):
     lines = [_ok(ui, 'Screen %s' % o.get('verdict', 'ready'))]
     if o.get('image_b64'):
@@ -1025,9 +1057,11 @@ def r_look(ui, o, cfg):
         import frostline_look as LK
         for r in o.get('rows') or []:
             lines.append(LK.format_row(r))
-    for key in ('labels_note', 'labels_error', 'rows_error'):
+    for key in ('labels_note', 'labels_error', 'rows_error', 'tree_note'):
         if o.get(key):
             lines.append('  ' + o[key])
+    if o.get('tree_next'):
+        lines.append('  next: ' + o['tree_next'])
     return lines
 
 
@@ -1053,7 +1087,10 @@ def r_tree(ui, o, cfg):
         seen.add((name, int(c[0]), int(c[1])))
         rows.append('  %-34s %-6s %s' % (name[:34], 'button' if n.get('button') else '', '%d,%d' % (c[0], c[1])))
     head = '%d labelled elements on screen  %s' % (len(rows), _dim(ui, '(tap one: frostline tap-label "NAME"; all: --json)'))
-    return [head] + rows[:60] + (['  ... %d more (--json for all)' % (len(rows) - 60)] if len(rows) > 60 else [])
+    cut = ['  ' + o['truncated_note']] if o.get('truncated_note') else []
+    if cut and o.get('truncated_next'):
+        cut.append('  next: ' + o['truncated_next'])
+    return [head] + cut + rows[:60] + (['  ... %d more (--json for all)' % (len(rows) - 60)] if len(rows) > 60 else [])
 
 
 def r_find(ui, o, cfg):

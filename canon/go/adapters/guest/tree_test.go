@@ -326,3 +326,44 @@ func TestLocatorNodesCarryTheirFrame(t *testing.T) {
 		t.Fatal("a caller changed the tree through the node's frame")
 	}
 }
+
+// soak 11-25 (B18): the observer says when it cut a tree read at its limits. Its truncated is 1 or 0 (an int expression in
+// Objective-C); a boolean is read too; the counts are advice for the reply's words, and a field of the wrong type is ignored
+// without failing the tree.
+func TestTreeReadsTheObserversCutReport(t *testing.T) {
+	tree := func(extra string) *observe.TreeCut {
+		t.Helper()
+		decoded, err := decodeTree([]byte(`{"status":"ok","nodes":[{"i":0,"c":[1,2]}]` + extra + `}`))
+		if err != nil {
+			t.Fatalf("%s: %v", extra, err)
+		}
+		return decoded.Cut
+	}
+	if cut := tree(`,"truncated":1,"cap_nodes":5000,"cap_visited":30000,"frontmost_nodes":43`); cut == nil || cut.CapNodes != 5000 || cut.CapVisited != 30000 || cut.Frontmost == nil || *cut.Frontmost != 43 {
+		t.Errorf("a cut read with its counts: %+v", cut)
+	}
+	if cut := tree(`,"truncated":true`); cut == nil || cut.Frontmost != nil || cut.CapNodes != 0 {
+		t.Errorf("true with no counts is an older observer's report: %+v", cut)
+	}
+	if cut := tree(`,"truncated":1,"frontmost_nodes":0`); cut == nil || cut.Frontmost == nil || *cut.Frontmost != 0 {
+		t.Errorf("zero frontmost nodes is said: %+v", cut)
+	}
+	for name, extra := range map[string]string{
+		"absent": ``, "zero": `,"truncated":0`, "false": `,"truncated":false`, "null": `,"truncated":null`, "two": `,"truncated":2`,
+		"a string": `,"truncated":"1"`, "a list": `,"truncated":[1]`, "an object": `,"truncated":{"a":1}`, "negative": `,"truncated":-1`,
+	} {
+		if cut := tree(extra); cut != nil {
+			t.Errorf("%s: a read that was not cut: %+v", name, cut)
+		}
+	}
+	for name, extra := range map[string]string{
+		"a string": `,"cap_nodes":"5000","cap_visited":"x","frontmost_nodes":"7"`, "negative": `,"cap_nodes":-1,"cap_visited":-5,"frontmost_nodes":-3`,
+		"huge": `,"cap_nodes":1e300,"cap_visited":99999999999,"frontmost_nodes":9007199254740993`, "a float": `,"cap_nodes":5000.5,"frontmost_nodes":1.5`,
+		"null": `,"cap_nodes":null,"frontmost_nodes":null`, "a list": `,"cap_nodes":[1],"frontmost_nodes":{"a":1}`,
+	} {
+		cut := tree(`,"truncated":1` + extra)
+		if cut == nil || cut.CapNodes != 0 || cut.CapVisited != 0 || cut.Frontmost != nil {
+			t.Errorf("%s: unusable counts are left out and the cut is still said: %+v", name, cut)
+		}
+	}
+}

@@ -28,6 +28,13 @@ type treeWire struct {
 	Alert  *observe.SystemAlert `json:"system_alert"`
 	Status string               `json:"status"`
 	Nodes  []json.RawMessage    `json:"nodes"`
+	// The observer says when it cut the read at its limits (soak 11-25, B18). Truncated is 1 or 0 from this observer, true or
+	// false from another; the rest are small counts. All are advice for the reply's words: a field of the wrong type is ignored
+	// and never fails the tree.
+	Truncated      json.RawMessage `json:"truncated"`
+	CapNodes       json.RawMessage `json:"cap_nodes"`
+	CapVisited     json.RawMessage `json:"cap_visited"`
+	FrontmostNodes json.RawMessage `json:"frontmost_nodes"`
 }
 
 // ValidateTree checks an observer payload and issues an immutable tree.
@@ -46,13 +53,43 @@ func ValidateTree(data []byte) (validated.Validated[validated.Tree], error) {
 	if err != nil {
 		return validated.Validated[validated.Tree]{}, err
 	}
-	return validated.MintTree(tree.Nodes, tree.Alert, tree.Skipped), nil
+	return validated.MintTree(tree.Nodes, tree.Alert, tree.Skipped, tree.Cut), nil
 }
 
 type decodedTree struct {
 	Alert   *observe.SystemAlert
+	Cut     *observe.TreeCut
 	Nodes   []observe.Node
 	Skipped []observe.SkippedNode
+}
+
+// smallCount reads a count the observer reports for the reply's words: a JSON integer from 0 to a million, else false.
+func smallCount(raw json.RawMessage) (int, bool) {
+	var v int
+	if len(raw) == 0 || string(raw) == "null" || json.Unmarshal(raw, &v) != nil || v < 0 || v > 1_000_000 {
+		return 0, false
+	}
+	return v, true
+}
+
+// treeCut is the observer's cut report, or nil when the read was not cut. truncated: 1 or true.
+func treeCut(wire *treeWire) *observe.TreeCut {
+	var flag bool
+	if n, ok := smallCount(wire.Truncated); ok {
+		flag = n == 1
+	} else if json.Unmarshal(wire.Truncated, &flag) != nil {
+		flag = false
+	}
+	if !flag {
+		return nil
+	}
+	cut := &observe.TreeCut{}
+	cut.CapNodes, _ = smallCount(wire.CapNodes)
+	cut.CapVisited, _ = smallCount(wire.CapVisited)
+	if kept, ok := smallCount(wire.FrontmostNodes); ok {
+		cut.Frontmost = &kept
+	}
+	return cut
 }
 
 func decodeTree(data []byte) (decodedTree, error) {
@@ -60,7 +97,7 @@ func decodeTree(data []byte) (decodedTree, error) {
 	if len(data) > maxReplyBytes || !utf8.Valid(data) || !strictJSON(data) || json.Unmarshal(data, &wire) != nil || wire.Status != "ok" || len(wire.Nodes) > maxNodes {
 		return decodedTree{}, ErrInvalidTree
 	}
-	tree := decodedTree{Alert: wire.Alert, Nodes: make([]observe.Node, 0, len(wire.Nodes))}
+	tree := decodedTree{Alert: wire.Alert, Cut: treeCut(&wire), Nodes: make([]observe.Node, 0, len(wire.Nodes))}
 	if tree.Alert != nil {
 		if len(tree.Alert.Buttons) > 64 || tree.Alert.Serial >= 1<<53 {
 			return decodedTree{}, ErrInvalidTree

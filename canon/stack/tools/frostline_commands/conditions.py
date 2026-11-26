@@ -433,6 +433,17 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
                 answer["note"] = (
                     "label was never seen; use appear_within to require a transition"
                 )
+            import frostline_human as H
+
+            # soak 11-25 (B18): "gone" read from a cut list proves nothing: the label may be in the part that was not listed
+            if H.tree_cut(tree):
+                answer["truncated"] = True
+                answer["note"] = (
+                    f"{answer['note']}; " if answer.get("note") else ""
+                ) + (
+                    "the tree was cut, so the label may be in the part that was not listed and gone is not proven: "
+                    "check with frostline screenshot"
+                )
             return answer
         if (
             a.gone
@@ -456,6 +467,13 @@ def wait_for(a: WaitForArgs | argparse.Namespace, host: Host) -> Result:
             more = (
                 {"alerts": alerts, "appeared": appeared} if (alerts or appeared) else {}
             )
+            if stalled is None and tree is not None:
+                import frostline_human as H
+
+                # soak 11-25 (B18): the label may be in the part that was not listed
+                if cut := H.tree_cut(tree):
+                    line = f"{line}; {cut['note']}" if line else cut["note"]
+                    more["truncated"] = True
             if stalled is not None:
                 line, nxt = _stall_reply(
                     stalled, line or "", nxt, str(a.label), timeout, bool(a.gone)

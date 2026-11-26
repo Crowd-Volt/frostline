@@ -34,8 +34,22 @@ func (v *Validated[T]) Value() (T, bool) { return v.value, v.valid }
 // Tree contains a validated accessibility reply.
 type Tree struct {
 	alert   *observe.SystemAlert
+	cut     *observe.TreeCut
 	nodes   []observe.Node
 	skipped []observe.SkippedNode
+}
+
+// Cut says the observer cut this tree read at its limits, or is nil when it did not.
+func (t Tree) Cut() *observe.TreeCut {
+	if t.cut == nil {
+		return nil
+	}
+	cut := *t.cut
+	if cut.Frontmost != nil {
+		kept := *cut.Frontmost
+		cut.Frontmost = &kept
+	}
+	return &cut
 }
 
 // Skipped lists the nodes validation dropped or normalized, in payload order.
@@ -200,8 +214,8 @@ func (p *PNG) Size() image.Point { return p.size }
 func (p *PNG) Reader() io.Reader { return p.reader() }
 
 // MintTree is reserved for the guest validation boundary.
-func MintTree(nodes []observe.Node, alert *observe.SystemAlert, skipped []observe.SkippedNode) Validated[Tree] {
-	return Validated[Tree]{value: Tree{nodes: nodes, alert: alert, skipped: skipped}, valid: true}
+func MintTree(nodes []observe.Node, alert *observe.SystemAlert, skipped []observe.SkippedNode, cut *observe.TreeCut) Validated[Tree] {
+	return Validated[Tree]{value: Tree{nodes: nodes, alert: alert, skipped: skipped, cut: cut}, valid: true}
 }
 
 // MintPNG is reserved for the guest validation boundary. reader must return

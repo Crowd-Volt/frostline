@@ -15,6 +15,7 @@ import (
 
 // ObservationSession pins trusted host and resident identities for a read.
 type ObservationSession struct {
+	cut      *observe.TreeCut
 	state    string
 	device   model.DeviceID
 	identity ctrl.Identity
@@ -168,8 +169,12 @@ func (s *ObservationSession) uprightTree(ctx context.Context) (validated.Tree, m
 	}
 	geometry := s.Geometry()
 	geometry.Orientation = orientation
+	s.cut = checked.Cut()
 	return checked, geometry, nil
 }
+
+// TreeCut says the tree the last read used was cut by the observer at its limits (nil when it was not).
+func (s *ObservationSession) TreeCut() *observe.TreeCut { return s.cut }
 
 // WaitPresent waits for a new presentation in the pinned resident generation.
 // An unset result means the resident wait ended without a new presentation.

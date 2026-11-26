@@ -39,9 +39,12 @@ type lookLabelReply struct {
 	Command     string `json:"cmd"`
 	Verdict     string `json:"verdict"`
 	LabelsNote  string `json:"labels_note,omitempty"`
-	Image       []byte `json:"image_b64,omitempty"`
-	InlinePNG   []byte `json:"png_b64,omitempty"`
-	Presented   []byte `json:"_presented,omitempty"`
+	// TreeNote and TreeNext say, in words, that the observer cut the tree read at its limits (soak 11-25, B18).
+	TreeNote  string `json:"tree_note,omitempty"`
+	TreeNext  string `json:"tree_next,omitempty"`
+	Image     []byte `json:"image_b64,omitempty"`
+	InlinePNG []byte `json:"png_b64,omitempty"`
+	Presented []byte `json:"_presented,omitempty"`
 	// URLSchemes and FixtureRoutes are what the running app advertises, as the Python look reports them.
 	URLSchemes    []string `json:"url_schemes"`
 	FixtureRoutes []string `json:"fixture_routes"`
@@ -57,8 +60,19 @@ type lookLabelReply struct {
 	AppScale     uint8             `json:"app_scale"`
 	Native       bool              `json:"native"`
 	OK           bool              `json:"ok"`
+	// TreeTruncated is true when the observer cut the tree read at its limits.
+	TreeTruncated bool `json:"tree_truncated,omitempty"`
 	// treeSkipped marks a look that did not read the tree (--labels 0): the label count is unknown, not zero.
 	treeSkipped bool
+}
+
+// noteTreeCut says in the reply, in words, that the observer cut the tree read at its limits (soak 11-25, B18).
+func (r *lookLabelReply) noteTreeCut(cut *observe.TreeCut) {
+	if cut == nil {
+		return
+	}
+	r.TreeTruncated = true
+	r.TreeNote, r.TreeNext = cut.Words()
 }
 
 // lookLabels serves look from the resident control socket. When the device has none (ErrNoControlSocket: the socket is opt-in at
@@ -141,6 +155,7 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 		out.LabelSummary = &labels
 	}
 	out.treeSkipped = skippedTree
+	out.noteTreeCut(device.TreeCut())
 	if geometry.Orientation != model.Portrait {
 		out.Orientation = geometry.Orientation
 	}
@@ -196,6 +211,10 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 		}
 		if out.LabelsNote != "" {
 			fmt.Fprintln(&body, "  "+out.LabelsNote)
+		}
+		if out.TreeNote != "" {
+			fmt.Fprintln(&body, "  "+out.TreeNote)
+			fmt.Fprintln(&body, "  next: "+out.TreeNext)
 		}
 		if len(out.URLSchemes) > 0 {
 			fmt.Fprintln(&body, "  URL schemes  "+strings.Join(out.URLSchemes, ", "))

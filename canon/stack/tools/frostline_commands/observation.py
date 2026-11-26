@@ -235,6 +235,7 @@ def ui_tree(a: UiTreeArgs | argparse.Namespace, host: Host) -> Result:
         deadline=host.time.monotonic() + host.text_cmd_timeout(),
     )  # lab 2 t115: --hit = the hit pass on every node
     nodes = r.get("nodes", [])
+    cut = H.tree_cut(r)  # soak 11-25 (B18): a cut list says so, in words an agent reads
     if getattr(
         a, "text", False
     ):  # DOGFOOD-1 #22: the readable rows a terminal gets, for a caller whose stdout is a pipe
@@ -248,7 +249,9 @@ def ui_tree(a: UiTreeArgs | argparse.Namespace, host: Host) -> Result:
                             o, nodes, size=host.screen_size(s)
                         )
                         if o != 1
-                        else nodes
+                        else nodes,
+                        "truncated_note": cut["note"] if cut else None,
+                        "truncated_next": cut["next"] if cut else None,
                     },
                     host.CFG,
                 )
@@ -282,10 +285,16 @@ def ui_tree(a: UiTreeArgs | argparse.Namespace, host: Host) -> Result:
                 "hosted_occlusion",
                 "hit_ms",
                 "unhittable",
+                "cap_nodes",
+                "cap_visited",
+                "frontmost_nodes",
+                "pruned",
             )
             if r.get(k) is not None
         }
     )  # lab 2 t115: hit_ms, unhittable
+    if cut:
+        out["truncated_note"], out["truncated_next"] = cut["note"], cut["next"]
     o = host.scene_orientation(s)  # lab 2 C119: frames and centres in interface points
     out["screen"] = list(host.interface_size(o))
     if r.get(

@@ -466,6 +466,10 @@ def observe(a: argparse.Namespace, host: SimpleNamespace) -> dict[str, Any]:
             else:
                 tree = host.get_tree(s, False)
             nodes = host.nodes_to_interface(orientation, tree.get('nodes', []), size=size) if orientation != 1 else tree.get('nodes', [])
+            import frostline_human as H
+
+            if cut := H.tree_cut(tree):   # soak 11-25 (B18): a cut tree says so, with what to do
+                out.update(tree_truncated=True, tree_note=cut['note'], tree_next=cut['next'])
             if not only and limit != 0:
                 out.update(screen_nodes(nodes, limit, w, h, verbose=host.GFLAGS['verbose']))
                 shown, total = len(out['labels']), out['labels_total']
