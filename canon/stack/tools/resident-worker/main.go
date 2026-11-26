@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"runtime/debug"
+	"runtime"
 	"strconv"
 	"syscall"
 	"unsafe"
@@ -21,11 +21,13 @@ func usage() int {
 	return 2
 }
 
-// The resident personalities stay small: a tight GC target and a soft memory limit (the heap is a few hundred KiB of
-// state; garbage is file-read buffers). The process name is set because an exec through /proc/self/fd/N names it "N".
+// The resident personalities are waits: each runs on one P and with the runtime's default GC target. A 4 MiB soft memory
+// limit (below what the runtime itself holds) and GOGC 20 kept the collector running on all 8 CPUs: MEASURED lab 6,
+// 2026-11-26, one idle device on 8 CPUs, monitor + supervisor + stall watcher 0.028 CPU-s/s at about 920 context switches/s
+// (0.047 in the first 40 s), against 0.0041 at about 110 with these settings, for 2.3 MiB more private memory per device
+// across the five resident processes. The process name is set because an exec through /proc/self/fd/N names it "N".
 func lean() {
-	debug.SetGCPercent(20)
-	debug.SetMemoryLimit(4 << 20)
+	runtime.GOMAXPROCS(1)
 	name := []byte("frostline-resid\x00")
 	syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_NAME, uintptr(unsafe.Pointer(&name[0])), 0)
 }
