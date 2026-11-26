@@ -7,11 +7,13 @@
 # The Go serve never execs: a served `forward ...` is a wire call the core runs, so the process needs no privilege, no
 # setuid helper and no sudo (REVIEW-1684 finding 5). The member's own state directories are the only writable paths below
 # the home; `team add` adds the drop-in that names them (in a system unit %h is root's home, not User='s).
+# Not PartOf the core: a core stop (the kit switch holds it) would stop every instance, and the restart that follows does not
+# bring them back (REVIEW-1684b A3, tested with throwaway units). The core's socket is held by systemd, so a serve waits for a
+# restarting core like any caller; install.sh restarts the running instances after the core so they pick up the new kit.
 # The port is the member's entry in /etc/frostline/serve-ports, assigned by `team add`; serve refuses to start without one.
 [Unit]
 Description=Frostline serve for %i
 Wants=frostline-core.service
-PartOf=frostline-core.service
 After=network-online.target frostline-core.service
 ConditionPathExists=!/etc/frostline/core-switch.lock
 StartLimitIntervalSec=60

@@ -31,7 +31,7 @@ func TestServeUnitRunsAsTheMember(t *testing.T) {
 		return false
 	}
 	for _, want := range []string{"User=%i", "ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 serve",
-		"Restart=on-failure", "Wants=frostline-core.service", "PartOf=frostline-core.service", "ConditionPathExists=!/etc/frostline/core-switch.lock",
+		"Restart=on-failure", "Wants=frostline-core.service", "ConditionPathExists=!/etc/frostline/core-switch.lock",
 		"NoNewPrivileges=yes", "CapabilityBoundingSet=", "AmbientCapabilities=", "ProtectSystem=strict", "ProtectHome=read-only", "PrivateTmp=yes",
 		"PrivateDevices=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectKernelLogs=yes", "ProtectControlGroups=yes",
 		"ProtectClock=yes", "ProtectHostname=yes", "RestrictNamespaces=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes", "LockPersonality=yes",
@@ -42,7 +42,7 @@ func TestServeUnitRunsAsTheMember(t *testing.T) {
 		}
 	}
 	for _, l := range lines {
-		if strings.Contains(l, "@SVC_USER@") || strings.HasPrefix(l, "User=") && l != "User=%i" || strings.HasPrefix(l, "Environment=FROSTLINE_SERVE_IMPL") ||
+		if strings.Contains(l, "@SVC_USER@") || strings.HasPrefix(l, "User=") && l != "User=%i" || strings.HasPrefix(l, "Environment=FROSTLINE_SERVE_IMPL") || strings.HasPrefix(l, "PartOf=") ||
 			strings.HasPrefix(l, "NoNewPrivileges=no") {
 			t.Errorf("the unit has %q", l)
 		}

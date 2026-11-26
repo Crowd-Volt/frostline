@@ -170,3 +170,23 @@ func TestServeTeamPortComesFromTheAdminMap(t *testing.T) {
 }
 
 func myUID() uint32 { return uint32(os.Getuid()) } //nolint:gosec // a uid
+
+// REVIEW-1684b A2: the origin gate holds on the Python store too, which is the default until the cutover: a forced-command
+// key, an MCP child or a Code Mode child cannot start serve or change a token there, and may still list tokens.
+func TestGatedOriginIsRefusedOnThePythonStoreToo(t *testing.T) {
+	for _, origin := range []string{"FROSTLINE_MCP_CHILD", "FROSTLINE_RUN_ID", "SSH_ORIGINAL_COMMAND"} {
+		for _, argv := range [][]string{{"serve"}, {"serve", "token", "create", "--name", "x", "--scope", "admin"}, {"serve", "token", "revoke", "x"}} {
+			app, _, _, python := serveApp(t, map[string]string{origin: "1"}, 1000, false)
+			app.serveImplFile, app.serveImplOwner = implFile(t, "python"), myUID()
+			if code, handled := app.routeCaller(context.Background(), "/kit", argv, argv, "", false); !handled || code == 0 || len(*python) != 0 {
+				t.Errorf("%s %v: code %d handled %t python %v", origin, argv, code, handled, *python)
+			}
+		}
+		app, _, _, python := serveApp(t, map[string]string{origin: "1"}, 1000, false)
+		app.serveImplFile, app.serveImplOwner = implFile(t, "python"), myUID()
+		argv := []string{"serve", "token", "ls"}
+		if _, handled := app.routeCaller(context.Background(), "/kit", argv, argv, "", false); !handled || len(*python) == 0 {
+			t.Errorf("%s: token ls was not left to the Python store", origin)
+		}
+	}
+}

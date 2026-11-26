@@ -26,7 +26,11 @@ var ErrPorts = errors.New("serve: serve-ports")
 // MemberPort is the port assigned to account in the ports file, a JSON object {"alice": 7401, ...}. The file must be a
 // regular file owned by owner (root in production) and writable by nobody else, small, strict JSON, with every port in the
 // member range and none given twice. A missing file, a missing entry or any defect is an error and serve does not start: a
-// member never picks its own port, so no one can bind another member's, or race for one (REVIEW-1684 finding 6).
+// member never picks its own port (REVIEW-1684 finding 6). The map is a reservation, not enforcement: it stops a cooperating
+// serve from taking another member's port, but any account can still bind a free port first with another program. That is a
+// denial of service and nothing more, because clients pin the serve's key and an invite carries it, so a squatter never sees
+// a token or a code (REVIEW-1684b A4). The kernel cannot enforce it without a root-owned socket unit; frostline doctor says
+// when another account holds a member's port.
 func MemberPort(path string, owner uint32, account string) (int, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0) // #nosec G304 -- a fixed admin path
 	if err != nil {
