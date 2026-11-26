@@ -1666,11 +1666,20 @@ kit=$(readlink -f -- "$2")
 for f in frostline-core.socket frostline-core.service; do
   sed -e "s|@SVC_USER@|$1|g" -e "s|@SVC_UID@|$u|g" -e "s|@PREFIX@|$kit|g" "$kit/install/systemd/$f" > "/etc/systemd/system/$f"
 done
+# A member serve unit points into this kit (its pinned client builds and its catalog): refresh it, then restart the running
+# instances after the core below, so a kit switch never leaves the old serve binary answering with the old pins.
+serve_unit=frostline-serve@.service
+if [ -f "$kit/install/systemd/$serve_unit" ]; then
+  sed -e "s|@PREFIX@|$kit|g" "$kit/install/systemd/$serve_unit" > "/etc/systemd/system/$serve_unit"
+fi
 systemctl daemon-reload
 rm -f /etc/frostline/core-switch.lock
 systemctl enable frostline-core.socket frostline-core.service
 systemctl start frostline-core.socket
-systemctl restart frostline-core.service'
+systemctl restart frostline-core.service
+for unit in $(systemctl list-units "frostline-serve@*.service" --state=active --plain --no-legend | cut -d" " -f1); do
+  systemctl restart "$unit"
+done'
 if [ "$PHASE" = preflight ] || [ -f "$PREFIX/install/systemd/frostline-core.service" ]; then
   doit "Caller policy ($CALLERS)" sh -c "$CALLERS_SH" _ "$CALLERS" "$ADMIN_RULE" "$ADMIN" "$TEAM" "$SVC_USER"
   doit "Frostline core service (/run/frostline/core.sock)" sh -c "$CORE_UNITS_SH" _ "$SVC_USER" "$PREFIX"

@@ -24,6 +24,7 @@ import (
 	"frostline/cli/compare"
 	"frostline/cli/local"
 	"frostline/cli/remote"
+	"frostline/cli/serve"
 	"frostline/cli/session"
 	"frostline/render"
 	"frostline/schema"
@@ -32,27 +33,33 @@ import (
 const coreSocket = "/run/frostline/core.sock"
 
 type frontend struct {
-	stdin         io.Reader
-	stdout        io.Writer
-	stderr        io.Writer
-	remote        remoteCaller
-	lookupEnv     func(string) (string, bool)
-	shipped       func(kit, name string) bool
-	isService     func() bool
-	uid           func() int
-	isTeam        func() bool
-	getenv        func(string) string
-	exec          func(string, []string, []string) int
-	legacy        func(string, []string) int
-	extension     func(*extensionCall) (int, bool)
-	confDir       func() (string, error)
-	dial          func(remote.Resolved) (remoteCaller, error)
-	selfBuild     func() (https.Build, error)
-	compareInvoke compare.Invoker
-	client        local.Client
-	executable    string
-	updater       string
-	tty           wire.TTY
+	stdin          io.Reader
+	stdout         io.Writer
+	stderr         io.Writer
+	remote         remoteCaller
+	lookupEnv      func(string) (string, bool)
+	shipped        func(kit, name string) bool
+	isService      func() bool
+	uid            func() int
+	isTeam         func() bool
+	getenv         func(string) string
+	exec           func(string, []string, []string) int
+	legacy         func(string, []string) int
+	extension      func(*extensionCall) (int, bool)
+	confDir        func() (string, error)
+	dial           func(remote.Resolved) (remoteCaller, error)
+	selfBuild      func() (https.Build, error)
+	account        func(uid int) (string, error) // the account name of a uid (tests)
+	serveRun       func(context.Context, *serve.Options) error
+	home           func() (string, error)
+	compareInvoke  compare.Invoker
+	client         local.Client
+	executable     string
+	updater        string
+	serveImplFile  string // the serve-impl setting (tests name another)
+	servePortsFile string // the member-to-port map (tests name another)
+	tty            wire.TTY
+	serveImplOwner uint32 // its required owner: root
 }
 
 func main() {
@@ -209,7 +216,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return code
 	}
 	if !dispatchOnly && app.remote == nil {
-		if code, handled := app.routeCaller(kit, raw, argv, device, opts.JSON); handled {
+		if code, handled := app.routeCaller(ctx, kit, raw, argv, device, opts.JSON); handled {
 			return code
 		}
 	}

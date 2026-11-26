@@ -45,6 +45,11 @@ type Limits struct {
 	// Revalidate is how often a live request's token is checked again (default 2 s, at most MaxRevalidate). A revoked or
 	// expired token ends its streams within one interval plus the time to wake a blocked read or write.
 	Revalidate time.Duration
+	// MaxConns, PreAuthConns, ConnsPerAddr and PreAuthWithin bound the connections a stranger can hold (Server.Listener):
+	// in all (default 1024), not yet authenticated (256; a newer one evicts the oldest), from one address (64), and how long
+	// a connection may go without an authenticated request (10 s).
+	MaxConns, PreAuthConns, ConnsPerAddr int
+	PreAuthWithin                        time.Duration
 	// ParkTTL is how long a blob stays usable by the token it was announced or uploaded to after its call or upload ends
 	// (default 1 h). It should equal the core's pin window: a longer one offers blobs the core may have evicted.
 	ParkTTL time.Duration
@@ -75,6 +80,7 @@ type Server struct {
 	holds          map[holdKey]*hold
 	perToken       map[tokenKey]int
 	refusalWindows map[refusalKey]*refusalWindow
+	conns          *connLimiter
 	now            func() time.Time
 	cfg            Config
 	total          int
@@ -140,6 +146,18 @@ func NewServer(config *Config) (*Server, error) {
 	if cfg.Limits.Stall <= 0 {
 		cfg.Limits.Stall = defaults.Stall
 	}
+	if cfg.Limits.MaxConns <= 0 {
+		cfg.Limits.MaxConns = defaultMaxConns
+	}
+	if cfg.Limits.PreAuthConns <= 0 {
+		cfg.Limits.PreAuthConns = defaultPreAuthConns
+	}
+	if cfg.Limits.ConnsPerAddr <= 0 {
+		cfg.Limits.ConnsPerAddr = defaultConnsPerAddr
+	}
+	if cfg.Limits.PreAuthWithin <= 0 {
+		cfg.Limits.PreAuthWithin = defaultPreAuthWithin
+	}
 	if cfg.Limits.ParkTTL <= 0 {
 		cfg.Limits.ParkTTL = time.Hour
 	}
@@ -152,7 +170,7 @@ func NewServer(config *Config) (*Server, error) {
 	if cfg.Limits.Revalidate > MaxRevalidate {
 		return nil, fmt.Errorf("%w: revalidation every %s is over the %s a revoke may take", ErrConfig, cfg.Limits.Revalidate, MaxRevalidate)
 	}
-	srv := &Server{cfg: cfg, inUse: make(map[TokenName]int), seen: make(map[TokenName]*callLog), holds: make(map[holdKey]*hold), perToken: make(map[tokenKey]int), now: time.Now}
+	srv := &Server{cfg: cfg, conns: newConnLimiter(&cfg.Limits), inUse: make(map[TokenName]int), seen: make(map[TokenName]*callLog), holds: make(map[holdKey]*hold), perToken: make(map[tokenKey]int), now: time.Now}
 	srv.restore()
 	return srv, nil
 }
@@ -169,7 +187,7 @@ func (s *Server) HTTPServer(id *Identity) *http.Server {
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		MaxHeaderBytes:    16 << 10,
-		ErrorLog:          slog.NewLogLogger(s.cfg.Log.Handler(), slog.LevelWarn),
+		ErrorLog:          slog.NewLogLogger(s.cfg.Log.Handler(), slog.LevelDebug), // a stranger's failed handshake is not a warning
 		ConnContext:       WithConn,
 	}
 }
@@ -262,6 +280,7 @@ func (s *Server) guard(next handler) http.Handler {
 			return
 		}
 		defer s.releaseMember()
+		s.markAuthed(r.Context())
 		ctx, cancel := context.WithCancelCause(r.Context())
 		defer cancel(nil)
 		defer s.watch(ctx, cancel, w, grant)()

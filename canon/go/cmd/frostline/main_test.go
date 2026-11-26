@@ -814,7 +814,7 @@ func TestServiceUserHandoverPinsKit(t *testing.T) {
 		}
 		return 29
 	}}
-	if code, handled := app.routeCaller("/kit", []string{"devices"}, []string{"devices"}, "", false); !handled || code != 29 {
+	if code, handled := app.routeCaller(context.Background(), "/kit", []string{"devices"}, []string{"devices"}, "", false); !handled || code != 29 {
 		t.Fatalf("handover result %d, handled %t", code, handled)
 	}
 }
@@ -829,7 +829,7 @@ func TestServeRefusesRootAndServiceUser(t *testing.T) {
 				t.Fatal("disallowed caller reached serve execution")
 				return 1
 			}}
-		if code, handled := app.routeCaller("/kit", []string{"serve"}, []string{"serve"}, "", true); !handled || code != 2 {
+		if code, handled := app.routeCaller(context.Background(), "/kit", []string{"serve"}, []string{"serve"}, "", true); !handled || code != 2 {
 			t.Fatalf("serve result %d, handled %t", code, handled)
 		}
 	}
@@ -849,7 +849,7 @@ func TestUpdateExecUsesInstalledKitEnvironment(t *testing.T) {
 		}
 		return 29
 	}}
-	if code, handled := app.routeCaller("/kit", args, args, "", false); !handled || code != 29 {
+	if code, handled := app.routeCaller(context.Background(), "/kit", args, args, "", false); !handled || code != 29 {
 		t.Fatalf("update result %d, handled %t", code, handled)
 	}
 }

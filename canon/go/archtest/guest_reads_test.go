@@ -115,6 +115,10 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/tokens.go:current",                                    // host: the member's own private token directory
 		"cli/serve/tokens.go:update",                                     // host: the member's own token file, rewritten under its lock
 		"cli/serve/audit.go:open",                                        // host: the member's own append-only audit log, checked private after opening
+		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
+		"cli/serve/ports.go:MemberPort",                                  // host: the admin-owned member-to-port map, checked root-owned after opening
+		"cmd/frostline/serve_linux.go:serveImplementation",               // host: the admin-owned serve-impl setting, checked root-owned first
+		"cli/serve/builds.go:LoadBuilds",                                 // host: the kit's own client-build pin files
 		"cli/serve/journal.go:OpenJournal",                               // host: the member's own upload journal, checked private after opening
 		"cli/serve/journal.go:compact",                                   // host: the same file, reopened after its rewrite
 		"cli/remote/caller.go:SelfBuild",                                 // host: the caller's own executable, hashed to name this build to the box

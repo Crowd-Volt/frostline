@@ -280,9 +280,10 @@ func TestContentRange(t *testing.T) {
 	}
 }
 
-// Root's condition for merging this package before serve exists (Q1): no installed binary reaches serve's personality
-// (cli/serve) until S3c wires it, and the only command that imports the transport is the front (S3b), which uses it only
-// for a saved context. Tests are not built into a binary, so a command's tests may use both.
+// Root's condition for merging this package before serve existed (Q1), kept for what is wired now: the front is the one
+// command that imports the transport (a saved context, and serve's own process behind FROSTLINE_SERVE_IMPL=go); no other
+// installed binary reaches serve's personality (cli/serve). Tests are not built into a binary, so a command's tests may use
+// both.
 func TestOnlyTheFrontImportsTheTransportYet(t *testing.T) {
 	root := filepath.Join("..", "..", "cmd")
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
@@ -296,8 +297,8 @@ func TestOnlyTheFrontImportsTheTransportYet(t *testing.T) {
 		for _, spec := range file.Imports {
 			p, _ := strconv.Unquote(spec.Path.Value)
 			front := strings.HasPrefix(filepath.ToSlash(path), "../../cmd/frostline/")
-			if (p == "frostline/api/https" && !front) || p == "frostline/cli/serve" {
-				t.Errorf("%s imports %s: only the front dials the transport, and serve is not wired until S3c", path, p)
+			if (p == "frostline/api/https" || p == "frostline/cli/serve") && !front {
+				t.Errorf("%s imports %s: only the front dials the transport or runs serve", path, p)
 			}
 		}
 		return nil

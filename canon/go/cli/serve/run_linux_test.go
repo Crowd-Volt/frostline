@@ -1,0 +1,198 @@
+package serve
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/api/https"
+	"frostline/api/wire"
+)
+
+// kitWithPin writes a kit that pins one client build and returns its path and the digest.
+func kitWithPin(t *testing.T) (string, https.Digest) {
+	t.Helper()
+	kit := t.TempDir()
+	dir := filepath.Join(kit, "libexec", "frostline-client")
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // a test kit
+		t.Fatal(err)
+	}
+	digest := https.Digest(sha256.Sum256([]byte("front")))
+	if err := os.WriteFile(filepath.Join(dir, "linux-arm64.sha256"), []byte(digest.String()+"\n"), 0o644); err != nil { //nolint:gosec // a test kit
+		t.Fatal(err)
+	}
+	return kit, digest
+}
+
+type running struct {
+	addr  net.Addr
+	cores chan wire.Call
+	stop  context.CancelFunc
+	done  chan error
+	dirs  Dirs
+	build https.Build
+	pin   https.Pin
+}
+
+func startRun(t *testing.T) *running {
+	t.Helper()
+	home := t.TempDir()
+	kit, digest := kitWithPin(t)
+	r := &running{dirs: DefaultDirs(home), build: https.Build{Target: "linux-arm64", Digest: digest}, cores: make(chan wire.Call, 8), done: make(chan error, 1)}
+	sock := fakeCore(t, func(conn *wire.Conn, call wire.Call) {
+		r.cores <- call
+		_ = conn.Send(wire.Accepted{Call: "srv"})
+		_ = conn.Send(wire.Exit{Code: 0})
+	})
+	ready := make(chan struct{})
+	opts := Options{Log: Discard(), Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
+		Ready: func(addr net.Addr, pin https.Pin) { r.addr, r.pin = addr, pin; close(ready) }}
+	ctx, cancel := context.WithCancel(context.Background())
+	r.stop = cancel
+	t.Cleanup(cancel)
+	go func() { r.done <- Run(ctx, &opts) }()
+	select {
+	case <-ready:
+	case err := <-r.done:
+		t.Fatalf("serve stopped before it listened: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve did not listen")
+	}
+	return r
+}
+
+func (r *running) client(t *testing.T, build https.Build, scopes ...https.Scope) *https.Client {
+	t.Helper()
+	secret, _, err := NewTokens(r.dirs.Config, time.Now).Create(context.Background(), CreateRequest{Name: https.TokenName("t" + rand.Text()[:8]), Scopes: scopes, TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := https.NewClient("https://"+r.addr.String(), r.pin, secret, build, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// The process: a member's serve, started from nothing, answers a token holder over pinned TLS 1.3, relays the call to the
+// core as the member, audits it, refuses a client that is not the kit's, keeps every secret private, and stops on cancel.
+func TestRunServesPinnedTLSAndStops(t *testing.T) {
+	r := startRun(t)
+	drive := r.client(t, r.build, ScopeDrive)
+	exit, err := run(drive, e2eCall("tap", ""))
+	if err != nil || exit.Code != 0 {
+		t.Fatalf("a drive token's tap: %v %+v", err, exit)
+	}
+	if seen := <-r.cores; seen.Origin != wire.OriginServe || seen.Verb != "tap" {
+		t.Fatalf("the core saw origin %q verb %q", seen.Origin, seen.Verb)
+	}
+
+	stale := r.client(t, https.Build{Target: "linux-arm64", Digest: https.Digest(sha256.Sum256([]byte("old")))}, ScopeDrive)
+	if _, err = run(stale, e2eCall("tap", "")); err == nil {
+		t.Fatal("a client that is not the kit's build was served")
+	}
+	select {
+	case seen := <-r.cores:
+		t.Fatalf("a refused client reached the core with %q", seen.Verb)
+	default:
+	}
+
+	for _, p := range []struct {
+		path string
+		mode os.FileMode
+	}{{r.dirs.Config, os.ModeDir | 0o700}, {filepath.Join(r.dirs.Config, "tls"), os.ModeDir | 0o700}, {r.dirs.State, os.ModeDir | 0o700},
+		{filepath.Join(r.dirs.Config, "tls", "tls-identity.pem"), 0o600}, {filepath.Join(r.dirs.Config, tokensFile), 0o600},
+		{filepath.Join(r.dirs.State, auditFile), 0o600}, {filepath.Join(r.dirs.State, journalFile), 0o600}} {
+		info, lerr := os.Lstat(p.path)
+		if lerr != nil || info.Mode() != p.mode {
+			t.Fatalf("%s: %v %v, want %v", p.path, info, lerr, p.mode)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(r.dirs.State, auditFile))
+	if err != nil || !strings.Contains(string(data), `"verb":"tap"`) {
+		t.Fatalf("audit %q: %v", data, err)
+	}
+
+	r.stop()
+	select {
+	case err = <-r.done:
+		if err != nil {
+			t.Fatalf("a stop is not an error: %v", err)
+		}
+	case <-time.After(15 * time.Second):
+		t.Fatal("serve did not stop")
+	}
+}
+
+// A secret store that another account could read is refused before serve listens, and nothing is repaired.
+func TestRunRefusesNonPrivateStores(t *testing.T) {
+	for name, damage := range map[string]func(Dirs) string{
+		"the token directory":   func(d Dirs) string { return d.Config },
+		"the TLS key directory": func(d Dirs) string { return d.tlsDir() },
+		"the state directory":   func(d Dirs) string { return d.State },
+	} {
+		t.Run(name, func(t *testing.T) {
+			home := t.TempDir()
+			dirs := DefaultDirs(home)
+			if err := dirs.Ensure(); err != nil {
+				t.Fatal(err)
+			}
+			path := damage(dirs)
+			if err := os.Chmod(path, 0o750); err != nil { //nolint:gosec // the test makes it readable on purpose
+				t.Fatal(err)
+			}
+			kit, _ := kitWithPin(t)
+			err := Run(context.Background(), &Options{Log: Discard(), Dirs: dirs, CoreSocket: "/nonexistent", Kit: kit,
+				Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")}})
+			if err == nil || !strings.Contains(err.Error(), path) {
+				t.Fatalf("serve started on a %s that is not private: %v", name, err)
+			}
+			if info, _ := os.Lstat(path); info.Mode().Perm() != 0o750 {
+				t.Fatalf("serve repaired %s to %v", path, info.Mode())
+			}
+		})
+	}
+}
+
+// A kit that pins no build, or pins one badly, stops serve before it listens: it never trusts fewer builds silently.
+func TestRunRefusesAKitWithoutPins(t *testing.T) {
+	empty := t.TempDir()
+	bad := t.TempDir()
+	dir := filepath.Join(bad, "libexec", "frostline-client")
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // a test kit
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "linux-arm64.sha256"), []byte("not a digest\n"), 0o644); err != nil { //nolint:gosec // a test kit
+		t.Fatal(err)
+	}
+	for _, kit := range []string{empty, bad} {
+		if _, err := LoadBuilds(kit); err == nil {
+			t.Fatalf("builds loaded from %s", kit)
+		}
+	}
+	if kit, digest := kitWithPin(t); kit == "" {
+		t.Fatal("no kit")
+	} else if builds, err := LoadBuilds(kit); err != nil || builds["linux-arm64"] != digest || len(builds) != 1 {
+		t.Fatalf("builds %v: %v", builds, err)
+	}
+}
+
+// The announce line carries the pin a client needs; a second serve on the same address fails cleanly instead of replacing
+// the first.
+func TestRunSecondServeOnTheSamePortFails(t *testing.T) {
+	r := startRun(t)
+	port := r.addr.(*net.TCPAddr).AddrPort() //nolint:forcetypeassert // a TCP listener
+	kit, _ := kitWithPin(t)
+	other := DefaultDirs(t.TempDir())
+	err := Run(context.Background(), &Options{Log: Discard(), Dirs: other, CoreSocket: "/nonexistent", Kit: kit, Listen: Listen{Addr: port}})
+	if err == nil || !strings.Contains(err.Error(), "listen") {
+		t.Fatalf("a second serve on %s: %v", port, err)
+	}
+}
