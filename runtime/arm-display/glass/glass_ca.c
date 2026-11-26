@@ -54,6 +54,7 @@
  */
 #include "glass_cpu.h"
 #include "hint_cache.h"   /* lab 3 v174: when the hint files are re-read */
+#include "native_space.h"   /* glass-artifact: a native render's output space */
 #include "../screen_geometry.h"
 #include "../../arm-genuine-ca/dh_image.h"   /* lab 2 t176: QuartzCore __DATA_CONST pins with a cached QuartzCore */
 #include <dlfcn.h>
@@ -1002,8 +1003,16 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
      * at 0.5, so the filter sees N = 1.5 px per point while its output is the root's own 3x surface (1206x2622). That output is in
      * the render's space, not the input's: draw there at the render's factor (the native twin of phase M's devout). Before this the
      * group returned untouched ("not in its space") and native shots lost the menu platter that the 1x frames draw. */
-    int nxdev = up > 1 && fg_render_n > up + 0.01f && d.w > FL_SCREEN_PX_W * up + 16 && d.w <= FL_SCREEN_PX_W * fg_render_n + 16 &&
-                d.h <= FL_SCREEN_PX_H * fg_render_n + 16;
+    /* glass-artifact (native_space.h): the same holds for a 0.5 backdrop at N = 2, whose input is 1 px per point; it was drawn as a
+     * 1x pass into the 2x root, at half its position and size (stray capsules and discs next to the clock and over the page while
+     * a sheet was up, in `look --native --scale 2` only) */
+    const int nspace = fg_native_space(scale, fg_render_n, fg_nx_off(), d.w, d.h, FL_SCREEN_PX_W, FL_SCREEN_PX_H);
+    if (nspace == FG_SPACE_SKIP) {
+        if (fg_nx_log++ < 8) fprintf(stderr, "frostline-glass-ca native: scale %.2f output %dx%d is not in its space, left plain\n", scale, d.w, d.h);
+        return;
+    }
+    const int nxdev = nspace == FG_SPACE_RENDER;
+    const int nx_pass = up > 1 || nx_sub || nxdev;   /* a native pass shaded at its own px per point */
     if (k > 1 && d.w > FL_SCREEN_PX_W * scale * 1.5f + 16 && fg_tune.devout_on >= 0.5f && d.x0 <= 0 && d.y0 <= 0 &&
         d.w >= FL_SCREEN_PX_W - 2 && d.w <= FL_SCREEN_PX_W + 16) {
         /* lab 2 glass phase M (MEASURED, GlassEffectContainer morph): SwiftUI rebuilds the morphing group's backdrop at scale 0.25 and
@@ -1204,7 +1213,8 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         dk = fg_out_dest(ctx, s0, &d, &seeded, gx > 0 ? gx : 1, gy > 0 ? gy : 1, 0);
         if (!dk) return;
         if (k == 1 && fg_repeat_draw < 0.5f) {   /* lab 2 t139: a repeat of this glass in this render over content drawn since (see fg_once_t) */
-            int rx = (int)lrintf(sh.x[0] * scale), ry = (int)lrintf(sh.y[0] * scale), rw = (int)lrintf(sh.w[0] * scale), rh = (int)lrintf(sh.h[0] * scale);
+            const float rs = nxdev ? (float)fg_render_n : scale;   /* glass-artifact: a render-space output is in the render's px */
+            int rx = (int)lrintf(sh.x[0] * rs), ry = (int)lrintf(sh.y[0] * rs), rw = (int)lrintf(sh.w[0] * rs), rh = (int)lrintf(sh.h[0] * rs);
             if (rx < d.x0) { rw -= d.x0 - rx; rx = d.x0; }
             if (ry < d.y0) { rh -= d.y0 - ry; ry = d.y0; }
             if (rx + rw > d.x0 + d.w) rw = d.x0 + d.w - rx;
@@ -1240,7 +1250,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
     double t0 = (double)fg_now();
     /* the device-pixel destination: the filter destination itself (k = 1) or its upsampled copy */
     uint8_t *top = d.px; long tst = d.st; int tx0 = d.x0, ty0 = d.y0, tw = d.w, th = d.h;
-    const int nx_legacy = up > 1 && fg_nx_legacy(), nx_direct = (up > 1 || nx_sub) && !nx_legacy;   /* lab 2 t129 */
+    const int nx_legacy = up > 1 && fg_nx_legacy(), nx_direct = nx_pass && !nx_legacy;   /* lab 2 t129 */
     if (k > 1) {
         /* phase D (MEASURED g49: up to ~20 ms/call when the whole 327x642 output was resampled at k = 4): resample only
          * the input's rect within the output */
@@ -1251,7 +1261,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
         if (!fg_upsample(&d, k, &top, &tst)) return;
         tx0 = d.x0 * k; ty0 = d.y0 * k; tw = d.w * k; th = d.h * k;
     }
-    if (up > 1 || nx_sub) {   /* lab 2 t118: the 1x view of the capture box (in the output, N px); t129: or its own scale */
+    if (nx_pass) {   /* lab 2 t118: the 1x view of the capture box (in the output, N px); t129: or its own scale */
         int sx = RD(int, s0, 0x30), sy = RD(int, s0, 0x34), sx1 = sx + RD(int, s0, 0x28), sy1 = sy + RD(int, s0, 0x2c);
         if (nxdev) {   /* t134: the capture box from the input's N px to the output's (the render's); shaded at the render's N */
             float r = fg_render_n / up;
@@ -1294,7 +1304,7 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
             fg_xray_req = &xrb;
         }
     }
-    fg_shadow_soft_clip = k > 1 || up > 1 || nx_sub;   /* lab 2 t128: those destinations are windows into the output */
+    fg_shadow_soft_clip = k > 1 || nx_pass;   /* lab 2 t128: those destinations are windows into the output */
     fg_luma_bucket_set();   /* lab 3 v185 */
     fg_screen_w = FL_SCREEN_PX_W * (k > 1 ? k : 1); fg_screen_h = FL_SCREEN_PX_H * (k > 1 ? k : 1);
     if (nx_direct) {   /* lab 2 t129: N px per point; the slot's luma, held */
