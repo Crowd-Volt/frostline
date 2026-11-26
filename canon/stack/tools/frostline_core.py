@@ -13307,7 +13307,7 @@ def _grouped_by_labelled_button(n, by_index):
 
 
 def flow_ax_tree_on():
-    return os.environ.get('FROSTLINE_FLOW_AX_TREE', '0') == '1'
+    return os.environ.get('FROSTLINE_FLOW_AX_TREE', '1') != '0'
 
 
 def _grouping_dropped(hits, nodes):
@@ -13359,19 +13359,17 @@ def _covered_ids(nodes):
 
 
 def flow_visible_hits(s, nodes, sel):
-    """lab 4 t127, opt-in (FROSTLINE_FLOW_AX_TREE=1): (hits, nodes) of a selector as Maestro sees Apple's tree for a presented sheet:
-    without (1) the nodes a dimmed modal presentation covers and (2) the views grouped into a labelled button
-    (_grouped_by_labelled_button). Both are needed for DemoApp's sale-detail (the sheet's title repeats the row's text): INFERRED
-    from the app's own flow comments, not yet measured with Maestro on Apple.
+    """lab 4 t127, on by default since cv-ci r5 (FROSTLINE_FLOW_AX_TREE=0: off): (hits, nodes) of a selector as Maestro sees Apple's tree for a presented sheet:
+    without (1) the nodes a dimmed modal presentation covers and, only on a screen where such a cover is found, (2) the views grouped
+    into a labelled button (_grouped_by_labelled_button); on every other screen the matches are returned unchanged. Both are needed for
+    DemoApp's sale-detail (the sheet's title repeats the row's text): INFERRED from the app's own flow comments, not yet measured
+    with Maestro on Apple.
 
     Every candidate is checked, wherever it is in the list, so an `index` picks among what is really visible: when a candidate
     is not hittable, ONE full hit-annotated tree is read and the candidates, the covered nodes and the grouping are all taken from
     that snapshot, by node, never by matching frames or names between two reads. The nodes returned are the ones the hits belong to."""
     hits = flow_matches(nodes, sel)
     if not hits or not flow_ax_tree_on():
-        return hits, nodes
-    hits = _grouping_dropped(hits, nodes)
-    if not hits:
         return hits, nodes
     _annotate_all(s, nodes, hits)
     if not any(h.get('hit') is False for h in hits):

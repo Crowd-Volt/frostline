@@ -1,8 +1,9 @@
-"""lab 4 t127: what a Maestro flow may count as visible under a presented sheet (opt-in FROSTLINE_FLOW_AX_TREE=1), on trees
+"""lab 4 t127: what a Maestro flow may count as visible under a presented sheet (on by default; FROSTLINE_FLOW_AX_TREE=0 turns it off), on trees
 captured from DemoApp's sale sheet (no device)."""
 import os
 import sys
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -92,7 +93,7 @@ class FlowVisible(unittest.TestCase):
                 mock.patch.object(F, 'get_tree', snapshot(full or full_tree())):
             return F.flow_visible_hits({}, nodes, sel or self.sel)[0]
 
-    def test_off_by_default_keeps_every_match(self):
+    def test_turned_off_keeps_every_match(self):
         self.assertEqual(sorted(h['i'] for h in self.run_check(False)), [0, 1, 3])
 
     def test_on_drops_the_covered_row_and_the_text_grouped_into_a_labelled_button(self):
@@ -100,7 +101,7 @@ class FlowVisible(unittest.TestCase):
         self.assertEqual(self.run_check(True), [])
 
     def test_without_a_sheet_the_row_stays_visible(self):
-        self.assertEqual([h['i'] for h in self.run_check(True, full=full_tree(dimmed=None))], [0])
+        self.assertEqual(sorted(h['i'] for h in self.run_check(True, full=full_tree(dimmed=None))), [0, 1, 3])
 
     def test_a_failed_extra_read_keeps_the_answer(self):
         def boom(*a, **k):
@@ -113,22 +114,30 @@ class FlowVisible(unittest.TestCase):
         self.assertTrue(got)
         self.assertIs(back, nodes)
 
-    def test_an_independent_child_of_a_labelled_container_stays_visible(self):
-        # an ordinary screen: a card button labelled "Order 17" holds its title and a separate "Delete" label that its label does not
-        # contain. Apple lists the card and its separate children; only text folded INTO the label is grouped away.
+    def test_an_independent_child_of_a_labelled_container_stays_visible(self) -> None:
+        # a sheet over a page: in the sheet, a card button labelled "Order 17" holds its title and a separate "Delete" label that its label
+        # does not contain. Apple lists the card and its separate children; only text folded INTO the label is grouped away.
         card = (16, 100, 370, 80)
-        tree = [node(0, -1, 'UIWindow', SCREEN), node(1, 0, 'RCTViewComponentView', card, 'Order 17', button=True),
-                node(2, 1, 'RCTParagraphComponentView', (24, 108, 100, 20), 'Order 17'),
-                node(3, 1, 'RCTParagraphComponentView', (300, 140, 60, 20), 'Delete')]
-        with mock.patch.dict(os.environ, {'FROSTLINE_FLOW_AX_TREE': '1'}), \
-                mock.patch.object(F, 'hit_annotate', lambda s, ns, cands: [c.update(hit=True) for c in cands]):
-            self.assertEqual([h['i'] for h in F.flow_visible_hits({}, tree, {'text': 'Delete'})[0]], [3])
-            self.assertEqual([h['i'] for h in F.flow_visible_hits({}, tree, {'text': 'Order 17'})[0]], [1])   # the title folds into the card
-        # a button or a field inside the card is its own element
-        tree[3].update(button=True)
-        with mock.patch.dict(os.environ, {'FROSTLINE_FLOW_AX_TREE': '1'}), \
-                mock.patch.object(F, 'hit_annotate', lambda s, ns, cands: [c.update(hit=True) for c in cands]):
-            self.assertEqual([h['i'] for h in F.flow_visible_hits({}, tree, {'text': 'Delete'})[0]], [3])
+        title, delete = (24, 108, 100, 20), (300, 140, 60, 20)
+        tree = [node(0, -1, 'UIWindow', SCREEN), node(1, 0, 'UITransitionView', SCREEN, hit=False),
+                node(2, 1, 'RCTParagraphComponentView', title, 'Order 17', hit=False),
+                node(3, 1, 'RCTParagraphComponentView', delete, 'Delete', hit=False),
+                node(4, 0, 'UITransitionView', SCREEN, hit=True), node(5, 4, 'UIDimmingView', SCREEN, hit=False),
+                node(6, 4, 'RCTViewComponentView', card, 'Order 17', hit=True, button=True),
+                node(7, 6, 'RCTParagraphComponentView', title, 'Order 17', hit=True),
+                node(8, 6, 'RCTParagraphComponentView', delete, 'Delete', hit=True)]
+
+        def check(text: str) -> list[int]:
+            nodes = [dict(n) for n in tree]
+            for n in nodes:
+                n.pop('hit', None)
+            seen = self.run_check(True, full=tree, sel={'text': text}, nodes=nodes,
+                                  annotate=lambda s, ns, cands: [c.update(hit=c['i'] >= 6) for c in cands])
+            return [h['i'] for h in seen]
+        self.assertEqual(check('Delete'), [8])
+        self.assertEqual(check('Order 17'), [6])   # the title folds into the card
+        tree[8].update(button=True)   # a button or a field inside the card is its own element
+        self.assertEqual(check('Delete'), [8])
 
     def test_a_covered_candidate_past_the_first_sixteen_is_removed_and_an_index_sees_what_is_visible(self):
         # 18 labelled page rows the sheet covers, then the sheet's own row. The old check looked at the first 16 only.
@@ -165,6 +174,43 @@ class FlowVisible(unittest.TestCase):
                 c['hit'] = False
         got = self.run_check(True, full=full, sel={'text': 'Night Session'}, nodes=default, annotate=annotate)
         self.assertEqual([h['i'] for h in got], [5])
+
+
+
+class NoModal(unittest.TestCase):
+    """REVIEW-1658: without a dimmed modal the default changes nothing, also for text that a labelled button's label repeats."""
+    CARD = (16, 100, 370, 120)
+
+    def tree(self) -> list[dict]:
+        # the Earnings card of lab 4 t127's captured screen: one composite button label over its separate texts
+        return [node(0, -1, 'RCTViewComponentView', self.CARD, 'Earnings, Total earnings $89.00', button=True),
+                node(1, 0, 'RCTParagraphComponentView', (24, 110, 120, 20), 'Total earnings'),
+                node(2, 0, 'RCTParagraphComponentView', (24, 140, 80, 30), '$89.00')]
+
+    def check(self, text: str, hit: bool, full: Callable[..., dict]) -> list[int]:
+        with mock.patch.dict(os.environ, {}, clear=True), \
+                mock.patch.object(F, 'hit_annotate', lambda s, ns, cands: [c.update(hit=hit) for c in cands]), \
+                mock.patch.object(F, 'get_tree', full):
+            return [h['i'] for h in F.flow_visible_hits({}, self.tree(), {'text': text})[0]]
+
+    def test_hittable_text_inside_a_labelled_button_stays_visible_without_an_extra_read(self) -> None:
+        def unwanted(*a: object, **k: object) -> dict:
+            raise AssertionError('no full tree read when every match is hittable')
+        for text, i in (('Total earnings', 1), ('\\$89\\.00', 2)):
+            self.assertEqual(self.check(text, True, unwanted), [i], text)
+
+    def test_a_not_hittable_match_without_a_modal_stays_visible(self) -> None:
+        window = node(10, -1, 'UIWindow', SCREEN)
+        full = [window] + [dict(n, hit=False, p=10 if n['p'] < 0 else n['p']) for n in self.tree()]
+        for text, i in (('Total earnings', 1), ('\\$89\\.00', 2)):
+            self.assertEqual(self.check(text, False, snapshot(full)), [i], text)
+
+
+class Default(unittest.TestCase):
+    def test_on_unless_turned_off(self) -> None:
+        for env, on in (({}, True), ({'FROSTLINE_FLOW_AX_TREE': '1'}, True), ({'FROSTLINE_FLOW_AX_TREE': '0'}, False)):
+            with mock.patch.dict(os.environ, env, clear=True):
+                self.assertIs(F.flow_ax_tree_on(), on, env)
 
 
 if __name__ == '__main__':
