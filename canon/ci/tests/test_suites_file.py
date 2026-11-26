@@ -39,7 +39,8 @@ class SuitesFile(unittest.TestCase):
         d = suites_file()
         for sec in SECTIONS:
             for s in d[sec]['suites']:
-                self.assertTrue((REPO / s / 'tests').is_dir(), s)
+                self.assertTrue(PC.suite_tests_dir(s).is_dir(), s)
+                self.assertTrue(list(PC.suite_tests_dir(s).glob('test_*.py')), s)
             for r in d[sec]['lint_roots']:
                 self.assertTrue((REPO / r).exists(), r)
 
@@ -53,6 +54,41 @@ class SuitesFile(unittest.TestCase):
     def test_the_public_section_names_nothing_that_is_lab_tooling(self):
         for p in suites_file()['public']['suites'] + suites_file()['public']['lint_roots']:
             self.assertFalse(p.startswith('canon/valtools'), p)
+
+
+@unittest.skipUnless((REPO / 'runtime/ui-runtime-inputs').is_dir() and PRIVATE_TREE, 'the flat suite is listed in the private tree')
+class FlatSuite(unittest.TestCase):
+    """runtime/ui-runtime-inputs keeps its tests next to the code: the base-layer custody, verdict store and dyld cache tests,
+    which no suite ran before"""
+    SUITE = 'runtime/ui-runtime-inputs'
+
+    def test_it_is_a_suite_whose_tests_are_the_folder_itself(self):
+        self.assertIn(self.SUITE, PC.SUITES)
+        self.assertEqual(PC.suite_tests_dir(self.SUITE), REPO / self.SUITE)
+        self.assertEqual(PC.suite_tests_dir('canon/ci'), REPO / 'canon/ci/tests')
+
+    def test_every_test_file_there_is_collected_and_none_is_a_script(self):
+        units, scripts = PC.split_tests(PC.suite_tests_dir(self.SUITE))
+        self.assertEqual(units, sorted(p.stem for p in (REPO / self.SUITE).glob('test_*.py')))
+        self.assertEqual(scripts, [])
+        for name in ('test_base_layer_custody', 'test_device_token', 'test_dyld_cache_device_token'):
+            self.assertIn(name, units)
+
+    def test_the_quick_check_selects_a_changed_test_and_the_tests_named_after_a_changed_module(self):
+        changed = {self.SUITE + '/test_device_token.py'}
+        self.assertIn((self.SUITE, 'test_device_token'), set(PC.fast_tests(changed, PC.SUITES)))
+        picked = set(PC.fast_tests({self.SUITE + '/dyld_cache.py'}, PC.SUITES))
+        self.assertIn((self.SUITE, 'test_dyld_cache_trie'), picked)
+
+    def test_a_folder_without_tests_that_is_not_listed_as_flat_is_not_guessed(self):
+        self.assertEqual(PC.suite_tests_dir('runtime/demoapp-launch'), REPO / 'runtime/demoapp-launch/tests')
+
+    def test_a_flat_entry_must_also_be_a_suite_of_its_section(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / 'suites.json'
+            f.write_text(json.dumps({'public': {'suites': ['a'], 'lint_roots': ['a'], 'flat': ['b']}}))
+            with self.assertRaisesRegex(SystemExit, 'flat'):
+                PC.load_flat_suites(f)
 
 
 class Loader(unittest.TestCase):

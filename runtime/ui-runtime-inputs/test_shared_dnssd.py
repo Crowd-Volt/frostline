@@ -105,7 +105,7 @@ class SharedDNSSDTests(unittest.TestCase):
             and any(isinstance(t, ast.Name) and t.id == 'argv' for t in n.targets)
             and 'source_guard.py' not in ast.unparse(n)
             and "'--allow-output'" in ast.unparse(n))
-        child_state = dict(APP_LIMITS=[], os=os, guard=TOOL / 'arm-cpu-query/source_guard.py',
+        child_state = dict(APP_LIMITS=[], os=os, guest_guard=TOOL / 'arm-cpu-query/source_guard.py', overlay_mode=False, msl_requests=None,
             run=self.run, workspace=self.workspace, dns_namespace=self.namespace, raw=['synthetic-mldr'])
         exec(compile(ast.Module(body=[assignment], type_ignores=[]), '<app-argv-only>', 'exec'), child_state)
         argv = child_state['argv']

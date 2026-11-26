@@ -714,11 +714,14 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
             self.stale_launch(fail=True)
 
     def gated_walk(self):
-        """patches blc.fingerprint so every walk waits on the returned event, and counts the walks that were started"""
+        """patches blc.fingerprint so every walk of this test's layer waits on the returned event, and counts the walks that were
+        started"""
         gate, started, real = threading.Event(), [], blc.fingerprint
         self.real_fingerprint = real
 
         def walk(*a, **k):
+            if str(a[0]) != str(self.layer):
+                return real(*a, **k)   # a background check an earlier test left retrying on its own layer: not this test's walk
             started.append(1)
             assert gate.wait(30)
             return real(*a, **k)

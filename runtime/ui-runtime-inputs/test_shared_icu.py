@@ -23,6 +23,11 @@ import test_resource_view as fixtures
 rv = fixtures.resource_view
 
 
+NEEDS = Path(__file__).resolve().parents[1] / 'arm-workqueue/incremental_admission.py'
+MISSING = ('needs runtime/arm-workqueue/incremental_admission.py (the launcher loads it): added in 868f9ba49 on '
+           'tooling/r32-ship-incremental-admission, never merged into main')
+
+
 class SharedICUTests(unittest.TestCase):
     setUp = fixtures.ResourceViewTests.setUp
     prefix = fixtures.ResourceViewTests.prefix
@@ -313,6 +318,7 @@ class SharedICUTests(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises((AssertionError, OSError, KeyError)):
                 rv.after(result)
 
+    @unittest.skipUnless(NEEDS.is_file(), MISSING)
     def test_cli_rejects_unpaired_and_unprotected_shared_requests_before_native(self):
         spec = importlib.util.spec_from_file_location('shared_icu_app_cli',
             Path(__file__).parent.parent / 'demoapp-launch/run.py')

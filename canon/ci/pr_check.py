@@ -120,8 +120,26 @@ def load_suites(path=SUITES_FILE):
     return out
 
 
-# Folders that hold a `tests/` folder of test_*.py files, and the roots ruff reads.
+def load_flat_suites(path=SUITES_FILE):
+    """-> the suites whose test_*.py files lie in the suite folder itself, next to the code (each is also in its section's suites)"""
+    d = json.loads(Path(path).read_text())
+    out = []
+    for section in (d['public'], d.get('private', {})):
+        for s in section.get('flat', []):
+            if s not in section.get('suites', []):
+                raise SystemExit('PR-CHECK CANNOT RUN: %s lists %s as flat but not among that section\'s suites' % (path, s))
+            out.append(s)
+    return frozenset(out)
+
+
+# Folders that hold a `tests/` folder of test_*.py files (a flat suite holds them itself), and the roots ruff reads.
 SUITES, LINT_ROOTS = load_suites()
+FLAT_SUITES = load_flat_suites()
+
+
+def suite_tests_dir(suite):
+    """where a suite's test_*.py files are. Named, never guessed: a suite with no tests/ folder that is not listed as flat is an error."""
+    return REPO / suite if suite in FLAT_SUITES else REPO / suite / 'tests'
 
 # E9 = does not parse, F63 = comparison that is always wrong, F7 = statement in a place it cannot be,
 # F82 = undefined name. Nothing about style.
@@ -522,7 +540,7 @@ def inventory(suites, only=None):
     """{suite: {'unittest': {file: [test ids]}, 'scripts': [files]}} by the same split and the same loader as the run."""
     out = {}
     for suite in suites:
-        tests_dir = REPO / suite / 'tests'
+        tests_dir = suite_tests_dir(suite)
         units, scripts = split_tests(tests_dir)
         if only:
             units, scripts = [u for u in units if u in only], [f for f in scripts if f.stem in only]
@@ -769,7 +787,7 @@ class Job:
 def prepare_suite(suite, env, work, only, durations):
     """-> (SuiteRun, None), or (None, the FAIL line) for a suite with nothing to run."""
     base = REPO / suite
-    tests_dir = base / 'tests'
+    tests_dir = suite_tests_dir(suite)
     if not tests_dir.is_dir():
         return None, f'PR-CHECK tests FAIL suite={suite}: no tests folder at {tests_dir}'
     units, scripts = split_tests(tests_dir)
@@ -1317,7 +1335,7 @@ def affected_tests(changed, suites):
                 grew = True
     out = {}
     for s in suites:
-        tests_dir = REPO / s / 'tests'
+        tests_dir = suite_tests_dir(s)
         picked = []
         for f in sorted(tests_dir.glob('test_*.py')):
             text = f.read_text(errors='replace')
@@ -1340,7 +1358,7 @@ def fast_tests(changed, suites):
     stems = {Path(path).stem for path in changed}
     mentioned = re.compile(r'\b(?:' + '|'.join(map(re.escape, sorted(stems))) + r')\b') if stems else None
     for suite in suites:
-        tests_dir = REPO / suite / 'tests'
+        tests_dir = suite_tests_dir(suite)
         ratchet = FAST_RATCHETS.get(suite)
         for path in sorted(tests_dir.glob('test_*.py')):
             name = path.stem
@@ -1414,7 +1432,7 @@ def fast_check(suites):
             home_dir = Path(scratch) / 'home'
             home_dir.mkdir()
             home = str(home_dir)
-            tests_dir = str(REPO / suite / 'tests')
+            tests_dir = str(suite_tests_dir(suite))
             pythonpath = os.environ.get('PYTHONPATH')
             env = dict(os.environ, TMPDIR=scratch, HOME=home, PYTHONDONTWRITEBYTECODE='1',
                        XDG_CONFIG_HOME=home + '/.config', XDG_CACHE_HOME=home + '/.cache',
@@ -2168,7 +2186,7 @@ def affected_selection(suites):
     f, m, ch = best
     test_files = {}
     for s in suites:
-        units, scripts = split_tests(REPO / s / 'tests')
+        units, scripts = split_tests(suite_tests_dir(s))
         test_files[s] = sorted(set(units) | {x.stem for x in scripts})
     sel, why = ti().select(m, ch, suites, test_files, ti().base_dirs(REPO, m['base']))
     n = sum(len(v) for v in (sel or {}).values())
@@ -2378,7 +2396,7 @@ def main(argv=None):
     do_lint = a.lint or not (a.tests or a.suite)
     do_tests = a.tests or bool(a.suite) or not a.lint
     suites = a.suite or SUITES
-    unknown = [s for s in suites if not (REPO / s / 'tests').is_dir()]
+    unknown = [s for s in suites if not suite_tests_dir(s).is_dir()]
     if unknown:
         say('PR-CHECK CANNOT RUN: no tests folder in: ' + ', '.join(unknown) + '. Known suites: ' + ', '.join(SUITES))
         return 2

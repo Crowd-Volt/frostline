@@ -12,7 +12,9 @@ import dyld_cache  # noqa: E402
 
 class HealTest(unittest.TestCase):
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
         self.p = self.dir / 'dyld_sim_shared_cache_arm64.01'
         self.p.write_bytes(b'cache bytes' * 1000)
         os.chmod(self.p, 0o600)

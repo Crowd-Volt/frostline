@@ -74,6 +74,11 @@ def guest_link_target(prefix, guest_parent, target):
     return prefix.joinpath(*components)
 
 
+NEEDS = Path(__file__).resolve().parents[1] / 'arm-workqueue/incremental_admission.py'
+MISSING = ('needs runtime/arm-workqueue/incremental_admission.py (the launcher loads it): added in 868f9ba49 on '
+           'tooling/r32-ship-incremental-admission, never merged into main')
+
+
 class ResourceViewTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
@@ -763,6 +768,7 @@ class ResourceViewTests(unittest.TestCase):
                 resource_view.install(self.font, self.font_digest, prefix, self.base, **kwargs)
             self.assertFalse((prefix / 'runtime-resources').exists())
 
+    @unittest.skipUnless(NEEDS.is_file(), MISSING)
     def test_app_cli_rejects_unpaired_extra_fonts_and_missing_font_view(self):
         spec = importlib.util.spec_from_file_location('extra_font_app_cli',
             Path(__file__).parent.parent / 'demoapp-launch/run.py')
