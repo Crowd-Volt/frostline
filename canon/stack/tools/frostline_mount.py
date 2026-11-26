@@ -589,7 +589,10 @@ def main(argv):
             tfd = open_walk(state, target, uid)
             stack.callback(os.close, tfd)
             if stable and fd_is_mount_root(tfd):
-                refuse('the shared stable view already has a mount')
+                held, wanted = os.fstat(tfd), os.fstat(vfd)
+                if (held.st_dev, held.st_ino) == (wanted.st_dev, wanted.st_ino):
+                    return 0   # this very view is already the shared stable view (a launch that could not see the mount asked again)
+                refuse('the shared stable view already has a mount')   # another generation's view: never replaced by a launch
             if os.listdir(tfd):
                 refuse('target %s is not empty' % target)
             # mount(8)'s own `--bind -o ro` on a /proc/self/fd target left a WRITABLE bind (MEASURED lab 4 t81), and the t81 bind +

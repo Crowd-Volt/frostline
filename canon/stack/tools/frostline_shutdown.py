@@ -161,6 +161,12 @@ def inspect(state, session, app_run, runtime_stopped, custody=True):
             out['cleanup_verified'] = runtime_stopped is True and out['private_mounts'] == 'clean'
             return out
         stable = mapping(receipt['stable_simulator_root'])
+        if stable.get('state') == 'fallback':   # the shared stable view was held by another generation: this launch kept its private view
+            if not isinstance(stable.get('reason'), str):
+                raise ValueError('fallback receipt without a reason')
+            out['shared_cache_identity'] = 'private view; the shared stable view was held by another generation'
+            out['cleanup_verified'] = runtime_stopped is True and out['private_mounts'] == 'clean'
+            return out
         generation = stable['generation']
         if not re.fullmatch('[0-9a-f]{64}', generation):
             raise ValueError('generation')

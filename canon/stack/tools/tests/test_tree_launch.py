@@ -617,6 +617,10 @@ def stable_swap_fixture(state: Path) -> None:
     )
     assert os.path.samestat(mounted, stable.stat())
     assert os.path.samefile(stable, sources[0])
+    # The same view asked again (a launch whose own mount check could not see the mount) is a success, not a refusal.
+    assert first.request(bind + [str(sources[0]), str(stable)]) == [0, ""]
+    assert os.path.samestat(mounted, stable.stat())
+    assert os.path.samefile(stable, sources[0])
 
 
 def run_fixture(state: Path, mode: str) -> None:

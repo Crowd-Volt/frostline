@@ -109,6 +109,72 @@ def mount_state(now=None):
     return out
 
 
+STABLE_TARGET = re.compile(r'/sr-[0-9a-f]{8}/p/runtime-resources$')
+
+
+def _stable_locks(target: str) -> tuple[Path, Path]:
+    """(mount lock, live lock) of a stable root, the files run.py's launches use: .sr-lock-<key8> serializes a check-and-mount,
+    and every launch that is on the root holds a shared lock on .sr-live-<key8> for as long as it lives."""
+    root = Path(target).parent.parent
+    return root.parent / ('.sr-lock-' + root.name[3:]), root.parent / ('.sr-live-' + root.name[3:])
+
+
+def release_stale_stable(log: Callable[[str], None] | None = None, dry_run: bool = False) -> dict[str, list[dict[str, str]]]:
+    """Unmount the shared stable roots (<state>/sr-XXXXXXXX/p/runtime-resources) that no launch uses. A stable root outlives its
+    devices by design, and the mount helper never lets a launch replace a view that others may use, so a kit update that changes
+    the view under the same key (same stable path) is refused its first launch while an older view still holds it.
+    Used at an update and at `down --all`. A root is released only under both of its locks, taken without waiting: the mount lock
+    (a launch is checking or mounting it) and the live lock (a launch holds it shared for its whole life, so a device that just
+    reused the root cannot lose it between its mount and its first process). Under the locks the mount table and the processes
+    are read again, and a root any process still names is left. Returns {'released': [...], 'errors': [...], 'skipped': [...]}."""
+    released: list[dict[str, str]] = []
+    errors: list[dict[str, str]] = []
+    skipped: list[dict[str, str]] = []
+    for key, target in _view_mounts():
+        if not STABLE_TARGET.search(target):
+            continue
+        view = key[:16]
+        mount_lock, live_lock = _stable_locks(target)
+        opened = []
+        try:
+            for path in (mount_lock, live_lock):
+                opened.append(open(path, 'a'))
+            try:
+                for handle in opened:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                skipped.append({'target': target, 'view': view, 'why': 'in use by a launch'})
+                continue
+            if target not in {t for _, t in _view_mounts()}:
+                continue   # gone while we were taking the locks
+            root = target[:-len('/p/runtime-resources')]
+            if root in _live_text():
+                skipped.append({'target': target, 'view': view, 'why': 'a process names this root'})
+                continue
+            if dry_run:
+                released.append({'target': target, 'view': view})
+                continue
+            for cmd in _umount_commands():
+                try:
+                    subprocess.run(cmd + [target], timeout=30, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except (subprocess.TimeoutExpired, OSError):
+                    continue
+                if target not in {t for _, t in _view_mounts()}:
+                    break
+            if target in {t for _, t in _view_mounts()}:
+                errors.append({'target': target, 'view': view, 'error': 'still mounted after umount'})
+                continue
+            released.append({'target': target, 'view': view})
+            if log:
+                log(f'released the unused stable view {target} (view {view})')
+        except OSError as e:
+            errors.append({'target': target, 'view': view, 'error': repr(e)})
+        finally:
+            for handle in opened:
+                handle.close()
+    return {'released': released, 'errors': errors, 'skipped': skipped}
+
+
 def _record(view):
     try:
         return json.loads((view / 'record.json').read_text())
@@ -380,7 +446,15 @@ def main(argv):
     ap.add_argument('--keep', type=int, default=None)
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--measure', action='store_true', help='also sum the bytes a removal frees (walks each removed view)')
+    ap.add_argument('--release-stable', action='store_true', help='only unmount the shared stable roots no launch uses (an update does this)')
     a = ap.parse_args(argv)
+    if a.release_stable:
+        try:
+            out = release_stale_stable(log=lambda line: print(line, file=sys.stderr), dry_run=a.dry_run)
+        except Exception as e:  # noqa: BLE001 - an update must never fail on this (a timeout, a vanished mount, a locked file)
+            out = {'released': [], 'skipped': [], 'errors': [{'error': repr(e)}]}
+        print(json.dumps(out, indent=1))
+        return 0   # best effort: a root that stays mounted costs the next launch a fallback, never an update
     if a.views:
         machine = json.loads(Path(a.machine).read_text()) if a.machine else {}
         out = gc(a.views, machine, keep=a.keep, dry_run=a.dry_run, measure=a.measure)

@@ -266,6 +266,40 @@ def _mount(view, target, channel=None):
     return {'mount_id': entry[0], 'root': entry[3].replace('\\040', ' '), 'target': str(target), 'options': entry[5]}
 
 
+def mount_stable(home, stable, channel=None):
+    """(mount info, state, reason): the shared stable root of this view generation (lab 2 L2-LS-0020).
+    state is 'reused' when `stable` already shows `home`, 'mounted' after a new read-only bind, and 'fallback' when the mount
+    helper refused it: another generation's view still holds the stable path (a stable root outlives its devices, and the
+    helper never lets a launch replace a view that others may use). The caller then keeps its own private root for this
+    launch instead of failing (reason says why). After any failure the mount table is read again: a bind that is there and
+    shows `home` (the helper died after attaching it) is reported as mounted, never as a fallback."""
+    stable = Path(stable)
+
+    def shows_home():
+        entry = _mountinfo_entry(stable) if stable.exists() else None
+        if entry is not None and os.stat(stable).st_ino == os.stat(home).st_ino:
+            return entry
+        return None
+
+    entry = _mountinfo_entry(stable) if stable.exists() else None
+    if entry is not None and os.stat(stable).st_ino == os.stat(home).st_ino:
+        return {'mount_id': entry[0], 'options': entry[5]}, 'reused', None
+    if entry is not None:
+        unmount(stable, channel)   # allowed on the lab route; a launch is refused it on an installed kit (the mount below decides)
+    stable.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(stable.parent.parent, 0o700)
+    try:
+        return _mount(home, stable, channel), 'mounted', None
+    except (subprocess.CalledProcessError, AssertionError, OSError, subprocess.TimeoutExpired) as e:
+        present = shows_home()
+        if present is not None:
+            return {'mount_id': present[0], 'root': present[3].replace('\\040', ' '), 'target': str(stable), 'options': present[5]}, 'mounted', None
+        if isinstance(e, subprocess.CalledProcessError):
+            tail = (e.stderr or b'').decode('utf-8', 'replace').strip().splitlines()[-1:] or ['']
+            return None, 'fallback', 'the mount helper refused rc %s: %s' % (e.returncode, tail[0][:200])
+        return None, 'fallback', 'the stable view mount failed: %r' % (e,)
+
+
 def unmount(target, channel=None):
     subprocess.run(UMOUNT + [str(target)], timeout=30, stdin=channel, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

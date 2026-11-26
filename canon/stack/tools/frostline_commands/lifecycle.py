@@ -709,6 +709,14 @@ def _down_all(host: Host, a: DownArgs | argparse.Namespace) -> Result:
         "total_s": round(host.time.time() - t0, 1),
         "other_leftover": [line for line in others if line["prefix"] not in prefixes],
     }
+    release = getattr(
+        host, "_release_stale_stable_roots", None
+    )  # a host without it (a test double) releases nothing
+    freed = (
+        release() if release else []
+    )  # the shared stable roots no launch uses go with the devices
+    if freed:
+        out["stable_views_released"] = freed
     if withdrawn:
         out["refills_withdrawn"] = withdrawn
     if skipped:

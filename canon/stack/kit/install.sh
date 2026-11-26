@@ -1818,6 +1818,10 @@ print(row.get("message") or row.get("skipped") or row.get("state") or "No cache 
 
 # ---- 8. runtime: setup prints its own progress (one line per stage) ----------------------------------------------------
 if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
+  # A shared stable view outlives its devices, and the mount helper never lets a launch replace a view others may use: an update
+  # whose view differs under the same key would have its first launch refused while the old one holds the path. Release the
+  # ones no launch uses (best effort: the tool always exits 0; a launch that still finds the path held keeps its private view).
+  doit "Release unused shared stable views" sudo -u "$SVC_USER" -H env -u SUDO_USER python3 -B "$PREFIX/stack/tools/frostline_views.py" --release-stable
   echo
   log "RUN frostline setup"
   setup_since=$(date +%s)

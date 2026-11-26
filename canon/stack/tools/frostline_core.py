@@ -16432,6 +16432,16 @@ def cmd_warm_wait(a):
                         'Check its progress with frostline wait --for cache-ready') % a.timeout}
 
 
+def _release_stale_stable_roots() -> list[str]:
+    """The shared stable roots no launch uses (frostline_views.release_stale_stable): `down --all` calls this after the devices
+    are down. Returns the released targets; never raises."""
+    try:
+        import frostline_views as FV
+        return [row['target'] for row in FV.release_stale_stable().get('released', [])]
+    except Exception:  # noqa: BLE001
+        return []
+
+
 def cmd_views_gc(a):
     """canon4.34: the cached resource views of the active kit and the last N kits stay; the rest go (frostline_views.py)."""
     import frostline_views as FV

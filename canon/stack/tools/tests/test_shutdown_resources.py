@@ -45,6 +45,18 @@ class Resources(unittest.TestCase):
             self.assertEqual(out['private_mounts'], 'clean')
             self.assertEqual(out['retained_shared_caches'][0]['mount_id'], '574')
 
+    def test_a_stable_view_fallback_receipt_is_verified_without_a_retained_cache(self) -> None:
+        self.receipt['stable_simulator_root'] = dict(path=self.target, state='fallback', generation=self.generation,
+            named_by='generation', reason='the mount helper refused rc 2: the shared stable view already has a mount')
+        self.write()
+        out = self.inspect(rows=[])   # nothing of this launch is mounted: it kept its private view
+        self.assertTrue(out['cleanup_verified'])
+        self.assertEqual(out['retained_shared_caches'], [])
+        self.assertIn('private view', out['shared_cache_identity'])
+        self.receipt['stable_simulator_root'].pop('reason')   # a fallback names its reason, or the receipt is not trusted
+        self.write()
+        self.assertFalse(self.inspect(rows=[])['cleanup_verified'])
+
     def test_reused_receipt_has_only_mount_id(self):
         self.receipt['stable_simulator_root'].update(state='reused', mount={'mount_id': '574'})
         self.write()
