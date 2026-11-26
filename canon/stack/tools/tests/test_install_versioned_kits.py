@@ -988,6 +988,14 @@ doit() {
     "$@" || exit $?
 }
 state_parents_ok() { :; }
+wait() {
+    case "$INTERRUPT" in
+      INT|TERM|HUP)
+        # The waiter may signal the installer once its PID is available to the trap.
+        touch "$PREFIX.installer-waiting" ;;
+    esac
+    builtin wait "$@"
+}
 sudo() {
     if [ "$*" = "-n -u frostline -H env -u SUDO_USER FROSTLINE_HOME=$KITS/$KIT_ID FROSTLINE_STATE=$STATE $KITS/$KIT_ID/bin/frostline wait --for cache-ready --timeout 1 --json" ]; then
         test -f "$PREFIX.admitted"
@@ -1000,23 +1008,28 @@ sudo() {
         python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" retained "$ROOT_UID"
     fi
     case "$INTERRUPT" in
-      INT|HUP|KILL) kill -s "$INTERRUPT" "$$" ;;
+      KILL) kill -KILL "$$" ;;
       after-admission) touch "$PREFIX.admitted" ;;
       other-kit)
         touch "$PREFIX.admitted"
         python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" retained "$ROOT_UID"
         kill -KILL "$$" ;;
-      TERM)
+      INT|TERM|HUP)
         exec python3 -c '
 import os, signal, sys, time
 from pathlib import Path
+pid, prefix, interrupt = sys.argv[1:]
 def stop(sig, frame):
-    Path(sys.argv[2]).touch()
+    Path(prefix + ".waiter-stopped").touch()
     sys.exit(128 + sig)
 signal.signal(signal.SIGTERM, stop)
-os.kill(int(sys.argv[1]), signal.SIGTERM)
-time.sleep(6)
-' "$$" "$PREFIX.waiter-stopped" ;;
+signal.alarm(20)
+while not Path(prefix + ".installer-waiting").exists():
+    time.sleep(0.01)
+os.kill(int(pid), getattr(signal, "SIG" + interrupt))
+while True:
+    signal.pause()
+' "$$" "$PREFIX" "$INTERRUPT" ;;
     esac
     printf '%s\n' "$RECEIPT"
     return "$WARM_RC"
@@ -1069,7 +1082,7 @@ bash() {
                 if receipt.get("signal") == "before-setup":
                     prefix.with_suffix(".admitted").touch()
                 result = subprocess.run(
-                    arguments, capture_output=True, text=True, timeout=5
+                    arguments, capture_output=True, text=True, timeout=30
                 )
                 signal_at = receipt.get("signal")
                 if signal_at in {
@@ -1090,7 +1103,7 @@ bash() {
                         [*arguments[:-1], "1"],
                         capture_output=True,
                         text=True,
-                        timeout=5,
+                        timeout=30,
                     )
                     if signal_at == "other-kit":
                         self.assertEqual(recovery.returncode, 1, recovery.stderr)
@@ -1125,7 +1138,7 @@ bash() {
                             "Recovering a previous interrupted", recovery.stderr
                         )
                     continue
-                if signal_at == "TERM":
+                if signal_at in {"INT", "TERM", "HUP"}:
                     self.assertTrue(prefix.with_suffix(".waiter-stopped").is_file())
                 restored = not success and not any(
                     receipt.get(key)
