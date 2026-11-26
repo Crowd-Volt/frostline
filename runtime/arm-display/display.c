@@ -1641,6 +1641,14 @@ void linux_display_device_register_child(void) {
  kern_return_t kr=mach_msg(&m.h,MACH_SEND_MSG|MACH_SEND_TIMEOUT,sizeof(m),0,MACH_PORT_NULL,5000,MACH_PORT_NULL);
  fprintf(stderr,"linux-display device-register-child registry=%u parent=%u kr=%#x\n",registry,registry_parent,kr);
 }
+/* A bootstrap client can exit before it is answered; its reply right is then gone, so no reply can be made or sent. Only
+ * that client was waiting: its request is dropped. This was fatal, and one short-lived client ended the app's whole
+ * generation (MEASURED 4.38: WebKit's content extension looked a name up and exited while a share sheet closed;
+ * "fatal bootstrap-reply-context=1"). */
+static void bootstrap_reply_lost(const char *why, const char *name, unsigned sender, int rc) {
+ static unsigned logged;
+ if(logged++<64)fprintf(stderr,"linux-display bootstrap-reply-lost why=%s service=%s sender=%u rc=%d\n",why,name,sender,rc);
+}
 static void *registry_main(void *unused) {
  (void)unused;unsigned request_index=0;
  for (;;) {
@@ -1817,7 +1825,7 @@ static void *registry_main(void *unused) {
   if(decoded&&routine==805&&(request.flags&0x20)&&launchd_socket_declared(request.name)&&launchd_socket_sender_hosted((long)sender.val[5])) {
    int serr=0, sfd=launchd_socket_fd(request.name,&serr);
    xpc_object_t sreply=xpc_pipe_create_reply_from_port(raw.h.msgh_remote_port);
-   if(!sreply)die("bootstrap-reply-context",1);
+   if(!sreply){bootstrap_reply_lost("context",request.name,sender.val[5],0);mach_msg_destroy(&raw.h);continue;}
    raw.h.msgh_remote_port=MACH_PORT_NULL;
    if(sfd>=0){ xpc_object_t fds=xpc_array_create(NULL,0); xpc_array_set_fd(fds,XPC_ARRAY_APPEND,sfd);
      xpc_dictionary_set_int64(sreply,"error",0); xpc_dictionary_set_value(sreply,"port",fds); xpc_release(fds); }
@@ -1825,7 +1833,7 @@ static void *registry_main(void *unused) {
    int src=xpc_pipe_routine_reply(sreply); xpc_release(sreply);
    fprintf(stderr,"linux-display launchd-socket-activate name=%s sender=%u fd=%d error=%d rc=%d\n",request.name,sender.val[5],sfd,sfd>=0?0:serr,src);
    mach_msg_destroy(&raw.h);
-   if(src)die("bootstrap-reply",src);
+   if(src)bootstrap_reply_lost("send",request.name,sender.val[5],src);
    continue;
   }
   /* Snapshot the real right before the policy check. The optional observer
@@ -1852,7 +1860,7 @@ static void *registry_main(void *unused) {
    extern void xpc_dictionary_set_mach_recv(xpc_object_t, const char *, mach_port_t);
    int pin=routine==805||routine==206; mach_port_t pport=pin?perpid_service_checkin(request.name,(long)sender.val[5]):perpid_service_find(request.name,(long)request.targetpid);
    xpc_object_t preply=xpc_pipe_create_reply_from_port(raw.h.msgh_remote_port);
-   if(!preply)die("bootstrap-reply-context",1);
+   if(!preply){bootstrap_reply_lost("context",request.name,sender.val[5],0);mach_msg_destroy(&raw.h);continue;}
    raw.h.msgh_remote_port=MACH_PORT_NULL;
    xpc_dictionary_set_int64(preply,"error",pport?0:124);
    if(pport&&pin)xpc_dictionary_set_mach_recv(preply,"port",pport);
@@ -1861,7 +1869,7 @@ static void *registry_main(void *unused) {
    { static unsigned pplog; if(pplog++<256)fprintf(stderr,"linux-display perpid-%s name=%s pid=%lld sender=%u port=%u error=%d rc=%d\n",pin?"checkin":"lookup",
       request.name,pin?(long long)sender.val[5]:(long long)request.targetpid,sender.val[5],pport,pport?0:124,prc); }
    mach_msg_destroy(&raw.h);
-   if(prc)die("bootstrap-reply",prc);
+   if(prc)bootstrap_reply_lost("send",request.name,sender.val[5],prc);
    continue;
   }
   mach_port_t service=decoded?(mach_port_t)bootstrap_lookup_port(&request):MACH_PORT_NULL;
@@ -1984,7 +1992,7 @@ static void *registry_main(void *unused) {
   int known=error==0;
   if(!known)service=MACH_PORT_NULL;
   xpc_object_t reply=xpc_pipe_create_reply_from_port(raw.h.msgh_remote_port);
-  if(!reply)die("bootstrap-reply-context",1);
+  if(!reply){bootstrap_reply_lost("context",name,sender.val[5],0);mach_msg_destroy(&raw.h);continue;}
   raw.h.msgh_remote_port=MACH_PORT_NULL; /* the reply object owns this actual right */
   /* routine 904 arrives with an empty dictionary (a libxpc start-up handshake);
    * answer it with an empty dictionary rather than an error dictionary. */
@@ -1998,7 +2006,7 @@ static void *registry_main(void *unused) {
     if(rc||ld_reply_due(reply_n))
      fprintf(stderr,"linux-display bootstrap-reply routine=%llu service=%s decoded=%d error=%d provided=%d port=%u rc=%d n=%llu sender=%u\n",(unsigned long long)routine,name,decoded,error,known,service,rc,reply_n,sender.val[5]); }
   xpc_release(reply);mach_msg_destroy(&raw.h);
-  if(rc)die("bootstrap-reply",rc);
+  if(rc)bootstrap_reply_lost("send",name,sender.val[5],rc);
  }
 }
 
