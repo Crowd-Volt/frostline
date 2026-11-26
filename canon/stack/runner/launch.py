@@ -1214,10 +1214,10 @@ def main():
     # 297 MB (trustd and securityd map it too). Turn 11: -208 MB private dirty per app. 'nodaemoncache' is the A/B off switch.
     assert len(tokens & {'daemoncache', 'nodaemoncache'}) <= 1, args.variant
     flags += [] if 'nodaemoncache' in tokens else ['--daemon-dyld-cache']
-    # lab 2 t176: DisplayHost maps the admitted cache too when run.py's pin self-check passes (opt-in: dhcache or
-    # FROSTLINE_CHILD_ENV_FROSTLINE_DISPLAYHOST_CACHE=1); nodhcache forces it off.
+    # lab 2 t176: DisplayHost maps the admitted cache too when run.py's pin self-check passes (default; nodhcache or
+    # FROSTLINE_CHILD_ENV_FROSTLINE_DISPLAYHOST_CACHE=0 forces it off). MEASURED lab 6: DisplayHost 2.58 -> 1.41 CPU-s in `up`.
     assert len(tokens & {'dhcache', 'nodhcache'}) <= 1, args.variant
-    flags += ['--displayhost-dyld-cache'] if 'dhcache' in tokens else ['--no-displayhost-dyld-cache'] if 'nodhcache' in tokens else []
+    flags += ['--no-displayhost-dyld-cache'] if 'nodhcache' in tokens else ['--displayhost-dyld-cache']
     # canon4.10 H12: XCTest runs get app group containers by default, as lab 3 runs them (xct_drive5.sh XCT_APPGROUP=1)
     if args.xct and 'appgroup' not in tokens and 'noappgroup' not in tokens:
         flags += ['--app-group-containers']

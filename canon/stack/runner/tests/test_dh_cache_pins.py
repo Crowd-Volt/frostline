@@ -480,7 +480,7 @@ class RunnerWiring(unittest.TestCase):
     def test_launch_tokens(self):
         src = (ROOT / 'canon/stack/runner/launch.py').read_text()
         self.assertIn("'dhcache', 'nodhcache'", src)
-        self.assertIn("['--displayhost-dyld-cache'] if 'dhcache' in tokens else ['--no-displayhost-dyld-cache'] if 'nodhcache' in tokens else []", src)
+        self.assertIn("['--no-displayhost-dyld-cache'] if 'nodhcache' in tokens else ['--displayhost-dyld-cache']", src)   # default on since 4.38.1
 
     def test_launcher_keeps_the_marker_and_reservations_from_apps_and_daemons(self):
         src = (ROOT / 'runtime/arm-display/launcher.c').read_text()
