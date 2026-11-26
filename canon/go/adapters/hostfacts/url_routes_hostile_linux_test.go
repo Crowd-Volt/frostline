@@ -1,6 +1,7 @@
 package hostfacts
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,28 +14,57 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"frostline/domain/observe"
 )
 
 // Ruling 36, rule 3: the Info.plist reader's hostile-input checklist. The bundle is guest-supplied, so each case below is
-// something an app can ship or do while the look reads it. Every case must finish quickly, never read outside the bundle,
+// something an app can ship or do while the look reads it. Every case must cost little, never read outside the bundle,
 // and never hand back a half-read file.
 
 func (f *appFixture) infoPath() string {
 	return filepath.Join(f.dir, "expanded", "hello.app", "Info.plist")
 }
 
-func (f *appFixture) within(t *testing.T, limit time.Duration, label string) (schemes []string) {
+// within runs one look and bounds the CPU time of the thread that ran it. Unlike wall time, that does not grow while a
+// loaded box keeps the thread waiting for a CPU. The minute is only the guard against a read that blocks or never ends.
+func (f *appFixture) within(t *testing.T, limit time.Duration, label string) []string {
 	t.Helper()
-	done := make(chan []string, 1)
-	go func() { schemes, _ = f.routes(); done <- schemes }()
+	type look struct {
+		err     error
+		schemes []string
+		cpu     time.Duration
+	}
+	done := make(chan look, 1)
+	go func() {
+		runtime.LockOSThread() // never unlocked: the thread ends with this goroutine
+		before, errBefore := threadCPU()
+		schemes, _ := f.routes()
+		after, errAfter := threadCPU()
+		done <- look{errors.Join(errBefore, errAfter), schemes, after - before}
+	}()
 	select {
-	case schemes = <-done:
-		return schemes
-	case <-time.After(limit):
-		t.Fatalf("%s: the read did not finish in %v", label, limit)
+	case got := <-done:
+		if got.err != nil {
+			t.Fatalf("%s: %v", label, got.err)
+		}
+		if got.cpu > limit {
+			t.Fatalf("%s: the read took %v of CPU, more than %v", label, got.cpu, limit)
+		}
+		return got.schemes
+	case <-time.After(time.Minute):
+		t.Fatalf("%s: the read did not finish", label)
 	}
 	return nil
+}
+
+func threadCPU() (time.Duration, error) {
+	var ts unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_THREAD_CPUTIME_ID, &ts); err != nil {
+		return 0, fmt.Errorf("thread CPU clock: %w", err)
+	}
+	return time.Duration(ts.Nano()), nil
 }
 
 // A huge directory: the reader opens the names it needs and never lists a directory, so a bundle or an app store with

@@ -123,28 +123,35 @@ class FakeDisplayHost(threading.Thread):
         with open(self.fr / 'display.present', 'r+b') as f:
             f.write(b)
 
+    raw = idx = None
+
     def run(self):
         time.sleep(self.delay)
-        raw = idx = None
-        w, h = W * self.S, H * self.S
-        for i in range(self.frames):
-            self.count += 1
-            ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
-            self._header(ns)
-            sw = self.fr / REC.NATIVE_SWITCH
-            if self.recorder and sw.exists():
-                if raw is None:
-                    host = Path(sw.read_text().split()[1][len('/Volumes/SystemRoot'):])
-                    raw, idx = open(host / REC.NATIVE_RAW, 'wb'), open(host / REC.NATIVE_IDX, 'w')
-                    idx.write('native-rec v1 w=%d h=%d scale=%d\n' % (w, h, self.S))
-                raw.write(bytes([i % 256, 0, 0, 255]) * (w * h))
-                raw.flush()
-                idx.write('%d %d 0.0 0.4 0.3 1\n' % (self.count, ns))
-                idx.flush()
+        for _ in range(self.frames):
+            self.present_one()
             time.sleep(0.01)
-        if raw:
-            raw.close()
-            idx.close()
+        self.close()
+
+    def present_one(self) -> None:
+        w, h = W * self.S, H * self.S
+        self.count += 1
+        ns = time.clock_gettime_ns(time.CLOCK_MONOTONIC)
+        self._header(ns)
+        sw = self.fr / REC.NATIVE_SWITCH
+        if self.recorder and sw.exists():
+            if self.raw is None:
+                host = Path(sw.read_text().split()[1][len('/Volumes/SystemRoot'):])
+                self.raw, self.idx = open(host / REC.NATIVE_RAW, 'wb'), open(host / REC.NATIVE_IDX, 'w')
+                self.idx.write('native-rec v1 w=%d h=%d scale=%d\n' % (w, h, self.S))
+            self.raw.write(bytes([(self.count - 8) % 256, 0, 0, 255]) * (w * h))   # the first present (count 8) is 0
+            self.raw.flush()
+            self.idx.write('%d %d 0.0 0.4 0.3 1\n' % (self.count, ns))
+            self.idx.flush()
+
+    def close(self) -> None:
+        if self.raw:
+            self.raw.close()
+            self.idx.close()
 
 
 def shot():
@@ -406,17 +413,20 @@ class NativeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
             fr.mkdir()
-            dh = FakeDisplayHost(fr, 40, 0)
-            dh.start()
+            dh = FakeDisplayHost(fr, 0, 0)   # never started: the screen presents exactly while the first frame is rendered
+            self.addCleanup(dh.close)
 
             def slow_shot():
-                time.sleep(0.1)
+                for _ in range(40):
+                    dh.present_one()
+                rec.stop = True
                 return shot()
-            s = REC.NativeRecorder(fr, host, out, 0.6, first_frame=slow_shot).run()
+            rec = REC.NativeRecorder(fr, host, out, 60.0, first_frame=slow_shot)
+            s = rec.run()
             self.assertIn('not used', s['first_frame'])
             rows = json.loads((out / 'frames.json').read_text())['frames']
             self.assertFalse(rows[0].get('before_start'))
-            self.assertEqual(s['frames'], s['changed_frames'])
+            self.assertEqual((s['frames'], s['changed_frames']), (40, 40))
             self.assertEqual(sorted(p.name for p in (out / 'frames').glob('*.png'))[0], '000000.png')
 
 

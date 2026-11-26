@@ -55,9 +55,11 @@ type manifestEntry struct {
 }
 
 // bundleManifest is a checked manifest: its entries in tar order and the exact size of the tar they assemble to.
+// linkSteps is the work link resolution did, in target components walked.
 type bundleManifest struct {
-	entries []manifestEntry
-	tarSize int64
+	entries   []manifestEntry
+	tarSize   int64
+	linkSteps int
 }
 
 func manifestError(format string, args ...any) error {
@@ -128,6 +130,7 @@ func parseManifest(ctx context.Context, payload []byte) (bundleManifest, error) 
 	if len(tree.parents) != len(m.entries)+1 { // backstop (REVIEW-1552-r2 B3): resolution never adds a node
 		return bundleManifest{}, fmt.Errorf("%w: link resolution grew the manifest tree", errManifest)
 	}
+	m.linkSteps = tree.steps
 	return m, nil
 }
 
@@ -243,6 +246,7 @@ type manifestTree struct {
 	children map[treeEdge]int  // (node, folded name) -> child node
 	links    map[int]linkEntry // link nodes
 	parents  []int             // node -> parent node
+	steps    int               // target components walked while resolving links
 }
 
 type treeEdge struct {
@@ -366,6 +370,7 @@ func (r *linkResolver) resolve(id, depth int) (resolved, error) {
 	for rest, more := link.target, true; more; {
 		var part string
 		part, rest, more = strings.Cut(rest, "/")
+		r.tree.steps++
 		switch {
 		case part == "" || part == ".":
 		case part == "..":

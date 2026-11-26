@@ -205,9 +205,14 @@ class CustodyCheckTests(unittest.TestCase):
         self.assertEqual(self.revoked, ['base layer fingerprint differs from its custody record'])   # the launch is still stopped
 
     def test_done_is_set_after_the_revoke_callbacks_have_run(self):
-        seen = []
+        seen, held = [], threading.Event()
+
+        def walk():
+            assert held.wait(30)   # the callback reads `status`: no verdict until the call below has returned it
+            return '0' * 64, 3
         status = blc._background_check(self.layer, self.record, self.path, lambda reason: seen.append(dict(status)),
-                                       fingerprint_fn=lambda: ('0' * 64, 3), delay_override=0.0)
+                                       fingerprint_fn=walk, delay_override=0.0)
+        held.set()
         self.assertTrue(self.wait_for(lambda: status.get('done')))
         self.assertEqual([s.get('done') for s in seen], [None], status)   # while the callback ran, the walk was not yet `done`
 
@@ -861,9 +866,17 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
             _, info = self.custody()
         self.assertTrue(self.until(lambda: blc.sleeping_idents()))
         self.assertTrue(self.until(lambda: any(Path(e['custody_path']) == cpath for e in list(blc.SLEEPING.values()))))
-        # this launch's check only: checks other tests left sleeping in this process are not part of it
-        entries = [e for e in blc.park_sleepers({'base-layer-custody-check'}) if Path(e['custody_path']) == cpath]
+        parked = []
+
+        def park():   # refused (None, nothing held) while any check in this process walks: an earlier test's may not have ended yet
+            got = blc.park_sleepers({'base-layer-custody-check'})
+            if got is not None:
+                parked.extend(got)
+            return got is not None
+        self.assertTrue(self.until(park))
         try:
+            # this launch's check only: checks other tests left sleeping in this process are not part of it
+            entries = [e for e in parked if Path(e['custody_path']) == cpath]
             with mock.patch.dict(sys.modules, {blc.__name__: blc}):
                 handed = pickle.loads(pickle.dumps({'status': info['background'], 'entries': entries}))
         finally:

@@ -355,33 +355,41 @@ static pid_t spawn(pid_t want = 0, pid_t* extraTid = nullptr) {
 	return p;
 }
 
-/* a process that execs /bin/sleep with `env` as its whole environment (so /proc/<pid>/environ holds it) */
+/* a process that execs /bin/cat with `env` as its whole environment (so /proc/<pid>/environ holds it). It is returned
+ * only once the new program has echoed a byte: the kernel switches /proc/<pid>/exe (and closes CLOEXEC fds) before it has
+ * set up the new environment, so neither says that environ can be read. The write end of its stdin stays open: cat then
+ * waits for more until it is killed. */
 static pid_t spawnExec(const std::vector<std::string>& env) {
+	int in[2], out[2];
+	if (pipe2(in, O_CLOEXEC) != 0 || pipe2(out, O_CLOEXEC) != 0) {
+		die("pipe");
+	}
 	pid_t p = fork();
 	if (p < 0) {
 		die("fork");
 	}
 	if (p == 0) {
 		prctl(PR_SET_PDEATHSIG, SIGKILL);
+		if (dup2(in[0], 0) != 0 || dup2(out[1], 1) != 1) {
+			_exit(126);
+		}
 		std::vector<char*> envp;
 		for (auto& e: env) {
 			envp.push_back(const_cast<char*>(e.c_str()));
 		}
 		envp.push_back(nullptr);
-		char* argv[] = { const_cast<char*>("sleep"), const_cast<char*>("1000"), nullptr };
-		execve("/bin/sleep", argv, envp.data());
+		char* argv[] = { const_cast<char*>("cat"), nullptr };
+		execve("/bin/cat", argv, envp.data());
 		_exit(127);
 	}
-	for (int i = 0; i < 2000; ++i) {   // until the exec is done
-		char path[64], target[256] = {0};
-		snprintf(path, sizeof(path), "/proc/%d/exe", (int)p);
-		if (readlink(path, target, sizeof(target) - 1) > 0 && strstr(target, "sleep")) {
-			return p;
-		}
-		usleep(1000);
+	close(in[0]);
+	close(out[1]);
+	char byte = 'x';
+	if (write(in[1], &byte, 1) != 1 || read(out[0], &byte, 1) != 1) {
+		die("exec");
 	}
-	die("exec");
-	return -1;
+	close(out[0]);
+	return p;
 }
 
 /* a chain of n processes, each the child of the one before, the first the harness's child (at `want` if > 0); the first

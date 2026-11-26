@@ -441,8 +441,17 @@ class Finding6ExactMeansOneTick(Freeze):
         self.end(fs)
 
     def test_a_step_that_hit_the_quiet_budget_is_not_exact(self):
-        fs, _ = self.freeze({'quiet_budget_ms': 10})
-        fs.busy_until = time.monotonic() + 0.2
+        class NeverQuiet(B.QuietFrameStep):
+            """busy from the moment it is told, for as long as the take lasts: every reading adds 1000 CPU s, so no window can
+            read quiet however late the step starts or however far apart a loaded host takes two readings"""
+            spinning, spun_us = False, 1000
+
+            def _device_cpu_us(self):
+                self.spun_us += 10 ** 9 if self.spinning else 0
+                return self.spun_us
+
+        fs, _ = self.freeze({'quiet_budget_ms': 10}, cls=NeverQuiet)
+        fs.spinning = True
         r = self.cmd({'op': 'step'}, 'a')
         self.assertFalse(r['frame_exact'])
         self.assertIn('not quiet within the budget', ' '.join(r['frames'][0]['inexact']))

@@ -295,10 +295,14 @@ func TestCancelIsReadWhileStdinIsBackedUp(t *testing.T) {
 		must(t, w.Send(wire.Stdin{B64: chunk}))
 	}
 	must(t, w.Send(wire.Cancel{Reason: "sigint"}))
-	start := time.Now()
+	// The handler reads no stdin and returns only when its context ends, and the server rewrites the outcome of a deadline
+	// or a drain: a plain 130 means the frame reader got past the backlog to the cancel. dial's read deadline started
+	// before the 4 MiB was encoded and decoded (over 20 s under -race on a loaded box, so the reply was read with an
+	// expired deadline); the guard against a hang starts here, where the wait for the reply starts.
+	must(t, w.SetReadDeadline(time.Now().Add(time.Minute)))
 	r := collect(t, w)
-	if r.exit == nil || time.Since(start) > 3*time.Second {
-		t.Fatalf("the cancel was not read behind the stdin backlog: %+v after %v", r, time.Since(start))
+	if r.exit == nil || r.exit.Code != 130 || r.exit.Error != nil {
+		t.Fatalf("the cancel was not read behind the stdin backlog: %+v", r)
 	}
 }
 

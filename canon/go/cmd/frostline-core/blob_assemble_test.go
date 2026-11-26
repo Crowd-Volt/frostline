@@ -854,15 +854,30 @@ func linkBomb(cheap, k int) []byte {
 }
 
 // Link resolution is linear in the manifest (each link's target is walked once), and parsing stops with its context.
+// The bound is on the components walked, not on the time taken, which on a loaded box under -race passed any limit
+// that still meant something.
 func TestManifestLinkBombIsLinear(t *testing.T) {
+	walkedOnce := func(payload []byte) {
+		t.Helper()
+		m, err := parseManifest(t.Context(), payload)
+		if err != nil {
+			t.Fatalf("a manifest of %d bytes (40 links of 40 hops in all) is valid: %v", len(payload), err)
+		}
+		components := 0
+		for _, e := range m.entries {
+			if e.kind == manifestLink {
+				components += strings.Count(e.link, "/") + 1
+			}
+		}
+		if m.linkSteps != components {
+			t.Fatalf("resolving the links of a %d-entry manifest walked %d components, its targets hold %d: a target was walked more than once",
+				len(m.entries), m.linkSteps, components)
+		}
+	}
+	// The small bomb first: resolving each of its links on its own is slow but ends, so that regression fails here by count.
+	walkedOnce(linkBomb(200, 816))
 	full := linkBomb(manifestMaxEntries-40, 816)
-	start := time.Now()
-	if _, err := parseManifest(t.Context(), full); err != nil {
-		t.Fatalf("the R2 manifest (40 links of 40 hops in all, %d entries) is valid: %v", manifestMaxEntries, err)
-	}
-	if took := time.Since(start); took > 10*time.Second {
-		t.Fatalf("parsing a %d-byte manifest took %v", len(full), took)
-	}
+	walkedOnce(full)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := parseManifest(ctx, full); !errors.Is(err, context.Canceled) {
