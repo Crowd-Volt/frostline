@@ -346,6 +346,23 @@ static long CVLaunchInterfaceOrientation(void) {
     long v=(o && o[0]>='1' && o[0]<='4' && !o[1]) ? o[0]-'0' : 1;
     return v;
 }
+/* lab 2 C184: run.py's launch_orientation rule (C90/C98) for another app's bundle: the iPhone key first; portrait when listed;
+ * else UIInterfaceOrientation when it is listed; else LandscapeRight (3), LandscapeLeft (4), upside down (2). No readable or
+ * empty list: portrait. */
+static long CVBundleLaunchOrientation(NSString *bundle) {
+    NSDictionary *info=[NSDictionary dictionaryWithContentsOfFile:[bundle stringByAppendingPathComponent:@"Info.plist"]];
+    NSArray *names=@[@"UIInterfaceOrientationPortrait",@"UIInterfaceOrientationPortraitUpsideDown",
+                     @"UIInterfaceOrientationLandscapeRight",@"UIInterfaceOrientationLandscapeLeft"];
+    id list=info[@"UISupportedInterfaceOrientations~iphone"];
+    if(![list isKindOfClass:[NSArray class]])list=info[@"UISupportedInterfaceOrientations"];
+    if(![list isKindOfClass:[NSArray class]])return 1;
+    BOOL listed[5]={NO,NO,NO,NO,NO};
+    for(id name in (NSArray *)list){NSUInteger i=[names indexOfObject:name];if(i!=NSNotFound)listed[i+1]=YES;}
+    if(listed[1])return 1;
+    NSUInteger first=info[@"UIInterfaceOrientation"]?[names indexOfObject:info[@"UIInterfaceOrientation"]]:NSNotFound;
+    if(first!=NSNotFound && listed[first+1])return (long)first+1;
+    return listed[3]?3:listed[4]?4:listed[2]?2:1;
+}
 /* lab 2 C98: the scene's CURRENT interface orientation after a runtime rotation, shared with the touch injector in the
  * same DisplayHost (a weak definition in both objects; the linker keeps one). 0 = never rotated (use the launch value). */
 __attribute__((weak)) _Atomic long cv_live_scene_orientation=0;
@@ -651,6 +668,7 @@ static id argumentAt(NSArray *arguments, NSUInteger index) {
     unsigned long long _launchDeactivation; BOOL _launchActivationArmed, _launchActivated;
     long _rotLastRequested; BOOL _rotRequestSeen; NSUInteger _emptyDiffsAccepted;   /* lab 2 C99: the client's last requested orientation (C98 acts on a change) */
     long _devicePending, _deviceApplied;   /* lab 2 C170: the device orientation to apply once the scene is up / the last one sent */
+    long _launchOrientationOverride;   /* lab 2 C184: this scene's own launch orientation (0 = the process's C90 value) */
     long _appearancePending;   /* lab 2 t134: the appearance (1 light, 2 dark) to apply once the scene is up */
     NSString *_regionsPending;   /* lab 3 v189: scene regions spec to send once the scene is up (nil = none) */
     id _sceneSettings; uint64_t _createNS;
@@ -677,6 +695,17 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
     if (_samplingThrottled==throttled) return;
     _samplingThrottled=throttled;
     [self recordSamplingBudget:throttled ? 'B' : 'E'];
+}
+/* lab 2 C184 (t155): a scene's launch orientation. The process value (C90, FROSTLINE_SCENE_INTERFACE_ORIENTATION) is the app
+ * child's; a secondary scene for another app (the UI test's app under test) carries its own, set once before bind and only
+ * read after (MEASURED t155: the XCTRunner's portrait value made a landscape-only target lay out in a portrait scene). */
+- (long)launchOrientation { long o=_launchOrientationOverride; return o>=1&&o<=4 ? o : CVLaunchInterfaceOrientation(); }
+- (BOOL)useLaunchOrientationOfExecutable:(NSString *)executable {
+    long orientation=CVBundleLaunchOrientation([executable stringByDeletingLastPathComponent]);
+    @synchronized(self) {
+        if (_identity || _connection) return NO;   /* before bind only */
+        _launchOrientationOverride=orientation; return YES;
+    }
 }
 - (void)record:(NSDictionary *)record {
     void (^evidence)(NSDictionary *);NSMutableDictionary *r;
@@ -809,7 +838,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
     if (!dh_code_same((const void *)imp,CVOwnedOrientationSetterCode,sizeof(CVOwnedOrientationSetterCode)))   /* lab 2 t176 */
         return fail(EPROTO,@"Live orientation setter code bytes differ from the pinned FBS image.");
     id<CVPinnedOwnedPortraitSettings> typed=settings;
-    long launchOrientation=CVLaunchInterfaceOrientation();
+    long launchOrientation=[self launchOrientation];
     [typed setInterfaceOrientation:launchOrientation];
     if (!ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,&getter) ||
         !ownedFBSDispatch(settings,@selector(frame),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21208,&framed) ||
@@ -927,7 +956,7 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
                     /* C90: a landscape launch also needs the landscape insets SpringBoard grants: the sensor housing's
                      * inset on both long sides and the home indicator's (iOS 26.5: 20 pt on every Face ID iPhone, Mac). UIKit
                      * reads its bottom from the allowance above (lab 3 v168), the sides from the rotated portrait insets. */
-                    if (CVLaunchInterfaceOrientation()>=3) {
+                    if ([self launchOrientation]>=3) {
                         SEL sides[2]={@selector(setSafeAreaInsetsLandscapeLeft:),@selector(setSafeAreaInsetsLandscapeRight:)};
                         for (int k=0;k<2;k++) {
                             if (!signature(settings,sides[k],"v48@0:8{UIEdgeInsets=dddd}16")) {
@@ -1063,9 +1092,9 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
             if (!_orientationProof ||
                 !ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL) ||
                 !ownedFBSDispatch(settings,@selector(bounds),"{CGRect={CGPoint=dd}{CGSize=dd}}16@0:8",0x21990,NULL) ||
-                [frozen interfaceOrientation]!=CVLaunchInterfaceOrientation() ||
+                [frozen interfaceOrientation]!=[self launchOrientation] ||
                 !(CGRectEqualToRect([frozen bounds],want) ||
-                  (CVLaunchInterfaceOrientation()>=3 && CGRectEqualToRect([frozen bounds],CGRectMake(0,0,want.size.height,want.size.width))))) {
+                  ([self launchOrientation]>=3 && CGRectEqualToRect([frozen bounds],CGRectMake(0,0,want.size.height,want.size.width))))) {
                 if(error)*error=fail(ENOTSUP,@"Immutable owned settings must read back the launch orientation and full-display bounds.");return NO;
             }
         }
@@ -1078,8 +1107,13 @@ static int CVAddSceneRegionExtension(id settings);   /* lab 3 v190 posture P3, b
         [self record:@{@"event":@"host-record-bound",@"scene_delivered":@NO}];
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
         if (_ownedPortrait) [self record:@{@"event":@"owned-portrait-orientation-bound",@"proof":_orientationProof,
-            @"immutable_readback_orientation":@(CVLaunchInterfaceOrientation()),@"springboard_parity":@NO,@"attachment_supported":@NO}];
+            @"immutable_readback_orientation":@([self launchOrientation]),@"springboard_parity":@NO,@"attachment_supported":@NO}];
 #endif
+        /* lab 2 C184: a scene bound with its own launch orientation tells the touch injector at once (C98's rotations do the same) */
+        if (_launchOrientationOverride>=1 && _launchOrientationOverride<=4) {
+            atomic_store(&cv_live_scene_orientation,_launchOrientationOverride);
+            fprintf(stderr,"frostline-scene-orientation scene-override %ld\n",_launchOrientationOverride);
+        }
         return YES;
     }
 }
@@ -1588,7 +1622,7 @@ static long CVReadDeviceOrientation(void) {
     }
     id settings=[params settings];
     if (!ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL)) return;
-    long current=(long)[(id<CVPinnedOwnedPortraitSettings>)settings interfaceOrientation], launch=CVLaunchInterfaceOrientation();
+    long current=(long)[(id<CVPinnedOwnedPortraitSettings>)settings interfaceOrientation], launch=[self launchOrientation];
     unsigned long mask=signature(client,@selector(supportedInterfaceOrientations),"Q16@0:8") ?
         ((unsigned long (*)(id,SEL))objc_msgSend)(client,@selector(supportedInterfaceOrientations)) : 0;
     long want=CVInterfaceForDevice(device);
@@ -1854,7 +1888,7 @@ static long CVReadAppearance(void) {
     id settings=[params settings];
     if (!ownedFBSDispatch(settings,@selector(interfaceOrientation),"q16@0:8",0x213f8,NULL)) return;
     long current=(long)[(id<CVPinnedOwnedPortraitSettings>)settings interfaceOrientation];
-    long launch=CVLaunchInterfaceOrientation();
+    long launch=[self launchOrientation];
     /* requestGeometryUpdate (mode 1): UIKit sends a _UIOrientationRequestAction (requestedInterfaceOrientationMask) in the
      * transition context of a client-settings update, after checking the mask against the client's supported orientations. */
     id requestAction=nil; unsigned long requestMask=0;

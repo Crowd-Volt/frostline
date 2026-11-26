@@ -621,6 +621,13 @@ int linux_display_job_is_view_service(long pid) {
  for(int i=0;i<daemon_count;i++) if(daemon_pids[i]==pid&&!strncmp(daemon_specs[i].tag,"vs_",3))return 1;
  return 0;
 }
+/* lab 2 C184: the host program path of the running hosted job tagged <tag> that pid is, or NULL (a read of the job table, as the
+ * view-service check; a job's spec is written once, before its first spawn). */
+const char *linux_display_job_program(long pid,const char *tag) {
+ if(pid<=0||pid>=DAEMON_DEMAND_PLACEHOLDER||!tag||!*tag)return NULL;
+ for(int i=0;i<daemon_count;i++) if(daemon_pids[i]==pid&&!strcmp(daemon_specs[i].tag,tag))return daemon_specs[i].ppath;
+ return NULL;
+}
 /* C122: a top-level UIKitApplication job needs the same process-local UIS/HID services as a view service.
  * Opt-in until its separate FrontBoard scene and foreground compositor are implemented. */
 int linux_display_job_is_ui_application(long pid) {

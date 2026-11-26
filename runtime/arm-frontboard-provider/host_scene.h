@@ -158,6 +158,9 @@ typedef BOOL (^CVHostOwnedSnapshotConsumer)(CVFrontBoardHostScene *host, NSUInte
 /* lab 2 C170: this scene follows the device orientation published in FRAMES/device-orientation (XCUIDevice via C164,
  * `frostline rotate`); only a foreground scene turns its interface. FROSTLINE_DEVICE_ORIENTATION=0: off. */
 - (void)followDeviceOrientation;
+/* lab 2 C184: this scene's launch orientation comes from the Info.plist beside this executable (the C90 rule) instead of the
+ * process's value; before bind only (NO after) */
+- (BOOL)useLaunchOrientationOfExecutable:(NSString *)executable;
 /* lab 2 t134: this scene follows the appearance published in FRAMES/appearance (`frostline appearance`). FROSTLINE_LIVE_APPEARANCE=0: off. */
 - (void)followAppearance;
 - (void)invalidate;

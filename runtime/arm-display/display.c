@@ -1002,6 +1002,7 @@ static int uis_sender_is_hosted_job(long pid) {
 extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));   /* lab 2 C64 (launcher.c) */
 /* C123: independently captured kernel bootstrap audits, bounded to hosted top-level application jobs. */
 extern int linux_display_job_is_view_service(long) __attribute__((weak));
+extern const char *linux_display_job_program(long,const char *) __attribute__((weak));   /* lab 2 C184 (launcher.c) */
 extern unsigned long long linux_display_job_instance(long) __attribute__((weak));   /* review of #1137 (launcher.c): (pid, instance) names one process */
 static struct { long pid; unsigned long long instance; audit_token_t audit; } scene_job_audits[16];
 static pthread_mutex_t scene_job_audit_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -2666,7 +2667,12 @@ static int scene_configure_secondary(void *primary,void *connection,const audit_
  if(previous){cv_provider_bridge_close(previous);
   if(closing)for(unsigned i=0;i<count;i++)if(owners[i]==previous){owners[i]=owners[--count];break;}}
  for(unsigned i=0;i<100;i++){e=cv_gca_reset_for_next_child(genuine_ca_owner);if(e!=EBUSY)break;usleep(10000);}
- void *made=NULL;if(!e)e=cv_provider_bridge_configure_secondary(primary,connection,token,&made);
+ /* lab 2 C184: the UI test's app under test (job tag uitarget) launches in ITS bundle's Info.plist orientation (the C90 rule
+  * applied to the target); every other app: the process's. FROSTLINE_UITARGET_ORIENTATION=0 = off. */
+ char target[4200]={0};{const char *off=getenv("FROSTLINE_UITARGET_ORIENTATION");
+  const char *p=(off&&!strcmp(off,"0"))||!linux_display_job_program?NULL:linux_display_job_program(token->val[5],"uitarget");
+  if(p&&snprintf(target,sizeof(target),"/Volumes/SystemRoot%s",p)>=(int)sizeof(target))target[0]=0;}   /* the provider runs in the vchroot */
+ void *made=NULL;if(!e)e=cv_provider_bridge_configure_secondary(primary,connection,token,target[0]?target:NULL,&made);
  /* review of #1137: the lease commits only now, after the scene was configured, and only while this very instance still runs. A
   * grant that failed (reset, configure, a target that died meanwhile) leaves no foreground pid and no lease behind. */
  pthread_mutex_lock(&frontboard_lease_lock);
@@ -2675,7 +2681,7 @@ static int scene_configure_secondary(void *primary,void *connection,const audit_
  pthread_mutex_unlock(&frontboard_lease_lock);
  if(e&&made){cv_provider_bridge_close(made);made=NULL;}
  if(!e){owners[count++]=made;atomic_store(&scene_foreground_owner,made);fl_limit_level("live-scenes",(long)count,SCENE_LIVE_MAX,&scene_cap_hw);}
- fprintf(stderr,"linux-display secondary-scene pid=%u result=%d count=%u\n",token->val[5],e,count);
+ fprintf(stderr,"linux-display secondary-scene pid=%u result=%d count=%u uitarget=%d\n",token->val[5],e,count,target[0]!=0);
  return e;
 }
 /* Authorize com.apple.frontboard.open on the view-service domain ONLY for the committed foreground lease: the authenticated top-level

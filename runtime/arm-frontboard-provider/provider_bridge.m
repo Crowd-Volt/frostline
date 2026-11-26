@@ -293,6 +293,7 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
     CVProviderLease *lease;
     id genuineOwner; /* retained genuine CA owner; nil unless the opt-in lease exists */
     BOOL loaded,loading,claimed,closed,secondary;
+    NSString *launchExecutable;   /* lab 2 C184: a secondary scene's own app (nil = the process's launch orientation) */
     unsigned events;
 }
 - (void)record:(NSDictionary *)details;
@@ -424,6 +425,8 @@ static NSDictionary *bridgePresentLaterFrame(id genuineOwner, const CVSceneLayer
                 if(outError)*outError=bridgeError(EINVAL,@"Wrong retained resource lease class.");return NO;}
             return [(CVProviderLease *)value validate:token display:configuration error:outError];
         } evidence:^(NSDictionary *record){[weakSelf record:record];} error:&error];
+    if(!e && launchExecutable && ![target useLaunchOrientationOfExecutable:launchExecutable])
+        {e=EPROTO;error=bridgeError(EPROTO,@"Scene launch orientation could not be set before bind.");}   /* lab 2 C184 */
 #ifdef ARM_GENUINE_CA_OWNED_PORTRAIT
     /* The NEW policy's dynamic getter/setter resolution and initial readback
      * need the same independent hard stop as its later captures. Existing
@@ -745,7 +748,7 @@ int cv_provider_bridge_configure(void *opaque,void *connection,const audit_token
             [bridge record:@{@"event":@"configure-exception",@"name":exception.name}];[bridge close];return EPROTO;}}
 }
 /* C123: a distinct scene/lease/authority per app, sharing only the provider-owned display and compositor. */
-int cv_provider_bridge_configure_secondary(void *opaque,void *connection,const audit_token_t *child,void **out) {
+int cv_provider_bridge_configure_secondary(void *opaque,void *connection,const audit_token_t *child,const char *app_executable,void **out) {
     if(!opaque||!connection||!child||!out)return EINVAL;*out=NULL;
     @autoreleasepool {
         CVProviderBridge *primary=(__bridge CVProviderBridge *)opaque;
@@ -754,7 +757,8 @@ int cv_provider_bridge_configure_secondary(void *opaque,void *connection,const a
         in.genuine_ca_owner=(__bridge void *)primary->genuineOwner;
         for(unsigned i=0;i<CV_IMAGE_COUNT;i++)in.image_paths[i]=primary->paths[i].fileSystemRepresentation;
         void *made=NULL;int e=cv_provider_bridge_create(&in,&made);
-        if(!e){CVProviderBridge *bridge=(__bridge CVProviderBridge *)made;bridge->secondary=YES;}
+        if(!e){CVProviderBridge *bridge=(__bridge CVProviderBridge *)made;bridge->secondary=YES;
+            if(app_executable)bridge->launchExecutable=[NSString stringWithUTF8String:app_executable];}   /* lab 2 C184 */
         if(!e)e=cv_provider_bridge_load(made);
         if(!e)e=cv_provider_bridge_configure(made,connection,child);
         if(e){if(made)cv_provider_bridge_release(made);return e;}

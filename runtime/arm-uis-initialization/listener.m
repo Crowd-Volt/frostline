@@ -455,7 +455,7 @@ DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFram
             framebufferPixels:CGSizeMake(_inputs.framebuffer_width,_inputs.framebuffer_height)
             scale:_inputs.framebuffer_scale freshProviderNamespace:YES
             evidence:^(NSDictionary *r){[weakSelf record:r];} error:&error];
-        if(!status && target)[self applyDefaultSceneTokenTo:target];   /* lab 3 v75 (L3-0387) */
+        if(!status && target)[self applyDefaultSceneTokenTo:target scenePid:0];   /* lab 3 v75 (L3-0387) */
         if(!status && (!target || ![target configureAcceptedConnection:connection error:&error]))status=EPROTO;
     } @catch(NSException *exception) {status=EPROTO;[self record:@{@"event":@"uis-configuration-exception",@"name":exception.name}];}
     @synchronized(self) {
@@ -949,9 +949,14 @@ DH_CACHE_CODE("uis.bs-service-connection-listener", "/System/Library/PrivateFram
  * same producer as the app's). Its scene comes from the host's FrontBoard (C59 endowment), so workspace and open are refused
  * here (connections invalidated at once, never left unanswered). Bound: 8 view-service connections per launch. */
 static id c64Registration, c64Listener, c64Activation, c64Endpoint; static NSArray *c64Refusers; static NSMutableArray *c64Targets;
+/* lab 2 C186b (t155): the view-service domain's com.apple.frontboard.workspace-service listener, whose connections become the UI
+ * test target's secondary scene; its endpoint is that scene's host endpoint. Written once on the start path before the domain
+ * is activated (no connection, so no reader, exists before that); never replaced. */
+static id c64WorkspaceListener;
 static NSMutableArray<NSNumber *> *c64Pids;   /* lab 2 t59 C162: the pid each target serves (same index) */
 static mach_port_t c64SendRight;
 extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
+extern const char *linux_display_job_program(long pid,const char *tag) __attribute__((weak));   /* lab 2 C184/C186 (launcher.c) */
 - (int)startViewServiceListener {
     Class domains=NSClassFromString(@"BSServicesConfiguration"),listeners=NSClassFromString(@"BSServiceConnectionListener");
     Class configurations=NSClassFromString(@"BSServiceConnectionListenerConfiguration");
@@ -1002,6 +1007,7 @@ extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
             fprintf(stderr,"frostline-application-workspace service=%s result=%d\n",r.UTF8String,result); }];
         if(!rl)return EPROTO;
         [rl activate];[refusers addObject:rl];
+        if([r isEqualToString:@"com.apple.frontboard.workspace-service"])c64WorkspaceListener=rl;   /* lab 2 C186b */
     }
     c64Refusers=refusers;
     c64Activation=[domains activateManualDomain:domain];if(!c64Activation)return EPROTO;
@@ -1046,6 +1052,14 @@ extern int linux_display_job_is_ui_application(long pid) __attribute__((weak));
             scale:_inputs.framebuffer_scale freshProviderNamespace:YES
             evidence:^(NSDictionary *r){ fprintf(stderr,"frostline-viewsvc-uis pid=%ld %s\n",pid,
                 [[r[@"event"] description] UTF8String]?:"?"); } error:&error];
+        /* lab 2 C186 (t155): the UI test's app under test (job tag uitarget) gets the default scene token of ITS scene, the
+         * secondary scene DisplayHost makes for it (provider_bridge.m: the host identifier + ".<pid>"), as the app child does
+         * (lab 3 v75). Without it UIKit loaded the target's first view controller against the no-window orientation (portrait)
+         * before its landscape scene came (MEASURED t155: Moonlight on up without the token lays out 402 wide, as on the test
+         * route). View services get none, as before. FROSTLINE_UITARGET_SCENE_TOKEN=0 = off. */
+        {   const char *off=getenv("FROSTLINE_UITARGET_SCENE_TOKEN");
+            if(target && !(off&&!strcmp(off,"0")) && linux_display_job_program && linux_display_job_program(pid,"uitarget"))
+                [self applyDefaultSceneTokenTo:target scenePid:pid]; }
         if(target&&![target configureAcceptedConnection:connection error:&error])target=nil;
     } @catch(NSException *e){ target=nil; fprintf(stderr,"frostline-viewsvc-uis exception %s\n",e.name.UTF8String); }
     if(!target){ fprintf(stderr,"frostline-viewsvc-uis refused pid=%ld: %s\n",pid,error.localizedDescription.UTF8String?:"?");
@@ -1128,11 +1142,14 @@ static NSMutableArray<NSNumber *> *c160Pids;   /* lab 2 t61 C168 */
  * factories: the endpoint the app's FBSWorkspace client builds for FrontBoard's workspace service (target Mach name
  * com.apple.frontboard.systemappservices, service com.apple.frontboard.workspace-service: MEASURED from the app's own scene
  * token's hostEndpoint), FrontBoard's legacy workspace and the host's scene identifier. FBSSceneIdentityToken equality is its
- * string form, "<target>/<workspace>:<identifier>", so this equals the token of the app's FBSScene. */
-- (void)applyDefaultSceneTokenTo:(ArmUISInitializationTarget *)target {
+ * string form "<target>/<workspace>:<identifier>" AND its host endpoint (lab 2 C186b, MEASURED t155), so the endpoint must be the
+ * one of the listener the scene comes through: the main one for the app child, the view-service one for a UI test target. */
+- (void)applyDefaultSceneTokenTo:(ArmUISInitializationTarget *)target scenePid:(long)scenePid {
     if(!_inputs.default_scene_identifier)return;
     char buf[256]={0};NSString *problem=nil;id token=nil;
     int e=_inputs.default_scene_identifier(_inputs.frontboard_owner,buf,sizeof(buf));
+    /* lab 2 C186: a secondary scene's identifier is the host identifier + ".<pid>" (provider_bridge.m, configure secondary) */
+    if(!e && scenePid>0){size_t n=strlen(buf);int w=snprintf(buf+n,sizeof(buf)-n,".%ld",scenePid);if(w<0||(size_t)w>=sizeof(buf)-n)e=ENOSPC;}
     /* No Mach-name lookup here: +[BSServiceConnectionEndpoint endpointForMachName:service:instance:] makes an XPC endpoint for
      * the name, which this provider then answers as an unauthenticated peer: the child's audit was refused and no scene was
      * created (MEASURED lab 3 v75, Settings). The endpoint's own initializers are direct methods (not message-sendable). The token
@@ -1142,7 +1159,10 @@ static NSMutableArray<NSNumber *> *c160Pids;   /* lab 2 t61 C168 */
     static NSString *const frontboardTarget=@"com.apple.frontboard.systemappservices";
     id endpoint=nil;NSString *endpointProblem=nil;
     if(!e){
-        Class endpoints=NSClassFromString(@"BSServiceConnectionEndpoint");id scene=[self sceneEndpoint];
+        /* lab 2 C186b: the endpoint of the listener that carries the scene this token names. FBSSceneIdentityToken equality
+         * compares the host endpoint too, not only the string (MEASURED t155: same text and hash, isEqual: 0 when the UI test
+         * target's token carried the main listener's endpoint while its scene came through the view-service listener). */
+        Class endpoints=NSClassFromString(@"BSServiceConnectionEndpoint");id scene=scenePid>0?[self viewServiceSceneEndpoint]:[self sceneEndpoint];
         if(!endpoints || ![endpoints instancesRespondToSelector:@selector(initWithXPCDictionary:)] ||
            ![endpoints instancesRespondToSelector:@selector(targetDescription)])endpointProblem=@"endpoint XPC decoder unavailable";
         else if(!scene || ![scene respondsToSelector:@selector(encodeWithXPCDictionary:)])endpointProblem=@"no scene endpoint";
@@ -1170,8 +1190,18 @@ static NSMutableArray<NSNumber *> *c160Pids;   /* lab 2 t61 C168 */
     } @catch(NSException *exception){problem=[NSString stringWithFormat:@"factory raised %@",exception.name];}
     if(!problem)problem=[target applyDefaultSceneToken:token];
     NSString *text=token && [token respondsToSelector:@selector(stringRepresentation)]?[token performSelector:@selector(stringRepresentation)]:nil;
-    fprintf(stderr,"frostline-default-scene-token %s token=%s%s%s\n",problem?"not-applied":"applied",text.UTF8String ?: "-",
+    fprintf(stderr,"frostline-default-scene-token%s %s token=%s%s%s\n",scenePid>0?" uitarget":"",problem?"not-applied":"applied",text.UTF8String ?: "-",
             problem?" reason=":"",problem?problem.UTF8String:"");
+}
+
+/* lab 2 C186b: the view-service domain's workspace-service endpoint (the UI test target's scene arrives through it) */
+- (id)viewServiceSceneEndpoint {
+    id listener=c64WorkspaceListener;
+    if(!listener || ![listener respondsToSelector:@selector(endpoint)])return nil;
+    NSMethodSignature *m=[listener methodSignatureForSelector:@selector(endpoint)];
+    if(!m || m.numberOfArguments!=2 || strcmp(m.methodReturnType,"@"))return nil;
+    id endpoint=[listener endpoint];
+    return [endpoint isKindOfClass:NSClassFromString(@"BSServiceConnectionEndpoint")]?endpoint:nil;
 }
 
 - (id)sceneEndpoint {

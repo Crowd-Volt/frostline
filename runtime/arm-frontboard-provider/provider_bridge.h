@@ -71,7 +71,9 @@ int cv_provider_bridge_load(void *);
 /* These implement the listener's optional callbacks, not unimplemented hooks.
  * Borrowed connection is an unactivated genuine BSServiceConnection. */
 int cv_provider_bridge_configure(void *, void *, const audit_token_t *);
-int cv_provider_bridge_configure_secondary(void *, void *, const audit_token_t *, void **);
+/* lab 2 C184: app_executable (may be NULL) = the app whose Info.plist gives the new scene its launch orientation; NULL = the
+ * process's (C90) */
+int cv_provider_bridge_configure_secondary(void *, void *, const audit_token_t *, const char *, void **);
 void cv_provider_bridge_close(void *);
 /* lab 2 C18: deliver an open-URL action to the hosted scene (FrontBoard's openApplication with a payload URL). */
 int cv_provider_bridge_open_url(void *, const char *);
