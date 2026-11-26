@@ -70,26 +70,23 @@ func (h Host) ReadStatusSession(ctx context.Context, device, account string, uid
 		return StatusSession{}, errStatusSession
 	}
 
-	var owner struct {
-		Name string `json:"owner"`
+	if h.Owners == nil {
+		return StatusSession{}, ErrNoOwnerBook
 	}
-	runOwner := filepath.Join("runs", session.ID, "owner.json")
-	if _, err := readStatusRecord(root, runOwner, 4096, uid, gid, &owner); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			if account != "" {
-				return StatusSession{}, ErrStatusOwner
-			}
-			return session, nil // Single-user records may predate team ownership.
+	owner, found, err := h.Owners.RunOwner(ctx, session.ID)
+	if err != nil {
+		return StatusSession{}, fmt.Errorf("owner of run %s: %w", session.ID, err)
+	}
+	if !found {
+		if account != "" {
+			return StatusSession{}, ErrStatusOwner
 		}
-		return StatusSession{}, err
+		return session, nil // Single-user runs have no owner.
 	}
-	if !ownerRE.MatchString(owner.Name) {
-		return StatusSession{}, errStatusSession
-	}
-	if account != "" && owner.Name != account {
+	if account != "" && owner != account {
 		return StatusSession{}, ErrStatusOwner
 	}
-	session.Owner = owner.Name
+	session.Owner = owner
 	return session, nil
 }
 

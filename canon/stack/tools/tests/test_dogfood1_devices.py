@@ -3,6 +3,7 @@ A member's agent chose device "auto" (the tool text offered it) and landed on th
 message itself recommended `--device auto`."""
 import importlib.util
 import re
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,10 @@ from types import SimpleNamespace
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from owner_store_fake import FakeOwners  # noqa: E402
+
 spec = importlib.util.spec_from_file_location('frostline_users_df1', TOOLS / 'frostline_users.py')
 U = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(U)
@@ -17,7 +22,9 @@ spec.loader.exec_module(U)
 
 class OwnDevices(unittest.TestCase):
     def setUp(self):
-        self.p = [mock.patch.object(U, 'is_admin', lambda u: u in (None, 'root', 'carol')),
+        self.owners = FakeOwners()   # this module is a private copy of frostline_users, so it is patched here rather than by owner_store()
+        self.p = [mock.patch.object(U, 'owner_call', self.owners.call), mock.patch.object(U, 'multi_user', lambda: True),
+                  mock.patch.object(U, 'is_admin', lambda u: u in (None, 'root', 'carol')),
                   mock.patch.object(U, 'members', lambda: ['dogfood', 'amelia', 'carol', 'a-sixteen-chars-x']),
                   mock.patch.object(U.pwd, 'getpwnam', lambda n: SimpleNamespace(pw_uid={'dogfood': 1004, 'amelia': 1001}.get(n, 1100)))]
         for x in self.p:
@@ -30,8 +37,8 @@ class OwnDevices(unittest.TestCase):
         self.td.cleanup()
 
     def dev(self, name):
-        d = Path(self.td.name) / name
-        d.mkdir(exist_ok=True)
+        d = Path(self.td.name) / 'devices' / name
+        d.mkdir(parents=True, exist_ok=True)
         return d
 
     def test_own_names(self):
@@ -53,7 +60,7 @@ class OwnDevices(unittest.TestCase):
 
     def test_a_device_already_owned_stays_usable(self):
         d = self.dev('d1')
-        (d / 'owner.json').write_text('{"owner": "dogfood"}')
+        self.owners.rows[('device', 'd1')] = 'dogfood'
         self.assertIsNone(U.device_check('up', 'd1', d, 'dogfood', False, False))
 
     def test_admin_unchanged(self):

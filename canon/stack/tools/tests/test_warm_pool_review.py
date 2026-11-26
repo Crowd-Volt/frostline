@@ -101,9 +101,6 @@ def pool_standby(
     if pool:
         sb["pool"] = {"token": "t-" + sid}
     box.put({"id": sid, "state": state, "t_up": t_up, "standby": sb}, device=device)
-    (box.agent / "devices" / device / "owner.json").write_text(
-        json.dumps({"user": owner})
-    )
 
 
 class P1CapacityCrossMember(unittest.TestCase):
@@ -304,17 +301,16 @@ class P1DownFencing(unittest.TestCase):
         box = T.Box(self, device="a-1")
         box.put({"id": "app", "state": "ready"}, device="a-1")
         pool_standby(box, "a-2", "sb", 5, owner="bob")
-        (box.agent / "devices/a-1/owner.json").write_text('{"user": "bob"}')
+        owners = {
+            "a-1": "bob",
+            "a-2": "bob",
+        }  # the ownership store's answers, by device
         ns = box_ns(
             self,
             box,
             MULTI=True,
             CALLER="bob",
-            USERS=SimpleNamespace(
-                read_owner=lambda d: json.loads((Path(d) / "owner.json").read_text())[
-                    "user"
-                ]
-            ),
+            USERS=SimpleNamespace(read_owner=lambda d: owners.get(Path(d).name)),
         )
         self.assertEqual(ns["own_live_devices"](), ["a-1"])
 

@@ -22,13 +22,16 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import frostline_forward as F     # noqa: E402
 import frostline_users as U       # noqa: E402
+from owner_store_fake import owner_store   # noqa: E402
 from test_forward_r16 import Harness, own_cgroup   # noqa: E402
 
 
 class OwnerGate(unittest.TestCase):
     """H1: a forward goes only where the caller may start a session"""
     def setUp(self):
-        self.root = _tmpdir()
+        self.root = os.path.join(_tmpdir(), 'devices')
+        os.makedirs(self.root)
+        self.owners = self.enterContext(owner_store())
         for name, value in (('members', lambda: ['rowan', 'm1']), ('is_admin', lambda u: False),
                             ('tool_device', lambda u: {'rowan': 'flb-u1000', 'm1': 'flb-u1001'}[u])):
             p = mock.patch.object(U, name, value)
@@ -52,7 +55,7 @@ class OwnerGate(unittest.TestCase):
     def test_a_device_owned_by_someone_else_is_refused(self):
         d = os.path.join(self.root, 'd3')
         os.makedirs(d)
-        U.claim(d, 'rowan')
+        self.owners.claim(d, 'rowan')
         self.assertIsNotNone(self.check('m1', 'd3'))
         self.assertIsNone(self.check('rowan', 'd3'))
 

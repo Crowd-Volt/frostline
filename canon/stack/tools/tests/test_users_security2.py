@@ -35,7 +35,8 @@ class StageCase(StateCase):
         self.stage.mkdir(mode=0o711)
         self.env = {'T_STAGE': json.dumps([str(self.stage)]),
                     'FROSTLINE_NSGUARD': '1'}   # canon4.37.7.1 (#792): as inside the namespace helper; the fixture stack ships none
-        self.victim = self.device('flbob', 'flbob') / 'owner.json'
+        self.victim = self.device('flbob', 'flbob') / 'device-state.json'   # a file inside another member's device folder
+        self.victim.write_text('{"x": 1}')
         self.before = self.victim.read_bytes()
 
     def run_cli(self, args, **kw):
@@ -43,7 +44,8 @@ class StageCase(StateCase):
         return cli(args, state=self.state, extra_env=env, **kw)
 
     def untouched(self):
-        self.assertEqual(self.victim.read_bytes(), self.before, "another member's owner.json changed")
+        self.assertEqual(self.victim.read_bytes(), self.before, "a file in another member's device folder changed")
+        self.assertEqual(self.owners.rows.get(('device', 'flbob')), 'flbob', "another member's recorded owner changed")
 
 
 class MemberRelaunchInput(StageCase):
@@ -95,7 +97,7 @@ class N1Diag(StageCase):
 
 
 class N3Outputs(StageCase):
-    """N3: every output option wrote as the unconfined service user wherever the member said (owner.json, machine.json)"""
+    """N3: every output option wrote as the unconfined service user wherever the member said (a device file, machine.json)"""
 
     def table(self, x):
         y = self.stage / 'f.yaml'
@@ -127,7 +129,7 @@ class N3Outputs(StageCase):
     def test_a_link_in_the_stage_is_never_followed(self):
         link = self.stage / 'out'
         link.symlink_to(self.victim.parent)
-        for args, code in self.table(str(link / 'owner.json')):
+        for args, code in self.table(str(link / 'device-state.json')):
             rc, out, text = self.run_cli(args)
             self.assertEqual(rc, code, '%s: %s' % (args, text[-400:]))
         self.untouched()
@@ -374,7 +376,8 @@ class N5Tmp(StateCase):
     def test_add_stdin_never_writes_through_a_planted_link(self):
         tmp = self.state / 'tmp'
         tmp.mkdir()
-        victim = self.device('flbob', 'flbob') / 'owner.json'
+        victim = self.device('flbob', 'flbob') / 'device-state.json'
+        victim.write_text('{"x": 1}')
         before = victim.read_bytes()
         for pid in range(1, 4096):   # the review's plant: every likely pid
             os.symlink(str(victim), str(tmp / ('add-stdin-%d.tar' % pid)))
@@ -476,12 +479,12 @@ class N8Cleanup(StateCase):
         import frostline_exec as E
         keep = self.state / 'bobdir'
         keep.mkdir()
-        (keep / 'owner.json').write_text('{"owner":"flbob"}')
+        (keep / 'device-state.json').write_text('{"x": 1}')
         (self.st / 'a').symlink_to(keep)
         (self.st / 'mine').write_text('x')
         fl = mock.Mock(USERS=mock.Mock(caller=lambda: 'flalice', user_uid=lambda u: self.uid))
         E.cleanup(str(self.st), fl)
-        self.assertTrue((keep / 'owner.json').exists())
+        self.assertTrue((keep / 'device-state.json').exists())
         self.assertFalse((self.st / 'mine').exists())
         self.assertFalse(os.path.lexists(self.st / 'a'))   # the link itself goes
 

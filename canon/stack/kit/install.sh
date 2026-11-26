@@ -1565,6 +1565,18 @@ if [ "$UPGRADE" = 1 ]; then   # canon4.23: the old kit's background jobs (and, o
     doit "Start the service user's manager" systemctl start "user@$SVC_UID.service"
   fi
 fi
+# REVIEW-1663 B2: the Go core's state store holds device and run owners; a kit from before it reads devices/NAME/owner.json and
+# runs/ID/owner.json. When the kit being replaced has the store and the kit being activated does not (a rollback, or the recovery
+# of a failed update), the replaced kit's core first writes the owners out as those files and clears its rows and import marker
+# (`frostline-core owners export`, one transaction), so the next start of a kit with the store imports whatever the files hold by
+# then (the old kit's own claims win). The core is stopped by the switch lock above. It runs as the service user, the owner of the
+# store directory and of every tree it writes into: as root it would leave root-owned WAL files in the service's 0700 store
+# folder and could be walked through a link a device planted in its own tree. A failure stops the install before the switch.
+owners_for_old_kit(){ # OLD_KIT_DIR NEW_KIT_DIR
+  [ -x "$1/libexec/frostline-core" ] && grep -q '"_owner"' "$1/stack/tools/verbs.json" 2>/dev/null || return 0
+  ! grep -q '"_owner"' "$2/stack/tools/verbs.json" 2>/dev/null || return 0
+  doit "Owners to owner.json for $(basename -- "$2")" sudo -u "$SVC_USER" "$1/libexec/frostline-core" owners export --state "$STATE"
+}
 previous_active='' previous_rollback='-'
 if [ "$PHASE" != apply ]; then
   write_sudoers   # a plan: the rules this install would write
@@ -1585,6 +1597,7 @@ elif [ "$RESUME" = 0 ]; then
       trap 'abort_team_update 143' TERM
       trap 'abort_team_update 129' HUP
     fi
+    if [ -L "$PREFIX" ]; then owners_for_old_kit "$(readlink -f -- "$PREFIX")" "$KITS/$KIT_ID"; fi
     doit "Active kit: $PREFIX -> $KITS/$KIT_ID" python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" "$KIT_ID" "$ROOT_UID" "${activate_prev[@]}"
     # REVIEW-1430 F3: the long-running guard monitor runs a root helper by PREFIX; restart it on the new kit
     doit "Guard monitor on the new kit" sh -c "systemctl try-restart frostline-forward-guard-monitor.service || true"
@@ -1592,6 +1605,7 @@ elif [ "$RESUME" = 0 ]; then
 else
   write_sudoers   # a resume: the same kit, the rules as they should be now
   if [ -n "$recover_prev" ]; then
+    if [ -L "$PREFIX" ]; then owners_for_old_kit "$(readlink -f -- "$PREFIX")" "$KITS/$KIT_ID"; fi
     doit "Restore the rollback target" python3 -I -c "$KIT_SWITCH_PY" activate "$PREFIX" "$KITS" "$KIT_ID" "$ROOT_UID" "$recover_prev"
   fi
 fi

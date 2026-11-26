@@ -11,9 +11,10 @@ import (
 )
 
 func TestStatusSessionBindsInstalledRunOwner(t *testing.T) {
-	h := Host{State: filepath.Join(t.TempDir(), "var", "lib", "frostline")}
-	device := filepath.Join(h.State, "frostline-agent", "devices", "canary-core")
 	const id = "agent-test-canary-core"
+	owners := book{owners: map[string]string{"run:" + id: "alice"}}
+	h := Host{State: filepath.Join(t.TempDir(), "var", "lib", "frostline"), Owners: owners}
+	device := filepath.Join(h.State, "frostline-agent", "devices", "canary-core")
 	run := filepath.Join(h.State, "runs", id)
 	for _, dir := range []string{device, run} {
 		if ferr := os.MkdirAll(dir, 0o700); ferr != nil {
@@ -31,11 +32,11 @@ func TestStatusSessionBindsInstalledRunOwner(t *testing.T) {
 		}
 	}
 	sessionFile := filepath.Join(device, "session.json")
-	ownerFile := filepath.Join(run, "owner.json")
 	session := map[string]any{"id": id, "run": run, "device": "canary-core", "state": "ready", "owner": "bob", "supervisor_pid": 5}
 	write(sessionFile, session)
-	write(ownerFile, map[string]string{"owner": "alice"})
-	for _, file := range []string{sessionFile, ownerFile} {
+	// The run's owner.json (an older kit's record) says bob: the store decides.
+	write(filepath.Join(run, "owner.json"), map[string]string{"owner": "bob"})
+	for _, file := range []string{sessionFile} {
 		if ferr := os.Chmod(file, 0o664); ferr != nil { //nolint:gosec // installed service-private group mode
 			t.Fatal(ferr)
 		}
@@ -52,13 +53,11 @@ func TestStatusSessionBindsInstalledRunOwner(t *testing.T) {
 	if denied, rerr := h.ReadStatusSession(t.Context(), "canary-core", "bob", uid, gid); !errors.Is(rerr, ErrStatusOwner) || !reflect.DeepEqual(denied, StatusSession{}) {
 		t.Fatalf("different member received %+v, %v", denied, rerr)
 	}
-	if ferr := os.Remove(ownerFile); ferr != nil {
-		t.Fatal(ferr)
-	}
+	delete(owners.owners, "run:"+id)
 	if denied, rerr := read(); !errors.Is(rerr, ErrStatusOwner) || !reflect.DeepEqual(denied, StatusSession{}) {
 		t.Fatalf("missing owner returned %+v, %v", denied, rerr)
 	}
-	write(ownerFile, map[string]string{"owner": "alice"})
+	owners.owners["run:"+id] = "alice"
 
 	session["run"] = filepath.Join(h.State, "runs", "different-run")
 	write(sessionFile, session)

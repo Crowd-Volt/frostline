@@ -140,7 +140,7 @@ def parse(argv):
 
 def tool_device(fl):
     """lab 4 L4-0232 (team decision c): with no --device, a ready tool device (exec-host) another exec started, or None.
-    lab 4 L4-0237 (#443 review P1): on a shared box only a device the caller owns (its owner.json names them, as their own
+    lab 4 L4-0237 (#443 review P1): on a shared box only a device the caller owns (the ownership store names them, as their own
     exec --up records it): an admin's exec --solo landed in another member's exec-host device, with the admin's maps"""
     users = getattr(fl, 'USERS', None)
     shared = getattr(fl, 'MULTI', False) is True and users is not None

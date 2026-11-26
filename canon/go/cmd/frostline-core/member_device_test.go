@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/adapters/sqlite"
 	"frostline/service"
 )
 
@@ -44,7 +45,7 @@ func TestAMembersDeviceNameIsMappedForHandlersAndTheLegacyVerb(t *testing.T) {
 				}
 				dir := filepath.Join(b.state, "frostline-agent", "devices", tc.want)
 				must(t, os.MkdirAll(dir, 0o700))
-				must(t, os.WriteFile(filepath.Join(dir, "owner.json"), []byte(`{"owner":"`+name+`"}`), 0o600))
+				must(t, b.owners.SetOwner(t.Context(), sqlite.OwnerDevice, tc.want, name))
 				r := roundTrip(t, b.sock, call("tap", "b", `{"x":10,"y":20}`, nil))
 				if r.exit == nil {
 					t.Fatalf("%s: %+v", impl, r)

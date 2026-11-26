@@ -12,8 +12,10 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[3] / 'stack' / 'tools'))
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[3] / 'stack' / 'tools' / 'tests'))
 sys.dont_write_bytecode = True
 import frostline_users as U  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
 from gen_users_cases import ADMINS, DEVICES, MEMBERS, OWNERS, UIDS, getpwnam, in_group  # noqa: E402
 
 RUN_OWNERS = ['alice', 'bob', None]   # a session's run record: owned by alice, by bob, or with no owner record
@@ -21,15 +23,17 @@ RUN_OWNERS = ['alice', 'bob', None]   # a session's run record: owned by alice, 
 
 def main():
     root = Path(tempfile.mkdtemp())
+    store = owner_store()   # ownership lives in frostline-core's store: the fake stands in for it (held until the process ends)
+    owners = store.__enter__()
     for dev, owner in OWNERS.items():
         (root / 'devices' / dev).mkdir(parents=True)
-        (root / 'devices' / dev / 'owner.json').write_text(json.dumps({'owner': owner}))
+        owners.claim(root / 'devices' / dev, owner)
     runs = {}
     for owner in RUN_OWNERS:
         run = root / 'runs' / ('run-%s' % owner)
         run.mkdir(parents=True)
         if owner:
-            (run / 'owner.json').write_text(json.dumps({'owner': owner}))
+            owners.claim(run, owner)
         runs[owner] = str(run)
     cases = []
     with mock.patch.object(U, 'members', lambda: MEMBERS), mock.patch.object(U, 'in_group', in_group), \

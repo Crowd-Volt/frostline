@@ -15,6 +15,7 @@ import frostline_client_main as client  # noqa: E402
 import frostline_report as report  # noqa: E402
 import frostline_test as ft  # noqa: E402
 import frostline_users as users  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
 
 
 class TestEvidence(unittest.TestCase):
@@ -67,14 +68,21 @@ class TestEvidence(unittest.TestCase):
                 self.assertEqual(retained.stat().st_mode & 0o777, 0o700)
 
     def test_another_member_cannot_replace_a_test_run(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "kept.test"
+        # The claim goes to the ownership store, which only records a run under a runs/ folder: without one nothing is
+        # recorded and every caller is refused, the owner included.
+        with tempfile.TemporaryDirectory() as tmp, owner_store():
+            out = Path(tmp) / "runs" / "kept.test"
+            out.parent.mkdir()
 
             def fail(*args: object, **kwargs: object) -> ValueError:
                 return ValueError(str(kwargs.get("why", args)))
 
             ft.prepare_evidence_run(out, "alice", False, fail)
+            self.assertEqual(users.read_owner(out), "alice")
             (out / "test.log").write_text("alice's test")
             with self.assertRaisesRegex(ValueError, "name-taken"):
                 ft.prepare_evidence_run(out, "bob", True, fail)
             self.assertEqual((out / "test.log").read_text(), "alice's test")
+            ft.prepare_evidence_run(out, "alice", True, fail)
+            self.assertFalse((out / "test.log").exists())
+            self.assertEqual(users.read_owner(out), "alice")

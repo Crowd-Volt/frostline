@@ -643,6 +643,56 @@ BLOB = Command[BlobArgs, Host, Result | None](
 
 
 @dataclass(frozen=True, slots=True)
+class OwnerArgs:
+    action: str | None = flag(
+        None, "action"
+    )  # get | set | clear | list; frostline-core's handler checks it
+    kind: str | None = flag(None, "kind")  # device | run
+    name: str | None = flag(None, "name", nargs="?")
+    owner: str | None = flag(None, "owner", nargs="?")
+
+
+# The ownership authority (REVIEW-1660 finding 4, root ruling 11-26 "one state store"): served natively by frostline-core
+# from its service-only SQLite store (cmd/frostline-core owner_store.go). Only the service account and root may call it;
+# the Python CLI reaches it through frostline_users.read_owner/claim and never executes it.
+OWNER = Command[OwnerArgs, Host, Result | None](
+    name="_owner",
+    args_type=OwnerArgs,
+    handler=LazyHandler("observation", "owner"),
+    routes=frozenset((Route.LOCAL,)),
+    manifest_verbs={
+        "_owner": {
+            "parser": "frostline.parser",
+            "json": "global",
+            "human": "frostline_human.render:fallback",
+            "mcp": {},
+            "guard": {
+                "device_gate": "exempt",
+                "shared_box": "runtime/admin",
+                "stdin": False,
+                "default_deadline_s": 300,
+                "serve_scope": [],
+            },
+            "kit": [
+                "frostline.py",
+                "frostline_commands/host.py",
+                "frostline_commands/observation.py",
+                "frostline_commands/schema.py",
+                "frostline_core.py",
+                "frostline_guard.py",
+                "frostline_human.py",
+                "frostline_parser.py",
+            ],
+            "policy": None,
+            "skill": False,
+            "cli_only": "This route has no dedicated tool in the current MCP surface.",
+            "not_in_skill": "Internal entry point.",
+        }
+    },
+)
+
+
+@dataclass(frozen=True, slots=True)
 class EvidenceArgs:
     name: str | None = flag(None, "name")
 
@@ -686,5 +736,5 @@ EVIDENCE = Command[EvidenceArgs, Host, Result | None](
 
 COMMANDS = {
     command.name: command
-    for command in (SCREENSHOT, LOOK, TAP, STATS, UI_TREE, SHOT, BLOB, EVIDENCE)
+    for command in (SCREENSHOT, LOOK, TAP, STATS, UI_TREE, SHOT, BLOB, OWNER, EVIDENCE)
 }

@@ -159,6 +159,8 @@ class _Fl(unittest.TestCase):
             x.start()
         os.environ.pop('FROSTLINE_MAX_DEVICES', None)
         self.td = tempfile.TemporaryDirectory()
+        from owner_store_fake import owner_store
+        self.owners = self.enterContext(owner_store())
 
     def tearDown(self):
         for x in self.p:
@@ -168,10 +170,10 @@ class _Fl(unittest.TestCase):
     def sessions(self, n, owners=None, cpus=None):
         out = []
         for i in range(n):
-            dd = Path(self.td.name) / ('d%d' % (i + 1))
-            dd.mkdir(exist_ok=True)
+            dd = Path(self.td.name) / 'devices' / ('d%d' % (i + 1))
+            dd.mkdir(parents=True, exist_ok=True)
             if owners:
-                (dd / 'owner.json').write_text(json.dumps({'user': owners[i]}))
+                self.owners.claim(dd, owners[i])
             x = {'device': 'd%d' % (i + 1), 'id': 's%d' % i, 'state': 'ready', 't_up': time.time() - 60,
                  'app': {'app_name': 'Preferences.app'}, 'cpus': (cpus or [[0, 1]] * n)[i], 'cpu_budget': {'mode': 'auto'}}
             out.append((dd / 'session.json', x))

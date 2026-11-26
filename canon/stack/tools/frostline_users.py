@@ -15,7 +15,7 @@ Off, nothing changes. On, for a caller who is not the service user or root:
                FROSTLINE_DEVICE still pick another.
   apps         `add` files an app under the caller (`<caller>/<name>`); --shared keeps it at the top level for everyone.
                `up NAME` looks in the caller's apps, then the shared ones; `up bob/NAME` names another caller's app.
-  ownership    a device belongs to the caller whose `up` claimed it (devices/<name>/owner.json). Commands that change a
+  ownership    a device belongs to the caller whose `up` claimed it (frostline-core's ownership store). Commands that change a
                device or its data (down, relaunch, input, data clear, push-file, ...) on another caller's device are refused
                (exit 2, error "permission") unless the caller is an admin (group frostline-admin, root or the service user)
                and passes --force. Screen, log and recording reads require ownership or a session-scoped share. The solo
@@ -34,7 +34,10 @@ import re
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    import socket
 
 USERS_GROUP = 'frostline-users'
 ADMIN_GROUP = 'frostline-admin'
@@ -54,7 +57,7 @@ DEVICE_READS = {'status', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'w
 RESOLVED_READS = {'devices', 'ps', 'run', 'wait', 'doctor', 'report', '_read-run', '_shot'}
 # commands that never act on a device (box-wide, or checked inside the command itself: add/remove check the app's owner)
 NO_DEVICE = {'artifacts', 'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp',
-             'run', '_blob'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
+             'run', '_blob', '_owner'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
 # the runtime's own commands (spawned by the CLI itself; never reached directly: the gate marker is not passed by sudo)
 INTERNAL = {'prewarm', 'ls-prep'}
 GATE_ENV = 'FROSTLINE_GATED'   # set by the top-level CLI for its children; not in the sudoers env_keep, so callers cannot set it
@@ -294,15 +297,102 @@ def reserved_by(device):
     return [m for m in ms if default_device(m, ms) == device or tool_device(m) == device]
 
 
-def read_owner(devdir):
-    """the owner recorded for a device directory, or None"""
-    if devdir is None:
+# REVIEW-1660 finding 4 / root ruling 11-26 "one state store": who owns a device or a run lives only in frostline-core's
+# service-only SQLite store (cmd/frostline-core owner_store.go), reached through the core socket's internal verb _owner.
+# Device code can read the state tree, so no file in it (the older kits' owner.json) is ever read for ownership. A store
+# that cannot answer raises OwnerStoreError: never "no owner", which would leave a device free to claim.
+CORE_SOCKET = '/run/frostline/core.sock'
+OWNER_CALL_TIMEOUT_S = 10.0
+OWNER_FRAME_MAX = 1 << 20
+
+
+class OwnerStoreError(OSError):
+    """frostline-core could not answer an ownership question."""
+
+
+def _owner_kind(path: str | Path | None) -> tuple[str, str] | None:
+    """(kind, name) of the ownership record a device or run directory stands for; None for anything else (the solo
+    session, a runtime folder): those have no owner."""
+    if path is None:
         return None
+    p = Path(path)
+    kind = {'devices': 'device', 'runs': 'run'}.get(p.parent.name)
+    return (kind, p.name) if kind else None
+
+
+def _read_frame(conn: "socket.socket") -> dict[str, Any]:
+    import struct
+    head = b''
+    while len(head) < 4:
+        chunk = conn.recv(4 - len(head))
+        if not chunk:
+            raise OwnerStoreError(errno.ECONNRESET, 'frostline-core closed the connection')
+        head += chunk
+    (size,) = struct.unpack('>I', head)
+    if not 0 < size <= OWNER_FRAME_MAX:
+        raise OwnerStoreError(errno.EPROTO, 'frostline-core sent a bad frame length')
+    body = bytearray()
+    while len(body) < size:
+        chunk = conn.recv(min(65536, size - len(body)))
+        if not chunk:
+            raise OwnerStoreError(errno.ECONNRESET, 'frostline-core closed the connection')
+        body += chunk
+    frame = json.loads(bytes(body))
+    if not isinstance(frame, dict):
+        raise OwnerStoreError(errno.EPROTO, 'frostline-core sent a bad frame')
+    return frame
+
+
+def owner_call(action: str, kind: str, name: str | None = None, owner: str | None = None) -> dict[str, Any]:
+    """one _owner call to frostline-core (wire protocol v1: canon/go/api/wire/SPEC.md); its typed result"""
+    import socket
+    import struct  # imported here: the CLI's fresh-process import budget (test_cli_dispatch_budget)
+    args = {'action': action, 'kind': kind}
+    if name is not None:
+        args['name'] = name
+    if owner is not None:
+        args['owner'] = owner
+    call = {'t': 'call', 'v': 1, 'id': os.urandom(12).hex(), 'verb': '_owner', 'args': args, 'reply': 'typed',
+            'output': 'json', 'tty': {'stdout': False, 'stderr': False, 'cols': 0}, 'env': {}, 'cwd': '/', 'fds': []}
+    body = json.dumps(call, separators=(',', ':'), ensure_ascii=True).encode()
     try:
-        o = json.loads((Path(devdir) / 'owner.json').read_text()).get('owner')
-        return o if isinstance(o, str) and re.fullmatch(OWNER_RE, o) else None
-    except (OSError, ValueError, AttributeError):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC) as conn:
+            conn.settimeout(OWNER_CALL_TIMEOUT_S)
+            conn.connect(CORE_SOCKET)
+            conn.sendall(struct.pack('>I', len(body)) + body)
+            while True:
+                frame = _read_frame(conn)
+                if frame.get('t') == 'exit':
+                    break
+    except OwnerStoreError:
+        raise
+    except (OSError, ValueError) as e:
+        raise OwnerStoreError(errno.EIO, f'the ownership store (frostline-core) did not answer: {e}') from e
+    error = frame.get('error')
+    if frame.get('code') != 0 or error:
+        message = error.get('message') if isinstance(error, dict) else None
+        why = message or f"exit {frame.get('code')}"
+        raise OwnerStoreError(errno.EIO, f'the ownership store refused {action} {kind}: {why}')
+    result = frame.get('result')
+    return result if isinstance(result, dict) else {}
+
+
+def read_owner(devdir: str | Path | None) -> str | None:
+    """the owner recorded for a device or run directory, or None (unowned, or not a device or run). Single-user boxes
+    record no owners."""
+    rec = _owner_kind(devdir)
+    if rec is None or not multi_user():
         return None
+    o = owner_call('get', *rec).get('owner')
+    return o if isinstance(o, str) and re.fullmatch(OWNER_RE, o) else None
+
+
+def owners(kind: str) -> dict[str, str]:
+    """every recorded owner of one kind ('device' or 'run'), by name ({} on a single-user box)"""
+    if not multi_user():
+        return {}
+    got = owner_call('list', kind).get('owners')
+    return {k: v for k, v in got.items() if isinstance(v, str)} if isinstance(got, dict) else {}
 
 
 
@@ -349,16 +439,11 @@ def read_denial(state, device, session=None):
 
 
 def claim(devdir, user):
-    """record USER as the device's owner (an `up` that holds the device's lock)"""
-    if devdir is None or user is None:
+    """record USER as the owner of a device or run directory (an `up` that holds the device's lock)"""
+    rec = _owner_kind(devdir)
+    if rec is None or user is None:
         return
-    p = Path(devdir) / 'owner.json'
-    if read_owner(devdir) == user:
-        return
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name('owner.json.%d' % os.getpid())
-    tmp.write_text(json.dumps({'owner': user}) + '\n')
-    os.replace(tmp, p)
+    owner_call('set', *rec, owner=user)
 
 
 def device_check(cmd, device, devdir, user, live, force, sub=None):
@@ -586,7 +671,6 @@ def member_may_read(user, path):
     except OSError:
         pass
     import pwd
-    import stat as st_
     def refuse(why):
         raise StageError(13, 'on a shared box an input must be in your own stage or readable by you (%s); run it through the '
                              'frostline command, which stages it as you' % why, str(path))

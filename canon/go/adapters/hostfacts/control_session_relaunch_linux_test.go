@@ -39,7 +39,7 @@ func writeRelaunchRecord(t *testing.T, device model.DeviceID, doc map[string]any
 
 func relaunchFailure(t *testing.T, state string, device model.DeviceID) *RelaunchError {
 	t.Helper()
-	_, err := ReadControlSession(context.Background(), state, uint32(os.Getuid()), device) //nolint:gosec // a process uid is not negative
+	_, err := ReadControlSession(context.Background(), state, uint32(os.Getuid()), device, book{}) //nolint:gosec // a process uid is not negative
 	var failure *RelaunchError
 	if !errors.As(err, &failure) {
 		t.Fatalf("want a relaunch error, got %v", err)
@@ -102,7 +102,7 @@ func TestAWronglyTypedStartTimeDoesNotFailTheRecord(t *testing.T) {
 			t.Errorf("%s: abandoned %v, started %v", name, failure.Abandoned, failure.Started)
 		}
 		ready := map[string]any{"state": "ready", "relaunch_t0": value}
-		if _, err := ReadControlSession(context.Background(), writeRelaunchRecord(t, "", ready), uint32(os.Getuid()), ""); err != nil { //nolint:gosec // a process uid is not negative
+		if _, err := ReadControlSession(context.Background(), writeRelaunchRecord(t, "", ready), uint32(os.Getuid()), "", book{}); err != nil { //nolint:gosec // a process uid is not negative
 			t.Errorf("%s: a ready record with a mistyped relaunch_t0 must still read: %v", name, err)
 		}
 	}
@@ -113,7 +113,7 @@ func TestReadyAndOtherPhasesAreUnchangedByTheRelaunchMark(t *testing.T) {
 	for _, phase := range []string{"ready", "failed", "starting"} {
 		doc := map[string]any{"state": phase, "relaunch_abandoned": marked["relaunch_abandoned"]}
 		state := writeRelaunchRecord(t, "", doc)
-		_, err := ReadControlSession(context.Background(), state, uint32(os.Getuid()), "") //nolint:gosec // a process uid is not negative
+		_, err := ReadControlSession(context.Background(), state, uint32(os.Getuid()), "", book{}) //nolint:gosec // a process uid is not negative
 		var failure *RelaunchError
 		if errors.As(err, &failure) {
 			t.Errorf("%s: only the relaunching phase is a relaunch error", phase)

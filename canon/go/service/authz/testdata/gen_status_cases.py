@@ -13,6 +13,7 @@ HERE = Path(__file__).resolve().parent
 TOOLS = HERE.parents[3] / 'stack' / 'tools'
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parents[3] / 'stack' / 'tools' / 'tests'))
 os.environ['FROSTLINE_HOME'] = str(TOOLS.parents[1])
 os.environ['FROSTLINE_STATE'] = tempfile.mkdtemp(prefix='fl-status-gate-')
 sys.argv = ['frostline']
@@ -20,6 +21,7 @@ sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 from frostline_commands import status  # noqa: E402
 from frostline_commands.host import Host  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
 from gen_users_cases import ADMINS, DEVICES, MEMBERS, OWNERS, UIDS, getpwnam, in_group  # noqa: E402
 
 U = F.USERS
@@ -40,15 +42,17 @@ def answer(root, user, device, session, owner_only):
 
 def main():
     root = Path(tempfile.mkdtemp())
+    store = owner_store()   # ownership lives in frostline-core's store: the fake stands in for it (held until the process ends)
+    owners = store.__enter__()
     for dev, owner in OWNERS.items():
         (root / 'devices' / dev).mkdir(parents=True)
-        (root / 'devices' / dev / 'owner.json').write_text(json.dumps({'owner': owner}))
+        owners.claim(root / 'devices' / dev, owner)
     runs = {}
     for owner in RUN_OWNERS:
         run = root / 'runs' / ('run-%s' % owner)
         run.mkdir(parents=True)
         if owner:
-            (run / 'owner.json').write_text(json.dumps({'owner': owner}))
+            owners.claim(run, owner)
         runs[owner] = str(run)
     cases = []
     with mock.patch.object(U, 'members', lambda: MEMBERS), mock.patch.object(U, 'in_group', in_group), \

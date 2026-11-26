@@ -3,6 +3,7 @@ is RETURNED, at the time it is returned. Every read route below runs the real CL
 over a state tree with two members' devices, for each role: the owner, another member, a caller whose account cannot be resolved, and the service account. A refused role
 gets the refusal and NONE of the owner's content (the marker text is asserted absent from everything the call printed or wrote).
 Run: python3 -m unittest canon/stack/tools/tests/test_read_route_matrix.py"""
+import contextlib
 import json
 import os
 import subprocess
@@ -18,7 +19,10 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
-import frostline_users as U   # noqa: E402
+import frostline_users as U  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
+
+ACTIVE_OWNERS = []   # the running Base's FakeOwners, handed to the CLI child through T_OWNERS
 
 SECRET = 'ALICE-PRIVATE-CONTENT-4f2a'
 BOB_SECRET = 'BOB-PRIVATE-CONTENT-91c7'
@@ -30,6 +34,11 @@ SHIM = textwrap.dedent('''
     sys.dont_write_bytecode = True
     import frostline_users as U
     U.multi_user = lambda: True
+    sys.path.insert(0, %r)
+    import owner_store_fake
+    _fake = owner_store_fake.FakeOwners()   # the parent's recorded owners; the core's store is not running under test
+    _fake.rows = {(k, n): o for k, n, o in json.loads(os.environ.get('T_OWNERS', '[]'))}
+    U.owner_call = _fake.call
     U.members = lambda: json.loads(os.environ.get('T_MEMBERS', '[]'))
     actor = os.environ.get('T_ACTOR', '')
     U.read_actor = lambda: (None, False) if actor == 'none' else (actor or 'frostline', not actor)
@@ -48,7 +57,7 @@ SHIM = textwrap.dedent('''
         frostline_core.main(session_limit=5)
     else:
         runpy.run_path(%r, run_name='__main__')
-''') % (str(HERE), str(HERE / 'frostline.py'))
+''') % (str(HERE), str(Path(__file__).resolve().parent), str(HERE / 'frostline.py'))
 
 
 class FakeSupervisor:
@@ -66,6 +75,7 @@ def run_cli(args, state, actor, extra_env=None, cwd=None):
     env = {k: v for k, v in os.environ.items() if not k.startswith(('FROSTLINE_', 'SUDO_'))}
     env.update(FROSTLINE_HOME=str(state), FROSTLINE_STATE=str(state), FROSTLINE_OUTPUT='json', T_ARGV=json.dumps(args),
                T_ACTOR=actor, T_UIDS=json.dumps(UIDS), OS_ACTIVITY_MODE='disable',
+               T_OWNERS=json.dumps([[k, n, o] for (k, n), o in (ACTIVE_OWNERS[-1].rows.items() if ACTIVE_OWNERS else [])]),
                FROSTLINE_TEXT_CMD_TIMEOUT_S='2')   # no device answers here: a read that passes its grant waits this long for the app (default 10 s)
     if actor and actor != 'none':
         env['SUDO_USER'] = actor
@@ -92,6 +102,11 @@ class Base(unittest.TestCase):
         (self.agent / 'devices').mkdir(parents=True)
         (self.state / 'runs').mkdir()
         self.sups = []
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.owners = stack.enter_context(owner_store())
+        ACTIVE_OWNERS.append(self.owners)
+        stack.callback(ACTIVE_OWNERS.remove, self.owners)
         self.sessions = {}
         for member, secret in (('flalice', SECRET), ('flbob', BOB_SECRET)):
             self.sessions[member] = self.live(member, secret)
@@ -199,7 +214,7 @@ class DiagnosticFallback(Base):
             for f in p.iterdir():
                 f.unlink()
             p.rmdir()
-            (self.agent / 'devices' / 'flbob' / 'owner.json').unlink()
+            self.owners.rows.pop(('device', 'flbob'))   # bob's device is unowned now
 
     def collected(self, out_dir):
         text = ''

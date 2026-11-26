@@ -26,6 +26,7 @@ _argv = sys.argv
 sys.argv = ['frostline']
 import frostline_core as F  # noqa: E402
 import frostline_users as U  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
 
 sys.argv = _argv
 
@@ -36,6 +37,9 @@ CHILD = textwrap.dedent('''
     sys.dont_write_bytecode = True
     import frostline_users as U
     U.multi_user = lambda: True
+    sys.path.insert(0, %r)
+    import owner_store_fake
+    U.owner_call = owner_store_fake.FakeOwners().call   # no owners recorded: the core's store is not running under test
     U.members = lambda: json.loads(os.environ['T_MEMBERS'])
     U.is_admin = lambda u: u is None or u == 'root' or u in json.loads(os.environ.get('T_ADMINS', '[]'))
     sys.argv = ['frostline.py', '--device', os.environ['T_DEVICE'], 'status']
@@ -59,7 +63,7 @@ CHILD = textwrap.dedent('''
     except F.Fail as e:
         out['holder'] = {'kind': e.kind, 'message': e.message, 'next': e.extra.get('next')}
     print(json.dumps(out))
-''') % str(HERE)
+''') % (str(HERE), str(Path(__file__).resolve().parent))
 
 
 def child(state, device, caller='flbob', sid=None, hold=True, barrier=None, group=None, members=('flbob', 'flalice'), env=None):
@@ -82,11 +86,11 @@ def finish(proc):
 class Keys(unittest.TestCase):
     """the key of a device's data, in this process"""
     def key(self, caller, device, members=('bob', 'alice', 'carol'), admins=('carol',), owner=None, force=False):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, owner_store() as store:
             agent = Path(d)
             if owner:
                 (agent / 'devices' / device).mkdir(parents=True)
-                U.claim(agent / 'devices' / device, owner)
+                store.claim(agent / 'devices' / device, owner)
             with mock.patch.object(F, 'MULTI', True), mock.patch.object(F, 'CALLER', caller), mock.patch.object(F, 'DEVICE', device), \
                     mock.patch.object(F, 'AGENT_ROOT', agent), mock.patch.object(F, 'OWNER_FORCE', force), \
                     mock.patch.object(U, 'members', lambda: list(members)), mock.patch.object(U, 'is_admin', lambda u: u in admins):

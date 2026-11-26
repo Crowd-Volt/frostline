@@ -22,6 +22,7 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 import frostline_human as H  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
 
 
 class _Box(unittest.TestCase):
@@ -33,6 +34,7 @@ class _Box(unittest.TestCase):
                   mock.patch.object(F.sys, 'argv', ['frostline', 'up', 'Settings', '--minutes', '23'])]
         for x in self.p:
             x.start()
+        self.owners = self.enterContext(owner_store())
         self.t0 = time.time() - 12 * 60
 
     def tearDown(self):
@@ -46,8 +48,15 @@ class _Box(unittest.TestCase):
         s = dict({'id': 'S-%s' % (device or 'solo'), 'state': 'ready', 't_up': self.t0, 'app_seconds': 1380,
                   'bound_end': self.t0 + 1400, 'app': {'app_name': app}, 'prefix': str(d / 'dn-0000abcd' / 'p')}, **kw)
         (d / 'session.json').write_text(json.dumps(s))
-        if owner:
-            (d / 'owner.json').write_text(json.dumps({'user': owner}))
+        if owner and device is not None:
+            self.owners.claim(d, owner)
+        elif owner:
+            # the solo session's folder is no device or run folder, so the store holds no owner for it; answer for it directly
+            # to keep the message wording (who to ask) covered
+            real = F.USERS.read_owner
+            patch = mock.patch.object(F.USERS, 'read_owner', lambda p: owner if Path(p) == self.root else real(p))
+            patch.start()
+            self.addCleanup(patch.stop)
         return s
 
     def refusal(self, fn, *a):
@@ -161,26 +170,26 @@ if __name__ == '__main__':
 class OwnerAwareNext(_Box):
     def test_member_next_asks_owner_in_combined_team_mode(self):
         self.session(owner='alice')
-        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob',
-                             USERS=mock.Mock(is_admin=lambda user: False)):
+        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob'), \
+                mock.patch.object(F.USERS, 'is_admin', lambda user: False):
             f = self.refusal(F.busy_solo_holds_box)
         self.assertIn('ask alice', f.extra['next'])
         self.assertNotIn('`frostline down`', f.extra['next'])
 
     def test_admin_next_explicitly_targets_solo(self):
         self.session(owner='alice')
-        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob',
-                             USERS=mock.Mock(is_admin=lambda user: True)):
+        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob'), \
+                mock.patch.object(F.USERS, 'is_admin', lambda user: True):
             f = self.refusal(F.busy_solo_holds_box)
         self.assertIn('frostline --solo down', f.extra['next'])
 
     def test_starting_solo_without_record_has_actionable_team_hint(self):
-        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob',
-                             USERS=mock.Mock(is_admin=lambda user: False)):
+        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob'), \
+                mock.patch.object(F.USERS, 'is_admin', lambda user: False):
             f = self.refusal(F.busy_solo_holds_box)
             self.assertIn('ask an admin', f.extra['next'])
-        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob',
-                             USERS=mock.Mock(is_admin=lambda user: True)):
+        with mock.patch.dict(F.__dict__, MULTI=True, CALLER='bob'), \
+                mock.patch.object(F.USERS, 'is_admin', lambda user: True):
             f = self.refusal(F.busy_solo_holds_box)
             self.assertEqual(f.extra['next'], 'frostline --solo status')
 

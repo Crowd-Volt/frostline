@@ -11,6 +11,7 @@ from .host import Host
 from .interactive_specs import BLOB as BLOB
 from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
+from .interactive_specs import OWNER as OWNER
 from .interactive_specs import SCREENSHOT as SCREENSHOT
 from .interactive_specs import SHOT as SHOT
 from .interactive_specs import STATS as STATS
@@ -3492,7 +3493,7 @@ LOGS_COMMANDS = (LOGS,)
 # Observation
 
 
-OBSERVATION_COMMANDS = (SCREENSHOT, STATS, LOOK, UI_TREE, SHOT, BLOB, EVIDENCE)
+OBSERVATION_COMMANDS = (SCREENSHOT, STATS, LOOK, UI_TREE, SHOT, BLOB, OWNER, EVIDENCE)
 
 
 # Status

@@ -3,19 +3,15 @@
 package hostfacts
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/user"
-	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
-	"syscall"
-
-	"frostline/internal/statelayout"
+	"time"
 )
 
 // The groups (frostline_users.USERS_GROUP, ADMIN_GROUP).
@@ -26,14 +22,14 @@ const (
 
 var (
 	deviceRE = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,63}$`)
-	ownerRE  = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`)
 )
 
 // Host reads facts from the passwd and group files and the state folder.
 type Host struct {
-	State      string // FROSTLINE_STATE
-	GroupFile  string // /etc/group
-	PasswdFile string // /etc/passwd
+	Owners     OwnerBook // the ownership store
+	State      string    // FROSTLINE_STATE
+	GroupFile  string    // /etc/group
+	PasswdFile string    // /etc/passwd
 }
 
 type group struct {
@@ -152,35 +148,36 @@ func (h Host) UID(account string) (uint32, bool, error) {
 	return uint32(u), true, nil
 }
 
-// Owner reads frostline-agent/devices/<device>/owner.json: a regular file, no link, at most 4 KiB, {"owner": NAME}. No file: not found.
-// Anything else that is not a valid record (unreadable, a link, too big, malformed) is an error, never "no owner".
+// OwnerBook is the box's one ownership authority: the core's service-only SQLite store (adapters/sqlite). Device code
+// can read the state tree, so no record under it (an owner.json) is ever trusted for ownership.
+type OwnerBook interface {
+	DeviceOwner(ctx context.Context, device string) (owner string, found bool, err error)
+	RunOwner(ctx context.Context, run string) (owner string, found bool, err error)
+}
+
+// ErrNoOwnerBook means the host has no ownership authority wired in: every owner question is then an error, never
+// "no owner" (an unowned device is free to claim).
+var ErrNoOwnerBook = errors.New("no ownership store")
+
+// ownerLookupTimeout bounds one owner read (a busy database answers within its own busy timeout).
+const ownerLookupTimeout = 5 * time.Second
+
+// Owner is the device's recorded owner from the ownership store. Not found: the device is unowned. A store that cannot
+// answer is an error, never "no owner".
 func (h Host) Owner(device string) (string, bool, error) {
 	if !deviceRE.MatchString(device) {
 		return "", false, fmt.Errorf("device name %q", device)
 	}
-	path := filepath.Join(statelayout.AgentRoot(h.State), "devices", device, "owner.json")
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // under the state folder, device name validated
-	if errors.Is(err, os.ErrNotExist) {
-		return "", false, nil
+	if h.Owners == nil {
+		return "", false, ErrNoOwnerBook
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), ownerLookupTimeout)
+	defer cancel()
+	owner, found, err := h.Owners.DeviceOwner(ctx, device)
 	if err != nil {
-		return "", false, fmt.Errorf("owner record of %s: %w", device, err)
+		return "", false, fmt.Errorf("owner of %s: %w", device, err)
 	}
-	defer func() { _ = f.Close() }()
-	if st, serr := f.Stat(); serr != nil || !st.Mode().IsRegular() {
-		return "", false, fmt.Errorf("owner record of %s is not a regular file", device)
-	}
-	b, err := io.ReadAll(io.LimitReader(f, 4097))
-	if err != nil || len(b) > 4096 {
-		return "", false, fmt.Errorf("owner record of %s unreadable", device)
-	}
-	var rec struct {
-		Owner string `json:"owner"`
-	}
-	if json.Unmarshal(b, &rec) != nil || !ownerRE.MatchString(rec.Owner) {
-		return "", false, fmt.Errorf("owner record of %s is malformed", device)
-	}
-	return rec.Owner, true, nil
+	return owner, found, nil
 }
 
 // ErrNoAccount is returned for a uid without a passwd entry.

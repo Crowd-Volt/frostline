@@ -41,10 +41,15 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/cpu_burst_linux.go:setUnitAffinity",          // host: the device unit's cgroup.procs and /proc task lists
 		"adapters/hostfacts/hostfacts.go:groups",                         // host: the host's group file
 		"adapters/hostfacts/hostfacts.go:passwd",                         // host: the host's passwd file
-		"adapters/hostfacts/hostfacts.go:Owner",                          // host: the host's device owner record
+		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
 		"cmd/frostline-core/io_namespace_linux.go:checkCoreIONamespaces", // host: /proc of the core itself
 		"cmd/frostline-core/io_namespace_linux.go:checkCoreIOProcess",    // host: /proc of the core itself
+		"cmd/frostline-core/owner_export.go:exportOwners",                // host: lists the host devices and runs folders once, for a rollback
+		"cmd/frostline-core/owner_export.go:writeLegacyOwner",            // host: the older kit's owner record, O_NOFOLLOW, as the service user
+		"cmd/frostline-core/owner_store.go:importLegacyOwners",           // host: lists the host devices and runs folders once, at upgrade
+		"cmd/frostline-core/owner_store.go:lockDevice",                   // host: the device's host launch lock, O_NOFOLLOW
+		"cmd/frostline-core/owner_store.go:readLegacyOwner",              // host: an older kit's owner record, once, O_NOFOLLOW|O_NONBLOCK, regular, 4 KiB
 		"cmd/frostline-core/record_cleanup.go:discard",                   // host: the core-owned recordings folder
 		"cmd/frostline-core/record_cleanup.go:sweepRecordings",           // host: the core-owned recordings folder
 		"cmd/frostline-core/record_directory.go:openRecordDirectory",     // host: the core-owned recordings folder

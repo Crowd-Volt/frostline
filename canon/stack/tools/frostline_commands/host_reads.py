@@ -142,7 +142,7 @@ def devices(a: DevicesArgs | argparse.Namespace, host: Host) -> Result:
                 "device": dname,
                 "session": s.get("id"),
                 "label": LBL.shown(s, alive=alive),
-                # lab 4 L4-0224: who it belongs to (owner.json; None: the solo session, the runtime's devices, single-user)
+                # lab 4 L4-0224: who it belongs to (the ownership store; None: the solo session, the runtime's devices, single-user)
                 "owner": USERS.read_owner(p.parent) if dname else None,
                 # lab 3 v62 (L3-0340): the runtime's own device (the background shared-cache build and its order and
                 # LaunchServices passes): tools need not know its name to tell it from a user's session

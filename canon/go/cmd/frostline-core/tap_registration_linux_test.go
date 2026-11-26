@@ -19,7 +19,7 @@ func TestNativeTapRegistersItsDecoder(t *testing.T) {
 	row.Impl = string(service.ImplGo)
 	catalog.Verbs["tap"] = row
 	cfg := service.Config{Decoders: service.SchemaDecoders(&catalog)}
-	closeTap, err := configureNativeTap(t.Context(), &cfg, &catalog, t.TempDir(), uint32(os.Getuid()), "owner") //nolint:gosec // a uid
+	closeTap, err := configureNativeTap(t.Context(), &cfg, &catalog, testOwners(t), t.TempDir(), uint32(os.Getuid()), "owner") //nolint:gosec // a uid
 	if err != nil {
 		t.Fatal(err)
 	}

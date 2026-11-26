@@ -502,7 +502,7 @@ def reserve_launch(
             ) from None
     if (
         host.MULTI and host.DEVICE and not host.GATED
-    ):  # lab 4 L4-0224: the device is the caller's while its lock is held (owner.json)
+    ):  # lab 4 L4-0224: the device is the caller's while its lock is held (the ownership store)
         if (
             host._DEV_ARG == "auto"
         ):  # a slot taken by auto: checked here, now that it is known

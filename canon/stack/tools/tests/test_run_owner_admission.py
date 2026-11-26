@@ -138,8 +138,9 @@ class IdleInspect(unittest.TestCase):
         self.assertIn('config', result)
 
     def test_member_cli_distinguishes_unclaimed_own_and_foreign_devices(self) -> None:
-        from test_users_security import cli
+        from test_users_security import cli, cli_owner_store
 
+        self.enterContext(cli_owner_store())
         root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='fl-idle-inspect-')))
         devices = root / 'frostline-agent' / 'devices'
         devices.mkdir(parents=True)
@@ -185,7 +186,9 @@ class IdleInspect(unittest.TestCase):
         F.USERS.claim(target, 'flalice')
         for has_session in (False, True):
             if has_session:
-                run = root / 'alice-run'
+                target.mkdir(exist_ok=True)
+                run = root / 'runs' / 'alice-run'
+                (root / 'runs').mkdir(exist_ok=True)
                 F.USERS.claim(run, 'flalice')
                 (target / 'session.json').write_text(
                     json.dumps({'id': 'private', 'state': 'ended', 'run': str(run)})

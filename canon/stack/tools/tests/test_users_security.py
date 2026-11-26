@@ -2,16 +2,17 @@
 review's PoCs (test_poc.py) is here inverted: it must now fail to work. CLI-level checks run frostline.py in a child with
 multi-user mode switched on (frostline_users patched in the child) and SUDO_USER naming a member, as sudo would.
 Run: python3 -m unittest canon/stack/tools/tests/test_users_security.py"""
+import contextlib
 import importlib.util
 import json
 import os
 import pwd
-import stat
 import subprocess
 import sys
 import tempfile
 import textwrap
 import unittest
+from collections.abc import Generator
 from pathlib import Path
 from unittest import mock
 
@@ -26,6 +27,21 @@ spec = importlib.util.spec_from_file_location('frostline_client_sec', HERE / 'fr
 FCL = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(FCL)
 
+from owner_store_fake import FakeOwners, owner_store  # noqa: E402
+
+ACTIVE_OWNERS = []   # the FakeOwners of the running StateCase, handed to the CLI subprocess through T_OWNERS
+
+
+@contextlib.contextmanager
+def cli_owner_store() -> Generator[FakeOwners]:
+    """owner_store() whose rows cli() also hands to its child process (the child's own changes do not come back)"""
+    with owner_store() as owners:
+        ACTIVE_OWNERS.append(owners)
+        try:
+            yield owners
+        finally:
+            ACTIVE_OWNERS.remove(owners)
+
 ME = pwd.getpwuid(os.geteuid()).pw_name
 ADMINS = ('carol',)
 SHIM = textwrap.dedent('''
@@ -34,6 +50,13 @@ SHIM = textwrap.dedent('''
     sys.dont_write_bytecode = True
     import frostline_users as U
     U.multi_user = lambda: True
+    sys.path.insert(0, %r)
+    import owner_store_fake
+    _fake = owner_store_fake.FakeOwners()   # the parent's recorded owners; the core's store is not running under test
+    _fake.rows = {(k, n): o for k, n, o in json.loads(os.environ.get('T_OWNERS', '[]'))}
+    U.owner_call = _fake.call
+    import atexit
+    atexit.register(lambda: open(os.environ['T_OWNERS_OUT'], 'w').write(json.dumps([[k, n, o] for (k, n), o in _fake.rows.items()])))
     U.members = lambda: json.loads(os.environ.get('T_MEMBERS', '[]'))
     U.read_actor = lambda: (os.environ.get('SUDO_USER') or 'frostline', not os.environ.get('SUDO_USER'))
     U.is_admin = lambda u: u is None or u == 'root' or u in %r
@@ -46,18 +69,24 @@ SHIM = textwrap.dedent('''
         os.listdir = lambda p='.': [str(os.getpid())] if str(p) == '/proc' else _listdir(p)
     sys.argv = ['frostline.py'] + json.loads(os.environ['T_ARGV'])
     runpy.run_path(%r, run_name='__main__')
-''') % (str(HERE), ADMINS, str(HERE / 'frostline.py'))
+''') % (str(HERE), str(Path(__file__).resolve().parent), ADMINS, str(HERE / 'frostline.py'))
 
 
 def cli(args, caller='flalice', state=None, members=(), extra_env=None, stdin=''):
     """run frostline.py as the service user for CALLER on a multi-user box; (exit status, last JSON line or {}, stdout)"""
     env = {k: v for k, v in os.environ.items() if not k.startswith(('FROSTLINE_', 'SUDO_'))}
     env.update(FROSTLINE_HOME=str(state), FROSTLINE_STATE=str(state), FROSTLINE_OUTPUT='json', T_ARGV=json.dumps(args),
-               T_MEMBERS=json.dumps(list(members)), OS_ACTIVITY_MODE='disable')
+               T_MEMBERS=json.dumps(list(members)), OS_ACTIVITY_MODE='disable',
+               T_OWNERS=json.dumps([[k, n, o] for (k, n), o in (ACTIVE_OWNERS[-1].rows.items() if ACTIVE_OWNERS else [])]))
     if caller:
         env['SUDO_USER'] = caller
     env.update(extra_env or {})
-    p = subprocess.run([sys.executable, '-B', '-c', SHIM], env=env, input=stdin, capture_output=True, text=True, timeout=120)
+    with tempfile.TemporaryDirectory() as out_dir:
+        env['T_OWNERS_OUT'] = os.path.join(out_dir, 'owners.json')
+        p = subprocess.run([sys.executable, '-B', '-c', SHIM], env=env, input=stdin, capture_output=True, text=True, timeout=120)
+        if ACTIVE_OWNERS and os.path.exists(env['T_OWNERS_OUT']):   # what the child recorded or cleared comes back to the parent's store
+            ACTIVE_OWNERS[-1].rows.clear()
+            ACTIVE_OWNERS[-1].rows.update({(k, n): o for k, n, o in json.loads(open(env['T_OWNERS_OUT']).read())})
     last = {}
     for line in reversed(p.stdout.strip().splitlines()):
         try:
@@ -75,6 +104,9 @@ class StateCase(unittest.TestCase):
         self.td = tempfile.TemporaryDirectory()
         self.state = Path(self.td.name)
         (self.state / 'frostline-agent' / 'devices').mkdir(parents=True)
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.owners = stack.enter_context(cli_owner_store())
 
     def tearDown(self):
         self.td.cleanup()
@@ -183,8 +215,8 @@ class H1HiddenCommands(StateCase):
 
     def test_poc_inverted_hidden_commands_are_gated(self):
         with tempfile.TemporaryDirectory() as d:
-            dd = Path(d) / 'bob'
-            U.claim(dd, 'bob')
+            dd = Path(d) / 'devices' / 'bob'
+            self.owners.claim(dd, 'bob')
             with mock.patch.object(U, 'is_admin', return_value=False):
                 for cmd in ('_scrub', '_supervise', '_views-gc', '_cache-build', 'prewarm', 'ls-prep'):
                     self.assertIsNotNone(U.device_check(cmd, 'bob', dd, 'alice', True, False), cmd)
@@ -202,7 +234,7 @@ class H1HiddenCommands(StateCase):
 
     def test_scrub_cannot_touch_another_members_owner_or_runs(self):
         bob = self.device('flbob', 'flbob')
-        before = (bob / 'owner.json').read_bytes()
+        before = dict(self.owners.rows)
         other_run = self.state / 'runs' / 'bob-run'
         other_run.mkdir(parents=True)
         U.claim(other_run, 'flbob')
@@ -213,19 +245,17 @@ class H1HiddenCommands(StateCase):
         (mine / 'stderr.log').write_text('value hunter2\n')
         req = json.dumps({'paths': [str(bob / 'owner.json'), str(bob), str(other_run), str(mine)], 'values': ['flbob', 'hunter2']})
         rc, out, _ = cli(['_scrub'], state=self.state, stdin=req)
-        self.assertEqual((bob / 'owner.json').read_bytes(), before)
+        self.assertEqual({k: v for k, v in self.owners.rows.items() if k[1] == 'flbob'}, {k: v for k, v in before.items() if k[1] == 'flbob'})
         self.assertEqual(U.read_owner(bob), 'flbob')
         self.assertIn('flbob', (other_run / 'stderr.log').read_text())
         self.assertEqual(sorted(out.get('refused')), sorted([str(bob / 'owner.json'), str(bob), str(other_run)]))
         self.assertNotIn('hunter2', (mine / 'stderr.log').read_text())   # the member's own run is still scrubbed
-        self.assertEqual(U.read_owner(mine), 'flalice')                    # and its owner.json is never rewritten
+        self.assertEqual(U.read_owner(mine), 'flalice')                    # and its owner is never rewritten
 
     def test_poc_inverted_scrubbed_owner_is_not_claimable_by_default_name(self):
         with tempfile.TemporaryDirectory() as d:
-            dd = Path(d) / 'bob'
-            U.claim(dd, 'bob')
-            p = dd / 'owner.json'
-            p.write_bytes(p.read_bytes().replace(b'bob', b'<redacted>'))
+            dd = Path(d) / 'devices' / 'bob'
+            self.owners.rows[('device', 'bob')] = '<redacted>'   # a scrubbed record is not a name anyone can claim by default
             with mock.patch.object(U, 'is_admin', return_value=False), mock.patch.object(U, 'members', lambda: ['alice', 'bob']):
                 self.assertIsNotNone(U.device_check('up', 'bob', dd, 'alice', False, False))
 

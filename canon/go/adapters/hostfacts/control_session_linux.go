@@ -68,8 +68,9 @@ func (e *RelaunchError) Error() string {
 // Is lets a relaunching session match ErrNoControlSession.
 func (e *RelaunchError) Is(target error) bool { return target == ErrNoControlSession }
 
-// ReadControlSession resolves a named host record, or the solo record for an empty device.
-func ReadControlSession(ctx context.Context, state string, uid uint32, device model.DeviceID) (ControlSession, error) {
+// ReadControlSession resolves a named host record, or the solo record for an empty device. Its owner is the run's owner in
+// owners (the ownership store), never a value in the record: device code can read the state tree.
+func ReadControlSession(ctx context.Context, state string, uid uint32, device model.DeviceID, owners OwnerBook) (ControlSession, error) {
 	if err := ctx.Err(); err != nil {
 		return ControlSession{}, fmt.Errorf("read session: %w", err)
 	}
@@ -110,7 +111,34 @@ func ReadControlSession(ctx context.Context, state string, uid uint32, device mo
 	if len(data) > maxSessionBytes {
 		return ControlSession{}, ErrControlPeer
 	}
-	return decodeControlSession(state, uid, data)
+	session, err := decodeControlSession(state, uid, data)
+	if err != nil {
+		return ControlSession{}, err
+	}
+	if err := withRunOwner(ctx, state, &session, owners); err != nil {
+		return ControlSession{}, err
+	}
+	return session, nil
+}
+
+// withRunOwner sets the session's owner from the ownership store: the owner of the run the record names. A record with no
+// run under STATE/runs (a single-user lab session) has none.
+func withRunOwner(ctx context.Context, state string, session *ControlSession, owners OwnerBook) error {
+	run := filepath.Base(session.Run)
+	if session.Run == "" || session.Run != filepath.Join(state, "runs", run) {
+		return nil
+	}
+	if owners == nil {
+		return ErrNoOwnerBook
+	}
+	owner, found, err := owners.RunOwner(ctx, run)
+	if err != nil {
+		return fmt.Errorf("owner of run %s: %w", run, err)
+	}
+	if found {
+		session.Owner = model.Owner(owner)
+	}
+	return nil
 }
 
 func decodeControlSession(state string, uid uint32, data []byte) (ControlSession, error) {
@@ -120,7 +148,6 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 		Phase  string          `json:"state"`
 		Frames model.GuestPath `json:"frames"`
 		Run    string          `json:"run"`
-		Owner  model.Owner     `json:"owner"`
 		App    struct {
 			Dir  model.GuestPath `json:"dir"`
 			Name string          `json:"app_name"`
@@ -185,7 +212,7 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 		appScale = 3
 	}
 	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, Frames: session.Frames, Run: session.Run, AppDir: session.App.Dir, AppName: session.App.Name,
-		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Owner: session.Owner, Geometry: geometry, TimeScale: scale,
+		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Geometry: geometry, TimeScale: scale,
 		Endpoint: ControlEndpoint{Root: state, Key: ctrl.SessionKey(key), UID: uid, PID: session.PID}}, nil
 }
 

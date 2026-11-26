@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"os"
-	"path/filepath"
 	"strconv"
 	"sync"
 	"syscall"
@@ -84,7 +82,7 @@ type nativeTap struct {
 }
 
 // configureNativeTap composes the journal and handlers when the installed schema declares them.
-func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schema.Catalog, state string,
+func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schema.Catalog, store *sqlite.Store, state string,
 	uid uint32, owner model.Owner) (func() error, error) {
 	tapVerb, hasTap := catalog.Verbs["tap"]
 	_, hasReceipt := catalog.Verbs["receipt"]
@@ -96,19 +94,11 @@ func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schem
 	if err != nil {
 		return nil, err
 	}
-	journalPath, err := tapJournalPath(state, uid)
-	if err != nil {
-		return nil, err
-	}
-	store, err := sqlite.Open(ctx, journalPath, sqlite.Options{})
-	if err != nil {
-		return nil, fmt.Errorf("open tap journal: %w", err)
-	}
 	native := &nativeTap{store: store, clock: clock, state: state, owner: owner, uid: uid}
 	log := journal.New(store, clock)
 	// Reconcile on the boot-fenced database before serving any new input.
 	if _, err := log.Reconcile(ctx, native.openRequestLog); err != nil {
-		return nil, errors.Join(err, store.Close())
+		return nil, err
 	}
 	if cfg.Handlers == nil {
 		cfg.Handlers = make(map[string]service.Handler)
@@ -127,29 +117,12 @@ func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schem
 	return native.close, nil
 }
 
-// Keep persistent request state under the host-only directory nsguard already hides.
-func tapJournalPath(state string, uid uint32) (string, error) {
-	directory := filepath.Join(state, "control-socket")
-	if err := os.Mkdir(directory, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", fmt.Errorf("create control directory: %w", err)
-	}
-	info, err := os.Lstat(directory)
-	if err != nil {
-		return "", fmt.Errorf("inspect control directory: %w", err)
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || stat.Uid != uid || !info.IsDir() || info.Mode().Perm() != 0o700 {
-		return "", hostfacts.ErrControlPeer
-	}
-	return filepath.Join(directory, "tap-state.sqlite"), nil
-}
-
 func (n *nativeTap) openRequestLog(ctx context.Context, owner model.Owner, scope ports.Scope) (ports.RequestLog, error) {
 	device := scope.Session.DeviceID
 	if device == soloTapDevice {
 		device = ""
 	}
-	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device)
+	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
 	if err != nil {
 		return nil, fmt.Errorf("read request log session: %w", err)
 	}
@@ -196,12 +169,12 @@ func (n *nativeTap) close() error {
 	for _, entry := range connections {
 		entry.client.Retire()
 	}
-	return n.store.Close()
+	return nil
 }
 
 func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, error) {
 	device := model.DeviceID(call.Device)
-	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device)
+	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
 	if errors.Is(err, hostfacts.ErrNoControlSession) {
 		return tap.Call{}, &service.TapNoSession{Device: device}
 	}
@@ -248,7 +221,7 @@ func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, e
 		if err := call.Commit(); err != nil {
 			return model.Fail(model.CodeDenied, model.StagePlan, model.EffectNone, "tap authority changed")
 		}
-		latest, readErr := hostfacts.ReadControlSession(ctx, n.state, n.uid, device)
+		latest, readErr := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
 		if readErr != nil || latest.Endpoint != session.Endpoint || latest.Owner != session.Owner || latest.Frames != session.Frames || latest.Run != session.Run {
 			return journal.Stale()
 		}

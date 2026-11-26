@@ -102,6 +102,7 @@
         "autopsy",
         "_shot",
         "_blob",
+        "_owner",
         "_evidence",
         "relaunch",
         "flow",

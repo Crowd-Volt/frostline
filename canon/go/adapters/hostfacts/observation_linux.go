@@ -16,6 +16,7 @@ import (
 // ObservationSession pins trusted host and resident identities for a read.
 type ObservationSession struct {
 	cut      *observe.TreeCut
+	owners   OwnerBook
 	state    string
 	device   model.DeviceID
 	identity ctrl.Identity
@@ -32,8 +33,8 @@ type ObservationSession struct {
 var ErrNoControlSocket = errors.New("the device has no resident control socket")
 
 // OpenObservation resolves a running session and verifies its native endpoint.
-func OpenObservation(ctx context.Context, state string, uid uint32, device model.DeviceID) (*ObservationSession, error) {
-	session, err := ReadControlSession(ctx, state, uid, device)
+func OpenObservation(ctx context.Context, state string, uid uint32, device model.DeviceID, owners OwnerBook) (*ObservationSession, error) {
+	session, err := ReadControlSession(ctx, state, uid, device, owners)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +49,7 @@ func OpenObservation(ctx context.Context, state string, uid uint32, device model
 	if identity.Session != session.Endpoint.Key {
 		return nil, ctrl.ErrStale
 	}
-	return &ObservationSession{state: state, device: device, session: session, identity: identity, uid: uid}, nil
+	return &ObservationSession{state: state, device: device, session: session, identity: identity, uid: uid, owners: owners}, nil
 }
 
 // LookHistoryKey fences caller-side image history to the resident generation.
@@ -56,7 +57,7 @@ func (s *ObservationSession) LookHistoryKey() string {
 	return fmt.Sprintf("%s:%s:%d", s.session.ID, s.identity.Epoch, s.identity.Generation)
 }
 
-// Owner is the owner in the host-issued session record.
+// Owner is the session run's owner in the ownership store.
 func (s *ObservationSession) Owner() model.Owner { return s.session.Owner }
 
 // AppScale is the host-configured application scale.
@@ -85,7 +86,7 @@ func (s *ObservationSession) Check(ctx context.Context) error {
 }
 
 func (s *ObservationSession) checkHost(ctx context.Context) error {
-	current, err := ReadControlSession(ctx, s.state, s.uid, s.device)
+	current, err := ReadControlSession(ctx, s.state, s.uid, s.device, s.owners)
 	if err != nil {
 		return fmt.Errorf("recheck host observation session: %w", err)
 	}

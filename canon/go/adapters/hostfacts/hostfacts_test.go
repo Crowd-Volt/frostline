@@ -18,19 +18,8 @@ func host(t *testing.T) Host {
 	w("group", "frostline-users:x:500:alice,bob\nfrostline-admin:x:501:carol\nother:x:7:\n")
 	w("passwd", "alice:x:1001:1001::/:/bin/sh\nbob:x:1002:1002::/:/bin/sh\ncarol:x:1003:500::/:/bin/sh\ndan:x:1004:1004::/:/bin/sh\n")
 	state := filepath.Join(dir, "state")
-	for dev, body := range map[string]string{"alice": `{"owner":"alice"}`, "bad": `{"owner":"../x"}`, "big": `{"owner":"` + string(make([]byte, 5000)) + `"}`} {
-		if err := os.MkdirAll(filepath.Join(state, "frostline-agent", "devices", dev), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		w(filepath.Join("state", "frostline-agent", "devices", dev, "owner.json"), body)
-	}
-	if err := os.MkdirAll(filepath.Join(state, "frostline-agent", "devices", "link"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(state, "frostline-agent", "devices", "alice", "owner.json"), filepath.Join(state, "frostline-agent", "devices", "link", "owner.json")); err != nil {
-		t.Fatal(err)
-	}
-	return Host{State: state, GroupFile: filepath.Join(dir, "group"), PasswdFile: filepath.Join(dir, "passwd")}
+	owners := book{owners: map[string]string{"device:alice": "alice"}, fail: map[string]bool{"device:bad": true}}
+	return Host{State: state, GroupFile: filepath.Join(dir, "group"), PasswdFile: filepath.Join(dir, "passwd"), Owners: owners}
 }
 
 func TestGroupsAndMembers(t *testing.T) {
@@ -64,7 +53,7 @@ func TestOwnerRecords(t *testing.T) {
 	if _, ok, err := h.Owner("none"); ok || err != nil {
 		t.Fatal("a device without a record is not an error")
 	}
-	for _, dev := range []string{"bad", "big", "link", "../alice", ""} {
+	for _, dev := range []string{"bad", "../alice", ""} {
 		if o, ok, err := h.Owner(dev); ok || err == nil {
 			t.Errorf("%q: owner %q, no error", dev, o)
 		}

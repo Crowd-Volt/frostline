@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import frostline_core as core
 from frostline_commands import up_effects
 
+# The test's frostline-core (cmd/frostline-core main_test.go) records ownership: the claim goes over its socket.
+core.USERS.CORE_SOCKET = os.environ["TEST_CORE_SOCKET"]
 core.set_device("canary-core")
 # Keep real device selection paths, locks and ownership writes. Stub the
 # runtime-dependent preflight, cache and kit checks.

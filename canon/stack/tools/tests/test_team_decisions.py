@@ -18,7 +18,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 import frostline_users as U   # noqa: E402
-from test_users_security import cli   # noqa: E402
+from test_users_security import cli, cli_owner_store   # noqa: E402
 
 
 class FakeSupervisor:
@@ -40,6 +40,7 @@ class TeamBase(unittest.TestCase):
         self.state = Path(self.td.name)
         (self.state / 'frostline-agent' / 'devices').mkdir(parents=True)
         self.sups = []
+        self.owners = self.enterContext(cli_owner_store())
 
     def tearDown(self):
         for s in self.sups:

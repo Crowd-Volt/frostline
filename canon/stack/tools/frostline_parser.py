@@ -13,6 +13,7 @@ _REGISTERED_NAMES = {
     "READ_RUN": "_read-run",
     "SHOT": "_shot",
     "BLOB": "_blob",
+    "OWNER": "_owner",
     "EVIDENCE": "_evidence",
 }
 
@@ -74,6 +75,7 @@ def build_parser(
             "UI_TREE",
             "SHOT",
             "BLOB",
+            "OWNER",
             "EVIDENCE",
         ):
             from frostline_commands import interactive_specs as specs
@@ -416,6 +418,7 @@ def build_parser(
         add_autopsy_parser(sub, legacy_examples)
     registered("SHOT")
     registered("BLOB")
+    registered("OWNER")
     registered("EVIDENCE")
     registered("RELAUNCH")
     registered("FLOW")

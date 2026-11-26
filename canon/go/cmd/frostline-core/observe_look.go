@@ -77,7 +77,7 @@ func (r *lookLabelReply) noteTreeCut(cut *observe.TreeCut) {
 
 // lookLabels serves look from the resident control socket. When the device has none (ErrNoControlSocket: the socket is opt-in at
 // up), it hands the call to legacy, the Python look, which reads the same evidence from the device's files.
-func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, history *lookHistory,
+func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, owners hostfacts.OwnerBook, history *lookHistory,
 	legacy func(context.Context, *service.Call) service.Outcome) service.Outcome {
 	args, ok := service.TypedArguments(c.Args).(*schema.LookArgs)
 	if !ok {
@@ -101,7 +101,7 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 		return observeError(wire.CodeDenied, "look authorization changed", 2)
 	}
 	started := time.Now()
-	device, sessionErr := hostfacts.OpenObservation(ctx, state, uid, model.DeviceID(c.Device))
+	device, sessionErr := hostfacts.OpenObservation(ctx, state, uid, model.DeviceID(c.Device), owners)
 	if sessionErr != nil {
 		if legacy != nil && errors.Is(sessionErr, hostfacts.ErrNoControlSocket) {
 			return legacy(ctx, c)

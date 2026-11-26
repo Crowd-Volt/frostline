@@ -36,6 +36,7 @@ sys.path.insert(0, TOOLS)
 import frostline_forward as F           # noqa: E402
 import frostline_forward_lease as FL    # noqa: E402
 import frostline_users as USERS         # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
 
 ME, START = os.getpid(), F._pid_start(os.getpid())
 
@@ -216,11 +217,11 @@ class Request(unittest.TestCase):
         """request() as member m<uid> on a team box whose device records are OWNERS ({device: account})"""
         self.m['own_devices'].return_value = [f'm{uid}']
         self.m['tool_device'].return_value = f'flb-u{uid}'
-        with tempfile.TemporaryDirectory() as state:
+        with tempfile.TemporaryDirectory() as state, owner_store() as store:
             for name, owner in (owners or {}).items():
                 devdir = Path(state) / 'frostline-agent' / 'devices' / name
                 devdir.mkdir(parents=True)
-                (devdir / 'owner.json').write_text(json.dumps({'owner': owner}))
+                store.claim(devdir, owner)
             caller, args = FL.request(uid, self.args('--device', device), self.SVC, True, state=Path(state))
         return caller, args.device
 
@@ -272,6 +273,13 @@ class Request(unittest.TestCase):
         self.assertEqual(self.team_request('rnprobe', {'rnprobe': 'm995'}), ('m995', 'rnprobe'))
         for name in ('rnprobe', 'a-session1', 'proof-0a1b2c', 'm996'):
             self.assert_forward_refused(name, {name: 'm996'})
+
+    def test_a_failing_owner_store_never_reads_as_unowned(self) -> None:
+        self.m['own_devices'].return_value = []
+        with tempfile.TemporaryDirectory() as state, owner_store() as store:
+            store.fail = True
+            with self.assertRaises((FL.Refused, USERS.OwnerStoreError)):
+                FL.request(995, self.args('--device', 'a-session1'), self.SVC, True, state=Path(state))
 
     def test_admin_may_forward_on_any_valid_device(self) -> None:
         self.admins.add('m995')

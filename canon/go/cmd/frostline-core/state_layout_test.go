@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"frostline/adapters/hostfacts"
+	"frostline/adapters/sqlite"
 	"frostline/api/wire"
 	"frostline/service"
 )
@@ -21,14 +22,17 @@ func TestInstalledAgentRegistryReaders(t *testing.T) {
 	for _, dir := range []string{named, stale} {
 		must(t, os.MkdirAll(dir, 0o700))
 	}
-	must(t, os.WriteFile(filepath.Join(named, "owner.json"), []byte(`{"owner":"alice"}`), 0o600))
+	// Older kits' owner.json files are not read: the store decides (REVIEW-1660 finding 4).
+	must(t, os.WriteFile(filepath.Join(named, "owner.json"), []byte(`{"owner":"mallory"}`), 0o600))
 	must(t, os.WriteFile(filepath.Join(stale, "owner.json"), []byte(`{"owner":"bob"}`), 0o600))
 	for dir, id := range map[string]string{named: "named-session", solo: "solo-session", stale: "stale-session"} {
 		body := fmt.Sprintf(`{"id":%q,"state":"ready","supervisor_pid":%d}`, id, os.Getpid())
 		must(t, os.WriteFile(filepath.Join(dir, "session.json"), []byte(body), 0o600))
 	}
 
-	h := hostfacts.Host{State: state}
+	owners := testOwners(t)
+	must(t, owners.SetOwner(t.Context(), sqlite.OwnerDevice, "canary-core", "alice"))
+	h := hostfacts.Host{State: state, Owners: owners}
 	if owner, found, err := h.Owner("canary-core"); err != nil || !found || owner != "alice" {
 		t.Errorf("owner = %q, found = %t, err = %v", owner, found, err)
 	}

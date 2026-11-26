@@ -6,15 +6,18 @@ from unittest import mock
 
 from _scratch import scratch_dir
 import frostline_users as USERS
+from owner_store_fake import owner_store
 
 
 class DeviceReadGrants(unittest.TestCase):
     def setUp(self):
         self.state = Path(scratch_dir(self.addCleanup))
-        self.session = {'id': 'session-a', 'run': str(self.state / 'run-a'), 'state': 'ready'}
-        USERS.claim(self.session['run'], 'alice')
+        self.owners = self.enterContext(owner_store())
+        self.session = {'id': 'session-a', 'run': str(self.state / 'runs' / 'run-a'), 'state': 'ready'}
+        self.owners.claim(self.session['run'], 'alice')
         self.device = self.state / 'devices' / 'alice'
-        USERS.claim(self.device, 'alice')
+        self.owners.claim(self.device, 'alice')
+        self.device.mkdir(parents=True)
         (self.device / 'session.json').write_text(json.dumps(self.session))
         for name, value in {
             'multi_user': lambda: True,
@@ -35,6 +38,11 @@ class DeviceReadGrants(unittest.TestCase):
         self.assertTrue(self.can_read('alice'))
         self.assertTrue(self.can_read('frostline', service=True))
         self.assertFalse(self.can_read(None))
+
+    def test_a_failing_owner_store_is_an_error_never_an_unowned_device(self) -> None:
+        self.owners.fail = True
+        with self.assertRaises(USERS.OwnerStoreError):
+            self.can_read('bob', session=None)
 
     def test_another_member_cannot_read_a_private_device(self):
         self.assertFalse(self.can_read('bob'))

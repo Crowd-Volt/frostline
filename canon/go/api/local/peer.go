@@ -114,7 +114,9 @@ func inspect(p *Peer, pidfd int) error {
 	if p.NoNewPrivs, err = anyThreadNoNewPrivs(proc); err != nil {
 		return err // the process is gone or /proc is unreadable: refuse
 	}
-	if p.SameMountNS, err = sameMountNS(proc); err != nil {
+	// The mount-table fallback is only for this process's own uid (the legacy CLI the core runs is not dumpable); any
+	// other uid it cannot read is simply "not the same", with no table reads (REVIEW-1663-r2 note).
+	if p.SameMountNS, err = sameMountNS(proc, p.UID == uint32(os.Getuid())); err != nil { //nolint:gosec // a uid
 		return err
 	}
 	if p.DeviceCgroup, err = inDeviceCgroup(proc); err != nil {
@@ -300,21 +302,43 @@ func taskIDs(proc string) ([]string, error) {
 	return ids, nil
 }
 
-func sameMountNS(proc string) (bool, error) {
+func sameMountNS(proc string, ownUID bool) (bool, error) {
 	mine, err := os.Readlink("/proc/self/ns/mnt")
 	if err != nil {
 		return false, fmt.Errorf("own mount namespace: %w", err)
 	}
 	theirs, err := os.Readlink(proc + "/ns/mnt")
 	if err != nil {
-		// Another uid's namespace link is unreadable without ptrace access: only a svc_uid peer's is needed, and that one
-		// is always readable (same uid). Report "not the same" and let the table decide.
+		// The link is unreadable without ptrace access: another uid's, or a same-uid process that is not dumpable. The
+		// legacy CLI the core runs for a call is deliberately not dumpable (frostline_core.main), and it asks the core
+		// for ownership: its link is hidden, so the mount tables decide. Anyone else it cannot read is "not the same".
 		if errors.Is(err, os.ErrPermission) {
-			return false, nil
+			return ownUID && sameMountTable(proc), nil
 		}
 		return false, fmt.Errorf("peer mount namespace: %w", err)
 	}
 	return mine == theirs, nil
+}
+
+// sameMountTable reports whether a process the core cannot ptrace-read has this process's mount table, mount ids
+// included. /proc/PID/mountinfo of a non-dumpable process stays readable, and kernel mount ids differ in every cloned
+// namespace (an nsguard tree, an unshare) even when the mounts look alike, so equal text means the same namespace. A
+// mount that appears between the two reads makes the texts differ: that is refused, not guessed at, after three tries.
+func sameMountTable(proc string) bool {
+	for range 3 {
+		mine, err := os.ReadFile("/proc/self/mountinfo")
+		if err != nil {
+			return false
+		}
+		theirs, err := os.ReadFile(proc + "/mountinfo") //nolint:gosec // /proc/PID of the peer
+		if err != nil {
+			return false
+		}
+		if len(mine) > 0 && bytes.Equal(mine, theirs) {
+			return true
+		}
+	}
+	return false
 }
 
 func inDeviceCgroup(proc string) (bool, error) {

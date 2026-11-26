@@ -30,8 +30,15 @@ import (
 )
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "owners" {
+		if err := ownersCommand(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "frostline-core:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
-		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR] [--callers FILE]")
+		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR] [--callers FILE]\n       frostline-core owners export [--state DIR]")
 		os.Exit(2)
 	}
 	if err := protectCoreProcess(); err != nil {
@@ -66,6 +73,7 @@ func switching(lock string) error {
 
 // legacyBridge turns a service call into the adapter's request.
 type legacyBridge struct {
+	owners   hostfacts.OwnerBook
 	procRoot string
 	r        *legacy.Runner
 	gestures gestureCopies
@@ -349,21 +357,29 @@ func serve(args []string) error {
 	svcHome, _ := os.UserHomeDir()
 	runner := &legacy.Runner{Wrapper: *wrapper, Home: *home, State: *state, SvcName: svcName, SvcHome: svcHome,
 		RuntimeDir: "/run/user/" + strconv.Itoa(os.Getuid())}
-	bridge := &legacyBridge{r: runner}
+	uid := uint32(os.Getuid()) //nolint:gosec // a uid
+	openCtx, openCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	store, err := openStateStore(openCtx, *state, uid)
+	openCancel()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = store.Close() }()
+	bridge := &legacyBridge{r: runner, owners: store}
 	decoders := service.SchemaDecoders(&cat)
 	maps.Copy(decoders, service.NativeDecoders(&cat)) // _blob and later Go verbs
-	facts := hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd"}
+	facts := hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd", Owners: store}
 	cfg := service.Config{
 		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: decoders,
 		Facts:  facts,
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
-		Handlers: coreHandlers(*state, bridge),
+		Handlers: coreHandlers(*state, bridge, store),
 		// Late-gated reads: each handler applies its read gate itself (authz.StatusRead for status, authz.ReadDenial for
 		// look and screenshot). Status stays dark until the catalog routes it to Go.
 		LateReadHandlers: lateReadHandlers(*home, *state, facts, bridge),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	closeTap, tapErr := configureNativeTap(ctx, &cfg, &cat, *state, uint32(os.Getuid()), model.Owner(svcName)) //nolint:gosec // a uid
+	closeTap, tapErr := configureNativeTap(ctx, &cfg, &cat, store, *state, uid, model.Owner(svcName))
 	cancel()
 	if tapErr != nil {
 		return tapErr
@@ -442,7 +458,7 @@ func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[str
 	history := &lookHistory{}
 	return map[string]service.Handler{
 		"look": func(ctx context.Context, call *service.Call) service.Outcome {
-			return renderObservationFailure(call, lookLabels(ctx, call, state, uid, history, bridge.lookWithoutSocket))
+			return renderObservationFailure(call, lookLabels(ctx, call, state, uid, bridge.owners, history, bridge.lookWithoutSocket))
 		},
 		"screenshot": func(ctx context.Context, call *service.Call) service.Outcome {
 			return renderObservationFailure(call, bridge.screenshotToCaller(ctx, call, uid))
@@ -452,8 +468,9 @@ func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[str
 
 // coreHandlers registers native handlers. The manifest controls caller routing.
 // Look and screenshot are late-gated reads: see lateReadHandlers.
-func coreHandlers(state string, bridge *legacyBridge) map[string]service.Handler {
+func coreHandlers(state string, bridge *legacyBridge, owners ownerStore) map[string]service.Handler {
 	// The blob store and resident ingestion share one archive reservation.
-	handlers := map[string]service.Handler{"_blob": blobHandler(newBlobStore(state, &bridge.archives))}
+	handlers := map[string]service.Handler{"_blob": blobHandler(newBlobStore(state, &bridge.archives)),
+		"_owner": ownerHandler(owners)}
 	return handlers
 }

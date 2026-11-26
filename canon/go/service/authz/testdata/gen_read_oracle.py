@@ -11,7 +11,9 @@ from types import SimpleNamespace
 from unittest import mock
 sys.dont_write_bytecode = True
 sys.path.insert(0, sys.argv[1])
+sys.path.insert(0, sys.argv[1] + '/tests')
 import frostline_users as U
+from owner_store_fake import owner_store
 
 UIDS = {'alice': 2001, 'bob': 2002, 'carol': 2003, 'bob.smith': 2004, 'bob_smith': 2005, 'dave': 2006}
 ADMINS = {'carol'}
@@ -26,12 +28,14 @@ def getpwnam(n):
     return SimpleNamespace(pw_uid=UIDS[n], pw_gid=UIDS[n])
 
 root = Path(tempfile.mkdtemp())
+store = owner_store()
+owners = store.__enter__()   # ownership lives in frostline-core's store: the fake stands in for it
 for d, o in OWNERS.items():
-    (root/'devices'/d).mkdir(parents=True); (root/'devices'/d/'owner.json').write_text(json.dumps({'owner': o}))
+    (root/'devices'/d).mkdir(parents=True); owners.claim(root/'devices'/d, o)
 runs = {}
 for o in RUNS:
     r = root/'runs'/('r-%s' % o); r.mkdir(parents=True)
-    if o: (r/'owner.json').write_text(json.dumps({'owner': o}))
+    if o: owners.claim(r, o)
     runs[o] = str(r)
 cases = []
 with mock.patch.object(U, 'members', lambda: MEMBERS), mock.patch.object(U, 'in_group', lambda u, g: g == U.ADMIN_GROUP and u in ADMINS), \

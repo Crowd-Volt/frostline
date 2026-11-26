@@ -679,7 +679,7 @@ def check_localhost_unit(state: Path, device: str | None, caller: str, unit: str
         run = Path(session['run'])
         if session.get('device') != device or session.get('state') in ('failed', 'ended') or run.parent != state / 'runs':
             raise Refused('permission', 'localhost requires the active run for the selected device')
-        if USERS.multi_user() and json.loads(read_state_receipt(state, run / 'owner.json')).get('owner') != caller:
+        if USERS.multi_user() and USERS.read_owner(run) != caller:   # the ownership store (REVIEW-1660 finding 4)
             raise Refused('permission', 'localhost requires a device run owned by this account')
         boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
         pid, sid = session.get('supervisor_pid'), session.get('id')

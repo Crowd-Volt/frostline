@@ -17,6 +17,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='up-refusal-'))
 sys.argv = ['frostline']
 import frostline_core as F
 from frostline_commands import up_effects  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
 
 
 class UpRefusal(unittest.TestCase):
@@ -42,11 +43,12 @@ class UpRefusal(unittest.TestCase):
 
     def test_native_lab_run_records_its_direct_owner_on_a_team_host(self):
         with tempfile.TemporaryDirectory() as td, contextlib.ExitStack() as stack:
-            root = Path(td)
+            root = Path(td) / 'runs'
+            root.mkdir()
+            owners = stack.enter_context(owner_store())
             values = dict(RUNS=root, INSTALLED=False, MULTI=False, CALLER=None)
             for key, value in values.items():
                 stack.enter_context(patch.object(F, key, value))
-            stack.enter_context(patch.object(F.USERS, 'multi_user', return_value=True))
             stack.enter_context(patch.object(F.USERS, 'read_actor', return_value=('lab-user', False)))
             stack.enter_context(patch.object(F, '_launch_secrets', return_value=(None, None)))
             stack.enter_context(patch.object(F, 'session_lifetime', side_effect=F.Fail('usage', 'stop after staging')))
@@ -56,6 +58,7 @@ class UpRefusal(unittest.TestCase):
             with self.assertRaisesRegex(F.Fail, 'stop after staging'):
                 up_effects.stage_launch(args, F.CommandHost(vars(F)), intent, reservation)
             session = {'run': str(root / 'lab-run')}
+            self.assertEqual(owners.rows, {('run', 'lab-run'): 'lab-user'})
             self.assertIsNone(F.USERS.read_denial(root, None, session))
             with patch.object(F.USERS, 'read_actor', return_value=('another-user', False)):
                 self.assertIn('private to its owner', F.USERS.read_denial(root, None, session))
@@ -79,9 +82,10 @@ class UpRefusal(unittest.TestCase):
                     if case == 'capacity':
                         args.app = None
                         args.cpus = 'auto'
-                    def claim(path, caller):
+                    claimed = {}
+                    def claim(path, caller, claimed: dict[str, str] = claimed):
                         if evidence:
-                            (path / 'owner.json').write_text('{"owner":"test"}')
+                            claimed[path.name] = caller
                             (path / 'recovery.txt').write_text('keep')
                     values = dict(STATE=root, RUNS=root / 'runs', AGENT_ROOT=root, R=root,
                         RECIPE=recipe, CANON=root, LAUNCH_LOCK=root / 'launch.lock',
@@ -124,7 +128,7 @@ class UpRefusal(unittest.TestCase):
                         run = root / 'runs' / 'refused'
                         self.assertEqual(run.exists(), evidence)
                         if evidence:
-                            self.assertEqual((run / 'owner.json').read_text(), '{"owner":"test"}')
+                            self.assertEqual(claimed, {'refused': 'test'})
                             self.assertEqual((run / 'recovery.txt').read_text(), 'keep')
                         write.assert_not_called()
                         launch.assert_not_called()

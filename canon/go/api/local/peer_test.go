@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -25,6 +26,11 @@ func TestMain(m *testing.M) {
 		}
 		hold()
 	case "plain":
+		hold()
+	case "nondumpable":
+		if _, _, e := syscall.RawSyscall6(syscall.SYS_PRCTL, 4 /* PR_SET_DUMPABLE */, 0, 0, 0, 0, 0); e != 0 {
+			os.Exit(3)
+		}
 		hold()
 	case "thread-nnp":
 		// One sandboxed thread in an otherwise native process: the flag is per thread.
@@ -317,6 +323,61 @@ func TestServiceUIDInAnotherMountNamespaceIsRefused(t *testing.T) {
 	}
 }
 
+// The legacy CLI the core runs is not dumpable, so its /proc/PID/ns/mnt is hidden from the core: a service-uid peer of
+// the core's own namespace is still recognised (by its mount table) and admitted as the service.
+func TestNondumpableServicePeerInTheCoresNamespaceIsAdmitted(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("known-root-env: fixture needs a non-root peer to exercise the service UID policy")
+	}
+	p, _ := peerOf(t, "nondumpable")
+	if _, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/mnt", p.PID)); err == nil {
+		t.Skip("this kernel lets the test read a non-dumpable peer's namespace link: nothing to cover")
+	}
+	if !p.SameMountNS || !p.Alive {
+		t.Fatalf("%+v", p)
+	}
+	got, err := (Policy{SvcUID: p.UID}).Admit(p, names)
+	if err != nil || got.Role != RoleService {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// ... and the mount table is no way round the namespace check: a non-dumpable peer in another mount namespace has other
+// mount ids and is refused.
+func TestNondumpableServicePeerInAnotherMountNamespaceIsRefused(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("known-root-env: fixture needs a non-root peer to exercise the service UID policy")
+	}
+	if err := exec.CommandContext(t.Context(), "unshare", "-Urm", "true").Run(); err != nil {
+		t.Skipf("no unprivileged user namespaces here: %v", err)
+	}
+	l, path := listener(t)
+	cmd := exec.CommandContext(t.Context(), "unshare", "-Urm", os.Args[0], "-test.run=^$") //nolint:gosec // the test binary
+	cmd.Env = append(os.Environ(), "FROSTLINE_TEST_PEER=nondumpable", "FROSTLINE_TEST_SOCK="+path)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	if err := l.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	c, err := l.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	p, err := ReadPeer(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.SameMountNS {
+		t.Fatalf("a non-dumpable peer in another mount namespace was taken for the core's: %+v", p)
+	}
+	if _, err := (Policy{SvcUID: p.UID}).Admit(p, names); err == nil {
+		t.Fatal("a non-dumpable service-uid process in another mount namespace was admitted")
+	}
+}
+
 func TestDeviceCgroupPath(t *testing.T) {
 	yes := []string{
 		"0::/user.slice/user-999.slice/user@999.service/app.slice/ios-linux-app-h85-I-x.service\n",
@@ -342,7 +403,7 @@ func TestDeviceCgroupPath(t *testing.T) {
 }
 
 func TestOwnProcessIsInOwnMountNamespace(t *testing.T) {
-	same, err := sameMountNS("/proc/self")
+	same, err := sameMountNS("/proc/self", true)
 	if err != nil || !same {
 		t.Fatal(same, err)
 	}

@@ -19,6 +19,7 @@ from .host import Host
 from .interactive_specs import BLOB as BLOB
 from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
+from .interactive_specs import OWNER as OWNER
 from .interactive_specs import SCREENSHOT as SCREENSHOT
 from .interactive_specs import SHOT as SHOT
 from .interactive_specs import STATS as STATS
@@ -351,6 +352,14 @@ def blob(_a: object, host: Host) -> Result | None:
     raise host.Fail(
         "usage",
         "_blob is served by the box service (frostline-core), not by the frostline CLI.",
+    )
+
+
+def owner(_a: object, host: Host) -> Result | None:
+    """_owner is served by frostline-core itself (a Go handler); the Python CLI never runs it."""
+    raise host.Fail(
+        "usage",
+        "_owner is served by the box service (frostline-core), not by the frostline CLI.",
     )
 
 

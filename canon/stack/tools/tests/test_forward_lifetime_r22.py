@@ -3,6 +3,7 @@
 The rule logic runs against a recorded nft. `NamespaceLifecycle` runs the supervisor with the real nft in a throwaway
 user+network namespace (skipped where `unshare -rn` or nft is missing): an agent killed with SIGKILL, a process bound on
 the device's port and on the freed listener port, and a new forward afterwards."""
+import contextlib
 import json
 import os
 import shutil
@@ -31,6 +32,8 @@ TOOLS = os.path.join(HERE, '..')
 sys.path.insert(0, TOOLS)
 import frostline_forward as F           # noqa: E402
 import frostline_forward_lease as FL    # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
+from frostline_users import OwnerStoreError as USERS_ERR  # noqa: E402
 
 ME, START = os.getpid(), F._pid_start(os.getpid())
 
@@ -96,7 +99,7 @@ class Rules(unittest.TestCase):
                                  for family, handle in [('ip', 1), ('ip6', 2)]])
 
     def test_localhost_refuses_other_device_unit_and_account(self) -> None:
-        with tempfile.TemporaryDirectory() as directory, subprocess.Popen(
+        with tempfile.TemporaryDirectory() as directory, contextlib.ExitStack() as stack, subprocess.Popen(
             [sys.executable, '-c', 'import time; print("ready", flush=True); time.sleep(30)',
              '/kit/frostline.py', '_supervise', 'session-d1'], stdout=subprocess.PIPE
         ) as supervisor:
@@ -110,8 +113,8 @@ class Rules(unittest.TestCase):
                     '{"unit": "ios-linux-app-forged"}\n'
                     '{"controller": "ctl", "installed": true, "unit": "ios-linux-app-d1"}\n'
                 )
-                owner = run / 'owner.json'
-                owner.write_text('{"owner": "alice"}')
+                owners = stack.enter_context(owner_store())
+                owners.claim(run, 'alice')
                 device = state / 'frostline-agent' / 'devices' / 'd1'
                 device.mkdir(parents=True)
                 boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
@@ -119,7 +122,7 @@ class Rules(unittest.TestCase):
                           'id': 'session-d1', 'supervisor_pid': supervisor.pid}
                 receipt = device / 'session.json'
                 receipt.write_text(json.dumps(active))
-                with mock.patch.object(FL.USERS, 'multi_user', return_value=True):
+                with contextlib.nullcontext():
                     FL.check_localhost_unit(state, 'd1', 'alice', 'ios-linux-app-d1.service', os.getuid())
                     for other in ('ios-linux-app-d2.service', 'ios-linux-app-forged.service'):
                         with self.assertRaisesRegex(FL.Refused, 'selected device app unit'):
@@ -130,9 +133,16 @@ class Rules(unittest.TestCase):
                     with self.assertRaisesRegex(FL.Refused, 'not ready on this boot'):
                         FL.check_localhost_unit(state, 'd1', 'alice', 'ios-linux-app-d1.service', os.getuid())
                     receipt.write_text(json.dumps(active))
-                    moved = owner.rename(run / 'copied-owner.json')
-                    owner.symlink_to(moved)
+                    (run / 'owner.json').write_text('{"owner": "bob"}')   # a planted file decides nothing
+                    FL.check_localhost_unit(state, 'd1', 'alice', 'ios-linux-app-d1.service', os.getuid())
+                    with self.assertRaisesRegex(FL.Refused, 'owned by this account'):
+                        FL.check_localhost_unit(state, 'd1', 'bob', 'ios-linux-app-d1.service', os.getuid())
+                    owners.rows.clear()   # no recorded owner: nobody's run
                     with self.assertRaises(FL.Refused):
+                        FL.check_localhost_unit(state, 'd1', 'alice', 'ios-linux-app-d1.service', os.getuid())
+                    owners.rows[('run', 'session-d1')] = 'alice'
+                    owners.fail = True   # an unreachable store is not "no owner" and not "alice": it is an error
+                    with self.assertRaises((FL.Refused, USERS_ERR)):
                         FL.check_localhost_unit(state, 'd1', 'alice', 'ios-linux-app-d1.service', os.getuid())
             finally:
                 supervisor.terminate()

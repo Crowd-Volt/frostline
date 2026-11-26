@@ -76,6 +76,21 @@ func migrations() []migration {
 			compatFloor: 3,
 			statements: []string{`CREATE INDEX operations_receipt ON operations (owner, request_id, device)`},
 		},
+		{
+			// The owner of each device and each run: the only ownership authority (REVIEW-1660 finding 4; root ruling
+			// 11-26 "one state store"). A core on schema 3 never reads it, so the floor stays 3.
+			version:     4,
+			compatFloor: 3,
+			statements: []string{
+				`CREATE TABLE owners (
+					kind TEXT NOT NULL CHECK (kind IN ('device', 'run')),
+					name TEXT NOT NULL CHECK (name <> ''),
+					owner TEXT NOT NULL CHECK (owner <> ''),
+					updated INTEGER NOT NULL,
+					PRIMARY KEY (kind, name)
+				) WITHOUT ROWID`,
+			},
+		},
 	}
 }
 

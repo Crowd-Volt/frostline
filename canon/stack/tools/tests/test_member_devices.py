@@ -27,6 +27,7 @@ import codemode_bridge as bridge  # noqa: E402
 import frostline_client_main as client  # noqa: E402
 import frostline_run as RUN  # noqa: E402
 import frostline_users as USERS  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
 
 UIDS = {"bob": 1001, "alice": 1002, "root-ish": 1003}
 
@@ -52,9 +53,12 @@ class Namespaces(unittest.TestCase):
         for patch in members("root-ish"):
             patch.start()
             self.addCleanup(patch.stop)
-        self.devices = Path(
-            self.enterContext(tempfile.TemporaryDirectory(prefix="fl-md-"))
+        self.owners = self.enterContext(owner_store())
+        self.devices = (
+            Path(self.enterContext(tempfile.TemporaryDirectory(prefix="fl-md-")))
+            / "devices"
         )
+        self.devices.mkdir()
 
     def test_two_members_names_never_collide(self) -> None:
         self.assertEqual(USERS.member_device("bob", "a", self.devices), "u1001-a")
@@ -81,7 +85,7 @@ class Namespaces(unittest.TestCase):
             self.assertEqual(USERS.member_device("bob", name, self.devices), name)
         owned = self.devices / "legacy1"
         owned.mkdir()
-        (owned / "owner.json").write_text(json.dumps({"owner": "bob"}))
+        self.owners.claim(owned, "bob")
         self.assertEqual(USERS.member_device("bob", "legacy1", self.devices), "legacy1")
         self.assertEqual(USERS.member_device("root-ish", "a", self.devices), "a")
         self.assertEqual(USERS.member_device(None, "a", self.devices), "a")
@@ -108,7 +112,7 @@ class Namespaces(unittest.TestCase):
         self.assertFalse(USERS.may_start("bob", "u1002-a", self.devices / "u1002-a"))
         theirs = self.devices / "u1002-a"
         theirs.mkdir()
-        (theirs / "owner.json").write_text(json.dumps({"owner": "alice"}))
+        self.owners.claim(theirs, "alice")
         refused = USERS.device_check("tap", "u1002-a", theirs, "bob", True, False)
         self.assertIsNotNone(refused)
         assert refused is not None
@@ -141,6 +145,9 @@ class Cap(unittest.TestCase):
         finally:
             sys.argv = argv
 
+    def setUp(self) -> None:
+        self.owners = self.enterContext(owner_store())
+
     def box(self, held: list[str], cap: int = 3) -> list[tuple[Path, dict[str, Any]]]:
         """patch the core into a member's shared box with HELD up for bob and one
         device of alice's; returns the live session list the count reads"""
@@ -168,13 +175,12 @@ class Cap(unittest.TestCase):
             self.addCleanup(patch.stop)
         return sessions
 
-    @staticmethod
     def row(
-        root: Path, device: str, owner: str, **session: object
+        self, root: Path, device: str, owner: str, **session: object
     ) -> tuple[Path, dict[str, Any]]:
         directory = root / "devices" / device
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / "owner.json").write_text(json.dumps({"owner": owner}))
+        self.owners.claim(directory, owner)
         return directory / "session.json", {"device": device, **session}
 
     def refusal(self, call: Callable[[], object]) -> tuple[int | None, dict[str, Any]]:

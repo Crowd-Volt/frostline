@@ -12,7 +12,9 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[3] / 'stack' / 'tools'))
+sys.path.insert(0, str(HERE.parents[3] / 'stack' / 'tools' / 'tests'))
 import frostline_users as U  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
 
 UIDS = {'alice': 1001, 'bob': 1002, 'carol': 1003, 'bob.smith': 1004, 'bob_smith': 1005, 'd1': 1006, 'Bgcache': 1007}
 ADMINS = {'carol'}
@@ -38,9 +40,11 @@ def in_group(user, name):
 
 def main():
     root = Path(tempfile.mkdtemp())
+    store = owner_store()   # ownership lives in frostline-core's store: the fake stands in for it (held until the process ends)
+    owners = store.__enter__()
     for dev, owner in OWNERS.items():
         (root / 'devices' / dev).mkdir(parents=True)
-        (root / 'devices' / dev / 'owner.json').write_text(json.dumps({'owner': owner}))
+        owners.claim(root / 'devices' / dev, owner)
     cases = []
     with mock.patch.object(U, 'members', lambda: MEMBERS), mock.patch.object(U, 'in_group', in_group), \
             mock.patch.object(U, 'multi_user', lambda: True), mock.patch.object(U.pwd, 'getpwnam', getpwnam):

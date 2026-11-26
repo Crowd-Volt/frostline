@@ -20,6 +20,7 @@ import (
 
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/legacy"
+	"frostline/adapters/sqlite"
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/schema"
@@ -32,8 +33,20 @@ type box struct {
 	reads  *countingPolicy // every read of the caller policy
 	srv    *service.Server
 	served chan error
+	owners *sqlite.Store // the box's ownership store
 	sock   string
 	state  string
+}
+
+// testOwners opens a state store in a fresh directory: the core's ownership authority for a test.
+func testOwners(t *testing.T) *sqlite.Store {
+	t.Helper()
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "state.sqlite"), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	return store
 }
 
 // countingPolicy counts the reads of a policy source.
@@ -90,7 +103,8 @@ func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[s
 	must(t, writeExec(cli, []byte(fakeCLI), 0o700))
 	state := filepath.Join(dir, "state")
 	must(t, os.MkdirAll(filepath.Join(state, "frostline-agent", "devices", "alice"), 0o700))
-	must(t, os.WriteFile(filepath.Join(state, "frostline-agent", "devices", "alice", "owner.json"), []byte(`{"owner":"alice"}`), 0o600))
+	owners := testOwners(t)
+	must(t, owners.SetOwner(t.Context(), sqlite.OwnerDevice, "alice", "alice"))
 	group := filepath.Join(dir, "group")
 	passwd := filepath.Join(dir, "passwd")
 	g := ""
@@ -122,14 +136,17 @@ func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[s
 			rows[i].Impl = service.ImplGo
 		}
 	}
-	if native["_blob"] != nil { // the production row: impl go, member, stdin
+	for _, internal := range []string{"_blob", "_owner"} { // the production rows: impl go
+		if native[internal] == nil {
+			continue
+		}
 		prod, err := service.ManifestFromSchema(catalog())
 		if err != nil || prod == nil {
 			t.Fatalf("catalog manifest: %v", err)
 		}
-		row, ok := prod.Lookup("_blob")
+		row, ok := prod.Lookup(internal)
 		if !ok {
-			t.Fatal("no _blob row in the catalog")
+			t.Fatalf("no %s row in the catalog", internal)
 		}
 		rows = append(rows, row)
 	}
@@ -143,7 +160,7 @@ func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[s
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}
 	srv, err := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
-		Decoders: decoders(native, late), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd},
+		Decoders: decoders(native, late), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd, Owners: owners},
 		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Handlers: native, LateReadHandlers: late})
 	if err != nil || srv == nil {
 		t.Fatalf("new server: %v", err)
@@ -155,7 +172,7 @@ func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[s
 	must(t, os.Chmod(sock, 0o666)) //nolint:gosec // the socket unit's SocketMode
 	must(t, srv.Step(service.EvOpened))
 	must(t, srv.Step(service.EvProbed))
-	b := &box{reads: reads, srv: srv, sock: sock, state: state, served: make(chan error, 1)}
+	b := &box{reads: reads, srv: srv, sock: sock, state: state, owners: owners, served: make(chan error, 1)}
 	go func() { b.served <- srv.Serve(l) }()
 	t.Cleanup(func() {
 		if srv.State() != service.Stopped {
@@ -581,18 +598,20 @@ echo staged
 
 func TestLegacyLaunchClaimAuthorizesOwner(t *testing.T) {
 	t.Parallel()
+	// The Python up records its claim through the core socket's _owner verb (the box runs as this test's uid, so the
+	// fixture is the service account); Go's authorization then reads the same store.
+	owners := testOwners(t)
+	b := newBoxWith(t, false, time.Second, map[string]service.Handler{"_owner": ownerHandler(owners)})
 	dir := t.TempDir()
-	h := hostfacts.Host{State: filepath.Join(dir, "state"), GroupFile: filepath.Join(dir, "group"), PasswdFile: filepath.Join(dir, "passwd")}
+	h := hostfacts.Host{State: filepath.Join(dir, "state"), GroupFile: filepath.Join(dir, "group"), PasswdFile: filepath.Join(dir, "passwd"),
+		Owners: owners}
 	must(t, os.WriteFile(h.GroupFile, []byte("frostline-users:x:500:alice,bob\n"), 0o600))
 	must(t, os.WriteFile(h.PasswdFile, []byte("alice:x:1001:1001::/:/bin/sh\nbob:x:1002:1002::/:/bin/sh\n"), 0o600))
 	const device = "canary-core"
-	// The former lookup path must never supply an owner, even when it contains a valid record.
-	stale := filepath.Join(h.State, "devices", device)
-	if err := os.MkdirAll(stale, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(stale, "owner.json"), []byte(`{"owner":"bob"}`), 0o600); err != nil {
-		t.Fatal(err)
+	// An older kit's owner.json, at the current path and the former one, never supplies an owner.
+	for _, stale := range []string{filepath.Join(h.State, "devices", device), filepath.Join(h.State, "frostline-agent", "devices", device)} {
+		must(t, os.MkdirAll(stale, 0o700))
+		must(t, os.WriteFile(filepath.Join(stale, "owner.json"), []byte(`{"owner":"bob"}`), 0o600))
 	}
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -603,7 +622,8 @@ func TestLegacyLaunchClaimAuthorizesOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), python, "-B", "testdata/legacy_launch.py", h.State) //nolint:gosec // python3 and the repository launch fixture
-	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(stack, "tools"), "FROSTLINE_HOME="+stack, "FROSTLINE_STATE="+h.State)
+	cmd.Env = append(os.Environ(), "PYTHONPATH="+filepath.Join(stack, "tools"), "FROSTLINE_HOME="+stack, "FROSTLINE_STATE="+h.State,
+		"TEST_CORE_SOCKET="+b.sock)
 	if output, runErr := cmd.CombinedOutput(); runErr != nil {
 		t.Fatalf("legacy launch reservation: %v\n%s", runErr, output)
 	}

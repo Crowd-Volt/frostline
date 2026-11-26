@@ -3230,18 +3230,14 @@ def _session_device(path):
 
 def _holder(path, x):
     """one live session for a busy message: device (None = solo), app, state, started (HH:MM), minutes up, ends by (HH:MM) and,
-    on a team box, its owner (owner.json next to the session)"""
+    on a team box, its owner (the ownership store)"""
     t = x.get('t_up')
     row = {'device': _session_device(path), 'app': Path((x.get('app') or {}).get('app_name') or 'an app').stem,
            'state': x.get('state'), 'started': _clock(t), 'minutes_up': round((time.time() - t) / 60) if t else None,
            'ends_by': _clock(x.get('bound_end') or (t + x['app_seconds'] if t and x.get('app_seconds') else None))}
-    try:
-        o = json.loads((path.parent / 'owner.json').read_text())
-        owner = (o.get('user') or o.get('owner')) if isinstance(o, dict) else None
-        if owner:
-            row['owner'] = owner
-    except (OSError, ValueError):
-        pass
+    owner = USERS.read_owner(path.parent)
+    if owner:
+        row['owner'] = owner
     return row
 
 
@@ -3468,7 +3464,7 @@ def device_budget():
 
 
 def _holders():
-    """live user devices (not the internal background ones): device, app, state, since, owner (team boxes: owner.json)"""
+    """live user devices (not the internal background ones): device, app, state, since, owner (team boxes: the ownership store)"""
     out = []
     for path, x in _sessions_reserving():
         d = x.get('device')
@@ -15335,7 +15331,7 @@ SCRUB_SKIP = {'.png', '.jpg', '.jpeg', '.mp4', '.mov', '.raw', '.rgba', '.gz', '
 
 def _scrub_allowed():
     """L4-0228 (#438 review H1): the folders a member's _scrub may rewrite: the runs (and their native app runs) of sessions
-    on devices the member owns, and of runs recorded as theirs (RUN/owner.json, written by their up)"""
+    on devices the member owns, and of runs recorded as theirs (the run's owner in the ownership store, recorded by their up)"""
     out = set()
     sessions = []
     try:
@@ -15391,7 +15387,7 @@ def cmd_scrub(a):
         files = [p] if p.is_file() else [Path(d) / n for d, _, ns in os.walk(p) for n in ns] if p.is_dir() else []
         ok = True
         for f in files:
-            if f.suffix.lower() in SCRUB_SKIP or f.is_symlink() or f.name == 'owner.json':
+            if f.suffix.lower() in SCRUB_SKIP or f.is_symlink():
                 continue
             try:
                 if f.stat().st_size > ((1 << 30) if f.suffix == '.log' else (64 << 20)):
@@ -17710,7 +17706,7 @@ OUTS = None   # lab 4 L4-0233: a member's output paths (frostline_users.Outputs)
 
 
 def _own_run(arg):
-    """lab 4 L4-0233 (#438 second review N7): a member's report/doctor --run must be one of their own runs (RUN/owner.json,
+    """lab 4 L4-0233 (#438 second review N7): a member's report/doctor --run must be one of their own runs (the run's recorded owner,
     written by their `up`), under the state's runs: never any folder or another member's session id"""
     try:   # a session id names a run under the state's runs (never a folder relative to the caller's cwd)
         p = Path(arg) if os.path.isabs(str(arg)) else Path(CFG.runs) / str(arg)
@@ -18530,7 +18526,8 @@ def main(*, session_limit=None, headless_tree=None):
                 raise Fail('usage', 'direct look runs through the Go core', next='use the installed frostline frontend')
             out = cmd_look(a)
         elif registered is not None:
-            out = registered.handler(registered.bind(a), CommandHost(globals(), entry_file=CLI_FILE, tap_shadow=tap_shadow))
+            bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
+            out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE, tap_shadow=tap_shadow))
         else:
             fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
                   'take': cmd_take, 'frame': frame,

@@ -164,7 +164,7 @@ func TestTheProductionHandlerRegistriesPassNewServer(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
 	bridge := &legacyBridge{}
-	native := coreHandlers(state, bridge)
+	native := coreHandlers(state, bridge, testOwners(t))
 	late := lateReadHandlers(t.TempDir(), state, hostfacts.Host{State: state}, bridge)
 	for verb := range late {
 		if native[verb] != nil {

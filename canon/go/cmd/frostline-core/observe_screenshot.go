@@ -58,7 +58,7 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Call, 
 	if commitErr := c.Commit(); commitErr != nil {
 		return observeError(wire.CodeDenied, "screenshot authorization changed", 2)
 	}
-	session, err := hostfacts.OpenObservation(ctx, b.r.State, uid, model.DeviceID(c.Device))
+	session, err := hostfacts.OpenObservation(ctx, b.r.State, uid, model.DeviceID(c.Device), b.owners)
 	if err != nil {
 		return captureFailure(err)
 	}

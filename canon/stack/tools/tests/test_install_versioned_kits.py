@@ -1493,5 +1493,69 @@ raise SystemExit(subprocess.call(command))
             self.assertNotIn("default 2345", partial.stdout)
 
 
+class OwnersForOldKit(unittest.TestCase):
+    """REVIEW-1663 B2: a rollback (or a recovery) from a kit that has the Go core's owner store to one that does not exports
+    the owners to owner.json first, with the replaced kit's own core, as the service user, before the switch."""
+
+    def run_fn(
+        self, old_has_store: bool, new_has_store: bool, core_ok: bool = True
+    ) -> tuple[int, str]:
+        start = INSTALL.index("owners_for_old_kit(){")
+        fn = INSTALL[start : INSTALL.index("\n}\n", start) + 3]
+        top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        log = top / "calls"
+        for name, has in (("old", old_has_store), ("new", new_has_store)):
+            (top / name / "stack/tools").mkdir(parents=True)
+            (top / name / "stack/tools/verbs.json").write_text(
+                '{"_owner": {}, "up": {}}' if has else '{"up": {}}'
+            )
+        (top / "old/libexec").mkdir()
+        core = top / "old/libexec/frostline-core"
+        core.write_text(
+            '#!/bin/sh\necho "core $*" >> "$LOG"\n' + ("" if core_ok else "exit 1\n")
+        )
+        core.chmod(0o755)
+        script = (
+            'doit(){ shift; "$@"; }\n'
+            'sudo(){ echo "sudo $*" >> "$LOG"; shift 2; "$@"; }\n'
+            "SVC_USER=svc STATE=/var/lib/x\n" + fn + 'owners_for_old_kit "$1" "$2"\n'
+        )
+        p = subprocess.run(
+            ["bash", "-c", script, "x", str(top / "old"), str(top / "new")],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "LOG": str(log)},
+            timeout=30,
+        )
+        return p.returncode, log.read_text() if log.exists() else ""
+
+    def test_a_kit_with_the_store_hands_its_owners_to_a_kit_without_one(self) -> None:
+        rc, calls = self.run_fn(old_has_store=True, new_has_store=False)
+        self.assertEqual(rc, 0)
+        self.assertIn("sudo -u svc ", calls)
+        self.assertIn(
+            "/old/libexec/frostline-core owners export --state /var/lib/x", calls
+        )
+
+    def test_no_export_for_an_upgrade_or_between_kits_that_both_have_the_store(
+        self,
+    ) -> None:
+        self.assertEqual(self.run_fn(old_has_store=False, new_has_store=True), (0, ""))
+        self.assertEqual(self.run_fn(old_has_store=True, new_has_store=True), (0, ""))
+        self.assertEqual(self.run_fn(old_has_store=False, new_has_store=False), (0, ""))
+
+    def test_a_failed_export_stops_the_install(self) -> None:
+        rc, _ = self.run_fn(old_has_store=True, new_has_store=False, core_ok=False)
+        self.assertNotEqual(rc, 0)
+
+    def test_the_export_runs_before_the_kit_is_switched(self) -> None:
+        for activate in (
+            'doit "Active kit: $PREFIX',
+            'doit "Restore the rollback target"',
+        ):
+            at = INSTALL.index(activate)
+            self.assertLess(at - INSTALL.rindex("owners_for_old_kit ", 0, at), 200)
+
+
 if __name__ == "__main__":
     unittest.main()

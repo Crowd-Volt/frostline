@@ -58,7 +58,7 @@ func IsRead(v string) bool { return ReadOnly(v) || DeviceReads(v) || ResolvedRea
 func NoDevice(v string) bool {
 	switch v {
 	case "artifacts", "apps", "add", "remove", "help", "selftest", "version", "skill", "setup", "update", "mcp", "run",
-		"_blob":
+		"_blob", "_owner":
 		return true
 	}
 	return false
@@ -595,7 +595,7 @@ func deviceCheck(c Caller, r *Request, admin bool, v *view) Verdict {
 	return deny(&Denial{Message: fmt.Sprintf("%s is not yours: %s needs its owner%s", what, r.Verb, needs), Next: next, Owner: owner})
 }
 
-// ValidOwner reports whether an owner.json value is a well-formed account name (frostline_users.OWNER_RE).
+// ValidOwner reports whether an owner value is a well-formed account name (frostline_users.OWNER_RE).
 func ValidOwner(s string) bool { return ownerRE.MatchString(s) }
 
 // StatusAnswer is what the status read gate lets a caller see.

@@ -2,9 +2,8 @@
 Identity comes from SUDO_USER only; a caller's default device is their own; another caller's device and apps are refused
 for changes unless an admin passes --force; read-only commands work everywhere; the service user and root keep the
 single-user behaviour. Run: python3 -m unittest canon/stack/tools/tests/test_users.py"""
-from _scratch import scratch_dir
+import contextlib
 import importlib.util
-import json
 import os
 import pwd
 import sys
@@ -13,10 +12,13 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from _scratch import scratch_dir
+
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
-import frostline_users as U   # noqa: E402
+import frostline_users as U  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
 
 spec = importlib.util.spec_from_file_location('frostline_client_u', HERE / 'frostline_client_main.py')
 FCL = importlib.util.module_from_spec(spec)
@@ -56,7 +58,11 @@ class Identity(unittest.TestCase):
 
 class Devices(unittest.TestCase):
     def setUp(self):
-        self.t = Path(scratch_dir(self.addCleanup))
+        self.t = Path(scratch_dir(self.addCleanup)) / 'devices'
+        self.t.mkdir()
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.owners = stack.enter_context(owner_store())
         self.p = mock.patch.object(U, 'is_admin', lambda u: u in (None, 'root', 'carol'))
         self.p.start()
 
@@ -67,7 +73,7 @@ class Devices(unittest.TestCase):
         d = self.t / name
         d.mkdir(exist_ok=True)
         if owner:
-            U.claim(d, owner)
+            self.owners.claim(d, owner)
         return d
 
     def test_owner_and_read_only(self):
@@ -116,12 +122,22 @@ class Devices(unittest.TestCase):
     def test_internal_commands_are_not_exempt(self):   # L4-0228 (#438 review H1)
         self.assertIsNotNone(U.device_check('_cache-build', 'bgcache', self.dev('bgcache'), 'bob', True, False))
 
-    def test_claim_is_atomic_json(self):
-        d = self.dev('x', 'alice')
-        self.assertEqual(json.loads((d / 'owner.json').read_text()), {'owner': 'alice'})
+    def test_claim_is_recorded_in_the_core_store_not_a_file(self) -> None:
+        d = self.dev('x')
+        U.claim(d, 'alice')
+        self.assertEqual(self.owners.rows, {('device', 'x'): 'alice'})
         self.assertEqual(U.read_owner(d), 'alice')
-        (d / 'owner.json').write_text('{"owner": "../evil"}')
+        self.assertFalse((d / 'owner.json').exists())
+        (d / 'owner.json').write_text('{"owner": "bob"}')   # a planted file changes nothing
+        self.assertEqual(U.read_owner(d), 'alice')
+        self.owners.rows[('device', 'x')] = '../evil'
         self.assertIsNone(U.read_owner(d))
+
+    def test_store_failure_is_an_error_never_no_owner(self) -> None:
+        d = self.dev('y', 'alice')
+        self.owners.fail = True
+        with self.assertRaises(U.OwnerStoreError):
+            U.read_owner(d)
 
 
 class Apps(unittest.TestCase):

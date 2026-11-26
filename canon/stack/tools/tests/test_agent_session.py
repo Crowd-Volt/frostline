@@ -21,6 +21,7 @@ os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 sys.dont_write_bytecode = True
 import frostline_session as SES  # noqa: E402
 import frostline_users as USERS  # noqa: E402
+from owner_store_fake import owner_store  # noqa: E402
 
 
 def _load(name):
@@ -171,7 +172,9 @@ class ServiceSide(unittest.TestCase):
             return code, emitted, [c.args for c in setter.call_args_list]
 
     def test_a_member_may_start_an_agent_sessions_device_and_only_those_besides_their_own(self):
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as root, owner_store() as owners:
+            d = Path(root) / 'devices' / 'a-1b2c3d4e'
+            d.mkdir(parents=True)
             self.assertTrue(USERS.may_start('flbob', 'a-1b2c3d4e', Path(d)))
             self.assertTrue(USERS.may_start('flbob', 'a-dj-lane', Path(d)))
             self.assertFalse(USERS.may_start('flbob', 'd3', Path(d)))
@@ -179,7 +182,7 @@ class ServiceSide(unittest.TestCase):
             self.assertFalse(USERS.may_start('flbob', 'flalice-2', Path(d)))
             with mock.patch.object(USERS, 'members', lambda: ['flbob', 'flalice']), mock.patch.object(USERS, 'is_admin', lambda u: False):
                 self.assertIsNone(USERS.device_check('up', 'a-1b2c3d4e', Path(d), 'flbob', False, False))
-                (Path(d) / 'owner.json').write_text(json.dumps({'owner': 'flalice'}))   # once claimed it is theirs alone
+                owners.claim(d, 'flalice')   # once claimed it is theirs alone
                 refused = USERS.device_check('up', 'a-1b2c3d4e', Path(d), 'flbob', False, False)
                 self.assertIn('belongs to flalice', refused[0])
 
