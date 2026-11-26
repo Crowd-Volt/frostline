@@ -21,6 +21,7 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
+	"frostline/cli/compare"
 	"frostline/cli/local"
 	"frostline/cli/remote"
 	"frostline/cli/session"
@@ -31,26 +32,27 @@ import (
 const coreSocket = "/run/frostline/core.sock"
 
 type frontend struct {
-	stdin      io.Reader
-	stdout     io.Writer
-	stderr     io.Writer
-	remote     remoteCaller
-	exec       func(string, []string, []string) int
-	confDir    func() (string, error)
-	isService  func() bool
-	uid        func() int
-	isTeam     func() bool
-	getenv     func(string) string
-	lookupEnv  func(string) (string, bool)
-	legacy     func(string, []string) int
-	extension  func(*extensionCall) (int, bool)
-	shipped    func(kit, name string) bool
-	dial       func(remote.Resolved) (remoteCaller, error)
-	selfBuild  func() (https.Build, error)
-	updater    string
-	client     local.Client
-	executable string
-	tty        wire.TTY
+	stdin         io.Reader
+	stdout        io.Writer
+	stderr        io.Writer
+	remote        remoteCaller
+	lookupEnv     func(string) (string, bool)
+	shipped       func(kit, name string) bool
+	isService     func() bool
+	uid           func() int
+	isTeam        func() bool
+	getenv        func(string) string
+	exec          func(string, []string, []string) int
+	legacy        func(string, []string) int
+	extension     func(*extensionCall) (int, bool)
+	confDir       func() (string, error)
+	dial          func(remote.Resolved) (remoteCaller, error)
+	selfBuild     func() (https.Build, error)
+	compareInvoke compare.Invoker
+	client        local.Client
+	executable    string
+	updater       string
+	tty           wire.TTY
 }
 
 func main() {
@@ -151,6 +153,11 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientPermission, "this command is internal", "frostline help", 2)
 	}
 	origin := callOrigin(app.lookupEnv)
+	if !dispatchOnly {
+		if code, handled := app.routeCompare(ctx, tokens, jsonMode, contextName, string(device)); handled {
+			return code
+		}
+	}
 	if forwardMutation(tokens) && restrictedOrigin(app.lookupEnv) {
 		return writeCommandError(app.stdout, app.stderr, "forward", jsonMode, render.ClientPermission, "forward changes require a direct shell as your Unix account", "frostline forward ls", 2)
 	}
@@ -392,7 +399,7 @@ func soloServedByFront(tokens []string) (string, bool) {
 		return "", false
 	}
 	switch tokens[0] {
-	case "mcp", "serve", "version", "--version":
+	case "mcp", "serve", "compare", "version", "--version":
 		return tokens[0], true
 	case "forward":
 		if len(tokens) > 1 && tokens[1] == "agent" {
@@ -459,7 +466,7 @@ func reservedExtension(name string) bool {
 }
 
 func builtIn(catalog *schema.Catalog, name string) bool {
-	if catalog.Parser(name) != nil || slices.Contains(catalog.Root.ExtraVerbs, name) || name == "serve" {
+	if catalog.Parser(name) != nil || slices.Contains(catalog.Root.ExtraVerbs, name) || name == "serve" || name == "compare" {
 		return true
 	}
 	for _, verb := range catalog.Verbs {

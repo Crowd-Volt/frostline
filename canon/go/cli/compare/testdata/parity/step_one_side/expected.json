@@ -1,0 +1,137 @@
+{
+ "calls": [
+  [
+   "up",
+   "--app",
+   "{base}",
+   "--dev",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a1",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a2",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--app",
+   "{head}",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/b",
+   "--observe"
+  ]
+ ],
+ "code": 41,
+ "files": {
+  "contact-sheet.png": "png 66x56 b6ee5588fbd6c6ae",
+  "report.md": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: CHANGED\nstep 2 (tapOn) changed: the step ran on the base only\nstep 3 (swipe) changed: the step ran on the head only\n",
+  "steps/01/tree.txt": "\n",
+  "steps/02/tree.txt": "\n",
+  "steps/03/tree.txt": "\n"
+ },
+ "report": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: CHANGED\nstep 2 (tapOn) changed: the step ran on the base only\nstep 3 (swipe) changed: the step ran on the head only\n",
+ "result": {
+  "artifacts": {},
+  "base": {
+   "app": "Base.app",
+   "ref": "Base.app",
+   "runs": 2,
+   "sha": "2ea6694ed680ec35"
+  },
+  "changed_steps": [
+   2,
+   3
+  ],
+  "cmd": "compare",
+  "flow": "login.yaml",
+  "head": {
+   "app": "Head.app",
+   "ref": "Head.app",
+   "runs": 1,
+   "sha": "085f16abda8dc3a7"
+  },
+  "mode": "app",
+  "noise": {
+   "pixel_share_pct": 0.0,
+   "steps_unstable": 0
+  },
+  "ok": false,
+  "passes": [
+   {
+    "app": "Base.app",
+    "pass": "a1"
+   },
+   {
+    "app": "Base.app",
+    "pass": "a2"
+   },
+   {
+    "app": "Head.app",
+    "pass": "b"
+   }
+  ],
+  "pixels": "measured",
+  "steps": [
+   {
+    "cmd": "tapOn",
+    "n": 1,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "same"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 2,
+    "pixels": null,
+    "tree": {
+     "added": [],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed",
+    "why": "the step ran on the base only"
+   },
+   {
+    "cmd": "swipe",
+    "n": 3,
+    "pixels": null,
+    "tree": {
+     "added": [],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed",
+    "why": "the step ran on the head only"
+   }
+  ],
+  "verdict": "changed"
+ }
+}

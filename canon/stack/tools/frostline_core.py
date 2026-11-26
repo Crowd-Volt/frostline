@@ -18532,7 +18532,7 @@ def main(*, session_limit=None, headless_tree=None):
             fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
                   'take': cmd_take, 'frame': frame,
                   'find': cmd_find, 'ocr': cmd_ocr, 'audio': cmd_audio,
-                  'compare': cmd_dev, 'forward': cmd_forward, '_scrub': cmd_scrub,
+                  'forward': cmd_forward, '_scrub': cmd_scrub,
                   'net': net, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
                   '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check}[a.cmd]
             out = fn(a)

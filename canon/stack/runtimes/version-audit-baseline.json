@@ -127,12 +127,6 @@
     "digest": "97487751e89f5c54016c1a5c99ee0e85edbaad3fb663ddec3d6fd8d838239771"
    }
   },
-  "canon/stack/tools/frostline_compare_images.py": {
-   "offset": {
-    "count": 1,
-    "digest": "5f015369b2da6733744efc2ea4144bcc396a3572e851b377d8dd55e4a0de8310"
-   }
-  },
   "canon/stack/tools/frostline_core.py": {
    "offset": {
     "count": 12,

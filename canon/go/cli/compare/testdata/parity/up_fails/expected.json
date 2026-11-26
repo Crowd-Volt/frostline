@@ -1,0 +1,38 @@
+{
+ "calls": [
+  [
+   "up",
+   "--app",
+   "{base}",
+   "--dev",
+   "--clear-state"
+  ]
+ ],
+ "code": 40,
+ "files": {
+  "report.md": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: INFRA-FAILED\nup --app /tmp/fl-cmp-inputs-crc8trqj/base/Base.app failed: no device\n"
+ },
+ "report": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: INFRA-FAILED\nup --app /tmp/fl-cmp-inputs-crc8trqj/base/Base.app failed: no device\n",
+ "result": {
+  "artifacts": {},
+  "base": {
+   "app": "Base.app",
+   "ref": "Base.app",
+   "runs": 2,
+   "sha": "2ea6694ed680ec35"
+  },
+  "cmd": "compare",
+  "error": "up --app Base.app failed: no device",
+  "flow": "login.yaml",
+  "head": {
+   "app": "Head.app",
+   "ref": "Head.app",
+   "runs": 1,
+   "sha": "085f16abda8dc3a7"
+  },
+  "mode": "app",
+  "ok": false,
+  "pixels": "measured",
+  "verdict": "infra-failed"
+ }
+}

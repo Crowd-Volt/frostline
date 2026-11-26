@@ -1,0 +1,716 @@
+{
+ "calls": [
+  [
+   "up",
+   "--app",
+   "{base}",
+   "--dev",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a1",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a2",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--app",
+   "{head}",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/b",
+   "--observe"
+  ]
+ ],
+ "code": 41,
+ "files": {
+  "contact-sheet.png": "png 298x248 40defc259c0244ee",
+  "report.md": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: CHANGED\nstep 1 (tapOn) changed: added Buy\nstep 2 (tapOn) changed: added Buy\nstep 3 (tapOn) changed: added Buy\nstep 4 (tapOn) changed: added Buy\nstep 5 (tapOn) changed: added Buy\nstep 6 (tapOn) changed: added Buy\nstep 7 (tapOn) changed: added Buy\nstep 8 (tapOn) changed: added Buy\nstep 9 (tapOn) changed: added Buy\nstep 10 (tapOn) changed: added Buy\nstep 11 (tapOn) changed: added Buy\nstep 12 (tapOn) changed: added Buy\nstep 13 (tapOn) changed: added Buy\nstep 14 (tapOn) changed: added Buy\nstep 15 (tapOn) changed: added Buy\nstep 16 (tapOn) changed: added Buy\nstep 17 (tapOn) changed: added Buy\nstep 18 (tapOn) changed: added Buy\nstep 19 (tapOn) changed: added Buy\nstep 20 (tapOn) changed: added Buy\n... 5 more changed steps (result.json)\n",
+  "steps/01/base.png": "png 96x160 bea8e6002209a542",
+  "steps/01/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/01/head.png": "png 96x160 bea8e6002209a542",
+  "steps/01/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/01/tree.txt": "+ Buy\n",
+  "steps/02/base.png": "png 96x160 bea8e6002209a542",
+  "steps/02/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/02/head.png": "png 96x160 bea8e6002209a542",
+  "steps/02/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/02/tree.txt": "+ Buy\n",
+  "steps/03/base.png": "png 96x160 bea8e6002209a542",
+  "steps/03/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/03/head.png": "png 96x160 bea8e6002209a542",
+  "steps/03/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/03/tree.txt": "+ Buy\n",
+  "steps/04/base.png": "png 96x160 bea8e6002209a542",
+  "steps/04/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/04/head.png": "png 96x160 bea8e6002209a542",
+  "steps/04/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/04/tree.txt": "+ Buy\n",
+  "steps/05/base.png": "png 96x160 bea8e6002209a542",
+  "steps/05/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/05/head.png": "png 96x160 bea8e6002209a542",
+  "steps/05/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/05/tree.txt": "+ Buy\n",
+  "steps/06/base.png": "png 96x160 bea8e6002209a542",
+  "steps/06/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/06/head.png": "png 96x160 bea8e6002209a542",
+  "steps/06/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/06/tree.txt": "+ Buy\n",
+  "steps/07/base.png": "png 96x160 bea8e6002209a542",
+  "steps/07/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/07/head.png": "png 96x160 bea8e6002209a542",
+  "steps/07/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/07/tree.txt": "+ Buy\n",
+  "steps/08/base.png": "png 96x160 bea8e6002209a542",
+  "steps/08/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/08/head.png": "png 96x160 bea8e6002209a542",
+  "steps/08/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/08/tree.txt": "+ Buy\n",
+  "steps/09/base.png": "png 96x160 bea8e6002209a542",
+  "steps/09/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/09/head.png": "png 96x160 bea8e6002209a542",
+  "steps/09/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/09/tree.txt": "+ Buy\n",
+  "steps/10/base.png": "png 96x160 bea8e6002209a542",
+  "steps/10/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/10/head.png": "png 96x160 bea8e6002209a542",
+  "steps/10/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/10/tree.txt": "+ Buy\n",
+  "steps/11/base.png": "png 96x160 bea8e6002209a542",
+  "steps/11/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/11/head.png": "png 96x160 bea8e6002209a542",
+  "steps/11/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/11/tree.txt": "+ Buy\n",
+  "steps/12/base.png": "png 96x160 bea8e6002209a542",
+  "steps/12/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/12/head.png": "png 96x160 bea8e6002209a542",
+  "steps/12/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/12/tree.txt": "+ Buy\n",
+  "steps/13/base.png": "png 96x160 bea8e6002209a542",
+  "steps/13/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/13/head.png": "png 96x160 bea8e6002209a542",
+  "steps/13/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/13/tree.txt": "+ Buy\n",
+  "steps/14/base.png": "png 96x160 bea8e6002209a542",
+  "steps/14/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/14/head.png": "png 96x160 bea8e6002209a542",
+  "steps/14/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/14/tree.txt": "+ Buy\n",
+  "steps/15/base.png": "png 96x160 bea8e6002209a542",
+  "steps/15/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/15/head.png": "png 96x160 bea8e6002209a542",
+  "steps/15/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/15/tree.txt": "+ Buy\n",
+  "steps/16/base.png": "png 96x160 bea8e6002209a542",
+  "steps/16/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/16/head.png": "png 96x160 bea8e6002209a542",
+  "steps/16/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/16/tree.txt": "+ Buy\n",
+  "steps/17/base.png": "png 96x160 bea8e6002209a542",
+  "steps/17/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/17/head.png": "png 96x160 bea8e6002209a542",
+  "steps/17/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/17/tree.txt": "+ Buy\n",
+  "steps/18/base.png": "png 96x160 bea8e6002209a542",
+  "steps/18/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/18/head.png": "png 96x160 bea8e6002209a542",
+  "steps/18/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/18/tree.txt": "+ Buy\n",
+  "steps/19/base.png": "png 96x160 bea8e6002209a542",
+  "steps/19/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/19/head.png": "png 96x160 bea8e6002209a542",
+  "steps/19/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/19/tree.txt": "+ Buy\n",
+  "steps/20/base.png": "png 96x160 bea8e6002209a542",
+  "steps/20/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/20/head.png": "png 96x160 bea8e6002209a542",
+  "steps/20/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/20/tree.txt": "+ Buy\n",
+  "steps/21/base.png": "png 96x160 bea8e6002209a542",
+  "steps/21/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/21/head.png": "png 96x160 bea8e6002209a542",
+  "steps/21/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/21/tree.txt": "+ Buy\n",
+  "steps/22/base.png": "png 96x160 bea8e6002209a542",
+  "steps/22/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/22/head.png": "png 96x160 bea8e6002209a542",
+  "steps/22/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/22/tree.txt": "+ Buy\n",
+  "steps/23/base.png": "png 96x160 bea8e6002209a542",
+  "steps/23/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/23/head.png": "png 96x160 bea8e6002209a542",
+  "steps/23/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/23/tree.txt": "+ Buy\n",
+  "steps/24/base.png": "png 96x160 bea8e6002209a542",
+  "steps/24/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/24/head.png": "png 96x160 bea8e6002209a542",
+  "steps/24/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/24/tree.txt": "+ Buy\n",
+  "steps/25/base.png": "png 96x160 bea8e6002209a542",
+  "steps/25/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/25/head.png": "png 96x160 bea8e6002209a542",
+  "steps/25/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/25/tree.txt": "+ Buy\n"
+ },
+ "report": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: CHANGED\nstep 1 (tapOn) changed: added Buy\nstep 2 (tapOn) changed: added Buy\nstep 3 (tapOn) changed: added Buy\nstep 4 (tapOn) changed: added Buy\nstep 5 (tapOn) changed: added Buy\nstep 6 (tapOn) changed: added Buy\nstep 7 (tapOn) changed: added Buy\nstep 8 (tapOn) changed: added Buy\nstep 9 (tapOn) changed: added Buy\nstep 10 (tapOn) changed: added Buy\nstep 11 (tapOn) changed: added Buy\nstep 12 (tapOn) changed: added Buy\nstep 13 (tapOn) changed: added Buy\nstep 14 (tapOn) changed: added Buy\nstep 15 (tapOn) changed: added Buy\nstep 16 (tapOn) changed: added Buy\nstep 17 (tapOn) changed: added Buy\nstep 18 (tapOn) changed: added Buy\nstep 19 (tapOn) changed: added Buy\nstep 20 (tapOn) changed: added Buy\n... 5 more changed steps (result.json)\n",
+ "result": {
+  "artifacts": {},
+  "base": {
+   "app": "Base.app",
+   "ref": "Base.app",
+   "runs": 2,
+   "sha": "2ea6694ed680ec35"
+  },
+  "changed_steps": [
+   1,
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10,
+   11,
+   12,
+   13,
+   14,
+   15,
+   16,
+   17,
+   18,
+   19,
+   20,
+   21,
+   22,
+   23,
+   24,
+   25
+  ],
+  "cmd": "compare",
+  "flow": "login.yaml",
+  "head": {
+   "app": "Head.app",
+   "ref": "Head.app",
+   "runs": 1,
+   "sha": "085f16abda8dc3a7"
+  },
+  "mode": "app",
+  "noise": {
+   "pixel_share_pct": 0.0,
+   "steps_unstable": 0
+  },
+  "ok": false,
+  "passes": [
+   {
+    "app": "Base.app",
+    "pass": "a1"
+   },
+   {
+    "app": "Base.app",
+    "pass": "a2"
+   },
+   {
+    "app": "Head.app",
+    "pass": "b"
+   }
+  ],
+  "pixels": "measured",
+  "steps": [
+   {
+    "cmd": "tapOn",
+    "n": 1,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 2,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 3,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 4,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 5,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 6,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 7,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 8,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 9,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 10,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 11,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 12,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 13,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 14,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 15,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 16,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 17,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 18,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 19,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 20,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 21,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 22,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 23,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 24,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   },
+   {
+    "cmd": "tapOn",
+    "n": 25,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   }
+  ],
+  "verdict": "changed"
+ }
+}

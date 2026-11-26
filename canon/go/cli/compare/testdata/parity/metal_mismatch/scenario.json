@@ -1,0 +1,25 @@
+{
+ "argv": [
+  "--base-app",
+  "Base.app",
+  "--head-app",
+  "Head.app",
+  "--flow",
+  "login.yaml",
+  "--out",
+  "out"
+ ],
+ "approve": null,
+ "replies": [
+  {},
+  {},
+  {},
+  {},
+  {
+   "rc": 1,
+   "res": {
+    "error": "metal-mismatch"
+   }
+  }
+ ]
+}

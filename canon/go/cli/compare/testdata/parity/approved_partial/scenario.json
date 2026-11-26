@@ -1,0 +1,19 @@
+{
+ "argv": [
+  "--base-app",
+  "Base.app",
+  "--head-app",
+  "Head.app",
+  "--flow",
+  "login.yaml",
+  "--out",
+  "out",
+  "--approve",
+  "approve.json"
+ ],
+ "approve": {
+  "name": "approve.json",
+  "content": "[{\"step\": 1, \"labels\": [\"Buy\"]}]"
+ },
+ "replies": []
+}

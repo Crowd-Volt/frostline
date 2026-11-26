@@ -78,6 +78,12 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/io_namespace_linux.go:fullIdentityMaps",      // host: /proc of the core itself
 		"cmd/frostline-core/output.go:sendScreenshot",                    // host: the core-owned artifact folder
 		"cmd/frostline-core/observe_output.go:publishScreenshot",         // host: creates a fixed file in the core-owned artifact directory
+		"cli/compare/approve.go:LoadApprovals",                           // host: the reviewer's own approvals file
+		"cli/compare/bundle.go:ValidateBundle",                           // host: the caller's own .app bundle
+		"cli/compare/flow.go:readFlow",                                   // host: the caller's own flow file
+		"cli/compare/flow.go:copyTree",                                   // host: the caller's own flow tree
+		"cli/compare/flow.go:publishModes",                               // host: the staged copy of that tree, made by this compare
+		"cli/compare/steps.go:ReadPass",                                  // host: the observations this compare's own flow calls wrote
 		"cli/callerio/input.go:OpenFile",                                 // host: opens the caller's own input file
 		"cli/callerio/output.go:openOutputRoot",                          // host: opens the caller's own output directory
 		"cli/callerio/transfer.go:installedState",                        // host: reads installed host configuration

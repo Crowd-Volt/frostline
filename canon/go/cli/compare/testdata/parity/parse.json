@@ -1,0 +1,247 @@
+[
+ {
+  "argv": [],
+  "error": {
+   "kind": "usage",
+   "message": "compare needs --base REF --head REF (or --base-app PATH.app --head-app PATH.app) and --recipe NAME (or --flow FILE.yaml)",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "--base-app needs a value",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "Base.app"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "compare needs both --base-app PATH.app and --head-app PATH.app",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "Base.app",
+   "--head-app",
+   "Head.app"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "compare needs --recipe NAME or --flow FILE.yaml",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "Base.app",
+   "--head-app",
+   "Head.app",
+   "--flow",
+   "x.txt"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "--flow takes a .yaml or .yml flow file",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "Base.app",
+   "--head-app",
+   "Head.app",
+   "--flow",
+   "-x.yaml"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "--flow takes a .yaml or .yml flow file",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "Base.app",
+   "--head-app",
+   "Head.app",
+   "--flow",
+   "l.yaml",
+   "--pixels",
+   "pinned"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "--pixels takes measured or off (pinned comes with the pinned clock)",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "Base.app",
+   "--head-app",
+   "Head.app",
+   "--flow",
+   "l.yaml",
+   "--deadline",
+   "soon"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "--deadline takes a number of wall seconds",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "Base.app",
+   "--head-app",
+   "Head.app",
+   "--flow",
+   "l.yaml",
+   "--deadline",
+   "0"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "--deadline takes a number of wall seconds",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "Base.app",
+   "--head-app",
+   "Head.app",
+   "--flow",
+   "l.yaml",
+   "--timeout=900"
+  ],
+  "ok": {
+   "base_app": "Base.app",
+   "head_app": "Head.app",
+   "flow": "l.yaml",
+   "out": null,
+   "approve": null,
+   "head_ready": null,
+   "pixels": "measured",
+   "deadline": 900.0,
+   "report_only": false
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "Base.app",
+   "--head-app",
+   "Head.app",
+   "--flow",
+   "l.yaml",
+   "--nope"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "compare has no option --nope",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "Base.app",
+   "--head-app",
+   "Head.app",
+   "--flow",
+   "l.yaml",
+   "--report-only=1"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "compare has no option --report-only=1",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app=Base.app",
+   "--head-app=Head.app",
+   "--flow=l.yml",
+   "--out=o",
+   "--approve=a.json",
+   "--head-ready=ok",
+   "--report-only",
+   "--pixels=off"
+  ],
+  "ok": {
+   "base_app": "Base.app",
+   "head_app": "Head.app",
+   "flow": "l.yml",
+   "out": "o",
+   "approve": "a.json",
+   "head_ready": "ok",
+   "pixels": "off",
+   "deadline": null,
+   "report_only": true
+  }
+ },
+ {
+  "argv": [
+   "--head-app",
+   "Head.app",
+   "--flow",
+   "l.yaml"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "compare needs both --base-app PATH.app and --head-app PATH.app",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "B.app",
+   "--head-app",
+   "H.app",
+   "--flow",
+   "l.yaml",
+   "stray"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "compare has no option stray",
+   "code": 2
+  }
+ },
+ {
+  "argv": [
+   "--base-app",
+   "B.app",
+   "--head-app",
+   "H.app",
+   "--flow",
+   "l.yaml",
+   "--out"
+  ],
+  "error": {
+   "kind": "usage",
+   "message": "--out needs a value",
+   "code": 2
+  }
+ }
+]

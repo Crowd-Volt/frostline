@@ -422,63 +422,6 @@ def build_parser(
     registered("EVIDENCE")
     registered("RELAUNCH")
     registered("FLOW")
-    if wanted("compare"):
-        cm = sub.add_parser(
-            "compare",
-            help="compare two simulator builds of your app with the same staged flow: "
-            "the base runs twice (what differs between those runs is noise), the head once; "
-            "exit 41 when a step changed, 0 when none did or every change is in --approve FILE, 11 when the flow failed, 40 infrastructure",
-            **ex(
-                "frostline compare --base-app build/Base.app --head-app build/Head.app --flow login.yaml",
-            ),
-        )
-        cm.add_argument(
-            "--base-app",
-            metavar="PATH.app",
-            help="base simulator .app bundle",
-        )
-        cm.add_argument(
-            "--head-app",
-            metavar="PATH.app",
-            help="head simulator .app bundle",
-        )
-        cm.add_argument(
-            "--max-stage-mb",
-            metavar="MB",
-            type=float,
-            help="maximum total staged input size in MiB for --base-app/--head-app/--flow (default 2048)",
-        )
-        cm.add_argument(
-            "--flow",
-            metavar="FILE.yaml",
-            help="Maestro flow file to run on both builds",
-        )
-        cm.add_argument(
-            "--out",
-            metavar="DIR",
-            help="where the pictures and the result go (default frostline-compare-NAME-BASE-HEAD)",
-        )
-        cm.add_argument(
-            "--approve",
-            metavar="FILE",
-            help="a JSON or YAML list of {step, region?, labels?} a reviewer accepted: those changes report approved and do not fail",
-        )
-        cm.add_argument(
-            "--report-only",
-            action="store_true",
-            help="always exit 0; the report and result say what changed",
-        )
-        cm.add_argument(
-            "--pixels",
-            choices=("measured", "off"),
-            default="measured",
-            help="measured: pictures compared with the noise between the two base runs left out; off: rows only",
-        )
-        cm.add_argument(
-            "--head-ready",
-            metavar="TEXT",
-            help="the label the head shows when it is ready, before the flow starts on the head build",
-        )
     if wanted("_scrub"):
         sub.add_parser(
             "_scrub"

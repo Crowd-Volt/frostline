@@ -659,26 +659,6 @@ class AppDeltaRoutes(unittest.TestCase):
             self.assertEqual(box.argvs()[-1][:5], ['frostline', '--device', 'd1', 'run', '-'])
             self.assertEqual(box.cli(token, ['run', '-', '/etc/passwd'], stdin_b64=script)[0], 403)
 
-    def test_compare_materializes_previously_uploaded_builds(self) -> None:
-        with Box() as box:
-            admin = box.token('compare', ['admin'])
-            builds = {}
-            digest = hashlib.sha256(b'bundle').hexdigest()
-            manifest = {'Info.plist': [digest, 6, 0o644]}
-            for index, role in enumerate(('base-app', 'head-app')):
-                sent = [digest] if not index else []
-                content = b'bundle' if sent else b''
-                header = json.dumps({'name': role + '.app', 'files': manifest, 'sent': sent}).encode() + b'\n'
-                status, response, _ = box.req('PUT', '/v1/app-delta', admin, header + content)
-                self.assertEqual(status, 200, response)
-                builds[role] = response['path']
-            status, result, _ = box.cli(admin, ['compare', '--flow', 'login.yaml'], staged_apps=builds)
-            self.assertEqual((status, result['rc']), (200, 0), result)
-            argv = box.argvs()[-1]
-            self.assertTrue(argv[argv.index('--base-app') + 1].endswith('/base-app.app'))
-            self.assertTrue(argv[argv.index('--head-app') + 1].endswith('/head-app.app'))
-
-
 class DeviceOnlyRoutes(unittest.TestCase):
     def test_drive_token_can_read_a_remote_look_with_its_inline_frame(self) -> None:
         with Box() as box:

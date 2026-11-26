@@ -168,8 +168,11 @@ Metal layer are the same as 4.37.9's. `frostline update` builds the shared cache
 - **`dev`:** `--ref` takes a pull request number, a second `--ref` switches the checkout in place, and `--app` and
   `--backend` pick the project's app and backend. `--settle` on `restart-app` (or `settle_s` in the project reload section)
   sets the pause between reloads; the default stays 20 s.
-- **`compare`** runs one recipe on two builds as a check before a merge: `--trust-source` per commit, `--deadline`, and
-  noise filtered by the shape of a label.
+- **`compare`** runs one flow on two builds as a check before a merge: `--base-app`, `--head-app`, `--flow`, `--deadline`, and
+  noise filtered by the shape of a label. It runs in your `frostline` front as you, one call per pass, so it also works through a context.
+  The builds are not copied: the passes run whatever is at the two paths then, so a rebuild during the compare changes what runs (the `sha` in the
+  report is of the bundle when it started). A file only its owner can read (mode 0600) inside a bundle or the flow's tree is left out of the upload.
+  `--out` may be absolute. Ctrl-C stops with exit 130 and keeps the passes done so far.
 - **`capture` and `flow`:** an app's clock runs in real time unless you ask for a slowed one; `flow --lead-first` is on by
   default for a host that booted under 30 minutes ago (it is opt-in later).
 - **`run`:** an exception in a script is one documented error class, `script-error`, with the Python class in `exception`.

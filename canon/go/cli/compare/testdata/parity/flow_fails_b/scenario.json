@@ -1,0 +1,26 @@
+{
+ "argv": [
+  "--base-app",
+  "Base.app",
+  "--head-app",
+  "Head.app",
+  "--flow",
+  "login.yaml",
+  "--out",
+  "out"
+ ],
+ "approve": null,
+ "replies": [
+  {},
+  {},
+  {},
+  {},
+  {},
+  {
+   "rc": 11,
+   "res": {
+    "message": "step 3 failed"
+   }
+  }
+ ]
+}

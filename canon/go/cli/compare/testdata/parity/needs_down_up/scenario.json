@@ -1,0 +1,28 @@
+{
+ "argv": [
+  "--base-app",
+  "Base.app",
+  "--head-app",
+  "Head.app",
+  "--flow",
+  "login.yaml",
+  "--out",
+  "out",
+  "--head-ready",
+  "It's ready"
+ ],
+ "approve": null,
+ "replies": [
+  {},
+  {},
+  {},
+  {},
+  {
+   "rc": 1,
+   "res": {
+    "ok": false,
+    "needs": "down + up"
+   }
+  }
+ ]
+}

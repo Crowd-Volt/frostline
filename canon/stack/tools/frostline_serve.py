@@ -2010,41 +2010,9 @@ class H(BaseHTTPRequestHandler):
         if isinstance(req, dict) and isinstance(req.get('argv'), list) and [str(x) for x in req['argv']][:1] == ['artifacts']:
             self._verb = 'artifacts'
             return self.artifacts_cli(rec, [str(x) for x in req['argv']])
-        if isinstance(req, dict) and 'staged_apps' in req:
-            rc, out, err, ms, argv = self.compare_builds(rec, req)
-        else:
-            rc, out, err, ms, argv = self.cli_call(rec, req)
+        rc, out, err, ms, argv = self.cli_call(rec, req)
         return self.send_json(200, {'ok': rc == 0, 'rc': rc, 'stdout_b64': base64.b64encode(out).decode(),
                                     'stderr': err.decode(errors='replace')[-20000:], 'ms': ms})
-
-    def compare_builds(self, rec: dict[str, Any], req: dict[str, Any]) -> tuple[int, bytes, bytes, int, list[str]]:
-        self._verb = 'compare'
-        require_verb_scope(rec, 'compare')
-        from frostline_human import AddError, unpack_source
-
-        builds, argv = req['staged_apps'], req.get('argv')
-        if (not isinstance(argv, list) or argv[:1] != ['compare'] or not isinstance(builds, dict)
-                or set(builds) != {'base-app', 'head-app'}
-                or any(not isinstance(value, str) for value in builds.values())):
-            raise Refused(400, 'usage', 'compare takes the staged archives for base-app and head-app')
-        if any(str(arg).partition('=')[0] in ('--base-app', '--head-app', '--base', '--head') for arg in argv[1:]):
-            raise Refused(400, 'usage', 'choose staged builds or compare path arguments')
-        device_for(rec, req.get('device'))
-        with tempfile.TemporaryDirectory(prefix='compare-', dir=area(rec)) as scratch:
-            root = Path(scratch)
-            with room(rec, 0, upfront=False) as quota:
-                for role, value in builds.items():
-                    dest = root / role
-                    dest.mkdir()
-                    archive = Path(check_path(value, rec))
-                    if archive.name != 'assembled.tar' or archive.parent.parent != area(rec) / 'up':
-                        raise Refused(400, 'usage', 'compare requires app delta staging paths')
-                    try:
-                        app = unpack_source(archive, dest, reserve=quota.more)
-                    except AddError as error:
-                        raise Refused(422, 'build-format', str(error)) from error
-                    argv = [*argv, '--' + role, str(app)]
-            return self.cli_call(rec, dict(req, argv=argv))
 
     def screenshot_route(self, rec, method, name):
         """GET /v1/devices/DEV/screenshot.png: the same path as POST /v1/cli {argv: ['screenshot', '-'], device: DEV}: the

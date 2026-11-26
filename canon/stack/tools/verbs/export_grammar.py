@@ -22,12 +22,6 @@ IO_KINDS = {
     "autopsy": {"run": "in-dir"},
     "bench": {"budgets": "in-file"},
     "audio": {"out": "out-file", "mux": "in-dir"},
-    "compare": {
-        "base_app": "app-or-path",
-        "head_app": "app-or-path",
-        "flow": "in-file",
-        "out": "out-dir",
-    },
     "data": {"target": "app-or-path"},
     "doctor": {"out": "out-dir", "redact": "in-file"},
     "flow": {

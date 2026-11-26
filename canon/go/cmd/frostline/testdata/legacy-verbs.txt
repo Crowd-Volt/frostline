@@ -7,7 +7,6 @@ autopsy
 back
 bench
 client
-compare
 data
 doctor
 expect

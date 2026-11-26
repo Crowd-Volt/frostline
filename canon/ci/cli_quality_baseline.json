@@ -103,26 +103,6 @@
     "ruff:unformatted": 1,
     "ty:missing-union-attribute": 2
   },
-  "canon/stack/tools/frostline_compare.py": {
-    "ruff:ANN001": 129,
-    "ruff:ANN003": 1,
-    "ruff:ANN201": 27,
-    "ruff:ANN202": 13,
-    "ruff:ANN204": 1,
-    "ruff:E741": 1,
-    "ruff:UP031": 89,
-    "ruff:UP034": 1,
-    "ruff:unformatted": 1,
-    "ty:import-not-found": 1,
-    "ty:redundant-condition": 1,
-    "ty:unsupported-operator": 2
-  },
-  "canon/stack/tools/frostline_compare_images.py": {
-    "ruff:ANN001": 19,
-    "ruff:ANN201": 5,
-    "ruff:ANN202": 1,
-    "ruff:unformatted": 1
-  },
   "canon/stack/tools/frostline_config.py": {
     "ruff:ANN001": 20,
     "ruff:ANN201": 14,
@@ -1186,17 +1166,6 @@
     "ruff:UP031": 2,
     "ruff:unformatted": 1,
     "ty:missing-union-attribute": 1
-  },
-  "canon/stack/tools/tests/test_compare.py": {
-    "ruff:ANN001": 9,
-    "ruff:ANN002": 1,
-    "ruff:ANN003": 1,
-    "ruff:ANN201": 22,
-    "ruff:ANN202": 1,
-    "ruff:E741": 1,
-    "ruff:F401": 1,
-    "ruff:I001": 1,
-    "ruff:unformatted": 1
   },
   "canon/stack/tools/tests/test_cow_snapshot.py": {
     "ruff:ANN001": 33,

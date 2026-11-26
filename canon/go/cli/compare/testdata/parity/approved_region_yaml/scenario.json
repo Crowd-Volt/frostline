@@ -1,0 +1,19 @@
+{
+ "argv": [
+  "--base-app",
+  "Base.app",
+  "--head-app",
+  "Head.app",
+  "--flow",
+  "login.yaml",
+  "--out",
+  "out",
+  "--approve",
+  "approve.yaml"
+ ],
+ "approve": {
+  "name": "approve.yaml",
+  "content": "approve:\n  - step: 1\n    region: [0, 0, 96, 160]\n    labels:\n      - Buy\n"
+ },
+ "replies": []
+}

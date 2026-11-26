@@ -22,7 +22,7 @@ from typing import TypedDict
 # Keep in sync with frostline.py's top-level parser. Early verbs, aliases and the
 # separate serve entry point are reserved by the client too.
 PARSER_VERBS = frozenset("""
-    add appearance apps artifacts audio autopsy back bench compare data devices
+    add appearance apps artifacts audio autopsy back bench data devices
     doctor down expect find flow forward frame gc help key
     logs look ls-prep motion multitouch net ocr open-url pinch posture prewarm ps push-file
     record relaunch remove report rotate run screenshot
@@ -31,8 +31,8 @@ PARSER_VERBS = frozenset("""
 """.split())
 # removed verbs stay reserved: each still answers with the command that does its job now
 REMOVED_VERBS = frozenset('capture do double-tap explore hold locate session strip use wait-home'.split())
-LAPTOP_VERBS = frozenset('context control dev exec flb job project push recipe restart-app svc'.split())
-SHIPPED_WORKFLOWS = frozenset(("compare",))
+LAPTOP_VERBS = frozenset('compare context control dev exec flb job project push recipe restart-app svc'.split())
+SHIPPED_WORKFLOWS: frozenset[str] = frozenset()   # compare moved into the Go front; this seam is kept for the next workflow
 NAME = re.compile(r'[a-z][a-z0-9-]{0,31}')
 MANIFEST_SUFFIX = '.ext.json'
 MAX_MANIFEST_BYTES = 4096

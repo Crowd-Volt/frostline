@@ -179,7 +179,6 @@ class ExtensionDispatch(unittest.TestCase):
             })
         for name in ('reload-rn', 'matrix', 'list', *EXT.SHIPPED_WORKFLOWS):
             self.executable(shipped.parent, 'frostline-' + name)
-        self.manifest(shipped.parent / 'frostline-compare')
         self.manifest(shipped.parent / 'frostline-list')
         self.manifest(shipped.parent / 'frostline-orphan')
         broken = self.executable(shipped.parent, 'frostline-aaa-invalid')
@@ -220,7 +219,7 @@ class ExtensionDispatch(unittest.TestCase):
 
     def test_box_requires_public_manifest_and_keeps_builtin_workflows(self) -> None:
         root = self.prefix / 'libexec/frostline'
-        for name in ('custom', 'reload-rn', 'matrix', 'compare', 'list'):
+        for name in ('custom', 'reload-rn', 'matrix', 'list'):
             self.executable(root, 'frostline-' + name)
         for directory in (self.prefix, root.parent, root):
             directory.chmod(0o755)
@@ -230,15 +229,12 @@ class ExtensionDispatch(unittest.TestCase):
         with mock.patch.object(EXT, '_fstat', self.protected_stat):
             for restricted in (True, False):
                 self.assertEqual(self.resolve(restricted=restricted), root / 'frostline-custom')
-                for name in ('reload-rn', 'matrix', 'compare', 'list'):
+                for name in ('reload-rn', 'matrix', 'list'):
                     self.assertIsNone(self.resolve(name=name, restricted=restricted), name)
             adapter = EXT.resolve_shipped_adapter('rn', self.prefix)
             assert adapter is not None
             self.assertEqual(adapter[0], root / 'frostline-reload-rn')
             os.close(adapter[1])
-            found = EXT.resolve_open('compare', self.prefix, '', restricted=True, shipped_only=True)
-            self.assertIsNotNone(found)
-            os.close(found[1])
             manifest.chmod(0o664)
             self.assertIsNone(self.resolve(restricted=True))
             manifest.chmod(0o644)

@@ -1,0 +1,14 @@
+{
+ "argv": [
+  "--base-app",
+  "Base.app",
+  "--head-app",
+  "Head.app",
+  "--flow",
+  ".maestro/login.yaml",
+  "--out",
+  "out"
+ ],
+ "approve": null,
+ "replies": []
+}

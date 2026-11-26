@@ -1,0 +1,45 @@
+{
+ "calls": [
+  [
+   "up",
+   "--app",
+   "{base}",
+   "--dev",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a1",
+   "--observe"
+  ]
+ ],
+ "code": 40,
+ "files": {
+  "report.md": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: INFRA-FAILED\nthe flow login.yaml ran but no step left a picture (is this kit older than `--observe`?)\n"
+ },
+ "report": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: INFRA-FAILED\nthe flow login.yaml ran but no step left a picture (is this kit older than `--observe`?)\n",
+ "result": {
+  "artifacts": {},
+  "base": {
+   "app": "Base.app",
+   "ref": "Base.app",
+   "runs": 2,
+   "sha": "2ea6694ed680ec35"
+  },
+  "cmd": "compare",
+  "error": "the flow login.yaml ran but no step left a picture (is this kit older than `--observe`?)",
+  "flow": "login.yaml",
+  "head": {
+   "app": "Head.app",
+   "ref": "Head.app",
+   "runs": 1,
+   "sha": "085f16abda8dc3a7"
+  },
+  "mode": "app",
+  "ok": false,
+  "pixels": "measured",
+  "verdict": "infra-failed"
+ }
+}

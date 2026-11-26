@@ -10,7 +10,7 @@ func TestManifestAndAllowlistFromTheCompiledSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Len() < 76 { // 76 top-level verbs; their sub-forms ("data list") are rows of them
+	if m.Len() < 75 { // 75 top-level verbs; their sub-forms ("data list") are rows of them
 		t.Fatalf("%d verbs", m.Len())
 	}
 	tap, ok := m.Lookup("tap")

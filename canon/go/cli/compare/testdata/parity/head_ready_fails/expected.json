@@ -1,0 +1,68 @@
+{
+ "calls": [
+  [
+   "up",
+   "--app",
+   "{base}",
+   "--dev",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a1",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a2",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--app",
+   "{head}",
+   "--clear-state"
+  ],
+  [
+   "wait-for",
+   "New headline",
+   "--timeout",
+   "30"
+  ]
+ ],
+ "code": 40,
+ "files": {
+  "report.md": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: INFRA-FAILED\nhead-ready label 'New headline' did not appear: timed out waiting\n"
+ },
+ "report": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: INFRA-FAILED\nhead-ready label 'New headline' did not appear: timed out waiting\n",
+ "result": {
+  "artifacts": {},
+  "base": {
+   "app": "Base.app",
+   "ref": "Base.app",
+   "runs": 2,
+   "sha": "2ea6694ed680ec35"
+  },
+  "cmd": "compare",
+  "error": "head-ready label 'New headline' did not appear: timed out waiting",
+  "flow": "login.yaml",
+  "head": {
+   "app": "Head.app",
+   "ref": "Head.app",
+   "runs": 1,
+   "sha": "085f16abda8dc3a7"
+  },
+  "mode": "app",
+  "ok": false,
+  "pixels": "measured",
+  "verdict": "infra-failed"
+ }
+}

@@ -1,0 +1,29 @@
+{
+ "argv": [
+  "--base-app",
+  "Base.app",
+  "--head-app",
+  "Head.app",
+  "--flow",
+  "login.yaml",
+  "--out",
+  "out",
+  "--head-ready",
+  "New headline"
+ ],
+ "approve": null,
+ "replies": [
+  {},
+  {},
+  {},
+  {},
+  {},
+  {
+   "rc": 5,
+   "res": {
+    "ok": false,
+    "message": "timed out waiting"
+   }
+  }
+ ]
+}

@@ -1,0 +1,124 @@
+{
+ "calls": [
+  [
+   "up",
+   "--app",
+   "{base}",
+   "--dev",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a1",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a2",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--app",
+   "{head}",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/b",
+   "--observe"
+  ]
+ ],
+ "code": 41,
+ "files": {
+  "contact-sheet.png": "png 66x56 f8b6bcfe587e864c",
+  "report.md": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: CHANGED\nstep 1 (tapOn) changed: added Buy; 1 pixel region(s), 0.67% of the screen\n",
+  "steps/01/base.png": "png 96x160 7631f9b8277419ae",
+  "steps/01/diff.png": "png 96x160 d0a68354453c3db3",
+  "steps/01/head.png": "png 96x160 a91ad163c2017f2b",
+  "steps/01/side-by-side.png": "png 304x160 8a81e31a901b2a76",
+  "steps/01/tree.txt": "+ Buy\n"
+ },
+ "report": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: CHANGED\nstep 1 (tapOn) changed: added Buy; 1 pixel region(s), 0.67% of the screen\n",
+ "result": {
+  "artifacts": {},
+  "base": {
+   "app": "Base.app",
+   "ref": "Base.app",
+   "runs": 2,
+   "sha": "2ea6694ed680ec35"
+  },
+  "changed_steps": [
+   1
+  ],
+  "cmd": "compare",
+  "flow": "login.yaml",
+  "head": {
+   "app": "Head.app",
+   "ref": "Head.app",
+   "runs": 1,
+   "sha": "085f16abda8dc3a7"
+  },
+  "mode": "app",
+  "noise": {
+   "pixel_share_pct": 0.0,
+   "steps_unstable": 0
+  },
+  "ok": false,
+  "passes": [
+   {
+    "app": "Base.app",
+    "pass": "a1"
+   },
+   {
+    "app": "Base.app",
+    "pass": "a2"
+   },
+   {
+    "app": "Head.app",
+    "pass": "b"
+   }
+  ],
+  "pixels": "measured",
+  "steps": [
+   {
+    "cmd": "tapOn",
+    "n": 1,
+    "pixels": {
+     "changed_pct": 0.67,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": [
+      {
+       "h": 16,
+       "pct": 12.5,
+       "w": 32,
+       "x": 48,
+       "y": 112
+      }
+     ]
+    },
+    "tree": {
+     "added": [
+      "Buy"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   }
+  ],
+  "verdict": "changed"
+ }
+}

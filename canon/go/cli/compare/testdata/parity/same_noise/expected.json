@@ -1,0 +1,108 @@
+{
+ "calls": [
+  [
+   "up",
+   "--app",
+   "{base}",
+   "--dev",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a1",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a2",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--app",
+   "{head}",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/b",
+   "--observe"
+  ]
+ ],
+ "code": 0,
+ "files": {
+  "contact-sheet.png": "png 66x56 8eaf01b869c2030d",
+  "report.md": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: SAME\nnoise: 1 step(s) differed between the two base runs and were left out where they differ\n",
+  "steps/01/tree.txt": "\n"
+ },
+ "report": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: SAME\nnoise: 1 step(s) differed between the two base runs and were left out where they differ\n",
+ "result": {
+  "artifacts": {},
+  "base": {
+   "app": "Base.app",
+   "ref": "Base.app",
+   "runs": 2,
+   "sha": "2ea6694ed680ec35"
+  },
+  "changed_steps": [],
+  "cmd": "compare",
+  "flow": "login.yaml",
+  "head": {
+   "app": "Head.app",
+   "ref": "Head.app",
+   "runs": 1,
+   "sha": "085f16abda8dc3a7"
+  },
+  "mode": "app",
+  "noise": {
+   "pixel_share_pct": 2.6,
+   "steps_unstable": 1
+  },
+  "ok": true,
+  "passes": [
+   {
+    "app": "Base.app",
+    "pass": "a1"
+   },
+   {
+    "app": "Base.app",
+    "pass": "a2"
+   },
+   {
+    "app": "Head.app",
+    "pass": "b"
+   }
+  ],
+  "pixels": "measured",
+  "steps": [
+   {
+    "cmd": "tapOn",
+    "n": 1,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 2.6,
+     "noise_regions": 1,
+     "regions": []
+    },
+    "tree": {
+     "added": [],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "same"
+   }
+  ],
+  "verdict": "same"
+ }
+}

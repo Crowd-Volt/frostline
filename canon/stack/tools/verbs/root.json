@@ -106,7 +106,6 @@
         "_evidence",
         "relaunch",
         "flow",
-        "compare",
         "_scrub",
         "ls-prep",
         "_ls-prep",
@@ -333,11 +332,6 @@
           "name": "flow",
           "help": "run a flow: a scoreboard flow (.json, the canonical format) or a Maestro subset (.yaml)",
           "metavar": "flow"
-        },
-        {
-          "name": "compare",
-          "help": "compare two simulator builds of your app with the same staged flow: the base runs twice (what differs between those runs is noise), the head once; exit 41 when a step changed, 0 when none did or every change is in --approve FILE, 11 when the flow failed, 40 infrastructure",
-          "metavar": "compare"
         },
         {
           "name": "ls-prep",

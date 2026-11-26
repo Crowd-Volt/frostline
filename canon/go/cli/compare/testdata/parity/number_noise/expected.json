@@ -1,0 +1,116 @@
+{
+ "calls": [
+  [
+   "up",
+   "--app",
+   "{base}",
+   "--dev",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a1",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/a2",
+   "--observe"
+  ],
+  [
+   "relaunch",
+   "--app",
+   "{head}",
+   "--clear-state"
+  ],
+  [
+   "flow",
+   "{flow}",
+   "--output",
+   "out/runs/b",
+   "--observe"
+  ]
+ ],
+ "code": 41,
+ "files": {
+  "contact-sheet.png": "png 66x56 b6ee5588fbd6c6ae",
+  "report.md": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: CHANGED\nstep 1 (tapOn) changed: added Welcome\n",
+  "steps/01/base.png": "png 96x160 bea8e6002209a542",
+  "steps/01/diff.png": "png 96x160 fb7d9bb50e9904a9",
+  "steps/01/head.png": "png 96x160 bea8e6002209a542",
+  "steps/01/side-by-side.png": "png 304x160 3ce23f0cd79b55b8",
+  "steps/01/tree.txt": "+ Welcome\n"
+ },
+ "report": "frostline compare Base.app (2ea6694e) -> Head.app (085f16ab) with flow login.yaml: CHANGED\nstep 1 (tapOn) changed: added Welcome\n",
+ "result": {
+  "artifacts": {},
+  "base": {
+   "app": "Base.app",
+   "ref": "Base.app",
+   "runs": 2,
+   "sha": "2ea6694ed680ec35"
+  },
+  "changed_steps": [
+   1
+  ],
+  "cmd": "compare",
+  "flow": "login.yaml",
+  "head": {
+   "app": "Head.app",
+   "ref": "Head.app",
+   "runs": 1,
+   "sha": "085f16abda8dc3a7"
+  },
+  "mode": "app",
+  "noise": {
+   "pixel_share_pct": 0.0,
+   "steps_unstable": 0
+  },
+  "ok": false,
+  "passes": [
+   {
+    "app": "Base.app",
+    "pass": "a1"
+   },
+   {
+    "app": "Base.app",
+    "pass": "a2"
+   },
+   {
+    "app": "Head.app",
+    "pass": "b"
+   }
+  ],
+  "pixels": "measured",
+  "steps": [
+   {
+    "cmd": "tapOn",
+    "n": 1,
+    "pixels": {
+     "changed_pct": 0.0,
+     "comparable": true,
+     "noise_pct": 0.0,
+     "noise_regions": 0,
+     "regions": []
+    },
+    "tree": {
+     "added": [
+      "Welcome"
+     ],
+     "moved": [],
+     "removed": []
+    },
+    "verdict": "changed"
+   }
+  ],
+  "verdict": "changed"
+ }
+}
