@@ -47,7 +47,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'audio', 'audiowav', 'noaudio',   # lab 2 C78/C79: audiohald server in DisplayHost (default; `audio` kept as a no-op) / + a WAV per IO session / off
                       'noiosurfremote',   # lab 2 C77: no com.apple.IOSurface.Remote server (the pre-C77 route)
                       'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
-                      'lean', 'pwkbd', 'pwpicker', 'pwsharingd',   # lab 2 t175: the lean device profile (frostline up --profile lean) and its per-service opt-ins
+                      'lean', 'pwkbd', 'pwpicker', 'pwsharingd',   # lab 2 t175: the lean device profile (frostline up --profile lean) and the per-service prewarm opt-ins
                       'nosearchd', 'pwsearchd',   # lab 2 C172: no hosted searchd / searchd prewarmed after the first UI
                       'noliveact',   # lab 2 C183: no hosted liveactivitiesd/chronod
                       'nonetstate',   # lab 2 t143: no hosted configd_sim network state
@@ -221,13 +221,11 @@ def test_route_parity(xct_mode, tokens):
 
 
 def sharingd_prewarm_requested(tokens):
-    """lab 2 t174, t175: the post-UI start of sharingd (C73). Warm (the default): on. Lean: off, sharingd starts on the first
-    lookup of one of its names (+360 MiB per idle device: sharingd, pkd and configd_sim stay out); pwsharingd keeps it warm.
-    FROSTLINE_PREWARM_SHARINGD=0|1 sets either profile's default. noprewarmui keeps it off either way."""
-    if 'sharingd' not in tokens or 'noprewarmui' in tokens:
-        return False
-    default = '1' if device_profile(tokens) == 'warm' or 'pwsharingd' in tokens else '0'
-    return os.environ.get('FROSTLINE_PREWARM_SHARINGD', default) != '0'
+    """The post-UI start of sharingd (C73) is asked for with the variant token pwsharingd, in either profile; otherwise sharingd
+    starts on the first lookup of one of its names, so a launch that shows no share sheet pays nothing for it (launch CPU:
+    MEASURED lab 6, 2026-11-26, sharingd, pkd and configd_sim with their darlingserver time were about 3 CPU-s of each launch).
+    noprewarmui keeps it off either way."""
+    return 'sharingd' in tokens and 'noprewarmui' not in tokens and 'pwsharingd' in tokens
 
 
 def pasteboard_on_route(xct_mode, tokens, base_layer):
@@ -242,10 +240,10 @@ def kbd_on_route(xct_mode, tokens, base_layer):
 
 
 def device_profile(tokens):
-    """lab 2 t175: the device profile. `warm` (the default) starts the keyboard daemon, the document picker's extension and
-    sharingd in the background after the first screen, so the first keyboard, picker and share sheet answer at once. `lean`
-    (frostline up --profile lean = the variant token `lean`) leaves them to start on their first request: about 70 MiB
-    less per idle device with the shared cache (MEASURED lab 2 t175), and a slower first use. `pwkbd`, `pwpicker` and `pwsharingd` keep one of them warm in lean."""
+    """lab 2 t175: the device profile. `warm` (the default) starts the keyboard daemon in the background after the first
+    screen, so the first keyboard answers at once. `lean` (frostline up --profile lean = the variant token `lean`) leaves it to
+    its first request too. The document picker's extension and sharingd start on their first request in both profiles;
+    `pwpicker` and `pwsharingd` start them early, and `pwkbd` keeps the keyboard daemon warm in lean."""
     return 'lean' if 'lean' in tokens else 'warm'
 
 
@@ -260,10 +258,11 @@ def kbd_prewarm_requested(tokens):
 
 def picker_prewarm_child_env(tokens, environ):
     """lab 2 t175: run.py starts the document picker's extension (C97) one second after the app's handshake unless
-    FROSTLINE_EXTENSION_PREWARM is 0. The lean profile sets it to 0 for the app child unless the caller named a bundle list
-    (either spelling) or asked for pwpicker. Returns the child-env entry to add, or None."""
+    FROSTLINE_EXTENSION_PREWARM is 0. It is set to 0 for the app child, so the extension starts when a picker is first shown,
+    unless the caller named a bundle list (either spelling) or asked for pwpicker (launch CPU: MEASURED lab 6, 2026-11-26,
+    about 2 CPU-s of each launch). Returns the child-env entry to add, or None."""
     name = 'FROSTLINE_EXTENSION_PREWARM'
-    if device_profile(tokens) != 'lean' or 'pwpicker' in tokens or name in environ or 'FROSTLINE_CHILD_ENV_' + name in environ:
+    if 'pwpicker' in tokens or name in environ or 'FROSTLINE_CHILD_ENV_' + name in environ:
         return None
     return 'FROSTLINE_CHILD_ENV_%s=0' % name
 
@@ -858,7 +857,7 @@ def main():
     if 'FROSTLINE_CHILD_ENV_FROSTLINE_GLASS_GAUSS_ORIGINAL' not in os.environ:
         _g = os.environ.get('FROSTLINE_GLASS_GAUSS_ORIGINAL', '1')
         os.environ['FROSTLINE_CHILD_ENV_FROSTLINE_GLASS_GAUSS_ORIGINAL'] = _g if _g in ('0', '1') else '1'
-    if (_pp := picker_prewarm_child_env(tokens, os.environ)):   # lab 2 t175: the lean profile leaves the picker's extension on demand
+    if (_pp := picker_prewarm_child_env(tokens, os.environ)):   # lab 2 t175: the picker's extension on demand unless pwpicker
         os.environ[_pp.split('=', 1)[0]] = _pp.split('=', 1)[1]
     # canon4.12 (lab 4 L4-0066, diagnostic): the caller's FROSTLINE_CHILD_ENV_<NAME> variables, app child only
     flags += ['--child-env=%s=%s' % (k, v) for k, v in sorted(os.environ.items())
@@ -1042,10 +1041,9 @@ def main():
         # lab 2 C58: pasted at arming (nopwpasted = off): its demand start (~0.7 s, lab 2 t19) was inside the first paste, which ran at
         # 1.5-2.0 s of CompatProbe's 2 s uikit.pasteboard budget under load
         pw += ['pasted@0'] if 'com.apple.pasteboard.pasted' in jobs and 'nopwpasted' not in tokens else []
-        # lab 2 C73: sharingd and lsd are demand jobs on the default route; the warm profile starts them after the app's first UI
-        # (@ui) instead of during its launch: warm for the first share sheet / LaunchServices call (CompatProbe's uikit.share-sheet,
-        # document-picker and WebKit probes timed out on their cold start: MEASURED lab 2 t27 cp-def). The lean profile leaves
-        # sharingd to its first lookup (sharingd_prewarm_requested); lsd stays warm in both.
+        # lab 2 C73: sharingd and lsd are demand jobs on the default route. lsd starts after the app's first UI (@ui) in both
+        # profiles: warm for the first LaunchServices call. sharingd starts on its first lookup unless pwsharingd asks for the same
+        # early start (sharingd_prewarm_requested).
         pw += ['sharingd@ui'] if sharingd_prewarm_requested(tokens) else []
         pw += ['lsd@ui'] if 'com.apple.lsd' in jobs and 'pwlsd' not in tokens and 'noprewarmui' not in tokens else []
         # lab 2 C182: the keyboard daemon kbd (a demand job) after the first UI too: its first lookup came from the first text

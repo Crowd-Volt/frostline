@@ -65,20 +65,21 @@ keep the Python runner. The launch worker log records why the runner stayed in P
 `frostline up --profile lean` (`--profile warm` is the default; `FROSTLINE_DEVICE_PROFILE=lean` does the same when the flag is absent) chooses how much a device starts early.
 `frostline status` names the profile of a session (`profile`; human output says "lean profile").
 
-- **`warm` (the default).** After an app's first screen the device starts the keyboard service, the document picker's extension
-  and the share services in the background, so the first keyboard, picker and share sheet answer at once.
-- **`lean`.** Those three start on their first use instead. An idle device holds about 70 MiB less (private memory per device,
-  median: Settings 742 to 673 MiB, Bark 631 to 555 MiB), which on an 8-CPU, 14 GiB host let two more devices idle
-  (Settings 14 to 16, Bark 16 to 18). The first use costs more, once per app launch (with the shared
-  cache, medians of three runs): the document picker 3.5 s against 4.8 s, a share sheet shown 4.4 s after launch 2.4 s against
-  3.8 s, the first keyboard of a text field 1.45 s against 1.7 s (Wikipedia). A share sheet or picker shown, or a location call
-  made, in the app's first seconds can exceed a tight timeout when the service has to start. An app that never shows a keyboard,
-  picker or share sheet pays nothing.
+- **`warm` (the default).** After an app's first screen the device starts the keyboard service in the background, so the
+  first keyboard answers at once.
+- **`lean`.** The keyboard service starts on its first use too: the first keyboard of a text field takes 1.7 s against 1.45 s
+  (Wikipedia, medians of three runs with the shared cache). An app that never shows a keyboard pays nothing.
+- **The document picker's extension and the share services start on first use in both profiles.** The first use costs more,
+  once per app launch (with the shared cache, medians of three runs): the document picker 4.8 s against 3.5 s started early,
+  a share sheet shown 4.4 s after launch 3.8 s against 2.4 s. A share sheet or picker shown in the app's first seconds can
+  exceed a tight timeout while its service starts. Starting them early cost every launch about 5 CPU-s, used or not
+  (measured on an 8-CPU host, 2026-11-26), and about 70 MiB of memory per idle device together with the keyboard.
   Location services stay warm in both profiles (a cold location service can fail a call made during launch).
-- **One service back in lean:** the variant tokens `pwkbd`, `pwpicker` and `pwsharingd` keep that service warm (for example
-  `--profile lean --variant pwkbd`); `FROSTLINE_PREWARM_KBD=0|1` sets the keyboard's default in either profile.
+- **Start one early:** the variant tokens `pwpicker` and `pwsharingd` (in either profile) and `pwkbd` (in lean) start that
+  service after the first screen (for example `--variant pwpicker+pwsharingd` for a test with a first-use time budget);
+  `FROSTLINE_PREWARM_KBD=0|1` sets the keyboard's default in either profile.
 - **Choose lean** for many idle devices, flows that type rarely, or CI suites whose timing budgets are generous. Keep `warm` for an
-  agent that drives one device interactively, for text-entry apps, and for tests with a first-use time budget.
+  agent that drives one device interactively and for text-entry apps.
 - **`frostline test`** takes the profile as a variant: `--variant lean`. The MCP `up` tool takes `lean` in its `variant` field,
   or the server's environment can set `FROSTLINE_DEVICE_PROFILE`.
 
@@ -980,8 +981,8 @@ else changes (same runtime core, same compiled parts).
 - **UI tests of Metal and Flutter apps** draw: the app under test now gets the Metal layer, as it does when launched
   normally (`FROSTLINE_UITEST_INDIUM=0` turns it off).
 - **Keyboard:** the keyboard service is warmed after the first screen, and the main run loop reaches its idle work while
-  the app is busy, so the first keyboard appears sooner (`--variant nopwkbd` turns the warm-up off; `--profile lean`, below,
-  turns it off with the other warm-ups).
+  the app is busy, so the first keyboard appears sooner (`--variant nopwkbd` turns the warm-up off; so does
+  `--profile lean`, below).
 - **Shaders:** more Metal shader forms translate (resource handles passed by value, depth comparison forms, constant
   samplers).
 

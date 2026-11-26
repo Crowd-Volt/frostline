@@ -1,6 +1,6 @@
-"""lab 2 t174, t175: pin the device profiles of #1162. The warm profile (the default) starts the keyboard daemon (kbd) and the
-document picker's extension in the background after the first UI; the lean profile (--profile lean = the `lean` variant token)
-leaves both to their first request. Reading the sources (ast) keeps the pin host-only: nothing is launched. Flipping a default,
+"""lab 2 t174, t175: pin the device profiles of #1162. The warm profile (the default) starts the keyboard daemon (kbd) in the
+background after the first UI; the lean profile (--profile lean = the `lean` variant token) leaves it to its first request. The
+document picker's extension starts on its first request in both unless pwpicker asks for it early. Reading the sources (ast) keeps the pin host-only: nothing is launched. Flipping a default,
 or adding a second prewarm path, fails here."""
 import ast
 import importlib.util
@@ -35,10 +35,10 @@ class PickerExtensionPrewarm(unittest.TestCase):
         self.assertEqual(len(calls), 1, 'one read of FROSTLINE_EXTENSION_PREWARM')
         default = calls[0].args[1] if len(calls[0].args) > 1 else None
         self.assertIsInstance(default, ast.Constant, 'an explicit default (fl_switch itself defaults to 1)')
-        self.assertEqual(default.value, 'com.apple.DocumentManagerUICore.Service', 'warm profile: the picker extension is prewarmed')
+        self.assertEqual(default.value, 'com.apple.DocumentManagerUICore.Service', 'the runner list pwpicker leaves standing')
 
     def test_no_second_read_of_the_switch_bypasses_fl_switch(self):
-        # the lean profile reaches the runner as FROSTLINE_CHILD_ENV_FROSTLINE_EXTENSION_PREWARM=0, which only fl_switch sees
+        # the launcher turns the prewarm off with FROSTLINE_CHILD_ENV_FROSTLINE_EXTENSION_PREWARM=0, which only fl_switch sees
         for node in ast.walk(self.tree):
             if isinstance(node, ast.Call) and getattr(node.func, 'attr', '') == 'get' and node.args \
                     and isinstance(node.args[0], ast.Constant) and node.args[0].value == 'FROSTLINE_EXTENSION_PREWARM':
@@ -108,10 +108,11 @@ class ProfileSelection(unittest.TestCase):
         for token in ('lean', 'pwkbd', 'pwpicker'):
             self.assertIn(token, launch.ACCEPTED_TOKENS)
 
-    def test_picker_child_env_only_in_lean_and_only_without_a_caller_choice(self):
+    def test_picker_prewarm_is_off_unless_asked_for(self):
         name = 'FROSTLINE_EXTENSION_PREWARM'
-        self.assertIsNone(launch.picker_prewarm_child_env(set(), {}), 'warm sends nothing: the runner default (prewarm) stands')
+        self.assertEqual(launch.picker_prewarm_child_env(set(), {}), 'FROSTLINE_CHILD_ENV_%s=0' % name)
         self.assertEqual(launch.picker_prewarm_child_env({'lean'}, {}), 'FROSTLINE_CHILD_ENV_%s=0' % name)
+        self.assertIsNone(launch.picker_prewarm_child_env({'pwpicker'}, {}))
         self.assertIsNone(launch.picker_prewarm_child_env({'lean', 'pwpicker'}, {}))
         self.assertIsNone(launch.picker_prewarm_child_env({'lean'}, {name: 'com.apple.DocumentManagerUICore.Service'}))
         self.assertIsNone(launch.picker_prewarm_child_env({'lean'}, {'FROSTLINE_CHILD_ENV_' + name: '1'}))

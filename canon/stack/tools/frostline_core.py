@@ -4576,9 +4576,9 @@ _PROFILES = ('warm', 'lean')
 
 def _profile_variant(a):
     """lab 2 t175: --profile warm|lean, or FROSTLINE_DEVICE_PROFILE when the flag is absent, = the variant token `lean` (warm adds
-    none). The default is warm: the keyboard, the document picker's extension and sharingd start after the first screen.
-    lean leaves them to their first use (about 330-400 MiB less per idle device, a first keyboard, picker or share sheet 0.9-3 s
-    slower; ALPHA-KNOWN-ISSUES.md has the measurements). The profile is in `status` ('profile') and the session's variant."""
+    none). The default is warm: the keyboard daemon starts after the first screen; lean leaves it to its first use. The
+    document picker's extension and sharingd start on first use in both (ALPHA-KNOWN-ISSUES.md has the measurements). The
+    profile is in `status` ('profile') and the session's variant."""
     asked = getattr(a, 'profile', None)
     if asked is None:
         env = (os.environ.get('FROSTLINE_DEVICE_PROFILE') or '').strip().lower()

@@ -1,12 +1,10 @@
-"""lab 2 t174, t175: sharingd's post-UI prewarm (C73) follows the device profile: on in warm (the default), off in lean (it starts on
-the first lookup of one of its names), kept by pwsharingd or FROSTLINE_PREWARM_SHARINGD=1. The C50 locationd prewarm is not part of
-the profile: it stays on app launches in both. Host-only; nothing is launched."""
+"""lab 2 t174, t175: sharingd's post-UI prewarm (C73) is opt-in in both device profiles (variant token pwsharingd); otherwise sharingd
+starts on the first lookup of one of its names. The C50 locationd prewarm is not part of this: it stays on app launches in both
+profiles. Host-only; nothing is launched."""
 import ast
 import importlib.util
-import os
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 LAUNCH = HERE.parent / 'launch.py'
@@ -17,27 +15,17 @@ SHARE = {'sharingd'}
 
 
 class SharingdPrewarm(unittest.TestCase):
-    def test_warm_by_default_lean_on_demand(self):
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertTrue(launch.sharingd_prewarm_requested(SHARE))
-            self.assertTrue(launch.sharingd_prewarm_requested(SHARE | {'demand'}))
-            self.assertFalse(launch.sharingd_prewarm_requested(SHARE | {'lean'}))
-            self.assertFalse(launch.sharingd_prewarm_requested(SHARE | {'lean', 'demand'}))
+    def test_on_demand_in_both_profiles(self):
+        for tokens in (SHARE, SHARE | {'demand'}, SHARE | {'lean'}, SHARE | {'lean', 'demand'}):
+            self.assertFalse(launch.sharingd_prewarm_requested(tokens), tokens)
 
-    def test_lean_opt_back_in_by_token_or_environment(self):
-        with patch.dict(os.environ, {}, clear=True):
-            self.assertTrue(launch.sharingd_prewarm_requested(SHARE | {'lean', 'pwsharingd'}))
-        with patch.dict(os.environ, {'FROSTLINE_PREWARM_SHARINGD': '1'}, clear=True):
-            self.assertTrue(launch.sharingd_prewarm_requested(SHARE | {'lean'}))
-        with patch.dict(os.environ, {'FROSTLINE_PREWARM_SHARINGD': '0'}, clear=True):
-            self.assertFalse(launch.sharingd_prewarm_requested(SHARE), 'the environment can turn the warm default off')
+    def test_the_token_asks_for_the_early_start(self):
+        self.assertTrue(launch.sharingd_prewarm_requested(SHARE | {'pwsharingd'}))
+        self.assertTrue(launch.sharingd_prewarm_requested(SHARE | {'lean', 'pwsharingd'}))
 
     def test_nothing_to_warm_without_the_share_group_and_noprewarmui_wins(self):
-        with patch.dict(os.environ, {'FROSTLINE_PREWARM_SHARINGD': '1'}, clear=True):
-            self.assertFalse(launch.sharingd_prewarm_requested(set()))
-            self.assertFalse(launch.sharingd_prewarm_requested({'pwsharingd'}))
-            self.assertFalse(launch.sharingd_prewarm_requested(SHARE | {'pwsharingd', 'noprewarmui'}))
-            self.assertFalse(launch.sharingd_prewarm_requested(SHARE | {'noprewarmui'}))
+        self.assertFalse(launch.sharingd_prewarm_requested({'pwsharingd'}))
+        self.assertFalse(launch.sharingd_prewarm_requested(SHARE | {'pwsharingd', 'noprewarmui'}))
 
     def test_the_variant_token_is_accepted(self):
         for token in ('pwsharingd', 'lean'):
