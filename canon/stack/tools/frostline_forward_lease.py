@@ -96,15 +96,23 @@ def request(uid, argv, svc, team, *, state: Path | None = None):
         if uid == svc.pw_uid or not USERS.in_group(caller, USERS.USERS_GROUP):
             raise Refused('permission', 'a team forward must be started from your member account')
         args.device = args.device or USERS.default_device(caller)
-        if re.fullmatch(USERS.SESSION_DEVICE_RE, args.device or ''):
-            allowed = state is not None and USERS.read_owner(state / 'frostline-agent' / 'devices' / args.device) == caller
-        else:
-            allowed = args.device in USERS.own_devices(caller) or args.device == USERS.tool_device(caller)
-        if not allowed:
-            raise Refused('permission', 'start forwards on a device assigned to your member account')
     if args.device is not None and (not re.fullmatch(USERS.DEVICE_RE, args.device) or args.device.lower() in USERS.RESERVED):
         raise Refused('usage', 'invalid device name for a forward')
+    if team and not _team_may_forward(uid, caller, args.device, state):   # only a valid name reaches an owner record's path
+        raise Refused('permission', 'start forwards on a device assigned to your member account')
     return caller, args
+
+
+def _team_may_forward(uid: int, caller: str, device: str, state: Path | None) -> bool:
+    """an admin: any device. A member: the device's owner record decides when there is one; an unowned device must be in
+    their own namespace (u<uid>-NAME) or be one of their account's names. An agent session's a-* needs the record.
+    The forward agent's own owner check still runs before any rule is added."""
+    if USERS.is_admin(caller):
+        return True
+    owner = USERS.read_owner(state / 'frostline-agent' / 'devices' / device) if state is not None else None
+    if owner is not None:
+        return owner == caller
+    return USERS.in_member_space(uid, device) or device in USERS.own_devices(caller) or device == USERS.tool_device(caller)
 
 
 # ------------------------------------------------------------------------------------------------------------ firewall

@@ -1,6 +1,7 @@
 """direction rules 2, 5 and 8 + the eval lane's asks: one list of error classes with a build test, the
 call journal (FROSTLINE_JOURNAL, FROSTLINE_EVAL_RUN), `report --usage`, and `status` limits. Run: python3 -m unittest canon/stack/tools/tests/test_error_classes.py"""
 import glob
+import importlib
 import json
 import os
 import re
@@ -54,6 +55,33 @@ class Classes(unittest.TestCase):
         self.assertEqual(ERR.error_class({'ok': False, 'error': 'not-found'}), 'not-found')
         self.assertEqual(ERR.error_class({'ok': False, 'error': 'unknown tool x'}), 'unknown-tool')
         self.assertEqual(ERR.error_class({'ok': False, 'error': 'KeyError'}), 'other')
+
+
+class AbandonedRelaunch(unittest.TestCase):
+    """4.38 chain check 5c: look answered `relaunch-abandoned` (the Go observation), a class nothing documented"""
+
+    def test_look_and_screenshot_document_relaunch_abandoned(self) -> None:
+        verbs = json.loads((HERE / 'verbs.json').read_text())['verbs']
+        for verb in ('look', 'screenshot'):
+            with self.subTest(verb=verb):
+                self.assertIn('frostline relaunch', verbs[verb].get('errors', {}).get('relaunch-abandoned', ''))
+                source = json.loads((HERE / 'verbs' / f'{verb}.json').read_text())
+                self.assertEqual(source['manifest'].get('errors'), verbs[verb].get('errors'))
+
+    def test_every_class_a_verb_documents_is_on_the_list(self) -> None:
+        verbs = json.loads((HERE / 'verbs.json').read_text())['verbs']
+        listed = {kind for entry in verbs.values() for kind in entry.get('errors', {})}
+        self.assertEqual(listed - ERR.ERROR_CLASSES, set())
+
+    def test_the_contract_suite_accepts_the_reply(self) -> None:
+        sys.path.insert(0, str(HERE.parent.parent / 'valtools' / 'common'))
+        self.addCleanup(sys.path.pop, 0)
+        CS = importlib.import_module('contract_suite')
+        documented, source = CS.error_classes(str(HERE))
+        self.assertEqual(source, str(HERE / 'frostline_errors.py'))
+        reply = {'ok': False, 'cmd': 'look', 'error': 'relaunch-abandoned',
+                 'message': 'the device relaunch was abandoned; nothing is finishing it'}
+        self.assertIsNone(CS.judge_answer(reply, 3, documented, {0, 3}))
 
 
 class Journal(unittest.TestCase):

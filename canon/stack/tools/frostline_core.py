@@ -4740,7 +4740,7 @@ def _warm_cli():
         _claim_bound_check=_claim_bound_check, _clear_keychain=_clear_keychain,
         _device_trust_roots=_device_trust_roots, _holders=_holders, _launch_lock=_launch_lock,
         _launch_module=_launch_module, _learned_all=_learned_all, _mem_available_gb=_mem_available_gb,
-        _member_view=_member_view, _pool_cancel_request=_pool_cancel_request,
+        _member_cap_held=_member_cap_held, _member_view=_member_view, _pool_cancel_request=_pool_cancel_request,
         _pool_cgroup_headroom_gb=_pool_cgroup_headroom_gb, _pool_discard=_pool_discard, _pool_epoch=_pool_epoch,
         _pool_lock=_pool_lock, _pool_memory=_pool_memory, _pool_psi_some10=_pool_psi_some10,
         _pool_reclaim_path=_pool_reclaim_path, _pool_refill_decision=_pool_refill_decision,

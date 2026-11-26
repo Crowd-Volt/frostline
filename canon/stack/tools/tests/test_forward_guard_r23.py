@@ -162,6 +162,8 @@ class Request(unittest.TestCase):
             FL.USERS, in_group=mock.DEFAULT, default_device=mock.DEFAULT, own_devices=mock.DEFAULT, tool_device=mock.DEFAULT)
         self.m = self.enter.start()
         self.addCleanup(self.enter.stop)
+        self.admins: set[str] = set()   # every caller is a plain member unless a test names it an admin
+        self.m['in_group'].side_effect = lambda user, group: group == FL.USERS.USERS_GROUP or user in self.admins
         p = mock.patch.object(FL.pwd, 'getpwuid', lambda uid: Namespace(pw_name='m%d' % uid, pw_uid=uid, pw_dir='/home/m'))
         p.start()
         self.addCleanup(p.stop)
@@ -170,19 +172,17 @@ class Request(unittest.TestCase):
         return ['--id', 'f1', '--port', '8081', *extra]
 
     def test_team_box_refuses_the_service_uid(self):
-        self.m['in_group'].return_value = True
         with self.assertRaises(FL.Refused) as e:
             FL.request(999, self.args('--device', 'm1'), self.SVC, True)
         self.assertEqual(e.exception.kind, 'permission')
 
     def test_team_box_refuses_a_caller_outside_frostline_users(self):
-        self.m['in_group'].return_value = False
+        self.m['in_group'].side_effect = lambda user, group: False
         with self.assertRaises(FL.Refused) as e:
             FL.request(1002, self.args('--device', 'm2'), self.SVC, True)
         self.assertEqual(e.exception.kind, 'permission')
 
     def test_team_box_allows_only_the_callers_own_device(self):
-        self.m['in_group'].return_value = True
         self.m['own_devices'].return_value = ['m2']
         self.m['default_device'].return_value = 'm2'
         with self.assertRaises(FL.Refused) as e:
@@ -192,14 +192,12 @@ class Request(unittest.TestCase):
         self.assertEqual((caller, a.device), ('m1002', 'm2'))
 
     def test_team_box_allows_the_tool_device(self):
-        self.m['in_group'].return_value = True
         self.m['own_devices'].return_value = []
         self.m['tool_device'].return_value = 'toolx'
         caller, a = FL.request(1002, self.args('--device', 'toolx'), self.SVC, True)
         self.assertEqual((caller, a.device), ('m1002', 'toolx'))
 
     def test_session_devices_require_a_recorded_matching_owner(self) -> None:
-        self.m['in_group'].return_value = True
         self.m['own_devices'].return_value = []
         device = 'a-session1'
         with tempfile.TemporaryDirectory() as state, mock.patch.object(FL.USERS, 'read_owner') as owner:
@@ -213,6 +211,78 @@ class Request(unittest.TestCase):
             caller, args = FL.request(1002, self.args('--device', device), self.SVC, True, state=Path(state))
             self.assertEqual((caller, args.device), ('m1002', device))
             owner.assert_called_with(Path(state) / 'frostline-agent' / 'devices' / device)
+
+    def team_request(self, device: str, owners: dict[str, str] | None = None, uid: int = 995) -> tuple[str, str]:
+        """request() as member m<uid> on a team box whose device records are OWNERS ({device: account})"""
+        self.m['own_devices'].return_value = [f'm{uid}']
+        self.m['tool_device'].return_value = f'flb-u{uid}'
+        with tempfile.TemporaryDirectory() as state:
+            for name, owner in (owners or {}).items():
+                devdir = Path(state) / 'frostline-agent' / 'devices' / name
+                devdir.mkdir(parents=True)
+                (devdir / 'owner.json').write_text(json.dumps({'owner': owner}))
+            caller, args = FL.request(uid, self.args('--device', device), self.SVC, True, state=Path(state))
+        return caller, args.device
+
+    def assert_forward_refused(self, device: str, owners: dict[str, str] | None = None,
+                               kind: str = 'permission') -> None:
+        with self.subTest(device=device):
+            with self.assertRaises(FL.Refused) as denied:
+                self.team_request(device, owners)
+            self.assertEqual(denied.exception.kind, kind, device)
+
+    def test_member_namespace_device_is_the_members(self) -> None:
+        for owners in (None, {'u995-rnprobe': 'm995'}):
+            self.assertEqual(self.team_request('u995-rnprobe', owners), ('m995', 'u995-rnprobe'))
+
+    def test_another_members_namespace_device_is_refused(self) -> None:
+        for name in ('u996-x', 'u996-rnprobe', 'u9950-rnprobe', 'u99-rnprobe'):
+            self.assert_forward_refused(name)
+            self.assert_forward_refused(name, {name: 'm996'})
+
+    def test_namespace_device_recorded_to_someone_else_is_refused(self) -> None:
+        self.assert_forward_refused('u995-rnprobe', {'u995-rnprobe': 'm996'})
+
+    def test_member_default_and_tool_devices_recorded_to_someone_else_are_refused(self) -> None:
+        for name in ('m995', 'flb-u995'):
+            self.assert_forward_refused(name, {name: 'm996'})
+
+    def test_member_prefix_tricks_are_refused(self) -> None:
+        # a bare or doubled prefix names no device of anyone's
+        for name in ('u995-', 'u995--x', 'U995-x', 'u0995-x', 'xu995-x'):
+            self.assert_forward_refused(name)
+        # not device names at all: refused before any owner record path is built from them
+        for name in ('u995-../', 'u995-../u996-x', 'u995-a/../../x', '../u995-x', 'u995-a.b', 'u995-a\n',
+                     'u995-' + 'x' * 12):
+            with mock.patch.object(FL.USERS, 'read_owner') as owner:
+                self.assert_forward_refused(name, kind='usage')
+                owner.assert_not_called()
+
+    def test_the_namespace_helper_holds_on_its_own(self) -> None:
+        # the whole name must be a device name: a 16-character limit that the part after the prefix alone would pass
+        self.assertTrue(FL.USERS.in_member_space(995, 'u995-' + 'x' * 11))
+        self.assertFalse(FL.USERS.in_member_space(995, 'u995-' + 'x' * 12))
+        self.assertFalse(FL.USERS.in_member_space(996, 'u995-x'))
+
+    def test_unowned_plain_name_is_refused_for_a_member(self) -> None:
+        self.assert_forward_refused('rnprobe')
+        self.assert_forward_refused('proof-0a1b2c')
+
+    def test_owner_record_decides_any_device_name(self) -> None:
+        self.assertEqual(self.team_request('rnprobe', {'rnprobe': 'm995'}), ('m995', 'rnprobe'))
+        for name in ('rnprobe', 'a-session1', 'proof-0a1b2c', 'm996'):
+            self.assert_forward_refused(name, {name: 'm996'})
+
+    def test_admin_may_forward_on_any_valid_device(self) -> None:
+        self.admins.add('m995')
+        self.assertEqual(self.team_request('proof-0a1b2c3d'), ('m995', 'proof-0a1b2c3d'))
+        self.assert_forward_refused('proof-../x', kind='usage')
+        self.assert_forward_refused('bgcache', kind='usage')
+
+    def test_admin_still_needs_a_member_account(self) -> None:
+        self.admins.add('m995')
+        self.m['in_group'].side_effect = lambda user, group: group == FL.USERS.ADMIN_GROUP
+        self.assert_forward_refused('proof-0a1b2c3d')
 
     def test_reserved_and_invalid_device_names(self):
         for name in ('default', 'bgcache', 'bad name', 'x' * 17):

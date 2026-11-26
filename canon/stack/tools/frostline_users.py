@@ -222,6 +222,13 @@ def member_space(uid: int) -> str:
     return f'u{uid}-'
 
 
+def in_member_space(uid: int, device: str) -> bool:
+    """DEVICE is u<uid>-NAME: a device name as a whole, with a device name after UID's own prefix"""
+    prefix = member_space(uid)
+    return (device.startswith(prefix) and re.fullmatch(DEVICE_RE, device) is not None
+            and re.fullmatch(DEVICE_RE, device[len(prefix):]) is not None)
+
+
 def member_device(user: str | None, name: str | None, devices: Path | str,
                   _members: list[str] | None = None) -> str | None:
     """The device a member's NAME means. Their own names stay as they are: the default device and NAME-2.., the flb tool

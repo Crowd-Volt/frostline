@@ -13,6 +13,9 @@
       "stdin": false,
       "default_deadline_s": 60
     },
+    "errors": {
+      "relaunch-abandoned": "exit 3: a relaunch ended without finishing and nothing will finish it. Run `frostline relaunch` (or `frostline down`)."
+    },
     "kit": [
       "frostline.py",
       "frostline_commands/host.py",

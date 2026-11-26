@@ -15,6 +15,12 @@ from .schema import (
     flag,
 )
 
+# look and screenshot's `errors` table: the classes of theirs that need saying, each with what to run
+RELAUNCH_ABANDONED = (
+    "exit 3: a relaunch ended without finishing and nothing will finish it. "
+    "Run `frostline relaunch` (or `frostline down`)."
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ScreenshotArgs:
@@ -76,6 +82,9 @@ SCREENSHOT = Command[ScreenshotArgs, Host, Result | None](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
+            },
+            "errors": {
+                "relaunch-abandoned": RELAUNCH_ABANDONED,
             },
             "kit": [
                 "frostline.py",
@@ -195,6 +204,9 @@ LOOK = Command[LookArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
+            },
+            "errors": {
+                "relaunch-abandoned": RELAUNCH_ABANDONED,
             },
             "kit": [
                 "frostline.py",
