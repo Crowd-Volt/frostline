@@ -46,6 +46,12 @@ def wait(a: WaitArgs | argparse.Namespace, host: Host) -> Result:
 
     def probe(cond: str, arg: str | None) -> tuple[bool, dict]:
         if cond == "file":
+            if (why := host.file_wait_refusal(arg)) is not None:
+                raise FW.Stop(
+                    why,
+                    why="denied",
+                    next="frostline wait --for file PATH   (PATH inside one of your own devices)",
+                )
             return FW.check_file(arg)
         if cond in ("cache-ready", "background-idle", "quiet"):
             bg, sc = host._background_state(), host._shared_cache_state()

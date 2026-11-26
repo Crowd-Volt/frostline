@@ -12878,6 +12878,21 @@ def _selector(cmd, value, where, depth: int = 0):
 import frostline_maestro as MAE   # noqa: E402  lab 4 L4-0220
 
 
+def file_wait_refusal(path: str) -> str | None:
+    """`wait --for file` runs as the service user, which sees every box path: a member may only look inside a device tree they
+    own (links resolved), so the verb is no way to probe another member's files or the box's. Admins and a solo box: no limit."""
+    if not _member_quiet():
+        return None
+    real = os.path.realpath(os.path.expanduser(path))
+    for dev in sorted((STATE / 'devices').glob('*')):
+        try:
+            if real.startswith(os.path.realpath(dev) + os.sep) and USERS.read_owner(dev) == CALLER:
+                return None
+        except Exception:   # noqa: BLE001
+            continue
+    return 'wait --for file looks only inside your own devices on a shared box (an admin may look anywhere)'
+
+
 def _member_quiet():
     """lab 4 L4-0233 (#438 second review N6): a member's flow errors name places (line, column), never file contents"""
     return MULTI and not GATED and not USERS.is_admin(CALLER)

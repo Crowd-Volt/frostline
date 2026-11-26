@@ -76,6 +76,29 @@ class Wait(unittest.TestCase):
         self.assertEqual((o['ok'], o['error'], o['why'], o['next']), (False, 'stopped', 'launch-failed', 'frostline doctor --last'))
         self.assertLess(o['waited_s'], 1)
 
+    def test_file_wait_on_a_shared_box_stays_in_the_callers_own_devices(self) -> None:
+        """the service user sees every box path: a member may look only inside a device they own; an admin and a solo box anywhere"""
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / 'devices'
+            (root / 'alice').mkdir(parents=True)
+            (root / 'bob').mkdir()
+            (root / 'alice' / 'out.txt').write_text('x')
+            outside = Path(d) / 'secret'
+            outside.write_text('x')
+            (root / 'alice' / 'link').symlink_to(outside)
+            owners = {'alice': 'alice', 'bob': 'bob'}
+            fake = mock.Mock(read_owner=lambda dev: owners[Path(dev).name], is_admin=lambda user: user == 'boss')
+            with mock.patch.object(F, 'STATE', Path(d)), mock.patch.object(F, 'USERS', fake), \
+                    mock.patch.object(F, 'MULTI', True), mock.patch.object(F, 'GATED', False):
+                with mock.patch.object(F, 'CALLER', 'alice'):
+                    self.assertIsNone(F.file_wait_refusal(str(root / 'alice' / 'out.txt')))
+                    for other in (root / 'bob' / 'x', outside, root / 'alice' / 'link', Path('/etc/passwd'), root / 'alice' / '..' / 'bob' / 'x'):
+                        self.assertIn('only inside your own devices', F.file_wait_refusal(str(other)) or '', str(other))
+                with mock.patch.object(F, 'CALLER', 'boss'):
+                    self.assertIsNone(F.file_wait_refusal('/etc/passwd'))
+            with mock.patch.object(F, 'MULTI', False):
+                self.assertIsNone(F.file_wait_refusal('/etc/passwd'))
+
     def test_file(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'done.json'
