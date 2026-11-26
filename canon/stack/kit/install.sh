@@ -1821,7 +1821,9 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
   # A shared stable view outlives its devices, and the mount helper never lets a launch replace a view others may use: an update
   # whose view differs under the same key would have its first launch refused while the old one holds the path. Release the
   # ones no launch uses (best effort: the tool always exits 0; a launch that still finds the path held keeps its private view).
-  doit "Release unused shared stable views" sudo -u "$SVC_USER" -H env -u SUDO_USER python3 -B "$PREFIX/stack/tools/frostline_views.py" --release-stable
+  # Never fatal: a rollback runs this with the OLDER kit's tool (PREFIX already points at the target), which does not know the flag
+  # (or stable roots at all), and the release is best effort in any case.
+  doit "Release unused shared stable views" sh -c 'sudo -u "$1" -H env -u SUDO_USER python3 -B "$2" --release-stable || true' _ "$SVC_USER" "$PREFIX/stack/tools/frostline_views.py"
   echo
   log "RUN frostline setup"
   setup_since=$(date +%s)

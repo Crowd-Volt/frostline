@@ -331,6 +331,33 @@ class UpdateAndDownRelease(unittest.TestCase):
             "return 0   # best effort", (TOOLS / "frostline_views.py").read_text()
         )
 
+    def test_the_installer_step_survives_an_older_kits_tool_that_does_not_know_the_flag(
+        self,
+    ) -> None:
+        # A rollback runs the step with the target (older) kit's frostline_views.py: argparse exits 2 on --release-stable.
+        line = next(
+            row
+            for row in INSTALL.splitlines()
+            if 'doit "Release unused shared stable views"' in row
+        )
+        snippet = line.split("sh -c '", 1)[1].split("' _", 1)[0]
+        self.assertIn("|| true", snippet)
+        with tempfile.TemporaryDirectory() as tmp:
+            old_tool = Path(tmp) / "frostline_views.py"
+            old_tool.write_text(
+                "import argparse\nap = argparse.ArgumentParser()\nap.add_argument('--dry-run')\nap.parse_args()\n"
+            )
+            plain = snippet.replace('sudo -u "$1" -H env -u SUDO_USER ', "")
+            ran = subprocess.run(
+                ["sh", "-c", plain, "_", "frostline", str(old_tool)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(ran.returncode, 0)
+            self.assertIn(
+                "unrecognized arguments", ran.stderr
+            )  # the old tool did fail; the step did not
+
     def test_down_all_releases_the_unused_roots(self) -> None:
         text = (TOOLS / "frostline_commands/lifecycle.py").read_text()
         self.assertIn('"_release_stale_stable_roots", None', text)
