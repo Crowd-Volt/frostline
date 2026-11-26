@@ -92,17 +92,11 @@ def tree_bytes(path, cap_files=400000):
 
 def _real(paths):
     """paths as the file system names them: a session can spell its launch record through an alias of the folder
-    (STATE/launch is a link to STATE/demoapp-launch), and a protected run must match whichever spelling a scan finds"""
-    out = set()
-    for p in paths:
-        if not p:
-            continue
-        out.add(str(Path(p)))
-        try:
-            out.add(str(Path(p).resolve()))
-        except OSError:
-            pass
-    return out
+    (STATE/launch is a link to STATE/demoapp-launch), and a protected run must match whichever spelling a scan finds.
+    A frozenset is already resolved (auto() does it once: remove() ran once per record and resolved all ~2,000 held paths each time)"""
+    if isinstance(paths, frozenset):
+        return paths
+    return frozenset(s for p in paths if p for s in (str(Path(p)), os.path.realpath(p)))
 
 
 SNAPSHOT_STALE_DAYS = 30.0
@@ -683,7 +677,7 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
             out['spills'] = trim_spills(launch_list, pin_names, live, now, t_end, clock)
             # a launch record whose runner may still be alive is in use, whatever the sessions say
             held = [str(p) for r in launch_list for p in _children(r) if _running(p, now)]
-            protected = [*protected, *held]
+            protected = _real([*protected, *held])
             out['running_records'] = len(held)
             done, refused, deferred = [], [], 0
 
@@ -706,14 +700,14 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
                                       sizes=False)['remove'])
             cap_status: dict = {}
             if cfg['max_bytes'] > 0 and not deferred and clock() < t_end:
-                deferred += work(_cap_items(runs_dir, launch_list, _real(protected), pin_names, cfg['max_bytes'], cfg['keep'], now,
+                deferred += work(_cap_items(runs_dir, launch_list, protected, pin_names, cfg['max_bytes'], cfg['keep'], now,
                                             set(), max(0.0, t_end - clock()), clock, cap_status))
             elif cfg['max_bytes'] > 0:
                 cap_status['incomplete'] = True   # no time left to look at the size bound
             if cap_status.get('incomplete'):
                 out['cap_incomplete'] = True   # the size bound was not checked this pass (the age bound still holds)
             trim_status: dict = {}   # after the deletions: only what survives them is cut, and the deletions get the budget first
-            out['stderr_trimmed'] = trim_stderr(launch_list, pin_names, [*protected, *live], now, t_end, clock, status=trim_status)
+            out['stderr_trimmed'] = trim_stderr(launch_list, pin_names, protected | _real(live), now, t_end, clock, status=trim_status)
             if trim_status.get('deferred'):
                 out['stderr_deferred'] = True
                 if out['stderr_trimmed']:

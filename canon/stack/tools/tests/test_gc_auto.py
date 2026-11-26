@@ -399,6 +399,30 @@ class Backlog(Box):
         )
         self.assertFalse(json.loads((self.root / GC.AUTO_STAMP).read_text())["more"])
 
+    def test_the_held_records_are_resolved_once_not_once_per_removal(self) -> None:
+        """lab 6 (MEASURED): 56 removals each resolved all ~2,000 held records again: 207,622 realpath calls, 14.7 of a 20.5 CPU-s pass"""
+        for i in range(40):
+            self.record(self.lr, f"old{i:02d}", 30 + i, finished=True)
+        held = [
+            self.record(self.lr, f"held{i:03d}", 0.1, finished=None) for i in range(150)
+        ]
+        calls = []
+        real = os.path.realpath
+        env = {"FROSTLINE_RUNS_MAX_GB": "0"}
+        with (
+            mock.patch.object(GC, "AUTO_KEEP_NEWEST", 0),
+            mock.patch.object(
+                GC.os.path, "realpath", lambda p, **k: calls.append(p) or real(p, **k)
+            ),
+        ):
+            out = self.auto(protected=[str(p) for p in held], env=env, budget_s=1000)
+        self.assertEqual(out["removed_count"], 40)
+        self.assertEqual(
+            sorted(p.name for p in self.lr.iterdir()), sorted(p.name for p in held)
+        )
+        # one resolve per held record, plus a few per scanned record: far below removals x held (40 x 150 = 6,000)
+        self.assertLess(len(calls), 3 * (150 + 190), len(calls))
+
 
 class Diagnosis(Box):
     """a spill the runner kept because its verification failed waits for the stale bound"""
