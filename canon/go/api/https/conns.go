@@ -149,14 +149,19 @@ func (s *Server) markAuthed(ctx context.Context) {
 	}
 }
 
-// sourceKey is the address a per-source limit counts: an IPv4 address, or an IPv6 /64 (a host holds a whole /64).
+// tailnet6 is Tailscale's IPv6 range: every node has its own /128 in it, and WireGuard ties a source address to its peer key,
+// so a source there is one address. Every node shares the /64, so a /64 key would make the whole tailnet one source.
+var tailnet6 = netip.MustParsePrefix("fd7a:115c:a1e0::/48")
+
+// sourceKey is the address a per-source limit counts: an IPv4 address, a tailnet IPv6 address as it is, or another IPv6
+// address by its /64 (a host holds a whole /64).
 func sourceKey(remote string) netip.Addr {
 	ap, err := netip.ParseAddrPort(remote)
 	if err != nil {
 		return netip.Addr{}
 	}
 	a := ap.Addr().Unmap()
-	if a.Is6() {
+	if a.Is6() && !tailnet6.Contains(a) {
 		p, _ := a.Prefix(64)
 		return p.Addr()
 	}

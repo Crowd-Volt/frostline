@@ -69,6 +69,7 @@ type Config struct {
 	Log      *slog.Logger
 	Audit    Auditor       // optional: records every authenticated /v2/call (serve always sets it)
 	Journal  UploadJournal // optional: keeps each credential's partial uploads across a restart
+	Enroller Enroller      // optional: serves POST /v2/enroll; without one the route does not exist
 	Limits   Limits
 	Unpinned bool
 }
@@ -81,6 +82,7 @@ type Server struct {
 	perToken       map[tokenKey]int
 	refusalWindows map[refusalKey]*refusalWindow
 	conns          *connLimiter
+	enroll         enrollGate
 	now            func() time.Time
 	cfg            Config
 	total          int
@@ -213,13 +215,16 @@ func serverHTTP2() *http.HTTP2Config {
 		PingTimeout: 15 * time.Second, WriteByteTimeout: 30 * time.Second}
 }
 
-// Handler routes /v2/call and /v2/blob/{sha256}. Every other path is not_found.
+// Handler routes /v2/call, /v2/blob/{sha256}, /v2/out/{sha256} and, with an Enroller, /v2/enroll. Every other path is not_found.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST /v2/call", s.guard(s.call))
 	mux.Handle("HEAD /v2/blob/{digest}", s.guard(s.blobStat))
 	mux.Handle("PUT /v2/blob/{digest}", s.guard(s.blobPut))
 	mux.Handle("GET /v2/out/{digest}", s.guard(s.outGet))
+	if s.cfg.Enroller != nil {
+		mux.HandleFunc("POST /v2/enroll", s.enrollRoute)
+	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		refuse(w, KindNotFound, "no such route")
 	})

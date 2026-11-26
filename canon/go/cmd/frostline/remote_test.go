@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -56,7 +58,19 @@ type noCore struct{}
 func (noCore) Dial(context.Context) (*wire.Conn, error) { return nil, os.ErrInvalid }
 
 // aBox is a serve that knows one token and nothing else; enough for a login.
-func aBox(t *testing.T) (url, pin string) {
+func aBox(t *testing.T) (url, pin string) { return aBoxWith(t, nil) }
+
+// oneInvite redeems the one code "good-code-good-code-good" for loginToken.
+type oneInvite struct{}
+
+func (oneInvite) Enroll(_ context.Context, code string) (https.Enrollment, error) {
+	if code != "good-code-good-code-good" {
+		return https.Enrollment{}, https.ErrEnrollCode
+	}
+	return https.Enrollment{Token: loginToken, Name: "laptop-1", Scopes: []string{"drive"}, Expires: time.Now().Add(time.Hour).Unix()}, nil
+}
+
+func aBoxWith(t *testing.T, enroller https.Enroller) (url, pin string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "tls")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -66,7 +80,7 @@ func aBox(t *testing.T) (url, pin string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := https.NewServer(&https.Config{Auth: oneToken{}, Policy: openPolicy{}, Blobs: emptyStore{}, Core: noCore{}, Unpinned: true,
+	srv, err := https.NewServer(&https.Config{Auth: oneToken{}, Policy: openPolicy{}, Blobs: emptyStore{}, Core: noCore{}, Unpinned: true, Enroller: enroller,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
@@ -165,6 +179,41 @@ func (r *rig) save(t *testing.T, name, device string) {
 	defer store.Close()
 	if err = store.Save(&remote.Context{Name: name, URL: "https://box.example:7401", Pin: https.Pin{7}.String(), Device: device}, loginToken); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// An invite logs in without a token or a pin: the invite carries the key pin and the one-time code, and the context it saves
+// holds the token the box issued, never printed.
+func TestLoginByInviteRedeemsAndSavesAContext(t *testing.T) {
+	url, pin := aBoxWith(t, oneInvite{})
+	hostport := strings.TrimPrefix(url, "https://")
+	host, port, _ := net.SplitHostPort(hostport)
+	p, err := https.ParsePin(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := "flinv1:" + host + ":" + port + ":" + hex.EncodeToString(p[:]) + ":"
+	r := newRig(t, "")
+	if code := r.run(t, "login", invite+"wrong-code-wrong-code-xx", "--name", "box"); code == 0 {
+		t.Fatalf("a wrong code logged in: %s", r.stdout)
+	}
+	r = newRig(t, "")
+	if code := r.run(t, "login", invite+"good-code-good-code-good", "--name", "box", "--json"); code != 0 {
+		t.Fatalf("login: %d %s %s", code, r.stdout, r.stderr)
+	}
+	if strings.Contains(r.stdout.String()+r.stderr.String(), loginToken) {
+		t.Fatal("login printed the token")
+	}
+	store, err := remote.OpenStore(r.conf, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if rc, _, rerr := store.Resolve(""); rerr != nil || rc.Name != "box" || rc.Token != loginToken || rc.Pin != pin {
+		t.Fatalf("saved: %+v, %v", rc, rerr)
+	}
+	if code := r.run(t, "login", invite+"good-code-good-code-good", "--pin", pin); code == 0 {
+		t.Fatal("an invite with --pin was accepted")
 	}
 }
 

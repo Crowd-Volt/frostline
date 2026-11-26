@@ -1,0 +1,98 @@
+package https
+
+import (
+	"context"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fakeEnroller struct {
+	err   error
+	calls int
+}
+
+func (f *fakeEnroller) Enroll(_ context.Context, code string) (Enrollment, error) {
+	f.calls++
+	if f.err != nil || code != "good-code-good-code-good" {
+		if f.err != nil {
+			return Enrollment{}, f.err
+		}
+		return Enrollment{}, ErrEnrollCode
+	}
+	return Enrollment{Token: "flt_x", Name: "laptop-1", Scopes: []string{"drive"}, Expires: 9}, nil
+}
+
+func postEnroll(t *testing.T, h *harness, body string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.server.URL+"/v2/enroll", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := h.client.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+// Without an Enroller the route does not exist.
+func TestEnrollRouteAbsentWithoutEnroller(t *testing.T) {
+	h := newHarness(t, &harnessOpts{})
+	if code, _ := postEnroll(t, h, `{"code":"x"}`); code != http.StatusNotFound {
+		t.Fatalf("status %d", code)
+	}
+}
+
+// A refused code is one answer with no token, five of them close the door for the source until the window passes, and the
+// Enroller is not asked while it is closed. Malformed bodies count as failures too.
+func TestEnrollFailuresLockTheSourceOut(t *testing.T) {
+	e := &fakeEnroller{}
+	h := newHarness(t, &harnessOpts{enroller: e})
+	now := time.Now()
+	h.srv.now = func() time.Time { return now }
+	if code, body := postEnroll(t, h, `{"code":"good-code-good-code-good"}`); code != 200 || !strings.Contains(body, `"token":"flt_x"`) {
+		t.Fatalf("a good code: %d %s", code, body)
+	}
+	for i := range 4 {
+		if code, body := postEnroll(t, h, `{"code":"nope-nope-nope-nope-nope"}`); code != http.StatusUnauthorized || strings.Contains(body, "flt_") {
+			t.Fatalf("refusal %d: %d %s", i, code, body)
+		}
+	}
+	if code, _ := postEnroll(t, h, `{"code":"x","extra":1}`); code != http.StatusBadRequest {
+		t.Fatalf("an unknown member: %d", code)
+	}
+	asked := e.calls
+	if code, _ := postEnroll(t, h, `{"code":"good-code-good-code-good"}`); code != http.StatusTooManyRequests || e.calls != asked {
+		t.Fatalf("locked out: %d, enroller asked %d times", code, e.calls-asked)
+	}
+	now = now.Add(enrollWindow + time.Second)
+	if code, _ := postEnroll(t, h, `{"code":"good-code-good-code-good"}`); code != 200 {
+		t.Fatalf("after the window: %d", code)
+	}
+}
+
+// A box failure is 503 and does not count against the caller.
+func TestEnrollBoxFailureIsNotTheCallersFault(t *testing.T) {
+	e := &fakeEnroller{err: io.ErrUnexpectedEOF}
+	h := newHarness(t, &harnessOpts{enroller: e})
+	for range 8 {
+		if code, _ := postEnroll(t, h, `{"code":"good-code-good-code-good"}`); code != http.StatusServiceUnavailable {
+			t.Fatalf("status %d", code)
+		}
+	}
+}
+
+// Another address (or a /64) has its own count; the whole box has a total.
+func TestEnrollSourceKey(t *testing.T) {
+	if a, b := sourceKey("[2001:db8:1:2::1]:5"), sourceKey("[2001:db8:1:2:ffff::9]:6"); a != b {
+		t.Fatalf("one /64 got two keys: %v %v", a, b)
+	}
+	if sourceKey("10.0.0.1:1") == sourceKey("10.0.0.2:1") || sourceKey("[::ffff:10.0.0.1]:1") != sourceKey("10.0.0.1:2") {
+		t.Fatal("v4 keys")
+	}
+}

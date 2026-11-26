@@ -26,7 +26,7 @@ type remoteCaller interface {
 const contextsRefused = "contexts are for your own account: root and the service user never use them"
 
 const (
-	loginUsage   = "frostline login URL --pin PIN [--name NAME] [--default-device DEVICE] [--token-file FILE]"
+	loginUsage   = "frostline login INVITE [--name NAME] [--default-device DEVICE]   |   frostline login URL --pin PIN [--name NAME] [--default-device DEVICE] [--token-file FILE]"
 	contextUsage = "frostline context ls | use NAME | rm NAME"
 	maxTokenRead = 4097
 )
@@ -160,6 +160,9 @@ func parseLogin(args []string) (loginOptions, string) {
 }
 
 func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fail failFn) (int, bool) {
+	if len(args) > 0 && strings.HasPrefix(args[0], remote.InvitePrefix) {
+		return app.loginInvite(ctx, args, jsonMode, fail)
+	}
 	opts, problem := parseLogin(args)
 	if problem != "" {
 		return fail(render.ClientUsage, problem, loginUsage)
@@ -194,6 +197,56 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 		Current string `json:"current"`
 		OK      bool   `json:"ok"`
 	}{"login", c.Name, c.URL, current, true}, fmt.Sprintf("logged in to %s as context %s (current: %s)", c.URL, c.Name, current)), true
+}
+
+// loginInvite is `frostline login flinv1:HOST:PORT:SPKI:CODE`: the invite carries the box's key pin and a one-time code, so
+// there is no token to paste. --pin, --token-file and a second address are refused (the invite is the whole credential).
+func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bool, fail failFn) (int, bool) {
+	inv, err := remote.ParseInvite(args[0])
+	if err != nil {
+		return fail(render.ClientUsage, err.Error(), loginUsage)
+	}
+	for _, a := range args[1:] {
+		if flag, _, _ := strings.Cut(a, "="); flag == "--pin" || flag == "--token-file" {
+			return fail(render.ClientUsage, "an invite takes only --name and --default-device", loginUsage)
+		}
+	}
+	opts, problem := parseLogin(append([]string{inv.URL(), "--pin", inv.PinString()}, args[1:]...))
+	if problem != "" {
+		return fail(render.ClientUsage, "an invite takes only --name and --default-device", loginUsage)
+	}
+	if opts.name == "" {
+		if opts.name = remote.HostName(inv.URL()); opts.name == "" {
+			return fail(render.ClientUsage, "name this context with --name", loginUsage)
+		}
+	}
+	build, err := app.build()
+	if err != nil {
+		return fail(render.ClientUsage, err.Error(), loginUsage)
+	}
+	store, err := app.openStore(true)
+	if err != nil {
+		return fail(render.ClientUsage, err.Error(), loginUsage)
+	}
+	defer store.Close()
+	c := &remote.Context{Name: opts.name, Device: opts.device}
+	stale, err := remote.LoginInvite(ctx, store, c, inv, build)
+	if err != nil {
+		return app.remoteFailure("login", jsonMode, err), true
+	}
+	current, _ := store.Current()
+	human := fmt.Sprintf("logged in to %s as context %s (current: %s)", c.URL, c.Name, current)
+	if stale {
+		human += "\nthis client is older than the box's kit: run `frostline update` before the first call"
+	}
+	return app.printResult(jsonMode, struct {
+		Command string `json:"cmd"`
+		Name    string `json:"name"`
+		URL     string `json:"url"`
+		Current string `json:"current"`
+		Stale   bool   `json:"client_update,omitempty"`
+		OK      bool   `json:"ok"`
+	}{"login", c.Name, c.URL, current, stale, true}, human), true
 }
 
 // readToken takes the token from a file, or from stdin: a pipe is read whole, a terminal is asked without echo.

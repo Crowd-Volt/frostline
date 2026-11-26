@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,6 +40,8 @@ type running struct {
 	dirs  Dirs
 	build https.Build
 	pin   https.Pin
+	// denyEnroll makes the fake core refuse _enroll as the real one refuses a code that is not the caller's.
+	denyEnroll atomic.Bool
 }
 
 func startRun(t *testing.T) *running {
@@ -48,6 +51,10 @@ func startRun(t *testing.T) *running {
 	r := &running{dirs: DefaultDirs(home), build: https.Build{Target: "linux-arm64", Digest: digest}, cores: make(chan wire.Call, 8), done: make(chan error, 1)}
 	sock := fakeCore(t, func(conn *wire.Conn, call wire.Call) {
 		r.cores <- call
+		if call.Verb == "_enroll" && r.denyEnroll.Load() {
+			_ = conn.Send(wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeDenied, Message: "the invite code is not valid for this account"}})
+			return
+		}
 		_ = conn.Send(wire.Accepted{Call: "srv"})
 		_ = conn.Send(wire.Exit{Code: 0})
 	})

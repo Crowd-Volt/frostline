@@ -102,7 +102,8 @@ func Run(ctx context.Context, opts *Options) error {
 		return err
 	}
 	defer func() { _ = journal.Close() }()
-	server, err := https.NewServer(&https.Config{Auth: NewTokens(opts.Dirs.Config, now), Policy: policy, Blobs: NewBlobs(opts.CoreSocket),
+	tokens := NewTokens(opts.Dirs.Config, now)
+	server, err := https.NewServer(&https.Config{Auth: tokens, Enroller: NewEnroller(opts.CoreSocket, tokens, now), Policy: policy, Blobs: NewBlobs(opts.CoreSocket),
 		Core: Core{Socket: opts.CoreSocket}, Builds: builds, Log: opts.Log, Audit: audit, Journal: journal, Limits: opts.Limits})
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)

@@ -37,6 +37,8 @@ func routeLabel(r *http.Request) string {
 	switch {
 	case r.URL.Path == "/v2/call":
 		return "call"
+	case r.URL.Path == "/v2/enroll":
+		return "enroll"
 	case strings.HasPrefix(r.URL.Path, "/v2/blob/") && r.Method == http.MethodHead:
 		return "blob_head"
 	case strings.HasPrefix(r.URL.Path, "/v2/blob/"):
