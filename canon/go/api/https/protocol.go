@@ -102,6 +102,8 @@ type Event struct {
 	Elapsed time.Duration
 	Exit    int
 	Bytes   int64
+	// Repeats is, on a refusal's summary line, how many identical refusals followed the first line inside its window.
+	Repeats int
 }
 
 // Auditor records finished requests. Record must not block for long: it runs on the request's goroutine.

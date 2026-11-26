@@ -88,13 +88,14 @@ type auditLine struct {
 	Exit    int    `json:"exit"`
 	MS      int64  `json:"ms"`
 	Bytes   int64  `json:"bytes,omitempty"`
+	Repeats int    `json:"repeats,omitempty"`
 }
 
 // Record appends the event.
 func (a *Audit) Record(ev *https.Event) {
 	line, err := json.Marshal(auditLine{At: ev.At.UTC().Format(time.RFC3339Nano), Token: clip(string(ev.Token)), Route: clip(ev.Route),
 		Verb: clip(string(ev.Verb)), Device: clip(string(ev.Device)), Outcome: clip(ev.Outcome), Exit: ev.Exit, MS: ev.Elapsed.Milliseconds(),
-		Sha: clip(ev.Sha), Range: clip(ev.Range), Bytes: ev.Bytes})
+		Sha: clip(ev.Sha), Range: clip(ev.Range), Bytes: ev.Bytes, Repeats: ev.Repeats})
 	if err == nil {
 		err = a.append(append(line, '\n'))
 	}

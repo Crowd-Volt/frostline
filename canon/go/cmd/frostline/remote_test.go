@@ -88,12 +88,13 @@ type recorded struct {
 }
 
 type fakeRemote struct {
-	got  *recorded
-	err  error
-	exit wire.Exit
+	err    error
+	got    *recorded
+	parked *wire.Artifact
+	exit   wire.Exit
 }
 
-func (f *fakeRemote) Call(_ context.Context, call *wire.Call, t *callerio.Transfer, streams local.Streams, _ <-chan os.Signal, _ local.ArtifactSink) (wire.Exit, error) {
+func (f *fakeRemote) Call(ctx context.Context, call *wire.Call, t *callerio.Transfer, streams local.Streams, _ <-chan os.Signal, sink local.ArtifactSink) (wire.Exit, error) {
 	f.got.n++
 	f.got.call = *call
 	for _, b := range t.Bundles {
@@ -102,6 +103,16 @@ func (f *fakeRemote) Call(_ context.Context, call *wire.Call, t *callerio.Transf
 		}
 	}
 	_, _ = io.WriteString(streams.Stdout, "ran on the box\n")
+	if f.parked != nil {
+		file, err := os.CreateTemp("", "parked")
+		if err != nil {
+			return f.exit, err
+		}
+		defer func() { _ = file.Close(); _ = os.Remove(file.Name()) }()
+		if err = sink(ctx, *f.parked, file); err != nil {
+			return f.exit, &https.OutputError{Exit: f.exit, Err: err}
+		}
+	}
 	return f.exit, f.err
 }
 
@@ -520,6 +531,23 @@ func TestAFailedOutputFetchKeepsTheCallsExitCode(t *testing.T) {
 		}
 		if code = r.run(t, "tap", "1", "2", "--json"); code != tc.want || !strings.Contains(r.stdout.String(), "exited with code "+strconv.Itoa(tc.exit)) {
 			t.Errorf("--json, exit %d: code %d, stdout %q", tc.exit, code, r.stdout)
+		}
+	}
+}
+
+// A parked artifact the output sink refuses by name (nothing asked for it) still returns the call's own exit code when the
+// call failed, and 125 when it succeeded (REVIEW-1671 nit 8c). Before the exit frame there is no code to keep: inline
+// refusals stay 125.
+func TestARefusedParkedOutputKeepsTheCallsExitCode(t *testing.T) {
+	for _, tc := range []struct{ exit, want int }{{7, 7}, {0, 125}} {
+		r := newRig(t, "")
+		r.save(t, "one", "d1")
+		r.app.dial = func(remote.Resolved) (remoteCaller, error) {
+			return &fakeRemote{got: r.got, exit: wire.Exit{Code: tc.exit},
+				parked: &wire.Artifact{Name: "nobody-asked", Kind: "file", Size: 3, Out: strings.Repeat("a", 64)}}, nil
+		}
+		if code := r.run(t, "tap", "1", "2"); code != tc.want {
+			t.Errorf("exit %d: code %d, stderr %q", tc.exit, code, r.stderr)
 		}
 	}
 }

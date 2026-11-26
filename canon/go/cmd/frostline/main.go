@@ -337,10 +337,16 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	if errors.Is(err, local.ErrInterrupted) {
 		return 130
 	}
-	if publication != nil {
-		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, publication.Error(), "check the output path", 125)
-	}
 	var lost *https.OutputError
+	if publication != nil {
+		// A parked output is fetched after the call's exit frame: the call ran, so a failing call keeps its own code and only
+		// a successful one is refused. An inline artifact is refused before the exit frame, so there is no code to keep.
+		code := 125
+		if errors.As(err, &lost) && lost.Exit.Code != 0 {
+			code = lost.Exit.Code
+		}
+		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientPublication, publication.Error(), "check the output path", code)
+	}
 	if errors.As(err, &lost) {
 		// The call ran and exited; only its parked output is missing. A failing call keeps its own code; a call that
 		// succeeded is refused like any other output that could not be published.

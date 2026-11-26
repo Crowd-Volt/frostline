@@ -39,6 +39,9 @@ type Limits struct {
 	// Stall is the longest one write to the client or the core, or one read of an artifact descriptor, may go without
 	// progress (default 30 s). A healthy stream may be idle between frames for as long as the call runs.
 	Stall time.Duration
+	// RefusalWindow is how long identical refusals made before a route runs (a bad token, a stale client, a request limit)
+	// are folded into one summary line after the first (default 10 s).
+	RefusalWindow time.Duration
 	// Revalidate is how often a live request's token is checked again (default 2 s, at most MaxRevalidate). A revoked or
 	// expired token ends its streams within one interval plus the time to wake a blocked read or write.
 	Revalidate time.Duration
@@ -70,6 +73,7 @@ type Server struct {
 	seen     map[TokenName]*callLog
 	holds    map[holdKey]*hold
 	perToken map[tokenKey]int
+	refusalWindows map[refusalKey]*refusalWindow
 	now      func() time.Time
 	cfg      Config
 	total    int
@@ -138,6 +142,9 @@ func NewServer(config *Config) (*Server, error) {
 	if cfg.Limits.ParkTTL <= 0 {
 		cfg.Limits.ParkTTL = time.Hour
 	}
+	if cfg.Limits.RefusalWindow <= 0 {
+		cfg.Limits.RefusalWindow = defaultRefusalWindow
+	}
 	if cfg.Limits.Revalidate <= 0 {
 		cfg.Limits.Revalidate = 2 * time.Second
 	}
@@ -205,6 +212,7 @@ type handler func(w http.ResponseWriter, r *http.Request, grant Grant)
 func (s *Server) guard(next handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor != 2 {
+			s.noteRefusal(r, "", KindProtocol)
 			refuse(w, KindProtocol, "HTTP/2 is required")
 			return
 		}
@@ -218,6 +226,7 @@ func (s *Server) guard(next handler) http.Handler {
 			stale = !ok || !pinned || subtle.ConstantTimeCompare(build.Digest[:], want[:]) != 1
 		}
 		if !s.acquireTotal() {
+			s.noteRefusal(r, "", KindLimit)
 			refuse(w, KindLimit, "serve is at its request limit")
 			return
 		}
@@ -229,19 +238,23 @@ func (s *Server) guard(next handler) http.Handler {
 			if err != nil {
 				want = Digest{}
 			}
+			s.noteRefusal(r, grant.Name, KindClientUpdate)
 			refuseUpdate(w, build.Target, want)
 			return
 		}
 		if err != nil {
+			s.noteRefusal(r, "", KindAuth)
 			refuse(w, KindAuth, err.Error())
 			return
 		}
 		if !s.acquireToken(grant.Name) {
+			s.noteRefusal(r, grant.Name, KindLimit)
 			refuse(w, KindLimit, "too many concurrent requests for this token")
 			return
 		}
 		defer s.releaseToken(grant.Name)
 		if !s.acquireMember() {
+			s.noteRefusal(r, grant.Name, KindLimit)
 			refuse(w, KindLimit, "too many concurrent requests for this account")
 			return
 		}

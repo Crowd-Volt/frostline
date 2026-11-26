@@ -3,6 +3,7 @@ package serve
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -111,6 +112,29 @@ func TestPolicyKeepsOnlyAllowedEnvironment(t *testing.T) {
 	call.Env = nil
 	if err := p.Admit(context.Background(), https.Grant{Name: "t", Scopes: []https.Scope{ScopeDrive}}, call); err != nil || call.Env == nil {
 		t.Fatalf("nil env: %v %v", call.Env, err)
+	}
+}
+
+// FROSTLINE_CHILD_ENV_* sets variables in the launched app, the same power as --secret-env, so only an admin token keeps them
+// (REVIEW-1664 item 7). The test-selection families stay for a drive token.
+func TestPolicyChildEnvIsAdminOnly(t *testing.T) {
+	p := testPolicy(t)
+	for _, c := range []struct {
+		scope https.Scope
+		want  []string
+	}{
+		{ScopeDrive, []string{"FROSTLINE_UITARGET_X", "FROSTLINE_UITEST_Y"}},
+		{ScopeAdmin, []string{"FROSTLINE_CHILD_ENV_Z", "FROSTLINE_UITARGET_X", "FROSTLINE_UITEST_Y"}},
+	} {
+		call := policyCall("up")
+		call.Env = map[string]string{"FROSTLINE_CHILD_ENV_Z": "1", "FROSTLINE_UITARGET_X": "1", "FROSTLINE_UITEST_Y": "1"}
+		if err := p.Admit(context.Background(), https.Grant{Name: "t", Scopes: []https.Scope{c.scope}}, call); err != nil {
+			t.Fatal(err)
+		}
+		got := slices.Sorted(maps.Keys(call.Env))
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s kept %v, want %v", c.scope, got, c.want)
+		}
 	}
 }
 

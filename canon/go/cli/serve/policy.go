@@ -17,13 +17,19 @@ import (
 // path (no slash), a shell fragment or a control character. A launcher variable carrying a path is the client's own.
 var plainValue = regexp.MustCompile(`^[A-Za-z0-9._:,@+%=#() -]{0,200}$`) //nolint:gochecknoglobals // a compiled constant
 
+// childEnvPrefix names the caller variables the core hands to the app a call launches (FROSTLINE_CHILD_ENV_NAME=value sets
+// NAME in the app). Only an admin token may send them.
+const childEnvPrefix = "FROSTLINE_CHILD_ENV_"
+
 // Policy is serve's decision on each call, after the transport has forced origin and device. It enforces, in order:
 //
 //  1. the verb is one serve carries, and the token holds a scope that names it (the verb's guard.serve_scope in the
 //     catalog; an admin token holds every scope);
 //  2. only an admin token may send launch secrets or flow environment (the typed forms of the flags the old HTTP table
 //     left to admin: --secrets, --secret-env, which can set any variable of the app);
-//  3. the caller's environment is cut to the allowlist (verbs/env_keep.json) and to plain values: a variable whose value
+//  3. only an admin token may send FROSTLINE_CHILD_ENV_* (the launched app's own variables, the same power as --secret-env;
+//     the other kept families, FROSTLINE_UITEST_* and FROSTLINE_UITARGET_*, only choose what a test runs);
+//  4. the caller's environment is cut to the allowlist (verbs/env_keep.json) and to plain values: a variable whose value
 //     is a path (FROSTLINE_HOST_HOME, FROSTLINE_CTRL_SOCKET, FROSTLINE_DYLD_CACHE, ...) names a place on the client's
 //     machine and means nothing, or something worse, on the box (REVIEW-1662 note 9).
 //
@@ -72,6 +78,9 @@ func (p *Policy) Admit(_ context.Context, grant https.Grant, call *wire.Call) er
 	}
 	kept := make(map[string]string, len(call.Env))
 	for name, value := range maps.All(call.Env) {
+		if !admin && strings.HasPrefix(name, childEnvPrefix) {
+			continue // a launched app's own variables are the same power as --secret-env (REVIEW-1664 item 7)
+		}
 		if schema.EnvKept(p.keep, name, value) && plainValue.MatchString(value) {
 			kept[name] = value
 		}
