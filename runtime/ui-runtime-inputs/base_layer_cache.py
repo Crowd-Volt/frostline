@@ -44,7 +44,8 @@ coldstart (first start after a boot): what is verified, and when. Nothing below 
                           threaded, inode order; a 1/8 sample of it) must equal the seal's, then the launch is admitted and the full walk runs in the
                           background after 20 s; a disagreement revokes the record and stops the app. This is the one place the
                           change admits something the synchronous walk did not (a change of an entry outside the slice, until the
-                          walk completes, about 2 minutes cold). FROSTLINE_CUSTODY_STALE=sync restores the synchronous walk.
+                          walk completes, at most 10 minutes after the launch: see STALE_WINDOW_S).
+                          FROSTLINE_CUSTODY_STALE=sync restores the synchronous walk.
   miss (no record, older than 7 days, another receipt/module/identity, another file system, no matching seal, a seal check that
         disagrees, or force_full)
                           the full walk runs BEFORE the launch is admitted, as before, now with the fork pool in 12-14 s warm
@@ -102,11 +103,46 @@ def _entry_line(rel, st, full):
     return kind, '%s\0%s\0%o\0%d\0%d\0%d\0%s\n' % (rel, kind, m & 0o7777, st.st_size, st.st_mtime_ns, st.st_ino, link)
 
 
+class _Pacer:
+    """A token bucket shared by the walk's forked workers, in entries: it paces the walk to finish `seconds` from now. The rate is
+    what is left over the time that is left, so a walk the disk holds back speeds up by itself, and one that is behind or past the
+    target is not slowed at all. Every launch's own reads get the disk the walk leaves."""
+    BURST_S = 0.5
+
+    def __init__(self, entries, seconds, clock=time.monotonic, sleep=time.sleep):
+        import multiprocessing
+        context = multiprocessing.get_context('fork')
+        self.entries, self.clock, self.sleep = entries, clock, sleep
+        self.deadline = clock() + seconds
+        self.done, self.next = context.Value('q', 0, lock=False), context.Value('d', 0.0, lock=False)
+        self.lock = context.Lock()
+
+    def take(self, count):
+        """account for `count` entries just walked; sleeps while the walk is ahead of its schedule. Returns the seconds slept."""
+        with self.lock:
+            now = self.clock()
+            left, remaining = self.deadline - now, self.entries - self.done.value
+            self.done.value += count
+            if left <= 0 or remaining <= 0:
+                return 0.0
+            start = max(self.next.value, now - self.BURST_S)
+            self.next.value = start + count * left / remaining
+        wait = start - now
+        if wait <= 0:
+            return 0.0
+        self.sleep(wait)
+        return wait
+
+
+_PACER = None   # set before the walk's pool forks; its workers inherit it
+
+
 def _subtree(task):
     root, rel, collect = task
     lines, stack = [], [rel]
     while stack:
         d = stack.pop()
+        walked = len(lines)
         with os.scandir(os.path.join(root, d)) as it:
             for e in it:
                 p = d + '/' + e.name
@@ -114,6 +150,8 @@ def _subtree(task):
                 lines.append(line)
                 if kind == 'd':
                     stack.append(p)
+        if _PACER is not None:
+            _PACER.take(len(lines) - walked)
     lines.sort()
     h = hashlib.sha256()
     for line in lines:
@@ -121,11 +159,14 @@ def _subtree(task):
     return rel, h.hexdigest(), len(lines), (lines if collect else None)
 
 
-def walk_digest(root, processes=None, split_depth=3, collect=False):
+def walk_digest(root, processes=None, split_depth=3, collect=False, pace=None):
     """(sha256, entries) over root ('') and every entry below it, in canonical order; fork pool of processes.
     collect=True returns (sha256, entries, lines): every entry's line, in no particular order, for sealing (coldstart: the
-    seal's lines used to come from a second, serial `find` that took 132 s of the first start after a boot)."""
+    seal's lines used to come from a second, serial `find` that took 132 s of the first start after a boot).
+    pace=(entries, seconds): walk about `entries` entries no faster than needed to finish in `seconds` (_Pacer)."""
+    global _PACER
     import multiprocessing
+    _PACER = _Pacer(*pace) if pace else None
     root = str(root)
     # IO concurrency, not CPU: the walk is metadata-read bound when cold (MEASURED lab 4: 8 processes 39 s,
     # 16 -> 19.4 s, 48 -> 16.8 s cold; warm 1.2-2.1 s for 8-16)
@@ -160,7 +201,7 @@ def walk_digest(root, processes=None, split_depth=3, collect=False):
     return h.hexdigest(), n
 
 
-def _fingerprint_local(directory, processes=None, lines_path=None):
+def _fingerprint_local(directory, processes=None, lines_path=None, pace=None):
     d = Path(directory)
     h = hashlib.sha256()
     h.update(('v%d.%d\n' % (VERSION, FINGERPRINT_VERSION)).encode())
@@ -172,12 +213,12 @@ def _fingerprint_local(directory, processes=None, lines_path=None):
         digest, n, lines = walk_digest(d / 'RuntimeRoot', processes, collect=True)
         _store(Path(lines_path), lines)
     else:
-        digest, n = walk_digest(d / 'RuntimeRoot', processes)
+        digest, n = walk_digest(d / 'RuntimeRoot', processes, pace=pace)
     h.update(('RuntimeRoot %s %d\n' % (digest, n)).encode())
     return h.hexdigest(), n
 
 
-def fingerprint(directory, processes=None, nice=0, ionice_idle=False, lines_path=None):
+def fingerprint(directory, processes=None, nice=0, ionice_idle=False, lines_path=None, pace=None, timeout=1800):
     """the v2 fingerprint from a fresh single-threaded interpreter (its fork pool never forks the caller's threads);
     lines_path: the walker also stores every entry's line there (marshal), for sealing."""
     argv = [os.sys.executable, '-B', '-I', str(Path(__file__).resolve()), 'fingerprint', str(Path(directory))]
@@ -185,11 +226,13 @@ def fingerprint(directory, processes=None, nice=0, ionice_idle=False, lines_path
         argv += ['--processes', str(processes)]
     if lines_path:
         argv += ['--lines', str(lines_path)]
+    if pace:
+        argv += ['--pace-entries', str(int(pace[0])), '--pace-seconds', '%.1f' % pace[1]]
     if nice:
         argv = ['nice', '-n', str(nice)] + argv
     if ionice_idle and os.access('/usr/bin/ionice', os.X_OK):
         argv = ['/usr/bin/ionice', '-c', '3'] + argv
-    out = subprocess.run(argv, capture_output=True, text=True, timeout=1800, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, cwd='/')
+    out = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C'}, cwd='/')
     assert out.returncode == 0, 'fingerprint over the base layer failed: ' + out.stderr[-400:]
     fp, n = out.stdout.split()
     return fp, int(n)
@@ -752,7 +795,8 @@ def custody_verify(module, module_path, directory, digest, cache_dir, verdict_di
 #   after admission    the full fingerprint runs in the background (nice 19, idle I/O, STALE_CHECK_DELAY_S after the launch); a
 #                      completed walk that agrees renews the record (established = now), one that disagrees revokes it and stops
 #                      the app (the revoke callback), exactly as for a fresh record's background check.
-# What that admits that the synchronous walk did not: until the background walk completes (about 2 minutes cold, seconds warm), an
+# What that admits that the synchronous walk did not: until the background walk completes (at most STALE_WINDOW_S after the
+# admission: it is paced, see below), an
 # in-place metadata change of one of the other 31/32 entries below depth 3 that leaves every directory identity alone, made by the
 # service user or root during the idle gap (guests cannot write the layer: Landlock, and custody is refused when the layer is inside
 # a guest-writable root). The 6 h bound, the hourly background walk, and the 7-day bound for any record are unchanged. One process
@@ -762,7 +806,16 @@ STALE_CHECK_DELAY_S = 20.0
 # MEASURED lab-board1 cold after a deallocate (500 IOPS): the whole 1/32 slice (22.7k entries spread over ~20k directories) took 37 s,
 # the walk it stands in for 107 s; a launch checks 1/8 of that slice (2.8k entries), and the walk after the launch is the real check.
 STALE_SLICE_STRIDE = 8
-STALE_WALK_PROCESSES = 8
+STALE_WALK_PROCESSES = 4
+# The renewal walk yields to launches (MEASURED lab-board1, cold, 500 IOPS: an unpaced walk starting 20 s after admission cost a
+# stale record's first start about 25 s over a valid one's; idle I/O class alone did not keep it out of the way). It is paced by a
+# token bucket (_Pacer) to finish at STALE_WALK_PACE_SHARE of the window (about 1,700 entries/s for 727,771 entries, a fraction of
+# what the disk walks unpaced), runs unpaced as soon as it is behind, and is stopped at STALE_WINDOW_S after the admission. So the
+# detection window of a stale record's renewal is at most STALE_WINDOW_S (10 minutes), also on a fast disk where the unpaced walk
+# took seconds. A walk that cannot finish in the window is inconclusive: the record is dropped, so the next launch walks before it
+# starts; the running launch is not stopped (nothing was found). FROSTLINE_CUSTODY_STALE_PACE=off walks unpaced (same window).
+STALE_WINDOW_S = 600.0
+STALE_WALK_PACE_SHARE = 0.7
 
 
 class _RevokeFanout:
@@ -814,7 +867,6 @@ _RENEWALS_LOCK = threading.Lock()
 
 
 WALK_POLL_S = 3.0           # how often a launch that is not the walker looks at the outcome
-WALK_MAX_WAIT_S = 2400.0    # longer than the walker's own timeout (fingerprint(): 1800 s)
 
 
 class _RenewalWalk:
@@ -827,9 +879,37 @@ class _RenewalWalk:
       the lock free and neither present                              -> the walker died; take the lock and walk.
     Picklable (a parked runner hands it over with the check)."""
 
+    attempts = 1   # no retries: a retry would run past the window (see STALE_WINDOW_S); the next launch renews or walks
+
     def __init__(self, directory, custody_path, record):
         self.directory, self.custody_path = str(directory), str(custody_path)
         self.fingerprint, self.entries, self.established = record['fingerprint'], record['entries'], record.get('established', 0)
+        self.admitted = time.time()   # the window runs from the launch's admission (wall clock: a parked runner keeps it)
+
+    def _walk(self):
+        """the paced full walk, stopped at the end of the window"""
+        left = self.admitted + STALE_WINDOW_S - time.time()
+        if left <= 0:
+            raise TimeoutError('the window of %d s after the launch has passed' % STALE_WINDOW_S)
+        pace = None
+        if os.environ.get('FROSTLINE_CUSTODY_STALE_PACE') != 'off':
+            seconds = self.admitted + STALE_WINDOW_S * STALE_WALK_PACE_SHARE - time.time()
+            pace = (self.entries, seconds) if seconds > 0 else None
+        try:
+            return fingerprint(self.directory, processes=STALE_WALK_PROCESSES, nice=19, ionice_idle=True, pace=pace, timeout=left)
+        except subprocess.TimeoutExpired:
+            self._drop()
+            raise TimeoutError('the renewal walk did not finish within %d s of the launch: custody dropped, the next launch walks '
+                               'before it starts' % STALE_WINDOW_S) from None
+
+    def _drop(self):
+        path = Path(self.custody_path)
+        try:
+            current = _load(path)
+            if isinstance(current, dict) and current.get('fingerprint') == self.fingerprint:
+                os.unlink(path)
+        except (OSError, EOFError, ValueError, TypeError):
+            pass
 
     def outcome(self):
         """(fingerprint, entries) another launch's walk settled, or None"""
@@ -851,7 +931,6 @@ class _RenewalWalk:
     def __call__(self):
         import fcntl
         lock = Path(self.custody_path).with_suffix('.walk.lock')
-        deadline = time.monotonic() + WALK_MAX_WAIT_S
         while True:
             fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
             try:
@@ -865,11 +944,11 @@ class _RenewalWalk:
                 if done is not None:
                     return done
                 if held:
-                    return fingerprint(self.directory, processes=STALE_WALK_PROCESSES, nice=19, ionice_idle=True)
+                    return self._walk()
             finally:
                 os.close(fd)   # the lock goes with the descriptor, after the walk
-            if time.monotonic() > deadline:
-                raise TimeoutError('the renewal walk of another launch did not finish in %d s' % WALK_MAX_WAIT_S)
+            if time.time() > self.admitted + STALE_WINDOW_S:
+                raise TimeoutError('the walk of another launch did not finish within this launch\'s window of %d s' % STALE_WINDOW_S)
             time.sleep(WALK_POLL_S)
 
 
@@ -990,7 +1069,8 @@ def _background_check(directory, record, custody_path, revoke, fingerprint_fn=No
                 break
             wait = rem
         fp = None
-        for attempt in range(1, CUSTODY_RETRIES + 1):
+        attempts = getattr(fingerprint_fn, 'attempts', CUSTODY_RETRIES)
+        for attempt in range(1, attempts + 1):
             status.update(state='running', attempt=attempt)
             t0 = time.monotonic()
             try:
@@ -999,7 +1079,7 @@ def _background_check(directory, record, custody_path, revoke, fingerprint_fn=No
                 status.update(state='inconclusive', seconds=round(time.monotonic() - t0, 2), error=repr(error)[:300])
                 say({'inconclusive': True, 'attempt': attempt, 'seconds': status['seconds'], 'error': repr(error)[:200]})
                 fp = None
-                if attempt < CUSTODY_RETRIES:
+                if attempt < attempts:
                     time.sleep(retry_s)
                 continue
             status.update(seconds=round(time.monotonic() - t0, 2), entries=n)
@@ -1097,6 +1177,9 @@ if __name__ == '__main__':   # canon4.11: one entry point (canon P97 bgcheck + l
         f.add_argument('directory')
         f.add_argument('--processes', type=int)
         f.add_argument('--lines')
+        f.add_argument('--pace-entries', type=int)
+        f.add_argument('--pace-seconds', type=float)
         a = ap.parse_args()
-        fp, n = _fingerprint_local(a.directory, a.processes, a.lines)
+        pace = (a.pace_entries, a.pace_seconds) if a.pace_entries and a.pace_seconds else None
+        fp, n = _fingerprint_local(a.directory, a.processes, a.lines, pace)
         print(fp, n)

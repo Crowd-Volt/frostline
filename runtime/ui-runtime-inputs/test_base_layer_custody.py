@@ -209,7 +209,7 @@ class CustodyCheckTests(unittest.TestCase):
         status = blc._background_check(self.layer, self.record, self.path, lambda reason: seen.append(dict(status)),
                                        fingerprint_fn=lambda: ('0' * 64, 3), delay_override=0.0)
         self.assertTrue(self.wait_for(lambda: status.get('done')))
-        self.assertEqual([s.get('done') for s in seen], [None])   # while the callback ran, the walk was not yet `done`
+        self.assertEqual([s.get('done') for s in seen], [None], status)   # while the callback ran, the walk was not yet `done`
 
 
     def test_force_full_after_mismatch_bypasses_fast_seal_and_propagates_verify_failure(self):
@@ -414,6 +414,9 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
         self.mod_path.write_text('# synthetic\n')
         self.digest = 'c' * 64
         self.calls = []
+        unpaced = mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_STALE_PACE': 'off'})   # the tiny layer would be paced over minutes
+        unpaced.start()
+        self.addCleanup(unpaced.stop)
         verdicts = mock.MagicMock(MAX_AGE_S=7 * 86400, protected=lambda p, g: None)
         patch = mock.patch.object(blc, '_verdicts_module', return_value=verdicts)
         patch.start()
@@ -808,14 +811,14 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
         cpath = self.age()
         gate, started = self.gated_walk()
         first = []
-        _, a = self.stale_launch(first, delay=4.0)
+        _, a = self.stale_launch(first, delay=12.0)
         # the layer changed in a way the fast key does not show and was verified again: a new fingerprint, its own seal and record
         (self.deep / 'f17.bin').write_bytes(b'LEGITIMATELY-REPLACED')
         with mock.patch.object(blc, 'fingerprint', self.real_fingerprint):
             _, fresh = blc.verify(self.module(), self.mod_path, self.layer, self.digest, self.cache_dir, skip_seal=True)
         blc._store(cpath, dict(blc._load(cpath), fingerprint=fresh['fingerprint'], key=fresh['key'], established=time.time() - 7 * 3600))
         second = []
-        _, b = self.stale_launch(second, delay=4.0)
+        _, b = self.stale_launch(second, delay=12.0)
         self.assertEqual(a['background']['state'], 'scheduled')   # the first is still in its delay: joining was possible
         self.assertIsNot(a['background'], b['background'])   # another record: its own check
         gate.set()
@@ -854,7 +857,9 @@ class FullWalkAndCustodyAcrossBootsTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_CHECK_DELAY_S': '30'}), mock.patch.object(blc, 'STALE_CHECK_DELAY_S', 30.0):
             _, info = self.custody()
         self.assertTrue(self.until(lambda: blc.sleeping_idents()))
-        entries = blc.park_sleepers({'base-layer-custody-check'})
+        self.assertTrue(self.until(lambda: any(Path(e['custody_path']) == cpath for e in list(blc.SLEEPING.values()))))
+        # this launch's check only: checks other tests left sleeping in this process are not part of it
+        entries = [e for e in blc.park_sleepers({'base-layer-custody-check'}) if Path(e['custody_path']) == cpath]
         try:
             with mock.patch.dict(sys.modules, {blc.__name__: blc}):
                 handed = pickle.loads(pickle.dumps({'status': info['background'], 'entries': entries}))
@@ -1010,7 +1015,7 @@ from unittest import mock
 a = json.loads(sys.argv[1])
 spec = importlib.util.spec_from_file_location('blc_child', a['blc']); blc = importlib.util.module_from_spec(spec); spec.loader.exec_module(blc)
 blc.WALK_POLL_S, blc.STALE_CHECK_DELAY_S, blc.STALE_WALK_PROCESSES = 0.1, 0.0, 2
-os.environ['FROSTLINE_CUSTODY_CHECK_DELAY_S'] = '0'
+os.environ['FROSTLINE_CUSTODY_CHECK_DELAY_S'], os.environ['FROSTLINE_CUSTODY_STALE_PACE'] = '0', 'off'
 d, real = Path(a['dir']), blc.fingerprint
 def walk(*x, **k):
     with open(d / 'walks.txt', 'a') as f:
@@ -1100,6 +1105,190 @@ while not st.get('done') and time.time() < end:
         self.assertEqual(pids[0], str(c1.pid))
         self.assertEqual(pids[1], str(c2.pid))
         c2.wait(30)
+
+
+class _Clock:
+    def __init__(self):
+        self.now, self.slept = 1000.0, 0.0
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.slept += seconds
+
+
+class StaleWalkPacingTests(unittest.TestCase):
+    """coldstart: the renewal walk yields to launches (a token bucket over the time left) and is bounded by the 10 minute window"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.layer = root / 'layer'
+        for a in range(6):
+            deep = self.layer / 'RuntimeRoot' / ('a%d' % a) / 'b' / 'c' / 'd'
+            deep.mkdir(parents=True)
+            for f in range(50):
+                (deep / ('f%02d' % f)).write_bytes(b'x')
+        self.path = root / 'base-custody-test-v2.marshal'
+        self.record = {'receipt': 'r', 'modules': ('a', 'b'), 'fingerprint': 'f' * 64, 'entries': 325, 'key': 'k',
+                       'established': time.time() - 7 * 3600, 'identities': []}
+        (self.layer / 'receipt.json').write_text('{}\n')
+        (self.layer / 'inventory.jsonl.xz').write_bytes(b'inv')
+        blc._store(self.path, self.record)
+        named = mock.patch.dict(sys.modules, {blc.__name__: blc})   # an in-process walk's fork pool finds its function by module name
+        named.start()
+        self.addCleanup(named.stop)
+        env = mock.patch.dict(os.environ, {'FROSTLINE_CUSTODY_RETRY_S': '0'})
+        env.start()
+        self.addCleanup(env.stop)
+
+    # ---- the bucket
+    def pacer(self, entries, seconds, clock):
+        return blc._Pacer(entries, seconds, clock=lambda: clock.now, sleep=clock.sleep)
+
+    def test_a_walk_ahead_of_schedule_is_spread_over_the_time_left(self):
+        clock = _Clock()
+        pacer = self.pacer(1000, 100.0, clock)
+        for _ in range(100):
+            pacer.take(10)
+        self.assertAlmostEqual(clock.now - 1000.0, 99.0, delta=1.5)
+
+    def test_a_walk_the_disk_holds_back_is_not_slowed_and_catches_up(self):
+        clock = _Clock()
+        pacer = self.pacer(1000, 100.0, clock)
+        clock.now += 90.0   # the disk took 90 s to give the first entries
+        self.assertEqual(pacer.take(10), 0.0)
+        for _ in range(98):
+            clock.now += 0.2   # each batch takes longer than its share
+            self.assertLess(pacer.take(10), 0.2)
+        self.assertLess(clock.slept, 1.0)
+
+    def test_past_the_target_nothing_is_slowed(self):
+        clock = _Clock()
+        pacer = self.pacer(1000, 10.0, clock)
+        clock.now += 11.0
+        self.assertEqual([pacer.take(500) for _ in range(4)], [0.0] * 4)
+
+    def test_a_paced_walk_gives_the_same_digest_and_takes_its_time_across_its_workers(self):
+        root = self.layer / 'RuntimeRoot'
+        plain = blc.walk_digest(root, processes=4)
+        t0 = time.monotonic()
+        paced = blc.walk_digest(root, processes=4, pace=(plain[1], 2.5))
+        elapsed = time.monotonic() - t0
+        self.assertEqual(paced, plain)
+        self.assertGreater(elapsed, 1.2)   # one bucket for all four workers: not four buckets that each allow the whole rate
+        t0 = time.monotonic()
+        blc.walk_digest(root, processes=4)   # a walk with no pace afterwards is not paced by the last one's bucket
+        self.assertIsNone(blc._PACER)
+        self.assertLess(time.monotonic() - t0, elapsed / 2)
+
+    def test_the_fingerprint_worker_is_given_the_pace(self):
+        seen = {}
+
+        def run(argv, **kw):
+            seen.update(argv=argv, timeout=kw['timeout'])
+            return subprocess.CompletedProcess(argv, 0, 'f' * 64 + ' 325\n', '')
+        with mock.patch.object(blc.subprocess, 'run', run):
+            blc.fingerprint(self.layer, processes=4, pace=(727771, 419.96), timeout=600)
+        argv = seen['argv']
+        self.assertEqual(argv[argv.index('--pace-entries') + 1], '727771')
+        self.assertEqual((argv[argv.index('--pace-seconds') + 1], seen['timeout']), ('420.0', 600))
+        self.assertEqual(blc.fingerprint(self.layer, processes=2, pace=(325, 0.5))[1], 325)   # the real worker accepts them
+
+    # ---- the renewal walk: paced to 70% of the window, stopped at its end
+    def renewal(self):
+        return blc._RenewalWalk(self.layer, self.path, self.record)
+
+    def walked_with(self, walk, env=None):
+        seen = {}
+
+        def fake(directory, **kw):
+            seen.update(kw)
+            return self.record['fingerprint'], self.record['entries']
+        with mock.patch.object(blc, 'fingerprint', fake), mock.patch.dict(os.environ, env or {}):
+            walk()
+        return seen
+
+    def test_the_renewal_walk_is_paced_to_finish_well_inside_the_ten_minutes(self):
+        self.assertEqual(blc.STALE_WINDOW_S, 600.0)
+        seen = self.walked_with(self.renewal())
+        self.assertEqual((seen['pace'][0], seen['ionice_idle'], seen['nice'], seen['processes']), (325, True, 19, 4))
+        self.assertAlmostEqual(seen['pace'][1], 420.0, delta=5.0)
+        self.assertAlmostEqual(seen['timeout'], 600.0, delta=5.0)
+
+    def test_the_window_runs_from_the_admission_not_from_the_walk(self):
+        walk = self.renewal()
+        walk.admitted -= 300.0   # a delay, or a wait for another launch's walk, has used half of it
+        seen = self.walked_with(walk)
+        self.assertAlmostEqual(seen['pace'][1], 120.0, delta=5.0)
+        self.assertAlmostEqual(seen['timeout'], 300.0, delta=5.0)
+        walk.admitted -= 200.0   # past the pacing target: unpaced for what is left of the window
+        self.assertIsNone(self.walked_with(walk)['pace'])
+
+    def test_the_pace_switch_leaves_the_window(self):
+        seen = self.walked_with(self.renewal(), {'FROSTLINE_CUSTODY_STALE_PACE': 'off'})
+        self.assertIsNone(seen['pace'])
+        self.assertAlmostEqual(seen['timeout'], 600.0, delta=5.0)
+
+    def run_check(self, walk, revoked):
+        status = blc._background_check(self.layer, self.record, self.path, revoked.append, fingerprint_fn=walk, delay_override=0.0)
+        deadline = time.monotonic() + 30
+        while not status.get('done') and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(status.get('done'), status)
+        return status
+
+    def test_a_walk_that_reaches_the_end_of_the_window_drops_the_record_without_revoking_and_is_not_retried(self):
+        calls, revoked = [], []
+
+        def too_slow(directory, **kw):
+            calls.append(kw['timeout'])
+            raise subprocess.TimeoutExpired('walk', kw['timeout'])
+        with mock.patch.object(blc, 'fingerprint', too_slow):
+            status = self.run_check(self.renewal(), revoked)
+        self.assertEqual(len(calls), 1)   # a retry would run past the window
+        self.assertEqual((status['state'], revoked), ('inconclusive', []))
+        self.assertFalse(self.path.exists())   # so the next launch walks before it starts
+        self.assertFalse(self.path.with_suffix('.revoked').exists())
+
+    def test_an_expired_walk_does_not_drop_a_newer_record(self):
+        newer = dict(self.record, fingerprint='9' * 64, established=time.time())
+
+        def too_slow(directory, **kw):
+            blc._store(self.path, newer)
+            raise subprocess.TimeoutExpired('walk', 1)
+        with mock.patch.object(blc, 'fingerprint', too_slow):
+            self.run_check(self.renewal(), [])
+        self.assertEqual(blc._load(self.path), newer)
+
+    def test_nothing_walks_after_the_window_has_passed(self):
+        walk = self.renewal()
+        walk.admitted -= 601.0
+        with mock.patch.object(blc, 'fingerprint', lambda *a, **k: self.fail('walked')):
+            with self.assertRaisesRegex(TimeoutError, 'window'):
+                walk()
+
+    def test_a_launch_waiting_on_another_walk_gives_up_at_the_end_of_its_own_window(self):
+        import fcntl
+        walk = self.renewal()
+        walk.admitted -= 599.7
+        fd = os.open(self.path.with_suffix('.walk.lock'), os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        t0 = time.monotonic()
+        with mock.patch.object(blc, 'WALK_POLL_S', 0.05), self.assertRaisesRegex(TimeoutError, 'window'):
+            walk()
+        self.assertLess(time.monotonic() - t0, 5.0)
+
+    def test_other_checks_keep_their_retries(self):
+        calls = []
+
+        def broken():
+            calls.append(1)
+            raise OSError('x')
+        self.run_check(broken, [])
+        self.assertEqual(len(calls), blc.CUSTODY_RETRIES)
+
 
 
 if __name__ == '__main__':
