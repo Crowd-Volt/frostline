@@ -107,6 +107,16 @@ class SudoEnvKeep(unittest.TestCase):
         self.assertNotIn('FROSTLINE_CTRL_SOCKET', NEVER)
         self.assertIn('FROSTLINE_CTRL_SOCKET', json.loads((TOOLS / 'verbs/env_keep.json').read_text()))
 
+    def test_the_two_allowlists_match(self) -> None:
+        """A setting reaches the command only if both hops keep it: the sudo drop-in and the list the front and the core filter
+        by. A name in one list only is dropped at the other, silently. The locale is the one difference: sudo keeps it by its
+        own defaults, so the drop-in does not name it."""
+        import json
+        front = json.loads((TOOLS / 'verbs/env_keep.json').read_text())
+        self.assertEqual(sorted(set(front) - {'LANG', 'LC_ALL', 'LC_CTYPE'}), sorted(kept()))
+        self.assertEqual(len(front), len(set(front)))
+        self.assertEqual(len(kept()), len(set(kept())))
+
     def test_nothing_that_chooses_a_path_a_program_or_the_caller_is_kept(self):
         keep = kept()
         self.assertEqual(sorted(n for n in NEVER if is_kept(n, keep)), [])

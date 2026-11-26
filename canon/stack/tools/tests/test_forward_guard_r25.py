@@ -873,7 +873,8 @@ class SudoersEmission(unittest.TestCase):
                 'Defaults>frostline env_keep += "FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH FROSTLINE_PREWARM_KBD FROSTLINE_PLAN_NATIVE FROSTLINE_TAP_SHADOW"',
                 'Defaults>frostline env_keep += "FROSTLINE_MONITOR_MIN_PERIOD_S"',
                 'Defaults>frostline env_keep += "FROSTLINE_CTRL_SOCKET"',
-                'Defaults>frostline env_keep += "FROSTLINE_ADAPTIVE_RATE"']
+                'Defaults>frostline env_keep += "FROSTLINE_ADAPTIVE_RATE"',
+                'Defaults>frostline env_keep += "FROSTLINE_STAGES"']
 
     def _block(self):
         sh = Path(KIT, 'install.sh').read_text()

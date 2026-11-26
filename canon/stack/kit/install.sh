@@ -1479,6 +1479,7 @@ Defaults>$SVC_USER env_keep += "FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH FRO
 Defaults>$SVC_USER env_keep += "FROSTLINE_MONITOR_MIN_PERIOD_S"
 Defaults>$SVC_USER env_keep += "FROSTLINE_CTRL_SOCKET"
 Defaults>$SVC_USER env_keep += "FROSTLINE_ADAPTIVE_RATE"
+Defaults>$SVC_USER env_keep += "FROSTLINE_STAGES"
 EOF
   # Forward setup enters the privileged supervisor directly so sudo still knows the member's uid (one entry per kit).
   forward_rule="/usr/bin/python3 -I -B $PREFIX/stack/tools/frostline_mount.py forward-run *"
