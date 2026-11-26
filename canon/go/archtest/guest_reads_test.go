@@ -115,6 +115,8 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/tokens.go:current",                                    // host: the member's own private token directory
 		"cli/serve/tokens.go:update",                                     // host: the member's own token file, rewritten under its lock
 		"cli/serve/audit.go:open",                                        // host: the member's own append-only audit log, checked private after opening
+		"cli/serve/journal.go:OpenJournal",                               // host: the member's own upload journal, checked private after opening
+		"cli/serve/journal.go:compact",                                   // host: the same file, reopened after its rewrite
 		"cli/remote/caller.go:SelfBuild",                                 // host: the caller's own executable, hashed to name this build to the box
 		"cli/remote/context.go:OpenStore",                                // host: the caller's own private contexts directory
 		"cli/remote/context.go:List",                                     // host: the caller's own private contexts directory

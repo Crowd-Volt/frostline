@@ -223,19 +223,20 @@ type harness struct {
 }
 
 type harnessOpts struct {
-	policy Policy
-	auth   Authenticator
-	dialer Dialer
-	audit  Auditor
-	store  BlobStore // replaces the in-memory store when set
-	wrap   func(http.Handler) http.Handler
-	builds map[Target]Digest
-	script func(t *testing.T, conn *wire.Conn, call *wire.Call, fds []*os.File)
-	conn   func(net.Conn) // sees each accepted server connection (TLS) before it is served
-	token  string
-	grant  Grant
-	build  Build
-	limits Limits
+	policy  Policy
+	auth    Authenticator
+	dialer  Dialer
+	audit   Auditor
+	journal UploadJournal
+	store   BlobStore // replaces the in-memory store when set
+	wrap    func(http.Handler) http.Handler
+	builds  map[Target]Digest
+	script  func(t *testing.T, conn *wire.Conn, call *wire.Call, fds []*os.File)
+	conn    func(net.Conn) // sees each accepted server connection (TLS) before it is served
+	token   string
+	grant   Grant
+	build   Build
+	limits  Limits
 	// writeByte shortens serve's HTTP/2 connection write timeout for a test, only where serve sets one.
 	writeByte time.Duration
 }
@@ -275,7 +276,7 @@ func newHarness(t *testing.T, o *harnessOpts) *harness {
 	}
 	srv, err := NewServer(&Config{
 		Auth: o.auth, Policy: o.policy, Blobs: blobs, Core: core, Builds: o.builds, Unpinned: o.builds == nil,
-		Log: slog.New(slog.NewTextHandler(&lockedWriter{w: h.log}, nil)), Limits: o.limits, Audit: o.audit,
+		Log: slog.New(slog.NewTextHandler(&lockedWriter{w: h.log}, nil)), Limits: o.limits, Audit: o.audit, Journal: o.journal,
 	})
 	if err != nil {
 		t.Fatal(err)

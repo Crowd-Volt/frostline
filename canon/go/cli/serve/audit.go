@@ -43,7 +43,7 @@ type Audit struct {
 
 // OpenAudit opens the log in dir, which must exist, be private and be owned by this account.
 func OpenAudit(dir string, log *slog.Logger) (*Audit, error) {
-	if err := private(dir, true); err != nil {
+	if err := privateDir(dir); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrAudit, err)
 	}
 	a := &Audit{dir: dir, log: log}

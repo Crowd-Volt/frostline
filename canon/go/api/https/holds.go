@@ -32,12 +32,16 @@ type holdKey struct {
 }
 
 type hold struct {
-	until   time.Time
-	proof   *proof
-	refs    int  // calls running that were announced this output
+	until time.Time
+	proof *proof
+	refs  int // calls running that were announced this output
+	// writers counts this credential's first-byte writes in flight; landed is set once a write of this credential was
+	// accepted. A refused first write gives the reservation back only while neither holds (see endFirstWrite).
+	writers int
 	out     bool // announced: fetchable through /v2/out
 	usable  bool // the credential may name it as an input slot, and HEAD may say committed
 	partial bool // the credential's own upload of it is in the core (every byte of it came from this credential)
+	landed  bool
 }
 
 // proof is a re-upload of a blob the core already holds, by a credential that does not: its chunks are hashed and
@@ -180,6 +184,7 @@ func (s *Server) markUpload(grant Grant, d Digest, committed bool) error {
 		return err
 	}
 	e.partial = !committed
+	e.landed = true
 	e.usable = e.usable || committed
 	if until := s.now().Add(s.cfg.Limits.ParkTTL); until.After(e.until) {
 		e.until = until
@@ -188,7 +193,42 @@ func (s *Server) markUpload(grant Grant, d Digest, committed bool) error {
 }
 
 // reserveUpload makes room for a credential's new upload before the first byte is written.
-func (s *Server) reserveUpload(grant Grant, d Digest) error { return s.markUpload(grant, d, false) }
+func (s *Server) reserveUpload(grant Grant, d Digest) error {
+	if err := s.markUpload(grant, d, false); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if e := s.lookup(grant, d); e != nil {
+		e.landed = false // markUpload counts a reservation as nothing accepted yet
+		e.writers++
+	}
+	return nil
+}
+
+// endFirstWrite ends a first-byte write of the credential. When the core refused it (refused), the credential holds nothing
+// of the blob unless one of its own writes already landed or is still in flight: then the reservation goes back, and the
+// credential can neither read another upload's progress nor append to it. It reports whether the reservation was released.
+func (s *Server) endFirstWrite(grant Grant, d Digest, refused bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	k := holdKey{name: grant.Name, key: grant.Key, sha: d}
+	e := s.holds[k]
+	if e == nil {
+		return false
+	}
+	if e.writers > 0 {
+		e.writers--
+	}
+	if !refused || e.landed || e.writers > 0 {
+		return false
+	}
+	e.partial = false
+	if !e.usable && !e.out && e.refs == 0 && e.proof == nil {
+		s.drop(k)
+	}
+	return true
+}
 
 // bind records a blob the core made for grant (an assembled bundle): usable from now for one TTL.
 func (s *Server) bind(grant Grant, d Digest) {
@@ -200,6 +240,29 @@ func (s *Server) bind(grant Grant, d Digest) {
 	}
 	e.usable = true
 	if until := s.now().Add(s.cfg.Limits.ParkTTL); until.After(e.until) {
+		e.until = until
+	}
+}
+
+// restore turns the journal's pending uploads back into partial holds, each for one TTL from when it was begun. An entry the
+// core has since reaped is harmless: a resume of it is refused blob_range and the client starts again from byte 0.
+func (s *Server) restore() {
+	if s.cfg.Journal == nil {
+		return
+	}
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.cfg.Journal.Pending() {
+		until := p.At.Add(s.cfg.Limits.ParkTTL)
+		if !now.Before(until) || p.Total <= 0 || p.Name == "" || p.At.After(now) {
+			continue
+		}
+		e, err := s.entry(Grant{Name: p.Name, Key: p.Key}, p.Sha)
+		if err != nil {
+			return // full: the rest start again
+		}
+		e.partial = true
 		e.until = until
 	}
 }

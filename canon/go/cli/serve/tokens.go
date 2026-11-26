@@ -153,7 +153,7 @@ func (t *Tokens) current(ctx context.Context) (map[string]TokenInfo, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("serve: %w", err)
 	}
-	if err := private(t.dir, true); err != nil {
+	if err := privateDir(t.dir); err != nil {
 		return nil, err
 	}
 	info, err := os.Lstat(t.dir + "/" + tokensFile)
@@ -295,7 +295,7 @@ func (t *Tokens) List(ctx context.Context) ([]TokenInfo, error) {
 
 // update reads, changes and atomically replaces the file under the directory lock.
 func (t *Tokens) update(ctx context.Context, change func(*tokenFile) error) error {
-	if err := private(t.dir, true); err != nil {
+	if err := privateDir(t.dir); err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(t.dir)
@@ -443,13 +443,13 @@ func keyOf(info fs.FileInfo) fileKey {
 	return key
 }
 
-// private checks owner and mode without following a final symlink.
-func private(path string, dir bool) error {
+// privateDir checks owner and mode without following a final symlink.
+func privateDir(path string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrTokenFile, err)
 	}
-	return privateInfo(path, info, dir)
+	return privateInfo(path, info, true)
 }
 
 func privateInfo(path string, info fs.FileInfo, dir bool) error {

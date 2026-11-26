@@ -111,6 +111,28 @@ type Auditor interface {
 	Record(ev *Event)
 }
 
+// PendingUpload is one credential's upload that was in progress: its own bytes are in the core's partial of Sha.
+type PendingUpload struct {
+	At    time.Time
+	Name  TokenName
+	Sha   Digest
+	Key   uint64
+	Total int64
+}
+
+// UploadJournal remembers which credential owns each partial upload across a serve restart (REVIEW-1671 round 11b). The
+// core's partial belongs to the member, not to a token, and serve's table of who holds what is memory only; without a
+// journal a restarted serve sees every earlier partial as another credential's, and the owner is refused its own blob for
+// the partial's hour. A journal is advisory: a lost line only brings back the old refusal. Methods must not block for long.
+type UploadJournal interface {
+	// Pending lists the uploads recorded and not cleared, oldest first. Serve reads it once, in NewServer.
+	Pending() []PendingUpload
+	// Begin records that grant started uploading d, of total bytes.
+	Begin(grant Grant, d Digest, total int64)
+	// End records that the upload of d ended: committed, or discarded.
+	End(grant Grant, d Digest)
+}
+
 // Policy admits a call after the transport has forced its origin and device. It may narrow fields the transport does not
 // check (environment, arguments). It gets its own copy of the grant. The transport re-checks origin, device and
 // descriptors after Admit and refuses a call whose policy changed any of them.

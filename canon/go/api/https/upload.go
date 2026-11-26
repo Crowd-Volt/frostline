@@ -41,17 +41,44 @@ func (s *Server) putBlob(ctx context.Context, grant Grant, d Digest, total, star
 
 // writeOwn sends the credential's own bytes to the core and records what it now holds.
 func (s *Server) writeOwn(ctx context.Context, grant Grant, d Digest, total, start int64, src io.Reader) (BlobState, error) {
-	if start == 0 {
+	first := start == 0
+	if first {
 		if err := s.reserveUpload(grant, d); err != nil {
 			return BlobState{}, err
 		}
 	}
 	st, err := s.cfg.Blobs.Write(ctx, d, total, start, src)
 	if err != nil {
+		switch {
+		case errors.Is(err, ErrDigestMismatch):
+			if s.cfg.Journal != nil {
+				s.cfg.Journal.End(grant, d) // the core discarded the partial
+			}
+		case first && errors.Is(err, ErrBlobRange):
+			// The core refused the first byte: another upload of this blob is there, and none of it is ours. Give the
+			// reservation back, so this credential neither reads that upload's progress nor appends to it, now or after a
+			// restart (REVIEW-1676-1678-1679, #1678 finding 1).
+			if s.endFirstWrite(grant, d, true) && s.cfg.Journal != nil {
+				s.cfg.Journal.End(grant, d)
+			}
+			return st, err //nolint:wrapcheck // the store's own refusal
+		}
+		if first {
+			s.endFirstWrite(grant, d, false)
+		}
 		return st, err //nolint:wrapcheck // the store's own refusal
+	}
+	if s.cfg.Journal != nil && !st.Committed {
+		s.cfg.Journal.Begin(grant, d, total) // only a write the core accepted: the journal records ownership, not a claim
 	}
 	if merr := s.markUpload(grant, d, st.Committed); merr != nil {
 		return BlobState{}, merr
+	}
+	if first {
+		s.endFirstWrite(grant, d, false)
+	}
+	if st.Committed && s.cfg.Journal != nil {
+		s.cfg.Journal.End(grant, d)
 	}
 	return st, nil
 }

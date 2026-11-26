@@ -62,23 +62,24 @@ type Config struct {
 	Core     Dialer
 	Builds   map[Target]Digest
 	Log      *slog.Logger
-	Audit    Auditor // optional: records every authenticated /v2/call (serve always sets it)
+	Audit    Auditor       // optional: records every authenticated /v2/call (serve always sets it)
+	Journal  UploadJournal // optional: keeps each credential's partial uploads across a restart
 	Limits   Limits
 	Unpinned bool
 }
 
 // Server serves the /v2 routes. It holds per-token and total request counts and the call ids each token sent recently.
 type Server struct {
-	inUse    map[TokenName]int
-	seen     map[TokenName]*callLog
-	holds    map[holdKey]*hold
-	perToken map[tokenKey]int
+	inUse          map[TokenName]int
+	seen           map[TokenName]*callLog
+	holds          map[holdKey]*hold
+	perToken       map[tokenKey]int
 	refusalWindows map[refusalKey]*refusalWindow
-	now      func() time.Time
-	cfg      Config
-	total    int
-	member   int
-	mu       sync.Mutex
+	now            func() time.Time
+	cfg            Config
+	total          int
+	member         int
+	mu             sync.Mutex
 }
 
 // Call id dedupe: a client may resend a call frame when HTTP/2 refused its stream, and a stream reset after serve read
@@ -151,7 +152,9 @@ func NewServer(config *Config) (*Server, error) {
 	if cfg.Limits.Revalidate > MaxRevalidate {
 		return nil, fmt.Errorf("%w: revalidation every %s is over the %s a revoke may take", ErrConfig, cfg.Limits.Revalidate, MaxRevalidate)
 	}
-	return &Server{cfg: cfg, inUse: make(map[TokenName]int), seen: make(map[TokenName]*callLog), holds: make(map[holdKey]*hold), perToken: make(map[tokenKey]int), now: time.Now}, nil
+	srv := &Server{cfg: cfg, inUse: make(map[TokenName]int), seen: make(map[TokenName]*callLog), holds: make(map[holdKey]*hold), perToken: make(map[tokenKey]int), now: time.Now}
+	srv.restore()
+	return srv, nil
 }
 
 // HTTPServer returns an HTTP/2-only server for the handler with header, idle and size limits.
