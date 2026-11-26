@@ -1,0 +1,45 @@
+{
+ "about": "Verbs this kit removed on purpose. The release canary runs the sealed kit's user checks against a new kit (no breaking changes); a check whose verbs are all listed here is exempt and its report names the removing PR. Add a verb only in the PR that removes it, with the ruling that allows it.",
+ "verbs": {
+  "explore": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  },
+  "strip": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  },
+  "capture": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  },
+  "locate": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  },
+  "wait-home": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  },
+  "do": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  },
+  "use": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  },
+  "session": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  },
+  "double-tap": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  },
+  "hold": {
+   "pr": 1657,
+   "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  }
+ }
+}

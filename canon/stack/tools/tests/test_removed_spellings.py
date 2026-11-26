@@ -3,6 +3,7 @@
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_removed_spellings"""
 
 import argparse
+import json
 import os
 import sys
 import unittest
@@ -59,6 +60,19 @@ class Pointers(Base):
             with self.subTest(verb=verb):
                 self.assertIn(f'"{verb}":', go)
                 self.assertIn(line, go)
+
+    def test_the_shipped_removed_list_names_only_removed_verbs(self) -> None:
+        listed = json.loads((TOOLS / "removed_verbs.json").read_text())["verbs"]
+        catalog = json.loads((TOOLS / "verbs.json").read_text())["verbs"]
+        self.assertTrue(listed)
+        for verb, row in listed.items():
+            with self.subTest(verb=verb):
+                self.assertNotIn(verb, catalog)
+                self.assertIn(verb, CU.REPLACED)
+                self.assertIsInstance(row["pr"], int)
+                self.assertTrue(row["ruling"].strip())
+        kit = (TOOLS.parent / "kit/make_kit412.py").read_text()
+        self.assertIn("'removed_verbs.json'", kit)
 
     def test_a_member_runs_the_replacements(self) -> None:
         for argv in REPLACEMENTS:
