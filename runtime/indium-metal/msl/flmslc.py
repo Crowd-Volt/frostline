@@ -425,6 +425,21 @@ PACKED_HALF_FIELD = re.compile(r'^(\s*(?:const\s+)?)packed_half([234])(?=\s+[A-Z
 
 
 
+def name_typedef_records(src):
+    """lab 3 v121: `typedef struct { ... } Name;` (C headers shared with Swift: Metal Sketch Dojo's Light, Material) becomes
+    `typedef struct Name { ... } Name;`, so record_copy_declarations can give it constructors (an unnamed class cannot
+    declare one). Valid C++: a typedef may name its own class. Layout and every use of Name are unchanged."""
+    edits = []
+    for m in re.finditer(r'\btypedef\s+struct\s*((?:alignas\s*\([^)]*\)\s*)?)\{', src):
+        end = match_close(src, m.end() - 1, '{', '}')
+        alias = re.match(r'\s*([A-Za-z_]\w*)\s*;', src[end + 1:])
+        if alias:
+            edits.append((m.end() - 1, alias.group(1) + ' '))
+    for at, text in reversed(edits):
+        src = src[:at] + text + src[at:]
+    return src
+
+
 def record_copy_declarations(src):
     """Keep plain MSL records copyable from both constant and thread storage.
 
@@ -433,6 +448,7 @@ def record_copy_declarations(src):
     defaulted constructors retain C++17 aggregate initialization and layout.
     Records with methods/constructors keep their own copy semantics.
     """
+    src = name_typedef_records(src)
     edits = []
     for m in re.finditer(r'\bstruct\s+(?:alignas\s*\([^)]*\)\s*)?([A-Za-z_]\w*)\s*\{', src):
         end = match_close(src, m.end() - 1, '{', '}')

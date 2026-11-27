@@ -17,6 +17,12 @@ class RecordCopy(unittest.TestCase):
   sp=importlib.util.spec_from_file_location('record_compiler',ROOT/'flmslc.py');m=importlib.util.module_from_spec(sp);sp.loader.exec_module(m)
   for text in ['struct Value { float x; Value(float v):x(v){} };','struct Value {float x; float get() const{return x;} };']:
    self.assertEqual(m.record_copy_declarations(text),text)
+ def test_typedef_of_an_unnamed_record_gets_its_name(self):
+  sp=importlib.util.spec_from_file_location('record_compiler',ROOT/'flmslc.py');m=importlib.util.module_from_spec(sp);sp.loader.exec_module(m)
+  self.assertEqual(m.name_typedef_records('typedef struct { float a; } Light;'),'typedef struct Light { float a; } Light;')
+  self.assertEqual(m.name_typedef_records('typedef struct alignas(16) { int x; } A;'),'typedef struct alignas(16) A { int x; } A;')
+  for text in ['typedef struct Named { int y; } Named;','typedef struct { int z; } *Ptr;','typedef struct { int w; } B, *BPtr;']:
+   self.assertEqual(m.name_typedef_records(text),text)
  def test_generated_default_constructor_does_not_warn_on_const_aggregate(self):
   sp=importlib.util.spec_from_file_location('record_compiler',ROOT/'flmslc.py');m=importlib.util.module_from_spec(sp);sp.loader.exec_module(m)
   src='#include <metal_stdlib>\nusing namespace metal; struct Value{const float x;}; kernel void keepConst(device float*out [[buffer(0)]]){Value v{2.0f};out[0]=v.x;}'
@@ -30,7 +36,8 @@ class RecordCopy(unittest.TestCase):
   # The flexible record copies the fixed header only, not storage beyond sizeof(T).
   cases=[('record-copy-nested.metal','nestedRecordCopy','{ { float, i32 }, float }','{ { float, i32 } {float 3.5, i32 7}, float 2.0 }',1095237632,True),
          ('record-copy-array.metal','arrayRecordCopy','{ [3 x float], i32 }','{ [3 x float] [float 1.0,float 2.0,float 3.0], i32 4 }',1134723072,True),
-         ('record-copy-flexible.metal','flexibleRecordCopy','{ i32, [2 x float] }','{ i32 9, [2 x float] [float 11.0,float 17.0] }',9,False)]
+         ('record-copy-flexible.metal','flexibleRecordCopy','{ i32, [2 x float] }','{ i32 9, [2 x float] [float 11.0,float 17.0] }',9,False),
+         ('record-copy-typedef.metal','typedefRecordCopy','{ float, i32 }','{ float 3.5, i32 7 }',1093140480,True)]
   for filename,name,backing,initializer,expected,is_float in cases:
    with self.subTest(filename=filename),tempfile.TemporaryDirectory() as td:
     p=Path(td);data,_,_=m.compile_msl((ROOT/'tests'/filename).read_text(),keep=str(p/'compile'));(p/'out.metallib').write_bytes(data)
