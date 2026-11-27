@@ -190,8 +190,64 @@ frostline data clear MyApp                # or erase one app's saved data (frost
 others' devices), but any member's app or tool code can read shared state and can take over other members' devices. Only
 add people you'd give admin access to the box.
 
-Install with `sudo bash ./install-canon4.NN.sh --yes --team`, then add each person: `sudo usermod -aG frostline-users NAME`
-(admins also `-aG frostline-admin`). Everyone ssh-es in as themselves and runs `frostline` as usual:
+Install with `sudo bash ./install-canon4.NN.sh --yes --team`. Each person needs a Unix account on the box. Add them with
+`sudo frostline team add NAME`: it puts NAME in the team, switches on their own serve (a port of their own, started for
+them) and prints a one-time invite that starts with `flinv2:` (valid 24 hours, shown once), plus the one install line to run
+on their laptop. `sudo frostline team invite NAME` does the same for an existing member (a fresh invite; it also switches their
+serve on if it was off), `team invite --revoke ID` withdraws an invite, `team ls` lists members, and
+`sudo frostline team remove NAME` stops their serve and takes them out of the team. Admins also get
+`sudo usermod -aG frostline-admin NAME`. A serve is switched on only by `team add` and `team invite`; an install or upgrade
+restarts the serves that are on and never turns one on or off. To switch one off and keep the person in the team:
+`sudo systemctl disable --now frostline-serve@NAME` (`team add NAME` or `team invite NAME` switches it on again).
+
+**Your own laptop on a box you installed alone.** A box installed without `--team` has no team and no serves, so a laptop's
+own `frostline` is not available yet. Run the installer again with `--team` (your apps and devices are kept), then
+`sudo frostline team add YOU` with your own account name: it prints the install line for your laptop. Until then the ssh
+routes below work on any box.
+
+On NAME's laptop no ssh is needed. Run the install line that `team add` prints (it starts `printf ... | curl ... | sh -s --
+'flinv2:...'`). It downloads the front from the box, checks it against the box's pinned key and logs in with the invite, so
+there is no separate login step. The invite's token covers driving devices, installing apps and forwarding.
+
+```sh
+frostline up MyApp                                    # runs on the box; local .app files are uploaded
+frostline context ls                                  # the boxes this laptop has logged in to
+```
+
+**An admin-scope token on the laptop (optional; for `frostline mcp` from the laptop once that works, see the limits below).**
+The invite's token is not an admin token. On the box, as NAME, run `frostline token create --name mcp --scope admin`; it
+prints the token once, so save it in a file on the laptop. On the laptop, take URL and PIN from the invite login
+(`frostline context ls --json`: the `url` and `pin` fields) and FP from the invite itself (the 64 hex digits after the
+pin: `flinv2:HOST:PORT:PIN:FP:...`). Always give the login a `--name`: without one it is named after the box, the same
+name as the invite login, and it replaces that login (the invite's context loses its core key and every command then
+runs with the admin token).
+
+```sh
+frostline login URL --pin PIN --core-key FP --name BOX-mcp --token-file FILE
+frostline context ls                                  # both logins; the invite's stays current
+```
+
+### Known limits (0.1 preview)
+
+From a laptop's own `frostline` (a context, no ssh):
+
+- **MCP `execute` does not work through a context.** It needs the box's Python runner, which a member's serve is not
+  allowed to start. Use MCP over ssh, which works in full: `claude mcp add frostline -- ssh you@BOX frostline mcp`.
+- **Screenshot through a context does not work.** Over ssh: `ssh you@BOX frostline screenshot - > home.png`.
+- **`frostline forward --device lap1` (a device alias) works in this release** (the box's forward helper now maps your alias
+  to your own device). A box still on an older kit refuses it: update the box's kit first.
+- **`frostline update` through a context works in this release.** It replaces the laptop's front with the build the box
+  pins (checked against the box's signed manifest); on a machine that also has the kit it follows the context you name
+  (`--context NAME`) or the saved current one. With several contexts and none current it asks for
+  `--context NAME`. Earlier kits refused with "does not run through a context yet": ask the admin for a fresh
+  `team invite NAME` and run its install line again, which installs the box's current front.
+
+After an upgrade from a kit that had the Python serve: stop any `frostline_serve.py serve` still running (the installer
+stops it by its exact process id and logs the account; `frostline doctor --host` warns if one is left). Its tokens in
+`~/.config/frostline-serve/` are dead and that folder can be deleted. The Go serve's tokens are in
+`~/.config/frostline/serve` (`frostline token ls`).
+
+People with ssh access can instead ssh in as themselves and run `frostline` on the box as usual:
 
 ```sh
 frostline up MyApp                        # on your own device (named after you); the others are not blocked

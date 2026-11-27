@@ -1,8 +1,7 @@
 """dj-field B1: the box's own `frostline forward` points at the client on any machine that holds the target.
 
-DJ (2026-11-23) read "forward only works from a laptop client" and built ssh -R plus a relay by hand. The kit already ships the
-client (stack/remote/frostline, `frostline client --script`), which runs on Linux as well as a Mac; the box's answers now say
-where to run it and how to install it there.
+DJ (2026-11-23) read "forward only works from a laptop client" and built ssh -R plus a relay by hand. The laptop front
+runs on Linux as well as a Mac; the box's answers say where to run it and how to log in there.
 """
 
 import os
@@ -21,19 +20,11 @@ os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-fwdhint-"))
 sys.argv = ["frostline"]
 import frostline_core as frostline  # noqa: E402
 import frostline_forward as FWD  # noqa: E402
-import frostline_laptop  # noqa: E402
 
-INSTALL = "ssh YOU@BOX frostline client --script | sh -s ssh://YOU@BOX"
+INSTALL = "frostline login INVITE"
 
 
 class ForwardClientHint(unittest.TestCase):
-    def test_installer_is_the_one_the_client_verb_documents(self) -> None:
-        self.assertEqual(FWD.CLIENT_INSTALL, INSTALL)
-        self.assertIn(
-            "frostline client --script | sh -s ssh://YOU@BOX",
-            frostline_laptop.__doc__ or "",
-        )
-
     def test_forward_ls_names_the_client_and_the_device(self) -> None:
         with (
             mock.patch.object(FWD, "listing", return_value=[]),

@@ -48,7 +48,6 @@ func TestTokenCommand(t *testing.T) {
 		"a name in use":            {"create", "--name", "ci", "--scope", "drive"},
 		"a bad device":             {"create", "--name", "x", "--scope", "drive", "--device", "a/b"},
 		"admin pinned":             {"create", "--name", "x", "--scope", "admin", "--device", "d1"},
-		"agent device":             {"create", "--name", "x", "--scope", "drive", "--agent-device"},
 		"ttl too long":             {"create", "--name", "x", "--scope", "drive", "--ttl", "9999d"},
 		"ttl overflow wraps short": {"create", "--name", "x", "--scope", "drive", "--ttl", "213504d"},
 		"ttl garbage":              {"create", "--name", "x", "--scope", "drive", "--ttl", "soon"},

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"frostline/api/https"
 	"frostline/cli/remote"
@@ -25,13 +26,16 @@ func (app *frontend) exePath() (string, error) {
 }
 
 // routeUpdate is `frostline update` on a laptop: it replaces this front with the build the context's box pins, verified
-// against the box's pinned key and the digests in its manifest. A box (where the kit's updater exists) keeps its own verb.
+// against the box's pinned key and the digests in its manifest. A box (where the kit's updater exists) keeps its own verb,
+// unless the call names a context (--context, FROSTLINE_CONTEXT) or the box has one saved and current: then the user is
+// asking this front to follow that box, as every other verb does through a context, and it does (a front the user cannot
+// write fails with the ordinary permission message).
 func (app *frontend) routeUpdate(ctx context.Context, tokens []string, contextName string, jsonMode bool) (int, bool) {
 	if len(tokens) == 0 || tokens[0] != "update" {
 		return 0, false
 	}
 	if app.updater != "" {
-		if _, err := os.Stat(app.updater); err == nil {
+		if _, err := os.Stat(app.updater); err == nil && !app.contextChosen(contextName) {
 			return 0, false
 		}
 	}
@@ -55,7 +59,7 @@ func (app *frontend) routeUpdate(ctx context.Context, tokens []string, contextNa
 			return fail(render.ClientUsage, rerr.Error(), updateUsage)
 		}
 		pinned := app.pinOrigin()
-		code := app.printUpdate(jsonMode, "rollback", &res)
+		code := app.printUpdate(jsonMode, "rollback", "", &res)
 		if pinned && !jsonMode {
 			_, _ = fmt.Fprintln(app.stdout, "frostline will not update itself again until you run `frostline update`")
 		}
@@ -86,7 +90,7 @@ func (app *frontend) routeUpdate(ctx context.Context, tokens []string, contextNa
 			_, _ = fmt.Fprintf(app.stdout, "frostline now follows box %s (it was %s): every context runs this front\n", rc.Name, origin.Context)
 		}
 	}
-	return app.printUpdate(jsonMode, "update", &res), true
+	return app.printUpdate(jsonMode, "update", rc.Name, &res), true
 }
 
 // originOf opens the store and reads the origin of this front.
@@ -117,6 +121,27 @@ func (app *frontend) pinOrigin() bool {
 	return store.SetOrigin(&origin) == nil
 }
 
+// contextChosen reports whether a call runs through a context: one named by --context or FROSTLINE_CONTEXT, else the saved
+// current one (never for what serve runs on the box, and never as root or the service user).
+func (app *frontend) contextChosen(name string) bool {
+	if !app.contextsAllowed() {
+		return false
+	}
+	if name != "" || app.getenv("FROSTLINE_CONTEXT") != "" {
+		return true
+	}
+	if app.underServe() {
+		return false
+	}
+	store, err := app.openStore(false)
+	if err != nil {
+		return false
+	}
+	defer store.Close()
+	current, err := store.Current()
+	return err == nil && current != ""
+}
+
 func (app *frontend) updateContext(name string) (remote.Resolved, bool, error) {
 	if name == "" {
 		name = app.getenv("FROSTLINE_CONTEXT")
@@ -129,6 +154,13 @@ func (app *frontend) updateContext(name string) (remote.Resolved, bool, error) {
 	rc, chosen, err := store.Resolve(name)
 	if err == nil && !chosen {
 		err = fmt.Errorf("%w: no context to update from: run frostline login INVITE first", remote.ErrContext)
+		if all, _, lerr := store.List(); lerr == nil && len(all) > 0 {
+			names := make([]string, 0, len(all))
+			for i := range all {
+				names = append(names, all[i].Name)
+			}
+			err = fmt.Errorf("%w: no context is current: name the box to update from, frostline update --context NAME (%s)", remote.ErrContext, strings.Join(names, ", "))
+		}
 	}
 	return rc, chosen, err
 }
@@ -142,19 +174,26 @@ func (app *frontend) runUpdate(ctx context.Context, rc *remote.Resolved, exe str
 	return remote.Update(ctx, rc, build, exe, opt)
 }
 
-func (app *frontend) printUpdate(jsonMode bool, verb string, res *remote.Updated) int {
+// printUpdate reports an update or a rollback; box names the context's box an update came from ("" for a rollback).
+func (app *frontend) printUpdate(jsonMode bool, verb, box string, res *remote.Updated) int {
 	human := fmt.Sprintf("frostline is already the box's build (%s)", remote.ShortDigest(res.To))
+	from := ""
+	if box != "" {
+		human = fmt.Sprintf("frostline is already box %s's build (%s)", box, remote.ShortDigest(res.To))
+		from = " from box " + box
+	}
 	if res.Changed {
-		human = fmt.Sprintf("frostline %s: %s -> %s (the previous build is kept; `frostline update --rollback` restores it)", verb, remote.ShortDigest(res.From), remote.ShortDigest(res.To))
+		human = fmt.Sprintf("frostline %s%s: %s -> %s (the previous build is kept; `frostline update --rollback` restores it)", verb, from, remote.ShortDigest(res.From), remote.ShortDigest(res.To))
 	}
 	return app.printResult(jsonMode, struct {
 		Command string `json:"cmd"`
+		Box     string `json:"box,omitempty"`
 		Path    string `json:"path"`
 		From    string `json:"from"`
 		To      string `json:"to"`
 		Changed bool   `json:"changed"`
 		OK      bool   `json:"ok"`
-	}{verb, res.Path, res.From.String(), res.To.String(), res.Changed, true}, human)
+	}{verb, box, res.Path, res.From.String(), res.To.String(), res.Changed, true}, human)
 }
 
 // selfUpdateOff is the environment switch that keeps a front from updating itself on a client_update refusal.

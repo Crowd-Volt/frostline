@@ -12,10 +12,9 @@ FRAMEWORK = re.compile(
 
 
 def framework_references() -> dict[str, int]:
-    targets = [ROOT / "canon/remote/frostline"]
-    targets.extend(
+    targets = [
         ROOT / "runtime/demoapp-launch" / name for name in ("run.py", "ui_observer.m")
-    )
+    ]
     for section in ("tools", "runner"):
         targets.extend(
             path

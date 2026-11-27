@@ -71,12 +71,8 @@ func tokenCreate(ctx context.Context, args []string, store *Tokens, stdout, stde
 	ttl := fs.String("ttl", "", "lifetime, e.g. 8h or 30d (default 30d, at most 365d)")
 	var devices stringList
 	fs.Var(&devices, "device", "pin the token to a device (repeatable)")
-	agent := fs.Bool("agent-device", false, "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return usage(stderr, "token create takes --name NAME --scope SCOPES [--device D]... [--ttl 30d]")
-	}
-	if *agent {
-		return usage(stderr, "--agent-device was removed: make a drive token pinned to the device (--scope drive --device D --ttl 8h)")
 	}
 	if *name == "" || *scope == "" {
 		return usage(stderr, "token create needs --name and --scope")

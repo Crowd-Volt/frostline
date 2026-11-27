@@ -1,0 +1,33 @@
+# `frostline serve`: the one serve
+
+`frostline serve` is the Go process in `canon/go/cli/serve`: `/v2/*` over TLS 1.3 and HTTP/2, a bearer token per client, scoped (`drive`, `install`, `forward`, `admin`). Every team member gets their own serve on their own port, started for them by `sudo frostline team add NAME` through the unit `frostline-serve@NAME` (`canon/stack/kit/systemd`). There is no other serve: the Python serve, the Python remote client and the agent-device endpoint were deleted.
+
+## How a person gets in (no ssh)
+
+1. An admin runs `sudo frostline team add NAME` (or `team invite NAME` for an existing member; both switch NAME's serve on, and nothing else does: an install or upgrade only restarts the serves that are on). It prints a one-time invite, `flinv2:HOST:PORT:...`, valid 24 hours and shown once, and the one install line to run on the laptop. `team invite --revoke ID` withdraws the invite. `sudo systemctl disable --now frostline-serve@NAME` switches a serve off and keeps NAME in the team. A box installed without `--team` has no team: install again with `--team`, then `sudo frostline team add YOU` (your own account) serves your own laptop.
+2. On the laptop, run that install line. It fetches the front from the box (`/v1/install`, then the pinned build), checks it against the box's pinned key and logs in with the invite, so there is no separate `frostline login` step. The invite carries the serve's key pin, so the laptop never trusts a certificate authority. The box updates the front when the box's kit changes.
+3. The invite's token carries `drive`, `install` and `forward`: `frostline up`, `add`, `look`, `tap` and the other drive verbs, `frostline forward` and `frostline rn up` then run from the laptop. `frostline context ls|use|rm` manage saved boxes. MCP needs an `admin` token (`serve_scope` of the `mcp` verb), which the invite's token is not, and MCP `execute` through a context does not work yet (see the known limits in `ALPHA-KNOWN-ISSUES.md`): for an agent use MCP over ssh, `claude mcp add frostline -- ssh you@BOX frostline mcp`. To log the laptop in with an admin token as well, create it on the box (`frostline token create --name mcp --scope admin`) and run `frostline login URL --pin PIN --core-key FP --name BOX-mcp --token-file FILE`, with `--name` so the invite's login is not replaced (URL and PIN: `frostline context ls --json`; FP: the 64 hex digits after the pin in the invite).
+
+`frostline token ls|create|revoke` (the member's own, on the box) manage tokens: `frostline token create --name N --scope drive,install,forward,admin [--device D]... [--ttl 30d]`. The secret is printed once; an admin token is never pinned to devices; a token pinned to a device cannot reach another device's runs through arguments. A revoke ends the token's sessions and tunnels within seconds. Only a direct shell as the member's own Unix account may create or revoke a token (a forced-command key, an MCP child or Code Mode may only look).
+
+## Address, port and who may start it
+
+- A team member's port is their entry in `/etc/frostline/serve-ports`, assigned by `team add` (from 7401). Serve refuses to start without one. A single-user box with no team can start it by hand (or be installed again with `--team` and use `team add`): `frostline serve [--listen IP:PORT] [--i-understand-public]`, default the box's tailnet address on a `tailscale*` interface, else loopback, port 7400. Anything outside loopback, private and tailnet ranges needs `--i-understand-public`; a host name is refused.
+- It starts only when the kit pins a client build (`libexec/frostline-client/<target>.sha256`), and refuses root, the service user and any store another account could read.
+- Tokens, the TLS key and the audit log are the member's own files: `~/.config/frostline/serve` and `~/.local/state/frostline/serve`. The unit gives the member a tmpfs home with only those two directories bound in.
+
+## Requirements for outside users
+
+- **Keep the serve on the tailnet**, or behind a TLS proxy (cloudflared, nginx, Caddy) that enforces header and body timeouts and a per-client connection limit. Serve's own connection limits are a mitigation only. Never use `--i-understand-public` for outside users.
+- **Run it as a member account on a disposable team box**, not as an admin and not as the service user. An app installed or launched through serve runs as the service user.
+- **Give outside users `drive` tokens only**, pinned to one device, with a TTL of days. An `install` token lets the person's own app run on the box: the box is then theirs alone.
+- **Keep at least 40 GiB free** on the disk that holds the upload spool, and ship the audit log off the box.
+- **Use one kit:** the `frostline` front that serve starts for MCP comes from the same kit as the installed `frostline`.
+
+## Files on your machine
+
+With a saved box selected, run commands from the checkout on your machine or CI runner. The front reads `.frostline/project.yaml` for the app name, flow directory and default recipe, stages flows and sends check text from local files. Build locally or through a build service. `frostline add Demo.app` sends a file manifest and uploads only the SHA-256 blobs the box's cache for your token is missing; the box verifies each blob and assembles an app for the regular install checks. `frostline push Demo.app` also starts the updated build on the device; it needs a previously added shell and rejects native executable and signing changes.
+
+## Forwarding
+
+`frostline forward [NAME:]PORT [--to HOST:PORT] [--localhost]` on the laptop makes a service on your machine (Metro, a backend) reachable from the device. It needs a token with the `forward` scope. Allow a target first with `frostline forward allow localhost:PORT`; `forward status` shows whether a tunnel is armed, listening, reconnecting or ended; `forward rm` ends one. The tunnel runs through the box's per-member forward broker (`frostline-forward@NAME`), so serve does not run the lease helper itself (serve execs only the kit front, for a token's MCP session; nothing else is executable, `ExecPaths`). A revoke ends the tunnel. After a reconnect, open a new application connection: in-flight requests are never replayed.

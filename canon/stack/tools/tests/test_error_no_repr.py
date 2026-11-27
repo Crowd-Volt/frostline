@@ -47,7 +47,7 @@ class Texts(unittest.TestCase):
 
     def test_no_message_field_is_filled_with_a_repr(self):
         pattern = re.compile(r"""['"]message['"]\s*:\s*repr\(|message\s*=\s*repr\(""")
-        for name in ('frostline.py', 'frostline_client.py', 'frostline_client_main.py', 'frostline_serve.py'):
+        for name in ('frostline.py', 'frostline_client.py', 'frostline_client_main.py'):
             text = (HERE / name).read_text()
             self.assertIsNone(pattern.search(text), '%s fills an error message with repr(): use ERR.unexpected or str(e)' % name)
 

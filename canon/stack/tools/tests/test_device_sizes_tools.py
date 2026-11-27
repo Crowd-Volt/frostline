@@ -28,7 +28,6 @@ import frostline_devices as DEV  # noqa: E402
 import frostline_human as FH  # noqa: E402
 import frostline_lookdiff as LD  # noqa: E402
 import frostline_report as FR  # noqa: E402
-import frostline_serve as FS  # noqa: E402
 
 FIVE = {
     'iphone-16': (393, 852),
@@ -381,13 +380,6 @@ class CrossToolContracts(unittest.TestCase):
         m = dict(LD.parse_masks(['status-bar', 'home-indicator'], size=(393, 852)))
         self.assertEqual(m['status-bar'], (0, 0, 393, 59))
         self.assertEqual(m['home-indicator'], (0, 818, 393, 34))
-
-    def test_serve_dev_plumbing(self):
-        rec = {'name': 'u', 'scopes': ['drive'], 'devices': ['d1'], 'hash': 'h'}
-        self.assertIn('--device-type=iPhone 16 Pro', FS.checked_argv(rec, ['up', 'Demo', '--device-type', 'iPhone 16 Pro']))
-        self.assertEqual(FS.checked_argv(rec, ['devices', 'types']), ['devices', 'types'])
-        types_payload = json.dumps({'ok': True, 'types': [{'id': 'iphone-16'}]}).encode()
-        self.assertEqual(FS.RP.only_my_devices(types_payload, ['d1']), types_payload)
 
     def test_make_kit_ships_frostline_devices(self):
         src = (REPO / 'canon/stack/kit/make_kit412.py').read_text()

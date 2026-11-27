@@ -13,6 +13,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -241,19 +242,16 @@ def guard_check(cfg):
 
 def serve_port_check(
     ports_path: str = '/etc/frostline/serve-ports',
-    impl_path: str = '/etc/frostline/serve-impl',
     tcp_files: tuple[str, ...] = ('/proc/net/tcp', '/proc/net/tcp6'),
     uid_of: Callable[[str], int] | None = None,
 ) -> dict[str, Any] | None:
     """W2-serve (REVIEW-1684b A4): the member-to-port map only reserves a port among cooperating serves. Another account can
     still listen on a member's port first; the member's serve then cannot start (a squatter never sees a token or an invite
-    code: clients pin the serve's key). This names that case. Only a box that runs the Go serve (serve-impl says go) has
-    member ports, so any other box returns None. A port nobody listens on is not this check's business (the unit's state is)."""
+    code: clients pin the serve's key). This names that case. Only a team box has member ports (a box with no map returns None).
+    A port nobody listens on is not this check's business (the unit's state is)."""
     import pwd
 
     try:
-        if Path(impl_path).read_text().strip() != 'go':
-            return None
         ports = json.loads(Path(ports_path).read_text())
     except (OSError, ValueError):
         return None
@@ -292,6 +290,76 @@ def serve_port_check(
         'warn',
         f"{saw}: that member's serve cannot start",
         f"find the listener with: sudo ss -ltnp 'sport = :{port}', stop it, then sudo systemctl restart frostline-serve@{first}",
+    )
+
+
+# REVIEW-1712 S2: the Python serve (`frostline_serve.py serve`, which no kit ships any more) had no unit; a member started it by hand
+# and it survives a kit upgrade: it still holds its modules, still runs the installed `frostline` as the member and still
+# honours tokens that no shipped command can revoke now. Found by EXACT argv words, never by a pattern: the front started it as
+# `/usr/bin/python3 -B <a kit>/stack/tools/frostline_serve.py serve ...`. (A pgrep/pkill pattern matches the shell that runs it:
+# the pgrep self-match lesson.)
+OLD_SERVE_TAIL = '/stack/tools/frostline_serve.py'
+
+
+def old_python_serves(proc: str = '/proc') -> list[dict[str, Any]]:
+    """The running Python serves of an older kit: [{pid, uid, account, argv}], matched by the exact argv words."""
+    import pwd
+    found = []
+    try:
+        entries = sorted(e for e in os.listdir(proc) if e.isdigit())
+    except OSError:
+        return []
+    for entry in entries:
+        pid = int(entry)
+        if pid == os.getpid():
+            continue
+        try:
+            raw = Path(proc, entry, 'cmdline').read_bytes()
+            uid = os.stat(Path(proc, entry)).st_uid
+        except OSError:
+            continue
+        words = raw.decode('utf-8', 'replace').split('\0')
+        if words and words[-1] == '':
+            words.pop()
+        if (len(words) >= 4 and words[0] == '/usr/bin/python3' and words[1] == '-B' and words[2].startswith('/')
+                and words[2].endswith(OLD_SERVE_TAIL) and words[3] == 'serve'):
+            try:
+                account = pwd.getpwuid(uid).pw_name
+            except KeyError:
+                account = f'uid {uid}'
+            found.append({'pid': pid, 'uid': uid, 'account': account, 'argv': words})
+    return found
+
+
+def stop_old_python_serves(proc: str = '/proc', kill: Callable[[int, int], None] = os.kill) -> list[dict[str, Any]]:
+    """SIGTERM each old Python serve by its exact PID, after reading its argv again (a pid that was reused is left alone).
+    Returns the serves it signalled."""
+    import signal
+    stopped = []
+    first = old_python_serves(proc)
+    again = {(e['pid'], tuple(e['argv'])) for e in old_python_serves(proc)}
+    for entry in first:
+        if (entry['pid'], tuple(entry['argv'])) not in again:
+            continue
+        try:
+            kill(entry['pid'], signal.SIGTERM)
+        except OSError:
+            continue
+        stopped.append(entry)
+    return stopped
+
+
+def old_serve_check(proc: str = '/proc') -> dict[str, Any] | None:
+    """`frostline doctor --host`: warn about a Python serve still running from an older kit; None when there is none."""
+    found = old_python_serves(proc)
+    if not found:
+        return None
+    who = ', '.join(f"{e['account']} (pid {e['pid']})" for e in found)
+    pids = ' '.join(str(e['pid']) for e in found)
+    return _check(
+        'old Python serve', 'warn',
+        f'the Python serve of an older kit is still running for {who}: it keeps answering with tokens that cannot be revoked any more',
+        f'stop it: sudo kill {pids}   (exact pids; then `frostline token create` on the Go serve gives new tokens, and ~/.config/frostline-serve/ can be deleted)',
     )
 
 
@@ -486,6 +554,12 @@ def run(cfg, read_session=None):
                 out.append(ports)
         except Exception:   # noqa: BLE001 - advisory
             pass
+        try:
+            old = old_serve_check()
+            if old:
+                out.append(old)
+        except Exception:   # noqa: BLE001 - advisory
+            pass
     s = read_session() if read_session else None
     if s and s.get('state') not in ('ended', 'failed'):
         out.append(_check('session', 'ok', '%s is %s' % (s.get('id'), s.get('state'))))
@@ -520,3 +594,18 @@ def render(ui, r):
                   'warn': '%s Ready, with the warnings above.' % ui.mark('warn'),
                   'fail': '%s Fix the items marked %s, then run frostline doctor again.' % (ui.mark('fail'), ui.mark('fail'))}[r['status']])
     return lines
+
+
+def _main(argv: list[str]) -> int:
+    """`python3 -I frostline_hostcheck.py old-serves [--stop]` (the installer, as root): list the old Python serves, or stop them."""
+    if argv[:1] != ['old-serves'] or argv[1:] not in ([], ['--stop']):
+        print('usage: frostline_hostcheck.py old-serves [--stop]')
+        return 2
+    for e in (stop_old_python_serves() if argv[1:] else old_python_serves()):
+        verb = 'stopped ' if argv[1:] else ''
+        print(f"{verb}{e['account']} pid {e['pid']} ({' '.join(e['argv'][2:3])})")
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(_main(sys.argv[1:]))

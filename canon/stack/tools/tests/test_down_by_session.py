@@ -426,11 +426,6 @@ class OwnChildren(unittest.TestCase):
         self.assertEqual(got['error'], 'busy')
         box.untouched(self, 'lab', 'someone')
 
-    def test_the_agent_device_reopen_stops_the_session_status_named(self):
-        src = (TOOLS / 'frostline_agent_device.py').read_text()
-        self.assertIn("run('down', *(['--session', status['session']] if status.get('session') else []))", src)
-        self.assertIn("run('down', *(['--session', session.run] if session else []))", src)
-
     def test_no_own_child_caller_runs_a_bare_device_down(self):
         """every place frostline.py downs a device it started names the session (down_own); a bare `['down']` is how B8's kill and
         the F8 busy kills happened"""

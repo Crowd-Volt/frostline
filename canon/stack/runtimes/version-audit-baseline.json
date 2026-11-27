@@ -99,12 +99,6 @@
     "digest": "3fb054ea471fa221e28299ee5c1484d56107bdbcfcb668f2d81051035297ae14"
    }
   },
-  "canon/stack/tools/frostline_agent_device.py": {
-   "version": {
-    "count": 1,
-    "digest": "10cb3bee37bf6340236b11ecb5e77484d58b5b7ebfe8ff6351bc697cbeba8ac6"
-   }
-  },
   "canon/stack/tools/frostline_apfs.py": {
    "offset": {
     "count": 15,

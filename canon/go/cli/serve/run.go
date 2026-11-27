@@ -69,6 +69,7 @@ type Options struct {
 	Dirs       Dirs
 	CoreSocket string
 	Kit        string // the kit that pins the client builds
+	Front      string // the front binary an MCP session runs; empty means this process's own binary (tests name a stand-in)
 	Listen     Listen
 	Limits     https.Limits
 }
@@ -130,7 +131,24 @@ func Run(ctx context.Context, opts *Options) error {
 	}
 	forward := &ForwardPipe{Log: opts.Log, Audit: audit, Member: account.Username}
 	defer forward.Wait()
-	server, err := https.NewServer(&https.Config{Pipes: map[wire.VerbName]https.Pipe{"forward agent": forward},
+	// The front the unit may exec (ExecPaths names the kit's client directory): this very binary, so it is the same build this
+	// serve runs, whatever the target (REVIEW-1712 N2). Serve execs only this front, for a token's MCP session.
+	front := opts.Front
+	if front == "" {
+		if front, err = os.Executable(); err != nil {
+			return fmt.Errorf("serve: find the front to run for MCP: %w", err)
+		}
+	}
+	// The member's home is a tmpfs with only the two serve directories bound in, so the front's session folder
+	// (XDG_STATE_HOME/frostline/sessions) lives under serve's own state directory (lab 5 replay: mkdir ~/.local/state/frostline
+	// was refused).
+	mcpState := filepath.Join(opts.Dirs.State, "mcp")
+	if err = os.MkdirAll(mcpState, 0o700); err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+	mcp := &MCPPipe{Log: opts.Log, Audit: audit, Env: append(os.Environ(), "XDG_STATE_HOME="+mcpState), Front: front}
+	defer mcp.Wait()
+	server, err := https.NewServer(&https.Config{Pipes: map[wire.VerbName]https.Pipe{"forward agent": forward, "mcp": mcp},
 		Auth: tokens, Enroller: NewEnroller(opts.CoreSocket, tokens, now), Policy: policy, Blobs: NewBlobs(opts.CoreSocket),
 		Core: Core{Socket: opts.CoreSocket}, Builds: builds, ClientKit: kit, Log: opts.Log, Audit: audit, Journal: journal, Limits: opts.Limits})
 	if err != nil {

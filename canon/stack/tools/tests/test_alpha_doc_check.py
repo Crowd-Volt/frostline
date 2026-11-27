@@ -51,6 +51,14 @@ class AlphaDocCheck(unittest.TestCase):
             ('frostline screenshot PATH', True),
         ])
 
+    def test_an_old_releases_note_may_name_a_removed_command_but_current_text_may_not(self) -> None:
+        d = Path(scratch_dir(self.addCleanup))
+        (d / 'ALPHA-QUICKSTART.md').write_text(
+            '## Now\n\nUse `frostline client` here.\n\n## New in 4.37.8\n\n- The laptop client is in the kit: `frostline client` prints the line.\n'
+            '\n## Known limits (0.1 preview)\n\nNo `frostline client` either.\n')
+        rows = DC.run(d, ('ALPHA-QUICKSTART.md',))
+        self.assertEqual([(r['line'], r['ok']) for r in rows], [(3, False), (7, True), (11, False)])
+
     def test_commands_and_tokens(self):
         c = DC.commands('```\nfrostline up X --json   # c\n```\nsee `frostline down` now\n')
         self.assertEqual(c, [(2, 'frostline up X --json', False), (4, 'frostline down', True)])

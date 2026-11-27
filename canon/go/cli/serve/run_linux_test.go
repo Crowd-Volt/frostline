@@ -68,6 +68,12 @@ func startRun(t *testing.T) *running {
 
 func startRunKit(t *testing.T, kit string, digest https.Digest) *running {
 	t.Helper()
+	return startRunFront(t, kit, digest, "")
+}
+
+// startRunFront is startRunKit with the front an MCP session runs named (empty: serve's own binary).
+func startRunFront(t *testing.T, kit string, digest https.Digest, front string) *running {
+	t.Helper()
 	home := t.TempDir()
 	r := &running{dirs: DefaultDirs(home), build: https.Build{Target: "linux-arm64", Digest: digest}, cores: make(chan wire.Call, 8), done: make(chan error, 1)}
 	signer := &signedmanifest.Signer{State: t.TempDir(), Kit: kit}
@@ -106,7 +112,7 @@ func startRunKit(t *testing.T, kit string, digest https.Digest) *running {
 		_ = conn.Send(wire.Exit{Code: 0})
 	})
 	ready := make(chan struct{})
-	opts := Options{Log: Discard(), Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
+	opts := Options{Log: Discard(), Dirs: r.dirs, CoreSocket: sock, Kit: kit, Front: front, Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
 		Ready: func(addr net.Addr, pin https.Pin) { r.addr, r.pin = addr, pin; close(ready) }}
 	ctx, cancel := context.WithCancel(context.Background())
 	r.stop = cancel
@@ -248,5 +254,41 @@ func TestRunSecondServeOnTheSamePortFails(t *testing.T) {
 	err := Run(context.Background(), &Options{Log: Discard(), Dirs: other, CoreSocket: "/nonexistent", Kit: kit, Listen: Listen{Addr: port}})
 	if err == nil || !strings.Contains(err.Error(), "listen") {
 		t.Fatalf("a second serve on %s: %v", port, err)
+	}
+}
+
+// The mcp pipe is wired into the running serve: an admin token's `mcp` call runs the kit's front as the member and never
+// reaches the core as an ordinary call (lab 5 replay: with no pipe registered it was "not available through the Frostline
+// service yet" and a laptop's `frostline mcp` could never start).
+func TestRunServesTheMCPPipe(t *testing.T) {
+	dir := t.TempDir()
+	mark, front := filepath.Join(dir, "front-ran"), filepath.Join(dir, "front")
+	// The front records the session folder it was given, so the test sees what serve put in its environment.
+	script := []byte("#!/bin/sh\nprintf '%s' \"$XDG_STATE_HOME\" > " + mark + "\nexit 0\n")
+	if err := os.WriteFile(front, script, 0o755); err != nil { //nolint:gosec // a test front
+		t.Fatal(err)
+	}
+	kit, digest := kitWith(t, []byte("front"), []byte("front"), []byte("#!/bin/sh\n"))
+	r := startRunFront(t, kit, digest, front)
+	admin := r.client(t, r.build, ScopeAdmin)
+	call := e2eCall("mcp", "")
+	_, _ = run(admin, call)
+	got, err := os.ReadFile(mark) // #nosec G304 -- the test's own file
+	if err != nil {
+		t.Fatalf("the front was not run by the mcp pipe: %v", err)
+	}
+	// The front's session folder is under serve's own state directory, which the unit binds into the member's tmpfs home
+	// (lab 5 replay), and nobody else can enter it (REVIEW-1712 N3).
+	want := filepath.Join(r.dirs.State, "mcp")
+	if string(got) != want {
+		t.Fatalf("the front got XDG_STATE_HOME=%q, want %q", got, want)
+	}
+	if info, serr := os.Stat(want); serr != nil || !info.IsDir() || info.Mode().Perm() != 0o700 {
+		t.Fatalf("the session folder: %v, %v", info, serr)
+	}
+	select {
+	case seen := <-r.cores:
+		t.Fatalf("the mcp call reached the core as %q", seen.Verb)
+	default:
 	}
 }

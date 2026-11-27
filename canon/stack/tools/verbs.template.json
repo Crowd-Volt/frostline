@@ -373,7 +373,6 @@
     "audio": "@@verb:audio@@",
     "back": "@@verb:back@@",
     "bench": "@@verb:bench@@",
-    "client": "@@verb:client@@",
     "data": "@@verb:data@@",
     "data clear": "@@verb:data clear@@",
     "data list": "@@verb:data list@@",

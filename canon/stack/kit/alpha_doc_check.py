@@ -53,6 +53,25 @@ def internal_words(text):
             out.append((n, m.group(0)))
     return out
 
+def _login(args):
+    return None if args and not args[0].startswith('-') else 'login takes an invite or URL first'
+
+
+def _words(*allowed):
+    def check(args):
+        return None if args and args[0] in allowed else 'takes one of: %s' % ', '.join(allowed)
+    return check
+
+
+# verbs the Go front handles on the caller's machine or the box before any Python runs (a laptop login, a team box's members,
+# saved contexts, the serve and its tokens): only their first word is checked here, the front checks the rest
+FRONT_ONLY = {
+    'login': _login,
+    'team': _words('add', 'invite', 'remove', 'ls'),
+    'context': _words('ls', 'use', 'rm'),
+    'token': _words('ls', 'create', 'revoke'),
+}
+
 GLOBAL_FLAGS = {'--json', '-q', '--quiet', '-v', '--verbose'}
 CUT = {'<', '>', '>>', '|', '||', '&&', ';', '&', '2>&1'}
 
@@ -172,12 +191,14 @@ class CLI:
         if not toks or toks[0] in ('--version', 'version', '--help', '-h', '--help-all'):
             return None
         cmd = toks[0]
+        if cmd in FRONT_ONLY:   # the Go front answers these itself: the Python parser has no grammar for them
+            return FRONT_ONLY[cmd](toks[1:])
         if cmd in self.extensions:
             main = runpy.run_path(str(self.extensions[cmd]))['main']
             return self._guarded(lambda: main(toks[1:]))
         if set(toks[1:]) & {'--help', '-h', '--help-all'}:   # help after any verb, anywhere on the line
             toks = [cmd]
-            return None if cmd in set(self.parser._subparsers._group_actions[0].choices) | {'setup', 'update', 'exec', 'view', 'mcp', 'skill', 'client'} \
+            return None if cmd in set(self.parser._subparsers._group_actions[0].choices) | {'setup', 'update', 'exec', 'view', 'mcp', 'skill'} \
                 else 'no such verb: %s' % cmd
         if cmd == 'help':   # answered before the parser: a verb (or alias), time, --all, --json
             import frostline_cliux as CU
@@ -214,12 +235,18 @@ class CLI:
                     r'[A-Za-z0-9][A-Za-z0-9-]*', toks[5]):
                 return None
             return 'use mcp --connect or mcp install --client claude --device NAME'
-        if toks[0] == 'client':
-            return None if toks[1:] in ([], ['--file'], ['--script']) else 'client takes --file or --script'
         if cmd != 'add':   # lab 4 L4-0224: --force is the CLI's global owner override (add keeps its own --force)
             toks = [t for t in toks if t != '--force']
         toks = [t for t in toks if t != '--solo']   # lab 4 L4-0232: the CLI's global whole-box flag (taken before the parser)
         return self._guarded(lambda: self.parser.parse_args(toks))
+
+
+def removed_verbs():
+    """the verbs this kit removed on purpose (stack/tools/removed_verbs.json)"""
+    try:
+        return set(json.loads((TOOLS / 'removed_verbs.json').read_text())['verbs'])
+    except (OSError, ValueError, KeyError):
+        return set()
 
 
 def docs_in_sync():
@@ -235,6 +262,18 @@ def docs_in_sync():
 
 
 _CLI = []
+HISTORY_HEADING = re.compile(r'^#{2,3} (?:New in|Known in|Known at|Fixed in)\b')
+
+
+def history_lines(text):
+    """the line numbers of release notes that describe an old release (they keep their history, commands that were removed since)"""
+    out, inside = set(), False
+    for n, line in enumerate(text.splitlines(), 1):
+        if line.startswith('## ') or line.startswith('### '):
+            inside = bool(HISTORY_HEADING.match(line))
+        if inside:
+            out.add(n)
+    return out
 
 
 def run(docs_dir=KIT_DOCS, names=COMMAND_DOCS):
@@ -246,11 +285,15 @@ def run(docs_dir=KIT_DOCS, names=COMMAND_DOCS):
         p = Path(docs_dir) / name
         if not p.is_file():
             continue
-        for n, cmd, inline in commands(p.read_text()):
+        text = p.read_text()
+        history, removed = history_lines(text), removed_verbs()
+        for n, cmd, inline in commands(text):
             try:
                 why = cli.check(tokens(cmd))
             except Refused as e:
                 why = str(e)
+            if why and inline and n in history and cmd.split()[1:2] and cmd.split()[1] in removed:
+                why = None   # an old release's note names a command removed since (stack/tools/removed_verbs.json)
             if inline and why and why.startswith('the following arguments are required'):
                 why = None   # a command named in prose (`frostline test`), not a command line
             rows.append({'doc': name, 'line': n, 'command': cmd, 'ok': why is None, 'why': why})

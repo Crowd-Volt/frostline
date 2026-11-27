@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// The unit runs serve as the member (User=%i), sets no implementation switch (the root-owned /etc/frostline/serve-impl decides),
-// names neither the service user nor root, and carries the sandbox the Go serve can live in: it never execs, so it takes no
-// privilege (REVIEW-1684 finding 5).
+// The unit runs serve as the member (User=%i), sets no environment switch (there is one serve),
+// names neither the service user nor root, and carries the sandbox the Go serve can live in: it execs only the kit front (for a token's MCP session) and
+// nothing else is executable, so it takes no privilege (REVIEW-1684 finding 5).
 func TestServeUnitRunsAsTheMember(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "kit", "systemd", "frostline-serve@.service")) // #nosec G304 -- the repo's own unit
 	if err != nil {
@@ -50,7 +50,7 @@ func TestServeUnitRunsAsTheMember(t *testing.T) {
 	}
 }
 
-// Serve execs nothing and no text invites a drop-in that would let it (REVIEW-1704 B1); the forward broker is its own unit, run as
+// Serve execs only the kit front, for a token's MCP session; nothing else is executable (ExecPaths). No text invites a drop-in that would let it (REVIEW-1704 B1); the forward broker is its own unit, run as
 // the member, started by its socket, and the socket is the member's alone.
 func TestForwardBrokerUnitsAndNoExecDropIn(t *testing.T) {
 	read := func(name string) string {
@@ -61,7 +61,7 @@ func TestForwardBrokerUnitsAndNoExecDropIn(t *testing.T) {
 		return string(data)
 	}
 	serve, service, socket := read("frostline-serve@.service"), read("frostline-forward@.service"), read("frostline-forward@.socket")
-	for _, banned := range []string{"allows it with a drop-in", "serve never execs", "ExecPaths=/usr"} {
+	for _, banned := range []string{"allows it with a drop-in", "serve never execs", "serve execs nothing", "ExecPaths=/usr"} {
 		if strings.Contains(serve, banned) {
 			t.Errorf("the serve unit says %q", banned)
 		}

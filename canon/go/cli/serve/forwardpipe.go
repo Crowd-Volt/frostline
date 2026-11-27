@@ -42,7 +42,7 @@ var (
 	fwdDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,39}$`)                                             //nolint:gochecknoglobals // a compiled constant
 )
 
-// ForwardPipe is the box end of a laptop's forward: the https.Pipe for `forward agent`. Serve never execs. It asks the member's
+// ForwardPipe is the box end of a laptop's forward: the https.Pipe for `forward agent`. Serve execs only the kit front, for a token's MCP session; nothing else is executable (ExecPaths), so it asks the member's
 // own forward broker (frostline-forward@MEMBER, a separate unit with the sandbox the root lease needs; REVIEW-1704) to run the
 // helper the member's own shell runs (`sudo -n frostline_mount.py forward-run ...`: the root lease, the nft guard, the per-device
 // loopback address and the cgroup admission are that helper's, unchanged), and carries the helper's standard streams over the

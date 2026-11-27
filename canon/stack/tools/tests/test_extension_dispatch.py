@@ -16,7 +16,6 @@ sys.path.insert(0, str(TOOLS))
 import frostline_client_main as C  # noqa: E402
 import frostline_cliux as CU  # noqa: E402
 import frostline_ext as EXT  # noqa: E402
-import frostline_serve as SERVE  # noqa: E402
 
 
 class ExtensionDispatch(unittest.TestCase):
@@ -455,15 +454,6 @@ sys.exit(37)
                 # Python can synthesize LC_CTYPE during locale initialization.
                 child_env.pop('LC_CTYPE', None)
                 self.assertEqual(child_env, expected)
-
-    def test_serve_admin_marks_the_cli_child(self):
-        cli = self.executable(self.bin, 'frostline', 'printf "%s" "$FROSTLINE_SERVE_CHILD"')
-        rec = {'hash': 'fixture-admin', 'scopes': ['admin']}
-        args = SERVE.checked_argv(rec, ['custom'])
-        with mock.patch.object(SERVE.RP, 'RES', {}), mock.patch.dict(os.environ, {'PATH': str(self.bin)}, clear=True):
-            for command in (cli.name, str(cli)):
-                with self.subTest(command=command):
-                    self.assertEqual(SERVE.run_cli(rec, [command, *args], None, 3, self.cwd), (0, b'1', b''))
 
     def test_resolve_and_exec_pin_same_file_object_and_recheck_before_exec(self):
         if os.getuid() == 0:

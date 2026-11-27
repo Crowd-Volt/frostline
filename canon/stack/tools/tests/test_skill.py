@@ -95,7 +95,7 @@ class SkillFile(unittest.TestCase):
         os.environ.setdefault('FROSTLINE_STATE', scratch_dir(self.addCleanup, prefix='fl-skill-'))
         import frostline_core as F
         sub = next(a for a in F.parser()._subparsers._group_actions)
-        known = set(sub.choices) | {'setup', 'update', 'mcp', 'exec', 'skill'}   # dispatched before argparse
+        known = set(sub.choices) | {'setup', 'update', 'mcp', 'exec', 'skill', 'login', 'context', 'team', 'token'}   # dispatched before argparse, or by the Go front
         text = SKILL.read_text()
         blocks = '\n'.join(re.findall(r'```sh\n(.*?)```', text, re.S))
         words = set(re.findall(r'(?:^|[;&|(]\s*)frostline (?:--device \S+ )?([a-z][a-z-]*)', blocks, re.M))

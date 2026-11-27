@@ -1,20 +1,14 @@
 """Slice A: a check file saved where the agent is runs as itself, by its text.
 
-Covers the resolver contract shared by the box (frostline_run.agent_file, behind `frostline run FILE`) and the laptop client
-(canon/remote/frostline), the client's MCP line filter and `run FILE`, the typed flow header error and the code-mode typed path for
-staged flows. MCP execute({file}) in both server modes is the Go front's (canon/go/api/mcp)."""
+Covers the box's resolver contract (frostline_run.agent_file, behind `frostline run FILE`), the typed flow header error and the
+code-mode typed path for staged flows. MCP execute({file}) in both server modes is the Go front's (canon/go/api/mcp)."""
 
-import importlib.machinery
-import importlib.util
 import io
 import json
 import os
-import subprocess
 import sys
-import textwrap
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 from _scratch import scratch_dir
 
@@ -26,15 +20,6 @@ os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-agent-checks-"))
 import frostline_core as F  # noqa: E402
 import frostline_run as RUN  # noqa: E402
 
-CLIENT_SRC = HERE.parents[1] / "remote" / "frostline"
-_loader = importlib.machinery.SourceFileLoader(
-    "frostline_remote_checks", str(CLIENT_SRC)
-)
-_spec = importlib.util.spec_from_loader("frostline_remote_checks", _loader)
-assert _spec is not None
-C = importlib.util.module_from_spec(_spec)
-_loader.exec_module(C)
-
 CHECK_TS = 'd.tap({label: "Notes"});\nd.wait({label: "(untitled)", timeout: 10});\n'
 
 
@@ -43,13 +28,6 @@ def box_record(path: str) -> dict:
         return RUN.agent_file(path)
     except RUN.AgentFileError as error:
         return error.record
-
-
-def client_record(path: str) -> dict:
-    try:
-        return C.agent_file(path)
-    except C.Fail as error:
-        return error.record()
 
 
 class Resolver(unittest.TestCase):
@@ -101,171 +79,6 @@ class Resolver(unittest.TestCase):
         self.assertEqual(
             box_record(str(fifo))["error"], "file-not-text"
         )  # never blocks on a fifo
-
-    def test_client_and_box_share_one_contract(self) -> None:
-        contract = json.loads((HERE / "verbs.json").read_text())["code_mode"][
-            "check_files"
-        ]
-        self.assertEqual(C.CHECK_KINDS, contract["kinds"])
-        self.assertEqual(C.CHECK_MAX_BYTES, contract["max_bytes"])
-        self.assertEqual(C.CHECK_MAX_BYTES, RUN.MAX_SCRIPT_BYTES)
-        cases = [
-            self.write("ok.ts", CHECK_TS),
-            self.write("ok.yml", "appId: x\n---\n- back\n"),
-            str(self.d / "nope.ts"),
-            self.write("k.py", "x"),
-            self.write("big.js", "x" * (RUN.MAX_SCRIPT_BYTES + 1)),
-            self.write("bad.ts", b"\xff"),
-            self.write("blank.yaml", ""),
-            "",
-            "a\0b.ts",
-        ]
-        for path in cases:
-            box, client = box_record(path), client_record(path)
-            self.assertEqual(box, client, path)
-            if "error" in box:
-                self.assertIn(box["error"], contract["errors"] + ["usage"])
-
-
-class ClientRun(unittest.TestCase):
-    def setUp(self) -> None:
-        self.d = Path(scratch_dir(self.addCleanup))
-        self.runs = []
-        self.t = SimpleNamespace(
-            run=lambda argv, stdin=None, **_: (
-                self.runs.append((argv, stdin)) or SimpleNamespace(returncode=3)
-            )
-        )
-
-    def test_relative_path_flags_and_device(self) -> None:
-        (self.d / "check.ts").write_text(CHECK_TS)
-        cwd = os.getcwd()
-        os.chdir(self.d)
-        try:
-            self.assertEqual(
-                C.run_remote(
-                    self.t,
-                    ["--device", "d2"],
-                    ["check.ts", "--timeout", "30", "--json"],
-                ),
-                3,
-            )
-        finally:
-            os.chdir(cwd)
-        self.assertEqual(
-            self.runs[0],
-            (
-                [
-                    "--device",
-                    "d2",
-                    "run",
-                    "-",
-                    "--lang",
-                    "ts",
-                    "--source=check.ts",
-                    "--timeout",
-                    "30",
-                    "--json",
-                ],
-                CHECK_TS.encode(),
-            ),
-        )
-
-    def test_stdin_passthrough_and_other_forms(self) -> None:
-        old = sys.stdin
-        sys.stdin = SimpleNamespace(buffer=io.BytesIO(CHECK_TS.encode()))
-        try:
-            C.run_remote(self.t, [], ["-", "--lang", "ts"])
-        finally:
-            sys.stdin = old
-        self.assertEqual(
-            self.runs[0], (["run", "-", "--lang", "ts"], CHECK_TS.encode())
-        )
-        for rest in (["show"], ["list"], ["-c", "d.look()"], []):
-            self.assertIsNone(C.run_remote(self.t, [], rest))
-
-    def test_file_errors_and_lang_conflict(self) -> None:
-        with self.assertRaises(C.Fail) as e:
-            C.run_remote(self.t, [], [str(self.d / "none.ts")])
-        self.assertEqual(e.exception.record()["error"], "file-not-found")
-        (self.d / "x.ts").write_text(CHECK_TS)
-        with self.assertRaises(C.Fail) as e:
-            C.run_remote(self.t, [], [str(self.d / "x.ts"), "--lang", "js"])
-        self.assertEqual(e.exception.error, "usage")
-        self.assertEqual(self.runs, [])
-
-
-class ClientMcpFilter(unittest.TestCase):
-    BOX = textwrap.dedent("""
-        import json, sys
-        for line in sys.stdin:
-            m = json.loads(line)
-            print(json.dumps({"jsonrpc": "2.0", "id": m.get("id"), "result": {"echo": m.get("params")}}), flush=True)
-        """)
-
-    def test_file_is_sent_as_text_and_failures_answer_locally(self) -> None:
-        d = Path(scratch_dir(self.addCleanup))
-        (d / "check.ts").write_text(CHECK_TS)
-        box = d / "box.py"
-        box.write_text(self.BOX)
-        lines = [
-            {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-            {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {
-                    "name": "execute",
-                    "arguments": {"file": str(d / "check.ts")},
-                },
-            },
-            {
-                "jsonrpc": "2.0",
-                "id": 3,
-                "method": "tools/call",
-                "params": {
-                    "name": "execute",
-                    "arguments": {"file": "/work/checks/no.ts"},
-                },
-            },
-        ]
-        child = subprocess.Popen(
-            [sys.executable, str(box)], stdin=subprocess.PIPE, stdout=subprocess.PIPE
-        )
-        out = io.BytesIO()
-        stdin = io.BytesIO(b"".join((json.dumps(m) + "\n").encode() for m in lines))
-        self.assertEqual(C.mcp_filter(child, stdin, out), 0)
-        answers = {
-            m["id"]: m for m in map(json.loads, out.getvalue().decode().splitlines())
-        }
-        self.assertEqual(answers[1]["result"]["echo"], None)
-        self.assertEqual(
-            answers[2]["result"]["echo"]["arguments"],
-            {"script": CHECK_TS, "lang": "ts", "source": "check.ts"},
-        )
-        local = json.loads(answers[3]["result"]["content"][0]["text"])
-        self.assertEqual((local["error"], local["where"]), ("file-not-found", "agent"))
-        self.assertTrue(answers[3]["result"]["isError"])
-
-    def test_mixed_arguments_are_refused_before_the_box(self) -> None:
-        item = {
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {"name": "execute", "arguments": {"file": "x.ts", "script": "y"}},
-        }
-        forward, answer = C.mcp_execute_file(item)
-        self.assertIsNone(forward)
-        self.assertEqual(
-            json.loads(answer["result"]["content"][0]["text"])["error"], "usage"
-        )
-        plain = {
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": {"name": "execute", "arguments": {"script": "y"}},
-        }
-        self.assertEqual(C.mcp_execute_file(plain), (plain, None))
 
 
 class FlowHeader(unittest.TestCase):

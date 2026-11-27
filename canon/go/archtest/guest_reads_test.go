@@ -17,7 +17,7 @@ func hostReadHelper(file, function string) bool {
 	switch file + ":" + function {
 	case "api/local/listen.go:systemdListener", // host: the socket systemd passed
 		"api/local/peer.go:statusIdentity",                               // host: /proc status of a connected peer, by pidfd
-		"api/local/peer.go:readCgroup",                               // host: /proc cgroup of a connected peer
+		"api/local/peer.go:readCgroup",                                   // host: /proc cgroup of a connected peer
 		"api/local/peer.go:taskIDs",                                      // host: /proc task list of a connected peer
 		"api/local/peer.go:sameMountNS",                                  // host: /proc mount namespace of a connected peer
 		"api/local/peer.go:noNewPrivs",                                   // host: /proc status of a connected peer
@@ -124,8 +124,6 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
 		"cli/serve/forwardbroker.go:peerCgroup",                          // host: /proc cgroup of the connected peer (the member's serve unit)
 		"cli/serve/ports.go:ReadPorts",                                   // host: the admin-owned member-to-port map, checked root-owned after opening
-		"cmd/frostline/serve_linux.go:serveImplementation",               // host: the admin-owned serve-impl setting, checked root-owned first
-		"cli/team/team.go:ServeImpl",                                     // host: the admin-owned serve-impl setting, checked root-owned first
 		"cli/team/team.go:account",                                       // host: the admin-owned service-account record
 		"cli/team/team.go:lock",                                          // host: the admin's lock beside the member-to-port map
 		"cli/team/team.go:writeFileAtomic",                               // host: the directory of an admin-owned file, synced after a rename

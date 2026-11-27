@@ -128,7 +128,6 @@ _15. What ships in which release_
 
 | Since | Verbs and options |
 |---|---|
-| 4.37.7 | `client` installs the laptop CLI on kits that include it. `mcp install` registers Claude Code and copies the skill. |
 | 4.37.6 | `wait --for`; `look`; `stats` and `up --framestats`; `ps`; `down --all --wait`; `run show` / `run list`; `logs --run`, `--service`, `--launcher`; `gc`; `ui-tree --text`; `doctor --host` lists the disk floor and host tools; MCP `look`, `wait`, `stats`, `ps`, `down_all`, `run_show`, `run_list`, `gc_plan`; `--deadline` on every verb; `status` `progress` during a launch; a flow result says when it left its device up; `help first-hour` and MCP `first_hour`; `report` hides typed text and `--app-arg` values in the call record; `record --status`, `--start-on-motion`, `--min-frames`, `pace_line` in a native take's summary, `--stop` on an ended take; `--strict` / `--no-wait` / `--settle-timeout` on input verbs and `effect` in their result; `wait-stable --or-after`, `--region`, `--ignore`, `--whole`; `expect --pixel`; `flow --strict`; `up --timezone`; `ready_by: system-alert`; exit 17 `still`, 18 `no-effect` |
 | 4.37.5 | `expect`; `--expect-visible` / `--expect-gone` / `--expect-change` / `--expect-navigated` on input verbs; time units and `help time`; `help VERB`, `help --all`, `help --json`; `--timeout` on every verb; `up --minutes N` (1 to 1440); `record --native`; MCP `expect` and `help` |
 | earlier | everything else on this page |

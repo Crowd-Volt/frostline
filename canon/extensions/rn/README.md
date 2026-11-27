@@ -22,7 +22,7 @@ frostline --device my-device down
 
 The extension passes ordered launch arguments through `up --app-arg`. These launches bypass the warm standby. The extension sends dev-menu defaults without opening the registry's app directory. Supply additional `--app-arg=VALUE` flags after the defaults to override them. Keep URL userinfo, queries, and fragments out of launch arguments.
 
-For an SSH context, run the Frostline client on the Mac or Linux machine that runs Metro. Install it there with `ssh YOU@BOX frostline client --script | sh -s ssh://YOU@BOX`. Installing the client installs programs supplied by the box on your machine, including the extension from its release. Check the installed release and extensions with `frostline --client-version`.
+For a box you reach over HTTPS, run Frostline on the Mac or Linux machine that runs Metro and log in there once with the invite your admin made (`frostline login INVITE`). The login installs the front and the extension from the box's release on your machine. Check the installed release with `frostline --version`.
 
 ```sh
 frostline --context my-box --device my-device rn up MyApp --wait-for "Home"

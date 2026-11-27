@@ -148,7 +148,7 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 			Message string `json:"message"`
 			Next    string `json:"next"`
 			OK      bool   `json:"ok"`
-		}{"mcp install", "usage", "run MCP install on the laptop client", "frostline client", false}, "")
+		}{"mcp install", "usage", "run MCP install on the laptop (after frostline login)", "frostline login INVITE", false}, "")
 		return 2, true
 	case len(words) > 0 && words[0] == "--connect":
 		_, _ = fmt.Fprintln(app.stdout, mcpInstallLine(app.getenv))

@@ -1,6 +1,6 @@
 """`frostline forward` (box end): one device reaches NAME:PORT and the bytes leave from the caller's laptop (lab 5 r16).
 
-The inverse of a port forward, like `adb reverse`. The laptop client (canon/remote/frostline) starts this agent over the
+The inverse of a port forward, like `adb reverse`. The laptop front (`frostline forward`) starts this agent over the
 channel it already has (`frostline --device D forward agent ...` with frames on stdin/stdout) and keeps the other end:
 
   device app --TCP--> ADDRESS:PORT (this agent) ==frames==> laptop client --TCP--> a target on the laptop's allowlist
@@ -33,12 +33,12 @@ import threading
 import time
 from pathlib import Path
 
-CLIENT_INSTALL = 'ssh YOU@BOX frostline client --script | sh -s ssh://YOU@BOX'   # dj-field B1
+CLIENT_INSTALL = 'run the install line that `sudo frostline team add NAME` prints on the box (it runs `frostline login INVITE`; the box needs team mode, installed with --team; NAME may be your own account)'   # dj-field B1
 
 
 def client_hint(what: str, device: str | None) -> str:
-    """dj-field B1: the client runs on any Mac or Linux machine that ssh's to the box, not only a laptop"""
-    return (f'{what} (a laptop or any Linux box you ssh from; install the client there: {CLIENT_INSTALL}): '
+    """dj-field B1: the client runs on any Mac or Linux machine that holds the target, not only a laptop"""
+    return (f'{what} (run it from a laptop or any Linux machine that holds the target; log in there once: {CLIENT_INSTALL}): '
             f'frostline --device {device or "NAME"} forward 8081')
 
 

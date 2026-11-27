@@ -170,6 +170,77 @@ func TestUpdateVerbReplacesAndRollsBack(t *testing.T) {
 	}
 }
 
+// A machine that has the kit's updater (a box) keeps its own `update` until a context is chosen: --context, FROSTLINE_CONTEXT or a
+// saved current one make `frostline update` follow that box, with its name in the answer, as it does on a laptop.
+func TestUpdateOnAKitHostFollowsAChosenContext(t *testing.T) {
+	urlA, pinA, _ := aKitBox(t)
+	otherFront := []byte("front of the other box")
+	urlB, pinB, _ := aKitBoxOf(t, 2, otherFront)
+	kitHost := func(t *testing.T, env map[string]string) (*rig, string) {
+		r, exe := laptop(t, env)
+		r.app.updater = filepath.Join(t.TempDir(), "frostline_update.py")
+		if err := os.WriteFile(r.app.updater, []byte("#!/usr/bin/python3\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return r, exe
+	}
+	t.Run("no context keeps the kit's updater", func(t *testing.T) {
+		r, exe := kitHost(t, nil)
+		if code := r.run(t, "update"); code != 98 || *r.local != 1 || readFile(exe) != string(laptopFront) {
+			t.Fatalf("code %d local %d front %q err %s", code, *r.local, readFile(exe), r.stderr)
+		}
+	})
+	t.Run("a saved current context self-updates from its box", func(t *testing.T) {
+		r, exe := kitHost(t, nil)
+		saveBox(t, r, urlA, pinA)
+		if code := r.run(t, "update"); code != 0 || *r.local != 0 || readFile(exe) != string(boxFront) || !strings.Contains(r.stdout.String(), "from box box") {
+			t.Fatalf("code %d local %d front %q out %s err %s", code, *r.local, readFile(exe), r.stdout, r.stderr)
+		}
+	})
+	t.Run("--context names the box and moves the origin", func(t *testing.T) {
+		r, exe := kitHost(t, nil)
+		saveBoxAs(t, r, "a", 1, urlA, pinA, true)
+		saveBoxAs(t, r, "b", 2, urlB, pinB, false)
+		if code := r.run(t, "--context", "b", "update"); code != 0 || *r.local != 0 || readFile(exe) != string(otherFront) ||
+			!strings.Contains(r.stdout.String(), "from box b") || !strings.Contains(r.stdout.String(), "now follows box b") {
+			t.Fatalf("code %d local %d front %q out %s err %s", code, *r.local, readFile(exe), r.stdout, r.stderr)
+		}
+	})
+	t.Run("FROSTLINE_CONTEXT chooses the box", func(t *testing.T) {
+		r, exe := kitHost(t, map[string]string{"FROSTLINE_CONTEXT": "b"})
+		saveBoxAs(t, r, "a", 1, urlA, pinA, true)
+		saveBoxAs(t, r, "b", 2, urlB, pinB, false)
+		if code := r.run(t, "update"); code != 0 || readFile(exe) != string(otherFront) {
+			t.Fatalf("code %d front %q err %s", code, readFile(exe), r.stderr)
+		}
+	})
+	t.Run("serve's own children never follow a saved context", func(t *testing.T) {
+		r, exe := kitHost(t, map[string]string{"FROSTLINE_SERVE_CHILD": "1"})
+		saveBox(t, r, urlA, pinA)
+		if code := r.run(t, "update"); code != 98 || readFile(exe) != string(laptopFront) {
+			t.Fatalf("code %d front %q err %s", code, readFile(exe), r.stderr)
+		}
+	})
+}
+
+// With several contexts and none current, `update` asks for the box by name instead of saying there is no context.
+func TestUpdateWithSeveralContextsAsksForTheBox(t *testing.T) {
+	urlA, pinA, _ := aKitBox(t)
+	r, exe := laptop(t, nil)
+	saveBoxAs(t, r, "a", 1, urlA, pinA, false)
+	saveBoxAs(t, r, "b", 1, urlA, pinA, false)
+	if err := os.Remove(filepath.Join(r.conf, "contexts", "current")); err != nil { // several contexts, none current
+		t.Fatal(err)
+	}
+	if code := r.run(t, "update"); code == 0 || readFile(exe) != string(laptopFront) ||
+		!strings.Contains(r.stderr.String(), "frostline update --context NAME (a, b)") || strings.Contains(r.stderr.String(), "frostline login INVITE") {
+		t.Fatalf("code %d err %s", code, r.stderr)
+	}
+	if code := r.run(t, "--context", "a", "update"); code != 0 || readFile(exe) != string(boxFront) {
+		t.Fatalf("named: %d %s", code, r.stderr)
+	}
+}
+
 // A client_update refusal during a call updates the front once and runs the same command again with FROSTLINE_UPDATED set;
 // the same refusal after that, an opt-out, or a command that read stdin each give the ordinary message and run nothing.
 func TestStaleCallUpdatesAndRunsAgain(t *testing.T) {

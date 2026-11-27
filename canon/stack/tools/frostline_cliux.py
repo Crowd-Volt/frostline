@@ -177,6 +177,7 @@ REPLACED = {
     'do': 'Save the steps as a file: `frostline run check.ts` or `frostline flow FILE.yaml`.',
     'double-tap': 'Use `frostline tap X Y --count 2`.',
     'hold': 'Press and hold: `frostline tap X Y --hold MS`. Drag after a hold: `frostline swipe X1 Y1 X2 Y2 MS --hold MS`.',
+    'client': 'On the box run `sudo frostline team add NAME` (a team box); on the laptop run the install line it prints, which runs `frostline login INVITE`.',
 }
 
 
@@ -318,7 +319,6 @@ EXTRA_VERBS = {
     'update': 'move to a fixed kit in one command, or roll back   (frostline update --help)',
     'mcp': 'the tools over MCP stdio   (frostline mcp --connect prints the line for Claude Code)',
     'skill': 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code',
-    'client': 'the laptop client in one command: frostline client prints it, --script is the installer   (no repo checkout)',
     'version': 'the kit version and source offer (also --version)',
 }
 
@@ -346,7 +346,6 @@ EXAMPLES = {
     'update': ['frostline update --list', 'frostline update --from ./frostline-kit.tar --sha256 HEX', 'frostline update --rollback'],
     'mcp': ['frostline mcp --connect', 'claude mcp add frostline -- ssh USER@BOX frostline mcp'],
     'skill': ['frostline skill', 'frostline skill --install'],
-    'client': ['frostline client', 'ssh you@box frostline client --script | sh -s ssh://you@box'],
     'version': ['frostline --version'],
 }
 
@@ -399,10 +398,10 @@ FIRST_HOUR = [{'goal': 'check the machine',
  {'goal': 'afterwards: what the run was and how it ended',
   'cli': 'frostline run show --json',
   'ok_when': 'state is ended and end.cause is down; logs with run "last" has its lines'}]
-# Before step 1, on a laptop (Mac or Linux): the client, so every step below runs from there with laptop paths (no ssh, no
-# scp in your hands). `frostline client` on the box prints this line with your account and the box's name filled in.
-FIRST_HOUR_LAPTOP = {'goal': 'from a laptop: install the client once (python3 + your ssh access; no repo checkout)',
-                     'cli': 'ssh you@box frostline client --script | sh -s ssh://you@box',
+# Before step 1, on a laptop (Mac or Linux): log in once with the invite your admin made (`sudo frostline team add NAME`
+# on the box prints the install line, which logs in), so every step below runs from there with laptop paths (no ssh, no scp in your hands).
+FIRST_HOUR_LAPTOP = {'goal': 'from a laptop: log in once with the invite your admin made (no ssh, no repo checkout)',
+                     'cli': 'frostline login INVITE',
                      'then': 'every step below runs on the laptop; add and up take a local .app (uploaded, resumable)'}
 FIRST_HOUR_RULES = [
     'Wait on a condition (wait-for, find --wait, tap-label --wait, wait-stable, wait --for ...), never on a clock and never '
@@ -526,7 +525,6 @@ def loop_lines():
 
 
 SINCE = {
-    'client': '4.37.7',
     'expect': '4.37.5', 'help': '4.37.5',
     'wait': '4.37.6', 'look': '4.37.6', 'stats': '4.37.6', 'ps': '4.37.6', 'gc': '4.37.6', 'run': '4.37.6',
 }

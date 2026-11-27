@@ -698,21 +698,6 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.assertIn(error, json.dumps(reply, ensure_ascii=False))
                 engine.assert_not_called()
 
-    def test_remote_refuses_both_local_flag_spellings(self) -> None:
-        remote = ROOT / "canon/remote/frostline"
-        if not remote.is_file():
-            self.skipTest("laptop client is outside this checkout")
-        for flag in (["--dev-overlay", "/unused"], ["--dev-overlay=/unused"]):
-            p = subprocess.run(
-                [sys.executable, "-B", str(remote), "--device", "d1", *flag, "up"],
-                env={"FROSTLINE_HOST": "unsupported://must-not-connect.invalid"},
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            self.assertEqual(p.returncode, 2)
-            self.assertIn("requires a direct local frostline up", p.stdout + p.stderr)
-
 
 class CacheAndProvenance(unittest.TestCase):
     def test_overlay_mount_reuses_view_without_refreshing_or_publishing(self) -> None:

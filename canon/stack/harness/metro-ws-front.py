@@ -1486,7 +1486,7 @@ def main():
     want_device = [h for h in (os.environ.get('FRONT_DEVICE_HOSTS') or '').replace(',', ' ').split() if h]
     # r27 read fix (A1): a front told to face the device through an authority whose port is not Metro's cannot
     # hold-match - the prime's Host is PUBLIC_HOST:UPSTREAM while the device dials PUBLIC_HOST:<its forward port>, so
-    # the key never matches and the hold is silent. The laptop one-call loop (canon/remote/frostline `forward metro`,
+    # the key never matches and the hold is silent. The laptop one-call loop (`frostline forward` / `rn up`,
     # #791) maps fport -> fport today; on the integration patch it maps device port = Metro's port and declares it as
     # FRONT_DEVICE_PORT (the port the device really dials). Refuse exactly when the declared/inferred device port is
     # not Metro's port; a later prime must not clear the refusal (REFUSED).

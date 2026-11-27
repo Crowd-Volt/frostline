@@ -3,7 +3,7 @@
   T6 a gesture of the wrong shape is a usage error that shows the shape, never `internal`.
   T7 `bench`: usage errors are the typed JSON answer; --deadline is accepted and bounds the run.
   T8 `stage` has an exit status in `help --json` (125); a staging input that is not there is usage, two staged calls at once are busy.
-  T9 `help --help` and `client --help` exit 0.
+  T9 `help --help` exits 0.
 Run: python3 -m unittest canon/stack/tools/tests/test_r25_contract_rest.py"""
 import contextlib
 import importlib.util
@@ -103,8 +103,8 @@ class HelpOfHelp(unittest.TestCase):
         return subprocess.run([sys.executable, '-B', str(TOOLS / 'frostline.py'), *args], env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=60)
 
-    def test_help_help_and_client_help_exit_zero(self):
-        for args in (('help', '--help'), ('client', '--help'), ('help', '--deadline', '8')):
+    def test_help_help_exits_zero(self):
+        for args in (('help', '--help'), ('help', '--deadline', '8')):
             p = self.run_cli(*args)
             self.assertEqual(p.returncode, 0, (args, p.stdout[-200:], p.stderr[-200:]))
             self.assertTrue(p.stdout.strip(), args)

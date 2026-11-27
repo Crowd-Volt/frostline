@@ -18332,8 +18332,8 @@ def main(*, session_limit=None, headless_tree=None):
             print(CU.MCP_HELP)
             sys.exit(0)
         if argv[1:2] == ['install']:
-            emit({'ok': False, 'cmd': 'mcp install', 'error': 'usage', 'message': 'run MCP install on the laptop client',
-                  'next': 'frostline client'})
+            emit({'ok': False, 'cmd': 'mcp install', 'error': 'usage', 'message': 'run MCP install on the laptop (after frostline login)',
+                  'next': 'frostline login INVITE'})
             sys.exit(EXIT['usage'])
         if argv[1:2] == ['--connect']:
             print(H.mcp_install_line())
@@ -18345,9 +18345,6 @@ def main(*, session_limit=None, headless_tree=None):
     if argv[:1] == ['bench'] and not CU.help_requested(argv[1:]):   # tooling lane: the performance census's user-space part (frostline_bench.py)
         import frostline_bench
         sys.exit(frostline_bench.main(argv[1:], [sys.executable, '-B', str(Path(CLI_FILE).resolve())], json_out=not HUMAN))
-    if argv[:1] == ['client'] and not CU.help_requested(argv[1:]):   # lab 4: the laptop client, handed out by the box (frostline_laptop.py)
-        import frostline_laptop
-        sys.exit(frostline_laptop.run(argv[1:], json_out=not HUMAN, release=kit_version().get('release')))
     if argv[:1] == ['skill']:   # the agent cheat sheet shipped in the kit (docs/agent/SKILL.md)
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=not HUMAN))
@@ -18373,8 +18370,6 @@ def main(*, session_limit=None, headless_tree=None):
     if argv[:2] == ['help', 'time']:   # lab 5 r5
         print(TIME_HELP.strip('\n'))
         sys.exit(0)
-    if argv[:1] == ['client'] and CU.help_requested(argv[1:]):   # r25 T9: `client --help` has no parser of its own: it is the topic `help client`
-        argv = ['help', 'client']
     if argv[:1] == ['help'] and '--all' in argv and not GFLAGS['json']:   # DOGFOOD-1 #7: the short help lists 20 of ~45
         print('\n'.join(CU.help_all(parser())))
         sys.exit(0)

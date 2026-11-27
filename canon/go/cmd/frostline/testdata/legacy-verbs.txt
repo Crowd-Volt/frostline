@@ -6,7 +6,6 @@ audio
 autopsy
 back
 bench
-client
 data
 doctor
 expect

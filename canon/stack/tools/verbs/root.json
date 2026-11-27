@@ -414,7 +414,6 @@
     "update",
     "mcp",
     "skill",
-    "client",
     "version"
   ],
   "core_routes": {

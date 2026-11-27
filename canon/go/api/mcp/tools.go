@@ -196,7 +196,7 @@ func (s *Server) resolveFile(args map[string]any) (map[string]any, *codemode.Rec
 	}
 	if s.ClientFiles {
 		return nil, fileFailure("file-not-resolved", "this Frostline machine does not open paths on your machine, and the client "+
-			"that started it did not send the file", "update the laptop client (frostline client), then call again"), nil
+			"that started it did not send the file", "update Frostline on your machine, then call again"), nil
 	}
 	resolved := map[string]any{}
 	for key, value := range args {

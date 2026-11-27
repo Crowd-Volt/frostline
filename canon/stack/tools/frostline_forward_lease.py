@@ -98,9 +98,29 @@ def request(uid, argv, svc, team, *, state: Path | None = None):
         args.device = args.device or USERS.default_device(caller)
     if args.device is not None and (not re.fullmatch(USERS.DEVICE_RE, args.device) or args.device.lower() in USERS.RESERVED):
         raise Refused('usage', 'invalid device name for a forward')
-    if team and not _team_may_forward(uid, caller, args.device, state):   # only a valid name reaches an owner record's path
-        raise Refused('permission', 'start forwards on a device assigned to your member account')
+    if team:   # only a valid name reaches an owner record's path
+        args.device = _member_forward_device(uid, caller, args.device, state)
     return caller, args
+
+
+def _member_forward_device(uid: int, caller: str, device: str, state: Path | None) -> str:
+    """the device a member's forward is for. A member types the name they gave `up` (`lap1`); the box keeps it as
+    u<uid>-lap1 (frostline_users.member_device, which every other verb applies). The alias resolves only to THIS caller's own
+    device: it must already exist, with an owner record naming the caller. A name another member owns or reserves is left
+    as it is (member_device keeps it) and refused as theirs; an alias that does not resolve is refused, never passed on as
+    a raw name. An admin, or a name that is already the caller's, is unchanged."""
+    devices = state / 'frostline-agent' / 'devices' if state is not None else Path('/nonexistent')
+    try:
+        mapped = USERS.member_device(caller, device, devices) or device
+    except ValueError:   # too long once prefixed: no alias, so the name is judged as it was given
+        mapped = device
+    if mapped != device:   # an alias: the member's own, existing device or nothing
+        if state is None or USERS.read_owner(devices / mapped) != caller:
+            raise Refused('permission', 'start forwards on a device assigned to your member account')
+        device = mapped
+    if not _team_may_forward(uid, caller, device, state):
+        raise Refused('permission', 'start forwards on a device assigned to your member account')
+    return device
 
 
 def _team_may_forward(uid: int, caller: str, device: str, state: Path | None) -> bool:

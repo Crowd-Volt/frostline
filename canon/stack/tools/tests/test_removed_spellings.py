@@ -16,7 +16,6 @@ os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 sys.dont_write_bytecode = True
 import frostline_cliux as CU  # noqa: E402
 import frostline_run_verbs as VERBS  # noqa: E402
-import frostline_serve as FS  # noqa: E402
 from frostline_commands import input as command_input  # noqa: E402
 from frostline_commands import tap  # noqa: E402
 from test_read_route_matrix import Base, run_cli  # noqa: E402
@@ -83,13 +82,6 @@ class Pointers(Base):
                 self.assertNotIn(
                     reply.get("error"), ("usage", "removed", "permission"), text[-300:]
                 )
-
-    def test_a_laptop_drive_token_may_send_the_replacements(self) -> None:
-        rec = {"name": "u", "scopes": ["drive"], "devices": ["d1"], "hash": "h"}
-        for argv in REPLACEMENTS:
-            with self.subTest(argv=argv):
-                sent = FS.checked_argv(rec, argv)
-                self.assertEqual(sent[0], argv[0], sent)
 
 
 def fake_host() -> mock.Mock:

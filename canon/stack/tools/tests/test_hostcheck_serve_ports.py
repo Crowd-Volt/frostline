@@ -23,13 +23,11 @@ class ServePortCheck(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
         (self.dir / "ports").write_text('{"alice": 7401, "bob": 7402}')
-        (self.dir / "impl").write_text("go\n")
         self.tcp = [self.dir / "tcp", self.dir / "tcp6"]
 
     def run_check(self) -> dict[str, Any] | None:
         return HC.serve_port_check(
             str(self.dir / "ports"),
-            str(self.dir / "impl"),
             tuple(str(p) for p in self.tcp),
             lambda n: UIDS[n],
         )
@@ -66,15 +64,79 @@ class ServePortCheck(unittest.TestCase):
         self.assertIn("alice's port 7401", r["saw"])
         self.assertNotIn("bob's port", r["saw"])
 
-    def test_no_check_unless_the_go_serve_is_selected_and_a_map_exists(self) -> None:
+    def test_no_check_without_a_map(self) -> None:
         self.listen(row(7401, 1002))
-        (self.dir / "impl").write_text("python\n")
-        self.assertIsNone(self.run_check())
-        (self.dir / "impl").unlink()
-        self.assertIsNone(self.run_check())
-        (self.dir / "impl").write_text("go\n")
         (self.dir / "ports").unlink()
         self.assertIsNone(self.run_check())
+
+
+class OldPythonServe(unittest.TestCase):
+    """REVIEW-1712 S2: a Python serve of an older kit is found by its exact argv words, warned about and stopped by its pid."""
+
+    SERVE = [
+        "/usr/bin/python3",
+        "-B",
+        "/opt/frostline-kits/k1/stack/tools/frostline_serve.py",
+        "serve",
+        "--listen",
+        "127.0.0.1:4800",
+    ]
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.proc = Path(tmp.name)
+
+    def process(self, pid: int, argv: list[str]) -> None:
+        d = self.proc / str(pid)
+        d.mkdir()
+        (d / "cmdline").write_bytes(b"\0".join(w.encode() for w in argv) + b"\0")
+
+    def test_only_the_exact_argv_is_an_old_serve(self) -> None:
+        self.process(11, self.SERVE)
+        self.process(
+            12,
+            [
+                "/usr/bin/python3",
+                "-B",
+                "/opt/frostline/stack/tools/frostline_serve.py",
+                "token",
+                "ls",
+            ],
+        )  # a token command
+        self.process(
+            13, ["sh", "-c", "pgrep -f frostline_serve.py serve"]
+        )  # the self-match lesson: a pattern would match this
+        self.process(
+            14, ["/usr/bin/python3", "/opt/x/stack/tools/frostline_serve.py", "serve"]
+        )  # not the front's exact form
+        self.process(15, ["vim", "/opt/frostline/stack/tools/frostline_serve.py"])
+        (self.proc / "self").mkdir()
+        found = HC.old_python_serves(str(self.proc))
+        self.assertEqual([e["pid"] for e in found], [11])
+        self.assertEqual(found[0]["argv"], self.SERVE)
+
+    def test_the_host_check_warns_and_names_the_pid(self) -> None:
+        self.assertIsNone(HC.old_serve_check(str(self.proc)))
+        self.process(11, self.SERVE)
+        r = HC.old_serve_check(str(self.proc))
+        assert r is not None
+        self.assertEqual(r["status"], "warn")
+        self.assertIn("pid 11", r["saw"])
+        self.assertIn("sudo kill 11", r["fix"])
+        self.assertIn("frostline-serve/", r["fix"])
+
+    def test_stop_signals_exactly_the_matching_pids_with_sigterm(self) -> None:
+        import signal
+
+        self.process(11, self.SERVE)
+        self.process(13, ["sh", "-c", "pgrep -f frostline_serve.py serve"])
+        sent: list[tuple[int, int]] = []
+        stopped = HC.stop_old_python_serves(
+            str(self.proc), lambda pid, sig: sent.append((pid, sig))
+        )
+        self.assertEqual(sent, [(11, signal.SIGTERM)])
+        self.assertEqual([e["pid"] for e in stopped], [11])
 
 
 if __name__ == "__main__":

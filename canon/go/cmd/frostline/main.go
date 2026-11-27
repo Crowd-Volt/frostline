@@ -60,11 +60,10 @@ type frontend struct {
 	client         local.Client
 	executable     string
 	updater        string
-	serveImplFile  string   // the serve-impl setting (tests name another)
 	servePortsFile string   // the member-to-port map (tests name another)
 	rawArgv        []string // the argv the call was asked with; a self-update re-runs it
 	tty            wire.TTY
-	serveImplOwner uint32 // its required owner: root
+	portsOwner     uint32 // who must own the member-to-port map: root (tests name another)
 }
 
 func main() {
@@ -524,7 +523,7 @@ func reservedExtension(name string) bool {
 }
 
 func builtIn(catalog *schema.Catalog, name string) bool {
-	if catalog.Parser(name) != nil || slices.Contains(catalog.Root.ExtraVerbs, name) || name == "serve" || name == "team" || name == "compare" {
+	if catalog.Parser(name) != nil || slices.Contains(catalog.Root.ExtraVerbs, name) || name == "serve" || name == "token" || name == "team" || name == "compare" {
 		return true
 	}
 	for _, verb := range catalog.Verbs {

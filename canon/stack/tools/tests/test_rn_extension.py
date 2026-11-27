@@ -1,7 +1,6 @@
 import argparse
 import base64
 import hashlib
-import io
 import json
 import os
 import plistlib
@@ -138,20 +137,7 @@ class RNExtension(unittest.TestCase):
             results = iter((1, 0, 0, 0))
             calls = []
             bundles = [header + random.Random(0).randbytes(128 << 10) + b"a" * 4096]
-            remote = runpy.run_path(str(RN.parents[2] / "remote/frostline"))
             real_run = subprocess.run
-            descriptors = []
-
-            def request(
-                method: str, path: str, body: object, *args: object, **kwargs: object
-            ) -> tuple[int, bytes]:
-                if method == "POST":
-                    assert isinstance(body, bytes)
-                    digest = json.loads(body)["main.jsbundle"][0]
-                    return 200, json.dumps({"missing": [digest], "zstd": True}).encode()
-                assert isinstance(body, io.BufferedIOBase)
-                descriptors.extend(json.loads(body.readline())["sent"])
-                return 200, b'{"path":"/remote/assembled.tar"}'
 
             def run(
                 args: list[str], **kwargs: object
@@ -168,13 +154,7 @@ class RNExtension(unittest.TestCase):
                 app = Path(args[2])
                 self.assertEqual((app / "main.jsbundle").read_bytes(), bundles[-1])
                 self.assertTrue((app / "native").stat().st_mode & 0o100)
-                code = next(results)
-                if code == 0 and args[1] == "push":
-                    transport = remote["HttpTransport"]("https://box.example", "token")
-                    transport._req = request
-                    base = Path(args[args.index("--base") + 1])
-                    remote["upload_app_delta"](transport, app, base=base)
-                return subprocess.CompletedProcess(args, code)
+                return subprocess.CompletedProcess(args, next(results))
 
             with (
                 mock.patch.dict(
@@ -194,12 +174,6 @@ class RNExtension(unittest.TestCase):
             self.assertEqual(
                 [args[1] for args in calls], ["push", "push", "push", "add"]
             )
-            self.assertEqual(len(descriptors), 2)
-            self.assertEqual(
-                descriptors[1][2:],
-                [hashlib.sha256(bundles[0]).hexdigest(), len(bundles[0])],
-            )
-            self.assertLess(descriptors[1][1], 4096)
 
     def test_splice_resolves_symlinked_shell_prefix(self) -> None:
         splice = runpy.run_path(str(RN))["splice_layout"]

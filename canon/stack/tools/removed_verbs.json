@@ -40,6 +40,10 @@
   "hold": {
    "pr": 1657,
    "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"
+  },
+  "client": {
+   "pr": 1712,
+   "ruling": "the Go serve is the only serve (#1712 deletes the Python serve, the agent device and the Python laptop client), so the sealed kit's user check for `frostline client` is exempt. Replaced by `sudo frostline team add NAME` on the box and the install line it prints (which runs `frostline login INVITE`) on the laptop"
   }
  }
 }

@@ -15,6 +15,37 @@ B11 retires `svc`, `job`, box-side source staging, and backend injection. Start 
 the client runs. Use the local client for trusted build hooks, and upload a built app for each side of a comparison. Older release notes below describe the commands available
 in those releases.
 
+## Known limits (0.1 preview)
+
+A laptop's own `frostline` (a context made by the install line `sudo frostline team add NAME` prints, or by
+`frostline login INVITE`; it needs a team box) drives devices, uploads apps and forwards ports. These parts do not run
+through a context yet, each with what works instead:
+
+| From a laptop's own frostline | What works |
+|---|---|
+| MCP `execute` (it needs the box's Python runner, which a member's serve may not start) | MCP over ssh, which works in full: `claude mcp add frostline -- ssh you@BOX frostline mcp` |
+| `screenshot` | `ssh you@BOX frostline screenshot - > home.png` |
+| `frostline forward --device lap1` (a device alias) | fixed in this release: the box's forward helper maps your alias to your own device. A box still on an older kit refuses it until its kit is updated. |
+| `frostline update` | works in this release: it replaces the laptop's front with the box's pinned build (checked against the box's signed manifest) and, on a machine that also has the kit, follows the context you name (`--context NAME`) or the saved current one. With several contexts and none current it asks for `--context NAME`. Earlier kits refused ("does not run through a context yet"): run the install line from a fresh `team invite NAME` again. |
+
+How a laptop gets in, in order: the admin runs `sudo frostline team add NAME` on the box; it switches on NAME's own serve
+and prints the install line for the laptop (and the invite it carries). The laptop runs that line; it installs the front
+and logs in, so there is no separate login step. A box installed without `--team` has no team: run the
+installer again with `--team` (your apps and devices are kept), then `sudo frostline team add YOU` with your own account
+name serves your own laptop. The invite's token is not an admin token. To add an admin one (for the laptop's `frostline mcp`
+once its `execute` works), run `frostline token create --name mcp --scope admin` on the box as NAME, then on the laptop
+`frostline login URL --pin PIN --core-key FP --name BOX-mcp --token-file FILE`: URL and PIN are the `url` and `pin` of
+`frostline context ls --json` after the invite login, and FP is the 64 hex digits after the pin in the invite
+(`flinv2:HOST:PORT:PIN:FP:...`). Always give `--name`: without it the login is named after the box and replaces the invite's.
+
+A serve is switched on only by `team add` and `team invite`. Installs and upgrades restart the serves that are on and never
+turn one on or off. `sudo systemctl disable --now frostline-serve@NAME` switches one off and keeps the person in the team.
+
+After an upgrade from a kit that had the Python serve (`frostline_serve.py`, started by hand): the installer stops a Python
+serve that is still running, by its exact process id, and logs the account it ran as; `frostline doctor --host` warns about
+one that is left. Its tokens in `~/.config/frostline-serve/` are dead and that folder can be deleted. The Go serve keeps its
+own tokens in `~/.config/frostline/serve` (`frostline token ls`).
+
 ## Removed commands (after 4.38)
 
 Each old spelling answers with `removed` and the line below. Older release notes keep their history without the commands.
@@ -31,6 +62,7 @@ Each old spelling answers with `removed` and the line below. Older release notes
 | recording a contact sheet afterwards | `frostline record /tmp/take --seconds 5 --strip` |
 | one-command clip of a flow | `frostline record /tmp/take --seconds 5 --video` while the app is driven |
 | app crawl and crawl diff | a script: `frostline run check.ts` with `d.look` and `d.tap` |
+| frostline client (the laptop client's install command and installer script) | on the box `sudo frostline team add NAME` (a team box); on the laptop the install line it prints, which installs the front and logs in (`frostline login INVITE`) |
 
 Without an agent session a shell has no automatic teardown when it goes away: pass `--minutes N` to `up`, and run
 `frostline down` when you finish.

@@ -105,8 +105,8 @@ class AgentFileError(Exception):
 
 
 def agent_file(path: object, contract: dict[str, Any] = CHECK_FILES) -> dict[str, str]:
-    """read a check file where the agent is: {script, lang, source}. The laptop client (canon/remote/frostline) keeps the same
-    contract for agents behind it (a test compares the two); the Frostline machine never opens a path named by a remote agent."""
+    """read a check file where the agent is: {script, lang, source}. The Go front keeps the same
+    contract for agents behind it; the Frostline machine never opens a path named by a remote agent."""
     if not isinstance(path, str) or not path.strip() or len(path) > 1024 or '\0' in path:
         raise AgentFileError('usage', 'file must be a path on your machine, up to 1024 characters')
     shown = path[:200]

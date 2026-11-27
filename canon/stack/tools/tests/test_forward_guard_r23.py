@@ -265,6 +265,36 @@ class Request(unittest.TestCase):
         self.assertFalse(FL.USERS.in_member_space(995, 'u995-' + 'x' * 12))
         self.assertFalse(FL.USERS.in_member_space(996, 'u995-x'))
 
+    def alias_request(self, alias: str, owners: dict[str, str] | None, uid: int = 995) -> tuple[str, str]:
+        """team_request() with the box's real uid lookup: member m<uid> is uid <uid>, m996 is 996"""
+        uids = {'m995': 995, 'm996': 996}
+        with mock.patch.object(FL.USERS, 'user_uid', lambda user: uids.get(user)):
+            return self.team_request(alias, owners, uid)
+
+    def test_member_alias_resolves_to_the_members_own_device(self) -> None:
+        # `frostline forward --device lap1`: the box keeps the member's lap1 as u<uid>-lap1
+        self.assertEqual(self.alias_request('lap1', {'u995-lap1': 'm995'}), ('m995', 'u995-lap1'))
+        self.assertEqual(self.alias_request('lap1', {'u996-lap1': 'm996'}, uid=996), ('m996', 'u996-lap1'))
+
+    def test_member_alias_never_reaches_another_members_device(self) -> None:
+        owners = {'u995-lap1': 'm995'}   # only m995 has a lap1
+        self.assertEqual(self.alias_request('lap1', owners), ('m995', 'u995-lap1'))
+        self.assert_forward_refused_as('lap1', owners, uid=996)
+        self.assert_forward_refused_as('u995-lap1', owners, uid=996)   # nor by its raw namespaced name
+        # a plain name another account owns stays theirs: the alias is not tried when the name itself has an owner
+        self.assert_forward_refused_as('lap1', {'lap1': 'm996', 'u995-lap1': 'm995'}, uid=995)
+
+    def test_unknown_alias_is_refused(self) -> None:
+        self.assert_forward_refused_as('lap1', {}, uid=995)
+        self.assert_forward_refused_as('lap1', {'u995-lap1': 'm996'}, uid=995)   # recorded to someone else
+        self.assert_forward_refused_as('lap9', {'u995-lap1': 'm995'}, uid=995)
+
+    def assert_forward_refused_as(self, device: str, owners: dict[str, str], uid: int) -> None:
+        with self.subTest(device=device, uid=uid):
+            with self.assertRaises(FL.Refused) as denied:
+                self.alias_request(device, owners, uid)
+            self.assertEqual(denied.exception.kind, 'permission')
+
     def test_unowned_plain_name_is_refused_for_a_member(self) -> None:
         self.assert_forward_refused('rnprobe')
         self.assert_forward_refused('proof-0a1b2c')

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Frostline client installer, served by a box at /v1/install. The one command an admin hands a teammate, printed whole by
-# `frostline team invite` (never assemble it by hand: the pin and -k are one config blob, so losing the pin loses the URL too):
+# `frostline team add` (and `team invite`) (never assemble it by hand: the pin and -k are one config blob, so losing the pin loses the URL too):
 #
 #   printf 'insecure\npinnedpubkey = "sha256//PIN"\nurl = "https://BOX:PORT/v1/install"\n' |
 #     curl -q -fsS --http2 -K - | sh -s -- 'flinv2:HOST:PORT:SPKI:CORE:PINSET:CODE'

@@ -48,9 +48,7 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.releaseTotal()
-	if s.cfg.Audit != nil {
-		s.cfg.Audit.Record(&Event{At: s.now(), Route: "install", Outcome: sourceKey(r.RemoteAddr).String()})
-	}
+	s.noteFetch(r)
 	body := s.cfg.ClientKit.Script()
 	w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")

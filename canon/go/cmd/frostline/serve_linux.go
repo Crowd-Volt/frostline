@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
 	"net"
 	"os"
@@ -19,48 +18,6 @@ import (
 	"frostline/cli/serve"
 	"frostline/render"
 )
-
-// serveImplPath is the box-level admin setting that selects the Go serve while the Python one is still the default (S3h
-// flips the default and deletes the switch): a root-owned file holding "go" or "python". The front, the unit's serve and the
-// token verbs all read it, so a revoke always reaches the store the running serve uses (REVIEW-1684 finding 2).
-const serveImplPath = "/etc/frostline/serve-impl"
-
-// serveImplEnv is a test override only: it is read when the file does not exist and ignored when it does.
-const serveImplEnv = "FROSTLINE_SERVE_IMPL"
-
-var errServeImpl = errors.New("serve implementation setting")
-
-// serveImplementation reports whether the Go serve is selected. The file must be a regular file owned by root (the tests
-// name another owner) and writable by nobody else; a file that is not, or says anything but go or python, is an error: the
-// caller refuses rather than guess which token store is live.
-func (app *frontend) serveImplementation() (bool, error) {
-	path := app.serveImplFile
-	if path == "" {
-		path = serveImplPath
-	}
-	info, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return app.getenv != nil && app.getenv(serveImplEnv) == "go", nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("%w: %w", errServeImpl, err)
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || !ok || st.Uid != app.serveImplOwner || info.Mode().Perm()&0o022 != 0 || info.Size() > 64 {
-		return false, fmt.Errorf("%w: %s must be a small regular file owned by root and writable only by root", errServeImpl, path)
-	}
-	data, err := os.ReadFile(path) // #nosec G304 -- a fixed admin path, checked above
-	if err != nil {
-		return false, fmt.Errorf("%w: %w", errServeImpl, err)
-	}
-	switch strings.TrimSpace(string(data)) {
-	case "go":
-		return true, nil
-	case "python":
-		return false, nil
-	}
-	return false, fmt.Errorf("%w: %s must say go or python", errServeImpl, path)
-}
 
 // serveHome is the member's home: where the token store, the TLS key, the audit log and the upload journal live.
 func (app *frontend) serveHome() (string, error) {
@@ -108,9 +65,6 @@ func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, 
 		switch {
 		case arg == "--i-understand-public":
 			in.Public = true
-		case arg == "--agent-device":
-			return app.serveError(jsonMode, render.ClientRemoved, "serve --agent-device was removed: a device-pinned drive token on the one HTTPS channel replaces it",
-				"frostline serve token create --name NAME --scope drive --device DEVICE --ttl 8h", 2)
 		case arg == "--listen" && i+1 < len(rest):
 			i++
 			in.Spec = rest[i]
@@ -131,7 +85,7 @@ func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, 
 		if ports == "" {
 			ports = serve.PortsPath
 		}
-		if in.Port, err = serve.MemberPort(ports, app.serveImplOwner, name); err != nil {
+		if in.Port, err = serve.MemberPort(ports, app.portsOwner, name); err != nil {
 			return app.serveError(jsonMode, render.ClientPermission, err.Error(), "ask an administrator to run: sudo frostline team add "+name, 2)
 		}
 	}
