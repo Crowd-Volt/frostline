@@ -82,6 +82,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if len(argv) == 1 && argv[0] == brokerCommand {
 		return app.forwardBroker(ctx)
 	}
+	if len(argv) == 2 && argv[0] == forwardDaemonCommand {
+		return app.forwardDaemon(ctx, argv[1])
+	}
 	dispatchOnly := len(argv) >= 2 && argv[0] == "_dispatch" && argv[1] == "--"
 	if dispatchOnly {
 		argv = argv[2:]
@@ -202,6 +205,11 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			}
 			if command == "rn" {
 				return app.rnThroughContext(ctx, argv, &rc, device, jsonMode)
+			}
+			if command == "forward" {
+				if code, handled := app.forwardThroughContext(ctx, tokens, &rc, device, jsonMode); handled {
+					return code
+				}
 			}
 			if command == "mcp" {
 				return app.remoteMCP(ctx, tokens, device, jsonMode)

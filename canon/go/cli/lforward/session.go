@@ -1,0 +1,553 @@
+package lforward
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Channel is one stream to the box end of a forward: frames both ways, and what the box end said outside them.
+type Channel struct {
+	In     io.WriteCloser // frames to the box
+	Out    io.Reader      // frames from the box
+	Kill   func()         // ends the stream at once, so a blocked read returns
+	Wait   func()         // reaps what carries it (a process); may be nil
+	Stderr func() string  // the box end's text outside the frames; may be nil
+}
+
+// Dialer opens a channel for a forward. The first frame back is the box end's HELLO.
+type Dialer func(ctx context.Context, spec Spec) (*Channel, error)
+
+// Timing is the clocks of one daemon; Defaults are the product's.
+type Timing struct {
+	Steps        []time.Duration // between reconnect attempts; the last repeats
+	Ping         time.Duration
+	Silence      time.Duration // a channel that says nothing for this long is dead
+	Hello        time.Duration // the box end has this long to start
+	ReconnectMax time.Duration
+	Flush        time.Duration
+	Grace        time.Duration // after BYE, before the stream is cut
+}
+
+// DefaultTiming keeps an idle relay entry alive, finds a dead channel within a minute, and tries to bring a dropped forward
+// back for ten minutes (the box end can need a few seconds to let go of the port).
+func DefaultTiming() Timing {
+	return Timing{Steps: []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 5 * time.Second}, Ping: 15 * time.Second,
+		Silence: 60 * time.Second, Hello: 30 * time.Second, ReconnectMax: 600 * time.Second, Flush: 500 * time.Millisecond, Grace: 3 * time.Second}
+}
+
+// Config is what a daemon needs.
+type Config struct {
+	Target  func(ctx context.Context, hostPort string) (net.Conn, error) // nil: a TCP dial that gives up after 10 s
+	Dial    Dialer
+	Store   Store
+	Context string
+	Device  string
+	Spec    Spec
+	Timing  Timing
+}
+
+// Daemon is the laptop end of one forward. It runs until the box end says BYE (down, removed), its context ends, the token
+// is no longer accepted, or reconnecting has failed for too long.
+type Daemon struct {
+	cfg   Config
+	st    State
+	mu    sync.Mutex
+	dirty bool
+}
+
+// NewDaemon prepares a daemon; Run starts it.
+func NewDaemon(cfg *Config) *Daemon {
+	d := &Daemon{cfg: *cfg}
+	if d.cfg.Target == nil {
+		d.cfg.Target = func(ctx context.Context, hostPort string) (net.Conn, error) {
+			dialer := net.Dialer{Timeout: 10 * time.Second}
+			return dialer.DialContext(ctx, "tcp", hostPort)
+		}
+	}
+	d.st = State{ID: cfg.Spec.ID, Context: cfg.Context, Device: cfg.Device, Port: cfg.Spec.Port, Name: cfg.Spec.Name, To: cfg.Spec.To, PID: os.Getpid(), Since: Now()}
+	return d
+}
+
+func (d *Daemon) statePath() string {
+	return d.cfg.Store.StatePath(d.cfg.Context, d.cfg.Device, d.cfg.Spec.ID)
+}
+
+func (d *Daemon) update(f func(*State)) {
+	d.mu.Lock()
+	f(&d.st)
+	d.dirty = true
+	d.mu.Unlock()
+}
+
+// flush writes the state file when something changed.
+func (d *Daemon) flush() {
+	d.mu.Lock()
+	snapshot, dirty := d.st, d.dirty
+	d.dirty = false
+	d.mu.Unlock()
+	if dirty {
+		_ = d.cfg.Store.Save(d.statePath(), &snapshot)
+	}
+}
+
+type endKind int
+
+const (
+	endBye   endKind = iota // the forward is over
+	endLost                 // the channel died: bring it back
+	endFatal                // the box will not have this client any more
+)
+
+type ending struct {
+	detail string
+	kind   endKind
+	code   int
+	wasUp  bool
+}
+
+// Run carries the forward and returns the daemon's exit code: 1 when it never started (the reason is in the .err file),
+// else 0.
+func (d *Daemon) Run(ctx context.Context) int {
+	path := d.statePath()
+	if err := ensurePrivateDir(d.cfg.Store.Dir()); err != nil {
+		return 1
+	}
+	lock, err := AcquireLock(lockPath(path))
+	if err != nil {
+		d.writeErr("exists", fmt.Sprintf("port %d is already forwarded for this device from this machine", d.cfg.Spec.Port), "frostline forward rm "+d.cfg.Spec.ID)
+		return 1
+	}
+	defer func() { _ = lock.Close() }()
+	flusher := make(chan struct{})
+	defer close(flusher)
+	go func() {
+		tick := time.NewTicker(d.cfg.Timing.Flush)
+		defer tick.Stop()
+		for {
+			select {
+			case <-tick.C:
+				d.flush()
+			case <-flusher:
+				return
+			}
+		}
+	}()
+	first, attempt := true, 0
+	var downSince time.Time
+	for {
+		end := d.session(ctx, first)
+		if end.kind == endBye || end.kind == endFatal && first {
+			if first && end.code != 0 {
+				d.finish()
+				return end.code
+			}
+			d.finish()
+			return 0
+		}
+		if end.kind == endFatal {
+			d.update(func(s *State) { s.LastError = end.detail })
+			break
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		first = false
+		if end.wasUp || downSince.IsZero() { // a channel that had been up has dropped: a new outage starts now
+			downSince, attempt = time.Now(), 0
+		}
+		since := float64(downSince.UnixMilli()/100) / 10
+		d.update(func(s *State) {
+			s.LastError, s.ReconnectingFrom = "the channel to the box dropped ("+end.detail+"); reconnecting", since
+		})
+		d.flush()
+		if time.Since(downSince) > d.cfg.Timing.ReconnectMax {
+			d.update(func(s *State) {
+				s.LastError = fmt.Sprintf("gave up reconnecting after %d s", int(d.cfg.Timing.ReconnectMax.Seconds()))
+			})
+			break
+		}
+		steps := d.cfg.Timing.Steps
+		wait := time.NewTimer(steps[min(attempt, len(steps)-1)])
+		select {
+		case <-wait.C:
+		case <-ctx.Done():
+			wait.Stop()
+		}
+		attempt++
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	d.finish()
+	return 0
+}
+
+// finish records the end: a forward that was ever listening leaves a note for `forward status`, and its files go.
+func (d *Daemon) finish() {
+	d.mu.Lock()
+	if d.st.Address != "" {
+		d.st.Health, d.st.EndedAt = "ended", Now()
+		snapshot := d.st
+		d.mu.Unlock()
+		_ = d.cfg.Store.Save(d.statePath()[:len(d.statePath())-len(".json")]+".json.ended", &snapshot)
+	} else {
+		d.mu.Unlock()
+	}
+	removeAll(d.statePath(), lockPath(d.statePath()))
+}
+
+func (d *Daemon) writeErr(kind, message, next string) {
+	data, _ := json.Marshal(map[string]any{"ok": false, "error": kind, "message": message, "next": next})
+	_ = writePrivate(strings.TrimSuffix(d.statePath(), ".json")+".err", data)
+}
+
+// hello is the box end's first frame.
+type hello struct {
+	Address         string `json:"address"`
+	Session         string `json:"session"`
+	LocalhostWhy    string `json:"localhost_why"`
+	NameWhy         string `json:"name_why"`
+	Note            string `json:"note"`
+	Message         string `json:"message"`
+	Error           string `json:"error"`
+	Armed           bool   `json:"armed"`
+	LocalhostMapped bool   `json:"localhost_mapped"`
+	NameMapped      bool   `json:"name_mapped"`
+}
+
+var (
+	authText  = regexp.MustCompile(`(?i)refused the token|outside the token|requires .*permission|not accepted|revoked`)
+	takenText = regexp.MustCompile(`(?i)already forwards port|taken|exists`)
+)
+
+// session runs one channel to the box end.
+func (d *Daemon) session(ctx context.Context, first bool) ending {
+	ch, err := d.cfg.Dial(ctx, d.cfg.Spec)
+	if err != nil {
+		return d.startFailed(first, "unreachable", err.Error(), "")
+	}
+	mux := NewMux(ch.Out, ch.In)
+	over := make(chan struct{})
+	var cutOnce sync.Once
+	cut := func() { cutOnce.Do(func() { ch.Kill() }) }
+	defer func() {
+		close(over)
+		cut()
+		if ch.Wait != nil {
+			go ch.Wait()
+		}
+	}()
+	go func() { // stopping: say BYE, then cut the stream if the box end is slow to hang up
+		select {
+		case <-ctx.Done():
+			_ = mux.Send(FrameBye, 0, []byte("{}"))
+			t := time.NewTimer(d.cfg.Timing.Grace)
+			defer t.Stop()
+			select {
+			case <-t.C:
+				cut()
+			case <-over:
+			}
+		case <-over:
+		}
+	}()
+	startup := time.AfterFunc(d.cfg.Timing.Hello, cut)
+	frame, err := mux.Recv()
+	for err == nil && frame.Type == FrameEvent {
+		frame, err = mux.Recv()
+	}
+	startup.Stop()
+	if err != nil || (frame.Type != FrameHello && frame.Type != FrameBye) {
+		text := ""
+		if ch.Stderr != nil {
+			cut()
+			text = ch.Stderr()
+		}
+		return d.noHello(first, text)
+	}
+	var hi hello
+	_ = json.Unmarshal(frame.Payload, &hi)
+	if frame.Type == FrameBye {
+		return d.startFailed(first, "no-forward", firstNonEmpty(hi.Message, hi.Error, "the box ended the forward before it started"), "")
+	}
+	d.mu.Lock()
+	changed := d.st.Session != "" && hi.Session != d.st.Session
+	d.mu.Unlock()
+	if changed { // a new session on the box: this forward belonged to the old one
+		return ending{kind: endBye}
+	}
+	d.update(func(s *State) {
+		s.Address, s.Session, s.Armed = hi.Address, hi.Session, hi.Armed
+		s.Reach, s.LocalhostMapped, s.LocalhostWhy = fmt.Sprintf("%s:%d", hi.Address, d.cfg.Spec.Port), hi.LocalhostMapped, hi.LocalhostWhy
+		if hi.LocalhostMapped {
+			s.Reach = fmt.Sprintf("localhost:%d", d.cfg.Spec.Port)
+		}
+		s.NameMapped, s.NameWhy, s.BoxNote = hi.NameMapped, hi.NameWhy, hi.Note
+		if !first {
+			s.Reconnects++
+			s.LastReconnect, s.LastError, s.ReconnectingFrom = Now(), "", 0
+		}
+	})
+	d.flush()
+	return d.carry(ctx, mux, cut, over)
+}
+
+func (d *Daemon) noHello(first bool, text string) ending {
+	line := lastLine(text)
+	switch {
+	case authText.MatchString(text):
+		if first {
+			return d.startFailed(true, "unauthorized", line, "ask the box's admin for a token with the forward permission")
+		}
+		return ending{kind: endFatal, detail: "the box no longer accepts this context's token: " + line}
+	case text == "":
+		if first {
+			return d.startFailed(true, "no-forward", "the box did not start a forward (no answer)", "the box needs a kit with `frostline forward` (frostline update on the box)")
+		}
+		return ending{kind: endLost, detail: "no answer from the box"}
+	case !first && takenText.MatchString(text): // the old box end has not let go of the port yet
+		return ending{kind: endLost, detail: clip(line, 160)}
+	case !first:
+		return ending{kind: endBye, detail: line}
+	}
+	return d.startFailed(true, "no-forward", "the box did not start a forward ("+clip(line, 200)+")", "")
+}
+
+func (d *Daemon) startFailed(first bool, kind, message, next string) ending {
+	if !first {
+		return ending{kind: endLost, detail: clip(message, 160)}
+	}
+	d.writeErr(kind, message, next)
+	return ending{kind: endBye, code: 1, detail: message}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func lastLine(text string) string {
+	lines := strings.Split(strings.TrimSpace(text), "\n")
+	return clip(strings.TrimSpace(lines[len(lines)-1]), 240)
+}
+
+// event is a box-end notice carried in an EVENT frame.
+type event struct {
+	LastRefused string `json:"why"`
+	Event       string `json:"event"`
+	Session     string `json:"session"`
+	UID         int    `json:"uid"`
+	Count       int    `json:"count"`
+	MaxOpen     int    `json:"max_open"`
+	PerSecond   int    `json:"per_second"`
+	Mapped      bool   `json:"mapped"`
+}
+
+// carry is the read loop of one live channel: the box end opens connections and sends their bytes.
+func (d *Daemon) carry(ctx context.Context, mux *Mux, cut func(), over <-chan struct{}) ending {
+	var (
+		lock    sync.Mutex
+		pipes   = map[uint32]*Pipe{}
+		dialing = map[uint32]bool{}
+		budget  = NewBudget(QueueCap, OpenRate, OpenBurst)
+		closed  bool
+	)
+	done := func(p *Pipe) {
+		lock.Lock()
+		delete(pipes, p.ID)
+		n := len(pipes)
+		lock.Unlock()
+		d.update(func(s *State) { s.BytesToDevice += p.Got.Load(); s.BytesFromDevice += p.Sent.Load(); s.Open = n })
+	}
+	closeAll := func() {
+		lock.Lock()
+		closed = true
+		left := make([]*Pipe, 0, len(pipes))
+		for _, p := range pipes {
+			left = append(left, p)
+		}
+		lock.Unlock()
+		for _, p := range left {
+			p.Close()
+		}
+	}
+	go d.pinger(mux, cut, over)
+	connect := func(cid uint32) {
+		fail := func(err error) {
+			lock.Lock()
+			delete(dialing, cid)
+			lock.Unlock()
+			d.update(func(s *State) {
+				s.Failed++
+				s.LastError, s.TargetHealth, s.TargetCheckedAt = "connect to "+d.cfg.Spec.To+": "+err.Error(), "unreachable", Now()
+			})
+			_ = mux.Send(FrameFail, cid, []byte(clip(err.Error(), failText)))
+		}
+		if !slices.Contains(d.cfg.Store.Allowed(), d.cfg.Spec.To) { // read each time: `forward disallow` takes effect at once
+			fail(fmt.Errorf("%s is no longer on this machine's allowlist", d.cfg.Spec.To))
+			return
+		}
+		conn, err := d.cfg.Target(ctx, d.cfg.Spec.To)
+		if err != nil {
+			fail(err)
+			return
+		}
+		p := NewPipe(mux, cid, conn, budget, done)
+		lock.Lock()
+		delete(dialing, cid)
+		if closed { // the channel died while this connection was being made: nobody will carry it
+			lock.Unlock()
+			_ = conn.Close()
+			return
+		}
+		pipes[cid] = p
+		n := len(pipes)
+		lock.Unlock()
+		d.update(func(s *State) {
+			s.Connections++
+			s.Open, s.TargetHealth, s.TargetCheckedAt = n, "reachable", Now()
+			if strings.HasPrefix(s.LastError, "connect to ") {
+				s.LastError = ""
+			}
+		})
+		if mux.Send(FrameOpened, cid, nil) != nil {
+			p.Close()
+			return
+		}
+		p.Start()
+	}
+	for {
+		frame, err := mux.Recv()
+		if err != nil {
+			closeAll()
+			if ctx.Err() != nil {
+				return ending{kind: endBye}
+			}
+			return ending{kind: endLost, detail: "the channel to the box closed", wasUp: true}
+		}
+		switch frame.Type {
+		case FrameOpen:
+			var want struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(frame.Payload, &want) != nil || want.ID != d.cfg.Spec.ID { // the box names a forward, never a target
+				_ = mux.Send(FrameFail, frame.Conn, []byte("unknown forward"))
+				continue
+			}
+			lock.Lock()
+			why := ""
+			switch {
+			case len(pipes)+len(dialing) >= MaxOpen:
+				why = fmt.Sprintf("too many open connections (%d)", MaxOpen)
+			case dialing[frame.Conn] || pipes[frame.Conn] != nil:
+				why = "connection already open"
+			case !budget.MayOpen():
+				why = fmt.Sprintf("too many new connections per second (%d)", OpenRate)
+			default:
+				dialing[frame.Conn] = true
+			}
+			lock.Unlock()
+			if why != "" { // the box end has the same limits; this end does not rely on it
+				d.update(func(s *State) { s.Limited++; s.LastError = "limit: " + why })
+				_ = mux.Send(FrameFail, frame.Conn, []byte(why))
+				continue
+			}
+			go connect(frame.Conn)
+		case FrameData, FrameEOF, FrameClose:
+			lock.Lock()
+			p := pipes[frame.Conn]
+			lock.Unlock()
+			switch {
+			case p == nil:
+			case frame.Type == FrameClose:
+				p.Close()
+			default:
+				p.Feed(frame.Payload, frame.Type == FrameEOF)
+			}
+		case FrameEvent:
+			if d.event(frame.Payload) {
+				closeAll()
+				return ending{kind: endBye}
+			}
+		case FrameBye:
+			closeAll()
+			var bye struct {
+				Reason string `json:"reason"`
+			}
+			_ = json.Unmarshal(frame.Payload, &bye)
+			if bye.Reason == "client-gone" || bye.Reason == "client-silent" {
+				return ending{kind: endLost, detail: bye.Reason, wasUp: true}
+			}
+			return ending{kind: endBye}
+		}
+	}
+}
+
+// event applies a notice and reports whether the box moved to another session (this forward is over).
+func (d *Daemon) event(payload []byte) bool {
+	var ev event
+	if json.Unmarshal(payload, &ev) != nil {
+		return false
+	}
+	other := false
+	d.update(func(s *State) {
+		switch ev.Event {
+		case "limit":
+			s.LimitedOnBox = ev.Count
+			s.LastError = fmt.Sprintf("limit on the box: %s (at most %d open, %d new per second)", ev.LastRefused, ev.MaxOpen, ev.PerSecond)
+		case "refused":
+			s.Refused++
+			s.LastRefused = &Refused{Why: ev.LastRefused, UID: ev.UID, At: Now()}
+		case "session":
+			if s.Session != "" && ev.Session != s.Session {
+				other = true
+				return
+			}
+			s.Session, s.Armed = ev.Session, false
+		case "name":
+			s.NameMapped, s.NameWhy = ev.Mapped, ev.LastRefused
+		case "localhost":
+			s.LocalhostMapped, s.LocalhostWhy = ev.Mapped, ev.LastRefused
+			if ev.Mapped {
+				s.Reach = fmt.Sprintf("localhost:%d", d.cfg.Spec.Port)
+			}
+		}
+	})
+	return other
+}
+
+// pinger keeps an idle relay entry alive and ends a channel that has gone silent, so the read loop returns and the channel is
+// replaced.
+func (d *Daemon) pinger(mux *Mux, cut func(), over <-chan struct{}) {
+	tick := time.NewTicker(d.cfg.Timing.Ping)
+	defer tick.Stop()
+	for {
+		select {
+		case <-over:
+			return
+		case <-tick.C:
+		}
+		if mux.Send(FramePing, 0, []byte("k")) != nil {
+			cut()
+			return
+		}
+		if mux.Silence() > d.cfg.Timing.Silence {
+			d.update(func(s *State) { s.LastError = "the box stopped answering" })
+			cut()
+			return
+		}
+	}
+}

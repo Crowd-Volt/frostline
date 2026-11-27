@@ -1,0 +1,250 @@
+package lforward
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"os"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// wait is the longest a test waits for something that should already be happening.
+const wait = 5 * time.Second
+
+// fakeChan is the box end of one channel: the test reads what the daemon sends and writes what the box would.
+type fakeChan struct {
+	box    *Mux
+	rawOut io.Writer  // what the box writes, below the frames
+	frames chan Frame // everything the daemon sent, in order
+	ch     *Channel
+	hangup func() // the box ends the stream
+}
+
+func newFakeChan(stderr string) *fakeChan {
+	toBoxR, toBoxW := io.Pipe()
+	fromBoxR, fromBoxW := io.Pipe()
+	f := &fakeChan{box: NewMux(toBoxR, fromBoxW), rawOut: fromBoxW, frames: make(chan Frame, 4096)}
+	var once sync.Once
+	f.hangup = func() {
+		once.Do(func() {
+			_ = fromBoxW.Close()
+			_ = toBoxW.Close()
+			_ = toBoxR.Close()
+		})
+	}
+	f.ch = &Channel{In: toBoxW, Out: fromBoxR, Kill: f.hangup, Stderr: func() string { return stderr }}
+	go func() {
+		defer close(f.frames)
+		for {
+			frame, err := f.box.Recv()
+			if err != nil {
+				return
+			}
+			f.frames <- frame
+		}
+	}()
+	return f
+}
+
+func (f *fakeChan) hello(t *testing.T, session string) {
+	t.Helper()
+	if err := f.box.Send(FrameHello, 0, []byte(`{"address":"10.0.0.2","session":"`+session+`"}`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// next is the next frame of the given type the daemon sent (pings are skipped unless asked for).
+func (f *fakeChan) next(t *testing.T, kind byte) Frame {
+	t.Helper()
+	deadline := time.After(wait)
+	for {
+		select {
+		case frame, ok := <-f.frames:
+			if !ok {
+				t.Fatalf("the channel ended while waiting for frame %d", kind)
+			}
+			if frame.Type == kind {
+				return frame
+			}
+			if frame.Type != FramePing {
+				t.Fatalf("frame %d (%q) while waiting for frame %d", frame.Type, frame.Payload, kind)
+			}
+		case <-deadline:
+			t.Fatalf("no frame %d in %s", kind, wait)
+		}
+	}
+}
+
+// fakeServe plays serve and the box: each dial hands out the next scripted channel.
+type fakeServe struct {
+	script func(n int) (*fakeChan, error)
+	made   chan *fakeChan
+	dials  atomic.Int32
+}
+
+func newFakeServe(script func(n int) (*fakeChan, error)) *fakeServe {
+	return &fakeServe{script: script, made: make(chan *fakeChan, 64)}
+}
+
+func (s *fakeServe) Dial(_ context.Context, _ Spec) (*Channel, error) {
+	n := int(s.dials.Add(1))
+	f, err := s.script(n)
+	if err != nil {
+		return nil, err
+	}
+	s.made <- f
+	return f.ch, nil
+}
+
+func (s *fakeServe) channel(t *testing.T) *fakeChan {
+	t.Helper()
+	select {
+	case f := <-s.made:
+		return f
+	case <-time.After(wait):
+		t.Fatal("the daemon did not dial")
+		return nil
+	}
+}
+
+// echoTarget is a TCP service on this machine that gives back what it is sent.
+func echoTarget(t *testing.T) string {
+	t.Helper()
+	ln := listen(t)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				_, _ = io.Copy(c, c)
+				_ = c.Close()
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// holdTarget accepts connections and holds them open, so a count of open connections stays up.
+func holdTarget(t *testing.T) string {
+	t.Helper()
+	ln := listen(t)
+	var mu sync.Mutex
+	var held []net.Conn
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range held {
+			_ = c.Close()
+		}
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			held = append(held, c)
+			mu.Unlock()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func fastTiming() Timing {
+	return Timing{Steps: []time.Duration{5 * time.Millisecond}, Ping: time.Hour, Silence: time.Hour, Hello: 2 * time.Second,
+		ReconnectMax: 10 * time.Second, Flush: 5 * time.Millisecond, Grace: 100 * time.Millisecond}
+}
+
+// harness is one daemon under test, its store and its allowlist.
+type harness struct {
+	store  Store
+	daemon *Daemon
+	serve  *fakeServe
+	cancel context.CancelFunc
+	done   chan int
+	spec   Spec
+}
+
+func startDaemon(t *testing.T, target string, timing Timing, script func(n int) (*fakeChan, error)) *harness {
+	t.Helper()
+	store := Store{Root: privateRoot(t)}
+	if target != "" {
+		if _, err := store.Allow(target); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := &harness{store: store, serve: newFakeServe(script), done: make(chan int, 1), spec: Spec{ID: "8081", Port: 8081, To: target}}
+	h.daemon = NewDaemon(&Config{Dial: h.serve.Dial, Store: store, Context: "c", Device: "d", Spec: h.spec, Timing: timing})
+	var ctx context.Context
+	ctx, h.cancel = context.WithCancel(t.Context())
+	go func() { h.done <- h.daemon.Run(ctx) }()
+	t.Cleanup(func() {
+		h.cancel()
+		select {
+		case <-h.done:
+		case <-time.After(wait):
+			t.Error("the daemon did not stop")
+		}
+	})
+	return h
+}
+
+func (h *harness) exit(t *testing.T) int {
+	t.Helper()
+	select {
+	case code := <-h.done:
+		h.done <- code
+		return code
+	case <-time.After(wait):
+		t.Fatal("the daemon did not stop")
+		return -1
+	}
+}
+
+// state waits until the daemon's state file satisfies ok.
+func (h *harness) state(t *testing.T, ok func(*State) bool) State {
+	t.Helper()
+	deadline := time.Now().Add(wait)
+	for time.Now().Before(deadline) {
+		live := h.store.List("c", "d")
+		for i := range live {
+			if ok(&live[i]) {
+				return live[i]
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the state never matched: %+v", h.store.List("c", "d"))
+	return State{}
+}
+
+var errNoBox = errors.New("the box is not reachable")
+
+// privateRoot is a folder only this account can use, as the store insists on (a test's temp folder follows the umask).
+func privateRoot(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil { //nolint:gosec // a folder, not a file: the owner needs its search bit
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func listen(t *testing.T) net.Listener {
+	t.Helper()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ln
+}

@@ -1,0 +1,186 @@
+package lforward
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Failure is a typed refusal the front prints: the error kind, what to do next, and the exit code.
+type Failure struct {
+	Kind    string
+	Message string
+	Next    string
+	Code    int
+}
+
+func (f *Failure) Error() string { return f.Message }
+
+// Row is a forward as `forward status` shows it: its state file and a health word.
+type Row struct {
+	State
+}
+
+// Health is one word for where a forward is: reconnecting, armed (no device is up yet), listening, or ended.
+func Health(s *State) string {
+	switch {
+	case s.Health != "":
+		return s.Health
+	case s.ReconnectingFrom != 0:
+		return "reconnecting"
+	case s.Armed:
+		return "armed"
+	}
+	return "listening"
+}
+
+// Rows are this context's live forwards, then the ones that ended within the last hour, for `forward status`.
+func (s Store) Rows(contextName, device string) []Row {
+	live := s.List(contextName, device)
+	rows := make([]Row, 0, len(live))
+	active := map[string]bool{}
+	for i := range live {
+		live[i].Health = Health(&live[i])
+		active[live[i].ID] = true
+		rows = append(rows, Row{live[i]})
+	}
+	recent := s.Recent(contextName, device)
+	for i := range recent {
+		if !active[recent[i].ID] {
+			rows = append(rows, Row{recent[i]})
+		}
+	}
+	return rows
+}
+
+// Child is the detached daemon a start launched.
+type Child struct {
+	Exited <-chan struct{} // closed when the process is gone
+	Stop   func()          // ends it (a start that was interrupted or never answered)
+}
+
+// Launch starts the daemon with the given file as its standard output and error.
+type Launch func(log *os.File) (*Child, error)
+
+// StartTimeout is how long a start waits for the box end to answer.
+const StartTimeout = 30 * time.Second
+
+// Start runs one new forward: it refuses a target the allowlist does not name, starts the daemon, and returns its state when
+// the box end is listening (or why it is not). The device then reaches the address the state names.
+func Start(ctx context.Context, store Store, contextName, device string, spec Spec, launch Launch, wait time.Duration) (State, *Failure) {
+	if !slices.Contains(store.Allowed(), spec.To) {
+		return State{}, &Failure{Kind: "not-allowed", Code: 3,
+			Message: spec.To + " is not on this machine's forward allowlist (default: nothing may be forwarded)",
+			Next:    "frostline forward allow " + spec.To + "   (once; then repeat this command)"}
+	}
+	if slices.ContainsFunc(store.List(contextName, device), func(s State) bool { return s.ID == spec.ID }) {
+		return State{}, &Failure{Kind: "exists", Code: 2, Message: fmt.Sprintf("port %d is already forwarded for this device from this machine", spec.Port), Next: fmt.Sprintf("frostline forward rm %d", spec.Port)}
+	}
+	if err := ensurePrivateDir(store.Root); err != nil {
+		return State{}, &Failure{Kind: "forward", Code: 1, Message: err.Error()}
+	}
+	if err := ensurePrivateDir(store.Dir()); err != nil {
+		return State{}, &Failure{Kind: "forward", Code: 1, Message: err.Error()}
+	}
+	statePath := store.StatePath(contextName, device, spec.ID)
+	errPath := strings.TrimSuffix(statePath, ".json") + ".err"
+	logPath := strings.TrimSuffix(statePath, ".json") + ".log"
+	removeAll(errPath)
+	logFile, err := OpenLog(logPath)
+	if err != nil {
+		return State{}, &Failure{Kind: "forward", Code: 1, Message: err.Error()}
+	}
+	child, err := launch(logFile)
+	_ = logFile.Close()
+	if err != nil {
+		return State{}, &Failure{Kind: "forward", Code: 1, Message: "the forward did not start: " + err.Error()}
+	}
+	deadline := time.NewTimer(wait)
+	defer deadline.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if data, rerr := readPrivate(statePath); rerr == nil {
+			var st State
+			if json.Unmarshal(data, &st) == nil && st.Address != "" {
+				return st, nil
+			}
+		}
+		if data, rerr := readPrivate(errPath); rerr == nil {
+			removeAll(errPath)
+			var info struct {
+				Error, Message, Next string
+			}
+			_ = json.Unmarshal(data, &info)
+			return State{}, &Failure{Kind: firstNonEmpty(info.Error, "forward"), Message: firstNonEmpty(info.Message, "the box refused the forward"), Next: info.Next, Code: 1}
+		}
+		select {
+		case <-child.Exited:
+			return State{}, startFailure(logPath, "")
+		case <-deadline.C:
+			child.Stop()
+			return State{}, startFailure(logPath, "no answer from the box in "+wait.String())
+		case <-ctx.Done():
+			child.Stop()
+			return State{}, &Failure{Kind: "interrupted", Code: 130, Message: "interrupted before the forward started"}
+		case <-tick.C:
+		}
+	}
+}
+
+func startFailure(logPath, fallback string) *Failure {
+	tail := ""
+	if data, err := readPrivate(logPath); err == nil {
+		tail = strings.TrimSpace(string(data[max(0, len(data)-300):]))
+	}
+	return &Failure{Kind: "forward", Code: 1, Message: "the forward did not start: " + firstNonEmpty(tail, fallback, "the daemon exited")}
+}
+
+// Remove ends one forward (by id) or all of them: it asks each daemon to stop with SIGTERM (the daemon says BYE to the box and
+// exits) and waits up to `wait` for it to let go of its lock. Only a pid whose lock is held is signalled, so a recycled pid is
+// never touched.
+func Remove(store Store, contextName, device, id string, all bool, wait time.Duration) (removed, running []string, fail *Failure) {
+	rows := store.List(contextName, device)
+	var pick []State
+	for i := range rows {
+		if all || rows[i].ID == id {
+			pick = append(pick, rows[i])
+		}
+	}
+	if len(pick) == 0 && !all {
+		name := id
+		if name == "" {
+			name = "(name one)"
+		}
+		return nil, nil, &Failure{Kind: "not-found", Code: 2, Message: "no forward " + name + " from this machine", Next: "frostline forward ls"}
+	}
+	for i := range pick {
+		if LockHeld(lockPath(store.StatePath(contextName, device, pick[i].ID))) && pick[i].PID > 1 {
+			_ = syscall.Kill(pick[i].PID, syscall.SIGTERM)
+		}
+		removed = append(removed, pick[i].ID)
+	}
+	end := time.Now().Add(wait)
+	for time.Now().Before(end) && anyHeld(store, contextName, device, pick) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	for i := range pick {
+		if LockHeld(lockPath(store.StatePath(contextName, device, pick[i].ID))) {
+			running = append(running, pick[i].ID)
+		}
+	}
+	return removed, running, nil
+}
+
+func anyHeld(store Store, contextName, device string, pick []State) bool {
+	return slices.ContainsFunc(pick, func(s State) bool { return LockHeld(lockPath(store.StatePath(contextName, device, s.ID))) })
+}
+
+// ErrNoBox reports a daemon that could not reach a box end at all.
+var ErrNoBox = errors.New("lforward: no box end")
