@@ -190,3 +190,63 @@ func TestManifestMustMatchServesPins(t *testing.T) {
 		t.Fatalf("a manifest for other pins: %d", code)
 	}
 }
+
+// getAs is a request with its own Authorization header.
+func getAs(t *testing.T, h *harness, method, path, authorization string) int {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, h.server.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", authorization)
+	req.Header.Set(HeaderClient, "linux-amd64 "+Digest{}.String())
+	resp, err := h.client.http.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.Copy(io.Discard, resp.Body)
+	return resp.StatusCode
+}
+
+// An unused invite opens the client routes and nothing else, and showing it there never redeems it. A refused code counts
+// against its source like a refused redemption, so these routes are no cheaper a place to try codes. A box without
+// invites takes none.
+func TestAnUnusedInviteOpensOnlyTheClientDownloads(t *testing.T) {
+	bin := []byte("a front")
+	builds := map[Target]Digest{"linux-arm64": Digest(sha256.Sum256(bin))}
+	kit := &memKit{bins: map[Target][]byte{"linux-arm64": bin}, pins: builds, script: []byte("#!/bin/sh\n")}
+	e := &fakeEnroller{}
+	h := newHarness(t, &harnessOpts{kit: kit, builds: builds, build: Build{Target: "linux-amd64"}, enroller: e})
+	const good, bad = "Invite good-code-good-code-good", "Invite nope-nope-nope-nope-nope"
+	for _, path := range []string{"/v1/client/manifest", "/v1/client/linux-arm64.sha256", "/v1/client/linux-arm64"} {
+		if code := getAs(t, h, http.MethodGet, path, good); code != http.StatusOK {
+			t.Fatalf("%s with the invite: %d", path, code)
+		}
+	}
+	if code := getAs(t, h, http.MethodGet, "/v1/client/darwin-arm64", good); code != http.StatusNotFound {
+		t.Fatalf("a target the kit lacks: %d", code)
+	}
+	if e.calls != 0 || e.checks != 4 {
+		t.Fatalf("downloads redeemed the invite %d times and checked it %d times", e.calls, e.checks)
+	}
+	for method, path := range map[string]string{http.MethodPost: "/v2/call", http.MethodHead: "/v2/blob/" + Digest{1}.String(), http.MethodPut: "/v2/blob/" + Digest{1}.String(), http.MethodGet: "/v2/out/" + Digest{1}.String()} {
+		code := getAs(t, h, method, path, good)
+		if code == http.StatusOK || e.checks != 4 || e.calls != 0 {
+			t.Fatalf("%s %s took an invite: %d", method, path, code)
+		}
+	}
+	for i := range enrollIPFailures {
+		if code := getAs(t, h, http.MethodGet, "/v1/client/manifest", bad); code != http.StatusUnauthorized {
+			t.Fatalf("refusal %d: %d", i, code)
+		}
+	}
+	asked := e.checks
+	if code := getAs(t, h, http.MethodGet, "/v1/client/manifest", good); code != http.StatusTooManyRequests || e.checks != asked {
+		t.Fatalf("after %d refused codes: %d, asked %d more times", enrollIPFailures, code, e.checks-asked)
+	}
+	none := newHarness(t, &harnessOpts{kit: kit, builds: builds, build: Build{Target: "linux-amd64"}})
+	if code := getAs(t, none, http.MethodGet, "/v1/client/manifest", good); code != http.StatusUnauthorized {
+		t.Fatalf("a box without invites took one: %d", code)
+	}
+}

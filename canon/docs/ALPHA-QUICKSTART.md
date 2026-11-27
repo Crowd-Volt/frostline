@@ -206,8 +206,10 @@ own `frostline` is not available yet. Run the installer again with `--team` (you
 routes below work on any box.
 
 On NAME's laptop no ssh is needed. Run the install line that `team add` prints (it starts `printf ... | curl ... | sh -s --
-'flinv2:...'`). It downloads the front from the box, checks it against the box's pinned key and logs in with the invite, so
-there is no separate login step. The invite's token covers driving devices, installing apps and forwarding.
+'flinv2:...'`) as your own user, not root. The laptop can be macOS or Linux, x86_64 or arm64: the line picks the front for
+it. It downloads the front from the box, checks it against the box's pinned key, starts it once and logs in with the invite,
+so there is no separate login step. The invite is used up only by that last step: if anything before it fails, fix it and
+run the same line again. The invite's token covers driving devices, installing apps and forwarding.
 
 ```sh
 frostline up MyApp                                    # runs on the box; local .app files are uploaded

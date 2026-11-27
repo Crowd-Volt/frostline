@@ -3,9 +3,10 @@
 #
 # modernc.org/sqlite ships its translated C sources as one large file per GOOS/GOARCH (about 228 MB for every
 # platform). Only frostline-core links it, and the core targets linux/arm64; linux/amd64 stays for x86 check runners.
-# After `go mod vendor` this removes the .go and .s files whose name restricts them to any other platform (the go
-# command's name_GOOS_GOARCH, name_GOOS and name_GOARCH rule). The go command checks vendor/modules.txt, not the
-# per-platform files, so the pruned tree builds for the kept platforms.
+# The front also ships for laptops (cmd/frostline/build.sh: linux and darwin), so what it links, golang.org/x, keeps the
+# darwin files too. After `go mod vendor` this removes the .go and .s files whose name restricts them to any other
+# platform (the go command's name_GOOS_GOARCH, name_GOOS and name_GOARCH rule). The go command checks
+# vendor/modules.txt, not the per-platform files, so the pruned tree builds for the kept platforms.
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 export GOTOOLCHAIN=go1.25.5 GOFLAGS=-mod=mod GOWORK=off
@@ -35,7 +36,11 @@ while IFS= read -r -d '' file; do
   elif (( n >= 2 )) && [[ $known_arch == *" ${parts[n-1]} "* ]]; then
     goarch=${parts[n-1]}
   fi
-  if [[ -n $goos && $keep_os != *" $goos "* ]] || [[ -n $goarch && $keep_arch != *" $goarch "* ]]; then
+  os_list=$keep_os
+  if [[ $file == vendor/golang.org/x/* ]]; then
+    os_list+="darwin "
+  fi
+  if [[ -n $goos && $os_list != *" $goos "* ]] || [[ -n $goarch && $keep_arch != *" $goarch "* ]]; then
     rm -- "$file"
     removed=$((removed + 1))
   fi

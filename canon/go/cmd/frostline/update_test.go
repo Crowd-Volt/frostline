@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -67,6 +69,17 @@ func aKitBox(t *testing.T) (url, pin string, want https.Digest) {
 // aKitBoxOf is a box with core key seed that pins front.
 func aKitBoxOf(t *testing.T, seed byte, front []byte) (url, pin string, want https.Digest) {
 	t.Helper()
+	return aKitBoxServing(t, seed, front, nil)
+}
+
+// aKitBoxWith is aKitBox that also redeems invites.
+func aKitBoxWith(t *testing.T, enroller https.Enroller) (url, pin string, want https.Digest) {
+	t.Helper()
+	return aKitBoxServing(t, 1, boxFront, enroller)
+}
+
+func aKitBoxServing(t *testing.T, seed byte, front []byte, enroller https.Enroller) (url, pin string, want https.Digest) {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "tls")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
@@ -77,7 +90,7 @@ func aKitBoxOf(t *testing.T, seed byte, front []byte) (url, pin string, want htt
 	}
 	want = sha256.Sum256(front)
 	srv, err := https.NewServer(&https.Config{Auth: oneToken{}, Policy: openPolicy{}, Blobs: emptyStore{}, Core: noCore{}, Builds: map[https.Target]https.Digest{"linux-arm64": want},
-		ClientKit: oneBuildKit{key: boxKey(seed), bin: front}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+		Enroller: enroller, ClientKit: oneBuildKit{key: boxKey(seed), bin: front}, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -361,13 +374,20 @@ func TestAutoUpdateFollowsTheOriginOnly(t *testing.T) {
 	})
 }
 
-// The installer's login (--core-key, --set-origin) checks the box's signed manifest against the invite's core key and records
+// The installer's login (INVITE --set-origin) checks the box's signed manifest against the invite's core key and records
 // where this front came from; a core key that did not sign it fails and records nothing.
 func TestLoginSetsTheOrigin(t *testing.T) {
-	url, pin, _ := aKitBox(t)
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(tokenFile, []byte(loginToken+"\n"), 0o600); err != nil {
+	url, pin, _ := aKitBoxWith(t, oneInvite{})
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(url, "https://"))
+	if err != nil {
 		t.Fatal(err)
+	}
+	parsed, err := https.ParsePin(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	invite := func(core string) string {
+		return "flinv2:" + host + ":" + port + ":" + hex.EncodeToString(parsed[:]) + ":" + core + ":" + strings.Repeat("12", 32) + ":good-code-good-code-good"
 	}
 	current := func(r *rig) {
 		r.app.selfBuild = func() (https.Build, error) {
@@ -376,12 +396,12 @@ func TestLoginSetsTheOrigin(t *testing.T) {
 	}
 	r, _ := laptop(t, nil)
 	current(r)
-	if code := r.run(t, "login", url, "--pin", pin, "--name", "box", "--core-key", boxCore(7), "--set-origin", "--token-file", tokenFile); code == 0 {
+	if code := r.run(t, "login", invite(boxCore(7)), "--name", "box", "--set-origin"); code == 0 {
 		t.Fatalf("a core key that did not sign the manifest was accepted: %s", r.stdout)
 	}
 	r, _ = laptop(t, nil)
 	current(r)
-	if code := r.run(t, "login", url, "--pin", pin, "--name", "box", "--core-key", boxCore(1), "--set-origin", "--token-file", tokenFile); code != 0 {
+	if code := r.run(t, "login", invite(boxCore(1)), "--name", "box", "--set-origin"); code != 0 {
 		t.Fatalf("login %d %s", code, r.stderr)
 	}
 	store, err := remote.OpenStore(r.conf, false)

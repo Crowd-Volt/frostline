@@ -81,14 +81,14 @@ func ParseInvite(s string) (Invite, error) {
 }
 
 // VerifyCore fetches the box's signed client manifest over client's pinned TLS and checks it against the core fingerprint a
-// context or invite holds. Nothing is saved by it.
+// context holds. Nothing is saved by it.
 func VerifyCore(ctx context.Context, client *https.Client, core string) error {
 	m, err := client.ClientManifest(ctx)
 	if err == nil {
 		err = m.Verify(core)
 	}
 	if err != nil {
-		return fmt.Errorf("%w: this box's signed manifest does not verify against the core key in the invite (%w); nothing was saved. Ask your admin for a new invite", ErrContext, err)
+		return fmt.Errorf("%w: this box's signed manifest does not verify against the core key (%w); nothing was saved", ErrContext, err)
 	}
 	return nil
 }
@@ -106,42 +106,61 @@ func ValidCoreKey(s string) bool {
 	return true
 }
 
-// LoginInvite redeems an invite, then checks the token it issued with one authenticated request and saves the context. The
-// invite's pin is the only trust anchor. A build the kit does not pin gets update_required before the token is looked at;
-// the token was just issued and the code is spent, so the context is saved anyway and stale reports it: the caller says
-// so, and the next remote call updates the client.
-func LoginInvite(ctx context.Context, store *Store, c *Context, inv Invite, build https.Build) (stale bool, err error) { //nolint:gocritic // hugeParam: the invite is read once
+// Enrolled is what a login by invite learned about the box.
+type Enrolled struct {
+	Seq   uint64 // the sequence number of the core-signed manifest the invite's core key verified
+	Stale bool   // this front is not the build the box pins: the next remote call updates it
+}
+
+// ErrInviteSpent marks a login that failed after the box redeemed the invite: the admin has to mint another. Every other
+// failure leaves the invite unused.
+var ErrInviteSpent = errors.New("the invite is used now; ask your admin for a new one")
+
+// LoginInvite verifies the box, redeems an invite, checks the token it issued with one authenticated request and saves the
+// context. The invite's pin is the only trust anchor. Everything that can refuse is checked BEFORE the code is redeemed: the
+// box must be reachable over the pinned key and its signed manifest, fetched by showing the unused code, must verify
+// against the invite's core key (REVIEW-1690b S1: an invite whose key was swapped in transit would otherwise make the
+// attacker's key the one this context later trusts to update the front), and the context must be one the store takes. A
+// build the kit does not pin gets update_required before the token is looked at; the token was just issued, so the
+// context is saved anyway and Stale reports it.
+func LoginInvite(ctx context.Context, store *Store, c *Context, inv Invite, build https.Build) (Enrolled, error) { //nolint:gocritic // hugeParam: the invite is read once
+	var done Enrolled
 	client, err := https.NewClient(inv.URL(), inv.Pin, "", build, "")
 	if err != nil {
-		return false, fmt.Errorf("%w: %w", ErrContext, err)
-	}
-	got, err := client.Enroll(ctx, inv.Code)
-	if err != nil {
-		return false, fmt.Errorf("login to %s: %w", inv.URL(), err)
+		return done, fmt.Errorf("%w: %w", ErrContext, err)
 	}
 	c.V, c.URL, c.Pin, c.Core = 1, inv.URL(), inv.PinString(), inv.Core
 	if verr := c.Validate(); verr != nil {
-		return false, verr
+		return done, verr
+	}
+	manifest, err := client.InviteManifest(ctx, inv.Code)
+	if err != nil {
+		return done, fmt.Errorf("login to %s: %w", inv.URL(), err)
+	}
+	if verr := manifest.Verify(inv.Core); verr != nil {
+		return done, fmt.Errorf("%w: this box's signed manifest does not verify against the core key in the invite (%w); nothing was saved and the invite was not used. Ask your admin for a new invite", ErrContext, verr)
+	}
+	done.Seq = manifest.Seq
+	got, err := client.Enroll(ctx, inv.Code)
+	if err != nil {
+		return done, fmt.Errorf("login to %s: %w", inv.URL(), err)
 	}
 	if !ValidToken(got.Token) {
-		return false, fmt.Errorf("%w: the box issued a token this client cannot keep", ErrContext)
+		return done, fmt.Errorf("%w: the box issued a token this client cannot keep: %w", ErrContext, ErrInviteSpent)
 	}
 	checked, err := https.NewClient(c.URL, inv.Pin, got.Token, build, "")
 	if err != nil {
-		return false, fmt.Errorf("%w: %w", ErrContext, err)
+		return done, fmt.Errorf("%w: %w: %w", ErrContext, err, ErrInviteSpent)
 	}
 	var update *https.UpdateRequired
 	if err = checked.Check(ctx); errors.As(err, &update) {
-		stale, err = true, nil
+		done.Stale, err = true, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("login to %s: %w", c.URL, err)
+		return done, fmt.Errorf("login to %s: %w: %w", c.URL, err, ErrInviteSpent)
 	}
-	// The invite's core key must be the one that signs this box's manifest, checked before anything is saved: an invite whose
-	// key was swapped in transit would otherwise make the attacker's key the one this context later trusts to update the
-	// front (REVIEW-1690b S1). The code is already spent; the admin mints another.
-	if verr := VerifyCore(ctx, checked, c.Core); verr != nil {
-		return false, verr
+	if err = store.Save(c, got.Token); err != nil {
+		return done, fmt.Errorf("%w: %w", err, ErrInviteSpent)
 	}
-	return stale, store.Save(c, got.Token)
+	return done, nil
 }

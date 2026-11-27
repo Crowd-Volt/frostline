@@ -135,33 +135,142 @@ func TestUpdateUnverifiable(t *testing.T) {
 	}
 }
 
-// The installer script, run by sh against a real serve through curl's pinned key: it redeems the invite, downloads the build
-// the box pins, checks it, installs it and logs in with a token file (the token is on no command line). A box whose kit file
-// is not its pin installs nothing.
-func TestInstallScript(t *testing.T) {
+// unameShim is a PATH folder whose uname answers as the given system and CPU.
+func unameShim(t *testing.T, system, machine string) string {
+	t.Helper()
+	dir := t.TempDir()
+	body := "#!/bin/sh\ncase $1 in -s) echo " + system + ";; *) echo " + machine + ";; esac\n"
+	if err := os.WriteFile(filepath.Join(dir, "uname"), []byte(body), 0o755); err != nil { //nolint:gosec // a test shim
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// install runs the installer script with sh against r, as a laptop that uname says is system/machine; it returns the
+// laptop's home and what the script printed.
+func install(t *testing.T, shell string, script []byte, inv *remote.Invite, system, machine string) (string, string, error) {
+	t.Helper()
 	for _, tool := range []string{"curl", "sh", "base64", "sha256sum", "mktemp"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
 		}
 	}
+	if os.Getuid() == 0 {
+		t.Skip("the installer refuses root")
+	}
+	home := t.TempDir()
+	cmd := exec.CommandContext(t.Context(), shell, "-s", "--", inv.String()) // #nosec G204 -- the test runs the installer under sh
+	cmd.Stdin = bytes.NewReader(script)
+	cmd.Env = []string{"HOME=" + home, "PATH=" + unameShim(t, system, machine) + ":" + os.Getenv("PATH"), "TMPDIR=" + home}
+	out, err := cmd.CombinedOutput()
+	return home, string(out), err
+}
+
+func installerScript(t *testing.T) []byte {
+	t.Helper()
 	script, err := os.ReadFile("../../../stack/kit/client-install.sh")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return script
+}
+
+// A laptop gets the build for its own system, picked by uname, and no other. (These names stay short: the fake core's
+// socket lives under the test's temporary folder, and a unix socket path ends at 107 bytes.)
+func TestInstallPicks(t *testing.T) {
+	script := installerScript(t)
+	fronts := map[https.Target][]byte{}
+	for _, target := range []https.Target{"darwin-amd64", "darwin-arm64", "linux-amd64", "linux-arm64"} {
+		fronts[target] = []byte("#!/bin/sh\n# " + string(target) + "\n")
+	}
+	for _, laptop := range []struct {
+		system, machine string
+		want            https.Target
+	}{{"Linux", "x86_64", "linux-amd64"}, {"Linux", "aarch64", "linux-arm64"}, {"Darwin", "x86_64", "darwin-amd64"}, {"Darwin", "arm64", "darwin-arm64"}} {
+		t.Run(string(laptop.want), func(t *testing.T) {
+			kit := kitOf(t, fronts, script)
+			r := startRunKit(t, kit, https.Digest(sha256.Sum256(fronts["linux-arm64"])))
+			inv := r.invite()
+			home, out, err := install(t, "sh", script, &inv, laptop.system, laptop.machine)
+			if err != nil {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if got, gerr := os.ReadFile(filepath.Join(home, ".local", "bin", "frostline")); gerr != nil || !bytes.Equal(got, fronts[laptop.want]) { //nolint:gosec // a test home
+				t.Fatalf("installed %q: %v", got, gerr)
+			}
+		})
+	}
+}
+
+// Whatever stops an install before the login leaves the invite unused, says so, installs nothing, and the same invite then
+// logs in: a kit without this system's build, a kit file that is not its pin, other builds than the invite names, a build
+// that does not start here.
+func TestInstallKeeps(t *testing.T) {
+	script := installerScript(t)
+	front := []byte("#!/bin/sh\n")
+	broken := []byte("#!/bin/sh\nexit 126\n")
+	for name, failure := range map[string]struct {
+		system, machine, pinSet, says string
+		pinned, onDisk                []byte
+	}{
+		"no build": {"Darwin", "arm64", "", "no client build for this system, darwin-arm64 (its kit ships: linux-arm64)", front, front},
+		"bad file": {"Linux", "aarch64", "", "the client download failed", front, broken},
+		"builds":   {"Linux", "aarch64", strings.Repeat("9", 64), "not the set your invite was made for", front, front},
+		"no start": {"Linux", "aarch64", "", "does not run on this machine", broken, broken},
+	} {
+		t.Run(name, func(t *testing.T) {
+			kit, digest := kitWith(t, failure.pinned, failure.onDisk, script)
+			r := startRunKit(t, kit, digest)
+			inv := r.invite()
+			if failure.pinSet != "" {
+				inv.PinSet = failure.pinSet
+			}
+			home, out, err := install(t, "sh", script, &inv, failure.system, failure.machine)
+			if err == nil || !strings.Contains(out, failure.says) || !strings.Contains(out, "the invite is still unused") {
+				t.Fatalf("%v\n%s", err, out)
+			}
+			if _, serr := os.Stat(filepath.Join(home, ".local", "bin", "frostline")); !errors.Is(serr, os.ErrNotExist) {
+				t.Fatalf("a binary was installed: %v", serr)
+			}
+			if r.redeemed(testCode) || len(r.tokenNames(t)) != 0 {
+				t.Fatalf("a failed install spent the invite (tokens %v)", r.tokenNames(t))
+			}
+			store, serr := remote.OpenStore(t.TempDir(), true)
+			if serr != nil {
+				t.Fatal(serr)
+			}
+			defer store.Close()
+			if _, lerr := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build); lerr != nil {
+				t.Fatalf("the invite no longer logs in: %v", lerr)
+			}
+		})
+	}
+}
+
+// A refused invite is not called unused.
+func TestInstallRefused(t *testing.T) {
+	script := installerScript(t)
+	kit, digest := kitWith(t, []byte("#!/bin/sh\n"), []byte("#!/bin/sh\n"), script)
+	r := startRunKit(t, kit, digest)
+	r.denyEnroll.Store(true)
+	inv := r.invite()
+	_, out, err := install(t, "sh", script, &inv, "Linux", "aarch64")
+	if err == nil || !strings.Contains(out, "did not accept the invite") || strings.Contains(out, "still unused") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+}
+
+// The installer script, run by sh against a real serve through curl's pinned key: with the unused invite it downloads the
+// build the box pins, checks and starts it, installs it, and only then hands the invite to `frostline login` (no token is
+// printed or on a command line). A box whose kit file is not its pin installs nothing.
+func TestInstallScript(t *testing.T) {
+	script := installerScript(t)
 	front := []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/login.args\"\n")
 	run := func(t *testing.T, shell, kit string, digest https.Digest) (string, string, error) {
 		t.Helper()
-		u := newUpdater(t, kit, digest)
-		home, shim := t.TempDir(), t.TempDir()
-		// the test kit ships linux-arm64 only: this machine answers uname as that
-		if err = os.WriteFile(filepath.Join(shim, "uname"), []byte("#!/bin/sh\ncase $1 in -s) echo Linux;; *) echo aarch64;; esac\n"), 0o755); err != nil { //nolint:gosec // a test shim
-			t.Fatal(err)
-		}
-		cmd := exec.CommandContext(t.Context(), shell, "-s", "--", u.r.invite().String()) // #nosec G204 -- the test runs the installer under sh
-		cmd.Stdin = bytes.NewReader(script)
-		cmd.Env = []string{"HOME=" + home, "PATH=" + shim + ":" + os.Getenv("PATH"), "TMPDIR=" + home}
-		out, rerr := cmd.CombinedOutput()
-		return home, string(out), rerr
+		r := startRunKit(t, kit, digest)
+		inv := r.invite()
+		return install(t, shell, script, &inv, "Linux", "aarch64")
 	}
 	for _, shell := range []string{"sh", "bash"} {
 		if _, lerr := exec.LookPath(shell); lerr == nil {
@@ -201,7 +310,7 @@ func TestInstallScript(t *testing.T) {
 			t.Fatalf("installed %q: %v", got, err)
 		}
 		args, _ := os.ReadFile(filepath.Join(home, "login.args")) // #nosec G304 -- a test home
-		if !strings.Contains(string(args), "login\nhttps://127.0.0.1:") || !strings.Contains(string(args), "--token-file\n") || !strings.Contains(string(args), "--core-key\n") || !strings.Contains(string(args), "\n--set-origin\n") || strings.Contains(out, "flt_") {
+		if !strings.HasPrefix(string(args), "login\nflinv2:127.0.0.1:") || !strings.HasSuffix(string(args), ":"+testCode+"\n--set-origin\n") || strings.Contains(out, "flt_") {
 			t.Fatalf("login args %q, output %q", args, out)
 		}
 		if entries, _ := os.ReadDir(home); len(entries) != 2 { // .local and login.args: the work directory is gone

@@ -24,6 +24,8 @@ type rvbEnroller struct {
 	ok    bool
 }
 
+func (e *rvbEnroller) Check(context.Context, string) error { return nil }
+
 // Enroll stands in for the serve Enroller: the core's redeem takes delay and commits whatever the request's context does.
 func (e *rvbEnroller) Enroll(_ context.Context, _ string) (Enrollment, error) {
 	e.mu.Lock()

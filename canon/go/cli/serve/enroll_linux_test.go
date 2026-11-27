@@ -34,8 +34,8 @@ func (r *running) tokenNames(t *testing.T) []string {
 	return names
 }
 
-// An invite logs a laptop in end to end: serve redeems the code at the core AS the member (origin serve, verb _enroll), issues
-// a drive+install+forward token that is neither admin nor pinned, and the saved context's first authenticated call works.
+// An invite logs a laptop in end to end: serve checks the code and then redeems it at the core AS the member (origin serve,
+// verb _enroll), issues a drive+install+forward token that is neither admin nor pinned, and the saved context's first authenticated call works.
 func TestInviteLoginIssuesToken(t *testing.T) {
 	r := startRun(t)
 	store, err := remote.OpenStore(t.TempDir(), true)
@@ -43,13 +43,15 @@ func TestInviteLoginIssuesToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	stale, err := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build)
-	if err != nil || stale {
-		t.Fatalf("login: stale=%v err=%v", stale, err)
+	done, err := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build)
+	if err != nil || done.Stale || done.Seq == 0 {
+		t.Fatalf("login: %+v err=%v", done, err)
 	}
-	seen := <-r.cores
-	if seen.Verb != "_enroll" || seen.Origin != wire.OriginServe || string(seen.Args) != `{"action":"redeem","value":"`+testCode+`"}` {
-		t.Fatalf("the core saw %s %s %s", seen.Verb, seen.Origin, seen.Args)
+	for _, action := range []string{"check", "redeem"} { // verified with the unused code first, spent last
+		seen := <-r.cores
+		if seen.Verb != "_enroll" || seen.Origin != wire.OriginServe || string(seen.Args) != `{"action":"`+action+`","value":"`+testCode+`"}` {
+			t.Fatalf("the core saw %s %s %s, want %s", seen.Verb, seen.Origin, seen.Args, action)
+		}
 	}
 	list, err := NewTokens(r.dirs.Config, time.Now).List(context.Background())
 	if err != nil || len(list) != 1 {
@@ -111,9 +113,9 @@ func TestInviteStaleClient(t *testing.T) {
 	}
 	defer store.Close()
 	old := https.Build{Target: "linux-arm64", Digest: https.Digest(sha256.Sum256([]byte("old")))}
-	stale, err := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), old)
-	if err != nil || !stale {
-		t.Fatalf("stale=%v err=%v", stale, err)
+	done, err := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), old)
+	if err != nil || !done.Stale {
+		t.Fatalf("%+v err=%v", done, err)
 	}
 	if got, gerr := store.Get("box"); gerr != nil || got == nil {
 		t.Fatalf("context not kept: %v", gerr)
@@ -146,6 +148,12 @@ func TestLoginRefusesAnotherCoreKeyBeforeSaving(t *testing.T) {
 	}
 	if got, gerr := store.Get("box"); gerr == nil && got != nil {
 		t.Fatal("a context was saved for a swapped core key")
+	}
+	if r.redeemed(testCode) {
+		t.Fatal("a login that could not verify the box spent the invite")
+	}
+	if _, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "again"}, r.invite(), r.build); err != nil || !r.redeemed(testCode) {
+		t.Fatalf("the same invite after a refused login: %v", err)
 	}
 	// the token-file path: a token the box issued (a second invite), a wrong core key
 	good := r.invite()

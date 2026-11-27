@@ -11,6 +11,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -47,18 +48,59 @@ func kitWith(t *testing.T, pinned, onDisk, script []byte) (string, https.Digest)
 	return kit, digest
 }
 
+// kitOf writes a test kit with one front per target, each pinned, and script as the installer.
+func kitOf(t *testing.T, fronts map[https.Target][]byte, script []byte) string {
+	t.Helper()
+	kit := t.TempDir()
+	dir := filepath.Join(kit, "libexec", "frostline-client")
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // a test kit
+		t.Fatal(err)
+	}
+	files := map[string][]byte{InstallScript: script}
+	for target, front := range fronts {
+		files["frostline-"+string(target)] = front
+		files[string(target)+".sha256"] = []byte(https.Digest(sha256.Sum256(front)).String() + "\n")
+	}
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o755); err != nil { //nolint:gosec // a test kit
+			t.Fatal(err)
+		}
+	}
+	return kit
+}
+
 type running struct {
-	addr   net.Addr
-	cores  chan wire.Call
-	stop   context.CancelFunc
-	done   chan error
-	core   string // the fingerprint of the fake core's manifest-signing key
-	pinset string // the pin-set digest of the kit the fake core signs
-	dirs   Dirs
-	build  https.Build
-	pin    https.Pin
-	// denyEnroll makes the fake core refuse _enroll as the real one refuses a code that is not the caller's.
+	addr       net.Addr
+	cores      chan wire.Call
+	stop       context.CancelFunc
+	done       chan error
+	spent      sync.Map
+	dirs       Dirs
+	core       string
+	pinset     string
+	build      https.Build
 	denyEnroll atomic.Bool
+	pin        https.Pin
+}
+
+// redeemed reports whether the fake core spent code.
+func (r *running) redeemed(code string) bool {
+	_, ok := r.spent.Load(code)
+	return ok
+}
+
+// enrollAnswer is the fake core's answer to `_enroll check|redeem CODE`.
+func (r *running) enrollAnswer(call *wire.Call) wire.Exit {
+	var args struct{ Action, Value string }
+	_ = json.Unmarshal(call.Args, &args)
+	refused := r.denyEnroll.Load() || r.redeemed(args.Value)
+	if !refused && args.Action == "redeem" {
+		_, refused = r.spent.LoadOrStore(args.Value, true)
+	}
+	if refused {
+		return wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeDenied, Message: "the invite code is not valid for this account"}}
+	}
+	return wire.Exit{Code: 0}
 }
 
 func startRun(t *testing.T) *running {
@@ -99,9 +141,11 @@ func startRunKit(t *testing.T, kit string, digest https.Digest, change ...func(*
 			return
 		}
 		r.cores <- call
-		if call.Verb == "_enroll" && r.denyEnroll.Load() {
-			_ = conn.Send(wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeDenied, Message: "the invite code is not valid for this account"}})
-			return
+		if call.Verb == "_enroll" {
+			if answer := r.enrollAnswer(&call); answer.Code != 0 {
+				_ = conn.Send(answer)
+				return
+			}
 		}
 		_ = conn.Send(wire.Accepted{Call: "srv"})
 		_ = conn.Send(wire.Exit{Code: 0})

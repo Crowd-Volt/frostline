@@ -93,6 +93,20 @@ func (s *Store) MintEnrollCode(ctx context.Context, uid uint32, code string, ttl
 	return expires, nil
 }
 
+// CheckEnrollCode says whether RedeemEnrollCode would accept code for uid now, and spends nothing: it is what lets a new
+// laptop fetch and verify its client before the invite is used. A refusal is the same ErrEnrollCode for every reason.
+func (s *Store) CheckEnrollCode(ctx context.Context, uid uint32, code string) error {
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM enroll_codes WHERE digest = ? AND uid = ? AND expires > ?`,
+		enrollDigest(code), int64(uid), s.opts.Now().Unix()).Scan(&n); err != nil {
+		return fmt.Errorf("sqlite: check invite: %w", err)
+	}
+	if n != 1 {
+		return ErrEnrollCode
+	}
+	return nil
+}
+
 // RedeemEnrollCode spends code for uid in one statement: a live row of this digest AND this uid is deleted, anything else
 // leaves every row alone, so a code tried by another account is not burned and a code is never spent twice.
 func (s *Store) RedeemEnrollCode(ctx context.Context, uid uint32, code string) error {

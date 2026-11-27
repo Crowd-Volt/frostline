@@ -10,8 +10,20 @@ import (
 )
 
 type fakeEnroller struct {
-	err   error
-	calls int
+	err    error
+	calls  int
+	checks int
+}
+
+func (f *fakeEnroller) Check(_ context.Context, code string) error {
+	f.checks++
+	if f.err != nil {
+		return f.err
+	}
+	if code != "good-code-good-code-good" {
+		return ErrEnrollCode
+	}
+	return nil
 }
 
 func (f *fakeEnroller) Enroll(_ context.Context, code string) (Enrollment, error) {

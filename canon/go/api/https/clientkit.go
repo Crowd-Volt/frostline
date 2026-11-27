@@ -34,12 +34,12 @@ var ErrNoClientBuild = errors.New("https: the kit has no client build for this t
 
 // clientRoutes registers the install and client routes. /v1/install needs no token (it is the same static script for every
 // caller, and the pinned TLS it is fetched over is what the installing laptop trusts). The manifest and the binaries need
-// a valid token, because the pinned digests fingerprint the box's kit; they skip the client-build check, since a stale
-// client is exactly who downloads them.
+// a valid token or an unused invite (guardClient), because the pinned digests fingerprint the box's kit; they skip the
+// client-build check, since a stale client is exactly who downloads them.
 func (s *Server) clientRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/install", s.installScript)
-	mux.Handle("GET /v1/client/manifest", s.guardAny(s.clientManifest))
-	mux.Handle("GET /v1/client/{name}", s.guardAny(s.clientBinary))
+	mux.Handle("GET /v1/client/manifest", s.guardClient(s.clientManifest))
+	mux.Handle("GET /v1/client/{name}", s.guardClient(s.clientBinary))
 }
 
 func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
@@ -146,7 +146,17 @@ const MaxClientBinary = 128 << 20
 // ClientManifest fetches the kit's signed build manifest from the box this client is pinned to. It needs a valid token. The
 // caller must Verify it against the core fingerprint its context holds before it trusts anything in it.
 func (c *Client) ClientManifest(ctx context.Context) (Manifest, error) {
-	resp, err := c.get(ctx, "/v1/client/manifest")
+	return c.manifest(ctx, "Bearer "+c.token)
+}
+
+// InviteManifest is ClientManifest shown an unused invite code instead of a token. It spends nothing: login verifies the
+// box this way before it redeems the code. A refused code is a RemoteError of kind auth.
+func (c *Client) InviteManifest(ctx context.Context, code string) (Manifest, error) {
+	return c.manifest(ctx, inviteScheme+code)
+}
+
+func (c *Client) manifest(ctx context.Context, authorization string) (Manifest, error) {
+	resp, err := c.getAs(ctx, "/v1/client/manifest", authorization)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -180,10 +190,15 @@ func (c *Client) DownloadClient(ctx context.Context, target Target, dst io.Write
 }
 
 func (c *Client) get(ctx context.Context, path string) (*http.Response, error) {
+	return c.getAs(ctx, path, "Bearer "+c.token)
+}
+
+func (c *Client) getAs(ctx context.Context, path, authorization string) (*http.Response, error) {
 	req, err := c.request(ctx, http.MethodGet, path, nil)
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("Authorization", authorization)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("https: %s: %w", path, err)

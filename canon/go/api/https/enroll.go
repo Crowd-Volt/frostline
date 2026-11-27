@@ -9,6 +9,8 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -23,8 +25,20 @@ type Enrollment struct {
 // Enroller redeems an invite code on behalf of the member this serve runs as and issues the credential. Only
 // ErrEnrollCode means the code was refused; any other error is the box's failure, not the caller's.
 type Enroller interface {
+	// Check says whether Enroll would accept code now and spends nothing: an unused invite also opens the client
+	// downloads, so a laptop has and has verified its client before the invite is used.
+	Check(ctx context.Context, code string) error
 	Enroll(ctx context.Context, code string) (Enrollment, error)
 }
+
+// inviteScheme is the Authorization scheme of a request that shows an unused invite code instead of a token. Only the
+// client routes take it (guardClient).
+const inviteScheme = "Invite "
+
+// inviteGrant names an invite holder in the limits and the audit log. It holds no scope.
+const inviteGrant = TokenName("invite")
+
+var inviteCodeShape = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
 
 // ErrEnrollCode is a code that is unknown, expired, used, or minted for another account: one answer for all four.
 var ErrEnrollCode = errors.New("https: the invite is not valid")
@@ -205,6 +219,78 @@ func (s *Server) enrollRoute(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(out)
+}
+
+// guardClient is the guard of the routes a laptop gets its client from: a token (guardAny), or an invite code that is
+// still unused. Showing a code here does not spend it.
+func (s *Server) guardClient(next handler) http.Handler {
+	byToken := s.guardAny(next)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		code, invite := strings.CutPrefix(r.Header.Get("Authorization"), inviteScheme)
+		if !invite || s.cfg.Enroller == nil {
+			byToken.ServeHTTP(w, r)
+			return
+		}
+		if r.ProtoMajor != 2 {
+			s.noteRefusal(r, "", KindProtocol)
+			refuse(w, KindProtocol, "HTTP/2 is required")
+			return
+		}
+		if !s.acquireTotal() {
+			s.noteRefusal(r, "", KindLimit)
+			refuse(w, KindLimit, "serve is at its request limit")
+			return
+		}
+		defer s.releaseTotal()
+		if kind, message := s.checkInvite(r, code); kind != "" {
+			s.noteRefusal(r, "", kind)
+			refuse(w, kind, message)
+			return
+		}
+		if !s.acquireToken(inviteGrant) {
+			s.noteRefusal(r, inviteGrant, KindLimit)
+			refuse(w, KindLimit, "too many concurrent requests for this invite")
+			return
+		}
+		defer s.releaseToken(inviteGrant)
+		if !s.acquireMember() {
+			s.noteRefusal(r, inviteGrant, KindLimit)
+			refuse(w, KindLimit, "too many concurrent requests for this account")
+			return
+		}
+		defer s.releaseMember()
+		s.markAuthed(r.Context()) // a download over a slow link outlasts the time an unauthenticated connection may stay
+		next(w, r, Grant{Name: inviteGrant})
+	})
+}
+
+// checkInvite asks whether code is a live invite, under the limits /v2/enroll puts on codes: a refused one counts against
+// its source, so this route is no cheaper a place to try codes. A "" kind admits.
+func (s *Server) checkInvite(r *http.Request, code string) (Kind, string) {
+	if !s.enrollSlot() {
+		return KindLimit, "enrollment is busy; try again in a moment"
+	}
+	defer s.enrollSlotDone()
+	ip := sourceKey(r.RemoteAddr)
+	if !s.enrollReserve(ip, s.now()) {
+		return KindLimit, "too many refused invites; try again later"
+	}
+	err := ErrEnrollCode
+	if inviteCodeShape.MatchString(code) {
+		ctx, cancel := context.WithTimeout(r.Context(), enrollTimeout)
+		defer cancel()
+		err = s.cfg.Enroller.Check(ctx, code)
+	}
+	switch {
+	case errors.Is(err, ErrEnrollCode):
+		return KindAuth, "this invite is not valid (it may be used, expired or for another account)"
+	case err != nil:
+		s.enrollRefund(ip) // the box's failure, not the caller's
+		s.cfg.Log.ErrorContext(r.Context(), "invite check failed", "err", err)
+		return KindUnavailable, "the box could not check the invite; try again"
+	}
+	s.enrollRefund(ip)
+	return "", ""
 }
 
 // Enroll redeems an invite code at the box this client is pinned to. It needs no token; the code is the credential. The

@@ -65,6 +65,13 @@ func aBox(t *testing.T) (url, pin string) { return aBoxWith(t, nil) }
 // oneInvite redeems the one code "good-code-good-code-good" for loginToken.
 type oneInvite struct{}
 
+func (oneInvite) Check(_ context.Context, code string) error {
+	if code != "good-code-good-code-good" {
+		return https.ErrEnrollCode
+	}
+	return nil
+}
+
 func (oneInvite) Enroll(_ context.Context, code string) (https.Enrollment, error) {
 	if code != "good-code-good-code-good" {
 		return https.Enrollment{}, https.ErrEnrollCode

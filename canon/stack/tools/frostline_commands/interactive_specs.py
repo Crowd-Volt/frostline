@@ -697,10 +697,10 @@ OWNER = Command[OwnerArgs, Host, Result | None](
 class EnrollArgs:
     action: str | None = flag(
         None, "action"
-    )  # mint | redeem; frostline-core's handler checks it
+    )  # mint | check | redeem | revoke | manifest; frostline-core's handler checks it
     value: str | None = flag(
         None, "value"
-    )  # mint: the member's account name; redeem: the invite code
+    )  # mint: the member's account name; check, redeem: the invite code
 
 
 # One-time invites for a member's own serve (design W2-serve §4): served natively by frostline-core (cmd/frostline-core

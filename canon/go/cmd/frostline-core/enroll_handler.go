@@ -28,6 +28,7 @@ const enrollTTL = 24 * time.Hour
 type enrollStore interface {
 	MintEnrollCode(ctx context.Context, uid uint32, code string, ttl time.Duration) (time.Time, error)
 	RevokeEnrollCode(ctx context.Context, id string) (int, error)
+	CheckEnrollCode(ctx context.Context, uid uint32, code string) error
 	RedeemEnrollCode(ctx context.Context, uid uint32, code string) error
 }
 
@@ -101,9 +102,10 @@ func enrollCodeFrom(r io.Reader) (string, error) {
 //
 //	_enroll mint NAME     → {"name","code","id","expires","core"}  core = fingerprint of the key that signs client manifests
 //	_enroll manifest client    → the signed client manifest of the kit this core runs from   an admin or root for any member; a member only for itself
+//	_enroll check CODE    → {"account"}                 whether the caller could redeem CODE now; spends nothing
 //	_enroll redeem CODE   → {"account"}                 the caller redeems a code minted for ITS OWN uid
 //
-// A member's serve calls redeem as that member, so a code is useless on any other account's serve. A code minted for
+// A member's serve calls check and redeem as that member, so a code is useless on any other account's serve. A code minted for
 // another account, an unknown, expired or used one, are one answer and the code is not burned by a wrong account. The
 // service account never mints or redeems.
 func enrollHandler(store enrollStore, member enrollAccount, sign manifestSigner) service.Handler {
@@ -116,7 +118,7 @@ func enrollHandler(store enrollStore, member enrollAccount, sign manifestSigner)
 	}
 }
 
-var errUsageEnroll = errors.New("usage: _enroll mint NAME | _enroll redeem CODE | _enroll revoke ID | _enroll manifest client")
+var errUsageEnroll = errors.New("usage: _enroll mint NAME | _enroll check CODE | _enroll redeem CODE | _enroll revoke ID | _enroll manifest client")
 
 // manifestSigner is the core's signing half (api/https ManifestSigner); tests fake it.
 type manifestSigner interface {
@@ -153,11 +155,15 @@ func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, s
 		return enrollManifest(sign)
 	case "revoke":
 		return enrollRevoke(ctx, store, p, value)
-	case "redeem":
+	case "check", "redeem":
 		if !enrollCodeRE.MatchString(value) {
 			return enrollRefusal(wire.CodeDenied, sqlite.ErrEnrollCode)
 		}
-		if err := store.RedeemEnrollCode(ctx, p.UID, value); err != nil {
+		use := store.CheckEnrollCode
+		if action == "redeem" {
+			use = store.RedeemEnrollCode
+		}
+		if err := use(ctx, p.UID, value); err != nil {
 			if errors.Is(err, sqlite.ErrEnrollCode) {
 				return enrollRefusal(wire.CodeDenied, err)
 			}

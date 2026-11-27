@@ -33,28 +33,39 @@ func NewEnroller(socket string, tokens *Tokens, now func() time.Time) *Enroller 
 	return &Enroller{Core: local.Client{Socket: socket}, Tokens: tokens, Now: now}
 }
 
-// Enroll spends code and issues a token. The code is spent before the token exists: a refused code costs the store nothing.
-// If the store then fails, the code is gone and the admin mints another.
-func (e *Enroller) Enroll(ctx context.Context, code string) (https.Enrollment, error) {
-	args, err := json.Marshal(map[string]string{"action": "redeem", "value": code})
+// core asks the box service `_enroll ACTION code` as the member: https.ErrEnrollCode when it refuses the code.
+func (e *Enroller) core(ctx context.Context, action, code string) error {
+	args, err := json.Marshal(map[string]string{"action": action, "value": code})
 	if err != nil {
-		return https.Enrollment{}, fmt.Errorf("serve: encode _enroll arguments: %w", err)
+		return fmt.Errorf("serve: encode _enroll arguments: %w", err)
 	}
 	call := &wire.Call{V: wire.Version, ID: wire.CallID(rand.Text()), Verb: "_enroll", Args: args, Reply: wire.ReplyText,
 		Output: wire.OutputJSON, Origin: wire.OriginServe, Cwd: "/", Env: map[string]string{}, FDs: []wire.FDSpec{}}
 	var stderr strings.Builder
 	exit, err := e.Core.Call(ctx, call, nil, local.Streams{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: &limited{w: &stderr, n: 4 << 10}}, nil, nil)
 	if err != nil {
-		return https.Enrollment{}, fmt.Errorf("serve: _enroll redeem: %w", err)
+		return fmt.Errorf("serve: _enroll %s: %w", action, err)
 	}
 	if exit.Error != nil && exit.Error.Code == wire.CodeDenied {
-		return https.Enrollment{}, https.ErrEnrollCode
+		return https.ErrEnrollCode
 	}
 	if exit.Error != nil || exit.Code != 0 {
-		return https.Enrollment{}, fmt.Errorf("%w: _enroll redeem exited %d: %s", ErrCore, exit.Code, stderr.String())
+		return fmt.Errorf("%w: _enroll %s exited %d: %s", ErrCore, action, exit.Code, stderr.String())
+	}
+	return nil
+}
+
+// Check implements https.Enroller: whether code could be redeemed now. It spends nothing.
+func (e *Enroller) Check(ctx context.Context, code string) error { return e.core(ctx, "check", code) }
+
+// Enroll spends code and issues a token. The code is spent before the token exists: a refused code costs the store nothing.
+// If the store then fails, the code is gone and the admin mints another.
+func (e *Enroller) Enroll(ctx context.Context, code string) (https.Enrollment, error) {
+	if err := e.core(ctx, "redeem", code); err != nil {
+		return https.Enrollment{}, err
 	}
 	var suffix [3]byte
-	if _, err = rand.Read(suffix[:]); err != nil {
+	if _, err := rand.Read(suffix[:]); err != nil {
 		return https.Enrollment{}, fmt.Errorf("serve: %w", err)
 	}
 	name := fmt.Sprintf("laptop-%s-%s", e.Now().UTC().Format("20060102"), hex.EncodeToString(suffix[:]))
