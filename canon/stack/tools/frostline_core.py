@@ -6535,6 +6535,16 @@ def cmd_down(a):
     return lifecycle.down(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
+def release_dead_mounts(s: dict) -> None:
+    """For a session that has ended with no process left: the mounts a runner that was killed could not release. The
+    mount helper is the installed kit's; on the lab route nothing is done."""
+    if not globals().get('INSTALLED', True):
+        return
+    import frostline_shutdown as shutdown
+    unmount = ['sudo', '-n', '/usr/bin/python3', '-B', str(CANON / 'tools/frostline_mount.py'), 'umount']
+    shutdown.release_dead_mounts(R, s, unmount)
+
+
 def shutdown_resources(s, left=None):
     """Report the selected session only; ended is not evidence of resource cleanup."""
     import frostline_shutdown as shutdown
@@ -6727,6 +6737,8 @@ def _down_ask(a, s, by):
     if s.get('state') in ('ended', 'failed') and not supervisor_alive(s):
         stopped_execs = stop_execs(sid=s['id'])   # lab 4 t86; REVIEW-1286 F6: only this session's
         left, reaped = reap_leftovers(s)   # lab 3 v53 L3-0299
+        if not left:
+            release_dead_mounts(s)
         out = {'ok': not left, 'session': s['id'], 'state': s['state'], 'already': True, 'leftover': left, 'reaped': reaped}
         if stopped_execs:
             out['execs_stopped'] = stopped_execs

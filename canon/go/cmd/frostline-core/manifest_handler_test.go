@@ -78,8 +78,9 @@ func TestEnrollManifest(t *testing.T) {
 	var minted struct {
 		Core   string `json:"core"`
 		PinSet string `json:"pinset"`
+		Seq    uint64 `json:"seq"`
 	}
-	if out.Code != 0 || json.Unmarshal(out.Result, &minted) != nil || minted.Core != fp || minted.PinSet != next.PinSet() || len(minted.PinSet) != 64 {
+	if out.Code != 0 || json.Unmarshal(out.Result, &minted) != nil || minted.Core != fp || minted.PinSet != next.PinSet() || len(minted.PinSet) != 64 || minted.Seq != next.Seq {
 		t.Fatalf("mint %+v", out)
 	}
 	if out = enrollServe(t.Context(), store, member, sign, admin, wire.OriginServe, "mint", "alice"); out.Code == 0 {

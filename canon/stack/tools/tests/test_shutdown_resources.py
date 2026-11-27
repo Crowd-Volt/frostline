@@ -214,7 +214,7 @@ class PublicPaths(unittest.TestCase):
         ns = dict(json=json, Path=Path, R=self.state, STATE=self.state, time=time, os=__import__('os'),
             roots=lambda s: [s['prefix']], own_app_run=lambda s: self.run, _run_created=lambda p: 1,
             read_session=lambda: session, supervisor_alive=lambda s: False, RUN_OWNER_ONLY=False,
-            killrun=lambda s, sig: [], reap_leftovers=lambda s: ([], []),
+            killrun=lambda s, sig: [], reap_leftovers=lambda s: ([], []), release_dead_mounts=lambda s: None,
             cmd_status_config=lambda: {}, DEVICE='selected', BG_DEVICE='bgcache', RECIPE=self.state / 'missing',
             _device_host=lambda s: None, _shared_cache_state=lambda *a: {},
             _keep_audio=lambda s: None, app_pid=lambda s: None, _drop_launch_secrets=lambda s: None, _sweep_launch_secrets=lambda: None,

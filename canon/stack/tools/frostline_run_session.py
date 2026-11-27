@@ -17,7 +17,7 @@ from pathlib import Path
 from types import ModuleType
 
 import frostline_ctrl_sock as CTRL
-from frostline_served import ORIGIN_ENV
+from frostline_served import started_in_run
 
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_PNG_BYTES = (
@@ -200,23 +200,20 @@ def _capture_call(
 
 
 def serve(core: ModuleType, args: list[str]) -> int:
-    import frostline_run as RUN
-
     if (
         len(args) != 2
         or args[0] != "--run-id"
         or not re.fullmatch(r"r-[0-9a-f]{12}", args[1])
     ):
         return 2
-    scope = RUN.scope_unit(args[1]) + ".scope"
-    # A served session's call has moved to the service user's manager: where it started says whether it is the run's.
-    origin = os.environ.get(ORIGIN_ENV) or Path("/proc/self/cgroup").read_text()
     if (
         not core.INSTALLED
         or not core.CALLER
         or core.GATED
         or not core.RUN_OWNER_ONLY
-        or scope not in origin.strip().split("/")
+        or not started_in_run(
+            Path("/proc/self/cgroup").read_text(), args[1], os.getuid()
+        )
         or not stat.S_ISFIFO(os.fstat(0).st_mode)
         or not stat.S_ISFIFO(os.fstat(1).st_mode)
     ):

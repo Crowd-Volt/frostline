@@ -3,6 +3,7 @@ package team
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -49,15 +50,27 @@ func leftNothing(out []byte) bool {
 
 // endMember ends everything a removed member still has running. Stopping the member's units ended their MCP broker's
 // processes, but a session keeper runs in a scope of the member's own manager, sessions started over ssh were never in a
-// unit, and a device's processes are the service user's. In order: the member's own frostline processes (keepers and every
-// session's front, so that nothing of theirs acts any more), then each of their devices, `--keep` ones too, taken down by
-// root so that mounts and records are cleaned up properly. The member has left the people group by now, so they cannot
-// start anything new.
+// unit, and a served call and what it leaves behind are the service user's. In order: the member's own frostline processes
+// (keepers and every session's front, so that nothing of theirs acts any more); the member's served slice, killed whole
+// (a call in flight, also one that ignores SIGTERM or has detached a supervisor); each of their devices, `--keep` ones
+// too, taken down by root so that mounts and records are cleaned up properly; and last a check that nothing is left in the
+// slice. The member has left the people group by now, so they cannot start anything new.
 func (b *Box) endMember(ctx context.Context, a Account) error {
 	if left := b.EndProcesses(a.UID); left > 0 {
 		return fmt.Errorf("%w: %d of %s's frostline processes did not end; run `sudo frostline team remove %s` again", ErrTeam, left, a.Name, a.Name)
 	}
-	return b.downDevices(ctx, a.Name)
+	slice, err := b.servedSlice(a.UID)
+	if err != nil {
+		return err
+	}
+	if err = killCgroup(slice); err != nil {
+		return fmt.Errorf("%w: end %s's served calls: %w; run `sudo frostline team remove %s` again", ErrTeam, a.Name, err, a.Name)
+	}
+	downed := b.downDevices(ctx, a.Name)
+	if err = b.emptied(ctx, slice); err != nil {
+		err = fmt.Errorf("%w: %s's served calls did not end: %w; run `sudo frostline team remove %s` again", ErrTeam, a.Name, err, a.Name)
+	}
+	return errors.Join(downed, err)
 }
 
 // downDevices takes down every device name owns that is not ended, an orphaned one too (`ps` does not list those),

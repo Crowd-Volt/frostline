@@ -79,6 +79,7 @@ type running struct {
 	core       string
 	pinset     string
 	build      https.Build
+	seq        uint64
 	denyEnroll atomic.Bool
 	pin        https.Pin
 }
@@ -122,7 +123,7 @@ func startRunKit(t *testing.T, kit string, digest https.Digest, change ...func(*
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.pinset = first.PinSet()
+	r.pinset, r.seq = first.PinSet(), first.Seq
 	sock := fakeCore(t, func(conn *wire.Conn, call wire.Call) {
 		if call.Verb == "_enroll" && strings.Contains(string(call.Args), `"manifest"`) {
 			// The core turns arguments into a command line, which refuses a value that starts with "-" (lab 5 replay).

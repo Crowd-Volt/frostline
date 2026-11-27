@@ -192,7 +192,7 @@ add people you'd give admin access to the box.
 
 Install with `sudo bash ./install-canon4.NN.sh --yes --team`. Each person needs a Unix account on the box. Add them with
 `sudo frostline team add NAME`: it puts NAME in the team, switches on their own serve (a port of their own, started for
-them) and prints a one-time invite that starts with `flinv2:` (valid 24 hours, shown once), plus the one install line to run
+them) and prints a one-time invite that starts with `flinv3:` (valid 24 hours, shown once), plus the one install line to run
 on their laptop. `sudo frostline team invite NAME` does the same for an existing member (a fresh invite; it also switches their
 serve on if it was off), `team invite --revoke ID` withdraws an invite, `team ls` lists members, and
 `sudo frostline team remove NAME` stops their serve and takes them out of the team. Admins also get
@@ -206,7 +206,7 @@ own `frostline` is not available yet. Run the installer again with `--team` (you
 routes below work on any box.
 
 On NAME's laptop no ssh is needed. Run the install line that `team add` prints (it starts `printf ... | curl ... | sh -s --
-'flinv2:...'`) as your own user, not root. The laptop can be macOS or Linux, x86_64 or arm64: the line picks the front for
+'flinv3:...'`) as your own user, not root. The laptop can be macOS or Linux, x86_64 or arm64: the line picks the front for
 it. It downloads the front from the box, checks it against the box's pinned key, starts it once and logs in with the invite,
 so there is no separate login step. The invite is used up only by that last step: if anything before it fails, fix it and
 run the same line again. The invite's token covers driving devices, installing apps and forwarding.
@@ -220,7 +220,7 @@ frostline context ls                                  # the boxes this laptop ha
 server, and its `execute` and `search` act on your own devices. Code Mode (`run`) is on by default, so `execute` works with the invite's token; an admin can turn it off with `--no-code-mode` at install or `echo off | sudo tee /etc/frostline/run`. To give an agent one device only, make a pinned token on the box
 as NAME (`frostline token create --name N --scope drive --device D`; it prints the token once, so save it in a file on the laptop) and log in with
 it under its own name: take URL and PIN from the invite login (`frostline context ls --json`: the `url` and `pin` fields) and FP from the invite
-(the 64 hex digits after the pin: `flinv2:HOST:PORT:PIN:FP:...`). Always give the login a `--name`: without one it is named after the box, the
+(the 64 hex digits after the pin: `flinv3:HOST:PORT:PIN:FP:...`). Always give the login a `--name`: without one it is named after the box, the
 same name as the invite login, and it replaces that login.
 
 ```sh

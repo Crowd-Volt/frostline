@@ -14,11 +14,12 @@ import (
 	"frostline/api/https"
 )
 
-// InvitePrefix starts every invite: flinv2:HOST:PORT:SPKI:CORE:PINSET:CODE, where SPKI is the 64 hex digits of the sha256 of the
+// InvitePrefix starts every invite: flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE, where SPKI is the 64 hex digits of the sha256 of the
 // box's TLS key (the transport pin), CORE is the 64 hex digits of the sha256 of the box core's manifest-signing key (the
-// anchor for updates, REVIEW-1690 B2) and CODE is the one-time secret `frostline team invite` printed. HOST may be an IPv6
-// literal. An older flinv1 invite carries no core key and is refused.
-const InvitePrefix = "flinv2:"
+// anchor for updates, REVIEW-1690 B2), SEQ is the sequence number of the core's signed manifest when the invite was made and
+// CODE is the one-time secret `frostline team invite` printed. HOST may be an IPv6 literal. An older invite (flinv1, flinv2)
+// is refused.
+const InvitePrefix = "flinv3:"
 
 var inviteCode = regexp.MustCompile(`^[A-Za-z0-9_-]{22,64}$`)
 
@@ -30,13 +31,16 @@ type Invite struct {
 	// PinSet is the digest of the front builds the box's kit pinned when the invite was made (signedmanifest.PinSet): the
 	// installer refuses builds that do not hash to it, so an installer never trusts digests only the member's serve vouched for.
 	PinSet string
-	Pin    https.Pin
-	Port   int
+	// Seq is the sequence number of the manifest those builds were signed with. The core's number only grows, so a box that
+	// offers a lower one relays an older manifest, also one that names the same builds.
+	Seq  uint64
+	Pin  https.Pin
+	Port int
 }
 
 // String is the invite's one-line spelling.
 func (i Invite) String() string {
-	return fmt.Sprintf("%s%s:%d:%s:%s:%s:%s", InvitePrefix, i.Host, i.Port, hex.EncodeToString(i.Pin[:]), i.Core, i.PinSet, i.Code)
+	return fmt.Sprintf("%s%s:%d:%s:%s:%s:%d:%s", InvitePrefix, i.Host, i.Port, hex.EncodeToString(i.Pin[:]), i.Core, i.PinSet, i.Seq, i.Code)
 }
 
 // URL is the box's address.
@@ -53,26 +57,28 @@ func (i Invite) PinString() string { //nolint:gocritic // hugeParam: a value typ
 func ParseInvite(s string) (Invite, error) {
 	var inv Invite
 	trimmed := strings.TrimSpace(s)
-	if strings.HasPrefix(trimmed, "flinv1:") {
-		return inv, fmt.Errorf("%w: this invite is from an older box (flinv1) and carries no update key; ask your admin for a new invite", ErrContext)
+	if strings.HasPrefix(trimmed, "flinv1:") || strings.HasPrefix(trimmed, "flinv2:") {
+		return inv, fmt.Errorf("%w: this invite is from an older box (%s); ask your admin for a new invite", ErrContext, trimmed[:len("flinv1")])
 	}
 	rest, ok := strings.CutPrefix(trimmed, InvitePrefix)
 	if !ok {
 		return inv, fmt.Errorf("%w: an invite starts with %s", ErrContext, InvitePrefix)
 	}
 	parts := strings.Split(rest, ":")
-	if len(parts) < 6 {
-		return inv, fmt.Errorf("%w: an invite is flinv2:HOST:PORT:SPKI:CORE:PINSET:CODE", ErrContext)
+	if len(parts) < 7 {
+		return inv, fmt.Errorf("%w: an invite is flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE", ErrContext)
 	}
 	n := len(parts)
 	inv.Code = parts[n-1]
-	inv.PinSet = parts[n-2]
-	inv.Core = parts[n-3]
-	pin, err := hex.DecodeString(parts[n-4])
-	port, perr := strconv.Atoi(parts[n-5])
-	inv.Host = strings.Join(parts[:n-5], ":")
+	seq, serr := strconv.ParseUint(parts[n-2], 10, 64)
+	inv.Seq = seq
+	inv.PinSet = parts[n-3]
+	inv.Core = parts[n-4]
+	pin, err := hex.DecodeString(parts[n-5])
+	port, perr := strconv.Atoi(parts[n-6])
+	inv.Host = strings.Join(parts[:n-6], ":")
 	inv.Port = port
-	if !inviteCode.MatchString(inv.Code) || !ValidCoreKey(inv.Core) || !ValidCoreKey(inv.PinSet) || err != nil || len(pin) != len(inv.Pin) || perr != nil || port < 1 || port > 65535 ||
+	if serr != nil || seq == 0 || !inviteCode.MatchString(inv.Code) || !ValidCoreKey(inv.Core) || !ValidCoreKey(inv.PinSet) || err != nil || len(pin) != len(inv.Pin) || perr != nil || port < 1 || port > 65535 ||
 		inv.Host == "" || strings.ContainsAny(inv.Host, "/@?#[] \t") {
 		return Invite{}, fmt.Errorf("%w: this invite is damaged; ask your admin for another", ErrContext)
 	}
@@ -120,7 +126,8 @@ var ErrInviteSpent = errors.New("the invite is used now; ask your admin for a ne
 // context. The invite's pin is the only trust anchor. Everything that can refuse is checked BEFORE the code is redeemed: the
 // box must be reachable over the pinned key and its signed manifest, fetched by showing the unused code, must verify
 // against the invite's core key (REVIEW-1690b S1: an invite whose key was swapped in transit would otherwise make the
-// attacker's key the one this context later trusts to update the front), and the context must be one the store takes. A
+// attacker's key the one this context later trusts to update the front) with a sequence number no lower than the invite's
+// (an older manifest would lower the floor of later updates), and the context must be one the store takes. A
 // build the kit does not pin gets update_required before the token is looked at; the token was just issued, so the
 // context is saved anyway and Stale reports it.
 //
@@ -144,6 +151,9 @@ func LoginInvite(ctx context.Context, store *Store, c *Context, inv Invite, buil
 	}
 	if verr := manifest.Verify(inv.Core); verr != nil {
 		return done, fmt.Errorf("%w: this box's signed manifest does not verify against the core key in the invite (%w); nothing was saved and the invite was not used. Ask your admin for a new invite", ErrContext, verr)
+	}
+	if manifest.Seq < inv.Seq {
+		return done, fmt.Errorf("%w: this box's signed manifest is older than your invite (build set %d, the invite was made at %d): something passed on an old manifest, or the box's state was put back; nothing was saved and the invite was not used. Ask your admin for a new invite", ErrContext, manifest.Seq, inv.Seq)
 	}
 	if origin && manifest.PinSet() != inv.PinSet {
 		return done, fmt.Errorf("%w: this box's signed manifest does not name the client builds this invite was made for (the box changed since, or an older manifest was passed on); nothing was saved and the invite was not used. Ask your admin for a new invite", ErrContext)

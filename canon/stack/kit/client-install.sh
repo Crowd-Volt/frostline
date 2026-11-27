@@ -3,7 +3,7 @@
 # `frostline team add` (and `team invite`) (never assemble it by hand: the pin and -k are one config blob, so losing the pin loses the URL too):
 #
 #   printf 'insecure\npinnedpubkey = "sha256//PIN"\nurl = "https://BOX:PORT/v1/install"\n' |
-#     curl -q -fsS --http2 -K - | sh -s -- 'flinv2:HOST:PORT:SPKI:CORE:PINSET:CODE'
+#     curl -q -fsS --http2 -K - | sh -s -- 'flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE'
 #
 # The client is one binary per system (the kit ships darwin and linux, x86_64 and arm64); uname picks it.
 #
@@ -24,17 +24,19 @@ umask 077
 die() { printf 'frostline install: %s%s\n' "$*" "${unused:-}" >&2; exit 1; }
 unused=" (the invite is still unused: once this is fixed, run the same command again)"
 main() {
-[ $# -eq 1 ] || die "usage: sh -s -- 'flinv2:HOST:PORT:SPKI:CORE:PINSET:CODE' (the invite your admin gave you)"
+[ $# -eq 1 ] || die "usage: sh -s -- 'flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE' (the invite your admin gave you)"
 inv=$1
-case $inv in flinv2:*) ;; flinv1:*) die "this is an older invite (flinv1): ask your admin for a new one" ;; *) die "that is not an invite (it starts with flinv2:)" ;; esac
-rest=${inv#flinv2:}
+case $inv in flinv3:*) ;; flinv1:* | flinv2:*) die "this is an older invite: ask your admin for a new one" ;; *) die "that is not an invite (it starts with flinv3:)" ;; esac
+rest=${inv#flinv3:}
 code=${rest##*:}; rest=${rest%:*}
+seq=${rest##*:}; rest=${rest%:*}
 pinset=${rest##*:}; rest=${rest%:*}
 core=${rest##*:}; rest=${rest%:*}
 spki=${rest##*:}; rest=${rest%:*}
 port=${rest##*:}; host=${rest%:*}
 only() { case $2 in '' | *[!$1]*) return 1 ;; esac; }
 only 'A-Za-z0-9_-' "$code" && [ ${#code} -ge 22 ] && [ ${#code} -le 64 ] || die "this invite is damaged; ask your admin for another"
+only '0-9' "$seq" || die "this invite is damaged; ask your admin for another"
 only '0-9a-f' "$pinset" && [ ${#pinset} -eq 64 ] || die "this invite is damaged; ask your admin for another"
 only '0-9a-f' "$core" && [ ${#core} -eq 64 ] || die "this invite is damaged; ask your admin for another"
 only '0-9a-f' "$spki" && [ ${#spki} -eq 64 ] || die "this invite is damaged; ask your admin for another"

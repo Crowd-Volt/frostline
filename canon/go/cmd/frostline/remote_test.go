@@ -218,6 +218,15 @@ func (r *rig) save(t *testing.T, name, device string) {
 	}
 }
 
+// An invite in an older format is not read as a box address: the answer says what to ask the admin for.
+func TestLoginSaysAnOlderInviteIsOld(t *testing.T) {
+	r := newRig(t, "")
+	old := "flinv2:h:7401:" + strings.Repeat("ab", 32) + ":" + loginCore() + ":" + strings.Repeat("12", 32) + ":AAAAAAAAAAAAAAAAAAAAAA"
+	if code := r.run(t, "login", old); code == 0 || !strings.Contains(r.stderr.String(), "ask your admin for a new invite") {
+		t.Fatalf("code %d: %s %s", code, r.stdout, r.stderr)
+	}
+}
+
 // An invite logs in without a token or a pin: the invite carries the key pin and the one-time code, and the context it saves
 // holds the token the box issued, never printed.
 func TestLoginByInviteRedeemsAndSavesAContext(t *testing.T) {
@@ -228,7 +237,7 @@ func TestLoginByInviteRedeemsAndSavesAContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	invite := "flinv2:" + host + ":" + port + ":" + hex.EncodeToString(p[:]) + ":" + loginCore() + ":" + strings.Repeat("12", 32) + ":"
+	invite := "flinv3:" + host + ":" + port + ":" + hex.EncodeToString(p[:]) + ":" + loginCore() + ":" + strings.Repeat("12", 32) + ":1:"
 	r := newRig(t, "")
 	if code := r.run(t, "login", invite+"wrong-code-wrong-code-xx", "--name", "box"); code == 0 {
 		t.Fatalf("a wrong code logged in: %s", r.stdout)

@@ -388,7 +388,7 @@ func TestLoginSetsTheOrigin(t *testing.T) {
 	}
 	pinned := signedmanifest.PinSet(map[string]string{"linux-arm64": https.Digest(sha256.Sum256(boxFront)).String()})
 	invite := func(core, pinSet string) string {
-		return "flinv2:" + host + ":" + port + ":" + hex.EncodeToString(parsed[:]) + ":" + core + ":" + pinSet + ":good-code-good-code-good"
+		return "flinv3:" + host + ":" + port + ":" + hex.EncodeToString(parsed[:]) + ":" + core + ":" + pinSet + ":1:good-code-good-code-good"
 	}
 	current := func(r *rig) {
 		r.app.selfBuild = func() (https.Build, error) {

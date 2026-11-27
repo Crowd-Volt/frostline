@@ -30,6 +30,7 @@ def harness(results):
               roots=lambda s: [s['prefix']], read_session=lambda: session,
               supervisor_alive=lambda s: False,
               shutdown_resources=lambda s, left: {'cleanup_verified': not left},
+              release_dead_mounts=Mock(),
               stop_execs=lambda **k: [], json=json, os=os, re=re, time=time, contextlib=contextlib, CALLER=None, sys=sys, math=__import__('math'), stat=__import__('stat'), fcntl=__import__('fcntl'), DEVICE=None, BG_DEVICE='bgcache',
               write_session=lambda *a, **k: None, _pool_down_cancel=lambda *_: (session, None), _bg_release_if_due=lambda: None, _bg_hold=lambda: None)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)
@@ -45,6 +46,16 @@ def result(rc=0, stdout='', stderr=''):
 
 
 class DownInspectionTest(unittest.TestCase):
+    def test_an_ended_sessions_mounts_are_released_only_when_nothing_of_it_runs(self) -> None:
+        ns, _ = harness([result()])
+        ns['cmd_down'](None)
+        ns['release_dead_mounts'].assert_called_once()
+        left = result(stdout='owned 123 runtime')
+        ns, _ = harness([left, result(), left])   # a process survives the kill: nothing is unmounted under it
+        with contextlib.suppress(SystemExit, ns['Fail']):
+            ns['cmd_down'](None)
+        ns['release_dead_mounts'].assert_not_called()
+
     def test_rejected_inspection_cannot_report_success(self):
         ns, run = harness([result(1, stderr='sudo: a password is required')])
         with self.assertRaises(ns['Fail']) as raised:

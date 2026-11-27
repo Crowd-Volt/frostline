@@ -10,7 +10,12 @@ environment sudo kept, forwards SIGTERM, SIGINT and SIGHUP, and returns the exit
 
 All of one member's services share the slice frostline-served-MEMBERUID.slice, which holds their memory and task limits.
 They cover what a call starts and leaves running here (the supervisor, runner and resident worker of each device), not
-the app, which runs in launch units of its own.
+the app, which runs in launch units of its own. A device the member starts over ssh never comes through here and is not
+under them, and nothing caps the members' slices together. `frostline team remove` kills the member's slice.
+
+Where a call was started from is read from /proc/self/cgroup only, never from the environment: bin/frostline stays when
+it already runs under this user's served slices, and the relay puts the id of the Code Mode run whose scope it runs in
+into the name of the service it starts (unit_name, started_in_run). Only this user can make a unit in its own manager.
 """
 
 import json
@@ -40,9 +45,8 @@ LIMITS = {
 # sudo gives an ssh session: the calling unit's own umask must not reach the device's files.
 PROPERTIES = ("KillMode=process", "UMask=0022")
 FORWARDED = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
-# Set to the caller's /proc/self/cgroup: what a check of "where was I started from" reads once the call has moved
-# (frostline_run_session). It also stops a second move. sudo drops it from a member's own environment.
-ORIGIN_ENV = "FROSTLINE_ORIGIN_CGROUP"
+# frostline_run.scope_unit: the scope of one Code Mode run, in the member's own manager
+_RUN_SCOPE = re.compile(r"frostline-run-(r-[0-9a-f]{12})\.scope\Z")
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
@@ -50,6 +54,38 @@ def slice_name(member_uid: str) -> str:
     if not member_uid.isdigit():
         raise ValueError("no member uid from sudo")
     return f"frostline-served-{member_uid}.slice"
+
+
+def unit_name(cgroup: str, token: str) -> str:
+    """The service a call moves to. A call made from a Code Mode run's scope carries the run's id in the name, so that
+    started_in_run can still tell once the call runs here. cgroup is the relay's own /proc/self/cgroup."""
+    for part in cgroup.strip().split("/"):
+        if found := _RUN_SCOPE.match(part):
+            return f"frostline-served-{found[1]}-{token}.service"
+    return f"frostline-served-{token}.service"
+
+
+def _served_root(uid: int) -> str:
+    return (
+        f"/user.slice/user-{uid}.slice/user@{uid}.service"
+        "/frostline.slice/frostline-served.slice/"
+    )
+
+
+def started_in_run(cgroup: str, run_id: str, uid: int) -> bool:
+    """Whether a process with this /proc/self/cgroup, running as the service user uid, was started from run_id's scope:
+    it is in the scope itself, or in the served service the relay named for it. The second form is accepted only under
+    uid's own manager: a unit with these names in a member's manager does not count."""
+    path = cgroup.strip().removeprefix("0::")
+    if f"frostline-run-{run_id}.scope" in path.split("/"):
+        return True
+    if not path.startswith(_served_root(uid)):
+        return False
+    match path.removeprefix(_served_root(uid)).split("/"):
+        case [_, unit]:
+            named = rf"frostline-served-{re.escape(run_id)}-[0-9a-f]+\.service"
+            return re.fullmatch(named, unit) is not None
+    return False
 
 
 def command(
@@ -90,33 +126,41 @@ def _systemctl(*words: str) -> str:
 
 
 def _slice_dir(member: str) -> Path:
-    own = "/user.slice/user-{0}.slice/user@{0}.service".format(os.getuid())
-    return (
-        CGROUP_ROOT
-        / own.lstrip("/")
-        / "frostline.slice"
-        / "frostline-served.slice"
-        / member
-    )
+    return CGROUP_ROOT / _served_root(os.getuid()).lstrip("/") / member
+
+
+def _unapplied(directory: Path) -> list[str]:
+    """The limits the slice's cgroup does not show, in words. Empty when all of them are in force."""
+    wrong = []
+    for value, file, _ in LIMITS.values():
+        try:
+            found = (directory / file).read_text().strip()
+        except OSError as error:
+            wrong.append(f"{file} cannot be read ({error.strerror})")
+            continue
+        if found != value:
+            wrong.append(f"{file} is {found}, not {value}")
+    return wrong
 
 
 def _limit(member: str) -> None:
-    """Puts the limits on the member's slice unless its cgroup already has every one of them (a new kit may change one). A
-    failure ends the call: a device never starts without its limits."""
+    """Puts the limits on the member's slice unless its cgroup already has every one of them (a new kit may change one),
+    then reads them back: set-property succeeds also in a manager that cannot enforce them (no memory or pids controller).
+    A failure ends the call: a device never starts without its limits."""
     directory = _slice_dir(member)
-    try:
-        current = all(
-            (directory / file).read_text().strip() == value
-            for value, file, _ in LIMITS.values()
-        )
-    except OSError:
-        current = False
-    if not current:
-        _systemctl(
-            "set-property",
-            "--runtime",
-            member,
-            *(f"{name}={value}" for name, (value, _, _) in LIMITS.items()),
+    if not _unapplied(directory):
+        return
+    _systemctl(
+        "set-property",
+        "--runtime",
+        member,
+        *(f"{name}={value}" for name, (value, _, _) in LIMITS.items()),
+    )
+    _systemctl("start", member)  # an active slice has a cgroup to read
+    if wrong := _unapplied(directory):
+        raise OSError(
+            f"the limits on {member} did not take effect: {'; '.join(wrong)}. The service user's systemd manager "
+            "must have the memory and pids controllers (Delegate= of user@.service); no call runs without them"
         )
 
 
@@ -147,18 +191,13 @@ def limit_message(before: dict[str, int], after: dict[str, int]) -> str | None:
     )
 
 
-def _report(message: str, argv: list[str]) -> None:
+def _report(message: str, argv: list[str], error: str, then: str) -> None:
     sys.stderr.write(f"frostline: {message}\n")
     # A tool call reads the last line of stdout as its answer. run-session's stdout is a framed protocol.
     if "run-session" not in argv and (
         "--json" in argv or os.environ.get("FROSTLINE_OUTPUT") == "json"
     ):
-        record = {
-            "ok": False,
-            "error": "full",
-            "message": message,
-            "next": "frostline devices",
-        }
+        record = {"ok": False, "error": error, "message": message, "next": then}
         sys.stdout.write("\n" + json.dumps(record) + "\n")
     sys.stdout.flush()
 
@@ -175,7 +214,6 @@ def main(argv: list[str]) -> int:
     if not argv:
         return 2
     os.environ.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")
-    os.environ[ORIGIN_ENV] = Path("/proc/self/cgroup").read_text().strip()
     # A forwarded signal is only written to this pipe (its number, by set_wakeup_fd): the wait below acts on it.
     woken, waker = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
     signal.set_wakeup_fd(waker)
@@ -185,10 +223,11 @@ def main(argv: list[str]) -> int:
         member = slice_name(os.environ.get("SUDO_UID", ""))
         _limit(member)
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-        _report(f"the box could not prepare the service for this call: {error}", argv)
+        said = f"the box could not prepare the service for this call: {error}"
+        _report(said, argv, "tool-failed", "frostline doctor")
         return 3
     before = counters(_slice_dir(member))
-    unit = f"frostline-served-{secrets.token_hex(8)}.service"
+    unit = unit_name(Path("/proc/self/cgroup").read_text(), secrets.token_hex(8))
     # In a group of its own, so that a signal to this one's group reaches the relay only.
     child = subprocess.Popen(
         command(unit, member, _directory(), sorted(os.environ), argv),
@@ -197,7 +236,7 @@ def main(argv: list[str]) -> int:
     status = _wait(child, unit, woken)
     if status:
         if message := limit_message(before, counters(_slice_dir(member))):
-            _report(message, argv)
+            _report(message, argv, "full", "frostline devices")
         # A failed unit stays loaded until it is reset; one that is already gone refuses, which is fine.
         subprocess.run(
             [SYSTEMCTL, "--user", "reset-failed", unit],

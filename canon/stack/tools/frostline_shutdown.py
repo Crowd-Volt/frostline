@@ -102,6 +102,40 @@ def fs_root(rows, path):
     return (best['root'].rstrip('/') + path[len(best['target'].rstrip('/')):]) or '/'
 
 
+def private_root(state: str | Path, session: dict) -> Path:
+    """The session's own private root STATE/dn-XXXXXXXX (its prefix is p inside it). Raises for anything else."""
+    state = plain_path(state)
+    prefix = plain_path(session['prefix'])
+    ns = prefix.parent
+    if prefix.name != 'p' or ns.parent != state or not re.fullmatch(r'dn-[0-9a-f]{8}', ns.name):
+        raise ValueError('invalid private root')
+    return ns
+
+
+def release_dead_mounts(
+    state: str | Path,
+    session: dict,
+    unmount: list[str],
+    run: Callable[..., object] = subprocess.run,
+) -> None:
+    """Unmount the two mounts of a session whose runner died before it could (run.sh unmounts in its EXIT trap, which a
+    SIGKILL skips: an OOM kill at a limit, a restart of the service user's manager, `frostline team remove`). Without this
+    they stay until a reboot. The caller has verified that no process of the session runs. unmount is the argv of the kit
+    mount helper's umount verb, which takes one path and checks it again. In run.sh's order: the view at the prefix, then
+    the prefix's own tmpfs.
+    What is only in that tmpfs goes with it, app data newer than the last periodic save too (as a reboot would lose it).
+    A failure is not raised: inspect() then still says that mounts remain."""
+    try:
+        prefix = private_root(state, session) / 'p'
+        mounted = {row['target'] for row in mount_census()}
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+    for target in (prefix / 'runtime-resources', prefix):
+        if str(target) in mounted:
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                run([*unmount, str(target)], stdin=subprocess.DEVNULL, capture_output=True, timeout=30, check=False)
+
+
 def inspect(state, session, app_run, runtime_stopped, custody=True):
     """runtime_stopped is True/False only after successful owned-process inspection, else None.
 
@@ -116,11 +150,8 @@ def inspect(state, session, app_run, runtime_stopped, custody=True):
     out = dict(runtime_stopped=runtime_stopped, private_mounts='unknown',
                retained_shared_caches=[], errors=[], cleanup_verified=False)
     try:
-        state = plain_path(state)
-        prefix = plain_path(session['prefix'])
-        ns = prefix.parent
-        if prefix.name != 'p' or ns.parent != state or not re.fullmatch(r'dn-[0-9a-f]{8}', ns.name):
-            raise ValueError('invalid private root')
+        ns = private_root(state, session)
+        state, prefix = ns.parent, ns / 'p'
         rows = mount_census()
         private = [ns, state / 'arm-dnssd' / ('task7-' + ns.name)]
         for path in private:

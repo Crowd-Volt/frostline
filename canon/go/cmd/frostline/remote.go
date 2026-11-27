@@ -166,7 +166,8 @@ func parseLogin(args []string) (loginOptions, string) {
 }
 
 func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fail failFn) (int, bool) {
-	if len(args) > 0 && strings.HasPrefix(args[0], remote.InvitePrefix) {
+	// every version goes to the invite parser, which tells an older one from a damaged one
+	if len(args) > 0 && strings.HasPrefix(args[0], "flinv") {
 		return app.loginInvite(ctx, args, jsonMode, fail)
 	}
 	opts, problem := parseLogin(args)
@@ -205,7 +206,7 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 	}{"login", c.Name, c.URL, current, true}, fmt.Sprintf("logged in to %s as context %s (current: %s)", c.URL, c.Name, current)), true
 }
 
-// loginInvite is `frostline login flinv2:HOST:PORT:SPKI:CORE:PINSET:CODE`: the invite carries the box's key pin and a one-time code, so
+// loginInvite is `frostline login flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE`: the invite carries the box's key pin and a one-time code, so
 // there is no token to paste. --pin, --token-file and a second address are refused (the invite is the whole credential).
 // --set-origin is the installer's: this front came from this box, so only this box may update it on its own; the sequence
 // number of the manifest the invite's core key verified is remembered, and no older build set is ever accepted from it

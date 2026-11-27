@@ -187,7 +187,7 @@ func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, si
 		return enrollRefusal(wire.CodeDeviceFailure, err)
 	}
 	// The key and the pin set come first: a core that cannot sign mints no code (REVIEW-1690b S2).
-	fingerprint, pinset := "", ""
+	fingerprint, pinset, seq := "", "", uint64(0)
 	if sign != nil {
 		if fingerprint, err = sign.Fingerprint(); err != nil {
 			return enrollRefusal(wire.CodeDeviceFailure, err)
@@ -196,7 +196,7 @@ func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, si
 		if serr != nil {
 			return enrollRefusal(wire.CodeDeviceFailure, serr)
 		}
-		pinset = signed.PinSet()
+		pinset, seq = signed.PinSet(), signed.Seq
 	}
 	code, err := newEnrollCode()
 	if err != nil {
@@ -209,7 +209,7 @@ func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, si
 	if err != nil {
 		return enrollRefusal(wire.CodeDeviceFailure, err)
 	}
-	return enrollResult(map[string]any{"name": name, "code": code, "id": sqlite.EnrollID(code), "expires": expires.Unix(), "core": fingerprint, "pinset": pinset})
+	return enrollResult(map[string]any{"name": name, "code": code, "id": sqlite.EnrollID(code), "expires": expires.Unix(), "core": fingerprint, "pinset": pinset, "seq": seq})
 }
 
 // enrollRevoke withdraws an unused code by the id its mint printed. Only an administrator does: a member who lost a code asks

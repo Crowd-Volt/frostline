@@ -123,6 +123,9 @@ func hostReadHelper(file, function string) bool {
 		"cli/lforward/files.go:OpenLog",                                  // host: the client's own private forward file
 		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
 		"cli/serve/forwardbroker.go:peerCgroup",                          // host: /proc cgroup of the connected peer (the member's serve unit)
+		"cli/team/served.go:servedSlice",                                 // host: /etc/frostline/user
+		"cli/team/served.go:killCgroup",                                  // host: cgroup.kill of a removed member's served slice
+		"cli/team/served.go:populated",                                   // host: cgroup.events of that slice
 		"cli/serve/ports.go:ReadPorts",                                   // host: the admin-owned member-to-port map, checked root-owned after opening
 		"cli/team/team.go:account",                                       // host: the admin-owned service-account record
 		"cli/team/team.go:lock",                                          // host: the admin's lock beside the member-to-port map

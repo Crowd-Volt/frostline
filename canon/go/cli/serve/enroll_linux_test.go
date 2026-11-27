@@ -19,7 +19,7 @@ import (
 const testCode = "AAAAAAAAAAAAAAAAAAAAAA" // 22 characters, the shape of a minted code
 
 func (r *running) invite() remote.Invite {
-	return remote.Invite{Host: "127.0.0.1", Port: int(netip.MustParseAddrPort(r.addr.String()).Port()), Pin: r.pin, Core: r.core, PinSet: r.pinset, Code: testCode}
+	return remote.Invite{Host: "127.0.0.1", Port: int(netip.MustParseAddrPort(r.addr.String()).Port()), Pin: r.pin, Core: r.core, PinSet: r.pinset, Seq: r.seq, Code: testCode}
 }
 
 func (r *running) tokenNames(t *testing.T) []string {
@@ -159,6 +159,37 @@ func TestOriginLoginRefusesAManifestOfOtherBuilds(t *testing.T) {
 	// the invite of the builds the manifest names is taken
 	if done, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build, true); err != nil || done.Seq == 0 || !r.redeemed(testCode) {
 		t.Fatalf("the matching invite: %+v, %v", done, err)
+	}
+}
+
+// A manifest older than the invite is refused before the code is spent, also one that names the very builds the invite
+// was made for (the core signed A, then B, then A again: the first A would set the floor of later updates below B). This
+// holds with and without --set-origin.
+func TestLoginOldSeq(t *testing.T) {
+	r := startRun(t)
+	store, err := remote.OpenStore(t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	inv := r.invite()
+	inv.Seq = r.seq + 2 // the admin's core had moved on when it made the invite; the box still offers the earlier one
+	for _, origin := range []bool{true, false} {
+		done, lerr := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, inv, r.build, origin)
+		if lerr == nil || !strings.Contains(lerr.Error(), "older than your invite") || !strings.Contains(lerr.Error(), "invite was not used") || done.Seq != 0 {
+			t.Fatalf("origin %t: an older manifest was taken: %+v, %v", origin, done, lerr)
+		}
+	}
+	if got, gerr := store.Get("box"); gerr == nil && got != nil {
+		t.Fatal("a context was saved from an older manifest")
+	}
+	if r.redeemed(testCode) {
+		t.Fatal("the refused login spent the invite")
+	}
+	// a manifest newer than the invite is taken
+	inv.Seq = r.seq
+	if done, lerr := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, inv, r.build, true); lerr != nil || done.Seq != r.seq {
+		t.Fatalf("the manifest of the invite: %+v, %v", done, lerr)
 	}
 }
 

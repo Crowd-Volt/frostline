@@ -290,7 +290,7 @@ func TestInstallScript(t *testing.T) {
 		// a paste that stops before the last line, or inside the function, runs nothing
 		for _, cut := range []string{strings.TrimSuffix(string(script), "main \"$@\"\n"), string(script[:len(script)/2])} {
 			home := t.TempDir()
-			cmd := exec.CommandContext(t.Context(), "sh", "-s", "--", "flinv2:127.0.0.1:1:"+strings.Repeat("a", 64)+":"+strings.Repeat("b", 64)+":"+strings.Repeat("c", 64)+":AAAAAAAAAAAAAAAAAAAAAA") // #nosec G204 -- the test runs the installer under sh
+			cmd := exec.CommandContext(t.Context(), "sh", "-s", "--", "flinv3:127.0.0.1:1:"+strings.Repeat("a", 64)+":"+strings.Repeat("b", 64)+":"+strings.Repeat("c", 64)+":1:AAAAAAAAAAAAAAAAAAAAAA") // #nosec G204 -- the test runs the installer under sh
 			cmd.Stdin = strings.NewReader(cut)
 			cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home}
 			out, _ := cmd.CombinedOutput()
@@ -310,7 +310,7 @@ func TestInstallScript(t *testing.T) {
 			t.Fatalf("installed %q: %v", got, err)
 		}
 		args, _ := os.ReadFile(filepath.Join(home, "login.args")) // #nosec G304 -- a test home
-		if !strings.HasPrefix(string(args), "login\nflinv2:127.0.0.1:") || !strings.HasSuffix(string(args), ":"+testCode+"\n--set-origin\n") || strings.Contains(out, "flt_") {
+		if !strings.HasPrefix(string(args), "login\nflinv3:127.0.0.1:") || !strings.HasSuffix(string(args), ":"+testCode+"\n--set-origin\n") || strings.Contains(out, "flt_") {
 			t.Fatalf("login args %q, output %q", args, out)
 		}
 		if entries, _ := os.ReadDir(home); len(entries) != 2 { // .local and login.args: the work directory is gone
@@ -346,7 +346,7 @@ func TestInstallScript(t *testing.T) {
 		}
 	})
 	t.Run("damaged", func(t *testing.T) {
-		for _, bad := range []string{"flinv2:host:70:abc:code", "flinv1:h:70:" + strings.Repeat("a", 64) + ":AAAAAAAAAAAAAAAAAAAAAA", "flinv2:ho st:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":AAAAAAAAAAAAAAAAAAAAAA", "https://x", "flinv2:h:" + strconv.Itoa(99999) + ":" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":AAAAAAAAAAAAAAAAAAAAAA", "flinv2:h:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":AAAAAAAAAAAAAAAAAAAAAA"} {
+		for _, bad := range []string{"flinv3:host:70:abc:code", "flinv1:h:70:" + strings.Repeat("a", 64) + ":AAAAAAAAAAAAAAAAAAAAAA", "flinv3:ho st:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":1:AAAAAAAAAAAAAAAAAAAAAA", "https://x", "flinv3:h:" + strconv.Itoa(99999) + ":" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":1:AAAAAAAAAAAAAAAAAAAAAA", "flinv3:h:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":x:AAAAAAAAAAAAAAAAAAAAAA", "flinv2:h:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":AAAAAAAAAAAAAAAAAAAAAA", "flinv3:h:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":AAAAAAAAAAAAAAAAAAAAAA"} {
 			cmd := exec.CommandContext(t.Context(), "sh", "-s", "--", bad) // #nosec G204 -- the test runs the installer under sh
 			cmd.Stdin = bytes.NewReader(script)
 			if out, rerr := cmd.CombinedOutput(); rerr == nil || !strings.Contains(string(out), "frostline install:") {
