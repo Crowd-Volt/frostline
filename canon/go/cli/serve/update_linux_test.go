@@ -240,7 +240,7 @@ func TestInstallKeeps(t *testing.T) {
 				t.Fatal(serr)
 			}
 			defer store.Close()
-			if _, lerr := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build); lerr != nil {
+			if _, lerr := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build, false); lerr != nil {
 				t.Fatalf("the invite no longer logs in: %v", lerr)
 			}
 		})

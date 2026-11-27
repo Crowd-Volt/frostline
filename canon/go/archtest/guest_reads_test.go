@@ -153,7 +153,12 @@ func hostReadHelper(file, function string) bool {
 		"service/verbs.go:LoadManifest",                                  // host: the kit's verb manifests
 		"cli/serve/builds.go:LoadBuilds",                                 // host: the kit's own client-build pin files
 		"cli/serve/mcpreap.go:readProc",                                  // host: procfs of the box's processes, to find an MCP session's own
-		"cli/serve/mcpreap.go:find":                                      // host: the same, the list of processes
+		"cli/serve/mcpreap.go:find",                                      // host: the same, the list of processes
+		"cli/serve/mcpreap.go:realUID",                                   // host: the same, a process's account
+		"cli/serve/mcpreap.go:EndAccount",                                // host: /proc/PID/exe of a removed member's processes
+		"cli/serve/mcpleftover.go:ReapLeftovers",                         // host: the broker's own /proc cgroup
+		"cli/serve/mcpleftover.go:inCgroup",                              // host: /proc cgroup of a leftover session process
+		"cli/team/leave.go:emptyUnit":                                    // host: the cgroup of a removed member's MCP broker unit
 		return true
 	default:
 		return false

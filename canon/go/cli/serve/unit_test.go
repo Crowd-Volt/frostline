@@ -132,10 +132,12 @@ func TestForwardBrokerUnitIsTheMeasuredSandbox(t *testing.T) {
 
 // The MCP broker is its own unit, run as the member and started by the member's own socket. Its processes include the
 // service user's device runner and the root helpers of a teardown, which inherit whatever the unit restricts, so the
-// [Service] section is an allowlist: a syscall filter, a capability bound, RestrictSUIDSGID (openat2 answers ENOSYS), an
-// address family, a resource limit, a umask or a mount namespace each broke devices on lab 5 or is inherited the same way.
-// Adding a line here needs the same up, look, down measurement through the served route. KillMode=process keeps a kept
-// device's runner and keeper alive across a restart. The unit says that it does not contain the member.
+// [Service] section is an allowlist. Measured to break devices on lab 5: a capability bound with a syscall filter,
+// RestrictSUIDSGID (openat2 answers ENOSYS), an address family and a low descriptor limit; a mount namespace makes the core
+// refuse the service-user peer. The other lines once here (umask, address filter, more kernel filters) were removed with
+// them and are not measured. MemoryMax and TasksMax are each measured alone. Adding a line here needs the same up, look,
+// down measurement through the served route. KillMode=process keeps a kept device's runner and keeper alive across a
+// restart. The unit says that it does not contain the member.
 func TestMCPBrokerUnitRestrictsNothingItsDevicesInherit(t *testing.T) {
 	read := func(name string) string {
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "kit", "systemd", name)) // #nosec G304 -- the repo's own unit
@@ -156,7 +158,7 @@ func TestMCPBrokerUnitRestrictsNothingItsDevicesInherit(t *testing.T) {
 		}
 	}
 	want := []string{"Type=simple", "User=%i", "ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 _mcp-broker",
-		"Restart=on-failure", "RestartSec=2", "TimeoutStopSec=20", "KillMode=process"}
+		"Restart=on-failure", "RestartSec=2", "TimeoutStopSec=20", "KillMode=process", "MemoryMax=4G", "TasksMax=1024"}
 	if !slices.Equal(lines, want) {
 		t.Errorf("the MCP broker unit's [Service] is %q, want exactly %q", lines, want)
 	}

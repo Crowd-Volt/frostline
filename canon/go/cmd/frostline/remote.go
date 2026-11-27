@@ -247,7 +247,7 @@ func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bo
 	}
 	defer store.Close()
 	c := &remote.Context{Name: opts.name, Device: opts.device}
-	done, err := remote.LoginInvite(ctx, store, c, inv, build)
+	done, err := remote.LoginInvite(ctx, store, c, inv, build, setOrigin)
 	if err == nil && setOrigin {
 		if err = store.SetOrigin(&remote.Origin{Core: c.Core, Context: c.Name, Seq: done.Seq}); err != nil {
 			err = fmt.Errorf("%w: %w", err, remote.ErrInviteSpent)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"frostline/api/https"
+	"frostline/api/signedmanifest"
 	"frostline/api/wire"
 	"frostline/cli/remote"
 )
@@ -43,7 +44,7 @@ func TestInviteLoginIssuesToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	done, err := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build)
+	done, err := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build, false)
 	if err != nil || done.Stale || done.Seq == 0 {
 		t.Fatalf("login: %+v err=%v", done, err)
 	}
@@ -77,14 +78,14 @@ func TestInviteRefusalLimited(t *testing.T) {
 	}
 	defer store.Close()
 	for i := range 5 {
-		_, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build)
+		_, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build, false)
 		var re *https.RemoteError
 		if !errors.As(err, &re) || re.Kind != https.KindAuth {
 			t.Fatalf("try %d: %v", i, err)
 		}
 		<-r.cores
 	}
-	_, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build)
+	_, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build, false)
 	var re *https.RemoteError
 	if !errors.As(err, &re) || re.Kind != https.KindLimit {
 		t.Fatalf("the sixth try: %v", err)
@@ -113,7 +114,7 @@ func TestInviteStaleClient(t *testing.T) {
 	}
 	defer store.Close()
 	old := https.Build{Target: "linux-arm64", Digest: https.Digest(sha256.Sum256([]byte("old")))}
-	done, err := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), old)
+	done, err := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), old, false)
 	if err != nil || !done.Stale {
 		t.Fatalf("%+v err=%v", done, err)
 	}
@@ -132,6 +133,35 @@ func TestNoTokenReachesEnroll(t *testing.T) {
 	}
 }
 
+// The downgrade relay (REVIEW-1721 S1): the invite was made for one set of client builds and the member's serve relays a
+// manifest the same core signed for another (an older one). A login that records the box as the front's update origin
+// refuses it before the code is redeemed, so no origin floor is ever taken from it; the same invite is still good for a
+// login that records no origin.
+func TestOriginLoginRefusesAManifestOfOtherBuilds(t *testing.T) {
+	r := startRun(t)
+	store, err := remote.OpenStore(t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	inv := r.invite()
+	inv.PinSet = signedmanifest.PinSet(map[string]string{"linux-arm64": strings.Repeat("a", 64)}) // the builds the admin's invite names
+	done, err := remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, inv, r.build, true)
+	if err == nil || !strings.Contains(err.Error(), "invite was not used") || done.Seq != 0 {
+		t.Fatalf("a manifest of other builds was taken as the origin: %+v, %v", done, err)
+	}
+	if got, gerr := store.Get("box"); gerr == nil && got != nil {
+		t.Fatal("a context was saved for a manifest of other builds")
+	}
+	if r.redeemed(testCode) {
+		t.Fatal("the refused login spent the invite")
+	}
+	// the invite of the builds the manifest names is taken
+	if done, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, r.invite(), r.build, true); err != nil || done.Seq == 0 || !r.redeemed(testCode) {
+		t.Fatalf("the matching invite: %+v, %v", done, err)
+	}
+}
+
 // An invite whose core key was swapped saves nothing, on the invite path and on the installer's token-file path (REVIEW-1690b
 // S1): the key must verify the box's signed manifest before any context exists.
 func TestLoginRefusesAnotherCoreKeyBeforeSaving(t *testing.T) {
@@ -143,7 +173,7 @@ func TestLoginRefusesAnotherCoreKeyBeforeSaving(t *testing.T) {
 	defer store.Close()
 	inv := r.invite()
 	inv.Core = strings.Repeat("0", 64)
-	if _, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, inv, r.build); err == nil || !strings.Contains(err.Error(), "does not verify") {
+	if _, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, inv, r.build, false); err == nil || !strings.Contains(err.Error(), "does not verify") {
 		t.Fatalf("a swapped core key logged in: %v", err)
 	}
 	if got, gerr := store.Get("box"); gerr == nil && got != nil {
@@ -152,7 +182,7 @@ func TestLoginRefusesAnotherCoreKeyBeforeSaving(t *testing.T) {
 	if r.redeemed(testCode) {
 		t.Fatal("a login that could not verify the box spent the invite")
 	}
-	if _, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "again"}, r.invite(), r.build); err != nil || !r.redeemed(testCode) {
+	if _, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "again"}, r.invite(), r.build, false); err != nil || !r.redeemed(testCode) {
 		t.Fatalf("the same invite after a refused login: %v", err)
 	}
 	// the token-file path: a token the box issued (a second invite), a wrong core key

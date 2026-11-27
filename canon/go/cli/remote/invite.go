@@ -123,7 +123,12 @@ var ErrInviteSpent = errors.New("the invite is used now; ask your admin for a ne
 // attacker's key the one this context later trusts to update the front), and the context must be one the store takes. A
 // build the kit does not pin gets update_required before the token is looked at; the token was just issued, so the
 // context is saved anyway and Stale reports it.
-func LoginInvite(ctx context.Context, store *Store, c *Context, inv Invite, build https.Build) (Enrolled, error) { //nolint:gocritic // hugeParam: the invite is read once
+//
+// origin is set when the caller will record this box as the front's update origin, with the manifest's sequence number as
+// the floor. The signed manifest must then name exactly the front builds the invite was made for (REVIEW-1721 S1): the
+// manifest reaches the client through the member's serve, which could relay an older one the core also signed, and the
+// floor would then admit the older builds.
+func LoginInvite(ctx context.Context, store *Store, c *Context, inv Invite, build https.Build, origin bool) (Enrolled, error) { //nolint:gocritic // hugeParam: the invite is read once
 	var done Enrolled
 	client, err := https.NewClient(inv.URL(), inv.Pin, "", build, "")
 	if err != nil {
@@ -139,6 +144,9 @@ func LoginInvite(ctx context.Context, store *Store, c *Context, inv Invite, buil
 	}
 	if verr := manifest.Verify(inv.Core); verr != nil {
 		return done, fmt.Errorf("%w: this box's signed manifest does not verify against the core key in the invite (%w); nothing was saved and the invite was not used. Ask your admin for a new invite", ErrContext, verr)
+	}
+	if origin && manifest.PinSet() != inv.PinSet {
+		return done, fmt.Errorf("%w: this box's signed manifest does not name the client builds this invite was made for (the box changed since, or an older manifest was passed on); nothing was saved and the invite was not used. Ask your admin for a new invite", ErrContext)
 	}
 	done.Seq = manifest.Seq
 	got, err := client.Enroll(ctx, inv.Code)

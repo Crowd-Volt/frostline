@@ -386,8 +386,9 @@ func TestLoginSetsTheOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	invite := func(core string) string {
-		return "flinv2:" + host + ":" + port + ":" + hex.EncodeToString(parsed[:]) + ":" + core + ":" + strings.Repeat("12", 32) + ":good-code-good-code-good"
+	pinned := signedmanifest.PinSet(map[string]string{"linux-arm64": https.Digest(sha256.Sum256(boxFront)).String()})
+	invite := func(core, pinSet string) string {
+		return "flinv2:" + host + ":" + port + ":" + hex.EncodeToString(parsed[:]) + ":" + core + ":" + pinSet + ":good-code-good-code-good"
 	}
 	current := func(r *rig) {
 		r.app.selfBuild = func() (https.Build, error) {
@@ -396,12 +397,17 @@ func TestLoginSetsTheOrigin(t *testing.T) {
 	}
 	r, _ := laptop(t, nil)
 	current(r)
-	if code := r.run(t, "login", invite(boxCore(7)), "--name", "box", "--set-origin"); code == 0 {
+	if code := r.run(t, "login", invite(boxCore(7), pinned), "--name", "box", "--set-origin"); code == 0 {
 		t.Fatalf("a core key that did not sign the manifest was accepted: %s", r.stdout)
 	}
 	r, _ = laptop(t, nil)
 	current(r)
-	if code := r.run(t, "login", invite(boxCore(1)), "--name", "box", "--set-origin"); code != 0 {
+	if code := r.run(t, "login", invite(boxCore(1), strings.Repeat("12", 32)), "--name", "box", "--set-origin"); code == 0 {
+		t.Fatalf("a manifest of other builds than the invite's set an origin: %s", r.stdout)
+	}
+	r, _ = laptop(t, nil)
+	current(r)
+	if code := r.run(t, "login", invite(boxCore(1), pinned), "--name", "box", "--set-origin"); code != 0 {
 		t.Fatalf("login %d %s", code, r.stderr)
 	}
 	store, err := remote.OpenStore(r.conf, false)
