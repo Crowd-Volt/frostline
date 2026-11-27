@@ -51,13 +51,16 @@ type frontend struct {
 	selfBuild      func() (https.Build, error)
 	account        func(uid int) (string, error) // the account name of a uid (tests)
 	serveRun       func(context.Context, *serve.Options) error
+	remoteContext  *remote.Resolved // the context a remote call runs in
+	updateSmoke    remote.Smoke     // nil: start the downloaded build once (tests replace it)
 	home           func() (string, error)
 	compareInvoke  compare.Invoker
 	client         local.Client
 	executable     string
 	updater        string
-	serveImplFile  string // the serve-impl setting (tests name another)
-	servePortsFile string // the member-to-port map (tests name another)
+	serveImplFile  string   // the serve-impl setting (tests name another)
+	servePortsFile string   // the member-to-port map (tests name another)
+	rawArgv        []string // the argv the call was asked with; a self-update re-runs it
 	tty            wire.TTY
 	serveImplOwner uint32 // its required owner: root
 }
@@ -140,6 +143,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		if code, handled := app.routeContexts(ctx, tokens, jsonMode); handled {
 			return code
 		}
+		if code, handled := app.routeUpdate(ctx, tokens, contextName, jsonMode); handled {
+			return code
+		}
 	}
 	if command == "" || command == "-h" || command == "--help" || command == "--help-all" {
 		return app.legacy(kit, raw)
@@ -185,6 +191,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 				return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, refusal, "frostline context ls", 2)
 			}
 			app.remote = caller
+			app.remoteContext, app.rawArgv = &rc, raw
 			if device == "" && !solo {
 				device = wire.DeviceID(rc.Device)
 			}
@@ -371,6 +378,12 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	}
 	if err != nil {
 		if app.remote != nil {
+			var stale *https.UpdateRequired
+			if errors.As(err, &stale) && streams.Stdin == nil {
+				if code, updated := app.autoUpdate(ctx, app.remoteContext, stale, app.rawArgv); updated {
+					return code
+				}
+			}
 			return app.remoteFailure(verb, parsed.JSON, err)
 		}
 		return writeFailure(app.stderr, err)

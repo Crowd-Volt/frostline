@@ -229,6 +229,7 @@ type harnessOpts struct {
 	audit    Auditor
 	journal  UploadJournal
 	enroller Enroller
+	kit      ClientKit
 	store    BlobStore // replaces the in-memory store when set
 	wrap     func(http.Handler) http.Handler
 	builds   map[Target]Digest
@@ -277,7 +278,7 @@ func newHarness(t *testing.T, o *harnessOpts) *harness {
 	}
 	srv, err := NewServer(&Config{
 		Auth: o.auth, Policy: o.policy, Blobs: blobs, Core: core, Builds: o.builds, Unpinned: o.builds == nil,
-		Log: slog.New(slog.NewTextHandler(&lockedWriter{w: h.log}, nil)), Limits: o.limits, Audit: o.audit, Journal: o.journal, Enroller: o.enroller,
+		Log: slog.New(slog.NewTextHandler(&lockedWriter{w: h.log}, nil)), Limits: o.limits, Audit: o.audit, Journal: o.journal, Enroller: o.enroller, ClientKit: o.kit,
 	})
 	if err != nil {
 		t.Fatal(err)

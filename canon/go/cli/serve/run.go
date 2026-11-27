@@ -80,6 +80,11 @@ func Run(ctx context.Context, opts *Options) error {
 	if err != nil {
 		return err
 	}
+	kit, err := LoadKit(opts.Kit)
+	if err != nil {
+		return err
+	}
+	kit.UseCore(opts.CoreSocket)
 	cat, err := schema.Commands()
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
@@ -104,7 +109,7 @@ func Run(ctx context.Context, opts *Options) error {
 	defer func() { _ = journal.Close() }()
 	tokens := NewTokens(opts.Dirs.Config, now)
 	server, err := https.NewServer(&https.Config{Auth: tokens, Enroller: NewEnroller(opts.CoreSocket, tokens, now), Policy: policy, Blobs: NewBlobs(opts.CoreSocket),
-		Core: Core{Socket: opts.CoreSocket}, Builds: builds, Log: opts.Log, Audit: audit, Journal: journal, Limits: opts.Limits})
+		Core: Core{Socket: opts.CoreSocket}, Builds: builds, ClientKit: kit, Log: opts.Log, Audit: audit, Journal: journal, Limits: opts.Limits})
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)
 	}

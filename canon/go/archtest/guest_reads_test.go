@@ -118,11 +118,16 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
 		"cli/serve/ports.go:MemberPort",                                  // host: the admin-owned member-to-port map, checked root-owned after opening
 		"cmd/frostline/serve_linux.go:serveImplementation",               // host: the admin-owned serve-impl setting, checked root-owned first
-		"cli/serve/builds.go:LoadBuilds",                                 // host: the kit's own client-build pin files
-		"cli/serve/mcpreap.go:readProc",                                  // host: procfs of the box's processes, to find an MCP session's own
-		"cli/serve/mcpreap.go:find",                                      // host: the same, the list of processes
+		"api/signedmanifest/signed.go:LoadPins",                          // host: the kit's own client-build pin files
+		"api/signedmanifest/signed.go:createKey",                         // host: the core's own manifest-signing key, O_NOFOLLOW, 0600
+		"api/signedmanifest/signed.go:readSmall",                         // host: the core's own state files, O_NOFOLLOW, small, regular
 		"cli/serve/journal.go:OpenJournal",                               // host: the member's own upload journal, checked private after opening
 		"cli/serve/journal.go:compact",                                   // host: the same file, reopened after its rewrite
+		"cli/remote/update.go:lockBeside",                                // host: the lock file beside the caller's own executable
+		"cli/remote/update.go:hashFile",                                  // host: the caller's own executable and its kept previous copy
+		"cli/remote/update.go:copyFile",                                  // host: the caller's own executable, copied to keep it for rollback
+		"cli/serve/clientkit.go:LoadKit",                                 // host: the kit's own installer script
+		"cli/serve/clientkit.go:Open",                                    // host: the kit's own client build, checked against its pin before it is sent
 		"cli/remote/caller.go:SelfBuild",                                 // host: the caller's own executable, hashed to name this build to the box
 		"cli/remote/context.go:OpenStore",                                // host: the caller's own private contexts directory
 		"cli/remote/context.go:List",                                     // host: the caller's own private contexts directory
@@ -136,7 +141,10 @@ func hostReadHelper(file, function string) bool {
 		"service/env.go:LoadEnvKeep",                                     // host: the kit's environment allowlist
 		"service/reconcile.go:supervisorPID",                             // host: /proc of the host supervisor
 		"service/reconcile.go:Reconcile",                                 // host: the host session and mailbox records
-		"service/verbs.go:LoadManifest":                                  // host: the kit's verb manifests
+		"service/verbs.go:LoadManifest",                                  // host: the kit's verb manifests
+		"cli/serve/builds.go:LoadBuilds",                                 // host: the kit's own client-build pin files
+		"cli/serve/mcpreap.go:readProc",                                  // host: procfs of the box's processes, to find an MCP session's own
+		"cli/serve/mcpreap.go:find":                                      // host: the same, the list of processes
 		return true
 	default:
 		return false

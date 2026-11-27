@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +18,7 @@ import (
 const testCode = "AAAAAAAAAAAAAAAAAAAAAA" // 22 characters, the shape of a minted code
 
 func (r *running) invite() remote.Invite {
-	return remote.Invite{Host: "127.0.0.1", Port: int(netip.MustParseAddrPort(r.addr.String()).Port()), Pin: r.pin, Code: testCode}
+	return remote.Invite{Host: "127.0.0.1", Port: int(netip.MustParseAddrPort(r.addr.String()).Port()), Pin: r.pin, Core: r.core, PinSet: r.pinset, Code: testCode}
 }
 
 func (r *running) tokenNames(t *testing.T) []string {
@@ -126,5 +127,46 @@ func TestNoTokenReachesEnroll(t *testing.T) {
 		if err := p.Admit(context.Background(), https.Grant{Name: "t", Scopes: []https.Scope{scope}}, policyCall("_enroll")); !errors.Is(err, https.ErrScope) {
 			t.Errorf("%s: %v", scope, err)
 		}
+	}
+}
+
+// An invite whose core key was swapped saves nothing, on the invite path and on the installer's token-file path (REVIEW-1690b
+// S1): the key must verify the box's signed manifest before any context exists.
+func TestLoginRefusesAnotherCoreKeyBeforeSaving(t *testing.T) {
+	r := startRun(t)
+	store, err := remote.OpenStore(t.TempDir(), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	inv := r.invite()
+	inv.Core = strings.Repeat("0", 64)
+	if _, err = remote.LoginInvite(context.Background(), store, &remote.Context{Name: "box"}, inv, r.build); err == nil || !strings.Contains(err.Error(), "does not verify") {
+		t.Fatalf("a swapped core key logged in: %v", err)
+	}
+	if got, gerr := store.Get("box"); gerr == nil && got != nil {
+		t.Fatal("a context was saved for a swapped core key")
+	}
+	// the token-file path: a token the box issued (a second invite), a wrong core key
+	good := r.invite()
+	good.Code = "BBBBBBBBBBBBBBBBBBBBBB"
+	client, err := https.NewClient(good.URL(), good.Pin, "", r.build, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.Enroll(context.Background(), good.Code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &remote.Context{Name: "tf", URL: good.URL(), Pin: good.PinString(), Core: strings.Repeat("1", 64)}
+	if err = remote.Login(context.Background(), store, c, got.Token, r.build); err == nil || !strings.Contains(err.Error(), "does not verify") {
+		t.Fatalf("a wrong core key logged in by token: %v", err)
+	}
+	if rc, gerr := store.Get("tf"); gerr == nil && rc != nil {
+		t.Fatal("a context was saved for a wrong core key")
+	}
+	c.Core = r.core
+	if err = remote.Login(context.Background(), store, c, got.Token, r.build); err != nil {
+		t.Fatalf("the right core key: %v", err)
 	}
 }

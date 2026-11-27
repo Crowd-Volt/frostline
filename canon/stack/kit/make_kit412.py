@@ -251,6 +251,8 @@ def put_front():
         pin = go_pin('go/cmd/frostline', binary)
         put(f'libexec/frostline-client/{binary.name}', binary, mode=0o755)
         put(f'libexec/frostline-client/{target}.sha256', pin)
+    # the installer a box serves at /v1/install (frostline serve reads it at start; a kit without it cannot start serve)
+    put('libexec/frostline-client/install.sh', S / 'kit/client-install.sh', mode=0o755)
 
 
 put_core()

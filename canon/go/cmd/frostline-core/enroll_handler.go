@@ -14,6 +14,7 @@ import (
 
 	"frostline/adapters/sqlite"
 	"frostline/api/local"
+	"frostline/api/signedmanifest"
 	"frostline/api/wire"
 	"frostline/schema"
 	"frostline/service"
@@ -89,25 +90,43 @@ func newEnrollCode() (string, error) {
 
 // enrollHandler serves the verb _enroll (design W2-serve §4):
 //
-//	_enroll mint NAME     → {"name","code","expires"}   an admin or root for any member; a member only for itself
+//	_enroll mint NAME     → {"name","code","id","expires","core"}  core = fingerprint of the key that signs client manifests
+//	_enroll manifest client    → the signed client manifest of the kit this core runs from   an admin or root for any member; a member only for itself
 //	_enroll redeem CODE   → {"account"}                 the caller redeems a code minted for ITS OWN uid
 //
 // A member's serve calls redeem as that member, so a code is useless on any other account's serve. A code minted for
 // another account, an unknown, expired or used one, are one answer and the code is not burned by a wrong account. The
 // service account never mints or redeems.
-func enrollHandler(store enrollStore, member enrollAccount) service.Handler {
+func enrollHandler(store enrollStore, member enrollAccount, sign manifestSigner) service.Handler {
 	return func(ctx context.Context, c *service.Call) service.Outcome {
 		args, ok := service.TypedArguments(c.Args).(*schema.InternalEnrollArgs)
 		if !ok || args.Action == nil || args.Value == nil {
 			return enrollRefusal(wire.CodeUsage, errUsageEnroll)
 		}
-		return enrollServe(ctx, store, member, c.Principal, c.Origin, *args.Action, *args.Value)
+		return enrollServe(ctx, store, member, sign, c.Principal, c.Origin, *args.Action, *args.Value)
 	}
 }
 
-var errUsageEnroll = errors.New("usage: _enroll mint NAME | _enroll redeem CODE | _enroll revoke ID")
+var errUsageEnroll = errors.New("usage: _enroll mint NAME | _enroll redeem CODE | _enroll revoke ID | _enroll manifest client")
 
-func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, p local.Principal, origin wire.Origin, action, value string) service.Outcome {
+// manifestSigner is the core's signing half (api/https ManifestSigner); tests fake it.
+type manifestSigner interface {
+	Fingerprint() (string, error)
+	Signed() (signedmanifest.Manifest, error)
+}
+
+func enrollManifest(sign manifestSigner) service.Outcome {
+	if sign == nil {
+		return enrollRefusal(wire.CodeDeviceFailure, errors.New("this core signs no client manifest"))
+	}
+	m, err := sign.Signed()
+	if err != nil {
+		return enrollRefusal(wire.CodeDeviceFailure, err)
+	}
+	return enrollResult(m)
+}
+
+func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p local.Principal, origin wire.Origin, action, value string) service.Outcome {
 	if p.Role != local.RoleRoot && p.Role != local.RoleAdmin && p.Role != local.RoleMember {
 		return enrollRefusal(wire.CodeDenied, errors.New("_enroll is for the box's people, not the service"))
 	}
@@ -118,7 +137,11 @@ func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, p
 		if origin.Restricted() {
 			return enrollRefusal(wire.CodeDenied, errors.New("invites require a direct shell as your Unix account"))
 		}
-		return enrollMint(ctx, store, member, p, value)
+		return enrollMint(ctx, store, member, sign, p, value)
+	case "manifest":
+		// The core-signed client manifest (REVIEW-1690 B2): any caller the core admits may ask, from any origin; serve relays
+		// it to a laptop whose invite carried the fingerprint of the key that signs it.
+		return enrollManifest(sign)
 	case "revoke":
 		return enrollRevoke(ctx, store, p, value)
 	case "redeem":
@@ -137,7 +160,7 @@ func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, p
 	}
 }
 
-func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, p local.Principal, name string) service.Outcome {
+func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p local.Principal, name string) service.Outcome {
 	if p.Role == local.RoleMember && name != p.Account {
 		return enrollRefusal(wire.CodeDenied, errors.New("a member may invite only itself; an admin invites others"))
 	}
@@ -147,6 +170,18 @@ func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, p 
 			return enrollRefusal(wire.CodeUsage, err)
 		}
 		return enrollRefusal(wire.CodeDeviceFailure, err)
+	}
+	// The key and the pin set come first: a core that cannot sign mints no code (REVIEW-1690b S2).
+	fingerprint, pinset := "", ""
+	if sign != nil {
+		if fingerprint, err = sign.Fingerprint(); err != nil {
+			return enrollRefusal(wire.CodeDeviceFailure, err)
+		}
+		signed, serr := sign.Signed()
+		if serr != nil {
+			return enrollRefusal(wire.CodeDeviceFailure, serr)
+		}
+		pinset = signed.PinSet()
 	}
 	code, err := newEnrollCode()
 	if err != nil {
@@ -159,7 +194,7 @@ func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, p 
 	if err != nil {
 		return enrollRefusal(wire.CodeDeviceFailure, err)
 	}
-	return enrollResult(map[string]any{"name": name, "code": code, "id": sqlite.EnrollID(code), "expires": expires.Unix()})
+	return enrollResult(map[string]any{"name": name, "code": code, "id": sqlite.EnrollID(code), "expires": expires.Unix(), "core": fingerprint, "pinset": pinset})
 }
 
 // enrollRevoke withdraws an unused code by the id its mint printed. Only an administrator does: a member who lost a code asks

@@ -1,0 +1,314 @@
+package serve
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/api/https"
+	"frostline/cli/remote"
+)
+
+var oldFront = []byte("the old front")
+
+func smokeOK(context.Context, string) error { return nil }
+
+// updater is a laptop: an installed front that is not the kit's build, and a context for the running serve.
+type updater struct {
+	rc   remote.Resolved
+	r    *running
+	exe  string
+	self https.Build
+}
+
+func newUpdater(t *testing.T, kit string, digest https.Digest) *updater {
+	t.Helper()
+	r := startRunKit(t, kit, digest)
+	secret, _, err := NewTokens(r.dirs.Config, time.Now).Create(context.Background(), CreateRequest{Name: "laptop", Scopes: []https.Scope{ScopeDrive}, TTL: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err = os.Chmod(dir, 0o755); err != nil { //nolint:gosec // a laptop's own bin directory
+		t.Fatal(err)
+	}
+	exe := filepath.Join(dir, "frostline")
+	if err = os.WriteFile(exe, oldFront, 0o755); err != nil { //nolint:gosec // a test binary
+		t.Fatal(err)
+	}
+	u := &updater{r: r, exe: exe, self: https.Build{Target: "linux-arm64", Digest: sha256.Sum256(oldFront)}}
+	u.rc = remote.Resolved{Token: secret, Context: remote.Context{V: 1, Name: "box", Core: r.core, URL: "https://" + r.addr.String(), Pin: "sha256//" + base64.StdEncoding.EncodeToString(r.pin[:])}}
+	return u
+}
+
+func (u *updater) read(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path) // #nosec G304 -- a test's own file
+	if err != nil {
+		return "<" + err.Error() + ">"
+	}
+	return string(b)
+}
+
+func (u *updater) leftovers(t *testing.T) []string {
+	t.Helper()
+	var extra []string
+	entries, _ := os.ReadDir(filepath.Dir(u.exe))
+	for _, e := range entries {
+		if n := e.Name(); n != "frostline" && n != "frostline.prev" && n != "frostline.lock" {
+			extra = append(extra, n)
+		}
+	}
+	return extra
+}
+
+// An update downloads the build the box pins, checks its hash against the manifest, starts it once, renames it over the
+// front (the old one stays as .prev), and is a no-op the second time. Rollback swaps them and can be undone.
+func TestUpdateAndRollback(t *testing.T) {
+	kit, digest := kitWithPin(t)
+	u := newUpdater(t, kit, digest)
+	res, err := remote.Update(context.Background(), &u.rc, u.self, u.exe, remote.UpdateOptions{Want: digest, Smoke: smokeOK})
+	if err != nil || !res.Changed || res.To != digest {
+		t.Fatalf("update: %+v %v", res, err)
+	}
+	if got := u.read(t, u.exe); got != "front" || u.read(t, u.exe+".prev") != string(oldFront) || len(u.leftovers(t)) != 0 {
+		t.Fatalf("front %q prev %q leftovers %v", got, u.read(t, u.exe+".prev"), u.leftovers(t))
+	}
+	if info, serr := os.Stat(u.exe); serr != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("mode %v %v", info, serr)
+	}
+	again := https.Build{Target: u.self.Target, Digest: digest}
+	if res, err = remote.Update(context.Background(), &u.rc, again, u.exe, remote.UpdateOptions{Want: https.Digest{}, Smoke: smokeOK}); err != nil || res.Changed {
+		t.Fatalf("a current front: %+v %v", res, err)
+	}
+	if res, err = remote.Rollback(u.exe); err != nil || !res.Changed || u.read(t, u.exe) != string(oldFront) || u.read(t, u.exe+".prev") != "front" {
+		t.Fatalf("rollback: %+v %v %q", res, err, u.read(t, u.exe))
+	}
+	if _, err = remote.Rollback(u.exe); err != nil || u.read(t, u.exe) != "front" {
+		t.Fatalf("rollback of the rollback: %v %q", err, u.read(t, u.exe))
+	}
+	if _, err = remote.Rollback(filepath.Join(t.TempDir(), "frostline")); !errors.Is(err, remote.ErrUpdate) {
+		t.Fatalf("a rollback with nothing to go back to: %v", err)
+	}
+}
+
+// A build that does not start never replaces the front; nothing is left beside it.
+func TestUpdateSmokeFails(t *testing.T) {
+	kit, digest := kitWithPin(t)
+	u := newUpdater(t, kit, digest)
+	broken := func(context.Context, string) error { return errors.New("exec format error") }
+	if _, err := remote.Update(context.Background(), &u.rc, u.self, u.exe, remote.UpdateOptions{Want: digest, Smoke: broken}); !errors.Is(err, remote.ErrUpdate) {
+		t.Fatalf("err %v", err)
+	}
+	if u.read(t, u.exe) != string(oldFront) || len(u.leftovers(t)) != 0 || u.read(t, u.exe+".prev")[0] != '<' {
+		t.Fatalf("front %q leftovers %v", u.read(t, u.exe), u.leftovers(t))
+	}
+}
+
+// A kit file that does not match its pin (the box refuses to send it), a manifest that disagrees with the digest the 409
+// named, and a context pinned to another key each leave the front as it was.
+func TestUpdateUnverifiable(t *testing.T) {
+	kit, digest := kitWith(t, []byte("pinned front"), []byte("swapped front"), []byte("#!/bin/sh\n"))
+	u := newUpdater(t, kit, digest)
+	if _, err := remote.Update(context.Background(), &u.rc, u.self, u.exe, remote.UpdateOptions{Want: digest, Smoke: smokeOK}); !errors.Is(err, remote.ErrUpdate) {
+		t.Fatalf("a kit file that is not its pin: %v", err)
+	}
+	if _, err := remote.Update(context.Background(), &u.rc, u.self, u.exe, remote.UpdateOptions{Want: https.Digest(sha256.Sum256([]byte("other"))), Smoke: smokeOK}); !errors.Is(err, remote.ErrUpdate) || !strings.Contains(err.Error(), "two different builds") {
+		t.Fatalf("a want that is not the manifest's: %v", err)
+	}
+	other := u.rc
+	other.Pin = "sha256//" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	if _, err := remote.Update(context.Background(), &other, u.self, u.exe, remote.UpdateOptions{Want: digest, Smoke: smokeOK}); err == nil {
+		t.Fatal("updated from a box whose key is not the pinned one")
+	}
+	if u.read(t, u.exe) != string(oldFront) || len(u.leftovers(t)) != 0 {
+		t.Fatalf("front %q leftovers %v", u.read(t, u.exe), u.leftovers(t))
+	}
+}
+
+// The installer script, run by sh against a real serve through curl's pinned key: it redeems the invite, downloads the build
+// the box pins, checks it, installs it and logs in with a token file (the token is on no command line). A box whose kit file
+// is not its pin installs nothing.
+func TestInstallScript(t *testing.T) {
+	for _, tool := range []string{"curl", "sh", "base64", "sha256sum", "mktemp"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	script, err := os.ReadFile("../../../stack/kit/client-install.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	front := []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/login.args\"\n")
+	run := func(t *testing.T, shell, kit string, digest https.Digest) (string, string, error) {
+		t.Helper()
+		u := newUpdater(t, kit, digest)
+		home, shim := t.TempDir(), t.TempDir()
+		// the test kit ships linux-arm64 only: this machine answers uname as that
+		if err = os.WriteFile(filepath.Join(shim, "uname"), []byte("#!/bin/sh\ncase $1 in -s) echo Linux;; *) echo aarch64;; esac\n"), 0o755); err != nil { //nolint:gosec // a test shim
+			t.Fatal(err)
+		}
+		cmd := exec.CommandContext(t.Context(), shell, "-s", "--", u.r.invite().String()) // #nosec G204 -- the test runs the installer under sh
+		cmd.Stdin = bytes.NewReader(script)
+		cmd.Env = []string{"HOME=" + home, "PATH=" + shim + ":" + os.Getenv("PATH"), "TMPDIR=" + home}
+		out, rerr := cmd.CombinedOutput()
+		return home, string(out), rerr
+	}
+	for _, shell := range []string{"sh", "bash"} {
+		if _, lerr := exec.LookPath(shell); lerr == nil {
+			t.Run("installs under "+shell, func(t *testing.T) {
+				kit, digest := kitWith(t, front, front, script)
+				home, out, rerr := run(t, shell, kit, digest)
+				if rerr != nil {
+					t.Fatalf("%v\n%s", rerr, out)
+				}
+				if got, gerr := os.ReadFile(filepath.Join(home, ".local", "bin", "frostline")); gerr != nil || !bytes.Equal(got, front) { //nolint:gosec // a test home
+					t.Fatalf("installed %q: %v", got, gerr)
+				}
+			})
+		}
+	}
+	t.Run("truncated", func(t *testing.T) {
+		// a paste that stops before the last line, or inside the function, runs nothing
+		for _, cut := range []string{strings.TrimSuffix(string(script), "main \"$@\"\n"), string(script[:len(script)/2])} {
+			home := t.TempDir()
+			cmd := exec.CommandContext(t.Context(), "sh", "-s", "--", "flinv2:127.0.0.1:1:"+strings.Repeat("a", 64)+":"+strings.Repeat("b", 64)+":"+strings.Repeat("c", 64)+":AAAAAAAAAAAAAAAAAAAAAA") // #nosec G204 -- the test runs the installer under sh
+			cmd.Stdin = strings.NewReader(cut)
+			cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home}
+			out, _ := cmd.CombinedOutput()
+			if entries, _ := os.ReadDir(home); len(entries) != 0 || strings.Contains(string(out), "frostline install:") {
+				t.Fatalf("a truncated installer did something: %v %s", entries, out)
+			}
+		}
+	})
+	t.Run("installs", func(t *testing.T) {
+		kit, digest := kitWith(t, front, front, script)
+		home, out, rerr := run(t, "sh", kit, digest)
+		if rerr != nil {
+			t.Fatalf("%v\n%s", rerr, out)
+		}
+		got, err := os.ReadFile(filepath.Join(home, ".local", "bin", "frostline")) // #nosec G304 -- a test home
+		if err != nil || !bytes.Equal(got, front) {
+			t.Fatalf("installed %q: %v", got, err)
+		}
+		args, _ := os.ReadFile(filepath.Join(home, "login.args")) // #nosec G304 -- a test home
+		if !strings.Contains(string(args), "login\nhttps://127.0.0.1:") || !strings.Contains(string(args), "--token-file\n") || !strings.Contains(string(args), "--core-key\n") || !strings.Contains(string(args), "\n--set-origin\n") || strings.Contains(out, "flt_") {
+			t.Fatalf("login args %q, output %q", args, out)
+		}
+		if entries, _ := os.ReadDir(home); len(entries) != 2 { // .local and login.args: the work directory is gone
+			t.Fatalf("left in the home: %v", entries)
+		}
+	})
+	t.Run("swapped", func(t *testing.T) {
+		kit, digest := kitWith(t, front, append([]byte("#!/bin/sh\n# swapped\n"), front...), script)
+		home, out, rerr := run(t, "sh", kit, digest)
+		if rerr == nil {
+			t.Fatalf("installed from a kit file that is not its pin:\n%s", out)
+		}
+		if _, serr := os.Stat(filepath.Join(home, ".local", "bin", "frostline")); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("a binary was installed: %v", serr)
+		}
+	})
+	t.Run("pinset", func(t *testing.T) {
+		// the digests the box serves are not the set the invite was made for (a kit switch, or a serve that says other things)
+		kit, digest := kitWith(t, front, front, script)
+		u := newUpdater(t, kit, digest)
+		inv := u.r.invite()
+		inv.PinSet = strings.Repeat("9", 64)
+		home := t.TempDir()
+		cmd := exec.CommandContext(t.Context(), "sh", "-s", "--", inv.String()) // #nosec G204 -- the test runs the installer under sh
+		cmd.Stdin = bytes.NewReader(script)
+		cmd.Env = []string{"HOME=" + home, "PATH=" + os.Getenv("PATH"), "TMPDIR=" + home}
+		out, rerr := cmd.CombinedOutput()
+		if rerr == nil || !strings.Contains(string(out), "not the set your invite was made for") {
+			t.Fatalf("a wrong pin set installed: %v\n%s", rerr, out)
+		}
+		if entries, _ := os.ReadDir(home); len(entries) != 0 {
+			t.Fatalf("something was written: %v", entries)
+		}
+	})
+	t.Run("damaged", func(t *testing.T) {
+		for _, bad := range []string{"flinv2:host:70:abc:code", "flinv1:h:70:" + strings.Repeat("a", 64) + ":AAAAAAAAAAAAAAAAAAAAAA", "flinv2:ho st:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":AAAAAAAAAAAAAAAAAAAAAA", "https://x", "flinv2:h:" + strconv.Itoa(99999) + ":" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":" + strings.Repeat("d", 64) + ":AAAAAAAAAAAAAAAAAAAAAA", "flinv2:h:70:" + strings.Repeat("a", 64) + ":" + strings.Repeat("c", 64) + ":AAAAAAAAAAAAAAAAAAAAAA"} {
+			cmd := exec.CommandContext(t.Context(), "sh", "-s", "--", bad) // #nosec G204 -- the test runs the installer under sh
+			cmd.Stdin = bytes.NewReader(script)
+			if out, rerr := cmd.CombinedOutput(); rerr == nil || !strings.Contains(string(out), "frostline install:") {
+				t.Fatalf("%q: %v %s", bad, rerr, out)
+			}
+		}
+	})
+}
+
+// A manifest older than the one installed is a replay and is refused (S1); a context with no core key cannot update at all;
+// a front in a directory that group or others can write, or does not own, is never touched (S4).
+func TestUpdateRefusals(t *testing.T) {
+	kit, digest := kitWithPin(t)
+	u := newUpdater(t, kit, digest)
+	ctx := context.Background()
+	if _, err := remote.Update(ctx, &u.rc, u.self, u.exe, remote.UpdateOptions{Smoke: smokeOK, MinSeq: 99}); !errors.Is(err, remote.ErrUpdate) || !strings.Contains(err.Error(), "refusing to go back") {
+		t.Fatalf("a lower sequence number: %v", err)
+	}
+	bare := u.rc
+	bare.Core = ""
+	if _, err := remote.Update(ctx, &bare, u.self, u.exe, remote.UpdateOptions{Smoke: smokeOK}); !errors.Is(err, remote.ErrUpdate) || !strings.Contains(err.Error(), "no core key") {
+		t.Fatalf("a context without a core key: %v", err)
+	}
+	wrong := u.rc
+	wrong.Core = strings.Repeat("0", 64)
+	if _, err := remote.Update(ctx, &wrong, u.self, u.exe, remote.UpdateOptions{Smoke: smokeOK}); err == nil {
+		t.Fatal("updated against another core key")
+	}
+	if err := os.Chmod(filepath.Dir(u.exe), 0o775); err != nil { //nolint:gosec // the unsafe directory under test
+		t.Fatal(err)
+	}
+	if _, err := remote.Update(ctx, &u.rc, u.self, u.exe, remote.UpdateOptions{Smoke: smokeOK}); !errors.Is(err, remote.ErrUpdate) || !strings.Contains(err.Error(), "writable by group or others") {
+		t.Fatalf("a group-writable directory: %v", err)
+	}
+	if _, err := remote.Rollback(u.exe); !errors.Is(err, remote.ErrUpdate) {
+		t.Fatalf("rollback in a group-writable directory: %v", err)
+	}
+	if u.read(t, u.exe) != string(oldFront) {
+		t.Fatalf("front %q", u.read(t, u.exe))
+	}
+}
+
+// Rollback refuses a .prev that is a link, so a planted symlink never becomes the front.
+func TestRollbackRefusesALinkedPrev(t *testing.T) {
+	kit, digest := kitWithPin(t)
+	u := newUpdater(t, kit, digest)
+	if err := os.Symlink("/bin/sh", u.exe+".prev"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := remote.Rollback(u.exe); !errors.Is(err, remote.ErrUpdate) {
+		t.Fatalf("err %v", err)
+	}
+	if u.read(t, u.exe) != string(oldFront) {
+		t.Fatalf("front %q", u.read(t, u.exe))
+	}
+}
+
+// The kept previous build is not an executable on the PATH, and rollback makes the front executable again.
+func TestPrevIsNotExecutable(t *testing.T) {
+	kit, digest := kitWithPin(t)
+	u := newUpdater(t, kit, digest)
+	if _, err := remote.Update(context.Background(), &u.rc, u.self, u.exe, remote.UpdateOptions{Smoke: smokeOK}); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(u.exe + ".prev"); err != nil || info.Mode().Perm()&0o111 != 0 {
+		t.Fatalf("prev %v %v", info, err)
+	}
+	if _, err := remote.Rollback(u.exe); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(u.exe); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("front after rollback %v %v", info, err)
+	}
+}

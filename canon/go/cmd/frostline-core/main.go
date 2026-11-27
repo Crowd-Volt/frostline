@@ -23,6 +23,7 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/legacy"
 	"frostline/api/local"
+	"frostline/api/signedmanifest"
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/schema"
@@ -378,7 +379,7 @@ func serve(args []string) error {
 		Facts:  facts,
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
 		Handlers: map[string]service.Handler{"_blob": blobHandler(blobs), "_owner": ownerHandler(store),
-			"_enroll": enrollHandler(store, boxMember(policies, local.SystemAccounts()))},
+			"_enroll": enrollHandler(store, boxMember(policies, local.SystemAccounts()), &signedmanifest.Signer{State: *state, Kit: *home})},
 		Park: func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error) {
 			return blobs.parkArtifact(ctx, p.Account, p.UID, size, src)
 		},

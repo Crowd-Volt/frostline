@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/json"
 	"net"
 	"net/netip"
 	"os"
@@ -14,18 +15,31 @@ import (
 	"time"
 
 	"frostline/api/https"
+	"frostline/api/signedmanifest"
 	"frostline/api/wire"
 )
 
 // kitWithPin writes a kit that pins one client build and returns its path and the digest.
 func kitWithPin(t *testing.T) (string, https.Digest) {
 	t.Helper()
+	return kitWith(t, []byte("front"), []byte("front"), []byte("#!/bin/sh\n"))
+}
+
+// kitWith writes a test kit whose pin is the sha256 of pinned, whose linux-arm64 front is the bytes onDisk, and whose
+// installer script is script.
+func kitWith(t *testing.T, pinned, onDisk, script []byte) (string, https.Digest) {
+	t.Helper()
 	kit := t.TempDir()
 	dir := filepath.Join(kit, "libexec", "frostline-client")
 	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // a test kit
 		t.Fatal(err)
 	}
-	digest := https.Digest(sha256.Sum256([]byte("front")))
+	digest := https.Digest(sha256.Sum256(pinned))
+	for name, data := range map[string][]byte{"frostline-linux-arm64": onDisk, InstallScript: script} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o755); err != nil { //nolint:gosec // a test kit
+			t.Fatal(err)
+		}
+	}
 	if err := os.WriteFile(filepath.Join(dir, "linux-arm64.sha256"), []byte(digest.String()+"\n"), 0o644); err != nil { //nolint:gosec // a test kit
 		t.Fatal(err)
 	}
@@ -33,23 +47,56 @@ func kitWithPin(t *testing.T) (string, https.Digest) {
 }
 
 type running struct {
-	addr  net.Addr
-	cores chan wire.Call
-	stop  context.CancelFunc
-	done  chan error
-	dirs  Dirs
-	build https.Build
-	pin   https.Pin
+	addr   net.Addr
+	cores  chan wire.Call
+	stop   context.CancelFunc
+	done   chan error
+	core   string // the fingerprint of the fake core's manifest-signing key
+	pinset string // the pin-set digest of the kit the fake core signs
+	dirs   Dirs
+	build  https.Build
+	pin    https.Pin
 	// denyEnroll makes the fake core refuse _enroll as the real one refuses a code that is not the caller's.
 	denyEnroll atomic.Bool
 }
 
 func startRun(t *testing.T) *running {
 	t.Helper()
-	home := t.TempDir()
 	kit, digest := kitWithPin(t)
+	return startRunKit(t, kit, digest)
+}
+
+func startRunKit(t *testing.T, kit string, digest https.Digest) *running {
+	t.Helper()
+	home := t.TempDir()
 	r := &running{dirs: DefaultDirs(home), build: https.Build{Target: "linux-arm64", Digest: digest}, cores: make(chan wire.Call, 8), done: make(chan error, 1)}
+	signer := &signedmanifest.Signer{State: t.TempDir(), Kit: kit}
+	var err error
+	if r.core, err = signer.Fingerprint(); err != nil {
+		t.Fatal(err)
+	}
+	first, err := signer.Signed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.pinset = first.PinSet()
 	sock := fakeCore(t, func(conn *wire.Conn, call wire.Call) {
+		if call.Verb == "_enroll" && strings.Contains(string(call.Args), `"manifest"`) {
+			// The core turns arguments into a command line, which refuses a value that starts with "-" (lab 5 replay).
+			if strings.Contains(string(call.Args), `"value":"-`) {
+				_ = conn.Send(wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeUsage, Message: "value could be read as an option"}})
+				return
+			}
+			m, merr := signer.Signed()
+			raw, jerr := json.Marshal(m)
+			if merr != nil || jerr != nil {
+				_ = conn.Send(wire.Exit{Code: 1, Error: &wire.Error{Code: wire.CodeDeviceFailure, Message: "no manifest"}})
+				return
+			}
+			_ = conn.Send(wire.Accepted{Call: "srv"})
+			_ = conn.Send(wire.Exit{Code: 0, Result: raw})
+			return
+		}
 		r.cores <- call
 		if call.Verb == "_enroll" && r.denyEnroll.Load() {
 			_ = conn.Send(wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeDenied, Message: "the invite code is not valid for this account"}})

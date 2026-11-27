@@ -27,7 +27,7 @@ type remoteCaller interface {
 const contextsRefused = "contexts are for your own account: root and the service user never use them"
 
 const (
-	loginUsage   = "frostline login INVITE [--name NAME] [--default-device DEVICE]   |   frostline login URL --pin PIN [--name NAME] [--default-device DEVICE] [--token-file FILE]"
+	loginUsage   = "frostline login INVITE [--name NAME] [--default-device DEVICE]   |   frostline login URL --pin PIN [--core-key FP] [--name NAME] [--default-device DEVICE] [--token-file FILE]"
 	contextUsage = "frostline context ls | use NAME | rm NAME"
 	maxTokenRead = 4097
 )
@@ -114,7 +114,8 @@ func (app *frontend) routeContexts(ctx context.Context, tokens []string, jsonMod
 type failFn = func(render.ClientErrorKind, string, string) (int, bool)
 
 type loginOptions struct {
-	url, pin, name, device, tokenFile string
+	url, pin, name, device, tokenFile, core string
+	setOrigin                               bool
 }
 
 func parseLogin(args []string) (loginOptions, string) {
@@ -141,6 +142,10 @@ func parseLogin(args []string) (loginOptions, string) {
 			o.device, ok = take()
 		case "--token-file":
 			o.tokenFile, ok = take()
+		case "--core-key":
+			o.core, ok = take()
+		case "--set-origin":
+			o.setOrigin, ok = !inline, !inline
 		default:
 			if strings.HasPrefix(args[i], "-") || o.url != "" {
 				return o, "unexpected argument " + args[i]
@@ -154,6 +159,10 @@ func parseLogin(args []string) (loginOptions, string) {
 	switch {
 	case o.url == "":
 		return o, "a box address is required"
+	case o.core != "" && !remote.ValidCoreKey(o.core):
+		return o, "--core-key is the 64 hex digits of the box core's key fingerprint"
+	case o.setOrigin && o.core == "":
+		return o, "--set-origin needs --core-key"
 	case o.pin == "":
 		return o, "--pin is required: the box's key fingerprint, from its admin or `frostline serve` (there is no certificate authority to ask)"
 	}
@@ -186,9 +195,16 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 		return fail(render.ClientUsage, err.Error(), loginUsage)
 	}
 	defer store.Close()
-	c := &remote.Context{Name: opts.name, URL: opts.url, Pin: opts.pin, Device: opts.device}
+	c := &remote.Context{Name: opts.name, URL: opts.url, Pin: opts.pin, Device: opts.device, Core: opts.core}
 	if err = remote.Login(ctx, store, c, token, build); err != nil {
 		return app.remoteFailure("login", jsonMode, err), true
+	}
+	if opts.setOrigin {
+		// The installer says this front came from this box: check the box's signed manifest against the invite's core key
+		// and remember its sequence number, so no older build set is ever accepted from it (REVIEW-1690 B1, S1).
+		if err = app.recordOrigin(ctx, store, c, token, build); err != nil {
+			return app.remoteFailure("login", jsonMode, err), true
+		}
 	}
 	current, _ := store.Current()
 	return app.printResult(jsonMode, struct {
@@ -200,7 +216,27 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 	}{"login", c.Name, c.URL, current, true}, fmt.Sprintf("logged in to %s as context %s (current: %s)", c.URL, c.Name, current)), true
 }
 
-// loginInvite is `frostline login flinv1:HOST:PORT:SPKI:CODE`: the invite carries the box's key pin and a one-time code, so
+// recordOrigin makes c's box the origin of this front.
+func (app *frontend) recordOrigin(ctx context.Context, store *remote.Store, c *remote.Context, token string, build https.Build) error {
+	pin, err := https.ParsePin(c.Pin)
+	if err != nil {
+		return fmt.Errorf("%w: %w", remote.ErrContext, err)
+	}
+	client, err := https.NewClient(c.URL, pin, token, build, "")
+	if err != nil {
+		return fmt.Errorf("%w: %w", remote.ErrContext, err)
+	}
+	m, err := client.ClientManifest(ctx)
+	if err == nil {
+		err = m.Verify(c.Core)
+	}
+	if err != nil {
+		return fmt.Errorf("%w: the box's signed manifest does not verify against the invite's core key (%w); this front was not marked as coming from it", remote.ErrContext, err)
+	}
+	return store.SetOrigin(&remote.Origin{Core: c.Core, Context: c.Name, Seq: m.Seq})
+}
+
+// loginInvite is `frostline login flinv2:HOST:PORT:SPKI:CORE:PINSET:CODE`: the invite carries the box's key pin and a one-time code, so
 // there is no token to paste. --pin, --token-file and a second address are refused (the invite is the whole credential).
 func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bool, fail failFn) (int, bool) {
 	inv, err := remote.ParseInvite(args[0])
@@ -208,7 +244,7 @@ func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bo
 		return fail(render.ClientUsage, err.Error(), loginUsage)
 	}
 	for _, a := range args[1:] {
-		if flag, _, _ := strings.Cut(a, "="); flag == "--pin" || flag == "--token-file" {
+		if flag, _, _ := strings.Cut(a, "="); flag == "--pin" || flag == "--token-file" || flag == "--core-key" || flag == "--set-origin" {
 			return fail(render.ClientUsage, "an invite takes only --name and --default-device", loginUsage)
 		}
 	}

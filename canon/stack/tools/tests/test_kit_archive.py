@@ -121,6 +121,7 @@ class GoReproducibility(unittest.TestCase):
         unit.mkdir(parents=True)
         for name in ('frostline-core.socket', 'frostline-core.service'):
             (unit / name).write_text(name)
+        (self.canon / 'stack/kit/client-install.sh').write_text('#!/bin/sh\n')   # packed beside the front for /v1/install
         write_go_builders(self.canon, 'printf "mock worker" > "$out"\n[ -z "${2:-}" ] || [ "$2" = linux-arm64 ] || echo notice > "$2"')
         packers = {'go/cmd/frostline-core': 'put_core', 'go/cmd/frostline': 'put_front',
                    'stack/tools/resident-worker': 'put_resident_worker', 'stack/tools/goru-worker': 'put_goru_worker'}

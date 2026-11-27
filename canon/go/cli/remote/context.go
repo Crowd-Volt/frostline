@@ -47,7 +47,10 @@ type Context struct {
 	URL    string `json:"url"`
 	Pin    string `json:"pin"`
 	Device string `json:"device,omitempty"`
-	V      int    `json:"v"`
+	// Core is the fingerprint of the box core's manifest-signing key, from the invite; a context without one cannot
+	// update the front.
+	Core string `json:"core,omitempty"`
+	V    int    `json:"v"`
 }
 
 // Resolved is a context with its token read.
@@ -143,6 +146,9 @@ func (c *Context) Validate() error {
 	}
 	if _, err = https.ParsePin(c.Pin); err != nil {
 		return fmt.Errorf("%w: %w", ErrContext, err)
+	}
+	if c.Core != "" && !ValidCoreKey(c.Core) {
+		return fmt.Errorf("%w: the core key fingerprint is 64 hex digits", ErrContext)
 	}
 	if c.Device != "" && !nameRE.MatchString(c.Device) {
 		return fmt.Errorf("%w: a device name is letters, digits, . _ - (got %q)", ErrContext, truncate(c.Device))
@@ -413,6 +419,12 @@ func Login(ctx context.Context, store *Store, c *Context, token string, build ht
 	}
 	if err = client.Check(ctx); err != nil {
 		return fmt.Errorf("login to %s: %w", c.URL, err)
+	}
+	if c.Core != "" {
+		// A context that names its core key is saved only when the box's manifest verifies against it (REVIEW-1690b S1).
+		if verr := VerifyCore(ctx, client, c.Core); verr != nil {
+			return verr
+		}
 	}
 	return store.Save(c, token)
 }

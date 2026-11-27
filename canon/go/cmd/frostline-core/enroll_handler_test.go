@@ -26,7 +26,7 @@ func enrollBox(t *testing.T) (*box, string) {
 				return 5001, nil
 			}
 			return 0, errEnrollTarget
-		})})
+		}, nil)})
 	return b2, name
 }
 
@@ -101,7 +101,7 @@ func TestEnrollCodeIsBoundToItsUID(t *testing.T) {
 	run := func(who local.Principal, args string) (service.Outcome, map[string]any) {
 		var in struct{ Action, Value string }
 		must(t, json.Unmarshal([]byte(args), &in))
-		out := enrollServe(t.Context(), store, member, who, wire.OriginCLI, in.Action, in.Value)
+		out := enrollServe(t.Context(), store, member, nil, who, wire.OriginCLI, in.Action, in.Value)
 		var m map[string]any
 		if len(out.Result) > 0 {
 			must(t, json.Unmarshal(out.Result, &m))
@@ -147,29 +147,29 @@ func TestEnrollRevoke(t *testing.T) {
 	member := func(string) (uint32, error) { return 1001, nil }
 	admin := local.Principal{Account: "boss", Role: local.RoleAdmin, UID: 1000}
 	alice := local.Principal{Account: "alice", Role: local.RoleMember, UID: 1001}
-	out := enrollServe(t.Context(), store, member, admin, wire.OriginCLI, "mint", "alice")
+	out := enrollServe(t.Context(), store, member, nil, admin, wire.OriginCLI, "mint", "alice")
 	var minted struct{ Code, ID string }
 	must(t, json.Unmarshal(out.Result, &minted))
 	if out.Code != 0 || len(minted.ID) != 12 || strings.Contains(minted.Code, minted.ID) {
 		t.Fatalf("mint: %+v %+v", out, minted)
 	}
-	if out = enrollServe(t.Context(), store, member, alice, wire.OriginCLI, "revoke", minted.ID); out.Code == 0 {
+	if out = enrollServe(t.Context(), store, member, nil, alice, wire.OriginCLI, "revoke", minted.ID); out.Code == 0 {
 		t.Fatal("a member withdrew an invite")
 	}
-	if out = enrollServe(t.Context(), store, member, admin, wire.OriginCLI, "revoke", "not-an-id"); out.Code == 0 {
+	if out = enrollServe(t.Context(), store, member, nil, admin, wire.OriginCLI, "revoke", "not-an-id"); out.Code == 0 {
 		t.Fatal("a malformed id was accepted")
 	}
-	if out = enrollServe(t.Context(), store, member, admin, wire.OriginCLI, "revoke", minted.ID); out.Code != 0 || !strings.Contains(string(out.Result), `"revoked":1`) {
+	if out = enrollServe(t.Context(), store, member, nil, admin, wire.OriginCLI, "revoke", minted.ID); out.Code != 0 || !strings.Contains(string(out.Result), `"revoked":1`) {
 		t.Fatalf("revoke: %+v %s", out, out.Result)
 	}
-	if out = enrollServe(t.Context(), store, member, alice, wire.OriginServe, "redeem", minted.Code); out.Code == 0 {
+	if out = enrollServe(t.Context(), store, member, nil, alice, wire.OriginServe, "redeem", minted.Code); out.Code == 0 {
 		t.Fatal("a withdrawn code redeemed")
 	}
-	if out = enrollServe(t.Context(), store, member, admin, wire.OriginCLI, "revoke", minted.ID); out.Code != 0 || !strings.Contains(string(out.Result), `"revoked":0`) {
+	if out = enrollServe(t.Context(), store, member, nil, admin, wire.OriginCLI, "revoke", minted.ID); out.Code != 0 || !strings.Contains(string(out.Result), `"revoked":0`) {
 		t.Fatalf("a second revoke: %+v %s", out, out.Result)
 	}
 	// serve itself may redeem but never mint
-	if out = enrollServe(t.Context(), store, member, admin, wire.OriginServe, "mint", "alice"); out.Code == 0 {
+	if out = enrollServe(t.Context(), store, member, nil, admin, wire.OriginServe, "mint", "alice"); out.Code == 0 {
 		t.Fatal("serve minted")
 	}
 }

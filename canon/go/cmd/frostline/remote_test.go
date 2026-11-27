@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"frostline/api/https"
+	"frostline/api/signedmanifest"
 	"frostline/api/wire"
 	"frostline/cli/callerio"
 	"frostline/cli/local"
@@ -70,6 +72,33 @@ func (oneInvite) Enroll(_ context.Context, code string) (https.Enrollment, error
 	return https.Enrollment{Token: loginToken, Name: "laptop-1", Scopes: []string{"drive"}, Expires: time.Now().Add(time.Hour).Unix()}, nil
 }
 
+// signedKit is a ClientKit whose manifest the test's core key signs.
+type signedKit struct {
+	key ed25519.PrivateKey
+}
+
+func (signedKit) Script() []byte { return []byte("#!/bin/sh\n") }
+func (k signedKit) Manifest(context.Context) ([]byte, error) {
+	return json.Marshal(signedmanifest.SignManifest(k.key, 1, map[string]string{"linux-arm64": strings.Repeat("a", 64)}))
+}
+func (signedKit) Open(https.Target) (io.ReadSeekCloser, error) { return nil, https.ErrNoClientBuild }
+
+// loginCore is the fingerprint of the key the test box signs its manifest with.
+var loginCoreKey = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
+
+func loginCore() string {
+	pub, _ := loginCoreKey.Public().(ed25519.PublicKey)
+	return signedmanifest.KeyFingerprint(pub)
+}
+
+func loginDigest() https.Digest {
+	var d https.Digest
+	for i := range d {
+		d[i] = 0xaa
+	}
+	return d
+}
+
 func aBoxWith(t *testing.T, enroller https.Enroller) (url, pin string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "tls")
@@ -80,7 +109,7 @@ func aBoxWith(t *testing.T, enroller https.Enroller) (url, pin string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv, err := https.NewServer(&https.Config{Auth: oneToken{}, Policy: openPolicy{}, Blobs: emptyStore{}, Core: noCore{}, Unpinned: true, Enroller: enroller,
+	srv, err := https.NewServer(&https.Config{Auth: oneToken{}, Policy: openPolicy{}, Blobs: emptyStore{}, Core: noCore{}, Unpinned: true, Enroller: enroller, ClientKit: signedKit{key: loginCoreKey}, Builds: map[https.Target]https.Digest{"linux-arm64": loginDigest()},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +221,7 @@ func TestLoginByInviteRedeemsAndSavesAContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	invite := "flinv1:" + host + ":" + port + ":" + hex.EncodeToString(p[:]) + ":"
+	invite := "flinv2:" + host + ":" + port + ":" + hex.EncodeToString(p[:]) + ":" + loginCore() + ":" + strings.Repeat("12", 32) + ":"
 	r := newRig(t, "")
 	if code := r.run(t, "login", invite+"wrong-code-wrong-code-xx", "--name", "box"); code == 0 {
 		t.Fatalf("a wrong code logged in: %s", r.stdout)
@@ -211,6 +240,18 @@ func TestLoginByInviteRedeemsAndSavesAContext(t *testing.T) {
 	defer store.Close()
 	if rc, _, rerr := store.Resolve(""); rerr != nil || rc.Name != "box" || rc.Token != loginToken || rc.Pin != pin {
 		t.Fatalf("saved: %+v, %v", rc, rerr)
+	}
+	// an invite whose core key is not the box's saves nothing
+	swapped := strings.Replace(invite, loginCore(), strings.Repeat("0", 64), 1)
+	r = newRig(t, "")
+	if code := r.run(t, "login", swapped+"good-code-good-code-good", "--name", "swapped"); code == 0 || !strings.Contains(r.stdout.String()+r.stderr.String(), "does not verify") {
+		t.Fatalf("a swapped core key logged in: %d %s %s", code, r.stdout, r.stderr)
+	}
+	if st, serr := remote.OpenStore(r.conf, false); serr == nil {
+		if got, gerr := st.Get("swapped"); gerr == nil && got != nil {
+			t.Fatal("a context was saved for a swapped core key")
+		}
+		st.Close()
 	}
 	if code := r.run(t, "login", invite+"good-code-good-code-good", "--pin", pin); code == 0 {
 		t.Fatal("an invite with --pin was accepted")
@@ -412,7 +453,7 @@ func TestContextSelection(t *testing.T) {
 func TestARemoteContextRefusesWhatDoesNotRunThroughIt(t *testing.T) {
 	r := newRig(t, "")
 	r.save(t, "one", "")
-	for _, argv := range [][]string{{"serve"}, {"forward", "ls"}, {"update"}, {"apps"}, {"status"}, {"rn", "up"}, {"nonsense"}} {
+	for _, argv := range [][]string{{"serve"}, {"forward", "ls"}, {"apps"}, {"status"}, {"rn", "up"}, {"nonsense"}} {
 		if code := r.run(t, append(argv, "--json")...); code != 2 || !strings.Contains(r.stdout.String(), "does not run through a context yet") {
 			t.Errorf("%v: status %d, stdout %s", argv, code, r.stdout)
 		}

@@ -71,8 +71,10 @@ type Config struct {
 	Audit    Auditor       // optional: records every authenticated /v2/call (serve always sets it)
 	Journal  UploadJournal // optional: keeps each credential's partial uploads across a restart
 	Enroller Enroller      // optional: serves POST /v2/enroll; without one the route does not exist
-	Limits   Limits
-	Unpinned bool
+	// ClientKit is optional: serves /v1/install and /v1/client/*; without one those routes do not exist.
+	ClientKit ClientKit
+	Limits    Limits
+	Unpinned  bool
 }
 
 // Server serves the /v2 routes. It holds per-token and total request counts and the call ids each token sent recently.
@@ -216,7 +218,7 @@ func serverHTTP2() *http.HTTP2Config {
 		PingTimeout: 15 * time.Second, WriteByteTimeout: 30 * time.Second}
 }
 
-// Handler routes /v2/call, /v2/blob/{sha256}, /v2/out/{sha256} and, with an Enroller, /v2/enroll. Every other path is not_found.
+// Handler routes /v2/call, /v2/blob/{sha256}, /v2/out/{sha256}, with an Enroller /v2/enroll and with a ClientKit /v1/install and /v1/client/*. Every other path is not_found.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("POST /v2/call", s.guard(s.call))
@@ -225,6 +227,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /v2/out/{digest}", s.guard(s.outGet))
 	if s.cfg.Enroller != nil {
 		mux.HandleFunc("POST /v2/enroll", s.enrollRoute)
+	}
+	if s.cfg.ClientKit != nil {
+		s.clientRoutes(mux)
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		refuse(w, KindNotFound, "no such route")
@@ -236,7 +241,12 @@ type handler func(w http.ResponseWriter, r *http.Request, grant Grant)
 
 // guard runs the checks every route shares, in this order: protocol, client build, total limit, token, token limit.
 // The total limit comes before the token so unauthenticated requests cannot queue unbounded work in the token store.
-func (s *Server) guard(next handler) http.Handler {
+func (s *Server) guard(next handler) http.Handler { return s.guardWith(next, true) }
+
+// guardAny is guard without the client-build check: the routes a stale client uses to get a current one.
+func (s *Server) guardAny(next handler) http.Handler { return s.guardWith(next, false) }
+
+func (s *Server) guardWith(next handler, checkBuild bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ProtoMajor != 2 {
 			s.noteRefusal(r, "", KindProtocol)
@@ -246,7 +256,7 @@ func (s *Server) guard(next handler) http.Handler {
 		var stale bool
 		var build Build
 		var want Digest
-		if !s.cfg.Unpinned {
+		if !s.cfg.Unpinned && checkBuild {
 			var ok, pinned bool
 			build, ok = parseBuild(r.Header.Get(HeaderClient))
 			want, pinned = s.cfg.Builds[build.Target]
