@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Fri, 27 Nov 2026 00:00:29 +0000
+Subject: [PATCH] fix(darling): name the host root without a trailing slash
+ (D283)
+
+What: vchroot_unexpand() answers "/Volumes/SystemRoot" for the host root, not "/Volumes/SystemRoot/". Every other path
+is unchanged.
+
+Why: D77 reports ATTR_DIR_MOUNTSTATUS by comparing that spelling with the mount name D76 gives ("/Volumes/SystemRoot"),
+so the one mount every host path goes through never said it was a mount point. CoreFoundation then answered
+NSURLIsVolumeKey = 0 and gave the directory itself as its NSURLParentDirectoryURLKey. -[NSURL bookmarkData...] walks
+parents up to the volume root: for any file under /Volumes/SystemRoot (the app under XCUITest) it built a chain of
+hundreds of CFURLs, each holding the next in its resource cache, and releasing it overflowed a 512 KB dispatch worker
+stack (S18-CodeApp: SIGSEGV in __CFURLDeallocate / _FileCacheFinalize).
+
+Evidence: lab 3, sealed canon 4.38, in-app probe: before, getattrlist("/Volumes/SystemRoot") mountstatus=0,
+F_GETPATH "/Volumes/SystemRoot/", isVolume=0, parent=itself; crash dump 2663 frames, 378 CFURL links, 524240 bytes used.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../emulation/src/linux_premigration/vchroot_userspace.c     | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+index 6661588..67f99e1 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/linux_premigration/vchroot_userspace.c
+@@ -620,6 +620,11 @@ int vchroot_unexpand(struct vchroot_unexpand_args* args)
+ 		int bytes = strlen(args->path) + 1;
+ 		memmove(args->path + sizeof(EXIT_PATH) - 1, args->path, bytes);
+ 		memcpy(args->path, EXIT_PATH, sizeof(EXIT_PATH) - 1);
++		/* D283: the host root is the escape directory itself, with no trailing slash. D76 names that mount
++		 * "/Volumes/SystemRoot"; D77 compares this spelling with it for ATTR_DIR_MOUNTSTATUS, so with the slash
++		 * the mount never said it was a mount point. */
++		if (bytes == 2 && args->path[sizeof(EXIT_PATH) - 1] == '/')
++			args->path[sizeof(EXIT_PATH) - 1] = '\0';
+ 	}
+ 
+ 	return 0;

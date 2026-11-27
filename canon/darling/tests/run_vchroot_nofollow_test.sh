@@ -78,9 +78,22 @@ int main(int argc, char **argv)
     assert(unlink(args.path) == 0);
     snprintf(expected, sizeof(expected), "%s/real/file", argv[1]);
     assert(access(expected, F_OK) == 0);
+
+    /* D283: the guest names of host paths. The host root is the escape directory itself: with a trailing slash it did
+     * not equal the mount's name, so getattrlist never marked it a mount point and CFURL walked its parents for ever. */
+    snprintf(expected, sizeof(expected), "%s/real", argv[1]);
+    const char *names[][2] = {{"/", "/Volumes/SystemRoot"}, {"/etc", "/Volumes/SystemRoot/etc"},
+                              {"/var/lib/", "/Volumes/SystemRoot/var/lib/"}, {argv[1], "/"}, {expected, "/real"}};
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        struct vchroot_unexpand_args back;
+        memset(&back, 0, sizeof(back));
+        strcpy(back.path, names[i][0]);
+        assert(vchroot_unexpand(&back) == 0);
+        assert(strcmp(back.path, names[i][1]) == 0);
+    }
     return 0;
 }
 PROBE
 "${CC:-cc}" -std=gnu11 -I "$tmp" -I "$emu/src/linux_premigration" "$tmp/probe.c" -o "$tmp/probe"
 "$tmp/probe" "$tmp/root"
-echo 'PASS /.nofollow/ rejects guest symlink traversal and supports terminal operations and runtime view traversal'
+echo 'PASS /.nofollow/ rejects guest symlink traversal and supports terminal operations and runtime view traversal; the host root unexpands to /Volumes/SystemRoot'
