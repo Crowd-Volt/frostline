@@ -51,16 +51,23 @@ class BlockingWaits(unittest.TestCase):
             'spec = importlib.util.spec_from_file_location("s", %r)\n'
             'm = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
             'c = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(10)"])\n'
+            'print("waiting", flush=True)\n'
             'try: m._wait_child(c, 10.0)\n'
             'finally: c.kill(); c.wait()\n'
         ) % str(REPO / 'runtime/arm-dnssd/serve.py')
-        p = subprocess.Popen([sys.executable, '-B', '-c', helper])
+        p = subprocess.Popen([sys.executable, '-B', '-c', helper], stdout=subprocess.PIPE, text=True)
+        assert p.stdout is not None
+        self.addCleanup(p.stdout.close)
         try:
-            time.sleep(0.25)
+            # not time.sleep(0.25): Python under load was still importing (blocking reads count as voluntary switches) when the
+            # window began. The helper says when it is about to wait; a polling wait is 20 a second (30 in the window), a
+            # blocking one a handful at most, so 8 separates them on a busy box too (4 were seen, with a limit of 3).
+            self.assertEqual(p.stdout.readline().strip(), 'waiting')
+            time.sleep(0.1)
             v0 = _vcs(p.pid)
             time.sleep(1.5)
             v1 = _vcs(p.pid)
-            self.assertLessEqual(v1 - v0, 3, 'expected blocking wait, saw %d vcs in 1.5s' % (v1 - v0))
+            self.assertLessEqual(v1 - v0, 8, 'expected blocking wait, saw %d vcs in 1.5s' % (v1 - v0))
         finally:
             p.kill()
             p.wait()
@@ -79,7 +86,7 @@ class BlockingWaits(unittest.TestCase):
         theirs.send(b'E 1 0')
         t0 = time.monotonic()
         self.assertEqual(gen.wait(timeout=2.0), 0)
-        self.assertLess(time.monotonic() - t0, 0.2)
+        self.assertLess(time.monotonic() - t0, 1.0)   # the answer wakes it; the timeout is 2 s (0.2 s failed on a busy box)
 
     def test_device_channel_eof_closes_pidfd(self):
         spec = importlib.util.spec_from_file_location('dev_chan_eof_r32', REPO / 'runtime/demoapp-launch/device_channel.py')
@@ -124,11 +131,15 @@ class BlockingWaits(unittest.TestCase):
                                   '--plugin', '/nonexistent/flmsl-plugin.so'],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                time.sleep(0.25)
+                end = time.monotonic() + 60   # serve makes its request folder when it is up: wait for that, not for 0.25 s
+                while time.monotonic() < end and not (Path(td) / 'req').is_dir():
+                    time.sleep(0.02)
+                self.assertTrue((Path(td) / 'req').is_dir(), 'flmslc serve did not start')
+                time.sleep(0.1)
                 v0 = _vcs(p.pid)
                 time.sleep(1.2)
                 v1 = _vcs(p.pid)
-                self.assertLessEqual(v1 - v0, 3, 'flmslc serve woke %d times in 1.2s while idle' % (v1 - v0))
+                self.assertLessEqual(v1 - v0, 8, 'flmslc serve woke %d times in 1.2s while idle' % (v1 - v0))   # a poll is 24 or more
                 # A malformed request (untrusted input): consumed, no result written for it, and NOT a busy loop
                 key = 'de' * 32
                 bad = Path(td) / 'req' / (key + '.json')
@@ -289,8 +300,9 @@ class MonitorIdleAndRelease(unittest.TestCase):
                 (out / 'release').write_text('1')
                 p.wait(timeout=30.0)
                 # woken by the release: the monitor's exit work only (0.6 s on a box at load 60 to 100). Not woken: the rest of
-                # its 1 s idle sleep, about 0.95 s from this wake. 0.8 s sits between them (0.5 s failed at 0.6 under load).
-                self.assertLess(time.monotonic() - t0, 0.8, 'inotify release wakeup was slow')
+                # its 1 s idle sleep, about 0.95 s from this wake. 0.9 s sits between them (0.5 s failed at 0.6 and 0.8 at 0.804
+                # under load).
+                self.assertLess(time.monotonic() - t0, 0.9, 'inotify release wakeup was slow')
                 late_sha = hashlib.sha256(late_raw).hexdigest()
                 rows = [json.loads(l) for l in (out / 'timeline.jsonl').read_text().splitlines()]
                 self.assertTrue(any(r.get('sha256') == late_sha for r in rows), 'late frame with frozen display.present was missed')
@@ -378,7 +390,7 @@ class SupervisorIdle(unittest.TestCase):
             stop_file = d / 'stop-s2'
             proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
             app1 = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])
-            app2 = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(0.4)'])
+            app2 = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])   # ended by the test, once it is bound
             (frames / 'client-pid.txt').write_text('%d\n' % app1.pid)
             s = {'id': 's2', 'state': 'ready', 't_up': time.time(), 'run': str(run), 'app_run': str(run),
                  'frames': str(frames), 'boot': {}}
@@ -394,18 +406,50 @@ class SupervisorIdle(unittest.TestCase):
                 try:
                     import threading
 
-                    def swap_and_stop():
-                        time.sleep(0.2)
-                        # Swap receipt to app2 while app1 stays alive; wait for app2 to exit and get recorded, then stop
-                        (frames / 'client-pid.txt').write_text('%d\n' % app2.pid)
-                        app2.wait(timeout=5)
-                        time.sleep(0.6)
-                        stop_file.write_text('1')
+                    def bound(pid: int) -> bool:
+                        """whether this process holds a pidfd of PID (its fdinfo names the process)"""
+                        for fd in os.listdir('/proc/self/fd'):
+                            try:
+                                if f'\nPid:\t{pid}\n' in '\n' + Path('/proc/self/fdinfo/' + fd).read_text():
+                                    return True
+                            except OSError:
+                                pass
+                        return False
+
+                    problems = []
+
+                    def exited_pid() -> object:
+                        rec = s.get('app_exit')
+                        return rec.get('pid') if isinstance(rec, dict) else None
+
+                    def until(cond: Callable[[], object], what: str) -> bool:
+                        end = time.monotonic() + 60
+                        while time.monotonic() < end and not cond():
+                            time.sleep(0.01)
+                        if not cond():
+                            problems.append(what)
+                        return not problems
+
+                    def swap_and_stop() -> None:
+                        # Every step waits for what the supervisor has done. The old test slept 0.2 s, swapped the receipt, and let app2
+                        # end on its own 0.4 s timer: on a busy box app2 was gone before the supervisor looked at the new receipt (9 of
+                        # 90 runs at load 55), and no exit of app2 was ever recorded.
+                        try:
+                            if until(lambda: bound(app1.pid), 'the supervisor never bound the first app'):
+                                # Swap receipt to app2 while app1 stays alive; wait for the rebind, end app2, wait for its exit record
+                                (frames / 'client-pid.txt').write_text('%d\n' % app2.pid)
+                            if until(lambda: bound(app2.pid), 'the supervisor never rebound to the new receipt'):
+                                app2.terminate()
+                                app2.wait(timeout=30)
+                                until(lambda: exited_pid() == app2.pid, 'the exit of the new app was never recorded')
+                        finally:
+                            stop_file.write_text('1')   # whatever happened, the supervisor is told to stop
 
                     th = threading.Thread(target=swap_and_stop, daemon=True)
                     th.start()
                     F.supervise_tail(s, proc, stop_file, lambda **kw: s.update(kw), run, None)
-                    th.join(timeout=5)
+                    th.join(timeout=60)
+                    self.assertEqual(problems, [])
                     self.assertEqual((s.get('app_exit') or {}).get('pid'), app2.pid, s)
                 finally:
                     F.stop_run, F.reap_leftovers, F._frame_logs_finish, F.read_session_raw, FRU.below_session = (
