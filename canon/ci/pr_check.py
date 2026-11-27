@@ -1314,6 +1314,17 @@ GO_CODE_MODE_INPUTS = ('canon/stack/tools/verbs.json', 'canon/stack/tools/fl.js'
 # What a pinned binary is built from (canon/stack/kit/go-pins.sh and the four build.sh it runs).
 GO_PIN_INPUTS = ('canon/go/', 'canon/stack/tools/resident-worker/', 'canon/stack/tools/goru-worker/')
 GO_PIN_SCRIPT = 'canon/stack/kit/go-pins.sh'
+# What the Code Mode jail's own Go suite (goru-worker/*_test.go, built by its build.sh) depends on besides the worker itself:
+# the broker the worker talks to and the front that admits a run.
+GORU_TOOLS = 'canon/stack/tools/'
+
+
+def goru_input(path):
+    """True for a path that can change what the jail's Go suite proves: the worker, the broker modules, the run front."""
+    if not path.startswith(GORU_TOOLS):
+        return False
+    name = path.removeprefix(GORU_TOOLS)
+    return name.startswith('goru-worker/') or re.fullmatch(r'frostline_run(_\w+)?\.py|frostline_client_main\.py', name) is not None
 
 
 def go_plan(env, *, do_lint, do_tests):
@@ -1324,13 +1335,15 @@ def go_plan(env, *, do_lint, do_tests):
     release = bool(env.get('FROSTLINE_KIT_RELEASE'))
     paths = None if release else changed_paths()
     if paths is not None and not any(path.startswith(GO_PIN_INPUTS + ('canon/stack/tools/verbs/',))
-            or path in ('canon/ci/pr_check.py', GO_PIN_SCRIPT) + GO_CODE_MODE_INPUTS for path in paths):
+            or path in ('canon/ci/pr_check.py', GO_PIN_SCRIPT) + GO_CODE_MODE_INPUTS or goru_input(path) for path in paths):
         return None
     if not root.is_dir():
         return None
     mode = 'all' if do_lint and do_tests else 'lint' if do_lint else 'tests'
     pins = paths is None or any(path.startswith(GO_PIN_INPUTS) or path == GO_PIN_SCRIPT for path in paths)
-    return [sys.executable, str(root / 'tools/check.py'), mode], dict(env, FROSTLINE_GO_PINS='1' if pins else '0')
+    goru = paths is None or any(goru_input(path) for path in paths)   # a release and an unknown diff run the jail's suite too
+    return [sys.executable, str(root / 'tools/check.py'), mode], dict(
+        env, FROSTLINE_GO_PINS='1' if pins else '0', FROSTLINE_GORU_TESTS='1' if goru else '0')
 
 
 def go_verdict(returncode, started):

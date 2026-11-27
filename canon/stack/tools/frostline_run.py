@@ -213,12 +213,8 @@ def policy_status(multi_user, policy_file=RUN_POLICY_FILE):
         if val in ('off', '0', 'false', 'no', 'disabled'):
             return False, 'disabled by %s' % p, 'policy-off'
         return False, 'unrecognized value %r in %s (expected on goru or off)' % (val[:32], p), 'policy-error'
-    if multi_user:
-        return (False,
-                'frostline run is off by default on a team-layout install; an admin can enable it with: '
-                'echo "on goru" | sudo tee %s' % p,
-                'team-default-off')
-    return True, 'enabled by default on single-owner install (requires a contained worker)', 'single-default-on'
+    # no file: on, on every layout. An admin turns it off with `off` in this file (`--no-code-mode` at install writes it)
+    return True, 'enabled by default (requires a contained worker)', 'default-on'
 
 
 def _python_in_usr():
@@ -561,8 +557,10 @@ class Broker:
     """Typed allowlist broker running in the calling member's process. Every inner call executes through EXEC_CLI
     (which runs the installed frostline client as the member) and records a trace entry and a journal row."""
 
-    def __init__(self, exec_cli, *, run_id, device=None, max_calls=MAX_CALLS, journal=True, cleanup_cli=None, deadline=None, capture_images=False, token_policy=None, session_cli=None, timeout=None):
+    def __init__(self, exec_cli, *, run_id, device=None, max_calls=MAX_CALLS, journal=True, cleanup_cli=None, deadline=None, capture_images=False, token_policy=None, session_cli=None, timeout=None, devices: Callable[[], Any] | None = None):
+        AUTH.require_identity(token_policy)   # a delegated authority without its name and id never gets a broker (a Refused)
         self.exec_cli = exec_cli
+        self._devices = devices   # () -> the `devices --all` rows read at admission, or None: how d.on(NAME) learns who owns a name
         self.session_cli = session_cli or exec_cli
         self.cleanup_cli = cleanup_cli or exec_cli   # the teardown has its own time budget, past the run's deadline
         self.run_id = run_id
@@ -615,7 +613,7 @@ class Broker:
         for directory in pending:
             self._stop_take(directory)
 
-    def _stop_take(self, directory):
+    def _stop_take(self, directory: str):
         pre = ['--device', self.device] if self.device else []
         try:
             res = self.cleanup_cli(['--json'] + pre + ['record', '--stop', directory], self.run_id)
@@ -1326,7 +1324,7 @@ class Broker:
                     return self._reject(name, seq, started, issue, error='image-budget') | {
                         'image_reason': reply['image_reason']}
             if self.scoped and name in ('devices', 'ps', 'run-list'):
-                bounded = AUTH.filter_output({**(rec or {}), 'devices': [self.scope_device]}, argv, self.scope_device,
+                bounded = AUTH.filter_output({**(rec or {}), 'devices': [self.device]}, argv, self.device,
                                               json.dumps(reply).encode(), limit)
                 reply = json.loads(bounded.splitlines()[-1])
             if self.scoped and sidecar and name == 'add':
@@ -1475,34 +1473,47 @@ class Broker:
     def device(self, name: str | None) -> None:
         self._device = name
 
-    @property
-    def scope_device(self) -> str | None:
-        """the device a scoped token is checked against. A d.on(NAME) call carries NAME as the script wrote it (the core maps
-        it); a token pinned to a member's devices stores the mapped names, so the check maps NAME the same way"""
-        if self._call_device is None:
-            return self._device
+    def canonical_device(self, name: str) -> str:
+        """What the core makes of --device NAME for this member (authz.MemberDevice, frostline_users.member_device): a name the
+        owner store knows stays as it is, any other becomes u<uid>-NAME in the member's namespace. The pin is checked against
+        this name and the CLI is sent this name, so the two can never differ (REVIEW-goru-jail finding 2). The owner store is
+        service-only, so a member's run reads who owns a name from the device list its admission already read."""
         import frostline_users as USERS
         if not USERS.multi_user():
-            return self._call_device
+            return name
         import pwd
-        try:
-            return USERS.member_device(pwd.getpwuid(os.getuid()).pw_name, self._call_device, Path('/nonexistent'))
-        except ValueError:
-            return self._call_device
+        account = pwd.getpwuid(os.getuid()).pw_name
+        rows = self._devices() if self._devices is not None else None
+        if isinstance(rows, list):
+            if any(isinstance(row, dict) and row.get('device') == name and row.get('owner') for row in rows):
+                return name
+            return USERS.member_device(account, name, Path('/nonexistent')) or name
+        try:   # no list: the owner store answers (a service run)
+            return USERS.member_device(account, name, Path('devices')) or name
+        except USERS.OwnerStoreError:
+            if self.scoped:
+                raise   # a pin is checked against a name nobody could resolve: refuse
+            return name   # the member's own run: the core maps the name as written
 
     def _bound(self, req: object) -> tuple[object, str | None, dict[str, Any] | None]:
-        """a typed call made through d.on(NAME) carries its device: take it off the envelope. The name goes through as the
-        script wrote it: the core maps it into a member's namespace, as for --device, and checks the owner call by call"""
+        """a typed call made through d.on(NAME) carries its device: take it off the envelope. The name is made the one the core
+        would act on (canonical_device) and that name alone is checked against the pin and sent; the core still checks the owner
+        call by call"""
         if not (isinstance(req, dict) and req.get('op') == 'device' and isinstance(req.get('args'), dict)
                 and 'device' in req['args']):
             return req, None, None
         args = dict(req['args'])
         name = args.pop('device')
         import frostline_users as USERS
-        if not isinstance(name, str) or USERS.device_name_error(name, allow_auto=False) is not None:
+        if not isinstance(name, str) or not name or USERS.device_name_error(name, allow_auto=False) is not None:
             return req, None, {'ok': False, 'error': 'usage', 'message': 'd.on takes a device name: ' + (
-                USERS.device_name_error(name, allow_auto=False) if isinstance(name, str) else 'a string')}
-        return {**req, 'args': args}, name, None
+                (USERS.device_name_error(name, allow_auto=False) or 'not empty') if isinstance(name, str) else 'a string')}
+        try:
+            canonical = self.canonical_device(name)
+        except (ValueError, OSError) as error:   # a name too long once prefixed, or an owner store that did not answer
+            return req, None, {'ok': False, 'error': 'usage' if isinstance(error, ValueError) else 'permission',
+                               'message': str(error)[:200] if isinstance(error, ValueError) else f'could not tell who owns device {name}'}
+        return {**req, 'args': args}, None if canonical == self._device else canonical, None
 
     def handle(self, req: object) -> dict[str, Any]:
         """One guest envelope -> one reply, stamped with the run's elapsed time (the sandbox has no clock of its own). The one
@@ -1666,13 +1677,13 @@ class Broker:
                 seconds = _num(args.get('timeout', 20), 'timeout', 1, 30)
                 return self._generic_call({'name': 'snapshot', 'args': {'flags': {'timeout': seconds}}}, seq, t0)
             if self.scoped and self.token_policy is not None and op == 'take':
-                AUTH.authorize_code_call(self.token_policy, self.scope_device, ['record'])
+                AUTH.authorize_code_call(self.token_policy, self.device, ['record'])
             argv, target, kind = self._translate(op, args)
             if repeat == 2 and op == 'tap' and ('ref' in args or 'x' in args):
                 argv, repeat = [*argv, '--count', '2'], 1
             action_argv = _with_expect(argv, expect_flags)
             if self.scoped and self.token_policy is not None:
-                AUTH.authorize_code_call(self.token_policy, self.scope_device, action_argv)
+                AUTH.authorize_code_call(self.token_policy, self.device, action_argv)
         except MalformedCall as error:
             return self._reject(op, seq, t0, str(error)[:200], terminal=True)
         except (ART.ArtifactError, REGION.RegionError) as error:
@@ -1730,7 +1741,7 @@ class Broker:
             res = self._logs_reply(res, target, args.get('tail', RUN_LOG_LINES))
         if res.get('ok') and kind == 'device':
             if self.scoped and op == 'devices' and isinstance(res.get('devices'), list):
-                res['devices'] = [row for row in res['devices'] if isinstance(row, dict) and row.get('device') == self.scope_device]
+                res['devices'] = [row for row in res['devices'] if isinstance(row, dict) and row.get('device') == self.device]
             res = device_reply(op, res)
         if verb_ok and not res.get('ok'):
             from_verb = False   # the verb succeeded and the broker's own check failed it: not a verb's typed failure
@@ -2729,7 +2740,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                out_tokens=DEFAULT_OUT_TOKENS, max_calls=MAX_CALLS, cpu_s=RLIMIT_CPU_S,
                policy_file=RUN_POLICY_FILE, journal=True, wait=0.0, devices_up=1, on_start=None,
                lang='js', goru_bin=None, cleanup_cli=None, policy=None, capture_images=False, token_policy=None,
-               service_session=None, session_cli=None):
+               service_session=None, session_cli=None, devices=None):
     """Execute JavaScript or TypeScript against the typed, device-pinned broker."""
     lang = 'js' if lang is None else lang
     if lang not in ('js', 'ts'):
@@ -2765,6 +2776,10 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
     allowed, reason, _ = policy if policy is not None else policy_status(multi_user, policy_file)
     if not allowed:
         return failure('disabled', reason)
+    try:
+        AUTH.require_identity(token_policy)   # before any lock, scope or worker (REVIEW-goru-jail finding 1)
+    except AUTH.Refused as refusal:
+        return failure('permission', refusal.message)
     if refused := static_scope_refusal(script, token_policy, device):
         call, message = refused
         preflight['preflight'] = {'kind': 'scope', 'call': call, 'message': message}
@@ -2814,7 +2829,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                            next='run from a login with an active systemd user manager and delegated cgroup controllers')
         broker = Broker(exec_cli, run_id=run_id, device=device, max_calls=max_calls, journal=journal,
                         cleanup_cli=cleanup_cli, deadline=deadline, capture_images=capture_images, token_policy=token_policy,
-                        session_cli=session_cli, timeout=timeout)
+                        session_cli=session_cli, timeout=timeout, devices=devices)
         parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             remaining_ms = int((deadline - time.monotonic()) * 1000)

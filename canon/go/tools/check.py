@@ -194,6 +194,18 @@ def run_lanes(lanes, parallel):
         raise ValueError(f'a step was skipped with no failure: {errors[0]}')
 
 
+# Tests that skip on purpose: each runs only as the child of another test, which carries the assertion.
+GORU_CHILD_TESTS = {'TestCloseInheritedHelper', 'TestContainHelper', 'TestPtracePeerHelper'}
+
+
+def short_tmpdir():
+    """A folder whose path leaves room for a Unix socket name (108 bytes in all) under the jail's tests."""
+    for candidate in (os.environ.get('TMPDIR', ''), '/dev/shm', '/tmp'):
+        if candidate and len(candidate) <= 40 and os.access(candidate, os.W_OK | os.X_OK):
+            return candidate
+    raise ValueError('no writable folder with a short path for the goru suite (TMPDIR, /dev/shm, /tmp)')
+
+
 def check(mode):
     arch = {'x86_64': 'amd64', 'aarch64': 'arm64', 'arm64': 'arm64'}[platform.machine()]
     system = platform.system().lower()
@@ -225,10 +237,33 @@ def check(mode):
         else:
             run('bash', ROOT.parent / 'stack/kit/go-pins.sh', env=env)
 
+    def goru_lane():
+        # The Code Mode jail's own suite (seccomp table, Landlock and privilege layers, hostile-script corpus) built and run by the
+        # worker's build.sh on this runner's architecture. It fails when it cannot run: a missing tool, a kernel without Landlock
+        # and a skipped test are failures here, never a pass.
+        if env.get('FROSTLINE_GORU_TESTS') == '0':
+            run.say('Go gate: goru suite not run: no input of the Code Mode jail changed (pr_check decides; a release always runs it)\n')
+            return
+        scratch = Path(tempfile.mkdtemp(prefix='flg-', dir=short_tmpdir()))
+        try:
+            text = run('bash', ROOT.parent / 'stack/tools/goru-worker/build.sh', scratch / 'frostline-goru',
+                       env={**env, 'TMPDIR': str(scratch), 'GOFLAGS': '-v', 'FROSTLINE_GORU_TEST': '1'},
+                       capture=True)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        skipped = sorted({m[1] for m in re.finditer(r'^\s*--- SKIP: (\w+)', text, re.M)} - GORU_CHILD_TESTS)
+        if skipped:
+            raise ValueError(f'goru suite skipped {", ".join(skipped)}: the jail was not proved on this runner')
+        if '--- PASS: TestRVGORU' not in text:
+            raise ValueError('goru suite did not run its hostile-script corpus')
+
     def test_lane():
         run('go', 'vet', './...', env=env)
         # The seed corpus of every fuzz target runs here as ordinary tests, under the race detector.
         run('go', 'test', '-race', '-shuffle=on', './...', env=env)
+        # After the race run, not beside it: the jail's probes read the box's open sockets and keep their own deadlines, so a
+        # loaded lane is the one way they flake (seen 2026-11-27 on the first check that ran them beside `go test -race`)
+        goru_lane()
 
     parallel = lanes_at_once(env)
     lanes = []

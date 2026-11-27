@@ -48,7 +48,7 @@ func (oneToken) Authenticate(_ context.Context, t string) (https.Grant, error) {
 	if t != loginToken {
 		return https.Grant{}, https.ErrAuth
 	}
-	return https.Grant{Name: "t"}, nil
+	return https.Grant{Name: "t", Scopes: []https.Scope{"admin"}}, nil
 }
 
 type openPolicy struct{}

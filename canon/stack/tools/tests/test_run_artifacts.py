@@ -24,6 +24,7 @@ class RunArtifactTests(unittest.TestCase):
     def setUp(self) -> None:
         self.home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(mock.patch.object(auth, "SPOOL", self.home / "spool"))
+        self.enterContext(mock.patch.object(auth, "CONF", self.home / "conf"))
         self.enterContext(mock.patch.object(auth, "room"))
         self.alice = {
             "name": "alice",
@@ -82,6 +83,115 @@ class RunArtifactTests(unittest.TestCase):
     @staticmethod
     def artifacts(broker: run.Broker, action: str, **options: object) -> dict[str, Any]:
         return broker.handle({"op": "artifacts", "args": {"action": action, **options}})
+
+    def test_a_named_scoped_authority_never_uses_the_shared_area(self) -> None:
+        """The MCP broker sends the token's name and id (REVIEW-1712b B1): its files are its own, never the member's shared
+        state/code-mode-files, where a pinned token could list every device's takes and reports."""
+        from frostline_run_verbs import artifact_root
+
+        shared = artifact_root(None, self.home / "state")
+        mine = artifact_root(self.alice, self.home / "state")
+        self.assertNotEqual(mine, shared)
+        self.assertEqual(mine.parent, (self.home / "spool").resolve())
+        self.assertEqual(mine.name, "alice-" + "a" * 12)
+        self.assertNotEqual(mine, artifact_root(self.bob, self.home / "state"))
+        decoded = auth.mcp_run_auth(
+            json.dumps({**self.alice, "uid": os.getuid()}), os.getuid()
+        )
+        self.assertEqual(decoded["name"], "alice")
+
+    def test_a_delegated_authority_without_a_name_and_id_is_refused_never_given_the_shared_area(
+        self,
+    ) -> None:
+        """REVIEW-goru-jail finding 1: a non-admin or pinned authority that arrives without a valid name and id fails the
+        run (permission) before any worker starts; it never falls back to state/code-mode-files."""
+        from frostline_run_verbs import artifact_root
+
+        good = {"name": "alice", "hash": "a" * 64}
+        for authority in (
+            {"scopes": ["drive"], "devices": []},
+            {"scopes": ["drive"], "devices": ["test1"]},
+            {"scopes": ["install"], "devices": []},
+            {"scopes": ["admin"], "devices": ["test1"]},
+            {"scopes": ["drive"], "devices": ["test1"], "name": "alice"},
+            {"scopes": ["drive"], "devices": ["test1"], "hash": "a" * 64},
+            {
+                "scopes": ["drive"],
+                "devices": ["test1"],
+                "name": "alice",
+                "hash": "A" * 64,
+            },
+            {
+                "scopes": ["drive"],
+                "devices": ["test1"],
+                "name": "../x",
+                "hash": "a" * 64,
+            },
+            {"scopes": ["drive"], "devices": ["test1"], **good, "hash": "a" * 63},
+        ):
+            with self.subTest(authority=authority):
+                with self.assertRaises(auth.Refused):
+                    artifact_root(authority, self.home / "state")
+                with self.assertRaises(auth.Refused):
+                    run.Broker(
+                        self.cli,
+                        run_id="r",
+                        device="test1",
+                        token_policy=authority,
+                        journal=False,
+                    )
+                with self.assertRaises(ValueError):
+                    auth.mcp_run_auth(
+                        json.dumps({**authority, "uid": os.getuid()}), os.getuid()
+                    )
+        # an unpinned administrator, and a call with no authority at all, keep the shared area
+        admin = {"scopes": ["admin"], "devices": []}
+        shared = artifact_root(None, self.home / "state")
+        self.assertEqual(artifact_root(admin, self.home / "state"), shared)
+        self.assertEqual(
+            auth.mcp_run_auth(json.dumps({**admin, "uid": 7}), 7), {**admin, "uid": 7}
+        )
+        run.Broker(
+            self.cli, run_id="r", device="test1", token_policy=admin, journal=False
+        )
+
+    def test_a_front_that_sends_no_name_and_id_fails_the_run_before_any_worker_starts(
+        self,
+    ) -> None:
+        authority = {"uid": os.getuid(), "scopes": ["drive"], "devices": ["test1"]}
+        output = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {auth.MCP_AUTH_ENV: json.dumps(authority)}),
+            mock.patch.object(run, "run_script") as started,
+            redirect_stdout(output),
+            mock.patch("sys.stderr", io.StringIO()),
+        ):
+            self.assertNotEqual(
+                client.run_as_caller(["run", "-c", "d.look()"], True, False), 0
+            )
+        self.assertEqual(
+            json.loads(output.getvalue().strip().splitlines()[-1])["error"],
+            "permission",
+        )
+        started.assert_not_called()
+
+    def test_a_token_made_again_under_the_same_name_starts_with_no_files_and_no_apps(
+        self,
+    ) -> None:
+        """REVIEW-goru-jail finding 1.3: the area, the app list and the quota ledger key on the credential's id"""
+        again = {**self.alice, "hash": "c" * 64}
+        first, second = auth.area(self.alice), auth.area(again)
+        self.assertNotEqual(first, second)
+        self.assertEqual({first.parent, second.parent}, {(self.home / "spool")})
+        for folder in (first.name, second.name):
+            self.assertRegex(folder, r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+            self.assertTrue(folder.startswith("alice-"))
+        self.assertIn("a" * 12, first.name)
+        self.assertNotEqual(auth.token_id(self.alice), auth.token_id(again))
+        (first / "out").mkdir()
+        (first / "out" / "old.png").write_bytes(b"x")
+        self.assertEqual(list(second.iterdir()), [])
+        self.assertNotEqual(auth._apps_file(self.alice), auth._apps_file(again))
 
     def test_scoped_member_lists_across_runs_and_reads_one_range_at_a_time(
         self,

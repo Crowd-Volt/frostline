@@ -81,6 +81,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if len(argv) == 1 && argv[0] == brokerCommand {
 		return app.forwardBroker(ctx)
 	}
+	if len(argv) == 1 && argv[0] == mcpBrokerCommand {
+		return app.mcpBroker(ctx)
+	}
 	if len(argv) == 2 && argv[0] == forwardDaemonCommand {
 		return app.forwardDaemon(ctx, argv[1])
 	}

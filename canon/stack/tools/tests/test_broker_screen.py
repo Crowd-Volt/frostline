@@ -66,7 +66,12 @@ class ScreenReadAccounting(unittest.TestCase):
             device="d2",
             journal=False,
             capture_images=True,
-            token_policy={"scopes": ["drive"], "devices": ["d2"]},
+            token_policy={
+                "scopes": ["drive"],
+                "devices": ["d2"],
+                "name": "screen",
+                "hash": "5" * 64,
+            },
         )
         with (
             mock.patch.object(F, "live_session", return_value=firmware),

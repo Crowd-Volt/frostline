@@ -21,6 +21,21 @@ class GenericVerbs(unittest.TestCase):
             self.enterContext(tempfile.TemporaryDirectory(prefix="fl-verb-test-"))
         )
         self.enterContext(patch.dict(os.environ, {"XDG_STATE_HOME": str(self.root)}))
+        self.enterContext(patch.object(auth, "SPOOL", self.root / "spool"))
+        self.enterContext(patch.object(auth, "CONF", self.root / "conf"))
+        self.enterContext(patch.object(auth, "room"))
+        # a named token resolves --run through the CLI; this suite pins the argv a route builds, not that lookup
+        self.enterContext(
+            patch.object(
+                auth,
+                "own_runs",
+                side_effect=lambda rec, device, argv, cwd: (argv, None),
+            )
+        )
+
+    @staticmethod
+    def token(scope: str) -> dict[str, Any]:
+        return {"scopes": [scope], "devices": ["d2"], "name": "verbs", "hash": "d" * 64}
 
     def execute(
         self,
@@ -49,9 +64,7 @@ class GenericVerbs(unittest.TestCase):
                 and options.get("pos")
             ):
                 target = (
-                    self.root
-                    / "frostline"
-                    / "code-mode-files"
+                    auth.area(self.token(scope))
                     / "out"
                     / ".code"
                     / Path(options["pos"][0]).relative_to("out")
@@ -66,7 +79,7 @@ class GenericVerbs(unittest.TestCase):
             run_id="r-fixture",
             device="d2",
             journal=False,
-            token_policy={"scopes": [scope], "devices": ["d2"]},
+            token_policy=self.token(scope),
         )
         try:
             result = broker._generic_call({"name": name, "args": options or {}}, 1, 0)
@@ -94,6 +107,24 @@ class GenericVerbs(unittest.TestCase):
         if argv[0] != "skill":  # early installed-client command
             F.parser().parse_args(argv)
         return argv
+
+    def test_a_leading_dash_is_refused_in_a_word_or_text_positional_of_a_route_with_no_separator(
+        self,
+    ) -> None:
+        """REVIEW-goru-jail finding 5: add, motion, multitouch and push-file put positionals before options with no `--`"""
+        for value in ("-x", "-", "-rf"):
+            with self.subTest(value=value):
+                result, cli, _ = self.execute(
+                    "push-file", {"pos": ["Demo", "out/a", value]}, scope="install"
+                )
+                self.assertEqual(result["error"], "usage", result)
+                cli.assert_not_called()
+        result, cli, _ = self.execute(
+            "push-file", {"pos": ["Demo", "out/a", "docs/x"]}, scope="install"
+        )
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(cli.call_args.args[0][3:5], ["push-file", "Demo"])
+        self.assertEqual(cli.call_args.args[0][-1], "docs/x")
 
     def test_catalog_and_artifact_install(self) -> None:
         self.assertEqual(self.entry("apps")[0], "apps")
@@ -249,9 +280,7 @@ class GenericVerbs(unittest.TestCase):
             self.assertNotIn(private, text)
         self.assertEqual(result["device"], "d2")
         with self.assertRaises(auth.Refused):
-            verbs.translate(
-                "status", {}, self.root, {"scopes": ["drive"], "devices": ["d2"]}, "d3"
-            )
+            verbs.translate("status", {}, self.root, self.token("drive"), "d3")
 
     def test_manifest_scope_for_every_shared_public_verb(self) -> None:
         for name, spec in verbs.routes().items():

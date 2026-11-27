@@ -447,11 +447,18 @@ class TwoDevicesInOneScript(unittest.TestCase):
             "uid": 1001,
             "scopes": ["drive", "observe"],
             "devices": ["bob", "u1001-b"],
+            "name": "ci",
+            "hash": "c" * 64,
         }
         device = Device()
         with mock.patch("pwd.getpwuid", return_value=mock.Mock(pw_name="bob")):
             broker = RUN.Broker(
-                device, run_id="r-md", device="bob", journal=False, token_policy=policy
+                device,
+                run_id="r-md",
+                device="bob",
+                journal=False,
+                token_policy=policy,
+                devices=lambda: [{"device": "bob", "owner": "bob"}],
             )
             code, out, _ = bridge.run_guest(
                 'd.on("b").tap("Go"); try { d.on("c").tap("Go"); return "c allowed" } catch (e) { return e.code }',
@@ -461,8 +468,10 @@ class TwoDevicesInOneScript(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(out.strip(), "scope")  # c is u1001-c: not on the token
         self.assertIn(
-            ("b", "tap-label"), device.calls
-        )  # the core still gets the name as written
+            ("u1001-b", "tap-label"), device.calls
+        )  # the core gets the name the pin was checked against, never the spelling the script used
+        self.assertNotIn(("b", "tap-label"), device.calls)
+        self.assertNotIn(("u1001-c", "tap-label"), device.calls)
         self.assertNotIn(("c", "tap-label"), device.calls)
 
     def test_another_devices_time_scale_is_not_the_runs(self) -> None:

@@ -122,7 +122,7 @@ class Runner(unittest.TestCase):
               patch.object(mod, 'changed_paths', return_value=['canon/stack/tools/verbs/update.json']),
               patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run):
             self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1)
-            run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={'FROSTLINE_GO_PINS': '0'})
+            run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': '0'})
 
     def test_code_mode_input_runs_go_gate(self) -> None:
         spec = importlib.util.spec_from_file_location('pr_check_go_code_mode', SRC)
@@ -130,12 +130,14 @@ class Runner(unittest.TestCase):
         spec.loader.exec_module(mod)
         go = self.repo / 'canon/go'
         go.mkdir(parents=True)
-        for changed in ('canon/stack/tools/verbs.json', 'canon/stack/tools/fl.js', 'canon/stack/tools/frostline_run.py'):
+        for changed, goru in (('canon/stack/tools/verbs.json', '0'), ('canon/stack/tools/fl.js', '0'),
+                              ('canon/stack/tools/frostline_run.py', '1')):   # the broker is also an input of the jail's suite
             with (patch.object(mod, 'REPO', self.repo),
                   patch.object(mod, 'changed_paths', return_value=[changed]),
                   patch.object(mod.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run):
                 self.assertEqual(mod.go_check({}, do_lint=True, do_tests=True), 1, changed)
-                run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'], env={'FROSTLINE_GO_PINS': '0'})
+                run.assert_called_once_with([sys.executable, str(go / 'tools/check.py'), 'all'],
+                                            env={'FROSTLINE_GO_PINS': '0', 'FROSTLINE_GORU_TESTS': goru})
 
     def test_clean_worktree_runs_the_exact_commit(self):
         self.git('add', '-A')

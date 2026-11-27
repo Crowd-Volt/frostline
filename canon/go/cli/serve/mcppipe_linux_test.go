@@ -5,11 +5,14 @@ package serve
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,18 +26,19 @@ import (
 	"frostline/schema"
 )
 
-// pipeBox is a box whose mcp verb runs script as the front.
+// pipeBox is a box whose mcp verb goes to a broker (in this process, for the account's own cgroup) that runs script as the front.
 func pipeBox(t *testing.T, script string, with ...func(*MCPPipe, *https.Config)) (*box, *MCPPipe) {
 	t.Helper()
-	dir := t.TempDir()
-	front := filepath.Join(dir, "front")
-	if err := os.WriteFile(front, []byte("#!/bin/sh\n"+script), 0o700); err != nil { //nolint:gosec // a test's own program
-		t.Fatal(err)
+	return pipeBoxWith(t, script, nil, with...)
+}
+
+func pipeBoxWith(t *testing.T, script string, tweak func(*MCPBroker), with ...func(*MCPPipe, *https.Config)) (*box, *MCPPipe) {
+	t.Helper()
+	var changes []func(*MCPBroker)
+	if tweak != nil {
+		changes = append(changes, tweak)
 	}
-	pipe := &MCPPipe{Front: front, Dir: dir, Grace: 500 * time.Millisecond, Env: []string{"PATH=/usr/bin:/bin", "UNLISTED=yes", "LC_ALL=C",
-		"FROSTLINE_STATE=/state", "FROSTLINE_MCP_RUN_AUTH={}", "SSH_ORIGINAL_COMMAND=x", "FROSTLINE_CONTEXT=elsewhere", "FROSTLINE_SERVE_CHILD=1",
-		"FROSTLINE_JOURNAL_VIA=x", "FROSTLINE_GATED=1", "FROSTLINE_CHILD_ENV_DYLD_INSERT_LIBRARIES=x", "FROSTLINE_SERVE_PIPE=old"}}
-	t.Cleanup(pipe.Wait) // registered before the server's own cleanup, so it runs after the server closed
+	pipe := mcpRig(t, script, changes...)
 	return newBox(t, false, func(c *https.Config) {
 		pipe.Audit = c.Audit
 		c.Pipes = map[wire.VerbName]https.Pipe{"mcp": pipe}
@@ -42,6 +46,37 @@ func pipeBox(t *testing.T, script string, with ...func(*MCPPipe, *https.Config))
 			change(pipe, c)
 		}
 	}), pipe
+}
+
+// mcpRig is a broker (in this process, for the account's own cgroup) that runs script as the front, and the pipe that reaches it.
+func mcpRig(t *testing.T, script string, tweak ...func(*MCPBroker)) *MCPPipe {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	front := filepath.Join(dir, "front")
+	if err = os.WriteFile(front, []byte("#!/bin/sh\n"+script), 0o700); err != nil { //nolint:gosec // a test's own program
+		t.Fatal(err)
+	}
+	broker := &MCPBroker{Front: front, Dir: dir, Grace: 500 * time.Millisecond, Cgroup: peerCgroup(os.Getpid()),
+		Env: []string{"PATH=/usr/bin:/bin", "UNLISTED=yes", "LC_ALL=C",
+			"FROSTLINE_STATE=/state", "FROSTLINE_MCP_RUN_AUTH={}", "SSH_ORIGINAL_COMMAND=x", "FROSTLINE_CONTEXT=elsewhere", "FROSTLINE_SERVE_CHILD=1",
+			"FROSTLINE_JOURNAL_VIA=x", "FROSTLINE_GATED=1", "FROSTLINE_CHILD_ENV_DYLD_INSERT_LIBRARIES=x", "FROSTLINE_SERVE_PIPE=old"}}
+	for _, change := range tweak {
+		change(broker)
+	}
+	pipe := &MCPPipe{Dir: dir, Member: "t", Grace: 500 * time.Millisecond}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, "t.sock"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() { _ = broker.Serve(ctx, listener); close(served) }()
+	t.Cleanup(func() { pipe.Wait(); stop(); <-served }) // registered before the server's own cleanup, so it runs after the server closed
+	return pipe
 }
 
 type syncBuffer struct {
@@ -86,7 +121,7 @@ exit 3
 		t.Fatalf("stdout is %d bytes", len(stdout.String()))
 	}
 	want := "argv: --device=d1 mcp --client-files --session=agent-1 --keep --grace=30\n" +
-		"FROSTLINE_SERVE_PIPE=ID\nFROSTLINE_SERVE_PIPE_AUDIT=3\nFROSTLINE_STATE=/state\nLC_ALL=C\nmcp-pipe-\n"
+		"FROSTLINE_SERVE_PIPE=ID\nFROSTLINE_SERVE_PIPE_AUDIT=3\nFROSTLINE_STATE=/state\nLC_ALL=C\nmcp-sessi\n"
 	if stderr.String() != want {
 		t.Fatalf("stderr:\n%s", stderr.String())
 	}
@@ -99,7 +134,7 @@ exit 3
 	if !audited {
 		t.Fatal("the session is not in the audit log")
 	}
-	if left, err := filepath.Glob(filepath.Join(pipe.Dir, "mcp-pipe-*")); err != nil || len(left) != 0 {
+	if left, err := filepath.Glob(filepath.Join(pipe.Dir, "mcp-session-*")); err != nil || len(left) != 0 {
 		t.Fatalf("session folders left: %v %v", left, err)
 	}
 }
@@ -115,21 +150,22 @@ func TestMCPPipeRefusals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A pinned grant with the admin scope (an old token file; the store no longer makes one) is not an administrator,
-	// and mcp is for administrators: nothing in the pipe reads which device a tool call names.
+	// A pinned grant with the admin scope (an old token file; the store no longer makes one) is admitted by its drive scope,
+	// as a pinned drive token: the session's tool calls hold that token's drive scope and its device pin, never admin.
 	old := https.Grant{Name: "old", Scopes: []https.Scope{ScopeAdmin, ScopeDrive}, Devices: []wire.DeviceID{"d1"}}
-	if err = policy.Admit(context.Background(), old, mcpCall(`{}`, "d1")); !errors.Is(err, https.ErrScope) {
-		t.Errorf("a pinned admin grant: %v, want a scope refusal", err)
+	if err = policy.Admit(context.Background(), old, mcpCall(`{}`, "d1")); err != nil {
+		t.Errorf("a pinned admin grant with drive: %v", err)
 	}
-	for name, client := range map[string]*https.Client{
-		"a drive token":        b.token(t, "driver", nil, ScopeDrive),
-		"a pinned drive token": b.token(t, "pinned", []wire.DeviceID{"d1"}, ScopeDrive),
-	} {
-		_, err := run(client, mcpCall(`{}`, ""))
-		var refused *https.RemoteError
-		if !errors.As(err, &refused) || refused.Kind != https.KindScope {
+	// A token with no drive scope is refused: forward and install carry nothing an MCP session needs, and a Code Mode policy
+	// does not know the forward scope.
+	for name, scope := range map[string]https.Scope{"a forward token": ScopeForward, "an install token": ScopeInstall} {
+		if err = policy.Admit(context.Background(), https.Grant{Name: "x", Scopes: []https.Scope{scope}}, mcpCall(`{}`, "")); !errors.Is(err, https.ErrScope) {
 			t.Errorf("%s: %v, want a scope refusal", name, err)
 		}
+	}
+	forward := b.token(t, "forwarder", nil, ScopeForward)
+	if _, err = run(forward, mcpCall(`{}`, "")); err == nil {
+		t.Error("a forward token opened an MCP session")
 	}
 	admin := b.token(t, "everything", nil, ScopeAdmin)
 	for _, args := range []string{`{"session":"../x"}`, `{"session":"--keep"}`, `{"argv":["serve"]}`} {
@@ -365,7 +401,7 @@ func TestMCPPipeReaps(t *testing.T) {
 // A token has its own number of sessions, the account another, and neither is the transport's limit on requests.
 func TestMCPPipeLimits(t *testing.T) {
 	b, _ := pipeBox(t, "echo up\nexec cat >/dev/null\n", func(p *MCPPipe, c *https.Config) {
-		p.PerToken, p.Member = 2, 3
+		p.PerToken, p.MemberN = 2, 3
 		c.Limits.PerToken, c.Limits.Member = 2, 3
 	})
 	admin, other := b.token(t, "admin", nil, ScopeAdmin), b.token(t, "other", nil, ScopeAdmin)
@@ -421,7 +457,7 @@ func TestMCPPipeClosesAnIdleSession(t *testing.T) {
 }
 
 func TestMCPPipeSaysWhyItEndedAFullQueue(t *testing.T) {
-	b, _ := pipeBox(t, "exec sleep 600\n", func(p *MCPPipe, _ *https.Config) { p.stdinCap = 2 << 20 })
+	b, _ := pipeBoxWith(t, "exec sleep 600\n", func(m *MCPBroker) { m.stdinCap = 2 << 20 })
 	var stderr syncBuffer
 	exit, err := b.token(t, "admin", nil, ScopeAdmin).Call(context.Background(), mcpCall(`{}`, ""), nil,
 		https.Streams{Stdin: bytes.NewReader(make([]byte, 6<<20)), Stdout: io.Discard, Stderr: &stderr}, nil, nil)
@@ -467,14 +503,9 @@ func TestMCPPipeLosesNoOutputOfAFrontThatEnded(t *testing.T) {
 	for _, size := range []int{128 << 10, 192 << 10, 240 << 10, 272 << 10, 304 << 10, 336 << 10, 400 << 10} {
 		t.Run(strconv.Itoa(size>>10)+"k", func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
-			front := filepath.Join(dir, "front")
-			script := "#!/bin/sh\nhead -c " + strconv.Itoa(size) + " /dev/zero\necho end >&2\nexit 3\n"
-			if err := os.WriteFile(front, []byte(script), 0o700); err != nil { //nolint:gosec // a test's own program
-				t.Fatal(err)
-			}
-			pipe := &MCPPipe{Front: front, Dir: dir, Audit: noAudit{}, Env: []string{"PATH=/usr/bin:/bin"}}
-			conn, err := pipe.Open(t.Context(), https.Grant{Name: "slow"})
+			pipe := mcpRig(t, "head -c "+strconv.Itoa(size)+" /dev/zero\necho end >&2\nexit 3\n")
+			pipe.Audit = noAudit{}
+			conn, err := pipe.Open(t.Context(), https.Grant{Name: "slow", Scopes: []https.Scope{ScopeAdmin}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -576,5 +607,204 @@ func TestMCPPipeLogsACutCallAsCut(t *testing.T) {
 				t.Fatalf("audit %q", got)
 			}
 		})
+	}
+}
+
+// A session's tool calls hold exactly the scopes and device pin of the token that opened it, and nothing a client sent: the
+// administrator's has no policy variable, any other carries one (frostline_run_policy.mcp_run_auth reads it).
+func TestMCPPipeCarriesTheTokensAuthority(t *testing.T) {
+	b, _ := pipeBox(t, "echo \"auth: $FROSTLINE_MCP_RUN_AUTH\" >&2\necho \"argv: $*\" >&2\n")
+	uid := strconv.Itoa(os.Getuid())
+	for name, c := range map[string]struct {
+		client *https.Client
+		device wire.DeviceID
+		want   string
+	}{
+		"an administrator":     {b.token(t, "adm", nil, ScopeAdmin), "", "auth: \nargv: mcp --client-files\n"},
+		"a drive token":        {b.token(t, "drv", nil, ScopeDrive), "", `auth: {"devices":[],"hash":"H","name":"drv","scopes":["drive"],"uid":` + uid + "}\nargv: mcp --client-files\n"},
+		"a drive and forward":  {b.token(t, "drvfwd", nil, ScopeDrive, ScopeForward), "", `auth: {"devices":[],"hash":"H","name":"drvfwd","scopes":["drive"],"uid":` + uid + "}\nargv: mcp --client-files\n"},
+		"a pinned drive token": {b.token(t, "pin", []wire.DeviceID{"d1"}, ScopeDrive), "d1", `auth: {"devices":["d1"],"hash":"H","name":"pin","scopes":["drive"],"uid":` + uid + "}\nargv: --device=d1 mcp --client-files\n"},
+		"an install and drive": {b.token(t, "insdrv", nil, ScopeInstall, ScopeDrive), "", `auth: {"devices":[],"hash":"H","name":"insdrv","scopes":["drive","install"],"uid":` + uid + "}\nargv: mcp --client-files\n"},
+		"a pinned install too": {b.token(t, "pinins", []wire.DeviceID{"d2"}, ScopeDrive, ScopeInstall), "d2", `auth: {"devices":["d2"],"hash":"H","name":"pinins","scopes":["drive","install"],"uid":` + uid + "}\nargv: --device=d2 mcp --client-files\n"},
+	} {
+		var stderr syncBuffer
+		exit, err := c.client.Call(context.Background(), mcpCall(`{}`, c.device), nil, https.Streams{Stdout: io.Discard, Stderr: &stderr}, nil, nil)
+		got := regexp.MustCompile(`"hash":"[a-f0-9]{64}"`).ReplaceAllString(stderr.String(), `"hash":"H"`)
+		if err != nil || exit.Code != 0 || got != c.want {
+			t.Errorf("%s: %v %+v\n got %q\nwant %q", name, err, exit, got, c.want)
+		}
+	}
+}
+
+// A pinned grant is never an administrator in a session, whatever its scopes.
+func TestPipeAuthority(t *testing.T) {
+	pinned, err := pipeAuthority(https.Grant{Name: "ci", Scopes: []https.Scope{ScopeAdmin, ScopeDrive, ScopeForward}, Devices: []wire.DeviceID{"d1"}})
+	if err != nil || strings.Join(pinned.Scopes, ",") != "drive" || strings.Join(pinned.Devices, ",") != "d1" || pinned.admin() {
+		t.Errorf("a pinned admin grant: %+v %v", pinned, err)
+	}
+	if value := pinned.env(7); !strings.HasPrefix(value, mcpAuthEnv+"=") || strings.Contains(value, "admin") {
+		t.Errorf("env %q", value)
+	}
+	adm, err := pipeAuthority(https.Grant{Name: "adm", Scopes: []https.Scope{ScopeAdmin, ScopeForward}})
+	if err != nil || !adm.admin() || adm.env(7) != "" {
+		t.Errorf("an administrator: %+v %v", adm, err)
+	}
+	if _, err = pipeAuthority(https.Grant{Name: "fw", Scopes: []https.Scope{ScopeForward}}); err == nil {
+		t.Error("a forward-only grant has an MCP authority")
+	}
+	if _, err = pipeAuthority(https.Grant{Name: "ci", Scopes: []https.Scope{ScopeDrive}, Devices: []wire.DeviceID{"d 1"}}); err == nil {
+		t.Error("a device name with a space")
+	}
+}
+
+// The broker takes nothing but the words and the authority of one session: another program, an extra word, a scope it does not
+// know and a device that is not a name are refused, and a peer that is not this member's serve is not answered.
+func TestMCPBrokerChecksWhatItIsAsked(t *testing.T) {
+	for argv, ok := range map[string]bool{
+		"mcp --client-files": true, "--device=d1 mcp --client-files --session=a-1 --keep --grace=30": true,
+		"serve": false, "mcp": false, "mcp --client-files --client-files": false, "--device=d1 --device=d2 mcp --client-files": false,
+		"mcp --client-files --session=../x": false, "mcp --client-files --grace=-1": false, "mcp --client-files --grace=x": false,
+		"mcp --client-files --list-tools": false, "mcp --client-files --device=d1": false, "--device=-x mcp --client-files": false,
+		"--device= mcp --client-files": false, "mcp --client-files --keep --keep": false, "mcp --client-files --context=x": false,
+	} {
+		_, err := ParseMCPWords(strings.Fields(argv))
+		if (err == nil) != ok {
+			t.Errorf("%q: %v, want ok=%v", argv, err, ok)
+		}
+	}
+	for name, a := range map[string]MCPAuthority{
+		"no scope": {}, "an unknown scope": {Scopes: []string{"root"}}, "forward": {Scopes: []string{"forward"}}, "a bad device": {Scopes: []string{"drive"}, Devices: []string{"d/1"}},
+		"too many": {Scopes: []string{"drive", "install", "admin", "drive"}}, "many devices": {Scopes: []string{"drive"}, Devices: make([]string, 17)},
+	} {
+		if err := a.check(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	named := MCPAuthority{Name: "ci", Hash: strings.Repeat("a", 64), Scopes: []string{"drive"}}
+	for name, a := range map[string]MCPAuthority{"no name": {Hash: named.Hash, Scopes: named.Scopes}, "a path as a name": {Name: "../x", Hash: named.Hash, Scopes: named.Scopes},
+		"no id": {Name: "ci", Scopes: named.Scopes}, "a short id": {Name: "ci", Hash: "abc", Scopes: named.Scopes}} {
+		if err := a.check(); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	fine := MCPAuthority{Name: "ci", Hash: named.Hash, Scopes: []string{"drive", "install"}, Devices: []string{"d1"}}
+	if err := fine.check(); err != nil {
+		t.Errorf("a normal authority: %v", err)
+	}
+	dir := t.TempDir()
+	front := filepath.Join(dir, "front")
+	mark := filepath.Join(dir, "ran")
+	if err := os.WriteFile(front, []byte("#!/bin/sh\ntouch "+mark+"\n"), 0o700); err != nil { //nolint:gosec // a test's own program
+		t.Fatal(err)
+	}
+	sockDir, err := os.MkdirTemp("/tmp", "mcpb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	for name, cgroup := range map[string]string{"another cgroup": "0::/user.slice/elsewhere", "the right one": peerCgroup(os.Getpid())} {
+		broker := &MCPBroker{Front: front, Dir: dir, Cgroup: cgroup, Env: []string{"PATH=/usr/bin:/bin"}}
+		sock := filepath.Join(sockDir, strings.ReplaceAll(name, " ", "")+".sock")
+		listener, lerr := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+		if lerr != nil {
+			t.Fatal(lerr)
+		}
+		ctx, stop := context.WithCancel(context.Background())
+		served := make(chan struct{})
+		go func() { _ = broker.Serve(ctx, listener); close(served) }()
+		conn, derr := (&net.Dialer{}).DialContext(context.Background(), "unix", sock)
+		if derr != nil {
+			t.Fatal(derr)
+		}
+		_, _ = conn.Write([]byte(`{"argv":["serve"],"scopes":["drive"],"devices":[]}` + "\n")) // not a session's words
+		_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+		got, _ := io.ReadAll(conn)
+		_ = conn.Close()
+		stop()
+		<-served
+		if name == "another cgroup" && len(got) != 0 {
+			t.Errorf("%s: a stranger was answered: %q", name, got)
+		}
+		if name == "the right one" && !strings.Contains(string(got), "the box carries") {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+	if _, err = os.Stat(mark); err == nil {
+		t.Error("a refused request started the front")
+	}
+}
+
+// REVIEW-1712b B1: a scoped session names its token, so Code Mode gives it its own file area and quota (not the member's shared
+// state/code-mode-files, where a pinned token would list every device's takes and reports).
+func TestScopedAuthorityNamesItsToken(t *testing.T) {
+	grant := https.Grant{Name: "ci", Key: 7, Scopes: []https.Scope{"drive"}, Devices: []wire.DeviceID{"lap1"}}
+	authority, err := pipeAuthority(grant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := strings.CutPrefix(authority.env(1000), mcpAuthEnv+"=")
+	var record map[string]any
+	if !ok || json.Unmarshal([]byte(raw), &record) != nil || record["name"] != "ci" || len(fmt.Sprint(record["hash"])) != 64 {
+		t.Fatalf("a pinned drive authority carries no token name and id: %q", raw)
+	}
+	again, _ := pipeAuthority(https.Grant{Name: "ci", Key: 8, Scopes: grant.Scopes, Devices: grant.Devices})
+	if again.Hash == authority.Hash || again.tokenState() == authority.tokenState() {
+		t.Error("a token made again under the same name shares the old one's area")
+	}
+}
+
+// REVIEW-1712b S2: each token has its own session store, so a token that names another token's session id (--session=NAME)
+// gets a session of its own: it cannot attach to, keep or take down the other's device.
+func TestSessionsAreBoundToTheirToken(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "mcps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	front := filepath.Join(dir, "front")
+	if err = os.WriteFile(front, []byte("#!/bin/sh\necho \"$XDG_STATE_HOME\" >&2\n"), 0o700); err != nil { //nolint:gosec // a test's own program
+		t.Fatal(err)
+	}
+	broker := &MCPBroker{Front: front, Dir: dir, State: filepath.Join(dir, "state"), Cgroup: peerCgroup(os.Getpid()), Env: []string{"PATH=/usr/bin:/bin"}}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(dir, "t.sock"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() { _ = broker.Serve(ctx, listener); close(served) }()
+	pipe := &MCPPipe{Dir: dir, Member: "t", Audit: noAudit{}}
+	t.Cleanup(func() { pipe.Wait(); stop(); <-served })
+	homes := map[string]string{}
+	for _, name := range []string{"a", "b", "a"} {
+		conn, oerr := pipe.Open(t.Context(), https.Grant{Name: https.TokenName(name), Key: 1, Scopes: []https.Scope{ScopeAdmin}})
+		if oerr != nil {
+			t.Fatal(oerr)
+		}
+		if err = conn.Send(*mcpCall(`{"session":"shared"}`, "")); err != nil {
+			t.Fatal(err)
+		}
+		said := ""
+		for done := false; !done; {
+			frame, _, rerr := conn.Recv()
+			if rerr != nil {
+				t.Fatal(rerr)
+			}
+			switch v := frame.(type) {
+			case wire.Err:
+				said += string(v.B64)
+			case wire.Exit:
+				done = true
+			}
+		}
+		_ = conn.Close()
+		home := strings.TrimSpace(said)
+		if prev, seen := homes[name]; seen && prev != home {
+			t.Errorf("token %s moved between sessions: %s then %s", name, prev, home)
+		}
+		homes[name] = home
+	}
+	if homes["a"] == homes["b"] || !strings.HasPrefix(homes["a"], filepath.Join(dir, "state")+"/a-") {
+		t.Errorf("two tokens naming one session share a store: %v", homes)
 	}
 }

@@ -70,6 +70,21 @@ class Plan(Tree):
         _argv, env = self.plan(['canon/go/domain/x.go'], {'FROSTLINE_GO_PINS': '0'})
         self.assertEqual(env['FROSTLINE_GO_PINS'], '1')
 
+    def test_the_jails_go_suite_runs_for_the_worker_the_broker_and_the_run_front_and_for_a_release(self):
+        for path in ('canon/stack/tools/goru-worker/goru_containment_test.go', 'canon/stack/tools/goru-worker/main.go',
+                     'canon/stack/tools/frostline_run.py', 'canon/stack/tools/frostline_run_policy.py',
+                     'canon/stack/tools/frostline_run_verbs.py', 'canon/stack/tools/frostline_client_main.py'):
+            argv, env = self.plan([path])
+            self.assertEqual((argv[-1], env['FROSTLINE_GORU_TESTS']), ('all', '1'), path)
+        for path in ('canon/go/domain/x.go', 'canon/stack/tools/verbs/update.json', 'canon/ci/pr_check.py'):
+            argv, env = self.plan([path])
+            self.assertEqual(env['FROSTLINE_GORU_TESTS'], '0', path)
+        for path in ('canon/stack/tools/frostline_runtimes.py', 'canon/stack/tools/tests/frostline_run_x.py',
+                     'canon/stack/tools/frostline_client.py'):
+            self.assertIsNone(self.plan([path]), path)
+        self.assertEqual(self.plan(['canon/docs/X.md'], {'FROSTLINE_KIT_RELEASE': '4.38'})[1]['FROSTLINE_GORU_TESTS'], '1')
+        self.assertEqual(self.plan(None)[1]['FROSTLINE_GORU_TESTS'], '1')
+
     def test_no_go_change_no_gate(self):
         for paths in ([], ['canon/docs/X.md'], ['canon/stack/tools/frostline.py']):
             self.assertIsNone(self.plan(paths), paths)
@@ -252,13 +267,63 @@ class Gate(unittest.TestCase):
 
         def run(*args, env, capture=False):
             ran.append(' '.join(map(str, args)))
-            return ''
+            return self.goru_output if 'build.sh' in ran[-1] else ''
         with mock.patch.object(self.G, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
                 mock.patch.object(self.G, 'install_nilaway', return_value=Path('/cache/nilaway')), \
                 mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)), \
                 mock.patch.dict(os.environ, dict(env, XDG_CACHE_HOME=str(self.tmp)), clear=False):
             self.quiet(lambda: self.G.check(mode))
         return ran
+
+    goru_output = '--- SKIP: TestContainHelper (0.00s)\n--- PASS: TestRVGORUNoCodeFromString (0.3s)\nPASS\n'
+
+    def test_the_jails_suite_runs_natively_with_a_short_tmpdir_and_never_skips(self):
+        ran = []
+
+        def run(*args, env, capture=False):
+            if 'build.sh' in str(args[1]) and 'goru' in str(args[1]):
+                ran.append((args, env, capture))
+                return self.goru_output
+            return ''
+        with mock.patch.object(self.G, 'run', mock.MagicMock(side_effect=run)), \
+                mock.patch.dict(os.environ, {'TMPDIR': '/' + 'x' * 80}):
+            self.goru_lane({'FROSTLINE_GORU_TESTS': '1'})
+        self.assertEqual(len(ran), 1)
+        args, env, capture = ran[0]
+        self.assertTrue(str(args[1]).endswith('goru-worker/build.sh'))
+        self.assertTrue(capture and env['FROSTLINE_GORU_TEST'] == '1' and 'GOARCH' not in env)
+        self.assertLess(len(env['TMPDIR']), 40)
+
+    def goru_lane(self, env):
+        """Run the lane's body the way check() does, with a stand-in for every tool."""
+        lane = []
+        with mock.patch.object(self.G, 'install', side_effect=lambda cache, name, *a: self.tmp / name), \
+                mock.patch.object(self.G, 'install_nilaway', return_value=Path('/cache/nilaway')), \
+                mock.patch.object(self.G, 'run_lanes', side_effect=lambda lanes, parallel: lane.extend(lanes)), \
+                mock.patch.object(self.G, 'fuzz'), \
+                mock.patch.dict(os.environ, dict(env, XDG_CACHE_HOME=str(self.tmp)), clear=False):
+            self.quiet(lambda: self.G.check('tests'))
+            for body in lane:
+                body()
+        return lane
+
+    def test_a_skipped_test_or_a_missing_corpus_fails_the_jails_suite(self):
+        for output, want in (('--- SKIP: TestLandlockAloneDeniesFilesTCPAndPtrace (0.00s)\n--- PASS: TestRVGORUX (1s)\n',
+                              'skipped TestLandlockAloneDeniesFilesTCPAndPtrace'),
+                             ('--- PASS: TestSomethingElse (1s)\n', 'hostile-script corpus')):
+            with mock.patch.object(self.G, 'run', mock.MagicMock(return_value=output)), \
+                    self.assertRaisesRegex(ValueError, want):
+                self.goru_lane({'FROSTLINE_GORU_TESTS': '1'})
+
+    def test_an_explicit_0_leaves_the_jails_suite_out_and_nothing_else_does(self):
+        for value, runs in (('0', False), ('1', True), ('', True)):
+            ran = self.gate({'FROSTLINE_GORU_TESTS': value}, 'tests')
+            self.assertEqual(any('goru-worker/build.sh' in r for r in ran), runs, value)
+
+    def test_the_jails_suite_needs_a_folder_with_a_short_path(self):
+        with mock.patch.dict(os.environ, {'TMPDIR': '/' + 'x' * 80}), mock.patch.object(os, 'access', return_value=False), \
+                self.assertRaisesRegex(ValueError, 'short path'):
+            self.G.short_tmpdir()
 
     def test_every_step_of_the_gate_runs_with_the_lanes_at_once_or_not(self):
         for parallel in ('0', '1'):

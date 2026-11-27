@@ -17,7 +17,6 @@ import (
 	"frostline/api/https"
 	"frostline/api/wire"
 	"frostline/cli/remote"
-	"frostline/cli/serve"
 	"frostline/cli/session"
 )
 
@@ -30,8 +29,7 @@ func TestRemoteMCPIsAPipe(t *testing.T) {
 	if err := os.WriteFile(front, []byte("#!/bin/sh\necho \"$*\" >&2\nwhile read -r line; do printf '%s\\n' \"$line\"; done\n"), 0o700); err != nil { //nolint:gosec // a test's own program
 		t.Fatal(err)
 	}
-	pipe := &serve.MCPPipe{Front: front, Dir: box, Audit: &auditEvents{}, Env: []string{"PATH=/usr/bin:/bin"}}
-	t.Cleanup(pipe.Wait)
+	pipe := mcpBrokerPipe(t, front, box, &auditEvents{}, []string{"PATH=/usr/bin:/bin"})
 	tls := filepath.Join(box, "tls")
 	if err := os.Mkdir(tls, 0o700); err != nil {
 		t.Fatal(err)

@@ -22,6 +22,8 @@ import frostline_record as RECORD
 import frostline_run as RUN
 import test_goru_containment as containment
 
+TOKEN = {"name": "fixture", "hash": "f" * 64}
+
 _worker = containment._worker
 
 
@@ -132,7 +134,7 @@ class ScopeBroker(unittest.TestCase):
             run_id="x",
             device="d2",
             journal=False,
-            token_policy={"scopes": ["drive"], "devices": ["d2"]},
+            token_policy={"scopes": ["drive"], "devices": ["d2"], **TOKEN},
         )
         for op, args in [
             ("take", {}),
@@ -153,7 +155,7 @@ class ScopeBroker(unittest.TestCase):
             run_id="x",
             device="other",
             journal=False,
-            token_policy={"scopes": ["drive"], "devices": ["d2"]},
+            token_policy={"scopes": ["drive"], "devices": ["d2"], **TOKEN},
         )
         self.assertEqual(broker.handle({"op": "down"})["error"], "scope")
         invoke.assert_not_called()
@@ -162,7 +164,7 @@ class ScopeBroker(unittest.TestCase):
             run_id="x",
             device="other",
             journal=False,
-            token_policy={"scopes": ["admin"], "devices": ["d2"]},
+            token_policy={"scopes": ["admin"], "devices": ["d2"], **TOKEN},
         )
         self.assertTrue(broker.handle({"op": "down"})["ok"])
         invoke.assert_called_once()
@@ -455,7 +457,7 @@ class WorkerPictures(unittest.TestCase):
             goru_bin=str(_worker()),
             device="d2",
             journal=False,
-            token_policy={"scopes": ["install"], "devices": ["d2"]},
+            token_policy={"scopes": ["install"], "devices": ["d2"], **TOKEN},
             policy_file=Path(self.state) / "policy",
         )
         self.assertTrue(result["ok"], result)

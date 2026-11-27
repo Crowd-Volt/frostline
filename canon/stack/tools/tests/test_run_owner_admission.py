@@ -52,7 +52,7 @@ class OnePolicyDecision(unittest.TestCase):
         from frostline_run_policy import MCP_AUTH_ENV
 
         inventory = {'ok': True, 'devices': [{'device': 'other-phone', 'owner': 'different-member'}]}
-        authority = {'uid': os.getuid(), 'scopes': ['drive'], 'devices': ['other-phone']}
+        authority = {'uid': os.getuid(), 'scopes': ['drive'], 'devices': ['other-phone'], 'name': 'ci', 'hash': 'c' * 64}
         output = io.StringIO()
         with (mock.patch.dict(os.environ, {MCP_AUTH_ENV: json.dumps(authority)}),
               mock.patch.object(member, 'member_process_problem', return_value=None), mock.patch.object(users, 'multi_user', return_value=True),
@@ -66,7 +66,7 @@ class OnePolicyDecision(unittest.TestCase):
         run.assert_not_called()
 
     def test_static_scope_warns_without_preventing_startup(self) -> None:
-        token = {'scopes': ['read'], 'devices': ['phone']}
+        token = {'scopes': ['read'], 'devices': ['phone'], 'name': 'ci', 'hash': 'c' * 64}
         for call in ('state.save', 'device.rotate', 'device.appearance', 'net.probe'):
             with self.subTest(call=call), mock.patch.object(RUN.os, 'access', return_value=True), \
                     mock.patch.object(RUN, 'acquire_run_locks', return_value=(None, ('device', None))) as locks:

@@ -60,4 +60,4 @@ Use `frostline run script.ts` or supply `--lang ts` with
 stdin or inline input. The transform does not type-check. QuickJS error
 locations are mapped to the input source.
 
-On a team-layout install, an administrator enables code mode by writing `on goru` to `/etc/frostline/run`.
+Code mode is on by default on every install. An administrator turns it off by writing `off` to `/etc/frostline/run` (`install.sh --no-code-mode` does).

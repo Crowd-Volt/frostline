@@ -181,7 +181,15 @@ class AtTheChokePoint(unittest.TestCase):
         }
         for scoped, want in (
             (None, FRAMESTEP),
-            ({"scopes": ["drive"], "devices": ["d1"]}, None),
+            (
+                {
+                    "scopes": ["drive"],
+                    "devices": ["d1"],
+                    "name": "next",
+                    "hash": "e" * 64,
+                },
+                None,
+            ),
         ):
             with self.subTest(scoped=bool(scoped)):
                 code, out, _ = bridge.run_guest(

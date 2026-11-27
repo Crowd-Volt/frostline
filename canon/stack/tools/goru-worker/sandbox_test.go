@@ -198,23 +198,33 @@ func TestLandlockAloneDeniesFilesTCPAndPtrace(t *testing.T) {
 			abstract = name
 		}
 	}
-	tcp := ""
-	for name := range results {
-		if strings.HasPrefix(name, "connect-tcp:") {
-			tcp = name
-		}
-	}
-	expectDenied(t, results, "read", "read-early-thread", "list", "write", tcp, "bind-tcp", "ptrace-peer", "exec",
-		"truncate")
+	expectDenied(t, results, append([]string{"read", "read-early-thread", "list", "write", "bind-tcp", "ptrace-peer", "exec",
+		"truncate"}, tcpProbes(t, results)...)...)
 	if abi >= 6 {
 		expectDenied(t, results, abstract, "signal-peer")
 	}
 	for _, fake := range []string{"4", "5"} {
 		results = runProbe(t, dir, nil, "PROBE_MODE=landlock", "FROSTLINE_GORU_FAKE_ABI="+fake)
-		expectDenied(t, results, "read", "list", "write", tcp, "bind-tcp", "ptrace-peer")
+		expectDenied(t, results, append([]string{"read", "list", "write", "bind-tcp", "ptrace-peer"}, tcpProbes(t, results)...)...)
 		expectAllowed(t, results, abstract, "signal-peer")
 		expectOnlySelf(t, runProbe(t, dir, nil, "FROSTLINE_GORU_FAKE_ABI="+fake))
 	}
+}
+
+// tcpProbes names every loopback TCP connect one probe run tried. The probe tries each listener the box has (other tests and
+// checks open and close their own while this one runs), so each run is judged by the ports it saw, never by an earlier run's.
+func tcpProbes(t *testing.T, results map[string]string) []string {
+	t.Helper()
+	var names []string
+	for name := range results {
+		if strings.HasPrefix(name, "connect-tcp:") {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		t.Error("the probe saw no loopback TCP listener to connect to")
+	}
+	return names
 }
 
 func TestPrivilegesAloneMakeTheWorkerUndumpable(t *testing.T) {

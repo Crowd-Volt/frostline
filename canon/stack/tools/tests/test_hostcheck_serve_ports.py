@@ -141,3 +141,33 @@ class OldPythonServe(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PtraceScopeCheck(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.ports, self.scope = self.dir / "ports", self.dir / "ptrace_scope"
+
+    def check(self) -> dict[str, Any] | None:
+        return HC.ptrace_scope_check(str(self.ports), str(self.scope))
+
+    def test_scope_zero_on_a_team_box_warns_with_the_fix(self) -> None:
+        self.ports.write_text('{"alice": 7401}')
+        self.scope.write_text("0\n")
+        r = self.check()
+        assert r is not None
+        self.assertEqual(r["status"], "warn")
+        self.assertIn("sysctl", r["fix"])
+
+    def test_scope_one_or_no_team_or_no_yama_is_quiet(self) -> None:
+        self.ports.write_text('{"alice": 7401}')
+        self.scope.write_text("1\n")
+        self.assertIsNone(self.check())
+        self.scope.write_text("0\n")
+        self.ports.write_text("{}")
+        self.assertIsNone(self.check())
+        self.ports.write_text('{"alice": 7401}')
+        self.scope.unlink()
+        self.assertIsNone(self.check())

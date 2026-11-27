@@ -18,25 +18,22 @@ in those releases.
 ## Known limits (0.1 preview)
 
 A laptop's own `frostline` (a context made by the install line `sudo frostline team add NAME` prints, or by
-`frostline login INVITE`; it needs a team box) drives devices, uploads apps and forwards ports. These parts do not run
-through a context yet, each with what works instead:
+`frostline login INVITE`; it needs a team box) drives devices, uploads apps, forwards ports and runs MCP for your own devices.
+These parts failed through a context in earlier kits; each works in this release, and an older box still needs the working
+alternative:
 
-| From a laptop's own frostline | What works |
-|---|---|
-| MCP `execute` (it needs the box's Python runner, which a member's serve may not start) | MCP over ssh, which works in full: `claude mcp add frostline -- ssh you@BOX frostline mcp` |
-| `screenshot` | `ssh you@BOX frostline screenshot - > home.png` |
-| `frostline forward --device lap1` (a device alias) | fixed in this release: the box's forward helper maps your alias to your own device. A box still on an older kit refuses it until its kit is updated. |
+| From a laptop's own frostline | In this release | On an older box |
+|---|---|---|
+| MCP `execute` and `search` | work with the invite's token (the `drive` scope) for your own devices, and with a token pinned to one device for that device only. The session runs in your own MCP broker unit (`frostline-mcp@NAME`), which `team add` and every install set up. Code Mode (`run`) is on by default, so `execute` works as soon as the token is in place; an admin can turn it off with `--no-code-mode` at install or `echo off \| sudo tee /etc/frostline/run`. | MCP over ssh: `claude mcp add frostline -- ssh you@BOX frostline mcp` |
+| `screenshot` | works (the device's control socket is published by default) | `ssh you@BOX frostline screenshot - > home.png` |
+| `frostline forward --device lap1` (a device alias) | the box's forward helper maps your alias to your own device and never to another member's | refused until the box's kit is updated |
 | `frostline update` | works in this release: it replaces the laptop's front with the box's pinned build (checked against the box's signed manifest) and, on a machine that also has the kit, follows the context you name (`--context NAME`) or the saved current one. With several contexts and none current it asks for `--context NAME`. Earlier kits refused ("does not run through a context yet"): run the install line from a fresh `team invite NAME` again. |
 
 How a laptop gets in, in order: the admin runs `sudo frostline team add NAME` on the box; it switches on NAME's own serve
 and prints the install line for the laptop (and the invite it carries). The laptop runs that line; it installs the front
 and logs in, so there is no separate login step. A box installed without `--team` has no team: run the
 installer again with `--team` (your apps and devices are kept), then `sudo frostline team add YOU` with your own account
-name serves your own laptop. The invite's token is not an admin token. To add an admin one (for the laptop's `frostline mcp`
-once its `execute` works), run `frostline token create --name mcp --scope admin` on the box as NAME, then on the laptop
-`frostline login URL --pin PIN --core-key FP --name BOX-mcp --token-file FILE`: URL and PIN are the `url` and `pin` of
-`frostline context ls --json` after the invite login, and FP is the 64 hex digits after the pin in the invite
-(`flinv2:HOST:PORT:PIN:FP:...`). Always give `--name`: without it the login is named after the box and replaces the invite's.
+name serves your own laptop. The invite's token covers `drive`, `install` and `forward`, and `drive` is what MCP needs: an agent on your laptop acts on your own devices. For an agent that should touch one device only, make a pinned token on the box as NAME (`frostline token create --name N --scope drive --device D`) and log in with it under its own `--name` (`frostline login URL --pin PIN --core-key FP --name N --token-file FILE`: URL and PIN are the `url` and `pin` of `frostline context ls --json`, FP the 64 hex digits after the pin in the invite `flinv2:HOST:PORT:PIN:FP:...`); its MCP session reaches that device and no other. The `admin` scope is for admin verbs only.
 
 A serve is switched on only by `team add` and `team invite`. Installs and upgrades restart the serves that are on and never
 turn one on or off. `sudo systemctl disable --now frostline-serve@NAME` switches one off and keeps the person in the team.

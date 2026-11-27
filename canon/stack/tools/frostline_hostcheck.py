@@ -363,6 +363,28 @@ def old_serve_check(proc: str = '/proc') -> dict[str, Any] | None:
     )
 
 
+PTRACE_FIX = ('echo "kernel.yama.ptrace_scope = 1" | sudo tee /etc/sysctl.d/60-frostline-ptrace.conf && sudo sysctl --system')
+
+
+def ptrace_scope_check(
+    ports_path: str = '/etc/frostline/serve-ports', scope_path: str = '/proc/sys/kernel/yama/ptrace_scope'
+) -> dict[str, Any] | None:
+    """REVIEW-1712b S3: on a team box a member's serve and the processes it asks for (the MCP broker's front, Python, the worker)
+    run as one uid. With kernel.yama.ptrace_scope 0 a compromised serve could write /proc/PID/mem of those processes, so the
+    serve is no longer a different thing from the member. Ubuntu defaults to 1. None off a team box or when the kernel has no Yama."""
+    try:
+        if not json.loads(Path(ports_path).read_text()):
+            return None
+        scope = Path(scope_path).read_text().strip()
+    except (OSError, ValueError):
+        return None
+    if scope != '0':
+        return None
+    return _check('ptrace scope', 'warn',
+                  'kernel.yama.ptrace_scope is 0: a process of a member (a compromised serve) could read and write the memory of '
+                  "the member's other processes (the MCP session's front, Python and worker)", PTRACE_FIX)
+
+
 def codemode_check(cfg: object) -> dict[str, Any]:
     """Code mode's sandbox self-check: the real worker path (systemd scope, rlimits, no_new_privs, Landlock and seccomp in the
     worker) started as the account that runs this check. An installed kit runs the host check as the service account, which
@@ -558,6 +580,12 @@ def run(cfg, read_session=None):
             old = old_serve_check()
             if old:
                 out.append(old)
+        except Exception:   # noqa: BLE001 - advisory
+            pass
+        try:
+            ptrace = ptrace_scope_check()
+            if ptrace:
+                out.append(ptrace)
         except Exception:   # noqa: BLE001 - advisory
             pass
     s = read_session() if read_session else None

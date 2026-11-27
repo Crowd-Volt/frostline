@@ -83,8 +83,10 @@ func (p *Policy) Admit(_ context.Context, grant https.Grant, call *wire.Call) er
 		return fmt.Errorf("%w: %s is not available through serve", https.ErrScope, verb)
 	}
 	// A pinned grant is never an administrator, whatever its scopes: the admin-only verbs carry their own device and run
-	// selectors (run -c d.on(...), mcp --device, autopsy --run) that the pin cannot narrow, so a pinned admin token (the store
-	// refuses to mint one; an old file may hold one) is held to its non-admin scopes (REVIEW-1676-1678-1679, #1679 finding 2).
+	// selectors (run -c d.on(...), autopsy --run) that the pin cannot narrow, so a pinned admin token (the store refuses to
+	// mint one; an old file may hold one) is held to its non-admin scopes (REVIEW-1676-1678-1679, #1679 finding 2). The mcp verb
+	// is for the drive scope, pinned or not: a session's tool calls hold the token's own scopes and device pin (MCPAuthority,
+	// read by Code Mode's run policy), so a pinned token's `d.on(...)` reaches no other device.
 	pinned := len(grant.Devices) > 0
 	held := grant.Scopes
 	if pinned {

@@ -13,7 +13,7 @@
       "stdin": true,
       "default_deadline_s": 300,
       "serve_scope": [
-        "admin"
+        "drive"
       ]
     },
     "kit": [

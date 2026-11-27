@@ -247,7 +247,7 @@ func (t *Tokens) validate(req CreateRequest) (TokenInfo, error) {
 		}
 	}
 	if len(devices) > 0 && slices.Contains(scopes, ScopeAdmin) {
-		return TokenInfo{}, fmt.Errorf("%w: an admin token is not pinned to devices: drop --device or the admin scope", ErrTokenRequest)
+		return TokenInfo{}, fmt.Errorf("%w: an admin token is not pinned to devices: drop the --device you gave, or the admin scope", ErrTokenRequest)
 	}
 	ttl := req.TTL
 	if ttl == 0 {

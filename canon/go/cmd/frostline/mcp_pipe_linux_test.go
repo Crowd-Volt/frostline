@@ -250,8 +250,7 @@ func TestExecuteThroughThePipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	audit := &auditEvents{}
-	pipe := &serve.MCPPipe{Front: self, Dir: box, Audit: audit, Env: []string{"PATH=/usr/bin:/bin", "HOME=" + box, "FROSTLINE_SERVE_CHILD=1"}}
-	t.Cleanup(pipe.Wait)
+	pipe := mcpBrokerPipe(t, self, box, audit, []string{"PATH=/usr/bin:/bin", "HOME=" + box, "FROSTLINE_SERVE_CHILD=1"})
 	tlsDir := filepath.Join(box, "tls")
 	if err = os.Mkdir(tlsDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -392,4 +391,30 @@ func TestRV1685ServedMCPToolCallsAreNotServeOrigin(t *testing.T) {
 	if seen[session.PipeEnv] != "id" || seen[session.PipeAuditEnv] != "" {
 		t.Fatalf("a tool call's pipe mark %q, audit descriptor %q", seen[session.PipeEnv], seen[session.PipeAuditEnv])
 	}
+}
+
+// mcpBrokerPipe is the box end of an MCP session as the box has it: serve's pipe, and an MCP broker (in this process, for this
+// process's own cgroup) that runs front as the session's front with env.
+func mcpBrokerPipe(t *testing.T, front, dir string, audit https.Auditor, env []string) *serve.MCPPipe {
+	t.Helper()
+	sockDir, err := os.MkdirTemp("/tmp", "mcpb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	cgroup, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := &serve.MCPBroker{Front: front, Dir: dir, Env: env, Cgroup: strings.TrimSuffix(string(cgroup), "\n")}
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: filepath.Join(sockDir, "t.sock"), Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	served := make(chan struct{})
+	go func() { _ = broker.Serve(ctx, listener); close(served) }()
+	pipe := &serve.MCPPipe{Dir: sockDir, Member: "t", Audit: audit}
+	t.Cleanup(func() { pipe.Wait(); stop(); <-served })
+	return pipe
 }

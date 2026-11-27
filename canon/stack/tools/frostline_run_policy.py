@@ -367,6 +367,35 @@ def is_admin(rec: dict[str, Any]) -> bool:
     return "admin" in scopes_of(rec)
 
 
+TOKEN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
+TOKEN_HASH = re.compile(r"[a-f0-9]{64}")
+
+
+def delegated(rec: dict[str, Any]) -> bool:
+    """a token acting for someone else: anything but an administrator with no device pin (the member's own session)"""
+    return not is_admin(rec) or bool(rec.get("devices"))
+
+
+def has_identity(rec: dict[str, Any]) -> bool:
+    """the token's name and credential id, as the front sends them"""
+    name, digest = rec.get("name"), rec.get("hash")
+    return (
+        isinstance(name, str)
+        and isinstance(digest, str)
+        and TOKEN_NAME.fullmatch(name) is not None
+        and TOKEN_HASH.fullmatch(digest) is not None
+    )
+
+
+def require_identity(rec: dict[str, Any] | None) -> None:
+    """Refuse a delegated authority that has no valid name and id (REVIEW-goru-jail finding 1): it would otherwise fall back to
+    the member's own Code Mode files and have no quota or disk floor. No authority at all, and an unpinned administrator, pass."""
+    if rec is not None and delegated(rec) and not has_identity(rec):
+        raise Refused(
+            403, "permission", "a delegated token must come with its name and id"
+        )
+
+
 MCP_AUTH_ENV = "FROSTLINE_MCP_RUN_AUTH"
 # set by serve for a laptop's piped `frostline mcp`, and so for every process of that session
 PIPE_ENV = "FROSTLINE_SERVE_PIPE"
@@ -433,13 +462,14 @@ def mcp_run_auth(raw: str, uid: int) -> dict[str, Any]:
         )
     ):
         raise ValueError("invalid MCP execution authority")
-    if ("name" in rec or "hash" in rec) and not (
-        isinstance(rec.get("name"), str)
-        and isinstance(rec.get("hash"), str)
-        and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", rec["name"])
-        and re.fullmatch(r"[a-f0-9]{64}", rec.get("hash", ""))
-    ):
-        raise ValueError("invalid MCP artifact authority")
+    if ("name" in rec or "hash" in rec or delegated(rec)) and not has_identity(rec):
+        # a delegated token (not an unpinned administrator) is nothing without its name and credential id: they key its area,
+        # its quota and its app list. REVIEW-goru-jail finding 1: never run it on the member's own files instead.
+        raise ValueError(
+            "invalid MCP artifact authority"
+            if "name" in rec or "hash" in rec
+            else "a delegated token must come with its name and id"
+        )
     return rec
 
 
@@ -507,9 +537,17 @@ RES_LOCK = threading.Lock()
 RES: dict[str, dict[str, set[Any]]] = {}   # token hash -> {'children': set(Popen), 'socks': set(socket)}
 
 
+def area_name(rec: dict[str, Any]) -> str:
+    """the folder of a token's own area: its name and the first 12 hex digits of its credential id, as the broker's own token
+    state is named. A token revoked and made again under the same name has another id, so it starts empty (REVIEW-goru-jail 1)."""
+    if not has_identity(rec):
+        raise Refused(403, "permission", "a token area needs the token's name and id")
+    return f"{rec['name']}-{rec['hash'][:12]}"
+
+
 def area(rec: dict[str, Any]) -> Path:
     """the token's own spool area (700)"""
-    d = SPOOL / rec['name']
+    d = SPOOL / area_name(rec)
     SPOOL.mkdir(parents=True, mode=0o700, exist_ok=True)
     d.mkdir(mode=0o700, exist_ok=True)
     os.chmod(SPOOL, 0o700)
@@ -591,7 +629,7 @@ class room:
       held (review 4 F4); an upload's reservation grows in 1 MiB steps as the bytes arrive (`more`), against the token's own
       quota, and does not block other tokens (review 3 T3)."""
     def __init__(self, rec: dict[str, Any], n: int, floor: bool = True, upfront: bool = True) -> None:
-        self.name, self.n, self.a, self.floor, self.upfront = rec['name'], 0, area(rec), floor, upfront
+        self.name, self.n, self.a, self.floor, self.upfront = token_id(rec), 0, area(rec), floor, upfront
         self.base = area_bytes(self.a)
         self.key = secrets.token_hex(16)
         self.more(n, initial=True)
@@ -643,8 +681,11 @@ def source_bytes(rec: dict[str, Any], argv: list[str]) -> int:
 
 
 def token_id(rec: dict[str, Any]) -> str:
-    """a fixed-length id for a token's names in shared folders (16 hex digits: no name can be a prefix of another's)"""
-    return 't' + hashlib.sha256(rec['name'].encode()).hexdigest()[:16]
+    """a fixed-length id for a token's names in shared folders (16 hex digits: no name can be a prefix of another's). It covers the
+    credential id too: a token made again under the same name does not inherit the old one's app list"""
+    if not has_identity(rec):
+        raise Refused(403, "permission", "a token needs its name and id")
+    return 't' + hashlib.sha256(f"{rec['name']}\0{rec['hash']}".encode()).hexdigest()[:16]
 
 
 _APPS_LOCK = threading.Lock()

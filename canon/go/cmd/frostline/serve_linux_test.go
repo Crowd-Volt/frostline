@@ -104,3 +104,18 @@ func TestTokenIsNotAnExtensionForATeamMember(t *testing.T) {
 		t.Fatalf("code %d out %q", code, out.String())
 	}
 }
+
+// `token create --device D` pins the token: the front's own --device is not the pin, so the verb still gets the word.
+func TestTokenCreateKeepsItsDevicePin(t *testing.T) {
+	app, out, _, _ := serveApp(t, nil, 1000, false)
+	app.isTeam = func() bool { return true }
+	app.lookupEnv = func(string) (string, bool) { return "", false }
+	if code := app.run(context.Background(), []string{"token", "create", "--name", "pinned", "--scope", "drive", "--device", "d1"}); code != 0 || !strings.HasPrefix(out.String(), "flt_") {
+		t.Fatalf("create: %d %q", code, out.String())
+	}
+	home, _ := app.home()
+	store, err := os.ReadFile(filepath.Join(home, ".config", "frostline", "serve", "tokens.json")) // #nosec G304 -- the test's own store
+	if err != nil || !strings.Contains(string(store), `"d1"`) {
+		t.Fatalf("the token is not pinned: %v %s", err, store)
+	}
+}

@@ -6,8 +6,8 @@ package serve
 // euid-0 process reads root-only files and is admitted by the core as uid 0, so it gets RoleRoot (policy.go Admit, first row).
 // The unit must keep setuid execution off by one of two means:
 //   - NoNewPrivileges=yes, together with an explicit core admission row for the serve cgroup (see the review's NNP ruling);
-//   - NoExecPaths=/ with ExecPaths= naming only the kit's client directory. The Go serve execs only the kit front (for a token's
-//     MCP session), so this costs nothing, and nothing outside that directory can be executed at all.
+//   - NoExecPaths=/ with ExecPaths= naming only the kit's client directory. The Go serve execs nothing (a token's MCP
+//     session runs in the MCP broker), so this costs nothing, and nothing outside that directory can be executed at all.
 
 import (
 	"os"

@@ -19,9 +19,6 @@ func readHidden(in *os.File) (string, error) {
 	}
 	quiet := state
 	quiet.Lflag &^= syscall.ECHO
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, setTermios, uintptr(unsafe.Pointer(&quiet))); errno != 0 { //nolint:gosec // G103: the ioctl reads a Termios
-		return "", errno
-	}
 	restore := func() {
 		_, _, _ = syscall.Syscall(syscall.SYS_IOCTL, fd, setTermios, uintptr(unsafe.Pointer(&state))) //nolint:gosec // G103: restores the saved Termios
 	}
@@ -49,6 +46,11 @@ func readHidden(in *os.File) (string, error) {
 		signal.Stop(caught)
 		restore()
 	}()
+	// Echo goes off only now, with the Ctrl-C handler already in place: a signal between the two used to end the process with
+	// echo still off (TestCtrlCAtTheTokenPromptRestoresEcho flaked on loaded runners). A failure here restores the saved state.
+	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, setTermios, uintptr(unsafe.Pointer(&quiet))); errno != 0 { //nolint:gosec // G103: the ioctl reads a Termios
+		return "", errno
+	}
 	var line strings.Builder
 	reader := bufio.NewReader(in)
 	for line.Len() < maxTokenRead {

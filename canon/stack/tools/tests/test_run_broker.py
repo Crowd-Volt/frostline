@@ -35,15 +35,14 @@ class RunPolicy(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
 
-    def test_single_owner_on_team_off_by_default(self) -> None:
+    def test_code_mode_is_on_by_default_on_every_layout(self) -> None:
         missing = Path(self.td.name) / "no-such-policy"
-        ok_s, _, src_s = RUN.policy_status(multi_user=False, policy_file=missing)
-        self.assertTrue(ok_s)
-        self.assertEqual(src_s, "single-default-on")
-        ok_t, msg_t, src_t = RUN.policy_status(multi_user=True, policy_file=missing)
-        self.assertFalse(ok_t)
-        self.assertEqual(src_t, "team-default-off")
-        self.assertIn(str(missing), msg_t)
+        for multi_user in (False, True):
+            ok, msg, src = RUN.policy_status(multi_user=multi_user, policy_file=missing)
+            self.assertTrue(ok, multi_user)
+            self.assertEqual(src, "default-on")
+            self.assertIn("enabled by default", msg)
+            self.assertIn("contained worker", msg)
 
     def test_policy_file_validates_owner_mode_and_content(self) -> None:
         p = Path(self.td.name) / "run-policy"
@@ -305,7 +304,7 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
         self.assertEqual(seen["lang"], "js")
         self.assertTrue(callable(seen["devices_up"]) and callable(seen["on_start"]))
 
-    def test_goru_requires_worker_and_keeps_team_default_off(self) -> None:
+    def test_goru_requires_worker_on_every_layout_by_default(self) -> None:
         cli = mock.Mock()
         with tempfile.TemporaryDirectory() as root:
             options = dict(
@@ -316,7 +315,7 @@ class BrokerAllowlistAndJournal(unittest.TestCase):
             )
             self.assertEqual(
                 RUN.run_script("0", cli, multi_user=True, **options)["error"],
-                "disabled",
+                "sandbox-unavailable",
             )
             self.assertEqual(
                 RUN.run_script("0", cli, **options)["error"], "sandbox-unavailable"

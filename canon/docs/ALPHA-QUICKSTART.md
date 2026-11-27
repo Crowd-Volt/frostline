@@ -214,16 +214,15 @@ frostline up MyApp                                    # runs on the box; local .
 frostline context ls                                  # the boxes this laptop has logged in to
 ```
 
-**An admin-scope token on the laptop (optional; for `frostline mcp` from the laptop once that works, see the limits below).**
-The invite's token is not an admin token. On the box, as NAME, run `frostline token create --name mcp --scope admin`; it
-prints the token once, so save it in a file on the laptop. On the laptop, take URL and PIN from the invite login
-(`frostline context ls --json`: the `url` and `pin` fields) and FP from the invite itself (the 64 hex digits after the
-pin: `flinv2:HOST:PORT:PIN:FP:...`). Always give the login a `--name`: without one it is named after the box, the same
-name as the invite login, and it replaces that login (the invite's context loses its core key and every command then
-runs with the admin token).
+**MCP from the laptop.** The invite's token is enough: `frostline mcp install --client claude --device NAME` registers the laptop's MCP
+server, and its `execute` and `search` act on your own devices. Code Mode (`run`) is on by default, so `execute` works with the invite's token; an admin can turn it off with `--no-code-mode` at install or `echo off | sudo tee /etc/frostline/run`. To give an agent one device only, make a pinned token on the box
+as NAME (`frostline token create --name N --scope drive --device D`; it prints the token once, so save it in a file on the laptop) and log in with
+it under its own name: take URL and PIN from the invite login (`frostline context ls --json`: the `url` and `pin` fields) and FP from the invite
+(the 64 hex digits after the pin: `flinv2:HOST:PORT:PIN:FP:...`). Always give the login a `--name`: without one it is named after the box, the
+same name as the invite login, and it replaces that login.
 
 ```sh
-frostline login URL --pin PIN --core-key FP --name BOX-mcp --token-file FILE
+frostline login URL --pin PIN --core-key FP --name BOX-agent --token-file FILE
 frostline context ls                                  # both logins; the invite's stays current
 ```
 
@@ -231,9 +230,8 @@ frostline context ls                                  # both logins; the invite'
 
 From a laptop's own `frostline` (a context, no ssh):
 
-- **MCP `execute` does not work through a context.** It needs the box's Python runner, which a member's serve is not
-  allowed to start. Use MCP over ssh, which works in full: `claude mcp add frostline -- ssh you@BOX frostline mcp`.
-- **Screenshot through a context does not work.** Over ssh: `ssh you@BOX frostline screenshot - > home.png`.
+- **MCP `execute` and `screenshot` work through a context in this release.** A box on an older kit refuses them: use MCP over ssh,
+  `claude mcp add frostline -- ssh you@BOX frostline mcp`, and `ssh you@BOX frostline screenshot - > home.png`.
 - **`frostline forward --device lap1` (a device alias) works in this release** (the box's forward helper now maps your alias
   to your own device). A box still on an older kit refuses it: update the box's kit first.
 - **`frostline update` through a context works in this release.** It replaces the laptop's front with the build the box

@@ -419,6 +419,14 @@ def translate(
     parsed_pos = []
     for i, (kind, value) in enumerate(zip(kinds, pos, strict=False)):
         try:
+            if (
+                route.get("pos_first")
+                and kind in ("W", "T")
+                and isinstance(value, str)
+                and value.startswith("-")
+            ):
+                # these routes put positionals before options with no `--`: a leading `-` would read as an option
+                raise ValueError("a leading - is refused")
             parsed_pos.append(value_for(kind, caller_path(kind, value), root))
         except ValueError as error:
             raise VerbArgsError(name, f"pos[{i}]", f"was refused ({error})") from None
@@ -590,7 +598,10 @@ def project(result: dict[str, Any]) -> dict[str, Any]:
 
 
 def artifact_root(rec: dict[str, Any] | None, state: Path) -> Path:
-    if rec is None or "name" not in rec:
+    """Where a run's files live: the member's own folder for no authority or an unpinned administrator, else the token's own area.
+    A delegated authority with no valid name and id is refused, never given the member's folder (REVIEW-goru-jail finding 1)."""
+    auth.require_identity(rec)
+    if rec is None or (not auth.delegated(rec) and "name" not in rec):
         return (state / "code-mode-files").resolve()
     return auth.area(rec).resolve()
 
