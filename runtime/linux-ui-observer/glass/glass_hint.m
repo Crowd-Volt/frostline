@@ -14,7 +14,7 @@
  *   V <x> <y> <w> <h> <radius>                                             (variableBlur header backdrop)
  *   L <x> <y> <w> <h> <r>                                                  (tab bar selected lens, _UILiquidLensView)
  * Read-only on the app except two properties: phase D lifts glass backdrop layers' scale to 1 (gh_lift_scale); phase E
- * removes the vibrantColorMatrix of unselected tab glyphs in the lens platter's ContentView (gh_drop_vibrant).
+ * replaces the vibrantColorMatrix of the tab glyphs in the lens platter's two content views (gh_drop_vibrant).
  *
  * Phase C (live, MEASURED g37/g38): the file was never written because the Darling prefix has no private/tmp; it
  * now goes to the app TMPDIR. The backdrop scan above then works (event discs, Search bar). Added view-level
@@ -38,6 +38,7 @@
 #include <stdlib.h>
 #include <mach/mach_time.h>
 #include "anim_live.h"   /* lab 3 v175: the rest guard's animation-ended test, in layer-local time */
+#include "tab_glyph.h"   /* gh_drop_vibrant: which tab glyphs, and their replacement colour */
 
 /* lab 2 t65 (security review 4.35 F3): every trigger and opt-out file of this hinter lives in the guest TMPDIR
  * (/Users/runner/tmp), which the app can write. In the app's own process that is the app acting on itself. Built into a view
@@ -120,14 +121,14 @@ static double gh_vblur_radius(CALayer *l) {
 }
 
 
-/* Phase E (lab 2): unselected tab glyphs. In the floating tab bar the main platter holds a ContentView (all buttons,
- * unselected look) and, under the _UILiquidLensView, a lens-shaped sibling with compositingFilter destOut. Each glyph
- * is a _UIMultiLayer with a backdrop-aware vibrantColorMatrix. In CA's software renderer those filtered glyphs vanish
- * while the destOut sibling is present (MEASURED g62: hiding the destOut layer, or removing the glyph filters, makes
- * them appear; the DisplayHost key patch alone does not, g63). The unselected matrix maps a white glyph to white
- * (rows sum to 0.999-1.0 with bias 0.95; MEASURED probe), so the filter is removed from glyph layers inside that
- * ContentView only (not SelectedContentView, which is shown through the lens portal). File
- * /Users/runner/tmp/frostline-glass-keep-vibrant opts out. */
+/* Phase E (lab 2): tab glyphs. In the floating tab bar the main platter holds a ContentView (all buttons, unselected look),
+ * under the _UILiquidLensView a lens-shaped sibling with compositingFilter destOut, and a SelectedContentView (all buttons,
+ * selected look) that is shown through the lens's portal. Each glyph is a _UIMultiLayer with a backdrop-aware
+ * vibrantColorMatrix. In CA's software renderer those filtered glyphs vanish: the unselected ones while the destOut sibling
+ * is present (MEASURED g62: hiding the destOut layer, or removing the glyph filters, makes them appear; the DisplayHost key
+ * patch alone does not, g63), the selected ones in the portal's pass at 1x and 2x (tab_glyph.h). So the filter is removed
+ * from the glyph layers inside both. The unselected matrix maps a white glyph to white (rows sum to 0.999-1.0 with bias
+ * 0.95; MEASURED probe). File /Users/runner/tmp/frostline-glass-keep-vibrant opts out. */
 static int gh_vdrop_n;
 static void gh_drop_vibrant(CALayer *l) {
     static int keep = -1;
@@ -136,7 +137,8 @@ static void gh_drop_vibrant(CALayer *l) {
     CALayer *button = l.superlayer, *content = button.superlayer, *platter = content.superlayer;
     NSString *cc = content.delegate ? NSStringFromClass([content.delegate class]) : @"";
     NSString *pc = platter.delegate ? NSStringFromClass([platter.delegate class]) : @"";
-    if (![pc isEqualToString:@"UIKit._UITabBarPlatterView"] || ![cc hasSuffix:@"ContentView"] || [cc containsString:@"Selected"]) return;
+    int kind = gh_tab_glyph_kind(pc.UTF8String, cc.UTF8String);
+    if (kind == GH_TAB_GLYPH_NONE) return;
     BOOL lens = NO;
     for (CALayer *sib in platter.sublayers) if ([NSStringFromClass([sib.delegate class]) isEqualToString:@"_UILiquidLensView"]) lens = YES;
     if (!lens) return;
@@ -151,15 +153,15 @@ static void gh_drop_vibrant(CALayer *l) {
     if (!dropped) return;
     if (gh_no_writes) { gh_repair_wanted = 1; return; }   /* lab 3 v174: a rest check notes it */
     /* lab 2 glass phase K: the glyph keeps the colour its vibrant matrix gives over the platter, as a contents multiply (no filter,
-     * so the destOut lens sibling no longer erases it): c = clamp(M [g g g 1]), g = the platter's face grey for the appearance
-     * (MEASURED parity probe glass faces: light ~0.88, dark ~0.20). Light: M offset 0 -> ~0.09 (the sim's dark glyphs; phase E's
-     * filter removal left them white); dark: offset 0.95 -> ~0.96 (white, as before). */
+     * so the destOut lens sibling no longer erases it): c = clamp(M [g g g 1]), g = the grey under the glyph for its content
+     * view and the appearance (tab_glyph.h). Unselected, light: M offset 0 -> ~0.09 (the sim's dark glyphs; phase E's filter
+     * removal left them white); dark: offset 0.95 -> ~0.96 (white, as before). Selected: the accent colour. */
     UIView *gv = [(id)l.delegate isKindOfClass:UIView.class] ? (UIView *)l.delegate : nil;
     long style = gv ? (long)gv.traitCollection.userInterfaceStyle : 0;
     CGColorRef mul = NULL;
     if (hasm && style) {
-        float g = style == UIUserInterfaceStyleLight ? 0.88f : 0.20f; CGFloat c[4] = {0, 0, 0, 1};
-        for (int k = 0; k < 3; k++) { float v = (m[k * 5] + m[k * 5 + 1] + m[k * 5 + 2]) * g + m[k * 5 + 3] + m[k * 5 + 4]; c[k] = v < 0 ? 0 : v > 1 ? 1 : v; }
+        double rgb[3]; gh_tab_glyph_tint(m, gh_tab_glyph_under(kind, style == UIUserInterfaceStyleLight), rgb);
+        CGFloat c[4] = {rgb[0], rgb[1], rgb[2], 1};
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB(); mul = CGColorCreate(cs, c); CGColorSpaceRelease(cs);
     }
     [CATransaction begin]; [CATransaction setDisableActions:YES];
@@ -170,7 +172,7 @@ static void gh_drop_vibrant(CALayer *l) {
     }
     [CATransaction commit];
     if (gh_vdrop_n++ < 8) { const CGFloat *c = mul ? CGColorGetComponents(mul) : NULL;
-        fprintf(stderr, "frostline-glass-hint vibrant dropped on %p style=%ld multiply=%.3f,%.3f,%.3f\n", (__bridge void *)l, style, c ? c[0] : -1, c ? c[1] : -1, c ? c[2] : -1); }
+        fprintf(stderr, "frostline-glass-hint vibrant dropped on %p kind=%d style=%ld multiply=%.3f,%.3f,%.3f m=%.3f,%.3f,%.3f/%.3f,%.3f,%.3f\n", (__bridge void *)l, kind, style, c ? c[0] : -1, c ? c[1] : -1, c ? c[2] : -1, m[0], m[6], m[12], m[4], m[9], m[14]); }
     if (mul) CGColorRelease(mul);
 }
 static void gh_lift_scale(CALayer *b, double scale);
