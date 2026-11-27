@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"image/png"
 	"net"
 	"os"
 	"runtime/metrics"
@@ -41,10 +42,19 @@ func main() {
 	if w.Send(call) != nil {
 		os.Exit(70)
 	}
+	requirePNG := os.Getenv("CALLONE_REQUIRE_PNG") == "1"
+	gotPNG := false
 	for {
-		f, _, err := w.Recv()
+		f, files, err := w.Recv()
 		if err != nil {
 			os.Exit(71)
+		}
+		if artifact, ok := f.(wire.Artifact); requirePNG && ok && artifact.Name == "path" && len(files) == 1 {
+			info, pngErr := png.DecodeConfig(files[0])
+			gotPNG = pngErr == nil && info.Width > 0 && info.Height > 0
+		}
+		for _, file := range files {
+			_ = file.Close()
 		}
 		switch v := f.(type) {
 		case wire.Out:
@@ -65,6 +75,10 @@ func main() {
 				sample := []metrics.Sample{{Name: "/gc/heap/allocs:objects"}}
 				metrics.Read(sample)
 				_, _ = fmt.Fprintf(os.Stderr, "budget-client %d\n", sample[0].Value.Uint64())
+			}
+			if requirePNG && v.Code == 0 && !gotPNG {
+				fmt.Fprintln(os.Stderr, "core call did not deliver a PNG file artifact")
+				os.Exit(72)
 			}
 			os.Exit(v.Code)
 		default:
