@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"regexp"
 	"slices"
@@ -21,6 +22,7 @@ type Channel struct {
 	Kill   func()         // ends the stream at once, so a blocked read returns
 	Wait   func()         // reaps what carries it (a process); may be nil
 	Stderr func() string  // the box end's text outside the frames; may be nil
+	Exit   func() int     // the process's exit code once it has ended (-1: not known); may be nil
 }
 
 // Dialer opens a channel for a forward. The first frame back is the box end's HELLO.
@@ -35,13 +37,14 @@ type Timing struct {
 	ReconnectMax time.Duration
 	Flush        time.Duration
 	Grace        time.Duration // after BYE, before the stream is cut
+	Stable       time.Duration // a channel that dropped before it had been up this long does not start a new outage (it keeps backing off)
 }
 
 // DefaultTiming keeps an idle relay entry alive, finds a dead channel within a minute, and tries to bring a dropped forward
 // back for ten minutes (the box end can need a few seconds to let go of the port).
 func DefaultTiming() Timing {
 	return Timing{Steps: []time.Duration{time.Second, 2 * time.Second, 3 * time.Second, 5 * time.Second}, Ping: 15 * time.Second,
-		Silence: 60 * time.Second, Hello: 30 * time.Second, ReconnectMax: 600 * time.Second, Flush: 500 * time.Millisecond, Grace: 3 * time.Second}
+		Silence: 60 * time.Second, Hello: 30 * time.Second, ReconnectMax: 600 * time.Second, Flush: 500 * time.Millisecond, Grace: 3 * time.Second, Stable: 30 * time.Second}
 }
 
 // Config is what a daemon needs.
@@ -111,6 +114,7 @@ type ending struct {
 	detail string
 	kind   endKind
 	code   int
+	upFor  time.Duration // how long the channel carried before it ended
 	wasUp  bool
 }
 
@@ -161,7 +165,7 @@ func (d *Daemon) Run(ctx context.Context) int {
 			break
 		}
 		first = false
-		if end.wasUp || downSince.IsZero() { // a channel that had been up has dropped: a new outage starts now
+		if end.wasUp && end.upFor >= d.cfg.Timing.Stable || downSince.IsZero() { // a channel that had been up for a while has dropped: a new outage starts now
 			downSince, attempt = time.Now(), 0
 		}
 		since := float64(downSince.UnixMilli()/100) / 10
@@ -224,9 +228,14 @@ type hello struct {
 	NameMapped      bool   `json:"name_mapped"`
 }
 
-var (
-	authText  = regexp.MustCompile(`(?i)refused the token|outside the token|requires .*permission|not accepted|revoked`)
-	takenText = regexp.MustCompile(`(?i)already forwards port|taken|exists`)
+// takenText is the box end's own words for a port its previous channel still holds; it is the one thing matched by text, and it
+// only decides whether to try again. A refused token is told by the front's exit code (ExitTokenRefused), never by its wording.
+var takenText = regexp.MustCompile(`(?i)already forwards port|already held by`)
+
+// Exit codes of the front's `forward agent` when the box refuses the call for a reason the daemon must not retry.
+const (
+	ExitTokenRefused = 77 // the token is not accepted (revoked, expired, unknown)
+	ExitOutsideScope = 78 // the token is accepted but has no forward permission
 )
 
 // session runs one channel to the box end.
@@ -246,12 +255,12 @@ func (d *Daemon) session(ctx context.Context, first bool) ending {
 			go ch.Wait()
 		}
 	}()
-	go func() { // stopping: say BYE, then cut the stream if the box end is slow to hang up
+	go func() { // stopping: say BYE, then cut the stream if the box end is slow to hang up or has stopped reading
 		select {
 		case <-ctx.Done():
-			_ = mux.Send(FrameBye, 0, []byte("{}"))
-			t := time.NewTimer(d.cfg.Timing.Grace)
+			t := time.NewTimer(d.cfg.Timing.Grace) // armed first: a write to a box that is not reading must not hold the stop
 			defer t.Stop()
+			go func() { _ = mux.Send(FrameBye, 0, []byte("{}")) }()
 			select {
 			case <-t.C:
 				cut()
@@ -267,15 +276,24 @@ func (d *Daemon) session(ctx context.Context, first bool) ending {
 	}
 	startup.Stop()
 	if err != nil || (frame.Type != FrameHello && frame.Type != FrameBye) {
-		text := ""
+		text, code := "", -1
+		cut()
 		if ch.Stderr != nil {
-			cut()
 			text = ch.Stderr()
 		}
-		return d.noHello(first, text)
+		if ch.Exit != nil {
+			code = ch.Exit()
+		}
+		return d.noHello(first, text, code)
 	}
 	var hi hello
 	_ = json.Unmarshal(frame.Payload, &hi)
+	hi.LocalhostWhy, hi.NameWhy, hi.Note, hi.Message, hi.Error = Clean(hi.LocalhostWhy), Clean(hi.NameWhy), Clean(hi.Note), Clean(hi.Message), Clean(hi.Error)
+	if frame.Type == FrameHello {
+		if _, perr := netip.ParseAddr(hi.Address); perr != nil { // the box names the address the device reaches: it is an IP, or nothing we show
+			return d.startFailed(first, "no-forward", "the box sent an address that is not an IP address", "")
+		}
+	}
 	if frame.Type == FrameBye {
 		return d.startFailed(first, "no-forward", firstNonEmpty(hi.Message, hi.Error, "the box ended the forward before it started"), "")
 	}
@@ -298,13 +316,16 @@ func (d *Daemon) session(ctx context.Context, first bool) ending {
 		}
 	})
 	d.flush()
-	return d.carry(ctx, mux, cut, over)
+	up := time.Now()
+	end := d.carry(ctx, mux, cut, over)
+	end.upFor = time.Since(up)
+	return end
 }
 
-func (d *Daemon) noHello(first bool, text string) ending {
+func (d *Daemon) noHello(first bool, text string, code int) ending {
 	line := lastLine(text)
 	switch {
-	case authText.MatchString(text):
+	case code == ExitTokenRefused || code == ExitOutsideScope:
 		if first {
 			return d.startFailed(true, "unauthorized", line, "ask the box's admin for a token with the forward permission")
 		}
@@ -323,6 +344,7 @@ func (d *Daemon) noHello(first bool, text string) ending {
 }
 
 func (d *Daemon) startFailed(first bool, kind, message, next string) ending {
+	message = Clean(message)
 	if !first {
 		return ending{kind: endLost, detail: clip(message, 160)}
 	}
@@ -341,7 +363,7 @@ func firstNonEmpty(values ...string) string {
 
 func lastLine(text string) string {
 	lines := strings.Split(strings.TrimSpace(text), "\n")
-	return clip(strings.TrimSpace(lines[len(lines)-1]), 240)
+	return Clean(clip(strings.TrimSpace(lines[len(lines)-1]), 240))
 }
 
 // event is a box-end notice carried in an EVENT frame.
@@ -386,23 +408,23 @@ func (d *Daemon) carry(ctx context.Context, mux *Mux, cut func(), over <-chan st
 	}
 	go d.pinger(mux, cut, over)
 	connect := func(cid uint32) {
-		fail := func(err error) {
+		fail := func(err error, boxReason string) { // the box is told the reason in general terms, never what or where the target is
 			lock.Lock()
 			delete(dialing, cid)
 			lock.Unlock()
 			d.update(func(s *State) {
 				s.Failed++
-				s.LastError, s.TargetHealth, s.TargetCheckedAt = "connect to "+d.cfg.Spec.To+": "+err.Error(), "unreachable", Now()
+				s.LastError, s.TargetHealth, s.TargetCheckedAt = "connect to "+d.cfg.Spec.To+": "+Clean(err.Error()), "unreachable", Now()
 			})
-			_ = mux.Send(FrameFail, cid, []byte(clip(err.Error(), failText)))
+			_ = mux.Send(FrameFail, cid, []byte(boxReason))
 		}
-		if !slices.Contains(d.cfg.Store.Allowed(), d.cfg.Spec.To) { // read each time: `forward disallow` takes effect at once
-			fail(fmt.Errorf("%s is no longer on this machine's allowlist", d.cfg.Spec.To))
+		if !slices.Contains(d.cfg.Store.Allowed(d.cfg.Context), d.cfg.Spec.To) { // read each time: `forward disallow` takes effect at once
+			fail(fmt.Errorf("%s is no longer on this machine's allowlist", d.cfg.Spec.To), "not allowed")
 			return
 		}
 		conn, err := d.cfg.Target(ctx, d.cfg.Spec.To)
 		if err != nil {
-			fail(err)
+			fail(err, "target unreachable")
 			return
 		}
 		p := NewPipe(mux, cid, conn, budget, done)
@@ -502,6 +524,7 @@ func (d *Daemon) event(payload []byte) bool {
 	if json.Unmarshal(payload, &ev) != nil {
 		return false
 	}
+	ev.LastRefused, ev.Event, ev.Session = Clean(ev.LastRefused), Clean(ev.Event), Clean(ev.Session)
 	other := false
 	d.update(func(s *State) {
 		switch ev.Event {
@@ -530,7 +553,8 @@ func (d *Daemon) event(payload []byte) bool {
 }
 
 // pinger keeps an idle relay entry alive and ends a channel that has gone silent, so the read loop returns and the channel is
-// replaced.
+// replaced. Silence is checked before the ping is written and the write is bounded: a box that has stopped reading would
+// otherwise hold the write, and with it the check, forever.
 func (d *Daemon) pinger(mux *Mux, cut func(), over <-chan struct{}) {
 	tick := time.NewTicker(d.cfg.Timing.Ping)
 	defer tick.Stop()
@@ -540,13 +564,27 @@ func (d *Daemon) pinger(mux *Mux, cut func(), over <-chan struct{}) {
 			return
 		case <-tick.C:
 		}
-		if mux.Send(FramePing, 0, []byte("k")) != nil {
-			cut()
-			return
-		}
 		if mux.Silence() > d.cfg.Timing.Silence {
 			d.update(func(s *State) { s.LastError = "the box stopped answering" })
 			cut()
+			return
+		}
+		sent := make(chan error, 1)
+		go func() { sent <- mux.Send(FramePing, 0, []byte("k")) }()
+		wait := time.NewTimer(d.cfg.Timing.Silence)
+		select {
+		case err := <-sent:
+			wait.Stop()
+			if err != nil {
+				cut()
+				return
+			}
+		case <-wait.C:
+			d.update(func(s *State) { s.LastError = "the box stopped reading" })
+			cut()
+			return
+		case <-over:
+			wait.Stop()
 			return
 		}
 	}

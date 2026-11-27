@@ -12,6 +12,7 @@ import (
 	"frostline/api/https"
 	"frostline/api/wire"
 	"frostline/cli/callerio"
+	"frostline/cli/lforward"
 	"frostline/cli/local"
 	"frostline/cli/remote"
 	"frostline/cli/session"
@@ -411,11 +412,19 @@ func (app *frontend) remoteFailure(verb string, jsonMode bool, err error) int {
 	case errors.As(err, &update):
 		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, err.Error(), "frostline update", 2)
 	case errors.Is(err, https.ErrAuth):
-		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientPermission, "the box refused the token", "ask the box's admin for a new token", 2)
+		code := 2
+		if verb == "forward" {
+			code = lforward.ExitTokenRefused // the laptop's forward daemon tells a refused token from a dropped line by this
+		}
+		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientPermission, "the box refused the token", "ask the box's admin for a new token", code)
 	case errors.Is(err, https.ErrPin):
 		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, "the box's key does not match the pin", "check the fingerprint with the box's admin", 2)
 	case errors.As(err, &refused), errors.Is(err, remote.ErrContext):
-		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, err.Error(), "frostline context ls", 2)
+		code := 2
+		if verb == "forward" && refused != nil && refused.Kind == https.KindScope {
+			code = lforward.ExitOutsideScope
+		}
+		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, render.ClientUsage, err.Error(), "frostline context ls", code)
 	default:
 		return writeFailure(app.stderr, err)
 	}

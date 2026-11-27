@@ -8,19 +8,19 @@ import (
 
 func TestTheAllowlistStartsEmptyAndRoundTrips(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
-	if len(store.Allowed()) != 0 {
+	if len(store.Allowed("c")) != 0 {
 		t.Fatal("a fresh machine allows something")
 	}
-	if list, err := store.Allow("localhost:8081", "metro.local:8081"); err != nil || len(list) != 2 {
+	if list, err := store.Allow("c", "localhost:8081", "metro.local:8081"); err != nil || len(list) != 2 {
 		t.Fatalf("%v %v", list, err)
 	}
-	if list, err := store.Allow("localhost:8081"); err != nil || len(list) != 2 {
+	if list, err := store.Allow("c", "localhost:8081"); err != nil || len(list) != 2 {
 		t.Fatalf("a repeated entry was added twice: %v %v", list, err)
 	}
-	if list, err := store.Disallow("localhost:8081"); err != nil || len(list) != 1 || list[0] != "metro.local:8081" {
+	if list, err := store.Disallow("c", "localhost:8081"); err != nil || len(list) != 1 || list[0] != "metro.local:8081" {
 		t.Fatalf("%v %v", list, err)
 	}
-	info, err := os.Stat(filepath.Join(store.Root, "forward-allow.json"))
+	info, err := os.Stat(store.allowPath("c"))
 	if err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("%v %v", info, err)
 	}
@@ -29,14 +29,14 @@ func TestTheAllowlistStartsEmptyAndRoundTrips(t *testing.T) {
 // A file this machine cannot trust allows nothing: writable by others, a link, damaged.
 func TestAnUntrustedAllowlistAllowsNothing(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
-	if _, err := store.Allow("localhost:8081"); err != nil {
+	if _, err := store.Allow("c", "localhost:8081"); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(store.Root, "forward-allow.json")
+	path := store.allowPath("c")
 	if err := os.Chmod(path, 0o666); err != nil { //nolint:gosec // the test makes it writable by others
 		t.Fatal(err)
 	}
-	if len(store.Allowed()) != 0 {
+	if len(store.Allowed("c")) != 0 {
 		t.Fatal("an allowlist anyone can write was believed")
 	}
 	_ = os.Remove(path)
@@ -47,12 +47,12 @@ func TestAnUntrustedAllowlistAllowsNothing(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
-	if len(store.Allowed()) != 0 {
+	if len(store.Allowed("c")) != 0 {
 		t.Fatal("an allowlist that is a link was believed")
 	}
 	_ = os.Remove(path)
 	_ = writePrivate(path, []byte(`{"targets":`))
-	if len(store.Allowed()) != 0 {
+	if len(store.Allowed("c")) != 0 {
 		t.Fatal("a damaged allowlist was believed")
 	}
 }

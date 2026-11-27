@@ -74,16 +74,13 @@ const StartTimeout = 30 * time.Second
 // Start runs one new forward: it refuses a target the allowlist does not name, starts the daemon, and returns its state when
 // the box end is listening (or why it is not). The device then reaches the address the state names.
 func Start(ctx context.Context, store Store, contextName, device string, spec Spec, launch Launch, wait time.Duration) (State, *Failure) {
-	if !slices.Contains(store.Allowed(), spec.To) {
+	if !slices.Contains(store.Allowed(contextName), spec.To) {
 		return State{}, &Failure{Kind: "not-allowed", Code: 3,
 			Message: spec.To + " is not on this machine's forward allowlist (default: nothing may be forwarded)",
 			Next:    "frostline forward allow " + spec.To + "   (once; then repeat this command)"}
 	}
 	if slices.ContainsFunc(store.List(contextName, device), func(s State) bool { return s.ID == spec.ID }) {
 		return State{}, &Failure{Kind: "exists", Code: 2, Message: fmt.Sprintf("port %d is already forwarded for this device from this machine", spec.Port), Next: fmt.Sprintf("frostline forward rm %d", spec.Port)}
-	}
-	if err := ensurePrivateDir(store.Root); err != nil {
-		return State{}, &Failure{Kind: "forward", Code: 1, Message: err.Error()}
 	}
 	if err := ensurePrivateDir(store.Dir()); err != nil {
 		return State{}, &Failure{Kind: "forward", Code: 1, Message: err.Error()}
@@ -118,7 +115,7 @@ func Start(ctx context.Context, store Store, contextName, device string, spec Sp
 				Error, Message, Next string
 			}
 			_ = json.Unmarshal(data, &info)
-			return State{}, &Failure{Kind: firstNonEmpty(info.Error, "forward"), Message: firstNonEmpty(info.Message, "the box refused the forward"), Next: info.Next, Code: 1}
+			return State{}, &Failure{Kind: Clean(firstNonEmpty(info.Error, "forward")), Message: Clean(firstNonEmpty(info.Message, "the box refused the forward")), Next: Clean(info.Next), Code: 1}
 		}
 		select {
 		case <-child.Exited:
@@ -137,7 +134,7 @@ func Start(ctx context.Context, store Store, contextName, device string, spec Sp
 func startFailure(logPath, fallback string) *Failure {
 	tail := ""
 	if data, err := readPrivate(logPath); err == nil {
-		tail = strings.TrimSpace(string(data[max(0, len(data)-300):]))
+		tail = Clean(strings.TrimSpace(string(data[max(0, len(data)-300):])))
 	}
 	return &Failure{Kind: "forward", Code: 1, Message: "the forward did not start: " + firstNonEmpty(tail, fallback, "the daemon exited")}
 }

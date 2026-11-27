@@ -56,11 +56,11 @@ func TestOnlyTheAllowlistedTargetIsDialled(t *testing.T) {
 	}
 	_ = f.box.Send(FrameOpen, 2, []byte(`not json`))
 	f.next(t, FrameFail)
-	if _, err := h.store.Disallow(target); err != nil { // takes effect at once, on the next connection
+	if _, err := h.store.Disallow("c", target); err != nil { // takes effect at once, on the next connection
 		t.Fatal(err)
 	}
 	_ = f.box.Send(FrameOpen, 3, []byte(`{"id":"8081"}`))
-	if got := string(f.next(t, FrameFail).Payload); !strings.Contains(got, "allowlist") {
+	if got := string(f.next(t, FrameFail).Payload); got != "not allowed" {
 		t.Fatalf("refusal %q", got)
 	}
 	if st := h.state(t, func(s *State) bool { return s.Failed == 1 }); st.Connections != 0 {
@@ -187,7 +187,7 @@ func TestARevokedTokenStopsTheForward(t *testing.T) {
 		if n == 1 {
 			return newFakeChan(""), nil
 		}
-		f := newFakeChan("frostline: The box refused the token (revoked)")
+		f := newFakeChanExit("frostline: The box refused the token (revoked)", ExitTokenRefused)
 		f.hangup() // serve answered, and hung up
 		return f, nil
 	})
@@ -218,7 +218,7 @@ func TestARevokedTokenStopsTheForward(t *testing.T) {
 // A token without the permission is a typed refusal at the start, with the next step, and no daemon is left.
 func TestAStartWithoutThePermissionIsRefused(t *testing.T) {
 	h := startDaemon(t, echoTarget(t), fastTiming(), func(int) (*fakeChan, error) {
-		f := newFakeChan("frostline: this token is outside the token's scope: requires the forward permission")
+		f := newFakeChanExit("frostline: this token is outside the token's scope: requires the forward permission", ExitOutsideScope)
 		f.hangup()
 		return f, nil
 	})
@@ -333,8 +333,8 @@ func TestDialingAnUnreachableTargetFailsOneConnectionNotTheForward(t *testing.T)
 	h := startDaemon(t, dead, fastTiming(), once(f))
 	f.hello(t, "s1")
 	_ = f.box.Send(FrameOpen, 1, []byte(`{"id":"8081"}`))
-	if got := string(f.next(t, FrameFail).Payload); got == "" {
-		t.Fatal("no reason")
+	if got := string(f.next(t, FrameFail).Payload); got != "target unreachable" { // never the address or the resolver's words
+		t.Fatalf("the box was told %q", got)
 	}
 	st := h.state(t, func(s *State) bool { return s.TargetHealth == "unreachable" })
 	if Health(&st) != "listening" {

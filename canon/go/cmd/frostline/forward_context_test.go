@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"frostline/api/https"
 	"frostline/cli/lforward"
+	"frostline/cli/remote"
 )
 
 // helloFrames is what a box end says first: one HELLO frame.
@@ -117,7 +119,7 @@ func TestForwardDaemonStopsOnInterruptAndLeavesNothing(t *testing.T) {
 	argvLog := filepath.Join(t.TempDir(), "argv")
 	r.app.executable = fakeFront(t, "echo \"$@\" >> "+argvLog+"\ncat "+hello+"\ncat > /dev/null\n")
 	store := lforward.Store{Root: r.conf}
-	if _, err := store.Allow("localhost:8081"); err != nil {
+	if _, err := store.Allow("one", "localhost:8081"); err != nil {
 		t.Fatal(err)
 	}
 	payload, _ := json.Marshal(forwardDaemonSpec{Context: "one", Device: "d1", Config: r.conf, Spec: lforward.Spec{ID: "8081", Port: 8081, To: "localhost:8081", Name: "api.example.test", Localhost: true}})
@@ -152,9 +154,9 @@ func TestForwardDaemonStopsOnInterruptAndLeavesNothing(t *testing.T) {
 
 func TestForwardDaemonStopsWhenTheTokenIsRefused(t *testing.T) {
 	r := newRig(t, "")
-	r.app.executable = fakeFront(t, "echo 'x The box refused the token (revoked)' >&2\nexit 2\n")
+	r.app.executable = fakeFront(t, "echo 'x The box refused the token (revoked)' >&2\nexit 77\n")
 	store := lforward.Store{Root: r.conf}
-	_, _ = store.Allow("localhost:8081")
+	_, _ = store.Allow("one", "localhost:8081")
 	payload, _ := json.Marshal(forwardDaemonSpec{Context: "one", Device: "d1", Config: r.conf, Spec: lforward.Spec{ID: "8081", Port: 8081, To: "localhost:8081"}})
 	if code := r.app.forwardDaemon(t.Context(), string(payload)); code != 1 {
 		t.Fatalf("exit %d", code)
@@ -172,5 +174,60 @@ func TestForwardDaemonRefusesWhatIsNotAForward(t *testing.T) {
 		if code := r.app.forwardDaemon(t.Context(), payload); code != 2 {
 			t.Errorf("%q: %d", payload, code)
 		}
+	}
+}
+
+// The forward agent's exit code tells the daemon why it was refused (REVIEW-1709 nit 9): the token (77), the scope (78), anything
+// else 2; other verbs keep 2.
+func TestForwardAgentExitCodesNameTheRefusal(t *testing.T) {
+	for _, c := range []struct {
+		err  error
+		argv []string
+		want int
+	}{
+		{https.ErrAuth, []string{"forward", "agent", "--id", "8081", "--port", "8081"}, lforward.ExitTokenRefused},
+		{&https.RemoteError{Kind: https.KindScope, Message: "forward requires forward permission"}, []string{"forward", "agent", "--id", "8081", "--port", "8081"}, lforward.ExitOutsideScope},
+		{&https.RemoteError{Kind: https.KindLimit, Message: "slow down"}, []string{"forward", "agent", "--id", "8081", "--port", "8081"}, 2},
+		{https.ErrAuth, []string{"tap", "1", "2"}, 2},
+	} {
+		r := newRig(t, "")
+		r.save(t, "one", "d1")
+		r.app.dial = func(remote.Resolved) (remoteCaller, error) { return &fakeRemote{got: r.got, err: c.err}, nil }
+		if code := r.run(t, append([]string{"--context", "one"}, c.argv...)...); code != c.want {
+			t.Errorf("%v on %v: exit %d, want %d (%s)", c.err, c.argv, code, c.want, r.stderr)
+		}
+	}
+}
+
+// A device or context name that is not a plain name never reaches a file path (nit 4).
+func TestForwardRefusesANameThatIsNotAPlainName(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "d1")
+	marker := filepath.Join(t.TempDir(), "ran")
+	r.app.executable = fakeFront(t, "touch "+marker+"\n")
+	if code := r.run(t, "--context", "one", "--device", "/../../tmp/evil", "forward", "status"); code != 2 {
+		t.Fatalf("exit %d", code)
+	}
+	if _, err := os.Stat(filepath.Join(r.conf, "forward")); err == nil {
+		t.Fatal("a folder was made for a bad name")
+	}
+	payload, _ := json.Marshal(forwardDaemonSpec{Context: "one", Device: "../x", Config: r.conf, Spec: lforward.Spec{ID: "8081", Port: 8081, To: "localhost:8081"}})
+	if code := r.app.forwardDaemon(t.Context(), string(payload)); code != 2 {
+		t.Fatalf("the daemon took a bad device: %d", code)
+	}
+}
+
+// Text the box put in a start failure is cleaned before it is printed.
+func TestForwardStartFailureTextHasNoEscapes(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "d1")
+	if code := r.run(t, "--context", "one", "forward", "allow", "localhost:8081"); code != 0 {
+		t.Fatal(code)
+	}
+	errFile := filepath.Join(r.conf, "forward", "one.d1.8081.err")
+	r.app.executable = fakeFront(t, "umask 077\nprintf '%s' '{\"error\":\"no-forward\",\"message\":\"bad \\u001b]52;c;aGk=\\u0007 news\"}' > "+errFile+"\nsleep 2\n")
+	code := r.run(t, "--context", "one", "forward", "8081")
+	if code != 1 || strings.ContainsRune(r.stderr.String(), 0x1b) || !strings.Contains(r.stderr.String(), "Bad ]52;c;aGk= news") {
+		t.Fatalf("%d %q", code, r.stderr.String())
 	}
 }

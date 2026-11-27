@@ -22,12 +22,16 @@ type fakeChan struct {
 	frames chan Frame // everything the daemon sent, in order
 	ch     *Channel
 	hangup func() // the box ends the stream
+	exit   int    // the exit code of the front that carried it
 }
 
-func newFakeChan(stderr string) *fakeChan {
+func newFakeChan(stderr string) *fakeChan { return newFakeChanExit(stderr, -1) }
+
+// newFakeChanExit is a channel whose front ended with the given exit code and text.
+func newFakeChanExit(stderr string, exit int) *fakeChan {
 	toBoxR, toBoxW := io.Pipe()
 	fromBoxR, fromBoxW := io.Pipe()
-	f := &fakeChan{box: NewMux(toBoxR, fromBoxW), rawOut: fromBoxW, frames: make(chan Frame, 4096)}
+	f := &fakeChan{exit: exit, box: NewMux(toBoxR, fromBoxW), rawOut: fromBoxW, frames: make(chan Frame, 4096)}
 	var once sync.Once
 	f.hangup = func() {
 		once.Do(func() {
@@ -36,7 +40,7 @@ func newFakeChan(stderr string) *fakeChan {
 			_ = toBoxR.Close()
 		})
 	}
-	f.ch = &Channel{In: toBoxW, Out: fromBoxR, Kill: f.hangup, Stderr: func() string { return stderr }}
+	f.ch = &Channel{In: toBoxW, Out: fromBoxR, Kill: f.hangup, Stderr: func() string { return stderr }, Exit: func() int { return exit }}
 	go func() {
 		defer close(f.frames)
 		for {
@@ -174,11 +178,11 @@ type harness struct {
 	spec   Spec
 }
 
-func startDaemon(t *testing.T, target string, timing Timing, script func(n int) (*fakeChan, error)) *harness {
+func startDaemon(t *testing.T, target string, timing Timing, script func(n int) (*fakeChan, error)) *harness { //nolint:gocritic // a test helper that takes the timing by value
 	t.Helper()
 	store := Store{Root: privateRoot(t)}
 	if target != "" {
-		if _, err := store.Allow(target); err != nil {
+		if _, err := store.Allow("c", target); err != nil {
 			t.Fatal(err)
 		}
 	}

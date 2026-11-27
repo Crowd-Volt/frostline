@@ -34,8 +34,6 @@ const (
 	// MaxPayload is the largest frame either end sends or accepts.
 	MaxPayload = 256 * 1024
 	chunkSize  = 64 * 1024
-	// failText is the most of a refusal's reason a FAIL frame carries.
-	failText = 200
 )
 
 // ErrFrame reports a stream that broke the frame format.

@@ -8,12 +8,16 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
+
+var tmpCounter atomic.Uint64
 
 // maxStateFile bounds every file this package reads back.
 const maxStateFile = 1 << 20
@@ -21,11 +25,28 @@ const maxStateFile = 1 << 20
 // ErrFiles reports a forward file this machine will not trust or cannot write.
 var ErrFiles = errors.New("lforward: forward files")
 
-// Store is where this machine keeps its forward state, under the contexts' own configuration directory: the allowlist
-// (forward-allow.json) and one state file per forward in forward/. All of it is private to the account that runs the client.
+// Store is where this machine keeps its forward state, under the contexts' own configuration directory: one state file per
+// forward and one allowlist per context, all in forward/. That folder is private to the account that runs the client and is
+// the only one checked: the configuration folder itself may have any mode, as it does for the context store.
 type Store struct{ Root string }
 
-func (s Store) allowPath() string { return filepath.Join(s.Root, "forward-allow.json") }
+// NameRE is what a context or device name must match to be part of a file name here: the context store's own rule.
+var NameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
+
+// allowPath is one context's allowlist: what is allowed for one box is not allowed for another.
+func (s Store) allowPath(contextName string) string {
+	return filepath.Join(s.Dir(), "allow."+safeName(contextName)+".targets")
+}
+
+// safeName keeps a name inside the forward folder whatever it holds (callers validate it with NameRE as well).
+func safeName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' {
+			return r
+		}
+		return '_'
+	}, name)
+}
 
 // Dir is the folder of per-forward files.
 func (s Store) Dir() string { return filepath.Join(s.Root, "forward") }
@@ -35,13 +56,13 @@ func (s Store) StatePath(contextName, device, id string) string {
 	if device == "" {
 		device = "_"
 	}
-	return filepath.Join(s.Dir(), contextName+"."+device+"."+id+".json")
+	return filepath.Join(s.Dir(), safeName(contextName)+"."+safeName(device)+"."+safeName(id)+".json")
 }
 
-// Allowed is the targets this machine may carry connections to. A file that is missing, damaged, or writable by others
-// allows nothing.
-func (s Store) Allowed() []string {
-	data, err := readPrivate(s.allowPath())
+// Allowed is the targets this machine may carry connections to for one context. A file that is missing, damaged, or writable
+// by others allows nothing.
+func (s Store) Allowed(contextName string) []string {
+	data, err := readPrivate(s.allowPath(contextName))
 	if err != nil {
 		return nil
 	}
@@ -54,20 +75,20 @@ func (s Store) Allowed() []string {
 	return doc.Targets
 }
 
-// Allow adds targets (already checked by ParseTarget) to the allowlist and returns the whole list.
-func (s Store) Allow(add ...string) ([]string, error) {
-	next := slices.Clone(s.Allowed())
+// Allow adds targets (already checked by ParseTarget) to a context's allowlist and returns the whole list.
+func (s Store) Allow(contextName string, add ...string) ([]string, error) {
+	next := slices.Clone(s.Allowed(contextName))
 	next = append(next, add...)
 	slices.Sort(next)
-	return s.setAllowed(slices.Compact(next))
+	return s.setAllowed(contextName, slices.Compact(next))
 }
 
-// Disallow removes targets from the allowlist and returns what is left.
-func (s Store) Disallow(drop ...string) ([]string, error) {
-	return s.setAllowed(slices.DeleteFunc(slices.Clone(s.Allowed()), func(t string) bool { return slices.Contains(drop, t) }))
+// Disallow removes targets from a context's allowlist and returns what is left.
+func (s Store) Disallow(contextName string, drop ...string) ([]string, error) {
+	return s.setAllowed(contextName, slices.DeleteFunc(slices.Clone(s.Allowed(contextName)), func(t string) bool { return slices.Contains(drop, t) }))
 }
 
-func (s Store) setAllowed(targets []string) ([]string, error) {
+func (s Store) setAllowed(contextName string, targets []string) ([]string, error) {
 	if targets == nil {
 		targets = []string{}
 	}
@@ -75,10 +96,10 @@ func (s Store) setAllowed(targets []string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrFiles, err)
 	}
-	if derr := ensurePrivateDir(s.Root); derr != nil {
+	if derr := ensurePrivateDir(s.Dir()); derr != nil {
 		return nil, derr
 	}
-	return targets, writePrivate(s.allowPath(), data)
+	return targets, writePrivate(s.allowPath(contextName), data)
 }
 
 // State is what one forward's daemon records about itself, and what `forward status` reads.
@@ -217,8 +238,8 @@ func readPrivate(path string) ([]byte, error) {
 
 // writePrivate replaces path with data (0600) atomically; it never follows a link.
 func writePrivate(path string, data []byte) error {
-	tmp := path + ".tmp" + strconv.Itoa(os.Getpid())
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- the client's own forward file
+	tmp := path + ".tmp" + strconv.Itoa(os.Getpid()) + "." + strconv.FormatUint(tmpCounter.Add(1), 10) // unique per write, so two writers never collide
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)            // #nosec G304 -- the client's own forward file
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrFiles, err)
 	}

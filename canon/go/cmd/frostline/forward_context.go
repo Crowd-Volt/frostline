@@ -68,6 +68,9 @@ func (app *frontend) forwardThroughContext(ctx context.Context, words []string, 
 		}
 		return 0, true
 	}
+	if !lforward.NameRE.MatchString(rc.Name) || (device != "" && !lforward.NameRE.MatchString(string(device))) {
+		return fail(render.ClientUsage, "a context or device name here is letters, digits, '.', '_' and '-' (at most 64)", "frostline context ls", 2)
+	}
 	confDir, err := app.configDir()
 	if err != nil {
 		return writeFailure(app.stderr, err), true
@@ -81,7 +84,7 @@ func (app *frontend) forwardThroughContext(ctx context.Context, words []string, 
 		if len(args) > 0 && restrictedOrigin(app.lookupEnv) {
 			return fail(render.ClientPermission, "forward changes require a direct shell as your Unix account", "frostline forward status", 2)
 		}
-		return app.forwardAllow(&store, words[1], args, jsonMode), true
+		return app.forwardAllow(&store, rc.Name, words[1], args, jsonMode), true
 	case "rm":
 		return app.forwardRemove(&store, rc.Name, string(device), args, jsonMode), true
 	}
@@ -114,7 +117,7 @@ func (app *frontend) forwardThroughContext(ctx context.Context, words []string, 
 		return fail(kind, failure.Message, failure.Next, failure.Code)
 	}
 	return app.forwardPrint(jsonMode, map[string]any{"ok": true, "cmd": "forward", "forward": state},
-		fmt.Sprintf("Forwarding %s on the box to %s here. The device reaches it at %s.\n  End it:  frostline forward rm %s\n", state.ID, state.To, state.Reach, state.ID)), true
+		fmt.Sprintf("Forwarding %s on the box to %s here. The device reaches it at %s.\n  End it:  frostline forward rm %s\n", lforward.Clean(state.ID), lforward.Clean(state.To), lforward.Clean(state.Reach), lforward.Clean(state.ID))), true
 }
 
 func (app *frontend) forwardPrint(jsonMode bool, doc map[string]any, human string) int {
@@ -136,16 +139,16 @@ func (app *frontend) forwardStatus(store *lforward.Store, contextName, device st
 	}
 	for i := range rows {
 		r := &rows[i]
-		fmt.Fprintf(&human, "%-6s %-12s %s -> %s   open %d, connections %d, reconnects %d", r.ID, r.Health, r.Reach, r.To, r.Open, r.Connections, r.Reconnects)
+		fmt.Fprintf(&human, "%-6s %-12s %s -> %s   open %d, connections %d, reconnects %d", lforward.Clean(r.ID), lforward.Clean(r.Health), lforward.Clean(r.Reach), lforward.Clean(r.To), r.Open, r.Connections, r.Reconnects)
 		if r.LastError != "" {
-			fmt.Fprintf(&human, "   %s", r.LastError)
+			fmt.Fprintf(&human, "   %s", lforward.Clean(r.LastError))
 		}
 		human.WriteString("\n")
 	}
 	return app.forwardPrint(jsonMode, map[string]any{"ok": true, "cmd": "forward", "forwards": rows}, human.String())
 }
 
-func (app *frontend) forwardAllow(store *lforward.Store, word string, args []string, jsonMode bool) int {
+func (app *frontend) forwardAllow(store *lforward.Store, contextName, word string, args []string, jsonMode bool) int {
 	targets := make([]string, 0, len(args))
 	for _, arg := range args {
 		target, err := lforward.ParseTarget(arg)
@@ -154,13 +157,13 @@ func (app *frontend) forwardAllow(store *lforward.Store, word string, args []str
 		}
 		targets = append(targets, target)
 	}
-	list := store.Allowed()
+	list := store.Allowed(contextName)
 	if len(targets) > 0 {
 		var err error
 		if word == "allow" {
-			list, err = store.Allow(targets...)
+			list, err = store.Allow(contextName, targets...)
 		} else {
-			list, err = store.Disallow(targets...)
+			list, err = store.Disallow(contextName, targets...)
 		}
 		if err != nil {
 			return writeFailure(app.stderr, err)
@@ -169,8 +172,8 @@ func (app *frontend) forwardAllow(store *lforward.Store, word string, args []str
 	if list == nil {
 		list = []string{}
 	}
-	return app.forwardPrint(jsonMode, map[string]any{"ok": true, "cmd": "forward", "allowed": list},
-		"Allowed targets: "+strings.Join(list, ", ")+"\n")
+	return app.forwardPrint(jsonMode, map[string]any{"ok": true, "cmd": "forward", "context": contextName, "allowed": list},
+		"Allowed targets for "+lforward.Clean(contextName)+": "+strings.Join(list, ", ")+"\n")
 }
 
 func (app *frontend) forwardRemove(store *lforward.Store, contextName, device string, args []string, jsonMode bool) int {
@@ -221,6 +224,10 @@ func (app *frontend) forwardDaemon(ctx context.Context, payload string) int {
 	var in forwardDaemonSpec
 	if err := json.Unmarshal([]byte(payload), &in); err != nil || in.Context == "" || in.Config == "" {
 		_, _ = fmt.Fprintln(app.stderr, "frostline: the forward daemon was not given a forward")
+		return 2
+	}
+	if !lforward.NameRE.MatchString(in.Context) || (in.Device != "" && !lforward.NameRE.MatchString(in.Device)) {
+		_, _ = fmt.Fprintln(app.stderr, "frostline: the forward daemon was given a bad context or device name")
 		return 2
 	}
 	if _, err := lforward.ParseTarget(in.Spec.To); err != nil || in.Spec.Port < 1 || in.Spec.Port > 65535 || in.Spec.ID != strconv.Itoa(in.Spec.Port) {
@@ -287,6 +294,14 @@ func boxEndDialer(executable, confDir, contextName, device string) lforward.Dial
 				_ = fromBoxR.Close()
 			},
 			Wait: func() { <-exited },
+			Exit: func() int {
+				select {
+				case <-exited:
+					return cmd.ProcessState.ExitCode()
+				case <-time.After(2 * time.Second):
+					return -1
+				}
+			},
 			Stderr: func() string {
 				select {
 				case <-exited:
