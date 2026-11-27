@@ -43,6 +43,11 @@ class SceneClientRework(unittest.TestCase):
         self.assertNotIn('@"description"', inst)
         self.assertIn('return d.length ? d : nil;', inst)
 
+    def test_a_sibling_guests_pid_counts_as_alive_under_the_signal_scope(self):
+        """#1049: the scene's client is another guest, so kill(pid, 0) answers EPERM while it lives."""
+        ready = body('static id fsc_ready_for(id scene, NSString *key) {')
+        self.assertIn('(kill((pid_t)pid, 0) == 0 || errno == EPERM)', ready)
+
     def test_every_caller_waits_on_the_attempts_group(self):
         getter = body('static id fsc_client_handle(id scene, SEL _cmd) {')
         self.assertIn('dispatch_group_wait(grp', getter)

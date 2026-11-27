@@ -31,9 +31,20 @@ def load_guard(path):
     return module
 
 
+SCOPE_SIGNAL = 1 << 1   # LANDLOCK_SCOPE_SIGNAL (ABI 6, Linux 6.12)
+CREATE_RULESET_VERSION = 1 << 0
+
+
+def landlock_abi(call):
+    """the kernel's Landlock ABI version (landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION))"""
+    return call(CREATE_RULESET, None, ctypes.c_size_t(0), ctypes.c_uint(CREATE_RULESET_VERSION))
+
+
 def guest_ruleset(outputs):
-    """A ruleset with the device domain's filesystem write rights and no extra scopes. Creating it and opening O_PATH
-    handles are allowed inside the domain; the ruleset adds a layer and grants nothing."""
+    """A ruleset with the device domain's filesystem write rights. Creating it and opening O_PATH handles are allowed inside
+    the domain; the ruleset adds a layer and grants nothing. #1023 review B: on Landlock ABI 6 or later it also scopes
+    signals (LANDLOCK_SCOPE_SIGNAL), so a guest cannot signal DisplayHost or another guest (each guest is its own domain);
+    DisplayHost and darlingserver, outside the guest's domain, still signal guests. Abstract sockets are not scoped."""
     libc = ctypes.CDLL(None, use_errno=True)
     libc.syscall.restype = ctypes.c_long
 
@@ -44,8 +55,13 @@ def guest_ruleset(outputs):
             raise OSError(error, os.strerror(error))
         return rc
 
-    attr = ctypes.create_string_buffer(struct.pack('=Q', WRITE))
-    rules = call(CREATE_RULESET, ctypes.byref(attr), ctypes.c_size_t(8), ctypes.c_uint(0))
+    abi = landlock_abi(call)
+    if abi >= 6:
+        packed = struct.pack('=QQQ', WRITE, 0, SCOPE_SIGNAL)
+    else:
+        packed = struct.pack('=Q', WRITE)
+    attr = ctypes.create_string_buffer(packed, len(packed))
+    rules = call(CREATE_RULESET, ctypes.byref(attr), ctypes.c_size_t(len(packed)), ctypes.c_uint(0))
     try:
         for path, rights in [(str(Path(p).resolve(strict=True)), WRITE) for p in outputs] + [('/dev/null', 1 << 1)]:
             fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
@@ -214,7 +230,8 @@ def main():
     os.environ[POLICY_FD] = str(rules)
     os.environ[BOOTSTRAP] = str(bootstrap)
     print(json.dumps({'source_write_guard': 'Landlock', 'abi': abi, 'allowed_outputs': args.allow_output,
-                      'source_data_writes_allowed': False, 'display_child_policy': 'nested'}), file=sys.stderr, flush=True)
+                      'source_data_writes_allowed': False, 'display_child_policy': 'nested',
+                      'guest_signal_scope': abi >= 6}), file=sys.stderr, flush=True)   # #1023 review B
     os.execvp(command[0], command)
 
 
