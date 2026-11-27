@@ -467,6 +467,8 @@ def read_denial(state, device, session=None):
     owner = device_owner(state, device, session)
     if service or owner == actor or (not session and owner is None and device == default_device(actor)):
         return None
+    if not session and owner is None and may_start(actor, device, Path(state)):
+        return f'device {device} has no app running yet: start one first'
     return 'Device %s is private to its owner.' % (device or 'solo')
 
 

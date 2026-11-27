@@ -78,7 +78,8 @@ type Teardown struct {
 }
 
 // Down stops the session's device. It returns the down's exit code and its JSON answer, and whether the down ran to
-// its end (false when it could not start, timed out or was cancelled: then nothing is known about the device).
+// its end (false when it could not start, timed out, was cancelled, or failed without answering: then nothing is known
+// about the device, so the session and its saved data are kept).
 func (t Teardown) Down(ctx context.Context, record *Record, startedBefore *float64, why string) (int, Answer, bool) {
 	device := record.DeviceName()
 	if why == "" {
@@ -136,7 +137,9 @@ func (t Teardown) run(ctx context.Context, argv []string) (int, Answer, bool) {
 	case err == nil:
 		return 0, lastAnswer(stdout.Bytes()), true
 	case errors.As(err, &exit) && exit.Exited():
-		return exit.ExitCode(), lastAnswer(stdout.Bytes()), true
+		// A failure that says nothing (a front that died before it reached the box) is no answer about the device.
+		answer := lastAnswer(stdout.Bytes())
+		return exit.ExitCode(), answer, json.Valid(lastLine(stdout.Bytes()))
 	default:
 		return -1, Answer{}, false
 	}
@@ -152,10 +155,15 @@ func withoutSession(env []string) []string {
 	return kept
 }
 
-func lastAnswer(stdout []byte) Answer {
+// lastLine is the line a --json command answers on.
+func lastLine(stdout []byte) []byte {
 	lines := strings.Split(strings.TrimSpace(string(stdout)), "\n")
+	return []byte(lines[len(lines)-1])
+}
+
+func lastAnswer(stdout []byte) Answer {
 	var answer Answer
-	if json.Unmarshal([]byte(lines[len(lines)-1]), &answer) != nil {
+	if json.Unmarshal(lastLine(stdout), &answer) != nil {
 		return Answer{}
 	}
 	return answer
@@ -201,6 +209,10 @@ func (s *Store) StartKeeper(ctx context.Context, id ID, client string) (bool, er
 	command.ExtraFiles = []*os.File{lock}
 	command.Env = keeperEnv(os.Environ())
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	// The keeper and its teardown run from "/": the folder it was started in may be gone by the time it acts (the MCP
+	// broker removes a session's folder when the session ends), and a front in a deleted folder fails before it calls the
+	// box, which left a served session's device up for good.
+	command.Dir = "/"
 	if err := command.Start(); err != nil {
 		return false, fmt.Errorf("start the session keeper: %w", err)
 	}

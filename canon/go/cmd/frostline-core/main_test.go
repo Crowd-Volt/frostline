@@ -283,8 +283,9 @@ func TestThreatModel(t *testing.T) {
 		if r.exit == nil || r.exit.Code != 2 || r.exit.Error.Code != wire.CodeDenied || r.accepted {
 			t.Fatalf("%+v", r)
 		}
-		if !strings.Contains(r.errText, `"error":"permission"`) || !strings.Contains(r.errText, "device alice (it belongs to alice) is not yours") {
-			t.Fatalf("%q", r.errText)
+		// the JSON refusal is the call's output, on stdout as the CLI prints it: a script's caller reads no other stream
+		if !strings.Contains(r.out, `"error":"permission"`) || !strings.Contains(r.out, "device alice (it belongs to alice) is not yours") {
+			t.Fatalf("stdout %q stderr %q", r.out, r.errText)
 		}
 	})
 	t.Run("another member's screen is refused", func(t *testing.T) {
@@ -309,7 +310,7 @@ func TestThreatModel(t *testing.T) {
 	})
 	t.Run("an internal verb is refused", func(t *testing.T) {
 		r := roundTrip(t, b.sock, call("_supervise", "", `{}`, nil))
-		if r.exit == nil || r.exit.Code != 2 || !strings.Contains(r.errText, "runtime's own command") {
+		if r.exit == nil || r.exit.Code != 2 || !strings.Contains(r.out, "runtime's own command") {
 			t.Fatalf("%+v", r)
 		}
 	})

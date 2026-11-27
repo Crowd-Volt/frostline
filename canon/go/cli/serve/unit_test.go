@@ -130,12 +130,13 @@ func TestForwardBrokerUnitIsTheMeasuredSandbox(t *testing.T) {
 	}
 }
 
-// The MCP broker is its own unit, run as the member and started by the member's own socket. Its settings are the ones measured on
-// lab 5 against a real Code Mode session: the capability set sudo needs, the syscall filter with the sandbox group the contained worker
-// needs (Landlock and seccomp), AF_UNIX only and no IP, and NONE of the settings that give the unit a mount namespace, which break
-// Code Mode (a device call runs `sudo -u frostline ... run-session`, and the core refuses a service-uid peer that is not in its own
-// mount namespace). The unit says that it does not contain the member. NoNewPrivileges stays off: sudo needs setuid.
-func TestMCPBrokerUnitIsTheMeasuredSandbox(t *testing.T) {
+// The MCP broker is its own unit, run as the member and started by the member's own socket. Its processes include the
+// service user's device runner and the root helpers of a teardown, which inherit whatever the unit restricts, so the
+// [Service] section is an allowlist: a syscall filter, a capability bound, RestrictSUIDSGID (openat2 answers ENOSYS), an
+// address family, a resource limit, a umask or a mount namespace each broke devices on lab 5 or is inherited the same way.
+// Adding a line here needs the same up, look, down measurement through the served route. KillMode=process keeps a kept
+// device's runner and keeper alive across a restart. The unit says that it does not contain the member.
+func TestMCPBrokerUnitRestrictsNothingItsDevicesInherit(t *testing.T) {
 	read := func(name string) string {
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "kit", "systemd", name)) // #nosec G304 -- the repo's own unit
 		if err != nil {
@@ -145,32 +146,21 @@ func TestMCPBrokerUnitIsTheMeasuredSandbox(t *testing.T) {
 	}
 	service, socket := read("frostline-mcp@.service"), read("frostline-mcp@.socket")
 	var lines []string
-	for _, l := range strings.Split(service, "\n") {
+	_, section, ok := strings.Cut(service, "\n[Service]\n")
+	if !ok {
+		t.Fatal("no [Service] section")
+	}
+	for _, l := range strings.Split(section, "\n") {
 		if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
 			lines = append(lines, l)
 		}
 	}
-	for _, want := range []string{"User=%i", "ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 _mcp-broker", "Requires=frostline-mcp@%i.socket",
-		"CapabilityBoundingSet=CAP_SETUID CAP_SETGID", "AmbientCapabilities=", "RestrictSUIDSGID=yes", "RestrictAddressFamilies=AF_UNIX", "IPAddressDeny=any",
-		"RestrictNamespaces=yes", "SystemCallFilter=@system-service @sandbox", "KillMode=control-group", "UMask=0077", "LockPersonality=yes"} {
-		if !slices.Contains(lines, want) {
-			t.Errorf("the MCP broker unit lacks %q", want)
-		}
+	want := []string{"Type=simple", "User=%i", "ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 _mcp-broker",
+		"Restart=on-failure", "RestartSec=2", "TimeoutStopSec=20", "KillMode=process"}
+	if !slices.Equal(lines, want) {
+		t.Errorf("the MCP broker unit's [Service] is %q, want exactly %q", lines, want)
 	}
-	for _, l := range lines {
-		for _, banned := range []string{"ProtectSystem=", "ProtectHome=", "ProtectProc=", "ProcSubset=", "ProtectKernelTunables=", "ProtectKernelModules=",
-			"ProtectKernelLogs=", "ProtectControlGroups=", "PrivateTmp=", "PrivateDevices=", "ReadWritePaths=", "ReadOnlyPaths=", "InaccessiblePaths=",
-			"TemporaryFileSystem=", "BindPaths=", "BindReadOnlyPaths=", "ExecPaths=", "NoExecPaths=", "NoNewPrivileges=", "MemoryDenyWriteExecute=",
-			"SecureBits=", "@SVC_USER@"} {
-			if strings.Contains(l, banned) {
-				t.Errorf("the MCP broker unit has %q: it gives the unit a mount namespace, or stops sudo or the contained worker, which was measured to break Code Mode", l)
-			}
-		}
-		if strings.HasPrefix(l, "User=") && l != "User=%i" {
-			t.Errorf("the MCP broker unit has %q", l)
-		}
-	}
-	if !strings.Contains(service, "THIS UNIT DOES NOT CONTAIN THE MEMBER") || !strings.Contains(service, "NoNewPrivileges is NOT") {
+	if !strings.Contains(service, "THIS UNIT DOES NOT CONTAIN THE MEMBER") || !strings.Contains(service, "NoNewPrivileges is\n# NOT") && !strings.Contains(service, "NoNewPrivileges is NOT") {
 		t.Error("the unit must state what it does not hold")
 	}
 	for _, want := range []string{"ListenStream=/run/frostline/mcp/%i.sock", "SocketUser=%i", "SocketMode=0600"} {

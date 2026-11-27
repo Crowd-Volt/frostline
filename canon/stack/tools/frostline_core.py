@@ -18177,9 +18177,11 @@ def run_owner_refusal(device, cmd=None):
     owner = USERS.device_owner(AGENT_ROOT, device, session)
     if owner == actor:
         return None
-    if cmd in ('up', 'status', 'devices', 'add', 'apps', 'push-file', 'help', 'skill') and owner is None and session is None:
-        if USERS.may_start(actor, device, SESSION.parent):
+    if owner is None and session is None and USERS.may_start(actor, device, SESSION.parent):
+        if cmd in ('up', 'status', 'devices', 'add', 'apps', 'push-file', 'help', 'skill'):
             return None
+        # nobody has started it and the caller may: say that, not that another member owns it
+        return (f'device {device} has no app running yet: start one first', 'frostline up APP   (in a script: await d.up(APP))')
     return denial
 
 def _refuse(cmd, refused, **extra):

@@ -438,6 +438,8 @@ func decide(c Caller, r *Request, v *view) Verdict {
 			case owner == c.Account:
 			case owner == "" && r.Device == defaultDevice(c.Account, v):
 				answer = LegacyOnly{ok: true} // the caller's own unowned device unless a live session's run says otherwise
+			case owner == "" && mayStart(c, admin, r.Device, owner, v):
+				return deny(notUp(r.Device))
 			default:
 				return deny(&Denial{Message: fmt.Sprintf("Device %s is private to its owner.", r.Device), Next: "frostline devices", Owner: owner})
 			}
@@ -475,13 +477,21 @@ func runOwner(c Caller, r *Request, admin bool, v *view) Verdict {
 	if owner == c.Account {
 		return LegacyOnly{ok: true} // the run's session record may still name another owner: the verb rechecks
 	}
+	if owner != "" || !mayStart(c, admin, r.Device, owner, v) {
+		return deny(denial)
+	}
 	switch r.Verb {
 	case "up", "status", "devices", "add", "apps", "push-file", "help", "skill":
-		if owner == "" && mayStart(c, admin, r.Device, owner, v) {
-			return LegacyOnly{ok: true} // allowed only when the device has no session: live state
-		}
+		return LegacyOnly{ok: true} // allowed only when the device has no session: live state
 	}
-	return deny(denial)
+	return deny(notUp(r.Device))
+}
+
+// notUp refuses a call for a device nobody has started that the caller may start (an MCP session's own device before its
+// first up): the same refusal, saying what is wrong instead of naming an owner the device does not have.
+func notUp(device string) *Denial {
+	return &Denial{Message: fmt.Sprintf("device %s has no app running yet: start one first", device),
+		Next: "frostline up APP   (in a script: await d.up(APP))"}
 }
 
 // Hidden is frostline_users.hidden_check: the runtime's own commands (_* except MEMBER_HIDDEN, prewarm, ls-prep) are an
@@ -694,6 +704,9 @@ func readDenial(c Caller, sub StatusSubject, runOwnerOnly bool, v *view) *Denial
 	}
 	if owner == c.Account || !sub.HasSession && owner == "" && sub.Device == defaultDevice(c.Account, v) {
 		return nil
+	}
+	if !sub.HasSession && owner == "" && mayStart(c, isAdmin(c, v), sub.Device, owner, v) {
+		return &Denial{Message: notUp(sub.Device).Message}
 	}
 	return &Denial{Message: fmt.Sprintf("Device %s is private to its owner.", sub.Device)}
 }

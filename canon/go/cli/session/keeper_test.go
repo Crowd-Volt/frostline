@@ -295,7 +295,7 @@ func TestStartedKeeperGetsACleanEnvironment(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			front, seen := filepath.Join(dir, "frostline"), filepath.Join(dir, "env")
-			script := "#!/bin/sh\nenv | grep -E '^(FROSTLINE_SERVE_PIPE|KEPT)' | sort > " + seen + ".new\nmv " + seen + ".new " + seen + "\n"
+			script := "#!/bin/sh\npwd -P > " + filepath.Join(dir, "cwd") + "\nenv | grep -E '^(FROSTLINE_SERVE_PIPE|KEPT)' | sort > " + seen + ".new\nmv " + seen + ".new " + seen + "\n"
 			if err := os.WriteFile(front, []byte(script), 0o700); err != nil { //nolint:gosec // a test executable
 				t.Fatal(err)
 			}
@@ -319,9 +319,36 @@ func TestStartedKeeperGetsACleanEnvironment(t *testing.T) {
 					t.Fatal("the keeper did not run")
 				}
 			}
+			// it outlives the folder it was started in, which the MCP broker removes when the session ends
+			if cwd, err := os.ReadFile(filepath.Join(dir, "cwd")); err != nil || string(cwd) != "/\n" { //nolint:gosec // the test's own file
+				t.Fatalf("the keeper runs in %q: %v", cwd, err)
+			}
 			if want := c.want + "KEPT=yes\n"; string(data) != want {
 				t.Fatalf("the keeper's environment:\n%s", data)
 			}
 		})
+	}
+}
+
+// A down that fails without answering (the front died before it reached the box) says nothing about the device: the
+// session is kept and its saved data is not cleared under a device that may still be running.
+func TestKeeperKeepsTheSessionWhenTheDownFailsWithoutAnAnswer(t *testing.T) {
+	store := testStore(t)
+	record := goneRecord(t, store, true, 1_799_999_000)
+	dir := t.TempDir()
+	front, log := filepath.Join(dir, "frostline"), filepath.Join(dir, "calls.log")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$*\" >> " + log + "\necho 'frostline: getwd: no such file or directory' >&2\nexit 1\n"
+	if err := os.WriteFile(front, []byte(script), 0o700); err != nil { //nolint:gosec // a test executable
+		t.Fatal(err)
+	}
+	if _, err := runKeeperOnce(t, store, Teardown{Client: front}, record.ID, nil); err == nil {
+		t.Fatal("a down that answered nothing was reported as left")
+	}
+	calls, err := os.ReadFile(log) //nolint:gosec // the test's own file
+	if err != nil || strings.Count(string(calls), "\n") != 1 || strings.Contains(string(calls), "data clear") {
+		t.Fatalf("calls %q: %v", calls, err)
+	}
+	if store.Read(record.ID) == nil {
+		t.Fatal("the session was ended although nothing is known about its device")
 	}
 }

@@ -1004,7 +1004,8 @@ func (s *Server) readClient(c *conn, stdin *stdinQueue, cancel context.CancelCau
 	}
 }
 
-// deny answers an authz refusal in the CLI's words: the JSON object frostline_core._refuse emits, exit 2.
+// deny answers an authz refusal in the CLI's words and on the CLI's streams: the JSON object frostline_core._refuse emits,
+// on stdout, or the human lines on stderr; exit 2.
 func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
 	obj := map[string]any{"ok": false, "cmd": string(w.Verb), "error": "permission", "message": d.Message, "next": d.Next,
 		"caller": account}
@@ -1019,13 +1020,11 @@ func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
 	if err != nil {
 		data = nil
 	}
-	var text string
 	if w.Output == wire.OutputJSON {
-		text = string(data) + "\n"
+		_ = c.send(wire.Out{B64: []byte(string(data) + "\n")}) // a script's caller parses stdout (Code Mode reads no other)
 	} else {
-		text = "frostline: " + sentence(d.Message) + "\n  Next:  " + d.Next + "\n"
+		_ = c.send(wire.Err{B64: []byte("frostline: " + sentence(d.Message) + "\n  Next:  " + d.Next + "\n")})
 	}
-	_ = c.send(wire.Err{B64: []byte(text)})
 	_ = c.send(wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: data}})
 }
 
