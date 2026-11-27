@@ -110,6 +110,7 @@ class FakeDisplayHost(threading.Thread):
     """presents FRAMES frames after DELAY s; while the switch file exists every presented frame goes to the take's
     native-rec.raw/.idx (the switch names the directory as the device sees it: /Volumes/SystemRoot + host path)"""
     S = 3   # native scale
+    take: threading.Event | None = None
 
     def __init__(self, fr, frames, delay, recorder=True):
         super().__init__(daemon=True)
@@ -125,7 +126,22 @@ class FakeDisplayHost(threading.Thread):
 
     raw = idx = None
 
-    def run(self):
+    def hold_for(self, rec: REC.NativeRecorder) -> None:
+        """count `delay` from when REC's take has started, not from start(): its clock is running and it has taken the screen at
+        the start (a present before that is the screen at the start, and one during the first-frame render drops that frame).
+        However long the recorder takes to get there, the motion comes at least `delay` into the take."""
+        take = self.take = threading.Event()
+        keep_first = rec._keep_first
+
+        def kept(first: tuple[bytes, int, int, int]) -> None:
+            keep_first(first)
+            take.set()
+        rec._keep_first = kept
+
+    def run(self) -> None:
+        take = self.take
+        if take and not take.wait(60):
+            return   # the take never started: the test fails on what the recorder says
         time.sleep(self.delay)
         for _ in range(self.frames):
             self.present_one()
@@ -350,10 +366,11 @@ class NativeTest(unittest.TestCase):
             fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
             fr.mkdir()
             dh = FakeDisplayHost(fr, 20, 0.3)
-            dh.start()
             # a long window ended by the take's own stop once DisplayHost has presented everything: a fixed 1 s window ended before the
             # 20 frames on a loaded box (11 != 21)
             rec = REC.NativeRecorder(fr, host, out, 60.0, first_frame=shot)
+            dh.hold_for(rec)
+            dh.start()
             threading.Thread(target=lambda: (dh.join(), setattr(rec, 'stop', True)), daemon=True).start()
             s = rec.run()
             rows = json.loads((out / 'frames.json').read_text())['frames']
@@ -368,8 +385,9 @@ class NativeTest(unittest.TestCase):
             fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
             fr.mkdir()
             dh = FakeDisplayHost(fr, 20, 0.5)
-            dh.start()
             rec = REC.NativeRecorder(fr, host, out, 60.0, raw=True, first_frame=shot, start_on_motion=True, motion_timeout=60)
+            dh.hold_for(rec)
+            dh.start()
             threading.Thread(target=lambda: (dh.join(), setattr(rec, 'stop', True)), daemon=True).start()
             s = rec.run()
             rows = json.loads((out / 'frames.json').read_text())['frames']
@@ -395,9 +413,11 @@ class NativeTest(unittest.TestCase):
             fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
             fr.mkdir()
             dh = FakeDisplayHost(fr, 60, 0.1, recorder=False)   # a kit before #678: presents, records nothing
+            rec = REC.NativeRecorder(fr, host, out, 1.0, first_frame=shot)
+            dh.hold_for(rec)
             dh.start()
             with self.assertRaises(REC.NativeUnsupported) as e:
-                REC.NativeRecorder(fr, host, out, 1.0, first_frame=shot).run()
+                rec.run()
             self.assertIn('no native recorder', str(e.exception))
 
     def test_a_lone_unrecorded_present_is_a_still_take_not_unsupported(self):
@@ -405,8 +425,10 @@ class NativeTest(unittest.TestCase):
             fr, host, out = Path(d) / 'frames', Path(d) / 'host', Path(d) / 'out'
             fr.mkdir()
             dh = FakeDisplayHost(fr, 2, 0.2, recorder=False)   # two presents inside DisplayHost's 100 ms look for the switch
+            rec = REC.NativeRecorder(fr, host, out, 0.6, first_frame=shot)
+            dh.hold_for(rec)
             dh.start()
-            s = REC.NativeRecorder(fr, host, out, 0.6, first_frame=shot).run()
+            s = rec.run()
             self.assertEqual((s['still'], s['frames'], s['unrecorded_presents']), (True, 1, 2))
 
     def test_first_frame_rendered_while_presenting_is_not_used(self):

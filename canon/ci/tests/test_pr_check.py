@@ -49,6 +49,12 @@ class T(unittest.TestCase):
         open(os.environ['FL_TEST_MARK'], 'w').close()
         time.sleep(300)
 '''
+HUNG = '''
+import threading, unittest
+class T(unittest.TestCase):
+    def test_waits_for_what_never_comes(self):
+        threading.Event().wait()
+'''
 OK = '''
 import unittest
 class T(unittest.TestCase):
@@ -112,6 +118,19 @@ class PrCheck(unittest.TestCase):
                 return
             time.sleep(0.05)
         self.fail('never happened: ' + what)
+
+    # ---- a job that never ends
+
+    def test_a_job_that_times_out_names_the_test_and_line_it_hung_in(self):
+        copy = self.repo / 'canon/ci/pr_check.py'
+        text = copy.read_text()
+        self.assertEqual(text.count('SUITE_TIMEOUT = 900\n'), 1)
+        copy.write_text(text.replace('SUITE_TIMEOUT = 900\n', 'SUITE_TIMEOUT = 40\n'))
+        rc, out = self.run_check('--suite', self.suite('s', test_hung=HUNG))
+        self.assertEqual(rc, 1, out)
+        self.assertIn('unittest timed out after 40s', out)
+        self.assertIn('most recent call first', out)
+        self.assertRegex(out, r'test_hung\.py", line \d+ in test_waits_for_what_never_comes')
 
     # ---- the temporary folder
 

@@ -333,9 +333,13 @@ class CustodyCheckTests(unittest.TestCase):
     def test_a_walking_check_keeps_the_runner(self):
         go = threading.Event()
         status = blc._background_check(self.layer, self.record, self.path, self.revoked.append,
-                                       fingerprint_fn=lambda: go.wait(10) and (self.record['fingerprint'], 10), delay_override=0.01)
+                                       fingerprint_fn=lambda: go.wait(60) and (self.record['fingerprint'], 10), delay_override=0.01)
+        self.addCleanup(go.set)
         self.assertTrue(self.wait_for(lambda: status.get('state') == 'running'))
-        self.assertIsNone(blc.park_sleepers({'base-layer-custody-check'}))
+        parked = blc.park_sleepers({'base-layer-custody-check'})
+        if parked is not None:   # a park that should have been refused holds the lock: every later check would block on it for good
+            blc.release_sleepers()
+        self.assertIsNone(parked)
         self.assertTrue(blc._SLEEP_LOCK.acquire(timeout=1))   # refused without holding anything
         blc._SLEEP_LOCK.release()
         go.set()

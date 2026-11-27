@@ -62,9 +62,11 @@ class Stream(unittest.TestCase):
         self.out.mkdir()
 
     def take(self, frames=40, seconds=3.0, delay=0.0, die_after=0, behind_limit=96, interval_ms=None, mode='fast', stop_after=None, release=True):
-        FakeDisplayHost(self.fr, frames, 0.1).start()
+        dh = FakeDisplayHost(self.fr, frames, 0.1)
         rec = REC.NativeRecorder(self.fr, self.host, self.out, seconds, first_frame=shot, interval_ms=interval_ms,
                                  stream={'mode': mode, 'cmd': fake_cmd(self.out, delay, die_after), 'behind_limit': behind_limit, 'release': release})
+        dh.hold_for(rec)
+        dh.start()
         if stop_after:
             import threading
             threading.Timer(stop_after, lambda: setattr(rec, 'stop', True)).start()

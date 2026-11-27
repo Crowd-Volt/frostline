@@ -256,19 +256,29 @@ type pollFd struct {
 	revents int16
 }
 
-const maxThreads = 8192
+const (
+	maxThreads      = 8192
+	maxThreadPasses = 8
+)
 
 // anyThreadNoNewPrivs reports whether any thread of the process has NoNewPrivs set. A sandboxed thread of an otherwise
 // native process counts: the flag is per thread, and /proc/PID/status shows only the thread-group leader's.
 func anyThreadNoNewPrivs(proc string) (bool, error) {
-	// The thread list is read before and after the threads' statuses; a list that changed meanwhile is read again (a
-	// thread created during the check is checked too), and one that keeps changing is refused.
-	for range 3 {
-		before, err := taskIDs(proc)
+	// Each thread is read once, and the list is read again until it names no thread that has not been read, so a thread
+	// created during the check is checked too. A peer that is busy (a Go program starts threads under load) settles after
+	// a pass or two, since only the new threads are read; one that has a new thread at every pass is refused.
+	read := map[string]bool{}
+	for range maxThreadPasses {
+		tasks, err := taskIDs(proc)
 		if err != nil {
 			return false, err
 		}
-		for _, task := range before {
+		unread := false
+		for _, task := range tasks {
+			if read[task] {
+				continue
+			}
+			read[task], unread = true, true
 			nnp, serr := noNewPrivs(proc + "/task/" + task + "/status")
 			if errors.Is(serr, os.ErrNotExist) {
 				continue // a thread that exited meanwhile
@@ -277,11 +287,7 @@ func anyThreadNoNewPrivs(proc string) (bool, error) {
 				return true, serr
 			}
 		}
-		after, err := taskIDs(proc)
-		if err != nil {
-			return false, err
-		}
-		if slices.Equal(before, after) {
+		if !unread {
 			return false, nil
 		}
 	}

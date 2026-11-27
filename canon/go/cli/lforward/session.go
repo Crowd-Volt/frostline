@@ -62,6 +62,7 @@ type Config struct {
 // is no longer accepted, or reconnecting has failed for too long.
 type Daemon struct {
 	cfg   Config
+	save  func(path string, st *State) error // cfg.Store.Save; a test holds one write here
 	st    State
 	mu    sync.Mutex
 	dirty bool
@@ -76,6 +77,7 @@ func NewDaemon(cfg *Config) *Daemon {
 			return dialer.DialContext(ctx, "tcp", hostPort)
 		}
 	}
+	d.save = d.cfg.Store.Save
 	d.st = State{ID: cfg.Spec.ID, Context: cfg.Context, Device: cfg.Device, Port: cfg.Spec.Port, Name: cfg.Spec.Name, To: cfg.Spec.To, PID: os.Getpid(), Since: Now()}
 	return d
 }
@@ -98,7 +100,7 @@ func (d *Daemon) flush() {
 	d.dirty = false
 	d.mu.Unlock()
 	if dirty {
-		_ = d.cfg.Store.Save(d.statePath(), &snapshot)
+		_ = d.save(d.statePath(), &snapshot)
 	}
 }
 
@@ -131,9 +133,9 @@ func (d *Daemon) Run(ctx context.Context) int {
 		return 1
 	}
 	defer func() { _ = lock.Close() }()
-	flusher := make(chan struct{})
-	defer close(flusher)
+	flusher, flushed := make(chan struct{}), make(chan struct{})
 	go func() {
+		defer close(flushed)
 		tick := time.NewTicker(d.cfg.Timing.Flush)
 		defer tick.Stop()
 		for {
@@ -145,11 +147,16 @@ func (d *Daemon) Run(ctx context.Context) int {
 			}
 		}
 	}()
+	// The flusher has ended before the end is recorded and before Run returns: a write of its own still going then would put
+	// the removed state file back, or write into the store behind the caller.
+	stopFlusher := sync.OnceFunc(func() { close(flusher); <-flushed })
+	defer stopFlusher()
 	first, attempt := true, 0
 	var downSince time.Time
 	for {
 		end := d.session(ctx, first)
 		if end.kind == endBye || end.kind == endFatal && first {
+			stopFlusher()
 			if first && end.code != 0 {
 				d.finish()
 				return end.code
@@ -191,6 +198,7 @@ func (d *Daemon) Run(ctx context.Context) int {
 			break
 		}
 	}
+	stopFlusher()
 	d.finish()
 	return 0
 }

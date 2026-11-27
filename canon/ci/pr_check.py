@@ -74,6 +74,7 @@ Add a suite: put its folder in canon/ci/suites.json (`public` if it ships, else 
 import argparse
 import ast
 from concurrent.futures import ThreadPoolExecutor
+import faulthandler
 import fcntl
 import importlib.util
 import json
@@ -383,6 +384,12 @@ def kill_group(p):
         pass
 
 
+# A job that is about to time out first prints every thread's stack, so a hang names its test and line: the kill leaves no
+# traceback, and the check's second run overwrote the only log of a 900 s one (ui-runtime-inputs, release canary 2026-11-27).
+STACKS_BEFORE_S = 15
+DUMP_AFTER = 'FROSTLINE_PR_CHECK_DUMP_AFTER_S'
+
+
 LIVE = set()          # the test processes running now: the workers' threads end with this process, their children must not
 LIVE_LOCK = threading.Lock()
 
@@ -410,6 +417,9 @@ def set_base_path():
 def run_units(result_path, names):
     """Runs in the test process (this file started with --_units). Same loader, runner and output as `python -m unittest`."""
     set_base_path()                      # as `python -m unittest` in the suite folder, and never this file's folder
+    dump_after = os.environ.pop(DUMP_AFTER, None)   # popped: not for a test's own children
+    if dump_after:
+        faulthandler.dump_traceback_later(float(dump_after))
     failfast = ['--failfast'] if os.environ.pop('FROSTLINE_PR_CHECK_FAST_TEST', None) else []
     sys.argv = ['python -m unittest'] + failfast + list(names)
     tmp = os.environ.get('TMPDIR') or tempfile.gettempdir()
@@ -513,6 +523,7 @@ def run_units(result_path, names):
             yield suite
 
     prog = unittest.main(module=None, argv=sys.argv, testRunner=Runner, testLoader=PartLoader(), exit=False)
+    faulthandler.cancel_dump_traceback_later()
     res = prog.result
     failed, not_rerunnable = [], 0
     for test, _tb in res.failures + res.errors + [(t, None) for t in res.unexpectedSuccesses]:
@@ -565,9 +576,11 @@ def inventory(suites, only=None):
 def units_process(names, *, base, env, result, legacy=False):
     """-> (output, exit code, record or None). The record is missing when the process timed out or died."""
     result.unlink(missing_ok=True)
+    limit = SUITE_TIMEOUT * (3 if env.get('_FPC_TRACE') else 1)   # strace slows a job down
+    env = dict(env, **{DUMP_AFTER: str(max(limit - STACKS_BEFORE_S, limit / 2))})
     try:
         r = test_process([sys.executable, '-P', str(Path(__file__).resolve()), '--_units', str(result)] + names, base=base, env=env,
-                         timeout=SUITE_TIMEOUT * (3 if env.get('_FPC_TRACE') else 1), legacy=legacy)   # strace slows a job down
+                         timeout=limit, legacy=legacy)
         out, rc = r.stdout, r.returncode
     except subprocess.TimeoutExpired as e:
         out, rc = e.output or '', 124
