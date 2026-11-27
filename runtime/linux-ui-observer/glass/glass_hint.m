@@ -13,6 +13,8 @@
  *   S <x> <y> <w> <h> <r>
  *   V <x> <y> <w> <h> <radius>                                             (variableBlur header backdrop)
  *   L <x> <y> <w> <h> <r>                                                  (tab bar selected lens, _UILiquidLensView)
+ * Points are the portrait panel's: in a rotated scene G, S, L and T's boxes, the corner order and H's angles are turned
+ * (scene_rotate.h). V stays in scene points (its gradient runs down the panel in DisplayHost, which has no orientation).
  * Read-only on the app except two properties: phase D lifts glass backdrop layers' scale to 1 (gh_lift_scale); phase E
  * replaces the vibrantColorMatrix of the tab glyphs in the lens platter's two content views, and of any backdrop-aware glyph
  * that a mask cuts off from the glass under it (gh_drop_vibrant).
@@ -39,6 +41,7 @@
 #include <stdlib.h>
 #include <mach/mach_time.h>
 #include "anim_live.h"   /* lab 3 v175: the rest guard's animation-ended test, in layer-local time */
+#include "scene_rotate.h"   /* the hints of a rotated scene are written in panel points */
 #include "tab_glyph.h"   /* gh_drop_vibrant: which tab glyphs, and their replacement colour */
 
 /* lab 2 t65 (security review 4.35 F3): every trigger and opt-out file of this hinter lives in the guest TMPDIR
@@ -368,8 +371,17 @@ static gh_corner gh_view_corner(UIView *v, CALayer *root, CGRect r) {
     }
     return c;
 }
+/* the pass's scene turn and size in points (gh_tick_work sets both; every other use of a rect stays in scene points) */
+static int gh_turn = 1;
+static CGSize gh_scene;
+static CGRect gh_panel(CGRect r) {
+    double x = r.origin.x, y = r.origin.y, w = r.size.width, h = r.size.height;
+    gh_panel_rect(gh_turn, gh_scene.width, gh_scene.height, &x, &y, &w, &h);
+    return CGRectMake(x, y, w, h);
+}
 static void gh_corner_fmt(NSMutableString *out, gh_corner c) {
     if (!gh_corner_any(c)) { [out appendString:@" -1 -1 -1 -1 0 -\n"]; return; }
+    gh_panel_corners(gh_turn, c.r);
     [out appendFormat:@" %.2f %.2f %.2f %.2f %d %c\n", c.r[0], c.r[1], c.r[2], c.r[3], c.cont, c.src];
 }
 
@@ -387,7 +399,8 @@ static void gh_elements(CALayer *l, CALayer *root, CALayer *backdrop, NSMutableS
          * x -4080 / -4028) is not drawn and must not take one of the group's shape slots (the on-screen back plate was dropped) */
         CGRect scr = CGRectInset((GH_PL(root) ?: root).bounds, -64, -64);
         if (r.size.width > 0.5 && r.size.height > 0.5 && CGRectIntersectsRect(r, scr)) {
-            [out appendFormat:@"S %.2f %.2f %.2f %.2f %.2f", r.origin.x, r.origin.y, r.size.width, r.size.height, p.cornerRadius];
+            CGRect q = gh_panel(r);
+            [out appendFormat:@"S %.2f %.2f %.2f %.2f %.2f", q.origin.x, q.origin.y, q.size.width, q.size.height, p.cornerRadius];
             gh_corner_fmt(out, gh_corner_find(l, source, backdrop, root, r));
             ++*n;
         }
@@ -453,6 +466,7 @@ static NSString *gh_highlight(CALayer *b) {
         for (NSString *prefix in @[@"key", @"fill"]) {
             for (NSString *suffix in @[@"Color", @"Height", @"Angle", @"Spread", @"Amount", @"HeightScale", @"HeightOffset", @"SpreadScale", @"SpreadOffset"]) {
                 id v = nil; @try { v = [e valueForKey:[prefix stringByAppendingString:suffix]]; } @catch (NSException *x) { return @""; }
+                if (gh_turn != 1 && [suffix isEqualToString:@"Angle"] && [v isKindOfClass:NSNumber.class]) v = @(gh_panel_angle(gh_turn, [v doubleValue]));
                 NSString *fv = gh_fval(v); if (!fv) return @"";
                 [o appendFormat:@" %@", fv];
             }
@@ -493,7 +507,8 @@ static void gh_tint_elements(CALayer *l, CALayer *root, NSMutableString *out, in
         if (source && source.hidden) return;
         CALayer *p = source ? (GH_PL(source) ?: source) : (GH_PL(l) ?: l);
         CGRect r = [p convertRect:p.bounds toLayer:(GH_PL(root) ?: root)];
-        if (r.size.width > 0.5 && r.size.height > 0.5) [out appendFormat:@" @ %.2f %.2f %.2f %.2f", r.origin.x, r.origin.y, r.size.width, r.size.height];
+        CGRect q = gh_panel(r);
+        if (r.size.width > 0.5 && r.size.height > 0.5) [out appendFormat:@" @ %.2f %.2f %.2f %.2f", q.origin.x, q.origin.y, q.size.width, q.size.height];
         return;
     }
     for (CALayer *s in l.sublayers) gh_tint_elements(s, root, out, depth + 1);
@@ -1171,6 +1186,8 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
 #endif
         if (!key) return NO;
         CALayer *root = key.layer;
+        gh_scene = root.bounds.size;   /* no scene (a view service): orientation 0, no turn */
+        gh_turn = gh_panel_turn((long)key.windowScene.interfaceOrientation, gh_scene.width, gh_scene.height);
         /* lab 2 glass phase M (MEASURED, GlassEffectContainer morph): SwiftUI replaces the group's backdrop at the transition's start
          * (scale 0.25); found only by the 1 s rescan, it stayed unlifted and DisplayHost skipped its glass for up to 1.6 s. While the
          * hints are changing (an animation in flight, gh_hot_until) the tree is rescanned every tick (100 ms); idle stays 1 s. */
@@ -1206,7 +1223,8 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
             double scale = 0;
             @try { scale = [[b valueForKey:@"scale"] doubleValue]; } @catch (NSException *x) { (void)x; }
             gh_lift_scale(b, scale);
-            [out appendFormat:@"G %.2f %.2f %.2f %.2f %.3f %d %@\n%@%@", r.origin.x, r.origin.y, r.size.width, r.size.height, scale, n, gh_tint(b), shapes,
+            CGRect q = gh_panel(r);
+            [out appendFormat:@"G %.2f %.2f %.2f %.2f %.3f %d %@\n%@%@", q.origin.x, q.origin.y, q.size.width, q.size.height, scale, n, gh_tint(b), shapes,
                 [[[gh_material(b) stringByAppendingString:gh_swiftui_tint(b)] stringByAppendingString:gh_smoothness(src)] stringByAppendingString:gh_highlight(b)]];
             if (++groups >= 24) break;
         }
@@ -1217,8 +1235,9 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
             if (r.size.width < 4 || r.size.height < 4) continue;
             id tint = nil;
             @try { tint = [((UIVisualEffectView *)v).effect valueForKey:@"tintColor"]; } @catch (NSException *x) { (void)x; }
-            [out appendFormat:@"G %.2f %.2f %.2f %.2f 0.000 1 %d\nS %.2f %.2f %.2f %.2f %.2f", r.origin.x, r.origin.y, r.size.width,
-                r.size.height, tint ? 1 : 0, r.origin.x, r.origin.y, r.size.width, r.size.height, gh_radius(v, r)];
+            CGRect q = gh_panel(r);
+            [out appendFormat:@"G %.2f %.2f %.2f %.2f 0.000 1 %d\nS %.2f %.2f %.2f %.2f %.2f", q.origin.x, q.origin.y, q.size.width,
+                q.size.height, tint ? 1 : 0, q.origin.x, q.origin.y, q.size.width, q.size.height, gh_radius(v, r)];
             gh_corner_fmt(out, gh_view_corner(v, root, r));
             groups++;
         }
@@ -1229,9 +1248,10 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
                 CALayer *root = gh_root_of(v.layer);   /* lab 2 C43 */
                 CGRect r = gh_rect(v, root);
                 if (r.size.width < 4 || r.size.height < 4) continue;
-                [ps appendFormat:@"S %.2f %.2f %.2f %.2f %.2f", r.origin.x, r.origin.y, r.size.width, r.size.height, gh_radius(v, r)];
+                CGRect q = gh_panel(r);
+                [ps appendFormat:@"S %.2f %.2f %.2f %.2f %.2f", q.origin.x, q.origin.y, q.size.width, q.size.height, gh_radius(v, r)];
                 gh_corner_fmt(ps, gh_view_corner(v, root, r));
-                u = CGRectUnion(u, r); pn++;
+                u = CGRectUnion(u, q); pn++;
             }
             if (pn && groups < 24) {
                 [out appendFormat:@"G %.2f %.2f %.2f %.2f 0.000 %d 0\n%@", u.origin.x, u.origin.y, u.size.width, u.size.height, pn, ps];
@@ -1243,7 +1263,8 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
             CALayer *root = gh_root_of(v.layer);   /* lab 2 C43 */
             CGRect r = gh_rect(v, root);
             if (r.size.width < 4 || r.size.height < 4) continue;
-            [out appendFormat:@"L %.2f %.2f %.2f %.2f %.2f\n", r.origin.x, r.origin.y, r.size.width, r.size.height, gh_radius(v, r)];
+            CGRect q = gh_panel(r);
+            [out appendFormat:@"L %.2f %.2f %.2f %.2f %.2f\n", q.origin.x, q.origin.y, q.size.width, q.size.height, gh_radius(v, r)];
         }
         for (CALayer *b in gh_vblurs) {
             if (!b || !b.superlayer || b.hidden) continue;
