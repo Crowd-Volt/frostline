@@ -301,7 +301,23 @@ func (q *pipeIn) push(b []byte) bool {
 		return q.closed
 	}
 	q.chunks, q.held = append(q.chunks, b), q.held+len(b)
-	q.cond.Signal()
+	q.cond.Broadcast()
+	return true
+}
+
+// pushWait queues b, waiting while the queue is full, and reports false once the queue is closed: the reader of a call is held
+// back instead of the queue growing.
+func (q *pipeIn) pushWait(b []byte) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for !q.closed && q.held > 0 && q.held+len(b) > q.limit {
+		q.cond.Wait()
+	}
+	if q.closed {
+		return false
+	}
+	q.chunks, q.held = append(q.chunks, b), q.held+len(b)
+	q.cond.Broadcast()
 	return true
 }
 
@@ -309,7 +325,7 @@ func (q *pipeIn) close() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed = true
-	q.cond.Signal()
+	q.cond.Broadcast()
 }
 
 // discard closes the queue and drops what it holds: a cut session starts nothing more.
@@ -317,7 +333,7 @@ func (q *pipeIn) discard() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.closed, q.chunks, q.held = true, nil, 0
-	q.cond.Signal()
+	q.cond.Broadcast()
 }
 
 // drain writes the queue into w until the queue is closed and empty, then closes w.
@@ -334,10 +350,34 @@ func (q *pipeIn) drain(w io.WriteCloser) {
 		}
 		chunk := q.chunks[0]
 		q.chunks, q.held = q.chunks[1:], q.held-len(chunk)
+		q.cond.Broadcast() // a push that was waiting for room
 		q.mu.Unlock()
 		if _, err := w.Write(chunk); err != nil {
 			q.close()
 			return // the front stopped reading: it is ending
+		}
+	}
+}
+
+// drainTo writes the queue into w until the queue is closed and empty, then runs after (the end of the input).
+func (q *pipeIn) drainTo(w io.Writer, after func()) {
+	defer after()
+	for {
+		q.mu.Lock()
+		for len(q.chunks) == 0 && !q.closed {
+			q.cond.Wait()
+		}
+		if len(q.chunks) == 0 {
+			q.mu.Unlock()
+			return
+		}
+		chunk := q.chunks[0]
+		q.chunks, q.held = q.chunks[1:], q.held-len(chunk)
+		q.cond.Broadcast()
+		q.mu.Unlock()
+		if _, err := w.Write(chunk); err != nil {
+			q.discard()
+			return
 		}
 	}
 }

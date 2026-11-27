@@ -453,13 +453,39 @@ func TestContextSelection(t *testing.T) {
 func TestARemoteContextRefusesWhatDoesNotRunThroughIt(t *testing.T) {
 	r := newRig(t, "")
 	r.save(t, "one", "")
-	for _, argv := range [][]string{{"serve"}, {"forward", "ls"}, {"apps"}, {"status"}, {"nonsense"}} {
+	for _, argv := range [][]string{{"serve"}, {"apps"}, {"status"}, {"nonsense"}} {
 		if code := r.run(t, append(argv, "--json")...); code != 2 || !strings.Contains(r.stdout.String(), "does not run through a context yet") {
 			t.Errorf("%v: status %d, stdout %s", argv, code, r.stdout)
 		}
 	}
 	if r.got.n != 0 || *r.local != 0 {
 		t.Fatalf("a refused command ran: %d remote, %d local", r.got.n, *r.local)
+	}
+}
+
+// forward's stream and read actions go to the box as one call each; the call names the action and carries the typed options,
+// and the laptop never sends a path or a command of its own.
+func TestAForwardRunsThroughAContext(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "d1")
+	for _, c := range []struct {
+		want string
+		argv []string
+	}{
+		{`"action":"ls"`, []string{"forward", "ls"}},
+		{`"action":"address"`, []string{"forward", "address"}},
+		{`"id":"rn-8081"`, []string{"forward", "agent", "--id", "rn-8081", "--port", "8081"}},
+	} {
+		if code := r.run(t, c.argv...); code != 0 {
+			t.Fatalf("%v: %d %s", c.argv, code, r.stderr)
+		}
+		if r.got.call.Verb != "forward" || r.got.call.Device != "d1" || !strings.Contains(string(r.got.call.Args), c.want) ||
+			r.got.call.Cwd != "/" || len(r.got.call.FDs) != 0 {
+			t.Errorf("%v: sent %+v", c.argv, r.got.call)
+		}
+	}
+	if r.got.n != 3 || *r.local != 0 {
+		t.Fatalf("%d remote, %d local calls", r.got.n, *r.local)
 	}
 }
 

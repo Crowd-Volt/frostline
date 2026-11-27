@@ -605,7 +605,12 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 		}
 		return
 	}
-	conn, err := s.open(ctx, grant, call.Verb)
+	if strings.ContainsAny(string(call.Verb), " \t") { // only PipeVerb's own mapping may make a pipe key with a space in it
+		closeAll(files)
+		deny(KindProtocol, "unknown verb")
+		return
+	}
+	conn, err := s.open(ctx, grant, PipeVerb(call))
 	if err != nil {
 		closeAll(files)
 		if errors.Is(err, ErrPipeBusy) {
@@ -627,6 +632,21 @@ func (s *Server) call(w http.ResponseWriter, r *http.Request, grant Grant) {
 		return
 	}
 	ev.Outcome, ev.Exit = s.relay(ctx, w, rc, r.Body, conn, grant, rewrite)
+}
+
+// PipeVerb is the name a call's pipe is looked up under: the verb, or for the forward verb's agent action "forward agent"
+// (the action that carries a stream; its read-only actions are ordinary calls the box service answers).
+func PipeVerb(call *wire.Call) wire.VerbName {
+	if call.Verb != "forward" {
+		return call.Verb
+	}
+	var args struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal(call.Args, &args) == nil && args.Action == "agent" {
+		return "forward agent"
+	}
+	return call.Verb
 }
 
 // open connects an admitted call to where it goes: its pipe, else the box service.

@@ -1,0 +1,386 @@
+//go:build linux
+
+package serve
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"sync"
+	"time"
+
+	"frostline/api/https"
+	"frostline/api/wire"
+)
+
+const (
+	fwdPerToken = 4
+	fwdMember   = 8
+	// fwdStdinCap bounds the laptop's frames waiting for the broker: a push past it waits (serve stops reading the call, so the
+	// transport holds the laptop back); it never grows.
+	fwdStdinCap = 1 << 20
+	// BrokerDir is where a member's forward broker listens: BrokerDir/<member>.sock.
+	BrokerDir = "/run/frostline/forward"
+	// brokerLine bounds the one request line serve sends the broker.
+	brokerLine = 4096
+)
+
+// A forward id is lower-case letters, digits and - (frostline_forward.ID_RE); a name is a host name (NAME_RE); a device is a device
+// name. Checked by serve before the broker is asked, and again by the broker (the same function), so that nothing a caller chose
+// reaches the root helper's command line unchecked.
+var (
+	fwdID     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)                                                   //nolint:gochecknoglobals // a compiled constant
+	fwdName   = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,62})(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}))*$`) //nolint:gochecknoglobals // a compiled constant
+	fwdDevice = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,39}$`)                                             //nolint:gochecknoglobals // a compiled constant
+)
+
+// ForwardPipe is the box end of a laptop's forward: the https.Pipe for `forward agent`. Serve never execs. It asks the member's
+// own forward broker (frostline-forward@MEMBER, a separate unit with the sandbox the root lease needs; REVIEW-1704) to run the
+// helper the member's own shell runs (`sudo -n frostline_mount.py forward-run ...`: the root lease, the nft guard, the per-device
+// loopback address and the cgroup admission are that helper's, unchanged), and carries the helper's standard streams over the
+// call, so the transport's token, scope, device pin, revocation and audit apply to the forward as to any call. The helper speaks
+// the Mux on stdin and stdout; serve reads none of it.
+//
+// What ends a forward is the broker's to do: when serve closes the broker's connection (a client that ends its input, a dropped
+// client, a revoke, serve stopping or dying) the broker closes the helper's input, then sends SIGTERM and SIGKILL to sudo (the
+// root helper itself ends when its input does, or on sudo's relayed TERM). Serve only closes the socket.
+type ForwardPipe struct {
+	Log      *slog.Logger  // nil discards
+	Audit    https.Auditor // required: Open refuses without it, so that no forward holds a lease unrecorded
+	open     map[https.TokenName]int
+	Dir      string // the broker sockets' folder (BrokerDir)
+	Member   string // the account this serve runs as: its broker is Dir/Member.sock
+	Limit    int    // open forwards of all tokens (default 8)
+	PerToken int    // open forwards of one token (default 4)
+	total    int
+	live     sync.WaitGroup
+	mu       sync.Mutex
+}
+
+var errNoForwardAuditor = errors.New("serve: the forward pipe has no auditor, so it opens no forward")
+
+// Wait blocks until every forward has ended. Call it after the server has closed its streams.
+func (p *ForwardPipe) Wait() { p.live.Wait() }
+
+// Open returns the transport's end of a new forward for grant, which counts against grant's limit until its broker connection is gone.
+func (p *ForwardPipe) Open(ctx context.Context, grant https.Grant) (*wire.Conn, error) {
+	if p.Audit == nil {
+		return nil, errNoForwardAuditor
+	}
+	if err := p.acquire(grant.Name); err != nil {
+		return nil, err
+	}
+	near, inner, err := pipeConns()
+	if err != nil {
+		p.release(grant.Name)
+		return nil, err
+	}
+	keep := context.WithoutCancel(ctx) // a cancelled context ends the forward through the broker, in steps
+	p.live.Go(func() {
+		defer p.release(grant.Name)
+		p.serve(keep, inner, grant)
+	})
+	return near, nil
+}
+
+func (p *ForwardPipe) acquire(name https.TokenName) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	perToken, member := orDefault(p.PerToken, fwdPerToken), orDefault(p.Limit, fwdMember)
+	switch {
+	case p.open[name] >= perToken:
+		return fmt.Errorf("%w: this token has %d forwards open, its limit; end one first", https.ErrPipeBusy, perToken)
+	case p.total >= member:
+		return fmt.Errorf("%w: this account has %d forwards open, its limit; end one first", https.ErrPipeBusy, member)
+	}
+	if p.open == nil {
+		p.open = map[https.TokenName]int{}
+	}
+	p.open[name]++
+	p.total++
+	return nil
+}
+
+func (p *ForwardPipe) release(name https.TokenName) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.open[name]--; p.open[name] == 0 {
+		delete(p.open, name)
+	}
+	p.total--
+}
+
+// ForwardWords are the helper's arguments after forward-run, once checked.
+type ForwardWords struct {
+	Device    string
+	ID        string
+	Name      string
+	Port      int
+	Localhost bool
+}
+
+// Argv is the helper's argument list.
+func (w ForwardWords) Argv() []string {
+	var argv []string
+	if w.Device != "" {
+		argv = append(argv, "--device", w.Device)
+	}
+	argv = append(argv, "--id", w.ID, "--port", strconv.Itoa(w.Port))
+	if w.Name != "" {
+		argv = append(argv, "--name", w.Name)
+	}
+	if w.Localhost {
+		argv = append(argv, "--localhost")
+	}
+	return argv
+}
+
+// ParseForwardWords checks a helper argument list and returns it as words. Serve checks what a caller sent with it, and the
+// broker checks what serve sent with it again: the same function, so one rule decides both.
+func ParseForwardWords(argv []string) (ForwardWords, error) {
+	var w ForwardWords
+	seen := map[string]bool{}
+	for i := 0; i < len(argv); i++ {
+		key := argv[i]
+		if seen[key] {
+			return w, fmt.Errorf("forward: %s twice", key)
+		}
+		seen[key] = true
+		if key == "--localhost" {
+			w.Localhost = true
+			continue
+		}
+		if i+1 >= len(argv) {
+			return w, fmt.Errorf("forward: %s takes a value", key)
+		}
+		i++
+		switch key {
+		case "--device":
+			w.Device = argv[i]
+		case "--id":
+			w.ID = argv[i]
+		case "--name":
+			w.Name = argv[i]
+		case "--port":
+			port, err := strconv.Atoi(argv[i])
+			if err != nil || strconv.Itoa(port) != argv[i] {
+				return w, errors.New("a port is 1-65535")
+			}
+			w.Port = port
+		default:
+			return w, fmt.Errorf("forward agent takes --device, --id, --port, --name and --localhost, not %q", clipText(key))
+		}
+	}
+	switch {
+	case w.Device != "" && !fwdDevice.MatchString(w.Device):
+		return w, errors.New("a device name is letters, digits and - (at most 40)")
+	case !fwdID.MatchString(w.ID):
+		return w, errors.New("a forward id is lower-case letters, digits and - (at most 32)")
+	case w.Port < 1 || w.Port > 65535:
+		return w, errors.New("a port is 1-65535")
+	case w.Name != "" && (len(w.Name) > 253 || !fwdName.MatchString(w.Name)):
+		return w, errors.New("--name is not a host name")
+	}
+	return w, nil
+}
+
+func clipText(s string) string { return s[:min(len(s), 40)] }
+
+// forwardArgv is the helper's argument list after forward-run: the call's device, then the agent's own options, each checked.
+// The transport forces the device to the pinned one for a pinned token only; an unpinned forward token names its own device, and
+// the helper limits it to the member's own devices (and the svc agent's owner check stops an admin from another member's).
+func forwardArgv(call *wire.Call) ([]string, error) {
+	var given map[string]json.RawMessage
+	if err := json.Unmarshal(call.Args, &given); err != nil {
+		return nil, fmt.Errorf("unknown forward options: %w", err)
+	}
+	var options struct {
+		Port      *int   `json:"port"`
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		Localhost bool   `json:"localhost"`
+	}
+	for key, raw := range given {
+		switch key {
+		case "action", "id", "port", "name", "localhost":
+		default: // an option serve does not carry may be present and unset (the front sends every flag), never set
+			if text := string(raw); text != "null" && text != "false" && text != `""` {
+				return nil, fmt.Errorf("forward agent takes --id, --port, --name and --localhost, not %q", clipText(key))
+			}
+		}
+	}
+	if err := json.Unmarshal(call.Args, &options); err != nil {
+		return nil, fmt.Errorf("unknown forward options: %w", err)
+	}
+	if len(call.FDs) > 0 {
+		return nil, errors.New("forward takes no files")
+	}
+	if options.Port == nil {
+		return nil, errors.New("a port is 1-65535")
+	}
+	w := ForwardWords{Device: string(call.Device), ID: options.ID, Port: *options.Port, Name: options.Name, Localhost: options.Localhost}
+	argv := w.Argv()
+	if _, err := ParseForwardWords(argv); err != nil {
+		return nil, err
+	}
+	return argv, nil
+}
+
+func (p *ForwardPipe) serve(ctx context.Context, conn *wire.Conn, grant https.Grant) {
+	var reading sync.WaitGroup
+	defer reading.Wait()
+	defer func() { _ = conn.Close() }()
+	first, files, err := conn.Recv()
+	for _, f := range files {
+		_ = f.Close()
+	}
+	call, ok := first.(wire.Call)
+	if err != nil || !ok || conn.SetReadDeadline(time.Time{}) != nil {
+		p.warn(ctx, "forward pipe: no call frame", err)
+		return
+	}
+	var mu sync.Mutex
+	stdout := pipeOut{conn: conn, mu: &mu, frame: func(b []byte) wire.Frame { return wire.Out{B64: b} }}
+	stderr := pipeOut{conn: conn, mu: &mu, frame: func(b []byte) wire.Frame { return wire.Err{B64: b} }}
+	refuse := func(message string, code int) {
+		stderr.say(message)
+		_ = stdout.send(wire.Exit{Code: code})
+	}
+	if stdout.send(wire.Accepted{Call: call.ID}) != nil {
+		return
+	}
+	argv, err := forwardArgv(&call)
+	if err != nil {
+		refuse(err.Error(), 2)
+		return
+	}
+	started := time.Now()
+	event := https.Event{At: started, Token: grant.Name, Route: "forward", Verb: "forward agent", Device: call.Device, Outcome: "started"}
+	p.Audit.Record(&event) // a lease can last for hours: it is on the record from its start, not only at its end
+	dialer := net.Dialer{Timeout: 10 * time.Second}
+	broker, err := dialer.DialContext(ctx, "unix", filepath.Join(orDefaultString(p.Dir, BrokerDir), p.Member+".sock"))
+	if err != nil {
+		p.warn(ctx, "forward pipe: broker", err)
+		refuse("the box could not start the forward (its forward broker is not answering)", 1)
+		return
+	}
+	defer func() { _ = broker.Close() }()
+	request, _ := json.Marshal(map[string][]string{"argv": argv})
+	if _, err = broker.Write(append(request, '\n')); err != nil {
+		p.warn(ctx, "forward pipe: broker request", err)
+		refuse("the box could not start the forward", 1)
+		return
+	}
+	code := p.relay(ctx, &fwdRun{conn: conn, broker: broker, stdout: stdout, stderr: stderr, reading: &reading})
+	end := https.Event{At: time.Now(), Token: grant.Name, Route: "forward", Verb: "forward agent", Device: call.Device, Outcome: "ended", Exit: code, Elapsed: time.Since(started)}
+	p.Audit.Record(&end)
+}
+
+// fwdRun is one forward's two connections.
+type fwdRun struct {
+	conn    *wire.Conn
+	broker  net.Conn
+	stdout  pipeOut
+	stderr  pipeOut
+	reading *sync.WaitGroup
+}
+
+// relay carries the broker's output frames to the call and the call's stdin frames to the broker, and returns the helper's exit.
+func (p *ForwardPipe) relay(ctx context.Context, r *fwdRun) int {
+	queue := newPipeIn(fwdStdinCap)
+	var cut sync.Once
+	end := func() { // serve's whole part in ending a forward: hang up on the broker, which does the rest
+		cut.Do(func() {
+			queue.discard()
+			_ = r.broker.Close()
+		})
+	}
+	r.reading.Go(func() {
+		queue.drainTo(r.broker, func() { // the client ended its input: say so, and keep reading what the helper still says
+			if half, ok := r.broker.(interface{ CloseWrite() error }); ok {
+				_ = half.CloseWrite()
+			}
+		})
+	})
+	r.reading.Go(func() { pumpForward(r.conn, queue, end) })
+	code := 1
+	head := make([]byte, 5)
+	for {
+		if _, err := io.ReadFull(r.broker, head); err != nil {
+			break
+		}
+		size := binary.BigEndian.Uint32(head[1:])
+		if size > brokerFrameMax {
+			p.warn(ctx, "forward pipe: broker frame", errors.New("too large"))
+			break
+		}
+		payload := make([]byte, size)
+		if _, err := io.ReadFull(r.broker, payload); err != nil {
+			break
+		}
+		switch head[0] {
+		case 'o':
+			_, _ = r.stdout.Write(payload)
+		case 'e':
+			_, _ = r.stderr.Write(payload)
+		case 'x':
+			if len(payload) == 4 {
+				code = int(int32(binary.BigEndian.Uint32(payload))) // #nosec G115 -- an exit code
+			}
+			end()
+			_ = r.stdout.send(wire.Exit{Code: code})
+			return code
+		}
+	}
+	end()
+	r.stderr.say("the forward ended without an answer from its broker") // the broker refused this peer, or went away
+	_ = r.stdout.send(wire.Exit{Code: code})                            // fails when the connection was cut: nobody is there
+	return code
+}
+
+// pumpForward reads the client's frames until the connection closes. Stdin frames are queued for the broker (a full queue holds
+// the read back); a client that ends its input ends it; any other end of the connection cuts the forward.
+func pumpForward(conn *wire.Conn, queue *pipeIn, end func()) {
+	for {
+		frame, files, err := conn.Recv()
+		for _, f := range files {
+			_ = f.Close()
+		}
+		if err != nil {
+			end()
+			return
+		}
+		switch v := frame.(type) {
+		case wire.Stdin:
+			if !queue.pushWait(v.B64) {
+				return // the queue was closed: the forward is over
+			}
+		case wire.StdinEOF:
+			queue.close()
+		default:
+			end()
+			return
+		}
+	}
+}
+
+func orDefaultString(value, fallback string) string {
+	if value == "" {
+		return fallback
+	}
+	return value
+}
+
+func (p *ForwardPipe) warn(ctx context.Context, message string, err error) {
+	if p.Log != nil {
+		p.Log.WarnContext(ctx, message, "err", err)
+	}
+}

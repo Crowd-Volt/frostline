@@ -572,7 +572,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	}
 	// A declared origin can only narrow a call. Privileged forwarding stays
 	// on the direct sudo path, and Code Mode always gets the live custody check.
-	if w.Origin.Restricted() && verb.Name == "forward" {
+	if w.Origin.Restricted() && verb.Name == "forward" && !servedForwardRead(w) {
 		step(CeRefused)
 		s.deny(c, w, p.Account, &authz.Denial{Message: "forward changes require a direct shell as your Unix account",
 			Next: "frostline forward ls"})
@@ -1048,3 +1048,25 @@ func sentence(m string) string {
 }
 
 func isRead(verb string) bool { return authz.IsRead(verb) }
+
+// servedForwardRead reports a call serve made for a token's forward scope that only looks: `forward ls|address`. They change
+// nothing and the legacy CLI answers them as the member like any read, so the one origin that carries a remote member's token may
+// make them. `ended` is not one: it marks a live forward ended and puts a name's DNS socket back (REVIEW-1704 S1); `forward agent` (the box end of a tunnel) never comes through the core from any restricted origin: serve answers it
+// itself (cli/serve ForwardPipe).
+func servedForwardRead(w *wire.Call) bool {
+	if w.Origin != wire.OriginServe {
+		return false
+	}
+	var args struct {
+		Action string `json:"action"`
+	}
+	if json.Unmarshal(w.Args, &args) != nil {
+		return false
+	}
+	switch args.Action {
+	case "ls", "address":
+		return true
+	default:
+		return false
+	}
+}

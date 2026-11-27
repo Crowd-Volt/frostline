@@ -9,10 +9,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/user"
 	"path/filepath"
 	"time"
 
 	"frostline/api/https"
+	"frostline/api/wire"
 	"frostline/schema"
 )
 
@@ -122,7 +124,14 @@ func Run(ctx context.Context, opts *Options) error {
 	}
 	defer func() { _ = journal.Close() }()
 	tokens := NewTokens(opts.Dirs.Config, now)
-	server, err := https.NewServer(&https.Config{Auth: tokens, Enroller: NewEnroller(opts.CoreSocket, tokens, now), Policy: policy, Blobs: NewBlobs(opts.CoreSocket),
+	account, err := user.Current()
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+	forward := &ForwardPipe{Log: opts.Log, Audit: audit, Member: account.Username}
+	defer forward.Wait()
+	server, err := https.NewServer(&https.Config{Pipes: map[wire.VerbName]https.Pipe{"forward agent": forward},
+		Auth: tokens, Enroller: NewEnroller(opts.CoreSocket, tokens, now), Policy: policy, Blobs: NewBlobs(opts.CoreSocket),
 		Core: Core{Socket: opts.CoreSocket}, Builds: builds, ClientKit: kit, Log: opts.Log, Audit: audit, Journal: journal, Limits: opts.Limits})
 	if err != nil {
 		return fmt.Errorf("serve: %w", err)

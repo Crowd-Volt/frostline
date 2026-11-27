@@ -1,0 +1,15 @@
+# The forward broker's socket for one member (frostline-forward@NAME): the only door to the root lease for a served `forward agent`.
+# Owned by the member, mode 0600, so only the member's own processes can connect; the broker then checks the peer is the member's
+# serve unit (REVIEW-1704). systemd holds it, so the broker starts on the first forward and serve never waits on a restart.
+[Unit]
+Description=Frostline forward broker socket for %i
+
+[Socket]
+ListenStream=/run/frostline/forward/%i.sock
+SocketUser=%i
+SocketMode=0600
+DirectoryMode=0755
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

@@ -466,9 +466,11 @@ func remoteRefusal(command string) string {
 	switch command {
 	case "mcp":
 		return "" // a pipe to the box's MCP server (remoteMCP)
+	case "forward":
+		return "" // ls and address are reads the box's core answers; agent is the box end of a tunnel, a stream serve carries
 	case "rn":
 		return "" // an extension of this machine: it runs here and drives the box through this front (rnThroughContext)
-	case "serve", "forward", "update", "help", "context", "login":
+	case "serve", "update", "help", "context", "login":
 		return "frostline " + command + " does not run through a context yet"
 	}
 	// Core and public verbs are registered with the core; the rest still run in Python on the box.

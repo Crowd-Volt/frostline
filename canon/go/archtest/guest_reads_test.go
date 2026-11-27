@@ -116,6 +116,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/tokens.go:update",                                     // host: the member's own token file, rewritten under its lock
 		"cli/serve/audit.go:open",                                        // host: the member's own append-only audit log, checked private after opening
 		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
+		"cli/serve/forwardbroker.go:peerCgroup",                          // host: /proc cgroup of the connected peer (the member's serve unit)
 		"cli/serve/ports.go:ReadPorts",                                   // host: the admin-owned member-to-port map, checked root-owned after opening
 		"cmd/frostline/serve_linux.go:serveImplementation",               // host: the admin-owned serve-impl setting, checked root-owned first
 		"cli/team/team.go:ServeImpl",                                     // host: the admin-owned serve-impl setting, checked root-owned first

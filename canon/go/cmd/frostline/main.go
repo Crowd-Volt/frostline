@@ -79,6 +79,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if len(argv) == 2 && argv[0] == session.KeeperCommand {
 		return runKeeper(ctx, app.getenv, app.stdout, app.self(), argv[1])
 	}
+	if len(argv) == 1 && argv[0] == brokerCommand {
+		return app.forwardBroker(ctx)
+	}
 	dispatchOnly := len(argv) >= 2 && argv[0] == "_dispatch" && argv[1] == "--"
 	if dispatchOnly {
 		argv = argv[2:]
