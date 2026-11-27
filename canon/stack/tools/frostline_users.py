@@ -306,6 +306,20 @@ OWNER_CALL_TIMEOUT_S = 10.0
 OWNER_FRAME_MAX = 1 << 20
 
 
+# The markers of a call that did not come from a person's own shell, in precedence order: (variable, what to call it,
+# the wire origin an _owner call declares). The CLI sets the last two on itself and its own children, so they are no
+# origin to declare: a direct `up` carries them.
+CALL_ORIGINS = (
+    ('SSH_ORIGINAL_COMMAND', 'SSH forced command', 'ssh_forced'),
+    ('FROSTLINE_SERVE_CHILD', 'serve', 'serve'),
+    ('FROSTLINE_RUN_ID', 'code mode', 'code_mode'),
+    ('FROSTLINE_MCP_RUN_AUTH', 'MCP', 'mcp'),
+    ('FROSTLINE_MCP_CHILD', 'MCP', 'mcp'),
+    ('FROSTLINE_JOURNAL_VIA', 'journal', None),
+    (GATE_ENV, 'member gate', None),
+)
+
+
 class OwnerStoreError(OSError):
     """frostline-core could not answer an ownership question."""
 
@@ -361,6 +375,9 @@ def owner_call(action: str, kind: str, name: str | None = None, owner: str | Non
         args['owner'] = owner
     call = {'t': 'call', 'v': 1, 'id': os.urandom(12).hex(), 'verb': '_owner', 'args': args, 'reply': 'typed',
             'output': 'json', 'tty': {'stdout': False, 'stderr': False, 'cols': 0}, 'env': {}, 'cwd': '/', 'fds': []}
+    # the core refuses a person's _owner call from one of these; it can only narrow the call
+    if origin := next((wire for marker, _, wire in CALL_ORIGINS if wire and marker in os.environ), None):
+        call['origin'] = origin
     body = json.dumps(call, separators=(',', ':'), ensure_ascii=True).encode()
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC) as conn:

@@ -610,10 +610,10 @@ func TestLegacyLaunchClaimAuthorizesOwner(t *testing.T) {
 	// The Python up records its claim through the core socket's _owner verb (the box runs as this test's uid, so the
 	// fixture is the service account); Go's authorization then reads the same store.
 	owners := testOwners(t)
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{"_owner": ownerHandler(owners)})
 	dir := t.TempDir()
 	h := hostfacts.Host{State: filepath.Join(dir, "state"), GroupFile: filepath.Join(dir, "group"), PasswdFile: filepath.Join(dir, "passwd"),
 		Owners: owners}
+	b := newBoxWith(t, false, time.Second, map[string]service.Handler{"_owner": ownerHandler(owners, h)})
 	must(t, os.WriteFile(h.GroupFile, []byte("frostline-users:x:500:alice,bob\n"), 0o600))
 	must(t, os.WriteFile(h.PasswdFile, []byte("alice:x:1001:1001::/:/bin/sh\nbob:x:1002:1002::/:/bin/sh\n"), 0o600))
 	const device = "canary-core"

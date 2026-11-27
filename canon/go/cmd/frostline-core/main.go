@@ -378,7 +378,7 @@ func serve(args []string) error {
 		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: decoders,
 		Facts:  facts,
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
-		Handlers: map[string]service.Handler{"_blob": blobHandler(blobs), "_owner": ownerHandler(store),
+		Handlers: map[string]service.Handler{"_blob": blobHandler(blobs), "_owner": ownerHandler(store, facts),
 			"_enroll": enrollHandler(store, boxMember(policies, local.SystemAccounts()), &signedmanifest.Signer{State: *state, Kit: *home})},
 		Park: func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error) {
 			return blobs.parkArtifact(ctx, p.Account, p.UID, size, src)
@@ -478,8 +478,8 @@ func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[str
 
 // coreHandlers registers native handlers (tests; main builds the same map around its own blob store). The manifest
 // controls caller routing. Look and screenshot are late-gated reads: see lateReadHandlers.
-func coreHandlers(state string, bridge *legacyBridge, owners ownerStore) map[string]service.Handler {
+func coreHandlers(state string, bridge *legacyBridge, owners ownerStore, facts groupFacts) map[string]service.Handler {
 	// The blob store and resident ingestion share one archive reservation.
 	return map[string]service.Handler{"_blob": blobHandler(newBlobStore(state, &bridge.archives)),
-		"_owner": ownerHandler(owners)}
+		"_owner": ownerHandler(owners, facts)}
 }

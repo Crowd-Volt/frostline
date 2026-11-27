@@ -653,8 +653,9 @@ class OwnerArgs:
 
 
 # The ownership authority (REVIEW-1660 finding 4, root ruling 11-26 "one state store"): served natively by frostline-core
-# from its service-only SQLite store (cmd/frostline-core owner_store.go). Only the service account and root may call it;
-# the Python CLI reaches it through frostline_users.read_owner/claim and never executes it.
+# from its service-only SQLite store (cmd/frostline-core owner_store.go). The service account and root may call it; a
+# frostline-admin running a CLI tree directly may get, list, and set only a run, with their own account, that is unowned
+# or already theirs. The Python CLI reaches it through frostline_users.read_owner/claim and never executes it.
 OWNER = Command[OwnerArgs, Host, Result | None](
     name="_owner",
     args_type=OwnerArgs,

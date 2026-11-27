@@ -1,28 +1,37 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
 	"frostline/api/local"
+	"frostline/api/wire"
 	"frostline/service"
+	"frostline/service/authz"
 )
 
 // A member reaches no ownership write or read through the core socket: authz refuses _owner (an underscore verb outside
-// MEMBER_HIDDEN is an admin-only runtime command), and the handler refuses every principal but the service account and root.
+// MEMBER_HIDDEN is an admin-only runtime command), and the handler refuses every person who is not in frostline-admin.
 func TestMemberCannotChangeOwnership(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root is the service-side principal")
 	}
 	b := newBoxWith(t, true, time.Second, nil)
-	b2 := newBoxWith(t, true, time.Second, map[string]service.Handler{"_owner": ownerHandler(b.owners)})
+	b2 := newBoxWith(t, true, time.Second, map[string]service.Handler{"_owner": ownerHandler(b.owners, fixedAdmins{})})
 	_, _, name := me(t)
 	for _, args := range []string{
 		`{"action":"set","kind":"device","name":"alice","owner":"` + name + `"}`,
@@ -44,22 +53,234 @@ func TestMemberCannotChangeOwnership(t *testing.T) {
 	}
 }
 
-// The handler's own check: an admitted member or admin that reached it (no MEMBER_HIDDEN in front) is still refused.
-func TestOwnerHandlerRefusesPeople(t *testing.T) {
+// fixedAdmins is frostline-admin for a test: the accounts in it, and an error for an unreadable group database.
+type fixedAdmins struct {
+	err error
+	in  []string
+}
+
+func (f fixedAdmins) InGroup(account, group string) (bool, error) {
+	return group == authz.AdminGroup && slices.Contains(f.in, account), f.err
+}
+
+// The handler's rules for each role, with no MEMBER_HIDDEN in front: the service and root do everything; a
+// frostline-admin (whether admitted as the installing admin or as a member) gets, lists and records only their own
+// account; everyone else gets nothing. Refusals leave the store as it was.
+func TestOwnerHandlerRoles(t *testing.T) {
+	const get, list = `{"action":"get","kind":"run","name":"r1"}`, `{"action":"list","kind":"run"}`
+	const setSelf = `{"action":"set","kind":"run","name":"r2","owner":"ada"}`
+	const setTaken = `{"action":"set","kind":"run","name":"r1","owner":"ada"}`
+	const setDevice = `{"action":"set","kind":"device","name":"d9","owner":"ada"}`
+	setOther := `{"action":"set","kind":"run","name":"r1","owner":"mallory"}`
+	every := []string{get, list, setSelf, setOther,
+		`{"action":"set","kind":"device","name":"alice","owner":"alice"}`,
+		`{"action":"set","kind":"run","name":"r1"}`,
+		`{"action":"clear","kind":"run","name":"r1"}`,
+		`{"action":"drop","kind":"run","name":"r1"}`,
+		setTaken, setDevice,
+	}
+	box := append(slices.Clone(every[:5]), `{"action":"clear","kind":"run","name":"r1"}`, setTaken, setDevice)
+	admins := fixedAdmins{in: []string{"ada"}}
+	for _, tc := range []struct {
+		name    string
+		origin  wire.Origin
+		facts   fixedAdmins
+		allowed []string
+		who     local.Principal
+		inner   bool
+	}{
+		{name: "service", who: local.Principal{Account: "frostline", Role: local.RoleService}, allowed: box},
+		{name: "root", who: local.Principal{Account: "root", Role: local.RoleRoot}, allowed: box},
+		{name: "installing admin in the group", who: local.Principal{Account: "ada", Role: local.RoleAdmin}, facts: admins,
+			allowed: []string{get, list, setSelf}},
+		{name: "second admin admitted as a member", who: local.Principal{Account: "ada", Role: local.RoleMember}, facts: admins,
+			origin: wire.OriginCLI, allowed: []string{get, list, setSelf}},
+		{name: "member", who: local.Principal{Account: "mallory", Role: local.RoleMember}, facts: admins},
+		{name: "installing admin removed from the group", who: local.Principal{Account: "mallory", Role: local.RoleAdmin}, facts: admins},
+		{name: "unreadable group file", who: local.Principal{Account: "ada", Role: local.RoleAdmin},
+			facts: fixedAdmins{in: []string{"ada"}, err: errors.New("unreadable")}},
+		{name: "no account", who: local.Principal{Role: local.RoleAdmin}, facts: fixedAdmins{in: []string{""}}},
+		{name: "no role", who: local.Principal{Account: "ada"}, facts: admins},
+		{name: "admin through MCP", who: local.Principal{Account: "ada", Role: local.RoleAdmin}, facts: admins, origin: wire.OriginMCP},
+		{name: "admin through serve", who: local.Principal{Account: "ada", Role: local.RoleAdmin}, facts: admins, origin: wire.OriginServe},
+		{name: "admin's Code Mode inner call", who: local.Principal{Account: "ada", Role: local.RoleAdmin}, facts: admins, inner: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, raw := range every {
+				owners := testOwners(t)
+				must(t, owners.SetOwner(t.Context(), sqlite.OwnerRun, "r1", "alice"))
+				h := ownerHandler(owners, tc.facts)
+				args, err := decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(raw))
+				must(t, err)
+				out := h(t.Context(), &service.Call{Principal: tc.who, Args: args, Origin: tc.origin, RunOwnerOnly: tc.inner})
+				want := slices.Contains(tc.allowed, raw)
+				if got := out.Code == 0 && out.Err == nil; got != want {
+					t.Fatalf("%s: allowed %v, want %v (%+v)", raw, got, want, out.Err)
+				}
+				if want {
+					continue
+				}
+				refusal := errOwnerCaller
+				switch {
+				case len(tc.allowed) == 0: // may not use _owner at all
+				case raw == setTaken:
+					refusal = errOwnerTaken
+				case raw == setDevice:
+					refusal = errOwnerRunsOnly
+				default:
+					refusal = errOwnerSelf
+				}
+				person := tc.who.Role != local.RoleService && tc.who.Role != local.RoleRoot // the box is refused only bad input
+				if out.Err == nil || person && out.Err.Message != refusal.Error() {
+					t.Fatalf("%s: refused with %+v, want %q", raw, out.Err, refusal)
+				}
+				if out.Result != nil {
+					t.Fatalf("%s: a refusal answered %s", raw, out.Result)
+				}
+				rows, err := owners.Owners(t.Context(), sqlite.OwnerRun)
+				must(t, err)
+				devices, err := owners.Owners(t.Context(), sqlite.OwnerDevice)
+				must(t, err)
+				if !reflect.DeepEqual(rows, map[string]string{"r1": "alice"}) || len(devices) != 0 {
+					t.Fatalf("%s: refused, but the store is now %v %v", raw, rows, devices)
+				}
+			}
+		})
+	}
+}
+
+// A frostline-admin's set never takes a record over (REVIEW-1703 finding 1) and claims runs only: the service and root
+// alone record who owns a device. Claiming an unowned run, or one already theirs, is allowed.
+func TestOwnerAdminSetNeverTakesOver(t *testing.T) {
+	ada := local.Principal{Account: "ada", Role: local.RoleAdmin}
+	for _, tc := range []struct {
+		refusal error // nil = allowed
+		name    string
+		kind    sqlite.OwnerKind
+		record  string
+		before  string // "" = unowned
+	}{
+		{name: "run owned by alice", kind: sqlite.OwnerRun, record: "r1", before: "alice", refusal: errOwnerTaken},
+		{name: "device owned by alice", kind: sqlite.OwnerDevice, record: "alice", before: "alice", refusal: errOwnerRunsOnly},
+		{name: "unowned device", kind: sqlite.OwnerDevice, record: "d9", refusal: errOwnerRunsOnly},
+		{name: "device already ada's", kind: sqlite.OwnerDevice, record: "ada", before: "ada", refusal: errOwnerRunsOnly},
+		{name: "unowned run", kind: sqlite.OwnerRun, record: "r2"},
+		{name: "run already ada's", kind: sqlite.OwnerRun, record: "r3", before: "ada"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			owners := testOwners(t)
+			if tc.before != "" {
+				must(t, owners.SetOwner(t.Context(), tc.kind, tc.record, tc.before))
+			}
+			h := ownerHandler(owners, fixedAdmins{in: []string{"ada"}})
+			raw := `{"action":"set","kind":"` + string(tc.kind) + `","name":"` + tc.record + `","owner":"ada"}`
+			args, err := decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(raw))
+			must(t, err)
+			out := h(t.Context(), &service.Call{Principal: ada, Args: args, Origin: wire.OriginCLI})
+			after, _, err := owners.Owner(t.Context(), tc.kind, tc.record)
+			must(t, err)
+			want := "ada"
+			if tc.refusal == nil {
+				if out.Code != 0 || out.Err != nil {
+					t.Fatalf("%s: refused: %+v", raw, out.Err)
+				}
+			} else {
+				want = tc.before
+				if out.Code == 0 || out.Err == nil || out.Err.Message != tc.refusal.Error() || out.Result != nil {
+					t.Fatalf("%s: %+v, want the refusal %q", raw, out, tc.refusal)
+				}
+			}
+			if after != want {
+				t.Fatalf("%s: owner %q -> %q, want %q", raw, tc.before, after, want)
+			}
+		})
+	}
+	if msgs := []string{errOwnerCaller.Error(), errOwnerSelf.Error(), errOwnerRunsOnly.Error(), errOwnerTaken.Error()}; len(slices.Compact(slices.Sorted(slices.Values(msgs)))) != len(msgs) {
+		t.Fatalf("refusal messages are not distinct: %q", msgs)
+	}
+}
+
+// A store that cannot answer is an error for an admin's read, never "no owner".
+func TestOwnerReadsFailClosed(t *testing.T) {
 	owners := testOwners(t)
-	h := ownerHandler(owners)
-	for _, role := range []local.Role{local.RoleMember, local.RoleAdmin} {
-		c := &service.Call{Principal: local.Principal{Account: "mallory", Role: role}}
-		if out := h(t.Context(), c); out.Code == 0 || out.Err == nil {
-			t.Fatalf("%s: %+v", role, out)
+	must(t, owners.Close())
+	h := ownerHandler(owners, fixedAdmins{in: []string{"ada"}})
+	for _, raw := range []string{`{"action":"get","kind":"run","name":"r1"}`, `{"action":"list","kind":"run"}`} {
+		args, err := decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(raw))
+		must(t, err)
+		out := h(t.Context(), &service.Call{Principal: local.Principal{Account: "ada", Role: local.RoleAdmin}, Args: args})
+		if out.Code == 0 || out.Err == nil || out.Result != nil {
+			t.Fatalf("%s on a closed store: %+v", raw, out)
 		}
+	}
+}
+
+// The join between the two sides of the direct-caller route: Python's `up` from a CLI tree run by a person
+// (up_effects.stage_launch records the caller as run owner) and the gates `look` and `down` read, over the core socket
+// against the real handler, as the box's real peer admission sees that process. "restricted" is the same admin's CLI
+// started under MCP, serve, Code Mode or a forced SSH command: the origin the CLI declares gets it refused. "member" lists
+// the account as an admin for the server only, so authz.Hidden (which refuses a member before dispatch) lets the call
+// through and the handler's own refusal is what the member meets.
+func TestDirectCallerClaimReachesTheOwnerHandler(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root is the service-side principal")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 is needed to exercise the direct caller")
+	}
+	stack, err := filepath.Abs("../../../stack")
+	must(t, err)
+	_, gid, account := me(t)
+	for _, tc := range []struct {
+		mode, handlerAdmins string
+	}{{"admin", account}, {"restricted", account}, {"member", "someone-else"}} {
+		t.Run(tc.mode, func(t *testing.T) {
+			var handler atomic.Pointer[service.Handler] // set after the server starts; Python's calls order nothing for Go
+			b := newBoxWith(t, true, time.Second, map[string]service.Handler{
+				"_owner": func(ctx context.Context, c *service.Call) service.Outcome { return (*handler.Load())(ctx, c) }})
+			groups := func(name, admins string) string {
+				path := filepath.Join(filepath.Dir(b.state), name)
+				must(t, os.WriteFile(path, []byte("frostline-users:x:"+strconv.Itoa(int(gid))+":"+account+
+					"\nfrostline-admin:x:4999:"+admins+"\n"), 0o600))
+				return path
+			}
+			groups("group", account) // the server's file (newBoxWith)
+			owned := ownerHandler(b.owners, hostfacts.Host{State: b.state, GroupFile: groups("handler-group", tc.handlerAdmins),
+				PasswdFile: filepath.Join(filepath.Dir(b.state), "passwd")})
+			handler.Store(&owned)
+			must(t, b.owners.SetOwner(t.Context(), sqlite.OwnerRun, "their-run", "flb-someone-else"))
+			dir := t.TempDir()
+			cmd := exec.CommandContext(t.Context(), python, "-B", "testdata/owner_direct_caller.py", tc.mode, dir) //nolint:gosec // python3 and the repository fixture
+			cmd.Env = append(slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, "SUDO_") }),
+				"PYTHONPATH="+filepath.Join(stack, "tools"), "FROSTLINE_HOME="+stack, "FROSTLINE_STATE="+filepath.Join(dir, "state"),
+				"TEST_CORE_SOCKET="+b.sock)
+			if output, runErr := cmd.CombinedOutput(); runErr != nil {
+				t.Fatalf("direct caller: %v\n%s", runErr, output)
+			}
+			rows, err := b.owners.Owners(t.Context(), sqlite.OwnerRun)
+			must(t, err)
+			want := map[string]string{"their-run": "flb-someone-else"}
+			if tc.mode == "admin" {
+				want["lab-run"] = account
+			}
+			devices, err := b.owners.Owners(t.Context(), sqlite.OwnerDevice)
+			must(t, err)
+			if !reflect.DeepEqual(devices, map[string]string{"alice": "alice"}) {
+				t.Fatalf("device owners after the %s's calls: %v", tc.mode, devices)
+			}
+			if !reflect.DeepEqual(rows, want) {
+				t.Fatalf("run owners after the %s's up: %v, want %v", tc.mode, rows, want)
+			}
+		})
 	}
 }
 
 // The service account records, reads, lists and clears owners; malformed records are usage errors.
 func TestServiceRecordsOwnership(t *testing.T) {
 	owners := testOwners(t)
-	b := newBoxWith(t, false, time.Second, map[string]service.Handler{"_owner": ownerHandler(owners)})
+	b := newBoxWith(t, false, time.Second, map[string]service.Handler{"_owner": ownerHandler(owners, fixedAdmins{})})
 	result := func(args string, wantCode int) map[string]any {
 		t.Helper()
 		c := call("_owner", "", args, nil)
