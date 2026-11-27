@@ -541,7 +541,7 @@ ERROR_CLASSES = frozenset((
     'internal', 'audit', 'still', 'not-ready', 'skipped', 'step-failed', 'unknown-tool', 'app-exited', 'covered',
     'not-hittable', 'device-failed', 'evidence-unavailable', 'tool-failed', 'script-error', 'cpu-limit', 'image-budget', 'scheme-not-registered',
     'session-ended', 'recorder-gone', 'uncertain-start', 'no-project', 'dev-partial', 'native-rebuild-needed',
-    'relaunch-abandoned',   # look and screenshot (Go observation): their verb's `errors` table in verbs.json
+    'relaunch-abandoned', 'outcome-unknown',   # look and screenshot (Go observation): their verb's `errors` table in verbs.json
     # agent check files
     'file-not-found', 'file-too-large', 'file-not-text', 'file-kind', 'file-not-resolved', 'flow-header-missing', 'flow-invalid',
     'use-execute-file'))   # the recorder's two (#907 on main, #958) and dev's (#936, #1091); no generic class: every result names what went wrong (rule 2)

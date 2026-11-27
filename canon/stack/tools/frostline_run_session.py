@@ -82,6 +82,9 @@ def _send(fd: int, data: bytes, deadline: float | None) -> None:
         frame = frame[os.write(fd, frame[: select.PIPE_BUF]) :]
 
 
+# Verbs that change nothing on the device: only these may run again after a sent request got no reply.
+_REPEATABLE = frozenset(("look", "screenshot", "wait-for", "wait-stable"))
+
 _FLAGS = {
     "tap": {"--hold"},
     "tap-label": {"--contains", "--index", "--wait"},
@@ -242,6 +245,7 @@ def _serve_requests(core: ModuleType, requests: int, replies: int) -> int:
     import frostline_run as RUN
 
     try:
+        send(replies, {"ready": True}, CTRL.MAX_RESPONSE)
         while True:
             request = receive(requests, CTRL.MAX_REQUEST)
             if (
@@ -342,6 +346,7 @@ class Client:
         self.argv = argv
         self.pipes: tuple[int, int] | None = None
         self.child_fds: tuple[int, ...] = ()
+        self.ready = False
         self._lock = threading.Lock()
 
     def launch(self, run_id: str, worker: list[str], prefix_size: int) -> list[str]:
@@ -415,8 +420,14 @@ class Client:
             frame = CTRL._encode(request, CTRL.MAX_REQUEST)
         except CTRL.ProtocolError:
             return None
+        sent = False
         try:
+            if not self.ready:  # no request leaves before the service can take it
+                if receive(receiving, CTRL.MAX_RESPONSE, deadline) != {"ready": True}:
+                    raise CTRL.ProtocolError("invalid run-session greeting")
+                self.ready = True
             _send(sending, frame, deadline)
+            sent = True
             response = receive(receiving, CTRL.MAX_RESPONSE, deadline)
             if response == {"timeout": True}:
                 return b"", 0, "timeout"
@@ -456,4 +467,4 @@ class Client:
         except (OSError, EOFError, ValueError) as error:
             self.reason = f"session transport ended ({type(error).__name__})"
             self.close()
-            return None
+            return (b"", 0, "cut") if sent and argv[0] not in _REPEATABLE else None

@@ -3,6 +3,7 @@ import io
 import json
 import os
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,20 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import frostline_run_session as SESSION
+
+# The real service loop in a process of its own: it delivers one call to the "device" (a line in a log), then is killed
+# with the reply unsent, as the worker scope's CPU kill does it.
+KILLED_IN_FLIGHT = """
+import os, signal, sys
+from types import ModuleType
+import frostline_run_session as session
+def deliver(_core, argv, *_limits):
+    with open(sys.argv[1], "a") as log:
+        log.write(argv[0] + "\\n")
+    os.kill(os.getpid(), signal.SIGKILL)
+session._capture_call = deliver
+session._serve_requests(ModuleType("core"), 0, 1)
+"""
 
 
 class PipeTests(unittest.TestCase):
@@ -76,6 +91,88 @@ class PipeTests(unittest.TestCase):
         legacy.assert_called_once()
         self.assertIn("other", legacy.call_args.args[0])
 
+    def test_a_service_killed_mid_input_delivers_it_once(self) -> None:
+        for argv in (
+            ["tap", "20", "20"],
+            ["type", "--", "hello"],
+            ["swipe", "1", "2", "3", "4"],
+            ["look", "--broker-frame"],
+        ):
+            with self.subTest(argv[0]):
+                reply, delivered, ends_run = self._killed_in_flight(argv)
+                # A look changes nothing, so the per-call path may repeat it.
+                if argv[0] == "look":
+                    self.assertEqual(delivered, ["look", "cold"])
+                    self.assertTrue(reply["ok"])
+                else:
+                    self.assertEqual(delivered, [argv[0]])
+                    self.assertEqual(reply["error"], "outcome-unknown")
+                    self.assertTrue(ends_run, "a script must not retry it either")
+
+    def _killed_in_flight(
+        self, argv: list[str]
+    ) -> tuple[dict[str, object], list[str], bool]:
+        """One inner call of a real caller over a real Client; what it answered and every delivery to the device."""
+        import frostline_client_main as caller
+        import frostline_run as run
+        import frostline_users as users
+
+        replies: list[dict[str, object]] = []
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "delivered"
+            tools = Path(__file__).resolve().parents[1]
+            service = subprocess.Popen(
+                [sys.executable, "-c", KILLED_IN_FLIGHT, str(log)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                env=dict(os.environ, PYTHONPATH=str(tools)),
+            )
+            assert service.stdin is not None and service.stdout is not None
+            client = SESSION.Client(lambda _run_id: [])
+            client.pipes = (
+                os.dup(service.stdin.fileno()),
+                os.dup(service.stdout.fileno()),
+            )
+            service.stdin.close()
+            service.stdout.close()
+
+            def cold(*_command: object, **_options: object) -> tuple[bytes, int, None]:
+                with log.open("a") as out:
+                    out.write("cold\n")
+                return b'{"ok":true}\n', 0, None
+
+            def run_script(
+                _script: str,
+                _exec_cli: object,
+                *,
+                session_cli: Callable[[list[str], str], dict[str, object]],
+                **_options: object,
+            ) -> dict[str, bool]:
+                replies.append(session_cli(["--json", *argv], "r-000000000000"))
+                return {"ok": True}
+
+            try:
+                with (
+                    mock.patch.object(caller, "DEVICE_ARG", "fixture"),
+                    mock.patch.object(
+                        users, "member_process_problem", return_value=None
+                    ),
+                    mock.patch.object(users, "multi_user", return_value=False),
+                    mock.patch.object(run, "policy_status", return_value={}),
+                    mock.patch.object(run, "run_script", side_effect=run_script),
+                    mock.patch.object(run, "run_capped", side_effect=cold),
+                    mock.patch.object(SESSION, "Client", return_value=client),
+                    contextlib.redirect_stdout(io.StringIO()),
+                ):
+                    caller.run_as_caller(["run", "-c", "d.tap()"], True, False)
+                self.assertEqual(service.wait(timeout=5), -signal.SIGKILL)
+            finally:
+                client.close()
+                service.kill()
+                service.wait()
+            delivered = log.read_text().split()
+        return replies[0], delivered, run.ends_run(argv[0], replies[0], False)
+
     def test_scope_launcher_keeps_service_pipes_out_of_worker(self) -> None:
         client = SESSION.Client(
             lambda _run_id: [
@@ -130,7 +227,8 @@ class PipeTests(unittest.TestCase):
         with subprocess.Popen(argv, pass_fds=client.child_fds) as worker:
             client.close_children()
             self.assertEqual(worker.wait(timeout=2), 0)
-        self.assertIsNone(client.call(["look"], time.monotonic() + 2, 2))
+        # It never greeted, so nothing was sent: even a tap may take the per-call path.
+        self.assertIsNone(client.call(["tap", "1", "1"], time.monotonic() + 2, 2))
         self.assertIsNotNone(client.reason)
         self.assertIsNone(client.pipes)
 

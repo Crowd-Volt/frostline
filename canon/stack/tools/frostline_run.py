@@ -75,7 +75,7 @@ KEY_NAME_RE = re.compile(r'^[A-Za-z0-9_+.-]{1,40}$')
 ONLY_CHOICES = ('buttons', 'fields', 'text', 'all')
 TAKE_ACTIONS = ('start', 'stop')
 # inner-call failures that do not say whether the device-side command started (a lost or cut reply)
-AMBIGUOUS_ERRORS = ('timeout', 'cli', 'budget', 'protocol-error')
+AMBIGUOUS_ERRORS = ('timeout', 'cli', 'budget', 'protocol-error', 'outcome-unknown')
 MAX_KEPT_FAILURES = 64
 CLOCK_MIN_INTERVAL_S = 0.0005   # a run's clock readings are paced to 2000 a second: a Date.now() loop cannot busy the broker
 NO_IMAGE_CHANNEL = 'no-image-channel'   # image_reason when the caller cannot receive images (a plain `frostline run`)
