@@ -139,7 +139,8 @@ def inspect(state, session, app_run, runtime_stopped, custody=True):
             raise ValueError('no authenticated run')
         if session.get('app_run') and Path(session['app_run']) != Path(app_run):
             raise ValueError('run mismatch')
-        receipt_path = plain_path(Path(app_run) / 'result.json')
+        compact = Path(app_run) / 'result.compact.json'   # a --full-record run's compact form; its result.json is over the cap
+        receipt_path = plain_path(compact if os.path.lexists(compact) else Path(app_run) / 'result.json')
         receipt = mapping(json.loads(read_bounded(receipt_path, 4 * 1024 * 1024)))
         if overlay := session.get('dev_overlay'):
             from frostline_overlay import verify_applied

@@ -1,5 +1,6 @@
 """go-device-worker r2/r3: the runner state a parked run.py hands over (runtime/demoapp-launch/run.py _ParkPickler,
 _park_unpickle, IntegrityRevoke, the sleeping base-layer check). Loads run.py as the installed entrypoint does."""
+from _names import STATE_RUN_DIR
 from _scratch import scratch_dir
 import importlib.util
 import io
@@ -56,6 +57,47 @@ os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume
 
 
 class ParkState(unittest.TestCase):
+    def test_down_verifies_a_full_record_run_by_its_compact_form(self) -> None:
+        """--full-record keeps every per-entry list in result.json (19.5 MB, MEASURED lab 2), over `down`'s 4 MiB read cap."""
+        from unittest.mock import patch
+
+        import frostline_shutdown
+
+        incremental = SimpleNamespace(cli_opt_in=lambda parser: None)
+        parser = self.m.launch_parser(self.m.DEFAULT_CONFIG, incremental)
+        required = ['--core-record', 'core.json', '--core-sha256', 'a' * 64, '--app-directory', 'test.app',
+                    '--runtime-composition', 'runtime', '--runtime-receipt', 'b' * 64]
+        secret = 'secret-value-0123456789'
+        key = 'c' * 64
+        for flags in ([], ['--full-record']):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
+                state = Path(tmp)
+                run = state / STATE_RUN_DIR / 'r/20261127T000000Z-aaaa'
+                run.mkdir(parents=True)
+                prefix = str(state / 'dn-12345678/p')
+                links = [f'/System/Library/{secret}/{n:06d}/' + 'x' * 150 for n in range(26679)]
+                record = dict(view_cache=dict(key=key, state='reused'), resource_view=dict(
+                    view_root=prefix + '/runtime-resources', base_layer_links=links,
+                    view_generation=dict(key=key, home=str(state / 'protected/views' / key))))
+                save = self.m.record_writer(record, parser.parse_args(required + flags), run,
+                                            {'redact': [('fixture', secret)]}, lambda run=run: run)[3]
+                save()
+                self.assertEqual((run / 'result.json').stat().st_size > 4 * 1024 * 1024, bool(flags))
+                self.assertEqual((run / 'result.compact.json').exists(), bool(flags))
+                for written in run.glob('result*.json'):
+                    self.assertNotIn(secret, written.read_text(), written.name)
+                with patch.object(frostline_shutdown, 'mount_census', return_value=[]):
+                    out = frostline_shutdown.inspect(state, dict(prefix=prefix, app_run=str(run)), run, True)
+                self.assertEqual((out['cleanup_verified'], out['errors']), (True, []))
+                if flags:   # an aliased or broken compact record never falls back to the full one
+                    compact = run / 'result.compact.json'
+                    for damage in (lambda c=compact, r=run: c.symlink_to(r / 'result.json'), lambda c=compact: c.write_text('{')):
+                        compact.unlink()
+                        damage()
+                        with patch.object(frostline_shutdown, 'mount_census', return_value=[]):
+                            out = frostline_shutdown.inspect(state, dict(prefix=prefix, app_run=str(run)), run, True)
+                        self.assertFalse(out['cleanup_verified'])
+
     def test_parking_reports_which_session_requirement_is_missing(self) -> None:
         from unittest.mock import patch
         mod = runner()
