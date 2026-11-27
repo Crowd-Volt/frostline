@@ -12,6 +12,7 @@ acts only on the session it read first (F4). Every stop asked is kept, with who 
 Each test drives the real `_cmd_down` of frostline.py against a scratch device folder; the callers' subprocess is routed to it.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_down_by_session"""
 import argparse
+import functools
 import json
 import os
 import subprocess
@@ -32,6 +33,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='down-by-session-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+from frostline_commands import lifecycle  # noqa: E402
 
 
 class Box:
@@ -171,6 +173,23 @@ class AddressedDown(unittest.TestCase):
             {'kind': 'runtime-processes', 'count': 1},
             {'kind': 'private-mounts'},
         ])
+
+    def down_order(self, device: str) -> list[str]:
+        order: list[str] = []
+        with mock.patch.object(F, 'DEVICE', device), \
+                mock.patch.object(F, '_pool_down_cancel', return_value=(None, None)), \
+                mock.patch.object(F, '_bg_thaw', side_effect=functools.partial(order.append, 'thaw')), \
+                mock.patch.object(F, '_bg_release_if_due', side_effect=functools.partial(order.append, 'release-if-due')), \
+                mock.patch.object(F, '_bg_hold'), \
+                mock.patch.object(lifecycle, '_cmd_down', side_effect=lambda *_: order.append('stop')), \
+                mock.patch.object(lifecycle, '_teardown_result'):
+            F.cmd_down(argparse.Namespace(all=False, session=None, started_before=None))
+        return order
+
+    def test_down_of_the_cache_build_device_thaws_a_held_build_before_the_stop(self) -> None:
+        # lab 2 t127: a held build is not due yet, so only `down` of its own device may resume it before the stop
+        self.assertEqual(self.down_order(F.BG_DEVICE), ['thaw', 'stop'])
+        self.assertEqual(self.down_order('a-x'), ['release-if-due', 'stop'])
 
     def setUp(self):
         self.box = Box(self)

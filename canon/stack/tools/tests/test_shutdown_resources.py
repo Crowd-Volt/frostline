@@ -215,7 +215,7 @@ class PublicPaths(unittest.TestCase):
             roots=lambda s: [s['prefix']], own_app_run=lambda s: self.run, _run_created=lambda p: 1,
             read_session=lambda: session, supervisor_alive=lambda s: False, RUN_OWNER_ONLY=False,
             killrun=lambda s, sig: [], reap_leftovers=lambda s: ([], []),
-            cmd_status_config=lambda: {}, DEVICE='selected', RECIPE=self.state / 'missing',
+            cmd_status_config=lambda: {}, DEVICE='selected', BG_DEVICE='bgcache', RECIPE=self.state / 'missing',
             _device_host=lambda s: None, _shared_cache_state=lambda *a: {},
             _keep_audio=lambda s: None, app_pid=lambda s: None, _drop_launch_secrets=lambda s: None, _sweep_launch_secrets=lambda: None,
             write_session=lambda *a, **k: None, _comm=lambda p: b'', T_START=time.time(),

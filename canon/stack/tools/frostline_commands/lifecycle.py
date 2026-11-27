@@ -569,7 +569,10 @@ def down(a: DownArgs | argparse.Namespace, host: Host) -> Result:
     s, pool_epoch = host._pool_down_cancel(a)
     if (s or {}).get("dev_overlay"):
         return _teardown_result(_cmd_down(host, a, s))
-    host._bg_release_if_due()  # canon4.15/4.16
+    if host.DEVICE == host.BG_DEVICE:
+        host._bg_thaw()  # a frozen unit takes no stop signal: its own `down` resumes it first (lab 2 t127)
+    else:
+        host._bg_release_if_due()  # canon4.15/4.16
     try:
         return _teardown_result(_cmd_down(host, a, s, pool_epoch))
     finally:
