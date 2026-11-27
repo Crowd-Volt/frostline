@@ -423,8 +423,8 @@
   },
   "runtime/arm-display/linux_child.c": {
    "offset": {
-    "count": 2,
-    "digest": "c87804a7a733e354c8cc329a3007fbe4d244730d6ab94bf4bff5e4d5f777742f"
+    "count": 4,
+    "digest": "97868136d3d31a449d254b72a12d87ef2564d80cafc7f0ca1e647c31966b9a40"
    }
   },
   "runtime/arm-display/mc_seed.c": {

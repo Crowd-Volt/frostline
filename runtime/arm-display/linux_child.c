@@ -3,8 +3,11 @@
  * until it replaces its address space with mldr.
  * The registered Darwin parent owns the real bootstrap receive service.
  */
+#include <errno.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <time.h>
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <unistd.h>
@@ -124,6 +127,177 @@ static void guest_policy_refused(const char *program,long error) {
          (unsigned long long)ts[0]*1000000ull+(unsigned long long)ts[1]/1000ull);
 }
 
+/* #1023 review E: a tripwire, inside the serving image, for a child that did not come through clone_guest (for example a
+ * Darwin fork or posix_spawn in framework code linked here), which would run outside the nested ruleset. clone_guest records
+ * each child that acknowledged landlock_restrict_self. The record is this image's memory, which a nested guest cannot
+ * write; the list of children is the kernel's. A live direct child missing from the record at two looks ends the image.
+ * Trusted stage images are cloned by other images (stage one, the device host), never by the serving image.
+ * It is not a boundary: such a child runs unconfined until the next look (every 30 s), a shorter-lived one is never seen,
+ * on a Yama ptrace_scope=0 host it can attach to this image first, and the device host starts no watcher. */
+unsigned long long linux_display_start_ticks(long pid);
+/* One word per guest, so a reader never sees half an entry: start ticks above the 22 bits a PID needs (PID_MAX_LIMIT).
+ * A reused PID has another start time, so it does not count as the guest that had it before. */
+enum { nested_max = 1024, nested_pid_bits = 22 };
+static uint64_t nested[nested_max];
+static int nested_broken;   /* 0, or why the record is incomplete: every later audit would name innocent guests */
+enum { nested_full = 1, nested_no_start = 2 };
+static uint64_t nested_key(long pid) {
+ unsigned long long start=linux_display_start_ticks(pid);
+ return start?(uint64_t)start<<nested_pid_bits|(uint64_t)pid:0;
+}
+static void nested_record(long pid) {
+ uint64_t key=nested_key(pid);
+ if(!key){__atomic_store_n(&nested_broken,nested_no_start,__ATOMIC_RELEASE);return;}
+ for(int pass=0;pass<2;pass++)
+  for(int i=0;i<nested_max;i++){
+   uint64_t old=__atomic_load_n(&nested[i],__ATOMIC_ACQUIRE);
+   /* second pass: reuse the slot of a guest that is gone */
+   if(old && (!pass || nested_key((long)(old&((1u<<nested_pid_bits)-1)))==old))continue;
+   if(__atomic_compare_exchange_n(&nested[i],&old,key,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE))return;
+  }
+ __atomic_store_n(&nested_broken,nested_full,__ATOMIC_RELEASE);
+}
+static int nested_has(long pid) {
+ uint64_t key=nested_key(pid);
+ if(key)for(int i=0;i<nested_max;i++)if(__atomic_load_n(&nested[i],__ATOMIC_ACQUIRE)==key)return 1;
+ return 0;
+}
+static long proc_read(const char *path,char *buf,unsigned long size) {
+ long fd=linux_call(56,-100,(long)path,0x80000,0,0);   /* openat(AT_FDCWD, O_RDONLY|O_CLOEXEC): the host's /proc */
+ if(fd<0)return fd;
+ unsigned long used=0;long n=0;
+ while(used+1<size){
+  do{n=linux_call(63,fd,(long)(buf+used),size-1-used,0,0);}while(n==-4);
+  if(n<=0)break;
+  used+=(unsigned long)n;
+ }
+ linux_call(57,fd,0,0,0,0);
+ buf[used]=0;
+ return n<0?n:(long)used;
+}
+static int running(long pid) {
+ char path[64],buf[512];
+ snprintf(path,sizeof(path),"/proc/%ld/stat",pid);
+ if(proc_read(path,buf,sizeof(buf))<=0)return 0;
+ const char *end=__builtin_strrchr(buf,')');
+ return end && end[1]==' ' && end[2]!='Z' && end[2]!='X';
+}
+/* The running direct children of this process that are not in the record: their count (the first MAX in OUT), or a negative
+ * Linux error. *SEEN gets the number of children listed. */
+int linux_display_unnested_children(long *out,int max,int *seen) {
+ long dir=linux_call(56,-100,(long)"/proc/self/task",0x80000|0x4000,0,0);   /* O_DIRECTORY (arm64) */
+ if(dir<0)return (int)dir;
+ int found=0,listed=0;
+ char entries[2048],path[96],list[8192];
+ long n;
+ while((n=linux_call(61,dir,(long)entries,sizeof(entries),0,0))>0){   /* getdents64 */
+  for(long at=0;at<n;){
+   unsigned short length;__builtin_memcpy(&length,entries+at+16,sizeof(length));
+   const char *name=entries+at+19;
+   at+=length;
+   if(name[0]<'0'||name[0]>'9')continue;
+   snprintf(path,sizeof(path),"/proc/self/task/%s/children",name);
+   long got=proc_read(path,list,sizeof(list));
+   if(got<0 && got!=-3){   /* ESRCH: a thread that ended after it was listed. ENOENT can be that, or no children file at all */
+    char task[96];
+    snprintf(task,sizeof(task),"/proc/self/task/%s/stat",name);
+    char one[64];
+    if(got!=-2 || proc_read(task,one,sizeof(one))>0){linux_call(57,dir,0,0,0,0);return (int)got;}
+   }
+   if(got<=0)continue;
+   for(char *p=list;*p;){
+    char *end;long child=strtol(p,&end,10);
+    if(end==p)break;
+    p=end;
+    if(child<=0)continue;
+    listed++;
+    if(!nested_has(child) && running(child)){if(found<max)out[found]=child;found++;}
+   }
+  }
+ }
+ linux_call(57,dir,0,0,0,0);
+ if(seen)*seen=listed;
+ return n<0?(int)n:found;
+}
+static void nap(long ms) {
+ struct timespec t={ms/1000,(ms%1000)*1000000L};
+ while(nanosleep(&t,&t)&&errno==EINTR){}
+}
+/* One audit: a child seen unrecorded, and still unrecorded SETTLE_MS later (clone_guest records it only after its
+ * acknowledgement). Returns that child, 0 when there is none, or a negative reason when the audit could not run: a Linux
+ * error, or -1 for an incomplete record or an empty child list (a serving image has spawned its app and daemons, so a
+ * list with nothing in it was not read). */
+long linux_display_nesting_audit(long settle_ms,int *seen) {
+ long first[16],again[16];
+ if(__atomic_load_n(&nested_broken,__ATOMIC_ACQUIRE))return -1;
+ int listed=0;
+ int a=linux_display_unnested_children(first,16,&listed);
+ if(seen)*seen=listed;
+ if(a<0)return a;
+ if(!listed)return -1;
+ if(!a)return 0;
+ nap(settle_ms);
+ int b=linux_display_unnested_children(again,16,seen);
+ if(b<0)return b;
+ for(int i=0;i<a&&i<16;i++)for(int j=0;j<b&&j<16;j++)if(first[i]==again[j])return again[j];
+ return 0;
+}
+/* A frostline-limit-hit line (status, run show and doctor list it): the tripwire is off, and why. */
+static void nesting_unavailable(long why,int seen) {
+ long ts[2]={0,0};
+ linux_call(113,1,(long)ts,0,0,0);
+ fprintf(stderr,"linux-display guest-policy nesting-audit children=%d result=unavailable reason=%ld\n",seen,why);
+ fprintf(stderr,"frostline-limit-hit name=guest-nesting-audit lane=lab3 pid=%ld proc=DisplayHost value=%ld limit=%d real=none "
+         "action=unavailable n=1 t_us=%llu\n",linux_call(172,0,0,0,0,0),why,nested_max,
+         (unsigned long long)ts[0]*1000000ull+(unsigned long long)ts[1]/1000ull);
+}
+/* Before the image ends: kill each unrecorded child, and the process group it leads if it made one (a child in its own
+ * session is outside the group the runner ends). They are unreaped, so their PIDs still name them. Returns the rounds'
+ * kill count; a few rounds cover more than one list's worth and children that appear meanwhile. */
+static int nesting_kill(void) {
+ int killed=0;
+ for(int round=0;round<8;round++){
+  long found[16];int seen=0;
+  int n=linux_display_unnested_children(found,16,&seen);
+  if(n<=0)break;
+  for(int i=0;i<n&&i<16;i++){
+   linux_call(129,-found[i],9,0,0,0);
+   if(linux_call(129,found[i],9,0,0,0)==0)killed++;
+  }
+  nap(20);
+ }
+ return killed;
+}
+static void *nesting_watch(void *unused) {
+ (void)unused;
+ long last=1;   /* no answer reported yet; then 0 or the last negative reason */
+ for(long wait_ms=5000;;wait_ms=30000){
+  nap(wait_ms);
+  int seen=0;
+  long child=linux_display_nesting_audit(2000,&seen);
+  if(child>0){
+   int killed=nesting_kill();
+   fprintf(stderr,"linux-display guest-policy unconfined-child pid=%ld children=%d killed=%d\n",child,seen,killed);
+   guest_policy_refused("unconfined-child",child);
+   fflush(stderr);
+   linux_call(94,guest_policy_exit,0,0,0,0);   /* exit_group: fail closed */
+  }
+  if(child==last)continue;
+  if(child<0)nesting_unavailable(child,seen);
+  else fprintf(stderr,"linux-display guest-policy nesting-audit children=%d result=all-nested\n",seen);
+  fflush(stderr);
+  last=child;
+ }
+}
+static void nesting_watch_start(void) {
+ static int started;
+ if(guest_policy_fd<0 || __atomic_exchange_n(&started,1,__ATOMIC_ACQ_REL))return;
+ pthread_t thread;
+ int error=pthread_create(&thread,NULL,nesting_watch,NULL);
+ if(error){nesting_unavailable(-error,0);return;}
+ pthread_detach(thread);
+}
+
 /* Confirm nesting before publishing the PID or handing it to a job registry.
  * No guest instruction executes on a setup failure. The single pipe word has
  * only one writer and the acknowledgement descriptors never cross exec. */
@@ -151,6 +325,7 @@ static long clone_guest(const char *program) {
  long count=0;
  if(child>0)do{count=linux_call(63,pipefd[0],(long)&result,sizeof(result),0,0);}while(count==-4);
  linux_call(57,pipefd[0],0,0,0,0);
+ if(child>0 && count==sizeof(result) && !result)nested_record(child);
  if(child<0 || (count==sizeof(result) && !result))return child;
  long waited;
  do{waited=linux_call(260,child,0,0,0,0);}while(waited==-4);
@@ -180,6 +355,7 @@ long linux_display_spawn_child(const char *mldr,char *const *args,const char *pi
   if(n<=0||rc)return -95;
  }
  fprintf(stderr,"linux-display launched actual-child pid=%ld\n",child);
+ nesting_watch_start();   /* only a serving image spawns an app */
  return child;
 }
 int linux_display_argv(const char *mldr,char *const *args,const char *pid_path) {

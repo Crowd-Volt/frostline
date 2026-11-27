@@ -1,11 +1,14 @@
 """Exercise the real ARM clone boundary with an inert Linux provider and guest."""
 
+import os
 import platform
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -14,6 +17,7 @@ CC = shutil.which('cc')
 FIXTURE = r'''
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +27,73 @@ int linux_display_guest_policy(int retain);
 int linux_display_argv(const char *, char *const *, const char *);
 long linux_display_clone_image(const char *, char *const *);
 int linux_display_wait_image(long, int);
+long linux_display_spawn_child(const char *, char *const *, const char *, int);
+long linux_display_nesting_audit(long, int *);
+
+/* #1023 review E. "audit": the audit's answers for a nested guest, an exited one and a child cloned around clone_guest.
+ * "watch-nested"/"watch-raw"/"watch-empty": the watcher a serving image starts when it spawns its app.
+ * "pid-reuse" (in a private PID namespace; the review's probe): an unconfined child at a reaped guest's PID. */
+static int audit(char *self, const char *mode) {
+    char *sleeper[] = {self, "sleeper", NULL}, *quits[] = {self, "quits", NULL}, *escapee[] = {self, "escapee", NULL};
+    int seen = 0;
+    if (!strcmp(mode, "watch-empty")) {   /* a serving image whose child list reads empty is not "all nested" */
+        long app = linux_display_spawn_child(self, quits, NULL, 0);
+        if (app <= 0 || linux_display_wait_image(app, 0) != 0) return 80;
+        if (linux_display_nesting_audit(100, &seen) != -1 || seen != 0) return 87;
+        sleep(9);
+        return 0;
+    }
+    long guest = linux_display_spawn_child(self, sleeper, NULL, 0);
+    if (guest <= 0) return 80;
+    if (!strcmp(mode, "watch-nested")) {
+        sleep(9);
+        kill((pid_t)guest, SIGKILL);
+        return linux_display_wait_image(guest, 0) == 137 ? 0 : 81;
+    }
+    long raw = -1;
+    if (!strcmp(mode, "watch-raw")) {
+        raw = linux_display_clone_image(self, escapee);
+        if (raw <= 0) return 82;
+        dprintf(1, "raw=%ld\n", raw);
+        sleep(15);   /* the watcher ends this image first */
+        return 83;
+    }
+    if (!strcmp(mode, "pid-reuse")) {
+        kill((pid_t)guest, SIGKILL);
+        linux_display_wait_image(guest, 0);
+        usleep(30000);   /* more than a clock tick: a real reuse waits for the whole PID space to wrap */
+        int last = open("/proc/sys/kernel/ns_last_pid", O_WRONLY);
+        if (last < 0 || dprintf(last, "%ld", guest - 1) <= 0) { perror("ns_last_pid"); return 88; }
+        close(last);
+        raw = linux_display_clone_image(self, sleeper);
+        usleep(300000);
+        long hidden = linux_display_nesting_audit(100, &seen);
+        kill((pid_t)raw, SIGKILL);
+        linux_display_wait_image(raw, 0);
+        if (raw != guest) { fprintf(stderr, "pid not reused: guest=%ld raw=%ld\n", guest, raw); return 88; }
+        if (hidden != raw) { fprintf(stderr, "reused pid=%ld hidden: audit=%ld seen=%d\n", raw, hidden, seen); return 89; }
+        puts("the reused pid is named");
+        return 0;
+    }
+    long found = linux_display_nesting_audit(100, &seen);
+    if (found != 0 || seen != 1) { fprintf(stderr, "nested found=%ld seen=%d\n", found, seen); return 84; }
+    long gone = linux_display_clone_image(self, quits);
+    usleep(300000);   /* exited, not yet reaped: a zombie is not a running guest */
+    found = linux_display_nesting_audit(100, &seen);
+    if (found != 0 || seen != 2) { fprintf(stderr, "zombie found=%ld seen=%d\n", found, seen); return 85; }
+    linux_display_wait_image(gone, 0);
+    raw = linux_display_clone_image(self, sleeper);
+    usleep(300000);
+    found = linux_display_nesting_audit(100, &seen);
+    if (found != raw) { fprintf(stderr, "raw found=%ld raw=%ld seen=%d\n", found, raw, seen); return 86; }
+    kill((pid_t)raw, SIGKILL);
+    linux_display_wait_image(raw, 0);
+    if (linux_display_nesting_audit(100, &seen) != 0) return 87;
+    kill((pid_t)guest, SIGKILL);
+    linux_display_wait_image(guest, 0);
+    puts("audit answers as expected");
+    return 0;
+}
 
 int main(int argc, char **argv) {
     if (argc < 2) return 70;
@@ -37,6 +108,14 @@ int main(int argc, char **argv) {
         puts("guest proceeded with a private domain");
         return 0;
     }
+    if (!strcmp(argv[1], "sleeper")) { close(0); close(1); close(2); sleep(30); return 0; }
+    if (!strcmp(argv[1], "quits")) return 0;
+    if (!strcmp(argv[1], "escapee")) {   /* its own session, so the runner's killpg misses it; one child of its own */
+        setsid();
+        pid_t grand = fork();
+        if (grand) dprintf(1, "grand=%d\n", (int)grand);
+        close(0); close(1); close(2); sleep(30); return 0;
+    }
     if (!strcmp(argv[1], "bootstrap")) {
         char *next[] = {argv[0], "provider", argv[2], NULL};
         long pid = linux_display_clone_image(argv[0], next);
@@ -49,6 +128,8 @@ int main(int argc, char **argv) {
     int ruleset = atoi(policy);
     int rc = linux_display_guest_policy(1);
     if (rc) return rc;
+    if (!strcmp(argv[2], "audit") || !strncmp(argv[2], "watch-", 6) || !strcmp(argv[2], "pid-reuse"))
+        return audit(argv[0], argv[2]);
     if (!strcmp(argv[2], "invalid")) {
         int fd = open("/dev/null", O_RDONLY);
         if (fd < 0 || dup2(fd, ruleset) != ruleset) return 76;
@@ -78,18 +159,68 @@ class DisplayGuestPolicyTests(unittest.TestCase):
         subprocess.run([CC, str(src), str(ROOT / 'runtime/arm-display/linux_child.c'),
                         '-o', str(cls.provider)], check=True, capture_output=True, timeout=30)
 
-    def exercise(self, mode):
-        return subprocess.run([sys.executable, '-B', '-I', str(ROOT / 'runtime/arm-cpu-query/guest_policy.py'),
+    def exercise(self, mode, prefix=(), extra=()):
+        return subprocess.run([*prefix, sys.executable, '-B', '-I', str(ROOT / 'runtime/arm-cpu-query/guest_policy.py'),
                                '--source-guard', str(ROOT / 'runtime/arm-cpu-query/source_guard.py'),
-                               '--allow-output', str(self.outputs), '--display-bootstrap', str(self.provider),
+                               '--allow-output', str(self.outputs), *extra, '--display-bootstrap', str(self.provider),
                                '--', str(self.provider), 'bootstrap', mode],
-                              text=True, capture_output=True, timeout=10)
+                              text=True, capture_output=True, timeout=20)
+
+    @staticmethod
+    def running(pid):
+        try:
+            return Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()[0] not in 'ZX'
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+
+    def test_a_reused_pid_does_not_hide_an_unconfined_child(self):
+        unshare = [shutil.which('unshare') or 'unshare', '-Urpf', '--mount-proc']
+        if subprocess.run([*unshare, 'true'], capture_output=True, timeout=10).returncode:
+            self.skipTest('this box refuses an unprivileged user and PID namespace')
+        result = self.exercise('pid-reuse', prefix=unshare, extra=('--allow-output', '/proc/sys/kernel'))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('the reused pid is named', result.stdout)
+
+    def test_an_empty_child_list_is_reported_as_a_limit_not_as_all_nested(self):
+        result = self.exercise('watch-empty')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('nesting-audit children=0 result=unavailable reason=-1\n', result.stderr)
+        self.assertRegex(result.stderr, r'frostline-limit-hit name=guest-nesting-audit lane=lab3 pid=\d+ proc=DisplayHost '
+                                        r'value=-1 limit=1024 real=none action=unavailable n=1 t_us=\d+\n')
+        self.assertNotIn('all-nested', result.stderr)
 
     def test_nested_bootstrap_preserves_the_fd_until_the_guest_boundary(self):
         result = self.exercise('valid')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('guest proceeded with a private domain', result.stdout)
         self.assertRegex(result.stderr, r'linux-display guest-policy retained fd=\d+\n')   # #1023 review A
+
+    def test_the_audit_names_only_a_running_child_that_skipped_the_nested_clone(self):
+        result = self.exercise('audit')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('audit answers as expected', result.stdout)
+
+    def test_the_watcher_leaves_a_serving_image_with_only_nested_guests_running(self):
+        result = self.exercise('watch-nested')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('linux-display guest-policy nesting-audit children=1 result=all-nested\n', result.stderr)
+
+    def test_the_watcher_kills_an_unnested_child_and_its_session_before_it_ends_the_image(self):
+        began = time.monotonic()
+        # the escapee and its child keep no pipe open, so the run returns when the image exits
+        result = self.exercise('watch-raw')
+        said = dict(line.split('=') for line in result.stdout.split())
+        pids = [int(said['raw']), int(said['grand'])]
+        for pid in pids:
+            self.addCleanup(lambda pid=pid: self.running(pid) and os.kill(pid, signal.SIGKILL))
+        self.assertEqual(result.returncode, 96, result.stderr)
+        self.assertIn('linux-display guest-policy unconfined-child pid=%d children=2 killed=1\n' % pids[0], result.stderr)
+        self.assertRegex(result.stderr, r'frostline-limit-hit name=guest-confinement-setup .*proc=unconfined-child ')
+        self.assertLess(time.monotonic() - began, 14)
+        deadline = time.monotonic() + 2
+        while any(map(self.running, pids)) and time.monotonic() < deadline:
+            time.sleep(0.02)   # SIGKILL is delivered before exit_group; the wait covers the scheduler only
+        self.assertEqual([self.running(pid) for pid in pids], [False, False])
 
     def test_invalid_ruleset_fails_before_guest_exec(self):
         result = self.exercise('invalid')

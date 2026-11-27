@@ -175,7 +175,8 @@ def launch_namespace_check(cfg):
             if abi < 6:
                 return _check('launch namespace', 'warn',
                               f'Landlock ABI {abi} blocks access to private files and memory of processes outside the device tree. '
-                              'Signals to those processes are not blocked. Processes in the tree cannot create or change mounts.',
+                              'Signals to those processes are not blocked, and guests can signal DisplayHost and each other. '
+                              'Processes in the tree cannot create or change mounts.',
                               'boot a Linux kernel with Landlock ABI 6 or later to block those signals')
             return _check('launch namespace', 'ok', f'helper allowed through sudo. Landlock ABI {abi} scopes signals. '
                           'Processes in the tree cannot create or change mounts.')
