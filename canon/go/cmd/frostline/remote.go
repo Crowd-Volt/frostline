@@ -466,6 +466,8 @@ func remoteRefusal(command string) string {
 	switch command {
 	case "mcp":
 		return "" // a pipe to the box's MCP server (remoteMCP)
+	case "rn":
+		return "" // an extension of this machine: it runs here and drives the box through this front (rnThroughContext)
 	case "serve", "forward", "update", "help", "context", "login":
 		return "frostline " + command + " does not run through a context yet"
 	}

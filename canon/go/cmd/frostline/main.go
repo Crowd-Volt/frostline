@@ -56,6 +56,7 @@ type frontend struct {
 	updateSmoke    remote.Smoke                                    // nil: start the downloaded build once (tests replace it)
 	home           func() (string, error)
 	compareInvoke  compare.Invoker
+	python         string // the interpreter rn runs under (tests name another)
 	client         local.Client
 	executable     string
 	updater        string
@@ -195,6 +196,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			app.remoteContext, app.rawArgv = &rc, raw
 			if device == "" && !solo {
 				device = wire.DeviceID(rc.Device)
+			}
+			if command == "rn" {
+				return app.rnThroughContext(ctx, argv, &rc, device, jsonMode)
 			}
 			if command == "mcp" {
 				return app.remoteMCP(ctx, tokens, device, jsonMode)

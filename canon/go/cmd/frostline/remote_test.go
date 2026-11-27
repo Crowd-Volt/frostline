@@ -453,7 +453,7 @@ func TestContextSelection(t *testing.T) {
 func TestARemoteContextRefusesWhatDoesNotRunThroughIt(t *testing.T) {
 	r := newRig(t, "")
 	r.save(t, "one", "")
-	for _, argv := range [][]string{{"serve"}, {"forward", "ls"}, {"apps"}, {"status"}, {"rn", "up"}, {"nonsense"}} {
+	for _, argv := range [][]string{{"serve"}, {"forward", "ls"}, {"apps"}, {"status"}, {"nonsense"}} {
 		if code := r.run(t, append(argv, "--json")...); code != 2 || !strings.Contains(r.stdout.String(), "does not run through a context yet") {
 			t.Errorf("%v: status %d, stdout %s", argv, code, r.stdout)
 		}

@@ -28,7 +28,13 @@ For an SSH context, run the Frostline client on the Mac or Linux machine that ru
 frostline --context my-box --device my-device rn up MyApp --wait-for "Home"
 ```
 
-The packager stays on the client machine. The extension carries device traffic over the existing SSH forward stream and uses a private Unix socket for its status and reload commands. Use a normal SSH context when Metro runs on the laptop. With a forced-command key, sign into the box as your member account using a direct shell, start Metro there, and run the same command on the box. Forced-command keys refuse `forward agent`. The Go client will remove this limitation through HTTPS with a token that has the `forward` scope.
+The packager stays on the client machine. The extension carries device traffic over the existing SSH forward stream and uses a private Unix socket for its status and reload commands. Use a normal SSH context when Metro runs on the laptop. With a forced-command key, sign into the box as your member account using a direct shell, start Metro there, and run the same command on the box. Forced-command keys refuse `forward agent`.
+
+For an HTTPS context (`frostline login`), the Go client on the laptop carries this extension inside the front and runs it with the laptop's `python3`. The packager stays on the laptop and the extension reaches the box only through the front, with your token. `rn up` needs a token with the `forward` scope. Without it the front refuses before anything starts: no forward, lease or launch.
+
+```sh
+frostline --context my-box --device my-device rn up MyApp --port 8081 --wait-for "Home"
+```
 
 ## Embedded JavaScript for release and CI
 
