@@ -485,7 +485,7 @@ LIVE_NUM = re.compile(r'\d[\d.,]*\s?[KMB]?(?![A-Za-z])')
 
 def load_rules(path=None):
     """lab 4 t93: the step rules (parity-masks.json beside the scoreboard unless given; 'none' = no rules) and their sha256.
-    A rule = {id, app, step (regexes), reason, regions: [[x, y, w, h] points], image_regions (default: regions), keep: [element
+    A rule = {id, app, step (regexes), reason, lines_may_differ (see emptied_lines), regions: [[x, y, w, h] points], image_regions (default: regions), keep: [element
     name regexes regions never drop], live_labels: [regexes], fold_labels: [[regex, replacement]] (t117: fold the matched text,
     e.g. a random UUID, on both sides and mask the folded label's own frame in the image)}: a step whose screen is not
     deterministic on either side (a looping animation, a list from a live server) is compared outside those parts only; the
@@ -516,6 +516,42 @@ def _in_regions(frame, regions):
         return False
     cx, cy = frame[0] + frame[2] / 2.0, frame[1] + frame[3] / 2.0
     return any(x <= cx <= x + w and y <= cy <= y + h for x, y, w, h in regions)
+
+
+LINE_TYPES = ('staticText', 'button', 'link', 'textField', 'secureTextField', 'searchField', 'switch', 'cell', 'tab',
+              'menuItem', 'segmentedControl', 'slider')
+LINE_MAX_PT = 200   # a taller element is a container, not a line
+LINE_PT = 2
+
+
+def emptied_lines(rules, mac, lin, mac_img=None, lin_img=None, screen=(402.0, 874.0)):
+    """what a `regions` rule may NOT hide: a line Apple drew and Linux left empty. The region leaves out what a line says
+    (live, random or clock content); for each text or control in it that Apple drew, Linux must still have a labelled element
+    on the same line (top and height within LINE_PT, overlapping across) and, with both pictures, ink in Apple's frame. A feed
+    that never loaded fails although its elements and pixels are masked. A rule opts out with `lines_may_differ` only when
+    the NUMBER or place of the lines itself varies. mac / lin: the nodes before the rules ('frame' or 'f')."""
+    import drawn
+    regions = [r for ru in rules or () if not ru.get('lines_may_differ') for r in ru.get('regions') or ()]
+    if not regions:
+        return []
+    if mac_img is not None and lin_img is not None and mac_img.size != lin_img.size:
+        mac_img = mac_img.resize(lin_img.size)
+    here = [x.get('f') or x.get('frame') for x in lin or () if x.get('label')]
+    here = [f for f in here if f and len(f) == 4]
+    out = []
+    for n in mac or ():
+        f = n.get('frame')
+        if n.get('type') not in LINE_TYPES or not _in_regions(f, regions) or f[3] > LINE_MAX_PT:
+            continue
+        sx, sy = 402.0 / screen[0], 874.0 / screen[1]   # drawn.py measures in 402x874 points
+        box = {'f': [f[0] * sx, f[1] * sy, f[2] * sx, f[3] * sy]}
+        if mac_img is not None and not drawn.drawn(None, box, mac_img):
+            continue
+        line = any(abs(g[1] - f[1]) <= LINE_PT and abs(g[3] - f[3]) <= LINE_PT and g[0] < f[0] + f[2] and f[0] < g[0] + g[2]
+                   for g in here)
+        if not line or (lin_img is not None and drawn.drawn(None, box, lin_img) is False):
+            out.append('empty line under a rule: %s %r' % (n.get('type'), n.get('label') or n.get('id')))
+    return out
 
 
 def apply_step_rules(rules, nodes):
@@ -785,7 +821,7 @@ def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rule
     mac_dir, lin_dir = Path(mac_dir), Path(lin_dir)
     ms, ls = _steps_jsonl(mac_dir), _steps_jsonl(lin_dir)
     counts = {'compared': 0, 'agree': 0, 'false_pass': 0, 'false_fail': 0, 'diverge': 0, 'both_fail': 0, 'lin_missing': 0, NO_VALID_MAC_REFERENCE: 0}
-    fails = {'image': 0, 'image_black': 0, 'tree_missing': 0, 'frame': 0, 'hittable': 0, 'enabled': 0, 'behaviour': 0, 'motion': 0}
+    fails = {'image': 0, 'image_black': 0, 'tree_missing': 0, 'frame': 0, 'hittable': 0, 'enabled': 0, 'behaviour': 0, 'motion': 0, 'lines': 0}
     rows = []
     for step, a in ms.items():
         b = ls.get(step)
@@ -809,6 +845,7 @@ def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rule
             ta = _tree_nodes(mac_dir / a['tree']) if a.get('tree') else None
             tb = _tree_nodes(lin_dir / b['tree']) if b.get('tree') else None
             step_masks = []
+            unruled = (ta, tb)
             if sr:
                 cm = cl = {'dropped': 0, 'live': 0}
                 if ta is not None:
@@ -838,6 +875,15 @@ def score_xct_app(app, mac_dir, lin_dir, masks=(), fm=None, lin_shots=None, rule
                 fails['behaviour'] += bool(t['behaviour_diff'])
                 if t['hit_false_pass']:
                     row['hittable_false_pass'] = t['hit_false_pass']   # Frostline says hittable where Apple does not
+            if sr and None not in unruled:
+                pics = (None, None)
+                if checks.get('image', {}).get('ok') is not None and not _orient_size(mac_dir / a['png']):
+                    from PIL import Image
+                    pics = tuple(Image.open(p).convert('RGB') for p in (mac_dir / a['png'], lp))
+                empty = emptied_lines(sr, unruled[0], unruled[1], *pics, screen=(W1, H1))
+                if empty:
+                    checks['lines'] = {'ok': False, 'empty': empty[:8], 'empty_count': len(empty)}
+                    fails['lines'] += 1
             ja, jb = mac_dir / ('motion-%s.jsonl' % step), lin_dir / ('motion-%s.jsonl' % step)
             if ja.is_file() and jb.is_file():
                 checks['motion'] = motion_pair(ja, jb, fm=fm)
