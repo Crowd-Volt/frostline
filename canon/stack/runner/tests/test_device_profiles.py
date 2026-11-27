@@ -3,6 +3,7 @@ capabilities record, and launch.py's devicetype resolution. Host-only; nothing i
 import copy
 import importlib.util
 import json
+import plistlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,7 +51,8 @@ BASE17 = {'capabilities': {
 
 class Profiles(unittest.TestCase):
     def test_the_five_sizes_load_and_match_the_mac(self):
-        self.assertEqual(sorted(p.stem for p in DEVICES.glob('*.json')), sorted(MAC))
+        ios26 = [p.stem for p in DEVICES.glob('*.json') if 'requires_runtime' not in json.loads(p.read_text())]
+        self.assertEqual(sorted(ios26), sorted(MAC))
         for pid, (pts, top, bottom, bar, corner, model, subtype, msc) in MAC.items():
             d = dp.load(DEVICES / (pid + '.json'))
             self.assertEqual(d['id'], pid)
@@ -95,6 +97,76 @@ class Profiles(unittest.TestCase):
                 with self.assertRaises(ValueError, msg=why) as cm:
                     dp.load(p)
                 self.assertIn(why.split('.')[0], str(cm.exception))
+
+
+# lab 3 v187: the iPhone Duo device type (Xcode 27.2, inbox/fold/FOLD-FINDINGS-mac-1121.md): two integrated panels,
+# Apple boots it on iOS 27.1+ only. One profile per fixed posture; screen = that posture's panel.
+DUO = {'iphone-duo': ('open', 3, [669, 951], 55, 2853), 'iphone-duo-closed': ('closed', 1, [466, 678], 59, 2034)}
+
+
+class DualPanel(unittest.TestCase):
+    def test_duo_profiles_match_the_mac_device_type(self):
+        for pid, (posture, panel, pts, corner, subtype) in DUO.items():
+            d = dp.load(DEVICES / (pid + '.json'))
+            self.assertEqual((d['posture'], d['screen']['panel'], d['screen']['points']), (posture, panel, pts))
+            self.assertEqual(d['screen']['pixels'], [pts[0] * 3, pts[1] * 3])
+            self.assertEqual((d['chrome']['display_corner_radius'], d['identity']['artwork_subtype']), (corner, subtype))
+            self.assertEqual((d['identity']['model_identifier'], d['identity']['product_class']), ('iPhone19,4', 'V68'))
+            self.assertEqual({p['id']: p['points'] for p in d['panels']}, {1: [466, 678], 3: [669, 951]})
+            self.assertEqual({p['id']: p['corner_radii'] for p in d['panels']}, {1: [8, 59], 3: [55]})
+            self.assertFalse(d['default'])
+            self.assertIn('chrome.safe_area_portrait', d['unmeasured'])   # INFERRED until a Mac capture boots the type
+            self.assertEqual(launch.device_profile_path(pid), DEVICES / (pid + '.json'))
+
+    def test_each_posture_screen_is_one_of_its_two_panels(self):
+        for pid, (posture, panel, _pts, _corner, _subtype) in DUO.items():
+            d = dp.load(DEVICES / (pid + '.json'))
+            self.assertIn(posture, ('closed', 'open'))
+            ids = [p['id'] for p in d['panels']]
+            self.assertEqual(len(ids), len(set(ids)))
+            mine = next(p for p in d['panels'] if p['id'] == panel)
+            self.assertEqual([mine[k] for k in ('points', 'scale', 'pixels')],
+                             [d['screen'][k] for k in ('points', 'scale', 'pixels')])
+            self.assertRegex(d['requires_runtime']['min_version'], r'^[0-9]+\.[0-9]+$')
+            self.assertTrue(all(isinstance(k, str) and k for k in d['unmeasured']))
+
+
+def _runtime(root, version):
+    path = Path(root) / 'System/Library/CoreServices/SystemVersion.plist'
+    path.parent.mkdir(parents=True)
+    path.write_bytes(plistlib.dumps({'ProductVersion': version}))
+    return root
+
+
+class DuoRuntimeGate(unittest.TestCase):
+    """The iPhone Duo needs iOS 27.1+; every canon kit ships 26.5. Only this gate keeps a Duo launch off that runtime."""
+
+    def refusal(self, pid, version):
+        profile = dp.load(DEVICES / (pid + '.json')) if pid else None
+        with tempfile.TemporaryDirectory() as td:
+            return dp.runtime_refusal(profile, _runtime(td, version) if version else Path(td) / 'missing')
+
+    def test_duo_is_refused_below_27_1_and_accepted_from_it(self):
+        for pid in DUO:
+            for old in ('26.5', '27.0', '27'):
+                self.assertIn('%s needs iOS 27.1 or later; this runtime is iOS %s' % (pid, old), self.refusal(pid, old))
+            for new in ('27.1', '27.2', '27.10', '28', '28.0.1'):
+                self.assertIsNone(self.refusal(pid, new), new)
+
+    def test_an_unreadable_runtime_version_is_refused(self):
+        for version in (None, '27.2 beta', ''):
+            self.assertIn('this runtime is iOS (unknown)', self.refusal('iphone-duo', version), version)
+
+    def test_the_other_sizes_and_no_profile_are_never_gated(self):
+        for pid in [None, *MAC]:
+            self.assertIsNone(self.refusal(pid, '26.5'))
+            self.assertIsNone(self.refusal(pid, None))
+
+    def test_main_refuses_right_after_the_runtime_is_selected(self):
+        source = (REPO / 'runtime/demoapp-launch/run.py').read_text()
+        gate = source.index("profiles.runtime_refusal(device_profile, runtime['runtime_root'])):\n            raise RuntimeError(refusal)\n")
+        self.assertLess(gate, source.index("preparation_stage('runtime-selected')"))
+        self.assertIn("'unmeasured': device_profile.get('unmeasured', [])", source)
 
 
 class Capabilities(unittest.TestCase):

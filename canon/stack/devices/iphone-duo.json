@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "id": "iphone-duo",
+  "name": "iPhone Duo (open)",
+  "family": "dual-panel",
+  "default": false,
+  "status": "lab 3 v187 (2026-11-22): first iPhone Duo profile, fixed posture 'open'. Written by Frostline from the Xcode 27.2 device type's published geometry; no Apple file is copied. The device type declares iOS 27.1 as its minimum, so requires_runtime refuses it on 26.5. Identity values: private kits only until the lawyer answers (root ruling 2026-11-20). This is the open posture: the inner panel (screenID 3).",
+  "requires_runtime": {
+    "min_version": "27.1",
+    "source": "MEASURED: Mac lane 2026-11-21 ~23:20 UTC, Xcode 27.2 on macOS 27.2.1, the iPhone Duo device type's own profile (com.apple.CoreSimulator.SimDeviceType.iPhone-Duo, iPhone19,4, productClass V68, minRuntimeVersion 27.1): screenID 1 'primary' 1398x2034 px @3 (466x678 pt), corners 8 on the spine side / 59, rotation 0; screenID 3 'primary-1' 2007x2853 px @3 (669x951 pt), corners 55, nativeOrientation 270 (inbox/fold/FOLD-FINDINGS-mac-1121.md). Apple iOS 27.2 build 24B8117 excludes this device type, so Duo safe areas and status geometry remain unmeasured."
+  },
+  "posture": "open",
+  "panels": [
+    {
+      "id": 1,
+      "role": "outer",
+      "points": [
+        466,
+        678
+      ],
+      "scale": 3,
+      "pixels": [
+        1398,
+        2034
+      ],
+      "corner_radii": [
+        8,
+        59
+      ],
+      "corner_note": "8 pt on the spine side, 59 pt on the outer corners",
+      "rotation": 0
+    },
+    {
+      "id": 3,
+      "role": "inner",
+      "points": [
+        669,
+        951
+      ],
+      "scale": 3,
+      "pixels": [
+        2007,
+        2853
+      ],
+      "corner_radii": [
+        55
+      ],
+      "native_orientation": 270
+    }
+  ],
+  "screen": {
+    "points": [
+      669,
+      951
+    ],
+    "scale": 3,
+    "pixels": [
+      2007,
+      2853
+    ],
+    "panel": 3,
+    "source": "MEASURED: Mac lane 2026-11-21 ~23:20 UTC, Xcode 27.2 on macOS 27.2.1, the iPhone Duo device type's own profile (com.apple.CoreSimulator.SimDeviceType.iPhone-Duo, iPhone19,4, productClass V68, minRuntimeVersion 27.1): screenID 1 'primary' 1398x2034 px @3 (466x678 pt), corners 8 on the spine side / 59, rotation 0; screenID 3 'primary-1' 2007x2853 px @3 (669x951 pt), corners 55, nativeOrientation 270 (inbox/fold/FOLD-FINDINGS-mac-1121.md). Apple iOS 27.2 build 24B8117 excludes this device type, so Duo safe areas and status geometry remain unmeasured."
+  },
+  "chrome": {
+    "safe_area_portrait": {
+      "top": 59,
+      "bottom": 34
+    },
+    "safe_area_landscape": {
+      "left": 59,
+      "right": 59,
+      "bottom": 20
+    },
+    "status_bar_height": 54,
+    "home_affordance_allowance": 21,
+    "island_exclusion_rect": [
+      272.0,
+      11,
+      125,
+      37
+    ],
+    "display_corner_radius": 55,
+    "source": "INFERRED placeholders (listed in unmeasured): the Mac capture has not booted the device yet. Safe area, status bar, island and allowance copy the iPhone 16 class Dynamic Island values (59/34, 54, 21) centred on this panel; replace from a Mac FLSizeProbe run on iOS 27.1+ before any parity claim. display_corner_radius: MEASURED (panel corner radius; the outer panel's spine-side 8 is in panels)."
+  },
+  "identity": {
+    "simulator_device_name": "iPhone Duo",
+    "model_identifier": "iPhone19,4",
+    "product_class": "V68",
+    "marketing_name": "iPhone Duo",
+    "model_number": "A0000",
+    "artwork_subtype": 2853,
+    "memory_class": 8,
+    "graphics_feature_set_class": "APPLE10",
+    "graphics_feature_set_fallbacks": "APPLE9:APPLE8:APPLE7:APPLE6:APPLE5:APPLE4:APPLE3:APPLE3v1:APPLE2:APPLE1:GLES2,0",
+    "main_screen_class": 0,
+    "device_corner_radius": 55,
+    "dynamic_island": true,
+    "home_button_type": 2,
+    "is_large_format_phone": true,
+    "has_thin_bezel": true,
+    "main_screen_pitch_at_scale_3": 460,
+    "source": "MEASURED: simulator_device_name, model_identifier, product_class, dynamic_island (Xcode 27.2 device type, FOLD-FINDINGS-mac-1121.md); artwork_subtype = this panel's pixel height. The rest are INFERRED placeholders (unmeasured), A0000 marks the unknown model number."
+  },
+  "unmeasured": [
+    "chrome.safe_area_portrait",
+    "chrome.safe_area_landscape",
+    "chrome.status_bar_height",
+    "chrome.home_affordance_allowance",
+    "chrome.island_exclusion_rect",
+    "identity.model_number",
+    "identity.memory_class",
+    "identity.graphics_feature_set_class",
+    "identity.graphics_feature_set_fallbacks",
+    "identity.main_screen_class",
+    "identity.is_large_format_phone",
+    "identity.main_screen_pitch_at_scale_3",
+    "screen.ppi",
+    "screen.diagonal_in",
+    "panels[].safe areas",
+    "hinge/posture events"
+  ]
+}

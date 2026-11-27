@@ -1255,6 +1255,10 @@ def r_devices(ui, o, cfg):
         for t in types:
             pts, pxs = t['points'], t['pixels']
             tag = ' (default)' if t.get('default') else ''
+            if t.get('requires_runtime'):
+                tag += f" [iOS {t['requires_runtime']}+]"
+            if t.get('unmeasured'):
+                tag += f" [provisional: {len(t['unmeasured'])} values unmeasured]"
             cov = ', '.join(t.get('covers') or ())
             lines.append('  %-*s  %dx%d pt (%dx%d @%dx)%s%s' % (
                 w, t['id'], pts[0], pts[1], pxs[0], pxs[1], t.get('scale', 3), tag,

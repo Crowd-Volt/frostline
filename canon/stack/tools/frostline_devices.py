@@ -106,6 +106,9 @@ def list_types(devices=None):
             'safe_area_portrait': ch.get('safe_area_portrait'),
             'status_bar_height': ch.get('status_bar_height'),
             'display_corner_radius': ch.get('display_corner_radius'),
+            'requires_runtime': (d.get('requires_runtime') or {}).get('min_version'),   # iPhone Duo: 27.1
+            'posture': d.get('posture'),
+            'unmeasured': d.get('unmeasured', []),   # inferred placeholders: a layout made against them is provisional
             'profile_sha256': d.get('_sha256'),
         })
     return rows
