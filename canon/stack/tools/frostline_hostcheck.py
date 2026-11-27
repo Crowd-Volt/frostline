@@ -13,6 +13,7 @@ import shutil
 import socket
 import struct
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -238,6 +239,62 @@ def guard_check(cfg):
                   'sudo systemctl restart frostline-forward-guard.service   (or: sudo /usr/bin/python3 -B %s forward-guard)' % mount)
 
 
+def serve_port_check(
+    ports_path: str = '/etc/frostline/serve-ports',
+    impl_path: str = '/etc/frostline/serve-impl',
+    tcp_files: tuple[str, ...] = ('/proc/net/tcp', '/proc/net/tcp6'),
+    uid_of: Callable[[str], int] | None = None,
+) -> dict[str, Any] | None:
+    """W2-serve (REVIEW-1684b A4): the member-to-port map only reserves a port among cooperating serves. Another account can
+    still listen on a member's port first; the member's serve then cannot start (a squatter never sees a token or an invite
+    code: clients pin the serve's key). This names that case. Only a box that runs the Go serve (serve-impl says go) has
+    member ports, so any other box returns None. A port nobody listens on is not this check's business (the unit's state is)."""
+    import pwd
+
+    try:
+        if Path(impl_path).read_text().strip() != 'go':
+            return None
+        ports = json.loads(Path(ports_path).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(ports, dict) or not ports:
+        return None
+    resolve = uid_of or (lambda name: pwd.getpwnam(name).pw_uid)
+    holders: dict[int, set[int]] = {}
+    for path in tcp_files:
+        try:
+            lines = Path(path).read_text().splitlines()[1:]
+        except OSError:
+            continue
+        for line in lines:
+            f = line.split()
+            if len(f) > 7 and f[3] == '0A':
+                try:
+                    holders.setdefault(int(f[1].rsplit(':', 1)[1], 16), set()).add(int(f[7]))
+                except ValueError:
+                    continue
+    taken: list[tuple[str, int, list[int]]] = []
+    for member, port in sorted(ports.items()):
+        try:
+            own = resolve(member)
+        except (KeyError, OSError):
+            continue
+        others = sorted(holders.get(port, set()) - {own})
+        if others:
+            taken.append((member, port, others))
+    name = 'member serve ports'
+    if not taken:
+        return _check(name, 'ok', f'{len(ports)} member port(s) free or held by their own account')
+    saw = '; '.join(f"{n}'s port {p} is held by uid {', '.join(str(u) for u in o)}" for n, p, o in taken)
+    first, port, _ = taken[0]
+    return _check(
+        name,
+        'warn',
+        f"{saw}: that member's serve cannot start",
+        f"find the listener with: sudo ss -ltnp 'sport = :{port}', stop it, then sudo systemctl restart frostline-serve@{first}",
+    )
+
+
 def codemode_check(cfg: object) -> dict[str, Any]:
     """Code mode's sandbox self-check: the real worker path (systemd scope, rlimits, no_new_privs, Landlock and seccomp in the
     worker) started as the account that runs this check. An installed kit runs the host check as the service account, which
@@ -421,6 +478,12 @@ def run(cfg, read_session=None):
             guard = guard_check(cfg)
             if guard:
                 out.append(guard)
+        except Exception:   # noqa: BLE001 - advisory
+            pass
+        try:
+            ports = serve_port_check()
+            if ports:
+                out.append(ports)
         except Exception:   # noqa: BLE001 - advisory
             pass
     s = read_session() if read_session else None

@@ -43,7 +43,7 @@ func TestPolicyScopePerVerb(t *testing.T) {
 		{"add", ScopeDrive, false}, {"add", ScopeInstall, true}, {"apps", ScopeDrive, true}, {"apps", ScopeInstall, true},
 		{"apps", ScopeForward, false}, {"forward", ScopeForward, true}, {"forward", ScopeDrive, false}, {"forward", ScopeAdmin, true},
 		{"flow", ScopeDrive, false}, {"flow", ScopeInstall, false}, {"flow", ScopeAdmin, true},
-		{"_blob", ScopeAdmin, false}, {"_blob", ScopeDrive, false}, {"_supervise", ScopeAdmin, false},
+		{"_blob", ScopeAdmin, true}, {"_blob", ScopeDrive, true}, {"_blob", ScopeInstall, true}, {"_blob", ScopeForward, false}, {"_supervise", ScopeAdmin, false},
 		{"no-such-verb", ScopeAdmin, false}, {"", ScopeAdmin, false},
 	} {
 		err := p.Admit(context.Background(), grant(c.scope), policyCall(c.verb))

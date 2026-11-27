@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -79,5 +80,17 @@ func TestResolveListenWithAnAssignedPort(t *testing.T) {
 	}
 	if l, err := ResolveListen(ListenInput{Interfaces: lo}); err != nil || l.Addr.Port() != DefaultPort {
 		t.Fatalf("a solo default: %v %v", l, err)
+	}
+}
+
+func TestReadPortsRefusesANameThatIsNotAnAccount(t *testing.T) {
+	for _, name := range []string{"../etc", "a/b", "Alice", "-x", "a b", ""} {
+		path := filepath.Join(t.TempDir(), "serve-ports")
+		if err := os.WriteFile(path, []byte(`{"`+name+`": 7401}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadPorts(path, uint32(os.Getuid())); err == nil || !strings.Contains(err.Error(), "not an account name") { //nolint:gosec // G115: a uid
+			t.Errorf("%q: err = %v", name, err)
+		}
 	}
 }

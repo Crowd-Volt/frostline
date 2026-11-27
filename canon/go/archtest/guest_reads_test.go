@@ -116,8 +116,12 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/tokens.go:update",                                     // host: the member's own token file, rewritten under its lock
 		"cli/serve/audit.go:open",                                        // host: the member's own append-only audit log, checked private after opening
 		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
-		"cli/serve/ports.go:MemberPort",                                  // host: the admin-owned member-to-port map, checked root-owned after opening
+		"cli/serve/ports.go:ReadPorts",                                   // host: the admin-owned member-to-port map, checked root-owned after opening
 		"cmd/frostline/serve_linux.go:serveImplementation",               // host: the admin-owned serve-impl setting, checked root-owned first
+		"cli/team/team.go:ServeImpl",                                     // host: the admin-owned serve-impl setting, checked root-owned first
+		"cli/team/team.go:account",                                       // host: the admin-owned service-account record
+		"cli/team/team.go:lock",                                          // host: the admin's lock beside the member-to-port map
+		"cli/team/team.go:writeFileAtomic",                               // host: the directory of an admin-owned file, synced after a rename
 		"api/signedmanifest/signed.go:LoadPins",                          // host: the kit's own client-build pin files
 		"api/signedmanifest/signed.go:createKey",                         // host: the core's own manifest-signing key, O_NOFOLLOW, 0600
 		"api/signedmanifest/signed.go:readSmall",                         // host: the core's own state files, O_NOFOLLOW, small, regular

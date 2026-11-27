@@ -51,8 +51,9 @@ type frontend struct {
 	selfBuild      func() (https.Build, error)
 	account        func(uid int) (string, error) // the account name of a uid (tests)
 	serveRun       func(context.Context, *serve.Options) error
-	remoteContext  *remote.Resolved // the context a remote call runs in
-	updateSmoke    remote.Smoke     // nil: start the downloaded build once (tests replace it)
+	teamExec       func(context.Context, []string) ([]byte, error) // runs the team helper (tests)
+	remoteContext  *remote.Resolved                                // the context a remote call runs in
+	updateSmoke    remote.Smoke                                    // nil: start the downloaded build once (tests replace it)
 	home           func() (string, error)
 	compareInvoke  compare.Invoker
 	client         local.Client
@@ -441,7 +442,7 @@ func soloServedByFront(tokens []string) (string, bool) {
 		return "", false
 	}
 	switch tokens[0] {
-	case "mcp", "serve", "compare", "version", "--version":
+	case "mcp", "serve", "team", "compare", "version", "--version":
 		return tokens[0], true
 	case "forward":
 		if len(tokens) > 1 && tokens[1] == "agent" {
@@ -508,7 +509,7 @@ func reservedExtension(name string) bool {
 }
 
 func builtIn(catalog *schema.Catalog, name string) bool {
-	if catalog.Parser(name) != nil || slices.Contains(catalog.Root.ExtraVerbs, name) || name == "serve" || name == "compare" {
+	if catalog.Parser(name) != nil || slices.Contains(catalog.Root.ExtraVerbs, name) || name == "serve" || name == "team" || name == "compare" {
 		return true
 	}
 	for _, verb := range catalog.Verbs {

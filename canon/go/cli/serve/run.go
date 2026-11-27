@@ -45,6 +45,20 @@ func (d Dirs) Ensure() error {
 	return nil
 }
 
+// Identity creates the directories and the TLS identity the way a start would, and returns the identity's pin. It is what
+// `team add` runs AS the member (the helper drops to the member's uid first), so the invite can carry the pin before the
+// serve has ever started, and the serve's first start finds exactly this identity.
+func (d Dirs) Identity(ctx context.Context, now time.Time) (https.Pin, error) {
+	if err := d.Ensure(); err != nil {
+		return https.Pin{}, err
+	}
+	identity, err := https.LoadIdentity(ctx, d.tlsDir(), now)
+	if err != nil {
+		return https.Pin{}, fmt.Errorf("serve: %w", err)
+	}
+	return identity.Pin, nil
+}
+
 // Options are everything Run needs. Zero fields take the production default.
 type Options struct {
 	Log        *slog.Logger

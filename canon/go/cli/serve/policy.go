@@ -73,6 +73,12 @@ func NewPolicy(cat *schema.Catalog) (*Policy, error) {
 func (p *Policy) Admit(_ context.Context, grant https.Grant, call *wire.Call) error {
 	verb := string(call.Verb)
 	need, ok := p.scopes[verb]
+	if verb == "_blob" {
+		// The bundle verbs of _blob (need, assemble) are how an upload reaches the box; the catalog serves no verb to a scope
+		// by name for it, so the scopes that carry a bundle are named here, and bundleGuard then allows only those two actions
+		// on shas the caller's own manifest names (lab 5 replay: `up` was refused "_blob is not available through serve").
+		need, ok = []https.Scope{ScopeDrive, ScopeInstall}, true
+	}
 	if !ok || len(need) == 0 {
 		return fmt.Errorf("%w: %s is not available through serve", https.ErrScope, verb)
 	}
