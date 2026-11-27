@@ -152,6 +152,7 @@ CANON = {'half': 'float' if HALF_IS_FLOAT else 'half', 'short': 'int' if SHORT_I
 
 def metal_type(t):
     t = re.sub(r'\b(metal|simd)::', '', t).strip()
+    t = re.sub(r'^(?:vector|simd)_((?:float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)[234])$', r'\1', t)
     m = re.fullmatch(r'(?:packed_)?([a-z0-9_]+?)([234])?', t)
     if not m or m.group(1) not in SCALARS:
         return None
@@ -361,7 +362,7 @@ def find_entries(src):
     return entries
 
 
-VEC_CTOR = re.compile(r'(?<![\w:.])(?:(?:::)?metal::)?(float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)([234])\(')
+VEC_CTOR = re.compile(r'(?<![\w:.])(?:(?:::)?metal::)?(?:(?:vector|simd)_(?=(?:float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)[234]\())?(float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)([234])\(')
 
 
 VEC_CAST = re.compile(r'(?<![\w:.])static_cast\s*<\s*(?:(?:::)?metal::)?(float|half|int|uint|short|ushort|char|uchar|long|ulong)([234])\s*>\s*\(')
@@ -693,6 +694,7 @@ def buffer_members(ty, structs, gen, seen=()):
 def reflection_type_name(ty, size):
     """Use physical Frostline precision when half/short computation widens storage."""
     ty = re.sub(r'\b(metal|simd)::', '', ty).strip()
+    ty = re.sub(r'^(?:(?:vector|simd)_((?:float|half|int|uint|short|ushort|char|uchar|long|ulong|bool)[234])|(?:matrix|simd)_((?:float|half)[234]x[234]))$', lambda m: m.group(1) or m.group(2), ty)
     match = re.fullmatch(r'(packed_)?([a-z0-9_]+?)([234])?', ty)
     if match and match[2] in SCALARS:
         prefix, base, width = match[1] or '', match[2], match[3] or ''
