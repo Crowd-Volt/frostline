@@ -58,7 +58,8 @@ os.execv(sys.executable, [sys.executable, '-B', os.environ['T_RUNPY'], '--resume
 
 class ParkState(unittest.TestCase):
     def test_down_verifies_a_full_record_run_by_its_compact_form(self) -> None:
-        """--full-record keeps every per-entry list in result.json (19.5 MB, MEASURED lab 2), over `down`'s 4 MiB read cap."""
+        """--full-record keeps every per-entry list in result.json (17.4 and 19.5 MB, MEASURED lab 2), over `down`'s 4 MiB
+        read cap: a 20 MB record verifies by its compact form, and without that form it is refused, not read."""
         from unittest.mock import patch
 
         import frostline_shutdown
@@ -75,14 +76,14 @@ class ParkState(unittest.TestCase):
                 run = state / STATE_RUN_DIR / 'r/20261127T000000Z-aaaa'
                 run.mkdir(parents=True)
                 prefix = str(state / 'dn-12345678/p')
-                links = [f'/System/Library/{secret}/{n:06d}/' + 'x' * 150 for n in range(26679)]
+                links = [f'/System/Library/{secret}/{n:06d}/' + 'x' * 800 for n in range(26679)]
                 record = dict(view_cache=dict(key=key, state='reused'), resource_view=dict(
                     view_root=prefix + '/runtime-resources', base_layer_links=links,
                     view_generation=dict(key=key, home=str(state / 'protected/views' / key))))
                 save = self.m.record_writer(record, parser.parse_args(required + flags), run,
                                             {'redact': [('fixture', secret)]}, lambda run=run: run)[3]
                 save()
-                self.assertEqual((run / 'result.json').stat().st_size > 4 * 1024 * 1024, bool(flags))
+                self.assertEqual((run / 'result.json').stat().st_size > 20 * 1000 * 1000, bool(flags))
                 self.assertEqual((run / 'result.compact.json').exists(), bool(flags))
                 for written in run.glob('result*.json'):
                     self.assertNotIn(secret, written.read_text(), written.name)
@@ -97,6 +98,11 @@ class ParkState(unittest.TestCase):
                         with patch.object(frostline_shutdown, 'mount_census', return_value=[]):
                             out = frostline_shutdown.inspect(state, dict(prefix=prefix, app_run=str(run)), run, True)
                         self.assertFalse(out['cleanup_verified'])
+                    compact.unlink()   # only the 20 MB record is left: over the cap, so refused
+                    with patch.object(frostline_shutdown, 'mount_census', return_value=[]):
+                        out = frostline_shutdown.inspect(state, dict(prefix=prefix, app_run=str(run)), run, True)
+                    self.assertEqual((out['cleanup_verified'], out['errors']),
+                                     (False, ['run-receipt-or-cache-identity-unverified']))
 
     def test_parking_reports_which_session_requirement_is_missing(self) -> None:
         from unittest.mock import patch
