@@ -1,5 +1,5 @@
 """parityfix r6 (11-27): runtime/linux-ui-observer/glass/tab_glyph.h, which floating-tab-bar glyphs lose their backdrop-aware
-vibrantColorMatrix and what colour replaces it, compiled and driven on the host (cc). The regression: SelectedContentView was
+vibrantColorMatrix and what colour replaces it (r7: and which other glyphs, those a mask cuts off from their glass), compiled and driven on the host (cc). The regression: SelectedContentView was
 left out, so the selected tab's icon and label came out empty at 1x and 2x (they colour a backdrop that is not there in the
 software renderer's portal pass). No Apple frameworks or Darling."""
 import shutil
@@ -30,6 +30,18 @@ NTFY_MAC = (0, 120, 101)
 # the same selected glyph in dark, and what 4.38.1's 3x native render (the vibrant filter itself) drew for it on its pill
 NTFY_SELECTED_DARK = [.5, 0, 0, 0, -.100, 0, .5, 0, 0, .506, 0, 0, .5, 0, .433, 0, 0, 0, 1, 0]
 NTFY_DARK_3X = (3, 158, 139)
+# parityfix r7: the TipKit popover tip's text and close button as the layer probe read them on aShell (light and dark): under - 1,
+# alpha gain 1 and 0.55
+TIP_TEXT = [1, 0, 0, 0, -1, 0, 1, 0, 0, -1, 0, 0, 1, 0, -1, 0, 0, 0, 1, 0]
+TIP_BUTTON = TIP_TEXT[:18] + [.55, 0]
+# the layer chain from the text up: masks at level 4 (SwiftUI's scroll content), the glass in a lower sibling at level 7; from
+# the close button up: the lower sibling with the glass at level 3, masks only above it
+CHAINS = [('00001000', '00000001', 1), ('000001', '000100', 0),
+          ('0001', '0001', 1),   # the masked layer itself is the one beside the glass: still its own group
+          ('0000', '0001', 0),   # nothing masked: CA has the glass under the glyph
+          ('0110', '0000', 0),   # no glass under it at all: not this rule's glyph
+          ('', '', 0)]
+
 # synthetic unselected matrix (a tenth of the backdrop): only the grey it is applied to is under test
 PLAIN_LIGHT = [.1, 0, 0, 0, 0, 0, .1, 0, 0, 0, 0, 0, .1, 0, 0, 0, 0, 0, 1, 0]
 
@@ -48,7 +60,19 @@ int main(int argc, char **argv) {
         printf("%d%d\n", gh_tab_glyph_kind(0, "ContentView"), gh_tab_glyph_kind("UIKit._UITabBarPlatterView", 0));
         return 0;
     }
+    if (argc > 1 && !strcmp(argv[1], "cut")) {
+        unsigned char masked[32] = {0}, glass[32] = {0};
+        int n = argc > 3 ? (int)strlen(argv[2]) : 0;
+        for (int i = 0; i < n && i < 32; i++) { masked[i] = argv[2][i] == '1'; glass[i] = argv[3][i] == '1'; }
+        printf("%d\n", gh_cut_off_from_glass(masked, glass, n));
+        return 0;
+    }
     float m[20];
+    if (argc > 1 && !strcmp(argv[1], "alpha")) {
+        for (int i = 0; i < 20; i++) m[i] = (float)atof(argv[3 + i]);
+        printf("%.2f\n", gh_vibrant_alpha(m, atof(argv[2])));
+        return 0;
+    }
     for (int i = 0; i < 20; i++) m[i] = (float)atof(argv[3 + i]);
     double rgb[3];
     gh_tab_glyph_tint(m, gh_tab_glyph_under(atoi(argv[1]) ? GH_TAB_GLYPH_SELECTED : GH_TAB_GLYPH_PLAIN, atoi(argv[2])), rgb);
@@ -103,6 +127,17 @@ class TabGlyphTest(unittest.TestCase):
     def test_unselected_glyph_keeps_its_grey(self):
         self.assertEqual(self.tint(False, True, PLAIN_LIGHT), (22, 22, 22))   # 0.1 * 0.88
         self.assertEqual(self.tint(False, False, PLAIN_LIGHT), (5, 5, 5))     # 0.1 * 0.20
+
+    def test_a_glyph_is_cut_off_only_by_a_mask_up_to_the_glass(self):
+        for masked, glass, want in CHAINS:
+            argv = ['cut', masked, glass] if masked else ['cut']
+            self.assertEqual(self.drive(*argv), [str(want)], (masked, glass))
+
+    def test_popover_tip_takes_the_mac_black_and_keeps_its_alpha_gain(self):
+        for light in (True, False):
+            self.assertEqual(self.tint(False, light, TIP_TEXT), (0, 0, 0))
+        self.assertEqual(self.drive('alpha', .88, *TIP_TEXT), ['1.00'])
+        self.assertEqual(self.drive('alpha', .88, *TIP_BUTTON), ['0.55'])
 
 
 if __name__ == '__main__':

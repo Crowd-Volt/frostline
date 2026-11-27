@@ -38,4 +38,25 @@ static void gh_tab_glyph_tint(const float m[20], double under, double rgb[3]) {
         rgb[k] = v < 0 ? 0 : v > 1 ? 1 : v;
     }
 }
+/* parityfix r7: the same colour with the matrix's alpha row, for a vibrant layer whose alpha gain is not 1 (the popover tip's
+ * close button: 0.55). The under pixels it stands for are the opaque glass face. */
+static double gh_vibrant_alpha(const float m[20], double under) {
+    float g = (float)under, v = (m[15] + m[16] + m[17]) * g + m[18] + m[19];
+    return v < 0 ? 0 : v > 1 ? 1 : v;
+}
+
+/* parityfix r7: any other backdrop-aware vibrant layer, e.g. a popover's SwiftUI text. CA's software renderer draws a layer
+ * with a mask as its own transparent group, so a vibrant layer inside one has nothing under it when the glass it sits on is
+ * outside that group (MEASURED lab 3 on 4.38.1, TipKit popover: the text inside SwiftUI's masked scroll content was empty; a
+ * red layer under it, or removing that one mask, drew it; the close button beside it, with no mask below the glass, drew as
+ * sealed). Level 0 is the layer, level i its i-th ancestor. masked[i]: that layer has a mask. glass[i]: a lower sibling
+ * subtree of that layer holds a glass backdrop covering the glyph. 1 when a mask comes at or below the first glass level. */
+static int gh_cut_off_from_glass(const unsigned char *masked, const unsigned char *glass, int n) {
+    int cut = 0;
+    for (int i = 0; i < n; i++) {
+        cut |= masked[i] != 0;
+        if (glass[i]) return cut;
+    }
+    return 0;
+}
 #endif
