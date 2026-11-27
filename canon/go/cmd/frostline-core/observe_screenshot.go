@@ -60,6 +60,9 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Call, 
 	}
 	session, err := hostfacts.OpenObservation(ctx, b.r.State, uid, model.DeviceID(c.Device), b.owners)
 	if err != nil {
+		if errors.Is(err, hostfacts.ErrNoControlSocket) {
+			return b.screenshotWithoutSocket(ctx, c)
+		}
 		return captureFailure(err)
 	}
 	if c.RunOwnerOnly && !ownsDevice(&c.Principal, session.Owner()) {

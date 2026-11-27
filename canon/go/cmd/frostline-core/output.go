@@ -28,6 +28,17 @@ var errScreenshotArtifact = errors.New("invalid private screenshot output")
 func (b *legacyBridge) privateIO(ctx context.Context, c *service.Call, archiveLimit, appLimit int64) (string, error) {
 	var pattern string
 	switch c.Verb {
+	case "screenshot":
+		// Only the no-control-socket route reaches here (screenshotWithoutSocket): the Python CLI writes the PNG into a
+		// private core directory and the core hands it to the caller as an artifact. The native route never uses it.
+		path := service.FileArgument(c.Args, "path")
+		if path == "" || path == "-" {
+			return "", nil
+		}
+		if !filepath.IsAbs(path) {
+			return "", errScreenshotArtifact
+		}
+		pattern = "shot-"
 	case "multitouch":
 		if c.InputFile == nil {
 			return "", errors.New("gesture file is missing")

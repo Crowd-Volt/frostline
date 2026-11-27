@@ -29,3 +29,10 @@ func (b *legacyBridge) lookWithoutSocket(ctx context.Context, c *service.Call) s
 	outcome.Result = bytes.TrimSpace(body.Bytes())
 	return outcome
 }
+
+// screenshotWithoutSocket runs screenshot through the legacy (Python) route, for a device that has no resident control
+// socket (canary 5n: an install whose launch did not publish one). The Python CLI captures from the device's files; a
+// caller-supplied path is written into a private core directory and handed to the caller as an artifact, as before #1447.
+func (b *legacyBridge) screenshotWithoutSocket(ctx context.Context, c *service.Call) service.Outcome {
+	return b.run(ctx, c, false)
+}

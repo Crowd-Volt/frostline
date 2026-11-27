@@ -75,8 +75,9 @@ func (r *lookLabelReply) noteTreeCut(cut *observe.TreeCut) {
 	r.TreeNote, r.TreeNext = cut.Words()
 }
 
-// lookLabels serves look from the resident control socket. When the device has none (ErrNoControlSocket: the socket is opt-in at
-// up), it hands the call to legacy, the Python look, which reads the same evidence from the device's files.
+// lookLabels serves look from the resident control socket. When the device has none (ErrNoControlSocket: published by default,
+// but absent for an opt-out, an older kit's device or a dead supervisor), it hands the call to legacy, the Python look, which
+// reads the same evidence from the device's files.
 func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, owners hostfacts.OwnerBook, history *lookHistory,
 	legacy func(context.Context, *service.Call) service.Outcome) service.Outcome {
 	args, ok := service.TypedArguments(c.Args).(*schema.LookArgs)

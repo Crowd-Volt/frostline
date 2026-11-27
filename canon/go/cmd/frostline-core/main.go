@@ -277,6 +277,11 @@ func (b *legacyBridge) run(ctx context.Context, c *service.Call, coreLook bool) 
 		return service.Outcome{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
 			Message: "the command's output was cut off: " + err.Error(), Effect: wire.EffectUnknown}}
 	}
+	if err == nil && res.Code == 0 && iodir != "" && c.Verb == "screenshot" {
+		if sendErr := sendScreenshot(c, iodir); sendErr != nil {
+			return artifactFailure(c, true, sendErr)
+		}
+	}
 	if err == nil && res.Code == 0 && recording != nil && recording.action == recordStop {
 		if sendErr := recording.send(ctx, c); sendErr != nil {
 			if exported, exportedErr := finishedRecording(recording.path); exportedErr == nil && !exported {

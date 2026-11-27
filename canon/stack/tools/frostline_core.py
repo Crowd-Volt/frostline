@@ -5601,10 +5601,12 @@ def _control_socket_call(s, method, *, call_deadline: float | None = None, **par
 
 def _control_record(s):
     """The device control server the parked Go supervisor publishes for this session (resident-worker ctrlserver.go), or
-    None. Opt-in (FROSTLINE_CTRL_SOCKET=1) until the lab parity gate on tap and look flips the default. Team boxes too:
-    only a native peer of the service user (the CLI, the core's legacy adapter) can connect. The key carries this PID,
-    which the exec keeps."""
-    if not _control_socket_enabled() or os.environ.get('FROSTLINE_CTRL_SOCKET') != '1' or not s.get('frames'):
+    None. On by default for an installed device; FROSTLINE_CTRL_SOCKET=0 at `up` is the opt-out (the same switch turns the
+    CLI's own use of the socket off). Team boxes too: only a native peer of the service user (the CLI, the core's legacy
+    adapter) can connect, and nsguard hides the folder from every guarded tree. The key carries this PID, which the exec
+    keeps. A device without the socket (opted out, an older kit's device, a supervisor that does not park, a server that
+    failed to start) is served by the file route: native look and screenshot hand the call to the Python CLI."""
+    if not _control_socket_enabled() or not s.get('frames'):
         return None
     try:
         app_scale = int(session_device_type(s).get('scale') or 3)   # native capture's scale 0: the scale the app sees

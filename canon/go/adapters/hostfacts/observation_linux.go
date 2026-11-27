@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"syscall"
 
 	"frostline/adapters/ctrl"
 	"frostline/adapters/guest"
@@ -26,10 +27,12 @@ type ObservationSession struct {
 	displayPoints bool
 }
 
-// ErrNoControlSocket means the session is ready but its resident control socket is not there: the supervisor publishes it
-// only for a launch made with FROSTLINE_CTRL_SOCKET=1 (still opt-in), so on an ordinary install no read can go native. The
-// caller falls back to the Python route, which reads the same evidence from the device's files (canary 5af290ea9: every
-// native look failed as evidence-unavailable).
+// ErrNoControlSocket means the session is ready but nothing serves its resident control socket: the name is not there (a
+// launch with FROSTLINE_CTRL_SOCKET=0, a device an older kit launched, a supervisor that does not park or whose server did
+// not start, the moment between a relaunch and the new server), or it is left behind by a supervisor that died without
+// removing it and the dial is refused. The caller falls back to the Python route, which reads the same evidence from the
+// device's files (canary 5af290ea9: every native look failed as evidence-unavailable). An endpoint that is there but is not
+// the resident's (wrong kind, owner or mode) is not this: that stays a failure.
 var ErrNoControlSocket = errors.New("the device has no resident control socket")
 
 // OpenObservation resolves a running session and verifies its native endpoint.
@@ -40,7 +43,7 @@ func OpenObservation(ctx context.Context, state string, uid uint32, device model
 	}
 	client := ctrl.Client{Dial: session.Endpoint.Dial}
 	identity, err := client.Ping(ctx)
-	if errors.Is(err, fs.ErrNotExist) {
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
 		return nil, fmt.Errorf("%w: %w", ErrNoControlSocket, err)
 	}
 	if err != nil {
