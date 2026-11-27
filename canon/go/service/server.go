@@ -1057,13 +1057,12 @@ func servedForwardRead(w *wire.Call) bool {
 	if w.Origin != wire.OriginServe {
 		return false
 	}
-	var args struct {
-		Action string `json:"action"`
-	}
-	if json.Unmarshal(w.Args, &args) != nil {
+	var fields map[string]json.RawMessage // the exact key: a struct would read "Action" as "action" too
+	var action string
+	if json.Unmarshal(w.Args, &fields) != nil || json.Unmarshal(fields["action"], &action) != nil {
 		return false
 	}
-	switch args.Action {
+	switch action {
 	case "ls", "address":
 		return true
 	default:

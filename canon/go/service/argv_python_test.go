@@ -55,6 +55,8 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		{argv: []string{"record", "--background", "--element=-v", "--owner=--", "--", "/take dir/é"}, device: "d1", wantKey: "owner", want: "--"},
 		{argv: []string{"record", "--stop", "--", "/take dir/記録"}, device: "d1", wantKey: "stop", want: true},
 		{argv: []string{"record", "--status", "--", "/take dir/é"}, device: "d1", wantKey: "status", want: true},
+		{argv: []string{"forward", "ls"}, device: "d1", wantKey: "action", want: "ls"},
+		{argv: []string{"forward", "address", "--id=--device=evil"}, device: "d1", wantKey: "id", want: "--device=evil"},
 		{argv: []string{"devices", "--", "types"}, device: "d1", owner: true, wantKey: "action", want: "types"},
 		{argv: []string{"devices", "--all"}, device: "d1", wantKey: "all", want: true},
 		{argv: []string{"multitouch", "--surprise-key=--", "/gesture.json"}, device: "d1", wantKey: "surprise_key", want: "--"},

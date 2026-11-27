@@ -20,6 +20,8 @@ func TestServedForwardReadsOnly(t *testing.T) {
 		{wire.OriginServe, `{"action":"agent","id":"x","port":1}`, false},
 		{wire.OriginServe, `{"action":"add"}`, false},
 		{wire.OriginServe, `{}`, false},
+		{wire.OriginServe, `{"action":"agent","Action":"ls"}`, false},
+		{wire.OriginServe, `{"Action":"ls"}`, false},
 		{wire.OriginServe, `not json`, false},
 		{wire.OriginMCP, `{"action":"ls"}`, false},
 		{wire.OriginCodeMode, `{"action":"ls"}`, false},

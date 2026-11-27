@@ -48,6 +48,12 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 	for name, route := range publicLegacyRoutes(cat) {
 		count++
 		t.Run(name, func(t *testing.T) {
+			if name == "forward" { // registered without being audited: only its two reads decode (forwardReadDecoder)
+				if registered[name] == nil || route.audited {
+					t.Fatalf("forward must be registered through its read decoder and stay out of the audited set")
+				}
+				return
+			}
 			if route.audited != (registered[name] != nil) {
 				t.Fatalf("audit state does not match dispatch registration")
 			}
@@ -102,6 +108,9 @@ func TestExactAuditedLegacySet(t *testing.T) {
 	registered := slices.Sorted(maps.Keys(SchemaDecoders(catalog(t))))
 	var got, coreOnly []string
 	for _, name := range registered {
+		if name == "forward" {
+			continue // decoded by forwardReadDecoder, checked in forward_served_decoder_test.go; not an audited legacy route
+		}
 		status, _ := schema.CoreRoute(name)
 		switch status {
 		case schema.RoutePublic:

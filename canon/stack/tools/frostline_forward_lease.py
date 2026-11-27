@@ -743,6 +743,9 @@ def supervise(state, svc, caller, args, uid, fw=None, launch=None, note=None):
     localhost = bool(getattr(args, 'localhost', False))
 
     def default_launch(fds_env, pass_fds):
+        # THE BOUNDARY (REVIEW-1708 S2): stdin is inherited, never read here. It is the member's remote stream (the laptop's frames,
+        # relayed by serve and the forward broker), and the unit the broker runs in does not contain uid 0 (PID 1 and root-owned
+        # files are reachable). Only the svc agent below parses those bytes; root must never read, peek at or wait on fd 0.
         return subprocess.Popen([sys.executable, '-B', str(cli), *device, 'forward', 'agent', '--id', args.id, '--port', str(args.port), *name, *(['--localhost'] if localhost else [])],
                                 env=dict(env, **fds_env), pass_fds=pass_fds, start_new_session=True, preexec_fn=_pdeathsig, **as_svc)
 

@@ -65,7 +65,7 @@ func publicLegacyRoutes(cat *schema.Catalog) map[string]legacyRoute {
 
 func legacyNever(name string) bool {
 	switch name {
-	case "forward", "run", "mcp", "setup", "exec", "serve":
+	case "forward", "run", "mcp", "setup", "exec", "serve": // forward only through forwardReadDecoder (SchemaDecoders)
 		return true
 	default:
 		return false
@@ -76,6 +76,10 @@ func legacyNever(name string) bool {
 func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 	out := map[string]ArgsDecoder{}
 	for name, route := range publicLegacyRoutes(cat) {
+		if name == "forward" { // never audited as a legacy route; only its two reads are decoded, by forwardReadDecoder
+			out[name] = forwardReadDecoder(cat.Parser(name), route.decoder)
+			continue
+		}
 		if !route.audited {
 			continue
 		}
@@ -95,21 +99,11 @@ func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 	return out
 }
 
-// ForwardReadDecoders is the core's decoder for `forward`, which no legacy route carries (legacyNever): the two reads only. See
-// forwardReadDecoder.
-func ForwardReadDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
-	out := map[string]ArgsDecoder{}
-	if decode := SchemaDecoder(cat, "forward"); decode != nil {
-		out["forward"] = forwardReadDecoder(decode)
-	}
-	return out
-}
-
 // forwardReadDecoder lets only the two reads of `forward` through the core's decoders: ls and address. `agent` (the box end of
 // a tunnel, which serve answers through the member's broker) and `ended` (it marks a live forward ended) never run as the
 // service user from a call, whatever the origin. Without it the core answered "forward is not available through the Frostline
 // service yet" and a token's forward scope could not even ask what its forwards were.
-func forwardReadDecoder(decode ArgsDecoder) ArgsDecoder {
+func forwardReadDecoder(grammar *schema.Grammar, decode ArgsDecoder) ArgsDecoder {
 	return func(raw json.RawMessage) (Args, error) {
 		args, err := decode(raw)
 		if err != nil {
@@ -122,6 +116,17 @@ func forwardReadDecoder(decode ArgsDecoder) ArgsDecoder {
 		var action string
 		if json.Unmarshal(fields.raw["action"], &action) != nil || (action != "ls" && action != "address") {
 			return nil, fmt.Errorf("%w: the service answers only forward ls and forward address", ErrArgs)
+		}
+		// Only what the read means: ls takes nothing, address takes the id. The agent-only fields (port, name, localhost, why)
+		// and the deadline are refused rather than passed on to the CLI, which ignores them.
+		for name, value := range fields.raw {
+			if name == "action" || isNull(value) || (name == "id" && action == "address") {
+				continue
+			}
+			if slices.ContainsFunc(grammar.Arguments, func(a *schema.Argument) bool { return a.Name == name && sameJSON(value, a.Default) }) {
+				continue
+			}
+			return nil, fmt.Errorf("%w: forward %s takes no %s", ErrArgs, action, name)
 		}
 		return args, nil
 	}

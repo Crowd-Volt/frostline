@@ -44,7 +44,7 @@ func TestServeUnitRunsAsTheMember(t *testing.T) {
 	}
 	for _, l := range lines {
 		if strings.Contains(l, "@SVC_USER@") || strings.HasPrefix(l, "User=") && l != "User=%i" || strings.HasPrefix(l, "Environment=FROSTLINE_SERVE_IMPL") || strings.HasPrefix(l, "PartOf=") ||
-			strings.HasPrefix(l, "NoNewPrivileges=") {
+			strings.HasPrefix(l, "NoNewPrivileges=") { // the broker refuses NNP peers (peerOK): see the note there before serve gets NNP
 			t.Errorf("the unit has %q", l)
 		}
 	}
@@ -84,9 +84,12 @@ func TestForwardBrokerUnitsAndNoExecDropIn(t *testing.T) {
 	}
 }
 
-// The broker unit's settings are the ones measured against the real lease on lab 5: the capability bound and the seccomp filter that
-// contain it, and none of the settings that give the unit a mount namespace, which break it (the helper starts the svc agent in the
-// unit's namespace and the core refuses a service-uid peer that is not in its own).
+// The broker unit's settings are the ones measured against the real lease on lab 5: the capability bound, the seccomp filter and
+// the loopback-only address list, and none of the settings that give the unit a mount namespace, which break it (the helper starts
+// the svc agent in the unit's namespace and the core refuses a service-uid peer that is not in its own). They do NOT contain uid 0
+// (REVIEW-1708: PID 1 and root-owned files stay reachable from inside); the boundary is the peer check, the broker's own re-check
+// of the words, and root never reading the stream (stack/tools/tests/test_forward_root_never_reads_the_stream.py). The test
+// below pins that the unit says so.
 func TestForwardBrokerUnitIsTheMeasuredSandbox(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "kit", "systemd", "frostline-forward@.service")) // #nosec G304 -- the repo's own unit
 	if err != nil {
@@ -103,6 +106,12 @@ func TestForwardBrokerUnitIsTheMeasuredSandbox(t *testing.T) {
 		if !has(want) {
 			t.Errorf("the broker unit lacks %q", want)
 		}
+	}
+	if !strings.Contains(string(data), "THIS UNIT DOES NOT CONTAIN ROOT") || !strings.Contains(string(data), "NEVER reads the remote stream") {
+		t.Error("the unit must state the real boundary (it does not contain uid 0; root never reads the stream)")
+	}
+	if strings.Contains(string(data), "root in here cannot") {
+		t.Error("the unit claims it contains root")
 	}
 	for _, l := range lines {
 		if strings.HasPrefix(l, "#") {

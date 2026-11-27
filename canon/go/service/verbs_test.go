@@ -28,7 +28,7 @@ func TestManifestAndAllowlistFromTheCompiledSchema(t *testing.T) {
 	if dec["devices"] == nil || dec["multitouch"] == nil {
 		t.Fatal("devices and multitouch must have live schema decoders")
 	}
-	for _, never := range []string{"forward", "run", "mcp", "setup", "exec", "_supervise", "_evidence", "_scrub", "_read-run", "_shot"} {
+	for _, never := range []string{"run", "mcp", "setup", "exec", "_supervise", "_evidence", "_scrub", "_read-run", "_shot"} {
 		if dec[never] != nil {
 			t.Errorf("%s is reachable through the legacy route", never)
 		}
