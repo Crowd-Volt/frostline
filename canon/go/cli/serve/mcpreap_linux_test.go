@@ -68,28 +68,6 @@ func stops(pid int) bool {
 
 const withChild = "sleep 60 & echo $!; wait"
 
-// A new broker ends what a crashed one left: the unit's processes that carry a pipe's id, and their children, also one
-// that dropped the id. A session keeper stays, and so does anything outside the unit (REVIEW-1722 S4).
-func TestReapLeftoversEndsACrashedBrokersSessions(t *testing.T) {
-	front, child := sleeper(t, "/bin/sh", "left-"+t.Name(), "env -i /bin/sleep 60 & echo $!; wait")
-	keeper, keeperChild := sleeper(t, "/bin/sh", session.PipeKeeper, withChild)
-	outside, outsideChild := sleeper(t, "/bin/sh", "outside-"+t.Name(), withChild)
-	unit := map[int]bool{front.Process.Pid: true, keeper.Process.Pid: true, keeperChild: true}
-	if left := reapLeftovers(func(pid int) bool { return unit[pid] }, time.Second); left != 0 {
-		t.Fatalf("%d processes outlived SIGKILL", left)
-	}
-	for what, pid := range map[string]int{"the leftover front": front.Process.Pid, "its child without the mark": child} {
-		if !stops(pid) {
-			t.Errorf("%s still runs", what)
-		}
-	}
-	for what, pid := range map[string]int{"the keeper": keeper.Process.Pid, "the keeper's child": keeperChild, "a process outside the unit": outside.Process.Pid, "its child": outsideChild} {
-		if !runs(pid) {
-			t.Errorf("%s was ended", what)
-		}
-	}
-}
-
 // EndAccount ends the processes whose executable is a front, and their children, and nothing else of the account's.
 func TestEndAccountEndsOnlyTheFrontsAndTheirChildren(t *testing.T) {
 	shell, err := os.ReadFile("/bin/sh")

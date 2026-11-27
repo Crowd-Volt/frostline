@@ -130,15 +130,13 @@ func TestForwardBrokerUnitIsTheMeasuredSandbox(t *testing.T) {
 	}
 }
 
-// The MCP broker is its own unit, run as the member and started by the member's own socket. Its processes include the
-// service user's device runner and the root helpers of a teardown, which inherit whatever the unit restricts, so the
-// [Service] section is an allowlist. Measured to break devices on lab 5: a capability bound with a syscall filter,
-// RestrictSUIDSGID (openat2 answers ENOSYS), an address family and a low descriptor limit; a mount namespace makes the core
-// refuse the service-user peer. The other lines once here (umask, address filter, more kernel filters) were removed with
-// them and are not measured. MemoryMax and TasksMax are each measured alone. Adding a line here needs the same up, look,
-// down measurement through the served route. KillMode=process keeps a kept device's runner and keeper alive across a
-// restart. The unit says that it does not contain the member.
-func TestMCPBrokerUnitRestrictsNothingItsDevicesInherit(t *testing.T) {
+// The MCP broker is its own unit, run as the member and started by the member's own socket. The [Service] section is an
+// allowlist: each restricting line was measured on lab 5 through the served route (up, look, checked tap, screenshot,
+// down, session end, --keep across a restart), alone on top of SystemCallFilter and then all together. The filter is also
+// what sends a session's calls to the service user into that user's own manager (stack/tools/frostline_served.py), so the
+// devices are not in this cgroup and control-group is safe. A mount namespace would make the core refuse the service-user
+// peer. Adding or changing a line needs the same run. The unit says that it does not contain the member.
+func TestMCPBrokerUnitHoldsExactlyItsMeasuredLines(t *testing.T) {
 	read := func(name string) string {
 		data, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "kit", "systemd", name)) // #nosec G304 -- the repo's own unit
 		if err != nil {
@@ -158,11 +156,15 @@ func TestMCPBrokerUnitRestrictsNothingItsDevicesInherit(t *testing.T) {
 		}
 	}
 	want := []string{"Type=simple", "User=%i", "ExecStart=@PREFIX@/libexec/frostline-client/frostline-linux-arm64 _mcp-broker",
-		"Restart=on-failure", "RestartSec=2", "TimeoutStopSec=20", "KillMode=process", "MemoryMax=4G", "TasksMax=1024"}
+		"Restart=on-failure", "RestartSec=2", "TimeoutStopSec=20", "KillMode=control-group",
+		"CapabilityBoundingSet=CAP_SETUID CAP_SETGID", "AmbientCapabilities=", "RestrictSUIDSGID=yes", "RestrictAddressFamilies=AF_UNIX",
+		"IPAddressDeny=any", "RestrictNamespaces=yes", "RestrictRealtime=yes", "LockPersonality=yes", "ProtectClock=yes",
+		"ProtectHostname=yes", "SystemCallArchitectures=native", "SystemCallFilter=@system-service @sandbox", "UMask=0077",
+		"MemoryMax=2G", "TasksMax=512", "LimitNOFILE=8192"}
 	if !slices.Equal(lines, want) {
 		t.Errorf("the MCP broker unit's [Service] is %q, want exactly %q", lines, want)
 	}
-	if !strings.Contains(service, "THIS UNIT DOES NOT CONTAIN THE MEMBER") || !strings.Contains(service, "NoNewPrivileges is\n# NOT") && !strings.Contains(service, "NoNewPrivileges is NOT") {
+	if !strings.Contains(service, "THEY DO NOT CONTAIN THE MEMBER") || !strings.Contains(service, "NoNewPrivileges is NOT") {
 		t.Error("the unit must state what it does not hold")
 	}
 	for _, want := range []string{"ListenStream=/run/frostline/mcp/%i.sock", "SocketUser=%i", "SocketMode=0600"} {

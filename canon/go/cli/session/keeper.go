@@ -184,6 +184,20 @@ func keeperEnv(base []string) []string {
 	return kept
 }
 
+// systemdRun is systemd's own client; a variable so a test can stand in for it.
+var systemdRun = "/usr/bin/systemd-run" //nolint:gochecknoglobals // replaced in tests only
+
+// keeperArgv is what starts the keeper. A pipe's keeper (keeperEnv marked it) is started from the member's MCP broker
+// unit, which ends everything in its cgroup when it stops or restarts, so it goes into a scope of the member's own systemd
+// manager. A scope keeps the process, its environment and its descriptors (the keeper lock); only the cgroup changes.
+func keeperArgv(env []string, client string, id ID) []string {
+	argv := []string{client, KeeperCommand, string(id)}
+	if !slices.Contains(env, PipeEnv+"="+PipeKeeper) {
+		return argv
+	}
+	return append([]string{systemdRun, "--user", "--scope", "--quiet", "--collect", "--description=frostline session keeper", "--"}, argv...)
+}
+
 // StartKeeper starts one keeper per session: the front's own executable running KeeperCommand in its own session,
 // holding the keeper lock so a second start does nothing. It reports whether it started one.
 func (s *Store) StartKeeper(ctx context.Context, id ID, client string) (bool, error) {
@@ -205,9 +219,11 @@ func (s *Store) StartKeeper(ctx context.Context, id ID, client string) (bool, er
 		return false, fmt.Errorf("lock the keeper: %w", err)
 	}
 	// The keeper outlives this process: it is released, never waited for or cancelled with the caller.
-	command := exec.CommandContext(context.WithoutCancel(ctx), client, KeeperCommand, string(id)) // #nosec G204 -- the front starts its own keeper entry
+	env := keeperEnv(os.Environ())
+	argv := keeperArgv(env, client, id)
+	command := exec.CommandContext(context.WithoutCancel(ctx), argv[0], argv[1:]...) // #nosec G204 -- the front starts its own keeper entry
 	command.ExtraFiles = []*os.File{lock}
-	command.Env = keeperEnv(os.Environ())
+	command.Env = env
 	command.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	// The keeper and its teardown run from "/": the folder it was started in may be gone by the time it acts (the MCP
 	// broker removes a session's folder when the session ends), and a front in a deleted folder fails before it calls the

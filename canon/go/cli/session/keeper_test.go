@@ -286,7 +286,9 @@ func TestKeeperKeepsTheSessionWhenTheDownDoesNotFinish(t *testing.T) {
 	}
 }
 
-// A keeper started from a pipe keeps the pipe's mark, under its own value, and never the audit descriptor's name.
+// A keeper started from a pipe keeps the pipe's mark, under its own value, and never the audit descriptor's name. It also
+// goes through systemd-run into a scope of the member's own manager, with its lock still open: the MCP broker's unit ends
+// everything in its cgroup when it stops.
 func TestStartedKeeperGetsACleanEnvironment(t *testing.T) {
 	for name, c := range map[string]struct{ mark, want string }{
 		"from a pipe":  {"pipe-id", PipeEnv + "=" + PipeKeeper + "\n"},
@@ -299,6 +301,15 @@ func TestStartedKeeperGetsACleanEnvironment(t *testing.T) {
 			if err := os.WriteFile(front, []byte(script), 0o700); err != nil { //nolint:gosec // a test executable
 				t.Fatal(err)
 			}
+			scoped := filepath.Join(dir, "scoped")
+			stand := filepath.Join(dir, "systemd-run")
+			standScript := "#!/bin/sh\n[ -e /proc/self/fd/3 ] && echo lock-held >> " + scoped + "\necho \"$*\" >> " + scoped + "\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n"
+			if err := os.WriteFile(stand, []byte(standScript), 0o700); err != nil { //nolint:gosec // a test executable
+				t.Fatal(err)
+			}
+			before := systemdRun
+			systemdRun = stand
+			t.Cleanup(func() { systemdRun = before })
 			if c.mark != "" {
 				t.Setenv(PipeEnv, c.mark)
 			} else {
@@ -325,6 +336,17 @@ func TestStartedKeeperGetsACleanEnvironment(t *testing.T) {
 			}
 			if want := c.want + "KEPT=yes\n"; string(data) != want {
 				t.Fatalf("the keeper's environment:\n%s", data)
+			}
+			through, err := os.ReadFile(scoped) //nolint:gosec // the test's own file
+			if c.mark == "" {
+				if err == nil {
+					t.Fatalf("a shell's keeper went through systemd-run: %s", through)
+				}
+				return
+			}
+			want := "lock-held\n--user --scope --quiet --collect --description=frostline session keeper -- " + front + " " + KeeperCommand + " agent1\n"
+			if err != nil || string(through) != want {
+				t.Fatalf("a pipe's keeper was started as %q: %v", through, err)
 			}
 		})
 	}

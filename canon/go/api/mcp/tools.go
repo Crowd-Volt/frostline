@@ -86,6 +86,9 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 		return toolError("usage", clip(refused.message, 250))
 	case errors.Is(err, ErrInvokeTimeout):
 		return toolError("timeout", "frostline run timed out")
+	case errors.Is(err, syscall.EAGAIN), errors.Is(err, syscall.ENOMEM):
+		// The box's MCP broker unit bounds its sessions' tasks and memory (TasksMax, MemoryMax).
+		return toolError("full", "could not start frostline run: this box's MCP sessions have reached their process or memory limit; close other sessions, then try again")
 	default:
 		return toolError("member-cli", "could not start frostline run")
 	}

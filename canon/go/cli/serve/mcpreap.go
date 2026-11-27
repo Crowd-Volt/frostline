@@ -192,17 +192,6 @@ func reap(id string, grace time.Duration) int {
 	}).end(grace)
 }
 
-// reapLeftovers ends what an earlier broker left running. A broker that crashed or was killed never ran its sessions'
-// cuts, and its unit's KillMode=process leaves their processes alive across the restart. A new broker has no session yet,
-// so every process in its unit (mine) that carries a pipe's id is a leftover, with its descendants. A session keeper and
-// what it starts carry the keeper's mark and stay, and so do the device's processes, which this account cannot signal.
-func reapLeftovers(mine func(pid int) bool, grace time.Duration) int {
-	return (&sweep{
-		root:   func(pid int, p proc) bool { return p.mark != "" && p.mark != session.PipeKeeper && mine(pid) },
-		follow: func(p proc) bool { return p.mark != session.PipeKeeper },
-	}).end(grace)
-}
-
 // EndAccount ends the frostline processes of one account: every process of uid whose executable front accepts (its
 // sessions' fronts, served or over ssh, and its session keepers) and their descendants under the same uid. The account's
 // other processes are not touched. It is for `team remove`, which runs it as root. It returns how many outlived SIGKILL.

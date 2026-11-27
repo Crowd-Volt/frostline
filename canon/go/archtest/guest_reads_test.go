@@ -155,10 +155,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/mcpreap.go:readProc",                                  // host: procfs of the box's processes, to find an MCP session's own
 		"cli/serve/mcpreap.go:find",                                      // host: the same, the list of processes
 		"cli/serve/mcpreap.go:realUID",                                   // host: the same, a process's account
-		"cli/serve/mcpreap.go:EndAccount",                                // host: /proc/PID/exe of a removed member's processes
-		"cli/serve/mcpleftover.go:ReapLeftovers",                         // host: the broker's own /proc cgroup
-		"cli/serve/mcpleftover.go:inCgroup",                              // host: /proc cgroup of a leftover session process
-		"cli/team/leave.go:emptyUnit":                                    // host: the cgroup of a removed member's MCP broker unit
+		"cli/serve/mcpreap.go:EndAccount":                                // host: /proc/PID/exe of a removed member's processes
 		return true
 	default:
 		return false
