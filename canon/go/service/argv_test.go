@@ -253,3 +253,25 @@ func TestNewLegacyVerbsEncodeThroughTheirSchema(t *testing.T) {
 		}
 	}
 }
+
+// An invite code may start with "-": _enroll's positionals are written after "--" (and only then), and every other verb
+// still refuses a dash-led positional.
+func TestEnrollPositionalsFollowTheEndOfOptions(t *testing.T) {
+	cat := catalog(t)
+	for _, c := range []struct {
+		args string
+		want []string
+	}{
+		{`{"action":"redeem","value":"-abcDEF"}`, []string{"--", "redeem", "-abcDEF"}},
+		{`{"action":"redeem","value":"abcDEF"}`, []string{"redeem", "abcDEF"}},
+	} {
+		var raw schema.RawArgs
+		if err := json.Unmarshal([]byte(c.args), &raw); err != nil {
+			t.Fatal(err)
+		}
+		got, err := CanonicalArgv(cat, "_enroll", raw)
+		if err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %q, %v; want %q", c.args, got, err, c.want)
+		}
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os/user"
 	"regexp"
 	"strconv"
@@ -79,13 +80,21 @@ func boxMember(policies local.PolicySource, accounts local.Accounts) enrollAccou
 	}
 }
 
-// newEnrollCode is a fresh 128-bit secret, base64url without padding (22 characters).
-func newEnrollCode() (string, error) {
+// newEnrollCode is a fresh 128-bit secret, base64url without padding (22 characters), never starting with "-": a code
+// that does is a value some command lines read as an option. The draw is repeated, so the code is still uniform over the
+// codes that do not start with "-".
+func newEnrollCode() (string, error) { return enrollCodeFrom(rand.Reader) }
+
+func enrollCodeFrom(r io.Reader) (string, error) {
 	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", fmt.Errorf("enroll code: %w", err)
+	for {
+		if _, err := io.ReadFull(r, b[:]); err != nil {
+			return "", fmt.Errorf("enroll code: %w", err)
+		}
+		if code := base64.RawURLEncoding.EncodeToString(b[:]); code[0] != '-' {
+			return code, nil
+		}
 	}
-	return base64.RawURLEncoding.EncodeToString(b[:]), nil
 }
 
 // enrollHandler serves the verb _enroll (design W2-serve §4):

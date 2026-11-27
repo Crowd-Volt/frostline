@@ -15,6 +15,11 @@ import (
 // ErrUnencodable is an argument set the canonical argv cannot carry unambiguously (a positional that starts with "-").
 var ErrUnencodable = errors.New("arguments cannot be written as a command line")
 
+// separatedPositionals says whether a verb's positionals may start with "-": an invite code is random base64url and
+// older codes can lead with "-". Its command line carries "--" before the positionals, so the CLI reads every
+// positional as a value however it starts. Every other verb still refuses such a value (plainTokens).
+func separatedPositionals(verb string) bool { return verb == "_enroll" }
+
 // CanonicalArgv writes a verb's parsed arguments (keyed by argparse destination, as the generated parser produces them)
 // back as one canonical command line for the legacy CLI: options first in grammar order, then positionals, then a
 // sub-command and its own arguments. Values equal to their default are left out, so the CLI applies the same default.
@@ -29,6 +34,7 @@ func CanonicalArgv(cat *schema.Catalog, verb string, args schema.RawArgs) ([]str
 
 func encode(cat *schema.Catalog, g *schema.Grammar, path string, args schema.RawArgs) ([]string, error) {
 	var options, positionals, tail []string
+	separate := false            // a positional of this verb starts with "-": "--" goes before the positionals
 	written := map[string]bool{} // destinations shared by several flags (orderedarg) are written once, in order
 	for _, a := range g.Arguments {
 		raw, ok := args[a.Name]
@@ -60,7 +66,11 @@ func encode(cat *schema.Catalog, g *schema.Grammar, path string, args schema.Raw
 			if err != nil {
 				return nil, err
 			}
-			if err := plainTokens(a, tokens); err != nil {
+			if separatedPositionals(path) {
+				for _, t := range tokens {
+					separate = separate || strings.HasPrefix(t, "-")
+				}
+			} else if err := plainTokens(a, tokens); err != nil {
 				return nil, err
 			}
 			positionals = append(positionals, tokens...)
@@ -122,6 +132,9 @@ func encode(cat *schema.Catalog, g *schema.Grammar, path string, args schema.Raw
 			}
 			options = append(options, more...)
 		}
+	}
+	if separate {
+		options = append(options, "--")
 	}
 	return append(append(options, positionals...), tail...), nil
 }
