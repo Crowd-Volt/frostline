@@ -263,13 +263,18 @@ func (p *ForwardPipe) serve(ctx context.Context, conn *wire.Conn, grant https.Gr
 		return
 	}
 	started := time.Now()
-	event := https.Event{At: started, Token: grant.Name, Route: "forward", Verb: "forward agent", Device: call.Device, Outcome: "started"}
-	p.Audit.Record(&event) // a lease can last for hours: it is on the record from its start, not only at its end
+	verb := wire.VerbName(fmt.Sprintf("forward agent id=%s port=%d", argvValue(argv, "--id"), argvPort(argv)))
+	event := https.Event{At: started, Token: grant.Name, Route: "forward", Verb: verb, Device: call.Device, Outcome: "started"}
+	p.Audit.Record(&event)    // a lease can last for hours: it is on the record from its start, not only at its end
+	ended := func(code int) { // every path after "started" ends on the record, whether or not a lease was ever made
+		p.Audit.Record(&https.Event{At: time.Now(), Token: grant.Name, Route: "forward", Verb: verb, Device: call.Device, Outcome: "ended", Exit: code, Elapsed: time.Since(started)})
+	}
 	dialer := net.Dialer{Timeout: 10 * time.Second}
 	broker, err := dialer.DialContext(ctx, "unix", filepath.Join(orDefaultString(p.Dir, BrokerDir), p.Member+".sock"))
 	if err != nil {
 		p.warn(ctx, "forward pipe: broker", err)
 		refuse("the box could not start the forward (its forward broker is not answering)", 1)
+		ended(1)
 		return
 	}
 	defer func() { _ = broker.Close() }()
@@ -277,11 +282,25 @@ func (p *ForwardPipe) serve(ctx context.Context, conn *wire.Conn, grant https.Gr
 	if _, err = broker.Write(append(request, '\n')); err != nil {
 		p.warn(ctx, "forward pipe: broker request", err)
 		refuse("the box could not start the forward", 1)
+		ended(1)
 		return
 	}
-	code := p.relay(ctx, &fwdRun{conn: conn, broker: broker, stdout: stdout, stderr: stderr, reading: &reading})
-	end := https.Event{At: time.Now(), Token: grant.Name, Route: "forward", Verb: "forward agent", Device: call.Device, Outcome: "ended", Exit: code, Elapsed: time.Since(started)}
-	p.Audit.Record(&end)
+	ended(p.relay(ctx, &fwdRun{conn: conn, broker: broker, stdout: stdout, stderr: stderr, reading: &reading}))
+}
+
+// argvValue is the value after a flag of a checked helper argument list ("" when absent).
+func argvValue(argv []string, flag string) string {
+	for i := 0; i+1 < len(argv); i++ {
+		if argv[i] == flag {
+			return argv[i+1]
+		}
+	}
+	return ""
+}
+
+func argvPort(argv []string) int {
+	port, _ := strconv.Atoi(argvValue(argv, "--port"))
+	return port
 }
 
 // fwdRun is one forward's two connections.

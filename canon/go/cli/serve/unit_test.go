@@ -3,6 +3,7 @@ package serve
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -80,5 +81,39 @@ func TestForwardBrokerUnitsAndNoExecDropIn(t *testing.T) {
 	}
 	if strings.Contains(service, "NoNewPrivileges=yes") {
 		t.Error("the broker runs sudo: it cannot set NoNewPrivileges")
+	}
+}
+
+// The broker unit's settings are the ones measured against the real lease on lab 5: the capability bound and the seccomp filter that
+// contain it, and none of the settings that give the unit a mount namespace, which break it (the helper starts the svc agent in the
+// unit's namespace and the core refuses a service-uid peer that is not in its own).
+func TestForwardBrokerUnitIsTheMeasuredSandbox(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", "..", "stack", "kit", "systemd", "frostline-forward@.service")) // #nosec G304 -- the repo's own unit
+	if err != nil {
+		t.Skipf("the kit's unit is not beside this tree: %v", err)
+	}
+	lines := strings.Split(string(data), "\n")
+	has := func(line string) bool { return slices.Contains(lines, line) }
+	for _, want := range []string{
+		"CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE CAP_NET_ADMIN CAP_KILL CAP_SYS_RESOURCE CAP_DAC_READ_SEARCH",
+		"AmbientCapabilities=", "RestrictSUIDSGID=yes", "MemoryDenyWriteExecute=yes",
+		"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK", "SystemCallFilter=@system-service", "UMask=0022",
+		"IPAddressAllow=localhost", "IPAddressDeny=any",
+	} {
+		if !has(want) {
+			t.Errorf("the broker unit lacks %q", want)
+		}
+	}
+	for _, l := range lines {
+		if strings.HasPrefix(l, "#") {
+			continue
+		}
+		for _, banned := range []string{"ProtectSystem=", "ProtectHome=", "ProtectProc=", "ProcSubset=", "ProtectKernelTunables=", "ProtectKernelModules=",
+			"ProtectKernelLogs=", "ProtectControlGroups=", "PrivateTmp=", "PrivateDevices=", "ReadWritePaths=", "ReadOnlyPaths=", "InaccessiblePaths=",
+			"TemporaryFileSystem=", "BindPaths=", "NoExecPaths=", "NoNewPrivileges=", "UMask=0077", "CAP_DAC_OVERRIDE", "CAP_SYS_ADMIN", "CAP_SYS_PTRACE"} {
+			if strings.Contains(l, banned) {
+				t.Errorf("the broker unit has %q, which was measured to break the lease (a mount namespace) or is not needed", l)
+			}
+		}
 	}
 }

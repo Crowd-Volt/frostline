@@ -58,6 +58,21 @@ class UninstallEntryPoint(unittest.TestCase):
         self.assertIn('frostline_guard_uninstall.py', printed.getvalue())   # the refusal names the one way in
         self.assertIn('install.sh --uninstall', printed.getvalue())
 
+    def test_forward_run_never_enters_the_host_mount_namespace(self) -> None:
+        """the forward broker's unit has no CAP_SYS_PTRACE, so root there cannot stat /proc/1/ns/mnt: a forward touches no mount, and
+        the namespace check must not stand in front of it (measured on lab 5); every other verb still enters it"""
+        entered = []
+        with mock.patch.object(MOUNT.os, 'geteuid', lambda: 0), \
+             mock.patch.object(MOUNT, 'host_namespace', lambda: entered.append(1)), \
+             mock.patch.object(MOUNT, 'state_root', lambda: '/state'), \
+             mock.patch.dict(os.environ, {'SUDO_UID': '1000'}), \
+             mock.patch.object(FL, 'run', lambda *args: 0):
+            self.assertEqual(MOUNT.main(['forward-run', '--id', 'x', '--port', '8081']), 0)
+            self.assertEqual(entered, [])
+            with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                MOUNT.main(['mount-none-such'])
+        self.assertEqual(entered, [1])
+
     def test_the_installer_only_script_refuses_a_non_root_caller(self):
         script = Path(TOOLS, 'frostline_guard_uninstall.py')
         p = subprocess.run([sys.executable, str(script)], capture_output=True, text=True)

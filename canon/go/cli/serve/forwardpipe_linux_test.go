@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -252,4 +253,13 @@ func TestForwardBrokerRefusesAStrangerAndBadWords(t *testing.T) {
 	if _, statErr := os.Stat(mark); statErr == nil {
 		t.Fatal("a refused request started the command")
 	}
+}
+
+// peerCgroup is the cgroup line of a process (cgroup v2), the one the broker requires of its peer.
+func peerCgroup(pid int) string {
+	data, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cgroup")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(string(data), "\n")
 }

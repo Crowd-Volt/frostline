@@ -26,6 +26,7 @@ const (
 
 // Peer is what the kernel says about the process at the other end of a connection.
 type Peer struct {
+	Cgroup       string // /proc/PID/cgroup as read (every hierarchy's line); read before the pidfd poll, so with Alive it names this process
 	Groups       []uint32
 	PID          int32
 	UID          uint32
@@ -119,9 +120,10 @@ func inspect(p *Peer, pidfd int) error {
 	if p.SameMountNS, err = sameMountNS(proc, p.UID == uint32(os.Getuid())); err != nil { //nolint:gosec // a uid
 		return err
 	}
-	if p.DeviceCgroup, err = inDeviceCgroup(proc); err != nil {
+	if p.Cgroup, err = readCgroup(proc); err != nil {
 		return err
 	}
+	p.DeviceCgroup = DeviceCgroupPath(p.Cgroup)
 	p.Alive = !exited(pidfd)
 	return nil
 }
@@ -341,12 +343,12 @@ func sameMountTable(proc string) bool {
 	return false
 }
 
-func inDeviceCgroup(proc string) (bool, error) {
+func readCgroup(proc string) (string, error) {
 	b, err := os.ReadFile(proc + "/cgroup") //nolint:gosec // /proc/PID of the peer
 	if err != nil {
-		return false, fmt.Errorf("peer cgroup: %w", err)
+		return "", fmt.Errorf("peer cgroup: %w", err)
 	}
-	return DeviceCgroupPath(string(b)), nil
+	return string(b), nil
 }
 
 // DeviceCgroupPath reports whether a /proc/PID/cgroup text places the process under a device launch unit: any path

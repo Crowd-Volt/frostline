@@ -198,4 +198,3 @@ func TestKitExtensionNeedsAPublicManifest(t *testing.T) {
 		})
 	}
 }
-

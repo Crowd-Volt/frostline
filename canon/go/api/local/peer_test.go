@@ -132,6 +132,9 @@ func TestPeerCredentialsOfALiveNativeProcess(t *testing.T) {
 	if int(p.PID) != cmd.Process.Pid || int(p.UID) != os.Getuid() || int(p.GID) != os.Getgid() {
 		t.Fatalf("%+v", p)
 	}
+	if want, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/cgroup"); err != nil || p.Cgroup != string(want) || p.Cgroup == "" {
+		t.Fatalf("the peer's cgroup was %q, want %q (%v)", p.Cgroup, want, err)
+	}
 	if p.NoNewPrivs || !p.Alive {
 		t.Fatalf("%+v", p)
 	}

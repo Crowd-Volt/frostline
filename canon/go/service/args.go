@@ -95,6 +95,38 @@ func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 	return out
 }
 
+// ForwardReadDecoders is the core's decoder for `forward`, which no legacy route carries (legacyNever): the two reads only. See
+// forwardReadDecoder.
+func ForwardReadDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
+	out := map[string]ArgsDecoder{}
+	if decode := SchemaDecoder(cat, "forward"); decode != nil {
+		out["forward"] = forwardReadDecoder(decode)
+	}
+	return out
+}
+
+// forwardReadDecoder lets only the two reads of `forward` through the core's decoders: ls and address. `agent` (the box end of
+// a tunnel, which serve answers through the member's broker) and `ended` (it marks a live forward ended) never run as the
+// service user from a call, whatever the origin. Without it the core answered "forward is not available through the Frostline
+// service yet" and a token's forward scope could not even ask what its forwards were.
+func forwardReadDecoder(decode ArgsDecoder) ArgsDecoder {
+	return func(raw json.RawMessage) (Args, error) {
+		args, err := decode(raw)
+		if err != nil {
+			return nil, err
+		}
+		fields, ok := args.(schemaArgs)
+		if !ok {
+			return nil, fmt.Errorf("%w: forward arguments", ErrArgs)
+		}
+		var action string
+		if json.Unmarshal(fields.raw["action"], &action) != nil || (action != "ls" && action != "address") {
+			return nil, fmt.Errorf("%w: the service answers only forward ls and forward address", ErrArgs)
+		}
+		return args, nil
+	}
+}
+
 // NativeDecoders decodes the verbs the core serves with its own Go handler (impl go), through the same generated
 // grammar. They are not legacy routes: the Python argv oracle and the audited legacy set do not apply to them.
 func NativeDecoders(cat *schema.Catalog) map[string]ArgsDecoder {

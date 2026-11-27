@@ -506,7 +506,11 @@ def main(argv):
                           'message': 'the guard unit uninstall moved to the installer-only frostline_guard_uninstall.py; '
                                      'run: sudo bash install.sh --uninstall'}))
         return 1
-    host_namespace()
+    if argv[:1] != ['forward-run']:
+        # A forward touches no mount. It runs from the forward broker's unit, whose bounding set has no CAP_SYS_PTRACE, and without it
+        # root cannot even stat /proc/1/ns/mnt (PID 1 holds capabilities the unit does not): the namespace check would refuse every
+        # served forward (measured on lab 5, REVIEW-1704b). A forward started from a direct shell is in the host's namespace anyway.
+        host_namespace()
     if argv == ['image-boot'] and 'SUDO_UID' not in os.environ:   # canon4.26: systemd at boot, as root
         state = state_root()
         uid, rc = os.lstat(state).st_uid, 0

@@ -370,7 +370,8 @@ func serve(args []string) error {
 	defer func() { _ = store.Close() }()
 	bridge := &legacyBridge{r: runner, owners: store}
 	decoders := service.SchemaDecoders(&cat)
-	maps.Copy(decoders, service.NativeDecoders(&cat)) // _blob and later Go verbs
+	maps.Copy(decoders, service.NativeDecoders(&cat))      // _blob and later Go verbs
+	maps.Copy(decoders, service.ForwardReadDecoders(&cat)) // forward ls and address, for a token's forward scope
 	facts := hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd", Owners: store}
 	blobs := newBlobStore(*state, &bridge.archives) // uploads, assemblies and parked outputs share one archive reservation
 	bridge.blobs = blobs
