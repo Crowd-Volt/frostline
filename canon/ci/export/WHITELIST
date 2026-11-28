@@ -20,6 +20,7 @@ canon/ci/export/FORMATS-ALLOWED
 canon/ci/export/SCANNERS.json
 canon/ci/export/WHITELIST
 canon/ci/fast_lane.py
+canon/ci/port_loc.py
 canon/ci/pr_check.py
 canon/ci/release.py
 canon/ci/release_check.py

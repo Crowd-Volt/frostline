@@ -249,6 +249,11 @@ def lint(env):
             rc = subprocess.run([sys.executable, str(proof_tool), 'lint'], cwd=REPO, env=env).returncode
             if rc:
                 return rc
+        ratchet = REPO / 'canon/ci/port_loc.py'
+        if ratchet.is_file():
+            rc = subprocess.run([sys.executable, str(ratchet), '--check'], cwd=REPO, env=env).returncode
+            if rc:
+                return rc
         quality = REPO / 'canon/ci/cli_quality.py'
         if quality.is_file():
             if not shutil.which('uv'):
