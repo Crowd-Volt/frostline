@@ -16,13 +16,14 @@ import (
 
 // ObservationSession pins trusted host and resident identities for a read.
 type ObservationSession struct {
-	cut      *observe.TreeCut
-	owners   OwnerBook
-	state    string
-	device   model.DeviceID
-	identity ctrl.Identity
-	session  ControlSession
-	uid      uint32
+	cut       *observe.TreeCut
+	completed observe.Report
+	owners    OwnerBook
+	state     string
+	device    model.DeviceID
+	identity  ctrl.Identity
+	session   ControlSession
+	uid       uint32
 	// displayPoints reads the display unrotated (WithDisplayPoints).
 	displayPoints bool
 }
@@ -115,6 +116,41 @@ func (s *ObservationSession) Tree(ctx context.Context, all, hit bool) (validated
 	return value, nil
 }
 
+// FullTree is the resident's tree completed the way the app's whole screen is: the trees of the view-service processes that
+// draw above it (placed where the app hosts them, marked where the app covers them) and the system alert. It is in display
+// points, as the resident read is. all and hit are the resident read's options and also the hosted reads'.
+func (s *ObservationSession) FullTree(ctx context.Context, all, hit bool) (validated.Tree, error) {
+	resident, err := s.Tree(ctx, all, hit)
+	if err != nil {
+		return validated.Tree{}, err
+	}
+	checked, ok := resident.Value()
+	if !ok {
+		return validated.Tree{}, guest.ErrInvalidTree
+	}
+	mailbox, closeMailbox, err := s.openMailbox(ctx)
+	if err != nil {
+		return validated.Tree{}, err
+	}
+	defer closeMailbox()
+	arg := ""
+	if all {
+		arg = "all"
+	}
+	if hit {
+		arg += " hit"
+	}
+	full, report := mailbox.Complete(ctx, &checked, arg)
+	s.completed = report
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return validated.Tree{}, fmt.Errorf("read full tree: %w", ctxErr)
+	}
+	return full, nil
+}
+
+// Completed says what the last full read added (hosted processes, placement, occlusion).
+func (s *ObservationSession) Completed() observe.Report { return s.completed }
+
 // Labels summarizes the tree in the interface coordinate space.
 func (s *ObservationSession) Labels(ctx context.Context, opts observe.LabelOptions) (observe.LabelSummary, model.Geometry, error) {
 	tree, geometry, err := s.uprightTree(ctx)
@@ -155,7 +191,7 @@ func (s *ObservationSession) uprightTree(ctx context.Context) (validated.Tree, m
 	if err != nil {
 		return validated.Tree{}, model.Geometry{}, err
 	}
-	tree, err := s.Tree(ctx, false, false)
+	tree, err := s.FullTree(ctx, false, false)
 	if err != nil {
 		return validated.Tree{}, model.Geometry{}, err
 	}
@@ -166,14 +202,10 @@ func (s *ObservationSession) uprightTree(ctx context.Context) (validated.Tree, m
 	if orientation != current {
 		return validated.Tree{}, model.Geometry{}, ctrl.ErrStale
 	}
-	checked, ok := tree.Value()
-	if !ok {
-		return validated.Tree{}, model.Geometry{}, guest.ErrInvalidTree
-	}
 	geometry := s.Geometry()
 	geometry.Orientation = orientation
-	s.cut = checked.Cut()
-	return checked, geometry, nil
+	s.cut = tree.Cut()
+	return tree, geometry, nil
 }
 
 // TreeCut says the tree the last read used was cut by the observer at its limits (nil when it was not).

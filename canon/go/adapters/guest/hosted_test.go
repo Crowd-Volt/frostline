@@ -1,0 +1,56 @@
+package guest
+
+import (
+	"errors"
+	"strings"
+	"testing"
+)
+
+func TestValidateHostedKeepsGoodNodesAndRefusesBadReplies(t *testing.T) {
+	good := `{"status":"ok","run_ms":4.5,"windows":[{"f":[0,0,402,874],"ctx":5}],"nodes":[{"i":0,"p":-1,"label":"Copy"},"junk",{"i":2,"p":0,"c":[1]}]}`
+	tree, err := ValidateHosted([]byte(good), 77, "ShareSheet")
+	if err != nil || len(tree.Nodes) != 1 || tree.PID != 77 || tree.Process != "ShareSheet" || len(tree.Windows) != 1 || *tree.RunMS != 4.5 {
+		t.Fatalf("%+v %v", tree, err)
+	}
+	for name, bad := range map[string]string{
+		"status":    `{"status":"busy","nodes":[{"i":0}]}`,
+		"no nodes":  `{"status":"ok","nodes":[]}`,
+		"all junk":  `{"status":"ok","nodes":["x"]}`,
+		"duplicate": `{"status":"ok","status":"ok","nodes":[{"i":0}]}`,
+		"utf8":      "{\"status\":\"ok\",\"nodes\":[{\"label\":\"\xff\"}]}",
+		"huge":      `{"status":"ok","nodes":[{"label":"` + strings.Repeat("a", maxReplyBytes) + `"}]}`,
+	} {
+		if _, err := ValidateHosted([]byte(bad), 1, "p"); !errors.Is(err, ErrInvalidTree) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+func TestValidateAlertIsAnAlertOnlyWhileVisible(t *testing.T) {
+	alert, err := ValidateAlert([]byte(`{"state":"visible","title":"T\u001b[31m","message":"M","serial":4,"buttons":[{"title":"OK","frame":[1,2,3,4]}]}`))
+	if err != nil || alert == nil || alert.Title != "T�[31m" && strings.ContainsRune(alert.Title, 0x1b) || alert.Serial != 4 || len(alert.Buttons) != 1 {
+		t.Fatalf("%+v %v", alert, err)
+	}
+	if got, err := ValidateAlert([]byte(`{"state":"answered","title":"T"}`)); got != nil || err != nil {
+		t.Fatalf("an answered alert is none: %+v %v", got, err)
+	}
+	if _, err := ValidateAlert([]byte(`{"state":"visible","serial":9007199254740993}`)); err == nil {
+		t.Fatal("a serial beyond 2^53 must be refused")
+	}
+	if _, err := ValidateAlert([]byte(`{"state":"visible","buttons":[{"title":"x","frame":[1e30,0,0,0]}]}`)); err == nil {
+		t.Fatal("a frame out of range must be refused")
+	}
+}
+
+func TestValidateHitAndHosts(t *testing.T) {
+	if hit, err := ValidateHit([]byte(`{"status":"ok","answers":[0,1],"remote_views":2}`)); err != nil || len(hit.Answers) != 2 || hit.RemoteViews != 2 {
+		t.Fatalf("%+v %v", hit, err)
+	}
+	if _, err := ValidateHit([]byte(`{"status":"error"}`)); err == nil {
+		t.Fatal("a refused hit test must not be read")
+	}
+	hosts, err := ValidateRemoteHosts([]byte(`{"status":"ok","hosts":[{"ctx":1,"f":[0,0,1,1]},{"ctx":2,"f":[1e30,0,1,1]}]}`))
+	if err != nil || len(hosts) != 1 || hosts[0].Ctx != 1 {
+		t.Fatalf("%+v %v", hosts, err)
+	}
+}

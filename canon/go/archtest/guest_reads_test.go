@@ -31,6 +31,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/control_session_linux.go:readSessionRecord",  // host: the host session record
 		"adapters/hostfacts/ref_frame_linux.go:refFrameDir",              // host: pins the host-recorded run directory
 		"adapters/hostfacts/ref_frame_linux.go:LockRefInput",             // host: opens the host input lock
+		"adapters/hostfacts/ref_frame_linux.go:openDeviceState",          // host: pins the host's device state folders
+		"adapters/hostfacts/observation_mailbox_linux.go:Hold",           // host: opens the device's text lock (O_NOFOLLOW, owner and type checked)
+		"adapters/hostfacts/observation_mailbox_linux.go:SetCounter",     // host: replaces the device's text counter atomically
 		"adapters/hostfacts/ref_frame_linux.go:readRefDoc",               // host: reads the host-owned frame
 		"adapters/hostfacts/ref_frame_linux.go:writeRefDoc",              // host: replaces the host-owned frame atomically
 		"adapters/hostfacts/observation_shot_linux.go:SaveScreenshot",    // host: opens the configured host state root

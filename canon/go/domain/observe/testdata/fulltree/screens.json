@@ -1,0 +1,1826 @@
+[
+ {
+  "alert": null,
+  "expected": {
+   "nodes": [
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "i": 0,
+     "p": -1,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      84.0
+     ],
+     "cls": "UINavigationBar",
+     "d": 1,
+     "f": [
+      0,
+      62,
+      402,
+      44
+     ],
+     "i": 1,
+     "p": 0,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      84.0
+     ],
+     "cls": "UILabel",
+     "d": 2,
+     "f": [
+      150.5,
+      66,
+      101,
+      36
+     ],
+     "i": 2,
+     "label": "Settings",
+     "p": 1,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      456.0
+     ],
+     "cls": "UITableView",
+     "d": 1,
+     "f": [
+      0,
+      106,
+      402,
+      700
+     ],
+     "i": 3,
+     "p": 0,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      134.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      106,
+      402,
+      56
+     ],
+     "i": 4,
+     "id": "row.0",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      134.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      118,
+      200.25,
+      32
+     ],
+     "i": 5,
+     "label": "Wi-Fi",
+     "p": 4,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      190.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      162,
+      402,
+      56
+     ],
+     "i": 6,
+     "id": "row.1",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      190.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      174,
+      200.25,
+      32
+     ],
+     "i": 7,
+     "label": "Bluetooth",
+     "p": 6,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      246.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      218,
+      402,
+      56
+     ],
+     "i": 8,
+     "id": "row.2",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      246.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      230,
+      200.25,
+      32
+     ],
+     "i": 9,
+     "label": "Cellular",
+     "p": 8,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      302.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      274,
+      402,
+      56
+     ],
+     "i": 10,
+     "id": "row.3",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      302.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      286,
+      200.25,
+      32
+     ],
+     "i": 11,
+     "label": "Notifications",
+     "p": 10,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      358.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      330,
+      402,
+      56
+     ],
+     "i": 12,
+     "id": "row.4",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      358.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      342,
+      200.25,
+      32
+     ],
+     "i": 13,
+     "label": "Sounds",
+     "p": 12,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      414.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      386,
+      402,
+      56
+     ],
+     "i": 14,
+     "id": "row.5",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      414.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      398,
+      200.25,
+      32
+     ],
+     "i": 15,
+     "label": "Focus",
+     "p": 14,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      470.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      442,
+      402,
+      56
+     ],
+     "i": 16,
+     "id": "row.6",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      470.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      454,
+      200.25,
+      32
+     ],
+     "i": 17,
+     "label": "Screen Time",
+     "p": 16,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      526.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      498,
+      402,
+      56
+     ],
+     "i": 18,
+     "id": "row.7",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      526.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      510,
+      200.25,
+      32
+     ],
+     "i": 19,
+     "label": "General",
+     "p": 18,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      832.5
+     ],
+     "cls": "UITabBar",
+     "d": 1,
+     "f": [
+      0,
+      791,
+      402,
+      83
+     ],
+     "i": 20,
+     "p": 0,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      56.0,
+      821.5
+     ],
+     "cls": "UITabBarButton",
+     "d": 2,
+     "f": [
+      16,
+      797,
+      80,
+      49
+     ],
+     "i": 21,
+     "label": "Home",
+     "p": 20,
+     "selected": true,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      27.0
+     ],
+     "cls": "UIStatusBar",
+     "d": 1,
+     "f": [
+      0,
+      0,
+      402,
+      54
+     ],
+     "i": 22,
+     "p": 0,
+     "vis": false
+    }
+   ],
+   "status": "ok",
+   "windows": [
+    {
+     "ctx": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ]
+    }
+   ]
+  },
+  "hit": null,
+  "hit_rule": null,
+  "hosted": [],
+  "name": "list",
+  "remotehosts": null,
+  "resident": {
+   "nodes": [
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "i": 0,
+     "p": -1,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      84.0
+     ],
+     "cls": "UINavigationBar",
+     "d": 1,
+     "f": [
+      0,
+      62,
+      402,
+      44
+     ],
+     "i": 1,
+     "p": 0,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      84.0
+     ],
+     "cls": "UILabel",
+     "d": 2,
+     "f": [
+      150.5,
+      66,
+      101,
+      36
+     ],
+     "i": 2,
+     "label": "Settings",
+     "p": 1,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      456.0
+     ],
+     "cls": "UITableView",
+     "d": 1,
+     "f": [
+      0,
+      106,
+      402,
+      700
+     ],
+     "i": 3,
+     "p": 0,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      134.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      106,
+      402,
+      56
+     ],
+     "i": 4,
+     "id": "row.0",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      134.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      118,
+      200.25,
+      32
+     ],
+     "i": 5,
+     "label": "Wi-Fi",
+     "p": 4,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      190.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      162,
+      402,
+      56
+     ],
+     "i": 6,
+     "id": "row.1",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      190.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      174,
+      200.25,
+      32
+     ],
+     "i": 7,
+     "label": "Bluetooth",
+     "p": 6,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      246.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      218,
+      402,
+      56
+     ],
+     "i": 8,
+     "id": "row.2",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      246.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      230,
+      200.25,
+      32
+     ],
+     "i": 9,
+     "label": "Cellular",
+     "p": 8,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      302.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      274,
+      402,
+      56
+     ],
+     "i": 10,
+     "id": "row.3",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      302.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      286,
+      200.25,
+      32
+     ],
+     "i": 11,
+     "label": "Notifications",
+     "p": 10,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      358.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      330,
+      402,
+      56
+     ],
+     "i": 12,
+     "id": "row.4",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      358.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      342,
+      200.25,
+      32
+     ],
+     "i": 13,
+     "label": "Sounds",
+     "p": 12,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      414.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      386,
+      402,
+      56
+     ],
+     "i": 14,
+     "id": "row.5",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      414.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      398,
+      200.25,
+      32
+     ],
+     "i": 15,
+     "label": "Focus",
+     "p": 14,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      470.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      442,
+      402,
+      56
+     ],
+     "i": 16,
+     "id": "row.6",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      470.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      454,
+      200.25,
+      32
+     ],
+     "i": 17,
+     "label": "Screen Time",
+     "p": 16,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      526.0
+     ],
+     "cls": "UITableViewCell",
+     "d": 2,
+     "f": [
+      0,
+      498,
+      402,
+      56
+     ],
+     "i": 18,
+     "id": "row.7",
+     "p": 3,
+     "vis": true
+    },
+    {
+     "c": [
+      120.125,
+      526.0
+     ],
+     "cls": "UILabel",
+     "d": 3,
+     "f": [
+      20,
+      510,
+      200.25,
+      32
+     ],
+     "i": 19,
+     "label": "General",
+     "p": 18,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      832.5
+     ],
+     "cls": "UITabBar",
+     "d": 1,
+     "f": [
+      0,
+      791,
+      402,
+      83
+     ],
+     "i": 20,
+     "p": 0,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      56.0,
+      821.5
+     ],
+     "cls": "UITabBarButton",
+     "d": 2,
+     "f": [
+      16,
+      797,
+      80,
+      49
+     ],
+     "i": 21,
+     "label": "Home",
+     "p": 20,
+     "selected": true,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      27.0
+     ],
+     "cls": "UIStatusBar",
+     "d": 1,
+     "f": [
+      0,
+      0,
+      402,
+      54
+     ],
+     "i": 22,
+     "p": 0,
+     "vis": false
+    }
+   ],
+   "status": "ok",
+   "windows": [
+    {
+     "ctx": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "alert": null,
+  "expected": {
+   "hosted": [
+    {
+     "nodes": 6,
+     "pid": 4000,
+     "process": "SafariViewService",
+     "run_ms": 41.5
+    },
+    {
+     "nodes": 3,
+     "pid": 4001,
+     "process": "kbd",
+     "run_ms": 12
+    }
+   ],
+   "hosted_occlusion": {
+    "checked": 9,
+    "occluded": 5,
+    "orientation": 1,
+    "remote_views": 1
+   },
+   "hosted_placed": [
+    {
+     "ctx": 4242,
+     "dx": 0.25,
+     "dy": 613.34,
+     "pid": 4001,
+     "window": 0
+    }
+   ],
+   "nodes": [
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "i": 0,
+     "p": -1,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      150.0
+     ],
+     "cls": "UIView",
+     "d": 1,
+     "f": [
+      20,
+      120,
+      362,
+      60
+     ],
+     "i": 1,
+     "label": "Sign in",
+     "p": 0,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      737.0
+     ],
+     "cls": "_UIRemoteView",
+     "d": 1,
+     "f": [
+      0,
+      600,
+      402,
+      274
+     ],
+     "i": 2,
+     "p": 0,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      65.0,
+      82.0
+     ],
+     "cls": "UIButton",
+     "d": 1,
+     "f": [
+      20,
+      60,
+      90,
+      44
+     ],
+     "i": 3,
+     "label": "Cancel",
+     "p": 0,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "hi": 0,
+     "i": 4,
+     "p": -1,
+     "pid": 4000,
+     "process": "SafariViewService",
+     "synthetic": "hosted",
+     "vis": true,
+     "wi": 0
+    },
+    {
+     "c": [
+      201.0,
+      464.0
+     ],
+     "cls": "SFSafariViewControllerView",
+     "d": 1,
+     "f": [
+      0,
+      54,
+      402,
+      820
+     ],
+     "hi": 1,
+     "i": 5,
+     "p": 4,
+     "pid": 4000,
+     "process": "SafariViewService",
+     "synthetic": "hosted",
+     "vis": true,
+     "wi": 0
+    },
+    {
+     "button": true,
+     "c": [
+      360.0,
+      79.0
+     ],
+     "cls": "UIButton",
+     "d": 2,
+     "f": [
+      330,
+      62,
+      60,
+      34
+     ],
+     "hi": 2,
+     "i": 6,
+     "label": "Done",
+     "p": 5,
+     "pid": 4000,
+     "process": "SafariViewService",
+     "synthetic": "hosted",
+     "vis": true,
+     "wi": 0
+    },
+    {
+     "c": [
+      201.0,
+      260.0
+     ],
+     "cls": "UILabel",
+     "d": 2,
+     "f": [
+      40,
+      240,
+      322,
+      40
+     ],
+     "hi": 3,
+     "i": 7,
+     "label": "Authorize \"Frostline\"",
+     "p": 5,
+     "pid": 4000,
+     "process": "SafariViewService",
+     "synthetic": "hosted",
+     "vis": true,
+     "wi": 0
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      725.0
+     ],
+     "cls": "UIButton",
+     "d": 2,
+     "f": [
+      40,
+      700,
+      322,
+      50
+     ],
+     "hi": 4,
+     "i": 8,
+     "id": "continue",
+     "label": "Continue",
+     "occluded": "app",
+     "p": 5,
+     "pid": 4000,
+     "process": "SafariViewService",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 0
+    },
+    {
+     "button": true,
+     "c": [
+      60.0,
+      662.3
+     ],
+     "cls": "UIButton",
+     "d": 2,
+     "f": [
+      10,
+      640.3,
+      100,
+      44
+     ],
+     "hi": 5,
+     "i": 9,
+     "label": "Hidden under the app",
+     "occluded": "app",
+     "p": 5,
+     "pid": 4000,
+     "process": "SafariViewService",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 0
+    },
+    {
+     "c": [
+      201.25,
+      743.34
+     ],
+     "cls": "UIInputWindowController",
+     "d": 0,
+     "f": [
+      0.25,
+      613.34,
+      402,
+      260
+     ],
+     "hi": 0,
+     "i": 10,
+     "occluded": "app",
+     "p": -1,
+     "pid": 4001,
+     "process": "kbd",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 0
+    },
+    {
+     "c": [
+      201.25,
+      743.54
+     ],
+     "cls": "UIKeyboardLayoutStar",
+     "d": 1,
+     "f": [
+      3.75,
+      623.54,
+      395,
+      240
+     ],
+     "hi": 1,
+     "i": 11,
+     "occluded": "app",
+     "p": 10,
+     "pid": 4001,
+     "process": "kbd",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 0
+    },
+    {
+     "button": true,
+     "c": [
+      349.62,
+      824.79
+     ],
+     "cls": "UIKBKeyplaneView",
+     "d": 2,
+     "f": [
+      300.37,
+      803.79,
+      98.5,
+      42
+     ],
+     "hi": 2,
+     "i": 12,
+     "label": "return",
+     "occluded": "app",
+     "p": 11,
+     "pid": 4001,
+     "process": "kbd",
+     "synthetic": "hosted",
+     "vis": false,
+     "wi": 0
+    }
+   ],
+   "status": "ok",
+   "windows": [
+    {
+     "ctx": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ]
+    }
+   ]
+  },
+  "hit": {
+   "argument": "60,662.3;201,260;201,437;201,464;201,725;201.2,743.3;201.2,743.5;349.6,824.8;360,79",
+   "reply": {
+    "answers": [
+     0,
+     1,
+     1,
+     1,
+     0,
+     0,
+     0,
+     0,
+     1
+    ],
+    "remote_views": 1,
+    "status": "ok"
+   }
+  },
+  "hit_rule": "app-covers-below-y=650",
+  "hosted": [
+   {
+    "pid": 4000,
+    "process": "/System/Library/Frameworks/SafariServices.framework/SafariViewService",
+    "reply": {
+     "nodes": [
+      {
+       "c": [
+        201.0,
+        437.0
+       ],
+       "cls": "UIWindow",
+       "d": 0,
+       "f": [
+        0,
+        0,
+        402,
+        874
+       ],
+       "i": 0,
+       "p": -1,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "c": [
+        201.0,
+        464.0
+       ],
+       "cls": "SFSafariViewControllerView",
+       "d": 1,
+       "f": [
+        0,
+        54,
+        402,
+        820
+       ],
+       "i": 1,
+       "p": 0,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "button": true,
+       "c": [
+        360.0,
+        79.0
+       ],
+       "cls": "UIButton",
+       "d": 2,
+       "f": [
+        330,
+        62,
+        60,
+        34
+       ],
+       "i": 2,
+       "label": "Done",
+       "p": 1,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "c": [
+        201.0,
+        260.0
+       ],
+       "cls": "UILabel",
+       "d": 2,
+       "f": [
+        40,
+        240,
+        322,
+        40
+       ],
+       "i": 3,
+       "label": "Authorize \"Frostline\"",
+       "p": 1,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "button": true,
+       "c": [
+        201.0,
+        725.0
+       ],
+       "cls": "UIButton",
+       "d": 2,
+       "f": [
+        40,
+        700,
+        322,
+        50
+       ],
+       "i": 4,
+       "id": "continue",
+       "label": "Continue",
+       "p": 1,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "button": true,
+       "c": [
+        60.0,
+        662.3
+       ],
+       "cls": "UIButton",
+       "d": 2,
+       "f": [
+        10,
+        640.3,
+        100,
+        44
+       ],
+       "i": 5,
+       "label": "Hidden under the app",
+       "p": 1,
+       "vis": true,
+       "wi": 0
+      }
+     ],
+     "run_ms": 41.5,
+     "status": "ok",
+     "windows": [
+      {
+       "ctx": 0,
+       "f": [
+        0,
+        0,
+        402,
+        874
+       ]
+      }
+     ]
+    }
+   },
+   {
+    "pid": 4001,
+    "process": "/usr/libexec/kbd",
+    "reply": {
+     "nodes": [
+      {
+       "c": [
+        201.0,
+        130.0
+       ],
+       "cls": "UIInputWindowController",
+       "d": 0,
+       "f": [
+        0,
+        0,
+        402,
+        260
+       ],
+       "i": 0,
+       "p": -1,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "c": [
+        201.0,
+        130.2
+       ],
+       "cls": "UIKeyboardLayoutStar",
+       "d": 1,
+       "f": [
+        3.5,
+        10.2,
+        395,
+        240
+       ],
+       "i": 1,
+       "p": 0,
+       "vis": true,
+       "wi": 0
+      },
+      {
+       "button": true,
+       "c": [
+        349.373,
+        211.456
+       ],
+       "cls": "UIKBKeyplaneView",
+       "d": 2,
+       "f": [
+        300.123,
+        190.456,
+        98.5,
+        42
+       ],
+       "i": 2,
+       "label": "return",
+       "p": 1,
+       "vis": true,
+       "wi": 0
+      }
+     ],
+     "run_ms": 12,
+     "status": "ok",
+     "windows": [
+      {
+       "ctx": 4242,
+       "f": [
+        0,
+        0,
+        402,
+        260
+       ]
+      }
+     ]
+    }
+   }
+  ],
+  "name": "hosted-sheet",
+  "remotehosts": {
+   "hosts": [
+    {
+     "ctx": 4242,
+     "f": [
+      0.25,
+      613.337,
+      402,
+      260
+     ]
+    },
+    {
+     "ctx": 7,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ]
+    }
+   ],
+   "status": "ok"
+  },
+  "resident": {
+   "nodes": [
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "i": 0,
+     "p": -1,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      150.0
+     ],
+     "cls": "UIView",
+     "d": 1,
+     "f": [
+      20,
+      120,
+      362,
+      60
+     ],
+     "i": 1,
+     "label": "Sign in",
+     "p": 0,
+     "vis": true
+    },
+    {
+     "c": [
+      201.0,
+      737.0
+     ],
+     "cls": "_UIRemoteView",
+     "d": 1,
+     "f": [
+      0,
+      600,
+      402,
+      274
+     ],
+     "i": 2,
+     "p": 0,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      65.0,
+      82.0
+     ],
+     "cls": "UIButton",
+     "d": 1,
+     "f": [
+      20,
+      60,
+      90,
+      44
+     ],
+     "i": 3,
+     "label": "Cancel",
+     "p": 0,
+     "vis": true
+    }
+   ],
+   "status": "ok",
+   "windows": [
+    {
+     "ctx": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ]
+    }
+   ]
+  }
+ },
+ {
+  "alert": {
+   "buttons": [
+    {
+     "frame": [
+      51,
+      440,
+      150,
+      44
+     ],
+     "title": "Don't Allow"
+    },
+    {
+     "title": "Allow"
+    }
+   ],
+   "message": "Notifications may include alerts, sounds, and icon badges.",
+   "message_frame": [
+    60,
+    360,
+    280,
+    60
+   ],
+   "platter": [
+    51,
+    300,
+    300,
+    180
+   ],
+   "serial": 7,
+   "state": "visible",
+   "title": "\"Frostline\" Would Like to Send You Notifications"
+  },
+  "expected": {
+   "nodes": [
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "i": 0,
+     "p": -1,
+     "vis": true
+    },
+    {
+     "c": [
+      120.0,
+      140.0
+     ],
+     "cls": "UILabel",
+     "d": 1,
+     "f": [
+      20,
+      120,
+      200,
+      40
+     ],
+     "i": 1,
+     "label": "Find a Show",
+     "p": 0,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      70.0,
+      222.0
+     ],
+     "cls": "UIButton",
+     "d": 1,
+     "f": [
+      20,
+      200,
+      100,
+      44
+     ],
+     "i": 2,
+     "label": "Search",
+     "p": 0,
+     "vis": true
+    },
+    {
+     "button": false,
+     "c": [
+      201.0,
+      390.0
+     ],
+     "cls": "FrostlineSystemAlert",
+     "d": 0,
+     "f": [
+      51.0,
+      300.0,
+      300.0,
+      180.0
+     ],
+     "i": 3,
+     "label": "\"Frostline\" Would Like to Send You Notifications",
+     "p": -1,
+     "synthetic": "system-alert",
+     "vis": true
+    },
+    {
+     "button": false,
+     "c": [
+      200.0,
+      390.0
+     ],
+     "cls": "FrostlineSystemAlert",
+     "d": 0,
+     "f": [
+      60.0,
+      360.0,
+      280.0,
+      60.0
+     ],
+     "i": 4,
+     "label": "Notifications may include alerts, sounds, and icon badges.",
+     "p": -1,
+     "synthetic": "system-alert",
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      126.0,
+      462.0
+     ],
+     "cls": "FrostlineSystemAlert",
+     "d": 0,
+     "f": [
+      51.0,
+      440.0,
+      150.0,
+      44.0
+     ],
+     "i": 5,
+     "label": "Don't Allow",
+     "p": -1,
+     "synthetic": "system-alert",
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      201.0,
+      360.0
+     ],
+     "cls": "FrostlineSystemAlert",
+     "d": 0,
+     "f": [
+      51.0,
+      330.0,
+      300.0,
+      60.0
+     ],
+     "i": 6,
+     "label": "Allow",
+     "p": -1,
+     "synthetic": "system-alert",
+     "vis": true
+    }
+   ],
+   "status": "ok",
+   "system_alert": {
+    "buttons": [
+     "Don't Allow",
+     "Allow"
+    ],
+    "message": "Notifications may include alerts, sounds, and icon badges.",
+    "serial": 7,
+    "title": "\"Frostline\" Would Like to Send You Notifications"
+   },
+   "windows": [
+    {
+     "ctx": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ]
+    }
+   ]
+  },
+  "hit": null,
+  "hit_rule": null,
+  "hosted": [],
+  "name": "system-alert",
+  "remotehosts": null,
+  "resident": {
+   "nodes": [
+    {
+     "c": [
+      201.0,
+      437.0
+     ],
+     "cls": "UIWindow",
+     "d": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ],
+     "i": 0,
+     "p": -1,
+     "vis": true
+    },
+    {
+     "c": [
+      120.0,
+      140.0
+     ],
+     "cls": "UILabel",
+     "d": 1,
+     "f": [
+      20,
+      120,
+      200,
+      40
+     ],
+     "i": 1,
+     "label": "Find a Show",
+     "p": 0,
+     "vis": true
+    },
+    {
+     "button": true,
+     "c": [
+      70.0,
+      222.0
+     ],
+     "cls": "UIButton",
+     "d": 1,
+     "f": [
+      20,
+      200,
+      100,
+      44
+     ],
+     "i": 2,
+     "label": "Search",
+     "p": 0,
+     "vis": true
+    }
+   ],
+   "status": "ok",
+   "windows": [
+    {
+     "ctx": 0,
+     "f": [
+      0,
+      0,
+      402,
+      874
+     ]
+    }
+   ]
+  }
+ }
+]

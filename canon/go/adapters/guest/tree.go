@@ -25,9 +25,10 @@ const (
 var ErrInvalidTree = errors.New("invalid guest accessibility tree")
 
 type treeWire struct {
-	Alert  *observe.SystemAlert `json:"system_alert"`
-	Status string               `json:"status"`
-	Nodes  []json.RawMessage    `json:"nodes"`
+	Alert   *observe.SystemAlert `json:"system_alert"`
+	Status  string               `json:"status"`
+	Nodes   []json.RawMessage    `json:"nodes"`
+	Windows []observe.Window     `json:"windows"`
 	// The observer says when it cut the read at its limits (soak 11-25, B18). Truncated is 1 or 0 from this observer, true or
 	// false from another; the rest are small counts. All are advice for the reply's words: a field of the wrong type is ignored
 	// and never fails the tree.
@@ -53,7 +54,7 @@ func ValidateTree(data []byte) (validated.Validated[validated.Tree], error) {
 	if err != nil {
 		return validated.Validated[validated.Tree]{}, err
 	}
-	return validated.MintTree(tree.Nodes, tree.Alert, tree.Skipped, tree.Cut), nil
+	return validated.MintTree(tree.Nodes, tree.Alert, tree.Skipped, tree.Cut, tree.Windows), nil
 }
 
 type decodedTree struct {
@@ -61,6 +62,7 @@ type decodedTree struct {
 	Cut     *observe.TreeCut
 	Nodes   []observe.Node
 	Skipped []observe.SkippedNode
+	Windows []observe.Window
 }
 
 // smallCount reads a count the observer reports for the reply's words: a JSON integer from 0 to a million, else false.
@@ -97,7 +99,7 @@ func decodeTree(data []byte) (decodedTree, error) {
 	if len(data) > maxReplyBytes || !utf8.Valid(data) || !strictJSON(data) || json.Unmarshal(data, &wire) != nil || wire.Status != "ok" || len(wire.Nodes) > maxNodes {
 		return decodedTree{}, ErrInvalidTree
 	}
-	tree := decodedTree{Alert: wire.Alert, Cut: treeCut(&wire), Nodes: make([]observe.Node, 0, len(wire.Nodes))}
+	tree := decodedTree{Alert: wire.Alert, Cut: treeCut(&wire)}
 	if tree.Alert != nil {
 		if len(tree.Alert.Buttons) > 64 || tree.Alert.Serial >= 1<<53 {
 			return decodedTree{}, ErrInvalidTree
@@ -108,31 +110,58 @@ func decodeTree(data []byte) (decodedTree, error) {
 			tree.Alert.Buttons[i] = observe.TerminalText(title)
 		}
 	}
-	for i, raw := range wire.Nodes {
+	tree.Nodes, tree.Skipped = decodeNodes(wire.Nodes)
+	tree.Windows = checkedWindows(wire.Windows)
+	return tree, nil
+}
+
+// decodeNodes reads the nodes of a reply, one by one: a node that cannot be read or used is skipped and recorded.
+func decodeNodes(raws []json.RawMessage) ([]observe.Node, []observe.SkippedNode) {
+	nodes := make([]observe.Node, 0, len(raws))
+	var skipped []observe.SkippedNode
+	for i, raw := range raws {
 		var node observe.Node
 		if len(raw) == 0 || raw[0] != '{' || json.Unmarshal(raw, &node) != nil {
-			tree.Skipped = append(tree.Skipped, observe.SkippedNode{Index: i, ID: -1, Reason: observe.SkipMalformed, Dropped: true})
+			skipped = append(skipped, observe.SkippedNode{Index: i, ID: -1, Reason: observe.SkipMalformed, Dropped: true})
 			continue
 		}
 		if !inRange(node.Frame) || !inRange(node.Center) {
-			tree.Skipped = append(tree.Skipped, observe.SkippedNode{Index: i, ID: node.ID, Reason: observe.SkipCoordinateRange, Dropped: true})
+			skipped = append(skipped, observe.SkippedNode{Index: i, ID: node.ID, Reason: observe.SkipCoordinateRange, Dropped: true})
 			continue
 		}
 		switch {
 		case len(node.Center) == 1:
-			tree.Skipped = append(tree.Skipped, observe.SkippedNode{Index: i, ID: node.ID, Reason: observe.SkipCenterArity, Dropped: true})
+			skipped = append(skipped, observe.SkippedNode{Index: i, ID: node.ID, Reason: observe.SkipCenterArity, Dropped: true})
 			continue
 		case len(node.Center) > 2:
 			node.Center = node.Center[:2] // the legacy reader used the first two
-			tree.Skipped = append(tree.Skipped, observe.SkippedNode{Index: i, ID: node.ID, Reason: observe.SkipCenterArity})
+			skipped = append(skipped, observe.SkippedNode{Index: i, ID: node.ID, Reason: observe.SkipCenterArity})
 		}
 		if len(node.Frame) != 0 && len(node.Frame) != 4 {
 			node.Frame = nil // the legacy reader treated a frame of the wrong length as none
-			tree.Skipped = append(tree.Skipped, observe.SkippedNode{Index: i, ID: node.ID, Reason: observe.SkipFrameArity})
+			skipped = append(skipped, observe.SkippedNode{Index: i, ID: node.ID, Reason: observe.SkipFrameArity})
 		}
-		tree.Nodes = append(tree.Nodes, node)
+		nodes = append(nodes, node)
 	}
-	return tree, nil
+	return nodes, skipped
+}
+
+// maxWindows bounds the windows one reply may list.
+const maxWindows = 256
+
+// checkedWindows keeps the windows whose coordinates are in range (a window of the wrong frame length stays: its readers
+// check the length).
+func checkedWindows(windows []observe.Window) []observe.Window {
+	var out []observe.Window
+	for i := range windows {
+		if len(out) == maxWindows {
+			break
+		}
+		if inRange(windows[i].Frame) {
+			out = append(out, windows[i])
+		}
+	}
+	return out
 }
 
 // inRange reports whether every coordinate is within the accepted magnitude.

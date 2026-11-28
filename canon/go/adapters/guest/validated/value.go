@@ -33,11 +33,15 @@ func (v *Validated[T]) Value() (T, bool) { return v.value, v.valid }
 
 // Tree contains a validated accessibility reply.
 type Tree struct {
-	alert   *observe.SystemAlert
-	cut     *observe.TreeCut
+	alert *observe.SystemAlert
+	cut   *observe.TreeCut
+	// ext holds what only the full-tree read uses, off the value a method copies.
+	ext     *treeExt
 	nodes   []observe.Node
 	skipped []observe.SkippedNode
 }
+
+type treeExt struct{ windows []observe.Window }
 
 // Cut says the observer cut this tree read at its limits, or is nil when it did not.
 func (t Tree) Cut() *observe.TreeCut {
@@ -50,6 +54,30 @@ func (t Tree) Cut() *observe.TreeCut {
 		cut.Frontmost = &kept
 	}
 	return &cut
+}
+
+// Windows lists the windows the resident tree reported (frames in display points).
+func (t Tree) Windows() []observe.Window {
+	if t.ext == nil {
+		return nil
+	}
+	return slices.Clone(t.ext.windows)
+}
+
+// Complete adds the view-service trees and the system alert to the app's tree (observe.Compose), and says what it did. The
+// parts come from guest validation too, so the result is as checked as the tree it extends.
+func (t Tree) Complete(parts *observe.Parts) (Tree, observe.Report) {
+	parts.Windows = t.Windows()
+	nodes, report := observe.Compose(t.nodes, parts)
+	out := t
+	out.nodes = nodes
+	if parts.Alert != nil {
+		out.alert = &observe.SystemAlert{Title: parts.Alert.Title, Message: parts.Alert.Message, Serial: parts.Alert.Serial}
+		for i := range parts.Alert.Buttons {
+			out.alert.Buttons = append(out.alert.Buttons, parts.Alert.Buttons[i].Title)
+		}
+	}
+	return out, report
 }
 
 // Skipped lists the nodes validation dropped or normalized, in payload order.
@@ -214,8 +242,9 @@ func (p *PNG) Size() image.Point { return p.size }
 func (p *PNG) Reader() io.Reader { return p.reader() }
 
 // MintTree is reserved for the guest validation boundary.
-func MintTree(nodes []observe.Node, alert *observe.SystemAlert, skipped []observe.SkippedNode, cut *observe.TreeCut) Validated[Tree] {
-	return Validated[Tree]{value: Tree{nodes: nodes, alert: alert, skipped: skipped, cut: cut}, valid: true}
+func MintTree(nodes []observe.Node, alert *observe.SystemAlert, skipped []observe.SkippedNode, cut *observe.TreeCut,
+	windows []observe.Window) Validated[Tree] {
+	return Validated[Tree]{value: Tree{nodes: nodes, alert: alert, skipped: skipped, cut: cut, ext: &treeExt{windows: windows}}, valid: true}
 }
 
 // MintPNG is reserved for the guest validation boundary. reader must return

@@ -70,32 +70,11 @@ func refFrameDir(session *ControlSession) (*os.File, string, error) {
 // returned file to release it.
 func LockRefInput(ctx context.Context, session *ControlSession, device model.DeviceID) (*os.File, error) {
 	uid := session.Endpoint.UID
-	if device != "" && !deviceRE.MatchString(string(device)) {
-		return nil, ErrControlPeer
-	}
-	root, err := os.Open(session.Endpoint.Root)
-	if err != nil {
-		return nil, fmt.Errorf("open reference state: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-	agent, err := openShotDirectory(root, "frostline-agent", uid)
+	dir, err := openDeviceState(session.Endpoint.Root, uid, device)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = agent.Close() }()
-	dir := agent
-	if device != "" {
-		devices, openErr := openShotDirectory(agent, "devices", uid)
-		if openErr != nil {
-			return nil, openErr
-		}
-		defer func() { _ = devices.Close() }()
-		dir, openErr = openShotDirectory(devices, string(device), uid)
-		if openErr != nil {
-			return nil, openErr
-		}
-		defer func() { _ = dir.Close() }()
-	}
+	defer func() { _ = dir.Close() }()
 	fd, err := syscall.Openat(int(dir.Fd()), "input.lock", syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open reference input lock: %w", err)
@@ -122,6 +101,34 @@ func LockRefInput(ctx context.Context, session *ControlSession, device model.Dev
 		case <-ticker.C:
 		}
 	}
+}
+
+// openDeviceState pins the host's folder for one device under the state root (frostline-agent, or its devices/NAME): the
+// place of the device's input and text locks and counters. Every folder on the way is the host user's and not writable
+// by others.
+func openDeviceState(root string, uid uint32, device model.DeviceID) (*os.File, error) {
+	if device != "" && !deviceRE.MatchString(string(device)) {
+		return nil, ErrControlPeer
+	}
+	state, err := os.Open(root) //nolint:gosec // the host state root from the host session record
+	if err != nil {
+		return nil, fmt.Errorf("open reference state: %w", err)
+	}
+	defer func() { _ = state.Close() }()
+	agent, err := openShotDirectory(state, "frostline-agent", uid)
+	if err != nil {
+		return nil, err
+	}
+	if device == "" {
+		return agent, nil
+	}
+	defer func() { _ = agent.Close() }()
+	devices, err := openShotDirectory(agent, "devices", uid)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = devices.Close() }()
+	return openShotDirectory(devices, string(device), uid)
 }
 
 func ownedRegular(fd int, uid uint32) bool {

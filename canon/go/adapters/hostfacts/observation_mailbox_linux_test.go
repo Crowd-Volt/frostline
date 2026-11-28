@@ -1,0 +1,265 @@
+package hostfacts_test
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"frostline/adapters/ax"
+	"frostline/adapters/guest"
+	"frostline/domain/observe"
+)
+
+type sequence struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (s *sequence) Hold(context.Context) (func(), error) { s.mu.Lock(); return s.mu.Unlock, nil }
+func (s *sequence) Counter() (int, error)                { return max(s.n, 1), nil }
+func (s *sequence) SetCounter(n int) error               { s.n = n; return nil }
+
+func newMailbox(t *testing.T) (*ax.Mailbox, string) {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "frames"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	anchor, err := os.Open(root) //nolint:gosec // a test folder
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = anchor.Close() })
+	dir, err := guest.Open(context.Background(), anchor, "frames", uint32(os.Getuid())) //nolint:gosec // a uid
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = dir.Close() })
+	return &ax.Mailbox{Dir: dir, Seq: &sequence{}, Alive: func(pid int) bool { return pid == os.Getpid() }}, filepath.Join(root, "frames")
+}
+
+// observer answers command files in folder the way the in-app observer does: claim (.taken), mark the start, write the result
+// whole. answer maps a command's verb and argument to its reply; "" leaves the command unanswered.
+func observer(t *testing.T, folder, prefix string, answer func(verb, argument string) string) func() {
+	t.Helper()
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		seen := map[string]bool{}
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(2 * time.Millisecond):
+			}
+			names, _ := filepath.Glob(filepath.Join(folder, prefix+"*.txt"))
+			for _, name := range names {
+				if seen[name] {
+					continue
+				}
+				seen[name] = true
+				body, _ := os.ReadFile(name) //nolint:gosec // a test folder
+				verb, argument, _ := strings.Cut(string(body), "\n")
+				reply := answer(verb, argument)
+				if reply == "" {
+					continue
+				}
+				result := strings.Replace(strings.TrimSuffix(name, ".txt"), "-cmd-", "-result-", 1) + ".json"
+				_ = os.WriteFile(result+".tmp", []byte(reply), 0o600)
+				_ = os.Rename(result+".tmp", result)
+			}
+		}
+	}()
+	return func() { close(stop); <-done }
+}
+
+func TestCommandNumbersThroughTheCounterAndReturnsTheAnswer(t *testing.T) {
+	mailbox, folder := newMailbox(t)
+	defer observer(t, folder, "frostline-text-cmd-", func(verb, argument string) string {
+		return fmt.Sprintf(`{"status":"ok","echo":%q}`, verb+"/"+argument)
+	})()
+	for want := 1; want <= 3; want++ {
+		reply, err := mailbox.Command(context.Background(), "hitnodes", "1,2", time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(reply) != `{"status":"ok","echo":"hitnodes/1,2"}` {
+			t.Fatalf("reply %s", reply)
+		}
+		if _, err := os.Stat(filepath.Join(folder, "frostline-text-cmd-"+strconv.Itoa(want)+".txt")); err != nil {
+			t.Fatalf("command %d not numbered in order: %v", want, err)
+		}
+	}
+}
+
+func TestCommandSkipsANameTheGuestTook(t *testing.T) {
+	mailbox, folder := newMailbox(t)
+	if err := os.WriteFile(filepath.Join(folder, "frostline-text-result-1.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	defer observer(t, folder, "frostline-text-cmd-", func(string, string) string { return `{"status":"ok"}` })()
+	if _, err := mailbox.Command(context.Background(), "tree", "", time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(folder, "frostline-text-cmd-2.txt")); err != nil {
+		t.Fatalf("a taken number must be skipped: %v", err)
+	}
+}
+
+func TestCommandWaitsForAWholeAnswer(t *testing.T) {
+	mailbox, folder := newMailbox(t)
+	go func() { // a result written in place, in two writes
+		time.Sleep(20 * time.Millisecond)
+		file, _ := os.Create(filepath.Join(folder, "frostline-text-result-1.json")) //nolint:gosec // a test folder
+		_, _ = file.WriteString(`{"status":`)
+		_ = file.Sync()
+		time.Sleep(30 * time.Millisecond)
+		_, _ = file.WriteString(`"ok"}`)
+		_ = file.Close()
+	}()
+	reply, err := mailbox.Command(context.Background(), "tree", "", 2*time.Second)
+	if err != nil || string(reply) != `{"status":"ok"}` {
+		t.Fatalf("%s %v", reply, err)
+	}
+}
+
+func TestCommandStallSaysWhichSideStopped(t *testing.T) {
+	cases := []struct {
+		setup func(folder string)
+		state string
+	}{
+		{func(string) {}, "no-pickup"},
+		{func(folder string) { _ = os.WriteFile(filepath.Join(folder, "frostline-text-cmd-1.taken"), nil, 0o600) }, "queued"},
+		{func(folder string) {
+			_ = os.WriteFile(filepath.Join(folder, "frostline-text-cmd-1.taken"), nil, 0o600)
+			_ = os.WriteFile(filepath.Join(folder, "frostline-text-cmd-1.started"), []byte(`{"queued_ms":3300}`), 0o600)
+		}, "walking"},
+	}
+	for _, c := range cases {
+		t.Run(c.state, func(t *testing.T) {
+			mailbox, folder := newMailbox(t)
+			go func() { time.Sleep(10 * time.Millisecond); c.setup(folder) }()
+			_, err := mailbox.Command(context.Background(), "tree", "", 150*time.Millisecond)
+			var stall *ax.StallError
+			if !errors.As(err, &stall) || stall.State != c.state || stall.N != 1 || stall.Verb != "tree" {
+				t.Fatalf("want a %s stall, got %#v (%v)", c.state, stall, err)
+			}
+			if c.state == "walking" && (stall.QueuedMS == nil || *stall.QueuedMS != 3300) {
+				t.Fatalf("queued_ms not carried: %+v", stall)
+			}
+			if !strings.HasPrefix(err.Error(), "no observer result for text command 1 (tree): ") {
+				t.Fatalf("words: %v", err)
+			}
+		})
+	}
+}
+
+func TestCommandEndsWithItsContextNotAStall(t *testing.T) {
+	mailbox, _ := newMailbox(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
+	defer cancel()
+	_, err := mailbox.Command(ctx, "tree", "", time.Minute)
+	var stall *ax.StallError
+	if errors.As(err, &stall) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a done context is not a stall: %v", err)
+	}
+}
+
+func TestHostedProcessesAndCommands(t *testing.T) {
+	mailbox, folder := newMailbox(t)
+	pid := os.Getpid()
+	ready := filepath.Join(folder, fmt.Sprintf("frostline-hosted-%d.ready", pid))
+	if err := os.WriteFile(ready, []byte("/usr/libexec/kbd\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// a dead process's announcement and noise are not listed
+	_ = os.WriteFile(filepath.Join(folder, "frostline-hosted-2147483646.ready"), []byte("/x/ghost"), 0o600)
+	_ = os.WriteFile(filepath.Join(folder, "frostline-hosted-abc.ready"), []byte("/x/bad"), 0o600)
+	procs, err := mailbox.HostedProcesses(context.Background())
+	if err != nil || len(procs) != 1 || procs[0].PID != pid || procs[0].Process != "kbd" {
+		t.Fatalf("%+v %v", procs, err)
+	}
+	defer observer(t, folder, fmt.Sprintf("frostline-hosted-%d-text-cmd-", pid), func(verb, arg string) string {
+		return `{"status":"ok","nodes":[{"i":0,"p":-1}]}`
+	})()
+	reply, err := mailbox.HostedCommand(context.Background(), pid, "tree", "all", time.Second)
+	if err != nil || !strings.Contains(string(reply), `"nodes"`) {
+		t.Fatalf("%s %v", reply, err)
+	}
+	if _, err := os.Stat(filepath.Join(folder, fmt.Sprintf("frostline-hosted-%d-text-cmd-1.txt", pid))); err != nil {
+		t.Fatalf("hosted commands count from 1: %v", err)
+	}
+	if _, err := mailbox.HostedCommand(context.Background(), pid+1, "tree", "", 40*time.Millisecond); !errors.Is(err, ax.ErrNoAnswer) {
+		t.Fatalf("a process that does not answer is ErrNoAnswer, got %v", err)
+	}
+}
+
+func TestCompleteAddsHostedTreesPlacementOcclusionAndTheAlert(t *testing.T) {
+	mailbox, folder := newMailbox(t)
+	pid := os.Getpid()
+	_ = os.WriteFile(filepath.Join(folder, fmt.Sprintf("frostline-hosted-%d.ready", pid)), []byte("/x/ShareSheet"), 0o600)
+	_ = os.WriteFile(filepath.Join(folder, "frostline-system-alert.json"),
+		[]byte(`{"state":"visible","title":"Allow?","message":"m","serial":3,"buttons":[{"title":"Allow"}]}`), 0o600)
+	hostedNode := `{"i":0,"p":-1,"d":0,"cls":"UIWindow","f":[0,0,402,260],"c":[201,130],"vis":true,"wi":0},` +
+		`{"i":1,"p":0,"d":1,"cls":"UIButton","label":"Copy","f":[10,20,100,40],"c":[60,40],"vis":true,"wi":0,"button":true}`
+	stopHosted := observer(t, folder, fmt.Sprintf("frostline-hosted-%d-text-cmd-", pid), func(string, string) string {
+		return `{"status":"ok","nodes":[` + hostedNode + `],"windows":[{"f":[0,0,402,260],"ctx":9}],"run_ms":3}`
+	})
+	defer stopHosted()
+	var asked []string
+	var mu sync.Mutex
+	defer observer(t, folder, "frostline-text-cmd-", func(verb, argument string) string {
+		mu.Lock()
+		asked = append(asked, verb+" "+argument)
+		mu.Unlock()
+		switch verb {
+		case "remotehosts":
+			return `{"status":"ok","hosts":[{"ctx":9,"f":[0,600,402,260]}]}`
+		case "hitremote":
+			return `{"status":"ok","answers":[0,1],"remote_views":1}`
+		}
+		return ""
+	})()
+	resident, err := guest.ValidateTree([]byte(`{"status":"ok","nodes":[{"i":0,"p":-1,"d":0,"cls":"UIWindow","f":[0,0,402,874],"c":[201,437],"vis":true}],` +
+		`"windows":[{"f":[0,0,402,874],"ctx":0}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, ok := resident.Value()
+	if !ok {
+		t.Fatal("resident tree")
+	}
+	full, report := mailbox.Complete(context.Background(), &tree, "")
+	if len(report.Hosted) != 1 || report.Hosted[0].Process != "ShareSheet" || report.Hosted[0].Nodes != 2 || len(report.Placed) != 1 ||
+		report.Placed[0].DY != 600 || report.Checked != 2 || report.Occluded != 1 {
+		t.Fatalf("report %+v", report)
+	}
+	summary := full.Labels(observe.LabelOptions{Width: 402, Height: 874, Verbose: true})
+	if summary.SystemAlert == nil || summary.SystemAlert.Title != "Allow?" || len(summary.SystemAlert.Buttons) != 1 {
+		t.Fatalf("alert %+v", summary.SystemAlert)
+	}
+	var names []string
+	for _, row := range summary.Labels {
+		names = append(names, row.Label)
+	}
+	// Copy is covered by the app; the alert's title, message and button are on top
+	if strings.Join(names, ",") != "Allow?,m,Allow" {
+		t.Fatalf("labels %v (nodes_hidden %v)", names, summary.Hidden)
+	}
+	if summary.Hidden["occluded"] != 1 {
+		t.Fatalf("hidden %v", summary.Hidden)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(asked) != 2 || asked[0] != "remotehosts " || asked[1] != "hitremote 60,640;201,730" {
+		t.Fatalf("asked %q", asked)
+	}
+}

@@ -15,23 +15,29 @@ type NodeID int32
 
 // Node holds the accessibility fields used to summarize and match a tree.
 type Node struct {
-	Class          string    `json:"cls"`
-	Label          string    `json:"label"`
-	Text           string    `json:"text"`
-	Identifier     string    `json:"id"`
-	Synthetic      string    `json:"synthetic"`
-	Process        string    `json:"process"`
-	Role           string    `json:"role"`
-	Value          string    `json:"value"`
-	Placeholder    string    `json:"placeholder"`
-	Checked        *bool     `json:"checked"`
-	Visible        *bool     `json:"vis"`
-	Hit            *bool     `json:"hit"`
+	Checked     *bool `json:"checked"`
+	Visible     *bool `json:"vis"`
+	Hit         *bool `json:"hit"`
+	WindowIndex *int  `json:"wi"` // the window of a hosted process the node is in
+	HostedIndex *int  `json:"hi"` // the node's index in its hosted process's own tree
+	// Class and the strings after it are the guest's own words.
+	Class       string `json:"cls"`
+	Label       string `json:"label"`
+	Text        string `json:"text"`
+	Identifier  string `json:"id"`
+	Synthetic   string `json:"synthetic"`
+	Process     string `json:"process"`
+	Role        string `json:"role"`
+	Value       string `json:"value"`
+	Placeholder string `json:"placeholder"`
+	// OccludedBy names what covers a hosted node ("app"); only the full-tree read sets it.
+	OccludedBy     string    `json:"-"`
 	Frame          []float64 `json:"f"`
 	Center         []float64 `json:"c"`
 	ID             NodeID    `json:"i"`
 	Parent         NodeID    `json:"p"`
 	Depth          int32     `json:"d"`
+	PID            int32     `json:"pid"` // the hosted process, for a hosted node
 	Button         bool      `json:"button"`
 	Field          bool      `json:"field"`
 	Secure         bool      `json:"secure"`
