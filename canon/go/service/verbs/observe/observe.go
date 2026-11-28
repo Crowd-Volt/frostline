@@ -46,7 +46,9 @@ func RealClock() Clock {
 
 // Verbs serves the waiting observation verbs for one core.
 type Verbs struct {
-	Open  ports.ObserverOpener
+	Open ports.ObserverOpener
+	// Text reads the text on a frame, for find --drawn's OCR when no match has ink (nil: none).
+	Text  ports.TextReader
 	Clock Clock
 	// Pages moves the screen for find --scroll; nil: this core cannot, and --scroll is refused in words.
 	Pages *service.PageSlot

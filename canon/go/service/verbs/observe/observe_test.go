@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,7 +32,9 @@ func (c *fakeClock) Clock() Clock {
 // fakeObserver answers reads from a script: the screen of read n is screens[min(n, last)], and the display presents one more time
 // after each read.
 type fakeObserver struct {
+	text     ports.TextReader // the OCR find --drawn asks when no match has ink
 	clock    *fakeClock
+	env      map[string]string // the caller's environment
 	files    map[string][]byte
 	hits     map[observe.NodeID]ports.Hit
 	screens  []ports.Screen
@@ -169,8 +173,8 @@ func serve(t *testing.T, o *fakeObserver, verb, args string) answer {
 	}
 	var out, errs bytes.Buffer
 	call := &service.Call{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON,
-		Commit: func() error { return nil }}
-	verbs := &Verbs{Open: func(context.Context, model.DeviceID) (ports.Observer, error) { return o, nil }, Clock: o.clock.Clock()}
+		Commit: func() error { return nil }, Env: o.env}
+	verbs := &Verbs{Open: func(context.Context, model.DeviceID) (ports.Observer, error) { return o, nil }, Text: o.text, Clock: o.clock.Clock()}
 	outcome := verbs.Handlers()[verb](t.Context(), call)
 	got := answer{stdout: out.String(), code: outcome.Code}
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &got.body); err != nil {
@@ -511,6 +515,69 @@ func TestFindDrawnFailsForALabelWithNoInk(t *testing.T) {
 	}
 	if !strings.Contains(got.str("next"), "tap --text LABEL") {
 		t.Errorf("next %q", got.str("next"))
+	}
+}
+
+// fakeText is an OCR that reads the same lines from every frame, or fails.
+type fakeText struct {
+	err   error
+	lines []observe.OCRLine
+	asked []bool // fetch, per call
+	sizes [][2]int
+}
+
+func (f *fakeText) ReadText(_ context.Context, frame ports.Pixels, fetch bool, _ io.Writer) ([]observe.OCRLine, error) {
+	f.asked = append(f.asked, fetch)
+	f.sizes = append(f.sizes, [2]int{frame.Width, frame.Height})
+	return f.lines, f.err
+}
+
+func ocrLine(words ...string) observe.OCRLine {
+	line := observe.OCRLine{Text: strings.Join(words, " ")}
+	for i, w := range words {
+		line.Words = append(line.Words, observe.OCRWord{Text: w, Conf: 90, Box: [4]float64{float64(10 + 60*i), 100, 50, 14}, Pass: "g3"})
+	}
+	return line
+}
+
+func TestFindDrawnAsksOCROnceWhenNoMatchHasInk(t *testing.T) {
+	t.Parallel()
+	// Python's rescue: no ink in either "Welcome" frame, and the frame's OCR reads "Welcome back": both matches are drawn "ocr".
+	text := &fakeText{lines: []observe.OCRLine{ocrLine("Settings"), ocrLine("Welcome", "back")}}
+	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Welcome", 100, 200), on(2, "Welcome", 100, 400))}, text: text, pixels: inked(0, 0, 0, 0)}
+	got := serve(t, o, "find", `{"label":"Welcome","drawn":true,"wait":1}`)
+	if !got.flag("ok") || got.code != 0 {
+		t.Fatalf("answer %s (exit %d)", got.stdout, got.code)
+	}
+	var matches []struct {
+		Drawn any `json:"drawn"`
+	}
+	_ = json.Unmarshal(got.body["matches"], &matches)
+	if len(matches) != 2 || matches[0].Drawn != "ocr" || matches[1].Drawn != "ocr" {
+		t.Errorf("matches %+v in %s", matches, got.stdout)
+	}
+	if len(text.asked) != 1 || !text.asked[0] || text.sizes[0] != [2]int{402, 874} {
+		t.Errorf("OCR asked %v with frames %v; Python asks once, at the end of the wait, and may fetch the engine", text.asked, text.sizes)
+	}
+}
+
+func TestFindDrawnSaysOCRDoesNotShowTheLabel(t *testing.T) {
+	t.Parallel()
+	for name, text := range map[string]*fakeText{
+		"other text": {lines: []observe.OCRLine{ocrLine("Sign", "in")}},
+		"no engine":  {err: errors.New("no OCR engine"), lines: []observe.OCRLine{ocrLine("Welcome")}},
+	} {
+		o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Welcome", 100, 200))}, text: text, env: map[string]string{"FROSTLINE_OCR_FETCH": "0"}}
+		got := serve(t, o, "find", `{"label":"Welcome","drawn":true}`)
+		if got.str("error") != "not-drawn" || got.code != 1 {
+			t.Fatalf("%s: answer %s (exit %d)", name, got.stdout, got.code)
+		}
+		if want := "'Welcome' is in the ui-tree but not drawn: no ink in its frame and OCR does not show it"; got.str("message") != want {
+			t.Errorf("%s: message %q, Python says %q", name, got.str("message"), want)
+		}
+		if len(text.asked) != 1 || text.asked[0] {
+			t.Errorf("%s: OCR asked %v; FROSTLINE_OCR_FETCH=0 keeps it from fetching", name, text.asked)
+		}
 	}
 }
 

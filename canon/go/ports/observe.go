@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"io"
 	"time"
 
 	"frostline/domain/locator"
@@ -117,6 +118,13 @@ type Observer interface {
 	AppExited(ctx context.Context) bool
 	// Check says the session is still the one the observer was opened on.
 	Check(ctx context.Context) error
+}
+
+// TextReader reads the text drawn on a frame: Python's OCR, Tesseract on the host.
+type TextReader interface {
+	// ReadText reads the frame's lines of text. fetch lets it fetch the engine on first use when the host has none; note gets that
+	// progress line (nil: none).
+	ReadText(ctx context.Context, frame Pixels, fetch bool, note io.Writer) ([]observe.OCRLine, error)
 }
 
 // ObserverOpener opens the observer of a device (empty: the caller's default).

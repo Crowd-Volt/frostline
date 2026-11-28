@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
+	"frostline/api/wire"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/schema"
@@ -22,6 +24,8 @@ type searched struct {
 	drawn  map[observe.NodeID]bool
 	hits   []int
 	screen ports.Screen
+	// byOCR says no match held ink at the end of the wait and the OCR of the frame showed the label: every match is then drawn "ocr".
+	byOCR bool
 }
 
 // find lists the visible nodes that carry a label, in interface points, waiting for one when --wait says so, and scrolling to one
@@ -59,7 +63,7 @@ func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
 			return r.failed(f)
 		}
 	}
-	screen, hits, drawn := found.screen, found.hits, found.drawn
+	screen, hits, drawn, byOCR := found.screen, found.hits, found.drawn, found.byOCR
 	if len(hits) == 0 {
 		failed := fail("not-found", fmt.Sprintf("no visible node labelled %s%s", observe.PyRepr(label), report.Note())).
 			with("visible", observe.VisibleNames(screen.Nodes, 60))
@@ -96,7 +100,10 @@ func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
 				match.set("hit_by_cls", hit.ByCls)
 			}
 		}
-		if flag(args.Drawn) {
+		switch {
+		case byOCR:
+			match.set("drawn", "ocr")
+		case flag(args.Drawn):
 			match.set("drawn", drawn[n.ID])
 		}
 		matches[i] = match
@@ -135,6 +142,10 @@ func (v *Verbs) search(ctx context.Context, r *run, obs ports.Observer, args *sc
 				return out, nil
 			}
 			if !r.clock.Now().Before(deadline) || ctx.Err() != nil {
+				// No ink at the end of the wait: the frame's OCR, asked once, can still show the label (a match is then drawn "ocr").
+				if out.byOCR = ctx.Err() == nil && v.ocrShows(ctx, r.call, obs, label); out.byOCR {
+					return out, nil
+				}
 				return out, notDrawn(label, ink, out.screen.Nodes, out.hits)
 			}
 		} else if len(out.hits) != 0 || !r.clock.Now().Before(deadline) || ctx.Err() != nil {
@@ -165,8 +176,25 @@ func (v *Verbs) drawnHits(ctx context.Context, obs ports.Observer, nodes []obser
 	return inks, found
 }
 
-// notDrawn is the failure of matches that are in the tree with no ink in their frames. Python's OCR of the frame, which could still
-// show one, is not asked here.
+// ocrShows says the OCR of a fresh frame shows label (Python's ocr_shows: find's rule with contains). A frame or an OCR that does
+// not answer shows nothing. FROSTLINE_OCR_FETCH=0 in the caller's environment keeps a host with no engine from fetching one.
+func (v *Verbs) ocrShows(ctx context.Context, c *service.Call, obs ports.Observer, label string) bool {
+	if v.Text == nil {
+		return false
+	}
+	frame, err := obs.Frame(ctx)
+	if err != nil {
+		return false
+	}
+	var note io.Writer
+	if c.Reply == wire.ReplyText {
+		note = c.Stderr
+	}
+	lines, err := v.Text.ReadText(ctx, frame, c.Env["FROSTLINE_OCR_FETCH"] != "0", note)
+	return err == nil && len(observe.OCRFind(lines, label, true)) != 0
+}
+
+// notDrawn is the failure of matches that are in the tree with no ink in their frames, and that the frame's OCR does not show.
 func notDrawn(label string, inks []*observe.Ink, nodes []observe.Node, hits []int) *failure {
 	plural := "s"
 	if len(hits) == 1 {
@@ -182,7 +210,7 @@ func notDrawn(label string, inks []*observe.Ink, nodes []observe.Node, hits []in
 		}
 		frames = append(frames, pyList(nodes[index].Frame))
 	}
-	return fail("not-drawn", fmt.Sprintf("%s is in the ui-tree but not drawn: no ink in its frame%s (the Go core does not run OCR on the frame)",
+	return fail("not-drawn", fmt.Sprintf("%s is in the ui-tree but not drawn: no ink in its frame%s and OCR does not show it",
 		observe.PyRepr(label), plural)).with("ink", shares).with("frames", frames).
 		with("next", "frostline screenshot   (is it on screen?), or tap --text LABEL (OCR)")
 }

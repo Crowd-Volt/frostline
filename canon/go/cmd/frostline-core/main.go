@@ -471,7 +471,7 @@ func lateReadHandlers(home, state string, facts hostfacts.Host, bridge *legacyBr
 
 func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[string]service.Handler {
 	history, trees := &lookHistory{}, &treeHistory{}
-	handlers := (&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, bridge.owners), Clock: observeverbs.RealClock(), Pages: &bridge.pages}).Handlers()
+	handlers := (&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, bridge.owners), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(), Pages: &bridge.pages}).Handlers()
 	handlers["ui-tree"] = func(ctx context.Context, call *service.Call) service.Outcome {
 		return renderObservationFailure(call, uiTreeRead(ctx, call, state, uid, bridge.owners, trees))
 	}
