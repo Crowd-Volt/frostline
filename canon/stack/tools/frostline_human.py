@@ -1262,7 +1262,7 @@ def r_autopsy(ui: object, o: dict, cfg: object) -> list[str]:
 RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'devices': r_devices, 'screenshot': r_screenshot, 'tap': r_point, 
           'type': r_type,
           'look': r_look, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
-          'back': lambda ui, o, c: [_ok(ui, 'Went back')],           'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
+          'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
           'report': r_report, 'autopsy': r_autopsy, 'gc': r_gc}
 
 

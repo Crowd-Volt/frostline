@@ -419,7 +419,7 @@
   ],
   "core_routes": {
     "add": "core",
-    "back": "core",
+    "back": "public",
     "devices": "public",
     "down": "public",
     "expect": "public",

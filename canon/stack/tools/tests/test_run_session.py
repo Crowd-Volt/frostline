@@ -108,15 +108,17 @@ class PipeTests(unittest.TestCase):
                 [caller.FRONT, "--device", "d2", "screenshot"],
             )
 
-    def test_swipe_and_key_go_through_the_core_not_a_python_verb(self) -> None:
+    def test_swipe_key_and_back_go_through_the_core_not_a_python_verb(self) -> None:
         import frostline_client_main as caller
         import frostline_run_session as session
 
         for argv in (
             ["--json", "swipe", "1", "2", "3", "4"],
             ["--json", "key", "return"],
+            ["--json", "back", "--timeout", "5"],
+            ["--json", "back", "--expect-visible", "Settings"],
         ):
-            with self.subTest(argv[1]):
+            with self.subTest(argv[1:]):
                 self.assertFalse(session.accepts(argv[1:]))
                 self.assertEqual(
                     caller.code_mode_command(argv),

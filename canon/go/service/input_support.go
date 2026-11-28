@@ -61,6 +61,27 @@ func KeyArgs(args Args) (*schema.KeyArgs, bool) {
 	return typed, ok && typed != nil
 }
 
+// BackArgs is a back call's decoded arguments.
+func BackArgs(args Args) (*schema.BackArgs, bool) {
+	decoded, ok := args.(schemaArgs)
+	if !ok {
+		return nil, false
+	}
+	typed, ok := decoded.typed.(*schema.BackArgs)
+	return typed, ok && typed != nil
+}
+
+// Arrived corrects an effect for a change that showed only after the settle had ended: the screen did change, the tree did,
+// and it is another screen, so nothing the effect said about no effect or a stale screen holds.
+func Arrived(watched *Watched) {
+	if watched == nil || watched.Effect == nil {
+		return
+	}
+	effect, yes := watched.Effect, true
+	effect.ScreenChanged, effect.TreeChanged, effect.Navigated = true, &yes, &yes
+	effect.ScreenMayBeStale, effect.Note, effect.Check = false, "", ""
+}
+
 // SettleTimes is the Times block of a call that waits for the screen: its settle timeout, "5.0" when none was given. It is
 // nil when the value does not parse.
 func SettleTimes(timeout *schema.NumberOrText, scale int64) *Times { return settleTime(timeout, scale) }

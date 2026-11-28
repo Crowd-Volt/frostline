@@ -1,5 +1,5 @@
-// Package inputverbs holds the verb handlers of the input family: `swipe` and `key`. Each plans its steps in domain/gesture
-// and injects them once through the tap's journal and the device's request log.
+// Package inputverbs holds the verb handlers of the input family: `swipe`, `key` and `back`. Each plans its steps in
+// domain/gesture and injects them through the tap's journal and the device's request log, each input once.
 package inputverbs
 
 import (
@@ -106,11 +106,15 @@ type Verbs struct {
 	target Target
 	log    *slog.Logger
 	judge  service.Expecter
+	// screens opens the reader of the app's whole screen, which `back` picks its target in and judges the step by.
+	screens ports.ObserverOpener
+	// millisecond is one millisecond of `back`'s own waits; tests shorten it.
+	millisecond time.Duration
 }
 
 // New returns the input verbs over the journaled runner. judge judges --expect-*.
-func New(runner *tapservice.Runner, target Target, judge service.Expecter, log *slog.Logger) *Verbs {
-	return &Verbs{runner: runner, target: target, judge: judge, log: log}
+func New(runner *tapservice.Runner, target Target, screens ports.ObserverOpener, judge service.Expecter, log *slog.Logger) *Verbs {
+	return &Verbs{runner: runner, target: target, screens: screens, judge: judge, log: log, millisecond: time.Millisecond}
 }
 
 // delivery is a plan that may have reached the device: its failure is not "nothing was sent".
@@ -144,10 +148,14 @@ func (v *Verbs) Serve(verb Handler) service.Handler {
 		var out service.Outcome
 		var failed *noEffect
 		var sent *delivery
+		var stayed *backFailure
 		switch {
 		case errors.As(err, &failed):
 			out = failed.outcome(call, request.Start)
 			out.Started, out.DeviceNS = true, int64(reply.DeviceNS)
+		case errors.As(err, &stayed):
+			out = stayed.outcome(call, request.Start)
+			out.DeviceNS = int64(reply.DeviceNS)
 		case errors.As(err, &sent):
 			out = service.InputFailure(call, request.Start, sent.err)
 			out.Started, out.DeviceNS = sent.started, int64(sent.device)

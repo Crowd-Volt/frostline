@@ -68,7 +68,7 @@ before it is built, so the core side (W2-tap) can code to it.
     outcome unknown, and the reply says so (`outcome-unknown`, or an error whose `data.sent` is true).
   - **Locks.** Mailbox locks and work slots are released by `defer`, so a recovered fault never keeps one.
 
-`plan` is the core's `swipe` and `key`. It uses the request-ID log of a version-2 `tap`: the ID enters the log before
+`plan` is the core's `swipe`, `key` and `back`. It uses the request-ID log of a version-2 `tap`: the ID enters the log before
 the plan can be written, one ID publishes at most one plan, and after publication anything but the injector's `done`
 is `outcome-unknown`. `await_ms` 0 returns as soon as the plan is published, for a frame-step take that holds the device
 clock and runs the plan at its next step.

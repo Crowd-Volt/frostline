@@ -88,7 +88,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'expect', 'find', 'key', 'look', 'screenshot', 'swipe', 'tap', 'ui-tree', 'wait-for', 'wait-stable'})
+GO_SERVED = frozenset({'back', 'expect', 'find', 'key', 'look', 'screenshot', 'swipe', 'tap', 'ui-tree', 'wait-for', 'wait-stable'})
 
 
 def via_front(me, args):
@@ -11026,9 +11026,9 @@ def surprise_config(value):
         raise argparse.ArgumentTypeError('invalid surprise configuration') from error
 
 
-# `swipe` and `key` are Go, and refuse these (the refusal names the command to run instead): the parser still reads them, so
-# that the refusal is what a caller gets, and neither --help nor help --json lists them.
-GO_INPUTS = ('swipe', 'key')
+# `swipe`, `key` and `back` are Go, and refuse these (the refusal names the command to run instead): the parser still reads
+# them, so that the refusal is what a caller gets, and neither --help nor help --json lists them.
+GO_INPUTS = ('swipe', 'key', 'back')
 
 
 def add_settle_args(p, default, go=False):

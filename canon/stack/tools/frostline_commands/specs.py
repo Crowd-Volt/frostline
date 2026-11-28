@@ -2543,7 +2543,7 @@ class BackArgs:
 BACK = Command[BackArgs, Host, Result](
     name="back",
     args_type=BackArgs,
-    handler=LazyHandler("input", "back"),
+    handler=LazyHandler("input", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
     code_mode=CodeMode(
         ((("timeout?", "number"),),),
@@ -2574,7 +2574,7 @@ BACK = Command[BackArgs, Host, Result](
         "back": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.back.<lambda>",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",

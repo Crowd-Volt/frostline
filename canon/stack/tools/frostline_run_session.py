@@ -26,7 +26,6 @@ VERBS = frozenset(
         "type",
         "wait-for",
         "wait-stable",
-        "back",
     )
 )
 
@@ -83,7 +82,6 @@ _FLAGS = {
     "type": {"--into", "--submit", "--replace", "--via"},
     "wait-for": {"--timeout", "--gone", "--contains"},
     "wait-stable": {"--timeout", "--whole", "--or-after"},
-    "back": {"--timeout"},
 }
 
 

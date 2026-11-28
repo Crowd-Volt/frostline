@@ -27,10 +27,11 @@ from .specs import TypeArgs as TypeArgs
 
 
 def core_only(a: argparse.Namespace, host: Host) -> Result:
-    """swipe and key are served by the Go core (canon/go/service/verbs/input); this CLI only declares their arguments."""
+    """swipe, key and back are served by the Go core (canon/go/service/verbs/input); this CLI only declares their
+    arguments."""
     raise host.Fail(
         "usage",
-        "swipe and key run through the Go core",
+        "swipe, key and back run through the Go core",
         next="use the installed frostline command",
     )
 

@@ -4,7 +4,7 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
-## New in 0.1: `swipe` and `key` are answered by the Go core
+## New in 0.1: `swipe`, `key` and `back` are answered by the Go core
 
 - Replies keep their fields (`ok`, `from`/`to`/`duration_ms`/`ease`/`kick` or `key`/`count`/`held`, `plan`,
   `injector`, `effect`, `settled`, `settle_ms`, `time`). `--no-wait`, `--settle-timeout`, `--strict`, `--between`,
@@ -21,7 +21,17 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
   supervisor. Updating from 4.38.x already needs every device down first, so this only concerns updates between newer builds.
 - A plan is sent at most once per request. When its outcome cannot be established the call fails with
   `outcome-unknown` instead of sending it again.
-- Both need the device's control socket (on by default).
+- All three need the device's control socket (on by default).
+- **`back`** keeps its reply fields (`ok`, `how`, `changed_by`, `navigated`, `changed_share`, `navigation_inputs`,
+  `back_s`, `plan`, `tap`/`label`/`cls` or `swipe`/`orientation`, `settled_s`, `effect`, `settled`, `settle_ms`) and its
+  errors (`not-navigated`, exit 15; `timeout`, exit 5). It refuses the same options as `swipe` and `key`, treats a device
+  whose supervisor is old the same way, and takes `--expect-*` as they do. What differs:
+  - `changed_share` is the share of the screen's tiles below the status bar that look different (it was the area of the
+    display's last repaint);
+  - `--timeout` and the 3 s before the status-bar tap are app time: on a `--time-scale N` device they are N times as long;
+  - the status-bar tap that finishes a pending pop is an input of its own, journaled under the call's id plus `.nudge`;
+  - while a frame-step take or `frame freeze` holds the device clock, `back` is refused with nothing sent.
+- A flow's `back` step still runs the Python code, until flows move to the Go core.
 
 ## Remote device workflows
 

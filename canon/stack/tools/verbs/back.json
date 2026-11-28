@@ -1,11 +1,11 @@
 {
   "name": "back",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.back.<lambda>",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "owner",
@@ -210,7 +210,7 @@
         "nargs": null,
         "default": null,
         "required": false,
-        "help": "return compact screen rows of the selected roles and what changed",
+        "help": "==SUPPRESS==",
         "metavar": null,
         "const": null
       },
@@ -255,7 +255,7 @@
         "nargs": null,
         "default": null,
         "required": false,
-        "help": "acknowledge repeated results using this project baseline key",
+        "help": "==SUPPRESS==",
         "metavar": null,
         "const": null
       },
@@ -270,7 +270,7 @@
         "nargs": null,
         "default": null,
         "required": false,
-        "help": "keep a fresh pin for this exact label in acknowledgements",
+        "help": "==SUPPRESS==",
         "metavar": null,
         "const": null
       },
@@ -300,7 +300,7 @@
         "nargs": 0,
         "default": false,
         "required": false,
-        "help": "also watch the upper screen and recheck the tree and compositor before returning",
+        "help": "==SUPPRESS==",
         "metavar": null,
         "const": true
       },

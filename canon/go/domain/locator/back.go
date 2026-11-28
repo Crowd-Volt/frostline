@@ -8,7 +8,7 @@ import (
 // BackKind records the selection rule that found a back target.
 type BackKind string
 
-// Back target priorities follow the navigation bar and visible control rules.
+// Back target priorities follow the navigation bar and visible control rules (Python's back_nodes).
 const (
 	NavBack           BackKind = "nav-back"
 	BackLabel         BackKind = "back-label"
@@ -16,70 +16,66 @@ const (
 	NavBarButtonNamed BackKind = "nav-bar-button-named"
 )
 
-// BackTarget selects the topmost preferred visible back control. If the
-// tree has none, the caller can send a single edge swipe.
+// BackTarget selects the topmost preferred visible back control: the one `back` taps. If the tree has none, the caller can
+// send a single edge swipe.
 func BackTarget(nodes []Node) (int, BackKind, bool) {
-	kinds := [...]BackKind{NavBack, BackLabel, NavBarButton, NavBarButtonNamed}
-	for _, kind := range kinds {
-		topmost := -1
-		for index := len(nodes) - 1; index >= 0; index-- {
-			node := &nodes[index]
-			if !matchesBack(node, kind) {
-				continue
-			}
-			if node.Button {
-				return index, kind, true
-			}
-			if topmost < 0 {
-				topmost = index
-			}
-		}
-		if topmost >= 0 {
-			return topmost, kind, true
-		}
+	hits, kind := backNodes(nodes)
+	if len(hits) == 0 {
+		return 0, "", false
 	}
-	return 0, "", false
+	return hits[len(hits)-1], kind, true
 }
 
-func matchesBack(node *Node, kind BackKind) bool {
-	if !node.Visible || node.Center == nil {
-		return false
-	}
-	name := node.Label
-	if name == "" {
-		name = node.Text
-	}
-	labelled := name == "Back" || name == "Go back"
-	if kind == BackLabel {
-		return labelled
-	}
-	x, y := node.Center.X, node.Center.Y
-	if x < 0 || x > 130 || y < 0 || y > 150 {
-		return false
-	}
-	switch kind {
-	case NavBack:
-		glyphs := []string{"chevron.backward", "chevron.left", "arrow.backward", "arrow.left",
-			"chevron.backward.circle", "chevron.left.circle", "arrow.uturn.backward"}
-		return labelled || slices.Contains(glyphs, name)
-	case NavBarButton, NavBarButtonNamed:
-		classes := []string{"_UIButtonBarButton", "UINavigationBarBackButton", "_UINavigationBarBackIndicatorView"}
-		if !slices.Contains(classes, node.Class) {
-			return false
+// backNodes is the navigation bar's back item first, then any visible control labelled Back or Go back, then an unnamed and
+// a named bar button at the bar's leading end. The first group that has a member decides, and a group with buttons keeps
+// only them.
+func backNodes(nodes []Node) ([]int, BackKind) {
+	var named, labelled, bare, worded []int
+	for i := range nodes {
+		n := &nodes[i]
+		if !n.Visible || n.Center == nil {
+			continue
 		}
-		if kind == NavBarButton {
-			return name == ""
+		name := nodeName(n)
+		inBar := navZone.has(n) && slices.Contains(barButtonCls[:], n.Class)
+		switch {
+		case navZone.has(n) && (isBackLabel(name) || slices.Contains(backGlyphs[:], name)):
+			named = append(named, i)
+		case inBar && name == "":
+			bare = append(bare, i)
+		case inBar && hasBackWord(name):
+			worded = append(worded, i)
 		}
-		words := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return r < 'a' || r > 'z' })
-		return slices.ContainsFunc(words, func(word string) bool {
-			switch word {
-			case "back", "backward", "close", "cross", "dismiss", "xmark", "cancel":
-				return true
+		if isBackLabel(name) {
+			labelled = append(labelled, i)
+		}
+	}
+	for _, group := range []struct {
+		kind BackKind
+		hits []int
+	}{{NavBack, named}, {BackLabel, labelled}, {NavBarButton, bare}, {NavBarButtonNamed, worded}} {
+		if len(group.hits) == 0 {
+			continue
+		}
+		var buttons []int
+		for _, i := range group.hits {
+			if nodes[i].Button {
+				buttons = append(buttons, i)
 			}
-			return false
-		})
-	case BackLabel:
-		return labelled
+		}
+		if len(buttons) > 0 {
+			return buttons, group.kind
+		}
+		return group.hits, group.kind
+	}
+	return nil, ""
+}
+
+func hasBackWord(name string) bool {
+	for _, word := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return r < 'a' || r > 'z' }) {
+		if slices.Contains(backWords[:], word) {
+			return true
+		}
 	}
 	return false
 }

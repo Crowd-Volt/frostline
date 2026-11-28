@@ -78,7 +78,7 @@ func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schem
 		cfg.Routes["tap"] = service.TapRoute
 		cfg.Decoders["tap"] = service.SchemaDecoder(catalog, "tap")
 	}
-	inputverbs.New(tap.New(log, clock), native.inputTarget, &observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}, cfg.Log).Register(cfg, catalog, inputs, pages)
+	inputverbs.New(tap.New(log, clock), native.inputTarget, hostfacts.OpenObserver(state, uid, store), &observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}, cfg.Log).Register(cfg, catalog, inputs, pages)
 	if hasReceipt {
 		cfg.Handlers["receipt"] = service.ReceiptHandler(log)
 		cfg.Decoders["receipt"] = service.SchemaDecoder(catalog, "receipt")

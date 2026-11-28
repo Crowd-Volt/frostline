@@ -53,7 +53,9 @@ func isBackLabel(name string) bool { return slices.Contains(backLabels[:], name)
 // signal items change on their own. The caller passes every node, status-bar items included.
 func NavOf(nodes []Node) NavSnapshot {
 	var snap NavSnapshot
-	for _, n := range backNodes(nodes) {
+	controls, _ := backNodes(nodes)
+	for _, index := range controls {
+		n := &nodes[index]
 		item := NavItem{Name: nodeName(n)}
 		if len(n.Frame) == 4 {
 			for i, v := range n.Frame {
@@ -87,56 +89,6 @@ func NavOf(nodes []Node) NavSnapshot {
 func sortedSet(items []string) []string {
 	slices.Sort(items)
 	return slices.Compact(items)
-}
-
-// backNodes is the navigation bar's back item first, then any visible control labelled Back or Go back. The first group that
-// has a member decides, and a group with buttons keeps only them.
-func backNodes(nodes []Node) []*Node {
-	var named, labelled, bare, worded []*Node
-	for i := range nodes {
-		n := &nodes[i]
-		if !n.Visible || n.Center == nil {
-			continue
-		}
-		name := nodeName(n)
-		inBar := navZone.has(n) && slices.Contains(barButtonCls[:], n.Class)
-		switch {
-		case navZone.has(n) && (isBackLabel(name) || slices.Contains(backGlyphs[:], name)):
-			named = append(named, n)
-		case inBar && name == "":
-			bare = append(bare, n)
-		case inBar && hasBackWord(name):
-			worded = append(worded, n)
-		}
-		if isBackLabel(name) {
-			labelled = append(labelled, n)
-		}
-	}
-	for _, group := range [][]*Node{named, labelled, bare, worded} {
-		if len(group) == 0 {
-			continue
-		}
-		var buttons []*Node
-		for _, n := range group {
-			if n.Button {
-				buttons = append(buttons, n)
-			}
-		}
-		if len(buttons) > 0 {
-			return buttons
-		}
-		return group
-	}
-	return nil
-}
-
-func hasBackWord(name string) bool {
-	for _, word := range strings.FieldsFunc(strings.ToLower(name), func(r rune) bool { return r < 'a' || r > 'z' }) {
-		if slices.Contains(backWords[:], word) {
-			return true
-		}
-	}
-	return false
 }
 
 // Outside returns the nodes whose center is not in region (display points, right and bottom edges excluded), as the Python

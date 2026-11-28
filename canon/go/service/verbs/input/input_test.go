@@ -72,6 +72,8 @@ type box struct { //nolint:govet // read order
 	scale    model.TimeScale
 	screen   model.Geometry
 	opened   int
+	// app is the whole screen `back` reads.
+	app *appScreen
 }
 
 func newBox(t *testing.T) *box {
@@ -124,8 +126,16 @@ func (b *box) run(id string, argv ...string) *answer {
 	if b.held != nil {
 		delivered.Receipt = model.QueuedReceipt(receipt)
 	}
-	device := &still{Device: fake.NewDevice(b.clock, nil, []fake.ReceiptStep{delivered}), clock: b.clock}
+	nudged := delivered
+	second := receipt
+	second.RequestID = model.RequestID(id + ".nudge")
+	nudged.Receipt = model.QueuedReceipt(second)
+	device := &still{Device: fake.NewDevice(b.clock, nil, []fake.ReceiptStep{delivered, nudged}), clock: b.clock}
 	b.judge.plans = func() int { return len(b.sent) }
+	screens := func(context.Context, model.DeviceID) (ports.Observer, error) {
+		b.app.sent = func() int { return len(b.sent) }
+		return b.app, nil
+	}
 	verbs := inputverbs.New(tap.New(journal.New(b.store, b.clock), b.clock), func(context.Context, *service.Call) (inputverbs.Device, error) {
 		b.opened++
 		return inputverbs.Device{Held: b.held, Keys: &b.keys, Outdated: b.outdated,
@@ -136,10 +146,14 @@ func (b *box) run(id string, argv ...string) *answer {
 				sum := sha256.Sum256(steps)
 				return device, hex.EncodeToString(sum[:])
 			}}, nil
-	}, b.judge, nil)
+	}, screens, b.judge, nil)
+	verbs.Hurry()
 	var handler inputverbs.Handler = verbs.Swipe()
-	if argv[0] == "key" {
+	switch argv[0] {
+	case "key":
 		handler = verbs.Key()
+	case "back":
+		handler = verbs.Back()
 	}
 	var stdout bytes.Buffer
 	out := &answer{outcome: verbs.Serve(handler)(t.Context(), &service.Call{Verb: wire.VerbName(argv[0]), Args: args,
