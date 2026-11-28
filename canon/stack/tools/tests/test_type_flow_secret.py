@@ -146,7 +146,7 @@ class FlowSecretCheck(unittest.TestCase):
 
 class SecretFormatted(unittest.TestCase):
     def check(self, after_value: str, before_value: str = "") -> dict[str, Any]:
-        before = {("a", 1): before_value} if before_value else {}
+        before = {("a", 1): before_value}
         with (
             mock.patch.object(
                 F, "field_values", lambda *a, **k: {("a", 1): after_value}

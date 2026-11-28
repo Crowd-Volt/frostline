@@ -111,15 +111,19 @@ def _common(a: str, b: str) -> int:
 
 def split(before: str, value: str, text: str) -> tuple[int, int] | None:
     """(L, X): the field shows TEXT[:L] after BEFORE (what it held when typing started), then X characters that are not TEXT.
+    Every one of the X is newer than BEFORE, so a backspace may delete it.
 
-    A plain field: VALUE is BEFORE plus what was typed. A formatting field (TEXT only letters and digits): VALUE's letters and
-    digits are BEFORE's plus what was typed, and everything else in it is a formatting character. A secure field: its bullets
-    (any bullet past len(TEXT) is extra). None: the value is none of these (the app changed it in another way). An empty
-    field's tree value is its placeholder (MEASURED: the probe's empty "Phone" field read "Phone"), so a value that no longer
-    starts with BEFORE is also judged from empty."""
+    A plain field: VALUE is BEFORE plus what was typed, or BEFORE with TEXT[:L] inserted at one place (a caret inside the
+    text; X is 0). A formatting field (TEXT only letters and digits): VALUE's letters and digits are BEFORE's plus what was
+    typed, and everything else in it is a formatting character. A secure field: its bullets (any bullet past len(TEXT) is
+    extra). None: the value is none of these (the app changed it in another way): nothing may be deleted."""
     r = _split(before, value, text)
-    if r is None and before and not value.startswith(before):
-        r = _split("", value, text)
+    if before and (r is None or r[1]) and not secure(value):
+        for n in range(min(len(text), len(value) - len(before)), 0, -1):
+            if len(value) == len(before) + n and any(
+                value == before[:p] + text[:n] + before[p:] for p in range(len(before))
+            ):
+                return n, 0
     return r
 
 
@@ -482,11 +486,13 @@ def run(
 
 
 def compare_kind(before: str, value: str, text: str) -> str:
-    """how the final value was judged: 'length' (bullets), 'content' (the exact text) or 'formatted'"""
+    """how the final value was judged: 'length' (bullets), 'content' (the exact text), 'insertion' or 'formatted'"""
     if secure(value):
         return "length"
     if value == before + text:
         return "content"
+    if any(value == before[:p] + text + before[p:] for p in range(len(before))):
+        return "insertion"
     return "formatted"
 
 

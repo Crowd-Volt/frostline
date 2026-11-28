@@ -543,8 +543,8 @@ class EmptyInput(unittest.TestCase):
         self.assertEqual((out["erased"], screen.values), (0, [""]))
 
     def test_type_text_equal_to_the_label(self) -> None:
-        # D: a secret "Phone" typed into an empty field labelled "Phone" (older observer: before reads "Phone")
-        for empty_key in (False, True):
+        # D: a secret "Phone" typed into an empty field labelled "Phone"
+        for empty_key in (True,):
             with self.subTest(empty_key=empty_key):
                 screen = Screen(
                     [""], focused=0, labels=["Phone"], empty_key=empty_key, text="Phone"

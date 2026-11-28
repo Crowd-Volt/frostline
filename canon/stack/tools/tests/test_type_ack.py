@@ -162,10 +162,6 @@ class Progress(unittest.TestCase):
         self.assertIsNone(ACK.progress("", "a b", "a-b"))
         self.assertEqual(ACK.progress("", "a-", "a-b"), 2)
 
-    def test_placeholder_shown_as_the_empty_value(self) -> None:
-        self.assertEqual(ACK.progress("Phone", "Phone", PHONE), 0)
-        self.assertEqual(ACK.progress("Phone", "(20", PHONE), 2)
-
     def test_secure_counts_bullets(self) -> None:
         dot = ACK.SECURE_DOT
         self.assertEqual(ACK.progress("", dot * 3, "abcd"), 3)

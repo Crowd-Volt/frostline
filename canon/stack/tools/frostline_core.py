@@ -9343,10 +9343,12 @@ def field_values(s, only_pid=None, key=None):
         return None
     out = {}
     for n in nodes:
-        if n.get('value') in (None, ''):
-            continue
-        v = str(n['value'])
         web = bool(n.get('web')) or n.get('cls') == 'WKWebElement'
+        # a known empty input reads '' (a native one's value is then its placeholder); an absent key is a field this read did not see
+        empty = n.get('empty') is True or bool(web and n.get('field') and n.get('value') in (None, ''))
+        if not empty and n.get('value') in (None, ''):
+            continue
+        v = '' if empty else str(n['value'])
         if n.get('vh') or web:
             v = Masked(v)
             v.vh = str(n['vh']) if n.get('vh') else None
@@ -9525,8 +9527,6 @@ class _AckTree:
     def measure(self, _before: str, value: str, text: str) -> tuple[int, int] | None:
         import frostline_type_ack as ACK
 
-        if self.before and not self.empty_known and not value.startswith(self.before) and ACK.split('', value, text):
-            self.before = ''   # an older observer's "before" was the placeholder: judged from empty from now on
         return ACK.split(self.before, value, text)
 
     def placeholder(self, value: str) -> bool:
@@ -9636,9 +9636,11 @@ def ack_type(s: dict, text: str, keys: list, *, secret: bool, sensitive: bool = 
         out['first_key_wait_ms'] = round(st.first_wait_s * 1000)
     if TYPE_TRACE:   # diagnostic: [s, phase, characters shown, action], never a value
         out['ack_trace'] = [list(r) for r in res.trace]
-    if res.ok:
+    # one key over a selection: the field holds the whole text where the selection was
+    replaced = st.reason == 'changed' and bool(reader.before) and not ACK.secure(value or '') and _inserted(reader.before, value or '', text)
+    if res.ok or replaced:
         out.update(ok=True, check='ok' if not st.total_repairs else 'ok after %d repair%s' % (st.total_repairs, 's' if st.total_repairs > 1 else ''),
-                   compare='length' if hide and ACK.secure(value or '') else ACK.compare_kind(reader.before, value or '', text))
+                   compare='insertion' if replaced else 'length' if hide and ACK.secure(value or '') else ACK.compare_kind(reader.before, value or '', text))
         if not hide:
             out['got'] = value
         return out
@@ -9752,6 +9754,20 @@ def _key_loss(before, value, text):
     return bool(got) and got != text and all(c in text for c in got)
 
 
+def _inserted(b, v, text):
+    """is V the field's earlier text B with all of TEXT at one place, over nothing (a caret) or over a selection"""
+    n = len(text)
+    return len(v) <= len(b) + n and any(v[p:p + n] == text and b.startswith(v[:p]) and b.endswith(v[p + n:]) for p in range(len(v) - n + 1))
+
+
+def _own_chars(b, v):
+    """how many of V's last characters are certainly new since the field held B: all a retype may delete. None: not proved (B
+    holds text V does not start with: a mid-field caret or a replaced selection; a secure B; a field not seen before)"""
+    if b == '':
+        return len(v)
+    return len(v) - len(b) if b is not None and not _secure(b) and v.startswith(b) else None
+
+
 def _arrived(before, after, text, key=None):
     """(field index, state) for the field the text went into: state 'ok', or ('short'|'long'|'differs', typed length)"""
     return _arrived_how(before, after, text, key)[:2]
@@ -9761,7 +9777,7 @@ def _arrived_how(before, after, text, key=None):
     """_arrived plus how the field was compared (lab 4 L4-0175): 'content' (a plain field: its text), 'hash' (a secure field
     with the observer's keyed hash: its text, compared in this process) or 'length' (a secure field without one, or one that
     held text before: its bullet count only)"""
-    changed = [i for i in after if after[i] != before.get(i)]
+    changed = [i for i in after if after[i] != before.get(i, '')]
     # lab 4 #275: exact plaintext is stronger evidence than an unrelated secure field's changed bullet count.
     for i in changed:
         if after[i] == text or after[i] == before.get(i, '') + text:
@@ -9782,6 +9798,8 @@ def _arrived_how(before, after, text, key=None):
             return i, ('ok' if n == len(text) else ('short' if n < len(text) else 'long', n)), 'length'
         if v == text or v == b + text:
             return i, 'ok', 'content'
+        if b and len(v) == len(b) + len(text) and _inserted(b, v, text):   # the caret was inside the text
+            return i, 'ok', 'insertion'
     for i in changed:   # a plain field that changed but does not hold the text
         b, v = before.get(i, ''), after[i]
         typed = len(v) - len(b) if v.startswith(b) else len(v)
@@ -9937,7 +9955,7 @@ def type_echo(s, text, keys, before):
     previous = None
     started = time.monotonic()
     for offset, key in enumerate(keys, 1):
-        if previous and not (formatted or expanded or _secure(previous)):
+        if previous and not (formatted or expanded or _secure(previous)) and previous in (text[:offset - 1], before.get(field, '') + text[:offset - 1]):
             if not _echo_append_caret(s, field, previous):
                 return {'ok': False, 'error': 'verify', 'check': 'echo: caret could not be restored; input not replayed',
                         'confirmed_chars': offset - 1}
@@ -10031,7 +10049,8 @@ def secret_check(s, text, keys, before, secret=True):
         waited.append(round(time.time() - t0, 2))
         if i is None:
             return {'check': 'unverified: no field in the tree changed (a web view or a field outside the tree)'}
-        if not secret and st[0] == 'differs' and not _secure(after[i]) and not _key_loss(before.get(i) or '', after[i], text):
+        own = _own_chars(before.get(i), after[i])   # never delete what this type did not put there
+        if not secret and own is not None and st[0] == 'differs' and not _secure(after[i]) and not _key_loss(before.get(i) or '', after[i], text):
             # L4-0138: plain text the app changed (smart dashes "--" -> en dash, autocorrect, formatting): not a lost key
             # (MEASURED turn 39 stress: Swiftfin's username field turned "--" into an en dash)
             r = {'check': 'ok: the app changed the text (%d characters arrived)' % st[1]}
@@ -10041,19 +10060,22 @@ def secret_check(s, text, keys, before, secret=True):
         if secret and isinstance(st, tuple) and not _secure(after[i]) and (  # cv-ci r2: frostline_type_secret.formatted
                 r := TS.formatted(before.get(i), after[i], text, retyped, gap, _format_verdict)):
             return r
+        if own is None:
+            b = before.get(i)
+            if b and not _secure(after[i]) and _inserted(b, after[i], text):   # the keys replaced a selection
+                return {'check': 'ok', 'compare': 'insertion'}
+            return {'check': 'unverified: the typed text is not whole at one place beside the earlier text; nothing erased', 'compare': how}
         if retyped >= SECRET_RETYPES:
             return {'ok': False, 'check': 'mismatch: the field holds %s characters where %d were typed, after %d retypes%s' % (
                 st[1], len(text), retyped, ' (other characters)' if st[0] == 'differs' else ''), 'compare': how, 'error': 'verify',
                     **({'settle_s': waited} if TYPE_SETTLE else {}),
                     **({'settle_trace': trace} if TYPE_TRACE else {})}
         b = before.get(i) or ''
-        # L4-0138: a plain field that held text before keeps it: delete only what arrived (else 2 more, for a placeholder)
         retyped += 1
         # lab 5 r14: the retype and the backspaces before it are paced slower than the first try (RETYPE_GAPS_MS): at 40 ms the
         # same field that lost keys lost backspaces too ("held 9 of 11 characters and could not be cleared", MEASURED 3 of 20)
         gap = min(KEY_GAP_CAP_MS, RETYPE_GAPS_MS[min(retyped, len(RETYPE_GAPS_MS)) - 1])
-        nback = st[1] + (0 if b and not _secure(b) and after[i].startswith(b) else 2)
-        n, _ = send_plan(s, plan_keys([KEYS['backspace']] * nback, gap_ms=gap), timeout=10 + gap / 1000.0 * nback)
+        n, _ = send_plan(s, plan_keys([KEYS['backspace']] * own, gap_ms=gap), timeout=10 + gap / 1000.0 * own)
         time.sleep(0.4)
         cleared = field_values(s, pid)
         if TYPE_SETTLE:   # C99: the backspaces are applied as late as the keys were: wait for the field to empty
@@ -10062,10 +10084,10 @@ def secret_check(s, text, keys, before, secret=True):
                 time.sleep(0.25)
                 cleared = field_values(s, pid)
             left = cleared.get(i) if cleared is not None else None
-            if left not in (None, '', before.get(i)) and (_secure(left) or not b):
+            if left not in (None, '', before.get(i)) and not b:
                 # L4-0176: keys still landing after the judgment (MEASURED: canon4.32 Voyager "held 22 of 23 and could not be
                 # cleared") leave more than was counted: delete what the field holds now, once, and wait again
-                send_plan(s, plan_keys([KEYS['backspace']] * (len(left) + 2), gap_ms=gap), timeout=10 + gap / 1000.0 * (len(left) + 2))
+                send_plan(s, plan_keys([KEYS['backspace']] * len(left), gap_ms=gap), timeout=10 + gap / 1000.0 * len(left))
                 end = time.time() + _settle_deadline(i, len(left) + 2, after.get(i))
                 while time.time() < end:
                     time.sleep(0.25)
