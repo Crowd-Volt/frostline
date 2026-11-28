@@ -30,4 +30,12 @@ static inline int fg_native_space(float in, int n, int off, int dw, int dh, int 
     return render && !off ? FG_SPACE_RENDER : FG_SPACE_SKIP;
 }
 
+/* parityfix-B r4: 1 when a blur filter's output (dx, dy, dw x dh) is an intermediate of its own over the capture (sx, sy,
+ * sw x sh): inside it, each edge at most 2 px in (MEASURED: 280x74 captured, 278x72 out at 1 px in). A layer filter that
+ * renders onto the surface its layer is drawn into (a screen-sized output holding the page) is not. */
+static inline int fg_own_blur_output(int sx, int sy, int sw, int sh, int dx, int dy, int dw, int dh) {
+    int l = dx - sx, t = dy - sy, r = sx + sw - (dx + dw), b = sy + sh - (dy + dh);
+    return dw > 0 && dh > 0 && l >= 0 && l <= 2 && t >= 0 && t <= 2 && r >= 0 && r <= 2 && b >= 0 && b <= 2;
+}
+
 #endif

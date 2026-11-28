@@ -1440,6 +1440,33 @@ static int fg_gauss_log;
 #ifndef FG_GAUSS_REACH
 #define FG_GAUSS_REACH 2.f
 #endif
+/* parityfix-B r4: a gaussianBlur with no colour matrix (a backdrop's: UIKit and SwiftUI card and button backgrounds) in a
+ * native render (`screenshot --native`, XCTest's screenshots at app scale, `record --native`). CA is handed the backdrop
+ * scale without the render's N while its surfaces are N times larger, and its software blur left such an output darker than
+ * the captured page with dark bands inside the edges (MEASURED SwiftRadio cards at 3x: capture mean 27 alpha 119, output
+ * mean 22, edge 15; the Mac's card 38-46). Scaling CA's two scale inputs by N fixed those cards and broke other blurs, so
+ * CA's inputs stay as they are and the blur is drawn here from the capture, sigma = inputRadius x backdrop scale x N.
+ * Presented 1x frames and blurs with a colour matrix stay CA's. Off with FROSTLINE_GLASS_NATIVE=0. */
+static int fg_ngb_log;
+static int fg_native_gauss(const void *filter, void *ctx, void *s0, float backdrop) {
+    fg_load_hints(fg_now());
+    const void *kva = RD(void *, filter, 0x28);
+    const float r = kva && fg_get_float ? (float)fg_get_float(kva, A_RADIUS, 0) : 0;
+    const uint8_t *sp = RD(uint8_t *, s0, 0xa0); const long sst = RD(long, s0, 0x98);
+    const int sx = RD(int, s0, 0x30), sy = RD(int, s0, 0x34), sw = RD(int, s0, 0x28), sh = RD(int, s0, 0x2c);
+    fg_dst d; int seeded = 0;
+    if (!(r > 0 && r < 512) || !sp || sw > 8192 || sh > 8192 || sst < (long)sw * 4 || !fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0) ||
+        d.px == sp || !fg_own_blur_output(sx, sy, sw, sh, d.x0, d.y0, d.w, d.h)) return 0;
+    /* the output's rect of the capture, blurred with clamped edges. The ring outside it stays out: blurred with the rest
+     * (sigma 88 px on a 110 px capture) it left BackyardBirds' button backgrounds faint (MEASURED r4, mean alpha 245) */
+    for (int y = 0; y < d.h; y++)
+        memcpy(d.px + (long)y * d.st, sp + (long)(d.y0 - sy + y) * sst + (long)(d.x0 - sx) * 4, (size_t)d.w * 4);
+    const float sigma = r * fg_tune.gauss_k * backdrop * fg_render_n;
+    fg_gauss_rect(d.px, d.st, d.x0, d.y0, d.w, d.h, d.x0, d.y0, d.w, d.h, sigma, NULL);
+    if (fg_ngb_log++ < 8) fprintf(stderr, "frostline-glass-ca native gauss: radius=%.2f backdrop=%.3f n=%d sigma=%.1f px %dx%d\n",
+                                  r, backdrop, fg_render_n, sigma, sw, sh);
+    return 1;
+}
 static void fg_gauss_render(const void *self, const void *filter, const void *layer, void *ctx, float f, void **surfaces,
                             float *offsets, const void *src_layer, int flag, const void *cm, const void *shape1,
                             const void *shape2, float *fl, void **out) {
@@ -1457,6 +1484,8 @@ static void fg_gauss_render(const void *self, const void *filter, const void *la
                     sc, a.x0, a.y0, a.x1 - a.x0, a.y1 - a.y0, RD(int, ctx, 0xa08), RD(int, ctx, 0xa0c), RD(int, ctx, 0xa10), RD(int, ctx, 0xa14));
         }
     }
+    if (fg_render_n > 1 && !cm && !fg_nx_off() && surfaces && surfaces[0] && filter && ctx &&
+        fg_native_gauss(filter, ctx, surfaces[0], offsets && offsets[0] > 0 ? offsets[0] : 1.f)) return;
     /* lab 2 t138: the blur and the filter's colour matrix (cm, CA::ColorMatrix 4x5) drawn here, into the filter output seeded from
      * the capture as variableBlur does, sigma = inputRadius in the backdrop's pixels. CA's software gaussian spread the selected tab
      * pill's colour ~20 pt past the poster edge under it as a flat cast (MEASURED DemoApp home, 3x native, content-matched with the

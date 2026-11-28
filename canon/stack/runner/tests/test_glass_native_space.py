@@ -33,6 +33,31 @@ CASES = [
     (1.0, 2, 0, 2000, 1748, 'SKIP'),
 ]
 
+# (capture x, y, w, h, output x, y, w, h, own): which blur outputs the native render may redraw from the capture
+BLUR_OUTPUTS = [
+    (11, 128, 280, 74, 12, 129, 278, 72, 1),     # SwiftRadio's card backdrop at 3x: 1 px in on every edge
+    (0, 0, 282, 162, 0, 0, 282, 162, 1),         # exactly the capture
+    (0, 0, 280, 74, 0, 0, 1206, 2622, 0),        # a layer filter drawing onto the page's own surface: left to CA
+    (11, 128, 280, 74, 0, 0, 402, 874, 0),
+    (11, 128, 280, 74, 14, 131, 274, 68, 0),     # 3 px in
+    (11, 128, 280, 74, 10, 128, 280, 74, 0),     # reaches outside the capture
+    (0, 0, 2, 2, 1, 1, 0, 0, 0),                 # empty
+]
+
+BLUR_PROGRAM = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include "glass/native_space.h"
+int main(int argc, char **argv) {
+    for (int i = 1; i + 7 < argc; i += 8) {
+        int v[8];
+        for (int k = 0; k < 8; k++) v[k] = atoi(argv[i + k]);
+        printf("%d\n", fg_own_blur_output(v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]));
+    }
+    return 0;
+}
+'''
+
 PROGRAM = r'''
 #include <stdio.h>
 #include <stdlib.h>
@@ -48,24 +73,32 @@ int main(int argc, char **argv) {
 
 
 class NativeSpaceTest(unittest.TestCase):
-    @unittest.skipUnless(shutil.which('cc'), 'no host cc')
-    @unittest.skipUnless((DISPLAY / 'glass/native_space.h').is_file(), 'runtime sources are outside this copy')
-    def test_native_render_output_space(self):
+    def drive(self, program, argv):
         with tempfile.TemporaryDirectory() as d:
             src = Path(d) / 't.c'; exe = Path(d) / 't'
-            src.write_text(PROGRAM)
+            src.write_text(program)
             build = subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-g', '-fsanitize=address,undefined',
                                     '-fno-sanitize-recover=all', '-I', str(DISPLAY), str(src), '-o', str(exe)],
                                    capture_output=True, text=True)
             self.assertEqual(build.returncode, 0, build.stderr)
-            argv = [str(v) for case in CASES for v in case[:5]]
             run = subprocess.run([str(exe), *argv], capture_output=True, text=True, timeout=60, env={'PATH': '/usr/bin:/bin'})
             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-            got = run.stdout.split()
-            self.assertEqual(len(got), len(CASES))
-            for case, g in zip(CASES, got):
-                with self.subTest(case=case[:5]):
-                    self.assertEqual(g, case[5])
+            return run.stdout.split()
+
+    @unittest.skipUnless(shutil.which('cc'), 'no host cc')
+    @unittest.skipUnless((DISPLAY / 'glass/native_space.h').is_file(), 'runtime sources are outside this copy')
+    def test_native_render_output_space(self):
+        got = self.drive(PROGRAM, [str(v) for case in CASES for v in case[:5]])
+        self.assertEqual(len(got), len(CASES))
+        for case, g in zip(CASES, got):
+            with self.subTest(case=case[:5]):
+                self.assertEqual(g, case[5])
+
+    @unittest.skipUnless(shutil.which('cc'), 'no host cc')
+    @unittest.skipUnless((DISPLAY / 'glass/native_space.h').is_file(), 'runtime sources are outside this copy')
+    def test_only_a_blur_output_of_its_own_is_redrawn(self):
+        got = self.drive(BLUR_PROGRAM, [str(v) for case in BLUR_OUTPUTS for v in case[:8]])
+        self.assertEqual([int(g) for g in got], [case[8] for case in BLUR_OUTPUTS])
 
 
 if __name__ == '__main__':
