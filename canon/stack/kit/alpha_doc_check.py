@@ -63,6 +63,33 @@ def _words(*allowed):
     return check
 
 
+# `frostline rn` is Go: its verbs, the options each takes a value for, and its switches
+RN_VERBS = {
+    'up': ({'--port', '--host', '--minutes', '--wait-for', '--app-arg', '--up-option', '--forward'}, {'--attach'}),
+    'push': ({'--project', '--shell', '--cache-dir', '--exporter', '--entry-file', '--hermesc', '--bundle-path', '--assets-path',
+              '--native-input'}, {'--stage-only', '--shared'}),
+    'reload': ({'--expect', '--settle'}, set()),
+    'down': (set(), set()), 'status': (set(), set()), 'adapter': (set(), set()),
+}
+
+
+def _rn(args):
+    if not args or args[0] not in RN_VERBS:
+        return 'rn takes one of: %s' % ', '.join(RN_VERBS)
+    valued, switches = RN_VERBS[args[0]]
+    rest = iter(args[1:])
+    for word in rest:
+        name, has_value = word.split('=', 1)[0], '=' in word
+        if not word.startswith('--'):
+            continue
+        if name in valued:
+            if not has_value and next(rest, None) is None:
+                return '%s needs a value' % name
+        elif name not in switches:
+            return 'rn %s has no option %s' % (args[0], name)
+    return None
+
+
 # verbs the Go front handles on the caller's machine or the box before any Python runs (a laptop login, a team box's members,
 # saved contexts, the serve and its tokens): only their first word is checked here, the front checks the rest
 FRONT_ONLY = {
@@ -70,6 +97,7 @@ FRONT_ONLY = {
     'team': _words('add', 'invite', 'remove', 'ls'),
     'context': _words('ls', 'use', 'rm'),
     'token': _words('ls', 'create', 'revoke'),
+    'rn': _rn,
 }
 
 GLOBAL_FLAGS = {'--json', '-q', '--quiet', '-v', '--verbose'}

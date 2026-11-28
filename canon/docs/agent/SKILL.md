@@ -59,7 +59,7 @@ For an agent the working route is MCP over ssh, which acts as you on your own de
 ## State, network, React Native
 
 Stop the app before `frostline snapshot save NAME APP` or `snapshot restore NAME` (`d.state.save`, `d.state.restore`); restore saved data before launch to skip login. `frostline up APP --from DEVICE` seeds app data from another stopped device you own. Photos, videos, contacts and other files go in with `frostline push-file` (`frostline help media`).
-For a React Native or Expo dev build run `frostline rn up MyApp --port 8081 --wait-for Home` where Metro runs, and leave it running.
+For a React Native or Expo dev build run `frostline rn up MyApp --port 8081 --wait-for Home` where Metro runs (add `--forward PORT` for each local backend). It returns once the app is ready and keeps the forwards until `frostline rn down`; `--attach` stays in the foreground.
 Forward a local backend with `forward allow localhost:8081` once, then `frostline forward 8081`; `frostline forward address` gives the device-visible address. Probe a URL from the device with `frostline net probe URL` or `d.net.probe`.
 
 ## When something breaks

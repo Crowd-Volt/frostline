@@ -1,0 +1,647 @@
+package rn
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/netip"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// ErrUsage is a command line the verb does not accept.
+var ErrUsage = errors.New("usage")
+
+// reloadSettle is how long a second reload waits after the first: a reload right after one reached home crashed the app; 30 s
+// apart passed 3 of 3.
+const reloadSettle = 20 * time.Second
+
+type verbFlags struct {
+	values map[string][]string // option -> values, for options that take one
+	on     map[string]bool     // switches that were given
+	words  []string
+}
+
+func parseWords(args []string, values, switches []string) (*verbFlags, error) {
+	out := &verbFlags{values: map[string][]string{}, on: map[string]bool{}}
+	takes, flips := map[string]bool{}, map[string]bool{}
+	for _, name := range values {
+		takes[name] = true
+	}
+	for _, name := range switches {
+		flips[name] = true
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		name, inline, hasInline := strings.Cut(arg, "=")
+		if !strings.HasPrefix(arg, "--") {
+			out.words = append(out.words, arg)
+			continue
+		}
+		if flips[name] && !hasInline {
+			out.on[name] = true
+			continue
+		}
+		if !takes[name] {
+			return nil, fmt.Errorf("%w: unknown option %.40s", ErrUsage, name)
+		}
+		if !hasInline {
+			if i+1 >= len(args) {
+				return nil, fmt.Errorf("%w: %s needs a value", ErrUsage, name)
+			}
+			i++
+			inline = args[i]
+		}
+		out.values[name] = append(out.values[name], inline)
+	}
+	return out, nil
+}
+
+func (v *verbFlags) one(name string) (string, bool) {
+	list := v.values[name]
+	if len(list) == 0 {
+		return "", false
+	}
+	return list[len(list)-1], true
+}
+
+func (v *verbFlags) number(name string, low, high int) (int, bool, error) {
+	text, found := v.one(name)
+	if !found {
+		return 0, false, nil
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil || n < low || n > high {
+		return 0, false, fmt.Errorf("%w: %s takes a whole number from %d to %d", ErrUsage, name, low, high)
+	}
+	return n, true, nil
+}
+
+// Run answers `frostline rn ARGS` and returns the exit code. A usage mistake is returned as an error wrapping ErrUsage with
+// nothing printed: the front prints it in its own style.
+func Run(ctx context.Context, e *Env, args []string) (int, error) {
+	if len(args) == 0 {
+		return 0, fmt.Errorf("%w: frostline rn needs a subcommand: up, down, push, status, reload or adapter", ErrUsage)
+	}
+	verb, rest := args[0], args[1:]
+	switch verb {
+	case "up":
+		return e.runUp(ctx, rest)
+	case "push":
+		return e.runPush(ctx, rest)
+	case "down":
+		if len(rest) > 0 {
+			return 0, fmt.Errorf("%w: rn down takes no arguments", ErrUsage)
+		}
+		return e.runDown(ctx), nil
+	case "status":
+		if len(rest) > 0 {
+			return 0, fmt.Errorf("%w: rn status takes no arguments", ErrUsage)
+		}
+		return e.runControl(ctx, "status"), nil
+	case "reload":
+		return e.runReload(ctx, rest)
+	case "adapter":
+		if len(rest) > 0 {
+			return 0, fmt.Errorf("%w: rn adapter takes no arguments", ErrUsage)
+		}
+		return e.runAdapter(ctx), nil
+	}
+	return 0, fmt.Errorf("%w: unknown rn subcommand %.40s (up, down, push, status, reload, adapter)", ErrUsage, verb)
+}
+
+func (e *Env) runControl(ctx context.Context, verb string) int {
+	dir, err := e.stateDirectory()
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	reply, err := e.control(ctx, dir, verb)
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	printJSON(e.IO.Stdout, reply)
+	return exitFor(reply)
+}
+
+func exitFor(answer map[string]any) int {
+	if ok(answer) {
+		return 0
+	}
+	return 1
+}
+
+func (e *Env) runReload(ctx context.Context, args []string) (int, error) {
+	flags, err := parseWords(args, []string{"--expect", "--settle"}, nil)
+	if err != nil || len(flags.words) > 0 {
+		return 0, errors.Join(ErrUsage, err)
+	}
+	expect, hasExpect := flags.one("--expect")
+	settle, hasSettle := flags.one("--settle")
+	if !hasExpect && !hasSettle {
+		return e.runControl(ctx, "reload"), nil
+	}
+	wait := reloadSettle
+	if hasSettle {
+		seconds, perr := strconv.ParseFloat(settle, 64)
+		if perr != nil || seconds < 0 {
+			return 0, fmt.Errorf("%w: --settle takes seconds", ErrUsage)
+		}
+		wait = time.Duration(seconds * float64(time.Second))
+	}
+	dir, err := e.stateDirectory()
+	if err != nil {
+		return failure(e.IO.Stdout, err), nil
+	}
+	result, err := e.reloadWithProof(ctx, dir, expect, wait, 120*time.Second)
+	if err != nil {
+		return failure(e.IO.Stdout, err), nil
+	}
+	printJSON(e.IO.Stdout, result)
+	return exitFor(result), nil
+}
+
+// reloadWithProof reloads through the front and proves it: a fresh bundle request after the reload, its successful response,
+// then the expected label on screen (when one is given).
+func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, timeout time.Duration) (map[string]any, error) {
+	lastFile := filepath.Join(dir, "last-reload")
+	var last float64
+	if data, err := readPrivateText(lastFile); err == nil {
+		last, _ = strconv.ParseFloat(strings.TrimSpace(data), 64)
+	}
+	waited := max(0, settle-time.Duration((float64(time.Now().UnixNano())/1e9-last)*float64(time.Second)))
+	select {
+	case <-time.After(waited):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	t0 := float64(time.Now().UnixNano()) / 1e9
+	sent, err := e.control(ctx, dir, "reload")
+	if err != nil {
+		return nil, err
+	}
+	if !ok(sent) {
+		return map[string]any{"ok": false, "error": text(sent, "error"), "reload_sent": sent["reload_sent"],
+			"message": "the front holds no packager message socket: the reload was not sent"}, nil
+	}
+	deadline := time.Now().Add(timeout)
+	var bundle map[string]any
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		status, serr := e.control(ctx, dir, "status")
+		if serr != nil {
+			return nil, serr
+		}
+		app, _ := status["app"].(map[string]any)
+		bundle, _ = app["bundle"].(map[string]any)
+		started, _ := bundle["started"].(float64)
+		state, _ := bundle["state"].(string)
+		if started >= t0 && (state == "loaded" || state == "failed" || state == "error") {
+			break
+		}
+		if time.Now().After(deadline) {
+			return map[string]any{"ok": false, "reload_sent": sent["reload_sent"], "message": fmt.Sprintf("the app did not load a fresh bundle within %d s", int(timeout.Seconds()))}, nil
+		}
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	started, _ := bundle["started"].(float64)
+	seconds, _ := bundle["seconds"].(float64)
+	state, _ := bundle["state"].(string)
+	out := map[string]any{"reload_sent": sent["reload_sent"], "settle_wait_s": round(waited.Seconds(), 1), "bundle_request_s": round(started-t0, 3), "bundle": state}
+	if state != "loaded" {
+		reason, _ := bundle["error"].(string)
+		if reason == "" {
+			reason = state
+		}
+		out["ok"], out["message"] = false, "the reloaded bundle failed: "+reason
+		return out, nil
+	}
+	out["bundle_ok_s"] = round(started+seconds-t0, 3)
+	if expect != "" {
+		left := max(5, int(time.Until(deadline).Seconds()))
+		seen, serr := e.CLI.JSON(ctx, []string{"wait-for", expect, "--timeout", strconv.Itoa(left)}, 180*time.Second)
+		if serr != nil || !ok(seen) {
+			out["ok"], out["message"] = false, fmt.Sprintf("the expected label %q is not on screen after the reload", expect)
+			return out, nil
+		}
+		out["ready_s"] = round(float64(time.Now().UnixNano())/1e9-t0, 3)
+	}
+	if werr := writePrivateText(lastFile, strconv.FormatFloat(float64(time.Now().UnixNano())/1e9, 'f', 6, 64)); werr != nil {
+		return nil, werr
+	}
+	out["ok"] = true
+	return out, nil
+}
+
+func round(value float64, places int) float64 {
+	scale := 1.0
+	for range places {
+		scale *= 10
+	}
+	return float64(int64(value*scale+0.5)) / scale
+}
+
+// runDown ends the device's session, which ends the forwards the RN session holds, and waits for its keeper to let go.
+func (e *Env) runDown(ctx context.Context) int {
+	dir, err := e.stateDirectory()
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	result, err := e.CLI.JSON(ctx, []string{"down"}, 120*time.Second)
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	s := &session{env: e, dir: dir}
+	lock, lerr := s.lockSession(ctx)
+	if lerr == nil {
+		_ = lock.Close()
+		result["rn_session"] = "ended"
+	} else {
+		result["rn_session"] = "still-ending"
+	}
+	printJSON(e.IO.Stdout, result)
+	return exitFor(result)
+}
+
+func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
+	flags, err := parseWords(args, []string{"--port", "--host", "--minutes", "--wait-for", "--app-arg", "--up-option", "--forward", "--prewarm-limit", "--config-path"}, []string{"--attach", "--keeper"})
+	if err != nil {
+		return 0, err
+	}
+	if len(flags.words) > 1 {
+		return 0, fmt.Errorf("%w: rn up takes one app name", ErrUsage)
+	}
+	o := &Options{Attach: flags.on["--attach"], Keeper: flags.on["--keeper"], AppArgs: flags.values["--app-arg"], UpOptions: flags.values["--up-option"]}
+	if len(flags.words) == 1 {
+		o.App = flags.words[0]
+	}
+	port, hasPort, err := flags.number("--port", 1, 65535)
+	if err != nil {
+		return 0, err
+	}
+	if o.Minutes, _, err = flags.number("--minutes", 1, 1440); err != nil {
+		return 0, err
+	}
+	if o.Minutes == 0 {
+		o.Minutes = 60
+	}
+	o.Host = "127.0.0.1"
+	if host, found := flags.one("--host"); found {
+		o.Host = host
+	}
+	if addr, perr := netip.ParseAddr(o.Host); perr != nil || !addr.Is4() || !addr.IsLoopback() {
+		return failure(e.IO.Stdout, errors.New("the packager host must be an IPv4 loopback address")), nil //nolint:nilerr // the failure is the answer
+	}
+	o.WaitFor, _ = flags.one("--wait-for")
+	o.ConfigPath, _ = flags.one("--config-path")
+	if limit, found := flags.one("--prewarm-limit"); found {
+		seconds, perr := strconv.ParseFloat(limit, 64)
+		if perr != nil {
+			return 0, fmt.Errorf("%w: --prewarm-limit takes seconds", ErrUsage)
+		}
+		o.PrewarmLimit = time.Duration(seconds * float64(time.Second))
+	}
+	if hasPort {
+		o.Port = port
+	}
+	if o.Forward, err = ForwardPorts(flags.values["--forward"]); err != nil {
+		return failure(e.IO.Stdout, err), nil
+	}
+	forwardGiven := len(flags.values["--forward"]) > 0
+	if !o.Keeper { // a keeper is started with everything already resolved
+		if err = e.resolveUp(o, hasPort, forwardGiven); err != nil {
+			return failure(e.IO.Stdout, err), nil
+		}
+	} else if o.Port == 0 {
+		o.Port = 8081
+	}
+	if err = ValidUpOptions(o.UpOptions); err != nil {
+		return failure(e.IO.Stdout, err), nil
+	}
+	dir, err := e.stateDirectory()
+	if err != nil {
+		return failure(e.IO.Stdout, err), nil
+	}
+	return e.runSession(ctx, o, dir), nil
+}
+
+// resolveUp fills what the command line left out from .frostline.yaml, then from the built-in defaults.
+func (e *Env) resolveUp(o *Options, hasPort, forwardGiven bool) error {
+	cfg, path, err := ReadConfig(e.Cwd)
+	if err != nil {
+		return err
+	}
+	o.ConfigPath = path
+	if o.App == "" {
+		o.App = cfg.App
+	}
+	if o.App == "" {
+		return fmt.Errorf("name the app: frostline rn up APP (frostline apps lists them), or set app: in %s", ConfigName)
+	}
+	if !hasPort {
+		o.Port = 8081
+		if cfg.Has.Metro {
+			o.Port = cfg.Metro
+		}
+	}
+	if !forwardGiven {
+		o.Forward = cfg.Forward
+	}
+	if o.WaitFor == "" {
+		o.WaitFor = cfg.Ready
+	}
+	seen := map[int]bool{o.Port: true}
+	for _, port := range o.Forward {
+		switch {
+		case port == o.Port:
+			return fmt.Errorf("port %d is the Metro port, which is always forwarded: take it out of the forward ports", port)
+		case seen[port]:
+			return errors.New("a forward port is listed twice")
+		}
+		seen[port] = true
+	}
+	if len(o.Forward) > MaxBackends {
+		return fmt.Errorf("at most %d forward ports besides Metro", MaxBackends)
+	}
+	return nil
+}
+
+// runSession starts the session: in this process (--attach, and a keeper), or detached with this process answering.
+func (e *Env) runSession(ctx context.Context, o *Options, dir string) int {
+	answer := func(result map[string]any, _ bool) {
+		printJSON(e.IO.Stdout, result)
+		if o.Attach && !o.Keeper {
+			e.humanSummary(result)
+		}
+	}
+	switch {
+	case o.Keeper:
+		kctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		var answered chan struct{}
+		answered = make(chan struct{})
+		once := false
+		go func() { // a caller that dies before it has the answer (SIGKILL, a closed terminal) leaves no session behind
+			_, _ = io.Copy(io.Discard, e.IO.Stdin)
+			select {
+			case <-answered:
+			default:
+				cancel()
+			}
+		}()
+		return e.launch(kctx, o, dir, func(result map[string]any, ready bool) {
+			if !once {
+				once = true
+				close(answered)
+			}
+			printJSON(e.IO.Stdout, result)
+			_ = ready
+		})
+	case o.Attach:
+		return e.launch(ctx, o, dir, answer)
+	}
+	result, _, code := e.spawnSession(ctx, o, dir, upDeadline)
+	printJSON(e.IO.Stdout, result)
+	e.humanSummary(result)
+	return code
+}
+
+// keeperArgs is the `rn up` argument list that starts a keeper with everything resolved.
+func keeperArgs(o *Options) []string {
+	args := []string{"rn", "up", o.App, "--port", strconv.Itoa(o.Port), "--host", o.Host, "--minutes", strconv.Itoa(o.Minutes), "--keeper"}
+	if o.WaitFor != "" {
+		args = append(args, "--wait-for", o.WaitFor)
+	}
+	for _, port := range o.Forward {
+		args = append(args, "--forward", strconv.Itoa(port))
+	}
+	for _, arg := range o.AppArgs {
+		args = append(args, "--app-arg="+arg)
+	}
+	for _, opt := range o.UpOptions {
+		args = append(args, "--up-option="+opt)
+	}
+	if o.PrewarmLimit > 0 {
+		args = append(args, "--prewarm-limit", strconv.FormatFloat(o.PrewarmLimit.Seconds(), 'f', -1, 64))
+	}
+	if o.ConfigPath != "" {
+		args = append(args, "--config-path", o.ConfigPath)
+	}
+	return args
+}
+
+// spawnSession runs the session as a process of its own and answers (launch result, keeper pid or 0, exit code). A ready
+// keeper holds the forwards until the device goes down. One that did not get ready has ended, forwards included, before this
+// returns.
+func (e *Env) spawnSession(ctx context.Context, o *Options, dir string, limit time.Duration) (map[string]any, int, int) {
+	keeperLog, err := os.OpenFile(filepath.Join(dir, "keeper.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- inside the private state folder
+	if err != nil {
+		return map[string]any{"ok": false, "error": "rn", "message": err.Error()}, 0, 1
+	}
+	defer func() { _ = keeperLog.Close() }()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		return map[string]any{"ok": false, "error": "rn", "message": err.Error()}, 0, 1
+	}
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		_, _ = outR.Close(), outW.Close()
+		return map[string]any{"ok": false, "error": "rn", "message": err.Error()}, 0, 1
+	}
+	cmd := e.CLI.Command(context.WithoutCancel(ctx), keeperArgs(o)...)
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, keeperLog
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	startErr := cmd.Start()
+	_, _ = inR.Close(), outW.Close()
+	if startErr != nil {
+		_, _ = outR.Close(), inW.Close()
+		return map[string]any{"ok": false, "error": "rn", "message": startErr.Error()}, 0, 1
+	}
+	defer func() { _, _ = outR.Close(), inW.Close() }()
+	lines := make(chan []byte, 1)
+	go func() {
+		var line []byte
+		buf := make([]byte, 1)
+		for len(line) == 0 || line[len(line)-1] != '\n' {
+			if n, rerr := outR.Read(buf); n > 0 {
+				line = append(line, buf[:n]...)
+			} else if rerr != nil {
+				break
+			}
+		}
+		lines <- line
+	}()
+	reaped := make(chan struct{})
+	var status syscall.WaitStatus
+	go func() { _ = cmd.Wait(); status, _ = cmd.ProcessState.Sys().(syscall.WaitStatus); close(reaped) }()
+	var line []byte
+	select {
+	case line = <-lines:
+	case <-time.After(limit):
+	case <-ctx.Done():
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		endSession(cmd, reaped)
+		return map[string]any{"ok": false, "error": "rn", "message": "interrupted while the RN session started"}, 0, 130
+	}
+	var result map[string]any
+	if json.Unmarshal(line, &result) == nil && result != nil && ok(result) {
+		select {
+		case <-reaped:
+			return result, 0, 0
+		default:
+			return result, cmd.Process.Pid, 0
+		}
+	}
+	if result == nil {
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		result = map[string]any{"ok": false, "error": "rn", "message": "the RN session did not report a launch result",
+			"next": "read " + filepath.Join(dir, "keeper.log") + ", then run frostline down"}
+	}
+	endSession(cmd, reaped)
+	code := status.ExitStatus()
+	if code <= 0 {
+		code = 1
+	}
+	return result, 0, code
+}
+
+// endSession waits for a session that is ending (its forwards close first); one that does not is killed.
+func endSession(cmd *exec.Cmd, reaped <-chan struct{}) {
+	select {
+	case <-reaped:
+	case <-time.After(reapWait):
+		_ = cmd.Process.Kill() // its forward agents see their input close
+		<-reaped
+	}
+}
+
+// runAdapter is the shipped project adapter (frostline-reload-rn): one JSON request from `frostline dev` on stdin. up starts
+// the RN session as a process of its own (it holds the device forward until the device goes down) and answers its launch
+// result; reload reloads with proof. config: {service: NAME (the packager service), port: N, ready: LABEL, settle_s: S}.
+func (e *Env) runAdapter(ctx context.Context) int {
+	var request adapterRequest
+	data, err := io.ReadAll(io.LimitReader(e.IO.Stdin, 1<<20))
+	if err == nil {
+		err = json.Unmarshal(data, &request)
+	}
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	result, err := e.adapt(ctx, &request)
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	printJSON(e.IO.Stdout, result)
+	return exitFor(result)
+}
+
+type adapterRequest struct {
+	Config   map[string]any `json:"config"`
+	Services map[string]struct {
+		Port int `json:"port"`
+	} `json:"services"`
+	Action  string   `json:"action"`
+	Expect  string   `json:"expect_visible"`
+	App     string   `json:"app"`
+	Launch  []string `json:"launch"`
+	Minutes int      `json:"minutes"`
+}
+
+func (e *Env) adapt(ctx context.Context, request *adapterRequest) (map[string]any, error) {
+	expect := request.Expect
+	if ready, present := request.Config["ready"]; expect == "" && present {
+		label, isString := ready.(string)
+		if !isString {
+			return nil, errors.New("config ready must be a label")
+		}
+		expect = label
+	}
+	dir, err := e.stateDirectory()
+	if err != nil {
+		return nil, err
+	}
+	switch request.Action {
+	case "reload":
+		settle := reloadSettle.Seconds()
+		if raw, present := request.Config["settle_s"]; present {
+			value, isNumber := raw.(float64)
+			if !isNumber || value < 0 || value > 300 {
+				return nil, errors.New("config settle_s must be 0 to 300 seconds")
+			}
+			settle = value
+		}
+		return e.reloadWithProof(ctx, dir, expect, time.Duration(settle*float64(time.Second)), 120*time.Second)
+	case "up":
+	default:
+		return nil, errors.New("unknown adapter action")
+	}
+	port := 8081
+	if service, _ := request.Config["service"].(string); service != "" {
+		port = request.Services[service].Port
+		if port < 1 || port > 65535 {
+			return nil, fmt.Errorf("the packager service %s has no ready port", service)
+		}
+	} else if raw, present := request.Config["port"]; present {
+		value, isNumber := raw.(float64)
+		if !isNumber || value < 1 || value > 65535 || value != float64(int(value)) {
+			return nil, errors.New("config port must be 1 to 65535")
+		}
+		port = int(value)
+	}
+	o := &Options{App: request.App, Port: port, Host: "127.0.0.1", Minutes: request.Minutes, WaitFor: expect, PrewarmLimit: AdapterPrewarm, Keeper: true}
+	if o.Minutes == 0 {
+		o.Minutes = 60
+	}
+	for _, word := range request.Launch {
+		if value, found := strings.CutPrefix(word, "--app-arg="); found {
+			o.AppArgs = append(o.AppArgs, value)
+		} else {
+			o.UpOptions = append(o.UpOptions, word)
+		}
+	}
+	if verr := ValidUpOptions(o.UpOptions); verr != nil {
+		return nil, verr
+	}
+	result, pid, _ := e.spawnSession(ctx, o, dir, adapterDeadine)
+	if pid > 0 {
+		result["session_pid"] = pid
+	} else {
+		result["session_pid"] = nil
+	}
+	return result, nil
+}
+
+// runPush is `rn push`: export the JavaScript locally and update a simulator release shell.
+func (e *Env) runPush(ctx context.Context, args []string) (int, error) {
+	flags, err := parseWords(args, []string{"--project", "--shell", "--cache-dir", "--exporter", "--entry-file", "--hermesc", "--bundle-path", "--assets-path", "--native-input"}, []string{"--stage-only", "--shared"})
+	if err != nil {
+		return 0, err
+	}
+	if len(flags.words) != 1 {
+		return 0, fmt.Errorf("%w: rn push takes the registered app name", ErrUsage)
+	}
+	pick := func(name, fallback string) string {
+		if value, found := flags.one(name); found {
+			return value
+		}
+		return fallback
+	}
+	o := PushOptions{Name: flags.words[0], Project: pick("--project", e.Cwd), Shell: pick("--shell", ""), CacheDir: pick("--cache-dir", filepath.Join(e.Home, ".cache", "frostline", "rn-shells")),
+		Exporter: pick("--exporter", "expo"), EntryFile: pick("--entry-file", ""), Hermesc: pick("--hermesc", ""), BundlePath: pick("--bundle-path", "main.jsbundle"),
+		AssetsPath: pick("--assets-path", "assets"), StageOnly: flags.on["--stage-only"], Shared: flags.on["--shared"], NativeInputs: flags.values["--native-input"]}
+	if o.Exporter != "expo" && o.Exporter != "react-native" {
+		return 0, fmt.Errorf("%w: --exporter is expo or react-native", ErrUsage)
+	}
+	return Push(ctx, e.CLI, &o, e.IO.Stdout, e.IO.Stderr), nil
+}

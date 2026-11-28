@@ -223,9 +223,8 @@ def rn_up_argv(dev, name, port, launch, up_args):
         else:
             out.append('--up-option=' + flag)
             i += 1
-    extension = Path(ENV.get('FROSTLINE_HOME', '/opt/frostline')) / 'libexec/frostline/frostline-rn'
     device = [] if CLI['single'] else ['--device', dev]
-    return [str(extension), *device, 'up', name, '--port', str(port), '--minutes', str(int(launch['minutes']))] + out
+    return [CLI['path'], *device, 'rn', 'up', name, '--attach', '--port', str(port), '--minutes', str(int(launch['minutes']))] + out
 
 
 def rn_up(dev, name, port, launch, up_args, timeout, stderr_path):

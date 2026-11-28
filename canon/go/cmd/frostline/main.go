@@ -56,7 +56,6 @@ type frontend struct {
 	updateSmoke    remote.Smoke                                    // nil: start the downloaded build once (tests replace it)
 	home           func() (string, error)
 	compareInvoke  compare.Invoker
-	python         string // the interpreter rn runs under (tests name another)
 	client         local.Client
 	executable     string
 	updater        string
@@ -206,7 +205,8 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 				device = wire.DeviceID(rc.Device)
 			}
 			if command == "rn" {
-				return app.rnThroughContext(ctx, argv, &rc, device, jsonMode)
+				_, words, _, extJSON := extensionCommand(argv)
+				return app.rnCommand(ctx, words, &rc, device, jsonMode || extJSON)
 			}
 			if command == "forward" {
 				if code, handled := app.forwardThroughContext(ctx, tokens, &rc, device, jsonMode); handled {
@@ -217,6 +217,16 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 				return app.remoteMCP(ctx, tokens, device, jsonMode)
 			}
 		}
+	}
+	if !dispatchOnly && app.remote == nil && command == "rn" {
+		_, words, extDevice, extJSON := extensionCommand(raw)
+		if extDevice == "" {
+			extDevice = device
+		}
+		if extDevice == "" {
+			extDevice = wire.DeviceID(app.getenv("FROSTLINE_DEVICE"))
+		}
+		return app.rnCommand(ctx, words, nil, extDevice, jsonMode || extJSON)
 	}
 	if !dispatchOnly && app.remote == nil {
 		name, extensionArgs, extensionDevice, extensionJSON := extensionCommand(raw)

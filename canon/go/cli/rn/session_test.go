@@ -1,0 +1,344 @@
+package rn
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"frostline/cli/lforward"
+)
+
+// The test binary doubles as the Frostline front: the CLI a session calls is this binary with RN_FAKE_FRONT set, answering
+// the box's verbs from fixed text and playing the box end of `forward agent`.
+func TestMain(m *testing.M) {
+	if os.Getenv("RN_FAKE_FRONT") == "1" {
+		os.Exit(fakeFront(os.Args[1:]))
+	}
+	os.Exit(m.Run())
+}
+
+func fakeFront(args []string) int {
+	dir := os.Getenv("RN_FAKE_DIR")
+	for len(args) > 1 && args[0] == "--device" {
+		args = args[2:]
+	}
+	if len(args) == 0 {
+		return 2
+	}
+	say := func(text string) int { _, _ = os.Stdout.WriteString(text + "\n"); return 0 }
+	switch args[0] {
+	case "status":
+		return say(`{"ok":true,"supervisor_alive":false}`)
+	case "forward":
+		if args[1] == "address" {
+			return say(`{"ok":true,"address":"127.150.2.3"}`)
+		}
+		return fakeAgent(dir, args[2:])
+	case "up":
+		_ = appendFile(filepath.Join(dir, "up.log"), strings.Join(args, " ")+"\n")
+		return say(`{"ok":true,"session":"s-1"}`)
+	case "wait-for":
+		return say(`{"ok":true}`)
+	case "down":
+		entries, _ := filepath.Glob(filepath.Join(dir, "agent-*.pid"))
+		for _, name := range entries {
+			data, _ := os.ReadFile(name) //nolint:gosec // the test's own file
+			if pid, err := strconv.Atoi(string(data)); err == nil {
+				_ = syscall.Kill(pid, syscall.SIGTERM)
+			}
+		}
+		return say(`{"ok":true}`)
+	case "rn":
+		env := &Env{IO: IO{Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}, Home: os.Getenv("HOME"), Device: os.Getenv("RN_FAKE_DEVICE"),
+			CLI: CLI{Argv: []string{os.Args[0]}, Env: os.Environ()}}
+		code, err := Run(context.Background(), env, args[1:])
+		if err != nil {
+			_, _ = os.Stderr.WriteString(err.Error() + "\n")
+			return 2
+		}
+		return code
+	}
+	return 2
+}
+
+func appendFile(path, text string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600) //nolint:gosec // the test's own file
+	if err != nil {
+		return err //nolint:wrapcheck // test helper
+	}
+	defer func() { _ = file.Close() }()
+	_, err = file.WriteString(text)
+	return err //nolint:wrapcheck // test helper
+}
+
+// fakeAgent is the box end of `forward agent`: HELLO, then (RN_FAKE_PROBE) one device connection through the forward whose
+// reply is written to agent-PORT.got, then it waits for its input to close or a TERM.
+func fakeAgent(dir string, args []string) int {
+	port := ""
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "--port" {
+			port = args[i+1]
+		}
+	}
+	_ = os.WriteFile(filepath.Join(dir, "agent-"+port+".pid"), []byte(strconv.Itoa(os.Getpid())), 0o600) //nolint:gosec // the test's own file
+	mux := lforward.NewMux(os.Stdin, os.Stdout)
+	if mux.Send(lforward.FrameHello, 0, []byte(`{"ok":true,"armed":true,"address":"127.150.2.3"}`)) != nil {
+		return 1
+	}
+	request := "ping"
+	if os.Getenv("RN_FAKE_METRO") == port {
+		request = "GET /status HTTP/1.0\r\n\r\n"
+	}
+	if os.Getenv("RN_FAKE_PROBE") == "1" {
+		_ = mux.Send(lforward.FrameOpen, 1, []byte(`{"id":"rn-`+port+`"}`))
+	}
+	var got []byte
+	for {
+		frame, err := mux.Recv()
+		if err != nil {
+			return 0
+		}
+		switch frame.Type {
+		case lforward.FrameOpened:
+			_ = mux.Send(lforward.FrameData, frame.Conn, []byte(request))
+			if request == "ping" {
+				continue
+			}
+		case lforward.FrameData:
+			got = append(got, frame.Payload...)
+			_ = os.WriteFile(filepath.Join(dir, "agent-"+port+".got"), got, 0o600) //nolint:gosec // the test's own file
+		}
+	}
+}
+
+func portOf(t *testing.T, addr net.Addr) int {
+	t.Helper()
+	tcp, isTCP := addr.(*net.TCPAddr)
+	if !isTCP {
+		t.Fatalf("not a TCP address: %v", addr)
+	}
+	return tcp.Port
+}
+
+type fakeBox struct {
+	env      *Env
+	metro    *httptest.Server
+	backend  net.Listener
+	dir      string
+	metroTCP int
+	backTCP  int
+}
+
+func newFakeBox(t *testing.T, probe bool) *fakeBox {
+	t.Helper()
+	state, err := os.MkdirTemp("", "r") // short: the control socket's path must fit a unix socket address
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("HOME", state)
+	dir := t.TempDir()
+	metro := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/status" {
+			_, _ = io.WriteString(w, "packager-status:running")
+			return
+		}
+		_, _ = io.WriteString(w, "{}")
+	}))
+	t.Cleanup(metro.Close)
+	backend, lerr := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if lerr != nil {
+		t.Fatal(lerr)
+	}
+	t.Cleanup(func() { _ = backend.Close() })
+	go func() {
+		for {
+			conn, aerr := backend.Accept()
+			if aerr != nil {
+				return
+			}
+			go func() { defer func() { _ = conn.Close() }(); _, _ = io.Copy(conn, conn) }()
+		}
+	}()
+	metroPort, backPort := portOf(t, metro.Listener.Addr()), portOf(t, backend.Addr())
+	environ := append(os.Environ(), "RN_FAKE_FRONT=1", "RN_FAKE_DIR="+dir, "RN_FAKE_METRO="+strconv.Itoa(metroPort), "FROSTLINE_CONTEXT=lab", "RN_FAKE_DEVICE=d1")
+	if probe {
+		environ = append(environ, "RN_FAKE_PROBE=1")
+	}
+	return &fakeBox{dir: dir, metro: metro, backend: backend, metroTCP: metroPort, backTCP: backPort,
+		env: &Env{Home: state, Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader(""), Stdout: io.Discard, Stderr: io.Discard},
+			CLI: CLI{Argv: []string{os.Args[0], "--device", "d1"}, Env: environ}}}
+}
+
+func (b *fakeBox) run(t *testing.T, args ...string) (map[string]any, int) {
+	t.Helper()
+	var out strings.Builder
+	env := *b.env
+	env.IO.Stdout = &out
+	code, err := Run(t.Context(), &env, args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer map[string]any
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if err = json.Unmarshal([]byte(lines[len(lines)-1]), &answer); err != nil {
+		t.Fatalf("output %q: %v", out.String(), err)
+	}
+	return answer, code
+}
+
+func waitFile(t *testing.T, path, want string) {
+	t.Helper()
+	deadline := time.After(20 * time.Second)
+	for {
+		data, _ := os.ReadFile(path) //nolint:gosec // the test's own file
+		if strings.Contains(string(data), want) {
+			return
+		}
+		select {
+		case <-deadline:
+			t.Fatalf("%s never held %q: %q", path, want, data)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func TestAttachedUp(t *testing.T) {
+	box := newFakeBox(t, true)
+	old := lockWait
+	lockWait = 200 * time.Millisecond
+	t.Cleanup(func() { lockWait = old })
+	pipeR, pipeW := io.Pipe()
+	env := *box.env
+	env.IO.Stdout = pipeW
+	done := make(chan int, 1)
+	go func() {
+		code, err := Run(t.Context(), &env, []string{"up", "MyApp", "--attach", "--port", strconv.Itoa(box.metroTCP), "--forward", strconv.Itoa(box.backTCP), "--wait-for", "Home"})
+		if err != nil {
+			t.Error(err)
+		}
+		_ = pipeW.Close()
+		done <- code
+	}()
+	line, err := bufio.NewReader(pipeR).ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err = json.Unmarshal(line, &result); err != nil || !ok(result) {
+		t.Fatalf("launch answer %q: %v", line, err)
+	}
+	rows, _ := result["forwards"].([]any)
+	if len(rows) != 2 || !strings.Contains(string(line), `"device":"127.150.2.3:`+strconv.Itoa(box.backTCP)+`"`) {
+		t.Fatalf("forwards %s", line)
+	}
+	if app, _ := result["app_ready"].(map[string]any); !ok(app) {
+		t.Fatalf("no ready label proof: %s", line)
+	}
+	waitFile(t, filepath.Join(box.dir, "up.log"), "--app-arg=127.150.2.3:"+strconv.Itoa(box.metroTCP))
+	waitFile(t, filepath.Join(box.dir, "agent-"+strconv.Itoa(box.metroTCP)+".got"), "packager-status:running")
+	waitFile(t, filepath.Join(box.dir, "agent-"+strconv.Itoa(box.backTCP)+".got"), "ping")
+	status, code := box.run(t, "status")
+	if code != 0 || !ok(status) || status["session"] != "s-1" {
+		t.Fatalf("status %v", status)
+	}
+	forwards, _ := status["forwards"].([]any)
+	for _, raw := range forwards {
+		row, _ := raw.(map[string]any)
+		if live, _ := row["live"].(bool); !live {
+			t.Fatalf("a forward is not live: %v", status)
+		}
+	}
+	if again, _ := box.run(t, "up", "MyApp", "--attach", "--port", strconv.Itoa(box.metroTCP)); ok(again) {
+		t.Fatalf("a second session started: %v", again)
+	}
+	down, code := box.run(t, "down")
+	if code != 0 || down["rn_session"] != "ended" {
+		t.Fatalf("down %v", down)
+	}
+	if code = <-done; code != 0 {
+		t.Fatalf("the attached session left with %d", code)
+	}
+	if _, err = os.Lstat(filepath.Join(mustState(t, box), "control")); err == nil {
+		t.Fatal("the control socket outlived the session")
+	}
+	if reply, _ := box.run(t, "status"); ok(reply) {
+		t.Fatalf("status of no session answered ok: %v", reply)
+	}
+}
+
+func mustState(t *testing.T, box *fakeBox) string {
+	t.Helper()
+	dir, err := box.env.stateDirectory()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestDetachedUp(t *testing.T) {
+	box := newFakeBox(t, false)
+	result, code := box.run(t, "up", "MyApp", "--port", strconv.Itoa(box.metroTCP), "--wait-for", "Home")
+	if code != 0 || !ok(result) || result["keeper_pid"] == nil {
+		t.Fatalf("up %v (%d)", result, code)
+	}
+	keeper, _ := result["keeper_pid"].(float64)
+	pid := int(keeper)
+	if syscall.Kill(pid, 0) != nil {
+		t.Fatal("the keeper is gone after the command returned")
+	}
+	if status, _ := box.run(t, "status"); !ok(status) {
+		t.Fatalf("status %v", status)
+	}
+	down, code := box.run(t, "down")
+	if code != 0 || down["rn_session"] != "ended" {
+		t.Fatalf("down %v", down)
+	}
+	if syscall.Kill(pid, 0) == nil {
+		// the lock is free once the keeper has exited; the process is reaped by init a moment later
+		if status, _ := box.run(t, "status"); ok(status) {
+			t.Fatalf("the session survived down: %v", status)
+		}
+	}
+}
+
+func TestDeadPort(t *testing.T) {
+	box := newFakeBox(t, false)
+	closed, err := new(net.ListenConfig).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dead := portOf(t, closed.Addr())
+	_ = closed.Close()
+	result, code := box.run(t, "up", "MyApp", "--attach", "--port", strconv.Itoa(box.metroTCP), "--forward", strconv.Itoa(dead))
+	if code != 1 || result["error"] != "preflight" || !strings.Contains(text(result, "message"), strconv.Itoa(dead)) {
+		t.Fatalf("answer %v (%d)", result, code)
+	}
+	if _, err = os.Stat(filepath.Join(box.dir, "up.log")); err == nil {
+		t.Fatal("the device was launched")
+	}
+	if names, _ := filepath.Glob(filepath.Join(box.dir, "agent-*")); len(names) > 0 {
+		t.Fatalf("a forward was started: %v", names)
+	}
+}
+
+func TestNoPackager(t *testing.T) {
+	box := newFakeBox(t, false)
+	box.metro.Close()
+	result, code := box.run(t, "up", "MyApp", "--attach", "--port", strconv.Itoa(box.metroTCP))
+	if code != 1 || result["error"] != "preflight" || !strings.Contains(text(result, "message"), "start your packager") {
+		t.Fatalf("answer %v (%d)", result, code)
+	}
+}

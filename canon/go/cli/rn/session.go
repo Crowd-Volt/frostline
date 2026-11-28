@@ -1,0 +1,606 @@
+package rn
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	upDeadline     = 1500 * time.Second // outlasts every bounded step of a detached `up`: prewarm, forwards, launch, ready label
+	adapterDeadine = 540 * time.Second
+	reapWait       = 60 * time.Second
+)
+
+// lockWait is how long a new session waits for the keeper of one that `down` just ended (a variable so a test can shorten it).
+var lockWait = 15 * time.Second
+
+// Options are the resolved arguments of `rn up`.
+type Options struct {
+	App          string
+	Host         string
+	WaitFor      string
+	ConfigPath   string
+	AppArgs      []string
+	UpOptions    []string
+	Forward      []int
+	Port         int
+	Minutes      int
+	PrewarmLimit time.Duration
+	Attach       bool
+	Keeper       bool
+}
+
+// IO is where a call reads and writes.
+type IO struct {
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
+}
+
+// Env is one `frostline rn` call: how to call the front, for which device and context, and where this machine keeps state.
+type Env struct {
+	Getenv  func(string) string
+	IO      IO
+	Cwd     string
+	Home    string
+	Device  string
+	Context string
+	CLI     CLI
+	JSON    bool
+}
+
+func (e *Env) getenv(name string) string {
+	if e.Getenv != nil {
+		return e.Getenv(name)
+	}
+	return os.Getenv(name)
+}
+
+// session is a running `rn up`: the front, its forwards and the control socket.
+type session struct {
+	env     *Env
+	front   *Front
+	dir     string
+	id      string
+	forward []sessionForward
+	mu      sync.Mutex
+}
+
+type sessionForward struct {
+	fwd  *Forward
+	role string
+	addr string
+	port int
+}
+
+func privateDirectory(path string, parent bool) (string, error) {
+	if err := os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
+		return "", fmt.Errorf("rn: %w", err)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return "", fmt.Errorf("rn: %w", err)
+	}
+	bad := os.FileMode(0o077)
+	if parent {
+		bad = 0o022
+	}
+	if !info.IsDir() || !ownedByCaller(info) || info.Mode().Perm()&bad != 0 {
+		return "", errors.New("the RN state directory must be owned and secured by your Unix account")
+	}
+	return path, nil
+}
+
+// stateDirectory is this context's and device's private RN state folder.
+func (e *Env) stateDirectory() (string, error) {
+	state := e.getenv("XDG_STATE_HOME")
+	if state == "" {
+		state = filepath.Join(e.Home, ".local", "state")
+	}
+	if err := os.MkdirAll(state, 0o700); err != nil {
+		return "", fmt.Errorf("rn: %w", err)
+	}
+	base, err := privateDirectory(filepath.Join(state, "frostline"), true)
+	if err != nil {
+		return "", err
+	}
+	if base, err = privateDirectory(filepath.Join(base, "rn"), false); err != nil {
+		return "", err
+	}
+	scope := e.CLI.Getenv("FROSTLINE_CONTEXT")
+	if scope == "" {
+		scope = e.CLI.Getenv("FROSTLINE_HOST")
+	}
+	device := e.Device
+	if device == "" {
+		device = "default"
+	}
+	sum := sha256.Sum256([]byte(scope + ":" + device))
+	return privateDirectory(filepath.Join(base, hex.EncodeToString(sum[:])[:12]), false)
+}
+
+func ok(answer map[string]any) bool {
+	value, _ := answer["ok"].(bool)
+	return value
+}
+
+func text(answer map[string]any, key string) string {
+	value, _ := answer[key].(string)
+	return value
+}
+
+func printJSON(w io.Writer, value any) {
+	data, _ := json.Marshal(value)
+	_, _ = w.Write(append(data, '\n'))
+}
+
+func failure(w io.Writer, err error) int {
+	printJSON(w, map[string]any{"ok": false, "error": "rn", "message": err.Error()})
+	return 1
+}
+
+var appURLRx = regexp.MustCompile(`(?i)(?:^|=)[a-z][a-z0-9+.-]*://([^/?#]*)(\S*)`)
+
+// appArgs are the launch arguments that point the app at this front and silence the dev menu.
+func appArgs(address string, caller []string) ([]string, error) {
+	for _, arg := range caller {
+		if m := appURLRx.FindStringSubmatch(arg); len(m) == 3 && (strings.Contains(m[1], "@") || strings.ContainsAny(m[2], "?#")) {
+			return nil, errors.New("app arguments may not carry URL userinfo, a query or a fragment")
+		}
+	}
+	opts := []string{"-RCT_jsLocation", address, "--initialUrl", "http://" + address, "-EXDevMenuIsOnboardingFinished", "YES",
+		"-EXDevMenuShowsAtLaunch", "NO", "-EXDevMenuDisableAutoLaunch", "YES", "-EXDevMenuShowFloatingActionButton", "NO"}
+	out := make([]string, 0, len(opts)+len(caller))
+	for _, arg := range append(opts, caller...) {
+		out = append(out, "--app-arg="+arg)
+	}
+	return out, nil
+}
+
+// ValidUpOptions checks the plain `frostline up` options a project adapter passes through.
+func ValidUpOptions(words []string) error {
+	for _, word := range words {
+		name, _, _ := strings.Cut(word, "=")
+		if !plainOption(word) || name == "--app-arg" || name == "--secrets" || name == "--secret-arg" || name == "--json" {
+			return fmt.Errorf("not a plain up option: %.40s", name)
+		}
+	}
+	return nil
+}
+
+func plainOption(word string) bool {
+	name, _, _ := strings.Cut(word, "=")
+	if len(name) < 3 || name[:2] != "--" || name[2] < 'a' || name[2] > 'z' {
+		return false
+	}
+	for _, c := range name[3:] {
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func (e *Env) humanSummary(result map[string]any) {
+	rows, _ := result["forwards"].([]any)
+	if !ok(result) || len(rows) == 0 || e.getenv("FROSTLINE_JSON") == "1" || e.CLI.Getenv("FROSTLINE_JSON") == "1" || e.JSON {
+		return
+	}
+	name := text(result, "session")
+	if name == "" {
+		name = "(unnamed)"
+	}
+	lines := []string{fmt.Sprintf("RN session %s is ready.", name)}
+	for _, raw := range rows {
+		row, _ := raw.(map[string]any)
+		lines = append(lines, fmt.Sprintf("  %-7s %s on this machine; the device uses %s", text(row, "role"), text(row, "local"), text(row, "device")))
+	}
+	stop := "frostline down"
+	if e.Device != "" {
+		stop = "frostline --device " + e.Device + " down"
+	}
+	lines = append(lines, "Stop it and its forwards: "+stop)
+	_, _ = fmt.Fprintln(e.IO.Stderr, strings.Join(lines, "\n"))
+}
+
+type backendFailure struct {
+	Role string `json:"role"`
+	Why  string `json:"why"`
+	Port int    `json:"port"`
+}
+
+// preflight checks that every declared port answers on this machine before the device or its forwards are touched.
+func (s *session) preflight(ctx context.Context, o *Options) []backendFailure {
+	var failures []backendFailure
+	if up := s.front.CheckUpstream(); !up.Answering {
+		why := up.Error
+		if why == "" {
+			why = "the packager did not answer"
+		}
+		failures = append(failures, backendFailure{Port: o.Port, Role: "metro", Why: fmt.Sprintf("%s; start your packager on %s first", why, s.front.UpstreamName())})
+	}
+	for _, port := range o.Forward {
+		conn, err := backendConnect(ctx, port, 3*time.Second)
+		if err == nil {
+			_ = conn.Close()
+			continue
+		}
+		why := fmt.Sprintf("nothing accepts a connection on 127.0.0.1:%d (%v)", port, errors.Unwrap(err))
+		if errors.Is(err, errBackendOwner) {
+			why = fmt.Sprintf("on 127.0.0.1:%d %v", port, err)
+		} else if c, derr := dialTimeout(ctx, "tcp", net.JoinHostPort("::1", strconv.Itoa(port)), time.Second); derr == nil {
+			_ = c.Close()
+			why += fmt.Sprintf("; something listens on [::1]:%d, so make it listen on 127.0.0.1", port)
+		}
+		failures = append(failures, backendFailure{Port: port, Role: "backend", Why: why})
+	}
+	return failures
+}
+
+// lockSession takes the one-session-per-device lock. The keeper of a session that `down` just ended may need a moment.
+func (s *session) lockSession(ctx context.Context) (*os.File, error) {
+	file, err := os.OpenFile(filepath.Join(s.dir, "lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- inside the private state folder
+	if err != nil {
+		return nil, fmt.Errorf("rn: %w", err)
+	}
+	if err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil { // #nosec G115 -- a descriptor number
+		return file, nil
+	}
+	busy := errors.New("an RN session is already active for this device. Run frostline down first")
+	if status, serr := s.env.CLI.JSON(ctx, []string{"status"}, 30*time.Second); serr == nil {
+		if alive, _ := status["supervisor_alive"].(bool); alive {
+			_ = file.Close()
+			return nil, busy
+		}
+	}
+	done, abandoned, fd := make(chan error), make(chan struct{}), int(file.Fd()) // #nosec G115 -- a descriptor number
+	go func() {
+		lockErr := syscall.Flock(fd, syscall.LOCK_EX)
+		select {
+		case done <- lockErr:
+		case <-abandoned: // nobody waits any more: let go of the lock if it came, and of the file
+			if lockErr == nil {
+				_ = syscall.Flock(fd, syscall.LOCK_UN)
+			}
+			_ = file.Close()
+		}
+	}()
+	select {
+	case err = <-done:
+		if err == nil {
+			return file, nil
+		}
+	case <-time.After(lockWait):
+		close(abandoned)
+		return nil, busy
+	case <-ctx.Done():
+		close(abandoned)
+		return nil, busy
+	}
+	_ = file.Close()
+	return nil, busy
+}
+
+func forwardRow(port int, role, address string) map[string]any {
+	return map[string]any{"role": role, "port": port, "local": fmt.Sprintf("127.0.0.1:%d", port), "device": fmt.Sprintf("%s:%d", address, port)}
+}
+
+func awaitArmed(ctx context.Context, fwd *Forward, port int, backend bool, public string) error {
+	where := ""
+	if backend {
+		where = fmt.Sprintf("port %d: ", port)
+	}
+	var hello map[string]any
+	select {
+	case hello = <-fwd.Hello():
+	case <-time.After(helloWait):
+		return fmt.Errorf("%sthe device forward did not start within 25 seconds", where)
+	case <-ctx.Done():
+		return fmt.Errorf("%sinterrupted", where)
+	}
+	if !ok(hello) {
+		message := text(hello, "message")
+		if message == "" {
+			message = "the device forward refused the launch"
+		}
+		return errors.New(where + message)
+	}
+	if armed, _ := hello["armed"].(bool); !armed {
+		return errors.New(where + "the selected device is already up: run frostline down before starting the RN session")
+	}
+	if addr, err := netip.ParseAddr(text(hello, "address")); err != nil || addr.String() != public {
+		return errors.New(where + "the device forward address changed during prewarm; retry the launch")
+	}
+	return nil
+}
+
+// launch starts the session and holds its forwards until the device goes down; answer prints the one JSON line that says how
+// the launch went (once, just before the session starts to wait when it is ready).
+func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(map[string]any, bool)) int { //nolint:gocyclo // one launch, in the order the box needs
+	run, err := os.MkdirTemp(dir, "run-")
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	front := NewFront(FrontConfig{
+		UpstreamHost: o.Host, UpstreamPort: o.Port, PublicHost: "127.0.0.1",
+		LogPath: filepath.Join(run, "front.log"), EventsPath: filepath.Join(run, "events.jsonl"), PrewarmPath: filepath.Join(run, "prewarm.json"),
+	})
+	s := &session{env: e, front: front, dir: dir}
+	if failures := s.preflight(ctx, o); len(failures) > 0 {
+		parts := make([]string, len(failures))
+		for i, f := range failures {
+			parts[i] = f.Role + ": " + f.Why
+		}
+		answer(map[string]any{
+			"ok": false, "error": "preflight", "message": strings.Join(parts, ". "),
+			"next":     "Start these servers on this machine (Frostline never starts them), or drop the port from --forward or .frostline.yaml. The device was not touched.",
+			"failures": failures,
+		}, false)
+		return 1
+	}
+	lock, err := s.lockSession(ctx)
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	defer func() { _ = lock.Close() }()
+	socketPath := filepath.Join(dir, "control")
+	_ = os.Remove(socketPath)
+	state, err := e.CLI.JSON(ctx, []string{"status"}, 30*time.Second)
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	if alive, _ := state["supervisor_alive"].(bool); alive {
+		return failure(e.IO.Stdout, errors.New("the selected device is already up: run frostline down before starting the RN session"))
+	}
+	route, err := e.CLI.JSON(ctx, []string{"forward", "address"}, 30*time.Second)
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	address, perr := netip.ParseAddr(text(route, "address"))
+	if !ok(route) || perr != nil {
+		message := text(route, "message")
+		if message == "" {
+			message = "could not resolve the device forward address"
+		}
+		return failure(e.IO.Stdout, errors.New(message))
+	}
+	public := address.String()
+	front.SetPublicHost(public)
+	limit := PrewarmLimit()
+	if o.PrewarmLimit > 0 && o.PrewarmLimit < limit {
+		limit = o.PrewarmLimit
+	}
+	prewarm := front.Prewarm(ctx, limit)
+	if state, _ := prewarm["state"].(string); state != "done" && state != "skipped" {
+		message, _ := prewarm["error"].(string)
+		if message == "" {
+			message = "Metro did not finish prewarming"
+		}
+		answer(map[string]any{"ok": false, "error": "cold-bundle", "message": message, "prewarm": prewarm,
+			"next": "Check the packager output, then retry frostline rn up once Metro can serve the bundle.", "front_log": filepath.Join(run, "front.log")}, false)
+		return 1
+	}
+	forwardLog, err := os.OpenFile(filepath.Join(run, "forward.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- inside the private run folder
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	defer func() { _ = forwardLog.Close() }()
+	return s.hold(ctx, o, &holdArgs{socketPath: socketPath, public: public, run: run, log: forwardLog, prewarm: prewarm}, answer)
+}
+
+type holdArgs struct {
+	log        io.Writer
+	prewarm    map[string]any
+	socketPath string
+	public     string
+	run        string
+}
+
+func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func(map[string]any, bool)) int {
+	e := s.env
+	defer func() {
+		for _, f := range s.forward {
+			f.fwd.Close()
+		}
+		_ = os.Remove(h.socketPath)
+	}()
+	ports := append([]int{o.Port}, o.Forward...)
+	for i, port := range ports {
+		role := "backend"
+		var handler func(net.Conn)
+		if i == 0 {
+			role, handler = "metro", s.front.Handle
+		}
+		fwd, err := StartForward(ctx, e.CLI, port, h.log, i != 0, handler) // one at a time: each is armed (or refused) before the next
+		if err != nil {
+			return failure(e.IO.Stdout, err)
+		}
+		s.forward = append(s.forward, sessionForward{fwd: fwd, port: port, role: role, addr: h.public})
+		if err = awaitArmed(ctx, fwd, port, i != 0, h.public); err != nil {
+			return failure(e.IO.Stdout, err)
+		}
+	}
+	listener, err := new(net.ListenConfig).Listen(ctx, "unix", h.socketPath)
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	defer func() { _ = listener.Close() }()
+	rows := make([]any, len(s.forward))
+	for i, f := range s.forward {
+		rows[i] = forwardRow(f.port, f.role, f.addr)
+	}
+	s.mu.Lock()
+	s.id = ""
+	s.mu.Unlock()
+	hctx, stop := context.WithCancel(ctx)
+	defer stop()
+	go s.serveControl(hctx, listener)
+	go s.front.HealthLoop(hctx)
+	args, err := appArgs(fmt.Sprintf("%s:%d", h.public, o.Port), o.AppArgs)
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	upArgs := append(append([]string{"up", o.App, "--minutes", strconv.Itoa(o.Minutes)}, args...), o.UpOptions...)
+	result, err := e.CLI.JSON(ctx, upArgs, 420*time.Second)
+	if err != nil {
+		return failure(e.IO.Stdout, err)
+	}
+	if ok(result) && o.WaitFor != "" {
+		ready, rerr := e.CLI.JSON(ctx, []string{"wait-for", o.WaitFor, "--timeout", "60"}, 90*time.Second)
+		if rerr != nil {
+			ready = map[string]any{"ok": false, "message": rerr.Error()}
+		}
+		result["app_ready"] = ready
+		result["ok"] = ok(ready)
+	}
+	s.mu.Lock()
+	s.id = text(result, "session")
+	s.mu.Unlock()
+	var ended []string
+	for _, f := range s.forward {
+		select {
+		case <-f.fwd.Closed():
+			ended = append(ended, strconv.Itoa(f.port))
+		default:
+		}
+	}
+	if len(ended) > 0 {
+		result["ok"], result["error"] = false, "forward-ended"
+		result["message"] = fmt.Sprintf("the forward for port %s ended while the app started", strings.Join(ended, ", "))
+	}
+	result["front_log"] = filepath.Join(h.run, "front.log")
+	receipt := map[string]any{}
+	for _, key := range []string{"state", "seconds", "status"} {
+		if value, found := h.prewarm[key]; found {
+			receipt[key] = value
+		}
+	}
+	result["prewarm"] = receipt
+	if o.ConfigPath != "" {
+		result["config"] = o.ConfigPath
+	}
+	if ok(result) {
+		result["forwards"], result["keeper_pid"] = rows, os.Getpid()
+	}
+	answer(result, ok(result))
+	if !ok(result) {
+		return 1
+	}
+	select {
+	case <-s.forward[0].fwd.Closed(): // the Metro forward ends with the device; the others end with it
+	case <-ctx.Done():
+	}
+	return 0
+}
+
+// sameUser says whether the peer of a control connection is this account.
+func sameUser(conn *net.UnixConn) bool { return peerIsCaller(conn) }
+
+func (s *session) serveControl(ctx context.Context, listener net.Listener) {
+	go func() { <-ctx.Done(); _ = listener.Close() }()
+	for {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		go func() {
+			defer func() { _ = conn.Close() }()
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			unix, _ := conn.(*net.UnixConn)
+			reply := s.control(unix, conn)
+			printJSON(conn, reply)
+		}()
+	}
+}
+
+func (s *session) control(unix *net.UnixConn, conn net.Conn) map[string]any {
+	if unix == nil || !sameUser(unix) {
+		return map[string]any{"ok": false, "error": "permission"}
+	}
+	buf := make([]byte, 64)
+	n, _ := conn.Read(buf)
+	switch strings.TrimSpace(string(buf[:n])) {
+	case "status":
+		out := s.front.Status()
+		s.mu.Lock()
+		out["session"], out["keeper_pid"] = nilIfEmpty(s.id), os.Getpid()
+		rows := make([]any, len(s.forward))
+		for i, f := range s.forward {
+			row := forwardRow(f.port, f.role, f.addr)
+			live := true
+			select {
+			case <-f.fwd.Closed():
+				live = false
+			default:
+			}
+			row["live"] = live
+			rows[i] = row
+		}
+		out["forwards"] = rows
+		s.mu.Unlock()
+		return out
+	case "reload":
+		return s.front.Reload()
+	}
+	return map[string]any{"ok": false, "error": "usage"}
+}
+
+func nilIfEmpty(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
+var errNoSession = errors.New("no RN session is running for this device: start one with frostline rn up")
+
+// control asks the running session (its private control socket) for status or a reload.
+func (e *Env) control(ctx context.Context, dir, verb string) (map[string]any, error) {
+	socket := filepath.Join(dir, "control")
+	if _, err := os.Lstat(socket); errors.Is(err, os.ErrNotExist) {
+		return nil, errNoSession
+	}
+	conn, err := dialTimeout(ctx, "unix", socket, 10*time.Second)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+			return nil, errNoSession
+		}
+		return nil, fmt.Errorf("rn: %w", err)
+	}
+	defer func() { _ = conn.Close() }()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	if unix, isUnix := conn.(*net.UnixConn); isUnix && !sameUser(unix) {
+		return nil, errors.New("the RN session belongs to another account")
+	}
+	if _, err = conn.Write([]byte(verb + "\n")); err != nil {
+		return nil, fmt.Errorf("rn: %w", err)
+	}
+	line, err := bufio.NewReaderSize(conn, 65536).ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		return nil, fmt.Errorf("rn: %w", err)
+	}
+	var reply map[string]any
+	if err = json.Unmarshal(line, &reply); err != nil {
+		return nil, fmt.Errorf("rn: the session sent an unreadable answer: %w", err)
+	}
+	if reply == nil {
+		return nil, errNoSession
+	}
+	return reply, nil
+}

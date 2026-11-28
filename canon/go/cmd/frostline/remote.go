@@ -467,7 +467,7 @@ func remoteRefusal(command string) string {
 	case "forward":
 		return "" // ls and address are reads the box's core answers; agent is the box end of a tunnel, a stream serve carries
 	case "rn":
-		return "" // an extension of this machine: it runs here and drives the box through this front (rnThroughContext)
+		return "" // the front answers rn itself on this machine and drives the box through its own tokened calls (rnCommand)
 	case "serve", "update", "help", "context", "login":
 		return "frostline " + command + " does not run through a context yet"
 	}

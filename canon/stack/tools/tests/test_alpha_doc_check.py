@@ -21,6 +21,13 @@ class AlphaDocCheck(unittest.TestCase):
         self.assertGreater(len(rows), 50)
         self.assertEqual([r for r in rows if not r['ok']], [])
 
+    def test_rn_words_and_options_are_checked_against_the_go_verbs(self) -> None:
+        good = [['up', 'MyApp', '--port', '8081', '--forward', '3000,4000', '--wait-for', 'Home', '--attach'], ['down'], ['status'],
+                ['reload', '--expect=Home'], ['push', 'MyApp', '--stage-only', '--shared']]
+        self.assertEqual([DC._rn(words) for words in good], [None] * len(good))
+        for words in (['start'], ['up', '--nope'], ['up', 'MyApp', '--port'], ['down', '--attach'], []):
+            self.assertIsNotNone(DC._rn(words), words)
+
     def test_kit_ships_the_alpha_docs_in_sync(self):
         self.assertEqual(DC.docs_in_sync(), [])
         for name in DC.DOCS:

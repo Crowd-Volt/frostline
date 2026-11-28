@@ -115,6 +115,19 @@ func hostReadHelper(file, function string) bool {
 		"cli/serve/tokens.go:current",                                    // host: the member's own private token directory
 		"cli/serve/tokens.go:update",                                     // host: the member's own token file, rewritten under its lock
 		"cli/serve/audit.go:open",                                        // host: the member's own append-only audit log, checked private after opening
+		"cli/rn/backend_linux.go:readProcFile",                           // host: the caller's own view of /proc/net/tcp
+		"cli/rn/command.go:spawnSession",                                 // host: the caller's own RN keeper log, O_NOFOLLOW
+		"cli/rn/config.go:readConfigFile",                                // host: the caller's own project defaults file, plain file of theirs, O_NOFOLLOW
+		"cli/rn/files.go:readPrivateText",                                // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
+		"cli/rn/files.go:writePrivateText",                               // host: the caller's own RN state files, O_NOFOLLOW, regular, owned
+		"cli/rn/proxy_files.go:openPrivate",                              // host: the caller's own front files, O_NOFOLLOW, regular, owned, one link
+		"cli/rn/proxy_peer_linux.go:procRead",                            // host: /proc/net/tcp and /proc/PID/comm of the caller's machine
+		"cli/rn/proxy_peer_linux.go:procList",                            // host: /proc and /proc/PID/fd listings of the caller's machine
+		"cli/rn/proxy_peer_linux.go:procLink",                            // host: /proc/PID/fd links of the caller's machine
+		"cli/rn/push_fs.go:pushOpen",                                     // host: the caller's own project, shell, cache and lock files
+		"cli/rn/push_fs.go:pushReadlink",                                 // host: link targets in the caller's own shell copy and project
+		"cli/rn/session.go:lockSession",                                  // host: the caller's own RN session lock, O_NOFOLLOW
+		"cli/rn/session.go:launch",                                       // host: the caller's own RN forward log, O_NOFOLLOW
 		"cli/lforward/files.go:readPrivate",                              // host: the client's own private forward file
 		"cli/lforward/files.go:writePrivate",                             // host: the client's own private forward file
 		"cli/lforward/files.go:listNames",                                // host: the client's own private forward file

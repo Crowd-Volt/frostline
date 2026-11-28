@@ -1,36 +1,61 @@
 # React Native development on Frostline
 
-Use a simulator development build registered with `frostline add`. Start Metro on the machine running the extension.
+`frostline rn` is part of the `frostline` front. For a box you reach over HTTPS, run it on the Mac or Linux machine that runs Metro, and log in there once with the invite your admin made (`frostline login INVITE`). On the box itself it runs where Metro runs. It needs no Python.
+
+Use a simulator development build registered with `frostline add`. Start Metro, and any backend the app talks to, the way you already do. Frostline never starts them.
 
 ```sh
 npx expo start --dev-client --host localhost --port 8081
 ```
 
-From a second shell, launch the registered build. Select a device you own and a label from your app's first screen.
+Then run one command from the project. It forwards Metro and each backend port to the device, launches the registered build and returns your shell once the app is ready. Select a device you own and a label from your app's first screen.
 
 ```sh
-frostline --device my-device rn up MyApp --port 8081 --wait-for "Home"
+frostline --device my-device rn up MyApp --forward 3000 --forward 4000 --wait-for "Home"
 ```
 
-The command prints launch JSON and stays attached while the device session is live. While it runs, use another terminal to inspect the front, reload the app, or shut down the device.
+`--forward 3000,4000` is the same as repeating the option. `--port` is the Metro port (default 8081). A box allows each member eight forwards at once, so you can add up to seven backend ports.
+
+Before it touches the device, `rn up` checks that Metro and every forward port answer on `127.0.0.1`. If one does not, the command fails at once and names the port, with `"error": "preflight"`. On Linux a backend listener must belong to your Unix account or to root, such as a published container port.
+
+The command prints one JSON line on stdout with the `session` ID, and a short summary on stderr unless you pass `--json`. Each entry in `forwards` gives the address the device uses:
+
+```json
+{"role": "backend", "port": 3000, "local": "127.0.0.1:3000", "device": "127.150.2.3:3000"}
+```
+
+The device's own `localhost` does not reach your machine, so point the app's backend URL at the `device` address. A device keeps the same address across sessions. `frostline --device my-device forward address` prints it, so you can set the URL before you start Metro.
+
+A background process holds the forwards until the device goes down. Use the same shell to inspect the front, reload the app, or end the session. `rn down` shuts the device down and waits for the forwards to close.
 
 ```sh
 frostline --device my-device rn status
 frostline --device my-device rn reload
-frostline --device my-device down
+frostline --device my-device rn down
 ```
 
-The extension passes ordered launch arguments through `up --app-arg`. These launches bypass the warm standby. The extension sends dev-menu defaults without opening the registry's app directory. Supply additional `--app-arg=VALUE` flags after the defaults to override them. Keep URL userinfo, queries, and fragments out of launch arguments.
+Pass `--attach` to stay in the foreground until the device goes down; Ctrl-C then closes the forwards. Use it when your script supervises the process, or when your runner kills background processes after each command. If the launch fails, no forward stays open. The device may still be up, so run `frostline down` before you retry. The background process writes errors to `keeper.log` under `~/.local/state/frostline/rn/`.
 
-For a box you reach over HTTPS, run Frostline on the Mac or Linux machine that runs Metro and log in there once with the invite your admin made (`frostline login INVITE`). The login installs the front and the extension from the box's release on your machine. Check the installed release with `frostline --version`.
+`rn reload --expect LABEL` proves the reload: a fresh bundle request, its successful response, then the label on screen. `--settle S` sets the seconds kept after the previous reload (default 20).
 
-```sh
-frostline --context my-box --device my-device rn up MyApp --wait-for "Home"
+### Optional project defaults
+
+You do not need a config file. To save typing, you can add `.frostline.yaml` to the project root, which is the nearest folder with a `package.json` or `.git`, starting from where you run the command. With the file below, `frostline --device my-device rn up` is enough. Frostline reads this file and never creates or changes it.
+
+```yaml
+app: MyApp
+metro: 8081
+forward: [3000, 4000]
+ready_label: Home
 ```
 
-The packager stays on the client machine. The extension carries device traffic over the existing SSH forward stream and uses a private Unix socket for its status and reload commands. Use a normal SSH context when Metro runs on the laptop. With a forced-command key, sign into the box as your member account using a direct shell, start Metro there, and run the same command on the box. Forced-command keys refuse `forward agent`.
+All four keys are optional, and command-line options override them. `--forward` replaces the file's whole list. The file takes only these keys, with plain or quoted values. `forward` can also be a block list with one `- PORT` per line. Ports in the file must be from 1024 to 65535. It cannot hold URLs or commands. An unknown key or invalid value stops the command with the line number. The file must be a plain file of yours that other accounts cannot write.
 
-For an HTTPS context (`frostline login`), the Go client on the laptop carries this extension inside the front and runs it with the laptop's `python3`. The packager stays on the laptop and the extension reaches the box only through the front, with your token. `rn up` needs a token with the `forward` scope. Without it the front refuses before anything starts: no forward, lease or launch.
+The front passes ordered launch arguments through `up --app-arg`. These launches bypass the warm standby. It sends dev-menu defaults without opening the registry's app directory. Supply additional `--app-arg=VALUE` flags after the defaults to override them. Keep URL userinfo, queries, and fragments out of launch arguments.
+
+## From a laptop
+
+With an HTTPS context the packager and your backends stay on the laptop, and the front reaches the box only with your token. `rn up` needs a token with the `forward` scope. Without it the front refuses before anything starts: no forward, lease or launch.
 
 ```sh
 frostline --context my-box --device my-device rn up MyApp --port 8081 --wait-for "Home"
@@ -48,7 +73,7 @@ frostline --context ci --device ci-1 rn push MyApp --shell /path/to/MyApp.app --
 frostline --context ci --device ci-1 rn push MyApp --entry-file index.js
 ```
 
-The extension prints the native fingerprint. If the fingerprint has no cached shell, build for the iOS
+`rn push` prints the native fingerprint. If the fingerprint has no cached shell, build for the iOS
 simulator, register it with `frostline add`, and pass the resulting `.app` with `--shell`. Keep the shell cache between CI runs on the build
 client. Pass `--exporter react-native` for the React Native CLI. For Expo, pass the same entry point as the
 shell build. Pass project-relative files used by prebuild or config plugins with `--native-input FILE`.

@@ -742,40 +742,29 @@ func TestNestedDispatchIsRefused(t *testing.T) {
 }
 
 func TestRestrictedOriginDoesNotHandOverTeamExtension(t *testing.T) {
-	app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },
-		isTeam: func() bool { return true }, lookupEnv: func(key string) (string, bool) { return "", key == "FROSTLINE_GATED" },
-		legacy:    func(string, []string) int { t.Error("gated extension reached Python"); return 125 },
-		extension: func(*extensionCall) (int, bool) { t.Error("gated extension ran"); return 0, true },
-		shipped:   func(string, string) bool { return false }}
-	if code := app.run(t.Context(), []string{"rn", "start"}); code != 2 {
-		t.Fatalf("gated extension returned %d", code)
-	}
 	var stderr bytes.Buffer
-	app.stderr = &stderr
-	app.shipped = func(_, name string) bool { return name == "rn" }
-	if code := app.run(t.Context(), []string{"rn", "start"}); code != 2 || !strings.Contains(stderr.String(), "direct shell") {
-		t.Fatalf("gated extension returned %d, stderr %q", code, stderr.String())
+	app := frontend{stdout: io.Discard, stderr: &stderr, getenv: func(string) string { return "" },
+		isTeam: func() bool { return true }, lookupEnv: func(key string) (string, bool) { return "", key == "FROSTLINE_GATED" },
+		legacy:    func(string, []string) int { t.Error("gated rn reached Python"); return 125 },
+		extension: func(*extensionCall) (int, bool) { t.Error("gated rn ran an extension"); return 0, true },
+		shipped:   func(string, string) bool { return false }}
+	if code := app.run(t.Context(), []string{"rn", "up", "MyApp"}); code != 2 || !strings.Contains(stderr.String(), "direct shell") {
+		t.Fatalf("gated rn returned %d, stderr %q", code, stderr.String())
 	}
 }
 
-// Friction 6: `frostline rn` is a shipped public extension the front runs itself, for a team member as for the box owner;
-// only a member is held to the kit's shipped extensions and the member contract.
-func TestTheFrontRunsTheRNExtensionForEveryAllowedCaller(t *testing.T) {
+// `frostline rn` is answered by the front itself, for a team member as for the box owner: no extension, no Python.
+func TestRNIsAnswered(t *testing.T) {
 	for _, member := range []bool{true, false} {
-		var got *extensionCall
-		app := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(key string) string {
-			if key == "FROSTLINE_DEVICE" {
-				return "d2"
-			}
-			return ""
-		}, isTeam: func() bool { return member }, lookupEnv: func(string) (string, bool) { return "", false },
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		var stdout bytes.Buffer
+		app := frontend{stdout: &stdout, stderr: io.Discard, getenv: func(string) string { return "" },
+			home:   func() (string, error) { return t.TempDir(), nil },
+			isTeam: func() bool { return member }, lookupEnv: func(string) (string, bool) { return "", false },
 			legacy:    func(string, []string) int { t.Error("rn reached Python"); return 125 },
-			extension: func(call *extensionCall) (int, bool) { got = call; return 31, true }}
-		if code := app.run(t.Context(), []string{"rn", "up", "MyApp", "--port", "8081"}); code != 31 {
-			t.Fatalf("member %v: rn returned %d", member, code)
-		}
-		if got == nil || got.member != member || got.device != "d2" || !slices.Equal(got.argv, []string{"rn", "up", "MyApp", "--port", "8081"}) {
-			t.Fatalf("member %v: extension call %+v", member, got)
+			extension: func(*extensionCall) (int, bool) { t.Error("rn ran an extension"); return 0, true }}
+		if code := app.run(t.Context(), []string{"--device", "d2", "rn", "status"}); code != 1 || !strings.Contains(stdout.String(), "no RN session is running") {
+			t.Fatalf("member %v: rn status returned %d, stdout %q", member, code, stdout.String())
 		}
 	}
 }
