@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"frostline/api/https"
@@ -28,7 +31,7 @@ type remoteCaller interface {
 const contextsRefused = "contexts are for your own account: root and the service user never use them"
 
 const (
-	loginUsage   = "frostline login INVITE [--name NAME] [--default-device DEVICE] [--set-origin]   |   frostline login URL --pin PIN [--core-key FP] [--name NAME] [--default-device DEVICE] [--token-file FILE]"
+	loginUsage   = "frostline login INVITE [--address HOST:PORT] [--name NAME] [--default-device DEVICE] [--set-origin]   |   frostline login URL --pin PIN [--core-key FP] [--name NAME] [--default-device DEVICE] [--token-file FILE]"
 	contextUsage = "frostline context ls | use NAME | rm NAME"
 	maxTokenRead = 4097
 )
@@ -208,6 +211,9 @@ func (app *frontend) login(ctx context.Context, args []string, jsonMode bool, fa
 
 // loginInvite is `frostline login flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE`: the invite carries the box's key pin and a one-time code, so
 // there is no token to paste. --pin, --token-file and a second address are refused (the invite is the whole credential).
+// --address HOST:PORT says where this machine reaches that box when it is not the invite's address (an ssh tunnel, another
+// route). It changes where the front connects and nothing about whom it trusts: only the invite's pinned key is accepted,
+// before the code is sent.
 // --set-origin is the installer's: this front came from this box, so only this box may update it on its own; the sequence
 // number of the manifest the invite's core key verified is remembered, and no older build set is ever accepted from it
 // (REVIEW-1690 B1, S1).
@@ -216,11 +222,22 @@ func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bo
 	if err != nil {
 		return fail(render.ClientUsage, err.Error(), loginUsage)
 	}
-	const only = "an invite takes only --name, --default-device and --set-origin"
+	const only = "an invite takes only --address, --name, --default-device and --set-origin"
 	setOrigin := false
 	var rest []string
-	for _, a := range args[1:] {
-		switch flag, _, _ := strings.Cut(a, "="); {
+	for i := 1; i < len(args); i++ {
+		a := args[i]
+		switch flag, value, inline := strings.Cut(a, "="); {
+		case flag == "--address":
+			if !inline && i+1 < len(args) {
+				i++
+				value = args[i]
+			}
+			var ok bool
+			if inv.Host, inv.Port, ok = parseAddress(value); !ok {
+				return fail(render.ClientUsage, "--address is HOST:PORT, where this machine reaches the box (127.0.0.1:7401, [::1]:7401)", loginUsage)
+			}
+			continue
 		case a == "--set-origin":
 			setOrigin = true
 			continue
@@ -274,6 +291,21 @@ func (app *frontend) loginInvite(ctx context.Context, args []string, jsonMode bo
 		Stale   bool   `json:"client_update,omitempty"`
 		OK      bool   `json:"ok"`
 	}{"login", c.Name, c.URL, current, done.Stale, true}, human), true
+}
+
+var addressHost = regexp.MustCompile(`^[A-Za-z0-9.:_-]+$`)
+
+// parseAddress is a --address value: a name or address and a port, in the characters an invite and the installer allow.
+func parseAddress(text string) (string, int, bool) {
+	host, portText, err := net.SplitHostPort(text)
+	if err != nil || !addressHost.MatchString(host) {
+		return "", 0, false
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return "", 0, false
+	}
+	return host, port, true
 }
 
 // readToken takes the token from a file, or from stdin: a pipe is read whole, a terminal is asked without echo.

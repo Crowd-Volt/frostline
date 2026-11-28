@@ -139,7 +139,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/team/served.go:serviceAccount",                              // host: /etc/frostline/user
 		"cli/team/served.go:killCgroup",                                  // host: cgroup.kill of a removed member's served slice
 		"cli/team/served.go:populated",                                   // host: cgroup.events of that slice
-		"cli/serve/ports.go:ReadPorts",                                   // host: the admin-owned member-to-port map, checked root-owned after opening
+		"cli/serve/ports.go:adminFile",                                   // host: a root-written setting (serve-ports, serve-listen), checked root-owned after opening
 		"cli/team/team.go:account",                                       // host: the admin-owned service-account record
 		"cli/team/team.go:lock",                                          // host: the admin's lock beside the member-to-port map
 		"cli/team/team.go:writeFileAtomic",                               // host: the directory of an admin-owned file, synced after a rename

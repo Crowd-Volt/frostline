@@ -231,6 +231,54 @@ frostline login URL --pin PIN --core-key FP --name BOX-agent --token-file FILE
 frostline context ls                                  # both logins; the invite's stays current
 ```
 
+### Reaching the box: local / tailnet / your VPN or private network / ssh tunnel
+
+A laptop talks HTTPS to its own serve, on that member's port (7401 and up; `sudo frostline team ls` lists them). The invite
+carries the key the serve must present, so the route you take changes where the laptop connects and nothing about whom it
+trusts: a server with any other key is refused before the invite's code or a token is sent. That also means a proxy that
+ends TLS in the middle cannot work. The route must carry the TCP connection through to the serve.
+
+With nothing configured, a serve listens on the box's tailnet address (on a `tailscale*` interface), else on loopback.
+
+- **Local.** On the box itself, in a shell or over ssh, run `frostline` directly. No serve, invite or open port is needed.
+- **Tailnet.** Nothing to configure. `team add` and `team invite` put the box's tailnet address in the invite.
+- **Your VPN or private network.** Name one address of the box, without a port, then restart the serves. As an admin:
+
+  ```sh
+  echo 192.0.2.4 | sudo tee /etc/frostline/serve-listen    # this box's LAN or VPN address
+  sudo systemctl restart 'frostline-serve@*'              # restarts the serves that are on
+  sudo frostline team invite NAME                         # the invite now names that address
+  ```
+
+  Every member's serve listens there, each on its own port. Let your network reach TCP 7401-7499 from the laptops and
+  nothing wider. The address must be loopback, private (RFC 1918 or `fc00::/7`), link-local or in a tailnet range; with any
+  other the serves do not start (`journalctl -u frostline-serve@NAME` says why). The file must be owned by root and writable
+  only by root. To go back to the default, remove it and restart the serves. If laptops reach that address under another
+  name, pass it with `team invite NAME --host HOST`. If the serves do not come back, the file is wrong (a mistyped address
+  makes each one fail repeatedly until systemd stops retrying it, and the `*` restart then no longer brings it back). Fix
+  or remove the file, then name each member:
+  `sudo systemctl reset-failed frostline-serve@NAME && sudo systemctl restart frostline-serve@NAME`.
+- **ssh tunnel.** For a box you can only ssh to. Leave the serve on loopback (no tailnet, no `serve-listen`), and make the
+  invite for the tunnel's end on the laptop:
+
+  ```sh
+  sudo frostline team invite NAME --host 127.0.0.1        # on the box; the invite ends up naming 127.0.0.1:PORT
+  ssh -N -L 7401:127.0.0.1:7401 YOU@BOX                   # on the laptop; PORT is NAME's; keep it running
+  ```
+
+  Then run the install line on the laptop. The tunnel has to be up for every command. If that local port is taken, use
+  another one, for example `ssh -N -L 17401:127.0.0.1:7401 YOU@BOX`, and change two things in the install line: the
+  address in its `url = ...` part to `https://127.0.0.1:17401/v1/install`, and add `--address 127.0.0.1:17401` after the
+  quoted invite. A laptop that already has `frostline` runs `frostline login INVITE --address 127.0.0.1:17401`.
+  `--address HOST:PORT` works for any route where the invite's address is not the one the laptop can use. The saved context
+  keeps the address you gave, so keep the tunnel on the same local port; to move it, ask for a new invite.
+
+**Not supported in 0.1: reaching a serve from the public internet.** Do not give it a public address, forward a public port
+to it, or publish it through a public tunnel service. The reason: nobody has reviewed a threat model for what a stranger
+can reach before showing a token (the TLS and HTTP/2 stack, the invite and client download routes, and the connection
+limits, which only slow abuse down). The serve's `--i-understand-public` flag exists for lab use and is not a supported
+setup; a team box's serves refuse a public address.
+
 ### Known limits (0.1 preview)
 
 From a laptop's own `frostline` (a context, no ssh):

@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -148,7 +150,7 @@ func unameShim(t *testing.T, system, machine string) string {
 
 // install runs the installer script with sh against r, as a laptop that uname says is system/machine; it returns the
 // laptop's home and what the script printed.
-func install(t *testing.T, shell string, script []byte, inv *remote.Invite, system, machine string) (string, string, error) {
+func install(t *testing.T, shell string, script []byte, inv *remote.Invite, system, machine string, more ...string) (string, string, error) {
 	t.Helper()
 	for _, tool := range []string{"curl", "sh", "base64", "sha256sum", "mktemp"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -159,7 +161,7 @@ func install(t *testing.T, shell string, script []byte, inv *remote.Invite, syst
 		t.Skip("the installer refuses root")
 	}
 	home := t.TempDir()
-	cmd := exec.CommandContext(t.Context(), shell, "-s", "--", inv.String()) // #nosec G204 -- the test runs the installer under sh
+	cmd := exec.CommandContext(t.Context(), shell, append([]string{"-s", "--", inv.String()}, more...)...) // #nosec G204 -- the test runs the installer under sh
 	cmd.Stdin = bytes.NewReader(script)
 	cmd.Env = []string{"HOME=" + home, "PATH=" + unameShim(t, system, machine) + ":" + os.Getenv("PATH"), "TMPDIR=" + home}
 	out, err := cmd.CombinedOutput()
@@ -199,6 +201,66 @@ func TestInstallPicks(t *testing.T) {
 				t.Fatalf("installed %q: %v", got, gerr)
 			}
 		})
+	}
+}
+
+// relayTo is a loopback port that carries every connection to addr, as `ssh -L` does.
+func relayTo(t *testing.T, addr string) string {
+	t.Helper()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			from, aerr := ln.Accept()
+			if aerr != nil {
+				return
+			}
+			go func() {
+				defer func() { _ = from.Close() }()
+				var d net.Dialer
+				to, derr := d.DialContext(context.Background(), "tcp", addr)
+				if derr != nil {
+					return
+				}
+				defer func() { _ = to.Close() }()
+				go func() { _, _ = io.Copy(to, from) }()
+				_, _ = io.Copy(from, to)
+			}()
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// The invite names an address this laptop cannot reach; --address sends every request through a forward on another port,
+// still pinned to the invite's key, and hands the same address to `frostline login`.
+func TestInstallAddress(t *testing.T) {
+	script := installerScript(t)
+	front := []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/login.args\"\n")
+	kit, digest := kitWith(t, front, front, script)
+	r := startRunKit(t, kit, digest)
+	inv := r.invite()
+	inv.Host, inv.Port = "box.invalid", 7401
+	tunnel := relayTo(t, r.addr.String())
+	home, out, err := install(t, "sh", script, &inv, "Linux", "aarch64", "--address", tunnel)
+	if err != nil || !strings.Contains(out, "logged in to https://"+tunnel) {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	args, rerr := os.ReadFile(filepath.Join(home, "login.args")) // #nosec G304 -- a test home
+	if rerr != nil || !strings.Contains(string(args), "--set-origin\n--address\n"+tunnel+"\n") {
+		t.Fatalf("login got %q: %v", args, rerr)
+	}
+	for _, bad := range [][]string{{"--address"}, {"--address", ""}, {"--address", "127.0.0.1"}, {"--address", "a b:1"}, {"--address", "::1:7401"}, {"--address", "127.0.0.1:0"}, {"--other", tunnel}} {
+		home, out, err = install(t, "sh", script, &inv, "Linux", "aarch64", bad...)
+		if err == nil || !strings.Contains(out, "the invite is still unused") {
+			t.Fatalf("%q: %v\n%s", bad, err, out)
+		}
+		if _, serr := os.Stat(filepath.Join(home, ".local", "bin", "frostline")); !errors.Is(serr, os.ErrNotExist) {
+			t.Fatalf("%q installed a binary: %v", bad, serr)
+		}
 	}
 }
 

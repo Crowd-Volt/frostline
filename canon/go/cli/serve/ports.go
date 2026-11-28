@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"net/netip"
 	"os"
 	"regexp"
+	"strings"
 	"syscall"
 
 	"frostline/internal/strictjson"
@@ -27,24 +30,62 @@ var AccountRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 // ErrPorts reports a ports file serve will not trust, or a member it names no port for.
 var ErrPorts = errors.New("serve: serve-ports")
 
-// ReadPorts reads the member-to-port map, a JSON object {"alice": 7401, ...}. The file must be a regular file owned by owner
-// (root in production) and writable by nobody else, small, strict JSON, with every port in the member range and none given
-// twice. A missing file is an error that wraps fs.ErrNotExist: callers that start from nothing (`team add`) look for it.
-func ReadPorts(path string, owner uint32) (map[string]int, error) {
+// ListenPath is the admin's one choice of which address every member's serve on a team box listens on: one IP address, no
+// port (each member keeps the port `team add` assigned). Absent, a serve listens on the tailnet address, else on loopback.
+const ListenPath = "/etc/frostline/serve-listen"
+
+// ErrListenFile reports a serve-listen file serve will not trust or cannot read as one address.
+var ErrListenFile = errors.New("serve: serve-listen")
+
+// ReadListen is the address in the serve-listen file, as a --listen spec, or "" when there is no file. The file is held to
+// what the ports file is (adminFile). It names an IP address alone; ResolveListen still refuses a public one, since
+// nothing but --i-understand-public on a command line opens that.
+func ReadListen(path string, owner uint32) (string, error) {
+	data, err := adminFile(path, owner, 128)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("%w: %w", ErrListenFile, err)
+	}
+	addr, err := netip.ParseAddr(strings.TrimSpace(string(data)))
+	if err != nil || addr.IsUnspecified() || addr.Zone() != "" {
+		return "", fmt.Errorf("%w: %s must hold one IP address of this box, without a port (192.0.2.4)", ErrListenFile, path)
+	}
+	return addr.Unmap().String(), nil
+}
+
+// errAdminFile is a file that is not a small regular one that only its owner may write.
+var errAdminFile = errors.New("must be a small regular file owned by root and writable only by root")
+
+// adminFile reads a file an administrator wrote: a regular file, not a link, owned by owner (root in production), writable
+// by nobody else and at most limit bytes.
+func adminFile(path string, owner uint32, limit int64) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0) // #nosec G304 -- a fixed admin path
 	if err != nil {
-		return nil, fmt.Errorf("%w: %s: %w", ErrPorts, path, err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrPorts, err)
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	if !info.Mode().IsRegular() || !ok || st.Uid != owner || info.Mode().Perm()&0o022 != 0 || info.Size() > 64<<10 {
-		return nil, fmt.Errorf("%w: %s must be a small regular file owned by root and writable only by root", ErrPorts, path)
+	if !info.Mode().IsRegular() || !ok || st.Uid != owner || info.Mode().Perm()&0o022 != 0 || info.Size() > limit {
+		return nil, fmt.Errorf("%s %w", path, errAdminFile)
 	}
-	data, err := io.ReadAll(io.LimitReader(f, 64<<10+1))
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return data, nil
+}
+
+// ReadPorts reads the member-to-port map, a JSON object {"alice": 7401, ...}. The file must be a regular file owned by owner
+// (root in production) and writable by nobody else, small, strict JSON, with every port in the member range and none given
+// twice. A missing file is an error that wraps fs.ErrNotExist: callers that start from nothing (`team add`) look for it.
+func ReadPorts(path string, owner uint32) (map[string]int, error) {
+	data, err := adminFile(path, owner, 64<<10)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrPorts, err)
 	}

@@ -24,7 +24,9 @@ umask 077
 die() { printf 'frostline install: %s%s\n' "$*" "${unused:-}" >&2; exit 1; }
 unused=" (the invite is still unused: once this is fixed, run the same command again)"
 main() {
-[ $# -eq 1 ] || die "usage: sh -s -- 'flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE' (the invite your admin gave you)"
+usage="usage: sh -s -- 'flinv3:HOST:PORT:SPKI:CORE:PINSET:SEQ:CODE' [--address HOST:PORT] (the invite your admin gave you)"
+address=
+case $# in 1) ;; 3) [ "$2" = --address ] && [ -n "$3" ] || die "$usage"; address=$3 ;; *) die "$usage" ;; esac
 inv=$1
 case $inv in flinv3:*) ;; flinv1:* | flinv2:*) die "this is an older invite: ask your admin for a new one" ;; *) die "that is not an invite (it starts with flinv3:)" ;; esac
 rest=${inv#flinv3:}
@@ -42,6 +44,17 @@ only '0-9a-f' "$core" && [ ${#core} -eq 64 ] || die "this invite is damaged; ask
 only '0-9a-f' "$spki" && [ ${#spki} -eq 64 ] || die "this invite is damaged; ask your admin for another"
 only '0-9' "$port" && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "this invite is damaged; ask your admin for another"
 only 'A-Za-z0-9.:_-' "$host" || die "this invite is damaged; ask your admin for another"
+if [ -n "$address" ]; then
+	# where this machine reaches the box (an ssh tunnel, another route). Only the address changes: every request is still
+	# pinned to the invite's key.
+	case $address in
+		'['*']':*) port=${address##*:}; host=${address#'['}; host=${host%']':*} ;;
+		*:*:*) die "--address with an IPv6 address is [ADDRESS]:PORT" ;;
+		*:*) port=${address##*:}; host=${address%:*} ;;
+		*) die "--address is HOST:PORT" ;;
+	esac
+	only 'A-Za-z0-9.:_-' "$host" && only '0-9' "$port" && [ "$port" -ge 1 ] && [ "$port" -le 65535 ] || die "--address is HOST:PORT"
+fi
 case $host in *:*) base="https://[$host]:$port" ;; *) base="https://$host:$port" ;; esac
 
 case $(uname -s) in Linux) os=linux ;; Darwin) os=darwin ;; *) die "unsupported system $(uname -s): frostline runs on Linux and macOS" ;; esac
@@ -94,8 +107,8 @@ cp "$work/frostline" "$new" && chmod 755 "$new" || { rm -f "$new"; die "cannot w
 FROSTLINE_CONFIG="$work/config" "$new" context ls >/dev/null || { rm -f "$new"; die "the downloaded client does not run on this machine ($target)"; }
 mv -f "$new" "$dest/frostline" || { rm -f "$new"; die "cannot write $dest/frostline"; }
 unused=""   # login redeems the code; it says so when it used the invite and still failed
-"$dest/frostline" login "$inv" --set-origin ||
-	die "installed $dest/frostline, but login failed (the invite is still unused unless the message above says it is used: then ask your admin for a new one; otherwise run: $dest/frostline login INVITE --set-origin)"
+"$dest/frostline" login "$inv" --set-origin ${address:+--address "$address"} ||
+	die "installed $dest/frostline, but login failed (the invite is still unused unless the message above says it is used: then ask your admin for a new one; otherwise run: $dest/frostline login INVITE --set-origin${address:+ --address $address})"
 case ":$PATH:" in *":$dest:"*) ;; *) printf 'note: add %s to your PATH\n' "$dest" >&2 ;; esac
 printf 'frostline is installed at %s/frostline and logged in to %s\n' "$dest" "$base"
 }

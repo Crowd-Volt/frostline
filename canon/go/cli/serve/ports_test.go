@@ -94,3 +94,37 @@ func TestReadPortsRefusesANameThatIsNotAnAccount(t *testing.T) {
 		}
 	}
 }
+
+func TestReadListenHoldsTheFileToTheAdmin(t *testing.T) {
+	me := uint32(os.Getuid()) //nolint:gosec // a uid
+	if spec, err := ReadListen(portsFile(t, " 192.0.2.4\n", 0o644), me); err != nil || spec != "192.0.2.4" {
+		t.Fatalf("%q %v", spec, err)
+	}
+	if spec, err := ReadListen(filepath.Join(t.TempDir(), "absent"), me); err != nil || spec != "" {
+		t.Fatalf("no file: %q %v", spec, err)
+	}
+	for name, tc := range map[string]struct {
+		content string
+		owner   uint32
+		mode    os.FileMode
+	}{
+		"group writable": {"192.0.2.4", me, 0o664},
+		"not root's":     {"192.0.2.4", me + 1, 0o644},
+		"empty":          {"", me, 0o644},
+		"two lines":      {"192.0.2.4\n192.0.2.5\n", me, 0o644},
+		"a zone":         {"fe80::1%eth0", me, 0o644},
+		"unspecified":    {"::", me, 0o644},
+		"too large":      {strings.Repeat(" ", 200) + "192.0.2.4", me, 0o644},
+	} {
+		if spec, err := ReadListen(portsFile(t, tc.content, tc.mode), tc.owner); !errors.Is(err, ErrListenFile) {
+			t.Errorf("%s: %q %v", name, spec, err)
+		}
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(portsFile(t, "192.0.2.4", 0o644), link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadListen(link, me); !errors.Is(err, ErrListenFile) {
+		t.Fatalf("a symlink: %v", err)
+	}
+}

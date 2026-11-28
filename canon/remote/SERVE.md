@@ -12,13 +12,28 @@
 
 ## Address, port and who may start it
 
-- A team member's port is their entry in `/etc/frostline/serve-ports`, assigned by `team add` (from 7401). Serve refuses to start without one. A single-user box with no team can start it by hand (or be installed again with `--team` and use `team add`): `frostline serve [--listen IP:PORT] [--i-understand-public]`, default the box's tailnet address on a `tailscale*` interface, else loopback, port 7400. Anything outside loopback, private and tailnet ranges needs `--i-understand-public`; a host name is refused.
+- A team member's port is their entry in `/etc/frostline/serve-ports`, assigned by `team add` (from 7401). Serve refuses to start without one. A team box's serves listen on the box's tailnet address, else loopback, unless an admin writes one LAN or VPN address into `/etc/frostline/serve-listen` (root's, no port; a public address is refused) and restarts them; `team invite` then names that address. A single-user box with no team can start it by hand (or be installed again with `--team` and use `team add`): `frostline serve [--listen IP:PORT] [--i-understand-public]`, default the box's tailnet address on a `tailscale*` interface, else loopback, port 7400. Anything outside loopback, private and tailnet ranges needs `--i-understand-public`; a host name is refused.
 - It starts only when the kit pins a client build (`libexec/frostline-client/<target>.sha256`), and refuses root, the service user and any store another account could read.
 - Tokens, the TLS key and the audit log are the member's own files: `~/.config/frostline/serve` and `~/.local/state/frostline/serve`. The unit gives the member a tmpfs home with only those two directories bound in.
 
+## Reaching the box: local / tailnet / your VPN or private network / ssh tunnel
+
+The steps are in `canon/docs/ALPHA-QUICKSTART.md`, under the heading of the same name. In short:
+
+| Route | The serve listens on | The invite names | On the laptop |
+|---|---|---|---|
+| Local | nothing needed | none | run `frostline` on the box (a shell or ssh) |
+| Tailnet | the tailnet address (default) | that address | the install line |
+| VPN or private network | the address in `/etc/frostline/serve-listen` | that address (or `--host`) | the install line |
+| ssh tunnel | loopback (default without a tailnet) | `team invite NAME --host 127.0.0.1` | `ssh -L`, then the install line; another local port takes `--address 127.0.0.1:PORT` |
+
+`login INVITE --address HOST:PORT` (and the installer's `--address` after the invite) says where this machine reaches the box. It changes the address only: the front still accepts nothing but the invite's pinned key, so no key is ever trusted on first use. A proxy that ends TLS cannot sit between them.
+
+**Public exposure is not supported in 0.1.** No threat model for what a peer reaches before it shows a token (TLS and HTTP/2, the invite and client download routes, the connection limits, which are a mitigation only) has been reviewed. Do not use `--i-understand-public` outside a lab.
+
 ## Requirements for outside users
 
-- **Keep the serve on the tailnet**, or behind a TLS proxy (cloudflared, nginx, Caddy) that enforces header and body timeouts and a per-client connection limit. Serve's own connection limits are a mitigation only. Never use `--i-understand-public` for outside users.
+- **Keep the serve on the tailnet, a VPN or private network, or loopback behind an ssh tunnel** (above). Never publish it to the internet.
 - **Run it as a member account on a disposable team box**, not as an admin and not as the service user. An app installed or launched through serve runs as the service user.
 - **Give outside users `drive` tokens only**, pinned to one device, with a TTL of days. An `install` token lets the person's own app run on the box: the box is then theirs alone.
 - **Keep at least 40 GiB free** on the disk that holds the upload spool, and ship the audit log off the box.

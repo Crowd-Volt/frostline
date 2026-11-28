@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -271,6 +272,53 @@ func TestLoginByInviteRedeemsAndSavesAContext(t *testing.T) {
 	}
 	if code := r.run(t, "login", invite+"good-code-good-code-good", "--pin", pin); code == 0 {
 		t.Fatal("an invite with --pin was accepted")
+	}
+}
+
+// --address says where this machine reaches the box when the invite's own address does not work from here (an ssh tunnel).
+// It moves the connection only: a server with another key is refused before the code is sent, and the invite stays good.
+func TestLoginByInviteAtAnotherAddress(t *testing.T) {
+	url, pin := aBoxWith(t, oneInvite{})
+	hostport := strings.TrimPrefix(url, "https://")
+	p, err := https.ParsePin(pin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// the invite names an address that reaches nothing from here
+	invite := "flinv3:box.invalid:7401:" + hex.EncodeToString(p[:]) + ":" + loginCore() + ":" + strings.Repeat("12", 32) + ":1:good-code-good-code-good"
+	other := httptest.NewUnstartedServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("a server without the pinned key got %s %s", r.Method, r.URL.Path)
+	}))
+	other.EnableHTTP2 = true
+	other.StartTLS()
+	defer other.Close()
+	r := newRig(t, "")
+	if code := r.run(t, "login", invite, "--address", strings.TrimPrefix(other.URL, "https://"), "--name", "box"); code == 0 {
+		t.Fatalf("another server's key was accepted: %s", r.stdout)
+	}
+	if text := r.stdout.String() + r.stderr.String(); !strings.Contains(text, "pin") {
+		t.Fatalf("refused for something else than its key: %s", text)
+	}
+	for _, bad := range []string{"", "127.0.0.1", "127.0.0.1:0", "127.0.0.1:70000", "user@host:7401", "host/path:7401", "127.0.0.1:7401?x"} {
+		r = newRig(t, "")
+		if code := r.run(t, "login", invite, "--address", bad); code != 2 || !strings.Contains(r.stdout.String()+r.stderr.String(), "--address is HOST:PORT") {
+			t.Fatalf("%q: %d %s %s", bad, code, r.stdout, r.stderr)
+		}
+	}
+	for _, argv := range [][]string{{"login", invite, "--address", hostport, "--name", "box"}, {"login", invite, "--address=" + hostport, "--name", "box"}} {
+		r = newRig(t, "")
+		if code := r.run(t, argv...); code != 0 {
+			t.Fatalf("login: %d %s %s", code, r.stdout, r.stderr)
+		}
+		store, serr := remote.OpenStore(r.conf, false)
+		if serr != nil {
+			t.Fatal(serr)
+		}
+		rc, _, rerr := store.Resolve("")
+		store.Close()
+		if rerr != nil || rc.URL != url || rc.Pin != pin || rc.Token != loginToken {
+			t.Fatalf("saved: %+v, %v", rc, rerr)
+		}
 	}
 }
 

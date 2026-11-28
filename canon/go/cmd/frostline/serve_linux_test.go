@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,5 +118,66 @@ func TestTokenCreateKeepsItsDevicePin(t *testing.T) {
 	store, err := os.ReadFile(filepath.Join(home, ".config", "frostline", "serve", "tokens.json")) // #nosec G304 -- the test's own store
 	if err != nil || !strings.Contains(string(store), `"d1"`) {
 		t.Fatalf("the token is not pinned: %v %s", err, store)
+	}
+}
+
+// A team box's serve takes the admin's serve-listen address, on the member's own port; the unit passes no --listen. A
+// public address there is refused (nothing but the command line's flag opens one), and a bad file starts no serve.
+func TestServeTeamListenAddressComesFromTheAdminFile(t *testing.T) {
+	ports := implFile(t, `{"alice":7403}`)
+	for _, test := range []struct {
+		name, file, want, refusal string
+		argv                      []string
+	}{
+		{name: "a LAN address", file: "10.1.2.3\n", argv: []string{"serve"}, want: "10.1.2.3:7403"},
+		{name: "a VPN's address in its range", file: "fd00::7", argv: []string{"serve"}, want: "[fd00::7]:7403"},
+		{name: "the command line wins", file: "10.1.2.3", argv: []string{"serve", "--listen", "127.0.0.1"}, want: "127.0.0.1:7403"},
+		{name: "public", file: "203.0.113.9", argv: []string{"serve"}, refusal: "--i-understand-public"},
+		{name: "all interfaces", file: "0.0.0.0", argv: []string{"serve"}, refusal: "one IP address"},
+		{name: "with a port", file: "10.1.2.3:7403", argv: []string{"serve"}, refusal: "without a port"},
+		{name: "a name", file: "box.lan", argv: []string{"serve"}, refusal: "one IP address"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app, out, errs, _ := serveApp(t, nil, 1000, false)
+			app.portsOwner, app.servePortsFile, app.listenFile = myUID(), ports, implFile(t, test.file)
+			app.isTeam = func() bool { return true }
+			app.account = func(int) (string, error) { return "alice", nil }
+			var got *serve.Options
+			app.serveRun = func(_ context.Context, o *serve.Options) error { got = o; return nil }
+			code, _ := app.routeCaller(context.Background(), "/kit", test.argv, test.argv, "", false)
+			switch {
+			case test.refusal != "":
+				if code == 0 || got != nil || !strings.Contains(errs.String()+out.String(), test.refusal) {
+					t.Fatalf("code %d, ran %t: %s%s", code, got != nil, out, errs)
+				}
+			case code != 0 || got == nil || got.Listen.Addr.String() != test.want || got.Listen.Exposed:
+				t.Fatalf("code %d %+v: %s", code, got, errs)
+			}
+		})
+	}
+}
+
+// An invite without --host names the address the serves listen on; loopback alone reaches no laptop, so it asks.
+func TestInviteHostIsWhereTheServesListen(t *testing.T) {
+	none := func() (map[string][]netip.Addr, error) { return map[string][]netip.Addr{}, nil }
+	tailnet := func() (map[string][]netip.Addr, error) {
+		return map[string][]netip.Addr{"tailscale0": {netip.MustParseAddr("100.101.102.103")}}, nil
+	}
+	app, _, _, _ := serveApp(t, nil, 1000, false)
+	app.portsOwner = myUID()
+	app.listenFile = filepath.Join(t.TempDir(), "absent")
+	if host, err := app.inviteHost(tailnet); err != nil || host != "100.101.102.103" {
+		t.Fatalf("tailnet: %q %v", host, err)
+	}
+	if host, err := app.inviteHost(none); err == nil || !strings.Contains(err.Error(), "ssh tunnel") {
+		t.Fatalf("loopback: %q %v", host, err)
+	}
+	app.listenFile = implFile(t, "10.1.2.3")
+	if host, err := app.inviteHost(tailnet); err != nil || host != "10.1.2.3" {
+		t.Fatalf("the admin's address: %q %v", host, err)
+	}
+	app.listenFile = implFile(t, "127.0.0.1")
+	if host, err := app.inviteHost(tailnet); err == nil {
+		t.Fatalf("an explicit loopback: %q", host)
 	}
 }

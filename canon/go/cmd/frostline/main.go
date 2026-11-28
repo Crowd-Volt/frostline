@@ -60,6 +60,7 @@ type frontend struct {
 	executable     string
 	updater        string
 	servePortsFile string   // the member-to-port map (tests name another)
+	listenFile     string   // the admin's serve-listen address (tests name another)
 	rawArgv        []string // the argv the call was asked with; a self-update re-runs it
 	tty            wire.TTY
 	portsOwner     uint32 // who must own the member-to-port map: root (tests name another)

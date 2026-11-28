@@ -88,6 +88,11 @@ func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, 
 		if in.Port, err = serve.MemberPort(ports, app.portsOwner, name); err != nil {
 			return app.serveError(jsonMode, render.ClientPermission, err.Error(), "ask an administrator to run: sudo frostline team add "+name, 2)
 		}
+		if in.Spec == "" { // the unit passes no --listen: the admin's file is how a team box serves a LAN or VPN address
+			if in.Spec, err = app.serveListenSpec(); err != nil {
+				return app.serveError(jsonMode, render.ClientUsage, err.Error(), "fix or remove "+serve.ListenPath+" (as root)", 2)
+			}
+		}
 	}
 	listen, err := serve.ResolveListen(in)
 	if err != nil {
