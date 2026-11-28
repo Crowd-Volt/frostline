@@ -47,6 +47,7 @@ ACCEPTED_TOKENS = frozenset({'notestmanagerd', 'noaxserver', 'nofilecoord', 'ass
                       'audio', 'audiowav', 'noaudio',   # lab 2 C78/C79: audiohald server in DisplayHost (default; `audio` kept as a no-op) / + a WAV per IO session / off
                       'noiosurfremote',   # lab 2 C77: no com.apple.IOSurface.Remote server (the pre-C77 route)
                       'noprewarmui',   # lab 2 C73: no @ui prewarm of sharingd/lsd
+                      'nopwnet',   # configd_sim's @ui prewarm off (network state ready before the first keyboard)
                       'lean', 'pwkbd', 'pwpicker', 'pwsharingd',   # lab 2 t175: the lean device profile (frostline up --profile lean) and the per-service prewarm opt-ins
                       'nosearchd', 'pwsearchd',   # lab 2 C172: no hosted searchd / searchd prewarmed after the first UI
                       'noliveact',   # lab 2 C183: no hosted liveactivitiesd/chronod
@@ -245,6 +246,11 @@ def device_profile(tokens):
     its first request too. The document picker's extension and sharingd start on their first request in both profiles;
     `pwpicker` and `pwsharingd` start them early, and `pwkbd` keeps the keyboard daemon warm in lean."""
     return 'lean' if 'lean' in tokens else 'warm'
+
+
+def netstate_prewarm_requested(tokens):
+    """The network state (configd_sim) after the first UI: warm profile only; nopwnet and noprewarmui turn it off."""
+    return device_profile(tokens) == 'warm' and not ({'nopwnet', 'noprewarmui'} & tokens)
 
 
 def kbd_prewarm_requested(tokens):
@@ -1010,7 +1016,8 @@ def main():
     # every app saw lo0 only (no en0, no IPv4, no DNS): NWPathMonitor and AFNetworkAvailability said no Wi-Fi/wired, the keyboard's
     # Dictate key stayed disabled (MEASURED lab 2 t142). A demand job on every launch with the runtime base layer, UI tests
     # included, with the host's state written in (run.py --network-state). nonetstate = off.
-    if '--runtime-base-layer' in flags and 'nonetstate' not in tokens and 'com.apple.configd_sim' not in jobs:
+    netstate_hosted = '--runtime-base-layer' in flags and 'nonetstate' not in tokens
+    if netstate_hosted and 'com.apple.configd_sim' not in jobs:
         flags += ['--launchd-demand-job', 'com.apple.configd_sim', '--network-state']
     # lab 2 C53 (C54: on with the services, nospeechxpc = off; was opt-in) (speechxpc): Speech's own framework XPC service (com.apple.speech.localspeechrecognition), which SFSpeechRecognizer
     # dials; without it the lookup answers 124 and the client runs its NSXPCConnection error path (the DuckDuckGo triage crash's frame).
@@ -1045,6 +1052,11 @@ def main():
         # profiles: warm for the first LaunchServices call. sharingd starts on its first lookup unless pwsharingd asks for the same
         # early start (sharingd_prewarm_requested).
         pw += ['sharingd@ui'] if sharingd_prewarm_requested(tokens) else []
+        # The network state (configd_sim) after the first UI, in the warm profile: the keyboard decides at its first appearance
+        # whether its Dictate key is on, from the network state it reads then. Started on its first lookup (after sharingd's
+        # prewarm went, #1667, nothing asked early) it answered too late: the key was missing on the first keyboard (MEASURED:
+        # Logseq search keyboard, mic back with configd_sim@ui, not with pkd@ui or the picker). nopwnet = off; lean leaves it.
+        pw += ['configd_sim@ui'] if netstate_hosted and netstate_prewarm_requested(tokens) else []
         pw += ['lsd@ui'] if 'com.apple.lsd' in jobs and 'pwlsd' not in tokens and 'noprewarmui' not in tokens else []
         # lab 2 C182: the keyboard daemon kbd (a demand job) after the first UI too: its first lookup came from the first text
         # field to take focus, so its cold start and first input manager were inside the keyboard bring-up. MEASURED lab 2 t70,
