@@ -24,6 +24,7 @@ alternative:
 
 | From a laptop's own frostline | In this release | On an older box |
 |---|---|---|
+| `version`, `ps`, `help` | work: `version` shows the laptop's front and the box's build, `ps` lists your own devices, `help` lists the verbs a laptop runs. Other commands and help topics (`help media`) are box-only and say why. | `ssh you@BOX frostline version` (or `ps`, `help`) |
 | MCP `execute` and `search` | work with the invite's token (the `drive` scope) for your own devices, and with a token pinned to one device for that device only. The session runs in your own MCP broker unit (`frostline-mcp@NAME`), which `team add` and every install set up. Code Mode (`run`) is on by default, so `execute` works as soon as the token is in place; an admin can turn it off with `--no-code-mode` at install or `echo off \| sudo tee /etc/frostline/run`. | MCP over ssh: `claude mcp add frostline -- ssh you@BOX frostline mcp` |
 | `screenshot` | works (the device's control socket is published by default) | `ssh you@BOX frostline screenshot - > home.png` |
 | `frostline forward --device lap1` (a device alias) | the box's forward helper maps your alias to your own device and never to another member's | refused until the box's kit is updated |

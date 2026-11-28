@@ -5320,6 +5320,12 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     prefix = None
     while time.monotonic() - started < 60 and not stop_file.exists():
         prefix = launch_prefix()
+        if not s.get('prefix'):
+            # run.sh names its prefix before it mounts on it: recorded at once, so that the mounts have an owner record
+            # also when this supervisor and the runner are killed before the launch is ready for the line below.
+            named = re.search(r'^prefix=(\S+)$', (run / 'run-sh.log').read_text(errors='replace'), re.M)
+            if named:
+                update(prefix=named.group(1))
         if prefix or proc.poll() is not None:
             break
         time.sleep(0.1)
@@ -5838,6 +5844,8 @@ def _supervise_end(s, proc, stop_file, update, *, terminal_state='ended', extra_
             killrun(s, 'KILL', **kw)
     finally:
         left, reaped = reap_leftovers(s, **kw)   # lab 3 v53 L3-0299
+    if not left:
+        release_ended_session(s)
     from frostline_forward import listing
     listing(_forward_dir())
     if extra_roots and left:
@@ -6543,6 +6551,24 @@ def release_dead_mounts(s: dict) -> None:
     import frostline_shutdown as shutdown
     unmount = ['sudo', '-n', '/usr/bin/python3', '-B', str(CANON / 'tools/frostline_mount.py'), 'umount']
     shutdown.release_dead_mounts(R, s, unmount)
+
+
+def release_ended_session(s: dict | None) -> None:
+    """For the record of a session that has ended: release what a killed runner left mounted, if nothing of the session
+    runs any more. A device has one session record, and it is the only thing that says which mounts are its own: `up`
+    replaces it, after which no command can find them (alpha-4.38.5 team box: dn mounts with no session record). Nothing
+    is stopped here. A failure is not raised: the caller's own work (an `up`, the end of a supervisor) goes on."""
+    if not globals().get('INSTALLED', True) or not s or not s.get('prefix'):
+        return
+    import frostline_shutdown as shutdown
+    if not shutdown.has_mounts(R, s):
+        return
+    try:
+        if killrun(s, None):
+            return
+    except (Fail, OSError, subprocess.SubprocessError):
+        return
+    release_dead_mounts(s)
 
 
 def shutdown_resources(s, left=None):

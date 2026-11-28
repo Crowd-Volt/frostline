@@ -425,6 +425,7 @@
     "key": "core",
     "look": "public",
     "multitouch": "core",
+    "ps": "core",
     "push-file": "core",
     "record": "core",
     "relaunch": "core",
@@ -435,6 +436,7 @@
     "test": "core",
     "type": "core",
     "up": "core",
+    "version": "core",
     "wait": "core",
     "wait-for": "public",
     "wait-stable": "public"

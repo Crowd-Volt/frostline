@@ -7,8 +7,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
 import frostline_shutdown as shutdown  # noqa: E402
+from test_flow_maestro import F as core  # noqa: E402
 
 
 class ReleaseDeadMountsTests(unittest.TestCase):
@@ -77,6 +79,68 @@ class ReleaseDeadMountsTests(unittest.TestCase):
                 ["helper", "umount"],
                 run=mock.Mock(side_effect=OSError("no sudo")),
             )
+
+
+class EndedSessionTests(ReleaseDeadMountsTests):
+    """alpha-4.38.5 team box: two dn mounts had no session record. A device has one record; `up` replaces it."""
+
+    def release_ended(
+        self,
+        mounted: list[Path],
+        left: list[str] | Exception,
+        session: dict[str, str] | None = None,
+    ) -> tuple[list[str], int]:
+        record = {"prefix": str(self.prefix)} if session is None else session
+        rows = [{"target": str(p), "root": "/", "mount_id": "1"} for p in mounted]
+        killrun = mock.Mock(side_effect=[left])
+        release = mock.Mock()
+        with (
+            mock.patch.object(shutdown, "mount_census", return_value=rows),
+            mock.patch.object(core, "R", self.state),
+            mock.patch.object(core, "INSTALLED", True, create=True),
+            mock.patch.object(core, "killrun", killrun),
+            mock.patch.object(core, "release_dead_mounts", release),
+        ):
+            core.release_ended_session(record)
+        for call in killrun.call_args_list:
+            self.assertIsNone(call.args[1], "an inspection only: nothing is signalled")
+        return [str(c.args[0]["prefix"]) for c in release.call_args_list], (
+            killrun.call_count
+        )
+
+    def test_what_a_killed_runner_left_is_released_before_the_record_goes(self) -> None:
+        for mounted in ([self.prefix], [self.prefix / "runtime-resources"]):
+            with self.subTest(mounted):
+                self.assertEqual(
+                    self.release_ended(mounted, []), ([str(self.prefix)], 1)
+                )
+
+    def test_nothing_is_unmounted_under_a_process_or_when_that_is_unknown(self) -> None:
+        for left in (["owned 123 runtime"], OSError("no sudo")):
+            with self.subTest(left=repr(left)):
+                self.assertEqual(self.release_ended([self.prefix], left), ([], 1))
+
+    def test_a_session_that_ended_clean_costs_no_inspection(self) -> None:
+        self.assertEqual(self.release_ended([self.state / "sr-1"], []), ([], 0))
+        self.assertEqual(
+            self.release_ended([self.prefix], [], {"id": "no-prefix"}), ([], 0)
+        )
+
+
+class OwnerRecordTests(unittest.TestCase):
+    def test_the_runner_names_its_prefix_before_it_mounts_on_it(self) -> None:
+        script = (TOOLS.parent / "runner/run.sh").read_text()
+        named = script.index('\necho "prefix=$PREFIX"\n')
+        self.assertLess(script.index('mkdir -m 700 "$PREFIX"'), named)
+        self.assertLess(named, script.index("if do_tmpfs; then"))
+
+    def test_up_releases_before_it_replaces_the_record(self) -> None:
+        source = (TOOLS / "frostline_commands/up_effects.py").read_text()
+        reserve = source[source.index("def reserve_launch(") :]
+        busy = reserve.index("One app runs per device")
+        released = reserve.index("host.release_ended_session(s)")
+        self.assertLess(busy, released)
+        self.assertLess(released, reserve.index("def stage_launch("))
 
 
 if __name__ == "__main__":

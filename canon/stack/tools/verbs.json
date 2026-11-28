@@ -1,8 +1,8 @@
 {
   "aliases": {"list": "apps", "log": "logs", "ls": "apps", "stop": "down", "tree": "ui-tree", "ui": "ui-tree"},
   "generic_mcp": [],
-  "core_admitted": ["add", "back", "devices", "down", "flow", "key", "look", "multitouch", "push-file", "record", "relaunch", "screenshot", "swipe", "tap", "tap-label", "test", "type", "up", "wait", "wait-for", "wait-stable"],
-  "public_forms": {"add": "non-stdin", "back": "core-forms-only", "devices": "all-b10", "down": "all-b10", "flow": "core-forms-only", "key": "core-forms-only", "look": "all-b10", "multitouch": "non-stdin", "push-file": "regular-file-to-installed-app", "record": "resident-session-only", "relaunch": "registered-or-local-app", "screenshot": "masked-namespace-only", "swipe": "core-forms-only", "tap": "core-forms-only", "tap-label": "core-forms-only", "test": "list-only", "type": "core-forms-only", "up": "non-stdin", "wait": "core-forms-only", "wait-for": "all-b10", "wait-stable": "all-b10"},
+  "core_admitted": ["add", "back", "devices", "down", "flow", "key", "look", "multitouch", "ps", "push-file", "record", "relaunch", "screenshot", "swipe", "tap", "tap-label", "test", "type", "up", "version", "wait", "wait-for", "wait-stable"],
+  "public_forms": {"add": "non-stdin", "back": "core-forms-only", "devices": "all-b10", "down": "all-b10", "flow": "core-forms-only", "key": "core-forms-only", "look": "all-b10", "multitouch": "non-stdin", "ps": "core-forms-only", "push-file": "regular-file-to-installed-app", "record": "resident-session-only", "relaunch": "registered-or-local-app", "screenshot": "masked-namespace-only", "swipe": "core-forms-only", "tap": "core-forms-only", "tap-label": "core-forms-only", "test": "list-only", "type": "core-forms-only", "up": "non-stdin", "version": "core-forms-only", "wait": "core-forms-only", "wait-for": "all-b10", "wait-stable": "all-b10"},
   "code_mode": {
     "surface": {
       "saved_check_lifecycle": "In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit d.up, d.down, and d.relaunch.",

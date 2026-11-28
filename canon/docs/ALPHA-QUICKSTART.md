@@ -214,6 +214,9 @@ run the same line again. The invite's token covers driving devices, installing a
 ```sh
 frostline up MyApp                                    # runs on the box; local .app files are uploaded
 frostline context ls                                  # the boxes this laptop has logged in to
+frostline version                                     # this laptop's front, then the box's build
+frostline ps                                          # your own devices on the box
+frostline help                                        # the verbs that run from a laptop
 ```
 
 **MCP from the laptop.** The invite's token is enough: `frostline mcp install --client claude --device NAME` registers the laptop's MCP
@@ -231,6 +234,9 @@ frostline context ls                                  # both logins; the invite'
 ### Known limits (0.1 preview)
 
 From a laptop's own `frostline` (a context, no ssh):
+
+- **`version`, `ps` and `help` work through a context in this release.** `help` lists the laptop's verbs; `help VERB` shows
+  flags. Other commands, and help topics such as `help media`, are box-only: the refusal gives the reason and the ssh form.
 
 - **MCP `execute` and `screenshot` work through a context in this release.** A box on an older kit refuses them: use MCP over ssh,
   `claude mcp add frostline -- ssh you@BOX frostline mcp`, and `ssh you@BOX frostline screenshot - > home.png`.

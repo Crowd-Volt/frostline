@@ -55,6 +55,18 @@ def run(*args: str, ok: bool = True) -> dict:
         return {"lines": p.stdout.splitlines()}
 
 
+def held(answer: str) -> list[str]:
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", switch_py(), "held"],
+        input=answer,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    return done.stdout.splitlines()
+
+
 def kit(path: Path, tag: str) -> Path:
     (path / "stack" / "tools").mkdir(parents=True)
     (path / "stack" / "tools" / "marker").write_text(tag)
@@ -286,8 +298,116 @@ class Switch(unittest.TestCase):
             run("prune", self.prefix, self.kits, "1", str(ME))["removed"], []
         )
 
+    # alpha-4.38.5 team box: after the third install the first kit goes; the active kit and the rollback target never do
+    def test_a_third_install_prunes_the_oldest_and_never_active_or_prev(self) -> None:
+        for kit_id in ("a-1", "b-2", "c-3"):
+            self.install(kit_id, kit_id)
+        answer = run("prune", self.prefix, self.kits, "1", str(ME))
+        self.assertEqual(answer["removed"], [os.path.join(self.kits, "a-1")])
+        self.assertEqual(sorted(os.listdir(self.kits)), ["b-2", "c-3", "prev"])
+        self.assertEqual(
+            os.path.realpath(os.path.join(self.kits, "prev")),
+            os.path.join(self.kits, "b-2"),
+        )
+        self.assertEqual(self.marker(), "c-3")
+
+    # a kit unpacked for the install that is about to run is neither active nor prev yet
+    def test_prune_leaves_the_kit_being_installed(self) -> None:
+        for kit_id in ("a-1", "b-2", "c-3"):
+            self.install(kit_id, kit_id)
+        kit(Path(self.kits) / "d-4", "d")
+        answer = run("prune", self.prefix, self.kits, "1", str(ME), "d-4")
+        self.assertEqual(answer["removed"], [os.path.join(self.kits, "a-1")])
+        self.assertTrue(os.path.isdir(os.path.join(self.kits, "d-4")))
+
+    def test_a_retired_kit_that_stays_is_said_with_the_process_that_holds_it(
+        self,
+    ) -> None:
+        for kit_id in ("a-1", "b-2", "c-3"):
+            self.install(kit_id, kit_id)
+        a_dir = os.path.join(self.kits, "a-1")
+        holder = subprocess.Popen(["sleep", "60"], cwd=a_dir)
+        try:
+            answer = run("prune", self.prefix, self.kits, "1", str(ME))
+            self.assertEqual(answer["removed"], [])
+            said = held(json.dumps(answer))
+        finally:
+            holder.kill()
+            holder.wait()
+        self.assertEqual(len(said), 1, said)
+        self.assertIn(a_dir + " stays: a process still uses it", said[0])
+        self.assertRegex(said[0], rf"PID {holder.pid} sleep of \S+")
+        # once it ended, the next prune removes the kit and has nothing to say
+        answer = run("prune", self.prefix, self.kits, "1", str(ME))
+        self.assertEqual(answer["removed"], [a_dir])
+        self.assertEqual(held(json.dumps(answer)), [])
+
+    def test_a_prune_that_broke_is_said(self) -> None:
+        self.assertIn("could not be pruned: Traceback", held("Traceback")[0])
+
 
 class InstallScript(unittest.TestCase):
+    def short_of_space(self, **changed: str) -> list[str]:
+        """Runs the installer's early prune with df and the kit helper stubbed: what it asked to prune."""
+        start = INSTALL.index('if [ "$MODE" = install ] && [ "$FAIL" -eq 0 ]')
+        block = INSTALL[start : INSTALL.index("\nfi\n", start) + len("\nfi\n")]
+        with tempfile.TemporaryDirectory() as top:
+            Path(top, "kits").mkdir()
+            Path(top, "prefix").symlink_to("kits")
+            env = dict(
+                MODE="install",
+                FAIL="0",
+                free_gb="19",
+                need_gb="20",
+                recover_prev="",
+                PREFIX=top + "/prefix",
+                KITS=top + "/kits",
+                KIT_ID="canon-9.9.9-new",
+                dfp=top,
+            )
+            env.update(changed)
+            done = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    'prune_retired_kits(){ echo "prune $*"; }\ndf(){ echo 33G; }\nwarn(){ echo "$2"; }\n'
+                    + block
+                    + 'echo "free $free_gb"\n',
+                ],
+                env=dict(os.environ, **env),
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=30,
+            )
+        return done.stdout.splitlines()
+
+    def test_an_upgrade_short_of_space_prunes_before_the_disk_floor(self) -> None:
+        # keep-prev is forced: the rollback target survives even when the install was not given --keep-prev
+        pruned, said, free = self.short_of_space()
+        self.assertEqual((pruned, free), ("prune 1 canon-9.9.9-new", "free 33"))
+        self.assertIn("only 19 GB were free", said)
+        for changed in (
+            {"free_gb": "20"},
+            {"MODE": "check"},
+            {"FAIL": "1"},
+            {"recover_prev": "a-1"},
+            {"PREFIX": "/nonexistent"},
+        ):
+            with self.subTest(changed):
+                self.assertEqual(
+                    self.short_of_space(**changed),
+                    ["free " + changed.get("free_gb", "19")],
+                )
+        self.assertLess(
+            INSTALL.index("  prune_retired_kits 1 "),
+            INSTALL.index('|| bad "disk" "${free_gb} GB free'),
+        )
+        self.assertLess(
+            INSTALL.index("\nprune_retired_kits() {"),
+            INSTALL.index("  prune_retired_kits 1 "),
+        )
+
     def test_prefix_parents_ok(self) -> None:
         # the real system's root-owned folders: nothing is created; ROOT_UID is the real root
         m = re.search(r"^state_parents_ok\(\) \{.*?^\}\n", INSTALL, re.S | re.M)
@@ -332,9 +452,7 @@ class InstallScript(unittest.TestCase):
         flip = INSTALL.index('doit "Active kit: $PREFIX -> $KITS/$KIT_ID"')
         self.assertLess(place, first)
         self.assertLess(first, flip)
-        prune = INSTALL.index(
-            'KIT_SWITCH_PY" prune "$PREFIX" "$KITS" "$KEEP_PREV" "$ROOT_UID"'
-        )
+        prune = INSTALL.index('  prune_retired_kits "$KEEP_PREV"\n')
         self.assertLess(prune, INSTALL.index("write_sudoers   # REVIEW-1430 F4", prune))
 
     def test_the_rules_are_rendered_by_the_helper_never_by_shell_expansion(

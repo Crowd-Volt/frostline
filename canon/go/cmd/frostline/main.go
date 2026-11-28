@@ -138,6 +138,12 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientPermission, contextsRefused, "run frostline from your own account", 2)
 	}
 	kit := configuredKit()
+	if !dispatchOnly {
+		// version and help describe this machine and the box together when a context is chosen; a laptop has no kit to read.
+		if code, handled := app.routeContextInfo(ctx, tokens, contextName, jsonMode, opts); handled {
+			return code
+		}
+	}
 	if command == "version" || command == "--version" {
 		if problem := deviceProblem(device, command); problem != "" {
 			return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
@@ -197,7 +203,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		}
 		if caller != nil {
 			if refusal := remoteRefusal(command); refusal != "" {
-				return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, refusal, "frostline context ls", 2)
+				return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, refusal, sshNext(&rc, tokens), 2)
 			}
 			app.remote = caller
 			app.remoteContext, app.rawArgv = &rc, raw

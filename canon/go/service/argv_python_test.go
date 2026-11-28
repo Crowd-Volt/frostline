@@ -59,6 +59,7 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		{argv: []string{"forward", "address", "--id=--device=evil"}, device: "d1", wantKey: "id", want: "--device=evil"},
 		{argv: []string{"devices", "--", "types"}, device: "d1", owner: true, wantKey: "action", want: "types"},
 		{argv: []string{"devices", "--all"}, device: "d1", wantKey: "all", want: true},
+		{argv: []string{"ps", "--deadline=2.5"}, wantKey: "hard_timeout", want: 2.5},
 		{argv: []string{"multitouch", "--surprise-key=--", "/gesture.json"}, device: "d1", wantKey: "surprise_key", want: "--"},
 		{argv: []string{"multitouch", "--keep-target=--device=evil", "/gesture.json"}, device: "d1", wantKey: "keep_target", want: []any{"--device=evil"}},
 		{argv: []string{"tap", "--text=-x"}, wantKey: "text", want: "-x"},
@@ -80,7 +81,8 @@ func TestTheLegacyCLIReadsTheCanonicalArgvAsTheCallMeansIt(t *testing.T) {
 		{argv: []string{"wait-for", "Continue", "--deadline=2.5"}, wantKey: "deadline", want: 2.5},
 		{argv: []string{"wait-stable", "--deadline=2.5"}, wantKey: "deadline", want: 2.5},
 	}
-	reviewed := map[string]bool{}
+	// version takes no arguments and Python answers it before its parser, so there is no argv to compare: only {} decodes.
+	reviewed := map[string]bool{"version": true}
 	var canonical, original bytes.Buffer
 	canonicalArgv := make([]string, 0, len(cases))
 	for _, c := range cases {

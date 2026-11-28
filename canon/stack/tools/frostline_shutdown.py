@@ -112,6 +112,17 @@ def private_root(state: str | Path, session: dict) -> Path:
     return ns
 
 
+def has_mounts(state: str | Path, session: dict) -> bool:
+    """Whether one of the two mounts of this session is still there. False also when that cannot be told: the callers only
+    use it to decide whether there is anything to release."""
+    try:
+        prefix = private_root(state, session) / 'p'
+        mounted = {row['target'] for row in mount_census()}
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return str(prefix) in mounted or str(prefix / 'runtime-resources') in mounted
+
+
 def release_dead_mounts(
     state: str | Path,
     session: dict,

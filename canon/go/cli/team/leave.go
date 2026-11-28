@@ -53,8 +53,8 @@ func leftNothing(out []byte) bool {
 // unit, and a served call and what it leaves behind are the service user's. In order: the member's own frostline processes
 // (keepers and every session's front, so that nothing of theirs acts any more); the member's served slice, killed whole
 // (a call in flight, also one that ignores SIGTERM or has detached a supervisor); each of their devices, `--keep` ones
-// too, taken down by root so that mounts and records are cleaned up properly; and last a check that nothing is left in the
-// slice. The member has left the people group by now, so they cannot start anything new.
+// too, taken down by root so that mounts and records are cleaned up properly; a check that nothing is left in the slice;
+// and the slice itself with its limits (dropServedSlice). The member has left the people group by now, so they cannot start anything new.
 func (b *Box) endMember(ctx context.Context, a Account) error {
 	if left := b.EndProcesses(a.UID); left > 0 {
 		return fmt.Errorf("%w: %d of %s's frostline processes did not end; run `sudo frostline team remove %s` again", ErrTeam, left, a.Name, a.Name)
@@ -70,7 +70,14 @@ func (b *Box) endMember(ctx context.Context, a Account) error {
 	if err = b.emptied(ctx, slice); err != nil {
 		err = fmt.Errorf("%w: %s's served calls did not end: %w; run `sudo frostline team remove %s` again", ErrTeam, a.Name, err, a.Name)
 	}
-	return errors.Join(downed, err)
+	if ended := errors.Join(downed, err); ended != nil {
+		return ended
+	}
+	// Last, and only when nothing of the member's is left: the empty slice and its limits go too.
+	if err = b.dropServedSlice(ctx, a.UID); err != nil {
+		return fmt.Errorf("%w; run `sudo frostline team remove %s` again", err, a.Name)
+	}
+	return nil
 }
 
 // downDevices takes down every device name owns that is not ended, an orphaned one too (`ps` does not list those),

@@ -459,7 +459,7 @@ func (app *frontend) resolveRemote(name string) (remoteCaller, remote.Resolved, 
 }
 
 // remoteRefusal says why a command cannot run through a remote context, or "" when it can: only verbs the member's core
-// answers do (registered core or public). The rest still run on the box (or in a local extension) and move in later slices.
+// answers do (registered core or public). The rest still run on the box, and the refusal names why.
 func remoteRefusal(command string) string {
 	switch command {
 	case "mcp":
@@ -468,12 +468,38 @@ func remoteRefusal(command string) string {
 		return "" // ls and address are reads the box's core answers; agent is the box end of a tunnel, a stream serve carries
 	case "rn":
 		return "" // the front answers rn itself on this machine and drives the box through its own tokened calls (rnCommand)
-	case "serve", "update", "help", "context", "login":
-		return "frostline " + command + " does not run through a context yet"
 	}
 	// Core and public verbs are registered with the core; the rest still run in Python on the box.
-	if status, known := schema.CoreRoute(command); !known || (status != schema.RouteCore && status != schema.RoutePublic) {
-		return "frostline " + command + " does not run through a context yet"
+	if status, known := schema.CoreRoute(command); known && (status == schema.RouteCore || status == schema.RoutePublic) {
+		return ""
 	}
-	return ""
+	return "frostline " + command + " is box-only: " + boxOnlyReason(command)
+}
+
+// boxOnlyReason is why a refused command needs a shell on the box.
+func boxOnlyReason(command string) string {
+	switch command {
+	case "serve":
+		return "it runs the box's own HTTPS endpoint, which this context is connected to"
+	case "token":
+		return "tokens are made and revoked by their owner in a shell on the box, so a stolen token cannot make another"
+	case "team":
+		return "team membership is an administrator's, changed in a shell on the box"
+	case "setup":
+		return "it prepares the box's own host"
+	}
+	return "the box's service does not answer it through a context in this release"
+}
+
+// sshNext is the command that does on the box what a context cannot.
+func sshNext(rc *remote.Resolved, tokens []string) string {
+	host := remote.HostName(rc.URL)
+	if host == "" {
+		host = "BOX"
+	}
+	command := "COMMAND"
+	if len(tokens) > 0 && extensionName(tokens[0]) {
+		command = tokens[0]
+	}
+	return "ssh YOU@" + host + " frostline " + command
 }

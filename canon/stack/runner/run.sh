@@ -30,6 +30,9 @@ mkdir -p "$RUN"; rm -f "$RUN/timeline.jsonl" "$RUN/wrapper-phase.jsonl" "$RUN/ph
 NS="dn-$(python3 -c 'import secrets;print(secrets.token_hex(4))')"
 PREFIX="$R/$NS/p"
 mkdir -m 700 "$R/$NS"; mkdir -m 700 "$PREFIX"
+# Before anything is mounted on it: the supervisor records the prefix from this line, and that record is how `down` finds
+# the mounts if this shell is killed.
+echo "prefix=$PREFIX"
 # canon4.11 (lab 4 L4-0039): a fresh private tmpfs on this launch's prefix, bounded to 1/8 of MemAvailable (>= 256 MiB), owned by
 # the launching uid, nosuid,nodev; disk when the mount is refused (an installed service user has no mount right) or
 # FROSTLINE_PREFIX_TMPFS=off. Receipt checks, fingerprints, resource-view after() checks and Landlock are unchanged; the prefix
@@ -128,7 +131,6 @@ else
       > "$RUN/dns-build.stdout" 2> "$RUN/dns-build.stderr"; echo $? > "$RUN/dns-build.exit" ) &
 fi
 DPID=$!
-echo "prefix=$PREFIX"
 
 APPARGS=()
 stop_front(){ :; }

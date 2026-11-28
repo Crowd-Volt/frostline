@@ -469,6 +469,7 @@ def reserve_launch(
             next=nxt,
             why="One app runs per device (or in the solo session) at a time.",
         )
+    host.release_ended_session(s)  # before the new record replaces it
     if not getattr(a, "_pool", None):
         # the device is chosen now, however it was chosen (named, moved off the
         # tool devices, --device auto, a dev overlay): the early gate skips some

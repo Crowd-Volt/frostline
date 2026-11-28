@@ -1,0 +1,155 @@
+package main
+
+import (
+	"context"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"frostline/api/wire"
+	"frostline/cli/callerio"
+	"frostline/cli/local"
+	"frostline/cli/remote"
+)
+
+// versionRemote answers `version` the way the box's core does.
+type versionRemote struct {
+	reply string
+	fakeRemote
+}
+
+func (v *versionRemote) Call(_ context.Context, call *wire.Call, _ *callerio.Transfer, streams local.Streams, _ <-chan os.Signal, _ local.ArtifactSink) (wire.Exit, error) {
+	v.got.n++
+	v.got.call = *call
+	_, _ = io.WriteString(streams.Stdout, v.reply)
+	return v.exit, v.err
+}
+
+const boxVersion = `{"ok":true,"cmd":"version","release":"canon 4.38.5","version":"4.38.5","format":"4.12.0","kit_content":"2e30dcf97a79","recipe":"abc"}`
+
+// alpha-4.38.5 laptop replay: `version` read /opt/frostline/stack/KIT-VERSION.json, which a laptop does not have.
+func TestVersionThroughAContextShowsThisFrontAndTheBox(t *testing.T) {
+	for _, argv := range [][]string{{"version"}, {"--version"}} {
+		r := newRig(t, "")
+		r.save(t, "one", "d1")
+		box := &versionRemote{fakeRemote: fakeRemote{got: r.got}, reply: boxVersion}
+		r.app.dial = func(remote.Resolved) (remoteCaller, error) { return box, nil }
+		if code := r.run(t, argv...); code != 0 {
+			t.Fatalf("%v: %d %s", argv, code, r.stderr)
+		}
+		for _, want := range []string{"this machine: frostline front linux-arm64 000000000000 (context one, https://box.example:7401)", "box: frostline canon 4.38.5 (kit 2e30dcf97a79"} {
+			if !strings.Contains(r.stdout.String(), want) {
+				t.Errorf("%v: no %q in %s", argv, want, r.stdout)
+			}
+		}
+		if r.got.n != 1 || r.got.call.Verb != "version" || string(r.got.call.Args) != "{}" || r.got.call.Cwd != "/" || *r.local != 0 {
+			t.Errorf("%v: sent %+v (%d local)", argv, r.got.call, *r.local)
+		}
+		if code := r.run(t, "version", "--json"); code != 0 || !strings.Contains(r.stdout.String(), `"front":{"target":"linux-arm64"`) || !strings.Contains(r.stdout.String(), `"box":{"ok":true,"cmd":"version","release":"canon 4.38.5"`) {
+			t.Errorf("json: %d %s %s", code, r.stdout, r.stderr)
+		}
+	}
+}
+
+// A box that does not answer fails the command, after this machine's half.
+func TestVersionThroughAContextKeepsThisFrontWhenTheBoxFails(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "")
+	box := &versionRemote{fakeRemote: fakeRemote{got: r.got, err: os.ErrDeadlineExceeded}}
+	r.app.dial = func(remote.Resolved) (remoteCaller, error) { return box, nil }
+	if code := r.run(t, "version"); code == 0 || !strings.Contains(r.stdout.String(), "this machine: frostline front") {
+		t.Fatalf("%d: %s %s", code, r.stdout, r.stderr)
+	}
+	box.err, box.reply = nil, "not json"
+	if code := r.run(t, "version"); code == 0 || !strings.Contains(r.stderr.String(), "unreadable") {
+		t.Fatalf("%d: %s %s", code, r.stdout, r.stderr)
+	}
+}
+
+// The laptop's help is the laptop's verb set: its own verbs, and exactly the verbs a context carries.
+func TestHelpThroughAContextListsWhatRunsFromTheLaptop(t *testing.T) {
+	for _, argv := range [][]string{{"help"}, {}, {"--help"}, {"-h"}, {"help", "--all"}} {
+		r := newRig(t, "")
+		r.save(t, "one", "")
+		if code := r.run(t, argv...); code != 0 {
+			t.Fatalf("%v: %d %s", argv, code, r.stderr)
+		}
+		words := strings.Fields(r.stdout.String())
+		for _, verb := range []string{"login", "context", "update", "forward", "rn", "mcp", "version", "up", "down", "ps", "look", "tap", "screenshot", "add"} {
+			if !slices.Contains(words, verb) {
+				t.Errorf("%v: help does not list %s:\n%s", argv, verb, r.stdout)
+			}
+		}
+		for _, verb := range []string{"serve", "team", "doctor", "setup", "gc", "_enroll"} {
+			if slices.Contains(words, verb) {
+				t.Errorf("%v: help lists %s, which a context does not carry", argv, verb)
+			}
+		}
+		if !strings.Contains(r.stdout.String(), "ssh YOU@box.example frostline COMMAND") || r.got.n != 0 || *r.local != 0 {
+			t.Errorf("%v: %d remote, %d local:\n%s", argv, r.got.n, *r.local, r.stdout)
+		}
+	}
+}
+
+// Every verb the list names runs through the context: none of them is refused.
+func TestEveryListedVerbIsOneAContextCarries(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "")
+	if code := r.run(t, "help", "--json"); code != 0 {
+		t.Fatalf("%d %s", code, r.stderr)
+	}
+	for _, verb := range []string{"ps", "up", "wait-for"} {
+		if !strings.Contains(r.stdout.String(), `"`+verb+`"`) {
+			t.Errorf("no %s in %s", verb, r.stdout)
+		}
+		if refusal := remoteRefusal(verb); refusal != "" {
+			t.Errorf("%s: %s", verb, refusal)
+		}
+	}
+}
+
+func TestHelpForAVerbAndForWhatIsBoxOnly(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "")
+	for want, argv := range map[string][]string{
+		"usage: frostline tap":    {"help", "tap"},
+		"usage: frostline ps":     {"help", "ps"},
+		"frostline forward allow": {"help", "forward"},
+		"usage: frostline login":  {"help", "login"},
+	} {
+		if code := r.run(t, argv...); code != 0 || !strings.Contains(r.stdout.String(), want) {
+			t.Errorf("%v: %d %s %s", argv, code, r.stdout, r.stderr)
+		}
+	}
+	for want, argv := range map[string][]string{
+		"topic pages are text in the box's kit": {"help", "media"},
+		"changed in a shell on the box":         {"help", "team"},
+		"is box-only":                           {"help", "doctor"},
+	} {
+		if code := r.run(t, argv...); code != 2 || !strings.Contains(strings.ToLower(r.stderr.String()), want) || !strings.Contains(r.stderr.String(), "ssh YOU@box.example frostline help "+argv[1]) {
+			t.Errorf("%v: %d %s %s", argv, code, r.stdout, r.stderr)
+		}
+	}
+	if r.got.n != 0 || *r.local != 0 {
+		t.Fatalf("help ran something: %d remote, %d local", r.got.n, *r.local)
+	}
+}
+
+// ps goes to the box, which lists the caller's own devices (frostline_users.read_denial).
+func TestPsRunsThroughAContext(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "d1")
+	if code := r.run(t, "ps"); code != 0 || r.got.n != 1 || r.got.call.Verb != "ps" || *r.local != 0 {
+		t.Fatalf("%d, sent %+v: %s", code, r.got.call, r.stderr)
+	}
+}
+
+// Without a context nothing changes: help is the box's own.
+func TestHelpWithoutAContextStaysLocal(t *testing.T) {
+	r := newRig(t, "")
+	if code := r.run(t, "help"); code != 99 || *r.local != 1 {
+		t.Fatalf("%d, %d local: %s", code, *r.local, r.stdout)
+	}
+}
