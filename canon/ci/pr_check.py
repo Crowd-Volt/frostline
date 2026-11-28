@@ -84,6 +84,7 @@ import select
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -422,6 +423,11 @@ def set_base_path():
 def run_units(result_path, names):
     """Runs in the test process (this file started with --_units). Same loader, runner and output as `python -m unittest`."""
     set_base_path()                      # as `python -m unittest` in the suite folder, and never this file's folder
+    # As `python -m unittest`: without this file's own handlers. A test's forked child inherits a Python handler, and a SIGTERM that
+    # lands while the child is still in Python's after-fork hooks is then swallowed. multiprocessing.Pool.terminate() holds the task
+    # queue's lock, sends SIGTERM and joins, so that child waits for the lock for ever (ui-runtime-inputs, 900 s, 2026-11-28).
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_DFL)
     dump_after = os.environ.pop(DUMP_AFTER, None)   # popped: not for a test's own children
     if dump_after:
         faulthandler.dump_traceback_later(float(dump_after))
@@ -1823,16 +1829,21 @@ def fs_type(path):
     return kind
 
 
-def tree_bytes(path):
+def tree_bytes(path, largest=None):
     """Scratch usage in bytes: max(st_size, st_blocks * 512) per entry, matching lane_run.py.
     On ZFS, repetitive bytes compress and st_blocks updates lazily on TXG sync; logical size therefore counts
-    immediately, which also means sparse holes count toward SCRATCH_MAX (the same cap semantics as lane_run.py)."""
+    immediately, which also means sparse holes count toward SCRATCH_MAX (the same cap semantics as lane_run.py).
+    largest: a [bytes, path] that is given the largest file seen, when it is larger than what it holds."""
     total = 0
     for root, dirs, files in os.walk(path):
         for f in files + dirs:
             try:
-                st = os.lstat(os.path.join(root, f))
-                total += max(st.st_size, st.st_blocks * 512)
+                full = os.path.join(root, f)
+                st = os.lstat(full)
+                size = max(st.st_size, st.st_blocks * 512)
+                total += size
+                if largest is not None and size > largest[0] and stat.S_ISREG(st.st_mode):
+                    largest[:] = size, full
             except OSError:
                 pass
     return total
@@ -1927,7 +1938,7 @@ def budgeted(argv, *, fast_checked=False):
     cmd = [os.environ.get('FROSTLINE_PR_CHECK_SYSTEMD_RUN', 'systemd-run'), '--user', '--scope', '--quiet', '--unit', unit,
            '-p', 'MemoryMax=%d' % mem, '-p', 'MemorySwapMax=0', '-p', 'OOMPolicy=kill', '--',
            sys.executable, str(Path(__file__).resolve())] + list(argv)
-    seen = {'peak': 0, 'scratch': 0, 'oom': 0, 'over': None, 'cg': None, 'cpu': 0}
+    seen = {'peak': 0, 'scratch': 0, 'largest': [0, 'no file'], 'oom': 0, 'over': None, 'cg': None, 'cpu': 0}
     stop = threading.Event()
 
     def kill_scope(sig='SIGKILL'):
@@ -1961,7 +1972,10 @@ def budgeted(argv, *, fast_checked=False):
         while not stop.wait(0.05 if first else BUDGET_WATCH_S):
             first = False
             sample_cg()
-            seen['scratch'] = max(seen['scratch'], tree_bytes(run_dir) + tree_bytes(short_dir))
+            largest = [0, 'no file']   # of this sample: a file that took the scratch over the cap may be gone a moment later
+            held = tree_bytes(run_dir, largest) + tree_bytes(short_dir, largest)
+            if held > seen['scratch']:
+                seen['scratch'], seen['largest'] = held, largest
             if seen['scratch'] > cap and not seen['over']:
                 seen['over'] = 'scratch'
                 kill_scope()
@@ -2013,7 +2027,8 @@ def budgeted(argv, *, fast_checked=False):
                 pass
     if seen['over'] == 'scratch':
         say(f'PR-CHECK FAIL budget: the scratch passed its cap ({human(seen["scratch"])} > {human(cap)} in {run_dir}); the whole '
-            f'check was stopped and its folder removed. A test writes more than a check may: find it in the output above. '
+            f'check was stopped and its folder removed. The largest file then: {seen["largest"][1]} ({human(seen["largest"][0])}); '
+            f'a test\'s temporary folder carries its name. '
             f'Raise SCRATCH_MAX in canon/ci/pr_check.py only with a measurement (canon/valtools/release-driver/budget/).')
         return 1
     # The scope may empty before systemd processes the OOM notification. The journal

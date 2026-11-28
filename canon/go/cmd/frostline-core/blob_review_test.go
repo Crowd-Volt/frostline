@@ -227,12 +227,17 @@ func TestBlobCommitNeedsTheInodeAtThePath(t *testing.T) {
 	}
 }
 
-// F4: one call's two 2 GiB inputs both stay (uploads pin), and a blob over the cap is refused up front.
+// F4: one call's two inputs of half the member's cap each (2 GiB, here at 1/1024) both stay (uploads pin), and a blob over the
+// blob cap is refused up front.
 func TestBlobPinnedInputsStayAndOversizeIsRefused(t *testing.T) {
-	const gib = 1 << 30
+	const (
+		gib = 1 << 30
+		mib = 1 << 20
+	)
 	s, _ := testBlobStore(t, 1000*gib)
-	sparseBlob(t, s, 1, "slot1", 2*gib) // committed just now: pinned
-	if _, err := s.put(t.Context(), "a", 1, digestOf([]byte("slot2")), 2*gib, 0, bytes.NewReader(nil)); err != nil {
+	s.uidBytes = blobUIDBytes >> 10
+	sparseBlob(t, s, 1, "slot1", 2*mib) // committed just now: pinned
+	if _, err := s.put(t.Context(), "a", 1, digestOf([]byte("slot2")), 2*mib, 0, bytes.NewReader(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := s.stat(t.Context(), 1, digestOf([]byte("slot1"))); !st.Committed {
@@ -583,15 +588,19 @@ func TestBlobStallCountsOnlyClientSilence(t *testing.T) {
 // r2 S2: an admission that fits only once eviction has made room is admitted in the same call: eviction marks the
 // ledger's cached scan stale before the space check reads it.
 func TestBlobEvictionMakesRoomInTheSameAdmission(t *testing.T) {
-	const gib = 1 << 30
+	const (
+		gib = 1 << 30
+		mib = 1 << 20
+	)
 	s, budget := testBlobStore(t, 1000*gib)
-	sparseBlob(t, s, 1, "old cache", 19*gib)
+	budget.uidLimit, s.uidBytes = testUIDBytes, blobUIDBytes>>10
+	sparseBlob(t, s, 1, "old cache", 19*mib)
 	dir, _ := s.dir(1)
 	old := time.Now().Add(-2 * blobPinTTL)
 	must(t, os.Chtimes(filepath.Join(dir, digestOf([]byte("old cache")).String()), old, old))
-	must(t, budget.reserve(t.Context(), s.state, "a", 1, 1)) // the ledger caches the member's 19 GiB
+	must(t, budget.reserve(t.Context(), s.state, "a", 1, 1)) // the ledger caches the member's 19 MiB
 	budget.release(1)
-	if _, err := s.put(t.Context(), "a", 1, digestOf([]byte("new")), 2*gib, 0, bytes.NewReader(nil)); err != nil {
+	if _, err := s.put(t.Context(), "a", 1, digestOf([]byte("new")), 2*mib, 0, bytes.NewReader(nil)); err != nil {
 		t.Fatalf("an admission that fits after eviction: %v", err)
 	}
 }
@@ -661,14 +670,15 @@ func TestBlobIdlePartialsDoNotHoldTheEntryCap(t *testing.T) {
 // slot's eviction.
 func TestBlobStatPinsACommittedBlob(t *testing.T) {
 	s, _ := testBlobStore(t, 1000<<30)
-	sparseBlob(t, s, 1, "cached", 3<<30)
+	s.uidBytes = blobUIDBytes >> 10
+	sparseBlob(t, s, 1, "cached", 3<<20)
 	dir, _ := s.dir(1)
 	old := time.Now().Add(-2 * blobPinTTL)
 	must(t, os.Chtimes(filepath.Join(dir, digestOf([]byte("cached")).String()), old, old))
 	if st, _ := s.stat(t.Context(), 1, digestOf([]byte("cached"))); !st.Committed {
 		t.Fatal("setup")
 	}
-	if _, err := s.put(t.Context(), "a", 1, digestOf([]byte("slot2")), 2<<30, 0, bytes.NewReader(nil)); err != nil {
+	if _, err := s.put(t.Context(), "a", 1, digestOf([]byte("slot2")), 2<<20, 0, bytes.NewReader(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if st, _ := s.stat(t.Context(), 1, digestOf([]byte("cached"))); !st.Committed {

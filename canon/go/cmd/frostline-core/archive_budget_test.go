@@ -43,6 +43,26 @@ func TestSecondArchiveCannotCrossFloorBeforeQuarantine(t *testing.T) {
 	}
 }
 
+// testUIDBytes and testBoxBytes are the byte caps at 1/1024. A test that fills a cap does it with a sparse file, and pr_check
+// counts a sparse file at its full size against its 2 GB scratch cap: at the production 20 GiB it stopped a whole check.
+const (
+	testUIDBytes = archiveUIDBytes >> 10
+	testBoxBytes = archiveBoxBytes >> 10
+)
+
+func TestArchiveByteLimits(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ lowered, uid, box uint64 }{
+		{0, 20 << 30, 80 << 30},
+		{testUIDBytes, testUIDBytes, testBoxBytes},
+	} {
+		b := archiveBudget{uidLimit: test.lowered}
+		if uid, box := b.byteLimits(); uid != test.uid || box != test.box {
+			t.Fatalf("limit %d: caller %d, box %d", test.lowered, uid, box)
+		}
+	}
+}
+
 func TestArchiveInstalledAppsCountAgainstCaller(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()
@@ -50,8 +70,8 @@ func TestArchiveInstalledAppsCountAgainstCaller(t *testing.T) {
 	must(t, os.MkdirAll(dir, 0o700))
 	path := filepath.Join(dir, "large")
 	must(t, os.WriteFile(path, nil, 0o600))
-	must(t, os.Truncate(path, archiveUIDBytes))
-	b := archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
+	must(t, os.Truncate(path, testUIDBytes))
+	b := archiveBudget{uidLimit: testUIDBytes, probe: func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}}
 	if err := b.reserve(t.Context(), state, "alice", 1000, 512); !errors.Is(err, errArchiveSpace) {
@@ -105,9 +125,9 @@ func TestPushChargesAppDataOnlyToItsOwnerAndChecksFreeSpace(t *testing.T) {
 	must(t, os.MkdirAll(dir, 0o700))
 	path := filepath.Join(dir, "large")
 	must(t, os.WriteFile(path, nil, 0o600))
-	must(t, os.Truncate(path, archiveBoxBytes))
+	must(t, os.Truncate(path, testBoxBytes))
 	free := archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}
-	b := archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
+	b := archiveBudget{uidLimit: testUIDBytes, probe: func(string) (archiveUsage, uint64, error) {
 		return free, 4096, nil
 	}}
 	if err := b.reservePush(t.Context(), state, "alice", 1000, 1, 1, 0, false); !errors.Is(err, errArchiveSpace) {
@@ -117,8 +137,8 @@ func TestPushChargesAppDataOnlyToItsOwnerAndChecksFreeSpace(t *testing.T) {
 		must(t, b.reservePush(t.Context(), state, account, 1001, 1, 1, 0, false))
 		b.release(1001)
 	}
-	must(t, os.Truncate(path, archiveUIDBytes-8*4096))
-	if _, err := accountAppDataUsage(t.Context(), filepath.Join(state, "appdata"), "alice", 4096); err != nil {
+	must(t, os.Truncate(path, testUIDBytes-8*4096))
+	if _, err := accountAppDataUsage(t.Context(), filepath.Join(state, "appdata"), "alice", 4096, testUIDBytes); err != nil {
 		t.Fatalf("precondition: saved data exceeds its own cap: %v", err)
 	}
 	if err := b.reservePush(t.Context(), state, "alice", 1000, 3*4096, 1, 0, false); !errors.Is(err, errArchiveSpace) {
@@ -242,8 +262,8 @@ func TestAccountAppDataUsageStopsAtCallerCap(t *testing.T) {
 	must(t, os.Mkdir(dir, 0o700))
 	path := filepath.Join(dir, "large")
 	must(t, os.WriteFile(path, nil, 0o600))
-	must(t, os.Truncate(path, archiveUIDBytes))
-	if _, err := accountAppDataUsage(t.Context(), root, "alice", 4096); !errors.Is(err, errArchiveSpace) {
+	must(t, os.Truncate(path, testUIDBytes))
+	if _, err := accountAppDataUsage(t.Context(), root, "alice", 4096, testUIDBytes); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("account's saved data walk was not bounded: %v", err)
 	}
 }

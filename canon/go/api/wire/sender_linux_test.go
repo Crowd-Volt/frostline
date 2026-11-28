@@ -90,3 +90,40 @@ func TestAFrameFromAnotherProcessAfterTheCallIsRefused(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// Close is how the service cancels a call, so it runs while the connection is still being read: frostline serve's MCP pipe
+// closes a session whose client is still sending. Under -race this is the test.
+func TestCloseWhileTheClientIsStillSending(t *testing.T) {
+	for range 20 {
+		client, server := pair(t)
+		check(t, client.Send(sampleCall()))
+		if _, _, err := server.Recv(); err != nil {
+			t.Fatal(err)
+		}
+		started, read := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(read)
+			first := true
+			for {
+				if _, _, err := server.Recv(); err != nil {
+					break
+				}
+				if first {
+					first = false
+					close(started)
+				}
+			}
+		}()
+		sent := make(chan struct{})
+		go func() {
+			defer close(sent)
+			for client.Send(Stdin{B64: []byte("x")}) == nil {
+			}
+		}()
+		<-started
+		_ = server.Close()
+		<-read
+		_ = client.Close()
+		<-sent
+	}
+}

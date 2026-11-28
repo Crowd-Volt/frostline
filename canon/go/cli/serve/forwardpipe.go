@@ -281,12 +281,15 @@ func (p *ForwardPipe) serve(ctx context.Context, conn *wire.Conn, grant https.Gr
 	request, _ := json.Marshal(map[string][]string{"argv": argv})
 	if _, err = broker.Write(append(request, '\n')); err != nil {
 		p.warn(ctx, "forward pipe: broker request", err)
-		refuse("the box could not start the forward", 1)
+		refuse(forwardNoAnswer, 1) // a broker that refuses this peer hangs up unread, so it can be gone before the request is written
 		ended(1)
 		return
 	}
 	ended(p.relay(ctx, &fwdRun{conn: conn, broker: broker, stdout: stdout, stderr: stderr, reading: &reading}))
 }
+
+// forwardNoAnswer is what a call is told when its broker hangs up without the command's exit: it refused this peer, or went away.
+const forwardNoAnswer = "the forward ended without an answer from its broker"
 
 // argvValue is the value after a flag of a checked helper argument list ("" when absent).
 func argvValue(argv []string, flag string) string {
@@ -360,8 +363,8 @@ func (p *ForwardPipe) relay(ctx context.Context, r *fwdRun) int {
 		}
 	}
 	end()
-	r.stderr.say("the forward ended without an answer from its broker") // the broker refused this peer, or went away
-	_ = r.stdout.send(wire.Exit{Code: code})                            // fails when the connection was cut: nobody is there
+	r.stderr.say(forwardNoAnswer)
+	_ = r.stdout.send(wire.Exit{Code: code}) // fails when the connection was cut: nobody is there
 	return code
 }
 

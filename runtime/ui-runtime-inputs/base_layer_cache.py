@@ -872,7 +872,8 @@ WALK_POLL_S = 3.0           # how often a launch that is not the walker looks at
 class _RenewalWalk:
     """The walk of a stale record's renewal, as a fingerprint_fn for _background_check: ONE process walks per record. The holder of
     <custody>.walk.lock (flock, close-on-exec, so nothing the runner starts inherits it; released when the holder ends, however it
-    ends) runs the full fingerprint. A launch that does not get the lock polls every WALK_POLL_S for the outcome:
+    ends) runs the full fingerprint, and keeps the lock until its check has the outcome on disk (settled()). A launch that does not
+    get the lock polls every WALK_POLL_S for the outcome:
       a newer `established` on a record with the same fingerprint   -> confirmed (it returns the fingerprint it expects)
       `.revoked` naming that fingerprint, written since the record was established -> revoked (it returns what was found, so its
                                                                          own _background_check fires its own revoke callback)
@@ -880,6 +881,7 @@ class _RenewalWalk:
     Picklable (a parked runner hands it over with the check)."""
 
     attempts = 1   # no retries: a retry would run past the window (see STALE_WINDOW_S); the next launch renews or walks
+    lock_fd = None   # from a finished walk until settled(); None whenever a check is parked (a check that walks is not a sleeper)
 
     def __init__(self, directory, custody_path, record):
         self.directory, self.custody_path = str(directory), str(custody_path)
@@ -930,6 +932,7 @@ class _RenewalWalk:
 
     def __call__(self):
         import fcntl
+        self.settled()
         lock = Path(self.custody_path).with_suffix('.walk.lock')
         while True:
             fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
@@ -944,12 +947,22 @@ class _RenewalWalk:
                 if done is not None:
                     return done
                 if held:
-                    return self._walk()
+                    result = self._walk()
+                    self.lock_fd, fd = fd, None
+                    return result
             finally:
-                os.close(fd)   # the lock goes with the descriptor, after the walk
+                if fd is not None:
+                    os.close(fd)   # the lock goes with the descriptor; a walk that raised leaves nothing to wait for
             if time.time() > self.admitted + STALE_WINDOW_S:
                 raise TimeoutError('the walk of another launch did not finish within this launch\'s window of %d s' % STALE_WINDOW_S)
             time.sleep(WALK_POLL_S)
+
+    def settled(self):
+        """let the walk's lock go: its outcome is on disk, or never will be. A lock let go when the walk returned, before the record
+        or .revoked was written, let a launch that looked in between walk the layer again."""
+        fd, self.lock_fd = self.lock_fd, None
+        if fd is not None:
+            os.close(fd)
 
 
 def _renew_stale(module, module_path, directory, digest, cache_dir, record, custody_path, revoke, age_s, t0):
@@ -1045,6 +1058,35 @@ def _background_check(directory, record, custody_path, revoke, fingerprint_fn=No
     def say(fields):
         print('frostline-integrity base-layer-custody ' + json.dumps(fields), file=sys.stderr, flush=True)
 
+    def keep(fp, n):
+        """put a completed walk's outcome on disk; True when it confirms the record"""
+        say({'confirmed': fp == record['fingerprint'], 'seconds': status['seconds'], 'entries': n})
+        if fp == record['fingerprint']:
+            status['state'] = 'confirmed'
+            if not read_only:
+                # the record on disk, not this launch's copy: another process may have renewed it already (keep its fields) or
+                # revoked and dropped it (never write it back)
+                try:
+                    cur = _load(custody_path)
+                    if isinstance(cur, dict) and cur.get('fingerprint') == record['fingerprint']:
+                        _store(custody_path, dict({k: v for k, v in cur.items() if k not in ('inconclusive', 'renewing')}, established=time.time()))
+                except (OSError, EOFError, ValueError, TypeError):
+                    pass
+            return True
+        status.update(state='revoked', fingerprint=fp)   # a completed scan found a real difference
+        if not read_only:
+            try:   # only the record this scan was about: a newer record from another process stays
+                cur = _load(custody_path)
+                if isinstance(cur, dict) and cur.get('fingerprint') == record['fingerprint']:
+                    os.unlink(custody_path)
+            except (OSError, EOFError, ValueError, TypeError):
+                pass
+            try:
+                _store(custody_path.with_suffix('.revoked'), {'at': time.time(), 'expected': record['fingerprint'], 'found': fp})
+            except OSError:
+                pass
+        return False
+
     def run():
         me = threading.get_ident()
         wait = delay_s
@@ -1089,32 +1131,13 @@ def _background_check(directory, record, custody_path, revoke, fingerprint_fn=No
                 _note_inconclusive(custody_path, record, status)
             status['done'] = True
             return
-        say({'confirmed': fp == record['fingerprint'], 'seconds': status['seconds'], 'entries': n})
-        if fp == record['fingerprint']:
-            status['state'] = 'confirmed'
-            if not read_only:
-                # the record on disk, not this launch's copy: another process may have renewed it already (keep its fields) or
-                # revoked and dropped it (never write it back)
-                try:
-                    cur = _load(custody_path)
-                    if isinstance(cur, dict) and cur.get('fingerprint') == record['fingerprint']:
-                        _store(custody_path, dict({k: v for k, v in cur.items() if k not in ('inconclusive', 'renewing')}, established=time.time()))
-                except (OSError, EOFError, ValueError, TypeError):
-                    pass
+        try:
+            confirmed = keep(fp, n)
+        finally:   # only now are the record or .revoked on disk for the launches that wait on this walk
+            getattr(fingerprint_fn, 'settled', lambda: None)()
+        if confirmed:
             status['done'] = True
             return
-        status.update(state='revoked', fingerprint=fp)   # a completed scan found a real difference
-        if not read_only:
-            try:   # only the record this scan was about: a newer record from another process stays
-                cur = _load(custody_path)
-                if isinstance(cur, dict) and cur.get('fingerprint') == record['fingerprint']:
-                    os.unlink(custody_path)
-            except (OSError, EOFError, ValueError, TypeError):
-                pass
-            try:
-                _store(custody_path.with_suffix('.revoked'), {'at': time.time(), 'expected': record['fingerprint'], 'found': fp})
-            except OSError:
-                pass
         try:
             if revoke is not None:
                 revoke('base layer fingerprint differs from its custody record')

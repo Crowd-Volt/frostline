@@ -399,18 +399,24 @@ func sparseBlob(t *testing.T, s *blobStore, uid uint32, name string, size int64)
 
 // Committed blobs count against the box and against their own member's share on every admission.
 func TestCommittedBlobsCountAgainstTheBoxAndTheOwner(t *testing.T) {
-	const gib = 1 << 30
+	const (
+		gib = 1 << 30
+		mib = 1 << 20
+		add = 8 << 10 // a resident add of 8 KiB reserves about 2 MiB, mostly its inodes
+	)
 	s, budget := testBlobStore(t, 1000*gib)
-	sparseBlob(t, s, 1001, "others", archiveBoxBytes-gib)
-	if err := budget.reserve(t.Context(), s.state, "carol", 1002, gib); !errors.Is(err, errArchiveSpace) {
+	budget.uidLimit = testUIDBytes
+	sparseBlob(t, s, 1001, "others", testBoxBytes-mib)
+	if err := budget.reserve(t.Context(), s.state, "carol", 1002, add); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("a resident add crossed the box limit beside committed blobs: %v", err)
 	}
 	s2, budget2 := testBlobStore(t, 1000*gib)
-	sparseBlob(t, s2, 1000, "mine", archiveUIDBytes-gib/2)
-	if err := budget2.reserve(t.Context(), s2.state, "alice", 1000, gib/2); !errors.Is(err, errArchiveSpace) {
+	budget2.uidLimit = testUIDBytes
+	sparseBlob(t, s2, 1000, "mine", testUIDBytes-mib/2)
+	if err := budget2.reserve(t.Context(), s2.state, "alice", 1000, add); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("a member's add crossed its share beside its own blobs: %v", err)
 	}
-	if err := budget2.reserve(t.Context(), s2.state, "bob", 1001, gib/2); err != nil {
+	if err := budget2.reserve(t.Context(), s2.state, "bob", 1001, add); err != nil {
 		t.Fatalf("another member was charged for alice's blobs: %v", err)
 	}
 }

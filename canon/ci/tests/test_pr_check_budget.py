@@ -115,7 +115,10 @@ class Budget(unittest.TestCase):
         with open(p, 'wb') as f:
             f.truncate(4 << 20)
         self.assertLess(os.lstat(p).st_blocks * 512, 1 << 20)
-        self.assertGreaterEqual(PC.tree_bytes(str(self.tmp)), 4 << 20)
+        (self.tmp / 'small').write_bytes(b'x')
+        largest = [0, 'no file']
+        self.assertGreaterEqual(PC.tree_bytes(str(self.tmp), largest), 4 << 20)
+        self.assertEqual(largest, [4 << 20, str(p)])
 
     def test_status_timeout_still_cleans_scratch_and_keeps_original_result(self):
         from unittest import mock
@@ -293,6 +296,7 @@ class Budget(unittest.TestCase):
         rc, out = self.run_check('--suite', self.suite('s', test_writes=WRITER))
         self.assertEqual(rc, 1, out)
         self.assertRegex(out, r'PR-CHECK FAIL budget: the scratch passed its cap \(\S+ MB > 20 MB in ')
+        self.assertRegex(out, r'The largest file then: \S+/big \(\d+ MB\); ')
         self.assertEqual(os.listdir(self.tmp), [])
         self.assert_stopped(int(self.mark.read_text()))
 

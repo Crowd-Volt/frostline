@@ -55,6 +55,12 @@ class T(unittest.TestCase):
     def test_waits_for_what_never_comes(self):
         threading.Event().wait()
 '''
+SIGNALS = '''
+import signal, unittest
+class T(unittest.TestCase):
+    def test_the_signals_are_the_defaults(self):
+        self.assertEqual([signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)], [signal.SIG_DFL] * 2)
+'''
 OK = '''
 import unittest
 class T(unittest.TestCase):
@@ -131,6 +137,10 @@ class PrCheck(unittest.TestCase):
         self.assertIn('unittest timed out after 40s', out)
         self.assertIn('most recent call first', out)
         self.assertRegex(out, r'test_hung\.py", line \d+ in test_waits_for_what_never_comes')
+
+    def test_a_test_process_has_no_signal_handler_of_the_check_for_its_forked_children_to_inherit(self):
+        rc, out = self.run_check('--suite', self.suite('s', test_signals=SIGNALS))
+        self.assertEqual(rc, 0, out)
 
     # ---- the temporary folder
 

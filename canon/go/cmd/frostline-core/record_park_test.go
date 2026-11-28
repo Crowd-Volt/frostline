@@ -101,7 +101,7 @@ func TestRecordStopOverARemoteFrontIsChargedOnce(t *testing.T) {
 	must(t, err)
 	blobs, err := budget.blobs.usage(t.Context(), state, caller.UID, block, time.Now())
 	must(t, err)
-	apps, _, err := installedUsage(t.Context(), filepath.Join(state, "apps"), "alice", block)
+	apps, _, err := installedUsage(t.Context(), filepath.Join(state, "apps"), "alice", block, archiveBoxBytes)
 	must(t, err)
 	stored := uint64(archive) + uint64(len(earlier)) //nolint:gosec // G115: a positive test size
 	wantBlobs := stored + 4*block                    // each blob and the directory add a block

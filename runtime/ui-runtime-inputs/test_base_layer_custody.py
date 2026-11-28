@@ -1258,6 +1258,38 @@ class StaleWalkPacingTests(unittest.TestCase):
         self.assertTrue(status.get('done'), status)
         return status
 
+    def test_the_walk_lock_is_held_until_the_outcome_is_on_disk(self):
+        import fcntl
+        lock = self.path.with_suffix('.walk.lock')
+
+        def held():
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return True
+            finally:
+                os.close(fd)
+            return False
+        store = blc._store
+        for found, state in ((self.record['fingerprint'], 'confirmed'), ('1' * 64, 'revoked')):
+            with self.subTest(state):
+                store(self.path, self.record)
+                writes, at_revoke = [], []
+
+                def look(path, obj):
+                    writes.append(held())   # a launch waiting on this walk finds nothing yet: the lock must keep it waiting
+                    store(path, obj)
+                with mock.patch.object(blc, 'fingerprint', lambda *a, **k: (found, self.record['entries'])), \
+                        mock.patch.object(blc, '_store', look):
+                    status = blc._background_check(self.layer, self.record, self.path, lambda _: at_revoke.append(held()),
+                                                   fingerprint_fn=self.renewal(), delay_override=0.0)
+                    deadline = time.monotonic() + 30
+                    while not status.get('done') and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                self.assertEqual((status['state'], writes, held()), (state, [True], False))
+                self.assertEqual(at_revoke, [False] if state == 'revoked' else [])   # stopping an app does not keep others waiting
+
     def test_a_walk_that_reaches_the_end_of_the_window_drops_the_record_without_revoking_and_is_not_retried(self):
         calls, revoked = [], []
 

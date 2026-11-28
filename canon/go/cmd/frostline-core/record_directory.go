@@ -190,7 +190,7 @@ func recordingUsage(ctx context.Context, state string, uid uint32, block uint64)
 				return charges, finishErr
 			}
 			if finished {
-				_, actual, usageErr := installedUsage(ctx, take, "", block)
+				_, actual, usageErr := installedUsage(ctx, take, "", block, archiveBoxBytes)
 				if usageErr != nil {
 					return charges, usageErr
 				}

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -24,8 +25,11 @@ import (
 type Conn struct {
 	c      *net.UnixConn
 	sender *Sender // the call's sender (server side, after the call frame)
+	// mu guards the sender's pidfd and closed: Close cancels a call while Recv may still be comparing a frame's sender with it.
+	mu     sync.Mutex
 	dir    Direction
 	first  bool // the next received client frame is the first
+	closed bool
 }
 
 // Sender is the process that wrote a frame, from the kernel: its pid, uid and gid (SCM_CREDENTIALS) and a pidfd that
@@ -72,10 +76,13 @@ func (c *Conn) Unix() *net.UnixConn { return c.c }
 
 // Close closes the connection (for the service that cancels the call) and the sender's pidfd.
 func (c *Conn) Close() error {
+	c.mu.Lock()
+	c.closed = true
 	if c.sender != nil && c.sender.Pidfd != nil {
 		_ = c.sender.Pidfd.Close()
 		c.sender.Pidfd = nil
 	}
+	c.mu.Unlock()
 	return c.c.Close()
 }
 
@@ -193,6 +200,11 @@ var oobSpace = syscall.CmsgSpace(MaxFDs*4) + syscall.CmsgSpace(12) + syscall.Cms
 func (c *Conn) bindSender(from *frameSender) error {
 	if from.creds == nil || from.pidfd == nil {
 		return refuse("frame without its sender's credentials")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed { // closed under this Recv: there is no call's pidfd to compare with, or to keep a new one in
+		return fmt.Errorf("wire: %w", net.ErrClosed)
 	}
 	if c.first {
 		c.sender = &Sender{Pidfd: from.pidfd, PID: from.creds.PID, UID: from.creds.UID, GID: from.creds.GID}

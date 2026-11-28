@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
 	"testing"
 
 	"frostline/api/wire"
@@ -80,38 +79,6 @@ func TestWriteFileRefusesSymlinkedParents(t *testing.T) {
 func isMissing(path string) bool {
 	_, err := os.Lstat(path)
 	return errors.Is(err, os.ErrNotExist)
-}
-
-func TestWriteFileUsesCallerUmaskAndCapsSize(t *testing.T) {
-	old := syscall.Umask(0o027)
-	defer syscall.Umask(old)
-	folder, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	fd, err := os.CreateTemp(folder, "artifact")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = fd.Close() }()
-	path := filepath.Join(folder, "result")
-	if writeErr := callerio.WriteFile(t.Context(), path, fd, 0, 0o100); writeErr != nil {
-		t.Fatal(writeErr)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o750 {
-		t.Fatalf("got mode %o, want 750", info.Mode().Perm())
-	}
-	const tooBig = 4<<30 + 1
-	if truncateErr := fd.Truncate(tooBig); truncateErr != nil {
-		t.Skipf("sparse file unavailable: %v", truncateErr)
-	}
-	if writeErr := callerio.WriteFile(t.Context(), path, fd, tooBig, 0o777); writeErr == nil {
-		t.Fatal("accepted an oversized artifact")
-	}
 }
 
 func TestSnapshotKeepsInTreeLinksAndSingleUserFiles(t *testing.T) {

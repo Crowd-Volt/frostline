@@ -38,12 +38,22 @@ func (a archiveUsage) plus(b archiveUsage) archiveUsage {
 }
 
 type archiveBudget struct {
-	active map[uint32]archiveUsage
-	probe  func(string) (archiveUsage, uint64, error)
-	clock  func() time.Time // tests age partial blobs
-	blobs  blobLedgerCache  // member blob stores' last scans
-	held   archiveUsage
-	mu     sync.Mutex
+	active   map[uint32]archiveUsage
+	probe    func(string) (archiveUsage, uint64, error)
+	clock    func() time.Time // tests age partial blobs
+	blobs    blobLedgerCache  // member blob stores' last scans
+	held     archiveUsage
+	uidLimit uint64 // tests lower it so their sparse files stay small; zero is archiveUIDBytes
+	mu       sync.Mutex
+}
+
+// byteLimits is what one caller and the box may hold. The box holds archiveBoxBytes/archiveUIDBytes callers' worth.
+func (b *archiveBudget) byteLimits() (uid, box uint64) {
+	uid = b.uidLimit
+	if uid == 0 {
+		uid = archiveUIDBytes
+	}
+	return uid, uid * (archiveBoxBytes / archiveUIDBytes)
 }
 
 func (b *archiveBudget) blobLedger() *blobLedgerCache { return &b.blobs }
@@ -113,11 +123,12 @@ func (b *archiveBudget) volume(state string) (archiveUsage, uint64, error) {
 // checkSpace is called under the admission mutex shared by uploads and takes.
 func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, uid uint32,
 	block uint64, reserve archiveUsage) error {
-	owner, total, err := installedUsage(ctx, filepath.Join(state, "apps"), account, block)
+	uidBytes, boxBytes := b.byteLimits()
+	owner, total, err := installedUsage(ctx, filepath.Join(state, "apps"), account, block, boxBytes)
 	if err != nil {
 		return err
 	}
-	dataOwner, err := accountAppDataUsage(ctx, filepath.Join(state, "appdata"), account, block)
+	dataOwner, err := accountAppDataUsage(ctx, filepath.Join(state, "appdata"), account, block, uidBytes)
 	if err != nil {
 		return err
 	}
@@ -148,7 +159,7 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 		return err
 	}
 	if !archiveFits(free, owner.plus(takes.owner).plus(blobs.owner).plus(b.active[uid]), total.plus(takes.complete).plus(blobs.complete),
-		b.held.plus(takes.active).plus(blobs.active), reserve) {
+		b.held.plus(takes.active).plus(blobs.active), reserve, uidBytes, boxBytes) {
 		return errArchiveSpace
 	}
 	return nil
@@ -169,13 +180,13 @@ func archiveVolume(state string) (archiveUsage, uint64, error) {
 	return archiveUsage{bytes: disk.Bavail * block, inodes: disk.Ffree}, max(block, 4096), nil
 }
 
-func archiveFits(free, owner, installed, held, incoming archiveUsage) bool {
+func archiveFits(free, owner, installed, held, incoming archiveUsage, uidBytes, boxBytes uint64) bool {
 	peak := held.plus(incoming)
 	owner = owner.plus(incoming)
 	box := installed.plus(peak)
 	return peak.bytes+archiveDiskFloor <= free.bytes && peak.inodes+archiveInodeFloor <= free.inodes &&
-		owner.bytes <= archiveUIDBytes && owner.inodes <= archiveUIDInodes &&
-		box.bytes <= archiveBoxBytes && box.inodes <= archiveBoxInodes
+		owner.bytes <= uidBytes && owner.inodes <= archiveUIDInodes &&
+		box.bytes <= boxBytes && box.inodes <= archiveBoxInodes
 }
 
 func (b *archiveBudget) release(uid uint32) {
@@ -187,11 +198,11 @@ func (b *archiveBudget) release(uid uint32) {
 	delete(b.active, uid)
 }
 
-func installedUsage(ctx context.Context, root, account string, block uint64) (owner, total archiveUsage, err error) {
-	return walkInstalledUsage(ctx, root, account, block, archiveUsage{bytes: archiveBoxBytes, inodes: archiveBoxInodes}, filepath.WalkDir)
+func installedUsage(ctx context.Context, root, account string, block, boxBytes uint64) (owner, total archiveUsage, err error) {
+	return walkInstalledUsage(ctx, root, account, block, archiveUsage{bytes: boxBytes, inodes: archiveBoxInodes}, filepath.WalkDir)
 }
 
-func accountAppDataUsage(ctx context.Context, root, account string, block uint64) (archiveUsage, error) {
+func accountAppDataUsage(ctx context.Context, root, account string, block, uidBytes uint64) (archiveUsage, error) {
 	walk := func(root string, visit fs.WalkDirFunc) error {
 		fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if errors.Is(err, fs.ErrNotExist) {
@@ -224,7 +235,7 @@ func accountAppDataUsage(ctx context.Context, root, account string, block uint64
 			}
 		}
 	}
-	_, usage, err := walkInstalledUsage(ctx, root, "", block, archiveUsage{bytes: archiveUIDBytes, inodes: archiveUIDInodes}, walk)
+	_, usage, err := walkInstalledUsage(ctx, root, "", block, archiveUsage{bytes: uidBytes, inodes: archiveUIDInodes}, walk)
 	return usage, err
 }
 
