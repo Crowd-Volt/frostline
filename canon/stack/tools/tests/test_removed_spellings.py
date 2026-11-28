@@ -102,7 +102,6 @@ def fake_host() -> mock.Mock:
     host.FRAME.plan_done.return_value = True
     host.FRAME.frame_step_hold.return_value = False
     host.session_time_scale.return_value = 1
-    host.tap_shadow = None
     host.parse_ms.side_effect = lambda value, what: int(str(value).removesuffix("ms"))
     host.plan_multitouch_fit.side_effect = lambda paths, frame_ms, size=None: (
         paths,

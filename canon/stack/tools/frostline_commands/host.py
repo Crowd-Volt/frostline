@@ -1,9 +1,6 @@
 """Access the remaining entry-point services while their owners are migrated."""
 
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    from frostline_adapters.tap_shadow import LegacyTapShadow
+from typing import Any
 
 
 class Host:
@@ -12,10 +9,8 @@ class Host:
         symbols: dict[str, object],
         *owners: dict[str, object],
         entry_file: str | None = None,
-        tap_shadow: "LegacyTapShadow | None" = None,
     ) -> None:
         self.symbols = (symbols, *owners)
-        self.tap_shadow = tap_shadow
         self.entry_file = entry_file or str(symbols.get("__file__", ""))
 
     def __getattr__(self, name: str) -> Any:  # noqa: ANN401 - unmigrated service boundary

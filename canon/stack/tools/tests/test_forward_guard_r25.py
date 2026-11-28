@@ -885,7 +885,7 @@ class SudoersEmission(unittest.TestCase):
                 'Defaults>frostline env_keep += "FROSTLINE_APP_DATA_PERIOD FROSTLINE_DYLD_CACHE FROSTLINE_XCT_DYLD_CACHE FROSTLINE_XCT_DERIVED"',
                 'Defaults>frostline env_keep += "FROSTLINE_EXEC_TIMEOUT FROSTLINE_FRAMELOGS FROSTLINE_NO_PROGRESS FROSTLINE_READY_ALERT_S FROSTLINE_TREE_WAIT FROSTLINE_FLOW_AX_TREE"',
                 'Defaults>frostline env_keep += "FROSTLINE_GLASS_NATIVE FROSTLINE_GLASS_GAUSS_ORIGINAL FROSTLINE_HOST_HOME FROSTLINE_INTERFACE_COORDS"',
-                'Defaults>frostline env_keep += "FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH FROSTLINE_PREWARM_KBD FROSTLINE_PLAN_NATIVE FROSTLINE_TAP_SHADOW"',
+                'Defaults>frostline env_keep += "FROSTLINE_IOHID_INJECTOR FROSTLINE_OCR_FETCH FROSTLINE_PREWARM_KBD FROSTLINE_PLAN_NATIVE"',
                 'Defaults>frostline env_keep += "FROSTLINE_MONITOR_MIN_PERIOD_S"',
                 'Defaults>frostline env_keep += "FROSTLINE_ADAPTIVE_RATE"',
                 'Defaults>frostline env_keep += "FROSTLINE_STAGES"']

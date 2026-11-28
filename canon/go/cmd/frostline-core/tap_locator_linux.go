@@ -14,6 +14,7 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/schema"
+	"frostline/service"
 	"frostline/service/tap"
 )
 
@@ -25,6 +26,7 @@ func (e *tapEvidence) resolveTarget(ctx context.Context, args *schema.TapArgs) (
 	if err != nil {
 		return model.Point{}, err
 	}
+	e.keepForBefore(&tree)
 	if args.Text != nil {
 		point, transient, targetErr := textTarget(&tree, args)
 		if targetErr != nil {
@@ -103,6 +105,7 @@ func (e *tapEvidence) pickAfterWait(ctx context.Context, args *schema.TapArgs) (
 	if err != nil {
 		return model.Point{}, false, err
 	}
+	e.keepForBefore(&tree)
 	point, _, pickErr := textTarget(&tree, args)
 	return point, pickErr == nil, nil
 }
@@ -144,10 +147,12 @@ func textTarget(tree *validated.Tree, args *schema.TapArgs) (model.Point, bool, 
 }
 
 func missingTapText() error {
-	return model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "visible tap text unavailable")
+	// Python's tap has OCR and a wait for the text to appear: the call goes there before any input.
+	return &service.TapFallbackError{Why: "text-miss", Err: model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "visible tap text unavailable")}
 }
 
 func (e *tapEvidence) consumeReference(ctx context.Context) error {
+	e.native.noteInput(e.device)
 	if e.refGeneration == 0 {
 		return nil
 	}
@@ -185,7 +190,21 @@ func savedScreenOf(frame *observe.RefFrame) locator.SavedScreen {
 // more than two seconds.
 const screenReadLimit = 10 * time.Second
 
+// keepForBefore keeps the tree the target was picked from: it is the screen the input lands on, so the effect's "before" does
+// not read the tree a second time (about 30 ms; MEASURED in taplat r1). It is taken once.
+func (e *tapEvidence) keepForBefore(tree *validated.Tree) {
+	if e.session.Geometry.Orientation != model.Portrait {
+		return
+	}
+	screen := screenOf(tree, e.session.Geometry, model.Portrait)
+	e.fresh = &screen
+}
+
 func (e *tapEvidence) readScreen(ctx context.Context) (tap.Screen, error) {
+	if fresh := e.fresh; fresh != nil {
+		e.fresh = nil
+		return *fresh, nil
+	}
 	limited, cancel := context.WithTimeout(ctx, screenReadLimit)
 	defer cancel()
 	tree, err := e.readTree(limited)
@@ -198,7 +217,7 @@ func (e *tapEvidence) readScreen(ctx context.Context) (tap.Screen, error) {
 // screenOf is what the effect compares of one tree, in the interface points of orientation o.
 func screenOf(tree *validated.Tree, display model.Geometry, o model.Orientation) tap.Screen {
 	turned := tree.Interface(display, o)
-	return tap.Screen{Nodes: turned.LocatorNodes(), Elements: turned.Elements(), Signature: turned.Signature(), Orientation: o}
+	return tap.Screen{Nodes: turned.LocatorNodes(), Elements: turned.Elements(), Signature: turned.Signature(), Orientation: o, Named: tree.Named()}
 }
 
 // adoptOrientation reads the orientation the call starts in. The target resolution and the plan must see the same one.

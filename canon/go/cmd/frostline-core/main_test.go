@@ -565,6 +565,7 @@ func decoders(handlers ...map[string]service.Handler) map[string]service.ArgsDec
 	d := service.SchemaDecoders(catalog())
 	// look is a native verb in the catalog, so a box that runs it as a legacy verb (to exercise process draining) needs its decoder.
 	d["look"] = service.SchemaDecoder(catalog(), "look")
+	d["tap"] = service.SchemaDecoder(catalog(), "tap") // likewise: the fake CLI serves the legacy route of tap
 	for _, native := range handlers {
 		for name := range native {
 			d[name] = service.SchemaDecoder(catalog(), name)

@@ -255,7 +255,7 @@ def collect() -> dict[str, Any]:
 
 # Verbs frostline-core serves with its own Go handler (service.Config.Handlers); every other verb runs the Python CLI.
 NATIVE = frozenset(
-    {"_blob", "_owner", "_session", "_enroll", "look", "screenshot", "ui-tree"}
+    {"_blob", "_owner", "_session", "_enroll", "look", "screenshot", "tap", "ui-tree"}
 )
 
 

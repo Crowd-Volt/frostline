@@ -73,6 +73,7 @@ type tapConnection struct {
 }
 
 type nativeTap struct {
+	inputs        sync.Map // device -> model.MonotonicNS of its last tap's injection, for the pixel watch
 	connections   map[model.DeviceID]*tapConnection
 	store         *sqlite.Store
 	state         string
@@ -108,7 +109,11 @@ func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schem
 		cfg.Decoders = make(map[string]service.ArgsDecoder)
 	}
 	if tapEnabled {
-		cfg.Handlers["tap"] = service.TapHandler(tap.New(log, clock), native.target)
+		cfg.Handlers["tap"] = service.TapHandler(tap.New(log, clock), native.target, service.TapFallback(cfg.Legacy, cfg.Log))
+		if cfg.Routes == nil {
+			cfg.Routes = make(map[string]func(service.Args, bool, map[string]string) (service.Impl, error))
+		}
+		cfg.Routes["tap"] = service.TapRoute
 		cfg.Decoders["tap"] = service.SchemaDecoder(catalog, "tap")
 	}
 	if hasReceipt {
@@ -173,6 +178,19 @@ func (n *nativeTap) close() error {
 	return nil
 }
 
+// noteInput records that a tap is about to be injected on device.
+func (n *nativeTap) noteInput(device model.DeviceID) { n.inputs.Store(device, n.clock.Now()) }
+
+// lastInput is when this core last injected a tap on device. A tap it did not send (Python's swipe, a key) is not known: the
+// pixel watch is then not used.
+func (n *nativeTap) lastInput(device model.DeviceID) (model.MonotonicNS, bool) {
+	at, ok := n.inputs.Load(device)
+	if !ok {
+		return 0, false
+	}
+	return at.(model.MonotonicNS), true //nolint:forcetypeassert // only noteInput stores
+}
+
 func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, error) {
 	device := model.DeviceID(call.Device)
 	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
@@ -189,6 +207,11 @@ func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, e
 	}
 	if sessionOwner == "" {
 		sessionOwner = n.owner
+	}
+	if hostfacts.FrameStepHold(&session, n.uid) {
+		// A take or a freeze holds the device clock: the app cannot answer a tree read until it steps on, so the Python tap
+		// queues the plan for the next step at once (lab 3 v181) instead of waiting out the 10 s read.
+		return tap.Call{}, &service.TapFallbackError{Why: "frame-step", Err: errors.New("a frame-step take holds the device clock")}
 	}
 	client := n.client(device, session.Endpoint)
 	id, err := client.ConnectedIdentity(ctx)
@@ -244,7 +267,7 @@ func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, e
 	return tap.Call{Hold: hold, Ready: watcher.ready, Device: backend, Recheck: recheck, Resolve: watcher.resolveTarget, BeforeInject: watcher.consumeReference,
 		Screen: watcher.readScreen, PixelsChanged: watcher.pixelsChanged, Run: filepath.Base(session.Run), Owner: backend.Owner, Snapshot: snapshot,
 		Receiver: receiver, Geometry: session.Geometry, Mode: model.ModeControl, Render: ports.RenderOnDemand,
-		Budget: model.Budget{Deadline: budget.Add(n.clock.Now(), model.HostDurationNS(limit))}}, nil
+		Budget: model.Budget{Deadline: budget.Add(n.clock.Now(), model.HostDurationNS(limit))}, Records: &runRecords{session: session}}, nil
 }
 
 func epochOf(key ctrl.SessionKey, generation model.Generation) model.AppEpoch {
@@ -306,6 +329,7 @@ type tapEvidence struct { //nolint:govet // one value per call
 	quietOf       func(context.Context) (quietResult, error)
 	tapReady      bool
 	displayPoints bool
+	fresh         *tap.Screen // the tree the target was picked from, for the effect's "before" (taken once)
 }
 
 func (e *tapEvidence) open(ctx context.Context) (*guest.Directory, error) {
@@ -425,6 +449,22 @@ func (e *tapEvidence) capture(ctx context.Context, scope ports.EvidenceRequest, 
 	now := e.native.clock.Now()
 	return model.Presented{Evidence: []model.Evidence{diff}, PresentedAt: capture.Receipt.Monotonic,
 		Sample: model.SampleIdentity{Session: scope.Session, AppEpoch: scope.AppEpoch, At: now, Sequence: model.Sequence(now)}}, nil
+}
+
+// captureContent is one capture of the screen's content rows, for the tap-ready wait. It keeps nothing.
+func (e *tapEvidence) captureContent(ctx context.Context) (frames.Content, error) {
+	subctx, cancel := context.WithTimeout(ctx, 550*time.Millisecond)
+	defer cancel()
+	capture, err := ctrl.CaptureFrame(subctx, e.client.AttachmentExchange(hostfacts.ReceiveControlAttachment), e.identity,
+		model.DeviceID(e.session.ID), ctrl.CaptureOptions{TimeoutMS: 500})
+	if err != nil {
+		return frames.Content{}, err
+	}
+	content, err := frames.ReadContent(&capture.Pixels, e.session.Geometry)
+	if err != nil {
+		return frames.Content{}, fmt.Errorf("read watch pixels: %w", err)
+	}
+	return content, nil
 }
 
 // keepCapture is what changed since the previous capture. after is the input's receipt time, zero for the probe read before

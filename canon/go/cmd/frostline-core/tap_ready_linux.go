@@ -37,6 +37,8 @@ type quietResult struct {
 	LastPresent time.Duration
 	Waited      bool
 	Quiet       bool
+	// Pixels says the wait watched the pixels, not the activity record.
+	Pixels bool
 }
 
 // reading is one look at the display: its activity record and whether QuartzCore reports a running animation.
@@ -56,6 +58,20 @@ type reading struct {
 // unless a caret blink is the only thing moving. A record that cannot be read is a gap and restarts the quiet time.
 func quietWait(ctx context.Context, clock ports.Clock, onHost func(model.MonotonicNS) (model.MonotonicNS, bool),
 	read func() (reading, error)) (quietResult, error) {
+	return quietWatch(ctx, clock, onHost, read, nil)
+}
+
+// pixelPoll is how often the pixel watch captures the screen. Each capture asks the app for a frame, so it is slower than the
+// activity record's read.
+const pixelPoll = 50 * time.Millisecond
+
+// quietWatch is quietWait, which can watch the pixels instead of the activity record. The first read is always the record's
+// (the age shortcut costs no capture). When the screen last changed less than tapQuiet ago and pixels is set, the rest of the
+// wait reads pixels: the record keeps counting for about two seconds after a touch that drew nothing (MEASURED in taplat r1),
+// and a screen that has not changed in 250 ms is quiet whatever the record says. The caller sets pixels only when the last
+// input is old enough that a screen that is still can no longer be about to start moving because of it.
+func quietWatch(ctx context.Context, clock ports.Clock, onHost func(model.MonotonicNS) (model.MonotonicNS, bool),
+	read, pixels func() (reading, error)) (quietResult, error) {
 	first, err := read()
 	start := clock.Now()
 	now := start
@@ -70,9 +86,16 @@ func quietWait(ctx context.Context, clock ports.Clock, onHost func(model.Monoton
 		}
 	}
 	result.Waited = true
+	poll := tapPoll
+	if pixels != nil {
+		read, poll, result.Pixels = pixels, pixelPoll, true
+	}
 	lastChange := now
 	known := err == nil
 	count := first.Activity.Evidence.Count
+	if pixels != nil {
+		count = 0 // the pixel reads count their own changes
+	}
 	var pendingAt model.MonotonicNS
 	pendingSeen, blinkOnly := false, false
 	var caret caretMask // the first thin box: the caret's mask, which later blinks must fit
@@ -81,7 +104,7 @@ func quietWait(ctx context.Context, clock ports.Clock, onHost func(model.Monoton
 	}
 	deadline := now + model.MonotonicNS(tapReadyLimit)
 	for {
-		if err := clock.WaitUntil(ctx, min(now+model.MonotonicNS(tapPoll), deadline)); err != nil {
+		if err := clock.WaitUntil(ctx, min(now+model.MonotonicNS(poll), deadline)); err != nil {
 			result.Wait = time.Duration(clock.Now() - start)
 			return result, fmt.Errorf("wait for a quiet screen: %w", err)
 		}
@@ -187,7 +210,12 @@ func (e *tapEvidence) readyClock() func(model.MonotonicNS) (model.MonotonicNS, b
 	return clock.HostTime
 }
 
-// waitForQuietScreen applies quietWait to this device's display record.
+// pixelWatchAge is how old the device's last input must be for the wait to watch pixels. Right after an input a push may
+// not have started drawing for about 290 ms, so a screen that is still proves nothing (taplat r1: INFERRED, a tap could land on
+// the old screen); 700 ms is past that.
+const pixelWatchAge = 700 * time.Millisecond
+
+// waitForQuietScreen applies quietWatch to this device's display record.
 func (e *tapEvidence) waitForQuietScreen(ctx context.Context) (quietResult, error) {
 	onHost := e.readyClock()
 	dir, err := e.open(ctx)
@@ -199,5 +227,38 @@ func (e *tapEvidence) waitForQuietScreen(ctx context.Context) (quietResult, erro
 	read := func() (reading, error) {
 		return readDisplay(ctx, dir, e.session.Geometry.Width, e.session.Geometry.Height)
 	}
-	return quietWait(ctx, e.native.clock, onHost, read)
+	var pixels func() (reading, error)
+	if last, known := e.native.lastInput(e.device); known && time.Duration(e.native.clock.Now()-last) >= pixelWatchAge {
+		pixels = e.pixelReader(ctx)
+	}
+	return quietWatch(ctx, e.native.clock, onHost, read, pixels)
+}
+
+// pixelReader reads the screen as the wait's "activity": Count is how many captures differed from the one before, Damage the exact
+// box of the pixels that differed in the last one (Python's _flow_change_bounds: a text caret is a box a few pixels across, which a
+// grid of tiles cannot tell from a screen that moves). A capture that fails is a gap, as an unreadable record is. The wait over
+// pixels does not ask whether QuartzCore reports an animation: the pixels say what moves (Python's pixel wait does not either).
+func (e *tapEvidence) pixelReader(ctx context.Context) func() (reading, error) {
+	return contentReader(ctx, e.captureContent)
+}
+
+func contentReader(ctx context.Context, capture func(context.Context) (frames.Content, error)) func() (reading, error) {
+	var previous *frames.Content
+	var count int64
+	var damage *model.Rect
+	return func() (reading, error) {
+		content, err := capture(ctx)
+		if err != nil {
+			previous = nil
+			return reading{}, err
+		}
+		if previous != nil {
+			if box, changed := content.ChangeBox(previous); changed {
+				count++
+				damage = &box
+			}
+		}
+		previous = &content
+		return reading{Activity: frames.Activity{Evidence: model.Activity{Count: count, Damage: damage}}}, nil
+	}
 }

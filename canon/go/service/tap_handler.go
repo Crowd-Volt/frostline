@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"frostline/api/wire"
@@ -25,10 +29,72 @@ import (
 // TapTarget opens a device for an already authenticated call and returns its scoped tap context.
 type TapTarget func(context.Context, *Call) (tapservice.Call, error)
 
+// TapOption configures TapHandler.
+type TapOption func(*tapOptions)
+
+type tapOptions struct {
+	legacy LegacyRunner
+	log    *slog.Logger
+}
+
+// TapFallback hands a tap to the Python tap when the Go tap fails before it has sent any input for a reason the Python tap
+// can still answer: no control socket (a mailbox device), a stale identity, text the tree does not show (Python has OCR),
+// a tree that cannot be read before a waiting tap (a dead app: Python says gone), or a frame-step take that holds the device
+// clock (Python queues the plan for the take's next step at once). Never after the input starts. Each
+// such tap logs one line naming the reason. These are listed fallbacks (ruling 11-26) and go with the Python tap's port.
+func TapFallback(legacy LegacyRunner, log *slog.Logger) TapOption {
+	return func(o *tapOptions) { o.legacy, o.log = legacy, log }
+}
+
+// TapFallbackError marks a failure before any input that the Python tap can still answer.
+type TapFallbackError struct {
+	Err error
+	Why string
+}
+
+func (e *TapFallbackError) Error() string { return e.Err.Error() }
+func (e *TapFallbackError) Unwrap() error { return e.Err }
+
+// tapFallbackWhy names why a failure before the input goes to the Python tap, or "" when the Go tap answers it.
+func tapFallbackWhy(err error) string {
+	var marked *TapFallbackError
+	var noSession *TapNoSession
+	var typed model.CommandError
+	switch {
+	case errors.As(err, &marked):
+		return marked.Why
+	case errors.As(err, &noSession):
+		return "no-control-socket"
+	case errors.As(err, &typed) && typed.Code == model.CodeStaleSession:
+		return "stale-identity"
+	}
+	return ""
+}
+
 // TapHandler serves coordinate input using the shared journaled tap workflow.
-func TapHandler(runner *tapservice.Runner, target TapTarget) Handler {
+func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOption) Handler {
+	var opts tapOptions
+	for _, option := range options {
+		option(&opts)
+	}
 	return func(ctx context.Context, call *Call) Outcome {
 		start := time.Now()
+		// served logs who answers this tap; delegate runs the Python tap for a failure before any input.
+		served := func(who, why string) {
+			if opts.log != nil {
+				opts.log.Info("tap served", "by", who, "why", why, "device", string(call.Device))
+			}
+		}
+		delegate := func(err error) (Outcome, bool) {
+			why := tapFallbackWhy(err)
+			if why == "" || opts.legacy == nil {
+				return Outcome{}, false
+			}
+			served("python", why)
+			out := opts.legacy.Run(ctx, call)
+			out.Recorded = true // the Python tap writes its own call record
+			return out, true
+		}
 		decoded, ok := call.Args.(schemaArgs)
 		if !ok {
 			return tapFailure(call.RequestID, &model.InvalidValue{Field: "tap arguments"})
@@ -51,7 +117,13 @@ func TapHandler(runner *tapservice.Runner, target TapTarget) Handler {
 		device, err := target(ctx, call)
 		lap("target")
 		if err != nil {
+			if out, ok := delegate(err); ok {
+				return out
+			}
 			return writeTapFailure(call, start, err)
+		}
+		if gone := tapAppExited(ctx, call, start, &device); gone != nil {
+			return *gone // the app has exited: the same answer as Python's, before anything is sent
 		}
 		if input.Point.Space == 0 {
 			if device.Resolve == nil {
@@ -60,11 +132,18 @@ func TapHandler(runner *tapservice.Runner, target TapTarget) Handler {
 			input.Point, err = device.Resolve(ctx, args)
 			lap("resolve")
 			if err != nil {
+				if out, ok := delegate(err); ok {
+					return out
+				}
 				return writeTapFailure(call, start, err)
 			}
 		}
+		release := func() {}
 		if input.Wait == model.WaitSettle && device.Hold != nil {
-			defer device.Hold()() // after the target is resolved, and only for a verb that waits for the screen
+			end := device.Hold() // after the target is resolved, and only for a verb that waits for the screen
+			var once sync.Once
+			release = func() { once.Do(end) }
+			defer release()
 		}
 		device.Args = input
 		device.RequestID = call.RequestID
@@ -75,6 +154,12 @@ func TapHandler(runner *tapservice.Runner, target TapTarget) Handler {
 			before = readScreen(ctx, &device)
 			baselineNS += model.HostDurationNS(time.Since(probeStart))
 			lap("tree_before")
+			if before == nil && opts.legacy != nil {
+				release() // the Python tap holds the CPU itself
+				if out, ok := delegate(&TapFallbackError{Why: "tree-unreadable", Err: errTapNoTree}); ok {
+					return out
+				}
+			}
 		}
 		if input.Wait == model.WaitSettle {
 			if settleErr := configureSettle(&device, args); settleErr != nil {
@@ -91,6 +176,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget) Handler {
 			baselineNS += model.HostDurationNS(time.Since(measureBaseline))
 			lap("baseline")
 		}
+		served("go", "default")
 		res, err := runner.Run(ctx, &device)
 		res.DeviceNS += baselineNS
 		mark = time.Now()
@@ -102,6 +188,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget) Handler {
 			out.Stages = stages
 			return out
 		}
+		tapKeepAction(ctx, &device, &input, before) // last-action.json, which wait-for --new reads
 		var watched *tapWatched
 		if res.Settlement != 0 {
 			probeStart := time.Now()
@@ -109,8 +196,19 @@ func TapHandler(runner *tapservice.Runner, target TapTarget) Handler {
 			res.DeviceNS += model.HostDurationNS(time.Since(probeStart))
 			lap("effect")
 		}
-		out := writeTapReply(call, &input, device.Geometry.Orientation, &res, start, watched, device.Ready)
+		var timing *tapTime
+		if input.Wait == model.WaitSettle {
+			timing = settleTime(args, int64(device.Snapshot.TimeScale))
+		}
+		out := writeTapReply(call, &input, device.Geometry.Orientation, &res, start, watched, device.Ready, timing)
 		out.Stages = stages
+		if opts.log != nil {
+			ms := make([]any, 0, 2*len(stages))
+			for _, name := range slices.Sorted(maps.Keys(stages)) {
+				ms = append(ms, name+"_ms", stages[name]/int64(time.Millisecond))
+			}
+			opts.log.Info("tap stages", ms...)
+		}
 		return out
 	}
 }
@@ -166,7 +264,7 @@ func coordinateInput(args *schema.TapArgs) (model.TapArgs, error) {
 }
 
 func configureSettle(device *tapservice.Call, args *schema.TapArgs) error {
-	windows, err := settle.WindowsFromApp(device.Snapshot, 67, 250, 700)
+	windows, err := settle.WindowsFromApp(device.Snapshot, settleInterval, settleQuiet, settleFirstChange)
 	if err != nil {
 		return fmt.Errorf("tap settle windows: %w", err)
 	}
@@ -197,6 +295,14 @@ func configureSettle(device *tapservice.Call, args *schema.TapArgs) error {
 	device.Loop = &settle.LoopPolicy{MaxShare: loopShare, Hold: hold}
 	return nil
 }
+
+// The settle's sampling windows, in app milliseconds: how often the screen is sampled, how long it must stay still to count as
+// settled, and how long to wait for the first change after the input.
+const (
+	settleInterval    model.AppMilliseconds = 67
+	settleQuiet       model.AppMilliseconds = 134
+	settleFirstChange model.AppMilliseconds = 700
+)
 
 // The loop rule of the Python tap (LOOP_SHARE and LOOP_HOLD_S): movement that stays within this share of the content tiles
 // for this long, while the rest is still, is a spinner, a caret or a looping banner, and does not hold the wait.
@@ -241,6 +347,51 @@ type coordinateReply struct { //nolint:govet // wire key order
 	Millis  float64   `json:"ms"`
 	Ready   *tapReady `json:"ready,omitempty"`
 	Next    string    `json:"next,omitempty"`
+	// AppMS and TimeScale: on a --time-scale N device the reply also says the app's time (ms is the host's), as Python does.
+	AppMS     *float64 `json:"app_ms,omitempty"`
+	TimeScale int64    `json:"time_scale,omitempty"`
+	Time      *tapTime `json:"time,omitempty"`
+}
+
+// tapTime is Python's `time` block of a reply that parsed a duration: every duration the call was given, in app and host time.
+type tapTime struct { //nolint:govet // wire key order
+	Base      string                 `json:"base"`
+	Durations map[string]tapDuration `json:"durations"`
+	Scale     int64                  `json:"scale"`
+}
+
+type tapDuration struct {
+	Given  string  `json:"given"`
+	AppMS  float64 `json:"app_ms"`
+	WallMS float64 `json:"wall_ms"`
+}
+
+// settleTime is the `time` block of a tap that waits: its settle timeout, as given and in both clocks. Python echoes every
+// duration it parses, and a waiting tap always parses --settle-timeout, whose default is "5.0".
+func settleTime(args *schema.TapArgs, scale int64) *tapTime {
+	seconds, wall, err := parseSettleTimeout(args.SettleTimeout)
+	if err != nil {
+		return nil
+	}
+	if scale < 1 {
+		scale = 1
+	}
+	given := "5.0"
+	if v := args.SettleTimeout; v != nil {
+		switch {
+		case v.Text != nil:
+			given = *v.Text
+		case v.Number != nil:
+			given = strconv.FormatFloat(*v.Number, 'f', -1, 64)
+		}
+	}
+	app := seconds * 1000
+	if wall {
+		app /= float64(scale)
+	}
+	round := func(f float64) float64 { return math.Round(f*1000) / 1000 }
+	return &tapTime{Base: "app", Scale: scale,
+		Durations: map[string]tapDuration{"settle_timeout": {Given: given, AppMS: round(app), WallMS: round(app * float64(scale))}}}
 }
 
 // tapReady is the reply's account of a tap-ready wait, in Python's keys.
@@ -259,7 +410,7 @@ func tapCoordinate(value float64) json.Number {
 	return json.Number(text)
 }
 
-func writeTapReply(call *Call, input *model.TapArgs, orientation model.Orientation, result *tapservice.Result, start time.Time, watched *tapWatched, ready *tapservice.Ready) Outcome {
+func writeTapReply(call *Call, input *model.TapArgs, orientation model.Orientation, result *tapservice.Result, start time.Time, watched *tapWatched, ready *tapservice.Ready, timing *tapTime) Outcome {
 	info, _ := model.ReceiptOf(result.Receipt)
 	reply := coordinateReply{Command: "tap", Injector: "done", X: tapCoordinate(input.Point.X), Y: tapCoordinate(input.Point.Y),
 		Millis: float64(time.Since(start)) / float64(time.Millisecond), Plan: info.InjectorPlan, OK: true}
@@ -267,6 +418,13 @@ func writeTapReply(call *Call, input *model.TapArgs, orientation model.Orientati
 		reply.Orientation = orientation
 	}
 	reply.Ready, reply.Next = readyReply(ready)
+	if timing != nil {
+		reply.Time = timing
+		if timing.Scale > 1 {
+			app := math.Round(reply.Millis/float64(timing.Scale)*10) / 10
+			reply.AppMS, reply.TimeScale = &app, timing.Scale
+		}
+	}
 	if _, queued := result.Receipt.(model.QueuedReceipt); queued {
 		reply.Injector = "queued"
 	}
@@ -318,6 +476,8 @@ func tapFailure(id model.RequestID, err error) Outcome {
 }
 
 var errTapAim = errors.New("tap takes X Y or REF")
+
+var errTapNoTree = errors.New("the screen cannot be read before the tap")
 
 var tapPixelSyntax = regexp.MustCompile(`^\s*[0-9]+(?:\.[0-9]+)?,[0-9]+(?:\.[0-9]+)?(?:,[0-9]+(?:\.[0-9]+)?,[0-9]+(?:\.[0-9]+)?)?\s*!?=\s*#?[0-9a-fA-F]{6}(?:~[0-9]+)?(?:@[0-9]+(?:\.[0-9]+)?%?)?\s*$`)
 
@@ -389,8 +549,11 @@ func writeTapFailure(call *Call, start time.Time, err error) Outcome {
 	}
 	out := tapFailure(call.RequestID, err)
 	raw, encodeErr := json.Marshal(&reply)
-	if encodeErr == nil && call.Reply == wire.ReplyText {
-		_, _ = fmt.Fprintln(call.Stdout, string(raw))
+	if encodeErr == nil {
+		call.LogResult = raw // the call log keeps the reply the Python tap prints
+		if call.Reply == wire.ReplyText {
+			_, _ = fmt.Fprintln(call.Stdout, string(raw))
+		}
 	}
 	return out
 }

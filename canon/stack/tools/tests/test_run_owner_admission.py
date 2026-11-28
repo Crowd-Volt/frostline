@@ -94,10 +94,10 @@ class OwnerOnlyDispatch(unittest.TestCase):
     def test_inner_calls_of_a_run_carry_the_owner_only_mark(self):
         with mock.patch.dict(os.environ, {'FROSTLINE_RUN_ID': 'r-0123456789ab'}):
             self.assertEqual(client.dispatch_argv(['look'], False)[:3], [client.FRONT, '_dispatch', '--'])
-            self.assertIn('--run-owner-only', client.dispatch_argv(['tap', 'OK'], False))
+            self.assertIn('--run-owner-only', client.dispatch_argv(['swipe', 'up'], False))
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('FROSTLINE_RUN_ID', None)
-            self.assertNotIn('--run-owner-only', client.dispatch_argv(['tap', 'OK'], False))
+            self.assertNotIn('--run-owner-only', client.dispatch_argv(['swipe', 'up'], False))
 
     def test_a_shared_or_reassigned_device_is_refused_at_dispatch(self) -> None:
         for owner, refused in (('bob', False), ('alice', True), (None, True)):
@@ -211,12 +211,14 @@ class FrontCommandSelection(unittest.TestCase):
 
         look = ['--json', 'look', '--broker-frame']
         self.assertEqual(client.code_mode_command(look), [client.FRONT, '_dispatch', '--', *look])
-        tap = ['--json', 'tap', '1', '2']
+        tap = ['--json', 'tap', '1', '2']  # a whole-verb route since the Go tap serves it for every caller
+        self.assertEqual(client.code_mode_command(tap), [client.FRONT, '_dispatch', '--', *tap])
+        swipe = ['--json', 'swipe', '1', '2', '3', '4']  # a core-forms-only verb still runs in the service's CLI
         with mock.patch.dict(os.environ, {'FROSTLINE_RUN_ID': 'r-0123456789ab'}):
-            command = client.code_mode_command(tap)
+            command = client.dispatch_argv(swipe, False)
         self.assertEqual(command[0], client.SUDO)
         self.assertIn('--run-owner-only', command)
-        self.assertEqual(command[-len(tap):], tap)
+        self.assertEqual(command[-len(swipe):], swipe)
 
     def test_checked_tap_keeps_caller_evidence_workflow(self) -> None:
         import frostline_client_main as client

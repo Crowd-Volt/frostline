@@ -1,0 +1,221 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"frostline/api/wire"
+	"frostline/cli/argparse"
+	"frostline/domain/domaintest"
+	"frostline/domain/locator"
+	"frostline/domain/model"
+	"frostline/parity"
+	"frostline/ports"
+	"frostline/ports/fake"
+	"frostline/schema"
+	"frostline/service/journal"
+	"frostline/service/tap"
+)
+
+// fakeTapRecords is the run a tap keeps its records in, in memory.
+type fakeTapRecords struct {
+	exit      *tap.AppExit
+	keepErr   error
+	action    []byte
+	keepCalls int
+}
+
+func (f *fakeTapRecords) AppExit(context.Context) *tap.AppExit { return f.exit }
+func (f *fakeTapRecords) LastAction(context.Context) []byte    { return f.action }
+func (f *fakeTapRecords) KeepAction(_ context.Context, record []byte) error {
+	f.keepCalls++
+	f.action = record
+	return f.keepErr
+}
+
+type recordedRun struct {
+	records *fakeTapRecords
+	device  *fake.Device
+	stdout  string
+	call    *Call
+	reply   Outcome
+}
+
+// recordedTap runs `tap 200 500 tail...` against a fake device whose screen before the input is before, with the given records.
+func recordedTap(t *testing.T, records *fakeTapRecords, before *tap.Screen, tail ...string) *recordedRun {
+	t.Helper()
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recorded parity.Case
+	decodeTapFixture(t, filepath.Join("..", "parity", "corpus", "tap", "default", "case.json"), &recorded)
+	parsed, err := argparse.Parse(&catalog, append([]string{"tap", "200", "500"}, tail...), argparse.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(parsed.Args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := SchemaDecoder(&catalog, "tap")(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := domaintest.Snapshot()
+	store := fake.NewStore(0)
+	if swapped, swapErr := store.CompareAndSwap(t.Context(), nil, &snap); !swapped || swapErr != nil {
+		t.Fatalf("seed device: %v, %v", swapped, swapErr)
+	}
+	clock := fake.NewClock(100)
+	receipt := domaintest.Receipt()
+	receipt.InjectorPlan = traceTapPlan(t, recorded.Trace)
+	receipt.At = 1_500_000
+	run := &recordedRun{records: records}
+	run.device = fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt}})
+	device := &settleScript{Device: run.device, clock: clock, show: stillAfter(3), log: new([]string)}
+	screen := func(context.Context) (tap.Screen, error) {
+		if before == nil {
+			return tap.Screen{}, errors.New("the app is busy")
+		}
+		return *before, nil
+	}
+	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Call) (tap.Call, error) {
+		return tap.Call{Owner: snap.Owner, Device: device, Snapshot: snap, Budget: model.Budget{Deadline: 1e12}, Mode: model.ModeControl,
+			Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}, Records: records, Screen: screen, Render: ports.NoRender,
+			Recheck: func(context.Context) error { return nil }, Run: "run 1"}, nil
+	})
+	var stdout, stderr bytes.Buffer
+	run.call = &Call{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText, Output: wire.OutputJSON,
+		RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])}
+	run.reply = handler(t.Context(), run.call)
+	run.stdout = stdout.String()
+	return run
+}
+
+func namedScreen(names ...string) *tap.Screen {
+	screen := &tap.Screen{}
+	for _, name := range names {
+		screen.Named = append(screen.Named, locator.Named{Name: name, Class: "UILabel"})
+	}
+	return screen
+}
+
+func TestATapKeepsTheLastActionRecordWaitingOrNot(t *testing.T) {
+	for name, tail := range map[string][]string{"waiting": nil, "no-wait": {"--no-wait"}} {
+		t.Run(name, func(t *testing.T) {
+			records := &fakeTapRecords{}
+			run := recordedTap(t, records, namedScreen("Log In", "Sign Up", "Sign Up"), tail...)
+			if run.reply.Code != 0 || records.keepCalls != 1 {
+				t.Fatalf("reply %+v, %d records kept\n%s", run.reply, records.keepCalls, run.stdout)
+			}
+			var kept struct {
+				Before map[string]int `json:"before"`
+				Salt   string         `json:"salt"`
+				Kind   string         `json:"kind"`
+				Target [2]float64     `json:"target"`
+			}
+			if err := json.Unmarshal(records.action, &kept); err != nil {
+				t.Fatalf("%v: %s", err, records.action)
+			}
+			total := 0
+			for _, n := range kept.Before {
+				total += n
+			}
+			if name == "no-wait" {
+				// A tap that does not wait reads no tree, and the record says so: `wait-for --new` then asks for a look.
+				if !strings.HasPrefix(string(records.action), `{"before": null, "salt": "`) {
+					t.Fatalf("no-wait record: %s", records.action)
+				}
+			} else if len(kept.Before) != 2 || total != 3 {
+				t.Fatalf("before: %v", kept.Before)
+			}
+			if len(kept.Salt) != 32 || kept.Target != [2]float64{200, 500} || kept.Kind != "tap" {
+				t.Fatalf("record: %s", records.action)
+			}
+		})
+	}
+}
+
+func TestATapCarriesTheTypedEchoForward(t *testing.T) {
+	records := &fakeTapRecords{action: []byte(`{"before": {}, "salt": "0123456789abcdef0123456789abcdef", "echo": [5, "deadbeef"], "kind": "type"}`)}
+	run := recordedTap(t, records, namedScreen("Email"))
+	if run.reply.Code != 0 {
+		t.Fatalf("tap: %+v", run.reply)
+	}
+	var kept struct {
+		Salt string `json:"salt"`
+		Echo []any  `json:"echo"`
+	}
+	if err := json.Unmarshal(records.action, &kept); err != nil || kept.Salt != "0123456789abcdef0123456789abcdef" || len(kept.Echo) != 2 {
+		t.Fatalf("%v: %s", err, records.action)
+	}
+}
+
+func TestATapThatFailsKeepsNoRecord(t *testing.T) {
+	records := &fakeTapRecords{keepErr: errors.New("disk full")}
+	run := recordedTap(t, records, namedScreen("Email"))
+	// A record that cannot be kept is no reason to fail a tap that was sent.
+	if run.reply.Code != 0 || records.keepCalls != 1 {
+		t.Fatalf("tap: %+v, %d kept", run.reply, records.keepCalls)
+	}
+}
+
+func TestATapOnADeviceWhoseAppExitedAnswersGoneBeforeSending(t *testing.T) {
+	for name, tail := range map[string][]string{"waiting": nil, "no-wait": {"--no-wait"}} {
+		t.Run(name, func(t *testing.T) {
+			records := &fakeTapRecords{exit: &tap.AppExit{PID: 4242,
+				Record: json.RawMessage(`{"pid":4242,"observed_at":"2026-11-28T10:00:00Z","exit_status":3,"verified":true}`)}}
+			run := recordedTap(t, records, namedScreen("Email"), tail...)
+			if run.reply.Code != 6 || run.reply.Err == nil || run.reply.Err.Effect != wire.EffectNone || run.reply.Started {
+				t.Fatalf("reply %+v", run.reply)
+			}
+			if len(run.device.Injections()) != 0 || records.keepCalls != 0 {
+				t.Fatalf("a tap went out (%d) or a record was kept (%d)", len(run.device.Injections()), records.keepCalls)
+			}
+			want := `{"why":"app-exited","pid":4242,"app_exit":{"pid":4242,"observed_at":"2026-11-28T10:00:00Z","exit_status":3,"verified":true},` +
+				`"next":"frostline doctor --last   (why it exited; frostline logs --native --tail 40 shows its last lines), then frostline relaunch",` +
+				`"ok":false,"cmd":"tap","error":"gone","message":"the app (pid 4242) exited while the session stayed up (exit status 3)","ms":`
+			if !strings.HasPrefix(run.stdout, want) {
+				t.Fatalf("reply:\n%s\nwant prefix\n%s", run.stdout, want)
+			}
+			// The call log keeps the printed reply, not a rebuilt one.
+			if !strings.HasPrefix(string(run.call.LogResult), `{"why":"app-exited"`) || string(run.call.LogResult)+"\n" != run.stdout {
+				t.Fatalf("call log reply: %q", run.call.LogResult)
+			}
+		})
+	}
+}
+
+func TestTheRenderWatchdogIsNamedInTheGoneAnswer(t *testing.T) {
+	records := &fakeTapRecords{exit: &tap.AppExit{PID: 9, Record: json.RawMessage(
+		`{"pid":9,"killed_by":"render-watchdog","watchdog":{"budget_s":40,"stall_pct":70,"pid":9},"verified":true}`)}}
+	run := recordedTap(t, records, namedScreen("Email"))
+	if run.reply.Code != 6 || !strings.Contains(run.stdout, `"killed_by":"render-watchdog","pid":9,`) ||
+		!strings.Contains(run.stdout, "the app (pid 9) exited while the session stayed up: Frostline's render watchdog killed the device's DisplayHost, "+
+			"not your app: no frame finished within its 40 s budget (host stall 70% when it was armed). The host was too busy (or a render hung)") ||
+		!strings.Contains(run.stdout, `"next":"frostline ps   (fewer devices`) {
+		t.Fatalf("reply %+v\n%s", run.reply, run.stdout)
+	}
+}
+
+func TestAnExitWithoutTheSupervisorsRecordIsStillAnswered(t *testing.T) {
+	records := &fakeTapRecords{exit: &tap.AppExit{PID: 77}}
+	run := recordedTap(t, records, nil, "--no-wait")
+	var reply struct {
+		Message string `json:"message"`
+		AppExit struct {
+			ObservedAt string `json:"observed_at"`
+			PID        int64  `json:"pid"`
+		} `json:"app_exit"`
+	}
+	if err := json.Unmarshal([]byte(run.stdout), &reply); err != nil || run.reply.Code != 6 || reply.AppExit.PID != 77 ||
+		len(reply.AppExit.ObservedAt) != len("2026-11-28T10:00:00Z") || reply.Message != "the app (pid 77) exited while the session stayed up" {
+		t.Fatalf("%v: %+v\n%s", err, run.reply, run.stdout)
+	}
+}

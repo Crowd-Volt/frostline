@@ -2,6 +2,7 @@
 package validated
 
 import (
+	"cmp"
 	"fmt"
 	"image"
 	"io"
@@ -167,6 +168,31 @@ func (t Tree) LocatorNodes() []locator.Node {
 		nodes = append(nodes, node)
 	}
 	return withStatusBarContext(nodes)
+}
+
+// Named lists the visible nodes that have a name, as the last-action record fingerprints them (Python's evidence_node_key): a
+// node counts when the guest says it is visible, and its name is its label, else its text, else its identifier. The strings are
+// the guest's, unchanged, and a system alert's title, message and buttons follow as the nodes Python adds for it.
+func (t Tree) Named() []locator.Named {
+	named := make([]locator.Named, 0, len(t.nodes))
+	for i := range t.nodes {
+		n := &t.nodes[i]
+		if n.Visible == nil || !*n.Visible {
+			continue
+		}
+		name := cmp.Or(n.Label, n.Text, n.Identifier)
+		if name != "" {
+			named = append(named, locator.Named{Name: name, Class: n.Class, ID: n.Identifier})
+		}
+	}
+	if t.alert != nil {
+		for _, name := range append([]string{t.alert.Title, t.alert.Message}, t.alert.Buttons...) {
+			if name != "" {
+				named = append(named, locator.Named{Name: name, Class: "FrostlineSystemAlert"})
+			}
+		}
+	}
+	return named
 }
 
 // withStatusBarContext keeps the status-bar mark of a node found by name only when the screen shows the status bar some other

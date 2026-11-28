@@ -432,7 +432,7 @@
     "relaunch": "core",
     "screenshot": "public",
     "swipe": "core",
-    "tap": "core",
+    "tap": "public",
     "tap-label": "core",
     "test": "core",
     "type": "core",

@@ -3,6 +3,7 @@ package tap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -36,10 +37,30 @@ type Screen struct {
 	Nodes []locator.Node
 	// Elements are the framed elements, to say what was under the tapped point.
 	Elements []locator.Element
+	// Named are the visible named nodes, for the last-action record (which fingerprints them, not their places).
+	Named []locator.Named
 	// Signature identifies what the app's elements say and where they are; effect.tree_changed compares two.
 	Signature [32]byte
 	// Orientation is the one the screen was read in. Nodes and Elements are in its interface points.
 	Orientation model.Orientation
+}
+
+// AppExit says the app of a session that is still up has exited. Record is the supervisor's own account of the exit (the
+// session's app_exit, as written) when it is of this process, and empty when only the process's absence is known.
+type AppExit struct {
+	Record json.RawMessage
+	PID    int64
+}
+
+// Records is what a tap leaves in the run beside the input. The target binds it to the session the tap runs on; every method is
+// best effort, and none reads the accessibility tree.
+type Records interface {
+	// AppExit reports an exited app, or nil when it runs or nothing says it has not.
+	AppExit(ctx context.Context) *AppExit
+	// LastAction is the run's last-action record, or nil when there is none.
+	LastAction(ctx context.Context) []byte
+	// KeepAction replaces the run's last-action record.
+	KeepAction(ctx context.Context, record []byte) error
 }
 
 // Call describes a tap already admitted to the session's mutation lane.
@@ -61,7 +82,9 @@ type Call struct {
 	// only for a verb that waits for the screen, and ends it on every path.
 	Hold func() func()
 	// Ready, when set, is filled by Resolve when the tap waited for a quiet screen.
-	Ready       *Ready
+	Ready *Ready
+	// Records, when set, is where the tap keeps its run records and where it asks whether the app has exited.
+	Records     Records
 	Owner       model.Owner
 	RequestID   model.RequestID
 	Receiver    model.ReceiverIdentity

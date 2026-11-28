@@ -865,3 +865,14 @@ func TestParkedArtifactAttachesNoDescriptor(t *testing.T) {
 		t.Fatalf("round trip: %v %v", got, err)
 	}
 }
+
+// The Exit frame of a tap carries its stages (Timing.StagesNS); the codec must take what the server sends.
+func TestExitCarriesStages(t *testing.T) {
+	raw, err := Encode(Exit{Timing: Timing{DispatchNS: 1, DeviceNS: 2, StagesNS: map[string]int64{"ready": 3}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Decode(FromServer, raw); err != nil {
+		t.Fatal(err)
+	}
+}

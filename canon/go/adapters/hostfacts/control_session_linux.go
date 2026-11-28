@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"frostline/adapters/ctrl"
@@ -20,21 +21,25 @@ type SessionID string
 
 // ControlSession is the host-owned part of a running session record.
 type ControlSession struct {
-	ID     SessionID
 	Frames model.GuestPath // the device's frames folder: guest-writable, opened only by adapters/guest
-	Run    string
-	// Launch is the name of the app's launch run, which names the launch's host-owned control folder.
-	Launch LaunchName
 	// AppDir and AppName locate the installed app bundle's Info.plist; FixtureRoutes is the raw JSON list the
 	// session record advertises. All are comparable, so a ControlSession is (a GuestPath holds a unique handle).
-	AppDir        model.GuestPath // the installed bundle: member-authored bytes, read only through adapters/guest
+	AppDir model.GuestPath // the installed bundle: member-authored bytes, read only through adapters/guest
+	// AppExit is the supervisor's record of an app exit (the session's app_exit, as written), and RunShPID the runner's process:
+	// both are what ReadAppExit needs to say the app is gone.
+	AppExit       string
+	ID            SessionID
+	Run           string
 	AppName       string
 	FixtureRoutes string
 	Owner         model.Owner
-	Endpoint      ControlEndpoint
-	Geometry      model.Geometry
-	TimeScale     model.TimeScale
-	AppScale      uint8
+	// Launch is the name of the app's launch run, which names the launch's host-owned control folder.
+	Launch    LaunchName
+	Endpoint  ControlEndpoint
+	Geometry  model.Geometry
+	RunShPID  int64
+	TimeScale model.TimeScale
+	AppScale  uint8
 }
 
 // ErrNoControlSession means the host does not have a ready session for the requested device.
@@ -143,6 +148,8 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 			Name string          `json:"app_name"`
 		} `json:"app"`
 		FixtureRoutes json.RawMessage `json:"fixture_routes"`
+		AppExit       json.RawMessage `json:"app_exit"`
+		RunShPID      json.RawMessage `json:"runsh_pid"`
 		Abandoned     json.RawMessage `json:"relaunch_abandoned"`
 		RelaunchStart json.RawMessage `json:"relaunch_t0"`
 		Up            json.RawMessage `json:"t_up"`
@@ -201,7 +208,15 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 	if appScale < 1 || appScale > 3 {
 		appScale = 3
 	}
-	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, Frames: session.Frames, Run: session.Run, Launch: session.Launch, AppDir: session.App.Dir, AppName: session.App.Name,
+	var runSh int64
+	if json.Unmarshal(session.RunShPID, &runSh) != nil {
+		runSh = 0 // a record that is not a number names no runner
+	}
+	appExit := string(bytes.TrimSpace(session.AppExit))
+	if !strings.HasPrefix(appExit, "{") {
+		appExit = ""
+	}
+	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, AppExit: appExit, RunShPID: runSh, Frames: session.Frames, Run: session.Run, Launch: session.Launch, AppDir: session.App.Dir, AppName: session.App.Name,
 		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Geometry: geometry, TimeScale: scale,
 		Endpoint: ControlEndpoint{Root: state, Key: ctrl.SessionKey(key), UID: uid, PID: session.PID}}, nil
 }

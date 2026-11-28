@@ -8,12 +8,14 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
 	"frostline/domain/model"
 	"frostline/service"
+	"frostline/service/tap"
 )
 
 type transcriptRow struct {
@@ -166,5 +168,69 @@ func TestTheTranscriptWritesOnlyIntoTheSessionRun(t *testing.T) {
 	seedSession(t, store, sqlite.SoloSession, []byte(`{"state":"ready","run":"`+t.TempDir()+`"}`))
 	if err := log.RecordCall(t.Context(), "", row); err == nil {
 		t.Fatal("a run outside the host runs folder was accepted")
+	}
+}
+
+// exitedRecords is the run records of a tap whose app has exited.
+type exitedRecords struct{}
+
+func (exitedRecords) AppExit(context.Context) *tap.AppExit { return &tap.AppExit{PID: 7} }
+func (exitedRecords) LastAction(context.Context) []byte    { return nil }
+func (exitedRecords) KeepAction(context.Context, []byte) error {
+	return nil
+}
+
+// legacyTap stands for the Python tap, which writes its own row: the Go side of the call adds none.
+type legacyTap struct{ calls atomic.Int32 }
+
+func (l *legacyTap) Run(context.Context, *service.Call) service.Outcome {
+	l.calls.Add(1)
+	return service.Outcome{}
+}
+
+// A tap leaves one row in the run's transcript, the call log's: the reply it printed, a failure's too. A tap the Go handler
+// hands to the Python tap leaves none from the Go side, because the Python tap writes its own.
+func TestATapIsInTheRunTranscriptOnce(t *testing.T) {
+	t.Parallel()
+	python := &legacyTap{}
+	handler := func(target service.TapTarget) map[string]service.Handler {
+		return map[string]service.Handler{"tap": service.TapHandler(nil, target, service.TapFallback(python, nil))}
+	}
+	exited := handler(func(context.Context, *service.Call) (tap.Call, error) { return tap.Call{Records: exitedRecords{}}, nil })
+	noSession := handler(func(context.Context, *service.Call) (tap.Call, error) {
+		return tap.Call{}, &service.TapNoSession{Device: "d1"}
+	})
+	for name, test := range map[string]struct {
+		native  map[string]service.Handler
+		message string
+		rows    int
+		legacy  int
+	}{
+		"served by Go": {native: exited, rows: 1, message: "exited while the session stayed up"},
+		"to Python":    {native: noSession, rows: 0, legacy: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBoxWith(t, false, 0, test.native)
+			state := b.state
+			run := filepath.Join(state, "runs", "r1")
+			must(t, os.MkdirAll(run, 0o700))
+			seedSession(t, b.owners, "d1", []byte(`{"id":"s1","state":"ready","run":"`+run+`"}`))
+			before := python.calls.Load()
+			if r := roundTrip(t, b.sock, call("tap", "d1", `{"x":10,"y":20}`, nil)); r.exit == nil {
+				t.Fatalf("tap: %+v", r)
+			}
+			text, _ := os.ReadFile(filepath.Join(run, "agent-calls.jsonl")) //nolint:gosec // the test's own run folder
+			rows := 0
+			for row := range strings.Lines(string(text)) {
+				rows++
+				if !strings.Contains(row, test.message) || !strings.Contains(row, `"argv":["tap","10","20"]`) ||
+					!strings.Contains(row, `"result":{"why":"app-exited"`) {
+					t.Errorf("row %s", row)
+				}
+			}
+			if rows != test.rows || int(python.calls.Load()-before) != test.legacy {
+				t.Fatalf("%d rows (want %d), %d Python taps (want %d):\n%s", rows, test.rows, python.calls.Load()-before, test.legacy, text)
+			}
+		})
 	}
 }

@@ -11,13 +11,17 @@ import (
 
 const tileColumns, tileRows, statusRows = 6, 12, 100
 
+// scrollBarEdge is the width of the right edge the content tiles leave out: a scroll bar fades there for about a second after a
+// push, and the screen is not moving (#1677; MEASURED on lab 4: a Settings push settled 1540 -> 1156 ms with the edge out).
+const scrollBarEdge = 8
+
 // Tiles caches the content tile hashes of a checked capture.
 type Tiles struct {
 	width, height int
 	hashes        [tileColumns * tileRows]uint32
 }
 
-// ReadTiles computes the same content grid and row subsampling as the legacy settle watch.
+// ReadTiles computes the same content grid and row subsampling as the legacy settle watch: no status rows, no scroll bar edge.
 func ReadTiles(capture *validated.Validated[validated.RGBA], geometry model.Geometry) (Tiles, error) {
 	pixels, ok := capture.Value()
 	size := pixels.Size()
@@ -44,7 +48,7 @@ func ReadTiles(capture *validated.Validated[validated.RGBA], geometry model.Geom
 			for tx := range tileColumns {
 				x0, x1 := tx*tw, (tx+1)*tw
 				if tx == tileColumns-1 {
-					x1 = tiles.width
+					x1 = tiles.width - scrollBarEdge
 				}
 				index := ty*tileColumns + tx
 				tiles.hashes[index] = crc32.Update(tiles.hashes[index], crc32.IEEETable, body[(y*tiles.width+x0)*4:(y*tiles.width+x1)*4])

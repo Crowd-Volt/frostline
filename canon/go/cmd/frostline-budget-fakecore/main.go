@@ -120,7 +120,9 @@ func main() {
 		reportResources()
 	}
 	decoders := service.SchemaDecoders(catalog())
-	decoders["look"] = service.SchemaDecoder(catalog(), "look") // look is a native verb now, so it is not a legacy route
+	// tap and look are native verbs, so neither is a legacy route: each takes the decoder the real service gives it.
+	decoders["tap"] = service.SchemaDecoder(catalog(), "tap")
+	decoders["look"] = service.SchemaDecoder(catalog(), "look")
 	srv, err := service.NewServer(&service.Config{
 		Policies: local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid())}), //nolint:gosec // a uid
 		Accounts: local.SystemAccounts(), Facts: noFacts{}, Verbs: verbs, Decoders: decoders,

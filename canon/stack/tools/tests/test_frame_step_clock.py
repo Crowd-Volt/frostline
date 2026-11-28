@@ -29,7 +29,6 @@ import frostline_core as F  # noqa: E402
 import frostline_doctor as DOCTOR  # noqa: E402
 import frostline_frame as FRAME  # noqa: E402
 import frostline_record as REC  # noqa: E402
-from frostline_adapters.tap_shadow import DisplayClock  # noqa: E402
 from frostline_run import safe_next  # noqa: E402
 
 RUN_PY = (HERE.parents[2] / "runtime/demoapp-launch/run.py").read_text()
@@ -76,9 +75,6 @@ class DeviceClock(Control):
                 with mock.patch.object(F, "session_time_scale", return_value=1):
                     self.assertIsNone(F._last_present_age(self.session))
                     self.assertEqual(F._record_clock(self.session)[0], clock)
-
-    def test_the_tap_shadow_gets_no_host_time_for_an_unknown_clock(self) -> None:
-        self.assertIsNone(DisplayClock(0, None).host_time(7000))
 
     def test_the_runner_publishes_a_hold(self) -> None:
         self.assertNotIn("and state != 'held':", RUN_PY)

@@ -14,7 +14,7 @@ func TestManifestAndAllowlistFromTheCompiledSchema(t *testing.T) {
 		t.Fatalf("%d verbs", m.Len())
 	}
 	tap, ok := m.Lookup("tap")
-	if !ok || tap.Impl != ImplLegacy || tap.Guard.DeviceGate != "owner" {
+	if !ok || tap.Impl != ImplGo || tap.Guard.DeviceGate != "owner" {
 		t.Fatalf("%+v", tap)
 	}
 	if v, ok := m.Lookup("stop"); !ok || v.Name != "down" {

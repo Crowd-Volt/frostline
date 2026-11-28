@@ -58,7 +58,7 @@ func nested(k kind, s *shape) member { return member{kind: k, sub: s} }
 var (
 	shapeTTY    = &shape{req: map[string]member{"stdout": m(kBool), "stderr": m(kBool), "cols": m(kInt)}}
 	shapeFD     = &shape{req: map[string]member{"name": m(kString), "kind": m(kString)}}
-	shapeTiming = &shape{req: map[string]member{"dispatch_ns": m(kInt), "device_ns": m(kInt)}}
+	shapeTiming = &shape{req: map[string]member{"dispatch_ns": m(kInt), "device_ns": m(kInt)}, opt: map[string]member{"stages_ns": m(kObject)}}
 	shapeError  = &shape{req: map[string]member{"code": m(kString), "message": m(kString)},
 		opt: map[string]member{"phase": explicit(kString), "effect": explicit(kString), "data": m(kObject)}}
 	reInt = regexp.MustCompile(`^-?(0|[1-9][0-9]*)$`)

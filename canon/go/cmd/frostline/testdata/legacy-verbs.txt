@@ -43,7 +43,6 @@ stats
 status
 swipe
 take
-tap
 tap-label
 test
 trust

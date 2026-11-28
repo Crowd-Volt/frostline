@@ -208,8 +208,8 @@ func TestAWaitingTapRepliesAsPythonDoes(t *testing.T) {
 	if effect != want || !*reply.Settled || reply.SettleWallMS != nil || reply.SettleNote != "" || reply.Animating != nil {
 		t.Fatalf("reply: %s", run.stdout)
 	}
-	// Moving for two samples and then a quiet window: a fraction of a second, far from the 5 s limit.
-	if *reply.SettleMS < 250 || *reply.SettleMS > 800 {
+	// Moving for two samples and then a quiet window (134 ms): a fraction of a second, far from the 5 s limit.
+	if *reply.SettleMS < 134 || *reply.SettleMS > 800 {
 		t.Fatalf("settle_ms %d", *reply.SettleMS)
 	}
 	for _, order := range []string{`"effect":`, `"settled":`, `"settle_ms":`, `"cmd":"tap"`} {

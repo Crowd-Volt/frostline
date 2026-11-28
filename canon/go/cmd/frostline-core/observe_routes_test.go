@@ -14,8 +14,8 @@ func TestObservationHandlersMatchNativeCatalog(t *testing.T) {
 	t.Parallel()
 	handlers := observationHandlers("", nil, 0)
 	for name, entry := range catalog().Verbs {
-		if name == "_blob" || name == "_owner" || name == "_session" || name == "_enroll" {
-			continue // served by the core's own handlers (coreHandlers), not observation verbs
+		if name == "_blob" || name == "_owner" || name == "_session" || name == "_enroll" || name == "tap" {
+			continue // served by the core's own handlers (coreHandlers), or by the native tap (tap_linux.go), not observation verbs
 		}
 		if (entry.Impl == "go") != (handlers[name] != nil) {
 			t.Errorf("%s catalog implementation %q disagrees with the handler map", name, entry.Impl)

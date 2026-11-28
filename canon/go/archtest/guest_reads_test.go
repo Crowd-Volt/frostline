@@ -42,7 +42,10 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/run_records_linux.go:AppendRunFile",          // host: appends to a file of the pinned host run, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned
 		"adapters/hostfacts/cpu_burst_linux.go:readRunRecord",            // host: the session record under the pinned runs folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
 		"adapters/hostfacts/cpu_burst_linux.go:setUnitAffinity",          // host: the device unit's cgroup.procs and /proc task lists
-		"adapters/hostfacts/device_clock_linux.go:readDeviceClockRecord", // host: the runner's clock record in the pinned 0700 control folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 4 KiB
+		"adapters/hostfacts/device_clock_linux.go:openControlRun",        // host: the runner's control folder under the pinned state root, 0700, owner pinned
+		"adapters/hostfacts/device_clock_linux.go:readControlFile",       // host: a record of that folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
+		"adapters/hostfacts/frame_step_linux.go:FrameStepHold",           // host: the take's status records in that folder, lstat and the same bounded reads
+		"adapters/hostfacts/frame_step_linux.go:runnerAlive",             // host: the runner's time page under the pinned protected folder, O_NOFOLLOW|O_NONBLOCK, flock only
 		"adapters/hostfacts/hostfacts.go:groups",                         // host: the host's group file
 		"adapters/hostfacts/hostfacts.go:passwd",                         // host: the host's passwd file
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
@@ -102,6 +105,10 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline/routes.go:kitEnvironment",                         // host: reads installed host configuration
 		"adapters/hostfacts/status_kit_linux.go:readBounded",             // host: reads the installed kit's own files
 		"adapters/hostfacts/status_kit_linux.go:ReadProfiles",            // host: lists the kit's device profiles
+		"adapters/hostfacts/status_linux.go:readStatusRecord",            // host: host session and owner records, owner and mode checked
+		"adapters/hostfacts/run_records_linux.go:WriteRunFile",           // host: stages last-action.json in the pinned host run folder, O_EXCL|O_NOFOLLOW, then renames it
+		"adapters/hostfacts/run_records_linux.go:ReadAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
+		"adapters/hostfacts/run_records_linux.go:belowSession",           // host: /proc stat and cgroup of that process, and the run's launch.stdout through readRunRecord
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: the run's launcher stdout and the controller's unit-cgroup.json
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
 		"api/mcp/tools.go:readLocal",                                     // host: reads the caller's own file

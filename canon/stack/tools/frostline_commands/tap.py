@@ -68,28 +68,9 @@ def tap_point(args: TapArgs, host: Host) -> Result:
         # frame-step: while a take holds the clock the plan is queued for its next step (send_plan), never the socket's 10 s wait
         and not host.FRAME.frame_step_hold(host._frame_cli(), session)
     )
-    shadow = host.tap_shadow
-    if shadow is not None:
-        shadow.call(
-            "plan",
-            lambda: shadow.plan(
-                session,
-                (x, y),
-                (dx, dy),
-                size,
-                orientation,
-                hold,
-                control_eligible,
-                host.session_time_scale(session),
-            ),
-        )
     if control_eligible:
-        if shadow is not None:
-            shadow.call("sent", shadow.sent)
         control = host._control_socket_call(session, "tap", x=dx, y=dy, hold_ms=hold)
     if control is None:
-        if shadow is not None:
-            shadow.call("sent", shadow.sent)
         if hold > CONTROL_HOLD_MAX_MS:
             number, reply = long_press(host, session, (dx, dy), size, hold)
         else:
@@ -97,14 +78,6 @@ def tap_point(args: TapArgs, host: Host) -> Result:
         state = reply.get("status")
     else:
         number, state = control["plan"], control["injector"]
-    if shadow is not None:
-        shadow.call(
-            "receipt",
-            shadow.receipt,
-            number,
-            state,
-            "mailbox" if control is None else "control",
-        )
     return dict(where, ok=state in ("done", "queued"), plan=number, injector=state)
 
 

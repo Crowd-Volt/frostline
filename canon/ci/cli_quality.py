@@ -19,11 +19,9 @@ SOURCES = (TOOLS, "canon/ci/cli_quality.py", DIAGRAMS)
 TY_SEARCH = ("--extra-search-path", TOOLS)
 STRICT_SOURCES = (
     DOMAIN,
-    f"{TOOLS}/frostline_adapters",
     f"{TOOLS}/frostline_service",
     f"{TOOLS}/tests/test_core_v2_domain.py",
     f"{TOOLS}/tests/test_core_v2_machines.py",
-    f"{TOOLS}/tests/test_core_v2_shadow.py",
     DIAGRAMS,
 )
 UV = ("uv", "run", "--locked", "--python", "3.12", "--no-python-downloads")

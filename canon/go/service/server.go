@@ -65,6 +65,8 @@ type Outcome struct {
 	DeviceNS int64
 	Code     int
 	Started  bool
+	// Recorded says a legacy process served the call and kept its own call record, so the call log adds none.
+	Recorded bool
 }
 
 // Call is everything a handler gets. No handler reads package state.
@@ -122,6 +124,10 @@ type Config struct {
 	// against the host records it reads (authz.StatusRead for status), so it may run on a deferral. Any other Go handler
 	// runs only on a positive grant.
 	LateReadHandlers map[string]Handler
+	// Routes decide, per call and after the caller is authorised, which implementation serves a verb whose manifest says go:
+	// ImplLegacy sends this call to the Python CLI (class, deadline and the commit check follow the route). An error refuses
+	// the call as a usage error. granted is true only for a positive grant, not a deferral.
+	Routes map[string]func(args Args, granted bool, env map[string]string) (Impl, error)
 	// Park stores a remote call's artifact over wire.MaxInlineArtifact in the caller's own blob store and returns the sha256
 	// the artifact frame announces. Without it such an artifact is sent with its descriptor, which a remote front refuses.
 	Park func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error)
@@ -712,6 +718,16 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		deferred = v
 	case authz.Allowed:
 		grant = v
+	}
+	if route := s.cfg.Routes[verb.Name]; route != nil && verb.Impl == ImplGo {
+		impl, err := route(args, grant.Valid(), w.Env)
+		if err != nil {
+			step(CeRefused)
+			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
+			return
+		}
+		verb.Impl = impl
+		s.cfg.Log.Info("verb routed", "verb", verb.Name, "by", string(impl), "granted", grant.Valid(), "device", string(w.Device))
 	}
 	// A native handler runs only on a positive grant; a deferral is the legacy CLI's to decide, never a native allowance,
 	// except for a registered late-gated read handler, which applies the read gate itself.

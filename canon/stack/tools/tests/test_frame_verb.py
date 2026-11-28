@@ -456,7 +456,6 @@ class FrameVerb(FrameBase):
         """live frame step: the runner's last live commit says where the device clock is; after a freeze it runs behind the host
         by the time it was held, and every host-vs-present comparison maps through it (recorder, tap-ready age, status)"""
         import frostline_record as REC
-        from frostline_adapters.tap_shadow import DisplayClock
 
         state = self.ctl / "frostline-time-page.state.json"
         self.assertIsNone(
@@ -473,10 +472,6 @@ class FrameVerb(FrameBase):
             self.assertEqual(F._record_time_scale(self.session), (1, 5000, 3000))
         self.assertEqual(REC.dev_clock_ns(9000, 1, 5000, 3000), 7000)
         self.assertEqual(REC.host_clock_ns(7000, 1, 5000, 3000), 9000)
-        self.assertEqual(DisplayClock(1, 5000, 3000).host_time(7000), 9000)
-        self.assertEqual(
-            DisplayClock(1, None).host_time(7000), 7000
-        )  # the launch mapping, unchanged
         self.assertEqual(REC.dev_clock_ns(9000, 1, None), 9000)
         self.assertEqual(REC.dev_clock_ns(9000, 4, 1000), 3000)  # (n, epoch): unchanged
         self.assertEqual(REC.host_clock_ns(3000, 4, 1000), 9000)

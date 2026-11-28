@@ -81,7 +81,7 @@ from frostline_commands.defaults import EXPECT_TIMEOUT_S, KICK_MS, KICK_PT, LOOP
 
 if TYPE_CHECKING:
     import frostline_net_probe as NP
-    from frostline_adapters.tap_shadow import LegacySession, LegacyTapShadow
+    LegacySession = collections.abc.Mapping[str, object]
 
 CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 # The installed front: the way to the verbs the Go core answers itself (look, screenshot), which this CLI does not serve.
@@ -7811,7 +7811,7 @@ def _record_time_scale(s):
 
 def _record_clock(s: "LegacySession") -> "tuple[str, Any]":
     """("map", _record_time_scale's value), ("held", the device time it stands at) or ("unknown", None): what a recorder
-    re-reads while it records, and what status and the tap shadow must not guess"""
+    re-reads while it records, and what status must not guess"""
     kind, value = _device_clock(s)
     if kind in ('held', 'unknown'):
         return kind, value
@@ -10760,11 +10760,9 @@ class ScreenWatch:
             return {'still': bool(area - covered), 'animating': rect, 'regional': True, 'moving': motion, 'loop_ms': loop_ms}
         return None
 
-    def feed(self, t, tiles, *, on_damage: "collections.abc.Callable[..., None] | None" = None):
+    def feed(self, t, tiles):
         """one sample at app time t; returns None (keep watching) or {'still': True, 'animating': rect|None}"""
         if tiles is None:
-            if on_damage is not None:
-                on_damage(self.last, (), None)
             return None
         if self.t0 is None:
             self.t0 = t
@@ -10772,8 +10770,6 @@ class ScreenWatch:
             self.last = self.base = tiles
         self.t = t
         moved = [i for i, (a, b) in enumerate(zip(self.last, tiles)) if a != b and (self.watch is None or i in self.watch)]
-        if on_damage is not None:
-            on_damage(self.last, moved, tiles)
         key = hash(tuple(tiles) if self.watch is None else tuple(tiles[i] for i in sorted(self.watch)))
         if key != self.key:   # a frame seen before, after other frames: one turn of a loop
             if key in self.seen:
@@ -10839,11 +10835,9 @@ LOOP_PENDING_S = 2.0   # r7 --verify: a loop must have repeated this long before
 
 def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, poll=0.05, watch=None,
                  loop_share=LOOP_SHARE, early_regions=False, full_frame=False, verify=False, clock_rect=None, pixels=False,
-                 shadow: "LegacyTapShadow | None" = None,
                  read_frame: "collections.abc.Callable[[LegacySession], bytes | None] | None" = None,
                  read_time: "collections.abc.Callable[[], float] | None" = None,
-                 wait: "collections.abc.Callable[[float], None] | None" = None,
-                 read_monotonic_ns: "collections.abc.Callable[[], int] | None" = None):
+                 wait: "collections.abc.Callable[[float], None] | None" = None):
     """block until the screen is still. quiet_s / limit_s / no_change_s are app seconds. With no_change_s: return early when
     nothing at all changed in that time (an action with no visible effect). When it does not settle the result says what
     kept changing (`moving`: tiles and share or the last damaged box).
@@ -10852,12 +10846,12 @@ def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, p
     hashes of display.rgba), as before render on demand: it sees what the eye sees, a spinner included. It asks DisplayHost for
     one frame per poll, at most SETTLE_PIXEL_HZ a second, so nothing is drawn before the wait, between its polls or after it
     ends. When no frame can be had (or FROSTLINE_SETTLE_PIXELS=0, or pixels=False) it is the signal-only wait on the activity
-    record (_watch_screen_activity). A tap shadow (`shadow`) or an injected frame reader measures the pixel watch, so either takes that route. `base` is
+    record (_watch_screen_activity). An injected frame reader measures the pixel watch, so it takes that route. `base` is
     what the caller read before it acted: a list of tile hashes for the pixel watch, an activity count for the signal watch
     (the other kind is ignored)."""
-    if (pixels or shadow is not None or read_frame is not None) and settle_pixels_on() and (base is None or isinstance(base, list)):
+    if (pixels or read_frame is not None) and settle_pixels_on() and (base is None or isinstance(base, list)):
         got = _watch_screen_pixels(s, quiet_s, limit_s, base if isinstance(base, list) else None, no_change_s, loops, poll, watch, loop_share, early_regions,
-                                   full_frame, verify, clock_rect, shadow, read_frame, read_time, wait, read_monotonic_ns)
+                                   full_frame, verify, clock_rect, read_frame, read_time, wait)
         if got is not None:
             return got
     return _watch_screen_activity(s, quiet_s, limit_s, base, no_change_s, loops, poll, watch, loop_share, early_regions,
@@ -10867,18 +10861,16 @@ def watch_screen(s, quiet_s, limit_s, base=None, no_change_s=None, loops=True, p
 def _watch_screen_pixels(s: dict[str, Any], quiet_s: float, limit_s: float, base: list[int] | None,
                          no_change_s: float | None, loops: bool, poll: float, watch: set[int] | None, loop_share: float,
                          early_regions: bool, full_frame: bool, verify: bool, clock_rect: tuple[int, int, int, int] | None,
-                         shadow: "LegacyTapShadow | None" = None,
                          read_frame: "collections.abc.Callable[[LegacySession], bytes | None] | None" = None,
                          read_time: "collections.abc.Callable[[], float] | None" = None,
-                         wait: "collections.abc.Callable[[float], None] | None" = None,
-                         read_monotonic_ns: "collections.abc.Callable[[], int] | None" = None) -> dict[str, Any] | None:
+                         wait: "collections.abc.Callable[[float], None] | None" = None) -> dict[str, Any] | None:
     """the pixel-change watch (what watch_screen was before render on demand). None when the first frame cannot be read (the
     caller falls back to the activity signal)"""
     n = session_time_scale(s)
     if verify:
         full_frame = True
     sz = screen_size(s)
-    if read_frame is None and shadow is None and settle_frame(s) is None:
+    if read_frame is None and settle_frame(s) is None:
         return None
     reader = settle_frame if read_frame is None else read_frame
     period = 1.0 / SETTLE_PIXEL_HZ
@@ -10888,31 +10880,20 @@ def _watch_screen_pixels(s: dict[str, Any], quiet_s: float, limit_s: float, base
                     0 if full_frame else STATUS_ROWS, size=sz)
     clock = read_time if read_time is not None else (time.monotonic if full_frame else time.time)
     wait = time.sleep if wait is None else wait
-    started = 0
-    if shadow is not None:
-        monotonic_ns = time.monotonic_ns if read_monotonic_ns is None else read_monotonic_ns
-        started = monotonic_ns()
     t0 = clock()
     pending_at = pending_since = None
     prev_changes = w.changes
-    if shadow is not None:
-        shadow.call('begin', shadow.begin, started, limit_s, poll, quiet_s, no_change_s or quiet_s,
-                    base, loop_share if loops else None, LOOP_HOLD_S)
 
     def bounds(indices: collections.abc.Sequence[int]) -> list[int] | None:
         return _tiles_rect(indices, w.start_row, size=sz) if indices else None
 
-    def capture(previous: collections.abc.Sequence[int] | None, moved: collections.abc.Sequence[int],
-                tiles: collections.abc.Sequence[int] | None) -> None:
-        shadow.capture(previous, moved, tiles, bounds)
-
     while True:
         began = time.monotonic()
         t = (clock() - t0) / n
-        raw = shadow.grab(reader, s) if shadow is not None else reader(s)
+        raw = reader(s)
         if raw is None:
             misses += 1
-            if misses >= 4 and shadow is None:   # DisplayHost does not answer: the signal-only wait takes over
+            if misses >= 4:   # DisplayHost does not answer: the signal-only wait takes over
                 return None
         else:
             misses = 0
@@ -10933,7 +10914,7 @@ def _watch_screen_pixels(s: dict[str, Any], quiet_s: float, limit_s: float, base
             tiles = tile_hashes(raw, full_frame=True, clock_rect=clock_rect, size=sz)
         else:
             tiles = tile_hashes(raw, full_frame=full_frame, size=sz)
-        r = w.feed(t, tiles, on_damage=capture) if shadow is not None else w.feed(t, tiles)
+        r = w.feed(t, tiles)
         if w.changes != prev_changes:
             prev_changes = w.changes
             pending_since = t if pending_now else None
@@ -11182,14 +11163,13 @@ class Settle:
         self.t_armed = time.monotonic()
         return self
 
-    def verified_wait(self, *, shadow: "LegacyTapShadow | None" = None):
+    def verified_wait(self):
         start = time.monotonic()
 
         def available() -> float:
             return max(0, self.limit - (time.monotonic() - start) / self.n)
 
-        watch = watch_screen if shadow is None else _warm_partial(watch_screen, shadow=shadow)
-        w = watch(self.s, SETTLE_QUIET_S, available(), base=self.base, no_change_s=SETTLE_NO_CHANGE_S,
+        w = watch_screen(self.s, SETTLE_QUIET_S, available(), base=self.base, no_change_s=SETTLE_NO_CHANGE_S,
                   verify=True, clock_rect=self.clock_rect, pixels=True)
         observed = None
         try:
@@ -11199,7 +11179,7 @@ class Settle:
             if w['settled'] and self.sig != _tree_signature(observed[1]):
                 remaining = available()
                 if remaining >= SETTLE_QUIET_S:
-                    repeat = watch(self.s, SETTLE_QUIET_S, remaining, base=self.tiles(), verify=True, clock_rect=self.clock_rect, pixels=True)
+                    repeat = watch_screen(self.s, SETTLE_QUIET_S, remaining, base=self.tiles(), verify=True, clock_rect=self.clock_rect, pixels=True)
                     final = self.tree()
                     w.update(settled=bool(repeat['settled'] and available() and _tree_signature(observed[1]) == _tree_signature(final[1])),
                              changed=w['changed'] or repeat['changed'], animating=repeat['animating'])
@@ -11212,12 +11192,12 @@ class Settle:
         w.update(app_ms=round(elapsed * 1000 / self.n), wall_ms=round(elapsed * 1000))
         return w, observed
 
-    def finish(self, out: dict[str, Any], *, shadow: "LegacyTapShadow | None" = None,
+    def finish(self, out: dict[str, Any], *,
                watcher: "collections.abc.Callable[..., dict[str, Any]] | None" = None) -> dict[str, Any]:
         """the verb's result plus effect / settled / settle_ms; never raises (the action already happened)"""
         t_finish = time.monotonic()
         try:
-            out = self._finish(out, shadow=shadow, watcher=watcher)
+            out = self._finish(out, watcher=watcher)
             if os.environ.get('FROSTLINE_STAGES') == '1' and isinstance(out, dict) and self.t_armed > 0.0:
                 # W2-tap lab 4 11-25: where a verb's time goes (milliseconds): arm = the baseline reads, verb = the verb itself
                 # (find + inject), settle = the watch and the reads after it. The Go tap reports the same split in timing.stages_ns.
@@ -11229,20 +11209,18 @@ class Settle:
             if self.burst is not None:
                 self.burst.release()
 
-    def _finish(self, out: dict[str, Any], *, shadow: "LegacyTapShadow | None" = None,
+    def _finish(self, out: dict[str, Any], *,
                 watcher: "collections.abc.Callable[..., dict[str, Any]] | None" = None) -> dict[str, Any]:
         if not isinstance(out, dict) or out.get('ok') is False:
             return out
         sz = screen_size(self.s)
         observed = None
         if self.verify:
-            w, observed = self.verified_wait(shadow=shadow) if shadow is not None else self.verified_wait()
+            w, observed = self.verified_wait()
         else:
             watch = watch_screen if watcher is None else watcher
-            if shadow is not None:
-                watch = _warm_partial(watch, shadow=shadow)
-            # an injected watcher or a tap shadow measures the pixel watch itself (a shadow forces that route)
-            if watcher is None and shadow is None:
+            # an injected watcher measures the pixel watch itself
+            if watcher is None:
                 w = watch(self.s, SETTLE_QUIET_S, self.limit, base=self.base, no_change_s=SETTLE_NO_CHANGE_S, pixels=True)
             else:
                 w = watch(self.s, SETTLE_QUIET_S, self.limit, base=self.base, no_change_s=SETTLE_NO_CHANGE_S)
@@ -13280,11 +13258,6 @@ TREE_WAIT_CHECK_S = 0.1
 TREE_WAIT_FORCE_S = 2.0
 TREE_WAIT_BUDGET = 0.06
 TREE_WAIT_MAX_S = 1.0
-
-
-def shadow_app_epoch(s: "LegacySession") -> int | None:
-    pid = app_pid(s)
-    return _start_ticks(pid) if pid is not None else None
 
 
 def present_count(s, *, pinned_frames=None):
@@ -18005,45 +17978,6 @@ class RunSessionExpired(BaseException):
     pass
 
 
-def tap_shadow_for(a: argparse.Namespace, enabled: str | None, held: bool, settle: bool, *,
-                   factory: "collections.abc.Callable[[], LegacyTapShadow] | None" = None) -> "LegacyTapShadow | None":
-    """Only coordinate tap calls enter the passive shadow observer."""
-    if (enabled != '1' or a.cmd != 'tap' or not isinstance(a.x, (int, float))
-            or a.y is None or a.text is not None):
-        return None
-    started = time.perf_counter_ns()
-    try:
-        from frostline_adapters.tap_shadow import DisplayClock, LegacyTapShadow, create
-        from frostline_domain.model import DeviceMode, WaitMode
-
-        def initialize() -> LegacyTapShadow:
-            if factory is not None:
-                return factory()
-
-            def display_clock(s: "LegacySession") -> DisplayClock:
-                kind, scale = _record_clock(s)
-                if kind != 'map':
-                    return DisplayClock(0, None)   # held or unknown: no host time for a device time (host_time -> None)
-                return DisplayClock(*scale) if scale is not None else DisplayClock(1, None)   # (n, epoch) or (n, h, a)
-
-            return LegacyTapShadow(
-                DEVICE or 'default', STATE,
-                mode=DeviceMode.FRAME_STEP if held else DeviceMode.CONTROL,
-                wait=WaitMode.SETTLE if settle else WaitMode.IMMEDIATE,
-                read_session=read_session, read_epoch=shadow_app_epoch,
-                display_clock=display_clock,
-            )
-
-        return create(STATE, initialize, started)
-    except Exception:
-        try:
-            from frostline_adapters.shadow_sink import record
-            record(STATE, {'event': 'frostline-tap-shadow-error', 'hook': 'init'})
-        except Exception:
-            pass
-        return None
-
-
 def main(*, session_limit=None, headless_tree=None):
     if os.environ.get('FROSTLINE_CORE_NONDUMPABLE') == '1':
         # Exec resets dumpability. Restore it before starting any legacy work.
@@ -18256,7 +18190,6 @@ def main(*, session_limit=None, headless_tree=None):
         from frostline_commands import registry
 
         registered = next((entry for entry in registry.COMMANDS if entry.name == a.cmd), None)
-    tap_shadow = None
     disarm = lambda: None   # noqa: E731
     try:
         limit = G.limit_s(a, session_time_scale())
@@ -18296,10 +18229,9 @@ def main(*, session_limit=None, headless_tree=None):
                     action_nodes = get_tree(action_session).get('nodes')
             except Fail:
                 pass
-        tap_shadow = tap_shadow_for(a, os.environ.get('FROSTLINE_TAP_SHADOW'), bool(held), settle is not None)
         if registered is not None:
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
-            out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE, tap_shadow=tap_shadow))
+            out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
             fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
                   'take': cmd_take, 'frame': frame,
@@ -18319,9 +18251,7 @@ def main(*, session_limit=None, headless_tree=None):
             remember_action(action_session, action_nodes, typed, carry_echo=a.cmd in EXPECT_ACTIONS and a.cmd != 'type',
                             target=target, kind=a.cmd)
         if settle:
-            out = settle.finish(out, shadow=tap_shadow) if tap_shadow is not None else settle.finish(out)
-        if tap_shadow is not None and isinstance(out, dict):
-            tap_shadow.finish(out)
+            out = settle.finish(out)
         if action_ok and a.cmd == 'type':
             before, after = action_nodes, settle.after_nodes if settle else []
             if not settle:
@@ -18416,9 +18346,6 @@ def main(*, session_limit=None, headless_tree=None):
         emit(dict(extra, ok=False, cmd=a.cmd, error='internal', message=msg))
         sys.exit(EXIT['error'])
     finally:
-        if tap_shadow is not None:
-            with contextlib.suppress(Exception):
-                tap_shadow.close()
         disarm()
         problems = _member_io_finish()
         if problems:

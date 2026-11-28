@@ -582,3 +582,59 @@ func TestQuietWaitIgnoresRealStatusBarDamage(t *testing.T) {
 		t.Fatalf("result %+v, %v: status bar damage through the real decoder held the tap", result, err)
 	}
 }
+
+// A record that keeps counting for two seconds after a touch that drew nothing holds the activity wait to its limit; the pixel
+// watch sees a still screen and lets the tap go after the quiet time.
+func TestPixelWatchEndsWhereTheRecordKeepsCounting(t *testing.T) {
+	t.Parallel()
+	busy := &script{steps: []reading{look(9_900*ms, 5, content, false)}}
+	for i := int64(6); i < 100; i++ {
+		busy.steps = append(busy.steps, look(10_000*ms, i, content, false))
+	}
+	still := func() (reading, error) { return look(0, 0, nil, false), nil }
+
+	clock := fake.NewClock(10_000 * ms)
+	started := clock.Now()
+	result, err := quietWatch(t.Context(), clock, hostTimes, busy.read, still)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Duration(clock.Now() - started); !result.Quiet || !result.Pixels || took > 400*time.Millisecond {
+		t.Fatalf("pixel watch of a still screen: %+v after %v", result, took)
+	}
+
+	clock = fake.NewClock(10_000 * ms)
+	busy.reads = 0
+	slow, err := quietWait(t.Context(), clock, hostTimes, busy.read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slow.Quiet || slow.Pixels {
+		t.Fatalf("the record keeps counting, the activity wait must run to its limit: %+v", slow)
+	}
+}
+
+// A screen that is still changing keeps the pixel watch waiting, and a screen that has not changed for the age shortcut needs
+// no capture at all.
+func TestPixelWatchWaitsForMovingPixelsAndSkipsAQuietScreen(t *testing.T) {
+	t.Parallel()
+	moving := 0
+	pixels := func() (reading, error) {
+		moving++
+		return look(0, int64(moving), content, false), nil // every capture differs from the one before
+	}
+	clock := fake.NewClock(10_000 * ms)
+	busy := &script{steps: []reading{look(9_950*ms, 5, content, false)}}
+	result, err := quietWatch(t.Context(), clock, hostTimes, busy.read, pixels)
+	if err != nil || result.Quiet {
+		t.Fatalf("moving pixels: %+v, %v", result, err)
+	}
+
+	captures := 0
+	counted := func() (reading, error) { captures++; return look(0, 0, nil, false), nil }
+	old := &script{steps: []reading{look(1_000*ms, 5, nil, false)}}
+	result, err = quietWatch(t.Context(), fake.NewClock(10_000*ms), hostTimes, old.read, counted)
+	if err != nil || result.Waited || captures != 0 {
+		t.Fatalf("a quiet screen: %+v, %d captures, %v", result, captures, err)
+	}
+}

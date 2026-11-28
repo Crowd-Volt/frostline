@@ -372,9 +372,6 @@ TAP = Command[TapArgs, Host, Result](
             },
             "kit": [
                 "frostline.py",
-                "frostline_adapters/__init__.py",
-                "frostline_adapters/shadow_sink.py",
-                "frostline_adapters/tap_shadow.py",
                 "frostline_commands/host.py",
                 "frostline_commands/schema.py",
                 "frostline_commands/tap.py",

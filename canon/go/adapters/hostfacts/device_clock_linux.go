@@ -127,6 +127,17 @@ func ReadDeviceClock(session *ControlSession, uid uint32) DeviceClock {
 // readDeviceClockRecord reads the segment record under the pinned state folder: control/<app run>/, which only the host user
 // writes. The error matches fs.ErrNotExist when there is no such folder or record.
 func readDeviceClockRecord(session *ControlSession, uid uint32) ([]byte, error) {
+	run, err := openControlRun(session, uid)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = run.Close() }()
+	return readControlFile(run, deviceClockFile, uid, maxDeviceClockBytes)
+}
+
+// openControlRun pins the session's host-owned control folder, control/<app run>/, which keeps the runner's time-scale and
+// frame-step records. The error matches fs.ErrNotExist when the session has no launch or the folder is not there.
+func openControlRun(session *ControlSession, uid uint32) (*os.File, error) {
 	name := session.Launch.name
 	if name == "" {
 		return nil, fs.ErrNotExist
@@ -145,23 +156,28 @@ func readDeviceClockRecord(session *ControlSession, uid uint32) ([]byte, error) 
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = run.Close() }()
 	var folder syscall.Stat_t
 	if syscall.Fstat(int(run.Fd()), &folder) != nil || folder.Mode&0o7777 != 0o700 {
+		_ = run.Close()
 		return nil, errShotDirectory
 	}
-	fd, err := syscall.Openat(int(run.Fd()), deviceClockFile, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	return run, nil
+}
+
+// readControlFile reads one small file of a control folder: never through a link, and only a regular file of the host user.
+func readControlFile(run *os.File, name string, uid uint32, limit int) ([]byte, error) {
+	fd, err := syscall.Openat(int(run.Fd()), name, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, fmt.Errorf("open device clock record: %w", err)
+		return nil, fmt.Errorf("open control record: %w", err)
 	}
-	file := os.NewFile(uintptr(fd), deviceClockFile)
+	file := os.NewFile(uintptr(fd), name)
 	defer func() { _ = file.Close() }()
 	var st syscall.Stat_t
 	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Uid != uid {
 		return nil, errShotDirectory
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxDeviceClockBytes+1))
-	if err != nil || len(data) > maxDeviceClockBytes {
+	data, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
+	if err != nil || len(data) > limit {
 		return nil, errShotDirectory
 	}
 	return data, nil
