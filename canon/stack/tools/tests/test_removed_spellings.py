@@ -2,7 +2,6 @@
 `double-tap` and `hold` work as a team member types them: they send the same injector plans the removed verbs sent.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_removed_spellings"""
 
-import argparse
 import json
 import os
 import sys
@@ -16,7 +15,6 @@ os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 sys.dont_write_bytecode = True
 import frostline_cliux as CU  # noqa: E402
 import frostline_run_verbs as VERBS  # noqa: E402
-from frostline_commands import input as command_input  # noqa: E402
 from frostline_commands import tap  # noqa: E402
 from test_read_route_matrix import Base, run_cli  # noqa: E402
 
@@ -38,7 +36,6 @@ REMOVED = (
 REPLACEMENTS = (
     ["tap", "201", "437", "--count", "2"],
     ["tap", "105", "165", "--hold", "20000"],
-    ["swipe", "105", "165", "186", "110", "500", "--hold", "300ms", "--after", "15s"],
 )
 
 
@@ -160,68 +157,6 @@ class SamePlans(unittest.TestCase):
         )
         self.assertEqual(host.send_plan.call_args.kwargs["timeout"], 10 + 20 * 8)
         host._control_socket_call.assert_not_called()
-
-    def drag(
-        self, fail: type[Exception] | None = None, **over: str | None
-    ) -> tuple[mock.Mock, dict]:
-        host = fake_host()
-        host.Fail = fail
-        args = argparse.Namespace(
-            x1=105.0,
-            y1=165.0,
-            x2=186.0,
-            y2=110.0,
-            ms=500,
-            duration=None,
-            between=None,
-            ease=None,
-            curve=None,
-            no_kick=False,
-            hold="300ms",
-            after="15000ms",
-        )
-        vars(args).update(over)
-        host.parse_dur.return_value = (500, "app")
-        host.dur.side_effect = lambda raw, *a, **k: raw
-        host.SWIPE_MAX_MS = 60000
-        return host, command_input.swipe(args, host)
-
-    def test_swipe_hold_is_the_old_drag_path(self) -> None:
-        host, result = self.drag()
-        self.assertEqual(
-            host.plan_multitouch_fit.call_args.args[0],
-            [
-                [
-                    (0.0, 105.0, 165.0),
-                    (300.0, 105.0, 165.0),
-                    (800.0, 186.0, 110.0),
-                    (15800.0, 186.0, 110.0),
-                ]
-            ],
-        )
-        self.assertEqual(
-            (result["hold_ms"], result["after_ms"], result["duration_ms"]),
-            (300, 15000, 15800.0),
-        )
-        host.plan_swipe.assert_called_once()  # only the early shape check: the drag is not a swipe plan
-
-    def test_swipe_refuses_what_a_drag_cannot_do(self) -> None:
-        refused = type(
-            "Fail",
-            (Exception,),
-            {
-                "__init__": lambda self, kind, message, **extra: Exception.__init__(
-                    self, message
-                )
-            },
-        )
-        for over, why in (
-            ({"hold": None}, "--after goes with --hold"),
-            ({"ease": "linear"}, "no --ease or --curve"),
-            ({"curve": "pan"}, "no --ease or --curve"),
-        ):
-            with self.subTest(over=over), self.assertRaisesRegex(refused, why):
-                self.drag(fail=refused, **over)
 
     def test_code_mode_drag_sends_swipe_with_the_old_defaults(self) -> None:
         drag = {"kind": "drag", "fromPoint": {"x": 1, "y": 2}, "to": {"x": 3, "y": 4}}

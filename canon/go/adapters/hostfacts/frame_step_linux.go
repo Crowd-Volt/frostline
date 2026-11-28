@@ -32,14 +32,28 @@ var (
 // is conservative: a record or a runner it cannot read or tell counts as a hold, because the answer only sends the call on
 // to the Python verb, which decides again.
 func FrameStepHold(session *ControlSession, uid uint32) bool {
+	_, held := FrameStepHeld(session, uid)
+	return held
+}
+
+// FrameStep is the take or freeze that holds the clock, as a queued input's reply names it. Its fields are empty when only
+// the hold is known.
+type FrameStep struct { //nolint:govet // read order
+	Step  json.RawMessage `json:"step"`
+	ID    string          `json:"id"`
+	State string          `json:"state"`
+}
+
+// FrameStepHeld is FrameStepHold with the take that holds the clock.
+func FrameStepHeld(session *ControlSession, uid uint32) (FrameStep, bool) {
 	run, err := openControlRun(session, uid)
 	if err != nil {
-		return false // no control folder, no take
+		return FrameStep{}, false // no control folder, no take
 	}
 	defer func() { _ = run.Close() }()
 	names, err := run.Readdirnames(-1)
 	if err != nil {
-		return errors.Is(err, fs.ErrPermission)
+		return FrameStep{}, errors.Is(err, fs.ErrPermission)
 	}
 	type status struct {
 		name string
@@ -53,7 +67,7 @@ func FrameStepHold(session *ControlSession, uid uint32) bool {
 		}
 	}
 	if len(found) == 0 {
-		return false
+		return FrameStep{}, false
 	}
 	slices.SortFunc(found, func(a, b status) int { return cmp.Compare(b.at, a.at) }) // newest first
 	for _, candidate := range found[:min(len(found), maxFrameStepStatuses)] {
@@ -64,6 +78,7 @@ func FrameStepHold(session *ControlSession, uid uint32) bool {
 		var doc struct {
 			State string          `json:"state"`
 			ID    json.RawMessage `json:"id"`
+			Step  json.RawMessage `json:"step"`
 		}
 		if json.Unmarshal(data, &doc) != nil {
 			continue
@@ -75,15 +90,15 @@ func FrameStepHold(session *ControlSession, uid uint32) bool {
 		}
 		var id string
 		if json.Unmarshal(doc.ID, &id) != nil || !frameStepIDRE.MatchString(id) {
-			return true // an id nothing can check against a time-scale request
+			return FrameStep{State: doc.State, Step: doc.Step}, true // an id nothing can check against a time-scale request
 		}
 		var scaled unix.Stat_t
 		if unix.Fstatat(int(run.Fd()), "frostline-time-scale-"+id+".json", &scaled, unix.AT_SYMLINK_NOFOLLOW) == nil {
 			continue // a time-scale request took the clock over
 		}
-		return runnerAlive(session, uid) != aliveNo
+		return FrameStep{ID: id, State: doc.State, Step: doc.Step}, runnerAlive(session, uid) != aliveNo
 	}
-	return false
+	return FrameStep{}, false
 }
 
 type aliveness int

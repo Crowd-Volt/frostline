@@ -1,0 +1,99 @@
+package observeverbs
+
+import (
+	"context"
+	"encoding/json"
+	"maps"
+	"slices"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/domain/model"
+	"frostline/domain/observe"
+	"frostline/service"
+)
+
+// An input verb's --expect-* is judged here, by the same expectation `frostline expect` runs, in two halves around the input:
+// the input verb arms it before it sends, and checks it after. The answer and the failure's evidence are `expect`'s, under
+// the input verb's name.
+
+var _ service.Expecter = (*Verbs)(nil)
+
+// prepare opens the screen, reads the conditions and arms them. ok is false when refused is the call's whole outcome.
+func (v *Verbs) prepare(ctx context.Context, c *service.Call, r *run, want *service.Conditions) (e *expectation,
+	refused service.Outcome, ok bool) {
+	obs, refused, ok := v.opened(ctx, c, r, r.verb)
+	if !ok {
+		return nil, refused, false
+	}
+	geometry := obs.Geometry()
+	e = &expectation{run: r, obs: obs, visible: want.Visible, gone: want.Gone, contains: want.Contains, change: want.Change,
+		navigated: want.Navigated, step: "step", width: int(geometry.Width), height: int(geometry.Height)}
+	if want.Step != nil && *want.Step != "" {
+		e.step = *want.Step
+	}
+	for _, text := range want.Pixel {
+		spec, err := observe.ParsePixel(text, e.width, e.height)
+		if err != nil {
+			return nil, r.failed(fail("usage", err.Error()).
+				with("next", "frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2")), false
+		}
+		e.pixels = append(e.pixels, spec)
+	}
+	timeout, f := r.duration(want.Timeout, expectTimeoutS, "expect timeout", true, false)
+	if f != nil {
+		return nil, r.failed(f), false
+	}
+	e.timeout = timeout
+	if f = e.arm(ctx); f != nil {
+		return nil, r.failed(f), false
+	}
+	return e, service.Outcome{}, true
+}
+
+// judging is one input's armed expectation.
+type judging struct{ e *expectation }
+
+// Arm implements service.Expecter.
+func (v *Verbs) Arm(ctx context.Context, c *service.Call, started time.Time, want *service.Conditions) (service.Expecting, *service.Outcome) {
+	r := v.begin(c, string(c.Verb))
+	r.started = started
+	e, refused, ok := v.prepare(ctx, c, r, want)
+	if !ok {
+		return nil, &refused
+	}
+	return &judging{e: e}, nil
+}
+
+// Check implements service.Expecting.
+func (j *judging) Check(ctx context.Context, done *service.InputDone) service.Expected {
+	e, r := j.e, j.e.run
+	if len(done.Moving) == 4 {
+		e.moving = &model.Rect{X: done.Moving[0], Y: done.Moving[1], Width: done.Moving[2], Height: done.Moving[3]}
+	}
+	answer, f := e.check(ctx, r.call.RunOwnerOnly)
+	if f == nil {
+		if err := e.obs.Check(ctx); err != nil {
+			f = readFailure(err)
+		}
+	}
+	if f == nil {
+		var times map[string]service.Duration
+		if err := json.Unmarshal(encode(r.echo), &times); err != nil {
+			times = nil
+		}
+		return service.Expected{Met: encode(answer), Times: times}
+	}
+	for _, name := range slices.Sorted(maps.Keys(done.Durations)) {
+		r.echo.set(name, done.Durations[name])
+	}
+	if done.Effect != nil {
+		f.with("effect", done.Effect)
+	}
+	out := r.failed(f)
+	out.Started = true // the input was sent, whatever its conditions found
+	if out.Err != nil {
+		out.Err.Effect = wire.EffectApplied
+	}
+	return service.Expected{Failed: &out}
+}

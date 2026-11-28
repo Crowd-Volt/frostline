@@ -16,9 +16,11 @@ import (
 )
 
 const (
-	maxRequest  = 4 << 10
-	maxReply    = 8 << 20
-	callTimeout = 25 * time.Second
+	maxRequest = 4 << 10
+	// maxPlanRequest holds the "plan" method's steps: 8192 steps of 32 bytes in base64, and the envelope.
+	maxPlanRequest = 8192*32*4/3 + maxRequest
+	maxReply       = 8 << 20
+	callTimeout    = 25 * time.Second
 )
 
 var (
@@ -75,22 +77,27 @@ func (e *RemoteError) Error() string {
 // Call exchanges one version-2 request and returns its validated JSON object.
 // The caller supplies method-specific encoding and validates result fields.
 func (c Client) Call(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
+	return c.callWithin(ctx, callTimeout, method, params)
+}
+
+// callWithin is Call with its own time limit: a "plan" lasts as long as the input it plays.
+func (c Client) callWithin(ctx context.Context, limit time.Duration, method string, params json.RawMessage) (json.RawMessage, error) {
 	if !validRequest(method, params) || c.Dial == nil {
 		return nil, ErrProtocol // refuse before dialing or authenticating anything
 	}
 	if c.persistent != nil {
-		return c.persistentCall(ctx, method, params)
+		return c.persistentCall(ctx, limit, method, params)
 	}
-	return c.withConnection(ctx, func(conn net.Conn) (json.RawMessage, error) {
+	return c.withConnection(ctx, limit, func(conn net.Conn) (json.RawMessage, error) {
 		return exchangeFrame(conn, 1, method, params)
 	})
 }
 
-func (c Client) withConnection(ctx context.Context, run func(net.Conn) (json.RawMessage, error)) (json.RawMessage, error) {
+func (c Client) withConnection(ctx context.Context, limit time.Duration, run func(net.Conn) (json.RawMessage, error)) (json.RawMessage, error) {
 	if c.Dial == nil {
 		return nil, ErrProtocol
 	}
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	conn, err := c.Dial(ctx)
 	if err != nil {
@@ -142,11 +149,15 @@ func sendRequest(conn net.Conn, id uint64, method string, params json.RawMessage
 		return ErrProtocol
 	}
 	payload, err := json.Marshal(request{Protocol: "2.0", Method: method, Params: params, ID: id, Version: 2})
-	if err != nil || len(payload) > maxRequest {
+	limit := maxRequest
+	if method == "plan" {
+		limit = maxPlanRequest
+	}
+	if err != nil || len(payload) > limit {
 		return ErrProtocol
 	}
 	var header [4]byte
-	binary.BigEndian.PutUint32(header[:], uint32(len(payload))) //nolint:gosec // maxRequest checked above
+	binary.BigEndian.PutUint32(header[:], uint32(len(payload))) //nolint:gosec // the limit is checked above
 	frame := append(header[:], payload...)
 	if n, writeErr := conn.Write(frame); writeErr != nil {
 		return fmt.Errorf("send device control frame: %w", writeErr)

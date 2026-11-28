@@ -47,7 +47,7 @@ before it is built, so the core side (W2-tap) can code to it.
   recorded in the session, and native.
 - **Framing.** Each frame is a u32 big-endian length followed by one strict JSON value:
   - duplicate keys, NaN and Infinity, lone surrogates and trailing data are refused;
-  - a request is at most 4 KiB, a reply at most 8 MiB;
+  - a request is at most 4 KiB (a `plan` at most about 346 KiB: its steps in base64), a reply at most 8 MiB;
   - the length is checked before the body is read;
   - a malformed frame closes the connection, with no reply;
   - request ids strictly increase per connection: a repeated or smaller id closes it.
@@ -55,7 +55,7 @@ before it is built, so the core side (W2-tap) can code to it.
   - Connections: 8 per server, at most 5 per peer process.
   - Work: 2 observer or tap calls in flight per device. Further calls wait up to 3 s, then get `busy` with nothing sent.
     The wait also ends when the server stops (`no-session`, nothing sent).
-  - Each call has one 25 s budget from its arrival. It covers the wait for a work slot, every lock wait and every mailbox
+  - Each call has one 25 s budget from its arrival (a `plan` has its `await_ms` more). It covers the wait for a work slot, every lock wait and every mailbox
     step. Directory enumeration is capped at 4,096 names.
   - Idle: 5 s per frame.
   - **Shutdown.** It cancels the calls in flight and drains them for at most 3 s. It then closes every connection in both
@@ -67,6 +67,11 @@ before it is built, so the core side (W2-tap) can code to it.
     checks, immediately before the plan is written. After the write, the command was sent: a later failure leaves the
     outcome unknown, and the reply says so (`outcome-unknown`, or an error whose `data.sent` is true).
   - **Locks.** Mailbox locks and work slots are released by `defer`, so a recovered fault never keeps one.
+
+`plan` is the core's `swipe` and `key`. It uses the request-ID log of a version-2 `tap`: the ID enters the log before
+the plan can be written, one ID publishes at most one plan, and after publication anything but the injector's `done`
+is `outcome-unknown`. `await_ms` 0 returns as soon as the plan is published, for a frame-step take that holds the device
+clock and runs the plan at its next step.
 
 ## Guest files
 
@@ -92,6 +97,7 @@ unique per connection. Each request gets exactly one reply: `{"jsonrpc":"2.0","i
 | `tree`, `look` | `all_nodes` bool, `hit` bool | the observer's reply: `status` string (≤ 64 chars) and optional `nodes` (≤ 50,000 objects) |
 | `tap` | `x`, `y` finite numbers in [-4096, 4096]; `hold_ms` integer 0..10000 | `{"plan": n, "injector": status}` |
 | `present_wait` | `after` uint64; `timeout_ms` 1..1000 | `{"count": n}` once the activity count differs from `after`, or `{"count": null}` on timeout |
+| `plan` (version 2 only) | `rid`, `epoch`, `generation` as a version-2 `tap`; `await_ms` 0..3600000; `steps` base64 of 1..8192 whole 32-byte plan steps (down, move, up, key down, key up, touch frame, finger), finite points | `{"plan": n, "injector": "done"}`, or `"queued"` when `await_ms` is 0 |
 
 A `tree` or `look` that gets no answer in the text-command timeout fails with `timeout` and data saying where the time went (soak 11-25: a timed-out read was nearly always not started by the app's main thread). `read_state` is `no-pickup` (the observer never claimed the command: no `.taken`), `queued` (claimed, but the app's main thread has not started it: no `.started`; busy or blocked, nothing here measures the host's load), `blocked` (the same, and the command before it was also claimed, never started and never answered: the main thread has not started two reads in a row, so a relaunch comes first) or `walking` (started, not finished). The data also has `taken`, `started`, `waited_ms`, `text_cmd`, `read_why` and `next`, and `queued_ms` (the observer's own measure of the queue time, from the `.started` mark) when the mark carries one. `.taken` is judged with `lstat`, as the Python reader does. The mark is written by the guest: only a regular file counts, it is opened once without following a link (its modification time and bytes are that one file's), at most 256 bytes are read, a duplicate key or a `queued_ms` that is not a finite number from 0 to 86,400,000 is left out, and the walk time in `read_why` is clamped to the wait. A consumer rebuilds its own sentence from `read_state` and the numbers; `read_why` is for people reading the raw reply.
 
@@ -109,7 +115,9 @@ Error codes: `busy`, `timeout`, `unavailable`, `no-session`, `session`, `usage`,
 - A request without `"v"` is version 1. The server answers version N and N-1, today 2 and 1. A version-1 request is answered
   in the version-1 shape.
 - A version outside that range closes the connection. The caller learns the server's version from `ping`, which in version 2
-  replies `{"session", "v", "epoch", "generation"}`.
+  replies `{"session", "v", "epoch", "generation", "plan"}`. `plan` is the version of the "plan" method the server takes
+  (1). A server without the member was started before "plan" existed and closes the connection on it, so a caller does not
+  send one and says to stop the device and start it again (a relaunch keeps the supervisor).
 
 ## Version 2: the request-ID log (root ruling 17)
 

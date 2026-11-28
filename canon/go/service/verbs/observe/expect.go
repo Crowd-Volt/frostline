@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"frostline/domain/locator"
+	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/schema"
@@ -33,46 +34,27 @@ func (v *Verbs) expect(ctx context.Context, c *service.Call) service.Outcome {
 	if !ok {
 		return r.failed(fail("usage", "invalid expect arguments"))
 	}
-	if len(args.Visible) == 0 && len(args.Gone) == 0 && !flag(args.Change) && !flag(args.Navigated) && len(args.Pixel) == 0 {
+	want := &service.Conditions{Visible: args.Visible, Gone: args.Gone, Pixel: args.Pixel, Timeout: args.Timeout, Step: args.Step,
+		Contains: flag(args.Contains), Change: flag(args.Change), Navigated: flag(args.Navigated)}
+	if !want.Asked() {
 		return r.failed(fail("usage", "expect what? --visible LABEL, --gone LABEL, --pixel X,Y=RRGGBB, --change or --navigated").
 			with("next", `frostline expect --visible "Done" --timeout 20 --step save`))
 	}
-	obs, refused, ok := v.opened(ctx, c, r, "expect")
+	e, refused, ok := v.prepare(ctx, c, r, want)
 	if !ok {
 		return refused
-	}
-	geometry := obs.Geometry()
-	e := &expectation{run: r, obs: obs, visible: args.Visible, gone: args.Gone, contains: flag(args.Contains), change: flag(args.Change),
-		navigated: flag(args.Navigated), step: "step", width: int(geometry.Width), height: int(geometry.Height)}
-	if args.Step != nil && *args.Step != "" {
-		e.step = *args.Step
-	}
-	for _, text := range args.Pixel {
-		spec, err := observe.ParsePixel(text, e.width, e.height)
-		if err != nil {
-			return r.failed(fail("usage", err.Error()).with("next", "frostline expect --pixel 200,300=ff3b30   or   --pixel 0,400,402,200=ff3b30~40@2"))
-		}
-		e.pixels = append(e.pixels, spec)
-	}
-	timeout, f := r.duration(args.Timeout, expectTimeoutS, "expect timeout", true, false)
-	if f != nil {
-		return r.failed(f)
-	}
-	e.timeout = timeout
-	if f = e.arm(ctx); f != nil {
-		return r.failed(f)
 	}
 	answer, f := e.check(ctx, c.RunOwnerOnly)
 	if f != nil {
 		return r.failed(f)
 	}
-	if err := obs.Check(ctx); err != nil {
+	if err := e.obs.Check(ctx); err != nil {
 		return r.failed(readFailure(err))
 	}
 	return r.finish(answer.set("ok", true), nil)
 }
 
-type expectation struct {
+type expectation struct { //nolint:govet // read order
 	run       *run
 	obs       ports.Observer
 	step      string
@@ -81,13 +63,15 @@ type expectation struct {
 	pixels    []observe.PixelSpec
 	base      []uint32
 	baseNodes []observe.Node
-	baseNav   locator.NavSnapshot
-	timeout   float64
-	width     int
-	height    int
-	contains  bool
-	change    bool
-	navigated bool
+	// baseLocator is the screen --navigated compares with, and moving a region that kept moving since: it is left out of both.
+	baseLocator []locator.Node
+	moving      *model.Rect
+	timeout     float64
+	width       int
+	height      int
+	contains    bool
+	change      bool
+	navigated   bool
 }
 
 func (e *expectation) wanted() []string {
@@ -124,7 +108,7 @@ func (e *expectation) arm(ctx context.Context) *failure {
 		if err != nil {
 			return readFailure(err)
 		}
-		e.baseNodes, e.baseNav = screen.Nodes, locator.NavOf(screen.Locator)
+		e.baseNodes, e.baseLocator = screen.Nodes, screen.Locator
 	}
 	return nil
 }
@@ -168,10 +152,13 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *fail
 		unmet = unmet[:0]
 		if needTree {
 			read, err := tw.read(ctx, false, false)
-			if err != nil {
+			switch {
+			case err == nil:
+				screen, nodes, haveScreen = read, read.Nodes, true
+			case !haveScreen || ctx.Err() != nil || clock.Now().Before(deadline):
 				return nil, readFailure(err)
+				// Else the expectation's own deadline cut this read off: the answer is what the last screen read showed.
 			}
-			screen, nodes, haveScreen = read, read.Nodes, true
 			if baseline == nil {
 				baseline = nodes
 			}
@@ -197,7 +184,7 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *fail
 		if !changed {
 			unmet = append(unmet, "the screen changes")
 		}
-		if e.navigated && haveScreen && locator.NavChanged(&e.baseNav, navOf(&screen), expectNavChanges) == "" {
+		if e.navigated && haveScreen && !e.moved(&screen) {
 			unmet = append(unmet, "another screen (navigated)")
 		}
 		if len(unmet) == 0 {
@@ -227,9 +214,10 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *fail
 	return nil, e.failure(ctx, t0, nodes, baseline, unmet, ownerOnly, needTree)
 }
 
-func navOf(screen *ports.Screen) *locator.NavSnapshot {
-	snapshot := locator.NavOf(screen.Locator)
-	return &snapshot
+// moved reports whether screen is another screen than the one armed on.
+func (e *expectation) moved(screen *ports.Screen) bool {
+	was, now := locator.NavOf(locator.Outside(e.baseLocator, e.moving)), locator.NavOf(locator.Outside(screen.Locator, e.moving))
+	return locator.NavChanged(&was, &now, expectNavChanges) != ""
 }
 
 var evidenceStep = regexp.MustCompile(`[^A-Za-z0-9_.-]+`)

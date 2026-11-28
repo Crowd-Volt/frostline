@@ -729,6 +729,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	// except for a registered late-gated read handler, which applies the read gate itself.
 	if verb.Impl == ImplGo && !grant.Valid() && !s.lateRead(verb.Name, deferred.Valid()) {
 		step(CeRefused)
+		if printed, out, ok := s.nothingRunning(context.Background(), caller, &verb, w, deferred); ok {
+			if len(printed) > 0 {
+				_ = c.send(wire.Out{B64: printed})
+			}
+			_ = c.send(wire.Exit{Code: out.Code, Error: out.Err})
+			return
+		}
 		s.deny(c, w, caller.Account, &authz.Denial{Message: "this call needs a check Frostline cannot make yet; nothing was done",
 			Next: "frostline devices"})
 		return
@@ -739,7 +746,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	step(CeAuthorized)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	deadline := callDeadline(started, w.DeadlineMS, &verb)
+	deadline := awaitedDeadline(started, w.DeadlineMS, &verb, args)
 	if !deadline.IsZero() {
 		var stop context.CancelFunc
 		ctx, stop = context.WithDeadline(ctx, deadline)
@@ -913,6 +920,17 @@ const (
 	maxLegacyWallTime   = 600 * time.Second
 	maxFlowPlanWallTime = 30 * time.Second
 )
+
+// awaitedDeadline is callDeadline, with room for the wait a native input's --expect-* asks for after the input: the
+// verb's default plus the most a legacy verb gets. frostline expect bounds its own wait (--expect-timeout, app seconds).
+func awaitedDeadline(start time.Time, requestedMS int64, verb *Verb, args Args) time.Time {
+	deadline := callDeadline(start, requestedMS, verb)
+	if verb.Impl != ImplGo || requestedMS > 0 || deadline.IsZero() ||
+		!slices.ContainsFunc(args.Flags(), func(flag string) bool { return strings.HasPrefix(flag, "--expect-") }) {
+		return deadline
+	}
+	return deadline.Add(maxLegacyWallTime)
+}
 
 func callDeadline(start time.Time, requestedMS int64, verb *Verb) time.Time {
 	var length time.Duration

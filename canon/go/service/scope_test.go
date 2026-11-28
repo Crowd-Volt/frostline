@@ -28,13 +28,18 @@ func (scopeFacts) UID(account string) (uint32, bool, error) {
 
 // scopeSessions is the live state: who has what up, and whose run each device's session is.
 type scopeSessions struct {
-	err  error
-	live map[string][]string
-	runs map[string]string
+	err     error
+	live    map[string][]string
+	runs    map[string]string
+	started []string // devices with a session record
 }
 
 func (s *scopeSessions) OwnLive(_ context.Context, account string) ([]string, error) {
 	return s.live[account], s.err
+}
+
+func (s *scopeSessions) Started(_ context.Context, device string) (bool, error) {
+	return slices.Contains(s.started, device), s.err
 }
 
 func (s *scopeSessions) RunOwned(_ context.Context, device, account string) (bool, error) {
@@ -156,12 +161,12 @@ func TestCommitRefusesACodeModeCallWhoseRunChangedHands(t *testing.T) {
 func TestEveryScopedVerbIsOnPythonsLiveDeviceList(t *testing.T) {
 	t.Parallel()
 	got := []string{}
-	for _, verb := range []string{"_blob", "_enroll", "_owner", "_session", "look", "screenshot", "swipe", "tap", "ui-tree", "up"} {
+	for _, verb := range []string{"_blob", "_enroll", "_owner", "_session", "key", "look", "screenshot", "swipe", "tap", "ui-tree", "up"} {
 		if actsOnLiveDevice(verb) {
 			got = append(got, verb)
 		}
 	}
-	if !slices.Equal(got, []string{"look", "screenshot", "tap", "ui-tree"}) {
+	if !slices.Equal(got, []string{"key", "look", "screenshot", "swipe", "tap", "ui-tree"}) {
 		t.Fatalf("scoped verbs %v", got)
 	}
 }

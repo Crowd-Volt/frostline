@@ -554,6 +554,9 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, deadl
 			arg += " hit"
 		}
 		return d.textCmd(fr, "tree", arg, deadline, cancelled)
+	case "plan":
+		await, _ := isInt(p["await_ms"], 0, ctrlMaxAwaitMS)
+		return d.logged(cur, fr, gen, p, planBytes(p["steps"]), time.Duration(await)*time.Millisecond, deadline, cancelled)
 	case "tap":
 		x, _ := isCoord(p["x"])
 		y, _ := isCoord(p["y"])
@@ -562,42 +565,12 @@ func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, deadl
 			return nil, err
 		}
 		// version 2: the request enters the log before its plan can be written; its plan is published at most once
-		rid, logged := isString(p["rid"])
-		attempts := 2 // version 1: frostline_core._send_plan's one retry on an abort (no request ID, no at-most-once)
+		_, logged := isString(p["rid"])
 		if logged {
-			want, err := d.fence(p)
-			if err != nil {
-				return nil, err
-			}
-			if err := d.log.admit(gen, want, rid); err != nil {
-				return nil, err
-			}
-			attempts = 1 // REVIEW-1422 H3: never a second plan for one ID (the injector cannot prove nothing was sent)
-			var receipt map[string]any
-			defer func() { d.log.finish(gen, rid, receipt) }() // also on a panic or an early return: seen, no receipt
-			if tapAdmitHook != nil {
-				tapAdmitHook()
-			}
-			// the refs expire only once every check before publication passed (REVIEW-1422 L1, VERIFY-1422 L1)
-			n, status, sent, err := d.sendPlan(cur, fr, tapSteps(x, y, hold), attempts, deadline, cancelled,
-				func() error { return expireRows(cur) })
-			if sent {
-				receipt = map[string]any{"plan": int(n), "injector": status} // guest-written: evidence only
-				if status == "" {
-					receipt = nil
-				}
-			}
-			switch {
-			case err != nil && sent:
-				return nil, outcomeUnknown(err, n, status)
-			case err != nil:
-				return nil, err
-			case status != "done":
-				return nil, outcomeUnknown(cfail("device-failed", "the injector did not report the plan done", nil), n, status)
-			}
-			return map[string]any{"plan": int(n), "injector": status}, nil
+			return d.logged(cur, fr, gen, p, tapSteps(x, y, hold), planTimeout, deadline, cancelled)
 		}
-		n, status, _, err := d.sendPlan(cur, fr, tapSteps(x, y, hold), attempts, deadline, cancelled,
+		// version 1: frostline_core._send_plan's one retry on an abort (no request ID, no at-most-once)
+		n, status, _, err := d.sendPlan(cur, fr, tapSteps(x, y, hold), 2, planTimeout, deadline, cancelled,
 			func() error { return expireRows(cur) })
 		if err != nil {
 			return nil, err
@@ -803,7 +776,7 @@ func step(kind uint32, x, y float64, delay uint32) []byte {
 // a re-read context id on an abort; version 2 passes 1). sent reports whether any plan was published: after that, a
 // failure leaves the outcome unknown. prePublish (the screen refs' expiry) runs only once every check before the first
 // publication has passed, immediately before it (VERIFY-1422 L1).
-func (d *ctrlDevice) sendPlan(cur map[string]any, fr string, steps []byte, attempts int, deadline time.Time, cancelled func() bool, prePublish func() error) (n int64, status string, sent bool, err error) {
+func (d *ctrlDevice) sendPlan(cur map[string]any, fr string, steps []byte, attempts int, awaitFor time.Duration, deadline time.Time, cancelled func() bool, prePublish func() error) (n int64, status string, sent bool, err error) {
 	for attempt := 1; attempt <= attempts; attempt++ {
 		n, err = d.publishPlan(cur, fr, steps, deadline, cancelled, prePublish)
 		prePublish = nil
@@ -814,7 +787,7 @@ func (d *ctrlDevice) sendPlan(cur map[string]any, fr string, steps []byte, attem
 			return n, status, sent, err
 		}
 		result := fr + fmt.Sprintf("/frostline-plan-result-%d.json", n)
-		until := time.Now().Add(planTimeout)
+		until := time.Now().Add(awaitFor)
 		var value map[string]any
 		for time.Now().Before(until) && time.Now().Before(deadline) {
 			if v, rerr := receipt(result, planReceiptLimit); rerr == nil {

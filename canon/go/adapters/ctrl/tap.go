@@ -95,7 +95,7 @@ func classifyTapError(err error) error {
 			Sent bool `json:"sent"`
 		}
 		if json.Unmarshal(remote.Data, &data) != nil || data.Sent {
-			return fmt.Errorf("control tap may have sent input: %w", err)
+			return fmt.Errorf("the control call may have sent input: %w", err)
 		}
 		switch remote.Code {
 		case "stale-epoch", "stale-session", "unavailable", "no-session":

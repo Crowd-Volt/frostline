@@ -1,0 +1,322 @@
+package inputverbs_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/cli/argparse"
+	"frostline/domain/domaintest"
+	"frostline/domain/gesture"
+	"frostline/domain/model"
+	"frostline/ports"
+	"frostline/ports/fake"
+	"frostline/schema"
+	"frostline/service"
+	"frostline/service/journal"
+	"frostline/service/tap"
+	inputverbs "frostline/service/verbs/input"
+)
+
+type heldKeys struct{ record []byte }
+
+func (h *heldKeys) HeldKeys(context.Context) []byte { return h.record }
+func (h *heldKeys) KeepHeldKeys(_ context.Context, record []byte) error {
+	h.record = record
+	return nil
+}
+
+type records struct{ kept [][]byte }
+
+func (r *records) AppExit(context.Context) *tap.AppExit { return nil }
+func (r *records) LastAction(context.Context) []byte    { return nil }
+func (r *records) KeepAction(_ context.Context, record []byte) error {
+	r.kept = append(r.kept, record)
+	return nil
+}
+
+// still is a device whose screen never moves; each look takes a millisecond of the fake clock.
+type still struct {
+	*fake.Device
+	clock *fake.Clock
+}
+
+func (d *still) Observe(ctx context.Context, scope ports.EvidenceRequest, _ model.Budget) (model.Observation, error) {
+	if err := d.clock.WaitUntil(ctx, d.clock.Now()+1e6); err != nil {
+		return nil, err
+	}
+	at := d.clock.Now()
+	return model.Presented{Evidence: []model.Evidence{domaintest.Still()}, PresentedAt: at,
+		Sample: model.SampleIdentity{Session: scope.Session, AppEpoch: scope.AppEpoch, At: at, Sequence: model.Sequence(at)}}, nil
+}
+
+type box struct { //nolint:govet // read order
+	t       *testing.T
+	store   *fake.Store
+	clock   *fake.Clock
+	keys    heldKeys
+	records records
+	sent    [][]byte
+	awaits  []time.Duration
+	held    *inputverbs.HeldClock
+	judge   *judge
+	// outdated: the device's supervisor predates "plan"
+	outdated bool
+	scale    model.TimeScale
+	screen   model.Geometry
+	opened   int
+}
+
+func newBox(t *testing.T) *box {
+	t.Helper()
+	return &box{t: t, store: fake.NewStore(0), clock: fake.NewClock(100), scale: 1,
+		screen: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}, judge: &judge{}}
+}
+
+type answer struct {
+	reply   map[string]any
+	raw     string
+	outcome service.Outcome
+}
+
+// run is one call as the core hands it to the handler. id names the request, so a second run with it is a repeat.
+func (b *box) run(id string, argv ...string) *answer {
+	t := b.t
+	t.Helper()
+	if len(argv) == 0 {
+		t.Fatal("no command")
+	}
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := argparse.Parse(&catalog, argv, argparse.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(parsed.Args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := service.SchemaDecoder(&catalog, argv[0])(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := domaintest.Snapshot()
+	snap.TimeScale = b.scale
+	if _, found, loadErr := b.store.Load(t.Context(), snap.Session.DeviceID); loadErr != nil {
+		t.Fatal(loadErr)
+	} else if !found {
+		if swapped, swapErr := b.store.CompareAndSwap(t.Context(), nil, &snap); !swapped || swapErr != nil {
+			t.Fatalf("seed device: %v, %v", swapped, swapErr)
+		}
+	}
+	receipt := domaintest.Receipt()
+	receipt.RequestID, receipt.InjectorPlan, receipt.At = model.RequestID(id), 7, b.clock.Now()+1_500_000
+	delivered := fake.ReceiptStep{Receipt: model.DeliveredReceipt{Receipt: receipt.Receipt}}
+	if b.held != nil {
+		delivered.Receipt = model.QueuedReceipt(receipt)
+	}
+	device := &still{Device: fake.NewDevice(b.clock, nil, []fake.ReceiptStep{delivered}), clock: b.clock}
+	b.judge.plans = func() int { return len(b.sent) }
+	verbs := inputverbs.New(tap.New(journal.New(b.store, b.clock), b.clock), func(context.Context, *service.Call) (inputverbs.Device, error) {
+		b.opened++
+		return inputverbs.Device{Held: b.held, Keys: &b.keys, Outdated: b.outdated,
+			Call: tap.Call{Owner: snap.Owner, Snapshot: snap, Budget: model.Budget{Deadline: 1e12}, Mode: model.ModeControl,
+				Geometry: b.screen, Recheck: func(context.Context) error { return nil }, Records: &b.records, Render: ports.NoRender},
+			Send: func(steps []byte, await time.Duration) (ports.Device, string) {
+				b.sent, b.awaits = append(b.sent, steps), append(b.awaits, await)
+				sum := sha256.Sum256(steps)
+				return device, hex.EncodeToString(sum[:])
+			}}, nil
+	}, b.judge, nil)
+	var handler inputverbs.Handler = verbs.Swipe()
+	if argv[0] == "key" {
+		handler = verbs.Key()
+	}
+	var stdout bytes.Buffer
+	out := &answer{outcome: verbs.Serve(handler)(t.Context(), &service.Call{Verb: wire.VerbName(argv[0]), Args: args,
+		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, RequestID: model.RequestID(id)})}
+	out.raw = strings.TrimSpace(stdout.String())
+	if out.raw == "" && out.outcome.Err != nil {
+		return out // a failure the front words from the wire error
+	}
+	if err := json.Unmarshal([]byte(out.raw), &out.reply); err != nil {
+		t.Fatalf("%v: reply %q, outcome %+v %+v", argv, out.raw, out.outcome, out.outcome.Err)
+	}
+	return out
+}
+
+func has(t *testing.T, a *answer, want string) {
+	t.Helper()
+	if !strings.Contains(a.raw, want) {
+		t.Fatalf("reply lacks %s: %s", want, a.raw)
+	}
+}
+
+// steps lists plan i's steps as kind:usage.
+func (b *box) steps(i int) []string {
+	var out []string
+	raw := b.sent[i]
+	for at := 0; at < len(raw); at += gesture.StepSize {
+		out = append(out, fmt.Sprintf("%d:%d", raw[at], uint32(raw[at+28])))
+	}
+	return out
+}
+
+func TestAKeyIsSentOnceAndRepliesAsPythonDoes(t *testing.T) {
+	b := newBox(t)
+	got := b.run("one", "key", "backspace", "--count", "2")
+	has(t, got, `"ok":true,"key":"backspace","count":2,"plan":7,"injector":"done","effect":{"screen_changed":false`)
+	has(t, got, `"note":"no effect: neither the screen nor the tree changed"`)
+	has(t, got, `"time":{"base":"app","durations":{"settle_timeout":{"given":"5.0","app_ms":5000,"wall_ms":5000}},"scale":1}`)
+	if got.outcome.Code != 0 || !got.outcome.Started || len(b.sent) != 1 || strings.Join(b.steps(0), " ") != "5:42 6:42 5:42 6:42" {
+		t.Fatalf("outcome %+v, plans %d %v", got.outcome, len(b.sent), b.steps(0))
+	}
+	if len(b.records.kept) != 1 || !strings.Contains(string(b.records.kept[0]), `"target": null, "kind": "key"`) {
+		t.Fatalf("last action %s", b.records.kept)
+	}
+	// The same request id again: the stored receipt answers, and the device is not asked a second time (its one scripted
+	// receipt is gone, so a second injection would not be "done").
+	again := b.run("one", "key", "backspace", "--count", "2")
+	has(t, again, `"plan":7,"injector":"done"`)
+	// The same id for other input is refused with nothing sent.
+	if other := b.run("one", "key", "return"); other.outcome.Code == 0 || !strings.Contains(other.outcome.Err.Message, "another operation") {
+		t.Fatalf("another input under a used id: %+v", other.outcome)
+	}
+}
+
+func TestAnOptionOnlyThePythonVerbHadIsRefusedBeforeTheDevice(t *testing.T) {
+	for _, argv := range [][]string{
+		{"swipe", "200", "700", "200", "300", "--only", "buttons"},
+		{"swipe", "200", "700", "200", "300", "--keep-target", "Done"},
+		{"key", "return", "--verify-settle"},
+		{"key", "return", "--surprise-key", "k"},
+	} {
+		b := newBox(t)
+		got := b.run("r", argv...)
+		if got.outcome.Code != 2 || b.opened != 0 || got.reply["error"] != "usage" || !strings.Contains(got.raw, "is not available") {
+			t.Fatalf("%v: opened %d, %+v %s", argv, b.opened, got.outcome, got.raw)
+		}
+	}
+}
+
+func TestUsageErrorsComeBeforeTheDevice(t *testing.T) {
+	for want, argv := range map[string][]string{
+		"swipe takes X1 Y1 X2 Y2 or --between REF REF":                                {"swipe", "200", "700"},
+		"--after goes with --hold":                                                    {"swipe", "1", "2", "3", "4", "--after", "1s"},
+		"a drag after --hold moves at constant speed: no --ease or --curve":           {"swipe", "1", "2", "3", "4", "--hold", "1s", "--curve", "pan"},
+		"--curve and --ease both shape the swipe":                                     {"swipe", "1", "2", "3", "4", "--curve", "pan", "--ease", "ease"},
+		"swipe duration must be 16 ms..60 s of app time; '64000' is 64 s of app time": {"swipe", "1", "2", "3", "4", "64000"},
+		"key needs NAME (or --timeline)":                                              {"key"},
+		"--timeline replaces NAME, --down and --up":                                   {"key", "a", "--timeline", "a@0-10"},
+		"--down/--up take no --count or --hold":                                       {"key", "a", "--down", "--hold", "1s"},
+		"unknown key 'volumeup'":                                                      {"key", "volumeup"},
+		"--settle-timeout '0'":                                                        {"key", "a", "--settle-timeout", "0"},
+		"--count takes 1..4096 for a":                                                 {"key", "a", "--count", "100000000"},
+	} {
+		b := newBox(t)
+		got := b.run("r", argv...)
+		if got.outcome.Code != 2 || b.opened != 0 || !strings.Contains(got.raw, want) {
+			t.Errorf("%v: opened %d, want %q: %s", argv, b.opened, want, got.raw)
+		}
+	}
+}
+
+func TestASwipeAtATimeScaleCarriesAppTimeAndTheHostWaitsForAllOfIt(t *testing.T) {
+	b := newBox(t)
+	b.scale = 16
+	got := b.run("s", "swipe", "200", "600", "200", "300", "wall:64s", "--no-wait")
+	has(t, got, `"ok":true,"from":[200.0,600.0],"to":[200.0,300.0],"duration_ms":4000,"ease":"linear","kick":{"pt":16,"ms":100},"plan":7`)
+	has(t, got, `"swipe_duration":{"given":"wall:64s","app_ms":4000,"wall_ms":64000}`)
+	has(t, got, `"time_scale":16`)
+	if strings.Contains(got.raw, `"effect"`) || b.awaits[0] < 64*time.Second {
+		t.Fatalf("await %s: %s", b.awaits[0], got.raw)
+	}
+}
+
+func TestASwipeThatStartsOffTheScreenIsRefusedWithThePointsItProbablyMeant(t *testing.T) {
+	b := newBox(t)
+	got := b.run("s", "swipe", "600", "2100", "600", "900")
+	has(t, got, `point 600,2100 is outside the 402x874 screen (points, not pixels): these look like pixels of a 3x picture; in points they are 200 700 200 300`)
+	has(t, got, `"next":"frostline swipe 200 700 200 300   (pixels / 3; ui-tree and look --labels give points)"`)
+	if got.outcome.Code != 2 || len(b.sent) != 0 {
+		t.Fatalf("outcome %+v, %d plans", got.outcome, len(b.sent))
+	}
+}
+
+func TestALandscapeSwipeIsSentInDisplayPoints(t *testing.T) {
+	b := newBox(t)
+	b.screen.Orientation = model.LandscapeRight
+	got := b.run("s", "swipe", "700", "200", "100", "200", "--no-wait")
+	has(t, got, `"from":[700.0,200.0],"to":[100.0,200.0]`)
+	want := gesture.Encode(mustPlan(t, gesture.Swipe{X0: 202, Y0: 700, X1: 202, Y1: 100, MS: 300}))
+	if !bytes.Equal(b.sent[0], want) {
+		t.Fatalf("plan was not turned onto the display")
+	}
+}
+
+func mustPlan(t *testing.T, swipe gesture.Swipe) []gesture.Step {
+	t.Helper()
+	steps, err := swipe.Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return steps
+}
+
+func TestAStrictInputWithNoEffectFailsWithExit18(t *testing.T) {
+	b := newBox(t)
+	got := b.run("s", "swipe", "200", "700", "200", "300", "600", "--curve", "pan", "--strict")
+	if got.outcome.Code != 18 || got.reply["error"] != "no-effect" || !got.outcome.Started {
+		t.Fatalf("%+v %s", got.outcome, got.raw)
+	}
+	has(t, got, `no movement recognised: the screen did not change. A drag that starts slowly is read as a long press (this one was sent without the start kick)`)
+}
+
+func TestAHeldDragThatChangesNothingSaysSoAsASwipe(t *testing.T) {
+	b := newBox(t)
+	got := b.run("d", "swipe", "200", "600", "200", "500", "400", "--hold", "300ms")
+	has(t, got, `no movement recognised: the screen did not change. A drag that starts slowly is read as a long press (this one was sent without the start kick)`)
+}
+
+func TestAHeldClockQueuesTheKeysWithoutReadingTheScreen(t *testing.T) {
+	b := newBox(t)
+	b.held = &inputverbs.HeldClock{ID: "take-1", State: "paused", Step: json.RawMessage("3")}
+	got := b.run("q", "key", "return")
+	has(t, got, `"ok":true,"key":"return","count":1,"plan":7,"injector":"queued"`)
+	has(t, got, `"frame_step":{"step":3,"id":"take-1","state":"paused"}`)
+	if b.awaits[0] != 0 || strings.Contains(got.raw, `"effect"`) || len(b.records.kept) != 0 {
+		t.Fatalf("await %s: %s", b.awaits[0], got.raw)
+	}
+}
+
+func TestHeldKeysGoDownAndComeUpInOrder(t *testing.T) {
+	b := newBox(t)
+	has(t, b.run("1", "key", "--down", "ctrl+left", "--no-wait"), `"key":"ctrl+left","state":"down","held":["ctrl","left"]`)
+	if string(b.keys.record) != `{"ctrl": 224, "left": 80}` {
+		t.Fatalf("record %s", b.keys.record)
+	}
+	has(t, b.run("2", "key", "a", "--hold", "100ms", "--no-wait"), `"hold_ms":100,"plan":7,"injector":"done","held":["ctrl","left"]`)
+	has(t, b.run("3", "key", "--up", "all", "--no-wait"), `"key":"ctrl+left","state":"up","held":[]`)
+	if got := strings.Join(b.steps(2), " "); got != "6:80 6:224" || string(b.keys.record) != `{}` {
+		t.Fatalf("release %s, record %s", got, b.keys.record)
+	}
+	has(t, b.run("4", "key", "--up", "all"), `"ok":true,"released":[],"held":[]`)
+	if len(b.sent) != 3 {
+		t.Fatalf("nothing held still sent a plan: %d", len(b.sent))
+	}
+}
+
+func TestATimelineAndAHeldDragReplyAsPythonDoes(t *testing.T) {
+	b := newBox(t)
+	has(t, b.run("t", "key", "--timeline", "up@0-3000,left@1000-1800", "--no-wait"), `"ok":true,"timeline":[{"key":"up","from_ms":0,"to_ms":3000},{"key":"left","from_ms":1000,"to_ms":1800}],"total_ms":3000`)
+	has(t, b.run("d", "swipe", "105", "165", "186", "110", "500", "--hold", "300ms", "--after", "1s", "--no-wait"), `"ok":true,"from":[105.0,165.0],"to":[186.0,110.0],"hold_ms":300,"after_ms":1000,"duration_ms":1800.0,"frames":`)
+}

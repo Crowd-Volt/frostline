@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/model"
 	"frostline/service/authz"
 )
 
@@ -18,6 +20,8 @@ type Sessions interface {
 	OwnLive(ctx context.Context, account string) ([]string, error)
 	// RunOwned reports whether device has a session whose run account owns.
 	RunOwned(ctx context.Context, device, account string) (bool, error)
+	// Started reports whether the host has any session record for device.
+	Started(ctx context.Context, device string) (bool, error)
 }
 
 // scopeReadLimit bounds the host reads of one scope decision.
@@ -27,7 +31,7 @@ const scopeReadLimit = 5 * time.Second
 // the one device they have up, else their default device. A verb that flips to Go and is in the Python set is added here.
 func actsOnLiveDevice(verb string) bool {
 	switch verb {
-	case "tap", "look", "screenshot", "ui-tree":
+	case "tap", "swipe", "key", "look", "screenshot", "ui-tree":
 		return true
 	default:
 		return false
@@ -59,6 +63,26 @@ func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Ve
 		return live[0], nil
 	}
 	return authz.DefaultDevice(caller.Account, s.cfg.Facts), nil
+}
+
+// nothingRunning answers a member's swipe or key on their default device when nothing was ever started there: the device
+// has no owner yet, so the call has no grant, and "no app is running" is what it needs to hear. ok is false for every other
+// call, which keeps its refusal.
+func (s *Server) nothingRunning(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, deferred authz.LegacyOnly) (
+	printed []byte, out Outcome, ok bool) {
+	if verb.Name != "swipe" && verb.Name != "key" || !deferred.Valid() || s.cfg.Sessions == nil || caller.Account == "" ||
+		w.RunOwnerOnly || string(w.Device) != authz.DefaultDevice(caller.Account, s.cfg.Facts) {
+		return nil, Outcome{}, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, scopeReadLimit)
+	defer cancel()
+	if started, err := s.cfg.Sessions.Started(ctx, string(w.Device)); err != nil || started {
+		return nil, Outcome{}, false
+	}
+	var stdout bytes.Buffer
+	call := &Call{Verb: w.Verb, RequestID: model.RequestID(w.ID), Reply: w.Reply, Output: w.Output, Stdout: &stdout}
+	out = writeTapFailure(call, time.Now(), &TapNoSession{Device: model.DeviceID(w.Device)})
+	return stdout.Bytes(), out, true
 }
 
 // permit runs the permission, scope and route stages of an admitted call. It sets w.Device when the scope stage resolved

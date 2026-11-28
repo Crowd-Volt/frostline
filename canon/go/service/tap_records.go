@@ -91,7 +91,7 @@ func tapGone(call *Call, start time.Time, exit *tapservice.AppExit) Outcome {
 	if how != "" {
 		detail = " (" + how + ")"
 	}
-	reply := tapGoneReply{Why: "app-exited", PID: exit.PID, AppExit: record, Next: tapGoneNext, Command: "tap", Error: "gone",
+	reply := tapGoneReply{Why: "app-exited", PID: exit.PID, AppExit: record, Next: tapGoneNext, Command: commandOf(call), Error: "gone",
 		Message: fmt.Sprintf("the app (pid %d) exited while the session stayed up%s", exit.PID, detail),
 		Millis:  float64(time.Since(start)) / float64(time.Millisecond)}
 	if account.KilledBy == "render-watchdog" && account.Watchdog != nil {
@@ -124,6 +124,13 @@ func tapGone(call *Call, start time.Time, exit *tapservice.AppExit) Outcome {
 // carry_echo and kind "tap"). before is the screen the tap read before it sent the input, nil when it read none. It is best
 // effort: a record that cannot be kept never fails the tap.
 func tapKeepAction(ctx context.Context, device *tapservice.Call, input *model.TapArgs, before *tapservice.Screen) {
+	target := tapTarget(input.Point, device.Geometry)
+	keepAction(ctx, device, "tap", &target, before)
+}
+
+// keepAction writes the run's last-action record for an input of the named kind. target is the point it ended at, in
+// display points; nil for an input that has none (keys).
+func keepAction(ctx context.Context, device *tapservice.Call, kind string, target *[2]float64, before *tapservice.Screen) {
 	if device.Records == nil {
 		return
 	}
@@ -131,8 +138,7 @@ func tapKeepAction(ctx context.Context, device *tapservice.Call, input *model.Ta
 	if before != nil {
 		names = before.Named
 	}
-	target := tapTarget(input.Point, device.Geometry)
-	body := actionRecord(names, before != nil, device.Records.LastAction(ctx), target, "tap", randomSalt)
+	body := actionRecord(names, before != nil, device.Records.LastAction(ctx), target, kind, randomSalt)
 	_ = device.Records.KeepAction(ctx, body)
 }
 
@@ -166,7 +172,7 @@ func randomSalt() string {
 // actionRecord is the bytes json.dump writes for remember_action's record. A tap carries the earlier record's typed-echo
 // fingerprint (and its salt, which the fingerprint needs) forward; named is the screen before the input, and known is false
 // when none was read (Python's `before: null`).
-func actionRecord(named []locator.Named, known bool, previous []byte, target [2]float64, kind string, newSalt func() string) []byte {
+func actionRecord(named []locator.Named, known bool, previous []byte, target *[2]float64, kind string, newSalt func() string) []byte {
 	var earlier struct {
 		Salt string            `json:"salt"`
 		Echo []json.RawMessage `json:"echo"`
@@ -191,9 +197,13 @@ func actionRecord(named []locator.Named, known bool, previous []byte, target [2]
 	if echo != "" {
 		out.WriteString(`, "echo": ` + echo)
 	}
-	x, _ := json.Marshal(observe.PyFloat(target[0]))
-	y, _ := json.Marshal(observe.PyFloat(target[1]))
-	out.WriteString(`, "target": [` + string(x) + ", " + string(y) + `], "kind": `)
+	at := "null"
+	if target != nil {
+		x, _ := json.Marshal(observe.PyFloat(target[0]))
+		y, _ := json.Marshal(observe.PyFloat(target[1]))
+		at = "[" + string(x) + ", " + string(y) + "]"
+	}
+	out.WriteString(`, "target": ` + at + `, "kind": `)
 	observe.WritePyString(&out, kind)
 	out.WriteString("}")
 	return out.Bytes()

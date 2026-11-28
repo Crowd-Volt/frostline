@@ -67,6 +67,9 @@ func (l RunCalls) RecordCall(ctx context.Context, device model.DeviceID, row fun
 // The run records a tap keeps beside its input (Python's last-action.json and agent-calls.jsonl): both are host-owned files of
 // the run folder, which refFrameDir pins under Endpoint.Root/runs the way the reference frame's folder is.
 
+// HeldKeysRecord is the name of a run's held-key record, as Python wrote it; `report` collects it.
+const HeldKeysRecord = "held-keys.json"
+
 // ReadRunFile reads one file of the session's run folder: bounded, never through a link, and only a regular file of the service
 // user. A file that is not there matches os.ErrNotExist.
 func ReadRunFile(session *ControlSession, name string) ([]byte, error) {

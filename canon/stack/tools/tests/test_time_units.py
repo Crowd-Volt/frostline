@@ -129,38 +129,6 @@ class Commands(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def swipe(self, ms, duration=None):
-        return fl.cmd_swipe(
-            argparse.Namespace(
-                x1=200.0,
-                y1=600.0,
-                x2=200.0,
-                y2=300.0,
-                ms=ms,
-                duration=duration,
-                ease=None,
-            )
-        )
-
-    def test_swipe_wall_64s_is_a_4s_app_swipe_and_the_host_waits_for_all_of_it(self):
-        r = self.swipe("wall:64s")
-        self.assertTrue(r["ok"])
-        self.assertEqual(r["duration_ms"], 4000)
-        plan, timeout = self.sent[0]
-        self.assertGreaterEqual(
-            timeout, 64.0
-        )  # was 10 + 4 s: the swipe timed out on the host
-        self.assertEqual(fl.DUR_ECHO["swipe_duration"]["wall_ms"], 64000.0)
-
-    def test_swipe_plain_number_is_app_ms_as_before(self):
-        self.assertEqual(self.swipe(300)["duration_ms"], 300)
-        self.assertEqual(self.swipe(300, duration="1.5s")["duration_ms"], 1500)
-
-    def test_swipe_over_the_limit_names_app_time(self):
-        with self.assertRaises(fl.Fail) as e:
-            self.swipe(64000)
-        self.assertIn("60 s of app time", e.exception.message)
-        self.assertEqual(self.sent, [])
 
 
 class Help(unittest.TestCase):

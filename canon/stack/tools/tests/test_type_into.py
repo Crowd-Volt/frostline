@@ -67,9 +67,9 @@ class Box:
         self.log.append(('type', a.text))
         return {'ok': self.typed_ok, 'text': a.text, 'via': 'hid'}
 
-    def key(self, ns):
-        self.log.append(('key', ns.name))
-        return {'ok': True, 'key': ns.name}
+    def key(self, s: object, spec: str) -> bool:
+        self.log.append(('key', spec))
+        return True
 
     def get_tree(self, s, *a, **k):
         return {'nodes': self.nodes + self.keyboard}
@@ -80,7 +80,7 @@ class Box:
     def patches(self):
         return [mock.patch.object(F, 'live_session', lambda **k: {'state': 'ready'}), mock.patch.object(F, 'find_nodes', self.find_nodes),
                 mock.patch.object(F, 'text_cmd', self.text_cmd), mock.patch.object(F, 'cmd_tap_label', self.tap_label),
-                mock.patch.object(F, '_type_text', self.type_text), mock.patch.object(F, 'cmd_key', self.key),
+                mock.patch.object(F, '_type_text', self.type_text), mock.patch.object(F, 'press_chord', self.key),
                 mock.patch.object(F, 'get_tree', self.get_tree), mock.patch.object(F, 'field_values', self.field_values),
                 mock.patch.object(F, 'read_session', lambda: None), mock.patch.object(F.time, 'sleep', lambda s: None)]
 

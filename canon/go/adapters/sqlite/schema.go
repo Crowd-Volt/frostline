@@ -138,6 +138,14 @@ func migrations() []migration {
 					'$.generation', '$.app_epoch') WHERE json_type(doc, '$.app_epoch') = 'integer'`,
 			},
 		},
+		{
+			// The digest of a gesture plan's steps (swipe, key). It is a column, not a payload field, because every core
+			// decodes every payload strictly when it opens the store: an older core must still read these rows after a
+			// rollback. It reads them as taps at 0,0 and never selects this column, so the floor stays 3.
+			version:     8,
+			compatFloor: 3,
+			statements:  []string{`ALTER TABLE operations ADD COLUMN gesture TEXT NOT NULL DEFAULT ''`},
+		},
 	}
 }
 

@@ -81,6 +81,15 @@ func pyTrue(raw json.RawMessage) bool {
 	return true
 }
 
+// Started reports whether the store has a session record for device, in any state.
+func (d *DeviceScope) Started(ctx context.Context, device string) (bool, error) {
+	_, found, err := d.Book.SessionDoc(ctx, device)
+	if err != nil {
+		return false, fmt.Errorf("session %s: %w", device, err)
+	}
+	return found, nil
+}
+
 // RunOwned reports whether device has a session whose run account owns.
 func (d *DeviceScope) RunOwned(ctx context.Context, device, account string) (bool, error) {
 	if account == "" {

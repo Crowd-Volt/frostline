@@ -2068,7 +2068,7 @@ class SwipeArgs:
 SWIPE = Command[SwipeArgs, Host, Result](
     name="swipe",
     args_type=SwipeArgs,
-    handler=LazyHandler("input", "swipe"),
+    handler=LazyHandler("input", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
     examples=(
         "frostline swipe 200 700 200 200   (scroll down)",
@@ -2116,7 +2116,7 @@ SWIPE = Command[SwipeArgs, Host, Result](
         "swipe": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.swipe.<lambda>",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
@@ -2325,7 +2325,7 @@ class KeyArgs:
 KEY = Command[KeyArgs, Host, Result](
     name="key",
     args_type=KeyArgs,
-    handler=LazyHandler("input", "key"),
+    handler=LazyHandler("input", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
     examples=(
         "frostline key return",
@@ -2368,7 +2368,7 @@ KEY = Command[KeyArgs, Host, Result](
         "key": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.key.<lambda>",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",

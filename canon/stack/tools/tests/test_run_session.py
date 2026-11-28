@@ -108,11 +108,25 @@ class PipeTests(unittest.TestCase):
                 [caller.FRONT, "--device", "d2", "screenshot"],
             )
 
+    def test_swipe_and_key_go_through_the_core_not_a_python_verb(self) -> None:
+        import frostline_client_main as caller
+        import frostline_run_session as session
+
+        for argv in (
+            ["--json", "swipe", "1", "2", "3", "4"],
+            ["--json", "key", "return"],
+        ):
+            with self.subTest(argv[1]):
+                self.assertFalse(session.accepts(argv[1:]))
+                self.assertEqual(
+                    caller.code_mode_command(argv),
+                    [caller.FRONT, "_dispatch", "--", *argv],
+                )
+
     def test_a_service_killed_mid_input_delivers_it_once(self) -> None:
         for argv in (
             ["tap", "20", "20"],
             ["type", "--", "hello"],
-            ["swipe", "1", "2", "3", "4"],
             ["wait-stable"],
         ):
             with self.subTest(argv[0]):

@@ -6,6 +6,8 @@
 package model
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 )
@@ -494,6 +496,9 @@ func (a TapArgs) Validate() error {
 
 // InputPlan is one admissible injection: display coordinates bound to a session generation and app epoch.
 type InputPlan struct {
+	// Gesture is set for a plan of many steps (a swipe, keys): the SHA-256 of its encoded steps, in hex. It is what tells
+	// one request's plan from another's; Point and Hold are then zero.
+	Gesture     string
 	Session     SessionKey
 	Point       Point
 	AppEpoch    AppEpoch
@@ -504,7 +509,7 @@ type InputPlan struct {
 }
 
 // Validate requires a display-space point bound to a valid generation and epoch.
-func (p InputPlan) Validate() error {
+func (p InputPlan) Validate() error { //nolint:gocritic // a value type: every caller holds a plan by value
 	if err := p.Session.Validate(); err != nil {
 		return err
 	}
@@ -517,7 +522,20 @@ func (p InputPlan) Validate() error {
 	if err := p.Expectation.Validate(); err != nil {
 		return err
 	}
+	if p.Gesture != "" {
+		if err := require(validDigest(p.Gesture) && p.Point == Point{Space: SpaceDisplay} && p.Hold == 0, "gesture plan"); err != nil {
+			return err
+		}
+	}
 	return require(p.Route.Valid() && p.Wait.Valid(), "plan route and wait")
+}
+
+func validDigest(text string) bool {
+	if len(text) != 2*sha256.Size {
+		return false
+	}
+	raw, err := hex.DecodeString(text)
+	return err == nil && hex.EncodeToString(raw) == text
 }
 
 // Budget is a host deadline.

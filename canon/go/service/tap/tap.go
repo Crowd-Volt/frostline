@@ -83,6 +83,9 @@ type Call struct {
 	Hold func() func()
 	// Ready, when set, is filled by Resolve when the tap waited for a quiet screen.
 	Ready *Ready
+	// Planned, when set, is the input to inject, already planned (a swipe's or a key's steps): Args then carries only how to
+	// wait. Nil plans a tap from Args.
+	Planned *model.InputPlan
 	// Records, when set, is where the tap keeps its run records and where it asks whether the app has exited.
 	Records     Records
 	Owner       model.Owner
@@ -134,9 +137,9 @@ func (r *Runner) Run(ctx context.Context, c *Call) (Result, error) {
 	if c.Device == nil || c.Recheck == nil {
 		return Result{}, &model.InvalidValue{Field: "tap device and recheck"}
 	}
-	plan, planErr := domaintap.Plan(c.Args, c.Snapshot, c.Geometry, c.Mode)
+	plan, planErr := c.plan()
 	if planErr != nil {
-		return Result{}, fmt.Errorf("plan tap: %w", planErr)
+		return Result{}, planErr
 	}
 	if err := c.Budget.Validate(); err != nil {
 		return Result{}, fmt.Errorf("tap budget: %w", err)
@@ -218,6 +221,25 @@ func (r *Runner) Run(ctx context.Context, c *Call) (Result, error) {
 		return result, model.Fail(model.CodeStaleSession, model.StageSettle, effect, "session changed during tap")
 	}
 	return result, nil
+}
+
+// plan is the input the call injects: the one already planned, bound to the admitted session, or the tap Args describes.
+func (c *Call) plan() (model.InputPlan, error) {
+	if c.Planned == nil {
+		planned, err := domaintap.Plan(c.Args, c.Snapshot, c.Geometry, c.Mode)
+		if err != nil {
+			return model.InputPlan{}, fmt.Errorf("plan tap: %w", err)
+		}
+		return planned, nil
+	}
+	planned := *c.Planned
+	if err := planned.Validate(); err != nil {
+		return model.InputPlan{}, fmt.Errorf("planned input: %w", err)
+	}
+	if planned.Session != c.Snapshot.Session || planned.AppEpoch != c.Snapshot.AppEpoch || c.Snapshot.Phase != model.PhaseReady {
+		return model.InputPlan{}, model.Fail(model.CodeStaleSession, model.StagePlan, model.EffectNone, "no live session generation")
+	}
+	return planned, nil
 }
 
 // deadline is when a wait that starts at from ends: after limit, and never past the call's own budget.

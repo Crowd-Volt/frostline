@@ -45,7 +45,7 @@ func (c Client) AttachmentExchange(receive ReceiveAttachment) CaptureExchange {
 				return roundTrip(conn, next())
 			})
 		} else {
-			reply, err = c.withConnection(ctx, func(conn net.Conn) (json.RawMessage, error) { return roundTrip(conn, 1) })
+			reply, err = c.withConnection(ctx, callTimeout, func(conn net.Conn) (json.RawMessage, error) { return roundTrip(conn, 1) })
 		}
 		if err != nil && attachment != nil {
 			_ = attachment.Close()

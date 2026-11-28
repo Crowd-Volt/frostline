@@ -12,9 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
-	"unsafe"
 
 	"frostline/adapters/ctrl"
 	"frostline/adapters/frames"
@@ -30,57 +28,20 @@ import (
 	"frostline/service"
 	"frostline/service/journal"
 	"frostline/service/tap"
+	inputverbs "frostline/service/verbs/input"
+	observeverbs "frostline/service/verbs/observe"
 )
 
 const soloTapDevice model.DeviceID = "@solo"
 
-// The host supports 16 named devices, plus the solo session.
-const maxTapConnections = 17
-
-type tapClock struct {
-	anchor time.Time
-	base   model.MonotonicNS
-}
-
-func newTapClock() (tapClock, error) {
-	var instant syscall.Timespec
-	_, _, errno := syscall.Syscall(syscall.SYS_CLOCK_GETTIME, 1, uintptr(unsafe.Pointer(&instant)), 0) //nolint:gosec // Linux CLOCK_MONOTONIC
-	if errno != 0 {
-		return tapClock{}, fmt.Errorf("read monotonic clock: %w", errno)
-	}
-	return tapClock{anchor: time.Now(), base: model.MonotonicNS(instant.Nano())}, nil
-}
-
-func (clock tapClock) Now() model.MonotonicNS {
-	return budget.Add(clock.base, model.HostDurationNS(time.Since(clock.anchor)))
-}
-
-func (clock tapClock) WaitUntil(ctx context.Context, at model.MonotonicNS) error {
-	timer := time.NewTimer(time.Duration(at - clock.Now()))
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
-}
-
-type tapConnection struct {
-	used     time.Time
-	endpoint hostfacts.ControlEndpoint
-	client   ctrl.Client
-}
-
 type nativeTap struct {
-	inputs        sync.Map // device -> model.MonotonicNS of its last tap's injection, for the pixel watch
-	connections   map[model.DeviceID]*tapConnection
-	store         *sqlite.Store
-	state         string
-	owner         model.Owner
-	clock         tapClock
-	connectionsMu sync.Mutex
-	uid           uint32
+	inputs      sync.Map // device -> model.MonotonicNS of its last tap's injection, for the pixel watch
+	connections ctrl.Pool[hostfacts.ControlEndpoint]
+	store       *sqlite.Store
+	state       string
+	owner       model.Owner
+	clock       hostfacts.Monotonic
+	uid         uint32
 }
 
 // configureNativeTap composes the journal and handlers when the installed schema declares them.
@@ -89,10 +50,11 @@ func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schem
 	tapVerb, hasTap := catalog.Verbs["tap"]
 	_, hasReceipt := catalog.Verbs["receipt"]
 	tapEnabled := hasTap && tapVerb.Impl == string(service.ImplGo)
-	if !hasReceipt && !tapEnabled {
+	inputs := inputverbs.Native(catalog)
+	if !hasReceipt && !tapEnabled && len(inputs) == 0 {
 		return func() error { return nil }, nil
 	}
-	clock, err := newTapClock()
+	clock, err := hostfacts.NewMonotonic()
 	if err != nil {
 		return nil, err
 	}
@@ -116,6 +78,7 @@ func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schem
 		cfg.Routes["tap"] = service.TapRoute
 		cfg.Decoders["tap"] = service.SchemaDecoder(catalog, "tap")
 	}
+	inputverbs.New(tap.New(log, clock), native.inputTarget, &observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}, cfg.Log).Register(cfg, catalog, inputs)
 	if hasReceipt {
 		cfg.Handlers["receipt"] = service.ReceiptHandler(log)
 		cfg.Decoders["receipt"] = service.SchemaDecoder(catalog, "receipt")
@@ -135,54 +98,16 @@ func (n *nativeTap) openRequestLog(ctx context.Context, owner model.Owner, scope
 	return &ctrl.TapDevice{Client: ctrl.Client{Dial: session.Endpoint.Dial}, Scope: scope, Owner: owner}, nil
 }
 
-// client reuses only connections for the endpoint resolved from live host state.
-func (n *nativeTap) client(device model.DeviceID, endpoint hostfacts.ControlEndpoint) ctrl.Client {
-	n.connectionsMu.Lock()
-	now := time.Now()
-	prior := n.connections[device]
-	if prior != nil && prior.endpoint == endpoint {
-		prior.used = now
-		n.connectionsMu.Unlock()
-		return prior.client
-	}
-	if n.connections == nil {
-		n.connections = make(map[model.DeviceID]*tapConnection, maxTapConnections)
-	}
-	if prior == nil && len(n.connections) >= maxTapConnections {
-		var oldest model.DeviceID
-		for key, entry := range n.connections {
-			if prior == nil || entry.used.Before(prior.used) {
-				prior = entry
-				oldest = key
-			}
-		}
-		delete(n.connections, oldest)
-	}
-	client := ctrl.NewPersistent(endpoint.Dial)
-	n.connections[device] = &tapConnection{endpoint: endpoint, client: client, used: now}
-	n.connectionsMu.Unlock()
-	if prior != nil {
-		prior.client.Retire()
-	}
-	return client
-}
-
 func (n *nativeTap) close() error {
-	n.connectionsMu.Lock()
-	connections := n.connections
-	n.connections = nil
-	n.connectionsMu.Unlock()
-	for _, entry := range connections {
-		entry.client.Retire()
-	}
+	n.connections.Close()
 	return nil
 }
 
 // noteInput records that a tap is about to be injected on device.
 func (n *nativeTap) noteInput(device model.DeviceID) { n.inputs.Store(device, n.clock.Now()) }
 
-// lastInput is when this core last injected a tap on device. A tap it did not send (Python's swipe, a key) is not known: the
-// pixel watch is then not used.
+// lastInput is when this core last injected an input on device. One it did not send (Python's type) is not known: the pixel
+// watch is then not used.
 func (n *nativeTap) lastInput(device model.DeviceID) (model.MonotonicNS, bool) {
 	at, ok := n.inputs.Load(device)
 	if !ok {
@@ -192,6 +117,46 @@ func (n *nativeTap) lastInput(device model.DeviceID) (model.MonotonicNS, bool) {
 }
 
 func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, error) {
+	return n.open(ctx, call, func(hostfacts.FrameStep) error {
+		// A take or a freeze holds the device clock: the app cannot answer a tree read until it steps on, so the Python tap
+		// queues the plan for the next step at once (lab 3 v181) instead of waiting out the 10 s read.
+		return &service.TapFallbackError{Why: "frame-step", Err: errors.New("a frame-step take holds the device clock")}
+	})
+}
+
+// inputTarget is the target of `swipe` and `key`: the same admitted call, with a held clock queued into rather than refused.
+func (n *nativeTap) inputTarget(ctx context.Context, call *service.Call) (inputverbs.Device, error) {
+	var held *inputverbs.HeldClock
+	admitted, err := n.open(ctx, call, func(step hostfacts.FrameStep) error {
+		held = &inputverbs.HeldClock{ID: step.ID, State: step.State, Step: step.Step}
+		return nil
+	})
+	if err != nil {
+		return inputverbs.Device{}, err
+	}
+	backend, isControl := admitted.Device.(*ctrl.TapDevice)
+	records, keepsRecords := admitted.Records.(*runRecords)
+	if !isControl || !keepsRecords {
+		return inputverbs.Device{}, errors.New("input needs the control receiver")
+	}
+	return inputverbs.Device{Call: admitted, Held: held, Keys: records, Outdated: !backend.Client.TakesPlans(), Send: func(steps []byte, await time.Duration) (ports.Device, string) {
+		return &ctrl.GestureDevice{TapDevice: backend, Steps: steps, Await: await}, ctrl.StepsDigest(steps)
+	}}, nil
+}
+
+func (r *runRecords) HeldKeys(context.Context) []byte {
+	data, err := hostfacts.ReadRunFile(&r.session, hostfacts.HeldKeysRecord)
+	if err != nil {
+		return nil
+	}
+	return data
+}
+
+func (r *runRecords) KeepHeldKeys(_ context.Context, record []byte) error {
+	return hostfacts.WriteRunFile(&r.session, hostfacts.HeldKeysRecord, record)
+}
+
+func (n *nativeTap) open(ctx context.Context, call *service.Call, onHeld func(hostfacts.FrameStep) error) (tap.Call, error) {
 	device := model.DeviceID(call.Device)
 	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
 	if errors.Is(err, hostfacts.ErrNoControlSession) {
@@ -208,12 +173,12 @@ func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, e
 	if sessionOwner == "" {
 		sessionOwner = n.owner
 	}
-	if hostfacts.FrameStepHold(&session, n.uid) {
-		// A take or a freeze holds the device clock: the app cannot answer a tree read until it steps on, so the Python tap
-		// queues the plan for the next step at once (lab 3 v181) instead of waiting out the 10 s read.
-		return tap.Call{}, &service.TapFallbackError{Why: "frame-step", Err: errors.New("a frame-step take holds the device clock")}
+	if step, held := hostfacts.FrameStepHeld(&session, n.uid); held {
+		if refused := onHeld(step); refused != nil {
+			return tap.Call{}, refused
+		}
 	}
-	client := n.client(device, session.Endpoint)
+	client := n.connections.Client(device, session.Endpoint, session.Endpoint.Dial)
 	id, err := client.ConnectedIdentity(ctx)
 	if err != nil || id.Session != session.Endpoint.Key || id.Generation > math.MaxInt64 {
 		return tap.Call{}, journal.Stale()

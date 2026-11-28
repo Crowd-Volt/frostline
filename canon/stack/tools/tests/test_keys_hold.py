@@ -33,8 +33,7 @@ class Keys(unittest.TestCase):
                          [(F.STEP_KEY_DOWN, 227), (F.STEP_KEY_DOWN, 80), (F.STEP_KEY_UP, 80), (F.STEP_KEY_UP, 227)])
 
     def test_timeline_overlap_and_repress(self):
-        ev, names = F.parse_key_timeline('up@0-3500,left@1s-2.5s')
-        steps, total = F.plan_key_timeline(ev)
+        steps, total = F.plan_key_timeline([(0, True, 82), (3500, False, 82), (1000, True, 80), (2500, False, 80)])
         self.assertEqual(total, 3500)
         self.assertEqual([U(s)[1] for s in steps], [1000, 1500, 1000, 0])
         steps, _ = F.plan_key_timeline([(0, True, 4), (1000, False, 4), (1000, True, 4), (2000, False, 4)])

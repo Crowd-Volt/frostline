@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,6 +26,23 @@ type persistentConn struct {
 	identity Identity
 	id       uint64
 	retired  bool
+	// plans is whether the last ping on this connection said the server takes "plan". It is not part of the identity: the
+	// device broker rebuilds identities from its caller's members.
+	plans atomic.Bool
+}
+
+// TakesPlans reports whether the server of this persistent client takes "plan", as of its last ping. One started before
+// the method existed closes the connection on it with no reply, which would read as an input whose outcome is unknown.
+func (c Client) TakesPlans() bool { return c.persistent != nil && c.persistent.plans.Load() }
+
+// pinged reads the identity a ping answered, and what the server said it takes.
+func (p *persistentConn) pinged(raw json.RawMessage) (err error) {
+	var says struct {
+		Plan uint8 `json:"plan"`
+	}
+	p.identity, err = decodeIdentity(raw)
+	p.plans.Store(err == nil && json.Unmarshal(raw, &says) == nil && says.Plan >= 1)
+	return err
 }
 
 // NewPersistent serializes exchanges on one authenticated connection. The
@@ -115,7 +133,7 @@ func (c Client) connect(ctx context.Context) (bool, error) {
 	p.id = 1
 	raw, err := exchange(ctx, p.conn, p.id, "ping", json.RawMessage("{}"))
 	if err == nil {
-		p.identity, err = decodeIdentity(raw)
+		err = p.pinged(raw)
 	}
 	if err != nil {
 		p.disconnect()
@@ -125,8 +143,8 @@ func (c Client) connect(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (c Client) persistentCall(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+func (c Client) persistentCall(ctx context.Context, limit time.Duration, method string, params json.RawMessage) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	return c.withPersistent(ctx, method, func(conn net.Conn, next func() uint64, _ bool) (json.RawMessage, error) {
 		return exchangeFrame(conn, next(), method, params)
@@ -162,7 +180,7 @@ func (c Client) withPersistent(ctx context.Context, method string, run func(conn
 	}()
 	raw, err := withDeadline(ctx, p.conn, func() (json.RawMessage, error) { return run(p.conn, next, fresh) })
 	if err == nil && method == "ping" {
-		p.identity, err = decodeIdentity(raw)
+		err = p.pinged(raw)
 	}
 	var remote *RemoteError
 	switch {

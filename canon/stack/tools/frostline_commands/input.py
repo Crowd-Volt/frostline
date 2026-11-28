@@ -1,8 +1,6 @@
 """CLI declarations and effects for input."""
 
 import argparse
-import json
-import math
 import os
 import time
 from collections.abc import Callable
@@ -11,13 +9,10 @@ from typing import Any
 
 import frostline_cliux as CU
 
-from .defaults import KICK_MS as KICK_MS
-from .defaults import KICK_PT as KICK_PT
 from .defaults import SCROLL_MAX_PAGES as SCROLL_MAX_PAGES
 from .host import Host
 from .schema import Result
 from .specs import BACK as BACK
-from .specs import CURVES as CURVES
 from .specs import KEY as KEY
 from .specs import PINCH as PINCH
 from .specs import ROTATE as ROTATE
@@ -25,12 +20,19 @@ from .specs import SWIPE as SWIPE
 from .specs import TAP_LABEL as TAP_LABEL
 from .specs import TYPE as TYPE
 from .specs import BackArgs as BackArgs
-from .specs import KeyArgs as KeyArgs
 from .specs import PinchArgs as PinchArgs
 from .specs import RotateArgs as RotateArgs
-from .specs import SwipeArgs as SwipeArgs
 from .specs import TapLabelArgs as TapLabelArgs
 from .specs import TypeArgs as TypeArgs
+
+
+def core_only(a: argparse.Namespace, host: Host) -> Result:
+    """swipe and key are served by the Go core (canon/go/service/verbs/input); this CLI only declares their arguments."""
+    raise host.Fail(
+        "usage",
+        "swipe and key run through the Go core",
+        next="use the installed frostline command",
+    )
 
 
 def rotate(a: RotateArgs | argparse.Namespace, host: Host) -> Result:
@@ -128,146 +130,6 @@ def pinch(a: PinchArgs | argparse.Namespace, host: Host) -> Result:
     }
 
 
-def swipe(a: SwipeArgs | argparse.Namespace, host: Host) -> Result:
-    if isinstance(a, SwipeArgs):
-        a = argparse.Namespace(**asdict(a))
-    refs = getattr(a, "between", None)
-    if refs:
-        if any(v is not None for v in (a.x1, a.y1, a.x2, a.y2)):
-            raise host.Fail("usage", "swipe takes X1 Y1 X2 Y2 or --between REF REF")
-        session = host.live_session()
-        first, last = (host.resolve_ref(session, ref) for ref in refs)
-        a.x1, a.y1 = first["c"]
-        a.x2, a.y2 = last["c"]
-    elif any(v is None for v in (a.x1, a.y1, a.x2, a.y2)):
-        raise host.Fail("usage", "swipe takes X1 Y1 X2 Y2 or --between REF REF")
-    raw = a.duration if a.duration is not None else a.ms
-    curve_name = getattr(a, "curve", None)
-    hold, after = getattr(a, "hold", None), getattr(a, "after", None)
-    if after is not None and hold is None:
-        raise host.Fail("usage", "--after goes with --hold (a drag after a hold)")
-    if hold is not None and (curve_name or a.ease):
-        raise host.Fail(
-            "usage", "a drag after --hold moves at constant speed: no --ease or --curve"
-        )
-    if curve_name and a.ease:
-        raise host.Fail(
-            "usage",
-            "--curve and --ease both shape the swipe: give one (--curve linear|ease|pan, or --ease NAME)",
-        )
-    if curve_name:
-        a.ease = CURVES[curve_name]
-    kick = not getattr(a, "no_kick", False)
-    if (
-        host.parse_dur(raw, "swipe duration")[1] == "app"
-    ):  # usage errors before the session check (wall: needs the session's scale)
-        host.dur(raw, "swipe duration", "ms", 16, host.SWIPE_MAX_MS, n=1)
-    host.plan_swipe(a.x1, a.y1, a.x2, a.y2, 300, a.ease)
-    s = host.live_session()
-    sz = host.screen_size(s)
-    o = host.scene_orientation(s)  # lab 2 C119: interface points
-    iw, ih = host.interface_size(o, size=sz)
-    if not (
-        0 <= a.x1 < iw and 0 <= a.y1 < ih
-    ):  # DOGFOOD-3 F6: was ok:false and nothing else. The finger must go down on the
-        host.point_check(
-            iw, ih, (a.x1, a.y1), (a.x2, a.y2), verb="swipe"
-        )  # screen; where it ends is left to the device, as before
-    ms = int(
-        round(
-            host.dur(
-                raw,
-                "swipe duration",
-                "ms",
-                16,
-                host.SWIPE_MAX_MS,
-                n=host.session_time_scale(s),
-            )
-        )
-    )  # lab 3 v122: was 10 000 ms
-    if hold is not None:
-        return drag(a, host, s, ms, host.parse_ms(hold, "--hold"), after)
-    plan = host.plan_swipe(a.x1, a.y1, a.x2, a.y2, ms, a.ease, kick)
-    if o != 1:
-        plan = host.plan_swipe(
-            *host.to_display(o, a.x1, a.y1, size=sz),
-            *host.to_display(o, a.x2, a.y2, size=sz),
-            ms,
-            a.ease,
-            kick,
-        )
-    kicked = host.swipe_progress(
-        math.hypot(a.x2 - a.x1, a.y2 - a.y1), ms, a.ease, kick
-    )[1]
-    # lab 5 r5: the plan runs on the device clock, so the host waits N times longer (a 4 s swipe at scale 16 timed out here)
-    n, r = host.send_plan(
-        s, plan, timeout=10 + ms / 1000.0 * host.session_time_scale(s)
-    )
-    out = {
-        "ok": host.FRAME.plan_done(r),
-        "from": [a.x1, a.y1],
-        "to": [a.x2, a.y2],
-        "duration_ms": ms,
-        "ease": a.ease or "linear",
-        "kick": {"pt": KICK_PT, "ms": KICK_MS} if kicked else None,
-        "plan": n,
-        "injector": r.get("status"),
-    }
-    if not out[
-        "ok"
-    ]:  # DOGFOOD-3 F6: a refusal always says what happened and what to run
-        end_out = (
-            ""
-            if (0 <= a.x2 < iw and 0 <= a.y2 < ih)
-            else f": its end point {a.x2:g},{a.y2:g} is outside the {int(iw):d}x{int(ih):d} screen (points, not pixels)"
-        )
-        out.update(
-            error="device-failed",
-            message="the device did not carry out the swipe (its input injector answered {!r}){}".format(
-                r.get("status"), end_out
-            ),
-            next="frostline status   (is the app still up?), then the swipe again; frostline doctor --last if it repeats",
-        )
-    return out
-
-
-def drag(
-    a: argparse.Namespace,
-    host: Host,
-    s: dict[str, Any],
-    ms: int,
-    hold_ms: int,
-    after: object,
-) -> Result:
-    """lab 4 L4-0155: one finger down at X1 Y1, held --hold (app time), moved to X2 Y2 over the swipe's duration, held there
-    --after, then up. Holds of any length fit one plan (stationary frames merge; a keep-alive frame every 250 ms)."""
-    after_ms = 0 if after is None else host.parse_ms(after, "--after")
-    path = [(0.0, a.x1, a.y1), (float(hold_ms), a.x1, a.y1)]
-    path.append((float(hold_ms + ms), a.x2, a.y2))
-    if after_ms:
-        path.append((float(hold_ms + ms + after_ms), a.x2, a.y2))
-    sz = host.screen_size(s)
-    o = host.scene_orientation(s)
-    path = [(t, *map(float, host.to_display(o, x, y, size=sz))) for t, x, y in path]
-    plan, _ = host.plan_multitouch_fit([path], 16, size=sz)
-    total = path[-1][0]
-    n, r = host.send_plan(
-        s, plan, timeout=10 + total / 1000.0 * host.session_time_scale(s)
-    )
-    return {
-        "ok": host.FRAME.plan_done(r),
-        "from": [a.x1, a.y1],
-        "to": [a.x2, a.y2],
-        "hold_ms": hold_ms,
-        "after_ms": after_ms,
-        "duration_ms": total,
-        "frames": host._frames(plan),
-        "steps": len(plan),
-        "plan": n,
-        "injector": r.get("status"),
-    }
-
-
 def type_text(
     a: TypeArgs | argparse.Namespace, host: Host, *, secret_text: str | None = None
 ) -> Result:
@@ -307,17 +169,7 @@ def type_text(
     info = host._type_target(s, a) if into else None
     if replace:  # select everything in the field and delete it, so the text replaces what was there instead of following it
         for chord in ("cmd+a", "backspace"):
-            host.cmd_key(
-                argparse.Namespace(
-                    name=chord,
-                    count=1,
-                    hold=None,
-                    gap=None,
-                    down=False,
-                    up=False,
-                    timeline=None,
-                )
-            )
+            host.press_chord(s, chord)
         time.sleep(0.2)
     out = host._type_text(a, secret_text=secret_text)
     if replace:
@@ -336,108 +188,6 @@ def type_text(
             out["field_secure"] = False
     if submit and out.get("ok", True):
         out["submit"] = host._submit_key(s, submit)
-    return out
-
-
-def key(a: KeyArgs | argparse.Namespace, host: Host) -> Result:
-    """lab 4 L4-0155: `frostline key NAME` taps a key (as before). NAME may be a chord (ctrl+left, up+left). --hold DUR keeps
-    it down that long; --down presses and leaves it down (the session remembers it), --up releases (--up all = every held
-    key); --timeline 'up@0-3000,left@1000-1800' plays overlapping holds on one schedule. Holds are app time: the injector
-    schedules on the device's mach clock, which follows --time-scale (INFERRED from L3-0331)."""
-    s = host.live_session()
-    held = host._held(s)
-    if a.timeline:
-        if a.name or a.down or a.up:
-            raise host.Fail("usage", "--timeline replaces NAME, --down and --up")
-        events, names = host.parse_key_timeline(a.timeline)
-        steps, total = host.plan_key_timeline(events)
-        n, r = host.send_plan(
-            s, steps, timeout=10.0 + total / 1000.0 * host.session_time_scale(s)
-        )
-        return {
-            "ok": host.FRAME.plan_done(r),
-            "timeline": names,
-            "total_ms": total,
-            "plan": n,
-            "injector": r.get("status"),
-        }
-    if not a.name:
-        raise host.Fail("usage", "key needs NAME (or --timeline)")
-    if a.up and a.name.lower() == "all":
-        chord = [(k, v) for k, v in held.items()]
-    else:
-        chord = host.key_chord(a.name)
-    usages = [u for _, u in chord]
-    hold = host.parse_ms(a.hold, "--hold") if a.hold is not None else None
-    gap = host.parse_ms(a.gap, "--gap") if a.gap is not None else 40
-    if a.down or a.up:
-        if a.down and a.up:
-            raise host.Fail("usage", "--down and --up together: use --hold")
-        if a.count != 1 or hold is not None:
-            raise host.Fail("usage", "--down/--up take no --count or --hold")
-        if not usages:
-            return {"ok": True, "released": [], "held": []}
-        seq = usages if a.down else list(reversed(usages))
-        steps = [
-            host.step(
-                host.STEP_KEY_DOWN if a.down else host.STEP_KEY_UP,
-                delay=0,
-                arg=0x07,
-                reserved=u,
-            )
-            for u in seq
-        ]
-        n, r = host.send_plan(s, steps)
-        for k, u in chord:
-            if a.down:
-                held[k] = u
-            else:
-                held.pop(k, None)
-        try:
-            host._held_path(s).write_text(json.dumps(held))
-        except OSError:
-            pass
-        return {
-            "ok": host.FRAME.plan_done(r),
-            "key": "+".join(k for k, _ in chord),
-            "state": "down" if a.down else "up",
-            "held": sorted(held),
-            "plan": n,
-            "injector": r.get("status"),
-        }
-    if len(usages) == 1 and hold is None:
-        n, r = host.send_plan(
-            s, host.plan_keys(usages * a.count, gap_ms=gap)
-        )  # the L4-0138 pacing for plain taps
-        return {
-            "ok": host.FRAME.plan_done(r),
-            "key": a.name,
-            "count": a.count,
-            "plan": n,
-            "injector": r.get("status"),
-        }
-    hold = hold or 0
-    events, t = [], 0
-    for _ in range(a.count):
-        for u in usages:
-            events.append((t, True, u))
-        for u in reversed(usages):
-            events.append((t + hold, False, u))
-        t += hold + gap
-    steps, total = host.plan_key_timeline(events)
-    n, r = host.send_plan(
-        s, steps, timeout=10.0 + total / 1000.0 * host.session_time_scale(s)
-    )
-    out = {
-        "ok": host.FRAME.plan_done(r),
-        "key": "+".join(k for k, _ in chord),
-        "count": a.count,
-        "hold_ms": hold,
-        "plan": n,
-        "injector": r.get("status"),
-    }
-    if held:
-        out["held"] = sorted(held)
     return out
 
 

@@ -21,6 +21,7 @@ import (
 
 const (
 	ctrlVersion     = 2
+	ctrlPlanMethod  = 1 // the version of "plan" this server takes, as a version-2 ping says
 	ctrlMinVersion  = ctrlVersion - 1
 	ctrlMaxRequest  = 4 * 1024
 	ctrlMaxResponse = 8 * 1024 * 1024
@@ -212,6 +213,8 @@ func parseRequest(body []byte) (*ctrlRequest, error) {
 		epoch, ok2 := isString(p["epoch"])
 		_, gen := isInt(p["generation"], 1, 1<<31-1)
 		valid = r.V >= 2 && keys(p, "rid", "epoch", "generation") && ok1 && validRID(rid) && ok2 && validEpoch(epoch) && gen
+	case "plan":
+		valid = validPlanParams(r.V, p)
 	case "present_wait":
 		_, after := isUint(p["after"])
 		_, to := isInt(p["timeout_ms"], 1, 1000)
@@ -227,7 +230,7 @@ func parseRequest(body []byte) (*ctrlRequest, error) {
 func checkResult(method string, result map[string]any) error {
 	switch method {
 	case "ping":
-		if s, ok := result["session"].(string); !ok || s == "" || (len(result) != 1 && len(result) != 4) {
+		if s, ok := result["session"].(string); !ok || s == "" || (len(result) != 1 && (len(result) != 5 || result["plan"] != ctrlPlanMethod)) {
 			return ctrlRefuse("invalid ping result")
 		}
 	case "frame.capture":
@@ -256,7 +259,7 @@ func checkResult(method string, result map[string]any) error {
 				return ctrlRefuse("invalid present result")
 			}
 		}
-	case "tap":
+	case "tap", "plan":
 		plan, ok1 := result["plan"].(int)
 		inj, ok2 := result["injector"].(string)
 		if len(result) != 2 || !ok1 || !ok2 || plan < 1 || plan > 2147483646 || inj == "" || len(inj) > 64 {

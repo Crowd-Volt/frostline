@@ -4,6 +4,23 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
+## New in 0.1: `swipe` and `key` are answered by the Go core
+
+- Replies keep their fields (`ok`, `from`/`to`/`duration_ms`/`ease`/`kick` or `key`/`count`/`held`, `plan`,
+  `injector`, `effect`, `settled`, `settle_ms`, `time`). `--no-wait`, `--settle-timeout`, `--strict`, `--between`,
+  `--hold`, `--after`, `--curve`, `--ease`, `--no-kick`, `--count`, `--gap`, `--down`, `--up` and `--timeline` work as before,
+  and so do `--expect-*` and `--step` (in Code Mode, `expect` on `d.key` and on a drag gesture). The expectation is checked
+  after the input; the input is sent once whatever the check says.
+- `swipe` and `key` no longer take `--only`, `--verify-settle`, `--surprise-key`, `--surprise-config` or `--keep-target`,
+  and `--help` no longer lists them. Such a call is refused (exit 2) before anything is sent, and `next` names what to run
+  instead: `frostline look --only buttons`, `frostline wait-stable` or `frostline look`.
+- A device whose supervisor was started before this change refuses `swipe` and `key` with nothing sent, and says to stop
+  it and start it again (`frostline down`, then `frostline up APP`). `frostline relaunch` is not enough: it keeps the
+  supervisor. Updating from 4.38.x already needs every device down first, so this only concerns updates between newer builds.
+- A plan is sent at most once per request. When its outcome cannot be established the call fails with
+  `outcome-unknown` instead of sending it again.
+- Both need the device's control socket (on by default).
+
 ## Remote device workflows
 
 Build in your checkout or on a build service, select your remote context, then use `frostline add PATH` and

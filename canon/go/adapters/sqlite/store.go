@@ -228,7 +228,7 @@ func (s *Store) Operation(ctx context.Context, key ports.OperationKey) (request.
 // FindOperation implements ports.OperationStore.
 func (s *Store) FindOperation(ctx context.Context, owner model.Owner, id model.RequestID, device model.DeviceID) (
 	request.State, bool, error) {
-	query := `SELECT device, generation, phase, payload FROM operations WHERE owner = ? AND request_id = ?`
+	query := `SELECT device, generation, phase, payload, gesture FROM operations WHERE owner = ? AND request_id = ?`
 	args := []any{owner, id}
 	if device != "" {
 		query += ` AND device = ?`
@@ -240,10 +240,10 @@ func (s *Store) FindOperation(ctx context.Context, owner model.Owner, id model.R
 	}
 	defer func() { _ = rows.Close() }()
 	key := ports.OperationKey{Owner: owner, RequestID: id}
-	var phase, payload string
+	var phase, payload, gesture string
 	found := rows.Next()
 	if found {
-		if scanErr := rows.Scan(&key.Session.DeviceID, &key.Session.Generation, &phase, &payload); scanErr != nil {
+		if scanErr := rows.Scan(&key.Session.DeviceID, &key.Session.Generation, &phase, &payload, &gesture); scanErr != nil {
 			return nil, false, fmt.Errorf("sqlite: scan receipt: %w", scanErr)
 		}
 		if rows.Next() {
@@ -259,7 +259,7 @@ func (s *Store) FindOperation(ctx context.Context, owner model.Owner, id model.R
 	if phase == evictedPhase {
 		return nil, false, ports.ErrReceiptEvicted
 	}
-	state, err := decodeOperation(key, phase, payload)
+	state, err := decodeOperation(key, phase, payload, gesture)
 	if err != nil {
 		return nil, false, fmt.Errorf("sqlite: decode receipt: %w", err)
 	}
@@ -271,11 +271,11 @@ type querier interface {
 }
 
 func readOperation(ctx context.Context, q querier, key ports.OperationKey) (request.State, bool, error) {
-	var phase, payload string
-	err := q.QueryRowContext(ctx, `SELECT phase, payload FROM operations
+	var phase, payload, gesture string
+	err := q.QueryRowContext(ctx, `SELECT phase, payload, gesture FROM operations
 		WHERE device = ? AND generation = ? AND owner = ? AND request_id = ?`,
 		string(key.Session.DeviceID), int64(key.Session.Generation), string(key.Owner),
-		string(key.RequestID)).Scan(&phase, &payload)
+		string(key.RequestID)).Scan(&phase, &payload, &gesture)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -288,7 +288,7 @@ func readOperation(ctx context.Context, q querier, key ports.OperationKey) (requ
 		}
 		return nil, false, ports.ErrReceiptEvicted
 	}
-	state, err := decodeOperation(key, phase, payload)
+	state, err := decodeOperation(key, phase, payload, gesture)
 	if err != nil {
 		return nil, false, err
 	}
@@ -334,11 +334,12 @@ func (s *Store) CompareAndSwapOperation(ctx context.Context, expected, replaceme
 			}
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO operations (device, generation, owner, request_id, phase, payload,
-			touched) VALUES (?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(touched), 0) + 1 FROM operations))
+			gesture, touched) VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(touched), 0) + 1 FROM operations))
 			ON CONFLICT (device, generation, owner, request_id)
-			DO UPDATE SET phase = excluded.phase, payload = excluded.payload, touched = excluded.touched`,
+			DO UPDATE SET phase = excluded.phase, payload = excluded.payload, gesture = excluded.gesture,
+			touched = excluded.touched`,
 			string(key.Session.DeviceID), int64(key.Session.Generation), string(key.Owner), string(key.RequestID),
-			replacement.Phase().String(), payload); err != nil {
+			replacement.Phase().String(), payload, op.Plan.Gesture); err != nil {
 			return fmt.Errorf("sqlite: write operation: %w", err)
 		}
 		from := ""
@@ -379,11 +380,11 @@ func (s *Store) makeRoom(ctx context.Context, tx *sql.Tx, session model.SessionK
 		return ports.ErrJournalFull
 	}
 	var key ports.OperationKey
-	var phase, payload string
-	err := tx.QueryRowContext(ctx, `SELECT owner, request_id, phase, payload FROM operations
+	var phase, payload, gesture string
+	err := tx.QueryRowContext(ctx, `SELECT owner, request_id, phase, payload, gesture FROM operations
 		WHERE device = ? AND generation = ? AND phase IN (?, ?, ?) ORDER BY touched LIMIT 1`,
 		string(session.DeviceID), int64(session.Generation), request.Delivered.String(), request.Rejected.String(),
-		request.OutcomeUnknown.String()).Scan(&key.Owner, &key.RequestID, &phase, &payload)
+		request.OutcomeUnknown.String()).Scan(&key.Owner, &key.RequestID, &phase, &payload, &gesture)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ports.ErrJournalFull
 	}
@@ -391,7 +392,7 @@ func (s *Store) makeRoom(ctx context.Context, tx *sql.Tx, session model.SessionK
 		return fmt.Errorf("sqlite: pick eviction: %w", err)
 	}
 	key.Session = session
-	if _, err := decodeOperation(key, phase, payload); err != nil {
+	if _, err := decodeOperation(key, phase, payload, gesture); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE operations SET phase = ?, payload = '' WHERE device = ? AND generation = ?
@@ -426,21 +427,21 @@ type rowsQuerier interface {
 // state; a tombstone has a nil state. A row that does not decode stops the scan with ErrCorruptRecord.
 func (s *Store) eachOperation(ctx context.Context, q rowsQuerier, device model.DeviceID,
 	fn func(ports.OperationKey, request.State) error) (err error) {
-	rows, err := q.QueryContext(ctx, `SELECT device, generation, owner, request_id, phase, payload FROM operations
+	rows, err := q.QueryContext(ctx, `SELECT device, generation, owner, request_id, phase, payload, gesture FROM operations
 		WHERE ? = '' OR device = ? ORDER BY device, generation, owner, request_id`, string(device), string(device))
 	if err != nil {
 		return fmt.Errorf("sqlite: list operations: %w", err)
 	}
 	defer func() { err = errors.Join(err, rows.Close()) }()
 	type row struct {
-		phase, payload string
-		key            ports.OperationKey
+		phase, payload, gesture string
+		key                     ports.OperationKey
 	}
 	var all []row
 	for rows.Next() {
 		var r row
 		if scanErr := rows.Scan(&r.key.Session.DeviceID, &r.key.Session.Generation, &r.key.Owner, &r.key.RequestID,
-			&r.phase, &r.payload); scanErr != nil {
+			&r.phase, &r.payload, &r.gesture); scanErr != nil {
 			return fmt.Errorf("sqlite: scan operation: %w", scanErr)
 		}
 		all = append(all, r)
@@ -454,7 +455,7 @@ func (s *Store) eachOperation(ctx context.Context, q rowsQuerier, device model.D
 			if r.payload != "" {
 				return corrupt("tombstone with a payload")
 			}
-		} else if state, err = decodeOperation(r.key, r.phase, r.payload); err != nil {
+		} else if state, err = decodeOperation(r.key, r.phase, r.payload, r.gesture); err != nil {
 			return err
 		}
 		if err := fn(r.key, state); err != nil {
@@ -679,7 +680,7 @@ func corrupt(format string, args ...any) error {
 	return fmt.Errorf("%w: "+format, append([]any{ErrCorruptRecord}, args...)...)
 }
 
-func decodeOperation(key ports.OperationKey, phaseName, raw string) (request.State, error) {
+func decodeOperation(key ports.OperationKey, phaseName, raw, gesture string) (request.State, error) {
 	phase, ok := request.ParsePhase(phaseName)
 	if !ok {
 		return nil, corrupt("phase %q", phaseName)
@@ -702,7 +703,7 @@ func decodeOperation(key ports.OperationKey, phaseName, raw string) (request.Sta
 	}
 	plan := model.InputPlan{
 		Session: key.Session, AppEpoch: model.AppEpoch(p.Epoch),
-		Point: model.Point{X: p.X, Y: p.Y, Space: model.SpaceDisplay}, Hold: hold,
+		Point: model.Point{X: p.X, Y: p.Y, Space: model.SpaceDisplay}, Hold: hold, Gesture: gesture,
 	}
 	if plan.Route, ok = parseRoute(p.Route); !ok {
 		return nil, corrupt("route %q", p.Route)

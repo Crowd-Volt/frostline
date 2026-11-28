@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"frostline/adapters/ctrl"
+	"frostline/adapters/hostfacts"
 	"frostline/domain/model"
 	"frostline/ports"
 )
@@ -89,7 +90,7 @@ func TestTheSettleSampleOfADeviceThatLagsByThirtySeconds(t *testing.T) {
 		display.set(7, uint64(test.drawn-lag), [4]int32{0, 300, 402, 200}, "") //nolint:gosec // a positive test time
 		e.session.Frames = model.NewGuestPath(display.path)
 		e.session.Geometry = model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}
-		e.native.clock = tapClock{anchor: time.Now(), base: now}
+		e.native.clock = hostfacts.MonotonicAt(time.Now(), now)
 		resident := &residentFake{identity: ctrl.Identity{Version: 2, Session: "test",
 			Epoch: "00000000000000000000000000000000", Generation: 4}}
 		e.client, e.identity = ctrl.Client{Dial: resident.dial}, resident.identity

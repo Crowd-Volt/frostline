@@ -13,7 +13,6 @@ forward
 frame
 gc
 help
-key
 logs
 ls-prep
 mcp
@@ -39,7 +38,6 @@ skill
 snapshot
 stats
 status
-swipe
 take
 tap-label
 test

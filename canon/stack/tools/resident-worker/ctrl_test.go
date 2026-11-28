@@ -211,7 +211,7 @@ func TestStrictRequestsAndVersions(t *testing.T) {
 	}
 	// an oversized header is refused before its body is read
 	c2 := f.dial(t)
-	c2.Write(binary.BigEndian.AppendUint32(nil, ctrlMaxRequest+1))
+	c2.Write(binary.BigEndian.AppendUint32(nil, ctrlMaxPlanRequest+1))
 	c2.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if n, _ := c2.Read(make([]byte, 1)); n != 0 {
 		t.Fatal("an oversized request was answered")

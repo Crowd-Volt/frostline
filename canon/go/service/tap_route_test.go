@@ -92,7 +92,7 @@ func TestSettleTimeBlockIsPythons(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s: decoded %T", tc.args, decoded.typed)
 		}
-		got := settleTime(typed, tc.scale)
+		got := settleTime(typed.SettleTimeout, tc.scale)
 		if got == nil || got.Base != "app" || got.Scale != tc.scale || got.Durations["settle_timeout"] != tc.want {
 			t.Errorf("%s at x%d: %+v, want %+v", tc.args, tc.scale, got, tc.want)
 		}

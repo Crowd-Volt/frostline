@@ -88,7 +88,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'expect', 'find', 'look', 'screenshot', 'tap', 'ui-tree', 'wait-for', 'wait-stable'})
+GO_SERVED = frozenset({'expect', 'find', 'key', 'look', 'screenshot', 'swipe', 'tap', 'ui-tree', 'wait-for', 'wait-stable'})
 
 
 def via_front(me, args):
@@ -7764,12 +7764,6 @@ def cmd_multitouch(a):
     return out
 
 
-def cmd_swipe(a):
-    from frostline_commands import input
-
-    return input.swipe(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
 def _device_clock(s: "LegacySession | None") -> "tuple[str, Any]":
     """live frame step: frostline_frame.device_clock, the launch mapping when there is no session or control folder to read"""
     try:
@@ -8691,6 +8685,17 @@ def _type_target(s, a):
     return info
 
 
+def press_chord(s, spec):
+    """`type`'s own presses (--replace, --submit), sent from the planners: the `key` verb is the Go core's."""
+    chord = key_chord(spec)
+    if len(chord) == 1:
+        _, r = send_plan(s, plan_keys([chord[0][1]]))
+    else:
+        steps, _ = plan_key_timeline([(0, True, u) for _, u in chord] + [(0, False, u) for _, u in reversed(chord)])
+        _, r = send_plan(s, steps)
+    return FRAME.plan_done(r)
+
+
 def _submit_key(s, key):
     """press KEY (default return) as a hardware key, and say whether the screen answered; a keyboard with no return key
     (a number pad) is said, not guessed"""
@@ -8700,11 +8705,11 @@ def _submit_key(s, key):
         nodes = []
     soft = [n for n in nodes if n.get('vis') and str(n.get('label') or '').strip().lower() in RETURN_KEY_NAMES and 'Key' in str(n.get('cls', '')) + str(n.get('trait', 'Key'))]
     before = field_values(s)
-    r = cmd_key(argparse.Namespace(name=key, count=1, hold=None, gap=None, down=False, up=False, timeline=None))
+    pressed = press_chord(s, key)
     time.sleep(0.4)
     after = field_values(s)
-    out = {'key': key, 'ok': bool(r.get('ok')), 'return_key_on_keyboard': bool(soft)}
-    if r.get('ok') and key.lower() == 'return' and not soft and before == after:
+    out = {'key': key, 'ok': pressed, 'return_key_on_keyboard': bool(soft)}
+    if pressed and key.lower() == 'return' and not soft and before == after:
         out['note'] = 'the keyboard shows no return key and nothing changed: the app may not take a submit here'
     return out
 
@@ -9772,41 +9777,6 @@ def plan_key_timeline(events):
     return out, (events[-1][0] if events else 0)
 
 
-def parse_key_timeline(spec):
-    """'up@0-3000,left@1000-1800' (key@start-end ms; durations accept ms/s) -> [(t, down, usage)], names."""
-    events, names = [], []
-    for item in [x for x in re.split(r'[,\s]+', str(spec)) if x]:
-        m = re.fullmatch(r'([^@]+)@([0-9.]+(?:ms|s)?)-([0-9.]+(?:ms|s)?)', item)
-        if not m:
-            raise Fail('usage', 'timeline item %r: use KEY@START-END, for example up@0-3000 or ctrl+left@1s-1.8s' % item)
-        t0, t1 = parse_ms(m.group(2), 'start'), parse_ms(m.group(3), 'end')
-        if t1 <= t0:
-            raise Fail('usage', 'timeline item %r ends before it starts' % item)
-        chord = key_chord(m.group(1))
-        for k, (n, u) in enumerate(chord):
-            events.append((t0, True, u))
-            events.append((t1, False, u))
-        names.append({'key': '+'.join(n for n, _ in chord), 'from_ms': t0, 'to_ms': t1})
-    if not events:
-        raise Fail('usage', 'empty timeline')
-    return events, names
-
-
-def _held_path(s):
-    return Path(s['run']) / 'held-keys.json'
-
-
-def _held(s):
-    try:
-        return dict(json.loads(_held_path(s).read_text()))
-    except (OSError, ValueError, TypeError):
-        return {}
-
-
-def cmd_key(a):
-    from frostline_commands import input
-
-    return input.key(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def watch_home(s, timeout, tree_period=0.5):
@@ -10981,10 +10951,7 @@ class Settle:
                                            pixels=isinstance(self.base, list)),
                 _tree_signature, ignored)
         if none:
-            if self.cmd == 'swipe':
-                effect['note'] = ('no movement recognised: the screen did not change. A drag that starts slowly is read as a '
-                                  'long press' + ('' if out.get('kick') else ' (this one was sent without the start kick)'))
-            elif effect['covered']:
+            if effect['covered']:
                 effect['note'] = 'no effect: another view covers the target'
             elif pt and effect['target_hittable'] is False:
                 effect['note'] = 'no effect: nothing tappable is at that point'
@@ -11059,18 +11026,26 @@ def surprise_config(value):
         raise argparse.ArgumentTypeError('invalid surprise configuration') from error
 
 
-def add_settle_args(p, default):
+# `swipe` and `key` are Go, and refuse these (the refusal names the command to run instead): the parser still reads them, so
+# that the refusal is what a caller gets, and neither --help nor help --json lists them.
+GO_INPUTS = ('swipe', 'key')
+
+
+def add_settle_args(p, default, go=False):
     from frostline_look import ONLY_ROLES
+
+    def own(text):
+        return argparse.SUPPRESS if go else text
     mode = 'on by default' if default else 'on when using a ref or --only'
     g = p.add_argument_group('waiting (%s: return when the screen has changed and is still again)' % mode)
-    g.add_argument('--only', choices=tuple(ONLY_ROLES), help='return compact screen rows of the selected roles and what changed')
+    g.add_argument('--only', choices=tuple(ONLY_ROLES), help=own('return compact screen rows of the selected roles and what changed'))
     g.add_argument('--no-wait', action='store_true', help='return as soon as the input is delivered (no effect, no settle_ms)')
     g.add_argument('--settle-timeout', type=dur_syntax, default=None,
                    help='app seconds to wait for the screen to be still (default %g); wall:S = host seconds' % SETTLE_MAX_S)
-    g.add_argument('--surprise-key', help='acknowledge repeated results using this project baseline key')
-    g.add_argument('--keep-target', action='append', help='keep a fresh pin for this exact label in acknowledgements')
+    g.add_argument('--surprise-key', help=own('acknowledge repeated results using this project baseline key'))
+    g.add_argument('--keep-target', action='append', help=own('keep a fresh pin for this exact label in acknowledgements'))
     g.add_argument('--surprise-config', type=surprise_config, help=argparse.SUPPRESS)
-    g.add_argument('--verify-settle', action='store_true', help='also watch the upper screen and recheck the tree and compositor before returning')
+    g.add_argument('--verify-settle', action='store_true', help=own('also watch the upper screen and recheck the tree and compositor before returning'))
     g.add_argument('--strict', action='store_true', help='exit 18 (no-effect) when neither the screen nor the tree changed')
 
 
@@ -15001,7 +14976,7 @@ def _input_options(choices: dict[str, argparse.ArgumentParser]) -> None:
             add_expect_args(choices[name])
     for name in ROW_ACTIONS:
         if name in choices:
-            add_settle_args(choices[name], default=name in SETTLE_ACTIONS)
+            add_settle_args(choices[name], default=name in SETTLE_ACTIONS, go=name in GO_INPUTS)
 
 
 def parser(*, command=None):
@@ -15968,7 +15943,7 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
         window = _ra().KeyboardWindow(prefix, roots)
         row['window_start'] = window.start()
         _, _, tap_rc, _ = _bg_launch(via_front(me, ['tap', str(round(point[0], 1)), str(round(point[1], 1))]), env, 60)
-        _, _, key_rc, _ = _bg_launch(me + ['key', 'a', '--no-wait'], env, 60)
+        _, _, key_rc, _ = _bg_launch(via_front(me, ['key', 'a', '--no-wait']), env, 60)
         echo, until = None, time.monotonic() + KBD_ECHO_S
         while not tap_rc and not key_rc and echo is None and time.monotonic() < until:
             out, _, _, _ = _bg_launch(via_front(me, ['ui-tree']), env, 30)

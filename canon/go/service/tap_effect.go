@@ -191,6 +191,9 @@ func compareScreens(effect *tapEffect, before, after *tapservice.Screen, moving 
 
 // aimedAt says what was under the tapped point before the input.
 func aimedAt(effect *tapEffect, before *tapservice.Screen, point model.Point, moving *model.Rect) {
+	if point.Space == 0 {
+		return // a swipe or a key aims at no element (Python looks one up only for a tap)
+	}
 	if m := moving; m != nil && point.X >= float64(m.X) && point.X < float64(m.X+m.Width) &&
 		point.Y >= float64(m.Y) && point.Y < float64(m.Y+m.Height) {
 		effect.TargetAnimating = true

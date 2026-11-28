@@ -18,6 +18,22 @@ func (g Geometry) InterfacePoint(o Orientation, x, y float64) (ix, iy float64) {
 	return x, y
 }
 
+// DisplayPoint turns an interface point of the given orientation into the point of the width by height display (Python's
+// to_display): InterfacePoint's inverse.
+func (g Geometry) DisplayPoint(o Orientation, x, y float64) (dx, dy float64) {
+	width, height := float64(g.Width), float64(g.Height)
+	switch o {
+	case LandscapeRight:
+		return width - y, x
+	case LandscapeLeft:
+		return y, height - x
+	case UpsideDown:
+		return width - x, height - y
+	case Portrait:
+	}
+	return x, y
+}
+
 // InterfaceBox turns a display rectangle, as x, y, width and height, into interface points.
 func (g Geometry) InterfaceBox(o Orientation, x, y, w, h float64) (box [4]float64) {
 	width, height := float64(g.Width), float64(g.Height)

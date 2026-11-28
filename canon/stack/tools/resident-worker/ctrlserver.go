@@ -641,12 +641,12 @@ func (s *ctrlServer) serve(c *net.UnixConn, pid int32, pfd int) {
 	in := &senderConn{UnixConn: c, pid: pid, uid: uint32(s.uid), pfd: pfd}
 	var last int64
 	for !s.cancelled() {
-		body, err := readFrame(in, ctrlMaxRequest, time.Now().Add(ctrlIdleTimeout))
+		body, err := readFrame(in, ctrlMaxPlanRequest, time.Now().Add(ctrlIdleTimeout))
 		if err != nil {
 			return
 		}
 		req, err := parseRequest(body)
-		if err != nil || req.ID <= last { // ids increase per connection (REVIEW-1422 L2)
+		if err != nil || req.ID <= last || len(body) > ctrlMaxRequest && req.Method != "plan" { // ids increase (REVIEW-1422 L2)
 			return
 		}
 		last = req.ID
@@ -735,14 +735,14 @@ func (s *ctrlServer) reply(req *ctrlRequest) (out ctrlReply) {
 	}()
 	var result map[string]any
 	var err error
-	deadline := time.Now().Add(ctrlCallBudget) // one deadline from arrival: queueing and dispatch share it (REVIEW-1422 M2)
+	deadline := time.Now().Add(callBudget(req)) // one deadline from arrival: queueing and dispatch share it (REVIEW-1422 M2)
 	switch req.Method {
 	case "ping":
 		result = map[string]any{"session": s.session}
 		if req.V >= 2 { // the request-ID log's identities, from the device (no work slot: no device I/O)
 			var ids map[string]any
 			if ids, err = s.dispatch("ping", nil, deadline, s.cancelled); err == nil {
-				result["v"], result["epoch"], result["generation"] = ctrlVersion, ids["epoch"], ids["generation"]
+				result["v"], result["epoch"], result["generation"], result["plan"] = ctrlVersion, ids["epoch"], ids["generation"], ctrlPlanMethod
 			}
 		}
 	case "seen", "tombstone": // the request-ID log: no device I/O, never queued behind taps

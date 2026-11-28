@@ -52,7 +52,6 @@ func Plan(args model.TapArgs, slot model.Slot, geometry model.Geometry, mode mod
 			"expectation requires a live clock")
 	}
 
-	width, height := float64(geometry.Width), float64(geometry.Height)
 	orientation := model.Portrait
 	if args.Point.Space == model.SpaceInterface {
 		orientation = geometry.Orientation
@@ -62,15 +61,7 @@ func Plan(args model.TapArgs, slot model.Slot, geometry model.Geometry, mode mod
 	if x < 0 || x >= float64(boundWidth) || y < 0 || y >= float64(boundHeight) {
 		return model.InputPlan{}, &OutsideScreen{Point: args.Point, Width: boundWidth, Height: boundHeight}
 	}
-	switch orientation {
-	case model.LandscapeRight:
-		x, y = width-y, x
-	case model.LandscapeLeft:
-		x, y = y, height-x
-	case model.UpsideDown:
-		x, y = width-x, height-y
-	case model.Portrait:
-	}
+	x, y = geometry.DisplayPoint(orientation, x, y)
 
 	route := model.RouteMailbox
 	if mode == model.ModeControl && args.Hold <= ControlMaxHoldMS {

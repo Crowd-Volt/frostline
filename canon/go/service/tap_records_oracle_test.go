@@ -126,7 +126,7 @@ func TestRunRecordsAgreeWithPython(t *testing.T) {
 		if c.Known {
 			names = namesOf(c.Nodes)
 		}
-		got := actionRecord(names, c.Known, previous, [2]float64{float64(c.Target[0]), float64(c.Target[1])}, "tap", func() string { return c.Salt })
+		got := actionRecord(names, c.Known, previous, &[2]float64{float64(c.Target[0]), float64(c.Target[1])}, "tap", func() string { return c.Salt })
 		if string(got) != answer.File {
 			t.Errorf("case %d: go\n%s\npython\n%s\nnodes %v", i, got, answer.File, c.Nodes)
 		}

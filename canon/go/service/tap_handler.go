@@ -162,7 +162,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 			}
 		}
 		if input.Wait == model.WaitSettle {
-			if settleErr := configureSettle(&device, args); settleErr != nil {
+			if settleErr := configureSettle(&device, args.SettleTimeout); settleErr != nil {
 				return tapFailure(call.RequestID, settleErr)
 			}
 			probe := ports.EvidenceRequest{Session: device.Snapshot.Session, AppEpoch: device.Snapshot.AppEpoch,
@@ -202,7 +202,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 		}
 		var timing *tapTime
 		if input.Wait == model.WaitSettle {
-			timing = settleTime(args, int64(device.Snapshot.TimeScale))
+			timing = settleTime(args.SettleTimeout, int64(device.Snapshot.TimeScale))
 		}
 		out := writeTapReply(call, &input, device.Geometry.Orientation, &res, start, watched, device.Ready, timing)
 		out.Stages = stages
@@ -267,12 +267,12 @@ func coordinateInput(args *schema.TapArgs) (model.TapArgs, error) {
 	return model.TapArgs{Point: point, Hold: duration, Wait: wait}, nil
 }
 
-func configureSettle(device *tapservice.Call, args *schema.TapArgs) error {
+func configureSettle(device *tapservice.Call, timeout *schema.NumberOrText) error {
 	windows, err := settle.WindowsFromApp(device.Snapshot, settleInterval, settleQuiet, settleFirstChange)
 	if err != nil {
 		return fmt.Errorf("tap settle windows: %w", err)
 	}
-	seconds, wall, err := parseSettleTimeout(args.SettleTimeout)
+	seconds, wall, err := parseSettleTimeout(timeout)
 	if err != nil {
 		return err
 	}
@@ -372,8 +372,8 @@ type tapDuration struct {
 
 // settleTime is the `time` block of a tap that waits: its settle timeout, as given and in both clocks. Python echoes every
 // duration it parses, and a waiting tap always parses --settle-timeout, whose default is "5.0".
-func settleTime(args *schema.TapArgs, scale int64) *tapTime {
-	seconds, wall, err := parseSettleTimeout(args.SettleTimeout)
+func settleTime(timeout *schema.NumberOrText, scale int64) *tapTime {
+	seconds, wall, err := parseSettleTimeout(timeout)
 	if err != nil {
 		return nil
 	}
@@ -381,7 +381,7 @@ func settleTime(args *schema.TapArgs, scale int64) *tapTime {
 		scale = 1
 	}
 	given := "5.0"
-	if v := args.SettleTimeout; v != nil {
+	if v := timeout; v != nil {
 		switch {
 		case v.Text != nil:
 			given = *v.Text
@@ -479,6 +479,16 @@ func tapFailure(id model.RequestID, err error) Outcome {
 		Phase: typed.Phase.String(), Effect: effect, Data: raw}}
 }
 
+// verbError names the verb that failed when the error itself says nothing a caller can read.
+func verbError(command string, err error) error {
+	var typed model.CommandError
+	var invalid *model.InvalidValue
+	if command == "tap" || errors.As(err, &typed) || errors.As(err, &invalid) {
+		return err
+	}
+	return model.Fail(model.CodeDeviceFailure, model.StagePlan, model.EffectNone, command+" failed")
+}
+
 var errTapAim = errors.New("tap takes X Y or REF")
 
 var errTapNoTree = errors.New("the screen cannot be read before the tap")
@@ -519,12 +529,19 @@ type tapLegacyError struct {
 }
 
 func writeTapFailure(call *Call, start time.Time, err error) Outcome {
-	reply := tapLegacyError{Command: "tap", Message: err.Error(), Millis: float64(time.Since(start)) / float64(time.Millisecond)}
+	reply := tapLegacyError{Command: commandOf(call), Message: err.Error(), Millis: float64(time.Since(start)) / float64(time.Millisecond)}
 	var missing *TapNoSession
 	var outside *domaintap.OutsideScreen
 	var pixel *tapPixelSyntaxError
 	var staleRef *locator.StaleReference
+	var refused *InputRefusal
 	switch {
+	case errors.As(err, &refused):
+		reply.Error, reply.Next, reply.Screen = "usage", refused.Next, refused.Screen
+		if reply.Next == "" {
+			reply.Next = "frostline " + reply.Command + " --help"
+		}
+		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
 	case errors.As(err, &staleRef):
 		reply.Next, reply.Error = "frostline look --only buttons", "stale-ref"
 		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
@@ -549,7 +566,7 @@ func writeTapFailure(call *Call, start time.Time, err error) Outcome {
 		reply.Next, reply.Error = "frostline tap --help", "usage"
 		err = model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, reply.Message)
 	default:
-		return tapFailure(call.RequestID, err)
+		return tapFailure(call.RequestID, verbError(reply.Command, err))
 	}
 	out := tapFailure(call.RequestID, err)
 	raw, encodeErr := json.Marshal(&reply)

@@ -296,12 +296,6 @@ class Effect(unittest.TestCase):
             self.settle('tap', {'ok': True, 'x': 250, 'y': 720}, w, x=250, y=720, text=None, strict=True)
         self.assertEqual((e.exception.kind, F.EXIT['no-effect']), ('no-effect', 18))
 
-    def test_swipe_with_no_change_names_the_long_press(self):
-        w = {'settled': True, 'changed': False, 'changes': 0, 'app_ms': 700, 'wall_ms': 700, 'animating': None}
-        out = self.settle('swipe', {'ok': True, 'from': [200, 600], 'to': [200, 300], 'kick': None}, w)
-        self.assertIn('no movement recognised', out['effect']['note'])
-        self.assertIn('long press', out['effect']['note'])
-
     def test_dj_tap_is_not_navigation_when_only_the_banner_moves(self):
         # Masked DJ seq 776: the banner keeps animating (its layer is damaged every update), while the same feed stays visible.
         # r7: the real watch over the activity record proves the banner a loop, takes its early rounds back from "changed",

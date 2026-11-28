@@ -102,7 +102,7 @@ func TestOwnersMigrationFromSchema3(t *testing.T) {
 	must(t, first.Close())
 	raw, err := sql.Open("sqlite", "file:"+path)
 	must(t, err)
-	for _, stmt := range []string{`DROP TABLE owners`, `DROP TABLE enroll_codes`, `DROP TABLE session_docs`, `DROP TABLE boot_records`, `PRAGMA user_version = 3`,
+	for _, stmt := range []string{`DROP TABLE owners`, `DROP TABLE enroll_codes`, `DROP TABLE session_docs`, `DROP TABLE boot_records`, dropGesture, `PRAGMA user_version = 3`,
 		`UPDATE meta SET value = 3 WHERE key = 'compat_floor'`} {
 		if _, err := raw.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatal(err)
@@ -118,7 +118,7 @@ func TestOwnersMigrationFromSchema3(t *testing.T) {
 	if o, found, err := store.Owner(ctx, sqlite.OwnerDevice, "bob"); err != nil || !found || o != "bob" {
 		t.Fatalf("owner after migration: %q %v %v", o, found, err)
 	}
-	if sqlite.SchemaVersion() != 7 {
+	if sqlite.SchemaVersion() != 8 {
 		t.Fatalf("schema version %d", sqlite.SchemaVersion())
 	}
 }
