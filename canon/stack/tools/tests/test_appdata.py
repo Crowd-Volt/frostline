@@ -9,7 +9,11 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
+from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -28,19 +32,40 @@ def _runner_restore():
     return ns['app_data_restore']
 
 
-def _runner_geo_cache():
-    """lab 2 t147: the runner's geo_device_cache (and its GEO_CACHE_REL), from the same run.py source."""
-    cands = [HERE.parents[1] / 'runner/run.py', HERE.parents[3] / RUNNER_PY,
-             HERE.parents[2] / 'frostline' / RUNNER_PY]
-    src = next((p for p in cands if p.is_file() and 'def geo_device_cache' in p.read_text()), None)
+def _geo_module() -> ModuleType:
+    """lab 2 t147/t154: demoapp-launch/geo_cache.py, the module the runner and the launch's down step share."""
+    import importlib.util
+    cands = [HERE.parents[3] / 'runtime/demoapp-launch/geo_cache.py',
+             HERE.parents[2] / 'frostline/runtime/demoapp-launch/geo_cache.py']
+    src = next((p for p in cands if p.is_file()), None)
     if src is None:
-        return None
-    tree = ast.parse(src.read_text())
-    body = [n for n in tree.body if (isinstance(n, ast.FunctionDef) and n.name == 'geo_device_cache')
-            or (isinstance(n, ast.Assign) and any(getattr(t, 'id', '') == 'GEO_CACHE_REL' for t in n.targets))]
-    ns = {'os': os, 'shutil': shutil, 'time': time, 'Path': Path}
-    exec(compile(ast.Module(body=body, type_ignores=[]), str(src), 'exec'), ns)
-    return ns['geo_device_cache']
+        raise unittest.SkipTest('no runtime/demoapp-launch/geo_cache.py beside this tools tree')
+    spec = importlib.util.spec_from_file_location('geo_cache_under_test', src)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _runner_geo_cache() -> Callable[..., dict[str, Any]]:
+    return _geo_module().geo_device_cache
+
+
+def _sqlite_with(path: Path, value: str) -> None:
+    import sqlite3
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    db = sqlite3.connect(path)
+    db.execute('create table t(v)')
+    db.execute('insert into t values (?)', (value,))
+    db.commit()
+    db.close()
+
+
+def _sqlite_value(path: Path) -> str:
+    import sqlite3
+    return sqlite3.connect(path).execute('select v from t').fetchone()[0]
 
 
 class GeoDeviceCacheTest(unittest.TestCase):
@@ -48,8 +73,6 @@ class GeoDeviceCacheTest(unittest.TestCase):
     def setUp(self):
         self.d = Path(tempfile.mkdtemp())
         self.geo = _runner_geo_cache()
-        if self.geo is None:
-            self.skipTest('run.py without geo_device_cache (older runner source)')
 
     def tearDown(self):
         shutil.rmtree(self.d)
@@ -81,6 +104,134 @@ class GeoDeviceCacheTest(unittest.TestCase):
         self.assertEqual(self.geo(ub, b)['action'], 'refreshed')
         self.assertEqual((dev / '.frostline-geo/GeoServices/ActiveTileGroup.pbd').read_bytes(), b'tg2')
         self.assertEqual(sorted(p.name for p in (dev / '.frostline-geo').iterdir()), ['GeoServices'])   # no .new/.old left
+
+    def test_map_tiles_travel_and_fill(self) -> None:
+        """lab 2 t154 (lab 3's two #806 follow-ups): com.apple.geod/MapTiles travels with GeoServices, and a launch's end
+        fills the store -- so the next app's cleared home is seeded with the tiles the first one fetched."""
+        dev = self.d / 'appdata/default'
+        u, u2 = self.d / 'p1/Users/runner', self.d / 'p2/Users/runner'
+        u.mkdir(parents=True)
+        u2.mkdir(parents=True)
+        store = dev / '.frostline-geo'
+        geo = self.geo
+        g = u / 'Library/Caches/GeoServices'
+        (g / 'Resources').mkdir(parents=True)
+        (g / 'ActiveTileGroup.pbd').write_bytes(b'tg1')
+        t = u / 'Library/Caches/com.apple.geod'
+        (t / 'MapTiles/ExternalData').mkdir(parents=True)
+        (t / 'MapTiles/ExternalData/t1').write_bytes(b'blob')
+        _sqlite_with(t / 'Vault/MapTiles/MapTiles.sqlitedb', 'db')
+        r = geo(u, store)
+        self.assertEqual(r['trees'], {'GeoServices': 'refreshed', 'com.apple.geod': 'refreshed'})
+        self.assertEqual(r['action'], 'refreshed')
+        self.assertEqual(_sqlite_value(store / 'com.apple.geod/Vault/MapTiles/MapTiles.sqlitedb'), 'db')
+        self.assertEqual(geo(u, store)['action'], 'current')
+        r = geo(u2, store)   # a cleared (or never run) app's home gets both trees
+        self.assertEqual(r['trees'], {'GeoServices': 'seeded', 'com.apple.geod': 'seeded'})
+        self.assertEqual((u2 / 'Library/Caches/com.apple.geod/MapTiles/ExternalData/t1').read_bytes(), b'blob')
+        tt = time.time() + 60   # a newer tile file in the home: the store follows it, by newest mtime (no key file here)
+        _sqlite_with(u / 'Library/Caches/com.apple.geod/Vault/MapTiles/MapTiles.sqlitedb', 'db2')
+        os.utime(u / 'Library/Caches/com.apple.geod/Vault/MapTiles/MapTiles.sqlitedb', (tt, tt))
+        self.assertEqual(geo(u, store)['trees']['com.apple.geod'], 'refreshed')
+        self.assertEqual(_sqlite_value(store / 'com.apple.geod/Vault/MapTiles/MapTiles.sqlitedb'), 'db2')
+        self.assertEqual(sorted(p.name for p in store.iterdir()), ['GeoServices', 'com.apple.geod'])   # no .new/.old left
+        self.assertEqual(geo(u2, store, seed=False)['action'], 'current')   # an end-of-launch save never copies into a home
+
+
+    def test_sqlite_is_copied_through_the_backup_api_and_sidecars_are_left_out(self) -> None:
+        """lab 2 t154 review: geod writes MapTiles.sqlitedb while the store refreshes; a plain copy of the db without its WAL
+        (or with a half-written one) seeds the next app with a torn database."""
+        import sqlite3
+        u = self.d / 'p/Users/runner'
+        db = u / 'Library/Caches/com.apple.geod/Vault/MapTiles/MapTiles.sqlitedb'
+        db.parent.mkdir(parents=True)
+        live = sqlite3.connect(db)
+        live.execute('pragma journal_mode=wal')
+        live.execute('create table tiles(k integer primary key, v blob)')
+        live.execute('insert into tiles values (1, x\'01\')')
+        live.commit()
+        live.execute('pragma wal_autocheckpoint=0')
+        live.execute('insert into tiles values (2, x\'02\')')   # only in the WAL
+        live.commit()
+        self.assertTrue(Path(str(db) + '-wal').is_file() and Path(str(db) + '-wal').stat().st_size > 0)
+        (db.parent / 'Other.sqlitedb-journal').write_bytes(b'stale')
+        store = self.d / 'store'
+        try:
+            r = self.geo(u, store)
+        finally:
+            live.close()
+        self.assertEqual(r['trees']['com.apple.geod'], 'refreshed', r)
+        copy = store / 'com.apple.geod/Vault/MapTiles/MapTiles.sqlitedb'
+        self.assertEqual(sorted(p.name for p in copy.parent.iterdir()), ['MapTiles.sqlitedb'])
+        rows = sqlite3.connect(copy).execute('select k from tiles order by k').fetchall()
+        self.assertEqual(rows, [(1,), (2,)], 'the WAL-only row must be in the snapshot')
+
+    def test_a_database_the_backup_cannot_read_is_left_out_not_copied_raw(self) -> None:
+        u = self.d / 'p/Users/runner'
+        t = u / 'Library/Caches/com.apple.geod/Vault/MapTiles'
+        t.mkdir(parents=True)
+        (t / 'broken.sqlitedb').write_bytes(b'this is not a database' * 100)
+        (t / 'blob').write_bytes(b'tile')
+        store = self.d / 'store'
+        r = self.geo(u, store)
+        self.assertEqual(r['trees']['com.apple.geod'], 'refreshed')
+        self.assertEqual([x['file'] for x in r['skipped_sqlite']['com.apple.geod']], ['Vault/MapTiles/broken.sqlitedb'])
+        self.assertEqual(sorted(p.name for p in (store / 'com.apple.geod/Vault/MapTiles').iterdir()), ['blob'])
+
+    def test_a_tree_over_the_caps_is_not_copied(self) -> None:
+        mod = _geo_module()
+        u = self.d / 'p/Users/runner'
+        t = u / 'Library/Caches/com.apple.geod/MapTiles'
+        t.mkdir(parents=True)
+        for i in range(4):
+            (t / f't{i}').write_bytes(b'x' * 100)
+        store = self.d / 'store'
+        with mock.patch.object(mod, 'GEO_TREE_BYTES_CAP', 300):
+            r = mod.geo_device_cache(u, store)
+        self.assertEqual(r['trees']['com.apple.geod'], 'too-big')
+        self.assertEqual(r['too_big']['com.apple.geod']['bytes'], 400)
+        self.assertFalse((store / 'com.apple.geod').exists())
+        with mock.patch.object(mod, 'GEO_TREE_FILE_CAP', 3):
+            r = mod.geo_device_cache(u, store)
+        self.assertEqual(r['trees']['com.apple.geod'], 'too-big')
+        self.assertTrue(r['too_big']['com.apple.geod']['over_file_cap'])
+        self.assertEqual(mod.geo_device_cache(u, store)['trees']['com.apple.geod'], 'refreshed')   # under the caps again
+
+    def test_the_down_step_saves_both_trees_and_never_seeds_a_home(self) -> None:
+        """run.sh's down step runs `geo_cache.py save PREFIX CACHE_DIR` after the launch's processes stopped."""
+        import subprocess
+        mod = _geo_module()
+        geo_py = str(mod.__file__)
+        prefix, store = self.d / 'prefix', self.d / 'store'
+        g = prefix / 'Users/runner/Library/Caches/GeoServices'
+        g.mkdir(parents=True)
+        (g / 'ActiveTileGroup.pbd').write_bytes(b'tg')
+        t = prefix / 'Users/runner/Library/Caches/com.apple.geod/MapTiles'
+        t.mkdir(parents=True)
+        (t / 'blob').write_bytes(b'tile')
+        r = subprocess.run([sys.executable, '-B', geo_py, 'save', str(prefix), str(store)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)['trees'], {'GeoServices': 'refreshed', 'com.apple.geod': 'refreshed'})
+        self.assertEqual((store / 'com.apple.geod/MapTiles/blob').read_bytes(), b'tile')
+        # a home with nothing: nothing is copied into it
+        empty = self.d / 'empty'
+        (empty / 'Users/runner').mkdir(parents=True)
+        r = subprocess.run([sys.executable, '-B', geo_py, 'save', str(empty), str(store)], capture_output=True, text=True)
+        self.assertEqual(json.loads(r.stdout)['action'], 'none')
+        self.assertEqual(list((empty / 'Users/runner').iterdir()), [])
+        # no application home: not an error
+        r = subprocess.run([sys.executable, '-B', geo_py, 'save', str(self.d / 'nope'), str(store)], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(json.loads(r.stdout)['action'], 'none')
+
+    def test_run_sh_saves_the_geo_trees_in_its_down_step_before_the_prefix_goes(self) -> None:
+        sh = (HERE.parents[1] / 'runner/run.sh')
+        if not sh.is_file():
+            self.skipTest('no run.sh beside this tools tree')
+        text = sh.read_text()
+        step = text.index('demoapp-launch/geo_cache.py" save "$PREFIX"')
+        self.assertLess(text.index('cleanup_launch_storage(){'), step)
+        self.assertLess(step, text.index('if [ "$PREFIX_TMPFS" = 1 ]; then do_umount "$PREFIX"; fi'))
 
 
 class AppDataTest(unittest.TestCase):

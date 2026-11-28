@@ -125,6 +125,55 @@ class ParkState(unittest.TestCase):
         self.m = runner()
         self.blc = self.m.load('runtime_base_layer_cache', REPO / 'runtime/ui-runtime-inputs/base_layer_cache.py')
 
+    def test_a_geo_cache_dir_adds_no_wake_to_the_parked_runner(self) -> None:
+        """#1159 review: a geo dir must not bring the idle runner back every N seconds; the park wakes for the sleepers only."""
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile() as channel:
+            root = Path(tmp)
+            state = {
+                'record': {}, 'run': root, 'prefix': root, 'control': root,
+                'args': SimpleNamespace(seconds=300), 'save': Mock(),
+                'geo_dir': root / 'geo',
+            }
+            generation = {
+                'start': 0.0,
+                'device': SimpleNamespace(pid=1, channel=channel),
+                'kept_server': SimpleNamespace(proc=SimpleNamespace(pid=2), argv=[], exec_dir=tmp, prefix=tmp),
+                'proc': SimpleNamespace(pid=3, ticks=1, gen=1),
+            }
+            worker = Mock()
+            self.m._runner_park(state, generation, worker, [{'wake_monotonic': 100.0}])
+            self.assertEqual(worker.park.call_args.args[1]['wake_monotonic'], 100.0)
+            self.m._runner_park(state, generation, worker, [])
+            self.assertEqual(worker.park.call_args.args[1]['wake_monotonic'], 0)
+            self.assertFalse(hasattr(self.m, 'GEO_REFRESH_SECONDS'))
+            self.assertNotIn('geo_tick', self.m._PARK_S_KEYS)
+
+    def test_generations_saves_the_geo_cache_at_each_generation_end_and_at_the_launch_end(self) -> None:
+        """#1159 review: the `_generations` hunks. The device's geo store is seeded when a generation starts, refreshed when a
+        generation exits and once more at the launch's end (the down step in run.sh is the one that survives a killed runner)."""
+        import ast
+
+        src = (REPO / 'runtime/demoapp-launch/run.py').read_text()
+        tree = ast.parse(src)
+        gens = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_generations')
+        loops = [n for n in ast.walk(gens) if isinstance(n, ast.While)]
+        outer = max(loops, key=lambda n: (n.end_lineno or n.lineno) - n.lineno)
+        calls = [n for n in ast.walk(gens) if isinstance(n, ast.Call) and getattr(n.func, 'id', '') == 'geo_device_cache']
+        seeding = [c for c in calls if not any(k.arg == 'seed' for k in c.keywords)]
+        refresh = [c for c in calls if any(k.arg == 'seed' and getattr(k.value, 'value', None) is False for k in c.keywords)]
+        self.assertEqual(len(seeding), 1)
+        self.assertEqual(len(refresh), 2)
+        inside = [c for c in refresh if outer.lineno <= c.lineno <= (outer.end_lineno or outer.lineno)]
+        outside = [c for c in refresh if c not in inside]
+        self.assertEqual((len(inside), len(outside)), (1, 1), 'one refresh per generation end, one at the launch end')
+        # every call hands the runtime source tree, which geo_device_cache loads geo_cache.py from
+        self.assertTrue(all(ast.unparse(c.args[0]) == 'SRC' for c in calls))
+        # and the loop no longer wakes for a geo timer
+        self.assertNotIn('GEO_REFRESH_SECONDS', src)
+        self.assertNotIn('geo_tick', src)
+
     def test_round_trip_keeps_identity_children_and_revoke(self):
         m = self.m
         record = {'steps': [], 'runtime_base_layer_cache': {'background': {'state': 'deferred'}}}
