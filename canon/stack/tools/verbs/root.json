@@ -422,6 +422,8 @@
     "back": "core",
     "devices": "public",
     "down": "public",
+    "expect": "public",
+    "find": "public",
     "flow": "core",
     "key": "core",
     "look": "public",

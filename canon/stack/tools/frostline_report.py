@@ -539,8 +539,8 @@ def collect_ui_tree(run_dir, session, work):
     try:
         app_pid_file = Path((s.get('frames') or '')) / 'client-pid.txt'
         if app_pid_file.is_file() and int(app_pid_file.read_text().strip() or 0):
-            cli = Path(__file__).resolve().with_name('frostline.py')
-            p = subprocess.run([sys.executable, '-B', str(cli), 'ui-tree', '--json'],
+            front = Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64'   # the Go core serves ui-tree
+            p = subprocess.run([str(front), 'ui-tree', '--json'],
                                capture_output=True, text=True, timeout=60,
                                env=dict(os.environ, OS_ACTIVITY_MODE='disable'))
             if p.returncode == 0 and p.stdout.strip():

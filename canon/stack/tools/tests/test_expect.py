@@ -1,7 +1,6 @@
 """lab 5 r5: a drive step states what it expects; when that does not happen the run stops with a named failure, a
 screenshot and the tree (lab 3 ft2: a search result came later than a fixed wait and the take recorded nothing)."""
 
-import argparse
 import importlib.util
 import json
 import os
@@ -306,51 +305,6 @@ class Expectations(unittest.TestCase):
             ).arm().check()
         self.assertEqual(x.exception.extra["waited_app_ms"], 1000)
         self.assertEqual(x.exception.extra["time_scale"], 16)
-
-    def test_action_options_and_the_verb(self):
-        d = self.device()
-        a = argparse.Namespace(
-            expect_visible=None,
-            expect_gone=None,
-            expect_change=False,
-            expect_navigated=False,
-        )
-        self.assertIsNone(fl.Expect.from_args(a))
-        a = argparse.Namespace(
-            expect_visible=["Home"],
-            expect_gone=None,
-            expect_change=False,
-            expect_navigated=False,
-            expect_timeout=None,
-            step="s1",
-            expect_contains=False,
-        )
-        self.assertEqual(fl.Expect.from_args(a).arm().check()["step"], "s1")
-        with self.assertRaises(fl.Fail) as x:
-            fl.cmd_expect(
-                argparse.Namespace(
-                    visible=None,
-                    gone=None,
-                    change=False,
-                    navigated=False,
-                    timeout=None,
-                    step=None,
-                    contains=False,
-                )
-            )
-        self.assertEqual(x.exception.kind, "usage")
-        r = fl.cmd_expect(
-            argparse.Namespace(
-                visible=["Search"],
-                gone=["Loading"],
-                change=False,
-                navigated=False,
-                timeout=2,
-                step="ready",
-                contains=False,
-            )
-        )
-        self.assertTrue(r["ok"])
 
 
 if __name__ == "__main__":

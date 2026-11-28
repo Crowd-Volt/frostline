@@ -83,16 +83,6 @@ class Watch(unittest.TestCase):
         r, t, w = self.run_watch(lambda t: [int(t * 100)] * 30 + [0] * (NT - 30))
         self.assertIsNone(r)
 
-    def test_wait_stable_reports_a_confined_loader_before_the_full_window(self):
-        # Masked DJ: [0,740,402,134] kept changing while the rest of the UI was safe to read.
-        moving = F.tiles_in([0, 740, 402, 134])
-        frames = lambda t: [int(t * 100) if i in moving else 0 for i in range(NT)]
-        r, t, _ = self.run_watch(frames, quiet=3, early_regions=True)
-        self.assertTrue(r['still'])
-        self.assertEqual(r['animating'], [0, 740, 402, 134])
-        self.assertLess(t, 1.2)
-        self.assertEqual(F.still_rectangles(r['animating'], None), [[0, 100, 402, 640]])
-
     def test_wait_stable_reports_a_wide_repeating_animation(self):
         # Masked DJ 21:04:45: feed shimmer filled 56.9% of the content even after the or_after budget.
         moving = F.tiles_in([0, 164, 402, 448])
@@ -109,17 +99,6 @@ class Watch(unittest.TestCase):
         self.assertEqual(r['animating'], F._tiles_rect([10]))
         self.assertLess(t, 4)
         self.assertTrue(r['regional'])
-
-    def test_regional_evidence_names_labels_and_last_action_target(self):
-        rect = [0, 740, 402, 134]
-        nodes = [{'i': 1, 'label': 'Checking prices', 'vis': True, 'c': [210, 760]}]
-        with mock.patch.object(F, 'get_tree', return_value={'nodes': nodes}), \
-                mock.patch.object(F, 'read_action_evidence', return_value={'target': [210, 760]}):
-            report = F._moving_report({}, {'settled': True, 'animating': rect,
-                                          'moving': {'tiles': sorted(F.tiles_in(rect)), 'pct': 16.7}})
-        self.assertEqual(report['still_region'], [[0, 100, 402, 640]])
-        self.assertEqual(report['moving_labels'], ['Checking prices'])
-        self.assertTrue(report['covers_last_target'])
 
     def test_a_blinking_caret_is_still_between_blinks(self):
         r, t, w = self.run_watch(lambda t: tiles(t10=int(t / 0.5)), base=tiles())

@@ -2,60 +2,65 @@
 through cli") once). No error an agent can see is an exception name and a repr, or the bare words "failed" / "Service failed". Each of the
 three is a test, the formatters are tested for every common exception type, and a static check keeps repr(e) out of message fields.
 Run: python3 -m unittest canon/stack/tools/tests/test_error_texts.py"""
+
 import os
 import re
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
-os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-errtxt-'))
-sys.argv = ['frostline']
+os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
+os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-errtxt-"))
+sys.argv = ["frostline"]
 sys.dont_write_bytecode = True
-import frostline_core as F  # noqa: E402
 import frostline_errors as ERR  # noqa: E402
 
-BARE = re.compile(r"^\s*(\w+\.)*\w*(Error|Exception|Exit)\(|^\s*(Service )?failed\.?\s*$", re.I)
+BARE = re.compile(
+    r"^\s*(\w+\.)*\w*(Error|Exception|Exit)\(|^\s*(Service )?failed\.?\s*$", re.I
+)
 
 
 class Texts(unittest.TestCase):
     def test_the_formatter_never_returns_a_repr_or_a_bare_failure(self):
-        for exc in (KeyError('still_region'), AttributeError("'NoneType' object has no attribute 'get'"), TypeError('x'), IndexError('list index out of range'),
-                    ValueError('bad'), RuntimeError('boom'), OSError(5, 'Input/output error'), ZeroDivisionError('division by zero'), KeyError()):
+        for exc in (
+            KeyError("still_region"),
+            AttributeError("'NoneType' object has no attribute 'get'"),
+            TypeError("x"),
+            IndexError("list index out of range"),
+            ValueError("bad"),
+            RuntimeError("boom"),
+            OSError(5, "Input/output error"),
+            ZeroDivisionError("division by zero"),
+            KeyError(),
+        ):
             with self.subTest(exc=repr(exc)):
-                msg, extra = ERR.unexpected(exc, 'wait-stable')
+                msg, extra = ERR.unexpected(exc, "wait-stable")
                 self.assertFalse(BARE.search(msg), msg)
-                self.assertIn('wait-stable', msg)
-                self.assertIn('Frostline fault', msg)
-                self.assertIn('frostline report', extra['next'])
-        msg, _ = ERR.unexpected(KeyError('still_region'), 'wait-stable')
-        self.assertIn('a value was missing: still_region', msg)
-
-    def test_an_animating_screen_with_no_moving_tile_has_a_still_region(self):
-        """the KeyError('still_region') of wait_stable {ms: 1500, or_after: 8}"""
-        w = {'moving': {'tiles': [], 'pct': 0.0}, 'animating': True, 'settled': False, 'changes': 3}
-        with mock.patch.object(F, 'read_action_evidence', lambda s: None):
-            out = F._moving_report({}, w, None)
-        self.assertEqual(out['still_region'], [])
-
-
+                self.assertIn("wait-stable", msg)
+                self.assertIn("Frostline fault", msg)
+                self.assertIn("frostline report", extra["next"])
+        msg, _ = ERR.unexpected(KeyError("still_region"), "wait-stable")
+        self.assertIn("a value was missing: still_region", msg)
 
     def test_no_message_field_is_filled_with_a_repr(self):
         pattern = re.compile(r"""['"]message['"]\s*:\s*repr\(|message\s*=\s*repr\(""")
-        for name in ('frostline.py', 'frostline_client.py', 'frostline_client_main.py'):
+        for name in ("frostline.py", "frostline_client.py", "frostline_client_main.py"):
             text = (HERE / name).read_text()
-            self.assertIsNone(pattern.search(text), '%s fills an error message with repr(): use ERR.unexpected or str(e)' % name)
+            self.assertIsNone(
+                pattern.search(text),
+                "%s fills an error message with repr(): use ERR.unexpected or str(e)"
+                % name,
+            )
 
     def test_the_generic_handler_uses_the_formatter(self):
-        src = (HERE / 'frostline_core.py').read_text()
+        src = (HERE / "frostline_core.py").read_text()
         self.assertIn("msg, extra = ERR.unexpected(e, a.cmd)", src)
         self.assertNotIn("'message': repr(e)[:500]", src)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

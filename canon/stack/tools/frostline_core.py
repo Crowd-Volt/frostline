@@ -86,6 +86,18 @@ if TYPE_CHECKING:
 CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 # The installed front: the way to the verbs the Go core answers itself (look, screenshot), which this CLI does not serve.
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
+# The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
+# declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
+GO_SERVED = frozenset({'expect', 'find', 'look', 'screenshot', 'tap', 'ui-tree', 'wait-for', 'wait-stable'})
+
+
+def via_front(me, args):
+    """the argv that runs the verb ARGS: the installed front for a verb the Go core serves, else this CLI. ME is
+    [python, -B, this CLI, --device NAME] (or just the first three)"""
+    args = [str(x) for x in args]
+    if INSTALLED and args and args[0] in GO_SERVED:
+        return [KIT_FRONT, *me[3:], *args]
+    return [*me, *args]
 import frostline_config as FC   # noqa: E402
 CFG = FC.resolve()
 INSTALLED, R, CANON, RUNS = CFG.installed, CFG.state, CFG.stack, CFG.runs
@@ -956,37 +968,6 @@ def png_bytes(raw, level=1, w=None, h=None):
         w = iw if w is None else w
         h = ih if h is None else h
     return png(raw, w, h, level)
-
-
-def wait_home(s, timeout, poll=0.5, settle=3, tabbar_grace=120.0):
-    """drive.py's home test: content (rows >= 100) equal over `settle` samples 0.5 s apart, not a launcher/splash frame,
-    the tab bar drawn (waived after tabbar_grace s)."""
-    t0 = time.time()
-    deadline = t0 + timeout
-    last, same, anchor = None, 0, None
-    # lab 4 L4-0100: a generic app's first-launch readiness takes L4-0095's rule too: a frame within HOME_STABLE_SHARE of the
-    # streak's first frame counts as unchanged (a spinner or a blinking caret kept apps from byte equality).
-    share = HOME_STABLE_SHARE if s.get('app') else 0
-    while time.time() < deadline:
-        raw = frame_bytes(s)
-        if raw:
-            sw = screen_size(s, raw=raw)[0]
-            cur = content_sha(raw, w=sw)
-            full = hashlib.sha256(raw).hexdigest()
-            body = raw[STATUS_ROWS * sw * 4:]
-            steady = cur == last or (share > 0 and anchor is not None and small_change(anchor, body, int(len(body) // 4 * share), w=sw))
-            if steady and not known_frame(full, s) and (tabbar(raw, s) or time.time() - t0 > tabbar_grace):
-                same += 1
-                if same >= settle:
-                    return time.time() - poll * settle, full
-            else:
-                same = 0
-                if not steady:
-                    last, anchor = cur, body
-        if s.get('_check_alive') and not s['_check_alive']():
-            return None, None
-        time.sleep(poll)
-    return None, None
 
 
 def home_tree(s, timeout=3.0):
@@ -8186,7 +8167,7 @@ def _capture_child(args, timeout, log, shown=None):
     """one frostline verb as a child of this CLI: (exit code, its JSON result or {})"""
     t0 = time.time()
     try:
-        p = subprocess.run([sys.executable, '-B', str(Path(CLI_FILE).resolve())] + [str(x) for x in args],
+        p = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve())], args),
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         rc, text = p.returncode, p.stdout.decode('utf-8', 'replace')
     except subprocess.TimeoutExpired as e:
@@ -8466,130 +8447,8 @@ def slowmo_check(a, s):
                        s.get('session') or 'NAME', a.slowmo))
 
 
-# ------------------------------------------------------------------------------------ wait-for, ui-tree --diff (L4-0197)
-ALERT_CLS = re.compile('|'.join(['AlertController', 'FrostlineSystemAlert'] + [re.escape(c) for c in MK.load()['alert_classes']]))
-ALERT_WORDS = re.compile(r"\b(error|errors|failed|failure|fatal|unable to|could ?n[o']t|couldn’t|can ?not|can['’]t|not found|"
-                         r"timed out|went wrong|try again|denied|invalid|no (?:internet|connection|network)|offline|crashed)\b", re.I)
-WAIT_FAILURE_PREFIXES = re.compile(r"^(?:error loading app\b|failed to connect\b|couldn['’]t load your feed\b)", re.I)
-
-
 def node_name(n):
     return n.get('label') or n.get('text') or n.get('id')
-
-
-def screen_alerts(nodes):
-    """the alerts in a tree (best with every view: get_tree(s, True)): [{title, text: [...], buttons: [...]}], topmost last.
-    An alert is a visible view whose class is an alert container (UIAlertController's views, the system alert DisplayHost
-    draws, an in-app error overlay) with the labelled views under it."""
-    by_i = {n.get('i'): n for n in nodes}
-    groups, order = {}, []
-    for n in nodes:
-        if not n.get('vis') or not node_name(n):
-            continue
-        root, cur, hops = None, n, 0
-        while cur is not None and hops < 200:
-            if ALERT_CLS.search(str(cur.get('cls') or '')):
-                root = cur
-            par = cur.get('p', -1)
-            cur, hops = (by_i.get(par) if isinstance(par, int) and par >= 0 else None), hops + 1
-        if root is None:
-            continue
-        key = 'system' if n.get('synthetic') == 'system-alert' else root.get('i')
-        if key not in groups:
-            groups[key] = {'title': None, 'text': [], 'buttons': []}
-            order.append(key)
-        g, name = groups[key], str(node_name(n))[:200]
-        if n.get('button') or 'ActionView' in str(n.get('cls') or ''):
-            if name not in g['buttons']:
-                g['buttons'].append(name)
-        elif name not in g['text']:
-            g['text'].append(name)
-    out = []
-    for key in order:
-        g = groups[key]
-        g['text'] = [t for t in g['text'] if t not in g['buttons']][:6]
-        g['title'] = g['text'][0] if g['text'] else None
-        g['error'] = bool(ALERT_WORDS.search(' '.join(g['text'])))
-        out.append(g)
-    return out
-
-
-def alert_line(alerts):
-    al = alerts[-1]
-    return '%s%s' % (' / '.join(json.dumps(t) for t in al['text'][:3]) or 'no text',
-                     (' [%s]' % ', '.join(al['buttons'][:4])) if al['buttons'] else '')
-
-
-class WaitWatch:
-    """what else came on screen while a wait ran: labels that were not there at the first read, --fail-if matches, alerts"""
-
-    def __init__(self, fail_if=(), clock=None):
-        self.fail_if = [x for x in (fail_if or ()) if x]
-        self._clock = clock or (lambda: time.time())   # the wait's own clock (a test replaces time.time)
-        self.t0, self.first, self.new = self._clock(), None, {}
-        self.checked_alert = ()
-        self.still_signature, self.still_since = None, None
-
-    def see(self, nodes):
-        """-> the --fail-if label on screen now and the node name it matched, or None"""
-        now = self._clock()
-        names = [str(node_name(n)) for n in nodes if n.get('vis') and node_name(n)]
-        if self.first is None:
-            self.first = set(names)
-        else:
-            for x in names:
-                if x not in self.first and x not in self.new:
-                    self.new[x] = round(now - self.t0, 1)
-        for want in self.fail_if:
-            hits = match(nodes, want, True)
-            if hits:
-                return want, str(node_name(hits[0]))
-        return None
-
-    def alert_hint(self, nodes):
-        return tuple((n.get('cls'), str(node_name(n) or '')) for n in nodes if n.get('vis')
-                     and (ALERT_CLS.search(str(n.get('cls') or '')) or ALERT_WORDS.search(str(node_name(n) or ''))))
-
-    def still_for(self, nodes, screen):
-        """seconds the labels and the screen stood still. screen: the activity count (r7: a signal, never a frame)"""
-        now = self._clock()
-        labels = tuple((node_name(node), node.get('f')) for node in nodes if node.get('vis') and node_name(node))
-        signature = (screen, labels)
-        if screen is None or signature != self.still_signature:
-            self.still_signature, self.still_since = signature, now
-        return now - self.still_since
-
-    def appeared(self, nodes):
-        """labels that came during the wait and are on screen now, error-like ones first: [{label, after_s}]"""
-        on = {str(node_name(n)) for n in nodes if n.get('vis') and node_name(n)}
-        rows = [{'label': k[:200], 'after_s': v} for k, v in self.new.items() if k in on]
-        rows.sort(key=lambda r: (not ALERT_WORDS.search(r['label']), r['after_s']))
-        return rows[:20]
-
-
-def wait_alerts(s, nodes, *, deadline: float | None = None):
-    """the alerts on screen for a wait's answer: from one read of every view (an alert's title is a plain label; its container
-    is not in the labelled tree), else from the labelled tree"""
-    try:
-        kwargs = {'deadline': deadline} if deadline is not None else {}
-        return screen_alerts(get_tree(s, True, **kwargs).get('nodes', []))
-    except Exception:   # noqa: BLE001 - the observer did not answer: the labelled tree the wait already holds
-        return screen_alerts(nodes)
-
-
-def wait_alert_extra(s, nodes, watch, *, deadline: float | None = None):
-    """(alerts, appeared, sentence, next) for a wait that ends unmet; sentence and next are None when nothing explains it"""
-    alerts, appeared = wait_alerts(s, nodes, deadline=deadline), watch.appeared(nodes)
-    errors = [r['label'] for r in appeared if ALERT_WORDS.search(r['label'])]
-    if alerts:
-        btn = alerts[-1]['buttons'][0] if alerts[-1]['buttons'] else None
-        return alerts, appeared, 'an alert is on screen: ' + alert_line(alerts), (
-            'frostline look   (read the alert)%s; a longer wait cannot help while it is up' % (
-                ', then frostline tap-label %s to answer it' % json.dumps(btn) if btn else ''))
-    if errors:
-        return alerts, appeared, 'this came on screen while waiting: ' + ' / '.join(json.dumps(x) for x in errors[:3]), \
-            'frostline look   (read what the app says); a longer wait will not help if that is an error'
-    return alerts, appeared, None, None
 
 
 def action_evidence_path(s):
@@ -8646,25 +8505,6 @@ def remember_action(s, nodes, typed=None, *, carry_echo=False, target=None, kind
         pass
 
 
-def fresh_nodes(nodes, evidence):
-    salt, counts = evidence['salt'], dict(evidence['before'])
-    echo_len, echo_digest = evidence.get('echo', (0, ''))
-    result = []
-    for node in nodes:
-        if not node.get('vis') or not node_name(node):
-            continue
-        key = evidence_node_key(node, salt)
-        if counts.get(key, 0):
-            counts[key] -= 1
-            continue
-        names = (fold_label(node[k]) for k in ('label', 'text', 'value') if node.get(k))
-        if echo_len and any(evidence_digest(name[i:i + echo_len], salt) == echo_digest
-                            for name in names for i in range(len(name) - echo_len + 1)):
-            continue
-        result.append(node)
-    return result
-
-
 def editable_nodes(nodes):
     from frostline_look import FIELD_CLASSES
 
@@ -8710,101 +8550,6 @@ def typed_echo_scope(before, after, out, typed, secret, *, salt=None):
     return None
 
 
-def _within_rect(rect, scope_rect):
-    x, y, w, h = scope_rect
-    nx, ny, nw, nh = rect
-    return x - 2 <= nx and y - 2 <= ny and nx + nw <= x + w + 2 and ny + nh <= y + h + 2
-
-
-def _text_matches(text, want, contains):
-    return bool(text) and (text == want or (contains and want in text))
-
-
-def is_typed_echo(node, evidence, label, contains, nodes=None):
-    scope = evidence['typed_scope']
-    rect = node.get('f') or ()
-    if node.get('pid') != scope['pid'] or len(rect) != 4 or not _within_rect(rect, scope['f']):
-        return False
-    # A non-editable replacement at the old rect (e.g. a static label after submit) is never echo.
-    if nodes is not None:
-        if not any(e.get('pid') == scope['pid'] and _within_rect(e['f'], scope['f']) for e in editable_nodes(nodes)):
-            return False
-    elif node.get('cls') and not editable_nodes([node]):
-        return False
-    want = fold_label(label)
-    ident = fold_label(node.get('id') or '')
-    if _text_matches(ident, want, contains):
-        return False
-    if scope['secure']:
-        if not (node.get('secure') or node.get('isSecure')):
-            return False
-        salt = evidence.get('salt') or ''
-        if 'id_hash' in scope and evidence_digest(ident, salt) != scope['id_hash']:
-            return False
-        lbl = fold_label(node.get('label') or '')
-        if 'label_hash' in scope and evidence_digest(lbl, salt) != scope['label_hash']:
-            return False
-        if _text_matches(lbl, want, contains) or want == SECURE_FIELD_LABEL:
-            return False
-        return _text_matches(fold_label(node.get('text') or ''), want, contains)
-    size, digest = evidence.get('echo', (0, ''))
-    if not size or not want:
-        return False
-    salt = evidence['salt']
-    matched_any = False
-    for key in ('label', 'text'):
-        name = fold_label(node.get(key) or '')
-        if not _text_matches(name, want, contains):
-            continue
-        matched_any = True
-        echo_spans = [(i, i + size) for i in range(len(name) - size + 1) if evidence_digest(name[i:i + size], salt) == digest]
-        if not echo_spans:
-            return False
-        if not contains:
-            occ = [(0, len(name))]
-        else:
-            occ, pos = [], 0
-            while True:
-                idx = name.find(want, pos)
-                if idx < 0:
-                    break
-                occ.append((idx, idx + len(want)))
-                pos = idx + 1
-        # Only hide if every occurrence of `want` in this text lies within a typed-echo span.
-        if any(not any(s <= a and b <= e for s, e in echo_spans) for a, b in occ):
-            return False
-    return matched_any
-
-
-def typed_wait_failure(label, contains):
-    return 'the only match is the text just typed into the input field; use --include-typed to accept it', (
-        'frostline wait-for %s%s --include-typed' % (json.dumps(label), ' --contains' if contains else ''))
-
-
-def wait_label_hints(nodes, label, contains):
-    """Suggest visible selector spellings after a positive wait fails."""
-    from difflib import get_close_matches
-
-    wanted = fold_label(label)
-    if len(wanted) < 3:
-        return {}
-    labels = {}
-    for n in nodes:
-        if not n.get('vis') or not n.get('c') or n.get('secure') or n.get('isSecure'):
-            continue
-        for name in (n.get('label'), n.get('text'), n.get('id')):
-            if name and (folded := fold_label(name)) != wanted:
-                labels.setdefault(folded, name)
-    extensions = [name for name in labels if wanted in name] if not contains else []
-    matches = (extensions or get_close_matches(wanted, labels, n=3, cutoff=0.74))[:3]
-    if not matches:
-        return {}
-    names = [labels[matched] for matched in matches]
-    command = ('frostline wait-for %s --contains' % json.dumps(label) if extensions else
-               'frostline wait-for %s' % json.dumps(names[0]))
-    return {'near_matches': names, 'next': command}
-
-
 def closest_labels(label: str, labels: Sequence[str], limit: int = 3) -> list[str]:
     """the on-screen labels nearest to one an expectation wanted: ones that contain it or that it contains first, then
     close spellings. labels are the public, redacted screen labels of the failure evidence."""
@@ -8836,12 +8581,6 @@ def expectation_message(step: str | None, wanted: Sequence[str], timeout: float,
     screen = ' | '.join(label[:60] for label in labels[:8]) + more if labels else 'no readable labels'
     return (f"step {step!r}: expected {' and '.join(wanted)} within {timeout:g} s of app time; "
             f"not met: {', '.join(shown)}. Screen shows: {screen}")
-
-
-def cmd_wait_for(a):
-    from frostline_commands import conditions
-
-    return conditions.wait_for(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def tree_diff(prev, cur):
@@ -10070,76 +9809,6 @@ def cmd_key(a):
     return input.key(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
-def still_rectangles(rect, watch, size=None):
-    """Tile-aligned rectangles in the watched area outside the movement bounds."""
-    visible = set(range(TILE_COLS * TILE_ROWS)) if watch is None else watch
-    still = visible - tiles_in(rect, size=size)
-    groups = {}
-    previous = {}
-    for row in range(TILE_ROWS):
-        columns = [x for x in range(TILE_COLS) if row * TILE_COLS + x in still]
-        runs = []
-        for col in columns:
-            if runs and runs[-1][-1] == col - 1:
-                runs[-1].append(col)
-            else:
-                runs.append([col])
-        current = {}
-        for run in runs:
-            key = (run[0], run[-1])
-            first = previous.get(key, row)
-            current[key] = first
-            groups[(first, key)] = row
-        previous = current
-    return [_tiles_rect([first * TILE_COLS + left, last * TILE_COLS + right], size=size)
-            for (first, (left, right)), last in groups.items()]
-
-
-def _moving_report(s, w, watch=None):
-    """what kept a screen from settling: the moving rectangle, its share of the watched screen, the period when the same
-    frames come back, and the visible labels inside it (so the caller can tell a spinner from a map from a video)"""
-    sz = screen_size(s)
-    sw, sh = sz
-    mv = w.get('moving') or {'tiles': [], 'pct': 0.0}
-    out = {'moving_pct': mv['pct'], 'still_region': []}   # always present: an animating screen with no moving tile named raised KeyError('still_region') (eval run 1, S4)
-    if mv['tiles'] or mv.get('box'):
-        out['animating'] = rect = w.get('animating') or mv.get('box') or _tiles_rect(mv['tiles'], size=sz)
-        out['still_region'] = still_rectangles(rect, watch, size=sz) if w.get('settled') or w.get('regional') else []
-        target = (read_action_evidence(s) or {}).get('target')
-        out['covers_last_target'] = point_in_rect(target, rect) if target is not None else None
-        out['moving_labels'] = []
-        try:
-            labels = []
-            for nd in compact(get_tree(s).get('nodes', [])):
-                c, f = nd.get('c'), nd.get('f') or [0, 0, 0, 0]
-                if f[2] * f[3] > 0.5 * sw * sh or nd.get('label') in labels:
-                    continue   # a container the size of the screen names nothing; a label once
-                if nd.get('label') and point_in_rect(c, rect):
-                    labels.append(nd['label'])
-            if labels:
-                out['moving_labels'] = labels[:8]
-        except (Fail, OSError, KeyError, TypeError):
-            pass
-    if w.get('loop_ms'):
-        out['loop_ms'] = w['loop_ms']
-    return out
-
-
-def _moving_words(m, part=False):
-    if 'animating' not in m:
-        return 'it changed, then nothing moved in the last second'
-    return '%g %% of %s keeps moving, inside %s%s%s' % (
-        m['moving_pct'], 'the watched area' if part else 'the screen', ','.join(str(v) for v in m['animating']),
-        ' (%s)' % ', '.join('"%s"' % x for x in m['moving_labels'][:4]) if m.get('moving_labels') else '',
-        ', the same frames every %d ms (a loop)' % m['loop_ms'] if m.get('loop_ms') else '')
-
-
-def cmd_wait_stable(a):
-    from frostline_commands import conditions
-
-    return conditions.wait_stable(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
 def watch_home(s, timeout, tree_period=0.5):
     watch = HomeWatch(s, tree_period) if fixture(s) else ReadyWatch(s, grace=0.0)   # canon4.11 H13
     deadline = time.time() + timeout
@@ -10524,6 +10193,11 @@ def place_hosted(s, r, trees, *, deadline: float | None = None):
         if len(n.get('c') or []) == 2:
             n['c'] = [round(float(n['c'][0]) + m[0], 2), round(float(n['c'][1]) + m[1], 2)]
     r['hosted_placed'] = placed or {'unmatched': len(small)}
+
+
+def core_only_verb(a):
+    """find is served by the Go core; this CLI only declares its arguments."""
+    raise Fail('usage', '%s runs through the Go core' % a.cmd, next='use the installed frostline command')
 
 
 def hit_annotate(s, nodes, cands):
@@ -11601,12 +11275,6 @@ class Expect:
         return out
 
 
-def cmd_expect(a):
-    from frostline_commands import conditions
-
-    return conditions.expect(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
 EXPECT_ACTIONS = ('tap', 'swipe', 'key', 'type', 'tap-label', 'back', 'pinch')
 
 
@@ -11891,27 +11559,6 @@ def scroll_note(report):
     if report.get('offset') is not None and report.get('range'):
         where = ' at offset %g of %g..%g' % (report['offset'], report['range'][0], report['range'][1])
     return ' after scrolling %d page(s), stopped at %s%s' % (report.get('pages', 0), why, where)
-
-
-def cmd_find(a):
-    s = live_session()
-    hits, nodes = find_nodes(s, a)
-    report = None
-    unique = getattr(a, 'unique', False)
-    if not hits and not unique and getattr(a, 'scroll', 0):
-        hits, nodes, report = scroll_find(s, a)
-    if not hits:
-        raise Fail('not-found', 'no visible node labelled %r%s' % (a.label, scroll_note(report)), visible=[x['label'] for x in compact(nodes)][:60],
-                   **({'scroll': report} if report else {}))
-    if unique and len(hits) != 1:
-        raise Fail('ambiguous', 'expected one visible match', count=len(hits), candidates=CU.selection_candidates(hits))
-    hit_annotate(s, nodes, hits[:64])   # lab 2 t115
-    hits = nodes_to_interface(scene_orientation(s), hits, size=screen_size(s))   # lab 2 C119
-    return {'ok': True, 'matches': [dict({'i': n['i'], 'label': n.get('label') or n.get('text'), 'c': n['c'], 'f': n['f'],
-                                          'cls': n['cls'], 'button': n.get('button', False)},
-                                         **({k: n[k] for k in ('hit', 'hit_by', 'hit_by_cls') if n.get('hit') is False and k in n}),   # lab 2 t115
-                                         **({'drawn': n['drawn']} if 'drawn' in n else {})) for n in hits],
-            **({'scroll': report} if report else {})}
 
 
 TAP_SETTLE_S = 1.5   # lab 2 C60: the longest tap-label waits for the screen to stop moving
@@ -16309,7 +15956,7 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
         except (OSError, KeyError, TypeError):
             prefix = None
         time.sleep(KBD_SETTLE_S)
-        tree_out, _, _, _ = _bg_launch(me + ['ui-tree'], env, 90)
+        tree_out, _, _, _ = _bg_launch(via_front(me, ['ui-tree']), env, 90)
         try:
             point = _kbd_field(json.loads(tree_out.strip().splitlines()[-1]).get('nodes'))
         except (ValueError, IndexError, AttributeError):
@@ -16320,11 +15967,11 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
         roots = [CFG.protected / 'dyld' / key] + [R / p for p in _ra().BOOT_CACHE_DIRS] + [CFG.home]
         window = _ra().KeyboardWindow(prefix, roots)
         row['window_start'] = window.start()
-        _, _, tap_rc, _ = _bg_launch(me + ['tap', str(round(point[0], 1)), str(round(point[1], 1))], env, 60)
+        _, _, tap_rc, _ = _bg_launch(via_front(me, ['tap', str(round(point[0], 1)), str(round(point[1], 1))]), env, 60)
         _, _, key_rc, _ = _bg_launch(me + ['key', 'a', '--no-wait'], env, 60)
         echo, until = None, time.monotonic() + KBD_ECHO_S
         while not tap_rc and not key_rc and echo is None and time.monotonic() < until:
-            out, _, _, _ = _bg_launch(me + ['ui-tree'], env, 30)
+            out, _, _, _ = _bg_launch(via_front(me, ['ui-tree']), env, 30)
             try:
                 echo = _kbd_echo(json.loads(out.strip().splitlines()[-1]).get('nodes'), 'a') or None
             except (ValueError, IndexError, AttributeError):
@@ -18266,7 +17913,7 @@ def main(*, session_limit=None, headless_tree=None):
         else:
             fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
                   'take': cmd_take, 'frame': frame,
-                  'find': cmd_find, 'ocr': cmd_ocr, 'audio': cmd_audio,
+                  'find': core_only_verb, 'ocr': cmd_ocr, 'audio': cmd_audio,
                   'forward': cmd_forward, '_scrub': cmd_scrub,
                   'net': net, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
                   '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check}[a.cmd]

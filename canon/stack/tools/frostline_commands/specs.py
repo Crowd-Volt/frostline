@@ -751,7 +751,7 @@ class WaitForArgs:
 WAIT_FOR = Command[WaitForArgs, Host, Result](
     name="wait-for",
     args_type=WaitForArgs,
-    handler=LazyHandler("conditions", "wait_for"),
+    handler=LazyHandler("observation", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="wait until a label is on screen (or --gone); returns its node",
     examples=(
@@ -773,13 +773,12 @@ WAIT_FOR = Command[WaitForArgs, Host, Result](
             },
             "kit": [
                 "frostline.py",
-                "frostline_commands/conditions.py",
                 "frostline_commands/host.py",
+                "frostline_commands/observation.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
-                "frostline_look.py",
                 "frostline_parser.py",
             ],
             "policy": ["wait-for", "free"],
@@ -862,13 +861,13 @@ class WaitStableArgs:
 WAIT_STABLE = Command[WaitStableArgs, Host, Result](
     name="wait-stable",
     args_type=WaitStableArgs,
-    handler=LazyHandler("conditions", "wait_stable"),
+    handler=LazyHandler("observation", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     manifest_verbs={
         "wait-stable": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.wait-stable.<lambda>",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
@@ -879,8 +878,8 @@ WAIT_STABLE = Command[WaitStableArgs, Host, Result](
             },
             "kit": [
                 "frostline.py",
-                "frostline_commands/conditions.py",
                 "frostline_commands/host.py",
+                "frostline_commands/observation.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
@@ -948,7 +947,7 @@ class ExpectArgs:
 EXPECT = Command[ExpectArgs, Host, Result](
     name="expect",
     args_type=ExpectArgs,
-    handler=LazyHandler("conditions", "expect"),
+    handler=LazyHandler("observation", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="stop a drive here unless the screen is what the next step assumes (exit 16, screenshot + tree)",
     examples=(
@@ -971,8 +970,8 @@ EXPECT = Command[ExpectArgs, Host, Result](
             },
             "kit": [
                 "frostline.py",
-                "frostline_commands/conditions.py",
                 "frostline_commands/host.py",
+                "frostline_commands/observation.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",

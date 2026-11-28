@@ -4,14 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"frostline/api/wire"
 	"frostline/domain/locator"
@@ -189,14 +187,14 @@ func actionRecord(named []locator.Named, known bool, previous []byte, target [2]
 		out.WriteString("null")
 	}
 	out.WriteString(`, "salt": `)
-	writePyString(&out, salt)
+	observe.WritePyString(&out, salt)
 	if echo != "" {
 		out.WriteString(`, "echo": ` + echo)
 	}
 	x, _ := json.Marshal(observe.PyFloat(target[0]))
 	y, _ := json.Marshal(observe.PyFloat(target[1]))
 	out.WriteString(`, "target": [` + string(x) + ", " + string(y) + `], "kind": `)
-	writePyString(&out, kind)
+	observe.WritePyString(&out, kind)
 	out.WriteString("}")
 	return out.Bytes()
 }
@@ -214,7 +212,7 @@ func writeCounts(out *bytes.Buffer, named []locator.Named, salt string) {
 	counts := map[string]int{}
 	var order []string
 	for i := range named {
-		key := evidenceNodeKey(&named[i], salt)
+		key := observe.EvidenceKey(named[i].Name, named[i].Class, named[i].ID, salt)
 		if counts[key] == 0 {
 			order = append(order, key)
 		}
@@ -229,82 +227,3 @@ func writeCounts(out *bytes.Buffer, named []locator.Named, salt string) {
 	}
 	out.WriteByte('}')
 }
-
-// evidenceNodeKey is Python's evidence_node_key: the salted digest of [folded name, class, identifier] as json.dumps writes it.
-func evidenceNodeKey(node *locator.Named, salt string) string {
-	var key bytes.Buffer
-	key.WriteByte('[')
-	writePyString(&key, foldLabel(node.Name))
-	key.WriteString(", ")
-	writePyOptional(&key, node.Class)
-	key.WriteString(", ")
-	writePyOptional(&key, node.ID)
-	key.WriteByte(']')
-	sum := sha256.Sum256(append([]byte(salt), key.Bytes()...))
-	return hex.EncodeToString(sum[:])
-}
-
-func writePyOptional(out *bytes.Buffer, text string) {
-	if text == "" {
-		out.WriteString("null")
-		return
-	}
-	writePyString(out, text)
-}
-
-// writePyString writes a string as json.dumps does with ensure_ascii: everything outside space..~ is a \u escape (a surrogate pair
-// above the BMP), with the short escapes for quote, backslash and the control characters Python names.
-func writePyString(out *bytes.Buffer, text string) {
-	out.WriteByte('"')
-	for _, r := range text {
-		switch {
-		case r == '"' || r == '\\':
-			out.WriteByte('\\')
-			out.WriteRune(r)
-		case r == '\n':
-			out.WriteString(`\n`)
-		case r == '\r':
-			out.WriteString(`\r`)
-		case r == '\t':
-			out.WriteString(`\t`)
-		case r == '\b':
-			out.WriteString(`\b`)
-		case r == '\f':
-			out.WriteString(`\f`)
-		case r >= ' ' && r <= '~':
-			out.WriteRune(r)
-		case r > 0xFFFF:
-			r -= 0x10000
-			_, _ = fmt.Fprintf(out, `\u%04x\u%04x`, 0xD800+(r>>10), 0xDC00+(r&0x3FF))
-		default:
-			_, _ = fmt.Fprintf(out, `\u%04x`, r)
-		}
-	}
-	out.WriteByte('"')
-}
-
-// foldLabel is Python's fold_label: the label with typographic quotes and spaces made plain, case-folded (full folding: sharp s is ss),
-// and stripped of the whitespace str.strip removes.
-func foldLabel(label string) string {
-	var out strings.Builder
-	for _, r := range label {
-		switch r {
-		case 0x2018, 0x2019, 0x201a, 0x201b, 0x2032, 0x02bc: // typographic single quotes
-			out.WriteByte('\'')
-		case 0x201c, 0x201d, 0x201e, 0x201f, 0x2033: // typographic double quotes
-			out.WriteByte('"')
-		case 0x00a0, 0x2007, 0x2009, 0x202f: // no-break, figure, thin and narrow no-break spaces
-			out.WriteByte(' ')
-		default:
-			if folded, ok := foldExceptions[r]; ok {
-				out.WriteString(folded)
-			} else {
-				out.WriteRune(unicode.ToLower(r))
-			}
-		}
-	}
-	return strings.TrimFunc(out.String(), isPySpace)
-}
-
-// isPySpace is str.isspace for one character: the Unicode white space, and the four separators Python adds.
-func isPySpace(r rune) bool { return unicode.IsSpace(r) || r >= 0x1c && r <= 0x1f }

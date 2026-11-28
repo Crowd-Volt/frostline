@@ -12,7 +12,7 @@ import (
 
 func TestObservationHandlersMatchNativeCatalog(t *testing.T) {
 	t.Parallel()
-	handlers := observationHandlers("", nil, 0)
+	handlers := observationHandlers("", &legacyBridge{}, 0)
 	for name, entry := range catalog().Verbs {
 		if name == "_blob" || name == "_owner" || name == "_session" || name == "_enroll" || name == "tap" {
 			continue // served by the core's own handlers (coreHandlers), or by the native tap (tap_linux.go), not observation verbs

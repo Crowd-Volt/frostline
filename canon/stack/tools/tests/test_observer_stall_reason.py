@@ -32,7 +32,6 @@ fl = importlib.util.module_from_spec(spec)
 sys.argv = ["frostline"]
 spec.loader.exec_module(fl)
 import frostline_framelogs as FL  # noqa: E402
-import test_wait_for_failfast as W  # noqa: E402
 
 
 class Failure(Protocol):
@@ -46,10 +45,7 @@ class Failure(Protocol):
 def caught(call: Callable[[], object]) -> Failure:
     try:
         call()
-    except (
-        fl.Fail,
-        W.fl.Fail,
-    ) as error:  # two copies of the module load: this file's and test_wait_for_failfast's
+    except fl.Fail as error:
         return cast(Failure, error)
     raise AssertionError("no Fail was raised")
 
@@ -280,104 +276,6 @@ class TextCmdTimeout(Frames):
         )
         self.assertIn("started after 3.3 s in the main-thread queue", x.message)
         self.assertIn("has not finished walking the tree", x.message)
-
-
-class StalledWait(unittest.TestCase):
-    """wait-for: the read that was still unanswered at the deadline is named in the reply, not hidden behind 'no visible node'"""
-
-    def stalled_dev(
-        self, state: str, queued_ms: int | None = None, why: str = ""
-    ) -> W.Dev:
-        class Dev(W.Dev):
-            def tree(self) -> dict[str, Any]:
-                self.t += 5.2  # the read takes the whole timeout
-                raise W.fl.Fail(
-                    "timeout",
-                    f"no observer result for text command 3 (tree): {why}",
-                    text_cmd=3,
-                    taken=state != "no-pickup",
-                    started=state == "walking",
-                    read_state=state,
-                    queued_ms=queued_ms,
-                    waited_ms=5200,
-                    read_why=why,
-                    next="x",
-                )
-
-        return Dev(W.launcher())
-
-    def test_a_read_still_queued_is_said_in_the_timeout_reply(self) -> None:
-        why = "the app's main thread has not started the read after 5.2 s (busy or blocked)"
-        x = caught(
-            lambda: self.stalled_dev("queued", why=why).run(
-                label="Email", gone=False, timeout=5.0
-            )
-        )
-        x = x
-        self.assertEqual(x.kind, "timeout")
-        self.assertIn("no visible node labelled 'Email' after 5.0 s", x.message)
-        self.assertIn(why, x.message)
-        self.assertEqual(
-            (x.extra["read_state"], x.extra["waited_ms"], x.extra["polls"]),
-            ("queued", 5200, 0),
-        )
-        self.assertIn("--timeout 10", x.extra["next"])
-        self.assertIn("longer", x.extra["next"])
-        self.assertIn(RELAUNCH_HINT, x.extra["next"])
-
-    def test_a_walking_read_carries_the_queue_time(self) -> None:
-        why = "read started after 4.8 s in the main-thread queue and has not finished walking the tree after 0.4 s (busy or blocked)"
-        x = caught(
-            lambda: self.stalled_dev("walking", 4800, why).run(
-                label="Email", gone=False, timeout=5.0
-            )
-        )
-        self.assertEqual(
-            (x.extra["read_state"], x.extra["queued_ms"]),
-            ("walking", 4800),
-        )
-        self.assertIn(why, x.message)
-        self.assertIn(RELAUNCH_HINT, x.extra["next"])
-
-    def test_a_blocked_app_gets_a_relaunch_first_not_a_longer_wait(self) -> None:
-        x = caught(
-            lambda: self.stalled_dev(
-                "blocked",
-                why="the app's main thread has not started this read or the one before it (blocked)",
-            ).run(label="Email", gone=False, timeout=5.0)
-        )
-        self.assertEqual(x.extra["read_state"], "blocked")
-        self.assertTrue(
-            x.extra["next"].startswith("frostline relaunch"), x.extra["next"]
-        )
-        self.assertNotIn("--timeout 10", x.extra["next"])
-
-    def test_a_gone_wait_keeps_its_gone_flag_in_the_longer_try(self) -> None:
-        x = caught(
-            lambda: self.stalled_dev("queued", why="read still queued").run(
-                label="Spinner", gone=True, timeout=5.0
-            )
-        )
-        self.assertIn("is still on screen after 5.0 s", x.message)
-        self.assertIn("read still queued", x.message)
-        self.assertIn("--gone --timeout 10", x.extra["next"])
-        self.assertIn(RELAUNCH_HINT, x.extra["next"])
-
-    def test_a_missing_observer_keeps_its_own_next_step(self) -> None:
-        x = caught(
-            lambda: self.stalled_dev(
-                "no-pickup", why="the in-app observer did not pick it up"
-            ).run(label="Email", gone=False, timeout=5.0)
-        )
-        self.assertEqual(x.extra["read_state"], "no-pickup")
-        self.assertNotIn("--timeout 10", x.extra["next"])
-
-    def test_a_label_that_is_simply_missing_says_nothing_about_a_stall(self) -> None:
-        dev = W.Dev(W.launcher())
-        x = caught(lambda: dev.run(label="Email", gone=False, timeout=2.0))
-        self.assertEqual(x.kind, "timeout")
-        self.assertNotIn("read_state", x.extra)
-        self.assertNotIn("main thread", x.message)
 
 
 class ObserverKeepsItsTimingInTheRunRecord(Frames):

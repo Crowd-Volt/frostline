@@ -3,16 +3,9 @@ package observe
 import (
 	"slices"
 	"strings"
-	"unicode"
 )
 
 const secureFieldLabel = "<secure field>"
-
-var labelPunctuation = strings.NewReplacer(
-	"‘", "'", "’", "'", "‚", "'", "‛", "'", "′", "'", "ʼ", "'",
-	"“", "\"", "”", "\"", "„", "\"", "‟", "\"", "″", "\"",
-	"\u00a0", " ", "\u2007", " ", "\u2009", " ", "\u202f", " ",
-)
 
 // LabelMatch is the visible evidence shared by find and wait-for.
 type LabelMatch struct {
@@ -29,7 +22,7 @@ type LabelMatch struct {
 // MatchLabels returns visible matches without giving the caller mutable tree
 // geometry or exposing the contents of a secure field.
 func MatchLabels(nodes []Node, label string, contains bool, opts LabelOptions) []LabelMatch {
-	want := foldLabel(label)
+	want := FoldLabel(label)
 	out := make([]LabelMatch, 0)
 	for i := range nodes {
 		node := &nodes[i]
@@ -60,23 +53,10 @@ func matchesNode(node *Node, want string, contains bool) bool {
 		if name == "" {
 			continue
 		}
-		folded := foldLabel(name)
+		folded := FoldLabel(name)
 		if folded == want || contains && strings.Contains(folded, want) {
 			return true
 		}
 	}
 	return false
-}
-
-func foldLabel(label string) string {
-	label = strings.Map(func(r rune) rune {
-		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(r) {
-			if next < r {
-				return next
-			}
-			r = next
-		}
-		return r
-	}, labelPunctuation.Replace(label))
-	return strings.TrimSpace(label)
 }

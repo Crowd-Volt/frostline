@@ -17,9 +17,7 @@ os.environ.setdefault("FROSTLINE_HOME", str(HERE.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-cut-"))
 sys.argv = ["frostline"]
 sys.dont_write_bytecode = True
-import frostline_core as F  # noqa: E402
 import frostline_human as H  # noqa: E402
-import test_wait_for_failfast as W  # noqa: E402
 
 CUT: dict[str, Any] = {
     "truncated": 1,
@@ -97,63 +95,6 @@ class Renderers(unittest.TestCase):
         self.assertEqual(
             (look[1].strip(), look[2].strip()), (cut["note"], "next: " + cut["next"])
         )
-
-
-class WaitFor(unittest.TestCase):
-    def test_a_timeout_on_a_cut_tree_says_the_label_may_be_in_the_part_not_listed(
-        self,
-    ) -> None:
-        class Dev(W.Dev):
-            def tree(self) -> dict[str, Any]:
-                return dict(
-                    CUT,
-                    status="ok",
-                    run_ms=40.0,
-                    nodes=[dict(n) for n in self.screen()[0]],
-                )
-
-        try:
-            Dev(W.launcher()).run(label="Email", gone=False, timeout=2.0)
-        except (F.Fail, W.fl.Fail) as error:
-            self.assertEqual(error.kind, "timeout")
-            self.assertIn("no visible node labelled 'Email'", error.message)
-            self.assertIn(
-                "at most 5000 nodes listed or 30000 views read", error.message
-            )
-            self.assertTrue(error.extra.get("truncated"))
-        else:
-            self.fail("the wait should have timed out")
-
-    def test_gone_on_a_cut_tree_is_flagged_as_not_proven(self) -> None:
-        class Dev(W.Dev):
-            def tree(self) -> dict[str, Any]:
-                return dict(
-                    CUT,
-                    status="ok",
-                    run_ms=40.0,
-                    nodes=[dict(n) for n in self.screen()[0]],
-                )
-
-        answer = Dev(W.launcher()).run(label="Nowhere", gone=True, timeout=2.0)
-        self.assertTrue(answer["gone"])
-        self.assertTrue(answer["truncated"])
-        self.assertIn("gone is not proven", answer["note"])
-        self.assertIn("frostline screenshot", answer["note"])
-
-    def test_gone_on_a_whole_tree_is_not_flagged(self) -> None:
-        answer = W.Dev(W.launcher()).run(label="Nowhere", gone=True, timeout=2.0)
-        self.assertTrue(answer["gone"])
-        self.assertNotIn("truncated", answer)
-        self.assertNotIn("not proven", answer.get("note", ""))
-
-    def test_a_timeout_on_a_whole_tree_does_not_mention_a_cut(self) -> None:
-        try:
-            W.Dev(W.launcher()).run(label="Email", gone=False, timeout=2.0)
-        except (F.Fail, W.fl.Fail) as error:
-            self.assertNotIn("one tree read keeps", error.message)
-            self.assertNotIn("truncated", error.extra)
-        else:
-            self.fail("the wait should have timed out")
 
 
 if __name__ == "__main__":

@@ -5,7 +5,6 @@ a private note: tap medians were 2.0-2.2 s against stock's 1.35-1.66 s (the acti
 animation ends, the pixel settle at the last visible change), and a spinner screen read settled while it still moved."""
 
 import argparse
-import contextlib
 import os
 import sys
 import tempfile
@@ -566,42 +565,6 @@ class SettleBase(Base):
             finish[: finish.index("moving = w['animating']")],
         )
         self.assertIn("pixels=True)", body[: body.index("    def finish(self, out")])
-
-    def test_wait_stable_asks_for_pixels_and_holds_no_lease(self) -> None:
-        seen: dict[str, object] = {}
-
-        def watch(
-            s: object, quiet: float, limit: float, **kw: object
-        ) -> dict[str, object]:
-            seen.update(kw, leased=D.leased(self.fr))
-            return {
-                "settled": True,
-                "changed": False,
-                "changes": 0,
-                "app_ms": 1,
-                "wall_ms": 1,
-                "animating": None,
-            }
-
-        a = argparse.Namespace(
-            ms=500,
-            timeout=15,
-            whole=False,
-            or_after=None,
-            region=None,
-            ignore=None,
-            allow_moving=None,
-        )
-        with (
-            mock.patch.object(F, "live_session", lambda *x, **k: self.s),
-            mock.patch.object(F, "watch_screen", watch),
-            mock.patch.object(F, "get_tree", lambda s: {"nodes": []}),
-            mock.patch.object(F, "frame_bytes", lambda s: b"x"),
-            contextlib.suppress(F.Fail),
-        ):
-            F.cmd_wait_stable(a)
-        self.assertIs(seen["pixels"], True)
-        self.assertIs(seen["leased"], False)
 
     def test_a_lease_still_costs_a_render_only_while_it_is_held(self) -> None:
         # record and UI tests keep the lease; it lets go of DisplayHost's clock at once (beat 0)

@@ -67,19 +67,6 @@ class TapLabelCoverage(unittest.TestCase):
         self.assertEqual(result.exception.extra['covered_by'][0]['cls'], 'SheetBackdrop')
 
 
-    def test_unique_rejects_duplicate_before_hit_ranking(self) -> None:
-        self.args.unique = True
-        matches = [self.covered, self.switch]
-        with (mock.patch.object(F, 'live_session', return_value={}),
-              mock.patch.object(F, 'find_nodes', return_value=(matches, matches)),
-              mock.patch.object(F, 'send_plan') as send):
-            for command in (F.cmd_find, F.cmd_tap_label):
-                with self.assertRaises(F.Fail) as result:
-                    command(self.args)
-                self.assertEqual(result.exception.kind, 'ambiguous')
-                self.assertEqual(result.exception.extra['count'], 2)
-        send.assert_not_called()
-
     def test_unique_refuses_covered_match_even_when_unsafe_override_is_set(self) -> None:
         self.args.unique = self.args.no_settle = self.args.allow_occluded = True
         with (mock.patch.object(F, 'live_session', return_value={}),

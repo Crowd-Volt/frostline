@@ -30,6 +30,7 @@ import (
 	"frostline/service"
 	"frostline/service/calllog"
 	lifecycleverbs "frostline/service/verbs/lifecycle"
+	observeverbs "frostline/service/verbs/observe"
 )
 
 func main() {
@@ -85,7 +86,6 @@ type legacyBridge struct {
 }
 
 var errFlowPlanOnly = errors.New("the resident flow route requires --dry-run")
-
 var errArchiveInput = errors.New("archive input missing or caller archive quota is busy")
 
 func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome {
@@ -471,17 +471,17 @@ func lateReadHandlers(home, state string, facts hostfacts.Host, bridge *legacyBr
 
 func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[string]service.Handler {
 	history, trees := &lookHistory{}, &treeHistory{}
-	return map[string]service.Handler{
-		"ui-tree": func(ctx context.Context, call *service.Call) service.Outcome {
-			return renderObservationFailure(call, uiTreeRead(ctx, call, state, uid, bridge.owners, trees))
-		},
-		"look": func(ctx context.Context, call *service.Call) service.Outcome {
-			return renderObservationFailure(call, lookLabels(ctx, call, state, uid, bridge.owners, history))
-		},
-		"screenshot": func(ctx context.Context, call *service.Call) service.Outcome {
-			return renderObservationFailure(call, bridge.screenshotToCaller(ctx, call, uid))
-		},
+	handlers := (&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, bridge.owners), Clock: observeverbs.RealClock()}).Handlers()
+	handlers["ui-tree"] = func(ctx context.Context, call *service.Call) service.Outcome {
+		return renderObservationFailure(call, uiTreeRead(ctx, call, state, uid, bridge.owners, trees))
 	}
+	handlers["look"] = func(ctx context.Context, call *service.Call) service.Outcome {
+		return renderObservationFailure(call, lookLabels(ctx, call, state, uid, bridge.owners, history))
+	}
+	handlers["screenshot"] = func(ctx context.Context, call *service.Call) service.Outcome {
+		return renderObservationFailure(call, bridge.screenshotToCaller(ctx, call, uid))
+	}
+	return handlers
 }
 
 // coreHandlers registers native handlers (tests; main builds the same map around its own blob store). The manifest

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -177,7 +176,7 @@ func uiTreeReply(tree *validated.Tree, geometry model.Geometry, report *observe.
 	if orientation != model.Portrait {
 		reply["orientation"] = marshalOrNull(uint8(orientation))
 		reply["windows"] = windowsToInterface(reply["windows"], &geometry, orientation)
-		nodes = toInterfaceNodes(nodes, &geometry, orientation)
+		nodes = observe.ToInterface(nodes, &geometry, orientation)
 	}
 	return reply, nodes
 }
@@ -276,23 +275,6 @@ func nodeRecord(n *observe.Node, turned bool) json.RawMessage {
 		}
 	}
 	return marshalOrNull(fields)
-}
-
-// toInterfaceNodes returns the nodes with their frames and centres in interface points.
-func toInterfaceNodes(nodes []observe.Node, geometry *model.Geometry, orientation model.Orientation) []observe.Node {
-	out := slices.Clone(nodes)
-	for i := range out {
-		n := &out[i]
-		if len(n.Frame) == 4 {
-			box := geometry.InterfaceBox(orientation, n.Frame[0], n.Frame[1], n.Frame[2], n.Frame[3])
-			n.Frame = box[:]
-		}
-		if len(n.Center) == 2 {
-			x, y := geometry.InterfacePoint(orientation, n.Center[0], n.Center[1])
-			n.Center = []float64{x, y}
-		}
-	}
-	return out
 }
 
 // windowsToInterface turns each window's frame into interface points; a list with none to turn stays as it was.

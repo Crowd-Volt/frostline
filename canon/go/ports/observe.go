@@ -1,0 +1,114 @@
+package ports
+
+import (
+	"context"
+	"time"
+
+	"frostline/domain/locator"
+	"frostline/domain/model"
+	"frostline/domain/observe"
+)
+
+// Screen is one read of the app's whole screen (the resident's nodes, the view services' above them, the system alert), in display
+// points as the observer wrote them.
+type Screen struct {
+	Cut      *observe.TreeCut
+	Nodes    []observe.Node
+	Locator  []locator.Node
+	Geometry model.Geometry
+	// RunMS is how long the read took in the observer.
+	RunMS       float64
+	Orientation model.Orientation
+}
+
+// Hit is what the app's hit test says of one node: whether a touch at its centre reaches it, and the node that gets the touch when
+// it is another.
+type Hit struct {
+	Hit   *bool
+	By    *int64
+	ByCls string
+}
+
+// ReadKind says why a read of the screen did not answer.
+type ReadKind uint8
+
+// The kinds of read failure.
+const (
+	// ReadFailed is any other failure; Cause says what.
+	ReadFailed ReadKind = iota
+	// ReadNoSession: the device has no current session.
+	ReadNoSession
+	// ReadStale: the session changed while the read ran.
+	ReadStale
+	// ReadNoSocket: nothing serves the device's observer socket.
+	ReadNoSocket
+	// ReadRelaunching: the device is relaunching.
+	ReadRelaunching
+	// ReadStalled: the observer did not answer; State says where the read stopped.
+	ReadStalled
+	// ReadTimedOut: the read took longer than it was given, with no word from the observer.
+	ReadTimedOut
+)
+
+// ReadError is a read that did not answer.
+type ReadError struct {
+	Cause error
+	// State is where a stalled read stopped: no-pickup, queued, blocked or walking.
+	State    string
+	WaitedMS float64
+	QueuedMS float64
+	// HasQueued says QueuedMS is the observer's word.
+	HasQueued bool
+	Kind      ReadKind
+}
+
+func (e *ReadError) Error() string {
+	if e.Cause != nil {
+		return "read the screen: " + e.Cause.Error()
+	}
+	return "read the screen"
+}
+
+// Unwrap returns the underlying failure.
+func (e *ReadError) Unwrap() error { return e.Cause }
+
+// Pixels is the display's frame, RGBA, in display points (the status bar included).
+type Pixels struct {
+	RGBA          []byte
+	Width, Height int
+}
+
+// Observer is one device's screen, as the observation verbs that wait read it. It is opened for one call.
+type Observer interface {
+	// Owner is the session run's owner.
+	Owner() model.Owner
+	// Geometry is the display's size.
+	Geometry() model.Geometry
+	// TimeScale is how many times longer than the app's own time a host second lasts (1: real time).
+	TimeScale() int64
+	// Read reads the whole screen.
+	Read(ctx context.Context, all bool) (Screen, error)
+	// Hits asks the app's hit test about nodes.
+	Hits(ctx context.Context, ids []observe.NodeID) (map[observe.NodeID]Hit, error)
+	// Activity is the display's activity count, false when there is no record yet.
+	Activity(ctx context.Context) (count uint64, known bool)
+	// AwaitPresent returns when the display presented after count, or when wait has passed (a timeout is not an error).
+	AwaitPresent(ctx context.Context, after uint64, wait time.Duration) error
+	// Tiles captures one frame and returns its tile hashes (the content grid, or the whole frame).
+	Tiles(ctx context.Context, whole bool) ([]uint32, observe.Grid, error)
+	// Frame captures one frame.
+	Frame(ctx context.Context) (Pixels, error)
+	// PNG captures one frame upright, as a PNG.
+	PNG(ctx context.Context) ([]byte, error)
+	// RunFile reads a file of the session's run folder; a missing one matches os.ErrNotExist.
+	RunFile(name string) ([]byte, error)
+	// KeepEvidence writes a file under the run's expect folder and returns the path it has on the host.
+	KeepEvidence(name string, body []byte) (string, error)
+	// AppExited says the app of the session has exited.
+	AppExited(ctx context.Context) bool
+	// Check says the session is still the one the observer was opened on.
+	Check(ctx context.Context) error
+}
+
+// ObserverOpener opens the observer of a device (empty: the caller's default).
+type ObserverOpener func(ctx context.Context, device model.DeviceID) (Observer, error)

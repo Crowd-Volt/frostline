@@ -327,38 +327,6 @@ class TakeFrameStep(TakeFixture):
         )
         self.assertEqual(runner.go_seen, {"frostline-input-plan-1.bin"})
 
-    def test_label_step_command_parses_in_the_real_cli_and_reads_its_reply(
-        self,
-    ) -> None:
-        # the fake above answers for the CLI: check the argv it was given against the real parser and the real find reply
-        for words in (["General"], ["--", "--odd label"]):
-            a = F.parser().parse_args(["find", "--unique", *words])
-            self.assertEqual((a.unique, a.label), (True, words[-1]))
-        node = {
-            "i": 3,
-            "label": "General",
-            "c": [200.0, 320.0],
-            "f": [0, 0, 400, 640],
-            "cls": "UIButton",
-        }
-        with (
-            mock.patch.object(F, "live_session", return_value=self.session),
-            mock.patch.object(F, "find_nodes", return_value=([node], [node])),
-            mock.patch.object(F, "hit_annotate"),
-            mock.patch.object(F, "scene_orientation", return_value=1),
-            mock.patch.object(F, "screen_size", return_value=(402, 874)),
-            mock.patch.object(
-                F, "nodes_to_interface", side_effect=lambda _o, hits, size: hits
-            ),
-        ):
-            reply = F.cmd_find(F.parser().parse_args(["find", "--unique", "General"]))
-        self.found = (0, reply)
-        r, _ = self.take(
-            "--frame-step", "60", "--frames", "6", "--step", 'tap-label "General"'
-        )
-        self.assertTrue(r["ok"], r)
-        self.assertEqual(self.calls[1][0], ["tap", "200.0", "320.0"])
-
     def test_label_step_refuses_zero_or_several_matches_before_the_take(self) -> None:
         two = [{"c": [1.0, 2.0]}, {"c": [3.0, 4.0]}]
         for found in (

@@ -1,8 +1,8 @@
-package service
+package observe
 
 // foldExceptions are the characters whose Python str.casefold differs from the lower case Go's unicode.ToLower gives: the full
 // foldings (sharp s is ss), the Greek and Armenian ones, and the Cherokee letters, which fold to upper case. Every other character folds
-// to its lower case (Unicode 15). tap_records_oracle_test.go checks the table against Python over every code point.
+// to its lower case (Unicode 15). fold_oracle (service/tap_records_oracle_test.go) checks the table against Python over every code point.
 var foldExceptions = map[rune]string{ //nolint:gochecknoglobals // a fixed table
 	0xB5: "\u03bc", 0xDF: "ss", 0x130: "i\u0307", 0x149: "\u02bcn", 0x17F: "s", 0x1F0: "j\u030c", 0x345: "\u03b9",
 	0x390: "\u03b9\u0308\u0301", 0x3B0: "\u03c5\u0308\u0301", 0x3C2: "\u03c3", 0x3D0: "\u03b2", 0x3D1: "\u03b8",

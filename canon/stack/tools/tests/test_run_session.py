@@ -403,7 +403,7 @@ class DispatchTests(unittest.TestCase):
                 core, "_member_io", side_effect=lambda _args: time.sleep(0.2)
             ):
                 with self.assertRaises(core.RunSessionExpired):
-                    SESSION._capture_call(core, ["wait-stable"], 0.03, 4096)
-            code, raw = SESSION._capture_call(core, ["wait-stable"], 1, 4096)
+                    SESSION._capture_call(core, ["tap-label", "x"], 0.03, 4096)
+            code, raw = SESSION._capture_call(core, ["tap-label", "x"], 1, 4096)
         self.assertEqual(code, core.EXIT["no-session"])
         self.assertEqual(json.loads(raw.splitlines()[-1])["error"], "no-session")

@@ -113,30 +113,6 @@ class Cli(unittest.TestCase):
             p.stop()
         self.tmp.cleanup()
 
-    def test_hosted_owner_and_coordinates_in_wait_and_tap(self):
-        import argparse
-
-        # Lab 2's picker contract: the hosted tree is already in display points.
-        process = 'com.apple.DocumentManager.Service'
-        hosted = {'i': 4, 'p': 1, 'hi': 2, 'pid': 4242, 'cls': 'UIButton', 'label': 'Cancel',
-                  'synthetic': 'hosted', 'process': process, 'c': [42, 160], 'f': [22, 142, 40, 36],
-                  'vis': True, 'button': True}
-        nodes = [hosted]
-        tid = mock.Mock(read=lambda: {'nodes': nodes}, reads=1, checks=1)
-        with mock.patch.object(F, 'get_tree', return_value={'nodes': nodes}), \
-                mock.patch.object(F, 'TreeWait', return_value=tid), mock.patch.object(F, 'find_nodes', return_value=(nodes, nodes)), \
-                mock.patch.object(F, 'send_plan', return_value=(1, {'status': 'done'})):
-            for verbose in (False, True):
-                with mock.patch.dict(F.GFLAGS, verbose=verbose):
-                    wait = F.cmd_wait_for(F.parser().parse_args(['wait-for', 'Cancel']))['node']
-                    tap = F.cmd_tap_label(argparse.Namespace(label='Cancel', index=None, hold=0, no_settle=True))
-                    self.assertEqual(wait['c'], [42, 160])
-                    self.assertEqual(wait['c'], tap['tap'])
-                    for row in (wait, tap):
-                        self.assertEqual(row.get('process'), process if verbose else None)
-                        self.assertNotIn('pid', row)
-                        self.assertNotIn('hi', row)
-
     def test_failed_expectation_attaches_inline_without_broker_artifacts(self) -> None:
         import frostline_run as RUN
 

@@ -23,6 +23,18 @@ type Tiles struct {
 
 // ReadTiles computes the same content grid and row subsampling as the legacy settle watch: no status rows, no scroll bar edge.
 func ReadTiles(capture *validated.Validated[validated.RGBA], geometry model.Geometry) (Tiles, error) {
+	return readTiles(capture, geometry, false)
+}
+
+// ReadWholeTiles hashes every pixel of the frame, the status bar and the scroll bar edge included (wait-stable --whole).
+func ReadWholeTiles(capture *validated.Validated[validated.RGBA], geometry model.Geometry) (Tiles, error) {
+	return readTiles(capture, geometry, true)
+}
+
+// Hashes are the tile hashes, row by row.
+func (t *Tiles) Hashes() []uint32 { return append([]uint32(nil), t.hashes[:]...) }
+
+func readTiles(capture *validated.Validated[validated.RGBA], geometry model.Geometry, whole bool) (Tiles, error) {
 	pixels, ok := capture.Value()
 	size := pixels.Size()
 	if !ok || int64(size.X) != geometry.Width || int64(size.Y) != geometry.Height ||
@@ -37,18 +49,22 @@ func ReadTiles(capture *validated.Validated[validated.RGBA], geometry model.Geom
 		return Tiles{}, &model.InvalidValue{Field: "settle pixel size"}
 	}
 	tiles := Tiles{width: size.X, height: size.Y}
-	tw, th := tiles.width/tileColumns, (tiles.height-statusRows)/tileRows
+	start, step, edge := statusRows, 2, scrollBarEdge
+	if whole {
+		start, step, edge = 0, 1, 0
+	}
+	tw, th := tiles.width/tileColumns, (tiles.height-start)/tileRows
 	for ty := range tileRows {
-		y0 := statusRows + ty*th
+		y0 := start + ty*th
 		y1 := y0 + th
 		if ty == tileRows-1 {
 			y1 = tiles.height
 		}
-		for y := y0; y < y1; y += 2 {
+		for y := y0; y < y1; y += step {
 			for tx := range tileColumns {
 				x0, x1 := tx*tw, (tx+1)*tw
 				if tx == tileColumns-1 {
-					x1 = tiles.width - scrollBarEdge
+					x1 = tiles.width - edge
 				}
 				index := ty*tileColumns + tx
 				tiles.hashes[index] = crc32.Update(tiles.hashes[index], crc32.IEEETable, body[(y*tiles.width+x0)*4:(y*tiles.width+x1)*4])

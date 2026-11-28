@@ -144,7 +144,7 @@ func TestRunRecordsAgreeWithPython(t *testing.T) {
 		if folded, ok := want.Fold[strconv.Itoa(int(cp))]; ok {
 			expected = folded
 		}
-		if got := foldLabel(string(cp)); got != expected {
+		if got := observe.FoldLabel(string(cp)); got != expected {
 			t.Errorf("fold_label(U+%04X): go %+q, python %+q", cp, got, expected)
 		}
 	}

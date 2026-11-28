@@ -1,0 +1,247 @@
+package hostfacts
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	"frostline/adapters/ctrl"
+	"frostline/adapters/frames"
+	"frostline/adapters/guest/validated"
+	"frostline/domain/model"
+	"frostline/domain/observe"
+	"frostline/ports"
+)
+
+// observer is ports.Observer on one device's pinned observation session.
+type observer struct {
+	session *ObservationSession
+}
+
+// OpenObserver returns the opener of the observation verbs that wait: the device's session read from the host's records, pinned, and
+// its resident identified, for one call.
+func OpenObserver(state string, uid uint32, owners StateBook) ports.ObserverOpener {
+	return func(ctx context.Context, device model.DeviceID) (ports.Observer, error) {
+		session, err := OpenObservation(ctx, state, uid, device, owners)
+		if err != nil {
+			return nil, ClassifyRead(err)
+		}
+		return observer{session: session}, nil
+	}
+}
+
+func (o observer) Owner() model.Owner { return o.session.Owner() }
+
+func (o observer) Geometry() model.Geometry { return o.session.Geometry() }
+
+func (o observer) TimeScale() int64 { return max(1, int64(o.session.TimeScale())) }
+
+func (o observer) Read(ctx context.Context, all bool) (ports.Screen, error) {
+	orientation, err := o.session.Orientation(ctx)
+	if err != nil {
+		return ports.Screen{}, ClassifyRead(err)
+	}
+	tree, err := o.session.FullTree(ctx, all, false)
+	if err != nil {
+		return ports.Screen{}, ClassifyRead(err)
+	}
+	if current, orientErr := o.session.Orientation(ctx); orientErr != nil || current != orientation {
+		return ports.Screen{}, ClassifyRead(ctrl.ErrStale)
+	}
+	geometry := o.session.Geometry()
+	geometry.Orientation = orientation
+	var reply struct {
+		RunMS float64 `json:"run_ms"`
+	}
+	_ = json.Unmarshal(tree.Reply(), &reply)
+	return ports.Screen{Nodes: tree.Nodes(), Locator: tree.LocatorNodes(), Cut: tree.Cut(), Geometry: geometry, Orientation: orientation,
+		RunMS: reply.RunMS}, nil
+}
+
+func (o observer) Hits(ctx context.Context, ids []observe.NodeID) (map[observe.NodeID]ports.Hit, error) {
+	mailbox, closeMailbox, err := o.session.openMailbox(ctx)
+	if err != nil {
+		return nil, ClassifyRead(err)
+	}
+	defer closeMailbox()
+	names := make([]string, len(ids))
+	for i, id := range ids {
+		names[i] = strconv.Itoa(int(id))
+	}
+	reply, err := mailbox.Command(ctx, "hitnodes", strings.Join(names, ","), 4*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("ask the hit test: %w", err)
+	}
+	var answer struct {
+		Hits   map[string]json.RawMessage `json:"hits"`
+		Status string                     `json:"status"`
+	}
+	if json.Unmarshal(reply, &answer) != nil || answer.Status != "ok" {
+		return nil, errors.New("the observer has no hit test")
+	}
+	out := make(map[observe.NodeID]ports.Hit, len(answer.Hits))
+	for key, raw := range answer.Hits {
+		id, convErr := strconv.Atoi(key)
+		var hit struct {
+			Hit   *bool  `json:"hit"`
+			By    *int64 `json:"hit_by"`
+			ByCls string `json:"hit_by_cls"`
+		}
+		if convErr == nil && json.Unmarshal(raw, &hit) == nil {
+			out[observe.NodeID(id)] = //nolint:gosec // a node index of one tree
+				ports.Hit{Hit: hit.Hit, By: hit.By, ByCls: hit.ByCls}
+		}
+	}
+	return out, nil
+}
+
+func (o observer) Activity(ctx context.Context) (uint64, bool) {
+	dir, err := OpenFrames(ctx, o.session.state, o.session.uid, &o.session.session)
+	if err != nil {
+		return 0, false
+	}
+	defer func() { _ = dir.Close() }()
+	geometry := o.session.Geometry()
+	activity, err := frames.ReadActivity(ctx, dir, geometry.Width, geometry.Height)
+	if err != nil || activity.Evidence.Count < 0 {
+		return 0, false
+	}
+	return uint64(activity.Evidence.Count), true //nolint:gosec // checked non-negative above
+}
+
+func (o observer) AwaitPresent(ctx context.Context, after uint64, wait time.Duration) error {
+	ms := min(max(wait.Milliseconds(), 1), 1000)
+	_, err := o.session.WaitPresent(ctx, validatedCount(after), uint16(ms)) //nolint:gosec // 1..1000
+	if err != nil {
+		return ClassifyRead(err)
+	}
+	return nil
+}
+
+func (o observer) Tiles(ctx context.Context, whole bool) ([]uint32, observe.Grid, error) {
+	capture, err := o.session.Capture(ctx, ctrl.CaptureOptions{TimeoutMS: 500})
+	if err != nil {
+		return nil, observe.Grid{}, ClassifyRead(err)
+	}
+	geometry := o.session.Geometry()
+	read := frames.ReadTiles
+	grid := observe.Grid{Width: int(geometry.Width), Height: int(geometry.Height), StartRow: observe.StatusRows}
+	if whole {
+		read, grid.StartRow = frames.ReadWholeTiles, 0
+	}
+	tiles, err := read(&capture.Pixels, geometry)
+	if err != nil {
+		return nil, observe.Grid{}, fmt.Errorf("hash the frame: %w", err)
+	}
+	return tiles.Hashes(), grid, nil
+}
+
+func (o observer) Frame(ctx context.Context) (ports.Pixels, error) {
+	capture, err := o.session.Capture(ctx, ctrl.CaptureOptions{TimeoutMS: 500})
+	if err != nil {
+		return ports.Pixels{}, ClassifyRead(err)
+	}
+	pixels, ok := capture.Pixels.Value()
+	if !ok {
+		return ports.Pixels{}, errors.New("the frame was not checked")
+	}
+	raw, err := io.ReadAll(pixels.Reader())
+	if err != nil {
+		return ports.Pixels{}, fmt.Errorf("read the frame: %w", err)
+	}
+	size := pixels.Size()
+	return ports.Pixels{RGBA: raw, Width: size.X, Height: size.Y}, nil
+}
+
+func (o observer) PNG(ctx context.Context) ([]byte, error) {
+	sample, err := o.session.CapturePNG(ctx, ctrl.CaptureOptions{TimeoutMS: 1500}, false)
+	if err != nil {
+		return nil, ClassifyRead(err)
+	}
+	image, ok := sample.Image.Value()
+	if !ok {
+		return nil, errors.New("the screenshot was not checked")
+	}
+	body, err := io.ReadAll(image.Reader())
+	if err != nil {
+		return nil, fmt.Errorf("read the screenshot: %w", err)
+	}
+	return body, nil
+}
+
+func (o observer) RunFile(name string) ([]byte, error) { return ReadRunFile(&o.session.session, name) }
+
+// KeepEvidence writes name under the run's expect folder (created when it is missing) and returns its path on the host.
+func (o observer) KeepEvidence(name string, body []byte) (string, error) {
+	return o.session.SaveEvidence(name, body)
+}
+
+func (o observer) AppExited(ctx context.Context) bool {
+	_, exited := ReadAppExit(ctx, &o.session.session)
+	return exited
+}
+
+func (o observer) Check(ctx context.Context) error {
+	if err := o.session.Check(ctx); err != nil {
+		return ClassifyRead(err)
+	}
+	return nil
+}
+
+// stallReport is what the resident adds to a read that timed out.
+type stallReport struct {
+	QueuedMS  *float64 `json:"queued_ms"`
+	ReadState string   `json:"read_state"`
+	WaitedMS  float64  `json:"waited_ms"`
+}
+
+// ClassifyRead says why a read of the screen did not answer, as a *ports.ReadError.
+func ClassifyRead(err error) error {
+	if err == nil {
+		return nil
+	}
+	var typed *ports.ReadError
+	if errors.As(err, &typed) {
+		return err
+	}
+	var remote *ctrl.RemoteError
+	_ = errors.As(err, &remote)
+	code := ""
+	if remote != nil {
+		code = remote.Code
+	}
+	var relaunch *RelaunchError
+	failure := &ports.ReadError{Cause: err}
+	switch {
+	case errors.Is(err, ErrNoControlSocket):
+		failure.Kind = ports.ReadNoSocket
+	case errors.As(err, &relaunch):
+		failure.Kind = ports.ReadRelaunching
+	case errors.Is(err, ErrNoControlSession), code == "no-session":
+		failure.Kind = ports.ReadNoSession
+	case errors.Is(err, ctrl.ErrStale), code == "stale-session", code == "stale":
+		failure.Kind = ports.ReadStale
+	case code == "timeout":
+		failure.Kind = ports.ReadTimedOut
+		var report stallReport
+		if remote != nil && json.Unmarshal(remote.Data, &report) == nil {
+			switch report.ReadState {
+			case "no-pickup", "queued", "blocked", "walking":
+				failure.Kind, failure.State, failure.WaitedMS = ports.ReadStalled, report.ReadState, report.WaitedMS
+				if report.QueuedMS != nil {
+					failure.QueuedMS, failure.HasQueued = *report.QueuedMS, true
+				}
+			}
+		}
+	case errors.Is(err, context.DeadlineExceeded):
+		failure.Kind = ports.ReadTimedOut
+	}
+	return failure
+}
+
+func validatedCount(count uint64) validated.PresentCount { return validated.PresentCount(count) }

@@ -89,10 +89,16 @@ func lateReadGate(v string) bool {
 	return false
 }
 
-// gatedObservation: look, screenshot and ui-tree. Decide still answers them where the device records settle it (another
+// gatedObservation: look, screenshot, ui-tree and the verbs that wait on the screen or search it. Decide still answers them where the device records settle it (another
 // member's device is refused, the caller's own is allowed) and defers only the cases that need the session's run owner
 // (no device named, or the caller's unowned default device); a native handler for them applies ReadDenial itself.
-func gatedObservation(v string) bool { return v == "look" || v == "screenshot" || v == "ui-tree" }
+func gatedObservation(v string) bool {
+	switch v {
+	case "look", "screenshot", "ui-tree", "wait-for", "wait-stable", "find", "expect":
+		return true
+	}
+	return false
+}
 
 // setupLook: MEMBER_SETUP_FLAGS.
 func setupLook(verb, flag string) (isSetupVerb, ok bool) {

@@ -1,11 +1,11 @@
 {
   "name": "find",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.find.r_find",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "owner",
@@ -18,7 +18,6 @@
     },
     "kit": [
       "frostline.py",
-      "frostline_cliux.py",
       "frostline_core.py",
       "frostline_guard.py",
       "frostline_human.py",

@@ -1,11 +1,11 @@
 {
   "name": "wait-stable",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.wait-stable.<lambda>",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "owner",
@@ -18,8 +18,8 @@
     },
     "kit": [
       "frostline.py",
-      "frostline_commands/conditions.py",
       "frostline_commands/host.py",
+      "frostline_commands/observation.py",
       "frostline_commands/schema.py",
       "frostline_core.py",
       "frostline_guard.py",

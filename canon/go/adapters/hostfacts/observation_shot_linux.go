@@ -128,3 +128,51 @@ func writeShot(ctx context.Context, dir *os.File, name string, image *validated.
 func plainName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, "/\x00")
 }
+
+// SaveEvidence writes one file under the run's expect folder, which is created when it is missing, and returns the path it has on the
+// host: the picture and tree of a failed expectation. The run folder is pinned the way SaveScreenshot pins it.
+func (s *ObservationSession) SaveEvidence(name string, body []byte) (string, error) {
+	run := string(s.session.ID)
+	if !filepath.IsLocal(run) || run == "." || filepath.Base(run) != run || !plainName(name) {
+		return "", errShotDirectory
+	}
+	root, err := os.Open(s.state)
+	if err != nil {
+		return "", fmt.Errorf("open host state: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	runs, err := openShotDirectory(root, "runs", s.uid)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = runs.Close() }()
+	runDir, err := openShotDirectory(runs, run, s.uid)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = runDir.Close() }()
+	if mkdirErr := syscall.Mkdirat(int(runDir.Fd()), "expect", 0o755); mkdirErr != nil && !errors.Is(mkdirErr, syscall.EEXIST) {
+		return "", fmt.Errorf("create the run's expect folder: %w", mkdirErr)
+	}
+	dir, err := openShotDirectory(runDir, "expect", s.uid)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = dir.Close() }()
+	fd := int(dir.Fd())
+	stage := ".expect-" + rand.Text()
+	staged, err := syscall.Openat(fd, stage, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o644)
+	if err != nil {
+		return "", fmt.Errorf("stage evidence: %w", err)
+	}
+	defer func() { _ = syscall.Unlinkat(fd, stage) }()
+	file := os.NewFile(uintptr(staged), stage)
+	_, writeErr := file.Write(body)
+	if err = errors.Join(writeErr, file.Close()); err != nil {
+		return "", fmt.Errorf("stage evidence: %w", err)
+	}
+	if err = syscall.Renameat(fd, stage, fd, name); err != nil {
+		return "", fmt.Errorf("publish evidence: %w", err)
+	}
+	return filepath.Join(s.state, "runs", run, "expect", name), nil
+}

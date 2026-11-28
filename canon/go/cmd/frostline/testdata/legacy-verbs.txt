@@ -8,8 +8,6 @@ back
 bench
 data
 doctor
-expect
-find
 flow
 forward
 frame
