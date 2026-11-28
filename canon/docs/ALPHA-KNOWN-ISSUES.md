@@ -623,8 +623,9 @@ else changes (same runtime core, same compiled parts).
 - **The iPhone's 3x screen is the default.** An app gets a 1206 x 2622 px screen, as on Apple's simulator, and
   `screenshot --native` and `record --native` give the 3x picture; taps, the UI tree, `screenshot` and `record` stay
   in 402 x 874 points. `frostline up MyApp --scale 1` opts out, and `frostline test` takes `--scale` the same way. Apps
-  that draw their whole screen on the GPU (Flutter, Compose Multiplatform, games, SpriteKit/GLKit/OpenGL ES) get 1x by
-  rule. What we measured at the default: on our 9-app comparison with Apple's simulator 45 of 59 steps agree (38 on
+  that draw their whole screen on the GPU (Flutter, games, and apps whose own code links SpriteKit, GLKit or OpenGL ES
+  without SwiftUI) get 1x by rule; after 4.38.6 a SwiftUI app with a GL view (Yattee) and Compose Multiplatform apps are
+  3x, which agrees with Apple's simulator on more steps (Yattee 8 to 10 of 11; BikeShare, PeopleInSpace +2). What we measured at the default: on our 9-app comparison with Apple's simulator 45 of 59 steps agree (38 on
   4.37.5 at 1x), every step Apple's simulator reports hittable is hittable here (57 of 57), and no hittable check
   fails here that passes on Apple's. One of the 14 steps that differ is a timing difference of our test harness, so
   the honest figure is 45 of 58 comparable steps, 78 %; the other 13 are ours to fix. Launch time on an idle machine, eight apps launched in turn on this release and on 4.37.5: 0.09 s slower
@@ -883,7 +884,8 @@ else changes (same runtime core, same compiled parts).
 - **An app can be given the iPhone's real 3x screen: `frostline up MyApp --scale 3`.** `UIScreen.main.scale` is then 3 and
   the screen 1206 x 2622 px, so the app loads its @3x images and lays out as on a phone. The presented screen,
   recordings, taps, `ui-tree` and plain screenshots stay in points at 1x. 3x is the default since 4.37.6, except for
-  Flutter apps and games, which draw the whole screen themselves and are faster at 1x (`--scale 1` opts out).
+  Flutter apps and games, which draw the whole screen themselves and are faster at 1x (`--scale 1` opts out). Launching
+  an app at another scale than the device's last one costs one slow start (+5 s, then the first-touch record is current).
 - **`frostline screenshot --native`** renders one screenshot at the scale the app sees: 1206 x 2622 px (the size a
   phone's own screenshot has) for an app started with `--scale 3`, Liquid Glass included. `--native --scale 3` gives
   that size for a 1x app too; its own images are then scaled up. It renders one extra frame; the screen you see is

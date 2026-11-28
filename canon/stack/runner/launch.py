@@ -1459,7 +1459,7 @@ def screen_scale_auto(app):
     whole screen is one GPU canvas sizes that drawable by the scale too (9x the pixels at 3x: SceneKit on Metal 60 -> 17 fps,
     lab 3 v125), so it is told 1x when that is certain from the bundle: it embeds Flutter, declares a games category
     (LSApplicationCategoryType), or its own code (the main executable and its top-level dylibs) links SpriteKit, GLKit or
-    OpenGLES. Linking SceneKit or Metal, or importing MTLCreateSystemDefaultDevice, is NOT enough: UIKit apps do it for one view
+    OpenGLES in an image that does not link SwiftUI. Compose (Skiko) is 3x (MEASURED lab 3 r10, 7 apps). Linking SceneKit or Metal, or importing MTLCreateSystemDefaultDevice, is NOT enough: UIKit apps do it for one view
     (MEASURED v126: SwiftHub links SceneKit, BikeShare and Organic Maps import a Metal device, Home Assistant/Wikipedia/Go Map
     embed WebRTC/Rive/MapLibre). A Metal or SceneKit game without a games category runs at 3x unless launched with --scale 1."""
     import plistlib
@@ -1480,17 +1480,15 @@ def screen_scale_auto(app):
     stack_classes = tuple(c.encode() for e in frostline_markers.load(FL_HOME if INSTALLED else Path(__file__).resolve().parents[2])
                           ['deferred_content'] for c in e['classes'])
     script_stack = _images_containing(own, stack_classes) if stack_classes else None
+    # lab 3 r10: a SwiftUI image's OpenGLES/GLKit/SpriteKit link is one view's (Yattee's player): 1x only without the SwiftUI link
     for im in own:
         for lib in GAME_CANVAS_LINKS:
             if lib == b'/OpenGLES.framework/' and script_stack:
                 continue
             if _image_links(im, (lib,)):
+                if _image_links(im, (b'/SwiftUI.framework/',)):
+                    continue
                 return 1, 'whole-screen GPU canvas: %s links %s' % (im.name, lib.decode().strip('/'))
-    # lab 3 v128: Compose Multiplatform draws the whole screen with Skia (Skiko) on Metal, like Flutter. MEASURED Twine at 3x: its
-    # Discover list drew later than the flow's first tap (core flow failed 2/2 at step 3; 1x passed it 2/2).
-    skiko = _images_containing(own, (b'org.jetbrains.skiko',))
-    if skiko:
-        return 1, 'whole-screen GPU canvas: %s embeds Compose Multiplatform (Skiko)' % skiko
     return 3, 'draws with UIKit/SwiftUI/WebKit' + (' (a script stack)' if script_stack else '')
 
 

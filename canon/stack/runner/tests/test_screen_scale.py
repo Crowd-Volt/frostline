@@ -92,11 +92,37 @@ class ScreenScaleAuto(unittest.TestCase):
             exe = macho(['/System/Library/Frameworks/OpenGLES.framework/OpenGLES'])
             self.assertEqual(launch.screen_scale_auto(bundle(d, exe))[0], 1)
 
-    def test_compose_skiko_is_1x(self):
+    def test_compose_skiko_is_3x(self):
+        """lab 3 r10: Compose Multiplatform (Skiko) draws at 3x: K1/K2/K3/K7/Twine/K4/BikeShare measured"""
         with tempfile.TemporaryDirectory() as d:
             s, why = launch.screen_scale_auto(bundle(d, macho(extra=b'org.jetbrains.skiko:skiko-cache\x00')))
-            self.assertEqual(s, 1, why)
-            self.assertIn('Skiko', why)
+            self.assertEqual(s, 3, why)
+
+    def test_swiftui_image_with_opengles_is_3x(self):
+        """lab 3 r10: Yattee links OpenGLES for its player view inside a SwiftUI app"""
+        with tempfile.TemporaryDirectory() as d:
+            exe = macho(['/System/Library/Frameworks/OpenGLES.framework/OpenGLES', '/System/Library/Frameworks/SwiftUI.framework/SwiftUI'])
+            s, why = launch.screen_scale_auto(bundle(d, exe))
+            self.assertEqual(s, 3, why)
+
+    def test_swiftui_image_with_spritekit_and_glkit_is_3x(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = macho(['/System/Library/Frameworks/SpriteKit.framework/SpriteKit', '/System/Library/Frameworks/GLKit.framework/GLKit',
+                         '/System/Library/Frameworks/SwiftUI.framework/SwiftUI'])
+            self.assertEqual(launch.screen_scale_auto(bundle(d, exe))[0], 3)
+
+    def test_swiftui_link_does_not_lift_a_games_category(self):
+        with tempfile.TemporaryDirectory() as d:
+            app = bundle(d, macho(['/System/Library/Frameworks/OpenGLES.framework/OpenGLES', '/System/Library/Frameworks/SwiftUI.framework/SwiftUI']))
+            (app / 'Info.plist').write_bytes(plistlib.dumps({'CFBundleExecutable': 'X', 'LSApplicationCategoryType': 'public.app-category.games'}))
+            self.assertEqual(launch.screen_scale_auto(app)[0], 1)
+
+    def test_swiftui_in_another_image_does_not_lift_the_rule(self):
+        """the SwiftUI link must be in the image that links the GL framework (a top-level dylib beside a GL-only executable)"""
+        with tempfile.TemporaryDirectory() as d:
+            app = bundle(d, macho(['/System/Library/Frameworks/GLKit.framework/GLKit']))
+            (app / 'Other.dylib').write_bytes(macho(['/System/Library/Frameworks/SwiftUI.framework/SwiftUI']))
+            self.assertEqual(launch.screen_scale_auto(app)[0], 1)
 
 
 class ScreenScaleSubject(unittest.TestCase):

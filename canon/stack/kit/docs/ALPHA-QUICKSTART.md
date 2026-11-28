@@ -127,7 +127,7 @@ frostline audio --out sound.wav                    # copy the WAV next to you
 frostline record /tmp/game --seconds 5 --region 0,120,402,600 --video   # count changed pixels in a viewport
 frostline record /tmp/take3x --native --seconds 5 --video   # every presented frame at the app's own scale (3x by default)
 frostline up MyApp --time-scale 4                  # device clocks at 1/4: a slow renderer completes every frame
-frostline up MyApp --scale 1                       # opt out of the iPhone's 3x screen (default 3 = 1206 x 2622 px; Flutter apps and games get 1 by rule)
+frostline up MyApp --scale 1                       # opt out of the iPhone's 3x screen (default 3 = 1206 x 2622 px; Flutter apps and games get 1 by rule, not SwiftUI or Compose apps)
 frostline up MyApp --language fr-FR --locale fr_FR # device language and region (a new device is en-US)
 frostline up MyApp --timezone America/New_York   # device time zone (default: your TZ, else this machine's zone)
 ```
