@@ -228,18 +228,30 @@ func (c *Call) deadline(from model.MonotonicNS, limit model.HostDurationNS) mode
 	return c.Budget.Deadline
 }
 
-// Rewatch watches a delivered tap's screen again for at most limit, with no loop accepted, and says whether it went still. It
-// judges a tap whose target was animating: only a still screen shows what the tap did.
-func (r *Runner) Rewatch(ctx context.Context, c *Call, receipt model.ActionReceipt, limit model.HostDurationNS) (bool, error) {
+// Rewatched is what watching a delivered tap's screen again saw: whether the screen went still, and whether it moved at all.
+type Rewatched struct {
+	Settled, Changed bool
+	Took             model.HostDurationNS
+}
+
+// Rewatch watches a delivered tap's screen again for at most limit, with no loop accepted. It judges a tap whose target was
+// animating (only a still screen shows what the tap did) and a tap whose screen had not drawn when the settle ended. An
+// unchanged screen may settle only unchanged after the receipt (0 keeps the call's own window).
+func (r *Runner) Rewatch(ctx context.Context, c *Call, receipt model.ActionReceipt, limit,
+	unchanged model.HostDurationNS) (Rewatched, error) {
 	delivered, ok := receipt.(model.DeliveredReceipt)
 	if !ok {
-		return false, nil
+		return Rewatched{}, nil
 	}
-	sampled, err := r.sample(ctx, c, delivered, c.deadline(r.clock.Now(), limit), nil)
+	began := r.clock.Now()
+	watch := *c
+	watch.Windows.Unchanged = max(watch.Windows.Unchanged, unchanged)
+	sampled, err := r.sample(ctx, &watch, delivered, c.deadline(r.clock.Now(), limit), nil)
 	if err != nil {
-		return false, fmt.Errorf("watch the screen again: %w", err)
+		return Rewatched{}, fmt.Errorf("watch the screen again: %w", err)
 	}
-	return sampled.phase == settle.Settled, nil
+	return Rewatched{Settled: sampled.phase == settle.Settled, Changed: sampled.changed,
+		Took: model.HostDurationNS(r.clock.Now() - began)}, nil
 }
 
 type sampled struct {

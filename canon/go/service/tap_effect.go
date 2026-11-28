@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"frostline/domain/budget"
 	"frostline/domain/locator"
@@ -46,6 +47,9 @@ type tapWatched struct { //nolint:govet // wire key order
 	// Animating is the looping region, x, y, width and height in display points.
 	Animating  []int64 `json:"animating,omitempty"`
 	SettleNote string  `json:"settle_note,omitempty"`
+	// lateDraw is how long the settle watched a screen that had not drawn after its tree changed: part of settle_ms, and a stage
+	// of its own.
+	lateDraw time.Duration
 }
 
 // navLabelChanges is how many labels must come and go for a changed label set to count as another screen (Python's
@@ -76,18 +80,23 @@ func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapse
 	settled := result.Settlement == settle.Settled
 	wall := float64(result.Stages.Settle) / 1e6
 	appMS := int64(math.RoundToEven(wall / scale))
+	wallMS := int64(math.RoundToEven(wall))
 	out := &tapWatched{Settled: &settled, SettleMS: &appMS}
 	if device.Snapshot.TimeScale > 1 {
-		wallMS := int64(math.RoundToEven(wall))
 		out.SettleWallMS = &wallMS
+	}
+	// counted adds a watch that followed the settle to the time the reply says the settle took (app ms; a scaled device's wall
+	// ms too), as the settle's own time is.
+	counted := func(took model.HostDurationNS) {
+		wall += float64(took) / 1e6
+		appMS, wallMS = int64(math.RoundToEven(wall/scale)), int64(math.RoundToEven(wall))
+		out.lateDraw += time.Duration(took)
 	}
 	if m := result.Moving; m != nil {
 		out.Animating = []int64{m.X, m.Y, m.Width, m.Height}
 	}
 	if !settled {
-		limit := float64(device.SettleLimit) / 1e9 / scale
-		out.SettleNote = "still changing after " + strconv.FormatFloat(limit, 'g', 6, 64) +
-			" app s (an animation or a load): wait-for LABEL, or --settle-timeout"
+		out.SettleNote = unsettledNote(float64(device.SettleLimit) / 1e9 / scale)
 	}
 
 	effect := &tapEffect{ScreenChanged: screenChanged(device, result)}
@@ -96,6 +105,21 @@ func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapse
 	motion := interfaceMotion(device.Geometry, before, result.Moving)
 	if before != nil && after != nil {
 		compareScreens(effect, before, after, motion, explain)
+	}
+	if !effect.ScreenChanged && before != nil && settled && result.Moving == nil && is(effect.TreeChanged) {
+		// The tree moved and the screen has not drawn yet: the app answered late (the first tap after a launch). Watch the
+		// screen for what it still owes, so the reply is not given on a screen that is about to change.
+		watch := waitForLateDraw(ctx, runner, device, result)
+		counted(watch.Took) // the wait is part of the settle whether or not the screen drew
+		if watch.Changed {
+			effect.ScreenChanged, settled = true, watch.Settled
+			if !settled { // it drew and kept moving: the reply says so, as for a settle that ran out
+				out.SettleNote = unsettledNote(float64(appMS) / 1000)
+			}
+			if after = readScreen(ctx, device); after != nil {
+				compareScreens(effect, before, after, motion, explain)
+			}
+		}
 	}
 	aimedAt(effect, before, input.Point, motion)
 	if !effect.ScreenChanged && before != nil && settled && is(effect.TreeChanged) {
@@ -118,6 +142,12 @@ func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapse
 		}
 	}
 	return out
+}
+
+// unsettledNote is what a reply says when the screen was still changing after app seconds (Python's settle note).
+func unsettledNote(appSeconds float64) string {
+	return "still changing after " + strconv.FormatFloat(appSeconds, 'g', 6, 64) +
+		" app s (an animation or a load): wait-for LABEL, or --settle-timeout"
 }
 
 func is(value *bool) bool { return value != nil && *value }
@@ -177,6 +207,25 @@ func aimedAt(effect *tapEffect, before *tapservice.Screen, point model.Point, mo
 	}
 }
 
+// lateDraw is how long a screen whose tree has already changed is watched for the first pixel change after the settle ended
+// (app time).
+const lateDraw model.AppMilliseconds = 1500
+
+// waitForLateDraw watches the screen again until it draws and goes still, or lateDraw has passed: an unchanged screen may not
+// settle sooner than that.
+func waitForLateDraw(ctx context.Context, runner *tapservice.Runner, device *tapservice.Call,
+	result *tapservice.Result) tapservice.Rewatched {
+	limit, err := budget.WallDuration(lateDraw, device.Snapshot.TimeScale)
+	if err != nil {
+		return tapservice.Rewatched{}
+	}
+	watch, err := runner.Rewatch(ctx, device, result.Receipt, limit, device.Windows.Unchanged+limit)
+	if err != nil {
+		return tapservice.Rewatched{}
+	}
+	return watch
+}
+
 // judgeAfterAnimation watches again until the animation under the target is over, then judges the screen outside what had
 // been looping, and a fresh tree. It returns whether the tap still shows no effect.
 func judgeAfterAnimation(ctx context.Context, runner *tapservice.Runner, device *tapservice.Call, result *tapservice.Result,
@@ -185,8 +234,8 @@ func judgeAfterAnimation(ctx context.Context, runner *tapservice.Runner, device 
 	if err != nil {
 		return true
 	}
-	still, err := runner.Rewatch(ctx, device, result.Receipt, limit)
-	if err != nil || !still {
+	watch, err := runner.Rewatch(ctx, device, result.Receipt, limit, 0)
+	if err != nil || !watch.Settled {
 		effect.Unjudged = "the target kept animating; the effect could not be judged from the screen"
 		return false
 	}

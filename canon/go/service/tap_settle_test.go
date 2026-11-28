@@ -58,6 +58,16 @@ func stillAfter(moving int) func(int) model.Evidence {
 	}
 }
 
+// drawsLate is still until sample first, moves for the next moving samples and is still again.
+func drawsLate(first, moving int) func(int) model.Evidence {
+	return func(sample int) model.Evidence {
+		if sample >= first && sample < first+moving {
+			return movedIn(300, 200)
+		}
+		return domaintest.Still()
+	}
+}
+
 // spinning is one content tile that changes in the samples after the baseline read, up to and including last.
 func spinning(last int) func(int) model.Evidence {
 	damage := model.TileDamage{Tiles: []int64{26}, Total: 72}
@@ -254,6 +264,51 @@ func TestALoopingAnimationDoesNotHoldTheWait(t *testing.T) {
 	// The labels in the loop are not a navigation, and the pixels outside it did not change although the loop's did.
 	if !strings.Contains(effect, `"screen_changed":false,"tree_changed":true,"navigated":false`) {
 		t.Fatalf("effect: %s", effect)
+	}
+}
+
+func TestAScreenThatDrawsAfterTheTreeChangedIsWatchedUntilItDraws(t *testing.T) {
+	// The tree has changed, the screen is still for the unchanged window (700 ms) and draws about 300 ms after it: the first tap
+	// after a launch. The reply waits for the draw and reports it, instead of a settled screen that is about to change.
+	before := screenOf(map[string]float64{"Welcome": 400})
+	after := screenOf(map[string]float64{"Form": 400})
+	reply, effect := (&waitingRun{show: drawsLate(14, 4), before: before, after: after}).run(t).waited(t)
+	if !*reply.Settled || *reply.SettleMS < 900 || *reply.SettleMS > 1700 {
+		t.Fatalf("settled %v after %d ms: %s", *reply.Settled, *reply.SettleMS, effect)
+	}
+	if !strings.Contains(effect, `"screen_changed":true,"tree_changed":true`) || strings.Contains(effect, "stale") {
+		t.Fatalf("effect: %s", effect)
+	}
+}
+
+func TestALateDrawThatKeepsMovingSaysSoAndCountsTheWait(t *testing.T) {
+	// The screen starts to draw after the unchanged window and does not stop within the extra watch: unsettled, the way a settle
+	// that ran out is, with the note that names the way on; the app seconds are the whole wait.
+	before := screenOf(map[string]float64{"Welcome": 400})
+	after := screenOf(map[string]float64{"Form": 400})
+	reply, effect := (&waitingRun{show: drawsLate(14, forever), before: before, after: after}).run(t).waited(t)
+	if *reply.Settled || *reply.SettleMS < 2000 || !strings.HasPrefix(reply.SettleNote, "still changing after 2.") ||
+		!strings.HasSuffix(reply.SettleNote, " app s (an animation or a load): wait-for LABEL, or --settle-timeout") {
+		t.Fatalf("settled %v after %d ms, note %q: %s", *reply.Settled, *reply.SettleMS, reply.SettleNote, effect)
+	}
+	if !strings.Contains(effect, `"screen_changed":true,"tree_changed":true`) || strings.Contains(effect, "stale") {
+		t.Fatalf("effect: %s", effect)
+	}
+}
+
+func TestATreeThatChangedUnderAScreenThatNeverDrawsCountsTheWatchInSettleMS(t *testing.T) {
+	before := screenOf(map[string]float64{"Welcome": 400})
+	after := screenOf(map[string]float64{"Form": 400})
+	reply, effect := (&waitingRun{show: stillAfter(1), before: before, after: after}).run(t).waited(t)
+	// The settle ends at the unchanged window (700 ms) and the screen is then watched for 1.5 app s more.
+	if !*reply.Settled || *reply.SettleMS < 2200 || *reply.SettleMS > 2900 || !strings.Contains(effect, `"screen_may_be_stale":true`) {
+		t.Fatalf("settled %v after %d ms: %s", *reply.Settled, *reply.SettleMS, effect)
+	}
+	// A device on a time scale reports the wait like the settle: app time and wall time.
+	scaled, _ := (&waitingRun{show: stillAfter(1), before: before, after: after, scale: 4}).run(t).waited(t)
+	if scaled.SettleWallMS == nil || *scaled.SettleWallMS < 4**scaled.SettleMS-4 || *scaled.SettleWallMS > 4**scaled.SettleMS+4 ||
+		*scaled.SettleMS < 2200 || *scaled.SettleMS > 2900 {
+		t.Fatalf("settle_ms %d, settle_wall_ms %v", *scaled.SettleMS, scaled.SettleWallMS)
 	}
 }
 

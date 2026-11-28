@@ -195,6 +195,10 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 			watched = watchedEffect(ctx, runner, &device, &input, &res, before, call.Env["FROSTLINE_STAGES"] == "1")
 			res.DeviceNS += model.HostDurationNS(time.Since(probeStart))
 			lap("effect")
+			if watched.lateDraw > 0 { // the watch for a screen that had not drawn is a stage of its own
+				stages["effect"] -= watched.lateDraw.Nanoseconds()
+				stages["late_draw"] += watched.lateDraw.Nanoseconds()
+			}
 		}
 		var timing *tapTime
 		if input.Wait == model.WaitSettle {
