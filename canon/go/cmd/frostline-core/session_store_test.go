@@ -165,7 +165,7 @@ func TestUpgradeImportsSessionJSONOnce(t *testing.T) {
 	corrupt := write(filepath.Join(agent, "devices", "bad", "session.json"), `{"id":`)
 	boot := write(filepath.Join(state, "runs", "agent-1", "boot.json"), `{"boot_s":9}`)
 
-	store, err := openStateStore(t.Context(), state, uid)
+	store, err := openStateStore(t.Context(), state, "/kit", uid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +191,7 @@ func TestUpgradeImportsSessionJSONOnce(t *testing.T) {
 	must(t, store.Close())
 	write(filepath.Join(agent, "devices", "carol", "session.json"), `{"id":"c1","state":"ready"}`)
 	write(solo, `{"id":"planted","state":"ready"}`)
-	store, err = openStateStore(t.Context(), state, uid)
+	store, err = openStateStore(t.Context(), state, "/kit", uid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +208,7 @@ func TestUpgradeImportsSessionJSONOnce(t *testing.T) {
 // device whose supervisor is alive is left running.
 func TestCoreStartReconcileAfterACrashedUp(t *testing.T) {
 	state := t.TempDir()
-	store, err := openStateStore(t.Context(), state, uint32(os.Getuid())) //nolint:gosec // a uid
+	store, err := openStateStore(t.Context(), state, "/kit", uint32(os.Getuid())) //nolint:gosec // a uid
 	if err != nil {
 		t.Fatal(err)
 	}

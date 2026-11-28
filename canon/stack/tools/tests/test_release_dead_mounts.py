@@ -82,49 +82,40 @@ class ReleaseDeadMountsTests(unittest.TestCase):
 
 
 class EndedSessionTests(ReleaseDeadMountsTests):
-    """alpha-4.38.5 team box: two dn mounts had no session record. A device has one record; `up` replaces it."""
+    """alpha-4.38.5 team box: two dn mounts had no session record. A device has one record; `up` replaces it, so it
+    cleans up first (the rest of that path: test_up_over_dead_supervisor)."""
 
-    def release_ended(
-        self,
-        mounted: list[Path],
-        left: list[str] | Exception,
-        session: dict[str, str] | None = None,
-    ) -> tuple[list[str], int]:
-        record = {"prefix": str(self.prefix)} if session is None else session
+    def clear(self, mounted: list[Path], session: dict[str, str] | None = None) -> int:
+        record = dict(
+            {"id": "was"},
+            **({"prefix": str(self.prefix)} if session is None else session),
+        )
         rows = [{"target": str(p), "root": "/", "mount_id": "1"} for p in mounted]
-        killrun = mock.Mock(side_effect=[left])
-        release = mock.Mock()
+        reap = mock.Mock(return_value=([], [], []))
+
+        def cleanup(_s: dict) -> tuple[list, list, list]:
+            rows.clear()
+            return reap()
+
         with (
-            mock.patch.object(shutdown, "mount_census", return_value=rows),
+            mock.patch.object(shutdown, "mount_census", side_effect=lambda: rows),
             mock.patch.object(core, "R", self.state),
             mock.patch.object(core, "INSTALLED", True, create=True),
-            mock.patch.object(core, "killrun", killrun),
-            mock.patch.object(core, "release_dead_mounts", release),
+            mock.patch.object(core, "supervisor_alive", return_value=False),
+            mock.patch.object(core, "note_stop"),
+            mock.patch.object(core, "reap_dead_session", cleanup),
         ):
-            core.release_ended_session(record)
-        for call in killrun.call_args_list:
-            self.assertIsNone(call.args[1], "an inspection only: nothing is signalled")
-        return [str(c.args[0]["prefix"]) for c in release.call_args_list], (
-            killrun.call_count
-        )
+            core.clear_dead_session(record)
+        return reap.call_count
 
-    def test_what_a_killed_runner_left_is_released_before_the_record_goes(self) -> None:
+    def test_a_mount_left_behind_is_cleaned_up_before_the_record_goes(self) -> None:
         for mounted in ([self.prefix], [self.prefix / "runtime-resources"]):
             with self.subTest(mounted):
-                self.assertEqual(
-                    self.release_ended(mounted, []), ([str(self.prefix)], 1)
-                )
-
-    def test_nothing_is_unmounted_under_a_process_or_when_that_is_unknown(self) -> None:
-        for left in (["owned 123 runtime"], OSError("no sudo")):
-            with self.subTest(left=repr(left)):
-                self.assertEqual(self.release_ended([self.prefix], left), ([], 1))
+                self.assertEqual(self.clear(mounted), 1)
 
     def test_a_session_that_ended_clean_costs_no_inspection(self) -> None:
-        self.assertEqual(self.release_ended([self.state / "sr-1"], []), ([], 0))
-        self.assertEqual(
-            self.release_ended([self.prefix], [], {"id": "no-prefix"}), ([], 0)
-        )
+        self.assertEqual(self.clear([self.state / "sr-1"]), 0)
+        self.assertEqual(self.clear([self.prefix], {"id": "no-prefix"}), 0)
 
 
 class OwnerRecordTests(unittest.TestCase):
@@ -138,8 +129,11 @@ class OwnerRecordTests(unittest.TestCase):
         source = (TOOLS / "frostline_commands/up_effects.py").read_text()
         reserve = source[source.index("def reserve_launch(") :]
         busy = reserve.index("One app runs per device")
-        released = reserve.index("host.release_ended_session(s)")
-        self.assertLess(busy, released)
+        locked = reserve.index("host._launch_lock(lock_fd, fcntl.LOCK_EX)")
+        released = reserve.index("host.clear_dead_session(host.read_session())")
+        self.assertLess(busy, locked)
+        self.assertLess(locked, released)
+        self.assertLess(released, reserve.index("host.preflight()"))
         self.assertLess(released, reserve.index("def stage_launch("))
 
 

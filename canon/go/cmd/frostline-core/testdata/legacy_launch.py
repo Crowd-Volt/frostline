@@ -35,7 +35,7 @@ host = SimpleNamespace(
     _bg_stop_recording=lambda: None,
     readahead_start=lambda args: None,
     read_session=lambda: None,
-    release_ended_session=lambda session: None,
+    clear_dead_session=lambda session: None,
     _member_cap_check=lambda device: None,
     capacity_check=lambda **kwargs: None,
     preflight=lambda: 1.0,
@@ -45,6 +45,6 @@ host = SimpleNamespace(
 )
 assert host.R == Path(sys.argv[1])
 intent = SimpleNamespace(overlay_expected=None, deadline=time.monotonic() + 30)
-reservation = up_effects.reserve_launch(argparse.Namespace(), host, intent)
+reservation = up_effects.reserve_launch(argparse.Namespace(_locks=[]), host, intent)
 os.close(reservation.lock_fd)
 os.close(reservation.host_fd)

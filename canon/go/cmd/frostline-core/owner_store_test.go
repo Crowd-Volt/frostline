@@ -344,7 +344,7 @@ func TestUpgradeImportsOwnerJSONOnce(t *testing.T) {
 	held, err := os.OpenFile(filepath.Join(devices, "alice", "LAUNCH.lock"), os.O_RDWR, 0) //nolint:gosec // the test's own temp tree
 	must(t, err)
 	must(t, syscall.Flock(int(held.Fd()), syscall.LOCK_EX)) //nolint:gosec // an fd
-	store, err := openStateStore(t.Context(), state, uid)
+	store, err := openStateStore(t.Context(), state, "/kit", uid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,7 +367,7 @@ func TestUpgradeImportsOwnerJSONOnce(t *testing.T) {
 	// After the import: a planted owner.json is never read, at the next start or by any owner question.
 	writeOwnerJSON(t, filepath.Join(devices, "carol"), `{"owner":"mallory"}`)
 	writeOwnerJSON(t, filepath.Join(devices, "alice"), `{"owner":"mallory"}`)
-	store, err = openStateStore(t.Context(), state, uid)
+	store, err = openStateStore(t.Context(), state, "/kit", uid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +407,7 @@ func TestRollbackExportThenUpgradeKeepsTheOldKitsOwners(t *testing.T) {
 	must(t, os.MkdirAll(filepath.Join(devices, "d2"), 0o700))
 	must(t, os.MkdirAll(filepath.Join(runs, "r1"), 0o700))
 	ctx := t.Context()
-	store, err := openStateStore(ctx, state, uid)
+	store, err := openStateStore(ctx, state, "/kit", uid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -463,7 +463,7 @@ func TestRollbackExportThenUpgradeKeepsTheOldKitsOwners(t *testing.T) {
 	}
 
 	// The upgrade: the new kit starts and imports the files. The file wins.
-	store, err = openStateStore(ctx, state, uid)
+	store, err = openStateStore(ctx, state, "/kit", uid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -508,7 +508,7 @@ func TestRollbackExportFailureKeepsTheStore(t *testing.T) {
 	d1 := filepath.Join(state, "frostline-agent", "devices", "d1")
 	must(t, os.MkdirAll(d1, 0o700))
 	ctx := t.Context()
-	store, err := openStateStore(ctx, state, uid)
+	store, err := openStateStore(ctx, state, "/kit", uid)
 	if err != nil {
 		t.Fatal(err)
 	}

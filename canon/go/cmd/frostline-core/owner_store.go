@@ -52,7 +52,7 @@ func stateStorePath(state string, uid uint32) (string, error) {
 }
 
 // openStateStore opens (and migrates) the state store, then moves an older kit's owner.json records into it once.
-func openStateStore(ctx context.Context, state string, uid uint32) (*sqlite.Store, error) {
+func openStateStore(ctx context.Context, state, home string, uid uint32) (*sqlite.Store, error) {
 	path, err := stateStorePath(state, uid)
 	if err != nil {
 		return nil, err
@@ -68,7 +68,8 @@ func openStateStore(ctx context.Context, state string, uid uint32) (*sqlite.Stor
 	if n > 0 {
 		slog.Info("owners imported from owner.json", "records", n)
 	}
-	sessions, err := importLegacySessions(ctx, store, state, service.Judge{Procfs: "/proc", BootID: service.HostBootID(), Now: time.Now()})
+	sessions, err := importLegacySessions(ctx, store, state,
+		&olderKit{Procfs: "/proc", BootID: service.HostBootID(), Now: time.Now(), Home: home, UID: uid})
 	if err != nil {
 		return nil, errors.Join(err, store.Close())
 	}

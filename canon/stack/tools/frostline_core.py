@@ -5719,7 +5719,7 @@ def _supervise_end(s, proc, stop_file, update, *, terminal_state='ended', extra_
     finally:
         left, reaped = reap_leftovers(s, **kw)   # lab 3 v53 L3-0299
     if not left:
-        release_ended_session(s)
+        release_dead_mounts(s)
     from frostline_forward import listing
     listing(_forward_dir())
     if extra_roots and left:
@@ -6255,7 +6255,10 @@ def killrun(s, sig, *, extra_roots=()):
     if not rs:
         return []
     argv = ['sudo', '-n', 'python3', '-B', str(CANON / 'tools/killrun.py')] + (['--state', str(R)] if INSTALLED else []) + (['--list', 'LIST'] if sig is None else [sig]) + rs
-    p = subprocess.run(argv, capture_output=True, text=True)
+    try:   # past killrun.py's own waits (140 s); a D-state process can block it under the device lock
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        p = subprocess.CompletedProcess(argv, 124)
     if p.returncode:
         raise Fail('cleanup-failed', 'launch cleanup could not be verified; runtime processes may remain',
                    session=s.get('id'), operation=sig or 'LIST', returncode=p.returncode,
@@ -6433,22 +6436,35 @@ def release_dead_mounts(s: dict) -> None:
     shutdown.release_dead_mounts(R, s, unmount)
 
 
-def release_ended_session(s: dict | None) -> None:
-    """For the record of a session that has ended: release what a killed runner left mounted, if nothing of the session
-    runs any more. A device has one session record, and it is the only thing that says which mounts are its own: `up`
-    replaces it, after which no command can find them (alpha-4.38.5 team box: dn mounts with no session record). Nothing
-    is stopped here. A failure is not raised: the caller's own work (an `up`, the end of a supervisor) goes on."""
-    if not globals().get('INSTALLED', True) or not s or not s.get('prefix'):
+def reap_dead_session(s):
+    """`down` and `up`, an ended session with no supervisor: execs, processes, mounts. -> (execs stopped, left, reaped)"""
+    stopped_execs = stop_execs(sid=s['id'])   # lab 4 t86; REVIEW-1286 F6: only this session's
+    left, reaped = reap_leftovers(s)   # lab 3 v53 L3-0299
+    if not left:
+        release_dead_mounts(s)
+    return stopped_execs, left, reaped
+
+
+def clear_dead_session(s):
+    """`up`, under the device lock, before it replaces the record that finds a killed supervisor's processes and mounts
+    (lab 5 case 5B): they are cleaned up as `down` does it, and what stays refuses the `up`."""
+    if not s or not s.get('prefix') or supervisor_alive(s):
         return
     import frostline_shutdown as shutdown
-    if not shutdown.has_mounts(R, s):
+
+    def mounted():
+        return globals().get('INSTALLED', True) and shutdown.has_mounts(R, s)
+    if not (s.get('orphaned') or s.get('leftover') or mounted()):
         return
-    try:
-        if killrun(s, None):
-            return
-    except (Fail, OSError, subprocess.SubprocessError):
-        return
-    release_dead_mounts(s)
+    _, left, reaped = reap_dead_session(s)
+    if left:   # lab 5 case 5A: a helper of the dying runner's own teardown can be listed as it ends; a second pass says what stays
+        _, left, again = reap_dead_session(s)
+        reaped += again
+    note_stop(s, dict(stop_requester('a new `up` on this device', 'up'), action='stop', session=s['id'], reaped=reaped, leftover=left))
+    if left or mounted():
+        raise Fail('cleanup-failed', 'processes or mounts of the earlier session %s on this device could not be removed: '
+                   'nothing new was started' % s['id'], session=s['id'], leftover=left,
+                   next=_next_down({'device': DEVICE, 'owner': None}))
 
 
 def shutdown_resources(s, left=None):
@@ -6634,10 +6650,7 @@ def _down_ask(a, s, by):
             'runtime_stopped': None, 'private_mounts': 'unknown', 'retained_shared_caches': [],
             'errors': ['no-session'], 'cleanup_verified': False})
     if s.get('state') in ('ended', 'failed') and not supervisor_alive(s):
-        stopped_execs = stop_execs(sid=s['id'])   # lab 4 t86; REVIEW-1286 F6: only this session's
-        left, reaped = reap_leftovers(s)   # lab 3 v53 L3-0299
-        if not left:
-            release_dead_mounts(s)
+        stopped_execs, left, reaped = reap_dead_session(s)
         out = {'ok': not left, 'session': s['id'], 'state': s['state'], 'already': True, 'leftover': left, 'reaped': reaped}
         if stopped_execs:
             out['execs_stopped'] = stopped_execs
@@ -15831,8 +15844,15 @@ def cmd_cache_build(a):
                frozen_s=0, exit_status=None)
     _bg_write(rec)
 
+    silent: list[str] = []   # what the store said when it did not answer within the wait
+
     def read_background_session() -> dict[str, Any]:
-        return SS.retry(lambda: SS.read(BG_DEVICE)) or {}   # ruling 1: a core that cannot be reached is waited for
+        try:
+            return SS.retry(lambda: SS.read(BG_DEVICE)) or {}   # ruling 1: a core that cannot be reached is waited for
+        except SS.SessionStoreError as e:   # past the bound the build still runs its `down` and writes its record
+            silent.append(str(e))
+            print('%s frostline-core did not answer in %d s: %s' % (time.strftime('%H:%M:%S'), SS.RESUME_WAIT_S, e), flush=True)
+            return {}
 
     def adopt(sid: str) -> tuple[str, str, int | None, str | None, dict[str, Any], bool]:
         """The same kit's warm-up is already live on bgcache, but its worker is gone (this worker holds the lock). Nobody else
@@ -15902,9 +15922,14 @@ def cmd_cache_build(a):
         app_run = own_app_run(bs) if bs.get('id') == name else None
         before = _launch_caches(app_run)
         if still_live:
-            _, down_stderr, down_exit, down_error = _bg_launch(me + down_own(name, 'cache build: its own launch'), env, 240)
+            down = me + down_own(name, 'cache build: its own launch')
+            _, down_stderr, down_exit, down_error = _bg_launch(down, env, 240)
+            if down_exit != 0 and silent and read_background_session().get('id') == name:   # the core is back
+                _, down_stderr, down_exit, down_error = _bg_launch(down, env, 240)
         else:   # the adopted session already ended by itself
             down_stderr, down_exit, down_error = '', 0, None
+        if silent and not app_run and (bs := read_background_session()).get('id') == name:
+            app_run = own_app_run(bs)
         # Teardown can flush the final native record. Use this session's saved path even after down.
         caches = _launch_caches(app_run) or before
         dc = caches.get('dyld_cache') or {}
@@ -15915,6 +15940,8 @@ def cmd_cache_build(a):
             tries = rec.setdefault('tries', {})
             tries[dc['key']] = tries.get(dc['key'], 0) + 1
         ok = dc.get('state') == 'admitted'
+        if silent and not ok:
+            reason = 'frostline-core did not answer for %d s during this build; warm-up %s was %s. %s' % (SS.RESUME_WAIT_S, name, 'taken down' if down_exit == 0 else 'not taken down (its `down` failed): it ends by itself within its 23 minutes', reason or '')
         rec.update(state='done' if ok else 'failed', finished=time.time(), seconds=round(time.time() - t, 1),
                    exit_status=0 if ok else EXIT['error'],
                    result={'up_ok': bool(up.get('ok')), 'dyld_cache': dc, 'build_s': caches.get('dyld_cache_build_s'),
@@ -15997,7 +16024,11 @@ def _fg_quiet(since):
         except (OSError, AttributeError):
             pass
     last = 0.0
-    for s in stored_sessions().values():
+    try:
+        sessions = stored_sessions()
+    except SS.SessionStoreError:   # no answer is never a quiet host
+        return False, time.time()
+    for s in sessions.values():
         if s.get('device') == BG_DEVICE:
             continue
         if s.get('state') not in ('ended', 'failed') and supervisor_alive(s):

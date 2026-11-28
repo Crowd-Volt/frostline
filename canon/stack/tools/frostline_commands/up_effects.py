@@ -165,13 +165,16 @@ def launch(a: argparse.Namespace, host: Host) -> Result:
     if isinstance(intent, dict):
         return intent
     host._sweep_launch_secrets()  # REVIEW-1561 P1: a killed launch's payload is gone by the next launch or down
-    reservation = reserve_launch(a, host, intent)
+    a._locks = []  # lock fds still this process's: closed on every refusal
     a._pending_launch_secrets = None
     try:
+        reservation = reserve_launch(a, host, intent)
         with _label_lock(label, host) as label_fd:
             staged = stage_launch(a, host, intent, reservation, label_fd=label_fd)
             proc, cache_warning = start_supervisor(a, host, intent, reservation, staged)
     finally:
+        while a._locks:
+            os.close(a._locks.pop())
         if a._pending_launch_secrets is not None:
             with contextlib.suppress(OSError):
                 a._pending_launch_secrets.unlink()
@@ -374,27 +377,37 @@ def reserve_launch(
                 "only tool devices (exec-host) were up: this launch took a free device"
             )
     if host._DEV_ARG == "auto":  # lab 4 L4-0097: first free d1..d16
-        names = host._auto_names()
+        names, stuck = host._auto_names(), {}
         for name in names:
             lock_fd = host._lock_device(name)
             if lock_fd is not None:
+                a._locks.append(lock_fd)
                 s = host.read_session()
-                if (
+                if not (
                     s
                     and s.get("state") not in ("ended", "failed")
                     and host.supervisor_alive(s)
-                ) or (
-                    host.MULTI
+                    or host.MULTI  # (shared box) not this caller's to start
                     and host.USERS.device_check(
                         "up", name, host.STATE, host.CALLER, False, False
                     )
                 ):
-                    os.close(
-                        lock_fd
-                    )  # live, or (shared box) not this caller's to start
-                    lock_fd = None
-                    continue
-                break
+                    try:  # a slot that cannot be cleaned does not stop the others
+                        host.clear_dead_session(s)
+                        break
+                    except host.Fail as e:
+                        if e.kind != "cleanup-failed":
+                            raise
+                        stuck[name] = e.message
+                os.close(a._locks.pop())
+                lock_fd = None
+        if lock_fd is None and stuck:
+            why = "; ".join(f"{n}: {stuck.get(n, 'in use')}" for n in names)
+            raise host.Fail(
+                "cleanup-failed",
+                f"No device could be started. {why}",
+                next=host._next_down({"device": next(iter(stuck)), "owner": None}),
+            )
         if lock_fd is None:  # L4-0247 (was: 'no free device (d1..dN all live)')
             held = host._visible_holders(
                 [
@@ -411,17 +424,12 @@ def reserve_launch(
                     if host._session_device(p) not in (None, host.BG_DEVICE)
                 ]
             )  # lab 3 v198 (P3)
-            if host.MULTI and host.CALLER:
-                raise host.Fail(
-                    "busy",
-                    f"All {len(names)} of your devices ({names[0]} ... {names[-1]}) are in use. End one you no longer need (`frostline --device "
-                    f"{names[0]} down`), then try again.",
-                    holders=held,
-                    next="frostline devices   (who holds which device)",
-                )
             raise host.Fail(
                 "busy",
-                f"All {host.DEVICE_MAX:d} devices are in use. End one you no longer need (`frostline --device dN down`), then try again.",
+                f"All {len(names)} of your devices ({names[0]} ... {names[-1]}) are in use. End one you no longer need (`frostline --device "
+                f"{names[0]} down`), then try again."
+                if host.MULTI and host.CALLER
+                else f"All {host.DEVICE_MAX:d} devices are in use. End one you no longer need (`frostline --device dN down`), then try again.",
                 holders=held,
                 next="frostline devices   (who holds which device)",
             )
@@ -472,15 +480,6 @@ def reserve_launch(
             next=nxt,
             why="One app runs per device (or in the solo session) at a time.",
         )
-    host.release_ended_session(s)  # before the new record replaces it
-    if not getattr(a, "_pool", None):
-        # the device is chosen now, however it was chosen (named, moved off the
-        # tool devices, --device auto, a dev overlay): the early gate skips some
-        host._member_cap_check(host.DEVICE)
-    host.capacity_check(
-        evict=not getattr(a, "standby", False)
-    )  # lab 4 L4-0245: answer at once when the box is full (checked again under CPUS.lock below)
-    free_gb = host.preflight()
     if lock_fd is None:
         if host.DEVICE:
             host.STATE.mkdir(parents=True, exist_ok=True)
@@ -504,6 +503,17 @@ def reserve_launch(
                 why="A solo launch runs alone on the box.",
                 next="frostline status",
             ) from None
+        a._locks.append(lock_fd)
+    if host._DEV_ARG != "auto":  # under the lock; auto cleaned its slot as it took it
+        host.clear_dead_session(host.read_session())
+    if not getattr(a, "_pool", None):
+        # the device is chosen now, however it was chosen (named, moved off the
+        # tool devices, --device auto, a dev overlay): the early gate skips some
+        host._member_cap_check(host.DEVICE)
+    host.capacity_check(
+        evict=not getattr(a, "standby", False)
+    )  # lab 4 L4-0245: answer at once when the box is full (checked again under CPUS.lock below)
+    free_gb = host.preflight()
     if (
         host.MULTI and host.DEVICE and not host.GATED
     ):  # lab 4 L4-0224: the device is the caller's while its lock is held (the ownership store)
@@ -519,18 +529,16 @@ def reserve_launch(
                 getattr(a, "owner_force", False),
             )
             if refused:
-                os.close(lock_fd)
                 raise host.Fail("permission", refused[0], next=refused[1])
         host.USERS.claim(host.STATE, host.CALLER)
     if (
         host.DEVICE and host.DEVICE != host.BG_DEVICE
     ):  # lab 4 L4-0097: devices share the host; a solo session holds LAUNCH.lock exclusive and excludes them
         host_fd = os.open(host.HOST_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
+        a._locks.append(host_fd)
         try:
             host._launch_lock(host_fd, fcntl.LOCK_SH)
         except OSError:
-            os.close(host_fd)
-            os.close(lock_fd)
             host.busy_solo_holds_box()  # L4-0247 (was: 'a solo launch holds LAUNCH.lock (devices wait for it to end)')
     # Prune only stale, unused namespaces and keep every live session's namespace.
     keep = sorted(
@@ -1069,6 +1077,7 @@ def start_supervisor(
     )  # the supervisor's copy of the open file description keeps LAUNCH.lock
     if host_fd is not None:
         os.close(host_fd)  # L4-0097: and its shared hold on the solo LAUNCH.lock
+    a._locks.clear()
     a._trace_stop_unrecorded = None  # the supervisor runs: the session (readahead_trace_stop) and its own end own the abort (_trace_abort)
     s["supervisor_pid"] = proc.pid
     s["supervisor_t"] = time.time()

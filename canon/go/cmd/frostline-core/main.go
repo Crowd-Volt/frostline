@@ -364,7 +364,7 @@ func serve(args []string) error {
 		RuntimeDir: "/run/user/" + strconv.Itoa(os.Getuid())}
 	uid := uint32(os.Getuid()) //nolint:gosec // a uid
 	openCtx, openCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	store, err := openStateStore(openCtx, *state, uid)
+	store, err := openStateStore(openCtx, *state, *home, uid)
 	openCancel()
 	if err != nil {
 		return err

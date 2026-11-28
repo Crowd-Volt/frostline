@@ -58,7 +58,9 @@ def snippet(name: str) -> str:
 def old_kit_fn() -> str:
     m = re.search(r'^stop_old_cache_session\(\) \{[^\n]*\n.*?^\}\n', install_text(), re.S | re.M)
     assert m, 'stop_old_cache_session not found in install.sh'
-    return m.group(0)
+    pick = re.search(r'^kit_session_source\(\)\{.*\n', install_text(), re.M)
+    assert pick, 'kit_session_source not found in install.sh'
+    return pick.group(0) + m.group(0)
 
 
 class StateDirs(unittest.TestCase):
@@ -440,6 +442,7 @@ class StopOldCacheSession(unittest.TestCase):
             d.chmod(0o755)   # a root kit is closed to group and others whatever the umask
         (self.kit / 'bin/frostline').chmod(0o755)
         (self.kit / 'stack/tools/frostline.py').write_text('import time\ntime.sleep(60)\n')
+        (self.kit / 'stack/tools/verbs.json').write_text('{"_session": {}}')   # a kit with the session store
 
     def supervisor(self, kit: Path | None = None, sid: str | None = None) -> subprocess.Popen:
         kit = kit or self.kit
@@ -457,7 +460,7 @@ class StopOldCacheSession(unittest.TestCase):
                        ('bgcache', json.dumps(dict({'id': self.SID, 'state': 'ready', 'supervisor_pid': pid}, **extra))))
 
     def doc(self) -> str:
-        got = subprocess.run([sys.executable, '-I', '-c', snippet('BG_SESSION_DOC_PY'), str(self.state)], capture_output=True, text=True, timeout=20)
+        got = subprocess.run([sys.executable, '-I', '-c', snippet('BG_SESSION_DOC_PY'), str(self.state), 'store'], capture_output=True, text=True, timeout=20)
         self.assertEqual(got.returncode, 0, got.stderr)
         return got.stdout
 
@@ -531,11 +534,11 @@ class StopOldCacheSession(unittest.TestCase):
         (shims / 'sudo').chmod(0o755)
         roots = [self.kit.resolve()] if roots is None else roots
         script = (f'KIT_SWITCH_PY=\'import os; print(os.environ["TEST_ROOTS"], end="")\'\nSTOP_BG_SESSION_PY=$1\nBG_SESSION_DOC_PY=$5\n{old_kit_fn()}\n'
-                  'stop_old_cache_session "$2" "$3" "$4"')
+                  'stop_old_cache_session "$2" "$3" "$4" "$6"')
         env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}", PREFIX='/unused', KITS='/unused', ROOT_UID=str(os.getuid()),
                    STATE=str(self.state), TEST_ROOTS='\n'.join(map(str, roots)),
                    FROSTLINE_HOME='/inherited/kit', SUDO_USER='admin', SUDO_UID='1000', FROSTLINE_CALLER='admin', FROSTLINE_DEVICE='dev1')
-        return subprocess.run(['bash', '-c', script, '_', snippet('STOP_BG_SESSION_PY'), str(self.agent), ME, keep, snippet('BG_SESSION_DOC_PY')],
+        return subprocess.run(['bash', '-c', script, '_', snippet('STOP_BG_SESSION_PY'), str(self.agent), ME, keep, snippet('BG_SESSION_DOC_PY'), str(self.kit)],
                               capture_output=True, text=True, timeout=30, env=env)
 
     def fake_cli(self) -> Path:
@@ -559,6 +562,18 @@ class StopOldCacheSession(unittest.TestCase):
         # the old kit and the state are named, the installer's identity and kit are not passed on
         self.assertEqual(envlog.read_text().strip(),
                          f'home={self.kit.resolve()} state={self.state} out=json sudo=unset uid=unset caller=unset device=unset')
+
+    def test_a_file_left_by_a_rollback_does_not_hide_the_live_warm_up(self) -> None:
+        # REVIEW-1746b should-fix 2: rolled back (that kit's warm-up ran and left its file `ended`), upgraded again; the
+        # next update replaces a store kit, so the row is read and the warm-up is taken down
+        self.session(self.supervisor().pid)
+        stale = self.state / 'frostline-agent/devices/bgcache/session.json'
+        stale.parent.mkdir(parents=True)
+        stale.write_text(json.dumps({'id': 'bgcache-20261101T000000', 'state': 'ended', 'supervisor_pid': 999999}))
+        self.fake_cli()
+        r = self.run_glue()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(f'down --session {self.SID} ', self.calls.read_text())
 
     def test_installer_does_not_run_a_kit_it_does_not_list(self) -> None:
         self.session(self.supervisor().pid)

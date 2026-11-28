@@ -192,6 +192,65 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(call.args[0][-5:-2], ['down', '--session', session_id])
         self.assertEqual(SSF.STORE.fail_for, 0)
 
+    def outage(self, down_exits: list[int], calls_unanswered: int) -> tuple[dict, list[str], str]:
+        """A build whose core stops answering as its `up` returns, for the next CALLS_UNANSWERED bounded waits;
+        DOWN_EXITS: what each `down` exits with."""
+        runtime_run = self.root / 'native-run'
+        runtime_run.mkdir()
+        ran: list[str] = []
+        exits = iter(down_exits)
+        unanswered = [0]
+        read = F.SS.read
+
+        def launch(argv: list[str], _env: dict[str, str], _timeout: float) -> tuple:
+            if 'down' in argv:
+                ran.append('down')
+                (runtime_run / 'result.json').write_text(json.dumps({'dyld_cache': {'state': 'admitted', 'key': 'k1'}}))
+                return '', '', next(exits), None
+            ran.append('up')
+            session = self.root / 'devices' / F.BG_DEVICE / 'session.json'
+            session.parent.mkdir(parents=True)
+            SSF.put(session, {'id': argv[argv.index('--name') + 1], 'state': 'ready'})
+            unanswered[0] = calls_unanswered
+            return '{"ok":true}\n', '', 0, None
+
+        def stored(device: str) -> dict | None:
+            if unanswered[0]:
+                unanswered[0] -= 1
+                raise F.SS.SessionStoreError(5, 'frostline-core did not answer: test')
+            return read(device)
+
+        out = io.StringIO()
+        with mock.patch.object(F, '_bg_launch', side_effect=launch), mock.patch.object(F, 'own_app_run', return_value=runtime_run), \
+                mock.patch.object(F.SS, 'read', side_effect=stored), mock.patch.object(F.SS, 'retry', lambda call: call()), \
+                mock.patch.object(F, '_ls_pending', return_value=False), mock.patch.object(F, '_bg_restale_drain', return_value=None), \
+                mock.patch.dict(F.os.environ, {'FROSTLINE_BG_REORDER': 'off'}), contextlib.redirect_stdout(out):
+            result = F.cmd_cache_build(argparse.Namespace(app=str(self.root / 'Settings.app'), variant='', why='test'))
+        self.assertIn('frostline-core did not answer', out.getvalue())
+        self.assertFalse(F._bg_busy())
+        return result, ran, F._bg_record()['state']
+
+    def test_a_core_silent_past_the_bound_after_up_still_gets_the_down_and_a_record(self) -> None:
+        # REVIEW-1746b N1: the read after `up` raised, so the build skipped its own `down` and ended in a traceback
+        result, ran, state = self.outage(down_exits=[1], calls_unanswered=1000)
+        self.assertEqual((result['ok'], ran, state), (False, ['up', 'down'], 'failed'))
+        message = F._bg_record()['result']['message']
+        self.assertIn('frostline-core did not answer', message)
+        self.assertIn('ends by itself within its 23 minutes', message)
+
+    def test_a_core_back_by_the_down_gives_the_build_its_normal_result(self) -> None:
+        result, ran, state = self.outage(down_exits=[0], calls_unanswered=1)
+        self.assertEqual((result['ok'], ran, state), (True, ['up', 'down'], 'done'))
+
+    def test_a_down_that_failed_while_the_core_was_silent_runs_again_once_it_is_back(self) -> None:
+        result, ran, state = self.outage(down_exits=[1, 0], calls_unanswered=1)
+        self.assertEqual((result['ok'], ran, state), (True, ['up', 'down', 'down'], 'done'))
+
+    def test_a_silent_core_is_never_a_quiet_host(self) -> None:
+        with mock.patch.object(F, 'stored_sessions', side_effect=F.SS.SessionStoreError(5, 'test')), \
+                mock.patch.object(F, 'REORDER_LOAD_MAX', 0):
+            self.assertFalse(F._fg_quiet(0)[0])
+
     def test_the_build_watchdog_outlives_a_core_restart(self) -> None:
         # its freeze release reads every session: unguarded, the first outage ended the thread, and a paused build stayed paused
         ticks, seen = [], threading.Event()

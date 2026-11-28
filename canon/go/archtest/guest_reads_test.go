@@ -57,6 +57,7 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/owner_store.go:importLegacyOwners",           // host: lists the host devices and runs folders once, at upgrade
 		"cmd/frostline-core/owner_store.go:lockDevice",                   // host: the device's host launch lock, O_NOFOLLOW
 		"cmd/frostline-core/session_import.go:importLegacySessions",      // host: lists the host devices and runs folders once, at upgrade
+		"cmd/frostline-core/session_import.go:supervises",                // host: /proc of an older kit's supervisor
 		"cmd/frostline-core/session_import.go:readStateFile",             // host: an older kit's session record, once, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"service/verbs/lifecycle/session.go:projectRunFile",              // host: the run's projection, written under an os.Root of the state folder
 		"cmd/frostline-core/owner_store.go:readLegacyOwner",              // host: an older kit's owner record, once, O_NOFOLLOW|O_NONBLOCK, regular, 4 KiB

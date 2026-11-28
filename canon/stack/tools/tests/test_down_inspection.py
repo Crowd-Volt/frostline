@@ -19,7 +19,7 @@ DOWN_BY_SESSION = {'stop_requester', '_proc_ppid_uid', '_proc_comm', '_why_text'
 
 
 def harness(results):
-    names = {'Fail', 'killrun', 'reap_leftovers'} | DOWN_BY_SESSION
+    names = {'Fail', 'killrun', 'reap_leftovers', 'reap_dead_session'} | DOWN_BY_SESSION
     nodes = [n for n in ast.parse(SOURCE.read_text()).body
              if (isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names)
              or (isinstance(n, ast.Assign) and getattr(n.targets[0], 'id', None) in names)]

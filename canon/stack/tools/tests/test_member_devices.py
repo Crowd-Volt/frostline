@@ -272,9 +272,14 @@ class Cap(unittest.TestCase):
 
         host._member_cap_check.side_effect = check
         intent = mock.Mock(overlay_expected=overlay, deadline=float("inf"))
-        args = argparse.Namespace(no_wait=False, standby=False, _pool=None)
+        locks: list[int] = []  # launch()'s list: it closes them on every refusal
+        args = argparse.Namespace(
+            no_wait=False, standby=False, _pool=None, _locks=locks
+        )
         with self.assertRaisesRegex(self.core.Fail, "device cap reached"):
             up_effects.reserve_launch(args, host, intent)
+        for fd in locks:
+            os.close(fd)
         return asked
 
     def test_up_device_auto_meets_the_cap_once_its_device_is_chosen(self) -> None:

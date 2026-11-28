@@ -37,7 +37,7 @@ func TestImportKeepsWhatItCannotImport(t *testing.T) {
 		"ok":  leftFile(t, filepath.Join(devices, "ok", "session.json"), `{"id":"o1","state":"ended"}`),
 	}
 	earlier := leftFile(t, paths["nan"]+".not-imported", "earlier")
-	store, err := openStateStore(t.Context(), state, uint32(os.Getuid())) //nolint:gosec // a uid
+	store, err := openStateStore(t.Context(), state, "/kit", uint32(os.Getuid())) //nolint:gosec // a uid
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestImportKeepsWhatItCannotImport(t *testing.T) {
 func TestImportWaitsForEveryOldSession(t *testing.T) {
 	boot := service.HostBootID()
 	proc := t.TempDir()
-	leftFile(t, filepath.Join(proc, "4242", "cmdline"), "python3\x00/kit/frostline.py\x00_supervise\x00live1\x00")
+	fakeSupervisor(t, proc, os.Getuid(), "python3", "-B", "/kit/stack/tools/frostline.py", "_supervise", "live1")
 	now := time.Now()
 	stamp := strconv.FormatInt(now.Unix(), 10)
 	for name, body := range map[string]string{
@@ -84,9 +84,9 @@ func TestImportWaitsForEveryOldSession(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = store.Close() })
-			judge := service.Judge{Procfs: proc, BootID: boot, Now: now}
+			judge := &olderKit{Procfs: proc, BootID: boot, Now: now, Home: "/kit", UID: uint32(os.Getuid())} //nolint:gosec // a uid
 			_, err = importLegacySessions(t.Context(), store, state, judge)
-			if err == nil || !strings.Contains(err.Error(), "alice") || !strings.Contains(err.Error(), "frostline down --all") {
+			if err == nil || !strings.Contains(err.Error(), "alice") || !strings.Contains(err.Error(), "delete the file") {
 				t.Fatalf("the import ran over a live session: %v", err)
 			}
 			if done, derr := store.LegacySessionsImported(t.Context()); derr != nil || done {
@@ -103,6 +103,63 @@ func TestImportWaitsForEveryOldSession(t *testing.T) {
 				t.Fatalf("after it ended: %d %v", n, ierr)
 			}
 		})
+	}
+}
+
+// REVIEW-1746b should-fix 2: roll back, let the older kit write session.json files, upgrade again. The import has run, so
+// no such file reaches the store; none stays where a reader of an older record could trust it; and the core does not start
+// while one shows a live session.
+func TestSessionFilesAfterARollbackAreNeverTrusted(t *testing.T) {
+	state := t.TempDir()
+	path := leftFile(t, filepath.Join(state, "frostline-agent", "devices", "bgcache", "session.json"), `{"id":"first","state":"ended"}`)
+	database := filepath.Join(t.TempDir(), "s.sqlite")
+	proc := t.TempDir()
+	fakeSupervisor(t, proc, os.Getuid(), "python3", "-B", "/kit/stack/tools/frostline.py", "_supervise", "live1")
+	judge := &olderKit{Procfs: proc, BootID: service.HostBootID(), Now: time.Now(), Home: "/kit", UID: uint32(os.Getuid())} //nolint:gosec // a uid
+	start := func() (*sqlite.Store, int, error) {
+		store, err := sqlite.Open(t.Context(), database, sqlite.Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = store.Close() })
+		n, err := importLegacySessions(t.Context(), store, state, judge)
+		return store, n, err
+	}
+	if _, n, err := start(); err != nil || n != 1 {
+		t.Fatalf("the first import: %d %v", n, err)
+	}
+	// rolled back: the older kit runs a warm-up to its end, and starts another
+	ended := `{"id":"after-rollback","state":"ended"}`
+	leftFile(t, path, ended)
+	live := fmt.Sprintf(`{"id":"live1","state":"booting","boot_id":%q,"supervisor_pid":4242}`, judge.BootID)
+	other := leftFile(t, filepath.Join(state, "frostline-agent", "devices", "alice", "session.json"), live)
+	if _, _, err := start(); err == nil || !strings.Contains(err.Error(), "alice") || !strings.Contains(err.Error(), "delete the file") {
+		t.Fatalf("the core started over a live older session: %v", err)
+	}
+	for file, want := range map[string]string{path: ended, other: live} {
+		if got, err := os.ReadFile(file); err != nil || string(got) != want { //nolint:gosec // the test's own tree
+			t.Fatalf("%s moved while a session was live: %v", file, err)
+		}
+	}
+	must(t, os.WriteFile(other, []byte(`{"id":"live1","state":"ended"}`), 0o600))
+	store, n, err := start()
+	if err != nil || n != 0 {
+		t.Fatalf("after it ended: %d %v", n, err)
+	}
+	for _, file := range []string{path, other} {
+		if _, lerr := os.Lstat(file); !os.IsNotExist(lerr) {
+			t.Errorf("%s still at its old name: %v", file, lerr)
+		}
+		if _, lerr := os.Lstat(file + quarantineSuffix); lerr != nil {
+			t.Errorf("%s was not kept aside: %v", file, lerr)
+		}
+	}
+	doc, found, err := store.SessionDoc(t.Context(), "bgcache")
+	if err != nil || !found || !strings.Contains(string(doc), `"first"`) {
+		t.Errorf("the store's record changed: %s %v %v", doc, found, err)
+	}
+	if _, found, err = store.SessionDoc(t.Context(), "alice"); err != nil || found {
+		t.Errorf("a record written after the import reached the store: %v %v", found, err)
 	}
 }
 

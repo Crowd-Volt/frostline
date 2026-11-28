@@ -434,12 +434,12 @@ def service_group_check(
 
 
 def session_records_check(agent_root: Path) -> dict[str, Any]:
-    """session.json files of an older kit that frostline-core's one-time import could not take: it keeps each beside where
-    it was (REVIEW-1746 S2). Counted, never named: the folders carry device names a member may not see."""
+    """session.json files of an older kit that frostline-core did not take (unimportable, or written after the import by a
+    rolled-back kit): kept beside where they were. Counted, never named: the folders carry device names a member may not see."""
     kept = [p for pattern in ('', 'devices/*/') for p in Path(agent_root).glob(pattern + 'session.json.not-imported*')]
     if not kept:
         return _check('session records', 'ok', 'no session record of an older kit was left out of the store')
-    return _check('session records', 'warn', f'{len(kept)} session record(s) of an older kit could not be imported into the store; '
+    return _check('session records', 'warn', f'{len(kept)} session record(s) of an older kit were left out of the store; '
                   f'the files are kept as session.json.not-imported under {agent_root}',
                   'the box admin: journalctl -u frostline-core | grep "not imported" says why; delete each file once read')
 
