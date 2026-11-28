@@ -23,7 +23,7 @@
 # install.sh next to it. --zstd writes .tar.zst and its checksum instead. Deterministic: sorted members, owner 0:0, modes a+rX, mtime = the provider HEAD commit time.
 # --check-reproducible builds twice from scratch and compares the tar digests.
 set -euo pipefail
-OUT=""; SUFFIX=.tar; TAR_COMPRESS=(); KIT_FLAGS=(); CANON=/run/ios-linux-lab-1000/frostline-canon3; TWICE=0; RECAPP=""; RECXCT=(); RECUI=()
+OUT=""; SUFFIX=.tar; TAR_COMPRESS=(); KIT_FLAGS=(); CANON=/run/ios-linux-lab-1000/frostline-canon3; TWICE=0; BOOTSTRAP=0; RECAPP=""; RECXCT=(); RECUI=()
 export FROSTLINE_PREBUILT_RECORD="${FROSTLINE_PREBUILT_RECORD:-/run/ios-linux-lab-1000/tmp/frostline-prebuilt-record-c412b}"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -35,6 +35,7 @@ while [ $# -gt 0 ]; do
     --record-prebuilt) RECAPP="$2"; shift ;;
     --record) FROSTLINE_PREBUILT_RECORD="$2"; shift ;;
     --record-ui) RECUI+=("$2"); shift ;;   # C150: record the actual UI launch configuration
+    --bootstrap) BOOTSTRAP=1; KIT_FLAGS+=(--bootstrap) ;;   # a kit with no recorded launches: the canary build installs it as the core its own recording runs against, and never ships it
     --record-xct) RECXCT+=("$2"); shift ;;   # lab 3 0232
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     *) echo "unknown option $1"; exit 2 ;;
@@ -70,6 +71,7 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
   exit 0
 fi
 [ -n "$OUT" ] || { echo "--out DIR required"; exit 2; }
+[ "$BOOTSTRAP" = 0 ] || [ "$TWICE" = 0 ] || { echo "--bootstrap is built once: it is never shipped, so there is nothing to compare"; exit 2; }
 [ "$(uname -m)" = aarch64 ] || { echo "build host must be linux-arm64"; exit 2; }
 [ "$SUFFIX" = .tar ] || command -v zstd >/dev/null || { echo "missing zstd"; exit 2; }
 for t in git python3 tar sha256sum; do command -v $t >/dev/null || { echo "missing $t"; exit 2; }; done
