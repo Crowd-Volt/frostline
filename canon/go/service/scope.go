@@ -1,0 +1,156 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/service/authz"
+)
+
+// Sessions is the live state the scope stage reads. Only Go verbs are scoped: the Python CLI resolves and rechecks for
+// the calls it serves.
+type Sessions interface {
+	// OwnLive lists, sorted, the devices account owns that have a live session (frostline_core.own_live_devices).
+	OwnLive(ctx context.Context, account string) ([]string, error)
+	// RunOwned reports whether device has a session whose run account owns.
+	RunOwned(ctx context.Context, device, account string) (bool, error)
+}
+
+// scopeReadLimit bounds the host reads of one scope decision.
+const scopeReadLimit = 5 * time.Second
+
+// actsOnLiveDevice are the Go verbs in frostline_core.ACTS_ON_LIVE_DEVICE: a member's call that names no device runs on
+// the one device they have up, else their default device. A verb that flips to Go and is in the Python set is added here.
+func actsOnLiveDevice(verb string) bool {
+	switch verb {
+	case "tap", "look", "screenshot", "ui-tree":
+		return true
+	default:
+		return false
+	}
+}
+
+// defaultScope is the device a Go verb's call means when it names none, with exactly frostline_core._sessionless_device's
+// rule. "" leaves the call as it came: it is not such a call, or the host records could not be read for a call Python
+// serves (the call then keeps its deferral, so nothing is allowed on a guess). A refusal ends the call: two or more
+// devices are up, or the records could not be read for a read, which never falls back to the default device.
+//
+// A Code Mode or MCP call that names no device is not resolved: Decide refuses it, as before.
+func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call) (device string, refusal *wire.Error) {
+	if s.cfg.Sessions == nil || verb.Impl != ImplGo || !actsOnLiveDevice(verb.Name) || !caller.Team ||
+		caller.Account == "" || w.Device != "" || w.RunOwnerOnly {
+		return "", nil
+	}
+	live, err := s.cfg.Sessions.OwnLive(ctx, caller.Account)
+	switch {
+	case err != nil:
+		s.cfg.Log.Warn("default device not resolved", "verb", verb.Name, "account", caller.Account, "why", err)
+		if isRead(verb.Name) {
+			return "", unreadDevices(verb.Name)
+		}
+		return "", nil
+	case len(live) >= 2:
+		return "", severalDevices(verb.Name, live)
+	case len(live) == 1:
+		return live[0], nil
+	}
+	return authz.DefaultDevice(caller.Account, s.cfg.Facts), nil
+}
+
+// permit runs the permission, scope and route stages of an admitted call. It sets w.Device when the scope stage resolved
+// it, and verb.Impl to the route's answer.
+//
+// A routed verb keeps the resolved device only when the Go handler then serves the call. In every other case the call
+// goes on exactly as it came: the Python CLI resolves a call that named no device itself (a listed fallback of
+// ruling 11-28 (b), removed with the Python verb by 12-12).
+func (s *Server) permit(caller authz.Caller, verb *Verb, w *wire.Call, args Args) (authz.Allowed, authz.LegacyOnly, *authz.Denial, *wire.Error) {
+	ctx, cancel := context.WithTimeout(context.Background(), scopeReadLimit)
+	defer cancel()
+	device, refusal := s.defaultScope(ctx, caller, verb, w)
+	if refusal != nil {
+		return authz.Allowed{}, authz.LegacyOnly{}, nil, refusal
+	}
+	if device != "" {
+		declared, named := verb.Impl, *w
+		named.Device = wire.DeviceID(device)
+		grant, deferred, denial, refusal := s.routed(ctx, caller, verb, &named, args)
+		if s.cfg.Routes[verb.Name] == nil || denial == nil && refusal == nil && verb.Impl == ImplGo {
+			w.Device = named.Device
+			s.cfg.Log.Info("default device resolved", "verb", verb.Name, "device", device, "account", caller.Account)
+			return grant, deferred, denial, refusal
+		}
+		verb.Impl = declared
+	}
+	return s.routed(ctx, caller, verb, w, args)
+}
+
+// routed decides one call and, for a routed verb, which implementation serves it.
+func (s *Server) routed(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, args Args) (grant authz.Allowed,
+	deferred authz.LegacyOnly, denial *authz.Denial, refusal *wire.Error) {
+	switch v := s.decide(ctx, caller, verb, w, args).(type) {
+	case authz.Denied:
+		return grant, deferred, v.Denial, nil
+	case authz.LegacyOnly:
+		deferred = v
+	case authz.Allowed:
+		grant = v
+	}
+	if route := s.cfg.Routes[verb.Name]; route != nil && verb.Impl == ImplGo {
+		impl, err := route(args, grant.Valid(), w.Env)
+		if err != nil {
+			return grant, deferred, nil, usage(err.Error())
+		}
+		verb.Impl = impl
+		s.cfg.Log.Info("verb routed", "verb", verb.Name, "by", string(impl), "granted", grant.Valid(), "device", string(w.Device))
+	}
+	return grant, deferred, nil, nil
+}
+
+// severalDevices is the Python CLI's refusal for a call that names no device while two or more are up.
+func severalDevices(verb string, live []string) *wire.Error {
+	message := fmt.Sprintf("you have %d devices up (%s) and this call names none: no call lands on a device by guessing",
+		len(live), strings.Join(live, ", "))
+	data, _ := json.Marshal(map[string]any{"ok": false, "cmd": verb, "error": "usage", "devices": live, "message": message,
+		"next": fmt.Sprintf("frostline --device %s %s   (or export FROSTLINE_DEVICE=NAME once for this shell)", live[0], verb)})
+	failed := usage(message)
+	failed.Data = data
+	return failed
+}
+
+// unreadDevices refuses a read that names no device when the member's devices could not be read: the default device is
+// never a guess for a read, so the member names the device.
+func unreadDevices(verb string) *wire.Error {
+	message := fmt.Sprintf("could not read which devices you have up, so this %s names no device by guessing: name the device", verb)
+	data, _ := json.Marshal(map[string]any{"ok": false, "cmd": verb, "error": "usage", "message": message,
+		"next": fmt.Sprintf("frostline --device NAME %s   (or export FROSTLINE_DEVICE=NAME once for this shell)", verb)})
+	failed := usage(message)
+	failed.Data = data
+	return failed
+}
+
+// decide is the permission and scope stages' verdict, at admission and again in the commit check: authz.Decide, and for
+// the Code Mode or MCP call of a Go verb that acts on a live device (not a late-gated read, whose handler rechecks the
+// run itself; not an internal verb) the live recheck that gives a member the same positive grant on their own device that a
+// plain call gets (authz.RunRecheck).
+func (s *Server) decide(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, args Args) authz.Verdict {
+	request := &authz.Request{Verb: verb.Name, Sub: args.Sub(), Device: string(w.Device), Force: args.Force(),
+		Flags: args.Flags(), Read: isRead(verb.Name), RunOwnerOnly: w.RunOwnerOnly}
+	verdict := authz.Decide(caller, request, s.cfg.Facts)
+	if _, deferred := verdict.(authz.LegacyOnly); !deferred || s.cfg.Sessions == nil || verb.Impl != ImplGo ||
+		!w.RunOwnerOnly || !actsOnLiveDevice(verb.Name) || authz.LateReadGate(verb.Name) || caller.Account == "" ||
+		w.Device == "" {
+		return verdict
+	}
+	owned, err := s.cfg.Sessions.RunOwned(ctx, string(w.Device), caller.Account)
+	if err != nil || !owned {
+		if err != nil {
+			s.cfg.Log.Warn("run owner not read", "verb", verb.Name, "device", string(w.Device), "why", err)
+		}
+		return verdict
+	}
+	return authz.RunRecheck(caller, request, s.cfg.Facts)
+}

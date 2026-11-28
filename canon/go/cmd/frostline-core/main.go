@@ -379,7 +379,7 @@ func serve(args []string) error {
 	bridge.blobs = blobs
 	cfg := service.Config{
 		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: decoders,
-		Facts:  facts,
+		Facts: facts, Sessions: &hostfacts.DeviceScope{Book: store, State: *state},
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: store, State: *state, UID: uid}),
 		Handlers: map[string]service.Handler{"_blob": blobHandler(blobs), "_owner": ownerHandler(store, facts), "_session": sessionHandler(store, facts, *state),

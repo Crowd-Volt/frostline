@@ -116,7 +116,10 @@ type Config struct {
 	Facts    authz.Facts
 	Legacy   LegacyRunner
 	// CallLog keeps the call records of the verbs Go handlers serve.
-	CallLog  *calllog.Log
+	CallLog *calllog.Log
+	// Sessions is the live state the scope stage reads (scope.go). Without it a Go verb's call keeps authz.Decide's
+	// verdict: no default device is resolved and a deferral stays a deferral.
+	Sessions Sessions
 	Verbs    *Manifest
 	Decoders map[string]ArgsDecoder
 	Handlers map[string]Handler
@@ -522,8 +525,9 @@ func (s *Server) reauthorize(pol local.Policy, p local.Principal, verb *Verb, w 
 	if d := authz.Hidden(caller, verb.Name, s.cfg.Facts); d != nil {
 		return d
 	}
-	switch v := authz.Decide(caller, &authz.Request{Verb: verb.Name, Sub: args.Sub(), Device: string(w.Device),
-		Force: args.Force(), Flags: args.Flags(), Read: isRead(verb.Name), RunOwnerOnly: w.RunOwnerOnly}, s.cfg.Facts).(type) {
+	ctx, cancel := context.WithTimeout(context.Background(), scopeReadLimit)
+	defer cancel()
+	switch v := s.decide(ctx, caller, verb, w, args).(type) {
 	case authz.Denied:
 		return v.Denial
 	case authz.LegacyOnly:
@@ -705,29 +709,21 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	if team && caller.Account != "" && !authz.IsAdmin(caller, s.cfg.Facts) {
 		note = DropMemberChildEnv(env)
 	}
-	verdict := authz.Decide(caller, &authz.Request{Verb: verb.Name, Sub: args.Sub(), Device: string(w.Device),
-		Force: args.Force(), Flags: args.Flags(), Read: isRead(verb.Name), RunOwnerOnly: w.RunOwnerOnly}, s.cfg.Facts)
-	var grant authz.Allowed
-	var deferred authz.LegacyOnly
-	switch v := verdict.(type) {
-	case authz.Denied:
+	grant, deferred, denial, refusal := s.permit(caller, &verb, w, args)
+	if denial != nil {
 		step(CeRefused)
-		s.deny(c, w, caller.Account, v.Denial)
+		s.deny(c, w, caller.Account, denial)
 		return
-	case authz.LegacyOnly:
-		deferred = v
-	case authz.Allowed:
-		grant = v
 	}
-	if route := s.cfg.Routes[verb.Name]; route != nil && verb.Impl == ImplGo {
-		impl, err := route(args, grant.Valid(), w.Env)
-		if err != nil {
-			step(CeRefused)
-			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
+	if refusal != nil {
+		step(CeRefused)
+		if len(refusal.Data) == 0 {
+			s.refuse(c, string(w.Verb), w.Output, refusal, 2)
 			return
 		}
-		verb.Impl = impl
-		s.cfg.Log.Info("verb routed", "verb", verb.Name, "by", string(impl), "granted", grant.Valid(), "device", string(w.Device))
+		_ = c.send(wire.Out{B64: append(slices.Clone(refusal.Data), '\n')}) // the object the Python CLI prints
+		_ = c.send(wire.Exit{Code: 2, Error: refusal})
+		return
 	}
 	// A native handler runs only on a positive grant; a deferral is the legacy CLI's to decide, never a native allowance,
 	// except for a registered late-gated read handler, which applies the read gate itself.
