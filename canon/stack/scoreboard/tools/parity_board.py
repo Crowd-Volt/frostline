@@ -487,7 +487,8 @@ def load_rules(path=None):
     """lab 4 t93: the step rules (parity-masks.json beside the scoreboard unless given; 'none' = no rules) and their sha256.
     A rule = {id, app, step (regexes), reason, lines_may_differ (see emptied_lines), regions: [[x, y, w, h] points], image_regions (default: regions), keep: [element
     name regexes regions never drop], live_labels: [regexes], fold_labels: [[regex, replacement]] (t117: fold the matched text,
-    e.g. a random UUID, on both sides and mask the folded label's own frame in the image)}: a step whose screen is not
+    e.g. a random UUID, on both sides and mask the folded label's own frame in the image), fold_line_only: true (a folded text
+    is as wide as its words: only its line and height are compared, not its x and width)}: a step whose screen is not
     deterministic on either side (a looping animation, a list from a live server) is compared outside those parts only; the
     board lists every masked step."""
     if path == 'none':
@@ -558,10 +559,11 @@ def apply_step_rules(rules, nodes):
     """(nodes compared, image masks from the rules, counts): elements inside a rule region are left out; a live label (regex)
     keeps the element with its numbers folded to '#', and its frame is masked in the image; a fold_labels pattern
     ([[regex, replacement]], lab 4 t117) keeps the element with the matched text folded (a random UUID) and masks its
-    frame in the image the same way"""
+    frame in the image the same way; with a rule's fold_line_only a folded element's x and width are not compared (its words set them), its line and height are"""
     regions = [tuple(r) for ru in rules for r in ru.get('regions') or ()]
     live = [re.compile(x) for ru in rules for x in ru.get('live_labels') or ()]
     folds = [(re.compile(x), rep) for ru in rules for x, rep in ru.get('fold_labels') or ()]
+    line_only = any(ru.get('fold_line_only') for ru in rules)   # a folded text (a clock, a date) is as wide as its words: only its line and height are compared
     keep = [re.compile(x) for ru in rules for x in ru.get('keep') or ()]   # element names ("type 'label'") regions never drop
     out, masks, dropped, folded = [], [], 0, 0
     for n in nodes:
@@ -582,7 +584,7 @@ def apply_step_rules(rules, nodes):
             for rx, rep in folds:
                 x = rx.sub(rep, x)
             if x != squashed:
-                n = dict(n, label=x); folded += 1
+                n = dict(n, label=x, folded_text=line_only); folded += 1
                 f = n.get('frame')
                 if f and len(f) == 4:
                     masks.append({'x': f[0], 'y': f[1], 'w': f[2], 'h': f[3]})
@@ -686,7 +688,9 @@ def tree_pair(mac_nodes, lin_nodes, frame_pt=FRAME_PT):
             continue
         r['present'] += 1
         fa, fb = a.get('frame') or [0] * 4, b.get('frame') or [0] * 4
-        off = max(abs(x - y) for x, y in zip(fa, fb)) if len(fa) == 4 and len(fb) == 4 else None
+        if (a.get('folded_text') or b.get('folded_text')) and len(fa) == 4 and len(fb) == 4:
+            fa, fb = [fa[1], fa[3]], [fb[1], fb[3]]   # fold_line_only
+        off = max(abs(x - y) for x, y in zip(fa, fb)) if len(fa) == len(fb) and fa else None
         if off is not None and off > frame_pt:
             r['frame_off'].append({'element': name, 'mac': fa, 'lin': fb, 'max_pt': round(off, 3)})
         ha, hb = a.get('hittable'), b.get('hittable')
