@@ -73,15 +73,6 @@ cleanup_launch_storage(){
     python3 -B "$STACK/tools/appdata.py" save "$PREFIX" "$FROSTLINE_APP_DATA_STORE" ${SAVE_CTL:+--control "$SAVE_CTL"} \
       > "$RUN/appdata-save.json" 2>&1 || true
   fi
-  # lab 2 t154: geod's caches (GeoServices, com.apple.geod tiles) belong to the device: save them here, in the same down step,
-  # because this teardown kills the runner before its own end-of-launch save (MEASURED: geo_cache_end absent from killed
-  # launches). The same directory run.py's geo_cache_dir() picks; no timer in the runner. Refresh only, never into a home.
-  GEO_DIR="${FROSTLINE_GEO_CACHE_DIR:-}"
-  [ -z "$GEO_DIR" ] && [ -n "${FROSTLINE_APP_DATA_STORE:-}" ] && GEO_DIR="$(dirname "$FROSTLINE_APP_DATA_STORE")/.frostline-geo"
-  if [ -n "$GEO_DIR" ] && [ "${FROSTLINE_GEO_DEVICE_CACHE:-}" != 0 ] && [ -n "${FROSTLINE_HOME:-}" ]; then
-    python3 -B "$FROSTLINE_HOME/frostline/runtime/demoapp-launch/geo_cache.py" save "$PREFIX" "$GEO_DIR" \
-      > "$RUN/geo-save.json" 2>&1 || true
-  fi
   if [ "$PREFIX_TMPFS" = 1 ]; then do_umount "$PREFIX"; fi
   # lab 4 L4-0095 (canon4.12 r18; replaces r16's block, same order): remove this launch's namespace and DNS-SD build output.
   # nsprune.py refuses while anything is mounted below them, a process names them in argv or has its cwd/root inside;
