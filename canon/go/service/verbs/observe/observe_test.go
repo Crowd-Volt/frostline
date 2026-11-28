@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -309,7 +310,7 @@ func TestFindListsMatchesInInterfacePointsAndNamesWhatIsHidden(t *testing.T) {
 	}
 }
 
-func TestFindRefusesToMoveTheScreen(t *testing.T) {
+func TestFindRefusesToScrollWithoutASwipe(t *testing.T) {
 	t.Parallel()
 	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
 	for _, args := range []string{`{"label":"x","scroll":3}`} {
@@ -521,4 +522,107 @@ func TestExpectFailsWithItsScreenWhenTheLastReadIsSlow(t *testing.T) {
 	if got.str("error") != "expectation" || got.code != 16 || len(got.list("visible")) != 1 {
 		t.Fatalf("answer %s", got.stdout)
 	}
+}
+
+func listed(pos, hi float64, nodes ...observe.Node) ports.Screen {
+	axis := observe.Axis{Name: "y", D: [2]float64{0, 1}, Pos: json.Number(strconv.FormatFloat(pos, 'f', -1, 64)),
+		Min: json.Number("0"), Max: json.Number(strconv.FormatFloat(hi, 'f', -1, 64))}
+	screen := screenOf(nodes...)
+	screen.Scrollers = []observe.Scroller{{Class: "UICollectionView", Frame: [4]float64{0, 100, 402, 700}, Axes: []observe.Axis{axis}}}
+	return screen
+}
+
+// scrolling serves find with a swiper that moves the fake on to its next screen.
+func scrolling(t *testing.T, o *fakeObserver, args string) (answer, [][4]float64) {
+	t.Helper()
+	var swipes [][4]float64
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := service.SchemaDecoder(&cat, "find")([]byte(args))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.clock = &fakeClock{now: time.Unix(1000, 0)}
+	var out, errs bytes.Buffer
+	call := &service.Call{Verb: "find", Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON, Commit: func() error { return nil }}
+	verbs := &Verbs{Open: func(context.Context, model.DeviceID) (ports.Observer, error) { return o, nil }, Clock: o.clock.Clock(),
+		Pages: pagesOf(func(_ context.Context, _ *service.Call, _ int, x0, y0, x1, y1 float64, ms int64) error {
+			if ms != observe.ScrollSwipeMS {
+				t.Errorf("a page takes %d ms", ms)
+			}
+			swipes = append(swipes, [4]float64{x0, y0, x1, y1})
+			return nil
+		})}
+	outcome := verbs.Handlers()["find"](t.Context(), call)
+	got := answer{stdout: out.String(), code: outcome.Code}
+	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &got.body); err != nil {
+		t.Fatalf("find %s answered %q: %v", args, out.String(), err)
+	}
+	return got, swipes
+}
+
+func TestFindScrollsToALabelFurtherDown(t *testing.T) {
+	t.Parallel()
+	o := &fakeObserver{screens: []ports.Screen{listed(0, 2000, on(1, "General", 200, 300)), listed(0, 2000, on(1, "General", 200, 300)),
+		listed(420, 2000, on(2, "Privacy", 200, 300)), listed(840, 2000, on(3, "Battery", 200, 300))}}
+	got, swipes := scrolling(t, o, `{"label":"Battery","scroll":5}`)
+	if !got.flag("ok") || len(swipes) != 2 {
+		t.Fatalf("answer %s after %d swipes", got.stdout, len(swipes))
+	}
+	// a page drags the finger up, through the middle of the list, 60% of its height
+	if swipes[0][1] <= swipes[0][3] || swipes[0][0] != 201 || swipes[0][1]-swipes[0][3] != 420 {
+		t.Errorf("first page %v", swipes[0])
+	}
+	if !strings.Contains(string(got.body["scroll"]), `"pages":2,"stopped":"found","requested":5,"container":"UICollectionView","axis":"y","offset":840,"range":[0,2000]`) {
+		t.Errorf("scroll %s", got.body["scroll"])
+	}
+}
+
+func TestFindScrollStopsAtTheEndOfTheContent(t *testing.T) {
+	t.Parallel()
+	o := &fakeObserver{screens: []ports.Screen{listed(0, 500, on(1, "General", 200, 300)), listed(0, 500, on(1, "General", 200, 300)),
+		listed(500, 500, on(2, "Privacy", 200, 300))}}
+	got, swipes := scrolling(t, o, `{"label":"Nowhere","scroll":6}`)
+	if got.flag("ok") || got.str("error") != "not-found" || len(swipes) != 1 {
+		t.Fatalf("answer %s after %d swipes", got.stdout, len(swipes))
+	}
+	if !strings.Contains(got.str("message"), "no visible node labelled 'Nowhere' after scrolling 1 page(s), stopped at the end of the content at offset 500 of 0..500") {
+		t.Errorf("message %q", got.str("message"))
+	}
+	if !strings.Contains(string(got.body["scroll"]), `"stopped":"end"`) {
+		t.Errorf("scroll %s", got.body["scroll"])
+	}
+}
+
+func TestFindScrollSaysWhenAPageDidNotMoveAnything(t *testing.T) {
+	t.Parallel()
+	o := &fakeObserver{screens: []ports.Screen{listed(0, 5000, on(1, "General", 200, 300))}}
+	got, swipes := scrolling(t, o, `{"label":"Nowhere","scroll":6}`)
+	if len(swipes) != 1 || !strings.Contains(got.str("message"), "stopped at a page that did not move the content") {
+		t.Fatalf("answer %s after %d swipes", got.stdout, len(swipes))
+	}
+	o = &fakeObserver{screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
+	got, swipes = scrolling(t, o, `{"label":"Nowhere","scroll":6}`)
+	if len(swipes) != 0 || !strings.Contains(got.str("message"), "stopped at no scrollable view on screen") {
+		t.Fatalf("answer %s after %d swipes", got.stdout, len(swipes))
+	}
+}
+
+func TestFindScrollIsSkippedForUniqueAndForALabelThatIsThere(t *testing.T) {
+	t.Parallel()
+	o := &fakeObserver{screens: []ports.Screen{listed(0, 5000, on(1, "General", 200, 300))}}
+	if got, swipes := scrolling(t, o, `{"label":"General","scroll":3}`); !got.flag("ok") || len(swipes) != 0 || strings.Contains(got.stdout, `"scroll"`) {
+		t.Errorf("a label on screen needs no page: %s", got.stdout)
+	}
+	if got, swipes := scrolling(t, o, `{"label":"Nowhere","scroll":3,"unique":true}`); got.str("error") != "not-found" || len(swipes) != 0 {
+		t.Errorf("unique never scrolls: %s", got.stdout)
+	}
+}
+
+func pagesOf(pager service.Pager) *service.PageSlot {
+	var slot service.PageSlot
+	slot.Set(pager)
+	return &slot
 }

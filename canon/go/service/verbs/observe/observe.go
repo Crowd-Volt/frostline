@@ -48,6 +48,8 @@ func RealClock() Clock {
 type Verbs struct {
 	Open  ports.ObserverOpener
 	Clock Clock
+	// Pages moves the screen for find --scroll; nil: this core cannot, and --scroll is refused in words.
+	Pages *service.PageSlot
 }
 
 // Handlers are the verbs' handlers by name.

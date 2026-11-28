@@ -1,6 +1,8 @@
 package inputverbs
 
 import (
+	"slices"
+
 	"frostline/schema"
 	"frostline/service"
 )
@@ -17,8 +19,11 @@ func Native(catalog *schema.Catalog) []string {
 }
 
 // Register adds the handlers and decoders of the named verbs to the core's configuration, whose maps exist.
-func (v *Verbs) Register(cfg *service.Config, catalog *schema.Catalog, names []string) {
+func (v *Verbs) Register(cfg *service.Config, catalog *schema.Catalog, names []string, pages *service.PageSlot) {
 	handlers := map[string]Handler{"swipe": v.Swipe(), "key": v.Key()}
+	if pages != nil && slices.Contains(names, "swipe") {
+		pages.Set(v.Pager(catalog))
+	}
 	for _, name := range names {
 		if handler, ok := handlers[name]; ok {
 			cfg.Handlers[name] = v.Serve(handler)

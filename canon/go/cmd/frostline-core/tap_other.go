@@ -11,6 +11,6 @@ import (
 	"frostline/service"
 )
 
-func configureNativeTap(context.Context, *service.Config, *schema.Catalog, *sqlite.Store, string, uint32, model.Owner) (func() error, error) {
+func configureNativeTap(context.Context, *service.Config, *schema.Catalog, *sqlite.Store, string, uint32, model.Owner, *legacyBridge) (func() error, error) {
 	return func() error { return nil }, nil
 }

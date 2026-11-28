@@ -58,11 +58,14 @@ func (o observer) Read(ctx context.Context, all bool) (ports.Screen, error) {
 	geometry := o.session.Geometry()
 	geometry.Orientation = orientation
 	var reply struct {
-		RunMS float64 `json:"run_ms"`
+		Scrollers json.RawMessage `json:"scrollers"`
+		RunMS     float64         `json:"run_ms"`
 	}
 	_ = json.Unmarshal(tree.Reply(), &reply)
-	return ports.Screen{Nodes: tree.Nodes(), Locator: tree.LocatorNodes(), Cut: tree.Cut(), Geometry: geometry, Orientation: orientation,
-		RunMS: reply.RunMS}, nil
+	var scrollers []observe.Scroller
+	_ = json.Unmarshal(reply.Scrollers, &scrollers) // a scroll view the observer wrote badly is one the search does not use
+	return ports.Screen{Nodes: tree.Nodes(), Scrollers: scrollers, Locator: tree.LocatorNodes(), Cut: tree.Cut(), Geometry: geometry,
+		Orientation: orientation, RunMS: reply.RunMS}, nil
 }
 
 func (o observer) Hits(ctx context.Context, ids []observe.NodeID) (map[observe.NodeID]ports.Hit, error) {

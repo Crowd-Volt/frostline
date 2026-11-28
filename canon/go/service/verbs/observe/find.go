@@ -16,15 +16,25 @@ import (
 // hitLimit is how many matches the app's hit test is asked about.
 const hitLimit = 64
 
-// find lists the visible nodes that carry a label, in interface points, waiting for one when --wait says so.
+// searched is what one search of the screen found.
+type searched struct {
+	// drawn says, for each match, whether it holds ink (only asked for with --drawn).
+	drawn  map[observe.NodeID]bool
+	hits   []int
+	screen ports.Screen
+}
+
+// find lists the visible nodes that carry a label, in interface points, waiting for one when --wait says so, and scrolling to one
+// when --scroll says so.
 func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
 	r := v.begin(c, "find")
 	args, ok := service.TypedArguments(c.Args).(*schema.FindArgs)
 	if !ok {
 		return r.failed(fail("usage", "invalid find arguments"))
 	}
-	if args.Scroll != nil && *args.Scroll > 0 {
-		return r.failed(fail("usage", "find --scroll moves the screen; the Go core's find only reads it").
+	pages := min(max(deref64(args.Scroll), 0), observe.ScrollMaxPages)
+	if pages > 0 && v.Pages == nil && !flag(args.Unique) {
+		return r.failed(fail("usage", "find --scroll moves the screen, and this core has no swipe to move it with yet").
 			with("next", "frostline swipe, then frostline find LABEL"))
 	}
 	obs, refused, ok := v.opened(ctx, c, r, "find")
@@ -32,46 +42,31 @@ func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
 		return refused
 	}
 	label := deref(args.Label)
-	contains, unique := flag(args.Contains), flag(args.Unique)
+	unique := flag(args.Unique)
 	wait, f := r.duration(args.Wait, 0, "--wait", true, true)
 	if f != nil {
 		return r.failed(f)
 	}
 	deadline := r.clock.Now().Add(time.Duration(wait * float64(r.scale) * float64(time.Second)))
-	tw := newTreeWait(obs, r.clock, 300*time.Millisecond)
-	var hits []int
-	var screen ports.Screen
-	drawn := map[observe.NodeID]bool{}
-	for {
-		var err error
-		if r.clock.Now().Before(deadline) {
-			screen, err = tw.read(ctx, false, false)
-		} else {
-			screen, err = tw.last(ctx, false)
-		}
-		if err != nil {
-			return r.failed(readFailure(err))
-		}
-		hits = observe.MatchWithSubstring(screen.Nodes, label, contains)
-		if len(hits) != 0 && flag(args.Drawn) {
-			// A label in the tree is not proof the app drew it: one match needs ink in its frame on the current frame, and every match
-			// stays a candidate (an empty text field has no ink of its own while its caption does).
-			ink, found := v.drawnHits(ctx, obs, screen.Nodes, hits, drawn)
-			if found {
-				break
-			}
-			if !r.clock.Now().Before(deadline) || ctx.Err() != nil {
-				return r.failed(notDrawn(label, ink, screen.Nodes, hits))
-			}
-		} else if len(hits) != 0 || !r.clock.Now().Before(deadline) || ctx.Err() != nil {
-			break
-		}
-		tw.pause(ctx, deadline.Sub(r.clock.Now()))
+	found, f := v.search(ctx, r, obs, args, deadline)
+	if f != nil {
+		return r.failed(f)
 	}
+	var report *observe.ScrollReport
+	if len(found.hits) == 0 && !unique && args.Scroll != nil && *args.Scroll > 0 {
+		found, report, f = v.scrollFind(ctx, c, r, obs, args, pages)
+		if f != nil {
+			return r.failed(f)
+		}
+	}
+	screen, hits, drawn := found.screen, found.hits, found.drawn
 	if len(hits) == 0 {
-		return r.failed(fail("not-found", fmt.Sprintf("no visible node labelled %s", observe.PyRepr(label))).
-			with("visible", observe.VisibleNames(screen.Nodes, 60)).
-			with("next", "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10"))
+		failed := fail("not-found", fmt.Sprintf("no visible node labelled %s%s", observe.PyRepr(label), report.Note())).
+			with("visible", observe.VisibleNames(screen.Nodes, 60))
+		if report != nil {
+			failed.with("scroll", report)
+		}
+		return r.failed(failed.with("next", "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10"))
 	}
 	if unique && len(hits) != 1 {
 		return r.failed(fail("ambiguous", "expected one visible match").with("count", len(hits)).
@@ -109,7 +104,44 @@ func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
 	if err := obs.Check(ctx); err != nil {
 		return r.failed(readFailure(err))
 	}
-	return r.finish(newObject().set("ok", true).set("matches", matches), nil)
+	reply := newObject().set("ok", true).set("matches", matches)
+	if report != nil {
+		reply.set("scroll", report)
+	}
+	return r.finish(reply, nil)
+}
+
+// search reads the screen until a label matches or the deadline passes, and with --drawn until a match holds ink.
+func (v *Verbs) search(ctx context.Context, r *run, obs ports.Observer, args *schema.FindArgs, deadline time.Time) (searched, *failure) {
+	label, contains := deref(args.Label), flag(args.Contains)
+	tw := newTreeWait(obs, r.clock, 300*time.Millisecond)
+	out := searched{drawn: map[observe.NodeID]bool{}}
+	for {
+		var err error
+		if r.clock.Now().Before(deadline) {
+			out.screen, err = tw.read(ctx, false, false)
+		} else {
+			out.screen, err = tw.last(ctx, false)
+		}
+		if err != nil {
+			return out, readFailure(err)
+		}
+		out.hits = observe.MatchWithSubstring(out.screen.Nodes, label, contains)
+		if len(out.hits) != 0 && flag(args.Drawn) {
+			// A label in the tree is not proof the app drew it: one match needs ink in its frame on the current frame, and every match
+			// stays a candidate (an empty text field has no ink of its own while its caption does).
+			ink, found := v.drawnHits(ctx, obs, out.screen.Nodes, out.hits, out.drawn)
+			if found {
+				return out, nil
+			}
+			if !r.clock.Now().Before(deadline) || ctx.Err() != nil {
+				return out, notDrawn(label, ink, out.screen.Nodes, out.hits)
+			}
+		} else if len(out.hits) != 0 || !r.clock.Now().Before(deadline) || ctx.Err() != nil {
+			return out, nil
+		}
+		tw.pause(ctx, deadline.Sub(r.clock.Now()))
+	}
 }
 
 // drawnHits reads the frame and says, for each match, whether it holds ink; it returns the ink of every match (nil for one that is off

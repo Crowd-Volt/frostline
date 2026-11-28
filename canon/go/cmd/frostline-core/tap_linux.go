@@ -46,7 +46,7 @@ type nativeTap struct {
 
 // configureNativeTap composes the journal and handlers when the installed schema declares them.
 func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schema.Catalog, store *sqlite.Store, state string,
-	uid uint32, owner model.Owner) (func() error, error) {
+	uid uint32, owner model.Owner, pages *service.PageSlot) (func() error, error) {
 	tapVerb, hasTap := catalog.Verbs["tap"]
 	_, hasReceipt := catalog.Verbs["receipt"]
 	tapEnabled := hasTap && tapVerb.Impl == string(service.ImplGo)
@@ -78,7 +78,7 @@ func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schem
 		cfg.Routes["tap"] = service.TapRoute
 		cfg.Decoders["tap"] = service.SchemaDecoder(catalog, "tap")
 	}
-	inputverbs.New(tap.New(log, clock), native.inputTarget, &observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}, cfg.Log).Register(cfg, catalog, inputs)
+	inputverbs.New(tap.New(log, clock), native.inputTarget, &observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}, cfg.Log).Register(cfg, catalog, inputs, pages)
 	if hasReceipt {
 		cfg.Handlers["receipt"] = service.ReceiptHandler(log)
 		cfg.Decoders["receipt"] = service.SchemaDecoder(catalog, "receipt")

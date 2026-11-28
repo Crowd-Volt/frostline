@@ -12,10 +12,12 @@ import (
 // Screen is one read of the app's whole screen (the resident's nodes, the view services' above them, the system alert), in display
 // points as the observer wrote them.
 type Screen struct {
-	Cut      *observe.TreeCut
-	Nodes    []observe.Node
-	Locator  []locator.Node
-	Geometry model.Geometry
+	Cut   *observe.TreeCut
+	Nodes []observe.Node
+	// Scrollers are the app's scroll views, in display points as the observer wrote them.
+	Scrollers []observe.Scroller
+	Locator   []locator.Node
+	Geometry  model.Geometry
 	// RunMS is how long the read took in the observer.
 	RunMS       float64
 	Orientation model.Orientation

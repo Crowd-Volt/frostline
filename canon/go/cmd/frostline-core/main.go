@@ -55,8 +55,7 @@ func main() {
 	}
 }
 
-// SwitchLock exists while install.sh replaces the kit (created before the units are stopped, removed after the new units
-// are written). Its parent is root's /etc/frostline.
+// SwitchLock exists while install.sh replaces the kit (made before the units stop, removed once the new ones are written); root owns its parent.
 var SwitchLock = "/etc/frostline/core-switch.lock"
 
 // errSwitching: the kit is being replaced.
@@ -81,6 +80,7 @@ type legacyBridge struct {
 	r        *legacy.Runner
 	blobs    *blobStore
 	procRoot string
+	pages    service.PageSlot // find --scroll's swipe, set when the core serves one
 	gestures gestureCopies
 	archives archiveBudget
 }
@@ -393,7 +393,7 @@ func serve(args []string) error {
 		LateReadHandlers: lateReadHandlers(*home, *state, facts, bridge),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	closeTap, tapErr := configureNativeTap(ctx, &cfg, &cat, store, *state, uid, model.Owner(svcName))
+	closeTap, tapErr := configureNativeTap(ctx, &cfg, &cat, store, *state, uid, model.Owner(svcName), &bridge.pages)
 	cancel()
 	if tapErr != nil {
 		return tapErr
@@ -471,7 +471,7 @@ func lateReadHandlers(home, state string, facts hostfacts.Host, bridge *legacyBr
 
 func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[string]service.Handler {
 	history, trees := &lookHistory{}, &treeHistory{}
-	handlers := (&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, bridge.owners), Clock: observeverbs.RealClock()}).Handlers()
+	handlers := (&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, bridge.owners), Clock: observeverbs.RealClock(), Pages: &bridge.pages}).Handlers()
 	handlers["ui-tree"] = func(ctx context.Context, call *service.Call) service.Outcome {
 		return renderObservationFailure(call, uiTreeRead(ctx, call, state, uid, bridge.owners, trees))
 	}
