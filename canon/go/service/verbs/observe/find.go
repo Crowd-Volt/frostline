@@ -23,10 +23,6 @@ func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
 	if !ok {
 		return r.failed(fail("usage", "invalid find arguments"))
 	}
-	if flag(args.Drawn) {
-		return r.failed(fail("usage", "find --drawn needs the screen's pixels and OCR; the Go core does not read them for find").
-			with("next", "frostline look --image, or tap-label LABEL --drawn"))
-	}
 	if args.Scroll != nil && *args.Scroll > 0 {
 		return r.failed(fail("usage", "find --scroll moves the screen; the Go core's find only reads it").
 			with("next", "frostline swipe, then frostline find LABEL"))
@@ -45,6 +41,7 @@ func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
 	tw := newTreeWait(obs, r.clock, 300*time.Millisecond)
 	var hits []int
 	var screen ports.Screen
+	drawn := map[observe.NodeID]bool{}
 	for {
 		var err error
 		if r.clock.Now().Before(deadline) {
@@ -56,7 +53,17 @@ func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
 			return r.failed(readFailure(err))
 		}
 		hits = observe.MatchWithSubstring(screen.Nodes, label, contains)
-		if len(hits) != 0 || !r.clock.Now().Before(deadline) || ctx.Err() != nil {
+		if len(hits) != 0 && flag(args.Drawn) {
+			// A label in the tree is not proof the app drew it: one match needs ink in its frame on the current frame, and every match
+			// stays a candidate (an empty text field has no ink of its own while its caption does).
+			ink, found := v.drawnHits(ctx, obs, screen.Nodes, hits, drawn)
+			if found {
+				break
+			}
+			if !r.clock.Now().Before(deadline) || ctx.Err() != nil {
+				return r.failed(notDrawn(label, ink, screen.Nodes, hits))
+			}
+		} else if len(hits) != 0 || !r.clock.Now().Before(deadline) || ctx.Err() != nil {
 			break
 		}
 		tw.pause(ctx, deadline.Sub(r.clock.Now()))
@@ -94,12 +101,58 @@ func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
 				match.set("hit_by_cls", hit.ByCls)
 			}
 		}
+		if flag(args.Drawn) {
+			match.set("drawn", drawn[n.ID])
+		}
 		matches[i] = match
 	}
 	if err := obs.Check(ctx); err != nil {
 		return r.failed(readFailure(err))
 	}
 	return r.finish(newObject().set("ok", true).set("matches", matches), nil)
+}
+
+// drawnHits reads the frame and says, for each match, whether it holds ink; it returns the ink of every match (nil for one that is off
+// the screen) and whether any is drawn.
+func (v *Verbs) drawnHits(ctx context.Context, obs ports.Observer, nodes []observe.Node, hits []int, drawn map[observe.NodeID]bool) ([]*observe.Ink, bool) {
+	pixels, err := obs.Frame(ctx)
+	inks := make([]*observe.Ink, len(hits))
+	found := false
+	for i, index := range hits {
+		n := &nodes[index]
+		drawn[n.ID] = false
+		if err != nil {
+			continue
+		}
+		if ink, ok := observe.NodeInk(pixels.RGBA, pixels.Width, pixels.Height, n.Frame); ok {
+			inks[i] = &ink
+			drawn[n.ID] = ink.Share >= observe.InkMinShare && ink.Pixels >= observe.InkMinPixels
+		}
+		found = found || drawn[n.ID]
+	}
+	return inks, found
+}
+
+// notDrawn is the failure of matches that are in the tree with no ink in their frames. Python's OCR of the frame, which could still
+// show one, is not asked here.
+func notDrawn(label string, inks []*observe.Ink, nodes []observe.Node, hits []int) *failure {
+	plural := "s"
+	if len(hits) == 1 {
+		plural = ""
+	}
+	shares := make([]any, 0, 8)
+	frames := make([]json.RawMessage, 0, 8)
+	for i, index := range hits[:min(len(hits), 8)] {
+		if i < len(inks) && inks[i] != nil {
+			shares = append(shares, observe.PyFloat(inks[i].Share))
+		} else {
+			shares = append(shares, nil)
+		}
+		frames = append(frames, pyList(nodes[index].Frame))
+	}
+	return fail("not-drawn", fmt.Sprintf("%s is in the ui-tree but not drawn: no ink in its frame%s (the Go core does not run OCR on the frame)",
+		observe.PyRepr(label), plural)).with("ink", shares).with("frames", frames).
+		with("next", "frostline screenshot   (is it on screen?), or tap --text LABEL (OCR)")
 }
 
 // annotate asks the app's hit test about the matches a selector may tap (visible, centred, not a hosted node), at most 64. The hit

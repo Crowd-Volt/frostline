@@ -79,6 +79,9 @@ Each old spelling answers with `removed` and the line below. Older release notes
 | app crawl and crawl diff | a script: `frostline run check.ts` with `d.look` and `d.tap` |
 | frostline client (the laptop client's install command and installer script) | on the box `sudo frostline team add NAME` (a team box); on the laptop the install line it prints, which installs the front and logs in (`frostline login INVITE`) |
 
+`wait-for --verbose` no longer adds the view service's name (`process`) to the node it matched on a hosted sheet: the front does not
+send `--verbose` to the core. `frostline ui-tree` lists `process` on every hosted node.
+
 Without an agent session a shell has no automatic teardown when it goes away: pass `--minutes N` to `up`, and run
 `frostline down` when you finish.
 

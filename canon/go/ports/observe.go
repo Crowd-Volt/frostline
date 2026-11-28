@@ -92,6 +92,13 @@ type Observer interface {
 	Hits(ctx context.Context, ids []observe.NodeID) (map[observe.NodeID]Hit, error)
 	// Activity is the display's activity count, false when there is no record yet.
 	Activity(ctx context.Context) (count uint64, known bool)
+	// ActivityRecord is the display's activity record, the last update's damage box with it; false when there is none.
+	ActivityRecord(ctx context.Context) (observe.ActivityRead, bool)
+	// LastChangeAge is how long ago the display last changed by its own record's time; false when it cannot be told (no record, or a
+	// device whose clock does not run at the host's rate).
+	LastChangeAge(ctx context.Context) (time.Duration, bool)
+	// ForwardsDown names the session's forwards that are down, as "forward-down: NAME" (nothing when none is).
+	ForwardsDown(ctx context.Context) []string
 	// AwaitPresent returns when the display presented after count, or when wait has passed (a timeout is not an error).
 	AwaitPresent(ctx context.Context, after uint64, wait time.Duration) error
 	// Tiles captures one frame and returns its tile hashes (the content grid, or the whole frame).

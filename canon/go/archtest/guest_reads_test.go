@@ -171,6 +171,9 @@ func hostReadHelper(file, function string) bool {
 		"cli/remote/context.go:OpenStore",                                // host: the caller's own private contexts directory
 		"cli/remote/context.go:List",                                     // host: the caller's own private contexts directory
 		"cmd/treecensus/main.go:run",                                     // host: an offline tool reading the recorded tree files the operator names, never a live guest path
+		"adapters/hostfacts/forward_down_linux.go:ForwardsDown",          // host: the device's forward folder, written by the host's forward agent
+		"adapters/hostfacts/forward_down_linux.go:readForwardRecord",     // host: one record of that folder, a small regular file
+		"adapters/hostfacts/forward_down_linux.go:processStart",          // host: /proc/PID/stat of a forward agent
 		"adapters/hostfacts/locales_linux.go:load",                       // host: the system's compiled locale archive, read once
 		"adapters/hostfacts/locales_linux.go:codeset",                    // host: a compiled system locale's LC_CTYPE (its codeset)
 		"cmd/schemagen/main.go:emit",                                     // host: the generator reads its own source tree

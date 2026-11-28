@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"frostline/adapters/ctrl"
 	"frostline/adapters/frames"
 	"frostline/adapters/guest/validated"
@@ -101,17 +103,64 @@ func (o observer) Hits(ctx context.Context, ids []observe.NodeID) (map[observe.N
 }
 
 func (o observer) Activity(ctx context.Context) (uint64, bool) {
+	record, ok := o.ActivityRecord(ctx)
+	return record.Count, ok
+}
+
+func (o observer) ActivityRecord(ctx context.Context) (observe.ActivityRead, bool) {
+	activity, ok := o.activity(ctx)
+	if !ok {
+		return observe.ActivityRead{}, false
+	}
+	read := observe.ActivityRead{Count: uint64(activity.Evidence.Count)} //nolint:gosec // checked non-negative by activity
+	if box := activity.Evidence.Damage; box != nil {
+		read.Box = observe.Box{box.X, box.Y, box.Width, box.Height}
+	}
+	return read, true
+}
+
+func (o observer) activity(ctx context.Context) (frames.Activity, bool) {
 	dir, err := OpenFrames(ctx, o.session.state, o.session.uid, &o.session.session)
 	if err != nil {
-		return 0, false
+		return frames.Activity{}, false
 	}
 	defer func() { _ = dir.Close() }()
 	geometry := o.session.Geometry()
 	activity, err := frames.ReadActivity(ctx, dir, geometry.Width, geometry.Height)
 	if err != nil || activity.Evidence.Count < 0 {
+		return frames.Activity{}, false
+	}
+	return activity, true
+}
+
+// LastChangeAge maps the record's time onto the host's clock as the tap's quiet wait does: a device that runs at another rate has no
+// cheap comparison, and a time in the future is no age.
+func (o observer) LastChangeAge(ctx context.Context) (time.Duration, bool) {
+	clock := ReadDeviceClock(&o.session.session, o.session.uid)
+	if o.session.session.TimeScale != 1 || clock.Rate() != 1 {
 		return 0, false
 	}
-	return uint64(activity.Evidence.Count), true //nolint:gosec // checked non-negative above
+	activity, ok := o.activity(ctx)
+	if !ok || activity.At <= 0 {
+		return 0, false
+	}
+	changed, mapped := clock.HostTime(activity.At)
+	if !mapped {
+		return 0, false
+	}
+	var now unix.Timespec
+	if unix.ClockGettime(unix.CLOCK_MONOTONIC, &now) != nil {
+		return 0, false
+	}
+	host := model.MonotonicNS(now.Nano())
+	return time.Duration(host - min(changed, host)), true
+}
+
+func (o observer) ForwardsDown(ctx context.Context) []string {
+	if ctx.Err() != nil {
+		return nil
+	}
+	return ForwardsDown(ForwardFolder(o.session.state, string(o.session.device)), string(o.session.session.ID), time.Now())
 }
 
 func (o observer) AwaitPresent(ctx context.Context, after uint64, wait time.Duration) error {

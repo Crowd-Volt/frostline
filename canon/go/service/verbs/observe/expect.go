@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"math"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -61,7 +60,8 @@ type expectation struct { //nolint:govet // read order
 	visible   []string
 	gone      []string
 	pixels    []observe.PixelSpec
-	base      []uint32
+	watch     *observe.ActivityWatch
+	epoch     time.Time
 	baseNodes []observe.Node
 	// baseLocator is the screen --navigated compares with, and moving a region that kept moving since: it is left out of both.
 	baseLocator []locator.Node
@@ -72,7 +72,15 @@ type expectation struct { //nolint:govet // read order
 	contains    bool
 	change      bool
 	navigated   bool
+	// busy says the display had changed in the 50 ms before the watch began: a screen already moving makes "it changed" prove little.
+	busy bool
 }
+
+// activityBusy is how recently the display must have changed, when the watch begins, for the reply to say the screen was moving.
+const activityBusy = 50 * time.Millisecond
+
+// alreadyChangingNote is what a met "the screen changes" says when the screen was moving before the watch began.
+const alreadyChangingNote = `the screen was already changing before the action, so "the screen changes" proves little here: wait-stable first, or expect a label`
 
 func (e *expectation) wanted() []string {
 	var out []string
@@ -97,11 +105,12 @@ func (e *expectation) wanted() []string {
 // arm notes what the screen is now, before the action the expectation is about.
 func (e *expectation) arm(ctx context.Context) *failure {
 	if e.change {
-		hashes, _, err := e.obs.Tiles(ctx, false)
-		if err != nil {
-			return sampleFailure(err)
-		}
-		e.base = hashes
+		// The activity signal (a prepared CA update damaged the content), never a frame: a blinking caret or a spinner is not a change.
+		e.epoch = e.run.clock.Now()
+		e.watch = observe.NewActivityWatch(int64(e.width), int64(e.height))
+		e.feed(ctx)
+		age, known := e.obs.LastChangeAge(ctx)
+		e.busy = known && age < activityBusy
 	}
 	if e.navigated {
 		screen, err := e.obs.Read(ctx, false)
@@ -111,6 +120,16 @@ func (e *expectation) arm(ctx context.Context) *failure {
 		e.baseNodes, e.baseLocator = screen.Nodes, screen.Locator
 	}
 	return nil
+}
+
+// feed gives the activity watch the display's record as it is now.
+func (e *expectation) feed(ctx context.Context) {
+	record, known := e.obs.ActivityRecord(ctx)
+	var read *observe.ActivityRead
+	if known {
+		read = &record
+	}
+	e.watch.Feed(e.run.clock.Now().Sub(e.epoch).Seconds(), read)
 }
 
 func (e *expectation) unmet(nodes []observe.Node) []string {
@@ -149,6 +168,10 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *fail
 	haveScreen := false
 	seen := newObject()
 	for {
+		if !changed {
+			e.feed(ctx)
+			changed = e.watch.Changed()
+		}
 		unmet = unmet[:0]
 		if needTree {
 			read, err := tw.read(ctx, false, false)
@@ -178,10 +201,6 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *fail
 			}
 		}
 		if !changed {
-			hashes, _, err := e.obs.Tiles(ctx, false)
-			changed = err == nil && !slices.Equal(hashes, e.base)
-		}
-		if !changed {
 			unmet = append(unmet, "the screen changes")
 		}
 		if e.navigated && haveScreen && !e.moved(&screen) {
@@ -193,6 +212,9 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *fail
 				set("waited_app_ms", int64(math.RoundToEven(float64(waited.Milliseconds())/n))).set("waited_wall_ms", waited.Milliseconds())
 			if len(seen.keys) != 0 {
 				out.set("pixels", seen)
+			}
+			if e.change && e.busy {
+				out.set("note", alreadyChangingNote)
 			}
 			return out, nil
 		}
@@ -264,11 +286,17 @@ func (e *expectation) failure(ctx context.Context, t0 time.Time, nodes, baseline
 		diff = newObject().set("added", names(d.Added)).set("removed", names(d.Removed)).set("changed", names(d.Changed))
 	}
 	screenObject := newObject().set("labels", labels).set("diff", diff)
+	// A forward that is down is the likeliest reason a screen did not turn up: it is named, and counts as unmet.
+	down := e.obs.ForwardsDown(ctx)
+	unmet = append(unmet, down...)
 	f := fail("expectation", observe.ExpectationMessage(e.step, e.wanted(), fmt.Sprintf("%g", e.timeout), unmet, e.visible, labels)).
 		with("step", e.step).with("expected", e.wanted()).with("unmet", unmet).with("first_unmet", truncateText(unmet[0], 120)).
 		with("screen", screenObject).with("waited_app_ms", int64(math.RoundToEven(e.timeout*1000))).
 		with("waited_wall_ms", clock.Now().Sub(t0).Milliseconds()).with("time_scale", r.scale)
 	e.evidence(ctx, f, nodes, labels, ownerOnly)
+	if len(down) != 0 {
+		f.with("forward_down", down)
+	}
 	return f
 }
 

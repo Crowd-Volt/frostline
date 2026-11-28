@@ -29,15 +29,22 @@ func (c *fakeClock) Clock() Clock {
 // fakeObserver answers reads from a script: the screen of read n is screens[min(n, last)], and the display presents one more time
 // after each read.
 type fakeObserver struct {
-	clock   *fakeClock
-	files   map[string][]byte
-	hits    map[observe.NodeID]ports.Hit
-	screens []ports.Screen
-	frames  [][]uint32
-	reads   int
-	frame   int
-	count   uint64
-	scale   int64
+	clock    *fakeClock
+	files    map[string][]byte
+	hits     map[observe.NodeID]ports.Hit
+	screens  []ports.Screen
+	frames   [][]uint32
+	records  []observe.ActivityRead // the activity records the watch reads, one per read (the last one stays)
+	pixels   []byte
+	forwards []string
+	// readTakes is how long a read lasts on the clock; a read that a context deadline would cut fails.
+	readTakes time.Duration
+	age       time.Duration // how long ago the display changed
+	recordAt  int
+	reads     int
+	frame     int
+	count     uint64
+	scale     int64
 }
 
 func (o *fakeObserver) Owner() model.Owner             { return "" }
@@ -45,7 +52,14 @@ func (o *fakeObserver) Geometry() model.Geometry       { return model.Geometry{W
 func (o *fakeObserver) TimeScale() int64               { return max(o.scale, 1) }
 func (o *fakeObserver) Check(context.Context) error    { return nil }
 func (o *fakeObserver) AppExited(context.Context) bool { return false }
-func (o *fakeObserver) Read(_ context.Context, _ bool) (ports.Screen, error) {
+func (o *fakeObserver) Read(ctx context.Context, _ bool) (ports.Screen, error) {
+	if deadline, bounded := ctx.Deadline(); bounded && o.readTakes != 0 && o.clock != nil && o.clock.now.Add(o.readTakes).After(deadline) {
+		o.clock.now = deadline // the read is cut when the deadline comes
+		return ports.Screen{}, &ports.ReadError{Kind: ports.ReadFailed}
+	}
+	if o.readTakes != 0 && o.clock != nil {
+		o.clock.now = o.clock.now.Add(o.readTakes)
+	}
 	screen := o.screens[min(o.reads, len(o.screens)-1)]
 	o.reads++
 	o.count++
@@ -56,6 +70,16 @@ func (o *fakeObserver) Hits(context.Context, []observe.NodeID) (map[observe.Node
 	return o.hits, nil
 }
 func (o *fakeObserver) Activity(context.Context) (uint64, bool) { return o.count, true }
+func (o *fakeObserver) ActivityRecord(context.Context) (observe.ActivityRead, bool) {
+	if len(o.records) == 0 {
+		return observe.ActivityRead{}, false
+	}
+	record := o.records[min(o.recordAt, len(o.records)-1)]
+	o.recordAt++
+	return record, true
+}
+func (o *fakeObserver) LastChangeAge(context.Context) (time.Duration, bool) { return o.age, o.age != 0 }
+func (o *fakeObserver) ForwardsDown(context.Context) []string               { return o.forwards }
 func (o *fakeObserver) AwaitPresent(_ context.Context, _ uint64, wait time.Duration) error {
 	o.clock.now = o.clock.now.Add(wait)
 	return nil
@@ -66,6 +90,9 @@ func (o *fakeObserver) Tiles(_ context.Context, _ bool) ([]uint32, observe.Grid,
 	return hashes, observe.Grid{Width: 402, Height: 874, StartRow: observe.StatusRows}, nil
 }
 func (o *fakeObserver) Frame(context.Context) (ports.Pixels, error) {
+	if o.pixels != nil {
+		return ports.Pixels{RGBA: o.pixels, Width: 402, Height: 874}, nil
+	}
 	return ports.Pixels{RGBA: make([]byte, 402*874*4), Width: 402, Height: 874}, nil
 }
 func (o *fakeObserver) PNG(context.Context) ([]byte, error) { return []byte("png"), nil }
@@ -120,7 +147,7 @@ func (a *answer) flag(key string) bool {
 }
 
 func (a *answer) list(key string) []string {
-	var out []string
+	out := []string{}
 	_ = json.Unmarshal(a.body[key], &out)
 	return out
 }
@@ -282,10 +309,10 @@ func TestFindListsMatchesInInterfacePointsAndNamesWhatIsHidden(t *testing.T) {
 	}
 }
 
-func TestFindRefusesTheFlagsThatMoveOrReadPixels(t *testing.T) {
+func TestFindRefusesToMoveTheScreen(t *testing.T) {
 	t.Parallel()
 	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
-	for _, args := range []string{`{"label":"x","scroll":3}`, `{"label":"x","drawn":true}`} {
+	for _, args := range []string{`{"label":"x","scroll":3}`} {
 		if got := serve(t, o, "find", args); got.str("error") != "usage" || got.str("next") == "" {
 			t.Errorf("%s answered %s", args, got.stdout)
 		}
@@ -373,6 +400,125 @@ func TestExpectPixelHoldsOnTheFrame(t *testing.T) {
 	}
 	if got = serve(t, o, "expect", `{"pixel":["10,10=ff3b30"],"timeout":1}`); got.str("error") != "expectation" ||
 		!strings.Contains(got.str("first_unmet"), "pixel 10,10=ff3b30 (the pixel is #000000)") {
+		t.Fatalf("answer %s", got.stdout)
+	}
+}
+
+func damage(count uint64, box observe.Box) observe.ActivityRead {
+	return observe.ActivityRead{Count: count, Box: box}
+}
+
+func TestExpectChangeIsMetByDamageInTheContent(t *testing.T) {
+	t.Parallel()
+	o := &fakeObserver{screens: []ports.Screen{screenOf()}, records: []observe.ActivityRead{damage(1, observe.Box{}), damage(1, observe.Box{}),
+		damage(2, observe.Box{20, 300, 200, 60})}}
+	got := serve(t, o, "expect", `{"change":true,"timeout":2}`)
+	if !got.flag("ok") || got.code != 0 || got.list("met")[0] != "the screen changes" {
+		t.Fatalf("answer %s", got.stdout)
+	}
+	if _, noted := got.body["note"]; noted {
+		t.Errorf("a screen that was still says nothing of motion: %s", got.stdout)
+	}
+}
+
+func TestExpectChangeDoesNotCountACaretBlink(t *testing.T) {
+	t.Parallel()
+	caret := observe.Box{200, 400, 2, 18}
+	o := &fakeObserver{screens: []ports.Screen{screenOf()}, records: []observe.ActivityRead{damage(1, observe.Box{}), damage(2, caret), damage(3, caret),
+		damage(4, caret), damage(5, observe.Box{300, 10, 90, 30})}}
+	got := serve(t, o, "expect", `{"change":true,"timeout":1}`)
+	if got.flag("ok") || got.str("error") != "expectation" || got.code != 16 {
+		t.Fatalf("a blinking caret and the clock are not a change: %s", got.stdout)
+	}
+	if unmet := got.list("unmet"); len(unmet) != 1 || unmet[0] != "the screen changes" {
+		t.Errorf("unmet %v", unmet)
+	}
+}
+
+func TestExpectChangeSaysWhenTheScreenWasAlreadyMoving(t *testing.T) {
+	t.Parallel()
+	o := &fakeObserver{screens: []ports.Screen{screenOf()}, age: 20 * time.Millisecond,
+		records: []observe.ActivityRead{damage(1, observe.Box{}), damage(2, observe.Box{20, 300, 200, 60})}}
+	got := serve(t, o, "expect", `{"change":true,"timeout":2}`)
+	if !got.flag("ok") || !strings.Contains(got.str("note"), "already changing before the action") {
+		t.Fatalf("answer %s", got.stdout)
+	}
+}
+
+func TestExpectFailureNamesForwardsThatAreDown(t *testing.T) {
+	t.Parallel()
+	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Home", 200, 300))}, forwards: []string{"forward-down: metro.test"}}
+	got := serve(t, o, "expect", `{"visible":["Done"],"timeout":1}`)
+	if got.flag("ok") || got.code != 16 {
+		t.Fatalf("answer %s", got.stdout)
+	}
+	if down := got.list("forward_down"); len(down) != 1 || down[0] != "forward-down: metro.test" {
+		t.Errorf("forward_down %v", down)
+	}
+	if unmet := got.list("unmet"); len(unmet) != 2 || unmet[1] != "forward-down: metro.test" || !strings.Contains(got.str("message"), "forward-down: metro.test") {
+		t.Errorf("unmet %v message %q", unmet, got.str("message"))
+	}
+}
+
+// inked is a white frame with a dark block in the box x, y, w, h.
+func inked(x, y, w, h int) []byte {
+	raw := make([]byte, 402*874*4)
+	for i := range raw {
+		raw[i] = 255
+	}
+	for row := y; row < y+h; row++ {
+		for col := x; col < x+w; col++ {
+			offset := (row*402 + col) * 4
+			raw[offset], raw[offset+1], raw[offset+2] = 10, 10, 10
+		}
+	}
+	return raw
+}
+
+func TestFindDrawnMarksTheMatchesAndKeepsEveryCandidate(t *testing.T) {
+	t.Parallel()
+	// "Password" the caption has ink; the field of the same label is empty: both stay, each says whether it is drawn.
+	caption, field := on(1, "Password", 100, 200), on(2, "Password", 100, 300)
+	o := &fakeObserver{screens: []ports.Screen{screenOf(caption, field)}, pixels: inked(90, 195, 12, 6)}
+	got := serve(t, o, "find", `{"label":"Password","drawn":true}`)
+	if !got.flag("ok") {
+		t.Fatalf("answer %s", got.stdout)
+	}
+	var matches []struct {
+		Drawn bool `json:"drawn"`
+		I     int  `json:"i"`
+	}
+	_ = json.Unmarshal(got.body["matches"], &matches)
+	if len(matches) != 2 || !matches[0].Drawn || matches[1].Drawn || matches[0].I != 1 {
+		t.Errorf("matches %+v in %s", matches, got.stdout)
+	}
+	plain := serve(t, o, "find", `{"label":"Password"}`)
+	if strings.Contains(plain.stdout, `"drawn"`) {
+		t.Errorf("without --drawn a match says nothing of ink: %s", plain.stdout)
+	}
+}
+
+func TestFindDrawnFailsForALabelWithNoInk(t *testing.T) {
+	t.Parallel()
+	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Welcome", 100, 200))}}
+	got := serve(t, o, "find", `{"label":"Welcome","drawn":true}`)
+	if got.flag("ok") || got.str("error") != "not-drawn" || got.code != 1 {
+		t.Fatalf("answer %s (exit %d)", got.stdout, got.code)
+	}
+	if !strings.Contains(got.str("message"), "'Welcome' is in the ui-tree but not drawn: no ink in its frame") || !strings.Contains(got.stdout, `"ink":[0.0]`) {
+		t.Errorf("answer %s", got.stdout)
+	}
+	if !strings.Contains(got.str("next"), "tap --text LABEL") {
+		t.Errorf("next %q", got.str("next"))
+	}
+}
+
+func TestExpectFailsWithItsScreenWhenTheLastReadIsSlow(t *testing.T) {
+	t.Parallel()
+	// A read of 400 ms that starts 300 ms before the end of the wait is not cut: the failure is the expectation, with the screen.
+	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Home", 200, 300))}, readTakes: 400 * time.Millisecond}
+	got := serve(t, o, "expect", `{"visible":["Done"],"timeout":1}`)
+	if got.str("error") != "expectation" || got.code != 16 || len(got.list("visible")) != 1 {
 		t.Fatalf("answer %s", got.stdout)
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -63,7 +64,7 @@ func TestAnArmedExpectationComparesWithTheScreenFromBeforeTheInput(t *testing.T)
 		{"visible after", service.Conditions{Visible: []string{"Delta"}}, after, 1, true},
 		{"gone after", service.Conditions{Gone: []string{"Alpha"}}, before, 1, false},
 	} {
-		o := &fakeObserver{screens: []ports.Screen{before}, frames: [][]uint32{tiles(1)}}
+		o := &fakeObserver{screens: []ports.Screen{before}, records: []observe.ActivityRead{{Count: 1}}}
 		a := newAround(o, "swipe")
 		tc.want.Timeout = seconds(2)
 		expecting, refused := a.verbs.Arm(t.Context(), &a.call, o.clock.now, &tc.want)
@@ -71,7 +72,8 @@ func TestAnArmedExpectationComparesWithTheScreenFromBeforeTheInput(t *testing.T)
 			t.Fatalf("%s: %+v %s", tc.name, refused, a.stdout.String())
 		}
 		// the input happens here
-		o.screens, o.reads, o.frames, o.frame = []ports.Screen{tc.then}, 0, [][]uint32{tiles(tc.pix)}, 0
+		o.screens, o.reads = []ports.Screen{tc.then}, 0
+		o.records, o.recordAt = []observe.ActivityRead{{Count: uint64(tc.pix), Box: observe.Box{20, 300, 200, 60}}}, 0
 		found := expecting.Check(t.Context(), &service.InputDone{
 			Durations: map[string]service.Duration{"settle_timeout": {Given: "5.0", AppMS: 5000, WallMS: 5000}},
 			Effect:    json.RawMessage(`{"screen_changed":true}`)})
