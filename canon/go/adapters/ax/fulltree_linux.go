@@ -1,3 +1,4 @@
+// Package ax reads accessibility observations through the guest boundary.
 package ax
 
 import (

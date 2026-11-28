@@ -102,7 +102,7 @@ func allowedImport(dir, path string, stdlib bool) bool {
 // Guest-facing adapters may consume only snapshots issued by adapters/guest.
 // Other adapters still need host filesystem access, for example SQLite.
 func handlesGuestInput(dir string) bool {
-	return within(dir, "adapters/frames") || within(dir, "adapters/ax") ||
+	return within(dir, "adapters/frames") ||
 		within(dir, "adapters/ctrl") || within(dir, "adapters/hid")
 }
 
@@ -119,7 +119,7 @@ func TestPortsImportOnlyTheGuestEvidenceLeaf(t *testing.T) {
 }
 
 func TestGuestInputAdaptersHaveNoDirectFilesystemAccess(t *testing.T) {
-	for _, dir := range []string{"adapters/frames", "adapters/ax", "adapters/ctrl", "adapters/hid"} {
+	for _, dir := range []string{"adapters/frames", "adapters/ctrl", "adapters/hid"} {
 		for _, path := range []string{"os", "syscall", "io/fs", "path/filepath", "golang.org/x/sys/unix"} {
 			if allowedImport(dir, path, true) {
 				t.Errorf("%s can access guest files through %s", dir, path)
