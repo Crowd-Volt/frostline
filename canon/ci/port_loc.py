@@ -4,7 +4,9 @@
 canon/ci/port_ledger.json records:
   port     each PORT file and its line count (newlines); the baseline is their sum
   retired  PORT files that are gone (kept so --since can count them at older commits)
-  ops      every other non-test Python file under canon/stack/tools and runtime, with why it is not PORT
+  ops      every other non-test Python file under the scan roots (canon/stack/tools, canon/extensions and runtime), with
+           why it is not PORT. canon/extensions holds no Python since `rn` moved into the Go front (#1729): its markers,
+           observer source and examples are data, so a new Python file there is refused like anywhere else
   raises   the permitted growth: {"lines": N, "kind": "fix" | "security", "reason": "..."}; append only
 
   python3 canon/ci/port_loc.py [--since REV]   PORT LOC, files left, and the change since REV (the weekly number)
@@ -22,7 +24,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LEDGER = 'canon/ci/port_ledger.json'
-SCAN_ROOTS = ('canon/stack/tools', 'runtime')
+SCAN_ROOTS = ('canon/stack/tools', 'canon/extensions', 'runtime')
 FIX_CAP = 40        # root's addendum: a bug fix, parity step or seal blocker may add this much, net, per PR
 FIX_COMMAND = 'python3 canon/ci/port_loc.py --fix'
 

@@ -1,7 +1,9 @@
 package rn
 
 import (
+	"bytes"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -101,5 +103,34 @@ func writeFile(t *testing.T, path, text string) {
 	t.Helper()
 	if err := writePrivateText(path, text); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The adapter's app is a positional word of the keeper's command line: one that reads as an option, and minutes outside
+// what `rn up --minutes` takes, are refused before any keeper starts.
+func TestAdapterRefusesAnAppOrMinutesTheCommandLineWouldNot(t *testing.T) {
+	for _, test := range []struct {
+		name, request, want string
+	}{
+		{"option as app", `{"action":"up","app":"--forward=22"}`, "app must be an app name"},
+		{"short option as app", `{"action":"up","app":"-x"}`, "app must be an app name"},
+		{"no app", `{"action":"up"}`, "app must be an app name"},
+		{"path as app", `{"action":"up","app":"../x"}`, "app must be an app name"},
+		{"negative minutes", `{"action":"up","app":"MyApp","minutes":-1}`, "minutes must be 1 to 1440"},
+		{"too many minutes", `{"action":"up","app":"MyApp","minutes":1441}`, "minutes must be 1 to 1440"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var out bytes.Buffer
+			home := t.TempDir()
+			e := &Env{Home: home, Cwd: home, Device: "d1", IO: IO{Stdin: strings.NewReader(test.request), Stdout: &out, Stderr: io.Discard}}
+			if code := e.runAdapter(t.Context()); code == 0 || !strings.Contains(out.String(), test.want) {
+				t.Fatalf("exit %d: %s", code, out.String())
+			}
+		})
+	}
+	for _, request := range []adapterRequest{{App: "MyApp"}, {App: "My App 2.dev", Minutes: 1440}, {App: "a", Minutes: 1}} {
+		if err := request.validate(); err != nil {
+			t.Errorf("%q %d: %v", request.App, request.Minutes, err)
+		}
 	}
 }

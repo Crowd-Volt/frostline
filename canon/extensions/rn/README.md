@@ -16,7 +16,7 @@ frostline --device my-device rn up MyApp --forward 3000 --forward 4000 --wait-fo
 
 `--forward 3000,4000` is the same as repeating the option. `--port` is the Metro port (default 8081). A box allows each member eight forwards at once, so you can add up to seven backend ports.
 
-Before it touches the device, `rn up` checks that Metro and every forward port answer on `127.0.0.1`. If one does not, the command fails at once and names the port, with `"error": "preflight"`. On Linux a backend listener must belong to your Unix account or to root, such as a published container port.
+Before it touches the device, `rn up` checks that Metro and every forward port answer on `127.0.0.1`. If one does not, the command fails at once and names the port, with `"error": "preflight"`. On Linux a backend listener must belong to your Unix account or to root. Root is accepted because the root Docker daemon holds published container ports. On a shared machine this includes a container another account published through that daemon, which takes root-equivalent access there. Listeners of other accounts are refused.
 
 The command prints one JSON line on stdout with the `session` ID, and a short summary on stderr unless you pass `--json`. Each entry in `forwards` gives the address the device uses:
 

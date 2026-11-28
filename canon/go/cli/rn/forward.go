@@ -293,8 +293,9 @@ func socketPair() (net.Conn, net.Conn, error) {
 
 var errBackendOwner = errors.New("the listener belongs to another Unix account")
 
-// backendConnect dials the caller's backend on loopback. On Linux the listener must be this account's, or root's (a
-// published container's proxy): another member's process on the port never receives the app's requests.
+// backendConnect dials the caller's backend on loopback. On Linux the listener must be this account's or root's, so a
+// process another unprivileged account put on the port never receives the app's requests; backendOwnerAllowed says why
+// root's is accepted and what that does not cover.
 func backendConnect(ctx context.Context, port int, timeout time.Duration) (net.Conn, error) {
 	conn, err := dialTimeout(ctx, "tcp", net.JoinHostPort("127.0.0.1", fmt.Sprint(port)), timeout)
 	if err != nil {

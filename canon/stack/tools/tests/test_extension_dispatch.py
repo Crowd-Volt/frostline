@@ -160,7 +160,7 @@ class ExtensionDispatch(unittest.TestCase):
             self.assertIsNone(self.resolve(restricted=True))
             shipped.assert_called_once_with(self.prefix / 'libexec/frostline/frostline-custom', shipped=True)
 
-    def test_metadata_surfaces_shell_commands_and_moved_flags(self) -> None:
+    def test_metadata_surfaces_shell_commands(self) -> None:
         from frostline_code_mode import search
         from frostline_commands.host import Host
         from frostline_commands.host_reads import doctor
@@ -171,17 +171,13 @@ class ExtensionDispatch(unittest.TestCase):
         shipped.parent.parent.chmod(0o755)
         self.prefix.chmod(0o755)
         self.manifest(shipped, description='Launch with a local packager\x1b\x07',
-            example='frostline custom up MyApp --port 8081\x00',
-            replaces={
-                'up --old-flag': 'frostline custom up APP --port PORT',
-                'old-verb': 'frostline custom up APP',
-            })
-        for name in ('reload-rn', 'matrix', 'list', *EXT.SHIPPED_WORKFLOWS):
+            example='frostline custom up MyApp --port 8081\x00')
+        for name in ('hidden', 'matrix', 'list', *EXT.SHIPPED_WORKFLOWS):
             self.executable(shipped.parent, 'frostline-' + name)
         self.manifest(shipped.parent / 'frostline-list')
         self.manifest(shipped.parent / 'frostline-orphan')
         broken = self.executable(shipped.parent, 'frostline-aaa-invalid')
-        self.manifest(broken, description=3, replaces=[])
+        self.manifest(broken, description=3)
         ui = SimpleNamespace(c=lambda _style, line: line)
         with mock.patch.object(EXT, 'extension_dir', return_value=shipped.parent), \
                 mock.patch.object(EXT, '_fstat', self.protected_stat):
@@ -196,11 +192,6 @@ class ExtensionDispatch(unittest.TestCase):
             self.assertIn('Launch with a local packager', lines)
             self.assertNotIn('\x1b', lines)
             self.assertEqual([row['name'] for row in CU.help_json(argparse.ArgumentParser())['extensions']], ['custom'])
-            usage = CU.usage_extra(None, ['up', 'MyApp', '--old-flag=8081'],
-                                   'unrecognized arguments: --old-flag=8081')
-            self.assertEqual(usage['next'], 'frostline custom up APP --port PORT')
-            self.assertEqual(EXT.replacement(['old-verb', 'MyApp']), ('old-verb', 'frostline custom up APP'))
-            self.assertIsNone(EXT.replacement(['up', 'MyApp', '--', '--old-flag']))
             query = {'query': 'local packager'}
             self.assertEqual(search(query)['items'], [])
             host = Host({
@@ -218,7 +209,7 @@ class ExtensionDispatch(unittest.TestCase):
 
     def test_box_requires_public_manifest_and_keeps_builtin_workflows(self) -> None:
         root = self.prefix / 'libexec/frostline'
-        for name in ('custom', 'reload-rn', 'matrix', 'list'):
+        for name in ('custom', 'hidden', 'matrix', 'list'):
             self.executable(root, 'frostline-' + name)
         for directory in (self.prefix, root.parent, root):
             directory.chmod(0o755)
@@ -228,12 +219,8 @@ class ExtensionDispatch(unittest.TestCase):
         with mock.patch.object(EXT, '_fstat', self.protected_stat):
             for restricted in (True, False):
                 self.assertEqual(self.resolve(restricted=restricted), root / 'frostline-custom')
-                for name in ('reload-rn', 'matrix', 'list'):
+                for name in ('hidden', 'matrix', 'list'):
                     self.assertIsNone(self.resolve(name=name, restricted=restricted), name)
-            adapter = EXT.resolve_shipped_adapter('rn', self.prefix)
-            assert adapter is not None
-            self.assertEqual(adapter[0], root / 'frostline-reload-rn')
-            os.close(adapter[1])
             manifest.chmod(0o664)
             self.assertIsNone(self.resolve(restricted=True))
             manifest.chmod(0o644)

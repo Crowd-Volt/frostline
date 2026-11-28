@@ -14,6 +14,10 @@ import (
 	"time"
 )
 
+// maxPackagerFrame is the largest frame the front's own packager socket takes. Packager messages are a few hundred bytes, and
+// anything that can open the Metro forward chooses the declared length, so a longer one ends the socket before it is read.
+const maxPackagerFrame = 1 << 20
+
 // wsGUID is the RFC 6455 accept-key constant.
 const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
@@ -42,7 +46,7 @@ const reloadMessage = `{"version": 2, "method": "reload"}`
 
 // websocket is the front's own packager socket when Metro does not take the upgrade: it answers pings and closes, and
 // holds /message sockets open for reloads. It returns how many frames came; a socket error ends it like the Python's
-// raised OSError.
+// raised OSError. A fragment, or a frame over maxPackagerFrame, closes the socket.
 func (f *Front) websocket(conn net.Conn, first []byte, hdrs headers, rest []byte) (int, error) {
 	key, _ := hdrs.get("sec-websocket-key")
 	if _, err := conn.Write(append(append([]byte("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "),
@@ -68,7 +72,7 @@ func (f *Front) websocket(conn net.Conn, first []byte, hdrs headers, rest []byte
 		if buf, ok, err = recvExact(conn, 2, buf); !ok {
 			return frames, err
 		}
-		op, ln := buf[0]&0x0f, uint64(buf[1]&0x7f)
+		fin, op, ln := buf[0]&0x80 != 0, buf[0]&0x0f, uint64(buf[1]&0x7f)
 		masked, hl := buf[1]&0x80 != 0, 2
 		switch ln {
 		case 126:
@@ -86,8 +90,11 @@ func (f *Front) websocket(conn net.Conn, first []byte, hdrs headers, rest []byte
 		if masked {
 			maskLen = 4
 		}
-		if ln > 1<<40 {
-			return frames, nil
+		switch {
+		case !fin || op == 0:
+			return frames, sink.close(1002) // protocol error: packager messages are never fragmented
+		case ln > maxPackagerFrame:
+			return frames, sink.close(1009) // message too big
 		}
 		total := hl + maskLen + int(ln) // #nosec G115 -- bounded above
 		if buf, ok, err = recvExact(conn, total, buf); !ok {
@@ -116,10 +123,7 @@ func (f *Front) websocket(conn net.Conn, first []byte, hdrs headers, rest []byte
 				return frames, err
 			}
 		case 0x8:
-			sink.mu.Lock()
-			_, err = conn.Write([]byte{0x88, 0x02, 0x03, 0xe8})
-			sink.mu.Unlock()
-			return frames, err
+			return frames, sink.close(1000)
 		}
 	}
 }

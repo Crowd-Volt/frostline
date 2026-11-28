@@ -2,11 +2,16 @@ package main
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
 const runLocally = "Run it yourself on your machine and use `frostline forward PORT`."
 const buildLocally = "Build on your machine or build service, then upload the app with `frostline add PATH`."
+
+// A packager belongs to `frostline rn`: the launch and registration options that used to take one name it.
+const rnUp = "Use `frostline rn up APP --port PORT`."
+const addThenRNUp = "Use `frostline add PATH`, then `frostline rn up APP --port PORT`."
 
 const nameTheDevice = "Name the device on each call with `--device NAME`, or `export FROSTLINE_DEVICE=NAME`; `frostline mcp` still gives each connection its own device."
 
@@ -40,7 +45,25 @@ func removedCommand(argv []string) string {
 		flag, _, _ := strings.Cut(token, "=")
 		flags[flag] = true
 	}
+	own := argv[1:] // the words before `--`: what follows belongs to the app
+	if end := slices.Index(own, "--"); end >= 0 {
+		own = own[:end]
+	}
+	packager := func(names ...string) bool {
+		return slices.ContainsFunc(own, func(token string) bool {
+			flag, _, _ := strings.Cut(token, "=")
+			return slices.Contains(names, flag)
+		})
+	}
 	switch argv[0] {
+	case "up":
+		if packager("--metro", "--metro-url") {
+			return rnUp
+		}
+	case "add":
+		if packager("--metro-url") {
+			return addThenRNUp
+		}
 	case "svc", "job", "exec":
 		return runLocally
 	case "dev":

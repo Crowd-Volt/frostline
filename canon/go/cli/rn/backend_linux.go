@@ -8,25 +8,36 @@ import (
 	"strings"
 )
 
-// checkListenerOwner refuses a connection whose accepted side belongs to another account: a connection's far end reads as
-// uid 0 until the listener accepts it, so a root reading is checked against every LISTEN row of the port.
+// checkListenerOwner refuses a connection whose accepted side belongs to another account.
 func checkListenerOwner(conn net.Conn, port int) error {
 	uid, known := peerUID(conn)
-	self := os.Getuid()
-	if known && uid == self {
+	if backendOwnerAllowed(os.Getuid(), uid, known, func() map[int]bool { return listenerUIDs(port) }) {
 		return nil
 	}
-	if known && uid == 0 {
-		holders := listenerUIDs(port)
-		ok := len(holders) > 0
-		for holder := range holders {
-			ok = ok && (holder == 0 || holder == self)
-		}
-		if ok {
-			return nil
+	return errBackendOwner
+}
+
+// backendOwnerAllowed accepts this account's listeners and root's. Root's are accepted because the root Docker daemon holds
+// every published container port in docker-proxy, which is how many backends run. This does not tell whose container it
+// is: a container another account published through that daemon passes too. Whoever can publish there is already root on
+// this machine, so the check is no boundary against them; it is one against every account without root.
+//
+// A connection's far end reads as uid 0 until the listener accepts it, so a root reading counts only when every LISTEN row
+// of the port is root's or this account's.
+func backendOwnerAllowed(self, peer int, known bool, listeners func() map[int]bool) bool {
+	if !known || (peer != self && peer != 0) {
+		return false
+	}
+	if peer == self {
+		return true
+	}
+	holders := listeners()
+	for holder := range holders {
+		if holder != 0 && holder != self {
+			return false
 		}
 	}
-	return errBackendOwner
+	return len(holders) > 0
 }
 
 // tcpRows is the /proc/net/tcp and tcp6 rows: local, remote, state, uid.

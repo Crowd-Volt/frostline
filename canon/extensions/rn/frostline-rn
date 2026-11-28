@@ -1,4 +1,0 @@
-#!/bin/sh
-# `frostline rn` is answered by the front itself. This file only lets the kit list the extension and its `up --metro`
-# replacement hints (rn.ext.json); run directly it hands the call to the front.
-exec /usr/local/bin/frostline ${FROSTLINE_DEVICE:+--device "$FROSTLINE_DEVICE"} rn "$@"

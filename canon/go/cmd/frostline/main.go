@@ -165,6 +165,12 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if command == "" || command == "-h" || command == "--help" || command == "--help-all" {
 		return app.legacy(kit, raw)
 	}
+	if !dispatchOnly && asksForRNHelp(tokens) {
+		if _, werr := fmt.Fprintln(app.stdout, rnUsage); werr != nil {
+			return writeFailure(app.stderr, werr)
+		}
+		return 0
+	}
 	if len(argv) > 0 && argv[0] == "_dispatch" {
 		return writeFailure(app.stderr, errInternalUsage)
 	}
@@ -534,7 +540,7 @@ func streamsInput(catalog *schema.Catalog, verb string, args json.RawMessage) bo
 
 func reservedExtension(name string) bool {
 	switch name {
-	case "context", "control", "dev", "exec", "flb", "job", "project", "push", "recipe", "restart-app", "svc":
+	case "context", "control", "dev", "exec", "flb", "job", "project", "push", "recipe", "restart-app", "rn", "svc":
 		return true
 	default:
 		return false

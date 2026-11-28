@@ -521,7 +521,7 @@ def read_reload(root, uid=None):
           timeout_s: 60                   # optional 1..600
 
         reload:
-          kind: NAME                      # a shipped adapter: the kit's libexec/frostline/frostline-reload-NAME
+          kind: NAME                      # the adapter's name; status reports it
           config: {service: packager}     # the adapter's own settings (JSON values); gated by --trust-source too
     """
     uid = os.getuid() if uid is None else uid

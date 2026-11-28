@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"net"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -691,5 +693,57 @@ func TestProxyStatsLineIsSorted(t *testing.T) {
 	}
 	if got := f.Reload(); got["ok"] != false || got["reload_sent"] != 0 || got["message_sockets"] != 0 {
 		t.Fatalf("reload = %v", got)
+	}
+}
+
+// A frame's declared length and shape are refused from the header alone: nothing of the payload is sent here, so a front
+// that waited for it, or sized a buffer by the claim, would hang or grow.
+func TestProxyOwnMessageSocketRefusesBigAndFragmentedFrames(t *testing.T) {
+	huge := binary.BigEndian.AppendUint64([]byte{0x81, 0xff}, 1<<36)
+	justOver := binary.BigEndian.AppendUint64([]byte{0x81, 0xff}, maxPackagerFrame+1)
+	for _, test := range []struct {
+		name  string
+		frame []byte
+		code  uint16
+	}{
+		{"64 GiB claim", huge, 1009},
+		{"one byte over", justOver, 1009},
+		{"first fragment", []byte{0x01, 0x80}, 1002},
+		{"continuation", []byte{0x80, 0x80}, 1002},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			m := newMetro(t)
+			f, _ := pxFront(t, m.addr(), false)
+			client, server := pxPair(t)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				f.Handle(server)
+			}()
+			if err := client.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Write([]byte("GET /message HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: a2V5\r\n\r\n")); err != nil {
+				t.Fatal(err)
+			}
+			r := bufio.NewReader(client)
+			if _, _, ok, err := readHead(r); err != nil || !ok {
+				t.Fatalf("head: %v", err)
+			}
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			if _, err := client.Write(append(test.frame, 0, 0, 0, 0)); err != nil {
+				t.Fatal(err)
+			}
+			closing := make([]byte, 4)
+			if _, err := io.ReadFull(r, closing); err != nil || closing[0] != 0x88 || binary.BigEndian.Uint16(closing[2:]) != test.code {
+				t.Fatalf("close = %x, %v; want code %d", closing, err, test.code)
+			}
+			<-done
+			runtime.ReadMemStats(&after)
+			if grew := after.TotalAlloc - before.TotalAlloc; grew > 8<<20 {
+				t.Fatalf("refusing the frame allocated %d bytes", grew)
+			}
+		})
 	}
 }

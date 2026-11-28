@@ -19,6 +19,9 @@ import (
 // ErrUsage is a command line the verb does not accept.
 var ErrUsage = errors.New("usage")
 
+// maxMinutes is the longest a device session may be asked to run.
+const maxMinutes = 1440
+
 // reloadSettle is how long a second reload waits after the first: a reload right after one reached home crashed the app; 30 s
 // apart passed 3 of 3.
 const reloadSettle = 20 * time.Second
@@ -290,7 +293,7 @@ func (e *Env) runUp(ctx context.Context, args []string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if o.Minutes, _, err = flags.number("--minutes", 1, 1440); err != nil {
+	if o.Minutes, _, err = flags.number("--minutes", 1, maxMinutes); err != nil {
 		return 0, err
 	}
 	if o.Minutes == 0 {
@@ -526,7 +529,7 @@ func endSession(cmd *exec.Cmd, reaped <-chan struct{}) {
 	}
 }
 
-// runAdapter is the shipped project adapter (frostline-reload-rn): one JSON request from `frostline dev` on stdin. up starts
+// runAdapter is `rn adapter`, the `reload: {kind: rn}` project adapter: one JSON request on stdin. up starts
 // the RN session as a process of its own (it holds the device forward until the device goes down) and answers its launch
 // result; reload reloads with proof. config: {service: NAME (the packager service), port: N, ready: LABEL, settle_s: S}.
 func (e *Env) runAdapter(ctx context.Context) int {
@@ -558,6 +561,18 @@ type adapterRequest struct {
 	Minutes int      `json:"minutes"`
 }
 
+// validate refuses an `up` request whose app or minutes cannot go into a keeper's command line: the app is a positional
+// word there, so one that starts with "-" would be read as an option.
+func (r *adapterRequest) validate() error {
+	if !configAppRx.MatchString(r.App) {
+		return errors.New("app must be an app name: a letter or digit, then up to 63 letters, digits, dots, spaces, underscores or hyphens")
+	}
+	if r.Minutes < 0 || r.Minutes > maxMinutes {
+		return fmt.Errorf("minutes must be 1 to %d", maxMinutes)
+	}
+	return nil
+}
+
 func (e *Env) adapt(ctx context.Context, request *adapterRequest) (map[string]any, error) {
 	expect := request.Expect
 	if ready, present := request.Config["ready"]; expect == "" && present {
@@ -583,6 +598,9 @@ func (e *Env) adapt(ctx context.Context, request *adapterRequest) (map[string]an
 		}
 		return e.reloadWithProof(ctx, dir, expect, time.Duration(settle*float64(time.Second)), 120*time.Second)
 	case "up":
+		if err := request.validate(); err != nil {
+			return nil, err
+		}
 	default:
 		return nil, errors.New("unknown adapter action")
 	}

@@ -42,7 +42,6 @@ class Extension(TypedDict):
     name: str
     description: str
     example: str
-    replaces: dict[str, str]
 
 
 def extension_dir(prefix: str | Path | None = None) -> Path:
@@ -80,13 +79,10 @@ def parse_manifest(name: str, data: bytes) -> Extension | None:
         raise ValueError('extension name is reserved by a builtin command or alias')
     description = row.get('description', 'Shipped Frostline extension')
     example = row.get('example', f'frostline {name} --help')
-    replaces = row.get('replaces', {})
-    if not isinstance(description, str) or not isinstance(example, str) or not isinstance(replaces, dict) or not all(
-            isinstance(old, str) and isinstance(new, str) for old, new in replaces.items()):
-        raise ValueError('description and example must be strings, and replaces must map strings to strings')
+    if not isinstance(description, str) or not isinstance(example, str):
+        raise ValueError('description and example must be strings')
     clean = lambda value: ''.join(char for char in value if char.isprintable())  # noqa: E731
-    return {'name': name, 'description': clean(description), 'example': clean(example),
-            'replaces': {clean(old): clean(new) for old, new in replaces.items()}}
+    return {'name': name, 'description': clean(description), 'example': clean(example)}
 
 
 def _read_manifest(root: Path, name: str, *, shipped: bool = True) -> Extension | None:
@@ -121,21 +117,6 @@ def extension_help() -> list[str]:
     return ['', 'Installed extensions', *[
         f'  {row["name"]:<25} {row["description"]}' for row in rows
     ]] if rows else []
-
-
-def replacement(argv: list[str]) -> tuple[str, str] | None:
-    if not argv:
-        return None
-    command = argv[0]
-    words = argv[1:]
-    if '--' in words:
-        words = words[:words.index('--')]
-    for row in shipped_extensions():
-        for old, new in row['replaces'].items():
-            verb, _, flag = old.partition(' ')
-            if verb == command and (not flag or any(word.partition('=')[0] == flag for word in words)):
-                return old, new
-    return None
 
 
 def command(argv):
@@ -301,14 +282,6 @@ def _path_candidates(filename, search_path, cwd):
         if directory == cwd or '.frostline' in directory.parts:
             continue
         yield directory / filename
-
-
-def resolve_shipped_adapter(kind: str, prefix: Path) -> tuple[Path, int] | None:
-    if not NAME.fullmatch(kind):
-        return None
-    path = prefix / 'libexec' / 'frostline' / ('frostline-reload-' + kind)
-    fd = _open_pinned_file(path, shipped=True)
-    return (path, fd) if fd is not None else None
 
 
 def resolve_open(name, prefix, search_path, *, restricted, shipped_only: bool = False):

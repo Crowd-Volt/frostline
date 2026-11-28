@@ -278,11 +278,6 @@ def suggest_flags(p, verb, unknown):
 def usage_extra(p, argv, message):
     """extra fields for a usage error: {'did_you_mean': [...], 'next': '...', 'message': better text}. Never raises."""
     try:
-        import frostline_ext as EXT
-
-        if moved := EXT.replacement(argv):
-            old, new = moved
-            return {'message': f'{old} moved. Use {new}.', 'next': new}
         verb = next((x for x in argv if not x.startswith('-')), None)
         if 'invalid choice' in message and message.startswith('argument cmd:'):
             word = message.split("'")[1] if "'" in message else verb

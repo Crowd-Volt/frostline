@@ -79,6 +79,9 @@ func TestRemovedSpellingsNameTheirReplacement(t *testing.T) {
 		{"double-tap 201 437", "frostline tap X Y --count 2"},
 		{"hold 105 165 --ms 20s", "frostline swipe X1 Y1 X2 Y2 MS --hold MS"},
 		{"recipe save login", "frostline flow FILE"},
+		{"up MyApp --metro", "frostline rn up APP --port PORT"},
+		{"up MyApp --metro-url=127.0.0.1:8081", "frostline rn up APP --port PORT"},
+		{"add MyApp.app --metro-url 127.0.0.1:8081", "`frostline add PATH`, then `frostline rn up APP --port PORT`"},
 	} {
 		t.Run(test.line, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
@@ -102,6 +105,30 @@ func TestRemovedSpellingsNameTheirReplacement(t *testing.T) {
 	}
 	if text := removedCommand([]string{"type", "--", "--locate"}); text != "" {
 		t.Fatalf("typed text read as a flag: %q", text)
+	}
+	if text := removedCommand([]string{"up", "MyApp", "--", "--metro"}); text != "" {
+		t.Fatalf("an app's own word read as a flag: %q", text)
+	}
+}
+
+// `rn` is a front verb: its help comes from the front on a box, with no kit file and no Python.
+func TestRNHelpIsAnsweredByTheFront(t *testing.T) {
+	for _, line := range []string{"help rn", "rn help", "rn --help", "rn up --help"} {
+		t.Run(line, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			app := frontend{stdout: &stdout, stderr: &stderr, getenv: func(string) string { return "" },
+				lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return false },
+				isService: func() bool { return false }, uid: func() int { return 1000 },
+				exec:   func(string, []string, []string) int { t.Error("exec route"); return 125 },
+				legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
+				client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
+			if status := app.run(t.Context(), strings.Fields(line)); status != 0 || !strings.Contains(stdout.String(), "example: frostline rn up MyApp --port 8081 --wait-for Home") {
+				t.Fatalf("status %d: %s%s", status, stdout.String(), stderr.String())
+			}
+		})
+	}
+	if asksForRNHelp([]string{"rn", "up", "MyApp", "--", "--help"}) || asksForRNHelp([]string{"help", "up"}) || asksForRNHelp([]string{"rn", "up"}) {
+		t.Fatal("not a help request")
 	}
 }
 

@@ -3,6 +3,7 @@ package rn
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"io"
 	"net"
 	"os"
@@ -90,6 +91,14 @@ type wsSink struct {
 	conn net.Conn
 	path string
 	mu   sync.Mutex
+}
+
+// close sends a close frame with an RFC 6455 status code.
+func (s *wsSink) close(code uint16) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.conn.Write(binary.BigEndian.AppendUint16([]byte{0x88, 0x02}, code))
+	return err //nolint:wrapcheck // a socket error ends the socket, like the Python's raised OSError
 }
 
 // frontApp is what the app's own requests came to.

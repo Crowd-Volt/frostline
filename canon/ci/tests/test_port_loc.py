@@ -104,7 +104,9 @@ class Ratchet(unittest.TestCase):
     def test_new_python_file_fails(self):
         self.write('canon/stack/tools/feature.py', 1)
         self.write('runtime/probe/helper', 1, head='#!/usr/bin/env python3\n')
-        self.check(1, 'canon/stack/tools/feature.py: new Python file', 'runtime/probe/helper: new Python file')
+        self.write('canon/extensions/rn/adapter.py', 1)
+        self.check(1, 'canon/stack/tools/feature.py: new Python file', 'runtime/probe/helper: new Python file',
+                   'canon/extensions/rn/adapter.py: new Python file')
 
     def test_tests_and_ops_with_a_reason_pass(self):
         self.write('canon/stack/tools/tests/helper.py', 1)

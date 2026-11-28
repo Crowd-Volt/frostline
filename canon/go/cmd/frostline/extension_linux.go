@@ -276,19 +276,6 @@ func extensionManifestPublic(data []byte) bool {
 			if len(value) == 0 || value[0] != '"' {
 				return false
 			}
-		case "replaces":
-			if len(value) == 0 || value[0] != '{' {
-				return false
-			}
-			var replacements map[string]json.RawMessage
-			if json.Unmarshal(value, &replacements) != nil {
-				return false
-			}
-			for _, replacement := range replacements {
-				if len(replacement) == 0 || replacement[0] != '"' {
-					return false
-				}
-			}
 		}
 	}
 	end, err := decoder.Token()

@@ -20,7 +20,6 @@ import io
 import json
 import os
 import re
-import runpy
 import shlex
 import sys
 import tempfile
@@ -184,10 +183,6 @@ class CLI:
         finally:
             sys.argv = argv0
         self.parser = self.fl.parser()
-        from frostline_ext import MANIFEST_SUFFIX
-
-        self.extensions = {path.parent.name: path.parent / ('frostline-' + path.parent.name)
-                           for path in STACK.parent.glob('extensions/*/*' + MANIFEST_SUFFIX)}
 
     def _guarded(self, fn):
         """run FN with every ArgumentParser raising Refused on an error and Parsed after a successful parse"""
@@ -221,9 +216,6 @@ class CLI:
         cmd = toks[0]
         if cmd in FRONT_ONLY:   # the Go front answers these itself: the Python parser has no grammar for them
             return FRONT_ONLY[cmd](toks[1:])
-        if cmd in self.extensions:
-            main = runpy.run_path(str(self.extensions[cmd]))['main']
-            return self._guarded(lambda: main(toks[1:]))
         if set(toks[1:]) & {'--help', '-h', '--help-all'}:   # help after any verb, anywhere on the line
             toks = [cmd]
             return None if cmd in set(self.parser._subparsers._group_actions[0].choices) | {'setup', 'update', 'exec', 'view', 'mcp', 'skill'} \
@@ -231,7 +223,7 @@ class CLI:
         if cmd == 'help':   # answered before the parser: a verb (or alias), time, --all, --json
             import frostline_cliux as CU
             import frostline_skill as SK
-            known = set(CU.public_verbs(self.parser)) | set(CU.EXTRA_VERBS) | set(CU.ALIASES) | set(self.extensions) | {'time', 'first-hour', 'loop', '--all', '--json'} | set(SK.GUIDE_TOPICS) | set(SK.GUIDE_ALIASES)
+            known = set(CU.public_verbs(self.parser)) | set(CU.EXTRA_VERBS) | set(CU.ALIASES) | {'time', 'first-hour', 'loop', '--all', '--json'} | set(SK.GUIDE_TOPICS) | set(SK.GUIDE_ALIASES)
             bad = [t for t in toks[1:] if t not in known and not t.isupper()]   # VERB is a placeholder
             return 'help does not know %s' % ' '.join(bad) if bad else None
         if cmd == 'setup':

@@ -43,11 +43,27 @@ On your devices on the box:
 Every other command is box-only for now: run it over ssh (ssh YOU@%s frostline COMMAND).
 `
 	helpWidth = 100
-	rnUsage   = `usage: frostline rn up [APP] [--port PORT] [--forward PORT] [--wait-for LABEL]   run where Metro runs, and leave it running
+	rnUsage   = `Launch a React Native or Expo development build with a local Metro packager.
+
+usage: frostline rn up [APP] [--port PORT] [--forward PORT] [--wait-for LABEL]   run where Metro runs, and leave it running
        frostline rn up --attach | rn down | rn status
        frostline rn reload [--expect LABEL] [--settle S]
-       frostline rn push ... | rn adapter`
+       frostline rn push ... | rn adapter
+
+example: frostline rn up MyApp --port 8081 --wait-for Home`
 )
+
+// asksForRNHelp is `help rn`, `rn help` and `rn ... --help` (anything after `--` is not a help request). The front answers
+// them from rnUsage; through a context, contextHelp answers `help rn` first, with the same text.
+func asksForRNHelp(tokens []string) bool {
+	switch {
+	case len(tokens) < 2:
+		return false
+	case tokens[0] == "help":
+		return tokens[1] == "rn"
+	}
+	return tokens[0] == "rn" && (tokens[1] == "help" || helpRequested(tokens[1:]))
+}
 
 // routeContextInfo answers `version` and `help` when a context is chosen. A laptop has no kit, so neither can come from
 // the files a box reads: version shows this front and asks the box for its build, and help lists what a context carries.
