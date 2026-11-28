@@ -11789,28 +11789,6 @@ def compact(nodes):
     return out
 
 
-def scrollers_to_interface(o, scrollers):
-    """the observer's scrollers (display points) as interface points: the visible frame f, and each axis's direction d (the way the
-    content offset grows) turned with the screen"""
-    if o == 1:
-        return scrollers
-    ox, oy = to_interface(o, 0, 0)
-    out = []
-    for sc in scrollers:
-        sc = dict(sc)
-        if sc.get('f'):
-            sc['f'] = rect_to_interface(o, list(sc['f']))
-        sc['axes'] = [dict(ax, d=[round(to_interface(o, *ax['d'])[0] - ox, 3), round(to_interface(o, *ax['d'])[1] - oy, 3)]) for ax in sc.get('axes') or []]
-        out.append(sc)
-    return out
-
-
-def cmd_ui_tree(a):
-    from frostline_commands import observation
-
-    return observation.ui_tree(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
 # lab 4 L4-0135: typographic quotes and no-break spaces compare as their plain forms. An app's text and the accessibility
 # label of the same control differ there: Loop's onboarding button draws "Let’s Go!" and its tree label is "Let's Go!" (MEASURED
 # lab 4 turn 36, canon4.19 with the AccessibilityBundles at the first read), so a flow written from either missed the other.

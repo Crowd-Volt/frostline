@@ -48,7 +48,6 @@ tap-label
 test
 trust
 type
-ui-tree
 up
 update
 version

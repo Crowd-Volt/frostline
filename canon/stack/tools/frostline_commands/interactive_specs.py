@@ -499,7 +499,7 @@ class UiTreeArgs:
 UI_TREE = Command[UiTreeArgs, Host, Result](
     name="ui-tree",
     args_type=UiTreeArgs,
-    handler=LazyHandler("observation", "ui_tree"),
+    handler=LazyHandler("observation", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="what is on screen: labelled elements with their tap centres (readable rows in a terminal or with --text; JSON in a pipe or with --json)",
     examples=(
@@ -519,7 +519,7 @@ UI_TREE = Command[UiTreeArgs, Host, Result](
         "ui-tree": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.ui-tree.r_tree",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
@@ -537,7 +537,6 @@ UI_TREE = Command[UiTreeArgs, Host, Result](
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_ui.py",
             ],
             "policy": ["ui-tree", "free"],
             "skill": False,

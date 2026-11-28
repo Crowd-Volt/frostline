@@ -182,20 +182,6 @@ class Service(unittest.TestCase):
         self.assertTrue(p.parse_args(['ui-tree', '--text']).text)
         self.assertFalse(p.parse_args(['ui-tree']).text)
 
-    def test_ui_tree_text_rows(self):   # item 22: the rows a terminal gets, for a caller whose stdout is a pipe
-        nodes = [{'label': 'Settings', 'c': [201, 425.5], 'vis': True, 'button': True}, {'label': 'hidden', 'c': [1, 1], 'vis': False}]
-        buf = io.StringIO()
-        with mock.patch.object(F, 'live_session', lambda *a, **k: {'id': 's'}), mock.patch.object(F, 'get_tree', lambda s, al, extra='', **k: {'nodes': nodes}), \
-                mock.patch.object(F, 'scene_orientation', lambda s: 1), redirect_stdout(buf), self.assertRaises(SystemExit) as c:
-            F.cmd_ui_tree(F.parser().parse_args(['ui-tree', '--text']))
-        self.assertEqual(c.exception.code, 0)
-        lines = buf.getvalue().splitlines()
-        self.assertTrue(lines[0].startswith('1 labelled elements on screen'))
-        self.assertIn('Settings', lines[1])
-        self.assertIn('button 201,425', lines[1])
-        self.assertNotIn('\x1b', buf.getvalue())
-        self.assertNotIn('{', buf.getvalue())
-
 
 if __name__ == '__main__':
     unittest.main()

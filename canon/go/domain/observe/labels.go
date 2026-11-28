@@ -2,6 +2,7 @@ package observe
 
 import (
 	"cmp"
+	"encoding/json"
 	"math"
 	"slices"
 	"strconv"
@@ -31,25 +32,27 @@ type Node struct {
 	Value       string `json:"value"`
 	Placeholder string `json:"placeholder"`
 	// OccludedBy names what covers a hosted node ("app"); only the full-tree read sets it.
-	OccludedBy     string    `json:"-"`
-	Frame          []float64 `json:"f"`
-	Center         []float64 `json:"c"`
-	ID             NodeID    `json:"i"`
-	Parent         NodeID    `json:"p"`
-	Depth          int32     `json:"d"`
-	PID            int32     `json:"pid"` // the hosted process, for a hosted node
-	Button         bool      `json:"button"`
-	Field          bool      `json:"field"`
-	Secure         bool      `json:"secure"`
-	IsSecure       bool      `json:"isSecure"`
-	Noninteractive bool      `json:"noint"`
-	Disabled       bool      `json:"disabled"`
-	Link           bool      `json:"link"`
-	Occluded       bool      `json:"occluded"`
-	Selected       bool      `json:"selected"`
-	Heading        bool      `json:"heading"`
-	Header         bool      `json:"header"`
-	Keyboard       bool      `json:"keyboard"`
+	OccludedBy string `json:"-"`
+	// Raw is the observer's own record of the node, as it wrote it (ui-tree prints every field of it).
+	Raw            json.RawMessage `json:"-"`
+	Frame          []float64       `json:"f"`
+	Center         []float64       `json:"c"`
+	ID             NodeID          `json:"i"`
+	Parent         NodeID          `json:"p"`
+	Depth          int32           `json:"d"`
+	PID            int32           `json:"pid"` // the hosted process, for a hosted node
+	Button         bool            `json:"button"`
+	Field          bool            `json:"field"`
+	Secure         bool            `json:"secure"`
+	IsSecure       bool            `json:"isSecure"`
+	Noninteractive bool            `json:"noint"`
+	Disabled       bool            `json:"disabled"`
+	Link           bool            `json:"link"`
+	Occluded       bool            `json:"occluded"`
+	Selected       bool            `json:"selected"`
+	Heading        bool            `json:"heading"`
+	Header         bool            `json:"header"`
+	Keyboard       bool            `json:"keyboard"`
 }
 
 // LabelRow is the visible label and geometry returned by a text look.

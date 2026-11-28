@@ -95,6 +95,10 @@ type Report struct {
 	PlaceFailed     bool
 	OcclusionFailed bool
 	OcclusionNoRead bool
+	// AlertAdded says a system alert's nodes were appended.
+	AlertAdded bool
+	// RemoteViews is how many remote views the app said it shows when the occlusion read ran.
+	RemoteViews float64
 }
 
 // maxHitPoints is how many distinct centres one hit test carries.
@@ -127,6 +131,7 @@ func Compose(nodes []Node, parts *Parts) ([]Node, Report) {
 		report.place(out, parts)
 		report.occlude(out, parts)
 	}
+	report.AlertAdded = parts.Alert != nil
 	return appendAlert(out, parts.Alert), report
 }
 
@@ -235,6 +240,7 @@ func (r *Report) occlude(nodes []Node, parts *Parts) {
 		r.OcclusionNoRead = true
 		return
 	}
+	r.RemoteViews = answer.RemoteViews
 	covered := make(map[Point]bool, len(centres))
 	for i, p := range centres {
 		covered[p] = answer.Answers[i] == 0

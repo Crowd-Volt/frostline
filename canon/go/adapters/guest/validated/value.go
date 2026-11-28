@@ -41,7 +41,18 @@ type Tree struct {
 	skipped []observe.SkippedNode
 }
 
-type treeExt struct{ windows []observe.Window }
+type treeExt struct {
+	reply   []byte
+	windows []observe.Window
+}
+
+// Reply is the resident's reply as it came (the fields of it that are not nodes: counts, timings, limits, scrollers).
+func (t Tree) Reply() []byte {
+	if t.ext == nil {
+		return nil
+	}
+	return t.ext.reply
+}
 
 // Cut says the observer cut this tree read at its limits, or is nil when it did not.
 func (t Tree) Cut() *observe.TreeCut {
@@ -78,6 +89,19 @@ func (t Tree) Complete(parts *observe.Parts) (Tree, observe.Report) {
 		}
 	}
 	return out, report
+}
+
+// Nodes lists the checked nodes in tree order (a copy of the list; each node's own slices are the tree's).
+func (t Tree) Nodes() []observe.Node { return slices.Clone(t.nodes) }
+
+// SystemAlert is the system alert the tree carries (the resident's own, or the one DisplayHost's file added), or nil.
+func (t Tree) SystemAlert() *observe.SystemAlert {
+	if t.alert == nil {
+		return nil
+	}
+	alert := *t.alert
+	alert.Buttons = slices.Clone(alert.Buttons)
+	return &alert
 }
 
 // Skipped lists the nodes validation dropped or normalized, in payload order.
@@ -243,8 +267,8 @@ func (p *PNG) Reader() io.Reader { return p.reader() }
 
 // MintTree is reserved for the guest validation boundary.
 func MintTree(nodes []observe.Node, alert *observe.SystemAlert, skipped []observe.SkippedNode, cut *observe.TreeCut,
-	windows []observe.Window) Validated[Tree] {
-	return Validated[Tree]{value: Tree{nodes: nodes, alert: alert, skipped: skipped, cut: cut, ext: &treeExt{windows: windows}}, valid: true}
+	windows []observe.Window, reply []byte) Validated[Tree] {
+	return Validated[Tree]{value: Tree{nodes: nodes, alert: alert, skipped: skipped, cut: cut, ext: &treeExt{windows: windows, reply: reply}}, valid: true}
 }
 
 // MintPNG is reserved for the guest validation boundary. reader must return

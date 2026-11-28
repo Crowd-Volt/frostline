@@ -467,8 +467,11 @@ func lateReadHandlers(home, state string, facts hostfacts.Host, bridge *legacyBr
 }
 
 func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[string]service.Handler {
-	history := &lookHistory{}
+	history, trees := &lookHistory{}, &treeHistory{}
 	return map[string]service.Handler{
+		"ui-tree": func(ctx context.Context, call *service.Call) service.Outcome {
+			return renderObservationFailure(call, uiTreeRead(ctx, call, state, uid, bridge.owners, trees))
+		},
 		"look": func(ctx context.Context, call *service.Call) service.Outcome {
 			return renderObservationFailure(call, lookLabels(ctx, call, state, uid, bridge.owners, history))
 		},

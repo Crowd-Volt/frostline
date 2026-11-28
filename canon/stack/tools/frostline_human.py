@@ -1065,34 +1065,6 @@ def r_look(ui, o, cfg):
     return lines
 
 
-def tree_label_order(row):
-    """Reading order in interface points, matching look's 8-point rows."""
-    center = row.get('c')
-    if not center:
-        return (float('inf'), 0)
-    x, y = center[:2]
-    return (round(round(y, 1) / 8), round(x, 1))
-
-
-def r_tree(ui, o, cfg):
-    nodes = sorted(o.get('nodes') or [], key=tree_label_order)
-    rows, seen = [], set()
-    for n in nodes:
-        name = n.get('label') or n.get('text') or n.get('id')
-        if not name or (n.get('vis') is False):
-            continue
-        c = n.get('c') or [0, 0]
-        if (name, int(c[0]), int(c[1])) in seen:   # the observer reports a control and its label at one point
-            continue
-        seen.add((name, int(c[0]), int(c[1])))
-        rows.append('  %-34s %-6s %s' % (name[:34], 'button' if n.get('button') else '', '%d,%d' % (c[0], c[1])))
-    head = '%d labelled elements on screen  %s' % (len(rows), _dim(ui, '(tap one: frostline tap-label "NAME"; all: --json)'))
-    cut = ['  ' + o['truncated_note']] if o.get('truncated_note') else []
-    if cut and o.get('truncated_next'):
-        cut.append('  next: ' + o['truncated_next'])
-    return [head] + cut + rows[:60] + (['  ... %d more (--json for all)' % (len(rows) - 60)] if len(rows) > 60 else [])
-
-
 def r_find(ui, o, cfg):
     m = o.get('matches') or []
     return [_ok(ui, 'Found %d: %s' % (len(m), ', '.join('%s at %d,%d' % (x.get('label'), x['c'][0], x['c'][1]) for x in m[:5])))]
@@ -1294,7 +1266,7 @@ def r_autopsy(ui: object, o: dict, cfg: object) -> list[str]:
 
 RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'devices': r_devices, 'screenshot': r_screenshot, 'tap': r_point, 
           'swipe': lambda ui, o, c: [_ok(ui, 'Swiped')], 'type': r_type, 'key': lambda ui, o, c: [_ok(ui, 'Pressed %s' % o.get('key', ''))],
-          'look': r_look, 'ui-tree': r_tree, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
+          'look': r_look, 'find': r_find, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
           'back': lambda ui, o, c: [_ok(ui, 'Went back')], 'wait-stable': lambda ui, o, c: [_ok(ui, 'Screen is still' if o.get('still', True) else _sentence(o.get('note') or 'still animating'))],
           'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
           'report': r_report, 'autopsy': r_autopsy, 'gc': r_gc}

@@ -4,11 +4,11 @@
     "tree",
     "ui"
   ],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.ui-tree.r_tree",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "owner",
@@ -27,8 +27,7 @@
       "frostline_core.py",
       "frostline_guard.py",
       "frostline_human.py",
-      "frostline_parser.py",
-      "frostline_ui.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "ui-tree",

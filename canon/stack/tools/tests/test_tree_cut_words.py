@@ -2,14 +2,11 @@
 the part it read as if it were the whole screen. The observer reads the app from the bottom of the z-order up, so a cut loses the
 frontmost layer (a sheet, an alert) unless it kept that layer on purpose."""
 
-import io
 import os
 import sys
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any
-from unittest import mock
 
 from _scratch import scratch_dir
 
@@ -81,53 +78,8 @@ class Words(unittest.TestCase):
         self.assertIn("its 0 nodes are here", zero["note"])
 
 
-class UiTree(unittest.TestCase):
-    def read(self, tree: dict[str, Any], *argv: str) -> dict[str, Any]:
-        with (
-            mock.patch.object(F, "live_session", lambda *a, **k: {"id": "s"}),
-            mock.patch.object(F, "get_tree", lambda s, al, extra="", **k: tree),
-            mock.patch.object(F, "scene_orientation", lambda s: 1),
-            mock.patch.object(F, "screen_size", lambda s: (402, 874)),
-            mock.patch.object(F, "interface_size", lambda o, size=None: (402, 874)),
-        ):
-            return F.cmd_ui_tree(F.parser().parse_args(["ui-tree", *argv]))
-
-    def test_the_json_says_it_and_carries_the_numbers(self) -> None:
-        out = self.read(dict(CUT, nodes=NODES))
-        self.assertEqual(
-            (
-                out["truncated"],
-                out["cap_nodes"],
-                out["cap_visited"],
-                out["frontmost_nodes"],
-            ),
-            (1, 5000, 30000, 43),
-        )
-        self.assertIn("at most 5000 nodes listed", out["truncated_note"])
-        self.assertIn("take a screenshot", out["truncated_next"])
-
-    def test_a_read_that_was_not_cut_has_no_note(self) -> None:
-        out = self.read({"truncated": 0, "nodes": NODES})
-        self.assertNotIn("truncated_note", out)
-        self.assertNotIn("cap_nodes", out)
-
-    def test_the_text_rows_say_it_first(self) -> None:
-        buf = io.StringIO()
-        with redirect_stdout(buf), self.assertRaises(SystemExit):
-            self.read(dict(CUT, nodes=NODES), "--text")
-        lines = buf.getvalue().splitlines()
-        self.assertTrue(lines[0].startswith("1 labelled elements on screen"))
-        self.assertIn("at most 5000 nodes listed", lines[1])
-        self.assertTrue(lines[2].lstrip().startswith("next: take a screenshot"))
-        self.assertIn("Settings", lines[3])
-
-    def test_the_text_rows_of_an_uncut_read_are_as_before(self) -> None:
-        buf = io.StringIO()
-        with redirect_stdout(buf), self.assertRaises(SystemExit):
-            self.read({"nodes": NODES}, "--text")
-        self.assertEqual(len(buf.getvalue().splitlines()), 2)
-
-    def test_the_human_look_and_tree_renderers_print_the_note(self) -> None:
+class Renderers(unittest.TestCase):
+    def test_the_human_look_renderer_prints_the_note(self) -> None:
         cut = H.tree_cut(CUT)
         assert cut is not None
         import frostline_ui as U

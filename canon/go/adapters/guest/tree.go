@@ -54,7 +54,7 @@ func ValidateTree(data []byte) (validated.Validated[validated.Tree], error) {
 	if err != nil {
 		return validated.Validated[validated.Tree]{}, err
 	}
-	return validated.MintTree(tree.Nodes, tree.Alert, tree.Skipped, tree.Cut, tree.Windows), nil
+	return validated.MintTree(tree.Nodes, tree.Alert, tree.Skipped, tree.Cut, tree.Windows, data), nil
 }
 
 type decodedTree struct {
@@ -125,6 +125,7 @@ func decodeNodes(raws []json.RawMessage) ([]observe.Node, []observe.SkippedNode)
 			skipped = append(skipped, observe.SkippedNode{Index: i, ID: -1, Reason: observe.SkipMalformed, Dropped: true})
 			continue
 		}
+		node.Raw = raw
 		if !inRange(node.Frame) || !inRange(node.Center) {
 			skipped = append(skipped, observe.SkippedNode{Index: i, ID: node.ID, Reason: observe.SkipCoordinateRange, Dropped: true})
 			continue

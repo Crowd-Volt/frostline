@@ -149,17 +149,6 @@ class ScrollFind(unittest.TestCase):
         self.assertIn('offset 500', F.scroll_note(rep))
 
 
-class Orientation(unittest.TestCase):
-    def test_ui_tree_scrollers_turn_with_the_interface(self):
-        sc = [{'f': [0, 0, 402, 874], 'axes': [{'a': 'y', 'pos': 0, 'min': 0, 'max': 9, 'd': [0, 1]}]}]
-        self.assertEqual(F.scrollers_to_interface(1, sc), sc)
-        landscape_right = F.scrollers_to_interface(3, sc)[0]
-        self.assertEqual(landscape_right['f'], [0, 0, 874, 402])
-        self.assertEqual(landscape_right['axes'][0]['d'], [1.0, 0.0])      # display y is interface x in LandscapeRight
-        self.assertEqual(F.scrollers_to_interface(2, sc)[0]['axes'][0]['d'], [0.0, -1.0])
-        self.assertEqual(sc[0]['axes'][0]['d'], [0, 1])                      # the observer's read is not changed
-
-
 class Surface(unittest.TestCase):
     def test_the_cli_takes_scroll_for_tap_label_and_find(self):
         for verb in ('tap-label', 'find'):
