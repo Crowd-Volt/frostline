@@ -106,6 +106,11 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Call, 
 	} else {
 		out.SHA256 = hex.EncodeToString(sample.Receipt.SHA256[:])
 	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return captureFailure(err)
+	}
+	c.LogResult = data
 	if c.Reply == wire.ReplyText && path != "-" && c.Output == wire.OutputHuman {
 		var renderErr error
 		if callerDestination {
@@ -127,10 +132,6 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Call, 
 			return artifactFailure(c, true, writeErr)
 		}
 		return service.Outcome{Started: true}
-	}
-	data, err := json.Marshal(out)
-	if err != nil {
-		return captureFailure(err)
 	}
 	if c.Reply == wire.ReplyText {
 		dst := c.Stdout
@@ -175,7 +176,7 @@ func captureFailure(err error) service.Outcome {
 		return observeError(wire.CodeDeviceFailure, "the resident could not observe the device", 20)
 	default:
 		return observeDetail(wire.CodeEvidenceUnavailable, "the resident could not supply checked evidence", 21,
-			&observeFields{Error: "evidence-unavailable", Why: evidenceWhy(err)})
+			&service.Failure{Error: "evidence-unavailable", Why: evidenceWhy(err)})
 	}
 }
 
@@ -203,22 +204,10 @@ func evidenceWhy(err error) string {
 
 // observeNext is observeError with the public error name and the command to run next, which the text and JSON replies show.
 func observeNext(code wire.Code, message string, exit int, name, next string) service.Outcome {
-	return observeDetail(code, message, exit, &observeFields{Error: name, Next: next})
+	return observeDetail(code, message, exit, &service.Failure{Error: name, Next: next})
 }
 
-// observeFields is what a failure reply carries beyond its message: the public error name, the next step and, for a read that
-// timed out, where the time went.
-type observeFields struct {
-	QueuedMS  *int64 `json:"queued_ms,omitempty"`
-	WaitedMS  *int64 `json:"waited_ms,omitempty"`
-	Error     string `json:"error"`
-	Next      string `json:"next"`
-	ReadState string `json:"read_state,omitempty"`
-	// Why names the step a read failed at when no better class fits (evidence-unavailable).
-	Why string `json:"why,omitempty"`
-}
-
-func observeDetail(code wire.Code, message string, exit int, fields *observeFields) service.Outcome {
+func observeDetail(code wire.Code, message string, exit int, fields *service.Failure) service.Outcome {
 	data, err := json.Marshal(fields)
 	if err != nil {
 		data = nil
@@ -265,7 +254,7 @@ func observerStallOutcome(report *stallReport) service.Outcome {
 	const relaunch = "if reads keep timing out, frostline relaunch restarts the app and keeps its data"
 	waited := report.WaitedMS / 1000
 	waitedMS := int64(math.Round(report.WaitedMS))
-	fields := &observeFields{Error: "timeout", ReadState: report.ReadState, WaitedMS: &waitedMS}
+	fields := &service.Failure{Error: "timeout", ReadState: report.ReadState, WaitedMS: &waitedMS}
 	var message string
 	switch report.ReadState {
 	case "no-pickup":
@@ -299,23 +288,7 @@ func renderObservationFailure(call *service.Call, outcome service.Outcome) servi
 	if outcome.Err == nil || call.Reply != wire.ReplyText {
 		return outcome
 	}
-	failure := string(outcome.Err.Code)
-	switch outcome.Err.Code { //nolint:exhaustive // codes with different public spellings
-	case wire.CodeStaleSession:
-		failure = "stale-session"
-	case wire.CodeDeadline:
-		failure = "timeout"
-	case wire.CodeDeviceFailure:
-		failure = "device-failed"
-	case wire.CodeEvidenceUnavailable:
-		failure = "evidence-unavailable"
-	case wire.CodeDenied:
-		failure = "permission"
-	}
-	var detail observeFields
-	if len(outcome.Err.Data) != 0 && json.Unmarshal(outcome.Err.Data, &detail) == nil && detail.Error != "" {
-		failure = detail.Error
-	}
+	reply, detail := service.FailureReply(call.Verb, outcome.Err)
 	if call.Output != wire.OutputJSON {
 		_, _ = fmt.Fprintf(call.Stderr, "x %s\n", outcome.Err.Message)
 		if detail.Why != "" {
@@ -326,17 +299,6 @@ func renderObservationFailure(call *service.Call, outcome service.Outcome) servi
 		}
 		return outcome
 	}
-	_ = json.NewEncoder(call.Stdout).Encode(struct {
-		QueuedMS  *int64        `json:"queued_ms,omitempty"`
-		WaitedMS  *int64        `json:"waited_ms,omitempty"`
-		Command   wire.VerbName `json:"cmd"`
-		Error     string        `json:"error"`
-		Message   string        `json:"message"`
-		Next      string        `json:"next,omitempty"`
-		ReadState string        `json:"read_state,omitempty"`
-		Why       string        `json:"why,omitempty"`
-		OK        bool          `json:"ok"`
-	}{Command: call.Verb, Error: failure, Message: outcome.Err.Message, Next: detail.Next, ReadState: detail.ReadState, Why: detail.Why,
-		QueuedMS: detail.QueuedMS, WaitedMS: detail.WaitedMS})
+	_, _ = fmt.Fprintf(call.Stdout, "%s\n", reply)
 	return outcome
 }

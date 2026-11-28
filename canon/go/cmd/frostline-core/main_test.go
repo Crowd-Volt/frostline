@@ -26,6 +26,7 @@ import (
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/authz"
+	"frostline/service/calllog"
 )
 
 // box is a service on a temp socket, composed from the real adapters, with a shell script standing in for the Python CLI.
@@ -170,7 +171,8 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 	}
 	srv, err := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
 		Decoders: decoders(native, late), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd, Owners: owners},
-		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Handlers: native, LateReadHandlers: late, Park: park, Release: release})
+		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Handlers: native, LateReadHandlers: late, Park: park, Release: release,
+		CallLog: calllog.New(hostfacts.RunCalls{State: state, UID: uid})})
 	if err != nil || srv == nil {
 		t.Fatalf("new server: %v", err)
 	}

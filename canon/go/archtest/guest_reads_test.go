@@ -28,7 +28,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/control_linux.go:Dial",                       // host: the resident worker's host control socket
 		"adapters/hostfacts/control_linux.go:openControlDirectory",       // host: pins host state folders component by component, no links
 		"adapters/hostfacts/control_linux.go:nativeSupervisor",           // host: /proc of the host supervisor
-		"adapters/hostfacts/control_session_linux.go:ReadControlSession", // host: the host session record
+		"adapters/hostfacts/control_session_linux.go:readSessionRecord",  // host: the host session record
 		"adapters/hostfacts/ref_frame_linux.go:refFrameDir",              // host: pins the host-recorded run directory
 		"adapters/hostfacts/ref_frame_linux.go:LockRefInput",             // host: opens the host input lock
 		"adapters/hostfacts/ref_frame_linux.go:readRefDoc",               // host: reads the host-owned frame
@@ -37,6 +37,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/observation_shot_linux.go:openShotDirectory", // host: the run's host-owned shots folder
 		"adapters/hostfacts/observation_shot_linux.go:writeShot",         // host: creates a file inside the pinned host run
 		"adapters/hostfacts/cpu_burst_linux.go:cpuBurstEnabled",          // host: the admin's root-owned opt-in file, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 16 bytes
+		"adapters/hostfacts/run_records_linux.go:AppendRunFile",          // host: appends to a file of the pinned host run, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned
 		"adapters/hostfacts/cpu_burst_linux.go:readRunRecord",            // host: the session record under the pinned runs folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
 		"adapters/hostfacts/cpu_burst_linux.go:setUnitAffinity",          // host: the device unit's cgroup.procs and /proc task lists
 		"adapters/hostfacts/device_clock_linux.go:readDeviceClockRecord", // host: the runner's clock record in the pinned 0700 control folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 4 KiB

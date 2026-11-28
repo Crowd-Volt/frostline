@@ -73,45 +73,9 @@ func (e *RelaunchError) Is(target error) bool { return target == ErrNoControlSes
 // ReadControlSession resolves a named host record, or the solo record for an empty device. Its owner is the run's owner in
 // owners (the ownership store), never a value in the record: device code can read the state tree.
 func ReadControlSession(ctx context.Context, state string, uid uint32, device model.DeviceID, owners OwnerBook) (ControlSession, error) {
-	if err := ctx.Err(); err != nil {
-		return ControlSession{}, fmt.Errorf("read session: %w", err)
-	}
-	name := "session.json"
-	if device != "" {
-		if !deviceRE.MatchString(string(device)) {
-			return ControlSession{}, &model.InvalidValue{Field: "control device name"}
-		}
-		name = filepath.Join("devices", string(device), "session.json")
-	}
-	root, err := os.OpenRoot(state)
+	data, err := readSessionRecord(ctx, state, uid, device)
 	if err != nil {
-		return ControlSession{}, fmt.Errorf("open host state: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-	file, err := root.OpenFile(filepath.Join("frostline-agent", name), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return ControlSession{}, ErrNoControlSession
-	}
-	if err != nil {
-		return ControlSession{}, fmt.Errorf("open host session: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return ControlSession{}, fmt.Errorf("inspect host session: %w", err)
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || stat.Uid != uid || info.Mode().Perm()&0o002 != 0 ||
-		(info.Mode().Perm()&0o020 != 0 && int64(stat.Gid) != int64(os.Getegid())) {
-		return ControlSession{}, ErrControlPeer
-	}
-	const maxSessionBytes = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(file, maxSessionBytes+1))
-	if err != nil {
-		return ControlSession{}, fmt.Errorf("read host session: %w", err)
-	}
-	if len(data) > maxSessionBytes {
-		return ControlSession{}, ErrControlPeer
+		return ControlSession{}, err
 	}
 	session, err := decodeControlSession(state, uid, data)
 	if err != nil {
@@ -121,6 +85,52 @@ func ReadControlSession(ctx context.Context, state string, uid uint32, device mo
 		return ControlSession{}, err
 	}
 	return session, nil
+}
+
+// readSessionRecord returns the bytes of the host's session record for device (the solo record when it is empty): a regular
+// file of the service user that others cannot write, never a link. ErrNoControlSession means there is none.
+func readSessionRecord(ctx context.Context, state string, uid uint32, device model.DeviceID) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("read session: %w", err)
+	}
+	name := "session.json"
+	if device != "" {
+		if !deviceRE.MatchString(string(device)) {
+			return nil, &model.InvalidValue{Field: "control device name"}
+		}
+		name = filepath.Join("devices", string(device), "session.json")
+	}
+	root, err := os.OpenRoot(state)
+	if err != nil {
+		return nil, fmt.Errorf("open host state: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	file, err := root.OpenFile(filepath.Join("frostline-agent", name), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNoControlSession
+	}
+	if err != nil {
+		return nil, fmt.Errorf("open host session: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("inspect host session: %w", err)
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || stat.Uid != uid || info.Mode().Perm()&0o002 != 0 ||
+		(info.Mode().Perm()&0o020 != 0 && int64(stat.Gid) != int64(os.Getegid())) {
+		return nil, ErrControlPeer
+	}
+	const maxSessionBytes = 1 << 20
+	data, err := io.ReadAll(io.LimitReader(file, maxSessionBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read host session: %w", err)
+	}
+	if len(data) > maxSessionBytes {
+		return nil, ErrControlPeer
+	}
+	return data, nil
 }
 
 // withRunOwner sets the session's owner from the ownership store: the owner of the run the record names. A record with no

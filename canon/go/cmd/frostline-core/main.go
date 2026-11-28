@@ -28,6 +28,7 @@ import (
 	"frostline/domain/model"
 	"frostline/schema"
 	"frostline/service"
+	"frostline/service/calllog"
 )
 
 func main() {
@@ -383,6 +384,7 @@ func serve(args []string) error {
 		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: decoders,
 		Facts:  facts,
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
+		CallLog: calllog.New(hostfacts.RunCalls{State: *state, UID: uid}),
 		Handlers: map[string]service.Handler{"_blob": blobHandler(blobs), "_owner": ownerHandler(store, facts),
 			"_enroll": enrollHandler(store, boxMember(policies, local.SystemAccounts()), &signedmanifest.Signer{State: *state, Kit: *home})},
 		Park: func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error) {

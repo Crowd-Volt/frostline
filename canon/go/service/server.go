@@ -21,6 +21,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/service/authz"
+	"frostline/service/calllog"
 )
 
 // Limits (design §3, root's rulings 9).
@@ -68,7 +69,10 @@ type Outcome struct {
 
 // Call is everything a handler gets. No handler reads package state.
 type Call struct {
-	Deadline      time.Time
+	Deadline time.Time
+	// LogResult is the reply object the call log keeps for a verb a Go handler serves. A handler sets it to what it
+	// replies with; without it the log keeps the typed result or the failure reply.
+	LogResult     json.RawMessage
 	Args          Args
 	Stderr        io.Writer
 	Stdin         io.Reader
@@ -94,6 +98,8 @@ type Call struct {
 	Remote        bool
 	RunOwnerOnly  bool
 	Team          bool
+	// SelfRecorded says the handler ran the Python CLI, which writes the transcript row itself.
+	SelfRecorded bool
 }
 
 // Handler serves one verb.
@@ -109,6 +115,8 @@ type Config struct {
 	Accounts local.Accounts
 	Facts    authz.Facts
 	Legacy   LegacyRunner
+	// CallLog keeps the call records of the verbs Go handlers serve.
+	CallLog  *calllog.Log
 	Verbs    *Manifest
 	Decoders map[string]ArgsDecoder
 	Handlers map[string]Handler
@@ -855,6 +863,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	}
 	step(CeStarted)
 	var out Outcome
+	began := time.Now()
 	switch verb.Impl {
 	case ImplGo:
 		h := s.cfg.Handlers[verb.Name]
@@ -870,6 +879,9 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		out = s.cfg.Legacy.Run(ctx, call)
 	}
 	out = s.settle(ctx, out, mut)
+	if verb.Impl == ImplGo {
+		s.logCall(ctx, call, &out, began)
+	}
 	switch {
 	case out.Err != nil && out.Err.Code == wire.CodeOutcomeUnknown:
 		step(CeLost)

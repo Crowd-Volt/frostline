@@ -187,19 +187,24 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 	}
 	history.compare(c.Principal.UID, &out)
 	out.Milliseconds = float64(time.Since(started).Microseconds()) / 1_000
+	body, marshalErr := json.Marshal(out)
+	if marshalErr != nil {
+		return observeError(wire.CodeDeviceFailure, "could not encode look", 20)
+	}
+	c.LogResult = body
 	if c.Reply == wire.ReplyText && c.Output == wire.OutputHuman {
-		var body strings.Builder
-		fmt.Fprintln(&body, "✓ Screen "+out.Verdict)
+		var page strings.Builder
+		fmt.Fprintln(&page, "✓ Screen "+out.Verdict)
 		if len(out.Image) > 0 || len(out.InlinePNG) > 0 {
 			line := "  Inline image available with --json"
 			if out.ImageReason != "" {
 				line += " (" + out.ImageReason + ")"
 			}
-			fmt.Fprintln(&body, line)
+			fmt.Fprintln(&page, line)
 		}
 		for i := range labels.Labels {
 			row := &labels.Labels[i]
-			fmt.Fprintf(&body, "  %s  (%g,%g)\n", row.Label, row.X, row.Y)
+			fmt.Fprintf(&page, "  %s  (%g,%g)\n", row.Label, row.X, row.Y)
 		}
 		if out.Rows != nil {
 			for _, row := range *out.Rows {
@@ -207,30 +212,26 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 				if row.Label != nil {
 					text = strconv.Quote(*row.Label)
 				}
-				fmt.Fprintf(&body, "  %s [%s] %s (%g,%g)\n", row.Ref, row.Role, text, row.Center[0], row.Center[1])
+				fmt.Fprintf(&page, "  %s [%s] %s (%g,%g)\n", row.Ref, row.Role, text, row.Center[0], row.Center[1])
 			}
 		}
 		if out.LabelsNote != "" {
-			fmt.Fprintln(&body, "  "+out.LabelsNote)
+			fmt.Fprintln(&page, "  "+out.LabelsNote)
 		}
 		if out.TreeNote != "" {
-			fmt.Fprintln(&body, "  "+out.TreeNote)
-			fmt.Fprintln(&body, "  next: "+out.TreeNext)
+			fmt.Fprintln(&page, "  "+out.TreeNote)
+			fmt.Fprintln(&page, "  next: "+out.TreeNext)
 		}
 		if len(out.URLSchemes) > 0 {
-			fmt.Fprintln(&body, "  URL schemes  "+strings.Join(out.URLSchemes, ", "))
+			fmt.Fprintln(&page, "  URL schemes  "+strings.Join(out.URLSchemes, ", "))
 			for _, route := range out.FixtureRoutes {
-				fmt.Fprintln(&body, "  Fixture  "+route)
+				fmt.Fprintln(&page, "  Fixture  "+route)
 			}
 		}
-		if _, writeErr := fmt.Fprint(c.Stdout, body.String()); writeErr != nil {
+		if _, writeErr := fmt.Fprint(c.Stdout, page.String()); writeErr != nil {
 			return observeError(wire.CodeDeviceFailure, "could not write look", 20)
 		}
 		return service.Outcome{Started: true}
-	}
-	body, marshalErr := json.Marshal(out)
-	if marshalErr != nil {
-		return observeError(wire.CodeDeviceFailure, "could not encode look", 20)
 	}
 	if c.Reply == wire.ReplyTyped {
 		if len(body) > wire.MaxFrame-4096 {

@@ -1,0 +1,138 @@
+// Package calllog keeps the runs' call records, agent-calls.jsonl: what run list, run show, report and autopsy read to say
+// what was done to a device. Its rows are the ones the Python CLI's transcript writes for the verbs it serves.
+package calllog
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strings"
+	"time"
+
+	"frostline/domain/model"
+	"frostline/domain/observe"
+)
+
+// Row is one call, as it is handed to Record. It is written as one line, {"t":…,"argv":[…],"result":{…}}.
+type Row struct {
+	// Began is when the call started: the line's t.
+	Began time.Time
+	// Result is the call's reply object, a failure's too.
+	Result json.RawMessage
+	// Device names the device whose session's run takes the row; empty is the box's single session.
+	Device model.DeviceID
+	// Argv is the verb, then its canonical arguments.
+	Argv []string
+	// Took is how long the call ran: the result's ms, when it carries none of its own.
+	Took time.Duration
+}
+
+// Runs holds the runs' record files. RecordCall adds the line that line builds, without its newline, from the session's
+// time scale to the run of device's session; a device with no run has none.
+type Runs interface {
+	RecordCall(ctx context.Context, device model.DeviceID, line func(model.TimeScale) []byte) error
+}
+
+// Log writes the call records into Runs.
+type Log struct{ runs Runs }
+
+// New returns the call log kept in runs.
+func New(runs Runs) *Log { return &Log{runs: runs} }
+
+// Record adds row to the run of its device's session. As in Python, status is not kept; neither are the core's own verbs
+// (_blob, _owner). The command lines of flow and open-url are never kept (a flow's carries environment values, and a URL
+// can carry a token), nor are a result's private members, the ones with a leading underscore (the broker's raw frame).
+func (l *Log) Record(ctx context.Context, row *Row) error {
+	if len(row.Argv) == 0 {
+		return nil
+	}
+	verb := row.Argv[0]
+	if verb == "status" || strings.HasPrefix(verb, "_") {
+		return nil
+	}
+	kept := *row
+	if verb == "flow" || verb == "open-url" {
+		kept.Argv = row.Argv[:1]
+	}
+	if err := l.runs.RecordCall(ctx, kept.Device, kept.line); err != nil {
+		return fmt.Errorf("record %s call: %w", verb, err)
+	}
+	return nil
+}
+
+// line is the row's agent-calls.jsonl line, without its newline, or nil when its result is not one JSON object.
+func (r *Row) line(scale model.TimeScale) []byte {
+	result := r.result(scale)
+	if result == nil {
+		return nil
+	}
+	var line bytes.Buffer
+	encoder := json.NewEncoder(&line)
+	encoder.SetEscapeHTML(false)
+	//nolint:govet // the keys keep the order Python writes them in
+	if encoder.Encode(struct {
+		T      observe.PyFloat `json:"t"`
+		Argv   []string        `json:"argv"`
+		Result json.RawMessage `json:"result"`
+	}{observe.PyFloat(math.Round(float64(r.Began.UnixNano())/1e6) / 1e3), r.Argv, result}) != nil {
+		return nil
+	}
+	return bytes.TrimRight(line.Bytes(), "\n")
+}
+
+// result is the reply object as the log keeps it, its keys in order: the private members are left out, ms is added when
+// the reply has none, and a scaled device's reply also says its time on the app's clock, as Python's emit does.
+func (r *Row) result(scale model.TimeScale) json.RawMessage {
+	decoder := json.NewDecoder(bytes.NewReader(r.Result))
+	if open, err := decoder.Token(); err != nil || open != json.Delim('{') {
+		return nil
+	}
+	var kept bytes.Buffer
+	kept.WriteByte('{')
+	add := func(key string, value []byte) {
+		if kept.Len() > 1 {
+			kept.WriteByte(',')
+		}
+		name, _ := json.Marshal(key)
+		kept.Write(name)
+		kept.WriteByte(':')
+		kept.Write(value)
+	}
+	seen := map[string]json.RawMessage{}
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, ok := token.(string)
+		var value json.RawMessage
+		if err != nil || !ok || decoder.Decode(&value) != nil {
+			return nil
+		}
+		if strings.HasPrefix(key, "_") {
+			continue
+		}
+		seen[key] = value
+		add(key, value)
+	}
+	tenths := func(v float64) []byte {
+		text, _ := json.Marshal(observe.PyFloat(math.Round(v*10) / 10))
+		return text
+	}
+	ms := float64(r.Took) / float64(time.Millisecond)
+	if value, ok := seen["ms"]; !ok {
+		add("ms", tenths(ms))
+	} else if own := 0.0; json.Unmarshal(value, &own) == nil {
+		ms = own
+	}
+	if n := float64(scale); n > 1 {
+		if _, ok := seen["app_ms"]; !ok {
+			add("app_ms", tenths(ms/n))
+		}
+		if _, ok := seen["time_scale"]; !ok {
+			text, _ := json.Marshal(scale)
+			add("time_scale", text)
+		}
+	}
+	kept.WriteByte('}')
+	return kept.Bytes()
+}

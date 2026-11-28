@@ -21,7 +21,7 @@ func TestEvidenceUnavailableNamesTheStepThatFailed(t *testing.T) {
 	if out.Err == nil || out.Err.Code != wire.CodeEvidenceUnavailable || out.Code != 21 {
 		t.Fatalf("got %+v, want evidence-unavailable exit 21", out)
 	}
-	var fields observeFields
+	var fields service.Failure
 	if err := json.Unmarshal(out.Err.Data, &fields); err != nil {
 		t.Fatal(err)
 	}
