@@ -247,8 +247,16 @@ func TestReadyReply(t *testing.T) {
 }
 
 func TestTapEffectKeyOrder(t *testing.T) {
-	raw, err := json.Marshal(tapEffect{ScreenChanged: true, TreeChanged: false, Navigated: true})
-	if err != nil || string(raw) != `{"screen_changed":true,"tree_changed":false,"navigated":true}` {
+	yes, no := true, false
+	raw, err := json.Marshal(tapEffect{ScreenChanged: true, TreeChanged: &no, Navigated: &yes, TargetHittable: &yes, Covered: &no, Target: "Log In"})
+	want := `{"screen_changed":true,"tree_changed":false,"navigated":true,"target_hittable":true,"covered":false,"target":"Log In"}`
+	if err != nil || string(raw) != want {
+		t.Fatalf("effect encodes as %s, %v", raw, err)
+	}
+	// What was not read is null, as Python reports it.
+	raw, err = json.Marshal(tapEffect{})
+	want = `{"screen_changed":false,"tree_changed":null,"navigated":null,"target_hittable":null,"covered":null}`
+	if err != nil || string(raw) != want {
 		t.Fatalf("effect encodes as %s, %v", raw, err)
 	}
 }

@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,7 +15,6 @@ import (
 	"frostline/domain/domaintest"
 	"frostline/domain/locator"
 	"frostline/domain/model"
-	"frostline/domain/settle"
 	"frostline/parity"
 	"frostline/ports"
 	"frostline/ports/fake"
@@ -47,7 +48,7 @@ func movedIn(y, height int64) model.Evidence {
 	return domaintest.Moved(model.Rect{X: 0, Y: y, Width: 402, Height: height, Space: model.SpaceDisplay})
 }
 
-// stillAfter moves in the banner for the first moving samples and is still afterwards.
+// stillAfter moves a large region (more than a loop may cover) for the first moving samples and is still afterwards.
 func stillAfter(moving int) func(int) model.Evidence {
 	return func(sample int) model.Evidence {
 		if sample <= moving {
@@ -57,12 +58,37 @@ func stillAfter(moving int) func(int) model.Evidence {
 	}
 }
 
-func screenOf(labels map[string]float64) []locator.Node {
-	var nodes []locator.Node
-	for label, y := range labels {
-		nodes = append(nodes, locator.Node{Label: label, Visible: true, Center: &model.Point{X: 200, Y: y, Space: model.SpaceDisplay}})
+// spinning is one content tile that changes in the samples after the baseline read, up to and including last.
+func spinning(last int) func(int) model.Evidence {
+	damage := model.TileDamage{Tiles: []int64{26}, Total: 72}
+	return func(sample int) model.Evidence {
+		if sample == 1 || sample > last {
+			return domaintest.Still()
+		}
+		diff := domaintest.Moved(model.Rect{X: 134, Y: 356, Width: 67, Height: 64, Space: model.SpaceDisplay})
+		diff.TileDamage = &damage
+		return diff
 	}
-	return nodes
+}
+
+const forever = 1 << 30
+
+func screenOf(labels map[string]float64) *tap.Screen {
+	screen := &tap.Screen{}
+	for label, y := range labels {
+		screen.Nodes = append(screen.Nodes,
+			locator.Node{Label: label, Visible: true, Center: &model.Point{X: 200, Y: y, Space: model.SpaceDisplay}})
+		screen.Signature[int(y)%32] ^= byte(len(label))
+	}
+	return screen
+}
+
+// button puts a tappable element named name around (200, 500), the point these taps aim at.
+func button(screen *tap.Screen, name string, covered bool) *tap.Screen {
+	out := *screen
+	out.Elements = []locator.Element{{Name: "container", Frame: [4]float64{0, 0, 402, 874}},
+		{Name: name, Frame: [4]float64{150, 480, 100, 40}, Target: true, Covered: covered}}
+	return &out
 }
 
 type settleRun struct { //nolint:govet // read order
@@ -71,10 +97,24 @@ type settleRun struct { //nolint:govet // read order
 	log    []string
 }
 
-// waitingTap runs `tap 200 500 --verify-settle` against the scripted device: the screen is before until the input and after
-// from then on.
-func waitingTap(t *testing.T, show func(int) model.Evidence, before, after []locator.Node, env map[string]string,
-	loop ...*settle.LoopPolicy) *settleRun {
+// waitingRun is one `tap 200 500` against a scripted device. The screen is before until the input and after from then on;
+// a nil screen is a tree that cannot be read.
+type waitingRun struct { //nolint:govet // the order of a case
+	show          func(int) model.Evidence
+	before, after *tap.Screen
+	pixels        func(region *model.Rect) (bool, bool)
+	env           map[string]string
+	extra         []string
+	scale         model.TimeScale
+	text          bool
+}
+
+func (w *waitingRun) run(t *testing.T) *settleRun {
+	t.Helper()
+	return w.runAt(t, "200", "500")
+}
+
+func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 	t.Helper()
 	catalog, err := schema.Commands()
 	if err != nil {
@@ -82,7 +122,7 @@ func waitingTap(t *testing.T, show func(int) model.Evidence, before, after []loc
 	}
 	var recorded parity.Case
 	decodeTapFixture(t, filepath.Join("..", "parity", "corpus", "tap", "default", "case.json"), &recorded)
-	parsed, err := argparse.Parse(&catalog, []string{"tap", "200", "500", "--verify-settle"}, argparse.Options{})
+	parsed, err := argparse.Parse(&catalog, append([]string{"tap", x, y}, w.extra...), argparse.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,6 +135,7 @@ func waitingTap(t *testing.T, show func(int) model.Evidence, before, after []loc
 		t.Fatal(err)
 	}
 	snap := domaintest.Snapshot()
+	snap.TimeScale = max(1, w.scale)
 	store := fake.NewStore(0)
 	if swapped, err := store.CompareAndSwap(t.Context(), nil, &snap); !swapped || err != nil {
 		t.Fatalf("seed device: %v, %v", swapped, err)
@@ -105,101 +146,204 @@ func waitingTap(t *testing.T, show func(int) model.Evidence, before, after []loc
 	receipt.At = 1_500_000 // after the baseline read (the clock's first millisecond), before the first settle sample
 	run := &settleRun{}
 	device := &settleScript{Device: fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt}}), clock: clock,
-		show: show, log: &run.log}
-	verifies := 0
-	verify := func(context.Context) (tap.Verification, error) { //nolint:unparam // the signature is tap.Call.Verify
-		run.log = append(run.log, "verify")
-		verifies++
-		if verifies == 1 {
-			return tap.Verification{Nodes: before}, nil
+		show: w.show, log: &run.log}
+	reads := 0
+	screen := func(context.Context) (tap.Screen, error) {
+		run.log = append(run.log, "tree")
+		reads++
+		read := w.after
+		if reads == 1 {
+			read = w.before
 		}
-		return tap.Verification{Nodes: after, Tree: [32]byte{1}, Pixels: [32]byte{1}}, nil
+		if read == nil {
+			return tap.Screen{}, errors.New("the app is busy")
+		}
+		return *read, nil
 	}
 	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Call) (tap.Call, error) {
-		var policy *settle.LoopPolicy
-		if len(loop) != 0 {
-			policy = loop[0]
-		}
-		return tap.Call{Loop: policy, Owner: snap.Owner, Device: device, Snapshot: snap, Budget: model.Budget{Deadline: 1e12},
+		return tap.Call{Owner: snap.Owner, Device: device, Snapshot: snap, Budget: model.Budget{Deadline: 1e12},
 			Mode: model.ModeControl, Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait},
-			Recheck: func(context.Context) error { return nil }, Verify: verify, Render: ports.NoRender,
+			Recheck: func(context.Context) error { return nil }, Screen: screen, PixelsChanged: w.pixels, Run: "run 1",
+			Render: ports.NoRender,
 			Hold: func() func() {
 				run.log = append(run.log, "hold")
 				return func() { run.log = append(run.log, "release") }
 			}}, nil
 	})
 	var stdout, stderr bytes.Buffer
-	run.reply = handler(t.Context(), &Call{Args: args, Env: env, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
-		Output: wire.OutputJSON, RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])})
+	output := wire.OutputJSON
+	if w.text {
+		output = wire.OutputHuman
+	}
+	run.reply = handler(t.Context(), &Call{Args: args, Env: w.env, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
+		Output: output, RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])})
 	run.stdout = stdout.String()
 	return run
 }
 
-func (r *settleRun) effect(t *testing.T) (settled bool, effect string) {
+type waitedReply struct {
+	Settled      *bool           `json:"settled"`
+	SettleMS     *int64          `json:"settle_ms"`
+	SettleWallMS *int64          `json:"settle_wall_ms"`
+	SettleNote   string          `json:"settle_note"`
+	Effect       json.RawMessage `json:"effect"`
+	Animating    []int64         `json:"animating"`
+}
+
+func (r *settleRun) waited(t *testing.T) (waitedReply, string) {
 	t.Helper()
-	var reply struct {
-		Settled *bool           `json:"settled"`
-		Effect  json.RawMessage `json:"effect"`
-	}
-	if r.reply.Code != 0 || json.Unmarshal([]byte(r.stdout), &reply) != nil || reply.Settled == nil {
+	var reply waitedReply
+	if r.reply.Code != 0 || json.Unmarshal([]byte(r.stdout), &reply) != nil || reply.Settled == nil || reply.SettleMS == nil {
 		t.Fatalf("tap: %+v, %q", r.reply, r.stdout)
 	}
-	return *reply.Settled, string(reply.Effect)
+	return reply, string(reply.Effect)
 }
 
-func TestWaitingTapHoldsUntilTheReplyIsBuilt(t *testing.T) {
-	nodes := screenOf(map[string]float64{"Welcome": 400})
-	run := waitingTap(t, stillAfter(2), nodes, nodes, nil)
-	if settled, _ := run.effect(t); !settled {
-		t.Fatalf("the screen went still and the tap did not settle: %s", run.stdout)
+func TestAWaitingTapRepliesAsPythonDoes(t *testing.T) {
+	welcome := button(screenOf(map[string]float64{"Sign Up": 700, "Log In": 500}), "Log In", false)
+	form := screenOf(map[string]float64{"Email": 300, "Password": 400})
+	run := (&waitingRun{show: stillAfter(3), before: welcome, after: form}).run(t)
+	reply, effect := run.waited(t)
+	want := `{"screen_changed":true,"tree_changed":true,"navigated":true,"target_hittable":true,"covered":false,"target":"Log In"}`
+	if effect != want || !*reply.Settled || reply.SettleWallMS != nil || reply.SettleNote != "" || reply.Animating != nil {
+		t.Fatalf("reply: %s", run.stdout)
 	}
-	log := strings.Join(run.log, " ")
+	// Moving for two samples and then a quiet window: a fraction of a second, far from the 5 s limit.
+	if *reply.SettleMS < 250 || *reply.SettleMS > 800 {
+		t.Fatalf("settle_ms %d", *reply.SettleMS)
+	}
+	for _, order := range []string{`"effect":`, `"settled":`, `"settle_ms":`, `"cmd":"tap"`} {
+		if !strings.Contains(run.stdout, order) {
+			t.Fatalf("%s missing: %s", order, run.stdout)
+		}
+	}
+	if strings.Index(run.stdout, `"settle_ms"`) > strings.Index(run.stdout, `"cmd"`) {
+		t.Fatalf("key order: %s", run.stdout)
+	}
 	// The hold covers the whole wait: it starts before the first read of the screen and ends after the last one.
-	if !strings.HasPrefix(log, "hold verify observe observe ") || !strings.HasSuffix(log, " observe verify release") {
+	log := strings.Join(run.log, " ")
+	if !strings.HasPrefix(log, "hold tree observe observe ") || !strings.HasSuffix(log, " observe tree release") ||
+		strings.Count(log, "hold") != 1 || strings.Count(log, "release") != 1 {
 		t.Fatalf("order: %s", log)
 	}
-	if strings.Count(log, "hold") != 1 || strings.Count(log, "release") != 1 {
-		t.Fatalf("the hold was not started and ended once: %s", log)
+}
+
+func TestATimeScaledTapReportsAppAndWallTime(t *testing.T) {
+	same := screenOf(map[string]float64{"Welcome": 400})
+	reply, _ := (&waitingRun{show: stillAfter(3), before: same, after: same, scale: 8}).run(t).waited(t)
+	if reply.SettleWallMS == nil || *reply.SettleWallMS < 8*(*reply.SettleMS)-8 || *reply.SettleWallMS > 8*(*reply.SettleMS)+8 {
+		t.Fatalf("settle_ms %d, settle_wall_ms %v", *reply.SettleMS, reply.SettleWallMS)
 	}
 }
 
-func TestNavigatedIgnoresTheRegionStillMoving(t *testing.T) {
-	// A banner between y 300 and 500 rewrites its labels. "Title" sits outside it.
+func TestALoopingAnimationDoesNotHoldTheWait(t *testing.T) {
+	// A spinner in one tile, with labels inside it that keep being rewritten. "Title" sits outside it.
+	before := screenOf(map[string]float64{"Deal one": 360, "Deal two": 400, "Title": 700})
+	after := screenOf(map[string]float64{"Deal three": 360, "Deal four": 400, "Title": 700})
+	var regions []model.Rect
+	outside := func(region *model.Rect) (bool, bool) { regions = append(regions, *region); return false, true }
+	reply, effect := (&waitingRun{show: spinning(forever), before: before, after: after, pixels: outside}).run(t).waited(t)
+	spinner := model.Rect{X: 134, Y: 356, Width: 67, Height: 64, Space: model.SpaceDisplay}
+	// One app second of looping and no more; the limit is five.
+	if !*reply.Settled || *reply.SettleMS < 1000 || *reply.SettleMS > 1700 {
+		t.Fatalf("the spinner held the wait: settled %v after %d ms", *reply.Settled, *reply.SettleMS)
+	}
+	if !slices.Equal(reply.Animating, []int64{134, 356, 67, 64}) || len(regions) == 0 || regions[0] != spinner {
+		t.Fatalf("animating %v, regions %v", reply.Animating, regions)
+	}
+	// The labels in the loop are not a navigation, and the pixels outside it did not change although the loop's did.
+	if !strings.Contains(effect, `"screen_changed":false,"tree_changed":true,"navigated":false`) {
+		t.Fatalf("effect: %s", effect)
+	}
+}
+
+func TestMovementTooLargeForALoopRunsToTheLimit(t *testing.T) {
 	before := screenOf(map[string]float64{"Deal one": 320, "Deal two": 460, "Title": 700})
 	after := screenOf(map[string]float64{"Deal three": 320, "Deal four": 460, "Title": 700})
-	moved := screenOf(map[string]float64{"Inbox": 700, "Compose": 800, "Deal four": 460})
-	was := screenOf(map[string]float64{"Sign Up": 700, "Log In": 800, "Deal two": 460})
-	forever := func(int) model.Evidence { return movedIn(300, 200) }
+	run := &waitingRun{show: stillAfter(forever), before: before, after: after, extra: []string{"--settle-timeout", "2.5"}}
+	reply, effect := run.run(t).waited(t)
+	if *reply.Settled || *reply.SettleMS < 2500 || reply.Animating != nil {
+		t.Fatalf("reply: %+v", reply)
+	}
+	want := "still changing after 2.5 app s (an animation or a load): wait-for LABEL, or --settle-timeout"
+	// Python reports no moving region for a wait that ran out, so these labels count.
+	if reply.SettleNote != want || !strings.Contains(effect, `"navigated":true`) {
+		t.Fatalf("note %q, effect %s", reply.SettleNote, effect)
+	}
+}
 
-	settled, effect := waitingTap(t, forever, before, after, nil).effect(t)
-	if settled || !strings.Contains(effect, `"navigated":false`) {
-		t.Fatalf("a banner that never stops counted as navigation: settled %v, %s", settled, effect)
-	}
-	settled, effect = waitingTap(t, forever, was, moved, nil).effect(t)
-	if settled || !strings.Contains(effect, `"navigated":true`) {
-		t.Fatalf("labels outside the moving region did not count: settled %v, %s", settled, effect)
-	}
-	// The same banner that stops moving is a finished transition, so its labels count.
-	settled, effect = waitingTap(t, stillAfter(3), before, after, nil).effect(t)
-	if !settled || !strings.Contains(effect, `"navigated":true`) {
-		t.Fatalf("a settled screen ignored a region: settled %v, %s", settled, effect)
-	}
-	// A settle that accepts the banner as a loop reports its region, and the labels there are ignored too. The shipped Go tap
-	// sets no loop policy yet.
-	loop := &settle.LoopPolicy{MaxShare: 0.5, Hold: 8e9}
-	settled, effect = waitingTap(t, forever, before, after, nil, loop).effect(t)
-	if !settled || !strings.Contains(effect, `"navigated":false`) {
-		t.Fatalf("an accepted loop's labels counted as navigation: settled %v, %s", settled, effect)
-	}
-	// Movement older than a second before the end is not "still moving": the banner stops, then something else moves.
-	late := func(sample int) model.Evidence {
-		if sample <= 3 {
-			return movedIn(300, 200)
+func TestATapThatDidNothingSaysWhy(t *testing.T) {
+	same := screenOf(map[string]float64{"Welcome": 100})
+	for name, test := range map[string]struct { //nolint:govet // table order
+		screen *tap.Screen
+		want   string
+	}{
+		"covered": {button(same, "Buy", true),
+			`"target_hittable":false,"covered":true,"target":"Buy","note":"no effect: another view covers the target"}`},
+		"nothing there": {&tap.Screen{Nodes: same.Nodes, Signature: same.Signature,
+			Elements: []locator.Element{{Name: "container", Frame: [4]float64{0, 0, 402, 874}}}},
+			`"target_hittable":false,"covered":null,"note":"no effect: nothing tappable is at that point"}`},
+		"a button": {button(same, "Buy", false),
+			`"target_hittable":true,"covered":false,"target":"Buy","note":"no effect: neither the screen nor the tree changed"}`},
+	} {
+		_, effect := (&waitingRun{show: stillAfter(1), before: test.screen, after: test.screen}).run(t).waited(t)
+		if !strings.HasPrefix(effect, `{"screen_changed":false,"tree_changed":false,"navigated":false,`) || !strings.HasSuffix(effect, test.want) {
+			t.Fatalf("%s: %s", name, effect)
 		}
-		return movedIn(0, 40)
 	}
-	if _, effect = waitingTap(t, late, before, after, nil).effect(t); !strings.Contains(effect, `"navigated":true`) {
-		t.Fatalf("old movement was still ignored: %s", effect)
+}
+
+func TestATreeThatChangedUnderAStillScreenMayBeStale(t *testing.T) {
+	before, after := screenOf(map[string]float64{"Cart 0": 100}), screenOf(map[string]float64{"Cart one": 100})
+	run := (&waitingRun{show: stillAfter(1), before: before, after: after, text: true}).run(t)
+	want := "✓ tap 200 500\n  Screen may be stale. The tree changed while the screen showed no change.\n" +
+		"  Check  frostline logs --run 'run 1' --native --grep 'frostline-host-request throttled'\n"
+	if run.reply.Code != 0 || run.stdout != want {
+		t.Fatalf("%+v %q", run.reply, run.stdout)
+	}
+	_, effect := (&waitingRun{show: stillAfter(1), before: before, after: after}).run(t).waited(t)
+	if !strings.Contains(effect, `"screen_may_be_stale":true`) || strings.Contains(effect, "no effect") {
+		t.Fatalf("effect: %s", effect)
+	}
+}
+
+func TestATapOnAnAnimationIsJudgedWhenItIsOver(t *testing.T) {
+	// The spinner covers the tapped point (200, 400 is inside it) and nothing else changes.
+	same := screenOf(map[string]float64{"Welcome": 700})
+	pixels := func(later bool) func(*model.Rect) (bool, bool) {
+		asked := 0
+		return func(*model.Rect) (bool, bool) { asked++; return later && asked > 1, true }
+	}
+	over := func(last int, later bool) (waitedReply, string) {
+		w := &waitingRun{show: spinning(last), before: same, after: same, pixels: pixels(later), extra: []string{}}
+		run := w.runAt(t, "180", "390")
+		return run.waited(t)
+	}
+	if _, effect := over(forever, false); !strings.Contains(effect, `"target_animating":true,`) ||
+		!strings.Contains(effect, `"unjudged":"the target kept animating; the effect could not be judged from the screen"}`) ||
+		strings.Contains(effect, "no effect") {
+		t.Fatalf("still spinning: %s", effect)
+	}
+	if _, effect := over(22, true); !strings.Contains(effect, `{"screen_changed":true,`) ||
+		!strings.Contains(effect, `"judged_after_animation":true}`) || strings.Contains(effect, "no effect") {
+		t.Fatalf("changed under the spinner: %s", effect)
+	}
+	if _, effect := over(22, false); !strings.Contains(effect, `{"screen_changed":false,`) ||
+		!strings.Contains(effect, `"judged_after_animation":true}`) || !strings.Contains(effect, "no effect: neither") {
+		t.Fatalf("nothing under the spinner: %s", effect)
+	}
+}
+
+func TestATapSucceedsWhenTheTreeCannotBeRead(t *testing.T) {
+	screen := button(screenOf(map[string]float64{"Welcome": 400}), "Buy", false)
+	_, effect := (&waitingRun{show: stillAfter(3), after: screen}).run(t).waited(t)
+	if effect != `{"screen_changed":true,"tree_changed":null,"navigated":null,"target_hittable":null,"covered":null}` {
+		t.Fatalf("no tree before: %s", effect)
+	}
+	_, effect = (&waitingRun{show: stillAfter(3), before: screen}).run(t).waited(t)
+	want := `{"screen_changed":true,"tree_changed":null,"navigated":null,"target_hittable":true,"covered":false,"target":"Buy"}`
+	if effect != want {
+		t.Fatalf("no tree after: %s", effect)
 	}
 }
 
@@ -208,36 +352,66 @@ func TestTapNavigatedByOnlyWithStages(t *testing.T) {
 	after := screenOf(map[string]float64{"Email": 700, "Password": 800})
 	for name, test := range map[string]struct { //nolint:govet // table order
 		env    map[string]string
-		after  []locator.Node
+		after  *tap.Screen
 		want   string
 		absent bool
 	}{
 		"off":        {after: after, absent: true},
 		"other":      {env: map[string]string{"FROSTLINE_STAGES": "yes"}, after: after, absent: true},
-		"labels":     {env: map[string]string{"FROSTLINE_STAGES": "1"}, after: after, want: `"navigated":true,"navigated_by":"labels"}`},
-		"navigation": {env: map[string]string{"FROSTLINE_STAGES": "1"}, after: screenOf(map[string]float64{"Settings": 60}), want: `"navigated_by":"navigation"}`},
-		"unchanged":  {env: map[string]string{"FROSTLINE_STAGES": "1"}, after: before, want: `"navigated":false,"navigated_by":null}`},
+		"labels":     {env: map[string]string{"FROSTLINE_STAGES": "1"}, after: after, want: `"navigated_by":"labels"`},
+		"navigation": {env: map[string]string{"FROSTLINE_STAGES": "1"}, after: screenOf(map[string]float64{"Settings": 60}), want: `"navigated_by":"navigation"`},
+		"unchanged":  {env: map[string]string{"FROSTLINE_STAGES": "1"}, after: before, want: `"navigated_by":null`},
 	} {
-		_, effect := waitingTap(t, stillAfter(1), before, test.after, test.env).effect(t)
+		_, effect := (&waitingRun{show: stillAfter(1), before: before, after: test.after, env: test.env}).run(t).waited(t)
 		if test.absent == strings.Contains(effect, "navigated_by") || !strings.Contains(effect, test.want) {
 			t.Fatalf("%s: %s", name, effect)
 		}
 	}
 }
 
-// The moving region is dropped from both screens. In each case two labels change outside it on one side only while two
-// appear on the other side inside it, which is navigation only if one of the two screens keeps its labels in the region.
-func TestTheMovingRegionIsDroppedFromBothScreens(t *testing.T) {
-	withButtons := screenOf(map[string]float64{"Title": 700, "Sign Up": 780, "Log In": 840})
-	withBanner := screenOf(map[string]float64{"Title": 700, "Deal one": 320, "Deal two": 460})
-	banner := func(int) model.Evidence { return movedIn(300, 200) }
-	for name, pair := range map[string][2][]locator.Node{
-		"the buttons vanish as the banner fills":   {withButtons, withBanner},
-		"the buttons appear as the banner empties": {withBanner, withButtons},
-	} {
-		settled, effect := waitingTap(t, banner, pair[0], pair[1], nil).effect(t)
-		if settled || !strings.Contains(effect, `"navigated":false`) {
-			t.Fatalf("%s: settled %v, %s", name, settled, effect)
+func TestVerifySettleIsNotTheDefaultEffect(t *testing.T) {
+	// Python's --verify-settle compares the whole frame and waits on animation-pending; the Go tap does not, so it says so.
+	same := screenOf(map[string]float64{"Welcome": 400})
+	run := (&waitingRun{show: stillAfter(1), before: same, after: same, extra: []string{"--verify-settle"}}).run(t)
+	if run.reply.Code == 0 || slices.Contains(run.log, "observe") {
+		t.Fatalf("--verify-settle was served: %+v %v", run.reply, run.log)
+	}
+}
+
+// The looping region is dropped from both screens. Each case changes labels on one side only inside it, and two outside it
+// on the other, which is a navigation only if one of the two screens keeps its looping labels.
+func TestTheLoopingRegionIsDroppedFromBothScreens(t *testing.T) {
+	loop := &model.Rect{X: 0, Y: 300, Width: 402, Height: 200, Space: model.SpaceDisplay}
+	inside := screenOf(map[string]float64{"Deal one": 320, "Deal two": 460, "Title": 700})
+	outside := screenOf(map[string]float64{"Inbox": 600, "Compose": 800, "Title": 700})
+	for name, pair := range map[string][2]*tap.Screen{"before": {inside, outside}, "after": {outside, inside}} {
+		effect := &tapEffect{}
+		compareScreens(effect, pair[0], pair[1], loop, false)
+		if effect.Navigated == nil || *effect.Navigated {
+			t.Fatalf("%s: labels from the loop counted as navigation", name)
 		}
+		compareScreens(effect, pair[0], pair[1], nil, false)
+		if !*effect.Navigated {
+			t.Fatalf("%s: the case proves nothing without a loop", name)
+		}
+	}
+}
+
+// The settle reports the looping region in display points and the screens are in interface points, so on a landscape scene
+// the region is turned before labels are dropped. The reply's animating stays in display points, as Python's does.
+func TestTheLoopingRegionIsTurnedWithALandscapeScreen(t *testing.T) {
+	// The spinner's display box x 134..201, y 356..420 is x 356..420, y 201..268 on a landscape-right scene.
+	landscape := func(labels ...string) *tap.Screen {
+		screen := &tap.Screen{Orientation: model.LandscapeRight}
+		for i, label := range labels {
+			screen.Nodes = append(screen.Nodes, locator.Node{Label: label, Visible: true,
+				Center: &model.Point{X: 360 + 20*float64(i), Y: 230, Space: model.SpaceInterface}})
+		}
+		return screen
+	}
+	run := &waitingRun{show: spinning(forever), before: landscape("Deal one", "Deal two"), after: landscape("Deal three", "Deal four")}
+	reply, effect := run.run(t).waited(t)
+	if !strings.Contains(effect, `"navigated":false`) || !slices.Equal(reply.Animating, []int64{134, 356, 67, 64}) {
+		t.Fatalf("effect %s, animating %v", effect, reply.Animating)
 	}
 }

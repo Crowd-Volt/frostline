@@ -69,14 +69,12 @@ func TapHandler(runner *tapservice.Runner, target TapTarget) Handler {
 		device.Args = input
 		device.RequestID = call.RequestID
 		var baselineNS model.HostDurationNS
-		verify := args.VerifySettle != nil && *args.VerifySettle && input.Wait == model.WaitSettle && device.Verify != nil
-		var verification tapservice.Verification
-		if verify {
+		var before *tapservice.Screen
+		if input.Wait == model.WaitSettle {
 			probeStart := time.Now()
-			verification, err = device.Verify(ctx)
+			before = readScreen(ctx, &device)
 			baselineNS += model.HostDurationNS(time.Since(probeStart))
-			verify = err == nil
-			lap("verify_before")
+			lap("tree_before")
 		}
 		if input.Wait == model.WaitSettle {
 			if settleErr := configureSettle(&device, args); settleErr != nil {
@@ -104,39 +102,17 @@ func TapHandler(runner *tapservice.Runner, target TapTarget) Handler {
 			out.Stages = stages
 			return out
 		}
-		var effect *tapEffect
-		if verify {
+		var watched *tapWatched
+		if res.Settlement != 0 {
 			probeStart := time.Now()
-			after, verifyErr := device.Verify(ctx)
+			watched = watchedEffect(ctx, runner, &device, &input, &res, before, call.Env["FROSTLINE_STAGES"] == "1")
 			res.DeviceNS += model.HostDurationNS(time.Since(probeStart))
-			if verifyErr == nil {
-				effect = effectOf(&verification, &after, res.Moving, call.Env["FROSTLINE_STAGES"] == "1")
-			}
-			lap("verify_after")
+			lap("effect")
 		}
-		out := writeTapReply(call, &input, device.Geometry.Orientation, &res, start, effect, device.Ready)
+		out := writeTapReply(call, &input, device.Geometry.Orientation, &res, start, watched, device.Ready)
 		out.Stages = stages
 		return out
 	}
-}
-
-// navLabelChanges is how many labels must come and go for a changed label set to count as another screen (Python's
-// min_label_changes for a tap).
-const navLabelChanges = 2
-
-// effectOf compares the checked screens before and after the input. Labels inside the region still moving are an
-// animation's, so they say nothing about navigation. explain adds navigated_by, Python's FROSTLINE_STAGES diagnostic.
-func effectOf(before, after *tapservice.Verification, moving *model.Rect, explain bool) *tapEffect {
-	was, is := locator.NavOf(locator.Outside(before.Nodes, moving)), locator.NavOf(locator.Outside(after.Nodes, moving))
-	reason := locator.NavChanged(&was, &is, navLabelChanges)
-	effect := &tapEffect{ScreenChanged: after.Pixels != before.Pixels, TreeChanged: after.Tree != before.Tree, Navigated: reason != ""}
-	if explain {
-		effect.NavigatedBy = json.RawMessage("null")
-		if reason != "" {
-			effect.NavigatedBy = json.RawMessage(strconv.Quote(reason))
-		}
-	}
-	return effect
 }
 
 // tapStages folds the runner's stages into the call's stage map.
@@ -164,7 +140,7 @@ func coordinateInput(args *schema.TapArgs) (model.TapArgs, error) {
 	// These options require the target or expectation evidence workflows.
 	if args.ExpectChange != nil && *args.ExpectChange || args.ExpectNavigated != nil && *args.ExpectNavigated ||
 		len(args.ExpectVisible)+len(args.ExpectGone)+len(args.ExpectPixel) != 0 || args.Only != nil && !noWait ||
-		args.Strict != nil && *args.Strict || (len(args.SurpriseConfig) != 0 && string(args.SurpriseConfig) != "null") || args.SurpriseKey != nil || len(args.KeepTarget) != 0 {
+		args.Strict != nil && *args.Strict || args.VerifySettle != nil && *args.VerifySettle || (len(args.SurpriseConfig) != 0 && string(args.SurpriseConfig) != "null") || args.SurpriseKey != nil || len(args.KeepTarget) != 0 {
 		return model.TapArgs{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "tap evidence options unavailable")
 	}
 	if args.Count != nil && *args.Count != 1 || args.Gap != nil {
@@ -214,8 +190,20 @@ func configureSettle(device *tapservice.Call, args *schema.TapArgs) error {
 		return fmt.Errorf("tap settle duration: %w", err)
 	}
 	device.Windows = windows
+	hold, err := budget.WallDuration(loopHold, device.Snapshot.TimeScale)
+	if err != nil {
+		return fmt.Errorf("tap settle loop: %w", err)
+	}
+	device.Loop = &settle.LoopPolicy{MaxShare: loopShare, Hold: hold}
 	return nil
 }
+
+// The loop rule of the Python tap (LOOP_SHARE and LOOP_HOLD_S): movement that stays within this share of the content tiles
+// for this long, while the rest is still, is a spinner, a caret or a looping banner, and does not hold the wait.
+const (
+	loopShare                       = 0.12
+	loopHold  model.AppMilliseconds = 1000
+)
 
 func parseSettleTimeout(value *schema.NumberOrText) (float64, bool, error) {
 	if value == nil {
@@ -240,15 +228,6 @@ func parseSettleTimeout(value *schema.NumberOrText) (float64, bool, error) {
 	return 0, false, &model.InvalidValue{Field: "tap settle timeout"}
 }
 
-//nolint:govet // field order is part of the recorded CLI JSON stream.
-type tapEffect struct {
-	ScreenChanged bool `json:"screen_changed"`
-	TreeChanged   bool `json:"tree_changed"`
-	Navigated     bool `json:"navigated"`
-	// NavigatedBy is "navigation", "labels" or null (what decided navigated), and absent unless asked for.
-	NavigatedBy json.RawMessage `json:"navigated_by,omitempty"`
-}
-
 // coordinateReply keeps the legacy reply's key order (ok, x, y, plan, injector, ..., cmd, ms), so it is not reordered for alignment.
 type coordinateReply struct { //nolint:govet // wire key order
 	OK          bool              `json:"ok"`
@@ -257,12 +236,11 @@ type coordinateReply struct { //nolint:govet // wire key order
 	Plan        model.PlanID      `json:"plan"`
 	Injector    string            `json:"injector"`
 	Orientation model.Orientation `json:"orientation,omitempty"`
-	Effect      *tapEffect        `json:"effect,omitempty"`
-	Settled     *bool             `json:"settled,omitempty"`
-	Command     string            `json:"cmd"`
-	Millis      float64           `json:"ms"`
-	Ready       *tapReady         `json:"ready,omitempty"`
-	Next        string            `json:"next,omitempty"`
+	tapWatched
+	Command string    `json:"cmd"`
+	Millis  float64   `json:"ms"`
+	Ready   *tapReady `json:"ready,omitempty"`
+	Next    string    `json:"next,omitempty"`
 }
 
 // tapReady is the reply's account of a tap-ready wait, in Python's keys.
@@ -281,9 +259,9 @@ func tapCoordinate(value float64) json.Number {
 	return json.Number(text)
 }
 
-func writeTapReply(call *Call, input *model.TapArgs, orientation model.Orientation, result *tapservice.Result, start time.Time, effect *tapEffect, ready *tapservice.Ready) Outcome {
+func writeTapReply(call *Call, input *model.TapArgs, orientation model.Orientation, result *tapservice.Result, start time.Time, watched *tapWatched, ready *tapservice.Ready) Outcome {
 	info, _ := model.ReceiptOf(result.Receipt)
-	reply := coordinateReply{Command: "tap", Effect: effect, Injector: "done", X: tapCoordinate(input.Point.X), Y: tapCoordinate(input.Point.Y),
+	reply := coordinateReply{Command: "tap", Injector: "done", X: tapCoordinate(input.Point.X), Y: tapCoordinate(input.Point.Y),
 		Millis: float64(time.Since(start)) / float64(time.Millisecond), Plan: info.InjectorPlan, OK: true}
 	if orientation != model.Portrait {
 		reply.Orientation = orientation
@@ -292,9 +270,8 @@ func writeTapReply(call *Call, input *model.TapArgs, orientation model.Orientati
 	if _, queued := result.Receipt.(model.QueuedReceipt); queued {
 		reply.Injector = "queued"
 	}
-	if result.Settlement != 0 {
-		settled := result.Settlement == settle.Settled
-		reply.Settled = &settled
+	if watched != nil {
+		reply.tapWatched = *watched
 	}
 	raw, err := json.Marshal(&reply)
 	if err != nil {
@@ -305,6 +282,9 @@ func writeTapReply(call *Call, input *model.TapArgs, orientation model.Orientati
 			_, _ = fmt.Fprintln(call.Stdout, string(raw))
 		} else {
 			_, _ = fmt.Fprintf(call.Stdout, "✓ tap %g %g\n", input.Point.X, input.Point.Y)
+			if effect := reply.Effect; effect != nil && effect.ScreenMayBeStale {
+				_, _ = fmt.Fprintf(call.Stdout, "  %s\n  Check  %s\n", effect.Note, effect.Check)
+			}
 		}
 	}
 	return Outcome{Result: raw, DeviceNS: int64(result.DeviceNS), Started: true}

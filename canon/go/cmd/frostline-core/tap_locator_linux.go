@@ -2,14 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"time"
 
-	"frostline/adapters/ctrl"
 	"frostline/adapters/guest"
 	"frostline/adapters/guest/validated"
 	"frostline/adapters/hostfacts"
@@ -184,41 +181,49 @@ func savedScreenOf(frame *observe.RefFrame) locator.SavedScreen {
 	return locator.SavedScreen{Rows: rows, Scope: frame.Scope, Generation: frame.Generation, Created: frame.Time, Active: frame.Active}
 }
 
-// appNodes drops the system status bar: its clock and signal labels change on their own, so they are never the tap's effect.
-func appNodes(all []locator.Node) []locator.Node {
-	nodes := make([]locator.Node, 0, len(all))
-	for i := range all {
-		if !all[i].StatusBar {
-			nodes = append(nodes, all[i])
-		}
+// screenReadLimit bounds one tree read for a tap's effect. A busy app answers late; five devices on one box have measured
+// more than two seconds.
+const screenReadLimit = 10 * time.Second
+
+func (e *tapEvidence) readScreen(ctx context.Context) (tap.Screen, error) {
+	limited, cancel := context.WithTimeout(ctx, screenReadLimit)
+	defer cancel()
+	tree, err := e.readTree(limited)
+	if err != nil {
+		return tap.Screen{}, err
 	}
-	return nodes
+	return screenOf(&tree, e.session.Geometry, e.orientation(limited)), nil
 }
 
-func (e *tapEvidence) verifySnapshot(ctx context.Context) (tap.Verification, error) {
-	verified, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	raw, err := e.client.Tree(verified, e.identity, false, false)
-	if err != nil {
-		return tap.Verification{}, fmt.Errorf("read verification tree: %w", err)
+// screenOf is what the effect compares of one tree, in the interface points of orientation o.
+func screenOf(tree *validated.Tree, display model.Geometry, o model.Orientation) tap.Screen {
+	turned := tree.Interface(display, o)
+	return tap.Screen{Nodes: turned.LocatorNodes(), Elements: turned.Elements(), Signature: turned.Signature(), Orientation: o}
+}
+
+// adoptOrientation reads the orientation the call starts in. The target resolution and the plan must see the same one.
+func (e *tapEvidence) adoptOrientation(ctx context.Context) model.Orientation {
+	e.session.Geometry.Orientation = e.orientation(ctx)
+	return e.session.Geometry.Orientation
+}
+
+// orientation is the scene's orientation now: portrait when the caller works in display points (FROSTLINE_INTERFACE_COORDS=0)
+// or the device has published none, and the orientation the call started in when the record cannot be read.
+func (e *tapEvidence) orientation(ctx context.Context) model.Orientation {
+	if e.displayPoints {
+		return model.Portrait
 	}
-	checked, err := guest.ValidateTree(raw)
-	if err != nil {
-		return tap.Verification{}, fmt.Errorf("validate verification tree: %w", err)
+	dir, err := e.open(ctx)
+	if err == nil {
+		defer func() { _ = dir.Close() }()
+		if orientation, readErr := hostfacts.ReadOrientation(ctx, dir); readErr == nil {
+			return orientation
+		}
 	}
-	tree, ok := checked.Value()
-	if !ok {
-		return tap.Verification{}, ctrl.ErrProtocol
-	}
-	all := tree.LocatorNodes()
-	nodes, err := json.Marshal(appNodes(all))
-	if err != nil {
-		return tap.Verification{}, fmt.Errorf("hash verification tree: %w", err)
-	}
-	capture, err := ctrl.CaptureFrame(verified, e.client.AttachmentExchange(hostfacts.ReceiveControlAttachment), e.identity,
-		model.DeviceID(e.session.ID), ctrl.CaptureOptions{TimeoutMS: 500})
-	if err != nil {
-		return tap.Verification{}, fmt.Errorf("capture tap verification: %w", err)
-	}
-	return tap.Verification{Nodes: all, Tree: sha256.Sum256(nodes), Pixels: capture.Receipt.SHA256}, nil
+	return e.session.Geometry.Orientation
+}
+
+// pixelsChanged compares the last capture of the settle with the one taken before the input.
+func (e *tapEvidence) pixelsChanged(region *model.Rect) (changed, known bool) {
+	return e.pixels.ChangedOutside(&e.before, region)
 }

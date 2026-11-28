@@ -24,10 +24,11 @@ var pathish = []string{"dir", "path", "prefix", "root", "frames", "run", "contai
 
 // hostRecordFields are the folder-like text fields of host records that are not guest folders, each with its reason.
 var hostRecordFields = map[string]string{ //nolint:gochecknoglobals // a fixed table
-	"adapters/hostfacts/control_session_linux.go:Run": "host: the run folder the host records",
-	"adapters/hostfacts/status_linux.go:Run":          "host: the run folder the host records",
-	"domain/status/status.go:Run":                     "host: the run folder the host records, and status's answer for it",
-	"domain/status/status.go:Dir":                     "an app record's folder, printed in status's answer, never opened",
+	"adapters/hostfacts/control_session_linux.go:Run":    "host: the run folder the host records",
+	"adapters/hostfacts/control_session_linux.go:Launch": "a LaunchName: only the launch's checked base name is kept, never the path",
+	"adapters/hostfacts/status_linux.go:Run":             "host: the run folder the host records",
+	"domain/status/status.go:Run":                        "host: the run folder the host records, and status's answer for it",
+	"domain/status/status.go:Dir":                        "an app record's folder, printed in status's answer, never opened",
 }
 
 // ruling36Unwrap are the functions outside adapters/guest that still unwrap a guest path, with their number of calls,

@@ -7,6 +7,7 @@ import (
 
 	"frostline/adapters/frames"
 	"frostline/adapters/guest"
+	"frostline/adapters/hostfacts"
 	"frostline/domain/model"
 	"frostline/ports"
 )
@@ -45,22 +46,27 @@ type reading struct {
 }
 
 // quietWait is Python's _ready_to_tap with flow_settle's activity wait. When the display last changed at least tapQuiet ago, as
-// its own record says, there is nothing to wait for. Otherwise (it changed more recently, the record cannot be read, carries no
-// time, or the device runs at another time scale, where the record's clock and the host's differ) it watches the record for
+// its own record says, there is nothing to wait for. The record's time is the device's, so onHost maps it onto the host clock
+// first: after a freeze the device runs behind, and a screen that is changing now would read as old. Otherwise (it changed more
+// recently, the record cannot be read, carries no time, or onHost is nil or cannot map it: the device runs at another rate) it
+// watches the record for
 // tapQuiet of quiet counted from now, for at most tapReadyLimit. Quiet is broken by an advance of the activity count that is not
 // the status bar alone, not a caret blink, and is not a single update with no box; an advance of more than one update since the
 // last look is always a change, because the record holds only the last update's box. A running animation holds the wait
 // unless a caret blink is the only thing moving. A record that cannot be read is a gap and restarts the quiet time.
-func quietWait(ctx context.Context, clock ports.Clock, scaled bool, read func() (reading, error)) (quietResult, error) {
+func quietWait(ctx context.Context, clock ports.Clock, onHost func(model.MonotonicNS) (model.MonotonicNS, bool),
+	read func() (reading, error)) (quietResult, error) {
 	first, err := read()
 	start := clock.Now()
 	now := start
 	result := quietResult{LastPresent: -1}
-	if err == nil && !scaled && first.Activity.At > 0 {
-		age := now - min(first.Activity.At, now) // a time in the future is no proof of quiet
-		result.LastPresent = time.Duration(age)
-		if age >= model.MonotonicNS(tapQuiet) {
-			return result, nil
+	if err == nil && onHost != nil && first.Activity.At > 0 {
+		if changed, mapped := onHost(first.Activity.At); mapped {
+			age := now - min(changed, now) // a time in the future is no proof of quiet
+			result.LastPresent = time.Duration(age)
+			if age >= model.MonotonicNS(tapQuiet) {
+				return result, nil
+			}
 		}
 	}
 	result.Waited = true
@@ -171,17 +177,27 @@ func readDisplay(ctx context.Context, dir *guest.Directory, width, height int64)
 	return reading{Activity: activity, Pending: activity.Evidence.AnimationPending}, nil
 }
 
+// readyClock is how the tap-ready wait maps the record's time: nil (observe the screen instead) unless the device runs at the
+// host's rate. After a freeze that is the host clock less the time the device was held.
+func (e *tapEvidence) readyClock() func(model.MonotonicNS) (model.MonotonicNS, bool) {
+	clock := hostfacts.ReadDeviceClock(&e.session, e.native.uid)
+	if e.session.TimeScale != 1 || clock.Rate() != 1 {
+		return nil
+	}
+	return clock.HostTime
+}
+
 // waitForQuietScreen applies quietWait to this device's display record.
 func (e *tapEvidence) waitForQuietScreen(ctx context.Context) (quietResult, error) {
-	scaled := e.session.TimeScale != 1
+	onHost := e.readyClock()
 	dir, err := e.open(ctx)
 	if err != nil {
 		// no display directory is a missing record: the wait runs on gaps and ends at its limit, as Python's does
-		return quietWait(ctx, e.native.clock, scaled, func() (reading, error) { return reading{}, err })
+		return quietWait(ctx, e.native.clock, onHost, func() (reading, error) { return reading{}, err })
 	}
 	defer func() { _ = dir.Close() }()
 	read := func() (reading, error) {
 		return readDisplay(ctx, dir, e.session.Geometry.Width, e.session.Geometry.Height)
 	}
-	return quietWait(ctx, e.native.clock, scaled, read)
+	return quietWait(ctx, e.native.clock, onHost, read)
 }

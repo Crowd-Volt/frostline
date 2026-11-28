@@ -88,3 +88,33 @@ func (t *Tiles) Diff(previous *Tiles) (model.PixelDiff, error) {
 	return model.PixelDiff{TileDamage: &damage, Changed: &model.Rect{X: int64(x0), Y: int64(y0),
 		Width: int64(x1 - x0), Height: int64(y1 - y0), Space: model.SpaceDisplay}}, nil
 }
+
+// ChangedOutside says whether any content tile differs between base and these pixels, leaving out the tiles that region
+// touches (Python's tiles_in). known is false when the two cannot be compared: either is empty or their sizes differ.
+func (t *Tiles) ChangedOutside(base *Tiles, region *model.Rect) (changed, known bool) {
+	if t.width == 0 || base.width != t.width || base.height != t.height {
+		return false, false
+	}
+	tw, th := int64(t.width/tileColumns), int64((t.height-statusRows)/tileRows)
+	for i, sum := range t.hashes {
+		if sum == base.hashes[i] {
+			continue
+		}
+		col, row := i%tileColumns, i/tileColumns
+		if region != nil {
+			x0, y0 := int64(col)*tw, statusRows+int64(row)*th
+			x1, y1 := x0+tw, y0+th
+			if col == tileColumns-1 {
+				x1 = int64(t.width)
+			}
+			if row == tileRows-1 {
+				y1 = int64(t.height)
+			}
+			if region.X < x1 && region.X+region.Width > x0 && region.Y < y1 && region.Y+region.Height > y0 {
+				continue
+			}
+		}
+		return true, true
+	}
+	return false, true
+}

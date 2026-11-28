@@ -26,6 +26,8 @@ type ControlSession struct {
 	ID     SessionID
 	Frames model.GuestPath // the device's frames folder: guest-writable, opened only by adapters/guest
 	Run    string
+	// Launch is the name of the app's launch run, which names the launch's host-owned control folder.
+	Launch LaunchName
 	// AppDir and AppName locate the installed app bundle's Info.plist; FixtureRoutes is the raw JSON list the
 	// session record advertises. All are comparable, so a ControlSession is (a GuestPath holds a unique handle).
 	AppDir        model.GuestPath // the installed bundle: member-authored bytes, read only through adapters/guest
@@ -148,6 +150,7 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 		Phase  string          `json:"state"`
 		Frames model.GuestPath `json:"frames"`
 		Run    string          `json:"run"`
+		Launch LaunchName      `json:"app_run"`
 		App    struct {
 			Dir  model.GuestPath `json:"dir"`
 			Name string          `json:"app_name"`
@@ -211,7 +214,7 @@ func decodeControlSession(state string, uid uint32, data []byte) (ControlSession
 	if appScale < 1 || appScale > 3 {
 		appScale = 3
 	}
-	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, Frames: session.Frames, Run: session.Run, AppDir: session.App.Dir, AppName: session.App.Name,
+	return ControlSession{ID: SessionID(session.ID), AppScale: appScale, Frames: session.Frames, Run: session.Run, Launch: session.Launch, AppDir: session.App.Dir, AppName: session.App.Name,
 		FixtureRoutes: string(bytes.TrimSpace(session.FixtureRoutes)), Geometry: geometry, TimeScale: scale,
 		Endpoint: ControlEndpoint{Root: state, Key: ctrl.SessionKey(key), UID: uid, PID: session.PID}}, nil
 }

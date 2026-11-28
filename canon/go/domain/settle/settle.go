@@ -721,11 +721,6 @@ func track(s *SamplingState, event Sample) *SamplingState {
 	}
 }
 
-// LastAccepted is the newest sample the settle has accepted once it has seen sample: the Previous that Advance decides
-// from. A sample it refuses (another session, out of order, not after the receipt) leaves the earlier one, or nil. It is for
-// a caller that must know where an outcome that carries no observation ended.
-func LastAccepted(s *SamplingState, sample Sample) *model.Presented { return track(s, sample).Previous }
-
 func isPixelDiff(e model.Evidence) bool {
 	_, ok := e.(model.PixelDiff)
 	return ok

@@ -39,6 +39,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/cpu_burst_linux.go:cpuBurstEnabled",          // host: the admin's root-owned opt-in file, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 16 bytes
 		"adapters/hostfacts/cpu_burst_linux.go:readRunRecord",            // host: the session record under the pinned runs folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
 		"adapters/hostfacts/cpu_burst_linux.go:setUnitAffinity",          // host: the device unit's cgroup.procs and /proc task lists
+		"adapters/hostfacts/device_clock_linux.go:readDeviceClockRecord", // host: the runner's clock record in the pinned 0700 control folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, 4 KiB
 		"adapters/hostfacts/hostfacts.go:groups",                         // host: the host's group file
 		"adapters/hostfacts/hostfacts.go:passwd",                         // host: the host's passwd file
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core

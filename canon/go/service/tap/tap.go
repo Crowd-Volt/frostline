@@ -29,13 +29,17 @@ func New(j *journal.Journal, clock ports.Clock) *Runner {
 	return &Runner{journal: j, clock: clock}
 }
 
-// Verification identifies the checked tree and pixels at one point in the tap.
-type Verification struct {
-	// Nodes are the screen's locator nodes, in display points. The handler compares their navigation evidence before and after
-	// the input for effect.navigated, once it knows which region the settle saw moving.
-	Nodes  []locator.Node
-	Tree   [32]byte
-	Pixels [32]byte
+// Screen is one checked read of the accessibility tree, before or after the input.
+type Screen struct {
+	// Nodes are the screen's locator nodes, for effect.navigated, which compares them once the settle has said which region
+	// keeps looping.
+	Nodes []locator.Node
+	// Elements are the framed elements, to say what was under the tapped point.
+	Elements []locator.Element
+	// Signature identifies what the app's elements say and where they are; effect.tree_changed compares two.
+	Signature [32]byte
+	// Orientation is the one the screen was read in. Nodes and Elements are in its interface points.
+	Orientation model.Orientation
 }
 
 // Call describes a tap already admitted to the session's mutation lane.
@@ -44,9 +48,15 @@ type Call struct {
 	Recheck      func(context.Context) error
 	Resolve      func(context.Context, *schema.TapArgs) (model.Point, error)
 	BeforeInject func(context.Context) error
-	Verify       func(context.Context) (Verification, error)
-	Baseline     *model.Presented
-	Loop         *settle.LoopPolicy
+	// Screen reads the tree for the effect of a tap that waits. Nil, or an error, leaves the tree's part of the effect unknown.
+	Screen func(context.Context) (Screen, error)
+	// PixelsChanged compares the last captured pixels with those captured before the input, outside region (nil: everywhere).
+	// known is false when either capture is missing.
+	PixelsChanged func(region *model.Rect) (changed, known bool)
+	// Run is the run's name, for the command that checks a screen that may be stale.
+	Run      string
+	Baseline *model.Presented
+	Loop     *settle.LoopPolicy
 	// Hold, when set, starts the device's opt-in CPU hold and returns what ends it. The handler calls it once the target is resolved,
 	// only for a verb that waits for the screen, and ends it on every path.
 	Hold func() func()
@@ -86,9 +96,11 @@ type Ready struct {
 // Result holds the durable receipt and the settlement phase, if sampled.
 type Result struct {
 	Receipt model.ActionReceipt
-	// Moving is the display rectangle still moving when the wait ended: the accepted loop, or what moved in the last app second
-	// of a wait that ran out. It is nil after a quiet screen: a transition that finished is not an animation.
-	Moving     *model.Rect
+	// Moving is the display rectangle of the loop the settle accepted (a spinner, a caret, a looping banner). It is nil after a
+	// quiet screen, because a transition that finished is not an animation, and after a wait that ran out.
+	Moving *model.Rect
+	// Changed says the screen moved at all after the input.
+	Changed    bool
 	Settlement settle.Phase
 	DeviceNS   model.HostDurationNS
 	Stages     Stages
@@ -144,8 +156,9 @@ func (r *Runner) Run(ctx context.Context, c *Call) (Result, error) {
 		}
 		mutation.Settle = func(ctx context.Context, receipt model.DeliveredReceipt) (settle.Phase, error) {
 			start := r.clock.Now()
-			phase, moving, err := r.sample(ctx, c, receipt)
-			result.Moving = moving
+			sampled, err := r.sample(ctx, c, receipt, c.deadline(receipt.At, c.SettleLimit), c.Loop)
+			phase := sampled.phase
+			result.Moving, result.Changed = sampled.moving, sampled.changed
 			result.Stages.Settle = model.HostDurationNS(r.clock.Now() - start)
 			result.DeviceNS += result.Stages.Settle
 			if err != nil {
@@ -184,7 +197,36 @@ func (r *Runner) Run(ctx context.Context, c *Call) (Result, error) {
 	return result, nil
 }
 
-func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredReceipt) (settle.Phase, *model.Rect, error) {
+// deadline is when a wait that starts at from ends: after limit, and never past the call's own budget.
+func (c *Call) deadline(from model.MonotonicNS, limit model.HostDurationNS) model.MonotonicNS {
+	if limit > 0 {
+		return min(c.Budget.Deadline, budget.Add(from, limit))
+	}
+	return c.Budget.Deadline
+}
+
+// Rewatch watches a delivered tap's screen again for at most limit, with no loop accepted, and says whether it went still. It
+// judges a tap whose target was animating: only a still screen shows what the tap did.
+func (r *Runner) Rewatch(ctx context.Context, c *Call, receipt model.ActionReceipt, limit model.HostDurationNS) (bool, error) {
+	delivered, ok := receipt.(model.DeliveredReceipt)
+	if !ok {
+		return false, nil
+	}
+	sampled, err := r.sample(ctx, c, delivered, c.deadline(r.clock.Now(), limit), nil)
+	if err != nil {
+		return false, fmt.Errorf("watch the screen again: %w", err)
+	}
+	return sampled.phase == settle.Settled, nil
+}
+
+type sampled struct {
+	moving  *model.Rect
+	phase   settle.Phase
+	changed bool
+}
+
+func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredReceipt, deadline model.MonotonicNS,
+	loop *settle.LoopPolicy) (sampled, error) {
 	channels := ports.ChannelSet(ports.ChannelActivity, ports.ChannelLayerHash, ports.ChannelAX)
 	if c.Render == ports.RenderOnDemand {
 		channels |= ports.ChannelSet(ports.ChannelPixelDiff)
@@ -194,51 +236,53 @@ func (r *Runner) sample(ctx context.Context, c *Call, receipt model.DeliveredRec
 		After: receipt.At, Channels: channels, Render: c.Render,
 	}
 	sampleBudget := c.Budget
-	if c.SettleLimit > 0 {
-		sampleBudget.Deadline = min(sampleBudget.Deadline, budget.Add(receipt.At, c.SettleLimit))
-	}
+	sampleBudget.Deadline = deadline
 	sampling := settle.NewSampling(receipt, sampleBudget, c.Windows, c.Geometry, c.Args.Expectation)
-	sampling.Baseline, sampling.Loop = c.Baseline, c.Loop
+	sampling.Baseline, sampling.Loop = c.Baseline, loop
 	var state settle.State = sampling
-	motion, err := newRecentMotion(c)
-	if err != nil {
-		return settle.EvidenceUnavailable, nil, err
+	out := sampled{phase: settle.EvidenceUnavailable}
+	failed := func(phase settle.Phase, err error) (sampled, error) {
+		out.phase = phase
+		return out, err
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			return settle.EvidenceUnavailable, nil, err
+			return failed(settle.EvidenceUnavailable, err)
 		}
 		if err := c.Recheck(ctx); err != nil {
-			return settle.Invalidated, nil, fmt.Errorf("recheck settle scope: %w", err)
+			return failed(settle.Invalidated, fmt.Errorf("recheck settle scope: %w", err))
 		}
 		observation, err := c.Device.Observe(ctx, evidence, sampleBudget)
 		if err != nil {
 			var command model.CommandError
 			if errors.As(err, &command) && command.Code == model.CodeStaleSession {
-				return settle.Invalidated, nil, fmt.Errorf("observe settle scope: %w", err)
+				return failed(settle.Invalidated, fmt.Errorf("observe settle scope: %w", err))
 			}
 			observation = nil
 		}
-		event := settle.Sample{At: r.clock.Now(), Observation: observation}
-		next, decision, err := settle.Advance(state, event)
+		next, decision, err := settle.Advance(state, settle.Sample{At: r.clock.Now(), Observation: observation})
 		if err != nil {
-			return settle.EvidenceUnavailable, nil, fmt.Errorf("classify observation: %w", err)
-		}
-		if waiting, ok := state.(*settle.SamplingState); ok {
-			motion.add(observation, settle.LastAccepted(waiting, event))
+			return failed(settle.EvidenceUnavailable, fmt.Errorf("classify observation: %w", err))
 		}
 		state = next
+		if waiting, ok := next.(*settle.SamplingState); ok {
+			out.changed = waiting.Changed
+		}
 		switch d := decision.(type) {
 		case settle.ObserveAt:
 			if err := r.clock.WaitUntil(ctx, d.At); err != nil {
-				return settle.EvidenceUnavailable, nil, fmt.Errorf("wait for settle sample: %w", err)
+				return failed(settle.EvidenceUnavailable, fmt.Errorf("wait for settle sample: %w", err))
 			}
 		case settle.SettledOutcome:
-			return state.Phase(), d.LocalizedMotion, nil
-		case settle.MovingAtDeadlineOutcome, settle.EvidenceUnavailableOutcome:
-			return state.Phase(), motion.region(), nil
-		case settle.NotDeliveredOutcome, settle.InvalidatedOutcome:
-			return state.Phase(), nil, nil
+			out.phase, out.moving = state.Phase(), d.LocalizedMotion
+			out.changed = out.changed || out.moving != nil
+			return out, nil
+		case settle.MovingAtDeadlineOutcome:
+			out.phase, out.changed = state.Phase(), out.changed || d.LastMoving != nil
+			return out, nil
+		case settle.EvidenceUnavailableOutcome, settle.NotDeliveredOutcome, settle.InvalidatedOutcome:
+			out.phase = state.Phase()
+			return out, nil
 		}
 	}
 }

@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -43,10 +41,17 @@ func look(at model.MonotonicNS, count int64, damage *model.Rect, pending bool) r
 	return reading{Activity: frames.Activity{At: at, Evidence: model.Activity{Count: count, Damage: damage}}, Pending: pending}
 }
 
+// hostTimes is the mapping of a device whose clock is the host's.
+var hostTimes = hostfacts.HostClock().HostTime
+
 func wait(t *testing.T, clock *fake.Clock, scaled bool, s *script) (quietResult, time.Duration) {
 	t.Helper()
 	start := clock.Now()
-	result, err := quietWait(t.Context(), clock, scaled, s.read)
+	onHost := hostTimes
+	if scaled {
+		onHost = nil // another rate: the record's time proves nothing
+	}
+	result, err := quietWait(t.Context(), clock, onHost, s.read)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +217,7 @@ func TestQuietWaitStartsAgainAfterAGapInTheRecord(t *testing.T) {
 	clock := fake.NewClock(10_000 * ms)
 	flaky := &gappy{good: look(9_900*ms, 5, nil, false), failOn: map[int]bool{3: true}}
 	start := clock.Now()
-	result, err := quietWait(t.Context(), clock, false, flaky.read)
+	result, err := quietWait(t.Context(), clock, hostTimes, flaky.read)
 	if err != nil || !result.Quiet {
 		t.Fatalf("result %+v, %v", result, err)
 	}
@@ -241,7 +246,7 @@ func TestQuietWaitEndsWithItsContext(t *testing.T) {
 	s := &script{steps: []reading{look(9_900*ms, 5, nil, false)}}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := quietWait(ctx, clock, false, s.read); err == nil {
+	if _, err := quietWait(ctx, clock, hostTimes, s.read); err == nil {
 		t.Fatal("a cancelled call kept waiting")
 	}
 }
@@ -415,45 +420,38 @@ func TestAClockWithNoStatusBarIsTheApps(t *testing.T) {
 		{"i":1,"p":-1,"cls":"UILabel","label":"Score","vis":true,"c":[201,300],"f":[24,280,354,44]}`)
 	tick := targetTree(t, `{"i":0,"p":-1,"cls":"UILabel","label":"0:43","vis":true,"c":[68,20],"f":[40,10,56,22]},
 		{"i":1,"p":-1,"cls":"UILabel","label":"Score","vis":true,"c":[201,300],"f":[24,280,354,44]}`)
-	if got := appNodes(hud.LocatorNodes()); len(got) != 2 {
-		t.Fatalf("a lone clock was dropped as the status bar: %+v", got)
-	}
-	a, _ := json.Marshal(appNodes(hud.LocatorNodes()))
-	b, _ := json.Marshal(appNodes(tick.LocatorNodes()))
-	if bytes.Equal(a, b) {
-		t.Fatal("a ticking HUD timer did not change the tree hash")
+	if hud.Signature() == tick.Signature() {
+		t.Fatal("a ticking HUD timer did not change the tree signature")
 	}
 	// with a status-bar class node beside it, the same clock is the status bar's
-	bar := targetTree(t, `{"i":0,"p":-1,"cls":"UILabel","label":"9:41","vis":true,"c":[68,20],"f":[40,10,56,22]},
-		{"i":1,"p":-1,"cls":"_UIStatusBarTimeItemView","label":"","vis":true,"c":[300,20],"f":[280,10,40,22]},
-		{"i":2,"p":-1,"cls":"UILabel","label":"Score","vis":true,"c":[201,300],"f":[24,280,354,44]}`)
-	for _, n := range appNodes(bar.LocatorNodes()) {
-		if n.Label == "9:41" {
-			t.Fatalf("a clock beside a status bar stayed in the app's nodes: %+v", n)
-		}
+	bar := func(clock string) validated.Tree {
+		return targetTree(t, `{"i":0,"p":-1,"cls":"UILabel","label":"`+clock+`","vis":true,"c":[68,20],"f":[40,10,56,22]},
+			{"i":1,"p":-1,"cls":"_UIStatusBarTimeItemView","label":"","vis":true,"c":[300,20],"f":[280,10,40,22]},
+			{"i":2,"p":-1,"cls":"UILabel","label":"Score","vis":true,"c":[201,300],"f":[24,280,354,44]}`)
+	}
+	first, second := bar("9:41"), bar("9:42")
+	if first.Signature() != second.Signature() {
+		t.Fatal("a clock beside a status bar changed the tree signature")
 	}
 }
 
-func TestAppNodesDropsTheStatusBar(t *testing.T) {
-	t.Parallel()
-	tree := targetTree(t, `{"i":0,"p":-1,"cls":"UIButton","label":"Log In","vis":true,"c":[201,800],"f":[24,776,354,44]},
-		{"i":1,"p":-1,"cls":"UILabel","label":"5:57 PM","vis":true,"c":[68,31],"f":[40,20,56,22]},
-		{"i":2,"p":-1,"cls":"UILabel","label":"3 of 3 Wi-Fi bars","vis":true,"c":[330,31],"f":[300,20,60,22]}`)
-	nodes := appNodes(tree.LocatorNodes())
-	if len(nodes) != 1 || nodes[0].Label != "Log In" {
-		t.Fatalf("nodes = %+v, want only the app's", nodes)
+func TestTreeSignatureIsTheAppsNotTheStatusBars(t *testing.T) {
+	screen := func(clock, value, hidden string) [32]byte {
+		tree := targetTree(t, `{"i":0,"p":-1,"cls":"UISwitch","label":"Wi-Fi sync","value":"`+value+`","vis":true,"c":[201,800],"f":[24,776,354,44]},
+			{"i":1,"p":-1,"cls":"UILabel","label":"`+clock+`","vis":true,"c":[68,31],"f":[40,20,56,22]},
+			{"i":2,"p":-1,"cls":"UILabel","label":"3 of 3 Wi-Fi bars","vis":true,"c":[330,31],"f":[300,20,60,22]},
+			{"i":3,"p":-1,"cls":"UILabel","label":"`+hidden+`","vis":false,"c":[201,400],"f":[24,380,354,44]}`)
+		return tree.Signature()
 	}
-	tick := targetTree(t, `{"i":0,"p":-1,"cls":"UIButton","label":"Log In","vis":true,"c":[201,800],"f":[24,776,354,44]},
-		{"i":1,"p":-1,"cls":"UILabel","label":"5:58 PM","vis":true,"c":[68,31],"f":[40,20,56,22]},
-		{"i":2,"p":-1,"cls":"UILabel","label":"3 of 3 Wi-Fi bars","vis":true,"c":[330,31],"f":[300,20,60,22]}`)
-	a, _ := json.Marshal(appNodes(tree.LocatorNodes()))
-	b, _ := json.Marshal(appNodes(tick.LocatorNodes()))
-	if !bytes.Equal(a, b) {
-		t.Fatal("a ticking clock changed the verification hash input")
+	base := screen("5:57 PM", "0", "a")
+	if base != screen("5:58 PM", "0", "a") {
+		t.Fatal("a ticking clock changed the tree signature")
 	}
-	a, _ = json.Marshal(appNodes(targetTree(t, signUp).LocatorNodes()))
-	if bytes.Equal(a, b) {
-		t.Fatal("a real screen change did not change the hash input")
+	if base != screen("5:57 PM", "0", "b") {
+		t.Fatal("a hidden element changed the tree signature")
+	}
+	if base == screen("5:57 PM", "1", "a") {
+		t.Fatal("a switch that changed its value did not change the tree signature")
 	}
 }
 
@@ -537,7 +535,7 @@ func TestQuietWaitHoldsOnTheRealAnimationFlag(t *testing.T) {
 	d.set(7, 9_900_000_000, [4]int32{0, 300, 100, 100}, "1\n") // changed 100 ms ago, an animation running, nothing drawing
 	read := func() (reading, error) { return readDisplay(t.Context(), dir, 402, 874) }
 	start := clock.Now()
-	result, err := quietWait(t.Context(), clock, false, read)
+	result, err := quietWait(t.Context(), clock, hostTimes, read)
 	if err != nil || !result.Waited || result.Quiet || time.Duration(clock.Now()-start) < tapReadyLimit {
 		t.Fatalf("result %+v, %v: the real animation flag did not hold the wait", result, err)
 	}
@@ -557,7 +555,7 @@ func TestQuietWaitEndsWhenTheRealAnimationFlagGoesAway(t *testing.T) {
 		}
 		return readDisplay(t.Context(), dir, 402, 874)
 	}
-	result, err := quietWait(t.Context(), clock, false, read)
+	result, err := quietWait(t.Context(), clock, hostTimes, read)
 	if err != nil || !result.Quiet || result.Wait >= tapReadyLimit {
 		t.Fatalf("result %+v, %v", result, err)
 	}
@@ -579,7 +577,7 @@ func TestQuietWaitIgnoresRealStatusBarDamage(t *testing.T) {
 		}
 		return readDisplay(t.Context(), dir, 402, 874)
 	}
-	result, err := quietWait(t.Context(), clock, false, read)
+	result, err := quietWait(t.Context(), clock, hostTimes, read)
 	if err != nil || !result.Quiet || result.Wait > 400*time.Millisecond {
 		t.Fatalf("result %+v, %v: status bar damage through the real decoder held the tap", result, err)
 	}

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"syscall"
@@ -206,15 +207,8 @@ func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, e
 	}
 	scope := ports.Scope{Session: snapshot.Session, AppEpoch: snapshot.AppEpoch}
 	watcher := &tapEvidence{native: n, device: device, session: session, client: client, identity: id,
-		tapReady: call.Env["FROSTLINE_TAP_READY"] != "0", ready: &tap.Ready{}}
-	if capture, openErr := watcher.open(ctx); openErr == nil {
-		defer func() { _ = capture.Close() }()
-		if call.Env["FROSTLINE_INTERFACE_COORDS"] != "0" {
-			if orientation, readErr := hostfacts.ReadOrientation(ctx, capture); readErr == nil {
-				session.Geometry.Orientation = orientation
-			}
-		}
-	}
+		tapReady: call.Env["FROSTLINE_TAP_READY"] != "0", ready: &tap.Ready{}, displayPoints: call.Env["FROSTLINE_INTERFACE_COORDS"] == "0"}
+	session.Geometry.Orientation = watcher.adoptOrientation(ctx)
 	backend := &ctrl.TapDevice{Client: client, Scope: scope, Receiver: receiver,
 		Owner: model.Owner(call.Principal.Account), Clock: n.clock, Observer: watcher}
 	recheck := func(ctx context.Context) error {
@@ -241,7 +235,8 @@ func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, e
 		burst, _ := hostfacts.BeginCPUBurst(&session, n.uid)
 		return func() { burst.End(n.uid) }
 	}
-	return tap.Call{Hold: hold, Ready: watcher.ready, Device: backend, Recheck: recheck, Resolve: watcher.resolveTarget, BeforeInject: watcher.consumeReference, Verify: watcher.verifySnapshot, Owner: backend.Owner, Snapshot: snapshot,
+	return tap.Call{Hold: hold, Ready: watcher.ready, Device: backend, Recheck: recheck, Resolve: watcher.resolveTarget, BeforeInject: watcher.consumeReference,
+		Screen: watcher.readScreen, PixelsChanged: watcher.pixelsChanged, Run: filepath.Base(session.Run), Owner: backend.Owner, Snapshot: snapshot,
 		Receiver: receiver, Geometry: session.Geometry, Mode: model.ModeControl, Render: ports.RenderOnDemand,
 		Budget: model.Budget{Deadline: budget.Add(n.clock.Now(), model.HostDurationNS(limit))}}, nil
 }
@@ -297,12 +292,14 @@ type tapEvidence struct { //nolint:govet // one value per call
 	identity      ctrl.Identity
 	session       hostfacts.ControlSession
 	pixels        frames.Tiles
+	before        frames.Tiles
 	device        model.DeviceID
 	refGeneration uint64
 	ready         *tap.Ready
 	treeOf        func(context.Context) (validated.Tree, error)
 	quietOf       func(context.Context) (quietResult, error)
 	tapReady      bool
+	displayPoints bool
 }
 
 func (e *tapEvidence) open(ctx context.Context) (*guest.Directory, error) {
@@ -341,7 +338,8 @@ func (e *tapEvidence) Observe(ctx context.Context, scope ports.EvidenceRequest, 
 		return nil, frames.ErrInvalidPresent
 	}
 	evidence := []model.Evidence{activity.Evidence}
-	if present.Record.At <= scope.After && scope.Channels.Has(ports.ChannelAX) {
+	drawn := e.drawnAt(present.Record.At)
+	if drawn <= scope.After && scope.Channels.Has(ports.ChannelAX) {
 		ax, err := e.sampleAX(ctx)
 		if err != nil {
 			return nil, err
@@ -357,8 +355,18 @@ func (e *tapEvidence) Observe(ctx context.Context, scope ports.EvidenceRequest, 
 		}
 	}
 	now := e.native.clock.Now()
-	return model.Presented{Evidence: evidence, PresentedAt: present.Record.At,
+	return model.Presented{Evidence: evidence, PresentedAt: min(drawn, now),
 		Sample: model.SampleIdentity{Session: scope.Session, AppEpoch: scope.AppEpoch, At: now, Sequence: model.Sequence(now)}}, nil
+}
+
+// drawnAt is a present record's device time on the host clock, to compare with the input's receipt. A time that cannot be
+// mapped is zero: not proven to be after the input, so the accessibility tree has to corroborate it.
+func (e *tapEvidence) drawnAt(at model.MonotonicNS) model.MonotonicNS {
+	drawn, mapped := hostfacts.ReadDeviceClock(&e.session, e.native.uid).HostTime(at)
+	if !mapped {
+		return 0
+	}
+	return drawn
 }
 
 // A new AX reply can corroborate a display that has not presented again since the tap.
@@ -404,12 +412,25 @@ func (e *tapEvidence) capture(ctx context.Context, scope ports.EvidenceRequest, 
 	if err != nil {
 		return nil, err
 	}
-	diff, err := tiles.Diff(&e.pixels)
+	diff, err := e.keepCapture(&tiles, scope.After)
 	if err != nil {
 		return nil, err
 	}
-	e.pixels = tiles
 	now := e.native.clock.Now()
 	return model.Presented{Evidence: []model.Evidence{diff}, PresentedAt: capture.Receipt.Monotonic,
 		Sample: model.SampleIdentity{Session: scope.Session, AppEpoch: scope.AppEpoch, At: now, Sequence: model.Sequence(now)}}, nil
+}
+
+// keepCapture is what changed since the previous capture. after is the input's receipt time, zero for the probe read before
+// the input, whose pixels the effect compares the last capture with.
+func (e *tapEvidence) keepCapture(tiles *frames.Tiles, after model.MonotonicNS) (model.PixelDiff, error) {
+	diff, err := tiles.Diff(&e.pixels)
+	if err != nil {
+		return model.PixelDiff{}, fmt.Errorf("compare settle captures: %w", err)
+	}
+	e.pixels = *tiles
+	if after == 0 {
+		e.before = *tiles
+	}
+	return diff, nil
 }
