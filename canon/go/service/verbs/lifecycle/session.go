@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -223,9 +224,17 @@ func (h *Session) mayWrite(ctx context.Context, account, action, key string, doc
 			return err
 		}
 		if found {
-			runs = append(runs, runOf(stored))
+			storedRun, runErr := runOf(stored)
+			if runErr != nil {
+				return runErr
+			}
+			runs = append(runs, storedRun)
 		}
-		runs = append(runs, runOf(doc))
+		docRun, runErr := runOf(doc)
+		if runErr != nil {
+			return runErr
+		}
+		runs = append(runs, docRun)
 		if key != soloKey {
 			device = key
 		}
@@ -256,16 +265,33 @@ func (h *Session) mayWrite(ctx context.Context, account, action, key string, doc
 	return nil
 }
 
-// runOf is the run id a record's `run` folder names, or "".
-func runOf(doc []byte) string {
-	var m struct {
-		Run string `json:"run"`
+// errSessionRunKey refuses a record whose keys spell `run` in another case. encoding/json matches struct keys
+// case-insensitively (the last one wins), while the store and every reader use the exact key, so such a record could
+// pass the owner check under one spelling and name another account's run under the other (REVIEW-1746b).
+var errSessionRunKey = errors.New("_session: a record may name its run only under the exact key \"run\"")
+
+// runOf is the run id a record's exact `run` key names, or "" (also for a record that is not a JSON object, or whose
+// run is not a string: the store validates records elsewhere, and this check only resolves the run's owner).
+func runOf(doc []byte) (string, error) {
+	var m map[string]json.RawMessage
+	if !jsonObject(doc, &m) {
+		return "", nil
 	}
-	if json.Unmarshal(doc, &m) != nil || m.Run == "" {
-		return ""
+	for key := range m {
+		if key != "run" && strings.EqualFold(key, "run") {
+			return "", errSessionRunKey
+		}
 	}
-	return filepath.Base(m.Run)
+	var run string
+	raw, ok := m["run"]
+	if !ok || !jsonObject(raw, &run) || run == "" {
+		return "", nil
+	}
+	return filepath.Base(run), nil
 }
+
+// jsonObject decodes data into v and reports whether it decoded.
+func jsonObject(data []byte, v any) bool { return json.Unmarshal(data, v) == nil }
 
 // listPageBytes bounds the records of one list reply, under the wire's frame cap: a long-lived box keeps hundreds.
 const listPageBytes = wire.MaxFrame * 3 / 4
