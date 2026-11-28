@@ -746,7 +746,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	step(CeAuthorized)
 	ctx, cancel := context.WithCancelCause(context.Background())
 	defer cancel(nil)
-	deadline := awaitedDeadline(started, w.DeadlineMS, &verb, args)
+	deadline := awaitedDeadline(started, w.DeadlineMS, &verb, args, func() model.TimeScale { return s.timeScale(string(w.Device)) })
 	if !deadline.IsZero() {
 		var stop context.CancelFunc
 		ctx, stop = context.WithDeadline(ctx, deadline)
@@ -919,17 +919,22 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 const (
 	maxLegacyWallTime   = 600 * time.Second
 	maxFlowPlanWallTime = 30 * time.Second
+	// maxAwaitedWallTime is the most an --expect-* wait adds on a slowed device: a call holds its device's turn and an
+	// admission slot while it waits.
+	maxAwaitedWallTime = time.Hour
 )
 
 // awaitedDeadline is callDeadline, with room for the wait a native input's --expect-* asks for after the input: the
-// verb's default plus the most a legacy verb gets. frostline expect bounds its own wait (--expect-timeout, app seconds).
-func awaitedDeadline(start time.Time, requestedMS int64, verb *Verb, args Args) time.Time {
+// verb's default plus the most a legacy verb gets. frostline expect bounds its own wait (--expect-timeout, app seconds),
+// so on a --time-scale N device the room is N times as long, up to maxAwaitedWallTime. scale is read only for such a call.
+func awaitedDeadline(start time.Time, requestedMS int64, verb *Verb, args Args, scale func() model.TimeScale) time.Time {
 	deadline := callDeadline(start, requestedMS, verb)
 	if verb.Impl != ImplGo || requestedMS > 0 || deadline.IsZero() ||
 		!slices.ContainsFunc(args.Flags(), func(flag string) bool { return strings.HasPrefix(flag, "--expect-") }) {
 		return deadline
 	}
-	return deadline.Add(maxLegacyWallTime)
+	factor := time.Duration(min(max(scale(), 1), model.TimeScale(maxAwaitedWallTime/maxLegacyWallTime)))
+	return deadline.Add(maxLegacyWallTime * factor)
 }
 
 func callDeadline(start time.Time, requestedMS int64, verb *Verb) time.Time {

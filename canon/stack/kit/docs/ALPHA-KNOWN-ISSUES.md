@@ -11,6 +11,8 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
   `--hold`, `--after`, `--curve`, `--ease`, `--no-kick`, `--count`, `--gap`, `--down`, `--up` and `--timeline` work as before,
   and so do `--expect-*` and `--step` (in Code Mode, `expect` on `d.key` and on a drag gesture). The expectation is checked
   after the input; the input is sent once whatever the check says.
+- The wait of a `swipe` or `key` with `--expect-*` is app time: on a `--time-scale N` device the call is given N times as
+  long (at most an hour more than the command's own limit).
 - `swipe` and `key` no longer take `--only`, `--verify-settle`, `--surprise-key`, `--surprise-config` or `--keep-target`,
   and `--help` no longer lists them. Such a call is refused (exit 2) before anything is sent, and `next` names what to run
   instead: `frostline look --only buttons`, `frostline wait-stable` or `frostline look`.

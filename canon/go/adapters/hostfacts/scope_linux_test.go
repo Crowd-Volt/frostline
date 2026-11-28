@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"frostline/domain/model"
 	"frostline/domain/status"
 )
 
@@ -87,5 +88,18 @@ func TestOwnLiveReadsOnlyTheCallersRecords(t *testing.T) {
 	}
 	if _, err := scope(map[string]json.RawMessage{"a": good, "a-2": bad}).OwnLive(t.Context(), "alice"); err == nil {
 		t.Fatal("the caller's own unparsable record was skipped")
+	}
+}
+
+func TestTimeScaleIsTheDeviceRecordsAndOneWithoutIt(t *testing.T) {
+	t.Parallel()
+	scope := &DeviceScope{Book: scopeBook{records: map[string]json.RawMessage{
+		SoloSessionKey: json.RawMessage(`{"time_scale":{"n":3}}`), "slow": json.RawMessage(`{"time_scale":{"n":20}}`),
+		"plain": json.RawMessage(`{"id":"r"}`),
+	}}}
+	for device, want := range map[string]model.TimeScale{"": 3, "slow": 20, "plain": 1, "nothing": 1} {
+		if got, err := scope.TimeScale(t.Context(), device); err != nil || got != want {
+			t.Fatalf("%q: %d, %v, want %d", device, got, err, want)
+		}
 	}
 }

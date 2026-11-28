@@ -23,6 +23,9 @@ const (
 	expectTimeoutS    = 10.0
 	expectNavChanges  = 2
 	expectPixelPeriod = 50 * time.Millisecond
+	// unreadScreen is the unmet entry when the time ran out before any read after the arm answered: nothing is known about
+	// the screen, so no condition on it counts as holding (--gone would hold on no labels).
+	unreadScreen = "the screen could not be read before the timeout"
 )
 
 // expect stops a drive here unless the screen is what the next step assumes: labels visible or gone, pixels of a colour, the screen
@@ -178,14 +181,18 @@ func (e *expectation) check(ctx context.Context, ownerOnly bool) (*object, *fail
 			switch {
 			case err == nil:
 				screen, nodes, haveScreen = read, read.Nodes, true
-			case !haveScreen || ctx.Err() != nil || clock.Now().Before(deadline):
+			case ctx.Err() != nil || clock.Now().Before(deadline) || !isTimeout(err):
 				return nil, readFailure(err)
 				// Else the expectation's own deadline cut this read off: the answer is what the last screen read showed.
 			}
 			if baseline == nil {
 				baseline = nodes
 			}
-			unmet = append(unmet, e.unmet(nodes)...)
+			if haveScreen {
+				unmet = append(unmet, e.unmet(nodes)...)
+			} else {
+				unmet = append(unmet, unreadScreen)
+			}
 		}
 		if len(e.pixels) != 0 {
 			frame, err := e.obs.Frame(ctx)

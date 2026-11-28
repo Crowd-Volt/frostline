@@ -128,31 +128,88 @@ func TestAConditionThatCannotBeReadIsRefusedBeforeTheInputUnderItsVerb(t *testin
 
 func seconds(n float64) *schema.NumberOrText { return &schema.NumberOrText{Number: &n} }
 
-// cutOff is an observer whose second read is still running when the expectation's time is up, and is cut off by it.
-type cutOff struct{ *fakeObserver }
+// lateRead is an observer whose reads after the first `good` ones end past the expectation's time, with fails.
+type lateRead struct {
+	*fakeObserver
+	fails ports.ReadKind
+	good  int
+}
 
-func (o cutOff) Read(ctx context.Context, all bool) (ports.Screen, error) {
-	if o.reads == 0 {
+func (o lateRead) Read(ctx context.Context, all bool) (ports.Screen, error) {
+	if o.reads < o.good {
 		return o.fakeObserver.Read(ctx, all)
 	}
 	o.clock.now = o.clock.now.Add(time.Hour)
-	return ports.Screen{}, &ports.ReadError{Cause: errors.New("read unix: use of closed network connection")}
+	return ports.Screen{}, &ports.ReadError{Kind: o.fails, Cause: errors.New("read unix: use of closed network connection")}
+}
+
+// judgeLate arms want on o, runs the check, and is its outcome and printed reply.
+func judgeLate(t *testing.T, o lateRead, want *service.Conditions) (service.Expected, string) {
+	t.Helper()
+	a := newAround(o.fakeObserver, "swipe")
+	a.verbs.Open = func(context.Context, model.DeviceID) (ports.Observer, error) { return o, nil }
+	expecting, refused := a.verbs.Arm(t.Context(), &a.call, o.clock.now, want)
+	if refused != nil || expecting == nil {
+		t.Fatal(a.stdout.String())
+	}
+	return expecting.Check(t.Context(), &service.InputDone{}), a.stdout.String()
 }
 
 // MEASURED on lab 4: after a swipe, an unmet expectation answered device-failed or timeout (which ends a Code Mode run) in 5 of 6
 // tries, because the read the deadline cut off was reported instead of what the screen had last shown.
 func TestAReadCutOffByTheDeadlineIsAnUnmetExpectationOnTheLastScreen(t *testing.T) {
 	t.Parallel()
-	o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Settings", 200, 100))}}
-	a := newAround(o, "swipe")
-	a.verbs.Open = func(context.Context, model.DeviceID) (ports.Observer, error) { return cutOff{o}, nil }
-	expecting, refused := a.verbs.Arm(t.Context(), &a.call, o.clock.now, &service.Conditions{Visible: []string{"Nope"}, Timeout: seconds(2)})
-	if refused != nil || expecting == nil {
-		t.Fatal(a.stdout.String())
+	for _, kind := range []ports.ReadKind{ports.ReadTimedOut, ports.ReadStalled} {
+		o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Settings", 200, 100))}}
+		found, printed := judgeLate(t, lateRead{fakeObserver: o, good: 1, fails: kind},
+			&service.Conditions{Visible: []string{"Nope"}, Timeout: seconds(2)})
+		if found.Failed == nil || found.Failed.Code != 16 || !strings.Contains(printed, `"error":"expectation"`) ||
+			!strings.Contains(printed, `"first_unmet":"visible 'Nope'"`) || !strings.Contains(printed, `"Settings"`) {
+			t.Fatalf("kind %d: %+v %s", kind, found.Failed, printed)
+		}
 	}
-	found := expecting.Check(t.Context(), &service.InputDone{})
-	if found.Failed == nil || found.Failed.Code != 16 || !strings.Contains(a.stdout.String(), `"error":"expectation"`) ||
-		!strings.Contains(a.stdout.String(), `"first_unmet":"visible 'Nope'"`) || !strings.Contains(a.stdout.String(), `"Settings"`) {
-		t.Fatalf("%+v %s", found.Failed, a.stdout.String())
+}
+
+// REVIEW-1764b S1: the first read after the input is cut off too. It is an unmet expectation, and no condition holds on a
+// screen nobody read: --gone and --navigated would otherwise be met by no labels.
+func TestAFirstReadCutOffByTheDeadlineIsAnUnmetExpectation(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]service.Conditions{
+		"visible": {Visible: []string{"Nope"}},
+		"gone":    {Gone: []string{"Settings"}},
+	} {
+		o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Settings", 200, 100))}}
+		want.Timeout = seconds(1)
+		found, printed := judgeLate(t, lateRead{fakeObserver: o, fails: ports.ReadTimedOut}, &want)
+		if found.Failed == nil || found.Failed.Code != 16 || !found.Failed.Started || !strings.Contains(printed, `"error":"expectation"`) ||
+			!strings.Contains(printed, `"first_unmet":"the screen could not be read before the timeout"`) {
+			t.Fatalf("%s: %+v %s", name, found, printed)
+		}
+	}
+	// --navigated reads once to arm; the read after the input is the one cut off.
+	o := &fakeObserver{screens: []ports.Screen{navTo("Alpha", "Beta", "Gamma")}}
+	found, printed := judgeLate(t, lateRead{fakeObserver: o, good: 1, fails: ports.ReadTimedOut},
+		&service.Conditions{Navigated: true, Timeout: seconds(1)})
+	if found.Failed == nil || found.Failed.Code != 16 || !strings.Contains(printed, "the screen could not be read before the timeout") {
+		t.Fatalf("navigated: %+v %s", found, printed)
+	}
+}
+
+// REVIEW-1764b S2: past the deadline, a read that failed for another reason says what is wrong with the device, not that a
+// label is missing from the screen of before.
+func TestADeviceFailureAfterTheDeadlineIsNotAnUnmetExpectation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		code string
+		kind ports.ReadKind
+	}{{"no-session", ports.ReadNoSession}, {"device-failed", ports.ReadFailed}, {"stale-session", ports.ReadStale}} {
+		for _, good := range []int{0, 1} {
+			o := &fakeObserver{screens: []ports.Screen{screenOf(on(1, "Settings", 200, 100))}}
+			found, printed := judgeLate(t, lateRead{fakeObserver: o, good: good, fails: tc.kind},
+				&service.Conditions{Visible: []string{"Nope"}, Timeout: seconds(2)})
+			if found.Failed == nil || found.Failed.Code == 16 || !strings.Contains(printed, `"error":"`+tc.code+`"`) {
+				t.Fatalf("%s after %d reads: %+v %s", tc.code, good, found.Failed, printed)
+			}
+		}
 	}
 }

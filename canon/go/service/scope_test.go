@@ -10,6 +10,7 @@ import (
 
 	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/model"
 	"frostline/service/authz"
 )
 
@@ -41,6 +42,8 @@ func (s *scopeSessions) OwnLive(_ context.Context, account string) ([]string, er
 func (s *scopeSessions) Started(_ context.Context, device string) (bool, error) {
 	return slices.Contains(s.started, device), s.err
 }
+
+func (s *scopeSessions) TimeScale(context.Context, string) (model.TimeScale, error) { return 1, s.err }
 
 func (s *scopeSessions) RunOwned(_ context.Context, device, account string) (bool, error) {
 	return s.runs[device] == account, s.err

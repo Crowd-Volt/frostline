@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"frostline/domain/model"
 	"frostline/domain/status"
 )
 
@@ -88,6 +89,26 @@ func (d *DeviceScope) Started(ctx context.Context, device string) (bool, error) 
 		return false, fmt.Errorf("session %s: %w", device, err)
 	}
 	return found, nil
+}
+
+// TimeScale is the time scale in device's session record (the solo record for ""); a record that names none runs at 1.
+func (d *DeviceScope) TimeScale(ctx context.Context, device string) (model.TimeScale, error) {
+	data, err := sessionRecord(ctx, d.Book, model.DeviceID(device))
+	if errors.Is(err, ErrNoControlSession) {
+		return 1, nil
+	}
+	if err != nil {
+		return 1, err
+	}
+	var record struct {
+		TimeScale struct {
+			N model.TimeScale `json:"n"`
+		} `json:"time_scale"`
+	}
+	if err = json.Unmarshal(data, &record); err != nil {
+		return 1, fmt.Errorf("session %s: %w", device, err)
+	}
+	return max(record.TimeScale.N, 1), nil
 }
 
 // RunOwned reports whether device has a session whose run account owns.

@@ -55,8 +55,8 @@ func (o *fakeObserver) Check(context.Context) error    { return nil }
 func (o *fakeObserver) AppExited(context.Context) bool { return false }
 func (o *fakeObserver) Read(ctx context.Context, _ bool) (ports.Screen, error) {
 	if deadline, bounded := ctx.Deadline(); bounded && o.readTakes != 0 && o.clock != nil && o.clock.now.Add(o.readTakes).After(deadline) {
-		o.clock.now = deadline // the read is cut when the deadline comes
-		return ports.Screen{}, &ports.ReadError{Kind: ports.ReadFailed}
+		o.clock.now = deadline                                            // the read is cut when the deadline comes
+		return ports.Screen{}, &ports.ReadError{Kind: ports.ReadTimedOut} // as the adapter classifies a cut read
 	}
 	if o.readTakes != 0 && o.clock != nil {
 		o.clock.now = o.clock.now.Add(o.readTakes)

@@ -22,6 +22,8 @@ type Sessions interface {
 	RunOwned(ctx context.Context, device, account string) (bool, error)
 	// Started reports whether the host has any session record for device.
 	Started(ctx context.Context, device string) (bool, error)
+	// TimeScale is how many times slower than the host's the clock of device's session runs (the solo session's for "").
+	TimeScale(ctx context.Context, device string) (model.TimeScale, error)
 }
 
 // scopeReadLimit bounds the host reads of one scope decision.
@@ -36,6 +38,21 @@ func actsOnLiveDevice(verb string) bool {
 	default:
 		return false
 	}
+}
+
+// timeScale is device's time scale, and 1 when no session record says one: the wait is then not scaled.
+func (s *Server) timeScale(device string) model.TimeScale {
+	if s.cfg.Sessions == nil {
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), scopeReadLimit)
+	defer cancel()
+	scale, err := s.cfg.Sessions.TimeScale(ctx, device)
+	if err != nil {
+		s.cfg.Log.Warn("time scale not read; the wait is not scaled", "device", device, "why", err)
+		return 1
+	}
+	return max(scale, 1)
 }
 
 // defaultScope is the device a Go verb's call means when it names none, with exactly frostline_core._sessionless_device's

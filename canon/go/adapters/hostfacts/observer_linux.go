@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -290,7 +292,9 @@ func ClassifyRead(err error) error {
 				}
 			}
 		}
-	case errors.Is(err, context.DeadlineExceeded):
+	// A deadline that cuts a read off reaches here as what it did to the socket, never as the context's own error: the
+	// connection's deadline fired, or the context's end closed the connection under the read.
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, os.ErrDeadlineExceeded), errors.Is(err, net.ErrClosed):
 		failure.Kind = ports.ReadTimedOut
 	}
 	return failure
