@@ -5,9 +5,7 @@ import subprocess
 import time
 
 COMMANDS = {
-    "screenshot": (("screenshot",), "frostline_commands.observation", "screenshot"),
     "tap": (("tap", "1", "1"), "frostline_commands.tap", "run"),
-    "look": (("look",), "frostline_commands.observation", "run_session_look"),
     "version": (("version",), "frostline_core", "kit_version"),
 }
 PROGRAM = """
@@ -28,10 +26,7 @@ def at_handler(frame, event, arg):
 
 import frostline
 sys.setprofile(at_handler)
-if handler == "run_session_look":
-    frostline.main(session_limit=5)
-else:
-    frostline.main()
+frostline.main()
 """
 
 

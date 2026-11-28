@@ -429,7 +429,7 @@
     "push-file": "core",
     "record": "core",
     "relaunch": "core",
-    "screenshot": "core",
+    "screenshot": "public",
     "swipe": "core",
     "tap": "core",
     "tap-label": "core",

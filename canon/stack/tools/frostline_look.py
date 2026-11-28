@@ -1,12 +1,5 @@
 """Screen labels, roles, frames, ref handling and presented-pixel verdicts."""
-import argparse
-import base64
-import contextlib
 import hashlib
-import json
-import math
-from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 from frostline_commands.defaults import DEFAULT_LABEL_LIMIT as DEFAULT_LABEL_LIMIT
@@ -138,36 +131,6 @@ def verdict(blank, changed, n_labels):
     if changed is False:
         return 'unchanged'
     return 'ok'
-
-
-def zoom_box(target, nodes, w, h):
-    """Resolve a visible target and bound its crop before asking for a native render."""
-    if not target or len(target) > 256:
-        raise ValueError('zoom takes a label, accessibility id, or x,y,w,h in points')
-    try:
-        box = tuple(map(float, target.split(',')))
-    except ValueError:
-        box = ()
-    if len(box) != 4:
-        frames = {
-            tuple(node['f']) for node in nodes
-            if node.get('vis') is not False and node.get('f')
-            and not (node.get('secure') or node.get('isSecure'))
-            and target in (node.get('id'), node.get('label'), node.get('text'))
-        }
-        if len(frames) != 1:
-            raise ValueError('zoom needs one visible match or an explicit region')
-        box = frames.pop()
-    if not all(type(v) in (float, int) and math.isfinite(v) for v in box):
-        raise ValueError('zoom rectangle takes four finite numbers')
-    x, y, width, height = box
-    if width <= 0 or height <= 0 or x >= w or y >= h or x + width <= 0 or y + height <= 0:
-        raise ValueError('zoom rectangle must overlap the screen and have positive size')
-    left, top = max(0, math.floor(x - 4)), max(0, math.floor(y - 4))
-    right, bottom = min(w, math.ceil(x + width + 4)), min(h, math.ceil(y + height + 4))
-    if (right - left) * (bottom - top) * 9 > 150_000:
-        raise ValueError('zoom crop is too large; choose a smaller region or use screenshot --native')
-    return left, top, right - left, bottom - top
 
 
 def crop_rgba(raw, w, h, box):
@@ -347,11 +310,6 @@ def public_row(r):
     return row
 
 
-def only_rows(rows, only):
-    roles = ONLY_ROLES[only]
-    return [public_row(r) for r in rows if r['role'] in roles]
-
-
 def same_row(saved, now):
     """the row a ref meant is still where it was: same label and role, centre within 6 points"""
     return (saved.get('label') == now.get('label') and saved.get('role') == now.get('role')
@@ -433,114 +391,3 @@ def settled_diff(before_nodes, after_nodes, w=402, h: int=874, gen: int | None=1
     visible = after if only else [r for r in after if r['role'] != 'text']
     ranked = sorted(visible, key=lambda r: (bool(r.get('keyboard')), round(r['c'][1] / 8.0), r['c'][0]))
     return changes, after, [public_row(r) for r in ranked[:max_rows]], len(visible)
-
-
-def observe(a: argparse.Namespace, host: SimpleNamespace) -> dict[str, Any]:
-    """Read accessibility and available presented pixels. Zoom alone asks for a native render."""
-    import frostline_lookdiff as LD
-
-    limit = None if getattr(a, 'all_labels', False) else a.labels
-    if limit is not None and limit < 0:
-        raise host.Fail('usage', '--labels takes a nonnegative count')
-    zoom, image = getattr(a, 'zoom', None), getattr(a, 'image', False)
-    if zoom and image:
-        raise host.Fail('usage', 'choose one of --image and --zoom')
-    s = host.live_session(need_ready=False)
-    # A text look reads the tree. Capture pixels for image requests, broker calls and screens the tree cannot describe.
-    raw = None
-    size = host.screen_size(s)
-    orientation = host.scene_orientation(s)
-    w, h = host.interface_size(orientation, size=size)
-    out: dict[str, Any] = dict(host.url_routes(s), ok=True, state=s.get('state'), w=w, h=h, scale=1, native=False)
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-        out['app_scale'] = (json.loads((Path(s['app_run']) / 'result.json').read_text()).get('screen_scale') or {}).get('app')
-    if orientation != 1:
-        out['orientation'] = orientation
-    nodes = []
-    only = getattr(a, 'only', None)
-    if s.get('state') == 'ready' and (only or limit != 0 or zoom):
-        try:
-            if only:
-                rows, gen, tree = host.screen_rows(s, return_tree=True, scope=only)
-                out.update(gen=gen, rows=only_rows(rows, only), rows_total=len(rows))
-            else:
-                tree = host.get_tree(s, False)
-            nodes = host.nodes_to_interface(orientation, tree.get('nodes', []), size=size) if orientation != 1 else tree.get('nodes', [])
-            import frostline_human as H
-
-            if cut := H.tree_cut(tree):   # soak 11-25 (B18): a cut tree says so, with what to do
-                out.update(tree_truncated=True, tree_note=cut['note'], tree_next=cut['next'])
-            if not only and limit != 0:
-                out.update(screen_nodes(nodes, limit, w, h, verbose=host.GFLAGS['verbose']))
-                shown, total = len(out['labels']), out['labels_total']
-                if shown < total:
-                    out['labels_note'] = f"{shown} of {total} labels shown. Pass --all-labels to see all."
-            if tree.get('system_alert'):
-                out['system_alert'] = tree['system_alert']
-        except host.Fail as error:
-            out.update({'rows': [], 'rows_error': error.message} if only else
-                       {'labels': [], 'labels_total': 0, 'labels_error': error.message})
-    elif only or limit != 0:
-        reason = f"session is {s.get('state')}: labels need a ready screen"
-        out.update({'rows': [], 'rows_error': reason} if only else {'labels': [], 'labels_error': reason})
-
-    current = None
-    shown = out.get('labels_total', out.get('rows_total', 0))
-    # --perception-wire only changes how the answer is handed back (the caller makes the picture); it never asks for pixels.
-    if (image or zoom or getattr(a, 'inline_png', False) or getattr(a, 'broker_frame', False)
-            or s.get('state') != 'ready' or not isinstance(shown, int) or shown < 2
-            or out.get('system_alert')):
-        raw = host.frame_bytes(s)
-    if raw:
-        out['sha256'] = hashlib.sha256(raw).hexdigest()
-        out['content_sha256'] = content_hash(raw, size[0], host.STATUS_ROWS)
-        out['blank_pct'], out['dominant_colour'] = blank_pct(raw, *size, host.STATUS_ROWS)
-        raw, w, h = host.interface_frame(raw, orientation, size=size)
-        out.update(w=w, h=h)
-        stamp = None
-        try:
-            stamp = host.action_evidence_path(s).stat().st_mtime_ns
-        except (OSError, KeyError):
-            pass
-        identity = f"{s.get('id')}:{s.get('generation', 0)}"
-        current = (identity, w, h, stamp, raw)
-    out['verdict'] = verdict(out.get('blank_pct'), None, out.get('labels_total', out.get('rows_total', 0)))
-    if out['verdict'] == 'blank':
-        out['next'] = 'frostline wait-stable --timeout 20, then frostline doctor --last if it stays blank'
-
-    inline = getattr(a, 'inline_png', False)
-    if zoom:
-        if s.get('state') != 'ready':
-            raise host.Fail('no-session', 'native observation needs a ready screen')
-        try:
-            box = zoom_box(zoom, nodes, w, h)
-        except ValueError as error:
-            raise host.Fail('usage', str(error)) from error
-        pixels, nw, nh, _ = host.native_frame(s, scale=3)
-        pixels, nw, nh = host.rotate_upright(pixels, nw, nh, orientation)
-        if (nw, nh) != (3 * w, 3 * h):
-            raise host.Fail('device-failed', 'native frame does not match the interface at 3x')
-        rect = tuple(v * 3 for v in box)
-        pixels, nw, nh = crop_rgba(pixels, nw, nh, rect), rect[2], rect[3]
-        out.update(image_scale=3, image_bounds=dict(zip(('x', 'y', 'w', 'h'), box, strict=True)))
-        out['png_b64'] = base64.b64encode(host.png_bytes(pixels, w=nw, h=nh)).decode()
-    elif inline and raw:
-        out['png_b64'] = base64.b64encode(host.png_bytes(raw, w=w, h=h)).decode()
-
-    if getattr(a, 'broker_frame', False) or getattr(a, 'perception_wire', False):
-        if current and getattr(a, 'remember_frame', False):
-            out.update(_presented=base64.b64encode(current[4]).decode(), _look_session=current[0], _look_action=current[3])
-        return out
-    # The installed frontend keeps history as the caller. Direct CLI runs use their own state.
-    history = host.STATE / 'look-perception.rgba'
-    previous = LD.presented_history(history)
-    png = LD.perceive(out, current, previous, picture=image, auto=not (zoom or inline))
-    if current:
-        LD.presented_history(history, current)
-    if own := out.pop('png_b64', None):
-        out['image_b64'] = own
-        if inline:
-            out['png_b64'] = own
-    elif png:
-        out['image_b64'] = base64.b64encode(png).decode()
-    return out

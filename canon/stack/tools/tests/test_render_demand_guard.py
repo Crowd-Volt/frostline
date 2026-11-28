@@ -4,12 +4,10 @@ DisplayHost draws no frame while nobody consumes pixels, so a wait that reads di
 force a render on every check. Each signal-only consumer runs here against a device whose activity record moves and whose
 every pixel route raises: a consumer that starts reading pixels again fails its test."""
 
-import argparse
 import os
 import sys
 import tempfile
 import time
-import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -130,43 +128,6 @@ class Guard(unittest.TestCase):
             os.environ, {"FROSTLINE_SETTLE_PIXELS": "0"}
         ):  # the signal-only contract: no frame is requested
             self.assertEqual(st.tiles(), 0)
-
-    def test_text_look_reads_no_pixels(self) -> None:
-        import frostline_look as LK
-
-        tree = {
-            "nodes": [
-                {"label": "One", "vis": 1, "f": [0, 100, 50, 20], "c": [25, 110]},
-                {"label": "Two", "vis": 1, "f": [0, 200, 50, 20], "c": [25, 210]},
-            ]
-        }
-        host = types.SimpleNamespace(
-            **{k: getattr(F, k) for k in dir(F) if not k.startswith("__")}
-        )
-        host.live_session = lambda need_ready=True: self.s
-        host.get_tree = lambda s, *a, **k: tree
-        host.screen_rows = _no_pixels
-        host.frame_bytes = _no_pixels
-        host.native_frame = _no_pixels
-        a = argparse.Namespace(
-            labels=40,
-            all_labels=False,
-            zoom=None,
-            image=False,
-            only=None,
-            inline_png=False,
-            broker_frame=False,
-        )
-        with patch.object(LK, "frame_bytes", _no_pixels, create=True):
-            try:
-                out = LK.observe(a, host)
-            except PixelRead:
-                raise
-            except Exception as error:  # noqa: BLE001 - only the pixel read is under test here
-                self.skipTest(
-                    f"look needs more of a device than this guard fakes: {error!r}"
-                )
-        self.assertNotIn("sha256", out)
 
 
 if __name__ == "__main__":

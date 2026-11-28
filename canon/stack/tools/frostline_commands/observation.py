@@ -1,16 +1,12 @@
 """CLI declarations and effects for observation."""
 
 import argparse
-import hashlib
 import json
 import os
 import sys
-import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import cast
 
-import frostline_errors as ERR
 import frostline_human as H
 import frostline_ui as U
 import frostline_users as USERS
@@ -32,138 +28,6 @@ from .interactive_specs import ShotArgs as ShotArgs
 from .interactive_specs import StatsArgs as StatsArgs
 from .interactive_specs import UiTreeArgs as UiTreeArgs
 from .schema import Result
-
-
-def screenshot(
-    a: ScreenshotArgs | argparse.Namespace,
-    host: Host,
-    *,
-    on_frame: Callable[[bytes, int, int], None] | None = None,
-) -> Result | None:
-    scale = getattr(a, "scale", None)
-    if scale is not None and scale not in (1, 2, 3):
-        raise host.Fail(
-            "usage",
-            f"invalid screenshot scale {scale!r}; use 1, 2 or 3",
-            next="frostline screenshot PATH --native --scale 3",
-        )
-    if a.path == "-":
-        host.check_read_sources()
-    elif a.path:
-        refusal = ERR.screenshot_destination(Path(a.path), create_parents=True)
-        if refusal:
-            error, message, next_step = refusal
-            raise host.Fail(error, message, next=next_step)
-
-    encode = host.png_bytes
-    if getattr(a, "alpha", False):
-        from frostline_record import png
-
-        def encode(raw: bytes, *, w: int, h: int) -> bytes:
-            return png(raw, w, h, alpha=True)
-
-    s = host.live_session(
-        need_ready=False
-    )  # L4-0183: a stuck "launching" session's frame is the most useful evidence
-    if getattr(a, "native", False) or getattr(
-        a, "scale", None
-    ):  # lab 3 v126: an Nx render (Apple's @3x size at N = 3)
-        if s.get("state") != "ready":
-            raise host.Fail(
-                "no-session",
-                "session is {}; a native screenshot needs a ready screen".format(
-                    s.get("state")
-                ),
-                state=s.get("state"),
-            )
-        t0 = time.time()
-        raw, w, h, info = host.native_frame(
-            s, scale=int(getattr(a, "scale", None) or 0)
-        )
-        o = host.scene_orientation(s)
-        raw, w, h = host.rotate_upright(raw, w, h, o)
-        if on_frame:
-            on_frame(raw, w, h)
-        image = encode(raw, w=w, h=h)
-        out = {
-            "ok": True,
-            "w": w,
-            "h": h,
-            "scale": info.get("scale"),
-            "native": True,
-            "render_ms": info.get("render_ms"),
-            "total_ms": round((time.time() - t0) * 1000),
-            "png_bytes": len(image),
-        }
-        if o != 1:
-            out["orientation"] = o
-        if a.path == "-":
-            sys.stdout.buffer.write(image)
-            sys.stdout.flush()
-            out["path"] = "-"
-            host.emit(out, sys.stderr)
-            return None
-        path = (
-            Path(a.path)
-            if a.path
-            else Path(s["run"])
-            / "shots"
-            / ("{}-native.png".format(time.strftime("%H%M%S", time.gmtime())))
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(image)
-        out["path"] = str(path)
-        return out
-    raw = host.frame_bytes(s)
-    if not raw:
-        if s.get("state") != "ready":
-            raise host.Fail(
-                "no-session",
-                "session is {} and DisplayHost has no frame yet".format(s.get("state")),
-                state=s.get("state"),
-            )
-        raise host.Fail("gone", "no framebuffer")
-    o = host.scene_orientation(s)  # lab 2 C119: upright in the interface orientation
-    up, w, h = host.interface_frame(raw, o, size=host.screen_size(s, raw=raw))
-    if on_frame:
-        on_frame(up, w, h)
-    image = encode(up, w=w, h=h)
-    out = {
-        "ok": True,
-        "w": w,
-        "h": h,
-        "sha256": hashlib.sha256(raw).hexdigest(),
-        "png_bytes": len(image),
-    }
-    if s.get("state") != "ready":
-        out["state"] = s.get("state")
-        print(
-            "frostline: session is still {}; this is the current launch frame, not a ready screen".format(
-                s.get("state")
-            ),
-            file=sys.stderr,
-        )
-    if o != 1:
-        out["orientation"] = o
-    if a.path == "-":
-        sys.stdout.buffer.write(image)
-        sys.stdout.flush()
-        out["path"] = "-"
-        host.emit(out, sys.stderr)
-        return None
-    path = (
-        Path(a.path)
-        if a.path
-        else Path(s["run"])
-        / "shots"
-        / ("{}.png".format(time.strftime("%H%M%S", time.gmtime())))
-    )
-    if not a.path:
-        path = path.with_name(path.stem + f"-{int(time.time() % 1 * 1000):03d}.png")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(image)
-    out["path"] = str(path)
-    return out
 
 
 def stats(a: StatsArgs | argparse.Namespace, host: Host) -> Result:
@@ -194,37 +58,12 @@ def stats(a: StatsArgs | argparse.Namespace, host: Host) -> Result:
     return out
 
 
-def look(a: LookArgs, host: Host) -> Result:
-    raise host.Fail("usage", "direct look runs through the Go core")
-
-
-def run_session_look(a: LookArgs | argparse.Namespace, host: Host) -> Result:
-    from types import SimpleNamespace
-
-    import frostline_look as LK
-
-    return LK.observe(
-        cast(argparse.Namespace, a),
-        SimpleNamespace(
-            live_session=host.live_session,
-            frame_bytes=host.frame_bytes,
-            screen_size=host.screen_size,
-            scene_orientation=host.scene_orientation,
-            interface_size=host.interface_size,
-            url_routes=host.url_routes,
-            screen_rows=host.screen_rows,
-            get_tree=host.get_tree,
-            nodes_to_interface=host.nodes_to_interface,
-            GFLAGS=host.GFLAGS,
-            interface_frame=host.interface_frame,
-            action_evidence_path=host.action_evidence_path,
-            native_frame=host.native_frame,
-            rotate_upright=host.rotate_upright,
-            png_bytes=host.png_bytes,
-            STATUS_ROWS=host.STATUS_ROWS,
-            STATE=host.STATE,
-            Fail=host.Fail,
-        ),
+def core_only(a: argparse.Namespace, host: Host) -> Result:
+    """look and screenshot are served by the Go core; this CLI only declares their arguments."""
+    raise host.Fail(
+        "usage",
+        "look and screenshot run through the Go core",
+        next="use the installed frostline command",
     )
 
 

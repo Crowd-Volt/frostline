@@ -178,29 +178,8 @@ if __name__ == '__main__':
     unittest.main()
 
 
-class LookSuccessAndRoot(Base):
-    """the two gaps the second read named: `look`'s success path (past the gate, a real answer) and root acting for a member (sudo)"""
-
-    def put_frame(self):
-        import struct
-        fr = Path(self.sessions['flalice']['frames'])
-        fr.mkdir(parents=True, exist_ok=True)
-        (fr / 'display.rgba').write_bytes(b'\x20\x40\x60\xff' * (402 * 874))
-        (fr / 'display.present').write_bytes(struct.pack('<IIQQQddIIII', 0x52504c46, 1, 2, 1, 1, 0, 0, 402, 874, 1, 0) + b'\0' * 64)
-
-    def test_look_answers_for_the_owner_and_for_no_one_else(self):
-        self.put_frame()
-        for role in ('owner', 'unshared'):
-            with self.subTest(role=role):
-                actor, allowed = self.role(role)
-                rc, res, text = run_cli(['--device', 'flalice', 'look'], self.state, actor,
-                                        extra_env={'FROSTLINE_DEMAND': '0', 'T_RUN_SESSION': '1'})   # a frame and no DisplayHost: no request for a fresh one
-                if allowed:
-                    self.assertNotEqual(res.get('error'), 'permission', text[-300:])
-                    self.assertIn('content_sha256', text, 'a look that passes the gate returns the screen, not only a missing refusal')
-                else:
-                    self.assertEqual(res.get('error'), 'permission', text[-300:])
-                    self.assertNotIn('content_sha256', text)
+class RootActingForAMember(Base):
+    """a gap the second read named: root acting for a member (sudo). look's gate is the Go core's (observe_gate_test.go)."""
 
     def test_root_acting_for_a_member_is_that_member_and_root_alone_is_the_service(self):
         import frostline_users as U

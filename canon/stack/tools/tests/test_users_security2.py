@@ -113,7 +113,6 @@ class N3Outputs(StageCase):
             (['flow', str(y), '--output', x, '--dry-run'], 2),
             (['motion', 'analyze', str(rec), '--plot', x], 2),
             (['motion', 'stop', x], 2),
-            (['screenshot', x], 2),
             (['test', str(self.stage), '--junit', x], 2),
         ]
 
@@ -247,7 +246,7 @@ class N3Outputs(StageCase):
         body = src[src.index('def _member_io(a):'):src.index('def _member_io_finish():')]
         for needle in ("a.out = OUTS.dir(a.out or '.')", 'a.out = OUTS.dir(raw', 'a.out = OUTS.file(a.out)',
                        'a.dir = OUTS.dir(a.dir)', 'a.plot = OUTS.file(a.plot)',
-                       'a.output = OUTS.dir(a.output)', 'a.path = OUTS.file(a.path)', 'a.junit = OUTS.file(a.junit)'):
+                       'a.output = OUTS.dir(a.output)', 'a.junit = OUTS.file(a.junit)'):
             self.assertIn(needle, body)
         ex = (HERE / 'frostline_exec.py').read_text()
         self.assertIn('a.report = outs.file(a.report)', ex)
@@ -538,7 +537,7 @@ if __name__ == '__main__':
 
 
 class CorePrivateIO(StateCase):
-    def test_only_the_service_account_can_redirect_a_bound_screenshot(self) -> None:
+    def test_only_the_service_account_can_redirect_a_bound_path(self) -> None:
         from types import SimpleNamespace
 
         with mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(self.state), 'FROSTLINE_HOME': str(self.state)}), \
@@ -547,9 +546,9 @@ class CorePrivateIO(StateCase):
 
         parent = self.state.resolve() / 'core-io'
         parent.mkdir(mode=0o700)
-        work = parent / 'shot-test'
+        work = parent / 'gesture-test'
         work.mkdir(mode=0o700)
-        original = str(self.state / 'quoted"\\path.png')
+        original = str(self.state / 'quoted"\\path.json')
         real_read_text = Path.read_text
 
         def read_text(path: Path, encoding: str | None = None, errors: str | None = None) -> str:
@@ -561,20 +560,20 @@ class CorePrivateIO(StateCase):
                 mock.patch.object(core, 'OUTS', None), mock.patch.object(Path, 'read_text', read_text), \
                 mock.patch.object(core.USERS, 'user_uid', return_value=os.getuid()):
             with mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}):
-                a = SimpleNamespace(cmd='screenshot', path=original)
+                a = SimpleNamespace(cmd='multitouch', path=original)
                 core._member_io(a)
-                self.assertEqual(Path(a.path), work / 'path.png')
+                self.assertEqual(Path(a.path), work / 'path.json')
                 outputs = core.OUTS
                 assert outputs is not None
                 self.assertEqual(outputs.map[str(a.path)], original)
                 self.assertNotIn('FROSTLINE_CORE_IO_DIR', os.environ)
                 self.assertFalse(Path(original).exists())
 
-            unrelated = self.state / 'shot-unrelated'
+            unrelated = self.state / 'gesture-unrelated'
             unrelated.mkdir(mode=0o700)
-            symlink = parent / 'shot-link'
+            symlink = parent / 'gesture-link'
             symlink.symlink_to(work, target_is_directory=True)
-            shared = parent / 'shot-shared'
+            shared = parent / 'gesture-shared'
             shared.mkdir(mode=0o700)
             shared.chmod(0o750)
             uid = os.getuid()
@@ -588,7 +587,7 @@ class CorePrivateIO(StateCase):
                 with mock.patch.object(core.USERS, 'user_uid', return_value=account_uid), \
                         mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(path)}), \
                         mock.patch.object(core, 'GATED', gated), mock.patch.object(core, 'emit'), self.assertRaises(SystemExit):
-                    core._member_io(SimpleNamespace(cmd='screenshot', path=original))
+                    core._member_io(SimpleNamespace(cmd='multitouch', path=original))
 
     def test_static_test_bundle_binds_to_private_archive(self) -> None:
         import io

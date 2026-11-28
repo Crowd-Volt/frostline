@@ -70,7 +70,7 @@ argparse._SubParsersAction.add_parser = add_parser
 try:
     frostline.main()
 except SystemExit as error:
-    assert error.code == 3, error.code
+    assert error.code == 2, error.code  # the Go core's verb: this CLI only parses it
 assert built == ["screenshot"], built
 """
         with tempfile.TemporaryDirectory() as state:

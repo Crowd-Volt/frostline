@@ -84,6 +84,8 @@ if TYPE_CHECKING:
     from frostline_adapters.tap_shadow import LegacySession, LegacyTapShadow
 
 CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
+# The installed front: the way to the verbs the Go core answers itself (look, screenshot), which this CLI does not serve.
+KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 import frostline_config as FC   # noqa: E402
 CFG = FC.resolve()
 INSTALLED, R, CANON, RUNS = CFG.installed, CFG.state, CFG.stack, CFG.runs
@@ -5576,13 +5578,9 @@ def _control_session_key(s, pid):
     return json.dumps([s['id'], s.get('boot_id'), s.get('t_up'), pid], separators=(',', ':'))
 
 
-def _control_socket_enabled():
-    return INSTALLED and os.environ.get('FROSTLINE_CTRL_SOCKET') != '0'
-
-
 def _control_socket_call(s, method, *, call_deadline: float | None = None, **params):
     pid = s.get('supervisor_pid')
-    if not _control_socket_enabled() or type(pid) is not int or pid <= 0 or s.get('state') != 'ready':
+    if not INSTALLED or type(pid) is not int or pid <= 0 or s.get('state') != 'ready':
         return None
     import frostline_ctrl_sock as CTRL
     if not CTRL.native_process(os.getpid()):
@@ -5607,12 +5605,9 @@ def _control_socket_call(s, method, *, call_deadline: float | None = None, **par
 
 def _control_record(s):
     """The device control server the parked Go supervisor publishes for this session (resident-worker ctrlserver.go), or
-    None. On by default for an installed device; FROSTLINE_CTRL_SOCKET=0 at `up` is the opt-out (the same switch turns the
-    CLI's own use of the socket off). Team boxes too: only a native peer of the service user (the CLI, the core's legacy
-    adapter) can connect, and nsguard hides the folder from every guarded tree. The key carries this PID, which the exec
-    keeps. A device without the socket (opted out, an older kit's device, a supervisor that does not park, a server that
-    failed to start) is served by the file route: native look and screenshot hand the call to the Python CLI."""
-    if not _control_socket_enabled() or not s.get('frames'):
+    None. Every installed device publishes it. Team boxes too: only a native peer of the service user (the CLI, the core)
+    can connect, and nsguard hides the folder from every guarded tree. The key carries this PID, which the exec keeps."""
+    if not INSTALLED or not s.get('frames'):
         return None
     try:
         app_scale = int(session_device_type(s).get('scale') or 3)   # native capture's scale 0: the scale the app sees
@@ -7400,19 +7395,6 @@ def expire_rows(s):
             raise Fail('internal', 'could not invalidate the screen ref frame', next='frostline look --only buttons') from e
 
 
-def screen_rows(s, *, return_tree=False, scope='full'):
-    """Publish a generation of rows."""
-    import frostline_look as LK
-    r = get_tree(s, False)
-    o = scene_orientation(s)
-    nodes = nodes_to_interface(o, r.get('nodes', []))
-    gen = next_rows_generation(_rows_doc(s))
-    rows = LK.rows_of(nodes, *interface_size(o), gen=gen, only=scope if scope in LK.ONLY_ROLES else 'all')
-    if not (MULTI and CALLER and not GATED and USERS.device_check('tap', DEVICE, STATE, CALLER, True, False)):
-        _save_rows(s, rows, gen, scope=scope)
-    return (rows, gen, r) if return_tree else (rows, gen)
-
-
 def resolve_ref(s, ref):
     """Validate a pinned row against the active frame and the live tree under the input lock."""
     import frostline_look as LK
@@ -7506,21 +7488,6 @@ def open_url(a: argparse.Namespace) -> URL.Record:
                    scene_orientation, interface_frame, png_bytes, Fail)
 
 
-def cmd_look(a):
-    # #1465: remove with Code Mode run-session. Direct look uses the Go core.
-    from frostline_commands import observation
-
-    host = CommandHost(globals(), entry_file=CLI_FILE)
-    if getattr(a, 'only', None) and (read_session() or {}).get('run'):
-        with Flock(STATE / 'input.lock'):
-            return observation.run_session_look(a, host)
-    return observation.run_session_look(a, host)
-
-
-def cmd_screenshot(a, *, on_frame=None):
-    from frostline_commands import observation
-
-    return observation.screenshot(a, CommandHost(globals(), entry_file=CLI_FILE), on_frame=on_frame)
 
 
 def _record_identity(s, out):
@@ -15669,7 +15636,7 @@ def cmd_prewarm(a):
             caches = _launch_caches(s.get('app_run'))
             shot = None
             if up.get('ok') and a.shot and i == 0 and attempt == 1:
-                subprocess.run(me + ['screenshot', a.shot], capture_output=True, env=env, timeout=60)
+                subprocess.run([KIT_FRONT, 'screenshot', os.path.abspath(a.shot)], capture_output=True, env=env, timeout=60)
                 shot = a.shot if Path(a.shot).exists() else None
             lsd_wait = _prewarm_lsd_store(s.get('app_run')) if up.get('ok') else None   # canon4.12 r18
             d = subprocess.run(me + down_own(name, 'prewarm: its own launch'), capture_output=True, text=True, env=env, timeout=180)
@@ -17853,7 +17820,7 @@ def _member_io(a):
     _member_installed_apps(a)
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('add', 'up', 'relaunch', 'multitouch', 'test', 'flow', 'record', 'push-file') or (a.cmd == 'screenshot' and a.path not in (None, '-'))
+    bound_io = a.cmd in ('add', 'up', 'relaunch', 'multitouch', 'test', 'flow', 'record', 'push-file')
     if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
         prefix, name = {
             'add': ('archive-', 'source.tar'),
@@ -17863,7 +17830,6 @@ def _member_io(a):
             'flow': ('archive-', 'plan.yaml'),
             'record': ('take-', 'output'),
             'push-file': ('archive-', 'source.bin'),
-            'screenshot': ('shot-', 'path.png'),
             'multitouch': ('gesture-', 'path.json'),
         }[a.cmd]
         try:
@@ -18081,8 +18047,6 @@ def _member_io(a):
                 os.close(USERS.stage_open(CALLER, a.file, os.O_RDONLY | os.O_NONBLOCK))
             if member_route or staged_admin_flow:
                 a.output = OUTS.dir(a.output)
-        elif cmd == 'screenshot' and a.path not in (None, '-'):
-            a.path = OUTS.file(a.path)
         elif cmd == 'test':
             a.junit = OUTS.file(a.junit)
             a.evidence_dir = OUTS.dir(getattr(a, 'evidence_dir', None))
@@ -18304,14 +18268,6 @@ def tap_shadow_for(a: argparse.Namespace, enabled: str | None, held: bool, settl
         return None
 
 
-def core_look_call():
-    """True for the Go core's own hand-off of look to this route (a device with no control socket). The core marks that call
-    with FROSTLINE_CORE_LOOK (with its FROSTLINE_CORE_NONDUMPABLE), and the adapter strips both names from callers' env, so
-    a public direct look is still refused."""
-    marked = os.environ.pop('FROSTLINE_CORE_LOOK', '') == '1'
-    return marked and os.environ.get('FROSTLINE_CORE_NONDUMPABLE') == '1'
-
-
 def main(*, session_limit=None, headless_tree=None):
     if os.environ.get('FROSTLINE_CORE_NONDUMPABLE') == '1':
         # Exec resets dumpability. Restore it before starting any legacy work.
@@ -18386,7 +18342,8 @@ def main(*, session_limit=None, headless_tree=None):
         sys.exit(EXIT['usage'])
     if argv[:1] == ['bench'] and not CU.help_requested(argv[1:]):   # tooling lane: the performance census's user-space part (frostline_bench.py)
         import frostline_bench
-        sys.exit(frostline_bench.main(argv[1:], [sys.executable, '-B', str(Path(CLI_FILE).resolve())], json_out=not HUMAN))
+        bench_cli = [KIT_FRONT] if INSTALLED else [sys.executable, '-B', str(Path(CLI_FILE).resolve())]
+        sys.exit(frostline_bench.main(argv[1:], bench_cli, json_out=not HUMAN))
     if argv[:1] == ['skill']:   # the agent cheat sheet shipped in the kit (docs/agent/SKILL.md)
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=not HUMAN))
@@ -18564,11 +18521,7 @@ def main(*, session_limit=None, headless_tree=None):
             except Fail:
                 pass
         tap_shadow = tap_shadow_for(a, os.environ.get('FROSTLINE_TAP_SHADOW'), bool(held), settle is not None)
-        if a.cmd == 'look':
-            if session_limit is None and not core_look_call():
-                raise Fail('usage', 'direct look runs through the Go core', next='use the installed frostline frontend')
-            out = cmd_look(a)
-        elif registered is not None:
+        if registered is not None:
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE, tap_shadow=tap_shadow))
         else:

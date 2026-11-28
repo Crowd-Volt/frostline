@@ -49,7 +49,7 @@ class ScreenshotArgs:
 SCREENSHOT = Command[ScreenshotArgs, Host, Result | None](
     name="screenshot",
     args_type=ScreenshotArgs,
-    handler=LazyHandler("observation", "screenshot"),
+    handler=LazyHandler("observation", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
     examples=(
         "frostline screenshot",
@@ -93,11 +93,9 @@ SCREENSHOT = Command[ScreenshotArgs, Host, Result | None](
                 "frostline_commands/observation.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
-                "frostline_errors.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_record.py",
             ],
             "policy": ["screenshot", "free"],
             "skill": False,
@@ -158,7 +156,7 @@ class LookArgs:
 LOOK = Command[LookArgs, Host, Result](
     name="look",
     args_type=LookArgs,
-    handler=LazyHandler("observation", "look"),
+    handler=LazyHandler("observation", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
     summary="read labels, roles, frames and the screen verdict. Request an image or detail crop",
     examples=(

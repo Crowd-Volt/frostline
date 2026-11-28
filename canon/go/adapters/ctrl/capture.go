@@ -118,8 +118,8 @@ func decodeCapture(ctx context.Context, raw []byte, r io.Reader, expected Identi
 		return Capture{}, ErrStale
 	}
 	if opts.Native {
-		if reply.Format != guest.BGRA8 || reply.Receipt.Lane != "native" || reply.Receipt.Scale < 1 ||
-			reply.Receipt.Scale > 3 || opts.Scale != 0 && reply.Receipt.Scale != opts.Scale ||
+		// The receipt repeats the scale that was asked for, 0 being the app's own (CTRL-SPEC.md, frame.capture native).
+		if reply.Format != guest.BGRA8 || reply.Receipt.Lane != "native" || reply.Receipt.Scale != opts.Scale ||
 			reply.Receipt.Request == 0 || reply.Receipt.Request >= 1<<53 || reply.Receipt.Request != reply.Receipt.Served {
 			return Capture{}, ErrProtocol
 		}

@@ -79,3 +79,24 @@ func TestNativeCaptureAcceptsTheResidentNonceWidth(t *testing.T) {
 		}
 	}
 }
+
+// A native capture's receipt repeats the scale asked for, 0 (the app's own) included: `screenshot --native` with no
+// --scale failed as an invalid frame on a device (djtest, 11-28) because 0 was refused here.
+func TestNativeCaptureReceiptRepeatsTheRequestedScale(t *testing.T) {
+	identity := Identity{Session: "session", Epoch: "a1", Generation: 2, Version: 2}
+	data := []byte{3, 2, 1, 255}
+	digest := sha256.Sum256(data)
+	for _, tc := range []struct {
+		asked, answered uint8
+		valid           bool
+	}{{asked: 0, answered: 0, valid: true}, {asked: 2, answered: 2, valid: true}, {asked: 0, answered: 3}, {asked: 3, answered: 0}, {asked: 2, answered: 3}} {
+		raw := []byte(fmt.Sprintf(`{"width":1,"height":1,"format":"bgra8","bytes":4,
+			"receipt":{"kind":"frostline.capture/1","device":"device","session":"session","epoch":"a1",
+			"generation":2,"request":7,"served":7,"lane":"native","scale":%d,"host_unix_ns":123,"host_mono_ns":456,"sha256":"%x"}}`,
+			tc.answered, digest))
+		_, err := decodeCapture(t.Context(), raw, bytes.NewReader(data), identity, "device", CaptureOptions{Native: true, Scale: tc.asked})
+		if (err == nil) != tc.valid {
+			t.Errorf("asked %d, answered %d: %v", tc.asked, tc.answered, err)
+		}
+	}
+}

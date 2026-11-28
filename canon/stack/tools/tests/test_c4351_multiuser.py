@@ -41,31 +41,13 @@ class Client(unittest.TestCase):
 
 
 class OutputsWithDevice(unittest.TestCase):
-    """build stream (team box): `screenshot PATH --device NAME` and `--device NAME screenshot PATH` write the file as the
-    caller (the PNG streams back like `screenshot -`); record/report/audio still take the caller-output route."""
+    """build stream (team box): record, report and audio take the caller-output route with the device on either side."""
     def run_main(self, args, **patches):
         with mock.patch.object(sys, 'argv', ['frostline'] + args), mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('FROSTLINE_DEVICE', None)
             with self.assertRaises(SystemExit):
                 FCL.main()
             return os.environ.get('FROSTLINE_DEVICE')
-
-    def test_screenshot_path_device_either_side(self):
-        for args in (['screenshot', '/tmp/x.png', '--device', 'alice'], ['--device', 'alice', 'screenshot', '/tmp/x.png'],
-                     ['--device=alice', 'screenshot', '/tmp/x.png', '--json']):
-            seen = {}
-
-            def fake_fetch(interactive, dest, device=None, extra=()):   # canon4.37.5: #656 passes the options after PATH
-                seen['dest'] = str(dest)
-                seen['extra'] = list(extra)
-                seen['argv'] = FCL.dispatch_argv(['screenshot', '-'], interactive)
-                return str(dest), None
-            with mock.patch.object(FCL, 'fetch_png', fake_fetch), mock.patch('builtins.print'):
-                dev = self.run_main(args)
-            self.assertEqual(seen.get('dest'), '/tmp/x.png', args)
-            self.assertEqual(seen.get('extra'), [], args)   # --json is the client's, never the service's
-            self.assertEqual(dev, 'alice')
-            self.assertEqual(seen['argv'][-4:], ['--device', 'alice', 'screenshot', '-'], args)
 
     def test_record_with_device_first_takes_the_caller_route(self):
         seen = {}

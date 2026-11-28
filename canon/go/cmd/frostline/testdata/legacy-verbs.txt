@@ -35,7 +35,6 @@ remove
 report
 rotate
 run
-screenshot
 selftest
 setup
 skill

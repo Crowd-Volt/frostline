@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -67,11 +70,42 @@ func (s *screenshotReply) write(app *frontend, code int, jsonMode bool) {
 	if failure.Next == "" {
 		failure.Next = "frostline status"
 	}
+	writeScreenshotFailure(app, jsonMode, failure.Error, failure.Message, failure.Next, code)
+}
+
+func writeScreenshotFailure(app *frontend, jsonMode bool, kind, message, next string, code int) {
 	if jsonMode {
-		writeScreenshotError(app, failure.Error, failure.Message, failure.Next, code)
+		writeScreenshotError(app, kind, message, next, code)
 	} else {
-		_, _ = fmt.Fprintf(app.stderr, "x No screenshot: %s\n  Next:  %s\n", failure.Message, failure.Next)
+		_, _ = fmt.Fprintf(app.stderr, "x No screenshot: %s\n  Next:  %s\n", message, next)
 	}
+}
+
+const screenshotDestinationNext = "frostline screenshot PATH (choose a writable PNG path), or use - for stdout"
+
+// screenshotDestination checks, before anything is captured, that the caller can write the PNG to path. It returns the
+// failure class and message, or "" when the path will do.
+func screenshotDestination(path string) (kind, message string) {
+	const writeAccess, searchAccess = 2, 1
+	info, err := os.Stat(path)
+	probe, mode := path, uint32(writeAccess)
+	switch {
+	case err == nil && info.IsDir():
+		return "usage", path + " is a directory; provide a file path"
+	case err == nil && !info.Mode().IsRegular():
+		return "usage", path + " is not a regular file"
+	case errors.Is(err, fs.ErrNotExist):
+		probe, mode = filepath.Dir(path), writeAccess|searchAccess
+		if parent, parentErr := os.Stat(probe); parentErr != nil || !parent.IsDir() {
+			return "usage", probe + " is not an existing directory"
+		}
+	case err != nil:
+		return "usage", fmt.Sprintf("invalid screenshot destination %s: %v", path, err)
+	}
+	if syscall.Access(probe, mode) != nil {
+		return "permission", "cannot write screenshot to " + path
+	}
+	return "", ""
 }
 
 func writeScreenshotError(app *frontend, kind, message, next string, code int) {

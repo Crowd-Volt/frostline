@@ -7,12 +7,10 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
-from types import ModuleType
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -42,7 +40,7 @@ class PipeTests(unittest.TestCase):
         import frostline_users as users
 
         run_id = "r-000000000000"
-        hot_verbs = (["look", "--broker-frame"], ["tap", "20", "20", "--no-wait"])
+        hot_verbs = (["wait-stable"], ["tap", "20", "20", "--no-wait"])
 
         def run_script(
             _script: str,
@@ -91,18 +89,36 @@ class PipeTests(unittest.TestCase):
         legacy.assert_called_once()
         self.assertIn("other", legacy.call_args.args[0])
 
+    def test_code_mode_look_and_screenshot_take_the_go_route(self) -> None:
+        import frostline_client_main as caller
+
+        with mock.patch.object(caller, "DEVICE_ARG", "fixture"):
+            self.assertEqual(
+                caller.code_mode_command(["--json", "look", "--broker-frame"])[:3],
+                [caller.FRONT, "_dispatch", "--"],
+            )
+            # the public route writes the PNG as the caller, on the run's device
+            self.assertEqual(
+                caller.code_mode_command(["--json", "screenshot", "a.png"]),
+                [caller.FRONT, "--device", "fixture", "--json", "screenshot", "a.png"],
+            )
+            self.assertEqual(
+                caller.code_mode_command(["--device", "d2", "screenshot"]),
+                [caller.FRONT, "--device", "d2", "screenshot"],
+            )
+
     def test_a_service_killed_mid_input_delivers_it_once(self) -> None:
         for argv in (
             ["tap", "20", "20"],
             ["type", "--", "hello"],
             ["swipe", "1", "2", "3", "4"],
-            ["look", "--broker-frame"],
+            ["wait-stable"],
         ):
             with self.subTest(argv[0]):
                 reply, delivered, ends_run = self._killed_in_flight(argv)
-                # A look changes nothing, so the per-call path may repeat it.
-                if argv[0] == "look":
-                    self.assertEqual(delivered, ["look", "cold"])
+                # A wait changes nothing, so the per-call path may repeat it.
+                if argv[0] == "wait-stable":
+                    self.assertEqual(delivered, ["wait-stable", "cold"])
                     self.assertTrue(reply["ok"])
                 else:
                     self.assertEqual(delivered, [argv[0]])
@@ -234,52 +250,10 @@ class PipeTests(unittest.TestCase):
 
     def test_session_argv_cannot_select_a_device_or_arbitrary_output(self) -> None:
         self.assertFalse(SESSION.accepts(["tap", "--device", "other", "1", "1"]))
-        self.assertFalse(SESSION.accepts(["look", "--path", "/tmp/example.png"]))
-        self.assertFalse(SESSION.accepts(["screenshot", "/tmp/example.png"]))
+        # look and screenshot are the Go core's: the session never takes them
+        self.assertFalse(SESSION.accepts(["look", "--broker-frame"]))
+        self.assertFalse(SESSION.accepts(["screenshot", "-"]))
         self.assertTrue(SESSION.accepts(["type", "--", "--device"]))
-
-    def test_large_typed_screenshot_saves_png_and_returns_small_receipt(self) -> None:
-        from frostline_client_main import session_inner_call
-        from frostline_record import png
-        from frostline_run import MAX_CALL_REPLY_BYTES
-
-        width, height = 1206, 2622
-        image = png(os.urandom(width * height * 4), width, height)
-        self.assertGreater(len(image), MAX_CALL_REPLY_BYTES)
-        request_fd, request_writer = os.pipe()
-        reply_reader, reply_fd = os.pipe()
-        client = SESSION.Client(lambda _run_id: [])
-        client.pipes = request_writer, reply_reader
-        core = ModuleType("fixture")
-
-        def serve() -> None:
-            with os.fdopen(request_fd, "rb"), os.fdopen(reply_fd, "wb"):
-                SESSION._serve_requests(core, request_fd, reply_fd)
-
-        worker = threading.Thread(target=serve, daemon=True)
-        with (
-            tempfile.TemporaryDirectory() as directory,
-            mock.patch.object(
-                SESSION, "_capture_call", return_value=(0, image)
-            ) as capture,
-        ):
-            worker.start()
-            try:
-                target = Path(directory) / "shot.png"
-                result = session_inner_call(
-                    ["screenshot", str(target), "--scale", "3"], client, 5
-                )
-                assert result is not None
-                receipt, code, status = result
-                self.assertEqual((code, status), (0, None))
-                self.assertLess(len(receipt), MAX_CALL_REPLY_BYTES)
-                self.assertEqual(json.loads(receipt)["path"], str(target))
-                self.assertEqual(target.read_bytes(), image)
-                self.assertEqual(capture.call_args.args[-1], SESSION.MAX_PNG_BYTES)
-            finally:
-                client.close()
-                worker.join(2)
-        self.assertFalse(worker.is_alive())
 
     def test_device_started_after_service_open_stops_service_on_down(self) -> None:
         code = """
@@ -372,7 +346,7 @@ class DispatchTests(unittest.TestCase):
             self.enterContext(mock.patch.object(core, "main", mutate_after_dispatch))
             for command in (
                 ["tap", "invalid"],
-                ["look", "--labels", "-1", "--broker-frame"],
+                ["wait-stable", "--timeout", "0.1"],
             ):
                 code, result = SESSION._capture_call(core, command, 5, 4096)
                 self.assertNotEqual(code, 0)
@@ -394,15 +368,7 @@ class DispatchTests(unittest.TestCase):
                 ]
                 for record in parsed:
                     record.pop("ms", None)
-                if command[0] == "look":
-                    self.assertEqual(
-                        parsed[0]["message"], "--labels takes a nonnegative count"
-                    )
-                    self.assertEqual(
-                        parsed[1]["message"], "direct look runs through the Go core"
-                    )
-                else:
-                    self.assertEqual(parsed[0], parsed[1])
+                self.assertEqual(parsed[0], parsed[1])
                 self.assertEqual(
                     (
                         list(sys.argv),
@@ -431,7 +397,7 @@ class DispatchTests(unittest.TestCase):
                 core, "_member_io", side_effect=lambda _args: time.sleep(0.2)
             ):
                 with self.assertRaises(core.RunSessionExpired):
-                    SESSION._capture_call(core, ["look", "--broker-frame"], 0.03, 4096)
-            code, raw = SESSION._capture_call(core, ["look", "--broker-frame"], 1, 4096)
+                    SESSION._capture_call(core, ["wait-stable"], 0.03, 4096)
+            code, raw = SESSION._capture_call(core, ["wait-stable"], 1, 4096)
         self.assertEqual(code, core.EXIT["no-session"])
         self.assertEqual(json.loads(raw.splitlines()[-1])["error"], "no-session")

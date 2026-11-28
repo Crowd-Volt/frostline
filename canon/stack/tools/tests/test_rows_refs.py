@@ -63,6 +63,14 @@ from frostline_commands import tap  # noqa: E402
 from frostline_commands.specs import TAP as TAP_SPEC  # noqa: E402
 
 
+def publish(s: dict, *, scope: str = 'full') -> tuple[list[dict], int]:
+    """A saved ref frame of SAMPLE_NODES in portrait, as the core's `look --only` writes it: (rows, generation)."""
+    gen = F.next_rows_generation(F._rows_doc(s))
+    rows = LK.rows_of(SAMPLE_NODES, F.SCREEN_W, F.SCREEN_H, gen=gen, only=scope if scope in LK.ONLY_ROLES else 'all')
+    F._save_rows(s, rows, gen, scope=scope)
+    return rows, gen
+
+
 class RowsAndRefs(unittest.TestCase):
     def test_ref_parsing_and_normalization(self):
         self.assertEqual(LK.parse_ref('@e1'), ('@e1', None))
@@ -97,9 +105,6 @@ class RowsAndRefs(unittest.TestCase):
         self.assertEqual(by_ref['@e7']['role'], 'tab')
 
         self.assertEqual([r['base'] for r in rows if r['role'] in LK.ONLY_ROLES['buttons']], ['@e2', '@e5', '@e6', '@e7'])
-        self.assertEqual([r['ref'] for r in LK.only_rows(rows, 'fields')], ['@e3~s3', '@e4~s3'])
-        self.assertEqual([r['ref'] for r in LK.only_rows(rows, 'text')], ['@e1~s3'])
-        self.assertEqual(len(LK.only_rows(rows, 'all')), 7)
         # human row format matches `@e2 [button] "Get Started"` shape
         line = LK.format_row(LK.public_row(by_ref['@e7']))
         self.assertIn('@e7~s3', line)
@@ -150,7 +155,7 @@ class ResolveAndVerbs(unittest.TestCase):
     def test_generation_pin_and_expiry_fail_closed_with_current_rows(self):
         with mock.patch.object(F, 'get_tree', return_value={'nodes': SAMPLE_NODES}), \
              mock.patch.object(F, 'scene_orientation', return_value=1):
-            rows, gen = F.screen_rows(self.s)
+            rows, gen = publish(self.s)
             self.assertEqual(gen, 1)
             self.assertEqual(F.resolve_ref(self.s, '@e5~s1')['label'], 'Sign In')
             # Wrong generation fails closed even though @e5 is still "Sign In"!
@@ -176,7 +181,7 @@ class ResolveAndVerbs(unittest.TestCase):
         ]
         with mock.patch.object(F, 'get_tree', return_value={'nodes': SAMPLE_NODES}), \
              mock.patch.object(F, 'scene_orientation', return_value=1):
-            F.screen_rows(self.s)   # gen 1
+            publish(self.s)   # gen 1
 
         w = {'settled': True, 'changed': True, 'changes': 5, 'app_ms': 300, 'wall_ms': 300, 'animating': None}
         a = F.parser().parse_args(['tap', '@e5~s1'])
@@ -256,7 +261,7 @@ class ResolveAndVerbs(unittest.TestCase):
     def test_filtered_frame_is_dense_and_bare_ref_is_refused(self):
         with mock.patch.object(F, 'get_tree', return_value={'nodes': SAMPLE_NODES}), \
              mock.patch.object(F, 'scene_orientation', return_value=1):
-            rows, gen = F.screen_rows(self.s, scope='fields')
+            rows, gen = publish(self.s, scope='fields')
             self.assertEqual([r['ref'] for r in rows], ['@e1~s1', '@e2~s1'])
             self.assertEqual(F.resolve_ref(self.s, '@e1~s1')['label'], 'Username')
             with self.assertRaises(F.Fail) as ctx:
@@ -279,7 +284,7 @@ class ResolveAndVerbs(unittest.TestCase):
     def test_tap_ref_rejects_extra_y_and_type_ref_routes_to_field(self):
         with mock.patch.object(F, 'get_tree', return_value={'nodes': SAMPLE_NODES}), \
              mock.patch.object(F, 'scene_orientation', return_value=1):
-            F.screen_rows(self.s)
+            publish(self.s)
         p = F.parser()
         with self.assertRaises(F.Fail) as ctx:
             TAP_SPEC.handler(TAP_SPEC.bind(p.parse_args(['tap', '@e5~s1', '200'])), F.CommandHost(vars(F)))
@@ -307,20 +312,6 @@ class ResolveAndVerbs(unittest.TestCase):
             self.assertEqual(out['into']['label'], 'Username')
             tap_mock.assert_called_once()
             type_mock.assert_called_once()
-
-    def test_look_only_not_ready_returns_rows_error(self):
-        not_ready = dict(self.s, state='launching')
-        raw = bytes([0, 0, 0, 255]) * (402 * 874)
-        a = F.parser().parse_args(['look', '--only', 'buttons'])
-        with mock.patch.object(F, 'live_session', return_value=not_ready), \
-             mock.patch.object(F, 'frame_bytes', return_value=raw), \
-             mock.patch.object(F, 'scene_orientation', return_value=1), \
-             mock.patch.object(F, 'STATE', Path(self.td.name)):
-            out = F.cmd_look(a)
-            self.assertTrue(out['ok'])
-            self.assertEqual(out['rows'], [])
-            self.assertIn('launching', out['rows_error'])
-
 
 class ClientAndMcp(unittest.TestCase):
     def test_client_look_only_does_not_steal_only_value_as_dest(self):

@@ -47,7 +47,7 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 	owners := testOwners(t)
 	native := map[string]service.Handler{
 		"look": func(ctx context.Context, c *service.Call) service.Outcome {
-			return renderObservationFailure(c, lookLabels(ctx, c, state, uid, owners, &lookHistory{}, nil))
+			return renderObservationFailure(c, lookLabels(ctx, c, state, uid, owners, &lookHistory{}))
 		},
 		"screenshot": func(_ context.Context, c *service.Call) service.Outcome {
 			c.LogResult = json.RawMessage(`{"cmd":"screenshot","path":"/p.png","w":402,"_presented":"raw","ok":true}`)

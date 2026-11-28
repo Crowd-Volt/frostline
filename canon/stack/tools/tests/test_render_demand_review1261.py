@@ -17,7 +17,7 @@ import time
 import types
 import unittest
 from pathlib import Path
-from typing import Any, NoReturn, cast
+from typing import Any, cast
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -755,89 +755,6 @@ class F6Lease(Base):
 
 
 # ------------------------------------------------------------------------------------------------------------ finding 7
-
-
-class F7Look(unittest.TestCase):
-    def run_look(self, *words: str) -> list[str]:
-        import frostline_client_main as client
-
-        seen: list[list[str]] = []
-
-        class Stop(Exception):
-            pass
-
-        def run(argv: list[str], *_a: object, **_k: object) -> NoReturn:
-            seen.append(list(argv))
-            raise Stop
-
-        with (
-            mock.patch.object(
-                client, "dispatch_argv", lambda argv, *_a, **_k: list(argv)
-            ),
-            mock.patch.object(client.subprocess, "run", run),
-            mock.patch.object(
-                client.sys, "argv", ["frostline", "--json", "look", *words]
-            ),
-        ):
-            with contextlib.suppress(Stop):
-                client.main()
-        self.assertEqual(len(seen), 1, seen)
-        return seen[0]
-
-    def test_a_text_look_does_not_ask_for_pixels(self) -> None:
-        argv = self.run_look()
-        self.assertIn("--perception-wire", argv)
-        self.assertNotIn("--broker-frame", argv)
-
-    def test_the_service_reads_pixels_only_when_the_look_needs_them(self) -> None:
-        import frostline_look as LK
-
-        text = (TOOLS / "frostline_look.py").read_text()
-        start = text.index("    if (image or zoom")
-        cond = text[start : text.index("raw = host.frame_bytes(s)", start)]
-        self.assertNotIn("perception_wire", cond)
-        self.assertIn("broker_frame", cond)
-        self.assertTrue(hasattr(LK, "observe"))
-
-    def test_a_text_look_through_the_service_reads_no_pixels(self) -> None:
-        import frostline_look as LK
-
-        tree = {
-            "nodes": [
-                {"label": "One", "vis": 1, "f": [0, 100, 50, 20], "c": [25, 110]},
-                {"label": "Two", "vis": 1, "f": [0, 200, 50, 20], "c": [25, 210]},
-            ]
-        }
-        pixels: list[str] = []
-
-        def no_pixels(*_a: object, **_k: object) -> None:
-            pixels.append("read")
-            return None
-
-        host = types.SimpleNamespace(
-            **{k: getattr(F, k) for k in dir(F) if not k.startswith("__")}
-        )
-        host.live_session = lambda need_ready=True: {"id": "d", "state": "ready"}
-        host.get_tree = lambda s, *a, **k: tree
-        host.screen_size = lambda s=None, raw=None: (402, 874)
-        host.scene_orientation = lambda s: 1
-        host.frame_bytes = no_pixels
-        a = argparse.Namespace(
-            labels=40,
-            all_labels=False,
-            zoom=None,
-            image=False,
-            only=None,
-            inline_png=False,
-            broker_frame=False,
-            perception_wire=True,
-            remember_frame=True,
-        )
-        try:
-            LK.observe(a, host)
-        except Exception:  # noqa: BLE001 - only the pixel read is under test
-            pass
-        self.assertEqual(pixels, [])
 
 
 class F7Monitor(unittest.TestCase):

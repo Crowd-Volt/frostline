@@ -201,47 +201,6 @@ class DynamicFrameAndReadiness(unittest.TestCase):
                 self.assertIsNotNone(rw.ready())
                 self.assertEqual(rw.by, 'frame-stable')
 
-    def test_screenshot_and_look_at_393x852_and_landscape(self):
-        with tempfile.TemporaryDirectory() as td:
-            root = Path(td)
-            fr, ar, run = root / 'frames', root / 'app_run', root / 'run'
-            for p in (fr, ar, run):
-                p.mkdir()
-            w, h = 393, 852
-            (ar / 'result.json').write_text(json.dumps({
-                'device_profile': {'id': 'iphone-16', 'name': 'iPhone 16', 'points': [w, h], 'sha256': '2' * 64},
-                'screen_scale': {'app': 3, 'framebuffer_px': [w, h], 'display_px': [w * 3, h * 3]},
-            }))
-            raw = make_rgba(w, h, (5, 5, 5, 255), (40, 80, 120, 255))
-            (fr / 'display.rgba').write_bytes(raw)
-            s = {'id': 's393', 'state': 'ready', 'frames': str(fr), 'app_run': str(ar), 'run': str(run)}
-
-            # Portrait screenshot
-            out_png = root / 'p.png'
-            with mock.patch.object(F, 'live_session', return_value=s):
-                res = F.cmd_screenshot(argparse.Namespace(path=str(out_png), native=False, scale=None))
-            self.assertEqual((res['w'], res['h']), (393, 852))
-            self.assertEqual(LD.decode_png(out_png.read_bytes())[:2], (393, 852))
-
-            # Landscape screenshot (orientation 3)
-            (fr / 'scene-orientation').write_text('3\n')
-            out_land = root / 'l.png'
-            with mock.patch.object(F, 'live_session', return_value=s):
-                res_l = F.cmd_screenshot(argparse.Namespace(path=str(out_land), native=False, scale=None))
-            self.assertEqual((res_l['w'], res_l['h']), (852, 393))
-            self.assertEqual(LD.decode_png(out_land.read_bytes())[:2], (852, 393))
-
-            # Look at 393x852 portrait
-            (fr / 'scene-orientation').write_text('1\n')
-            with mock.patch.object(F, 'live_session', return_value=s), \
-                    mock.patch.object(F, 'get_tree', return_value={'nodes': []}):
-                lk = F.cmd_look(argparse.Namespace(
-                    path=str(root / 'look.png'), native=False, scale=None, labels=20, all_labels=False,
-                    broker_frame=True, inline_png=False))
-            self.assertEqual((lk['w'], lk['h']), (393, 852))
-            self.assertEqual(lk['app_scale'], 3)
-            self.assertTrue(lk['content_sha256'])
-
     def test_tap_bounds_and_rotation_follow_device_size(self):
         s393 = {'variant': 'devicetype.iphone-16'}
         s440 = {'variant': 'devicetype.iphone-17-pro-max'}

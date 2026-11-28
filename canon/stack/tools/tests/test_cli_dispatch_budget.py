@@ -49,8 +49,6 @@ PARSED = frozenset(
 )
 
 HANDLER = {
-    "screenshot": {"frostline_commands.observation"},
-    "look": {"frostline_commands.observation"},
     "tap": {"frostline_commands.tap", "frostline_look", "frostline_runs"},
     "version": set(),
 }

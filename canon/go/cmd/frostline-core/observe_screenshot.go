@@ -60,9 +60,6 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Call, 
 	}
 	session, err := hostfacts.OpenObservation(ctx, b.r.State, uid, model.DeviceID(c.Device), b.owners)
 	if err != nil {
-		if errors.Is(err, hostfacts.ErrNoControlSocket) {
-			return b.screenshotWithoutSocket(ctx, c)
-		}
 		return captureFailure(err)
 	}
 	if c.RunOwnerOnly && !ownsDevice(&c.Principal, session.Owner()) {
@@ -156,6 +153,10 @@ func captureFailure(err error) service.Outcome {
 	var relaunch *hostfacts.RelaunchError
 	stall := observerStall(remote)
 	switch {
+	case errors.Is(err, hostfacts.ErrNoControlSocket):
+		return observeNext(wire.CodeEvidenceUnavailable,
+			"nothing serves this device's observer socket (an older kit launched it, or its supervisor stopped)", 21,
+			"evidence-unavailable", "frostline relaunch   (restarts the app and keeps its data)")
 	case errors.As(err, &relaunch) && relaunch.Abandoned:
 		// The relaunch command ended without finishing and nothing will clear the record: say what to run.
 		return observeNext(wire.CodeNoSession, "the device relaunch was abandoned; nothing is finishing it", 3,

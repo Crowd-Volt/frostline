@@ -98,8 +98,6 @@ type Call struct {
 	Remote        bool
 	RunOwnerOnly  bool
 	Team          bool
-	// SelfRecorded says the handler ran the Python CLI, which writes the transcript row itself.
-	SelfRecorded bool
 }
 
 // Handler serves one verb.

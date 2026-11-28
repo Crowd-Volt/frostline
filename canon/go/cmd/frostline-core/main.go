@@ -88,11 +88,6 @@ var errFlowPlanOnly = errors.New("the resident flow route requires --dry-run")
 var errArchiveInput = errors.New("archive input missing or caller archive quota is busy")
 
 func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome {
-	return b.run(ctx, c, false)
-}
-
-// run is Run; coreLook marks the core's own hand-off of look to the Python route (see legacy.Request.CoreLook).
-func (b *legacyBridge) run(ctx context.Context, c *service.Call, coreLook bool) service.Outcome {
 	stdin := c.Stdin
 	if c.Verb == "flow" {
 		flags := c.Args.Flags()
@@ -256,7 +251,7 @@ func (b *legacyBridge) run(ctx context.Context, c *service.Call, coreLook bool) 
 		cols = c.TTY.Cols
 	}
 	res, err := b.r.Run(ctx, &legacy.Request{Stdin: stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
-		Account: account, IODir: iodir, Output: string(c.Output), Cols: cols, Commit: commit, CoreLook: coreLook})
+		Account: account, IODir: iodir, Output: string(c.Output), Cols: cols, Commit: commit})
 	if recording != nil && recording.action != recordStatus && (err != nil || res.Code != 0) {
 		if cleanupErr := b.discardRecording(context.WithoutCancel(ctx), recording); cleanupErr != nil {
 			_, _ = fmt.Fprintf(c.Stderr, "frostline: retain incomplete recording reservation: %v\n", cleanupErr)
@@ -475,7 +470,7 @@ func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[str
 	history := &lookHistory{}
 	return map[string]service.Handler{
 		"look": func(ctx context.Context, call *service.Call) service.Outcome {
-			return renderObservationFailure(call, lookLabels(ctx, call, state, uid, bridge.owners, history, bridge.lookWithoutSocket))
+			return renderObservationFailure(call, lookLabels(ctx, call, state, uid, bridge.owners, history))
 		},
 		"screenshot": func(ctx context.Context, call *service.Call) service.Outcome {
 			return renderObservationFailure(call, bridge.screenshotToCaller(ctx, call, uid))

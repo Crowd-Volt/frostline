@@ -15,26 +15,8 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
-import frostline_client as C  # noqa: E402
 import frostline_runs as R  # noqa: E402
 from frostline_commands.specs import STATUS as STATUS_SPEC  # noqa: E402
-
-
-class Screenshot(unittest.TestCase):
-    def test_the_path_is_the_word_that_is_not_an_option(self):
-        self.assertEqual(C.screenshot_args(['--native']), (None, ['--native']))            # wrote a file called --native
-        self.assertEqual(C.screenshot_args(['--native', '/var/tmp/x.png']), ('/var/tmp/x.png', ['--native']))   # was refused
-        self.assertEqual(C.screenshot_args(['/var/tmp/x.png', '--native', '--scale', '2']), ('/var/tmp/x.png', ['--native', '--scale', '2']))
-        self.assertEqual(C.screenshot_args(['--scale', '2', 'x.png', '--json']), ('x.png', ['--scale', '2']))
-        self.assertEqual(C.screenshot_args(['-', '--native']), ('-', ['--native']))
-        self.assertEqual(C.screenshot_args([]), (None, []))
-        self.assertEqual(C.screenshot_args(['a.png', 'b.png']), ('a.png', ['b.png']))
-
-    def test_no_path_with_json_is_fetched_to_the_caller_too(self):
-        """DOGFOOD-3 F14: `screenshot --json` named a file in the service's state, which the caller cannot open"""
-        src = (HERE / 'frostline_client_main.py').read_text()
-        self.assertIn("if cmd == 'screenshot' and not CU.help_requested(argv[1:]):", src)
-        self.assertNotIn("if cmd == 'screenshot' and not json_out or", src)
 
 
 class UpApp(unittest.TestCase):

@@ -19,11 +19,6 @@ from types import ModuleType
 import frostline_ctrl_sock as CTRL
 from frostline_served import started_in_run
 
-PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
-MAX_PNG_BYTES = (
-    64 * 1024 * 1024
-)  # a 3x full-screen PNG is ~20 MB; bound the service and client anyway
-
 VERBS = frozenset(
     (
         "tap",
@@ -31,8 +26,6 @@ VERBS = frozenset(
         "type",
         "key",
         "swipe",
-        "look",
-        "screenshot",
         "wait-for",
         "wait-stable",
         "back",
@@ -84,7 +77,7 @@ def _send(fd: int, data: bytes, deadline: float | None) -> None:
 
 
 # Verbs that change nothing on the device: only these may run again after a sent request got no reply.
-_REPEATABLE = frozenset(("look", "screenshot", "wait-for", "wait-stable"))
+_REPEATABLE = frozenset(("wait-for", "wait-stable"))
 
 _FLAGS = {
     "tap": {"--hold"},
@@ -92,15 +85,6 @@ _FLAGS = {
     "type": {"--into", "--submit", "--replace", "--via"},
     "key": {"--count", "--hold"},
     "swipe": set(),
-    "look": {
-        "--broker-frame",
-        "--labels",
-        "--zoom",
-        "--only",
-        "--remember-frame",
-        "--inline-png",
-    },
-    "screenshot": {"--native", "--scale"},
     "wait-for": {"--timeout", "--gone", "--contains"},
     "wait-stable": {"--timeout", "--whole", "--or-after"},
     "back": {"--timeout"},
@@ -109,8 +93,6 @@ _FLAGS = {
 
 def accepts(argv: list[str]) -> bool:
     if not argv or argv[0] not in VERBS:
-        return False
-    if argv[0] == "screenshot" and argv[1:2] != ["-"]:
         return False
     for word in argv[1:]:
         if word == "--":
@@ -262,19 +244,10 @@ def _serve_requests(core: ModuleType, requests: int, replies: int) -> int:
             ):
                 return 2
             argv = request["argv"]
-            screenshot = argv[0] == "screenshot"
             try:
                 code, output = _capture_call(
-                    core,
-                    argv,
-                    request["seconds"],
-                    MAX_PNG_BYTES if screenshot else RUN.MAX_CALL_REPLY_BYTES,
+                    core, argv, request["seconds"], RUN.MAX_CALL_REPLY_BYTES
                 )
-                if screenshot and code == 0 and output.startswith(PNG_SIGNATURE):
-                    # The caller saves raw PNG bytes before emitting a capped JSON receipt.
-                    send(replies, {"png_bytes": len(output)}, CTRL.MAX_RESPONSE)
-                    _send(replies, output, None)
-                    continue
                 if len(output) > RUN.MAX_CALL_REPLY_BYTES:
                     raise ReplyLimit
                 reply = {
@@ -433,21 +406,6 @@ class Client:
                 return b"", 0, "timeout"
             if response == {"budget": True}:
                 return b"", 0, "too-large"
-            if (
-                argv[0] == "screenshot"
-                and isinstance(response, dict)
-                and set(response) == {"png_bytes"}
-            ):
-                size = response["png_bytes"]
-                if (
-                    type(size) is not int
-                    or not len(PNG_SIGNATURE) <= size <= MAX_PNG_BYTES
-                ):
-                    raise CTRL.ProtocolError("invalid run-session PNG size")
-                png = _read(receiving, size, deadline)
-                if not png.startswith(PNG_SIGNATURE):
-                    raise CTRL.ProtocolError("invalid run-session PNG")
-                return bytes(png), 0, None
             if (
                 not isinstance(response, dict)
                 or set(response) != {"exit", "stdout"}

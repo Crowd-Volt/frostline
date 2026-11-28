@@ -330,7 +330,7 @@ func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 		{"wait"}, {"wait", "--for", "file", "x"}, {"flow", "x"}, {"flow", "--devices", "2", "x"},
 		{"tap", "1", "2"}, {"tap", "1", "2", "--expect-visible", "ready"},
 		{"record", "--status", "/tmp/absent"}, {"test", "/tmp/build.xctestrun"},
-		{"screenshot", "x.png"}, {"screenshot", "--native", "--scale", "7"},
+		{"ui-tree", "--all"},
 		{"push-file", "Demo", "/caller/file"}, {"push-file", "/caller/Demo.app", "/caller/directory"},
 		{"--device", "named", "net", "probe", "--contains", "needle"},
 	} {
@@ -660,7 +660,7 @@ func TestLegacyFallbackRatchet(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := strings.Fields(string(data))
-	const fallbackLimit = 57
+	const fallbackLimit = 56
 	if len(expected) != fallbackLimit || len(fallback) != fallbackLimit || !slices.Equal(expected, fallback) {
 		t.Fatalf("fallback verbs (%d) = %v, want ratchet (%d) %v", len(fallback), fallback, len(expected), expected)
 	}
@@ -835,6 +835,49 @@ func TestServiceUserHandoverPinsKit(t *testing.T) {
 	}
 }
 
+// The service user's scripts reach the core for the verbs only the core serves: the Python CLI has no route for them.
+func TestServiceUserLookAndScreenshotAreNotHandedToPython(t *testing.T) {
+	app := frontend{isService: func() bool { return true }, exec: func(path string, args, _ []string) int {
+		t.Fatalf("a core verb was handed to %q %q", path, args)
+		return 1
+	}}
+	for _, verb := range []string{"look", "screenshot"} {
+		if _, handled := app.routeCaller(context.Background(), "/kit", []string{verb}, []string{verb}, "", false); handled {
+			t.Fatalf("%s was handled before the core", verb)
+		}
+	}
+}
+
+// A destination the caller cannot write is refused before anything is captured, in the words screenshot always used.
+func TestScreenshotDestinationIsCheckedBeforeTheCapture(t *testing.T) {
+	dir := t.TempDir()
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	existing := filepath.Join(dir, "old.png")
+	if err := os.WriteFile(existing, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ path, kind, word string }{
+		{dir, "usage", "is a directory"},
+		{filepath.Join(dir, "missing", "a.png"), "usage", "is not an existing directory"},
+		{"/dev/null", "usage", "is not a regular file"},
+		{filepath.Join(existing, "a.png"), "usage", "invalid screenshot destination"},
+		{filepath.Join(dir, "new.png"), "", ""},
+		{existing, "", ""},
+	}
+	if os.Getuid() != 0 {
+		cases = append(cases, struct{ path, kind, word string }{filepath.Join(locked, "a.png"), "permission", "cannot write screenshot"})
+	}
+	for _, tc := range cases {
+		kind, message := screenshotDestination(tc.path)
+		if kind != tc.kind || !strings.Contains(message, tc.word) {
+			t.Errorf("%s: %q %q, want %q %q", tc.path, kind, message, tc.kind, tc.word)
+		}
+	}
+}
+
 func TestServeRefusesRootAndServiceUser(t *testing.T) {
 	for _, caller := range []struct {
 		uid     int
@@ -893,14 +936,14 @@ func TestLaunchSecretsStayOutOfWireArgsAndEnv(t *testing.T) {
 
 // root decision 11-25: a member's up may opt in to the resident control socket, so the front must carry the switch.
 func TestFrontKeepsTheControlSocketSwitchAndDropsOtherVariables(t *testing.T) {
-	t.Setenv("FROSTLINE_CTRL_SOCKET", "1")
+	t.Setenv("FROSTLINE_STAGES", "1")
 	t.Setenv("FROSTLINE_UNLISTED_SWITCH", "1")
 	catalog, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := keptEnvironment(catalog.EnvKeep)
-	if got["FROSTLINE_CTRL_SOCKET"] != "1" {
+	if got["FROSTLINE_STAGES"] != "1" {
 		t.Fatalf("the control socket switch did not cross the front: %v", got)
 	}
 	if _, kept := got["FROSTLINE_UNLISTED_SWITCH"]; kept {

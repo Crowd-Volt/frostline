@@ -75,11 +75,9 @@ func (r *lookLabelReply) noteTreeCut(cut *observe.TreeCut) {
 	r.TreeNote, r.TreeNext = cut.Words()
 }
 
-// lookLabels serves look from the resident control socket. When the device has none (ErrNoControlSocket: published by default,
-// but absent for an opt-out, an older kit's device or a dead supervisor), it hands the call to legacy, the Python look, which
-// reads the same evidence from the device's files.
-func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, owners hostfacts.OwnerBook, history *lookHistory,
-	legacy func(context.Context, *service.Call) service.Outcome) service.Outcome {
+// lookLabels serves look from the device's resident control socket.
+func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, owners hostfacts.OwnerBook,
+	history *lookHistory) service.Outcome {
 	args, ok := service.TypedArguments(c.Args).(*schema.LookArgs)
 	if !ok {
 		return observeError(wire.CodeUsage, "invalid look arguments", 2)
@@ -104,9 +102,6 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 	started := time.Now()
 	device, sessionErr := hostfacts.OpenObservation(ctx, state, uid, model.DeviceID(c.Device), owners)
 	if sessionErr != nil {
-		if legacy != nil && errors.Is(sessionErr, hostfacts.ErrNoControlSocket) {
-			return legacy(ctx, c)
-		}
 		return captureFailure(sessionErr)
 	}
 	if c.RunOwnerOnly && !ownsDevice(&c.Principal, device.Owner()) {
@@ -117,6 +112,13 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 	var publicRows *[]lookPublicRow
 	var generation uint64
 	skippedTree := false
+	var pixels lookCaptureSession = device
+	var early *earlyCapture
+	if lookWantsPixels(args) {
+		early = captureEarly(ctx, device)
+		defer early.wait()
+		pixels = early
+	}
 	switch {
 	case args.Only != nil:
 		if !ownsDevice(&c.Principal, device.Owner()) {
@@ -145,6 +147,9 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 		}
 		skippedTree = true
 	}
+	if early != nil && early.turned(geometry.Orientation) {
+		return captureFailure(ctrl.ErrStale)
+	}
 	width, height := geometry.Bounds(model.SpaceInterface)
 	schemes, fixture := device.URLRoutes(ctx)
 	out := lookLabelReply{URLSchemes: schemes, FixtureRoutes: fixture, State: "ready", Command: "look", Verdict: "ok",
@@ -164,7 +169,7 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 		out.LabelsNote = fmt.Sprintf("%d of %d labels shown. Pass --all-labels to see all.", shown, labels.LabelCount)
 	}
 	if lookNeedsPixels(args, lookVisibleCount(&out)) || labels.SystemAlert != nil {
-		if captureErr := addLookPixels(ctx, device, args, geometry.Orientation, &out); captureErr != nil {
+		if captureErr := addLookPixels(ctx, pixels, args, geometry.Orientation, &out); captureErr != nil {
 			return captureFailure(captureErr)
 		}
 	}
@@ -286,7 +291,7 @@ func lookReadsTree(args *schema.LookArgs, limit *int) bool {
 }
 
 func lookNeedsPixels(args *schema.LookArgs, labels int) bool {
-	return labels < 2 || args.Zoom != nil || lookFlag(args.Image) || lookFlag(args.InlinePng) || lookFlag(args.BrokerFrame)
+	return labels < 2 || lookWantsPixels(args)
 }
 
 func lookFlag(value *bool) bool { return value != nil && *value }
@@ -299,7 +304,7 @@ type lookCaptureSession interface {
 
 func addLookPixels(ctx context.Context, session lookCaptureSession, args *schema.LookArgs,
 	orient model.Orientation, out *lookLabelReply) error {
-	capture, err := session.Capture(ctx, ctrl.CaptureOptions{TimeoutMS: 500})
+	capture, err := session.Capture(ctx, lookCaptureOptions())
 	if err != nil {
 		return err
 	}

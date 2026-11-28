@@ -328,6 +328,12 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	var shot *screenshotReply
 	if verb == "screenshot" && !dispatchOnly {
 		shot = screenshotResult(parsed.Args, cwd, home)
+		if shot != nil {
+			if kind, message := screenshotDestination(shot.path); kind != "" {
+				writeScreenshotFailure(app, parsed.JSON, kind, message, screenshotDestinationNext, 2)
+				return 2
+			}
+		}
 	}
 	var flowEnv map[string]string
 	if verb == "flow" {

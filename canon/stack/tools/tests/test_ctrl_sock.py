@@ -155,7 +155,6 @@ class GoServer:
         session['supervisor_pid'] = self.proc.pid
         cli.SESSION.write_text(json.dumps(session))
         with mock.patch.object(cli, 'SCREEN_W', 402), mock.patch.object(cli, 'SCREEN_H', 874), \
-                mock.patch.dict(os.environ, {'FROSTLINE_CTRL_SOCKET': '1'}), \
                 mock.patch.object(os, 'getpid', return_value=self.proc.pid):
             record = cli._control_record(session)
         record['text_timeout_s'] = 3.0
@@ -196,7 +195,6 @@ class CliBridge(unittest.TestCase):
                                              R=self.root, MULTI=False, CALLER=None, DEVICE=None))
         self.enterContext(mock.patch.object(self.cli.USERS, 'multi_user', return_value=False))
         self.enterContext(mock.patch.object(self.cli, 'supervisor_alive', return_value=True))
-        self.enterContext(mock.patch.dict(os.environ, {'FROSTLINE_CTRL_SOCKET': '1'}))
         self.cli.SESSION.write_text(json.dumps(self.session))
 
     def serve(self, **options):
@@ -229,23 +227,12 @@ class CliBridge(unittest.TestCase):
         with mock.patch.object(self.cli, 'name_tabs'), mock.patch.object(self.cli, 'hosted_trees', return_value=[]):
             return self.cli.get_tree(self.session)
 
-    def test_the_record_names_this_session_and_is_on_by_default(self) -> None:
+    def test_the_record_names_this_session(self) -> None:
         record = self.cli._control_record(self.session)
         self.assertEqual(record['key'], self.cli._control_session_key(self.session, os.getpid()))
         self.assertEqual((record['sid'], record['frames'], record['t_up']), ('test', str(self.frames), self.session['t_up']))
         self.assertEqual((record['state'], record['session_file']), (str(self.state), str(self.cli.SESSION)))
         self.assertEqual(record['socket_root'], str(self.root))
-        # an installed device publishes the socket unless the caller opts out: unset, empty and 1 all do, only 0 does not
-        for value in (None, '', '1'):
-            with self.subTest(value=value):
-                env = {k: v for k, v in os.environ.items() if k != 'FROSTLINE_CTRL_SOCKET'}
-                if value is not None:
-                    env['FROSTLINE_CTRL_SOCKET'] = value
-                with mock.patch.dict(os.environ, env, clear=True):
-                    self.assertEqual(self.cli._control_record(self.session)['key'], record['key'])
-        with mock.patch.dict(os.environ, {'FROSTLINE_CTRL_SOCKET': '0'}):
-            self.assertIsNone(self.cli._control_record(self.session))   # the opt-out
-            self.assertIsNone(self.cli._control_socket_call(self.session, 'ping'))   # and the CLI does not dial either
 
     def test_a_checkout_that_is_not_installed_publishes_no_socket(self) -> None:
         with mock.patch.object(self.cli, 'INSTALLED', False):

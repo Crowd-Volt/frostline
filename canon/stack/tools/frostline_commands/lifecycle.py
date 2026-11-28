@@ -280,8 +280,11 @@ def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
                     "{}-first.png".format(re.sub(r"[^0-9A-Za-z.-]+", "-", info["name"]))
                 )
                 shot.parent.mkdir(parents=True, exist_ok=True)
+                front = [host.KIT_FRONT]
+                if host.DEVICE:
+                    front += ["--device", host.DEVICE]
                 host.subprocess.run(
-                    cli + ["screenshot", str(shot)], capture_output=True, env=env
+                    [*front, "screenshot", str(shot)], capture_output=True, env=env
                 )
                 w["screenshot"] = str(shot) if shot.exists() else None
             own = host.down_own(

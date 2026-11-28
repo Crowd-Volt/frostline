@@ -98,15 +98,6 @@ class SudoEnvKeep(unittest.TestCase):
         self.assertTrue(is_kept('FROSTLINE_BOOTSTRAP_EVIDENCE_DIR', kept()))
         self.assertNotIn('FROSTLINE_BOOTSTRAP_EVIDENCE_DIR', NEVER)
 
-    def test_the_control_socket_switch_crosses_sudo_and_the_front_filter(self) -> None:
-        """The resident control socket is on by default; a member's `up` may opt out (FROSTLINE_CTRL_SOCKET=0). It is a
-        switch, not a path. The sudo drop-in and the front's own filter must agree, or the opt-out dies at whichever hop
-        forgets it."""
-        import json
-        self.assertTrue(is_kept('FROSTLINE_CTRL_SOCKET', kept()))
-        self.assertNotIn('FROSTLINE_CTRL_SOCKET', NEVER)
-        self.assertIn('FROSTLINE_CTRL_SOCKET', json.loads((TOOLS / 'verbs/env_keep.json').read_text()))
-
     def test_the_two_allowlists_match(self) -> None:
         """A setting reaches the command only if both hops keep it: the sudo drop-in and the list the front and the core filter
         by. A name in one list only is dropped at the other, silently. The locale is the one difference: sudo keeps it by its

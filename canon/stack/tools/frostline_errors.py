@@ -9,7 +9,6 @@ import pwd
 import stat
 import sys
 import time
-from pathlib import Path
 
 
 def _clock(t):
@@ -171,31 +170,6 @@ def helper_failed(e, cmd):
     else:
         extra['next'] = 'frostline doctor --host   (checks the host tools this helper needs); run it again after fixing what it names'
     return msg, extra
-
-
-def screenshot_destination(path: Path, *, create_parents: bool) -> tuple[str, str, str] | None:
-    """Check the destination as the account that will write the PNG."""
-    next_step = 'frostline screenshot PATH (choose a writable PNG path), or use - for stdout'
-    try:
-        if path.is_dir():
-            return 'usage', f'{path} is a directory; provide a file path', next_step
-        if path.exists():
-            if not path.is_file():
-                return 'usage', f'{path} is not a regular file', next_step
-            writable = os.access(path, os.W_OK)
-        else:
-            parent = path.resolve().parent
-            if create_parents:
-                while not parent.exists() and parent != parent.parent:
-                    parent = parent.parent
-            if not parent.is_dir():
-                return 'usage', f'{parent} is not an existing directory', next_step
-            writable = os.access(parent, os.W_OK | os.X_OK)
-        if not writable:
-            return 'permission', f'cannot write screenshot to {path}', next_step
-    except (OSError, RuntimeError, ValueError) as error:
-        return 'usage', f'invalid screenshot destination {path}: {error}', next_step
-    return None
 
 
 def permission(e, cmd, service_user=None, state_dir=None):
