@@ -27,7 +27,6 @@ MAX_PAGE = 50
 MAX_FILES = 40000
 ID = re.compile(r"[0-9a-f]{32}")
 KINDS = {"screenshot", "recording", "take", "snapshot", "report", "output"}
-MANIFEST_URI = "frostline://artifacts"
 
 
 class ArtifactError(ValueError):

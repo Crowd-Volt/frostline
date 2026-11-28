@@ -14,6 +14,8 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as core  # noqa: E402
 
+core.SS.read = lambda device: None  # no session record (the store is the core's: no socket in this oracle)
+
 out = []
 for case in json.load(sys.stdin):
     orientation, size = case["orientation"], (402, 874)

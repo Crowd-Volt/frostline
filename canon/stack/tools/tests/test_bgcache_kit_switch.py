@@ -51,7 +51,7 @@ class RecordIsKeyedToTheKit(unittest.TestCase):
             INSTALLED=True,
             DEVICE=None,
             read_session=lambda: None,
-            session_files=lambda: [],
+            stored_sessions=lambda: {},
         )
         patches.start()
         self.addCleanup(patches.stop)

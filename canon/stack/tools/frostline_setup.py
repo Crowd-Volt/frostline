@@ -63,7 +63,6 @@ VERSION = '1.1.0'   # devx: stream path, in-flight verification, fused seal, pre
 HERE = Path(__file__).resolve().parent
 SETUP_DATA = HERE.parent / 'setup'          # stack/setup: tools.json, manifests/ (canon4.19: Apple's root CA is fetched, see apple_root)
 GDMF = 'https://gdmf.apple.com/v2/assets'
-INDEX2 = 'https://devimages-cdn.apple.com/downloads/xcode/simulators/index2.dvtdownloadableindex'
 UA = 'frostline-setup/' + VERSION
 
 def _runtime_descriptors() -> ModuleType:

@@ -28,7 +28,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/control_linux.go:Dial",                       // host: the resident worker's host control socket
 		"adapters/hostfacts/control_linux.go:openControlDirectory",       // host: pins host state folders component by component, no links
 		"adapters/hostfacts/control_linux.go:nativeSupervisor",           // host: /proc of the host supervisor
-		"adapters/hostfacts/control_session_linux.go:readSessionRecord",  // host: the host session record
 		"adapters/hostfacts/ref_frame_linux.go:refFrameDir",              // host: pins the host-recorded run directory
 		"adapters/hostfacts/ref_frame_linux.go:LockRefInput",             // host: opens the host input lock
 		"adapters/hostfacts/ref_frame_linux.go:openDeviceState",          // host: pins the host's device state folders
@@ -54,6 +53,9 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/owner_export.go:writeLegacyOwner",            // host: the older kit's owner record, O_NOFOLLOW, as the service user
 		"cmd/frostline-core/owner_store.go:importLegacyOwners",           // host: lists the host devices and runs folders once, at upgrade
 		"cmd/frostline-core/owner_store.go:lockDevice",                   // host: the device's host launch lock, O_NOFOLLOW
+		"cmd/frostline-core/session_import.go:importLegacySessions",      // host: lists the host devices and runs folders once, at upgrade
+		"cmd/frostline-core/session_import.go:readStateFile",             // host: an older kit's session record, once, O_NOFOLLOW|O_NONBLOCK, regular, bounded
+		"service/verbs/lifecycle/session.go:projectRunFile",              // host: the run's projection, written under an os.Root of the state folder
 		"cmd/frostline-core/owner_store.go:readLegacyOwner",              // host: an older kit's owner record, once, O_NOFOLLOW|O_NONBLOCK, regular, 4 KiB
 		"cmd/frostline-core/record_cleanup.go:discard",                   // host: the core-owned recordings folder
 		"cmd/frostline-core/record_cleanup.go:sweepRecordings",           // host: the core-owned recordings folder
@@ -63,7 +65,6 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/record_directory.go:openRecordIdentity",      // host: the core-owned recordings folder
 		"cmd/frostline-core/record_directory.go:cleanupArtifacts",        // host: the core-owned recordings folder
 		"cmd/frostline-core/record_session.go:recordBootID",              // host: the kernel's boot id
-		"cmd/frostline-core/record_session.go:recordDeviceSession",       // host: the host session record
 		"cmd/frostline-core/main.go:readFirstLine",                       // host: the core's own configuration files
 		"cmd/frostline-core/output.go:sweepPrivateIO",                    // host: the core-owned private IO folder
 		"cmd/frostline-core/output.go:prepareGesture",                    // host: the caller's own staged input
@@ -101,7 +102,6 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline/routes.go:kitEnvironment",                         // host: reads installed host configuration
 		"adapters/hostfacts/status_kit_linux.go:readBounded",             // host: reads the installed kit's own files
 		"adapters/hostfacts/status_kit_linux.go:ReadProfiles",            // host: lists the kit's device profiles
-		"adapters/hostfacts/status_linux.go:readStatusRecord",            // host: host session and owner records, owner and mode checked
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: the run's launcher stdout and the controller's unit-cgroup.json
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
 		"api/mcp/tools.go:readLocal",                                     // host: reads the caller's own file
@@ -169,8 +169,9 @@ func hostReadHelper(file, function string) bool {
 		"cmd/schemagen/main.go:run",                                      // host: the generator reads its own source tree
 		"parity/cmd/corpusdiff/main.go:read",                             // host: a developer tool reading its own corpus
 		"service/env.go:LoadEnvKeep",                                     // host: the kit's environment allowlist
-		"service/reconcile.go:supervisorPID",                             // host: /proc of the host supervisor
-		"service/reconcile.go:Reconcile",                                 // host: the host session and mailbox records
+		"service/reconcile.go:supervisorCmdline",                         // host: /proc of the host supervisor
+		"service/reconcile.go:running",                                   // host: /proc of the host supervisor
+		"service/reconcile.go:HostBootID",                                // host: the kernel's boot id
 		"service/verbs.go:LoadManifest",                                  // host: the kit's verb manifests
 		"cli/serve/builds.go:LoadBuilds",                                 // host: the kit's own client-build pin files
 		"cli/serve/mcpreap.go:readProc",                                  // host: procfs of the box's processes, to find an MCP session's own

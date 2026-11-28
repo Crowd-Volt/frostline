@@ -39,6 +39,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
+import frostline_sessions as SS
+
 EXIT_TIMEOUT, EXIT_EXEC, EXIT_NOT_RUNNABLE, EXIT_NOT_FOUND = 124, 125, 126, 127
 SYSTEM_ROOT = '/Volumes/SystemRoot'
 GUEST_RE = re.compile(r'^/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
@@ -144,9 +146,9 @@ def tool_device(fl):
     exec --up records it): an admin's exec --solo landed in another member's exec-host device, with the admin's maps"""
     users = getattr(fl, 'USERS', None)
     shared = getattr(fl, 'MULTI', False) is True and users is not None
-    for p, x in fl.live_sessions():
-        if x.get('exec_host') and x.get('state') == 'ready' and Path(p).parent.parent.name == 'devices':
-            d = Path(p).parent
+    for key, x in fl.live_sessions():
+        if x.get('exec_host') and x.get('state') == 'ready' and key != SS.SOLO:
+            d = Path(fl.AGENT_ROOT) / 'devices' / key
             if shared and (users.read_owner(d) != fl.CALLER or
                            users.device_check('exec', d.name, d, fl.CALLER, True, False) is not None):
                 continue

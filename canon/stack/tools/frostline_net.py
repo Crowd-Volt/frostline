@@ -138,7 +138,6 @@ ISO8601 = re.compile(
     r"(Z|[+-]([01]\d|2[0-3]):?[0-5]\d)?"
 )
 EPOCH = re.compile(r"1[5-9]\d{8}(\d{3})?")  # seconds or milliseconds, 2017-2033
-KEPT_REQUEST_HEADERS = {"content-type"}
 DROPPED_RESPONSE_HEADERS = {
     "connection",
     "keep-alive",

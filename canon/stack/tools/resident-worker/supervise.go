@@ -47,7 +47,8 @@ type supervisor struct {
 	sid        string
 	stopFile   string
 	stateDir   string
-	session    string
+	session    string // the session store key
+	coreSocket string
 	receipt    string
 	appStderr  string
 	repairReal string
@@ -84,7 +85,7 @@ type supervisor struct {
 	tlReader *bufio.Reader
 	bootNext float64
 
-	sessSig fileSig
+	sessRev int64 // the revision of the session record last parsed
 	repinOn bool
 
 	execHost  bool
@@ -135,11 +136,11 @@ func superviseMain(args []string) int {
 	}
 	if err != nil {
 		logf("fallback: %v", err)
-		return stayPython(resume, sid, nil, err.Error())
+		return stayPython(resume, sid, nil, nil, err.Error())
 	}
 	s, why := safeNewSupervisor(rec, resume)
 	if s == nil {
-		return stayPython(resume, sid, rInts(rec, "keep_fds"), why)
+		return stayPython(resume, sid, rec["session"], rInts(rec, "keep_fds"), why)
 	}
 	return s.loop()
 }
@@ -158,19 +159,23 @@ func safeNewSupervisor(rec map[string]any, resume []string) (s *supervisor, why 
 	if s == nil {
 		return nil, "record incomplete"
 	}
+	if doc, ok := rec["session"].(map[string]any); ok {
+		lastRecords.LoadOrStore(s.coreSocket+"\x00"+s.session, heldRecord{doc: doc})
+	}
 	return s, ""
 }
 
 // stayPython: go back to the Python supervisor's own loop (this record could not be used).
-func stayPython(resume []string, sid string, keep []int, why string) int {
-	err := execBack(resume, map[string]any{"kind": "supervise-resume", "v": 1, "event": "stay", "sid": sid, "why": why}, keep)
+func stayPython(resume []string, sid string, session any, keep []int, why string) int {
+	err := execBack(resume, map[string]any{"kind": "supervise-resume", "v": 1, "event": "stay", "sid": sid, "why": why,
+		"session": session}, keep)
 	logf("cannot return to Python: %v", err)
 	return 1
 }
 
 func newSupervisor(rec map[string]any, resume []string) *supervisor {
 	s := &supervisor{rec: rec, sid: rStr(rec, "sid"), stopFile: rStr(rec, "stop_file"), stateDir: rStr(rec, "state_dir"),
-		session: rStr(rec, "session_file"), receipt: rStr(rec, "receipt"), appStderr: rStr(rec, "app_stderr"),
+		session: rStr(rec, "session_key"), coreSocket: rStr(rec, "core_socket"), receipt: rStr(rec, "receipt"), appStderr: rStr(rec, "app_stderr"),
 		repairReal: rStr(rec, "repair_real"), timeline: rStr(rec, "timeline"), device: rBool(rec, "device"),
 		stepArgv: rStrs(rec, "step_argv"), resumeArgv: resume, keepFds: rInts(rec, "keep_fds"), runsh: rInt(rec, "runsh_pid"),
 		runshPfd: -1, inotify: -1, appPfd: -1, tlSeen: map[string]bool{}, appUnit: rStr(rec, "app_unit")}
@@ -415,6 +420,10 @@ func (s *supervisor) pollStep() {
 	lines := strings.Split(strings.TrimSpace(j.out.String()), "\n")
 	if len(lines) > 0 {
 		json.Unmarshal([]byte(lines[len(lines)-1]), &reply)
+	}
+	if rBool(reply, "retry") { // the core stayed down for the step's whole wait: ask again, the evidence is still there
+		s.request(j.event, j.done)
+		return
 	}
 	if j.done != nil {
 		j.done(reply)
@@ -662,24 +671,21 @@ func (s *supervisor) repinCheck() {
 		return
 	}
 	s.repinNext = wall() + 2 // _repin_follow's cadence (#1184 review 4), also while the frame logs are idle
-	sig := statSig(s.session)
-	if sig == s.sessSig && !s.repinOn {
+	doc, rev, found, err := readStoredSession(s.coreSocket, s.session)
+	if err != nil || !found || (rev == s.sessRev && !s.repinOn) {
 		return
 	}
-	s.sessSig = sig
-	b, err := os.ReadFile(s.session)
-	if err != nil {
-		return
+	s.sessRev = rev
+	cur := struct {
+		ID        string
+		Cpus      json.RawMessage
+		CPUBudget struct{ MovedAt float64 }
+	}{ID: rStr(doc, "id")}
+	if v, ok := doc["cpus"]; ok {
+		cur.Cpus, _ = json.Marshal(v)
 	}
-	var cur struct {
-		ID        string          `json:"id"`
-		Cpus      json.RawMessage `json:"cpus"`
-		CPUBudget struct {
-			MovedAt float64 `json:"moved_at"`
-		} `json:"cpu_budget"`
-	}
-	if json.Unmarshal(b, &cur) != nil {
-		return
+	if b, ok := doc["cpu_budget"].(map[string]any); ok {
+		cur.CPUBudget.MovedAt = rNum(b, "moved_at")
 	}
 	hasCpus := len(cur.Cpus) > 0 && string(cur.Cpus) != "null" && string(cur.Cpus) != "[]"
 	moved := cur.CPUBudget.MovedAt
@@ -816,7 +822,7 @@ func (s *supervisor) resumeEnd(event string) int {
 	}
 	saving := s.psaveRunning()
 	rec := map[string]any{"kind": "supervise-resume", "v": 1, "event": event, "sid": s.sid, "framelogs": s.fl.state(),
-		"psave_pid": s.psPid, "psave_next": s.psNext, "psave_control": s.psControl}
+		"psave_pid": s.psPid, "psave_next": s.psNext, "psave_control": s.psControl, "session": lastSession(s.coreSocket, s.session)}
 	// r4 (9.6): on a stop, stop_run's first step is a SIGTERM to the run's frame monitor (exact argv elements). Sent here,
 	// after the last log copy above, it no longer waits for frostline.py to load (MEASURED +0.37 s on every parked down).
 	// Not while a periodic save runs: Python waits for it first, as before.
@@ -845,7 +851,7 @@ func (s *supervisor) recoverToPython(why string) int {
 		time.Sleep(100 * time.Millisecond)
 	}
 	rec := map[string]any{"kind": "supervise-resume", "v": 1, "event": "stay", "sid": s.sid, "why": "panic: " + why,
-		"psave_pid": s.psPid, "psave_next": s.psNext, "psave_control": s.psControl}
+		"psave_pid": s.psPid, "psave_next": s.psNext, "psave_control": s.psControl, "session": lastSession(s.coreSocket, s.session)}
 	func() {
 		defer func() { recover() }()
 		if s.fl.On {

@@ -7,12 +7,20 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 
+import frostline_dispatch_probe as PROBE  # noqa: E402
 from frostline_dispatch_probe import COMMANDS, environment, sample  # noqa: E402
+
+# no core runs under test: the probe's process gets a store that is empty (every session read answers "none")
+NO_CORE_PROGRAM = PROBE.PROGRAM.replace(
+    "import frostline\nsys.setprofile",
+    "import frostline\nimport frostline_users\nfrostline_users.core_call = lambda *a, **k: {}\nsys.setprofile",
+)
 
 # Interpreter and stdlib dependencies of the core, plus the CLI's shared state,
 # configuration, output, guard, and access policy. A new dependency needs review.
@@ -28,7 +36,7 @@ COMMON = frozenset(
     frostline_config frostline_core frostline_demand frostline_devices frostline_errors
     frostline_frame frostline_guard frostline_human frostline_maestro frostline_markers
     frostline_open_url frostline_posture frostline_project frostline_type_secret
-    frostline_ui frostline_users functools genericpath gettext grp hashlib heapq io
+    frostline_sessions frostline_ui frostline_users functools genericpath gettext grp hashlib heapq io
     ipaddress itertools json json.decoder json.encoder json.scanner keyword locale lzma
     marshal math ntpath operator os os.path pathlib posix posixpath pwd re re._casefix
     re._compiler re._constants re._parser reprlib select selectors shlex shutil signal
@@ -55,6 +63,9 @@ HANDLER = {
 
 
 class DispatchBudget(unittest.TestCase):
+    def setUp(self) -> None:
+        self.enterContext(unittest.mock.patch.object(PROBE, "PROGRAM", NO_CORE_PROGRAM))
+
     def test_fresh_process_import_allowlist(self) -> None:
         with tempfile.TemporaryDirectory() as state:
             for command in COMMANDS:

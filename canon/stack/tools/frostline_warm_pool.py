@@ -1110,11 +1110,12 @@ def _standby_stop(fl: ModuleType, state_dir: Path, s: dict[str, Any], why: str) 
     )
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            cur = json.loads((Path(state_dir) / "session.json").read_text())
-        except (OSError, ValueError):
-            return False
-        if cur.get("id") != s.get("id") or cur.get("state") in ("ended", "failed"):
+        cur = fl.read_session_raw()
+        if (
+            not cur
+            or cur.get("id") != s.get("id")
+            or cur.get("state") in ("ended", "failed")
+        ):
             return False
         standby = cur.get("standby") or {}
         if standby.get("claimed_at") or (
@@ -1158,7 +1159,8 @@ def _pool_discard(
         ):  # as down: the teardown did not finish in time
             fl.killrun(cur, "KILL")
             cur["state"], cur["ended"] = "ended", time.time()
-            fl.write_session(cur, fields=("state", "ended"))
+            with contextlib.suppress(fl.Fail):  # the supervisor finished it first
+                fl.write_session(cur, fields=("state", "ended"))
         fl.reap_leftovers(
             cur
         )  # as down (L3-0299): what the teardown left, by exact PID

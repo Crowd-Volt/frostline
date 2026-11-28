@@ -91,7 +91,6 @@ CFG = FC.resolve()
 INSTALLED, R, CANON, RUNS = CFG.installed, CFG.state, CFG.stack, CFG.runs
 RECIPE = CANON / 'core.json'
 STATE = R / 'frostline-agent'
-SESSION = STATE / 'session.json'
 LAUNCH_LOCK = R / 'LAUNCH.lock'
 # lab 4 L4-0097: concurrent devices (see the module docstring). HOST_LOCK is the solo LAUNCH.lock: the solo session takes it
 # exclusive (unchanged), every device takes it shared, so solo runs (lab perf measurements) never share the host.
@@ -104,10 +103,9 @@ BG_DEVICE = 'bgcache'
 
 
 def set_device(name):
-    global STATE, SESSION, LAUNCH_LOCK, DEVICE
+    global STATE, LAUNCH_LOCK, DEVICE
     DEVICE = name
     STATE = AGENT_ROOT / 'devices' / name
-    SESSION = STATE / 'session.json'
     LAUNCH_LOCK = STATE / 'LAUNCH.lock'
 
 
@@ -124,13 +122,6 @@ def busy_next():
         return ('the default session takes the whole host: devices start when it ends (frostline down, by whoever started it). '
                 'On a shared box everyone uses their own device: FROSTLINE_DEVICE=%s frostline up ...' % caller)
     return 'frostline down   (the default session takes the whole host; devices start when it ends)'
-
-
-def host_busy_next():
-    """canon4.35.1: a plain `up` while devices are live (the default session needs the whole host)"""
-    caller = os.environ.get('FROSTLINE_CALLER') or ''
-    me = caller if caller and re.fullmatch(DEVICE_RE, caller) else 'NAME'
-    return 'devices are running (frostline devices); use one of your own: FROSTLINE_DEVICE=%s frostline up ...' % me
 
 
 def _device_from_argv():
@@ -202,6 +193,7 @@ SOLO = _take_solo(sys.argv)
 # caller's commands default to their own device instead of the solo session. Only the top-level CLI decides: its children
 # (the supervisor, background jobs, add's warm-up) inherit GATE_ENV and keep the device they are given, as before.
 import frostline_users as USERS   # noqa: E402
+import frostline_sessions as SS   # noqa: E402
 DEVICE_RE = USERS.DEVICE_RE
 CALLER = USERS.caller()
 MULTI = CALLER is not None and USERS.multi_user()
@@ -353,7 +345,7 @@ def default_next(kind, cmd):
 def session_time_scale(s=None):
     """lab 3 v61 L3-0331: the live session's device time scale N (frostline up --time-scale N; 1 = real time)."""
     try:
-        s = s if s is not None else json.loads(SESSION.read_text())
+        s = s if s is not None else (read_session_raw() or {})
         n = int((s.get('time_scale') or {}).get('n') or 1)
         return n if n > 1 and s.get('state') not in ('ended', 'failed') else 1
     except (OSError, ValueError, TypeError, AttributeError):
@@ -565,7 +557,7 @@ def transcript(obj):
     if obj.get('cmd') == 'flow' and '--dry-run' in CALL['argv']:
         return
     try:
-        s = json.loads(SESSION.read_text())
+        s = read_session_raw() or {}
         run = Path(s['run'])
         if run.is_dir():
             with open(run / 'agent-calls.jsonl', 'a') as f:
@@ -589,19 +581,20 @@ def transcript(obj):
 
 
 def read_session():
-    try:
-        s = json.loads(SESSION.read_text())
-        # L4-0160: a reboot must not make a saved session reserve a live slot.
-        boot = _boot_id()
-        rebooted = bool(s.get('boot_id') and boot and s['boot_id'] != boot)
-        stale = s.get('supervisor_pid') and not supervisor_alive(s)
-        abandoned = not s.get('supervisor_pid') and time.time() - s.get('t_up', 0) >= 600
-        if s.get('state') not in ('ended', 'failed') and (rebooted or stale or abandoned):
-            s = dict(s, previous_state=s.get('state'), state='failed',
-                     orphaned=True, why='previous boot' if rebooted else 'supervisor exited before cleanup')
-        return s
-    except (OSError, ValueError):
+    """the stored record of this device's session, with the orphan view a reboot or a dead supervisor needs (never written back:
+    the core's start reconcile records the same verdict once). A store that cannot answer raises SessionStoreError."""
+    s = SS.read(SS.key(DEVICE))
+    if s is None:
         return None
+    # L4-0160: a reboot must not make a saved session reserve a live slot.
+    boot = _boot_id()
+    rebooted = bool(s.get('boot_id') and boot and s['boot_id'] != boot)
+    stale = s.get('supervisor_pid') and not supervisor_alive(s)
+    abandoned = not s.get('supervisor_pid') and time.time() - s.get('t_up', 0) >= 600
+    if s.get('state') not in ('ended', 'failed') and (rebooted or stale or abandoned):
+        s = dict(s, previous_state=s.get('state'), state='failed',
+                 orphaned=True, why='previous boot' if rebooted else 'supervisor exited before cleanup')
+    return s
 
 
 def _boot_id(_cache={}):
@@ -614,49 +607,15 @@ def _boot_id(_cache={}):
         return None
 
 
-def _mirror_session(s):
-    """tooling lane (audit row 1): the session record also stays in its run (RUN/session.json), so `frostline run show NAME`
-    answers after the next `up` replaced the single session file. Advisory."""
-    try:
-        import frostline_runs
-        frostline_runs.mirror_session(s)
-    except Exception:   # noqa: BLE001 - advisory
-        pass
-
-
-def _write_session(s):
-    s.setdefault('boot_id', _boot_id())
-    STATE.mkdir(parents=True, exist_ok=True)
-    tmp = SESSION.with_suffix('.tmp.%d' % os.getpid())
-    tmp.write_text(json.dumps(s, indent=1) + '\n')
-    os.rename(tmp, SESSION)
-    _mirror_session(s)
-
-
 def write_session(s, fields=None, expect=None):
     """Publish a new record, or merge only the caller's explicitly owned fields. EXPECT (lab 3 v196, lifecycle N2): {field:
-    value} the stored record must still hold under the session lock, else nothing is written; returns whether it wrote."""
-    STATE.mkdir(parents=True, exist_ok=True)
-    with session_lock(SESSION):
+    value} the stored record must still hold, else nothing is written (one compare-and-set in the store); returns whether it wrote."""
+    try:
         if fields is not None:
-            try:
-                cur = json.loads(SESSION.read_text())
-            except (OSError, ValueError):
-                return False
-            if cur.get('id') != s.get('id') or any(cur.get(k) != v for k, v in (expect or {}).items()):
-                return False
-            cur.update({k: s[k] for k in fields if k in s and (k != 'stop_by' or cur.get(k) is None)})
-        else:
-            cur = dict(s)
-        cur.setdefault('boot_id', _boot_id())
-        tmp = SESSION.with_suffix('.tmp.%d' % os.getpid())
-        tmp.write_text(json.dumps(cur, indent=1) + '\n')
-        os.rename(tmp, SESSION)
-        try:   # tooling lane (audit row 1): the record also stays in its run (inline: test_session_merge runs this function alone)
-            import frostline_runs
-            frostline_runs.mirror_session(cur)
-        except Exception:   # noqa: BLE001 - advisory
-            pass
+            return SS.merge(SS.key(DEVICE), s, fields, expect)
+        SS.write(SS.key(DEVICE), dict(s, boot_id=s.get('boot_id') or _boot_id()))
+    except SS.TransitionRefused as e:
+        raise Fail('session', e.strerror, next='frostline status') from e
     return True
 
 
@@ -697,11 +656,8 @@ def supervisor_alive(s):
 
 
 def read_session_raw():
-    """L4-0250: the session file as written, without read_session()'s orphan rewrite (for writers that merge into it)"""
-    try:
-        return json.loads(SESSION.read_text())
-    except (OSError, ValueError):
-        return None
+    """L4-0250: the stored record as written, without read_session()'s orphan view (for writers that merge into it)"""
+    return SS.read(SS.key(DEVICE))
 
 
 def require_read(session, device=None):
@@ -2447,11 +2403,8 @@ def prune_staged(bid=None, keep=2, also_keep=()):
 def _bg_processes():
     """canon4.15: pids of the live background shared-cache build (device bgcache): its systemd app unit's processes (by cgroup)
     and every descendant of its supervisor."""
-    try:
-        s = json.loads((AGENT_ROOT / 'devices' / BG_DEVICE / 'session.json').read_text())
-    except (OSError, ValueError):
-        return set()
-    if s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
+    s = SS.read(BG_DEVICE)
+    if s is None or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
         return set()
     out = set(_descendants(s.get('supervisor_pid')))
     try:
@@ -2471,8 +2424,8 @@ def _bg_processes():
 def _bg_unit():
     """canon4.15: the live background build's systemd app unit, or None"""
     try:
-        s = json.loads((AGENT_ROOT / 'devices' / BG_DEVICE / 'session.json').read_text())
-        if s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
+        s = SS.read(BG_DEVICE)
+        if s is None or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
             return None
         return re.search(r'"unit": "([^"]+)"', (Path(s['run']) / 'run' / 'launch.stdout').read_text(errors='replace')).group(1)
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
@@ -2512,11 +2465,8 @@ def _bg_stop_recording():
     without it, 4 of 4 passes). The cache generation itself keeps canon4.16's freeze/hold. FROSTLINE_BG_STOP_ON_UP=0 = off."""
     if not INSTALLED or os.environ.get('FROSTLINE_BG_STOP_ON_UP', '1') == '0' or _bg_generating():
         return None
-    try:
-        s = json.loads((AGENT_ROOT / 'devices' / BG_DEVICE / 'session.json').read_text())
-    except (OSError, ValueError):
-        return None
-    if s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
+    s = SS.read(BG_DEVICE)
+    if s is None or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
         return None
     # lab 4 t95: the cache build's own launch (session bgcache-*, record 'building') is not a recording, also before its
     # generation has a staging directory: stopping it there ended the installer's build at the user's first `add` (MEASURED
@@ -2593,36 +2543,16 @@ def _bg_hold_end(rec):
 
 def _bg_fg_live():
     """canon4.16: True while a foreground session (solo, or a device other than bgcache) is booting or running"""
-    paths = [AGENT_ROOT / 'session.json']
-    try:
-        paths += [d / 'session.json' for d in (AGENT_ROOT / 'devices').iterdir() if d.name != BG_DEVICE]
-    except OSError:
-        pass
-    for p in paths:
-        try:
-            s = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
-        if s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
-            return True
-    return False
+    return any(k != BG_DEVICE and s.get('state') not in ('ended', 'failed') and supervisor_alive(s)
+               for k, s in stored_sessions().items())
 
 
 def _bg_fg_booting():
     """canon4.37.9 (setup 4c): True while a foreground session (solo, or a device other than the two internal ones) is before its
     first screen: its record is written, it is not ready yet, and its supervisor is alive (or not started yet and under 10 min old)"""
-    paths = [AGENT_ROOT / 'session.json']
-    try:
-        paths += [d / 'session.json' for d in (AGENT_ROOT / 'devices').iterdir() if d.name not in (BG_DEVICE, 'bgls')]   # 'bgls' = LS_DEVICE (defined below)
-    except OSError:
-        pass
     now = time.time()
-    for p in paths:
-        try:
-            s = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
-        if not isinstance(s, dict) or s.get('state') in ('ready', 'stopping', 'ended', 'failed'):
+    for k, s in stored_sessions().items():
+        if k in (BG_DEVICE, 'bgls') or s.get('state') in ('ready', 'stopping', 'ended', 'failed'):
             continue
         if supervisor_alive(s) or (not s.get('supervisor_pid') and now - (s.get('t_up') or 0) < 600):
             return True
@@ -2698,11 +2628,7 @@ def auto_gc(budget_s=20.0, force=False):
     try:
         import frostline_gc as GC
         protected, live = [], []
-        for sp in session_files():   # live sessions and the last session of every device, as `frostline gc` reads them
-            try:
-                s = json.loads(sp.read_text())
-            except (OSError, ValueError):
-                continue
+        for s in stored_sessions().values():   # live sessions and the last session of every device, as `frostline gc` reads them
             paths = [s.get('run'), s.get('app_run')]
             protected += paths
             if s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
@@ -3173,7 +3099,7 @@ def _another_device_text():
     """the busy messages' "start another" hint: a named free device of the caller's own on a shared box (an agent copies the
     hint; it must never be a device of someone else's, nor `auto` on a team box)"""
     if MULTI and CALLER:
-        live = {_session_device(p) for p, _ in live_sessions()}
+        live = {_session_device(k) for k, _ in live_sessions()}
         free = [n for n in USERS.own_devices(CALLER) if n not in live and n != DEVICE]
         return 'another device of yours with `--device %s`' % free[0] if free else 'another device of yours (all are in use)'
     return 'a free device with `--device auto`'
@@ -3192,26 +3118,18 @@ def _lock_device(name):
         return None
 
 
-def session_files():
-    """lab 4 L4-0097: the solo session file and every device's"""
-    out = [AGENT_ROOT / 'session.json']
-    try:
-        out += sorted(p / 'session.json' for p in (AGENT_ROOT / 'devices').iterdir() if p.is_dir())
-    except OSError:
-        pass
-    return out
+def stored_sessions():
+    """lab 4 L4-0097: every stored session record by device key (SS.SOLO for the solo session)"""
+    return SS.list_all()
 
 
 def live_sessions():
-    out = []
-    for p in session_files():
-        try:
-            s = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
-        if s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
-            out.append((p, s))
-    return out
+    return [(k, s) for k, s in stored_sessions().items() if s.get('state') not in ('ended', 'failed') and supervisor_alive(s)]
+
+
+def _session_touched(s):
+    """when a record last changed (what its file's mtime said): its newest stamp"""
+    return max((s.get(k) for k in ('t_up', 'supervisor_t', 'ended') if isinstance(s.get(k), (int, float))), default=0)
 
 
 # lab 4 L4-0247: busy refusals say what is running, whose it is, since when, and what to do (they used to name lock files and
@@ -3225,19 +3143,25 @@ def _me():
     return globals().get('CALLER') or os.environ.get('SUDO_USER') or os.environ.get('USER') or ''
 
 
-def _session_device(path):
-    """the device a session file belongs to (None for the solo session)"""
-    return path.parent.name if path.parent.parent.name == 'devices' else None
+def _session_device(key):
+    """the device a session key belongs to (None for the solo session)"""
+    return None if key == SS.SOLO else key
 
 
-def _holder(path, x):
+def _session_dir(key):
+    """the folder a session key's device lives in (AGENT_ROOT for the solo session)"""
+    return AGENT_ROOT if key == SS.SOLO else AGENT_ROOT / 'devices' / key
+
+
+def _holder(key, x):
     """one live session for a busy message: device (None = solo), app, state, started (HH:MM), minutes up, ends by (HH:MM) and,
-    on a team box, its owner (the ownership store)"""
+    on a team box, its owner (the ownership store). KEY is the stored key, or a device name (None = solo)"""
+    key = SS.key(key)
     t = x.get('t_up')
-    row = {'device': _session_device(path), 'app': Path((x.get('app') or {}).get('app_name') or 'an app').stem,
+    row = {'device': _session_device(key), 'app': Path((x.get('app') or {}).get('app_name') or 'an app').stem,
            'state': x.get('state'), 'started': _clock(t), 'minutes_up': round((time.time() - t) / 60) if t else None,
            'ends_by': _clock(x.get('bound_end') or (t + x['app_seconds'] if t and x.get('app_seconds') else None))}
-    owner = USERS.read_owner(path.parent)
+    owner = USERS.read_owner(_session_dir(key))
     if owner:
         row['owner'] = owner
     return row
@@ -3288,7 +3212,7 @@ def _same_up_on_device():
 
 
 def _proc_launch(pid):
-    """(session file, session) whose launch a stray mldr/DisplayHost belongs to (its __mldr_vchroot names the session's prefix),
+    """(session key, session) whose launch a stray mldr/DisplayHost belongs to (its __mldr_vchroot names the session's prefix),
     else (None, None)"""
     try:
         with open('/proc/%s/environ' % pid, 'rb') as fh:
@@ -3296,13 +3220,9 @@ def _proc_launch(pid):
     except OSError:
         return None, None
     roots = {e[len(b'__mldr_vchroot='):].decode(errors='replace') for e in env if e.startswith(b'__mldr_vchroot=')}
-    for path in session_files():
-        try:
-            x = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
+    for key, x in stored_sessions().items():
         if x.get('prefix') and x['prefix'] in roots:
-            return path, x
+            return key, x
     return None, None
 
 
@@ -3647,7 +3567,7 @@ def _reserving_paths():
     return _sessions_reserving()
 
 
-def repin_device(path, x, cpus, n):
+def repin_device(key, x, cpus, n):
     """lab 4 L4-0099: move a live auto device to a new block: every process of its systemd app unit (app, darlingserver,
     DisplayHost, daemons) and every thread (taskset -a), then its session. Called with devices/CPUS.lock held. canon4.15:
     the apps' active CPU count follows (D110: darlingserver's host_info reads its own affinity) and DisplayHost's raster
@@ -3667,16 +3587,12 @@ def repin_device(path, x, cpus, n):
         r = subprocess.run(['taskset', '-a', '-c', '-p', cpu_text(cpus), str(pid)], capture_output=True, text=True, timeout=10)
         out['pids'] += 1
         out['failed'] += 1 if r.returncode else 0
-    try:
-        with session_lock(path):   # L4-0245: the device's supervisor rewrites this file too (update()); no lost write either way
-            cur = json.loads(path.read_text())
-            if cur.get('id') == x.get('id'):
-                cur['cpus'] = sorted(cpus)
-                cur['cpu_budget'] = dict(cur.get('cpu_budget') or {}, cpus=cpu_text(cpus), slots=n, moved_at=time.time(),
-                                         launch_cpus=(cur.get('cpu_budget') or {}).get('launch_cpus') or cpu_text(x['cpus']))
-                tmp = path.with_suffix('.tmp-repin')
-                tmp.write_text(json.dumps(cur, indent=1) + '\n')
-                os.rename(tmp, path)
+    try:   # L4-0245: the device's supervisor rewrites this record too (update()); the merge is one compare-and-set in the store
+        cur = SS.read(key)
+        if cur and cur.get('id') == x.get('id'):
+            budget = dict(cur.get('cpu_budget') or {}, cpus=cpu_text(cpus), slots=n, moved_at=time.time(),
+                          launch_cpus=(cur.get('cpu_budget') or {}).get('launch_cpus') or cpu_text(x['cpus']))
+            SS.merge(key, dict(cur, cpus=sorted(cpus), cpu_budget=budget), ('cpus', 'cpu_budget'), {'id': cur.get('id')})
     except (OSError, ValueError) as e:
         out['session_error'] = repr(e)[:200]
     return out
@@ -3794,20 +3710,17 @@ class CpuBurst:
     def release(self) -> None:
         """Narrow the unit first, and only then stop being armed: a SIGTERM that lands in between still exits 143 and its exit
         hook releases again (narrowing twice is harmless), where the other order would leave the device wide with nothing to
-        heal it. The record read and the affinity write are one step under the session lock, so a core re-split cannot fall
-        between them."""
+        heal it."""
         if not self.on or self.unit is None:
             return
         try:
-            with contextlib.ExitStack() as stack:
-                try:
-                    stack.enter_context(session_lock(SESSION))
-                except OSError:
-                    pass   # no lock to take (no state folder): narrowing anyway beats leaving the device wide
+            try:
                 cur = read_session_raw() or {}
-                cpus = cur.get('cpus') if cur.get('id') == self.s.get('id') and cur.get('cpus') else self.s.get('cpus')
-                if cpus:
-                    _set_unit_affinity(self.unit, cpus)
+            except OSError:
+                cur = {}   # the core does not answer: narrow to this supervisor's own list rather than leave the device wide
+            cpus = cur.get('cpus') if cur.get('id') == self.s.get('id') and cur.get('cpus') else self.s.get('cpus')
+            if cpus:
+                _set_unit_affinity(self.unit, cpus)
         except (OSError, ValueError):
             pass
         self.on = False
@@ -3827,9 +3740,8 @@ class CpuBurst:
 
 
 @contextlib.contextmanager
-def session_lock(path):
-    """lab 4 L4-0245: an exclusive lock for a read-modify-write of a session file (PATH + '.lock'), shared by the device's own
-    supervisor (update) and another device's `up` re-pinning it (repin_device)"""
+def path_lock(path):
+    """an exclusive lock on PATH + '.lock' (two `frostline test` runs of one name do not interleave)"""
     fd = os.open(str(path) + '.lock', os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
@@ -3913,15 +3825,7 @@ def _repin_follow(sid, state=_FOLLOW):
     if time.time() < state.get('t', 0):
         return
     state['t'] = time.time() + 2
-    try:
-        st = os.stat(SESSION)
-        sig = (st.st_ino, st.st_mtime_ns, st.st_size)
-    except OSError:
-        sig = None
-    if sig is not None and sig == state.get('session_sig') and not state.get('active'):
-        return
     cur = read_session() or {}
-    state['session_sig'] = sig
     moved = (cur.get('cpu_budget') or {}).get('moved_at')
     if cur.get('id') != sid or not cur.get('cpus') or not moved or time.time() - moved > REPIN_FOLLOW_S:
         state['active'] = False
@@ -3970,17 +3874,13 @@ def _sessions_reserving():
     """lab 4 L4-0099: sessions whose CPU budget counts: live ones, and ones written in the last 10 min whose supervisor has
     not started yet (a concurrent `up` between allocation and the supervisor start)"""
     out = []
-    for p in session_files():
-        try:
-            s = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
+    for k, s in stored_sessions().items():
         if s.get('state') in ('ended', 'failed'):
             continue
         if s.get('boot_id') and _boot_id() and s['boot_id'] != _boot_id():
             continue
         if supervisor_alive(s) or (not s.get('supervisor_pid') and time.time() - s.get('t_up', 0) < 600):
-            out.append((p, s))
+            out.append((k, s))
     return out
 
 
@@ -4760,6 +4660,7 @@ def _warm_cli():
         parser=parser, phases=phases, read_session=read_session, reap_leftovers=reap_leftovers, stage_app=stage_app,
         stop_by_brief=stop_by_brief, stop_run=stop_run, supervisor_alive=supervisor_alive,
         warm_pool_config=warm_pool_config, warm_pool_file_read=warm_pool_file_read, write_session=write_session,
+        read_session_raw=read_session_raw,
     ))
 
 
@@ -4843,18 +4744,15 @@ def up_poll_verdict(s, sid, supervisor_running):
 
 
 def supervisor_merge(sid, s, kw):
-    """L4-0250: the supervisor's session update. It merges into the file as written (never read_session()'s orphan view), and
-    only while the file is still this session's: a supervisor that outlives its session must not overwrite the next one's.
-    Returns True when it wrote."""
-    with session_lock(SESSION):
-        cur = read_session_raw()
-        if cur is None or cur.get('id') != sid:
-            s.update(kw)
-            return False
-        cur.update(kw)
-        _write_session(cur)
-        s.update(cur)
-        return True
+    """L4-0250: the supervisor's session update. It merges into the record as stored (never read_session()'s orphan view), and
+    only while the record is still this session's: a supervisor that outlives its session must not overwrite the next one's.
+    While the core is down the write is buffered and replayed (root ruling 1). Returns True when it wrote or buffered."""
+    wrote = SS.supervisor_merge(SS.key(DEVICE), sid, kw)
+    s.update(kw)
+    with contextlib.suppress(SS.SessionStoreError):
+        if (cur := read_session_raw() or {}).get('id') == sid:
+            s.update(cur)
+    return wrote
 
 
 def early_exit_loader_line(s):
@@ -4947,24 +4845,6 @@ def _unreadable_below(path, limit=200000):
     return None
 
 
-def _tool_session(s):
-    """an exec-host device (build tools) or a test device: sessions a person's plain `up` should not have to wait for. Only a
-    device counts: a solo session (no device) holds the host exclusively, so no device can start beside it."""
-    dev = s.get('device') or ''
-    return bool(dev) and bool(s.get('exec_host') or s.get('xct') or re.fullmatch(r't[0-9]+', dev))
-
-
-def _up_free_device():
-    """canon4.35.1 (root): a plain `up` (no --device) while only tool devices (exec-host, tests) are live takes the first
-    free device instead of failing busy (the solo session needs the whole host: LAUNCH.lock exclusive, which every device
-    holds shared). The background shared-cache device does not count (a solo up already runs beside it). The result's
-    `device` names the device for the next commands."""
-    if _DEV_ARG or DEVICE:
-        return False
-    live = [x for _, x in live_sessions() if (x.get('device') or '') != BG_DEVICE]
-    return bool(live) and all(_tool_session(x) for x in live)
-
-
 def _test_device():
     """lab 3 v58 (L3-0321): a hosted `frostline test` with no --device runs on a device of its own (the first free tN) when any
     other session is live (an exec-host device, another app): it was refused ("busy: Preferences is already running")."""
@@ -4972,13 +4852,9 @@ def _test_device():
         return None
     if not live_sessions():
         return None
-    base = AGENT_ROOT / 'devices'
     for n in range(1, DEVICE_MAX + 1):
         name = 't%d' % n
-        try:
-            s = json.loads((base / name / 'session.json').read_text())
-        except (OSError, ValueError):
-            s = None
+        s = SS.read(name)
         if s and s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
             continue
         set_device(name)
@@ -5259,7 +5135,7 @@ def _supervise_app_ready(s: dict, proc: subprocess.Popen, stop_file: Path, updat
     update(state='ready', ui=True, ready_at=time.time(), home_wall=home_wall, home_sha=watch.sha, boot=boot,
            context=ctx, ready_confirm_until=None,
            bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds']))
-    (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
+    SS.boot_write(run.name, boot)
     return supervise_tail(s, proc, stop_file, update, run, None)
 
 
@@ -5275,6 +5151,9 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
             overlay.require_local(INSTALLED)
         except overlay.Refused as error:
             _refuse('_supervise', (str(error), None))
+    SS.hold()
+    import atexit
+    atexit.register(SS.drain)
     s = read_session()
     assert s and s['id'] == sid, 'session mismatch'
     run = Path(s['run'])
@@ -5413,7 +5292,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         update(state='ready', ui=False, ready_at=time.time(), boot=boot, reason_ui=(('app exited before first UI' + (': runner: ' + s['runner_error'] if s.get('runner_error') else '') + (': ' + loader[0] if loader[0] else '')) if s.get('app_exited_before_ui') else 'no first UI within %d s' % s['ui_timeout']),
                **({'loader_line': loader[0], 'loader_next': loader[1]} if loader[0] else {}),
                bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds']))
-        (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
+        SS.boot_write(run.name, boot)
         ra = readahead_dir() if overlay_source is None else None   # lab 4 L4-0051: stock pages touched up to first UI
         if ra is not None and s.get('prefix'):
             app_key = readahead_key((s.get('app') or {}).get('source'))
@@ -5470,7 +5349,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     boot['home_tree'] = round(watch.tree - s['t_up'], 2) if watch.tree else None
     update(state='ready', ready_at=time.time(), home_wall=home_wall, home_sha=home_sha, context=ctx, app_run=app_run,
            boot=boot, bound_end=_session_bound_end(s, (phases(run / 'run').get('launch-start') or time.time()) + s['app_seconds']))
-    (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
+    SS.boot_write(run.name, boot)
     return supervise_tail(s, proc, stop_file, update, run, watch)
 
 
@@ -5615,7 +5494,7 @@ def _control_record(s):
         app_scale = 3
     return {'key': _control_session_key(s, os.getpid()), 'state': str(STATE), 'socket_root': str(R),
             'app_scale': app_scale if app_scale in (1, 2, 3) else 3,
-            'session_file': str(SESSION), 'sid': s['id'],
+            'session_key': SS.key(DEVICE), 'sid': s['id'],
             't_up': s.get('t_up'), 'frames': str(s['frames']), 'text_timeout_s': float(text_cmd_timeout()),
             'screen_w': SCREEN_W, 'screen_h': SCREEN_H}
 
@@ -5755,7 +5634,7 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
                 if b2.get('milestones') != boot.get('milestones') or b2.get('first_ui') != boot.get('first_ui'):
                     boot.update({k: b2[k] for k in ('milestones', 'first_ui', 'first_frame', 'app_proc', 'evaluate_js')})
                     update(boot=boot)
-                    (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
+                    SS.boot_write(run.name, boot)
             _exec_idle_check(s, stop_file, update)   # canon4.25 goal 6
             _claim_bound_check(s, stop_file, update)   # lab 3 v197
             psave.tick()
@@ -5777,7 +5656,7 @@ def _supervise_tail(s, proc, stop_file, update, run, watch, park=True, psave_sta
                 boot['home_pixel'] = round(watch.pixel - s['t_up'], 2)
                 boot['home_tree'] = round(watch.tree - s['t_up'], 2)
                 update(boot=boot)
-                (run / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
+                SS.boot_write(run.name, boot)
         _exec_idle_check(s, stop_file, update)   # canon4.25 goal 6
         _claim_bound_check(s, stop_file, update)   # lab 3 v197
         psave.tick()
@@ -5939,7 +5818,7 @@ def _park_supervisor(s, proc, stop_file, run, psave, owned):
         if b2.get('milestones') != boot.get('milestones') or b2.get('first_ui') != boot.get('first_ui'):
             boot.update({k: b2[k] for k in ('milestones', 'first_ui', 'first_frame', 'app_proc', 'evaluate_js')})
             supervisor_merge(s['id'], s, {'boot': boot})
-            (Path(run) / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
+            SS.boot_write(Path(run).name, boot)
     except (KeyError, ValueError, OSError):
         tl_offset = 0   # the worker reads the whole timeline then
     # #1184 review 5: the app pidfd this loop bound and verified goes with the worker (its death is the evidence)
@@ -5948,7 +5827,7 @@ def _park_supervisor(s, proc, stop_file, run, psave, owned):
     if app_pfd.get('fd') is not None and app_pfd.get('sig') is not None:
         os.set_inheritable(app_pfd['fd'], True)
         app = {'fd': app_pfd['fd'], 'pid': app_pfd['pid'], 'ticks': app_pfd['ticks'], 'sig': list(app_pfd['sig'])}
-    rec = {'sid': s['id'], 'app': app, 'timeline_offset': tl_offset, 'stop_file': str(stop_file), 'state_dir': str(stop_file.parent), 'session_file': str(SESSION),
+    rec = {'sid': s['id'], 'app': app, 'timeline_offset': tl_offset, 'stop_file': str(stop_file), 'state_dir': str(stop_file.parent), 'session_key': SS.key(DEVICE), 'session': s,
            'receipt': str(Path(s['frames']) / 'client-pid.txt') if s.get('frames') else '',
            'app_unit': FRU.launch_unit(s) if s.get('run') else None,
            'app_stderr': str(Path(s['app_run']) / 'stderr.log') if s.get('app_run') else '',
@@ -5966,7 +5845,9 @@ def _park_supervisor(s, proc, stop_file, run, psave, owned):
                           'activity': str(STATE / EXEC_ACTIVITY), 'slots': str(STATE / 'exec-slots')}
                          if s.get('exec_host') else None),
            'ctrl': _control_record(s)}
-    if psave.proc is not None and psave.proc.poll() is None:
+    if not SS.drain(0):   # the buffered writes are this process's: an exec would drop them
+        why = 'session writes are waiting for the core'
+    elif psave.proc is not None and psave.proc.poll() is None:
         why = 'a periodic save is running'
     else:   # OWNED (the loop's pidfds and inotify) are close-on-exec except the app pidfd above: the worker opens its own
         why = FR.park('supervise', rec, [sys.executable, '-B', me, '_supervise', s['id']])
@@ -5989,9 +5870,15 @@ def _psave_adopt(psave, rec):
 
 
 def _supervise_step(sid, event):
-    """One decision for the parked Go supervisor; prints a JSON reply. Same checks as the Python loop."""
-    s = read_session_raw() or {}
+    """One decision for the parked Go supervisor; prints a JSON reply. Same checks as the Python loop. It needs the core:
+    it waits for it, and replies `retry` (the worker asks again) when it stays down. Both waits fit the worker's 120 s."""
     reply = {'event': event}
+    try:
+        SS.hold(SS.key(DEVICE), wait_s=60)
+    except SS.SessionStoreError:
+        print(json.dumps(dict(reply, retry=True)), flush=True)
+        return 0
+    s = read_session_raw() or {}
     if s.get('id') != sid:
         reply['gone'] = True
         print(json.dumps(reply), flush=True)
@@ -6012,7 +5899,7 @@ def _supervise_step(sid, event):
         if b2.get('milestones') != boot.get('milestones') or b2.get('first_ui') != boot.get('first_ui'):
             boot.update({k: b2[k] for k in ('milestones', 'first_ui', 'first_frame', 'app_proc', 'evaluate_js')})
             update(boot=boot)
-            (Path(s['run']) / 'boot.json').write_text(json.dumps(boot, indent=1) + '\n')
+            SS.boot_write(Path(s['run']).name, boot)
             reply['changed'] = True
     elif event == 'repair':
         from frostline_forward import repair_names
@@ -6029,6 +5916,8 @@ def _supervise_step(sid, event):
         reply['control'] = str(c) if c else ''
     else:
         reply['error'] = 'unknown event'
+    if not SS.drain(40):
+        reply = {'event': event, 'retry': True}
     print(json.dumps(reply), flush=True)
     return 0
 
@@ -6039,6 +5928,9 @@ def _supervise_resume(sid, fd, digest):
     global _FRAME_LOGS
     import frostline_resident as FR
     rec = FR.read_sealed(int(fd), digest or '', 'supervise-resume')
+    SS.hold(SS.key(DEVICE), rec.get('session'))
+    import atexit
+    atexit.register(SS.drain)
     s = read_session()
     assert s and s['id'] == sid, 'session mismatch'
     run = Path(s['run'])
@@ -6171,10 +6063,10 @@ APP_DATA_INPUT_VERBS = {'tap', 'tap-label', 'swipe', 'pinch', 'multitouch', 'key
                         'back', 'scroll', 'clear-text', 'rotate'}
 
 
-def saved_data_holder(path, session, now=None):
+def saved_data_holder(key, session, now=None):
     now = time.time() if now is None else now
-    device = session.get('device') or _session_device(path) or 'solo'
-    owner = USERS.read_owner(path.parent) if device != 'solo' else None
+    device = session.get('device') or _session_device(key) or 'solo'
+    owner = USERS.read_owner(_session_dir(key)) if device != 'solo' else None
     last_input = None
     if session.get('run'):
         try:
@@ -6197,25 +6089,18 @@ def saved_data_holder(path, session, now=None):
             'age_s': round(max(0, now - started), 1) if started else None, 'last_input_age_s': last_input}
 
 
-def stop_saved_data_holder(path, holder, store, timeout=120):
+def stop_saved_data_holder(key, holder, store, timeout=120):
     """Send the existing supervisor stop request only to the exact session selected by the caller."""
     sid = holder['session']
-    with session_lock(path):
-        try:
-            current = json.loads(path.read_text())
-        except (OSError, ValueError):
-            return False
-        if (current.get('id') != sid or (current.get('app_data') or {}).get('store') != str(store)
-                or (MULTI and USERS.read_owner(path.parent) != holder['owner'])):
-            return False
-        if supervisor_alive(current):
-            by = dict(stop_requester('up: take over the saved app data this session holds', 'up'), addressed={'session': sid})
-            (path.parent / ('stop-' + sid)).write_text(json.dumps(by, default=str) + '\n')
-            if not current.get('stop_by'):   # REVIEW-1286 F9: the stopped session's record names who asked (the lock is held)
-                tmp = path.with_name(path.name + '.tmp.%d' % os.getpid())
-                tmp.write_text(json.dumps(dict(current, stop_by=by), indent=1) + '\n')
-                os.rename(tmp, path)
-            note_stop(current, dict(by, action='stop', session=sid))
+    current = SS.read(key)
+    if (not current or current.get('id') != sid or (current.get('app_data') or {}).get('store') != str(store)
+            or (MULTI and USERS.read_owner(_session_dir(key)) != holder['owner'])):
+        return False
+    if supervisor_alive(current):
+        by = dict(stop_requester('up: take over the saved app data this session holds', 'up'), addressed={'session': sid})
+        (_session_dir(key) / ('stop-' + sid)).write_text(json.dumps(by, default=str) + '\n')
+        SS.merge(key, dict(current, stop_by=by), ('stop_by',), {'id': sid})   # REVIEW-1286 F9: the first stop asked is recorded
+        note_stop(current, dict(by, action='stop', session=sid))
     deadline = time.monotonic() + timeout
     while supervisor_alive(current) and time.monotonic() < deadline:
         time.sleep(0.2)
@@ -6274,15 +6159,15 @@ def app_data_holder(store, sid, bundle_id, take_over=None):
 EXEC_TAKEOVER_DOWN_S = 120   # lab 4 t96: how long `up` waits for an idle build helper it ends
 
 
-def take_over_exec_host(path, o):
-    """lab 4 t96: end the caller's own idle exec-host device O (session file PATH) so a launch can have the app data it holds.
+def take_over_exec_host(key, o):
+    """lab 4 t96: end the caller's own idle exec-host device O (session key KEY) so a launch can have the app data it holds.
     -> None (not an exec host), {'busy': True} (a tool runs on it), {'not_yours': True}, {'error': ...} or {'ended': True, ...}.
     Idle = no exec slot lock is held (checked by taking each one); a tool that starts in the moment before `down` is ended by
     down's own stop_execs, as for any down."""
     if not o.get('exec_host'):
         return None
-    devdir = Path(path).parent
-    if devdir.parent.name != 'devices':
+    devdir = _session_dir(key)
+    if key == SS.SOLO:
         return {'error': 'not a named device'}
     if MULTI and CALLER and USERS.read_owner(devdir) != CALLER:
         return {'not_yours': True}
@@ -6501,13 +6386,13 @@ def _learn_services_at_down(s, alive):
 def _ps_sessions(include_internal=True, *, readable=False):
     """tooling lane (audit row 7): every live session as a row for ps / down --all"""
     rows = []
-    for path, s in live_sessions():
-        dname = s.get('device') or _session_device(path)
+    for key, s in live_sessions():
+        dname = s.get('device') or _session_device(key)
         if readable and USERS.read_denial(AGENT_ROOT, dname, s):
             continue
         if dname == BG_DEVICE and not include_internal:
             continue
-        rows.append({'device': dname, 'owner': USERS.read_owner(path.parent) if dname else None, 'session': s.get('id'),
+        rows.append({'device': dname, 'owner': USERS.read_owner(_session_dir(key)) if dname else None, 'session': s.get('id'),
                      'app': (s.get('app') or {}).get('app_name'), 'state': s.get('state'), 'prefix': s.get('prefix'),
                      't_up': s.get('t_up'), 'bound_end': s.get('bound_end'), 'supervisor_pid': s.get('supervisor_pid'),
                      'internal': dname == BG_DEVICE})
@@ -6586,13 +6471,6 @@ def shutdown_resources(s, left=None):
     out['errors'].extend(errors)
     out['cleanup_verified'] = out['cleanup_verified'] and not errors
     return out
-
-
-def _same_session(s):
-    """lab 3 v198 (REVIEW-1266 P2-6): the current record when it is still S's session, else S (a successor is not this down's)"""
-    cur = read_session()
-    return cur if cur and cur.get('id') == s.get('id') else s
-
 
 
 # ---- down-by-session (REVIEW-1263 F4/F5, the B8 "stop requested" kill): a stop names the session it means, and says who asked
@@ -7013,8 +6891,7 @@ def _shared_cache_state(s=None):
     try:
         runs = [s] if s else []
         if not runs:
-            for sp in sorted(session_files(), key=lambda p: p.stat().st_mtime, reverse=True):
-                x = json.loads(sp.read_text())
+            for x in sorted(stored_sessions().values(), key=_session_touched, reverse=True):
                 if x.get('device') != BG_DEVICE and x.get('app_run'):
                     runs = [x]
                     break
@@ -7246,7 +7123,7 @@ def _last_diagnostic_line(path, cap):
 
 def _forward_dir(device_dir=None):
     """the folder of a device's live forwards (lab 5 r16)"""
-    return (device_dir or SESSION.parent) / 'forward'
+    return (device_dir or STATE) / 'forward'
 
 
 def _forward_session():
@@ -7304,7 +7181,7 @@ def cmd_forward(a):
             raise Fail('unsupported', 'forward is switched off on a shared box until its kit has the guard helper (4.37.7.1 or later): '
                        'without it another member\'s app could reach your forward',
                        next='ask the box admin: frostline update   (then repeat; on a single-user box forward works today)')
-        me, devdir = CALLER, SESSION.parent
+        me, devdir = CALLER, STATE
         owner_ok = lambda: USERS.read_owner(devdir) == me   # noqa: E731  (review 8 H1: asked again for every new session)
     localhost = getattr(a, 'localhost', False)
     lease = os.environ.pop('FROSTLINE_FORWARD_FDS', '').split()
@@ -8142,28 +8019,20 @@ def _recorder_alive(out):
 
 def session_end_info(session_id, home=None):
     """None while the session SESSION_ID is up; else {state, reason, ended_unix}: it ended (the --minutes limit, down, a crash, the
-    supervisor gone) or the file that held it now holds another session or is gone (the device was started again, or removed).
-    HOME is the session file that held it (found by id when not given). A session no file ever held cannot be watched: None.
+    supervisor gone) or the record that held it now holds another session or is gone (the device was started again, or removed).
+    HOME is the session key that held it (found by id when not given). A session no record ever held cannot be watched: None.
     A take records one session; once that is over nothing more can be captured, and a recorder that kept saying "recording"
     cost the founder's agent a whole take."""
     if not session_id:
         return None
-    path = home
-    if path is None:
-        for candidate in session_files():
-            try:
-                cur = json.loads(candidate.read_text())
-            except (OSError, ValueError):
-                continue
-            if isinstance(cur, dict) and cur.get('id') == session_id:
-                path = candidate
-                break
-        else:
-            return None
     try:
-        cur = json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        cur = None
+        if home is None:
+            home = next((k for k, c in stored_sessions().items() if c.get('id') == session_id), None)
+            if home is None:
+                return None
+        cur = SS.read(home)
+    except OSError:
+        return None   # ruling 1: no answer is not "gone". Only the store's answer ends a take; ask again
     if not isinstance(cur, dict) or cur.get('id') != session_id:
         return {'state': 'gone', 'reason': "the device's session record is gone: it was taken down and started again, or removed",
                 'ended_unix': None}
@@ -8183,17 +8052,9 @@ def _take_ended(session_end, owner_gone):
 
 
 def session_watch(session_id):
-    """a callable for a recorder: session_end_info for SESSION_ID against the file that holds it now (None when none does)"""
-    home = next((c for c in session_files() if _session_file_id(c) == session_id), None) if session_id else None
+    """a callable for a recorder: session_end_info for SESSION_ID against the record that holds it now (None when none does)"""
+    home = next((k for k, c in stored_sessions().items() if c.get('id') == session_id), None) if session_id else None
     return (lambda: session_end_info(session_id, home)) if home is not None else (lambda: None)
-
-
-def _session_file_id(path):
-    try:
-        cur = json.loads(Path(path).read_text())
-    except (OSError, ValueError):
-        return None
-    return cur.get('id') if isinstance(cur, dict) else None
 
 
 def remaining_fields(s, now=None):
@@ -10292,19 +10153,16 @@ RUNTIME_LINE = re.compile(r'^(?:(?:linux-display|linux-ui-observer|frostline-[a-
 def _run_source(run, current=None):
     """Identify the exact run shown, including records predating the session mirror."""
     import frostline_runs as FRU
-    root = AGENT_ROOT / 'devices'
-    cands = [AGENT_ROOT / 'session.json']
-    if root.is_dir():
-        cands.extend(p / 'session.json' for p in root.iterdir() if p.is_dir())
+    cands = stored_sessions()
     actual = Path(run).resolve()
-    saved = current if current and Path(current.get('run') or '.').resolve() == actual else FRU.session_of(actual, cands)[0]
+    saved = current if current and Path(current.get('run') or '.').resolve() == actual else FRU.session_of(actual, cands.values())[0]
     if saved and Path(saved.get('run') or '.').resolve() != actual:
         saved = None
     device = (saved or {}).get('device')
     if not device and saved:
-        for candidate in cands[1:]:
-            if candidate.is_file() and FRU.session_of(actual, [candidate])[1] == 'session file':
-                device = candidate.parent.name
+        for key, candidate in cands.items():
+            if key != SS.SOLO and FRU.session_of(actual, [candidate])[1] == 'session record':
+                device = key
                 break
     return saved, {**(saved or {}), 'run': str(actual), 'device': device or 'solo'}
 
@@ -12255,24 +12113,6 @@ def nav_changed(before_nodes, after_nodes, ignore_motion=None, min_label_changes
     return None
 
 
-def body_change(a, b, size=None):
-    """Share of sampled body pixels (every 4th pixel of every 4th row, below the status rows) that differ by more than 24
-    in any channel; 1.0 when a frame is missing."""
-    if a is None or b is None or len(a) != len(b):
-        return 1.0
-    sw, sh = size or screen_size(raw=a)
-    row_bytes = sw * 4
-    n = d = 0
-    for y in range(STATUS_ROWS, sh, 4):
-        ra, rb = a[y * row_bytes:(y + 1) * row_bytes], b[y * row_bytes:(y + 1) * row_bytes]
-        if ra == rb:
-            n += (sw + 3) // 4
-            continue
-        for x in range(0, row_bytes, 16):
-            n += 1
-            if abs(ra[x] - rb[x]) > 24 or abs(ra[x + 1] - rb[x + 1]) > 24 or abs(ra[x + 2] - rb[x + 2]) > 24:
-                d += 1
-    return d / float(n or 1)
 
 
 def back_edge(o, size=None):
@@ -12290,11 +12130,6 @@ def cmd_back(a):
 RELAUNCH_MIN_REMAINING_S = 90.0
 
 
-def _mtime(p):
-    try:
-        return p.stat().st_mtime
-    except OSError:
-        return None
 
 
 # canon4.8 H10: application-home paths a plain relaunch resets to the seed (the named relaunch slow-mode cache; see
@@ -12363,7 +12198,7 @@ def _relaunch_done(s, a, fr, old, new, t0, phase, out, watch, first_ui, staged, 
            'clear_state': out['clear_state'], 'until': until, 'first_ui_s': round(first_ui - t0, 2)}
     cur = read_session() or s
     cur.update(state='ready', generation=_generation(fr))
-    cur.setdefault('relaunches', []).append(rec)
+    cur['relaunches'] = [*cur.get('relaunches', []), rec][-20:]
     if not write_session(cur, fields=('state', 'generation', 'relaunches'), expect={'state': 'relaunching', 'relaunch_t0': t0}):
         raise Fail('session', 'the session changed during the relaunch (a down or a new launch); the relaunch was not recorded',
                    next='frostline status')   # REVIEW-1586 r2: a down that started meanwhile is never put back to ready
@@ -12792,7 +12627,7 @@ def forward_failure_indicators(session: str | None = None) -> list[str]:
 
 def autopsy(a: argparse.Namespace) -> dict:
     import frostline_autopsy as AU
-    result = AU.cli(a, SESSION, RUNS, R, CFG, DEVICE, CALLER if MULTI and not GATED and not USERS.is_admin(CALLER) else None, Fail)
+    result = AU.cli(a, read_session_raw(), RUNS, R, CFG, DEVICE, CALLER if MULTI and not GATED and not USERS.is_admin(CALLER) else None, Fail)
     if not getattr(a, 'run', None) and (indicators := forward_failure_indicators((read_session() or {}).get('id'))):
         result['forward_down'] = indicators
     return result
@@ -15056,12 +14891,6 @@ def save_evidence(path, data, failure, what):
         return False
 
 
-def cmd_dev(a):
-    """Reject caller-owned workflows at the service entry point."""
-    raise Fail('usage', '%s runs as you, through the installed frostline command, never as the service account or root' % a.cmd,
-               next='frostline help %s' % a.cmd)
-
-
 def cmd_flow(a, *, inline=None):
     from frostline_commands import flows
 
@@ -15326,15 +15155,6 @@ def flow_failure_tail(report, error='', show=12):
     return out
 
 
-def flow_cli():
-    """lab 4 L4-0151: the frostline command a scoreboard flow's runner calls back (this kit's bin/frostline, keeping this
-    process's FROSTLINE_* environment); FROSTLINE_CLI overrides"""
-    if os.environ.get('FROSTLINE_CLI'):
-        return os.environ['FROSTLINE_CLI']
-    kit = CANON.parent / 'bin/frostline'
-    if kit.is_file():
-        return str(kit)
-    return shutil.which('frostline') or str(Path(CLI_FILE).resolve())
 
 
 # lab 4 L4-0151: the same shapes as scoreboard/run.py (fixture passwords 'Fl-' + token_urlsafe; fixture user names)
@@ -15348,12 +15168,9 @@ def _scrub_allowed():
     out = set()
     sessions = []
     try:
-        for d in (AGENT_ROOT / 'devices').iterdir():
-            if USERS.read_owner(d) == CALLER:
-                try:
-                    sessions.append(json.loads((d / 'session.json').read_text()))
-                except (OSError, ValueError):
-                    pass
+        for key, doc in stored_sessions().items():
+            if key != SS.SOLO and USERS.read_owner(_session_dir(key)) == CALLER:
+                sessions.append(doc)
     except OSError:
         pass
     try:
@@ -15601,7 +15418,7 @@ def cmd_prewarm(a):
     on a miss."""
     cur = read_session()
     if cur and cur.get('state') not in ('ended', 'failed') and supervisor_alive(cur):
-        raise Fail('busy', 'A session is live: %s. End it first, then run this again.' % _holder_text(_holder(SESSION, cur)),
+        raise Fail('busy', 'A session is live: %s. End it first, then run this again.' % _holder_text(_holder(SS.key(DEVICE), cur)),
                    next='frostline down')   # L4-0247
     me = [sys.executable, '-B', str(Path(CLI_FILE).resolve())]
     env = dict(os.environ, FROSTLINE_OUTPUT='json')
@@ -16041,14 +15858,8 @@ def cmd_cache_build(a):
                frozen_s=0, exit_status=None)
     _bg_write(rec)
 
-    session_path = AGENT_ROOT / 'devices' / BG_DEVICE / 'session.json'
-
     def read_background_session() -> dict[str, Any]:
-        try:
-            session = json.loads(session_path.read_text())
-            return session if isinstance(session, dict) else {}
-        except (OSError, ValueError):
-            return {}
+        return SS.retry(lambda: SS.read(BG_DEVICE)) or {}   # ruling 1: a core that cannot be reached is waited for
 
     def adopt(sid: str) -> tuple[str, str, int | None, str | None, dict[str, Any], bool]:
         """The same kit's warm-up is already live on bgcache, but its worker is gone (this worker holds the lock). Nobody else
@@ -16059,7 +15870,11 @@ def cmd_cache_build(a):
         deadline = min(time.time() + 1700, end + 120) if end else time.time() + 1700
         live = True
         while time.time() < deadline:
-            s = read_background_session()
+            try:
+                s = SS.read(BG_DEVICE) or {}
+            except SS.SessionStoreError:   # ... and is never "the warm-up ended"
+                time.sleep(ADOPT_POLL_S)
+                continue
             if s.get('id') != sid or s.get('state') in ('ended', 'failed') or not supervisor_alive(s):
                 live = False
                 break
@@ -16079,8 +15894,8 @@ def cmd_cache_build(a):
 
     def watchdog():   # a foreground launch that died while it held the freeze must not stall the build
         while not watchdog_stop.wait(5):
-            _bg_release_if_due()
             try:   # canon4.37.9 (setup 4c): every CPU, the quarter while a foreground launch is before its first screen
+                _bg_release_if_due()   # both read sessions: a core restart must not end this thread
                 n = _bg_retune()
                 if n:
                     print('%s build cpus: %d processes to %s' % (time.strftime('%H:%M:%S'), n, cpu_text(_bg_build_cpus())), flush=True)
@@ -16209,16 +16024,12 @@ def _fg_quiet(since):
         except (OSError, AttributeError):
             pass
     last = 0.0
-    for sp in session_files():
-        try:
-            s = json.loads(sp.read_text())
-            if s.get('device') == BG_DEVICE:
-                continue
-            if s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
-                return False, time.time()
-            last = max(last, sp.stat().st_mtime)
-        except (OSError, ValueError):
+    for s in stored_sessions().values():
+        if s.get('device') == BG_DEVICE:
             continue
+        if s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
+            return False, time.time()
+        last = max(last, _session_touched(s))
     return time.time() - last >= REORDER_QUIET_S, last
 
 
@@ -16348,14 +16159,7 @@ def _bg_record_one(me, env, rp, old, path, variant, gen_seeds, deadline, recheck
         row = _prewarm_order(me, env, path, argparse.Namespace(variant=variant or None, timeout=400), ['--cpus', _bg_cpus()],
                              extra_seeds=gen_seeds)
         row['attempt'] = attempt
-        touched = []   # any foreground session file written since the recording started (started, ended or live)
-        for sp in session_files():
-            try:
-                if sp.stat().st_mtime >= t - 1 and json.loads(sp.read_text()).get('device') != BG_DEVICE:
-                    touched.append(str(sp))
-            except (OSError, ValueError):
-                continue
-        if not touched:
+        if not _kbd_foreground_since(t):   # any foreground session record written since the recording started (started, ended or live)
             break
         # L4-0122: put the previous record back (before: unlinked, and the pass skipped apps without a record, so the
         # app had no record until the user ran prewarm; MEASURED turn 29: Ice Cubes, KickDebug)
@@ -16447,14 +16251,8 @@ def _kbd_field(nodes: list[dict[str, Any]] | None) -> list[float] | None:
 
 
 def _kbd_foreground_since(t: float) -> bool:
-    """a foreground session file was written since T (started, ended or live)"""
-    for sp in session_files():
-        try:
-            if sp.stat().st_mtime >= t - 1 and json.loads(sp.read_text()).get('device') != BG_DEVICE:
-                return True
-        except (OSError, ValueError):
-            continue
-    return False
+    """a foreground session record was written since T (started, ended or live)"""
+    return any(_session_touched(x) >= t - 1 and x.get('device') != BG_DEVICE for x in stored_sessions().values())
 
 
 def _kbd_echo(nodes: list[dict[str, Any]] | None, text: str) -> bool:
@@ -16503,8 +16301,8 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
                                'up': {k: up.get(k) for k in ('error', 'message') if up.get(k)}})
             return row
         try:
-            prefix = json.loads((AGENT_ROOT / 'devices' / BG_DEVICE / 'session.json').read_text())['prefix']
-        except (OSError, ValueError, KeyError, TypeError):
+            prefix = (SS.read(BG_DEVICE) or {})['prefix']
+        except (OSError, KeyError, TypeError):
             prefix = None
         time.sleep(KBD_SETTLE_S)
         tree_out, _, _, _ = _bg_launch(me + ['ui-tree'], env, 90)
@@ -16851,11 +16649,7 @@ LS_WAIT_S = 420   # canon4.20 goal 4: the longest an `up` waits for a live Launc
 
 def _ls_prep_live():
     """canon4.20 goal 4: the live LaunchServices prep launch (a session named lsprep-* on the background devices), or None"""
-    for p in session_files():
-        try:
-            x = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
+    for x in stored_sessions().values():
         if (x.get('device') in (BG_DEVICE, LS_DEVICE) and str(x.get('id', '')).startswith('lsprep-') and
                 x.get('state') not in ('ended', 'failed') and supervisor_alive(x)):
             return x
@@ -17689,8 +17483,7 @@ def _owner_gate(cmd, force, sub=None):
             _refuse(cmd, ('the solo session (the whole box) is for admins (group %s)' % USERS.ADMIN_GROUP,
                           'frostline %s   (on your own device, %s)' % (cmd, USERS.default_device(CALLER))))
         if cmd == 'up':
-            others = sorted({(x.get('device') or Path(p).parent.name, USERS.read_owner(Path(p).parent))
-                             for p, x in live_sessions() if Path(p).parent.parent.name == 'devices'})
+            others = sorted({(x.get('device') or k, USERS.read_owner(_session_dir(k))) for k, x in live_sessions() if k != SS.SOLO})
             others = [(d, o) for d, o in others if o and o != CALLER]
             if others and not force:
                 _refuse(cmd, ('up --solo takes the whole box, and other members\' devices are up: %s'
@@ -18148,23 +17941,6 @@ def _member_io_finish():
     return problems
 
 
-def _exec_own_force(args):
-    """lab 4 L4-0239: an admin's `exec --force` (the owner gate's override, which its refusal suggests) is the CLI's: taken out
-    before exec's own parser, which has no --force (it was a usage error); a --force after PROGRAM or `--` stays the tool's"""
-    vals = {'--map', '--same-path', '--env', '--timeout', '--cwd', '--report', '--diag', '--umask'}
-    i = 0
-    while i < len(args):
-        x = args[i]
-        if x == '--':
-            break
-        if x == '--force':
-            return args[:i] + args[i + 1:] if MULTI else args
-        if x in vals or (x == '--up' and i + 1 < len(args) and not args[i + 1].startswith('-')):
-            i += 1
-        elif not x.startswith('-'):
-            break   # PROGRAM
-        i += 1
-    return args
 
 
 def run_owner_refusal(device, cmd=None):
@@ -18179,7 +17955,7 @@ def run_owner_refusal(device, cmd=None):
     owner = USERS.device_owner(AGENT_ROOT, device, session)
     if owner == actor:
         return None
-    if owner is None and session is None and USERS.may_start(actor, device, SESSION.parent):
+    if owner is None and session is None and USERS.may_start(actor, device, STATE):
         if cmd in ('up', 'status', 'devices', 'add', 'apps', 'push-file', 'help', 'skill'):
             return None
         # nobody has started it and the caller may: say that, not that another member owns it
@@ -18203,11 +17979,11 @@ ACTS_ON_LIVE_DEVICE = frozenset((
 def own_live_devices():
     """the devices of the caller that have a live session"""
     out = []
-    for p, x in live_sessions():
+    for k, x in live_sessions():
         if (x.get('standby') or {}).get('pool') and not x['standby'].get('claimed_at'):
             continue   # lab 3 v198 (REVIEW-1266 P1-3): the pool's standby is no device the member acts on
-        if p.parent.parent.name == 'devices' and USERS.read_owner(p.parent) == CALLER:
-            out.append(p.parent.name)
+        if k != SS.SOLO and USERS.read_owner(_session_dir(k)) == CALLER:
+            out.append(k)
     return sorted(out)
 
 

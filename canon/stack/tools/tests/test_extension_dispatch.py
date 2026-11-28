@@ -197,7 +197,7 @@ class ExtensionDispatch(unittest.TestCase):
             host = Host({
                 'read_session': lambda: None, 'CFG': object(), 'visible_session': lambda _: None,
                 '_doctor_shared_cache': lambda: {'check_status': 'fail', 'note': 'cache failed', 'next': 'retry cache'},
-                'native_raw_orphans': lambda: {'count': 0}, 'HUMAN': False,
+                'native_raw_orphans': lambda: {'count': 0}, 'HUMAN': False, 'AGENT_ROOT': self.prefix / 'frostline-agent',
             })
             with mock.patch('frostline_hostcheck.run', return_value={'ok': True, 'status': 'ok', 'checks': []}):
                 result = doctor(argparse.Namespace(run=None, host=True), host)

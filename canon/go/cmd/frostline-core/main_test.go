@@ -50,6 +50,66 @@ func testOwners(t *testing.T) *sqlite.Store {
 	return store
 }
 
+// seedSession records a session document in the store, the way the Python CLI's `_session put` does.
+func seedSession(t *testing.T, store *sqlite.Store, key string, doc []byte) {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(doc, &m); err != nil || m == nil {
+		t.Fatal("not a record", err)
+	}
+	// A record begins as an up publishes it and reaches the wanted state by legal changes, like any other. A test that
+	// rewrites its fixture starts from another session first.
+	if _, err := store.PutSession(t.Context(), key, []byte(`{"id":"fixture-reset","state":"booting"}`),
+		func([]byte) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	want, _ := m["state"].(string)
+	m["state"] = "booting"
+	first, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.PutSession(t.Context(), key, first, func([]byte) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	steps := []string{want}
+	if want == "" {
+		steps = []string{"booting"}
+	}
+	if want == "relaunching" {
+		steps = []string{"ready", want}
+	}
+	for _, state := range steps {
+		next, err := json.Marshal(map[string]any{"id": m["id"], "state": state})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if wrote, _, err := store.MergeSession(t.Context(), key, next, []string{"state"}, nil); err != nil || !wrote {
+			t.Fatal("seed", state, wrote, err)
+		}
+	}
+}
+
+// stateStores maps a test's state folder to the session store its fixture seeded.
+var stateStores sync.Map
+
+// stateStore is the session store of state, created on first use.
+func stateStore(t *testing.T, state string) *sqlite.Store {
+	t.Helper()
+	if store, ok := stateStores.Load(state); ok {
+		return store.(*sqlite.Store) //nolint:forcetypeassert // only this function stores here
+	}
+	store := testOwners(t)
+	stateStores.Store(state, store)
+	return store
+}
+
+// seedSolo records the solo session of state.
+func seedSolo(t *testing.T, state string, doc []byte) {
+	t.Helper()
+	seedSession(t, stateStore(t, state), sqlite.SoloSession, doc)
+}
+
 // countingPolicy counts the reads of a policy source.
 type countingPolicy struct {
 	p local.PolicySource
@@ -146,7 +206,7 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 			rows[i].Impl = service.ImplGo
 		}
 	}
-	for _, internal := range []string{"_blob", "_owner", "_enroll"} { // the production rows: impl go
+	for _, internal := range []string{"_blob", "_owner", "_session", "_enroll"} { // the production rows: impl go
 		if native[internal] == nil {
 			continue
 		}
@@ -165,14 +225,15 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 	must(t, err)
 	runner := &legacy.Runner{Wrapper: cli, Home: dir, State: state, SvcName: name, SvcHome: dir, RuntimeDir: "/run/user/0"}
 	reads := &countingPolicy{p: local.StaticPolicy(pol)}
-	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: runner}
+	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: runner, owners: owners}
+	bridge.archives.sessions = owners
 	bridge.archives.probe = func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}
 	srv, err := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
 		Decoders: decoders(native, late), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd, Owners: owners},
 		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Handlers: native, LateReadHandlers: late, Park: park, Release: release,
-		CallLog: calllog.New(hostfacts.RunCalls{State: state, UID: uid})})
+		CallLog: calllog.New(hostfacts.RunCalls{Sessions: owners, State: state, UID: uid})})
 	if err != nil || srv == nil {
 		t.Fatalf("new server: %v", err)
 	}

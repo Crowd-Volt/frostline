@@ -1,0 +1,285 @@
+package sqlite_test
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"frostline/adapters/sqlite"
+	"frostline/domain/lifecycle"
+)
+
+func raw(s string) json.RawMessage { return json.RawMessage(s) }
+
+func TestSessionPutGetList(t *testing.T) {
+	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	ctx := t.Context()
+	if _, _, found, err := store.Session(ctx, "bob"); err != nil || found {
+		t.Fatalf("empty table: %v %v", found, err)
+	}
+	rev, err := store.PutSession(ctx, "bob", []byte(`{"id":"r1","state":"launching","future_key":{"a":[1,2]}}`), nil)
+	must(t, err)
+	if rev != 1 {
+		t.Fatalf("first revision %d", rev)
+	}
+	_, err = store.PutSession(ctx, sqlite.SoloSession, []byte(`{"id":"s1","state":"booting"}`), nil)
+	must(t, err)
+	doc, rev, found, err := store.Session(ctx, "bob")
+	must(t, err)
+	if !found || rev != 1 || string(doc) != `{"id":"r1","state":"launching","future_key":{"a":[1,2]}}` {
+		t.Fatalf("round trip: %s rev %d found %v", doc, rev, found)
+	}
+	all, err := store.Sessions(ctx)
+	must(t, err)
+	if len(all) != 2 {
+		t.Fatalf("list: %v", all)
+	}
+	if _, err := store.PutSession(ctx, "../x", []byte(`{}`), nil); !errors.Is(err, sqlite.ErrSessionRecord) {
+		t.Fatalf("bad key: %v", err)
+	}
+	if _, err := store.PutSession(ctx, "bob", []byte(`[1]`), nil); !errors.Is(err, sqlite.ErrSessionRecord) {
+		t.Fatalf("not an object: %v", err)
+	}
+}
+
+// merge is write_session(fields=, expect=): id fence, expect fields, only the owned fields, stop_by once.
+func TestSessionMergeSemantics(t *testing.T) {
+	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	ctx := t.Context()
+	merge := func(doc string, fields []string, expect map[string]json.RawMessage) bool {
+		t.Helper()
+		wrote, _, err := store.MergeSession(ctx, "bob", []byte(doc), fields, expect)
+		must(t, err)
+		return wrote
+	}
+	if merge(`{"id":"r1","state":"ready"}`, []string{"state"}, nil) {
+		t.Fatal("merge into no record wrote")
+	}
+	_, err := store.PutSession(ctx, "bob", []byte(`{"id":"r1","state":"launching","prefix":"/p","keep":7}`), nil)
+	must(t, err)
+	if merge(`{"id":"r2","state":"ready"}`, []string{"state"}, nil) {
+		t.Fatal("a merge from another id wrote")
+	}
+	if merge(`{"id":"r1","state":"ready"}`, []string{"state"}, map[string]json.RawMessage{"state": raw(`"standby"`)}) {
+		t.Fatal("expect mismatch wrote")
+	}
+	if !merge(`{"id":"r1","state":"ready","prefix":"/ignored","xct":true}`, []string{"state", "xct", "absent"},
+		map[string]json.RawMessage{"state": raw(`"launching"`), "no_such": raw(`null`)}) {
+		t.Fatal("matching merge refused")
+	}
+	if !merge(`{"id":"r1","stop_by":100}`, []string{"stop_by"}, nil) || !merge(`{"id":"r1","stop_by":200}`, []string{"stop_by"}, nil) {
+		t.Fatal("stop_by merge refused")
+	}
+	doc, rev, _, err := store.Session(ctx, "bob")
+	must(t, err)
+	var got map[string]any
+	must(t, json.Unmarshal(doc, &got))
+	if got["state"] != "ready" || got["prefix"] != "/p" || got["keep"] != float64(7) || got["xct"] != true || got["stop_by"] != float64(100) {
+		t.Fatalf("merged record %s", doc)
+	}
+	if rev != 4 {
+		t.Fatalf("revision %d, want 4 (put + 3 merges)", rev)
+	}
+}
+
+// Two writers race on one expect: exactly one wins, whatever the schedule.
+func TestSessionMergeTwoWritersOneWinner(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.sqlite")
+	a := open(t, path, sqlite.Options{})
+	b := open(t, path, sqlite.Options{}) // a second process on the same file
+	ctx := t.Context()
+	for round := range 20 {
+		id := fmt.Sprint("r", round)
+		_, err := a.PutSession(ctx, "bob", []byte(`{"id":"`+id+`","state":"booting"}`), func([]byte) bool { return true })
+		must(t, err)
+		_, _, err = a.MergeSession(ctx, "bob", []byte(`{"id":"`+id+`","state":"standby"}`), []string{"state"}, nil)
+		must(t, err)
+		var wins atomic.Int32
+		var wg sync.WaitGroup
+		for _, w := range []struct {
+			s     *sqlite.Store
+			state string
+		}{{a, "launching"}, {b, "ended"}} {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				wrote, _, err := w.s.MergeSession(ctx, "bob", []byte(`{"id":"`+id+`","state":"`+w.state+`"}`), []string{"state"},
+					map[string]json.RawMessage{"state": raw(`"standby"`)})
+				if err != nil {
+					t.Errorf("round %d: %v", round, err)
+				}
+				if wrote {
+					wins.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		if wins.Load() != 1 {
+			t.Fatalf("round %d: %d writers won the same expect", round, wins.Load())
+		}
+	}
+}
+
+func TestBootRecords(t *testing.T) {
+	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	ctx := t.Context()
+	must(t, store.PutBoot(ctx, "agent-1", []byte(`{"boot_s":12.5}`)))
+	must(t, store.PutBoot(ctx, "agent-1", []byte(`{"boot_s":13.5}`)))
+	doc, found, err := store.Boot(ctx, "agent-1")
+	must(t, err)
+	if !found || string(doc) != `{"boot_s":13.5}` {
+		t.Fatalf("boot %s %v", doc, found)
+	}
+	if err := store.PutBoot(ctx, "../x", []byte(`{}`)); !errors.Is(err, sqlite.ErrSessionRecord) {
+		t.Fatalf("bad run: %v", err)
+	}
+}
+
+func TestImportLegacySessionsOnceAndNeverOverwrites(t *testing.T) {
+	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	ctx := t.Context()
+	if done, err := store.LegacySessionsImported(ctx); err != nil || done {
+		t.Fatalf("fresh store: %v %v", done, err)
+	}
+	_, err := store.PutSession(ctx, "bob", []byte(`{"id":"live","state":"booting"}`), nil)
+	must(t, err)
+	imported, err := store.ImportLegacySessions(ctx, []sqlite.SessionImport{
+		{Key: "bob", Doc: []byte(`{"id":"old","state":"ended"}`)},
+		{Key: sqlite.SoloSession, Doc: []byte(`{"id":"solo1","state":"ready"}`)},
+		{Run: "agent-1", Doc: []byte(`{"boot_s":1}`)},
+	})
+	must(t, err)
+	if !imported {
+		t.Fatal("import did not run")
+	}
+	doc, _, _, _ := store.Session(ctx, "bob")
+	if string(doc) != `{"id":"live","state":"booting"}` {
+		t.Fatalf("a stored record lost to a file: %s", doc)
+	}
+	if _, _, found, _ := store.Session(ctx, sqlite.SoloSession); !found {
+		t.Fatal("solo record not imported")
+	}
+	if again, err := store.ImportLegacySessions(ctx, []sqlite.SessionImport{{Key: "x", Doc: []byte(`{}`)}}); err != nil || again {
+		t.Fatalf("second import: %v %v", again, err)
+	}
+	if _, err := store.ImportLegacySessions(ctx, []sqlite.SessionImport{{Key: "x y", Doc: []byte(`{}`)}}); !errors.Is(err, sqlite.ErrSessionRecord) {
+		t.Fatalf("malformed record: %v", err)
+	}
+}
+
+// A schema-5 database gains the session tables on open and keeps its other rows.
+func TestSessionMigrationFromSchema5(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.sqlite")
+	first, err := sqlite.Open(t.Context(), path, sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(t, first.SetOwner(t.Context(), sqlite.OwnerDevice, "bob", "bob"))
+	must(t, first.Close())
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{`DROP TABLE session_docs`, `DROP TABLE boot_records`, `PRAGMA user_version = 5`} {
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(t, db.Close())
+	store := open(t, path, sqlite.Options{})
+	if o, found, err := store.Owner(t.Context(), sqlite.OwnerDevice, "bob"); err != nil || !found || o != "bob" {
+		t.Fatalf("owner lost by the upgrade: %q %v %v", o, found, err)
+	}
+	if _, err := store.PutSession(t.Context(), "bob", []byte(`{"id":"r","state":"booting"}`), nil); err != nil {
+		t.Fatalf("session table after upgrade: %v", err)
+	}
+}
+
+// Every writer goes through the lifecycle table: a refused change writes nothing, and a new session needs the old one over.
+func TestSessionStoreRefusesIllegalChanges(t *testing.T) {
+	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	ctx := t.Context()
+	var refused *lifecycle.TransitionError
+	put := func(doc string, gone bool) error {
+		_, err := store.PutSession(ctx, "bob", []byte(doc), func([]byte) bool { return gone })
+		if err != nil {
+			return fmt.Errorf("put: %w", err)
+		}
+		return nil
+	}
+	merge := func(doc string, fields ...string) error {
+		if _, _, err := store.MergeSession(ctx, "bob", []byte(doc), fields, nil); err != nil {
+			return fmt.Errorf("merge: %w", err)
+		}
+		return nil
+	}
+	if err := put(`{"id":"a","state":"ready"}`, false); !errors.As(err, &refused) {
+		t.Fatalf("a new record born ready: %v", err)
+	}
+	must(t, put(`{"id":"a","state":"booting"}`, false))
+	if err := put(`{"id":"b","state":"booting"}`, false); !errors.As(err, &refused) {
+		t.Fatalf("a live session replaced: %v", err)
+	}
+	must(t, merge(`{"id":"a","state":"ready","supervisor_pid":4}`, "state", "supervisor_pid"))
+	must(t, merge(`{"id":"a","state":"ended","reaped":1}`, "state", "reaped"))
+	for _, state := range []string{"ready", "launching", "stopping", "failed"} {
+		if err := merge(`{"id":"a","state":"`+state+`","reaped":2}`, "state", "reaped"); !errors.As(err, &refused) || refused.From != "ended" {
+			t.Fatalf("ended -> %s: %v", state, err)
+		}
+		if err := put(`{"id":"a","state":"`+state+`"}`, true); !errors.As(err, &refused) {
+			t.Fatalf("ended -> %s by put: %v", state, err)
+		}
+	}
+	if err := merge(`{"id":"a","state":null}`, "state"); !errors.As(err, &refused) {
+		t.Fatalf("a state erased: %v", err)
+	}
+	must(t, merge(`{"id":"a","state":"ended","reaped":3}`, "state", "reaped")) // diagnostics on a finished record
+	doc, _, _, err := store.Session(ctx, "bob")
+	must(t, err)
+	if string(doc) != `{"id":"a","reaped":3,"state":"ended","supervisor_pid":4}` {
+		t.Fatalf("record %s", doc)
+	}
+	must(t, put(`{"id":"b","state":"booting"}`, false))
+	must(t, merge(`{"id":"b","state":"first-ui"}`, "state"))
+	must(t, put(`{"id":"c","state":"booting"}`, true)) // over a dead record that is not terminal
+}
+
+// Schema 7 moves the core's fence out of `generation`, which stays the app's frame count.
+func TestSessionMigrationMovesTheFence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.sqlite")
+	first, err := sqlite.Open(t.Context(), path, sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(t, first.Close())
+	db, err := sql.Open("sqlite", "file:"+path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO session_docs VALUES ('fenced', 'a', '{"id":"a","state":"failed","generation":2,"app_epoch":1}', 1, 0)`,
+		`INSERT INTO session_docs VALUES ('frames', 'b', '{"id":"b","state":"ready","generation":3}', 1, 0)`,
+		`PRAGMA user_version = 6`,
+	} {
+		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(t, db.Close())
+	store := open(t, path, sqlite.Options{})
+	for key, want := range map[string]string{
+		"fenced": `{"id":"a","state":"failed","fence":{"generation":2,"app_epoch":1}}`,
+		"frames": `{"id":"b","state":"ready","generation":3}`,
+	} {
+		doc, _, _, err := store.Session(t.Context(), key)
+		must(t, err)
+		if string(doc) != want {
+			t.Errorf("%s: %s, want %s", key, doc, want)
+		}
+	}
+}

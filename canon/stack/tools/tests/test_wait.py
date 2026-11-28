@@ -269,7 +269,7 @@ class Cli(unittest.TestCase):
             cfg = mock.Mock(home=home, protected=home / 'protected')
             bg = {'job': 'load-order pass', 'running': True, 'queued': False}
             with mock.patch.multiple(F, INSTALLED=True, CFG=cfg, R=home, RECIPE=recipe, _cache_tools_problem=lambda: None,
-                                     _bg_record=lambda: {'state': 'done'}, session_files=lambda: [],
+                                     _bg_record=lambda: {'state': 'done'}, stored_sessions=lambda: {},
                                      _launch_caches=lambda r: {'dyld_cache': {'state': 'not-admitted'}},
                                      own_app_run=lambda s: None):
                 state = F._shared_cache_state({'t_up': 1})

@@ -6,11 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
-	"os"
 	"path/filepath"
-	"syscall"
 	"time"
 
 	"frostline/adapters/ctrl"
@@ -72,8 +69,8 @@ func (e *RelaunchError) Is(target error) bool { return target == ErrNoControlSes
 
 // ReadControlSession resolves a named host record, or the solo record for an empty device. Its owner is the run's owner in
 // owners (the ownership store), never a value in the record: device code can read the state tree.
-func ReadControlSession(ctx context.Context, state string, uid uint32, device model.DeviceID, owners OwnerBook) (ControlSession, error) {
-	data, err := readSessionRecord(ctx, state, uid, device)
+func ReadControlSession(ctx context.Context, state string, uid uint32, device model.DeviceID, book StateBook) (ControlSession, error) {
+	data, err := sessionRecord(ctx, book, device)
 	if err != nil {
 		return ControlSession{}, err
 	}
@@ -81,54 +78,34 @@ func ReadControlSession(ctx context.Context, state string, uid uint32, device mo
 	if err != nil {
 		return ControlSession{}, err
 	}
-	if err := withRunOwner(ctx, state, &session, owners); err != nil {
+	if err := withRunOwner(ctx, state, &session, book); err != nil {
 		return ControlSession{}, err
 	}
 	return session, nil
 }
 
-// readSessionRecord returns the bytes of the host's session record for device (the solo record when it is empty): a regular
-// file of the service user that others cannot write, never a link. ErrNoControlSession means there is none.
-func readSessionRecord(ctx context.Context, state string, uid uint32, device model.DeviceID) ([]byte, error) {
+// sessionRecord returns the bytes of the session store's record for device (the solo record when it is empty). The record is
+// never read from a file in the state tree: device code can read that tree. ErrNoControlSession means there is none.
+func sessionRecord(ctx context.Context, book SessionBook, device model.DeviceID) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("read session: %w", err)
 	}
-	name := "session.json"
+	key := SoloSessionKey
 	if device != "" {
 		if !deviceRE.MatchString(string(device)) {
 			return nil, &model.InvalidValue{Field: "control device name"}
 		}
-		name = filepath.Join("devices", string(device), "session.json")
+		key = string(device)
 	}
-	root, err := os.OpenRoot(state)
-	if err != nil {
-		return nil, fmt.Errorf("open host state: %w", err)
+	if book == nil {
+		return nil, ErrNoSessionBook
 	}
-	defer func() { _ = root.Close() }()
-	file, err := root.OpenFile(filepath.Join("frostline-agent", name), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, ErrNoControlSession
-	}
-	if err != nil {
-		return nil, fmt.Errorf("open host session: %w", err)
-	}
-	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, fmt.Errorf("inspect host session: %w", err)
-	}
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || stat.Uid != uid || info.Mode().Perm()&0o002 != 0 ||
-		(info.Mode().Perm()&0o020 != 0 && int64(stat.Gid) != int64(os.Getegid())) {
-		return nil, ErrControlPeer
-	}
-	const maxSessionBytes = 1 << 20
-	data, err := io.ReadAll(io.LimitReader(file, maxSessionBytes+1))
+	data, found, err := book.SessionDoc(ctx, key)
 	if err != nil {
 		return nil, fmt.Errorf("read host session: %w", err)
 	}
-	if len(data) > maxSessionBytes {
-		return nil, ErrControlPeer
+	if !found {
+		return nil, ErrNoControlSession
 	}
 	return data, nil
 }

@@ -34,6 +34,7 @@ import frostline_forward as F           # noqa: E402
 import frostline_forward_lease as FL    # noqa: E402
 from owner_store_fake import owner_store  # noqa: E402
 from frostline_users import OwnerStoreError as USERS_ERR  # noqa: E402
+import session_store_fake as SSF  # noqa: E402,F401
 
 ME, START = os.getpid(), F._pid_start(os.getpid())
 
@@ -120,8 +121,7 @@ class Rules(unittest.TestCase):
                 boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
                 active = {'device': 'd1', 'state': 'ready', 'run': str(run), 'boot_id': boot,
                           'id': 'session-d1', 'supervisor_pid': supervisor.pid}
-                receipt = device / 'session.json'
-                receipt.write_text(json.dumps(active))
+                SSF.STORE.put('d1', active)
                 with contextlib.nullcontext():
                     FL.check_localhost_unit(state, 'd1', 'alice', 'ios-linux-app-d1.service', os.getuid())
                     for other in ('ios-linux-app-d2.service', 'ios-linux-app-forged.service'):
@@ -129,10 +129,10 @@ class Rules(unittest.TestCase):
                             FL.check_localhost_unit(state, 'd1', 'alice', other, os.getuid())
                     with self.assertRaisesRegex(FL.Refused, 'owned by this account'):
                         FL.check_localhost_unit(state, 'd1', 'bob', 'ios-linux-app-d1.service', os.getuid())
-                    receipt.write_text(json.dumps(dict(active, boot_id='old')))
+                    SSF.STORE.put('d1', dict(active, boot_id='old'))
                     with self.assertRaisesRegex(FL.Refused, 'not ready on this boot'):
                         FL.check_localhost_unit(state, 'd1', 'alice', 'ios-linux-app-d1.service', os.getuid())
-                    receipt.write_text(json.dumps(active))
+                    SSF.STORE.put('d1', active)
                     (run / 'owner.json').write_text('{"owner": "bob"}')   # a planted file decides nothing
                     FL.check_localhost_unit(state, 'd1', 'alice', 'ios-linux-app-d1.service', os.getuid())
                     with self.assertRaisesRegex(FL.Refused, 'owned by this account'):

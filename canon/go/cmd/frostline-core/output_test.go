@@ -82,7 +82,7 @@ func TestCoreIOSweepRemovesTransientDirs(t *testing.T) {
 	for _, name := range []string{"shot-stale", "gesture-stale", "other"} {
 		must(t, os.MkdirAll(filepath.Join(root, name), 0o700))
 	}
-	must(t, sweepPrivateIO(state))
+	must(t, sweepPrivateIO(state, nil))
 	entries, err := os.ReadDir(root)
 	must(t, err)
 	if len(entries) != 1 || entries[0].Name() != "other" {

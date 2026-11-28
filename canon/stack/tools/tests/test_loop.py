@@ -71,7 +71,8 @@ class LoopText(unittest.TestCase):
         path.write_text('\n'.join(CU.LOOP_FLOW) + '\n')
         p = subprocess.run([sys.executable, '-B', str(TOOLS_DIR / 'frostline.py'), 'flow', str(path), '--dry-run', '--app-id', 'com.example.MyApp', '--json'],
                            capture_output=True, text=True, timeout=60,
-                           env=dict(os.environ, FROSTLINE_HOME=str(TOOLS_DIR.parent), FROSTLINE_STATE=d))
+                           env=dict(os.environ, FROSTLINE_HOME=str(TOOLS_DIR.parent), FROSTLINE_STATE=d, FL_FAKE_SESSIONS=str(Path(d) / 'fake-sessions.json'),
+                                    PYTHONPATH=str(Path(__file__).resolve().parent / 'fake_core')))
         self.assertEqual(p.returncode, 0, p.stdout[-400:] + p.stderr[-400:])
         self.assertTrue(json.loads(p.stdout.strip().splitlines()[-1])['ok'])
         self.assertEqual(P.description_of(path), 'open the dev bundle and hide the dev overlay')

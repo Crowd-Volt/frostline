@@ -190,7 +190,6 @@ def build_tree(name, layout, dest, layer_root, xcode=None, link_layer=False, lin
 # Xcode from 26.6 on is derived on this machine ("derived" form): the kit's additions-xct rows without the pinned Xcode rows, plus
 # the user's platform runtime files (XCT_RUNTIME_FILES), with a receipt made here and recorded in machine.json. Xcode 26.6 is
 # unobtainable now (Macs update in place); every new user has Xcode 27.x.
-XCT_PINNED = {'26.6'}
 XCT_MIN = (26, 6)
 
 

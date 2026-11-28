@@ -2,7 +2,6 @@
 CPUWeight=idle) and on the background quarter only while a foreground launch is before its first screen; the order-record and
 LaunchServices passes keep the quarter; FROSTLINE_BG_CPUS=quarter keeps the old rule.
 Run: python3 -m unittest canon/stack/tools/tests/test_bg_build_cpus.py"""
-import json
 import os
 import sys
 import tempfile
@@ -21,6 +20,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-bgcpus-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 
 
 class BuildCpus(unittest.TestCase):
@@ -37,7 +37,7 @@ class BuildCpus(unittest.TestCase):
     def session(self, device, **kw):
         d = self.root / 'devices' / device if device else self.root
         d.mkdir(parents=True, exist_ok=True)
-        (d / 'session.json').write_text(json.dumps(dict({'id': 'x', 't_up': time.time()}, **kw)))
+        SSF.put(d, dict({'id': 'x', 't_up': time.time()}, **kw))
 
     def test_every_cpu_when_no_launch_is_before_its_first_screen(self):
         with mock.patch.object(F, 'supervisor_alive', return_value=True):

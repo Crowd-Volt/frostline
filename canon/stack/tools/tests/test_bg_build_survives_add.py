@@ -20,6 +20,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-bgadd-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 
 
 class StopOnUp(unittest.TestCase):
@@ -42,7 +43,7 @@ class StopOnUp(unittest.TestCase):
         self.tmp.cleanup()
 
     def session(self, sid, state):
-        (self.root / 'devices' / F.BG_DEVICE / 'session.json').write_text(json.dumps({'id': sid, 'state': 'ready'}))
+        SSF.put(self.root / 'devices' / F.BG_DEVICE, {'id': sid, 'state': 'ready'})
         (self.root / 'bgcache.json').write_text(json.dumps({'state': state}))
 
     def test_the_build_launch_is_not_stopped_before_its_generation(self):

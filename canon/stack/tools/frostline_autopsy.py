@@ -3816,7 +3816,7 @@ def _autopsy_extra_roots(s: Record, state: Path) -> dict[str, str]:
 
 def cli(
     a: argparse.Namespace,
-    session_file: Path,
+    active: Record | None,
     runs: Path,
     state: Path,
     config: Record,
@@ -3829,10 +3829,6 @@ def cli(
     import frostline_users as USERS
 
     run_arg = getattr(a, "run", None)
-    try:
-        active = SafeRoot(session_file.parent).read_json(session_file.name)
-    except OSError:
-        active = None
     if not isinstance(active, dict) or not isinstance(active.get("run"), str):
         active = {}
 

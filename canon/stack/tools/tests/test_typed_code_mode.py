@@ -235,7 +235,6 @@ class TypedBroker(unittest.TestCase):
             {
                 "IN_RUN": True,
                 "DEVICE": "d2",
-                "SESSION": self.root / "session.json",
                 "read_session": lambda: session,
                 "supervisor_alive": lambda _: True,
                 "require_read": require_read,

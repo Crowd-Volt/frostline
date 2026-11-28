@@ -67,10 +67,11 @@ var ErrNoCPUBurst = errors.New("no cpu burst for this device")
 
 // CPUBurst holds a device's processes on every host CPU. The zero value is inactive and End on it does nothing.
 type CPUBurst struct {
-	roots burstRoots
-	unit  string
+	read SessionRead
 	// block is the CPU block the device had when the hold began: End falls back to it when the session record cannot be read.
 	block   []int
+	unit    string
+	roots   burstRoots
 	session ControlSession
 	on      bool
 }
@@ -78,15 +79,18 @@ type CPUBurst struct {
 // BeginCPUBurst widens the processes of the session's device unit to every CPU this process may use. It returns an inactive
 // burst and ErrNoCPUBurst when the device already has every CPU, has no budget record, or its unit is not found. Only
 // processes of the service user are touched. Off unless opted in (cpuBurstEnabled).
-func BeginCPUBurst(session *ControlSession, uid uint32) (CPUBurst, error) {
-	return beginCPUBurst(hostRoots(), session, uid)
+func BeginCPUBurst(session *ControlSession, uid uint32, read SessionRead) (CPUBurst, error) {
+	return beginCPUBurst(hostRoots(), session, uid, read)
 }
 
-func beginCPUBurst(roots burstRoots, session *ControlSession, uid uint32) (CPUBurst, error) {
+// SessionRead reads the session record of the burst's device from the session store.
+type SessionRead func() (doc []byte, found bool, err error)
+
+func beginCPUBurst(roots burstRoots, session *ControlSession, uid uint32, read SessionRead) (CPUBurst, error) {
 	if !cpuBurstEnabled(roots) {
 		return CPUBurst{}, ErrNoCPUBurst
 	}
-	block, unit, err := burstTarget(roots, session, uid)
+	block, unit, err := burstTarget(roots, session, uid, read)
 	if err != nil {
 		return CPUBurst{}, err
 	}
@@ -100,7 +104,7 @@ func beginCPUBurst(roots burstRoots, session *ControlSession, uid uint32) (CPUBu
 	// Armed whether or not any thread changed: a hold a killed core left behind finds the device already wide, and this call's End
 	// must still narrow it.
 	setUnitAffinity(roots, unit, &host, uid)
-	return CPUBurst{session: *session, unit: unit, roots: roots, block: block, on: true}, nil
+	return CPUBurst{session: *session, unit: unit, roots: roots, block: block, read: read, on: true}, nil
 }
 
 // End puts the unit back on the device's block as the session record names it now, or on the block it had when the hold began
@@ -110,7 +114,7 @@ func (b *CPUBurst) End(uid uint32) {
 		return
 	}
 	b.on = false
-	block, _, err := burstTarget(b.roots, &b.session, uid)
+	block, _, err := burstTarget(b.roots, &b.session, uid, b.read)
 	if err != nil || len(block) == 0 {
 		block = b.block
 	}
@@ -124,9 +128,12 @@ func (b *CPUBurst) End(uid uint32) {
 // Active reports whether the burst is holding the device's CPUs.
 func (b *CPUBurst) Active() bool { return b.on }
 
-func burstTarget(roots burstRoots, session *ControlSession, uid uint32) (block []int, unit string, err error) {
-	raw, err := readRunRecord(session, "session.json", uid)
-	if err != nil {
+func burstTarget(roots burstRoots, session *ControlSession, uid uint32, read SessionRead) (block []int, unit string, err error) {
+	if read == nil {
+		return nil, "", ErrNoCPUBurst
+	}
+	raw, found, err := read()
+	if err != nil || !found {
 		return nil, "", ErrNoCPUBurst
 	}
 	var record struct {

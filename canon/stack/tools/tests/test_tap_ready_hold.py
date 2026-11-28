@@ -190,18 +190,9 @@ class CpuBurstTest(unittest.TestCase):
         self.assertFalse(b.on)
         self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
 
-    def test_the_record_read_and_the_affinity_write_are_under_the_session_lock(
-        self,
-    ) -> None:
+    def test_the_stored_record_is_read_before_the_affinity_is_written(self) -> None:
         b = self.burst().start()
         events: list[str] = []
-
-        class Lock:
-            def __enter__(self) -> None:
-                events.append("lock")
-
-            def __exit__(self, *a: object) -> None:
-                events.append("unlock")
 
         def read() -> dict[str, object]:
             events.append("read")
@@ -214,23 +205,19 @@ class CpuBurstTest(unittest.TestCase):
             real(unit, cpus)
 
         with (
-            patch.object(FL, "session_lock", lambda path: Lock()),
             patch.object(FL, "read_session_raw", read),
             patch.object(FL, "_set_unit_affinity", narrow),
         ):
             b.release()
-        self.assertEqual(events, ["lock", "read", "write", "unlock"])
+        self.assertEqual(events, ["read", "write"])
 
-    def test_a_lock_that_cannot_be_taken_does_not_leave_the_device_wide(self) -> None:
+    def test_a_store_that_does_not_answer_does_not_leave_the_device_wide(self) -> None:
         b = self.burst().start()
 
-        def no_lock(path: object) -> None:
-            raise OSError("no state folder")
+        def no_store() -> None:
+            raise OSError("the core does not answer")
 
-        with (
-            patch.object(FL, "session_lock", no_lock),
-            patch.object(FL, "read_session_raw", lambda: dict(self.session)),
-        ):
+        with patch.object(FL, "read_session_raw", no_store):
             b.release()
         self.assertEqual(os.sched_getaffinity(0), self.block)
 

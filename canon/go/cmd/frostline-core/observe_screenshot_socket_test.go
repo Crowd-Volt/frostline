@@ -32,7 +32,7 @@ func sealedKitShapedState(t *testing.T, session map[string]any) (state string) {
 	must(t, os.MkdirAll(agent, 0o700))
 	doc, marshalErr := json.Marshal(session)
 	must(t, marshalErr)
-	must(t, os.WriteFile(filepath.Join(agent, "session.json"), doc, 0o600))
+	seedSolo(t, state, doc)
 	sockets := filepath.Join(state, "control-socket")
 	must(t, os.MkdirAll(sockets, 0o700))
 	// headless test endpoints only, as on a real install
@@ -85,7 +85,7 @@ func TestLookAndScreenshotRefuseAnotherSessionsResident(t *testing.T) {
 			}()
 		}
 	}()
-	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: "/bin/false"}}
+	bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &legacy.Runner{State: state, Wrapper: "/bin/false"}}
 	for _, verb := range []string{"look", "screenshot"} {
 		t.Run(verb, func(t *testing.T) {
 			args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))
@@ -128,7 +128,7 @@ func TestLookAndScreenshotWithoutAControlSocketSayRelaunch(t *testing.T) {
 				t.Fatalf("the dead socket is not left behind: %v", statErr)
 			}
 		}
-		bridge := &legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: "/bin/false"}}
+		bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &legacy.Runner{State: state, Wrapper: "/bin/false"}}
 		for _, verb := range []string{"look", "screenshot"} {
 			t.Run(shape+" "+verb, func(t *testing.T) {
 				args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))

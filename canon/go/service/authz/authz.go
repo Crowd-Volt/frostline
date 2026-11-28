@@ -58,7 +58,7 @@ func IsRead(v string) bool { return ReadOnly(v) || DeviceReads(v) || ResolvedRea
 func NoDevice(v string) bool {
 	switch v {
 	case "artifacts", "apps", "add", "remove", "help", "selftest", "version", "skill", "setup", "update", "mcp", "run",
-		"_blob", "_owner", "_enroll":
+		"_blob", "_owner", "_session", "_enroll":
 		return true
 	}
 	return false

@@ -51,7 +51,7 @@ SHIM = textwrap.dedent('''
     import frostline_users as U
     U.multi_user = lambda: True
     sys.path.insert(0, %r)
-    import owner_store_fake
+    import owner_store_fake, session_store_fake
     _fake = owner_store_fake.FakeOwners()   # the parent's recorded owners; the core's store is not running under test
     _fake.rows = {(k, n): o for k, n, o in json.loads(os.environ.get('T_OWNERS', '[]'))}
     U.owner_call = _fake.call
@@ -80,6 +80,7 @@ def cli(args, caller='flalice', state=None, members=(), extra_env=None, stdin=''
                T_OWNERS=json.dumps([[k, n, o] for (k, n), o in (ACTIVE_OWNERS[-1].rows.items() if ACTIVE_OWNERS else [])]))
     if caller:
         env['SUDO_USER'] = caller
+    env['FL_FAKE_SESSIONS'] = os.environ.get('FL_FAKE_SESSIONS') or str(Path(str(state)) / 'fake-sessions.json')   # the child shares the session store
     env.update(extra_env or {})
     with tempfile.TemporaryDirectory() as out_dir:
         env['T_OWNERS_OUT'] = os.path.join(out_dir, 'owners.json')
@@ -103,6 +104,8 @@ class StateCase(unittest.TestCase):
             self.skipTest('the CLI treats root as no caller')
         self.td = tempfile.TemporaryDirectory()
         self.state = Path(self.td.name)
+        os.environ['FL_FAKE_SESSIONS'] = str(self.state / 'fake-sessions.json')
+        self.addCleanup(os.environ.pop, 'FL_FAKE_SESSIONS', None)
         (self.state / 'frostline-agent' / 'devices').mkdir(parents=True)
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)

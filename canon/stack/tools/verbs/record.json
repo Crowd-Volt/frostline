@@ -29,6 +29,7 @@
       "frostline_parser.py",
       "frostline_record.py",
       "frostline_region_record.py",
+      "frostline_sessions.py",
       "frostline_users.py"
     ],
     "policy": [

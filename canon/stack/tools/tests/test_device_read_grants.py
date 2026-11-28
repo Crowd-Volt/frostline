@@ -1,11 +1,11 @@
-import json
+import unittest
 from pathlib import Path
 from types import SimpleNamespace
-import unittest
 from unittest import mock
 
-from _scratch import scratch_dir
 import frostline_users as USERS
+import session_store_fake as SSF  # noqa: E402
+from _scratch import scratch_dir
 from owner_store_fake import owner_store
 
 
@@ -18,7 +18,7 @@ class DeviceReadGrants(unittest.TestCase):
         self.device = self.state / 'devices' / 'alice'
         self.owners.claim(self.device, 'alice')
         self.device.mkdir(parents=True)
-        (self.device / 'session.json').write_text(json.dumps(self.session))
+        SSF.put(self.device, self.session)
         for name, value in {
             'multi_user': lambda: True,
             'in_group': lambda user, group: user in ('alice', 'bob'),

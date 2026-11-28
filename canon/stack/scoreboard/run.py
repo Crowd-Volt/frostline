@@ -264,12 +264,9 @@ def rn_reap(dev):
 
 
 def session(dev):
-    try:
-        if CLI['single']:
-            return json.loads((Path(CLI['state'] or R) / 'frostline-agent/session.json').read_text())
-        return json.loads((Path(CLI['state'] or R) / 'frostline-agent/devices' / dev / 'session.json').read_text())
-    except (OSError, ValueError):
-        return {}
+    """the device's session record, as `frostline status` reports it (the session store is the core's)"""
+    out = fl(dev, ['status'], 20)
+    return out if out.get('ok') is not False else {}
 
 
 def own_app_run(run):

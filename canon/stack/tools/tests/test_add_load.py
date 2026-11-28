@@ -42,7 +42,7 @@ class TracerMatch(unittest.TestCase):
 
 class LoadGate(unittest.TestCase):
     def test_loaded_host_is_busy(self):
-        with mock.patch.object(fl, 'session_files', return_value=[]), mock.patch.object(fl, 'REORDER_LOAD_MAX', 0.75), \
+        with mock.patch.object(fl, 'stored_sessions', return_value={}), mock.patch.object(fl, 'REORDER_LOAD_MAX', 0.75), \
                 mock.patch.object(fl.os, 'sched_getaffinity', return_value={0, 1, 2, 3}):
             with mock.patch.object(fl.os, 'getloadavg', return_value=(5.6, 5.0, 4.0)):
                 self.assertFalse(fl._fg_quiet(0)[0])

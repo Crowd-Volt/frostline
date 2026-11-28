@@ -154,7 +154,7 @@ class ServiceSide(unittest.TestCase):
 
     def sessions(self, owners):
         """live sessions (device -> owner) as live_sessions() and read_owner() would give them"""
-        paths = [(Path('/state/devices') / d / 'session.json', {'id': 's-' + d}) for d in owners]
+        paths = [(d, {'id': 's-' + d}) for d in owners]
         return mock.patch.object(self.F, 'live_sessions', lambda: paths), mock.patch.object(self.F.USERS, 'read_owner', lambda devdir: owners.get(Path(devdir).name))
 
     def call(self, cmd, owners, caller='bob', given=False):

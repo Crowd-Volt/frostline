@@ -1520,6 +1520,8 @@ class CacheAndProvenance(unittest.TestCase):
             env: dict[str, Any] = {
                 "Path": Path,
                 "STATE": state,
+                "SS": Mock(),
+                "DEVICE": None,
                 "read_session": lambda: session,
                 "supervise_tail": tail,
                 "_framelogs_restore": lambda _: None,

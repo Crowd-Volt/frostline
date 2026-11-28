@@ -62,31 +62,6 @@ class OutputsWithDevice(unittest.TestCase):
         self.assertEqual(dev, 'alice')
 
 
-class PlainUpBesideTools(unittest.TestCase):
-    """canon4.35.1 (root): a plain up beside only tool devices takes a free device; beside a person's session it stays busy"""
-    def free(self, sessions, dev_arg=None, device=None):
-        with mock.patch.object(F, 'live_sessions', lambda: [(None, x) for x in sessions]), \
-                mock.patch.object(F, '_DEV_ARG', dev_arg), mock.patch.object(F, 'DEVICE', device):
-            return F._up_free_device()
-
-    def test_exec_host_and_test_devices_only(self):
-        self.assertTrue(self.free([{'device': 'd1', 'exec_host': {'idle_s': 1800}}, {'device': 't1', 'xct': {}}]))
-
-    def test_background_cache_alone_keeps_solo(self):
-        self.assertFalse(self.free([{'device': 'bgcache'}]))
-        self.assertFalse(self.free([]))
-
-    def test_an_app_session_keeps_busy(self):
-        self.assertFalse(self.free([{'device': 'd1', 'exec_host': {'idle_s': 1}}, {'device': None, 'app': {}}]))
-        self.assertFalse(self.free([{'device': 'alice', 'app': {}}]))
-
-    def test_solo_exec_host_keeps_busy(self):
-        self.assertFalse(self.free([{'device': None, 'exec_host': {'idle_s': 1800}}]))
-
-    def test_explicit_device_untouched(self):
-        self.assertFalse(self.free([{'device': 'd1', 'exec_host': {}}], dev_arg='d3'))
-
-
 class BusyNext(unittest.TestCase):
     def test_other_caller_gets_own_device(self):
         with mock.patch.dict(os.environ, {'FROSTLINE_CALLER': 'alice', 'USER': 'frostline'}), mock.patch.object(F, 'DEVICE', None):
@@ -98,12 +73,6 @@ class BusyNext(unittest.TestCase):
         for caller in ('frostline', 'a.b@c', ''):
             with mock.patch.dict(os.environ, {'FROSTLINE_CALLER': caller, 'USER': 'frostline'}), mock.patch.object(F, 'DEVICE', None):
                 self.assertIn('frostline down', F.busy_next())
-
-    def test_host_busy_names_own_device(self):
-        with mock.patch.dict(os.environ, {'FROSTLINE_CALLER': 'alice', 'USER': 'frostline'}):
-            self.assertIn('FROSTLINE_DEVICE=alice', F.host_busy_next())
-        with mock.patch.dict(os.environ, {'FROSTLINE_CALLER': 'a.b', 'USER': 'frostline'}):
-            self.assertIn('FROSTLINE_DEVICE=NAME', F.host_busy_next())
 
     def test_named_device_busy(self):
         with mock.patch.dict(os.environ, {'FROSTLINE_CALLER': 'alice', 'USER': 'frostline'}), mock.patch.object(F, 'DEVICE', 'alice'):

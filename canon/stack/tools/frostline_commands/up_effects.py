@@ -89,7 +89,10 @@ class StagedLaunch:
 
 def _check_label(label: str, host: Host) -> None:
     rows = LBL.live_rows(
-        host.session_files(), host.USERS.read_owner, host.supervisor_alive, host.DEVICE
+        host.stored_sessions(),
+        lambda key: host.USERS.read_owner(host._session_dir(key)),
+        host.supervisor_alive,
+        host.DEVICE,
     )
     owner = host.CALLER if host.MULTI else None
     if error := LBL.label_error(label, host.AGENT_ROOT / "devices", owner, rows):
@@ -124,7 +127,7 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
         return None
     host.require_read(session, host.DEVICE)
     app = session.get("app") or {}
-    running = host._holder(host.SESSION, session)["app"]
+    running = host._holder(host.DEVICE, session)["app"]
     target = a.target
     path = host._resolve_caller_app(a, target) if target else None
     requested = (host.H.app_info(path) or {}).get("bundle_id") if path else None
@@ -432,7 +435,7 @@ def reserve_launch(
     s = host.read_session()
     if s and s.get("state") not in ("ended", "failed") and host.supervisor_alive(s):
         h = host._holder(
-            host.SESSION, s
+            host.DEVICE, s
         )  # L4-0247: say where, since when, and what to do
         cmd = host._down_cmd(h)
         nxt = host._next_down(h)

@@ -2,7 +2,6 @@
 JSON; error "busy" and exit code 4 are unchanged. Before: "a solo launch holds LAUNCH.lock (devices wait for it to end)" and
 "another launch is live (mldr pid N)" (the build stream met both on the team box and could not tell what to do).
 Run: python3 -m unittest canon/stack/tools/tests/test_busy_messages.py"""
-import json
 import os
 import subprocess
 import sys
@@ -22,6 +21,7 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 import frostline_human as H  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 from owner_store_fake import owner_store  # noqa: E402
 
 
@@ -47,7 +47,7 @@ class _Box(unittest.TestCase):
         d.mkdir(parents=True, exist_ok=True)
         s = dict({'id': 'S-%s' % (device or 'solo'), 'state': 'ready', 't_up': self.t0, 'app_seconds': 1380,
                   'bound_end': self.t0 + 1400, 'app': {'app_name': app}, 'prefix': str(d / 'dn-0000abcd' / 'p')}, **kw)
-        (d / 'session.json').write_text(json.dumps(s))
+        SSF.put(d, s)
         if owner and device is not None:
             self.owners.claim(d, owner)
         elif owner:

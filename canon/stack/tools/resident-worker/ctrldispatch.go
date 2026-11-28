@@ -44,7 +44,8 @@ type ctrlDevice struct {
 	appScale    int                // the scale the app sees (1..3): native capture's scale 0
 	nonces      map[int64]struct{} // native capture nonces issued by this server (its epoch)
 	socketRoot  string             // the state root: its control-socket directory holds every device's endpoint (nsguard hides it)
-	sessionFile string
+	sessionKey  string
+	coreSocket  string
 	sid         string
 	tUp         json.RawMessage
 	frames      string // the live frames directory path (renamed to frames.g<N> by a relaunch)
@@ -61,13 +62,13 @@ type ctrlDevice struct {
 }
 
 func newCtrlDevice(rec map[string]any) (*ctrlDevice, error) {
-	d := &ctrlDevice{state: rStr(rec, "state"), socketRoot: rStr(rec, "socket_root"), key: rStr(rec, "key"), appScale: int(rNum(rec, "app_scale")), sessionFile: rStr(rec, "session_file"), sid: rStr(rec, "sid"),
+	d := &ctrlDevice{state: rStr(rec, "state"), socketRoot: rStr(rec, "socket_root"), key: rStr(rec, "key"), appScale: int(rNum(rec, "app_scale")), sessionKey: rStr(rec, "session_key"), coreSocket: rStr(rec, "core_socket"), sid: rStr(rec, "sid"),
 		frames: rStr(rec, "frames"), textTimeout: time.Duration(rNum(rec, "text_timeout_s") * float64(time.Second)),
 		screenW: rNum(rec, "screen_w"), screenH: rNum(rec, "screen_h"), pinFd: -1, log: newRidLog()}
 	if t, ok := rec["t_up"]; ok {
 		d.tUp, _ = json.Marshal(t)
 	}
-	if d.state == "" || d.socketRoot == "" || d.key == "" || d.appScale < 1 || d.appScale > 3 || d.sessionFile == "" || d.sid == "" || d.frames == "" || d.textTimeout <= 0 || d.screenW <= 0 || d.screenH <= 0 {
+	if d.state == "" || d.socketRoot == "" || d.key == "" || d.appScale < 1 || d.appScale > 3 || d.sessionKey == "" || d.sid == "" || d.frames == "" || d.textTimeout <= 0 || d.screenW <= 0 || d.screenH <= 0 {
 		return nil, errors.New("control record incomplete")
 	}
 	d.startGen = generation(d.frames)
@@ -110,16 +111,16 @@ func isDigits(s string) bool {
 
 func unavailable(why string) *ctrlError { return cfail("unavailable", why, nil) }
 
-func (d *ctrlDevice) readSession() map[string]any {
-	b, err := os.ReadFile(d.sessionFile)
+// readSession is the session record (empty: none). It is unavailable only when the core never answered for it.
+func (d *ctrlDevice) readSession() (map[string]any, error) {
+	s, _, found, err := readStoredSession(d.coreSocket, d.sessionKey)
 	if err != nil {
-		return map[string]any{}
+		return nil, unavailable("the session store is not answering (" + err.Error() + ")")
 	}
-	var s map[string]any
-	if json.Unmarshal(b, &s) != nil || s == nil {
-		return map[string]any{}
+	if !found {
+		return map[string]any{}, nil
 	}
-	return s
+	return s, nil
 }
 
 // pin returns a duplicate of the descriptor of the frames directory of the session's current generation, and that
@@ -503,7 +504,10 @@ func (d *ctrlDevice) beforePublish(fr string, deadline time.Time, cancelled func
 
 // dispatch runs one tree, look or tap call.
 func (d *ctrlDevice) dispatch(method string, p map[string]json.RawMessage, deadline time.Time, cancelled func() bool) (map[string]any, error) {
-	cur := d.readSession()
+	cur, err := d.readSession()
+	if err != nil {
+		return nil, err
+	}
 	fd, gen, err := d.pin(cur)
 	if err != nil {
 		return nil, err

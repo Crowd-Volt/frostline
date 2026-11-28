@@ -57,6 +57,7 @@ import time
 from pathlib import Path
 
 import frostline_forward as FWD
+import frostline_sessions as SS
 import frostline_users as USERS
 
 NFT = '/usr/sbin/nft'
@@ -692,10 +693,8 @@ def check_localhost_unit(state: Path, device: str | None, caller: str, unit: str
     """Match the unit to the device launch receipt and a live controller for this boot."""
     if not re.fullmatch(r'ios-linux-app-[A-Za-z0-9_.@\-]+\.service', unit):
         raise Refused('usage', 'localhost requires the device app unit')
-    root = state / 'frostline-agent'
-    device_dir = root / 'devices' / device if device else root
     try:
-        session = json.loads(read_state_receipt(state, device_dir / 'session.json'))
+        session = SS.read(device or SS.SOLO) or {}
         run = Path(session['run'])
         if session.get('device') != device or session.get('state') in ('failed', 'ended') or run.parent != state / 'runs':
             raise Refused('permission', 'localhost requires the active run for the selected device')

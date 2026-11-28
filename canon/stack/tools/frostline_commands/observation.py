@@ -14,6 +14,7 @@ from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
 from .interactive_specs import OWNER as OWNER
 from .interactive_specs import SCREENSHOT as SCREENSHOT
+from .interactive_specs import SESSION as SESSION
 from .interactive_specs import SHOT as SHOT
 from .interactive_specs import STATS as STATS
 from .interactive_specs import UI_TREE as UI_TREE
@@ -76,6 +77,14 @@ def owner(_a: object, host: Host) -> Result | None:
     raise host.Fail(
         "usage",
         "_owner is served by the box service (frostline-core), not by the frostline CLI.",
+    )
+
+
+def session(_a: object, host: Host) -> Result | None:
+    """_session is served by frostline-core itself (a Go handler); the Python CLI never runs it."""
+    raise host.Fail(
+        "usage",
+        "_session is served by the box service (frostline-core), not by the frostline CLI.",
     )
 
 

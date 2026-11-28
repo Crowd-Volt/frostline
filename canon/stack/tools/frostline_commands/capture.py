@@ -93,6 +93,37 @@ def record(
         ) from error
 
 
+def _take_authority(
+    host: Host, session: dict, core_work: str | None
+) -> Callable[..., None]:
+    """a take's check that its source is still this session and still the caller's to read. Mid-take, a store that cannot
+    be reached is no answer (ruling 1: the take goes on, for the outage bound); its start and end wait for one."""
+    down: list[float] = []  # since when no store has answered
+
+    def source() -> None:
+        if host.USERS.multi_user():
+            host.require_read(session, host.DEVICE)
+        if (core_work or host.USERS.multi_user()) and (
+            host.read_session_raw() or {}
+        ).get("id") != session.get("id"):
+            raise host.Fail("permission", "The recording source session changed.")
+
+    def authorize(wait: bool = False) -> None:
+        if core_work and (Path(core_work) / "cancelled").exists():
+            raise host.Fail("capture-start", "The deferred recording was cancelled.")
+        try:
+            host.SS.retry(source, host.SS.RESUME_WAIT_S if wait else 0)
+            down.clear()
+        except OSError as e:
+            if not getattr(e, "unreachable", False):
+                raise
+            down.append(time.monotonic())
+            if wait or down[-1] - down[0] >= host.SS.RESUME_WAIT_S:
+                raise host.Fail("session", f"The take cannot be authorized: {e}") from e
+
+    return authorize
+
+
 def _record(
     a: argparse.Namespace,
     host: Host,
@@ -304,15 +335,7 @@ def _record(
         if expected != s.get("id"):
             raise host.Fail("permission", "The recording source session changed.")
 
-    def authorize() -> None:
-        if core_work and (Path(core_work) / "cancelled").exists():
-            raise host.Fail("capture-start", "The deferred recording was cancelled.")
-        if host.USERS.multi_user():
-            host.require_read(s, host.DEVICE)
-        if (core_work or host.USERS.multi_user()) and (
-            host.read_session_raw() or {}
-        ).get("id") != s.get("id"):
-            raise host.Fail("permission", "The recording source session changed.")
+    authorize = _take_authority(host, s, core_work)
 
     if a.raw and a.video:
         raise host.Fail(
@@ -645,13 +668,13 @@ def _record(
         s, getattr(a, "adaptive_rate", False)
     )  # lane active-density r3
     try:
-        authorize()
+        authorize(wait=True)
         # active-density r7: a recording consumes every frame, so DisplayHost draws them while it runs. The lease is taken here,
         # where every recording passes (foreground, the --background worker, a region crop, diffsmoke's record_start), and not in
         # a wrapper only some callers use. --status, --stop and the --background parent returned above and take none.
         with host.pixel_lease(s):
             summ = rec.run()
-        authorize()
+        authorize(wait=True)
         summ["frame_rate"] = host._record_rate_end(s, rate_hold)
         if crop:
             import frostline_motion as MO

@@ -139,13 +139,13 @@ def run(a: StatusArgs, host: Host) -> Result:
 
         ended = []
         out["forwards"] = host._forward_rows(
-            host.SESSION.parent,
+            host.STATE,
             FWD.listing(
                 host._forward_dir(), sweep=False, stopped=ended, report_dead=True
             ),
         )
         if ended:  # lab 5 r22 (review 10): a forward that ended without being removed says so, and why
-            out["forwards_ended"] = host._forward_rows(host.SESSION.parent, ended)
+            out["forwards_ended"] = host._forward_rows(host.STATE, ended)
     except Exception:  # noqa: BLE001
         out["forwards"] = []
     if s.get("frames"):

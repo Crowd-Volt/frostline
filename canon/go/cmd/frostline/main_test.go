@@ -503,14 +503,12 @@ func TestFlowEnvDoesNotEnterLegacyArgvOrCallJournal(t *testing.T) {
 // Use the actual legacy transcript writer with the argv produced by the service codec.
 func checkFlowCallJournal(ctx context.Context, tools, dir, secret string, argv []string) error {
 	const transcript = `
-import json
 import os
 from pathlib import Path
 import frostline_core as core
 
 run = Path(os.environ["FLOW_TEST_RUN"])
-core.SESSION = run / "session.json"
-core.SESSION.write_text(json.dumps({"run": str(run)}))
+core.read_session_raw = lambda: {"run": str(run)}  # the session record lives in the core's store: stand in for it
 core.transcript({"cmd": "flow", "ok": True})
 `
 	pythonArgs := append([]string{"-B", "-c", transcript}, argv...)

@@ -98,9 +98,9 @@ def kits_root(cfg):
 
 
 def current_piece(fixture_pid=None):
-    """the actively-running simulator processes: darlingserver, the booted mldr and the DisplayHost compositor.
-    These are the ground truth for "a device is up": a killed chain parent (the harness supervisor) can leave a
-    device running, so the session file alone is not enough (L4-0180)."""
+    """the actively-running simulator processes: darlingserver, the booted mldr and the DisplayHost compositor, and a device's
+    supervisor (`frostline.py _supervise SID`). These are the ground truth for "a device is up": a killed chain parent can leave
+    a device running, and a session still launching has a supervisor before it has a simulator (L4-0180)."""
     names = {b'darlingserver', b'DisplayHost', b'mldr'}
     if fixture_pid is not None:   # unit tests inject a fake /proc scan
         return fixture_pid
@@ -115,36 +115,21 @@ def current_piece(fixture_pid=None):
                 continue
             if comm in names:
                 out.append(int(pid))
+                continue
+            try:
+                argv = (Path('/proc') / pid / 'cmdline').read_bytes().split(b'\0')
+            except OSError:
+                continue
+            if b'_supervise' in argv and any(x.endswith(b'/frostline.py') for x in argv):
+                out.append(int(pid))
     except OSError:
         pass
     return out
-
-
-def session_files(cfg):
-    root = cfg.state / 'frostline-agent'
-    out = [root / 'session.json']
-    try:
-        out += sorted(p / 'session.json' for p in (root / 'devices').iterdir() if p.is_dir())
-    except OSError:
-        pass
-    return out
-
-
-def live_session(cfg):
-    for p in session_files(cfg):
-        try:
-            s = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
-        if s.get('state') not in ('ended', 'failed'):
-            return p, s
-    return None, None
 
 
 def device_is_up(cfg, _processes=None):
-    """refuse an update while anything could be torn down by it: a live session, or a device process its supervisor forgot."""
-    if live_session(cfg)[0]:
-        return True
+    """refuse an update (and a rollback below the session store, root ruling 2) while anything could be torn down by it: a device
+    process is running. The standalone updater has no way to the core's session store; the processes are the ground truth (L4-0180)."""
     return bool(current_piece(_processes))
 
 
@@ -536,7 +521,7 @@ def cmd_rollback(args, cfg):
     if not (root / 'prev').is_symlink():
         raise UpdateError('nothing to roll back to (only one kit here, or none retired)')
     if device_is_up(cfg):
-        raise UpdateError('a device is up; run `frostline down` first, then rollback')
+        raise UpdateError('A rollback below this kit needs every session down first: run `frostline down --all`, then roll back.')
     prev = os.readlink(root / 'prev')
     prev2 = os.readlink(root / 'prev2') if (root / 'prev2').is_symlink() else None
     cur = os.readlink(root / 'current') if (root / 'current').is_symlink() else None

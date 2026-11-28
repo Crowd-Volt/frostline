@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_read_route_matrix import Base, ROLES, SECRET, run_cli   # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 
 OTHER = {'T_OTHER_UID_USER': 'flbob'}   # the test runner stands in for every account but flbob: files it makes are not flbob's
 
@@ -82,7 +83,7 @@ class DoctorBundle(Base):
     def test_the_implicit_last_run_is_the_callers_own_never_another_members(self):
         import shutil
         shutil.rmtree(self.state / 'runs' / 'sess-flbob')   # bob has no run of his own
-        (self.agent / 'devices' / 'flbob' / 'session.json').unlink()
+        SSF.drop(self.agent / 'devices' / 'flbob')
         out = self.state / 'o1'
         out.mkdir()
         rc, res, text = run_cli(['doctor', '--bundle', '--out', str(out)], self.state, 'flbob')

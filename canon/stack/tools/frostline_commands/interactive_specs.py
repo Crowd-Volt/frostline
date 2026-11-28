@@ -691,6 +691,60 @@ OWNER = Command[OwnerArgs, Host, Result | None](
 
 
 @dataclass(frozen=True, slots=True)
+class SessionArgs:
+    action: str | None = flag(
+        None, "action"
+    )  # get | put | merge | list | boot-put | boot-get; frostline-core's handler checks it
+    device: str | None = flag(
+        None, "device", nargs="?"
+    )  # a device name, @solo, or (boot-*) a run id
+    doc: str | None = flag(None, "--doc")  # JSON text
+    fields: str | None = flag(None, "--fields")  # JSON list (merge)
+    expect: str | None = flag(None, "--expect")  # JSON object (merge)
+
+
+# The session authority (W2-lifecycle design 2.1): the device session record and the run's boot record live in the core's
+# SQLite store, served natively by frostline-core (cmd/frostline-core session_store.go). The service account and root (and a
+# frostline-admin running a CLI tree directly) may call it; the Python CLI reaches it through frostline_sessions and never
+# executes it.
+SESSION = Command[SessionArgs, Host, Result | None](
+    name="_session",
+    args_type=SessionArgs,
+    handler=LazyHandler("observation", "session"),
+    routes=frozenset((Route.LOCAL,)),
+    manifest_verbs={
+        "_session": {
+            "parser": "frostline.parser",
+            "json": "global",
+            "human": "frostline_human.render:fallback",
+            "mcp": {},
+            "guard": {
+                "device_gate": "exempt",
+                "shared_box": "runtime/admin",
+                "stdin": False,
+                "default_deadline_s": 300,
+                "serve_scope": [],
+            },
+            "kit": [
+                "frostline.py",
+                "frostline_commands/host.py",
+                "frostline_commands/observation.py",
+                "frostline_commands/schema.py",
+                "frostline_core.py",
+                "frostline_guard.py",
+                "frostline_human.py",
+                "frostline_parser.py",
+            ],
+            "policy": None,
+            "skill": False,
+            "cli_only": "This route has no dedicated tool in the current MCP surface.",
+            "not_in_skill": "Internal entry point.",
+        }
+    },
+)
+
+
+@dataclass(frozen=True, slots=True)
 class EnrollArgs:
     action: str | None = flag(
         None, "action"
@@ -784,5 +838,16 @@ EVIDENCE = Command[EvidenceArgs, Host, Result | None](
 
 COMMANDS = {
     command.name: command
-    for command in (SCREENSHOT, LOOK, TAP, STATS, UI_TREE, SHOT, BLOB, OWNER, EVIDENCE)
+    for command in (
+        SCREENSHOT,
+        LOOK,
+        TAP,
+        STATS,
+        UI_TREE,
+        SHOT,
+        BLOB,
+        OWNER,
+        SESSION,
+        EVIDENCE,
+    )
 }

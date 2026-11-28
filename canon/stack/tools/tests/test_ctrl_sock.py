@@ -27,6 +27,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import frostline_ctrl_sock as CTRL  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 from _activity import present_bytes  # noqa: E402
 from frostline_commands.specs import TAP as TAP_SPEC  # noqa: E402
 from test_resident_worker import worker_binary  # noqa: E402
@@ -144,7 +145,7 @@ class ClientSide(unittest.TestCase):
 class GoServer:
     """`frostline-resident ctrl-serve` for one session: the parked supervisor's control server alone."""
 
-    def __init__(self, cli, session, *, preexec_fn=None) -> None:
+    def __init__(self, cli, session, core: SSF.CoreSocket, *, preexec_fn=None) -> None:
         binary = worker_binary()
         if binary is None:
             raise unittest.SkipTest('no Go toolchain to build the resident worker')
@@ -153,11 +154,12 @@ class GoServer:
         assert self.proc.stdin is not None and self.proc.stdout is not None and self.proc.stderr is not None
         self.stdin, self.stdout, self.stderr = self.proc.stdin, self.proc.stdout, self.proc.stderr
         session['supervisor_pid'] = self.proc.pid
-        cli.SESSION.write_text(json.dumps(session))
+        SSF.STORE.put('@solo', session)
         with mock.patch.object(cli, 'SCREEN_W', 402), mock.patch.object(cli, 'SCREEN_H', 874), \
                 mock.patch.object(os, 'getpid', return_value=self.proc.pid):
             record = cli._control_record(session)
         record['text_timeout_s'] = 3.0
+        record['core_socket'] = core.path
         path = Path(cli.STATE) / 'ctrl-record.json'
         path.write_text(json.dumps(record))
         self.stdin.write(str(path) + '\n')
@@ -179,6 +181,8 @@ class GoServer:
 class CliBridge(unittest.TestCase):
     def setUp(self):
         self.top = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.core = SSF.CoreSocket(str(self.top / 'core.sock'))   # the store the Go worker reads the session from
+        self.addCleanup(self.core.close)
         with mock.patch.dict(os.environ, {'FROSTLINE_HOME': str(TOOLS.parent), 'FROSTLINE_STATE': str(self.top / 'state')}), \
                 mock.patch.object(sys, 'argv', ['frostline']):
             import frostline_core as frostline
@@ -191,20 +195,20 @@ class CliBridge(unittest.TestCase):
                         'supervisor_pid': os.getpid(), 'context': 12}
         self.root = self.top / 'root'   # the state root: every device's control socket (nsguard hides it)
         self.root.mkdir(mode=0o700)
-        self.enterContext(mock.patch.multiple(self.cli, INSTALLED=True, STATE=self.state, SESSION=self.state / 'session.json',
+        self.enterContext(mock.patch.multiple(self.cli, INSTALLED=True, STATE=self.state,
                                              R=self.root, MULTI=False, CALLER=None, DEVICE=None))
         self.enterContext(mock.patch.object(self.cli.USERS, 'multi_user', return_value=False))
         self.enterContext(mock.patch.object(self.cli, 'supervisor_alive', return_value=True))
-        self.cli.SESSION.write_text(json.dumps(self.session))
+        SSF.STORE.put('@solo', self.session)
 
     def serve(self, **options):
-        server = GoServer(self.cli, self.session, **options)
+        server = GoServer(self.cli, self.session, self.core, **options)
         self.addCleanup(server.close)
         return server
 
     def write_session(self, **changes):
         self.session.update(changes)
-        self.cli.SESSION.write_text(json.dumps(self.session))
+        SSF.STORE.put('@solo', self.session)
 
     def answer(self, request, response, body, frames=None, timeout=4):
         """the guest: answers `request` in `frames` with `body` once it shows up"""
@@ -231,7 +235,7 @@ class CliBridge(unittest.TestCase):
         record = self.cli._control_record(self.session)
         self.assertEqual(record['key'], self.cli._control_session_key(self.session, os.getpid()))
         self.assertEqual((record['sid'], record['frames'], record['t_up']), ('test', str(self.frames), self.session['t_up']))
-        self.assertEqual((record['state'], record['session_file']), (str(self.state), str(self.cli.SESSION)))
+        self.assertEqual((record['state'], record['session_key']), (str(self.state), '@solo'))
         self.assertEqual(record['socket_root'], str(self.root))
 
     def test_a_checkout_that_is_not_installed_publishes_no_socket(self) -> None:

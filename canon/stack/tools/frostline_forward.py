@@ -876,13 +876,6 @@ class Agent:
         return 0
 
 
-def _unpriv_start():
-    try:
-        return open('/proc/sys/net/ipv4/ip_unprivileged_port_start').read().strip()
-    except OSError:
-        return '1024'
-
-
 def check_spec(spec):
     """(error, message) or None for an agent spec from the laptop: {'id', 'port', 'name'?}"""
     if not isinstance(spec, dict) or not ID_RE.match(str(spec.get('id') or '')):

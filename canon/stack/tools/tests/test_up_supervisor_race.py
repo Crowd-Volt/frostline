@@ -6,11 +6,9 @@ to failed because /proc/<pid>/cmdline did not show the supervise command at that
 
 Run: python3 -m unittest canon/stack/tools/tests/test_up_supervisor_race.py
 """
-import json
 import os
 import signal
 import sys
-import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -24,6 +22,7 @@ os.environ['FROSTLINE_STATE'] = scratch_dir(prefix='lab-l4-0250-')
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 
 
 def fork_without_exec():
@@ -44,14 +43,9 @@ READ_SESSION = F.read_session
 class SupervisorGrace(unittest.TestCase):
     def setUp(self):
         self.d = scratch_dir(self.addCleanup, prefix='lab-l4-0250-s-')
-        self._session = F.SESSION
-        F.SESSION = Path(self.d) / 'session.json'
-
-    def tearDown(self):
-        F.SESSION = self._session
 
     def write(self, row):
-        F.SESSION.write_text(json.dumps(row))
+        SSF.STORE.put('@solo', row)
 
     def test_fork_exec_window_is_alive_within_grace_only(self):
         pid, w = fork_without_exec()
@@ -139,18 +133,12 @@ class UpPoll(unittest.TestCase):
 class SupervisorWritesScoped(unittest.TestCase):
     def setUp(self):
         self.d = scratch_dir(self.addCleanup, prefix='lab-l4-0250-w-')
-        self._session, self._state = F.SESSION, F.STATE
-        F.STATE = Path(self.d)
-        F.SESSION = F.STATE / 'session.json'
-
-    def tearDown(self):
-        F.SESSION, F.STATE = self._session, self._state
 
     def test_exiting_supervisor_cannot_overwrite_the_next_session(self):
         F.write_session({'id': 'next', 'state': 'booting', 'supervisor_pid': 1, 'supervisor_t': time.time()})
         old = {'id': 'previous', 'state': 'stopping'}
         self.assertFalse(F.supervisor_merge('previous', old, {'state': 'ended'}))
-        self.assertEqual(json.loads(F.SESSION.read_text())['id'], 'next')
+        self.assertEqual(SSF.STORE.docs['@solo']['id'], 'next')
         self.assertEqual(old['state'], 'ended')                           # kept in the supervisor's own copy
 
     def test_merge_never_persists_the_orphan_view(self):
@@ -158,31 +146,16 @@ class SupervisorWritesScoped(unittest.TestCase):
         self.assertEqual(READ_SESSION()['state'], 'failed')             # the read-side view
         s = {'id': 'me'}
         self.assertTrue(F.supervisor_merge('me', s, {'boot': {'x': 1}}))
-        row = json.loads(F.SESSION.read_text())
+        row = SSF.STORE.docs['@solo']
         self.assertEqual(row['state'], 'booting')
         self.assertNotIn('orphaned', row)
         self.assertEqual(row['boot'], {'x': 1})
 
-    def test_replacement_writer_blocks_during_supervisor_merge(self):
-        import fcntl
-        from unittest import mock
-        F.write_session({'id':'me', 'state':'booting'})
-        real = F.read_session_raw
-        checked = []
-        def read():
-            fd = os.open(str(F.SESSION) + '.lock', os.O_RDWR)
-            try:
-                with self.assertRaises(BlockingIOError):
-                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                checked.append(True)
-                return real()
-            finally:
-                os.close(fd)
-        with mock.patch.object(F, 'read_session_raw', side_effect=read):
-            self.assertTrue(F.supervisor_merge('me', {}, {'state':'ready'}))
-        self.assertEqual(checked, [True])
-        F.write_session({'id':'replacement'})
-        self.assertFalse(F.supervisor_merge('me', {}, {'state':'ended'}))
+    def test_a_replacement_session_is_never_merged_into(self):
+        F.write_session({'id': 'me', 'state': 'booting'})
+        self.assertTrue(F.supervisor_merge('me', {}, {'state': 'ready'}))
+        F.write_session({'id': 'replacement'})
+        self.assertFalse(F.supervisor_merge('me', {}, {'state': 'ended'}))
         self.assertEqual(F.read_session_raw()['id'], 'replacement')
 
     def test_launch_failure_json_extra_has_reason(self):

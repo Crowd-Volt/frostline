@@ -17,9 +17,9 @@ import frostline_core as core  # noqa: E402
 import frostline_report  # noqa: E402
 import frostline_runs  # noqa: E402
 
-session = out / 'python-session.json'
-session.write_text(json.dumps({'run': str(run), 'state': 'ready'}))
-core.SESSION = session
+# the session record lives in the core's store: stand in for it (this oracle has no core socket)
+core.SS.read = lambda device: {'run': str(run), 'state': 'ready'}
+core.SS.list_all = lambda: {}
 core.CALL['argv'] = ['ui-tree', '--all']
 with contextlib.redirect_stdout(io.StringIO()):
     core.emit({'ok': True, 'cmd': 'ui-tree', 'nodes': []})

@@ -126,15 +126,9 @@ def devices(a: DevicesArgs | argparse.Namespace, host: Host) -> Result:
             "types": DEV.list_types(host._devices_dir()),
         }
     rows = []
-    for p in host.session_files():
-        try:
-            s = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
+    for key, s in host.stored_sessions().items():
         alive = host.supervisor_alive(s)
-        dname = s.get("device") or (
-            None if p.parent == host.AGENT_ROOT else p.parent.name
-        )
+        dname = s.get("device") or host._session_device(key)
         if USERS.read_denial(host.AGENT_ROOT, dname, s):
             continue
         rows.append(
@@ -143,7 +137,7 @@ def devices(a: DevicesArgs | argparse.Namespace, host: Host) -> Result:
                 "session": s.get("id"),
                 "label": LBL.shown(s, alive=alive),
                 # lab 4 L4-0224: who it belongs to (the ownership store; None: the solo session, the runtime's devices, single-user)
-                "owner": USERS.read_owner(p.parent) if dname else None,
+                "owner": USERS.read_owner(host._session_dir(key)) if dname else None,
                 # lab 3 v62 (L3-0340): the runtime's own device (the background shared-cache build and its order and
                 # LaunchServices passes): tools need not know its name to tell it from a user's session
                 "internal": dname == host.BG_DEVICE,
@@ -240,13 +234,9 @@ def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:
             next="frostline run list   (your own runs)",
         )
     protected = []
-    for (
-        sp
-    ) in host.session_files():  # live sessions and the last session of every device
-        try:
-            s = json.loads(sp.read_text())
-        except (OSError, ValueError):
-            continue
+    for s in (
+        host.stored_sessions().values()
+    ):  # live sessions and the last session of every device
         protected += [s.get("run"), s.get("app_run")]
     launch_r = GC.launch_roots(
         host.R
@@ -451,6 +441,7 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
             pass
         HC.merge_check(r, HC.codemode_check(host.CFG))
         HC.merge_check(r, HC.service_group_check())
+        HC.merge_check(r, HC.session_records_check(host.AGENT_ROOT))
         if host.HUMAN:
             print("\n".join(HC.render(host.UIO, r)))
             sys.exit(0 if r["ok"] else host.EXIT["error"])

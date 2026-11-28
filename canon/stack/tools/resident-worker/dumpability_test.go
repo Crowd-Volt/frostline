@@ -25,7 +25,7 @@ func TestResidentInitDeniesSameUIDProcRoot(t *testing.T) {
 	f := newFixture(t)
 	record := filepath.Join(f.state, "record.json")
 	body, err := json.Marshal(map[string]any{
-		"state": f.state, "socket_root": f.state, "key": f.key, "session_file": f.session,
+		"state": f.state, "socket_root": f.state, "key": f.key, "session_key": f.session, "core_socket": f.sock,
 		"sid": "test", "t_up": 1.5, "frames": f.frames, "screen_w": 402, "screen_h": 874,
 		"app_scale": 3, "text_timeout_s": f.textWait,
 	})

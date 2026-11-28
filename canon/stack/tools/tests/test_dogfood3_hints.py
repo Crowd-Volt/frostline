@@ -17,11 +17,13 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-d3-'))
 sys.argv = ['frostline']
 import frostline_errors as ERR  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 
 
 def cli(argv, state):
     env = dict({k: v for k, v in os.environ.items() if not k.startswith('FROSTLINE_')}, FROSTLINE_HOME=str(HERE.parent.parent),
-               FROSTLINE_STATE=state, FROSTLINE_OUTPUT='json')
+               FROSTLINE_STATE=state, FROSTLINE_OUTPUT='json', FL_FAKE_SESSIONS=str(Path(state) / 'fake-sessions.json'),
+               PYTHONPATH=str(Path(__file__).resolve().parent / 'fake_core'))
     p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py')] + argv, env=env, capture_output=True, timeout=120, cwd='/')
     return p.returncode, json.loads(p.stdout.decode().strip().splitlines()[-1])
 
@@ -57,8 +59,10 @@ class Flow(unittest.TestCase):
             agent = Path(d, 'frostline-agent')
             agent.mkdir()
             # the session an earlier `up Preferences` left behind (F10: the hint was `frostline up Preferences`)
-            (agent / 'session.json').write_text(json.dumps({'id': 'old', 'state': 'ended', 'reason': 'down', 'run': d, 't_up': 1.0,
-                                                            'app': {'display': 'Preferences', 'source': '/x/Preferences.app'}}))
+            os.environ['FL_FAKE_SESSIONS'] = str(Path(d) / 'fake-sessions.json')
+            self.addCleanup(os.environ.pop, 'FL_FAKE_SESSIONS', None)
+            SSF.STORE.put('@solo', {'id': 'old', 'state': 'ended', 'reason': 'down', 'run': d, 't_up': 1.0,
+                                    'app': {'display': 'Preferences', 'source': '/x/Preferences.app'}})
             f = Path(d, 'hello.yaml')
             f.write_text('- tapOn: "Tapped 0×"\n')
             rc, o = cli(['flow', str(f)], d)

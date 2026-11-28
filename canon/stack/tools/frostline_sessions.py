@@ -1,0 +1,234 @@
+"""The one Python client of the session store (root ruling 11-26 "one state store"; design DESIGN-lifecycle-go.md section 4).
+
+Who is up, in which state, whose, which prefix and supervisor pid lives only in frostline-core's SQLite store (the internal verb
+_session, canon/go/cmd/frostline-core). Nothing in the state tree is a session authority: RUN/session.json and RUN/boot.json are
+projections the core writes for `run show`, report and doctor. A store that cannot answer raises SessionStoreError, never "no
+session". The supervisor alone buffers its writes while the core is down (root ruling 1: core down != devices down)."""
+
+import contextlib
+import errno
+import json
+import sys
+import time
+from collections.abc import Callable, Iterable, Mapping
+from typing import Any
+
+import frostline_users as U
+
+SOLO = "@solo"  # the key of the solo session (no --device)
+BUFFER_MAX, BUFFER_BYTES = 256, 1 << 20
+RESUME_WAIT_S = 120.0
+_buffer: list = []  # the supervisor's writes the core did not take: (action, device or run, args, essential)
+# in a supervisor only (hold): device -> the last record the core answered with
+_held: dict[str, dict[str, Any]] | None = None
+
+
+class SessionStoreError(OSError):
+    """frostline-core could not be reached: a session question has no answer yet, so ask again"""
+
+    unreachable = True  # as on frostline_users.OwnerStoreError: no answer is never "gone", "ended" or "nobody's"
+
+
+class SessionRefused(OSError):
+    """the core refused the call for good (invalid, too big, denied): the same call is never sent again"""
+
+
+class TransitionRefused(SessionRefused):
+    """the store refused a state change domain/lifecycle does not allow; nothing was written"""
+
+
+def key(device: str | None) -> str:
+    return device or SOLO
+
+
+def _call(action: str, device: str | None = None, **args: object) -> dict[str, Any]:
+    wire: dict[str, Any] = {"action": action}
+    if device is not None:
+        wire["device"] = device
+    try:
+        wire.update(
+            {
+                k: json.dumps(v, separators=(",", ":"), allow_nan=False)
+                for k, v in args.items()
+                if v is not None
+            }
+        )
+        return U.core_call("_session", wire, "the session store", action)
+    except (TypeError, ValueError) as e:  # not JSON (NaN)
+        raise SessionRefused(errno.EINVAL, f"the session store: {action}: {e}") from e
+    except U.OwnerStoreError as e:
+        kind = SessionStoreError if e.unreachable else SessionRefused
+        if e.wire_code == "stale_session":
+            kind = TransitionRefused
+        raise kind(e.errno, str(e)) from e
+
+
+def retry[T](call: Callable[[], T], wait_s: float = RESUME_WAIT_S) -> T:
+    """CALL's answer, waiting up to WAIT_S while a store cannot be reached"""
+    end = time.monotonic() + wait_s
+    while True:
+        try:
+            return call()
+        except OSError as e:
+            if not getattr(e, "unreachable", False) or time.monotonic() >= end:
+                raise
+            time.sleep(0.5)
+
+
+def hold(
+    wait_for: str | None = None,
+    seed: Mapping[str, Any] | None = None,
+    wait_s: float = RESUME_WAIT_S,
+) -> None:
+    """supervisor mode (ruling 1): while the core is down, read answers the last record it got plus the buffered writes and
+    boot records are buffered; others fail closed. WAIT_FOR: wait, bounded, until it can be read. SEED: the parked
+    worker's last-read record, so a re-exec while the core is down goes on with it at once."""
+    global _held
+    _held = {} if _held is None else _held
+    if wait_for is not None:
+        if seed:
+            _held[wait_for] = dict(seed)
+        retry(lambda: read(wait_for), wait_s)
+
+
+def drain(wait_s: float = RESUME_WAIT_S) -> bool:
+    """send the buffered writes before this process ends, waiting for the core; False: it did not come back in time"""
+    try:
+        retry(_flush, wait_s)
+    except SessionStoreError:
+        return False
+    return True
+
+
+def read(device: str) -> dict[str, Any] | None:
+    """the stored record of a device ('@solo' = the solo session), as written, or None"""
+    held = _held if _held is not None else {}
+    try:
+        _flush()
+        doc = _call("get", device).get("doc")
+    except SessionStoreError:
+        if device not in held:
+            raise
+        return dict(held[device])
+    if not isinstance(doc, dict):
+        return held.pop(device, None) and None
+    held[device] = dict(doc)
+    return doc
+
+
+def write(device: str, doc: Mapping[str, Any]) -> None:
+    _call("put", device, doc=doc)
+
+
+def merge(
+    device: str,
+    doc: Mapping[str, Any],
+    fields: Iterable[str],
+    expect: Mapping[str, Any] | None = None,
+) -> bool:
+    """change only FIELDS of the stored record, while it is still doc's session (id) and holds every EXPECT value: one
+    compare-and-set in the store. True when it wrote."""
+    _flush()
+    names = list(fields)
+    sent = {k: doc[k] for k in ("id", *names) if k in doc}  # a call frame holds 64 KiB
+    got = _call("merge", device, doc=sent, fields=names, expect=expect)
+    return bool(got.get("wrote"))
+
+
+def list_all() -> dict[str, dict[str, Any]]:
+    for _ in range(3):  # reply-sized pages of one snapshot; the core may let it go
+        out: dict[str, dict[str, Any]] = {}
+        got = _call("list")
+        while not got.get("expired"):
+            out.update(got.get("sessions") or {})
+            if "next" not in got:
+                return out
+            got = _call("list", got["next"])
+    raise SessionStoreError(errno.EAGAIN, "the session list changed under every read")
+
+
+def boot_write(run_id: str, doc: Mapping[str, Any]) -> None:
+    args = {"doc": json.loads(json.dumps(doc))}
+    if _held is None:
+        _flush()
+        _call("boot-put", run_id, **args)
+        return
+    _buffer[:] = [e for e in _buffer if e[:2] != ("boot-put", run_id)]
+    _keep(("boot-put", run_id, args, False))
+    with contextlib.suppress(
+        SessionStoreError
+    ):  # it stays queued until the core is back
+        _flush()
+
+
+def _report(e: SessionRefused, dropped: list) -> None:
+    print(
+        f"frostline: {e}; not written: {', '.join(dropped)}",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
+def _flush() -> None:  # in order; each write keeps its own id fence
+    while _buffer:
+        action, name, args, _ = _buffer[0]
+        if action == "merge":
+            _supervisor_send(name, args)
+        else:
+            try:
+                _call(action, name, **args)
+            except SessionRefused as e:
+                _report(e, ["the boot record"])
+        _buffer.pop(0)
+
+
+def _supervisor_send(device: str, args: dict[str, Any]) -> list:
+    """one supervisor merge; the fields the store took. What it refuses for good is reported and never sent again as it
+    was: after a refused state change (the record moved on) the rest goes in; after any other refusal each field goes by
+    itself, the state first, so one bad field never holds back a session's end. An unreachable core raises."""
+    fields = args["fields"]
+    try:
+        return fields if _call("merge", device, **args).get("wrote") else []
+    except SessionRefused as e:
+        _report(e, fields)
+        if isinstance(e, TransitionRefused):
+            parts = [[f for f in fields if f != "state"]]
+        else:
+            parts = [[f] for f in sorted(fields, key=lambda f: f != "state")]
+        doc = args["doc"]
+        return [
+            f
+            for part in parts
+            if 0 < len(part) < len(fields)
+            for f in _supervisor_send(
+                device,
+                {"doc": {k: doc[k] for k in ("id", *part) if k in doc}, "fields": part},
+            )
+        ]
+
+
+def _keep(entry: tuple[str, str, dict[str, Any], bool]) -> None:
+    """bounded by count and bytes: progress is dropped first, state changes stay"""
+    _buffer.append(entry)
+    while (
+        len(_buffer) > BUFFER_MAX
+        or sum(len(json.dumps(e[2])) for e in _buffer) > BUFFER_BYTES
+    ):
+        _buffer.pop(next((i for i, e in enumerate(_buffer) if not e[3]), 0))
+
+
+def supervisor_merge(device: str, sid: str, changes: Mapping[str, Any]) -> bool:
+    """merge CHANGES while the record is still session SID; buffered while the core cannot be reached. True: all of it
+    was written or buffered; False: the record is another session's, or the store refused some of it"""
+    doc = json.loads(json.dumps(dict(changes, id=sid)))
+    args = {"doc": doc, "fields": list(changes)}
+    try:
+        _flush()
+        took = _supervisor_send(device, args)
+    except SessionStoreError:
+        _keep(("merge", device, args, "state" in changes))
+        took = args["fields"]
+    held = (_held or {}).get(device, {})
+    if held.get("id") == sid:
+        held.update({k: doc[k] for k in took if k in doc})
+    return len(took) == len(changes)

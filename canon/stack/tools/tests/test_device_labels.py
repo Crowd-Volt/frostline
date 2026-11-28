@@ -6,7 +6,6 @@ or failed session shows no label; plain canonical selection and the unauthorized
 """
 
 import argparse
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -86,22 +85,16 @@ class Labels(unittest.TestCase):
         )  # the next session on the device starts without one
 
     def test_live_rows_skip_this_device_dead_and_unlabelled_sessions(self) -> None:
-        def write(dev: str, rec: dict) -> Path:
-            (self.devices / dev).mkdir(exist_ok=True)
-            p = self.devices / dev / "session.json"
-            p.write_text(json.dumps(rec))
-            return p
-
-        paths = [
-            write("alice", {"state": "ready", "label": "rt1"}),
-            write("alice-2", {"state": "ready", "label": "rt2"}),
-            write("alice-3", {"state": "ended", "label": "rt3"}),
-            write("bob", {"state": "ready"}),
-            write("alice-4", {"state": "ready", "label": "dead"}),
-        ]
+        sessions = {
+            "alice": {"state": "ready", "label": "rt1"},
+            "alice-2": {"state": "ready", "label": "rt2"},
+            "alice-3": {"state": "ended", "label": "rt3"},
+            "bob": {"state": "ready"},
+            "alice-4": {"state": "ready", "label": "dead"},
+        }
         rows = LBL.live_rows(
-            paths,
-            lambda d: d.name.split("-")[0],
+            sessions,
+            lambda d: d.split("-")[0],
             lambda s: s.get("label") != "dead",
             "alice-2",
         )
@@ -136,7 +129,7 @@ class LaunchLabels(unittest.TestCase):
             AGENT_ROOT=self.tmp, DEVICE="alice", MULTI=True, CALLER="alice"
         )
         host.Fail = lambda kind, message, **extra: ValueError(message)
-        host.session_files.return_value = []
+        host.stored_sessions.return_value = {}
         with mock.patch.object(
             up_effects, "configure_launch", return_value={}
         ) as configure:
@@ -145,14 +138,14 @@ class LaunchLabels(unittest.TestCase):
         configure.assert_not_called()
 
     def test_live_duplicate_is_rechecked_before_staging(self) -> None:
-        path = self.tmp / "devices" / "alice-2" / "session.json"
-        path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({"state": "ready", "label": "rt1"}))
         host = mock.Mock(
             AGENT_ROOT=self.tmp, DEVICE="alice", MULTI=True, CALLER="alice"
         )
         host.Fail = lambda kind, message, **extra: ValueError(message)
-        host.session_files.side_effect = [[], [path]]
+        host.stored_sessions.side_effect = [
+            {},
+            {"alice-2": {"state": "ready", "label": "rt1"}},
+        ]
         host.USERS.read_owner.return_value = "alice"
         host.supervisor_alive.return_value = True
         intent = up_effects.LaunchIntent(None, None, None, 0, 0, None, {}, {})

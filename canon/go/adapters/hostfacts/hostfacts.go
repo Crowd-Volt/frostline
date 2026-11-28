@@ -155,6 +155,24 @@ type OwnerBook interface {
 	RunOwner(ctx context.Context, run string) (owner string, found bool, err error)
 }
 
+// SoloSessionKey is the session store's key of the solo session (adapters/sqlite SoloSession).
+const SoloSessionKey = "@solo"
+
+// SessionBook is the box's one session authority: the core's SQLite store. A device's session record is never read from a
+// file in the state tree (device code can read that tree).
+type SessionBook interface {
+	SessionDoc(ctx context.Context, key string) (doc []byte, found bool, err error)
+}
+
+// StateBook is the ownership and session authority of the core's store.
+type StateBook interface {
+	OwnerBook
+	SessionBook
+}
+
+// ErrNoSessionBook means the host has no session authority wired in: a session question is then an error, never "no session".
+var ErrNoSessionBook = errors.New("no session store")
+
 // ErrNoOwnerBook means the host has no ownership authority wired in: every owner question is then an error, never
 // "no owner" (an unowned device is free to claim).
 var ErrNoOwnerBook = errors.New("no ownership store")

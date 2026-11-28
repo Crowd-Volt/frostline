@@ -63,7 +63,7 @@ var optionalTreeKeys = []string{"ax_ms", "ax_skipped", "ax_budget_hit", "ax_slow
 	"frontmost_nodes", "pruned"}
 
 // uiTreeRead serves ui-tree from the device's resident control socket.
-func uiTreeRead(ctx context.Context, c *service.Call, state string, uid uint32, owners hostfacts.OwnerBook,
+func uiTreeRead(ctx context.Context, c *service.Call, state string, uid uint32, owners hostfacts.StateBook,
 	history *treeHistory) service.Outcome {
 	args, ok := service.TypedArguments(c.Args).(*schema.UiTreeArgs)
 	if !ok {

@@ -9,6 +9,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -25,6 +26,12 @@ import frostline_runs as FRU  # noqa: E402
 from _names import STATE_RUN_DIR
 
 SECRET = 'Fl-' + 'abcdefABCDEF' + '0123456789'   # joined at run time
+
+
+
+def mirror(session: dict[str, Any]) -> None:
+    """RUN/session.json as frostline-core writes it on every session write (a projection for `run show`)"""
+    (Path(session['run']) / 'session.json').write_text(json.dumps(session, indent=1) + '\n')
 
 
 class Box(unittest.TestCase):
@@ -86,25 +93,11 @@ class Resolve(Box):
         self.assertIsNone(FRU.resolve('../' + STATE_RUN_DIR, self.runs)[0])
         self.assertIsNone(FRU.resolve(str(self.app_run), self.runs)[0])   # a path outside RUNS is never read
 
-    def test_session_mirror_keeps_no_secret_path(self):
-        FRU.mirror_session(self.session)
-        s, src = FRU.session_of(self.new)
-        self.assertEqual((src, s['id']), ('run record', 'agent-new'))
-        self.assertEqual(s['secrets'], {'names': ['PW']})
-        self.assertNotIn('/secret/path.json', (self.new / 'session.json').read_text())
-        FRU.mirror_session({'run': '/nonexistent/x'})   # never raises
-
-    def test_live_session_file_beats_the_mirror(self):
-        FRU.mirror_session(dict(self.session, state='booting'))
-        live = Path(self.tmp.name) / 'session.json'
-        live.write_text(json.dumps(self.session))
-        self.assertEqual(FRU.session_of(self.new, [live])[0]['state'], 'ended')
+    def test_live_session_record_beats_the_run_record(self):
+        mirror(dict(self.session, state='booting'))
+        self.assertEqual(FRU.session_of(self.new, [self.session])[0]['state'], 'ended')
         self.assertEqual(FRU.session_of(self.new, [])[0]['state'], 'booting')
-
-    def test_every_session_write_is_mirrored(self):   # MEASURED on lab-clean1: the supervisor writes through _write_session
-        src = (HERE / 'frostline_core.py').read_text()
-        body = src[src.index('def _write_session(s):'):src.index('def write_session(s, fields=None')]
-        self.assertIn('_mirror_session(s)', body)
+        self.assertEqual(FRU.session_of(self.new, [self.session])[1], 'session record')
 
 
 class Scrub(unittest.TestCase):
@@ -325,7 +318,7 @@ class Cli(Box):
         with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'read_session_raw', lambda: self.session), \
                 mock.patch.object(F, 'AGENT_ROOT', Path(self.tmp.name) / 'agent'), mock.patch.object(F, 'live_sessions', lambda: []), \
                 mock.patch.object(F, 'supervisor_alive', lambda s: False), mock.patch.object(F, 'MULTI', False):
-            FRU.mirror_session(self.session)
+            mirror(self.session)
             o = F.cmd_run(p.parse_args(['run', 'show']))
             self.assertEqual((o['run'], o['end']['cause']), ('agent-new', 'app bound reached'))
             self.assertEqual(F.cmd_run(p.parse_args(['run', 'list']))['count'], 2)

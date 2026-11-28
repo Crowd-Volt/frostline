@@ -596,10 +596,6 @@ def capabilities(key: str | None = None) -> dict[str, bool]:
     return {k: bool(v.get('value')) for k, v in (load_descriptor(key).get('capabilities') or {}).items()}
 
 
-def has_capability(name: str, key: str | None = None) -> bool:
-    return capabilities(key).get(name, False)
-
-
 # ---------------------------------------------------------------------------------------------
 # Setup rows and pins (the values frostline_setup and runtime/ui-runtime-inputs used to hard-code)
 
@@ -659,15 +655,6 @@ def descriptor_for_build(build: str, arch: str = 'arm64') -> dict:
             return d
     raise DescriptorError('no runtime descriptor for build %s/%s (known: %s)' % (
         build, arch, ', '.join(available_keys()) or 'none'))
-
-
-def known_runtime(version, build) -> bool:
-    """True when (runtime_version, runtime_build) is a pair some descriptor records (a receipt's runtime is known)."""
-    try:
-        d = descriptor_for_build(str(build))
-    except DescriptorError:
-        return False
-    return d['runtime']['version'] == version
 
 
 def base_layer_manifests() -> dict[str, tuple[str, str]]:

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import frostline_project as project
+import session_store_fake as SSF  # noqa: E402
 from test_flow_maestro import F
 
 
@@ -235,15 +236,13 @@ class OpenURL(unittest.TestCase):
         self.assertTrue(problems)
 
     def test_transcript_keeps_delivery_evidence_without_url_or_png(self) -> None:
-        session_file = self.root / "session.json"
-        session_file.write_text(json.dumps(self.session))
+        SSF.STORE.put("@solo", self.session)
         result = {
             "cmd": "open-url",
             "delivered": True,
             "frame": {"present_count": 1, "png_b64": "imagepayload"},
         }
         with (
-            patch.object(F, "SESSION", session_file),
             patch.dict(F.CALL, {"argv": ["open-url", "toy://secret"]}),
         ):
             F.transcript(result)

@@ -42,9 +42,10 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    import frostline_config as FC   # noqa: E402
+    import frostline_config as FC  # noqa: E402
 except Exception:   # noqa: BLE001 - a bare test may not resolve it; callers set env first
     FC = None
+import frostline_sessions as SS  # noqa: E402
 
 SECURE_DOT = '\u2022'
 DEFAULT_MAX_MB = 25.0
@@ -461,8 +462,7 @@ def find_run(arg, cfg):
             return runs / arg
         return None
     try:
-        s = json.loads((cfg.agent / 'session.json').read_text())
-        r = Path(s.get('run') or '')
+        r = Path((SS.read(SS.SOLO) or {}).get('run') or '')
         if r.is_dir():
             return r
         return None
@@ -474,29 +474,11 @@ def find_run(arg, cfg):
     return max(dirs, key=lambda d: d.stat().st_mtime)
 
 
-def read_session_record(cfg):
-    try:
-        return json.loads((cfg.agent / 'session.json').read_text())
-    except (OSError, ValueError):
-        return None
-
-
 def session_for_run(cfg, run_dir):
     """The session record that belongs to `run_dir` (solo or any device), else None. A historical --run usually has none:
-    each `up` overwrites the single session.json, so a scoreboard run's record is long gone; its own files are the source."""
-    cands = [cfg.agent / 'session.json']
-    devs = cfg.agent / 'devices'
-    try:
-        if devs.is_dir():
-            cands += [p / 'session.json' for p in devs.iterdir() if p.is_dir()]
-    except OSError:
-        pass
+    each `up` replaces its device's record, so a scoreboard run's record is long gone; its own files are the source."""
     want = str(run_dir).rstrip('/')
-    for c in cands:
-        try:
-            s = json.loads(c.read_text())
-        except (OSError, ValueError):
-            continue
+    for s in SS.list_all().values():
         if s.get('run') and str(s['run']).rstrip('/') == want:
             return s
     return None
@@ -757,8 +739,9 @@ def _build_report(run_dir, out_dir, scratch, secrets, max_mb, shots, extra):
 def _downscale_png(data):
     """Downscale a screenshot PNG if Pillow is present (cap width SHOT_WIDTH); else return unchanged."""
     try:
-        from PIL import Image
         import io
+
+        from PIL import Image
         im = Image.open(io.BytesIO(data)).convert('RGB')
         if im.width > SHOT_WIDTH:
             h = max(1, int(im.height * SHOT_WIDTH / im.width))

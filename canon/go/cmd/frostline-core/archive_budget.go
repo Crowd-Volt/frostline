@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"frostline/adapters/hostfacts"
 )
 
 const (
@@ -40,8 +42,9 @@ func (a archiveUsage) plus(b archiveUsage) archiveUsage {
 type archiveBudget struct {
 	active   map[uint32]archiveUsage
 	probe    func(string) (archiveUsage, uint64, error)
-	clock    func() time.Time // tests age partial blobs
-	blobs    blobLedgerCache  // member blob stores' last scans
+	clock    func() time.Time      // tests age partial blobs
+	sessions hostfacts.SessionBook // the session store the recording sweep asks whether a take's session is live
+	blobs    blobLedgerCache       // member blob stores' last scans
 	held     archiveUsage
 	uidLimit uint64 // tests lower it so their sparse files stay small; zero is archiveUIDBytes
 	mu       sync.Mutex
@@ -135,7 +138,7 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 	// Periodic saves do not reserve archive quota. Another account's
 	// saved data contributes only to the sampled free-space floor.
 	owner = owner.plus(dataOwner)
-	if sweepErr := sweepRecordings(ctx, state); sweepErr != nil {
+	if sweepErr := sweepRecordings(ctx, state, b.sessions); sweepErr != nil {
 		return sweepErr
 	}
 	takes, err := recordingUsage(ctx, state, uid, block)

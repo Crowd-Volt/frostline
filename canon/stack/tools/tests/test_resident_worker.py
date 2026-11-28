@@ -29,6 +29,7 @@ os.environ.setdefault('FROSTLINE_HOME', str(STACK))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-resident-'))
 
 import frostline_resident as FR   # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 
 _BIN = {}
 
@@ -300,7 +301,7 @@ open(os.path.join(T, 'monitor.pid'), 'w').write(str(mon.pid))
 open(os.path.join(T, 'other.pid'), 'w').write(str(other.pid))
 frames = os.path.join(T, 'frames')
 rec = {'sid': sid, 'stop_file': os.path.join(T, 'state', 'stop-' + sid), 'state_dir': os.path.join(T, 'state'),
-       'session_file': os.path.join(T, 'state', 'session.json'), 'receipt': os.path.join(frames, 'client-pid.txt'),
+       'session_key': '@solo', 'core_socket': os.environ['T_CORE_SOCKET'], 'receipt': os.path.join(frames, 'client-pid.txt'),
        'app_stderr': '', 'repair_real': '', 'timeline': os.path.join(T, 'timeline.jsonl'), 'device': False,
        'runsh_pid': runsh.pid, 'keep_fds': FR.inherited_fds(),
        'step_argv': [sys.executable, '-B', os.path.abspath(__file__), sid, '--step'],
@@ -355,6 +356,8 @@ class ParkedSupervisor(unittest.TestCase):
         self.script = self.t / 'frostline.py'   # the name supervisor_alive() looks for
         self.script.write_text(FAKE_SUPERVISOR)
         self.procs = []
+        self.core = SSF.CoreSocket(str(self.t / 'core.sock'))   # the store the worker reads the session from (wire v1 _session)
+        self.addCleanup(self.core.close)
 
     def tearDown(self):
         for p in self.procs:
@@ -367,7 +370,7 @@ class ParkedSupervisor(unittest.TestCase):
             pass
 
     def start(self, **env):
-        e = dict(os.environ, T_DIR=str(self.t), T_TOOLS=str(TOOLS), T_BINDIR=str(self.binary.parent), T_BIN=str(self.binary), **env)
+        e = dict(os.environ, T_DIR=str(self.t), T_CORE_SOCKET=self.core.path, T_TOOLS=str(TOOLS), T_BINDIR=str(self.binary.parent), T_BIN=str(self.binary), **env)
         with open(self.t / 'stderr.log', 'ab') as err:
             p = subprocess.Popen([sys.executable, '-B', str(self.script), 'sid1'], env=e, stdout=subprocess.DEVNULL, stderr=err)
         self.procs.append(p)
@@ -473,7 +476,7 @@ class ParkedSupervisor(unittest.TestCase):
 
     def test_active_cpu_move_at_handoff_follows_every_2_s(self):
         # #1184 review 4: a move already active when the worker starts is followed at once and every 2 s, with no new write
-        (self.t / 'state' / 'session.json').write_text(json.dumps({'id': 'sid1', 'cpus': [0], 'cpu_budget': {'moved_at': time.time()}}))
+        SSF.put(self.t / 'state', {'id': 'sid1', 'cpus': [0], 'cpu_budget': {'moved_at': time.time()}})
         p = self.start(T_DEVICE='1')
         self.assertTrue(wait_for(lambda: self.events().count('step repin') >= 3, 9), self.events())
         (self.t / 'state' / 'stop-sid1').write_text('1')

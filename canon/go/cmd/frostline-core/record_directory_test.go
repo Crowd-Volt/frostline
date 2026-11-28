@@ -8,9 +8,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
+	"frostline/adapters/hostfacts"
 	"frostline/adapters/legacy"
+	"frostline/adapters/sqlite"
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/schema"
@@ -113,6 +116,8 @@ esac
 	decode := service.SchemaDecoder(catalog(), "record")
 	peer := local.Principal{UID: 1000, Account: "alice"}
 	writeRecordSessionFixture(t, state)
+	bridge.archives.sessions = sessionsOf(state)
+	bridge.owners = sessionsOf(state).(*sqlite.Store) //nolint:forcetypeassert // the fixture's store
 	original := filepath.Join(state, "caller", "recording")
 	published := 0
 	var commit func() error
@@ -198,7 +203,7 @@ func TestDeferredRecordAndUploadShareTheFreeSpaceFloor(t *testing.T) {
 	const block = 4096
 	state := t.TempDir()
 	archiveBytes := int64(1 << 30)
-	b := archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
+	b := archiveBudget{sessions: sessionsOf(state), probe: func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveDiskFloor + takeReservation(block).bytes, inodes: 1_000_000}, block, nil
 	}}
 	first := local.Principal{UID: 1000, Account: "alice"}
@@ -223,16 +228,31 @@ func TestDeferredRecordAndUploadShareTheFreeSpaceFloor(t *testing.T) {
 	}
 }
 
+// recordStores maps a test's state folder to the session store its recording fixture seeded.
+var recordStores sync.Map
+
+func sessionsOf(state string) hostfacts.SessionBook {
+	if store, ok := recordStores.Load(state); ok {
+		return store.(*sqlite.Store) //nolint:forcetypeassert // only writeRecordSessionFixture stores here
+	}
+	return nil
+}
+
 func writeRecordSessionFixture(t *testing.T, state string) recordScope {
 	t.Helper()
 	boot, err := recordBootID()
 	must(t, err)
-	devicePath := filepath.Join(state, "frostline-agent", "devices", "dev")
-	must(t, os.MkdirAll(devicePath, 0o700))
 	metadata, err := json.Marshal(recordSession{ID: "session", State: "ready", Boot: boot})
 	must(t, err)
-	must(t, os.WriteFile(filepath.Join(devicePath, "session.json"), metadata, 0o600))
+	store := testOwners(t)
+	seedSession(t, store, "dev", metadata)
+	recordStores.Store(state, store)
 	return recordScope{SessionID: "session", BootID: boot}
+}
+
+func clearRecordSession(t *testing.T, state string) {
+	t.Helper()
+	recordStores.Store(state, testOwners(t)) // a store with no record
 }
 
 func TestTakeIdentityRefusesTamperedFilesystemMetadata(t *testing.T) {

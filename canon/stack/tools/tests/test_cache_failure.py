@@ -12,6 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import session_store_fake as SSF  # noqa: E402
 from frostline_commands.specs import STATUS as STATUS_SPEC  # noqa: E402
 from test_wait import Clock, F
 
@@ -33,7 +34,7 @@ class CacheFailure(unittest.TestCase):
         patches = mock.patch.multiple(
             F, R=root, AGENT_ROOT=root, BG_RECORD=root / 'bgcache.json', BG_WANT=root / 'bgcache.want',
             BG_STARTING=root / 'bgcache.starting', BG_HOLDER=root / 'bgcache.holder', BG_LOCK=root / 'bgcache.lock',
-            INSTALLED=True, DEVICE=None, read_session=lambda: None, session_files=lambda: [],
+            INSTALLED=True, DEVICE=None, read_session=lambda: None, stored_sessions=lambda: {},
         )
         patches.start()
         self.addCleanup(patches.stop)
@@ -52,7 +53,7 @@ class CacheFailure(unittest.TestCase):
                 check_app(env, argv[argv.index('--app') + 1])
             build_session = self.root / 'devices' / F.BG_DEVICE / 'session.json'
             build_session.parent.mkdir(parents=True)
-            build_session.write_text(json.dumps({'id': argv[argv.index('--name') + 1]}))
+            SSF.put(build_session, {'id': argv[argv.index('--name') + 1]})
             return up
 
         with mock.patch.object(F, '_bg_launch', side_effect=launch), mock.patch.object(F, 'own_app_run', return_value=runtime_run), \
@@ -129,12 +130,12 @@ class CacheFailure(unittest.TestCase):
 
         def launch(argv: list[str], _env: dict[str, str], _timeout: float) -> tuple[str, str, int, None]:
             if 'up' in argv:
-                session.write_text(json.dumps(prior))
+                SSF.put(session, prior)
                 return json.dumps(busy), '', 4, None
             return '', '', 0, None
 
         if early:
-            session.write_text(json.dumps(prior))
+            SSF.put(session, prior)
         with (mock.patch.object(F, 'pid_argv', return_value=[cli, b'_supervise', session_id.encode()]),
               mock.patch.object(F, 'supervisor_alive', side_effect=look),
               mock.patch.object(F, 'ADOPT_POLL_S', 0.01),
@@ -178,6 +179,40 @@ class CacheFailure(unittest.TestCase):
             self.wait(60)
         self.assertEqual(err.exception.extra['why'], 'cache-failed')
         self.assertIn('ended without admitting the shared cache', err.exception.message)
+
+    def test_a_core_restart_is_not_the_end_of_the_warm_up_a_worker_watches(self) -> None:
+        # REVIEW-1746 S3: an unreachable core read as an empty record, so the adopted warm-up "ended" and the build failed
+        def restart() -> None:
+            SSF.STORE.fail_for = 5
+
+        result, launched, session_id = self.adoption(alive=[True] * 50, cache={'state': 'admitted', 'key': 'k1'},
+                                                     session_extra={'bound_end': F.time.time() + 1380}, during=restart)
+        self.assertTrue(result['ok'], F._bg_record().get('result'))
+        (call,) = launched.call_args_list   # still live: the worker takes the session down itself
+        self.assertEqual(call.args[0][-5:-2], ['down', '--session', session_id])
+        self.assertEqual(SSF.STORE.fail_for, 0)
+
+    def test_the_build_watchdog_outlives_a_core_restart(self) -> None:
+        # its freeze release reads every session: unguarded, the first outage ended the thread, and a paused build stayed paused
+        ticks, seen = [], threading.Event()
+        real_wait = threading.Event.wait
+
+        def quick(event: threading.Event, timeout: float | None = None) -> bool:
+            return real_wait(event, 0.005 if timeout == 5 else timeout)
+
+        def release() -> None:
+            ticks.append(1)
+            if len(ticks) > 2:
+                seen.set()
+            else:
+                raise F.SS.SessionStoreError(5, 'frostline-core did not answer: test')
+
+        def during() -> None:
+            self.assertTrue(real_wait(seen, 5), f'the watchdog stopped after {len(ticks)} ticks')
+
+        with mock.patch.object(threading.Event, 'wait', quick), mock.patch.object(F, '_bg_release_if_due', side_effect=release):
+            # early=False: the first look is after this worker's own `up`, so the watchdog is running by then
+            self.adoption(alive=[True, True, True, False], early=False, during=during)
 
     def test_setup_worker_takes_down_an_admitted_warm_up_instead_of_waiting_for_it_to_expire(self) -> None:
         # the original worker runs `down` as soon as `up` returns; an adopter must not hold the lock for the whole 23 minutes
@@ -256,8 +291,8 @@ class CacheFailure(unittest.TestCase):
         self.assertIn('ended without admitting the shared cache', result['message'])
 
     def tearDown_record(self) -> None:
-        for p in (F.BG_RECORD, self.root / 'devices' / F.BG_DEVICE / 'session.json'):
-            Path(p).unlink(missing_ok=True)
+        Path(F.BG_RECORD).unlink(missing_ok=True)
+        SSF.STORE.docs.pop(F.BG_DEVICE, None)
         with contextlib.suppress(OSError):
             (self.root / 'devices' / F.BG_DEVICE).rmdir()
 
@@ -272,7 +307,7 @@ class CacheFailure(unittest.TestCase):
         previous_launch.write_text(json.dumps({'device': 'member-device', 'app_run': str(self.root)}))
         (self.root / 'result.json').write_text(json.dumps({'dyld_cache': {'state': 'admitted'}}))
         with (mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64),
-              mock.patch.object(F, 'session_files', return_value=[previous_launch]),
+              mock.patch.object(F, 'stored_sessions', return_value={'member-device': {'device': 'member-device', 'app_run': str(self.root)}}),
               mock.patch.object(F, 'own_app_run', return_value=self.root)):
             status = STATUS_SPEC.handler(STATUS_SPEC.args_type(), F.CommandHost(vars(F)))['shared_cache']
             assert isinstance(status, dict)

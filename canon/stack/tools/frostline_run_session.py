@@ -135,7 +135,6 @@ def _capture_call(
         "DUR_ECHO",
         "DEVICE",
         "STATE",
-        "SESSION",
         "LAUNCH_LOCK",
     )
     namespace = vars(core)

@@ -10,8 +10,17 @@ import (
 
 // book is an in-memory OwnerBook: "device:NAME" and "run:ID" keys; a key in fail answers an error.
 type book struct {
-	owners map[string]string
-	fail   map[string]bool
+	owners   map[string]string
+	fail     map[string]bool
+	sessions map[string][]byte // session store key ("@solo" or a device) to its record
+}
+
+func (b book) SessionDoc(_ context.Context, key string) ([]byte, bool, error) {
+	if b.fail["session:"+key] {
+		return nil, false, errBook
+	}
+	doc, ok := b.sessions[key]
+	return doc, ok, nil
 }
 
 var errBook = errors.New("store unavailable")

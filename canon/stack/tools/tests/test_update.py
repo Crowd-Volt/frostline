@@ -15,6 +15,7 @@ import shutil
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -102,6 +103,37 @@ class ShaRefusal(unittest.TestCase):
         self.assertEqual(FU.fetch_tarball(str(p), sha_file(p), work), p)
 
 
+class RollbackRefusal(unittest.TestCase):
+    """root ruling 2 (11-28): no rollback below the session store kit while a session is live"""
+    MESSAGE = 'A rollback below this kit needs every session down first: run `frostline down --all`, then roll back.'
+
+    def test_a_live_supervisor_refuses_with_the_rulings_words(self) -> None:
+        import subprocess
+        import sys
+        kit, _ = make_kit('4.32')
+        cfg = make_cfg(kit)
+        root = FU.kits_root(cfg)
+        root.mkdir(parents=True, exist_ok=True)
+        (root / 'prev').symlink_to('old')
+        script = Path(kit).parent / 'frostline.py'
+        script.write_text('import time\ntime.sleep(30)\n')
+        supervisor = subprocess.Popen([sys.executable, str(script), '_supervise', 'sid-1'])
+        self.addCleanup(supervisor.wait)
+        self.addCleanup(supervisor.kill)
+        deadline = time.monotonic() + 5
+        while supervisor.pid not in FU.current_piece() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        args = FU.argparse.Namespace(no_derive=True, force_derive=False, xctest_platform=None, verbose=False, quiet=False)
+        with self.assertRaises(FU.UpdateError) as refused:
+            FU.cmd_rollback(args, cfg)
+        self.assertEqual(str(refused.exception), self.MESSAGE)
+        self.assertEqual(os.readlink(root / 'prev'), 'old')   # nothing was switched
+
+    def test_install_sh_carries_the_same_words(self) -> None:
+        text = (Path(__file__).resolve().parents[2] / 'kit/install.sh').read_text()
+        self.assertIn(self.MESSAGE.replace('`', '\\`'), text)
+
+
 class DeviceUpRefusal(unittest.TestCase):
     def setUp(self):
         self.kit, _ = make_kit('4.32')
@@ -128,7 +160,6 @@ class DeviceUpRefusal(unittest.TestCase):
         cfg = make_cfg(self.kit)
         sdir = Path(cfg.state) / 'frostline-agent'
         sdir.mkdir(parents=True)
-        (sdir / 'session.json').write_text(json.dumps({'state': 'ended'}))
         orig = FU.current_piece
         FU.current_piece = lambda fed=None: []
         try:

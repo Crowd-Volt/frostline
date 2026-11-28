@@ -12,14 +12,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import frostline_sessions as SS  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
+
 SOURCE = Path(__file__).resolve().parents[1] / 'frostline_core.py'
 
 
 def functions(**extra):
-    names = {'Fail', 'read_session', '_boot_id', '_launch_lock', '_unique_sid', '_sessions_reserving'}
+    names = {'Fail', 'read_session', '_boot_id', '_launch_lock', '_unique_sid', '_sessions_reserving', 'stored_sessions'}
     nodes = [n for n in ast.parse(SOURCE.read_text()).body
              if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names]
-    ns = dict(Path=Path, json=json, fcntl=fcntl, time=time, os=os, DEVICE=None)
+    ns = dict(Path=Path, json=json, fcntl=fcntl, time=time, os=os, DEVICE=None, SS=SS)
     ns.update(extra)
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), ns)
     return ns
@@ -27,32 +31,26 @@ def functions(**extra):
 
 class SessionStartupTest(unittest.TestCase):
     def test_reboot_and_legacy_dead_supervisor(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / 'session.json'
-            ns = functions(SESSION=p, supervisor_alive=lambda s: False)
-            for row in ({'state': 'ready', 'supervisor_pid': 123},
-                        {'state': 'booting', 'boot_id': 'previous-boot', 't_up': time.time()}):
-                p.write_text(json.dumps(row))
-                out = ns['read_session']()
-                self.assertEqual(out['state'], 'failed')
-                self.assertTrue(out['orphaned'])
-                self.assertEqual(json.loads(p.read_text()), row)  # do not race a supervisor write
+        ns = functions(supervisor_alive=lambda s: False)
+        for row in ({'state': 'ready', 'supervisor_pid': 123},
+                    {'state': 'booting', 'boot_id': 'previous-boot', 't_up': time.time()}):
+            SSF.STORE.put('@solo', row)
+            out = ns['read_session']()
+            self.assertEqual(out['state'], 'failed')
+            self.assertTrue(out['orphaned'])
+            self.assertEqual(SSF.STORE.get('@solo'), row)  # do not race a supervisor write
 
     def test_live_and_pending_session_not_reclassified(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / 'session.json'
-            ns = functions(SESSION=p, supervisor_alive=lambda s: True)
-            for row in ({'state': 'ready', 'supervisor_pid': 123},
-                        {'state': 'booting', 't_up': time.time()}, {'state': 'ended'}):
-                p.write_text(json.dumps(row))
-                self.assertEqual(ns['read_session'](), row)
+        ns = functions(supervisor_alive=lambda s: True)
+        for row in ({'state': 'ready', 'supervisor_pid': 123},
+                    {'state': 'booting', 't_up': time.time()}, {'state': 'ended'}):
+            SSF.STORE.put('@solo', row)
+            self.assertEqual(ns['read_session'](), row)
 
     def test_previous_boot_pending_launch_does_not_reserve_cpus(self):
-        with tempfile.TemporaryDirectory() as d:
-            p = Path(d) / 'session.json'
-            p.write_text(json.dumps({'state': 'booting', 'boot_id': 'previous-boot', 't_up': time.time()}))
-            ns = functions(session_files=lambda: [p], supervisor_alive=lambda s: False)
-            self.assertEqual(ns['_sessions_reserving'](), [])
+        SSF.STORE.put('@solo', {'state': 'booting', 'boot_id': 'previous-boot', 't_up': time.time()})
+        ns = functions(supervisor_alive=lambda s: False)
+        self.assertEqual(ns['_sessions_reserving'](), [])
 
     def test_lock_releases_and_timeout(self):
         lock = functions()['_launch_lock']

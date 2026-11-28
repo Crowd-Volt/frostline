@@ -176,7 +176,7 @@ class _Fl(unittest.TestCase):
                 self.owners.claim(dd, owners[i])
             x = {'device': 'd%d' % (i + 1), 'id': 's%d' % i, 'state': 'ready', 't_up': time.time() - 60,
                  'app': {'app_name': 'Preferences.app'}, 'cpus': (cpus or [[0, 1]] * n)[i], 'cpu_budget': {'mode': 'auto'}}
-            out.append((dd / 'session.json', x))
+            out.append((dd.name, x))
         return out
 
 
@@ -259,11 +259,6 @@ class RepinKeepsCpus(_Fl):
         for i, d in enumerate(('d1', 'd2', 'd3')):
             self.assertTrue(set(moved[d]) <= set(cur[i]), (d, moved[d], cur[i]))   # a subset: no thread moves to a new CPU
         self.assertEqual(pick, [4, 5])
-
-    def test_session_rewrite_locked_on_both_sides(self):
-        src = (TOOLS / 'frostline_core.py').read_text()
-        self.assertIn('with session_lock(path):   # L4-0245', src)
-        self.assertIn('with session_lock(SESSION):', src)
 
 
 if __name__ == '__main__':

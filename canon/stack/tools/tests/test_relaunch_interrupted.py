@@ -15,6 +15,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import session_store_fake as SSF  # noqa: E402
 
 CHILD = r"""
 import json, os, sys, time
@@ -22,13 +25,17 @@ from pathlib import Path
 d = Path(sys.argv[1])
 sys.path.insert(0, sys.argv[2])
 argv = json.loads(sys.argv[3])
+TESTS = sys.argv[4]
 os.environ['FROSTLINE_HOME'] = str(Path(sys.argv[2]).parents[1])
 os.environ['FROSTLINE_STATE'] = str(d / 'state')
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
+sys.path.insert(0, TESTS)
+import session_store_fake
 import frostline_core as F
 from frostline_commands import lifecycle
 from frostline_commands.host import Host
+import session_store_fake as SSF  # noqa: E402
 
 ctl, frames = d / 'control', d / 'app' / 'frames'
 ctl.mkdir(parents=True, exist_ok=True)
@@ -69,9 +76,9 @@ class Watch:   # the new generation reaches home only when the test says so (a `
         return 0.05
 
 
-F.SESSION, F.STATE = d / 'session.json', d
+F.STATE = d
 F.supervisor_alive = lambda s: not (d / 'supervisor-gone').exists()
-F.live_session = lambda need_ready=True: json.loads(F.SESSION.read_text())
+F.live_session = lambda need_ready=True: F.read_session_raw()
 F.frames = lambda s: frames
 F.counter_path = lambda s, name: d / ('counter-' + name)
 F._generation = lambda fr: number('gen', 1)
@@ -102,6 +109,8 @@ class RelaunchInterrupted(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.d = Path(self.tmp.name)
         (self.d / "run").mkdir()
+        os.environ["FL_FAKE_SESSIONS"] = str(self.d / "sessions.json")
+        self.addCleanup(os.environ.pop, "FL_FAKE_SESSIONS", None)
         session = {
             "id": "s1",
             "state": "ready",
@@ -112,12 +121,12 @@ class RelaunchInterrupted(unittest.TestCase):
             "frames": str(self.d / "app" / "frames"),
             "generation": 1,
         }
-        (self.d / "session.json").write_text(json.dumps(session))
+        SSF.put(self.d, session)
         for name in ("plan", "text", "context"):
             (self.d / ("counter-" + name)).write_text("7")
 
     def record(self) -> dict:
-        return json.loads((self.d / "session.json").read_text())
+        return SSF.get(self.d)
 
     def start(self, *argv: str) -> subprocess.Popen[str]:
         child = subprocess.Popen(
@@ -129,8 +138,13 @@ class RelaunchInterrupted(unittest.TestCase):
                 str(self.d),
                 str(TOOLS),
                 json.dumps(list(argv)),
+                str(Path(__file__).resolve().parent),
             ],
-            env=dict(os.environ, TMPDIR=str(self.d)),
+            env=dict(
+                os.environ,
+                TMPDIR=str(self.d),
+                FL_FAKE_SESSIONS=str(self.d / "sessions.json"),
+            ),
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -249,7 +263,7 @@ class RelaunchInterrupted(unittest.TestCase):
         earlier = dict(
             rec, state="relaunching", relaunch_t0=1.0, relaunch_abandoned=abandoned
         )
-        (self.d / "session.json").write_text(json.dumps(earlier))
+        SSF.put(self.d, earlier)
         child = self.start()
         self.wait_for(child, lambda: self.request() is not None, "no request written")
         self.assertIsNone(self.record().get("relaunch_abandoned"))
@@ -285,9 +299,7 @@ class RelaunchInterrupted(unittest.TestCase):
             "never reached the spawn wait",
         )
         rec = self.record()
-        (self.d / "session.json").write_text(
-            json.dumps(dict(rec, state="stopping"))
-        )  # a down started meanwhile
+        SSF.put(self.d, dict(rec, state="stopping"))  # a down started meanwhile
         (self.d / "home").write_text("")
         out, err = child.communicate(timeout=30)
         self.assertEqual(child.returncode, 3, (out, err))
@@ -342,9 +354,7 @@ class RelaunchInterrupted(unittest.TestCase):
         child = self.start()
         self.wait_for(child, lambda: self.request() is not None, "no request written")
         rec = self.record()
-        (self.d / "session.json").write_text(
-            json.dumps(dict(rec, state="stopping"))
-        )  # a down started meanwhile
+        SSF.put(self.d, dict(rec, state="stopping"))  # a down started meanwhile
         self.stop(child, signal.SIGINT)
         self.assertEqual(self.record()["state"], "stopping")
 

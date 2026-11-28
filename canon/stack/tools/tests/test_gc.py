@@ -118,10 +118,9 @@ class Remove(Box):
 
     def test_cmd_gc_dry_run_by_default_then_yes(self):
         p = F.parser()
-        sess = self.root / 'session.json'
-        sess.write_text(json.dumps({'run': str(self.runs / 'agent-live'), 'app_run': str(self.lr / '20261117T000000Z-bbbb')}))
+        sess = {'@solo': {'run': str(self.runs / 'agent-live'), 'app_run': str(self.lr / '20261117T000000Z-bbbb')}}
         with mock.patch.object(F, 'RUNS', self.runs), mock.patch.object(F, 'R', self.root), mock.patch.object(F, 'MULTI', False), \
-                mock.patch.object(F, 'session_files', lambda: [sess]):
+                mock.patch.object(F, 'stored_sessions', lambda: sess):
             o = F.cmd_gc(p.parse_args(['gc', '--keep', '0']))
             self.assertEqual((o['dry_run'], o['count']), (True, 3))
             self.assertTrue((self.runs / 'agent-old1').is_dir())

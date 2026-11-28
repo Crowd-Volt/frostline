@@ -57,7 +57,7 @@ DEVICE_READS = {'status', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'w
 RESOLVED_READS = {'devices', 'ps', 'run', 'wait', 'doctor', 'report', '_read-run', '_shot'}
 # commands that never act on a device (box-wide, or checked inside the command itself: add/remove check the app's owner)
 NO_DEVICE = {'artifacts', 'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp',
-             'run', '_blob', '_owner', '_enroll'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
+             'run', '_blob', '_owner', '_session', '_enroll'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
 # the runtime's own commands (spawned by the CLI itself; never reached directly: the gate marker is not passed by sudo)
 INTERNAL = {'prewarm', 'ls-prep'}
 GATE_ENV = 'FROSTLINE_GATED'   # set by the top-level CLI for its children; not in the sudoers env_keep, so callers cannot set it
@@ -304,6 +304,7 @@ def reserved_by(device):
 CORE_SOCKET = '/run/frostline/core.sock'
 OWNER_CALL_TIMEOUT_S = 10.0
 OWNER_FRAME_MAX = 1 << 20
+CORE_CALL_MAX = 64 << 10   # wire.MaxRequest: the core hangs up on a longer call, which would read as an outage
 
 
 # The markers of a call that did not come from a person's own shell, in precedence order: (variable, what to call it,
@@ -322,6 +323,13 @@ CALL_ORIGINS = (
 
 class OwnerStoreError(OSError):
     """frostline-core could not answer an ownership question."""
+
+    wire_code: str | None = None   # the code of the refusal; None: the core was not reached
+
+    @property
+    def unreachable(self) -> bool:
+        """nothing ran and a later try may: no reply, or a core that is restarting or full"""
+        return self.wire_code in (None, 'service_restarting', 'busy', 'deadline')
 
 
 class _PreStoreCore(OwnerStoreError):
@@ -366,19 +374,29 @@ def _read_frame(conn: "socket.socket") -> dict[str, Any]:
 
 def owner_call(action: str, kind: str, name: str | None = None, owner: str | None = None) -> dict[str, Any]:
     """one _owner call to frostline-core (wire protocol v1: canon/go/api/wire/SPEC.md); its typed result"""
-    import socket
-    import struct  # imported here: the CLI's fresh-process import budget (test_cli_dispatch_budget)
     args = {'action': action, 'kind': kind}
     if name is not None:
         args['name'] = name
     if owner is not None:
         args['owner'] = owner
-    call = {'t': 'call', 'v': 1, 'id': os.urandom(12).hex(), 'verb': '_owner', 'args': args, 'reply': 'typed',
+    return core_call('_owner', args, 'the ownership store', f'{action} {kind}')
+
+
+def core_call(verb: str, args: dict[str, Any], store: str, what: str) -> dict[str, Any]:
+    """one internal-verb call to frostline-core over its socket (wire v1); its typed result. A core that cannot answer
+    raises OwnerStoreError, never an empty answer."""
+    import socket
+    import struct  # imported here: the CLI's fresh-process import budget (test_cli_dispatch_budget)
+    call = {'t': 'call', 'v': 1, 'id': os.urandom(12).hex(), 'verb': verb, 'args': args, 'reply': 'typed',
             'output': 'json', 'tty': {'stdout': False, 'stderr': False, 'cols': 0}, 'env': {}, 'cwd': '/', 'fds': []}
-    # the core refuses a person's _owner call from one of these; it can only narrow the call
+    # the core refuses a person's internal-verb call from one of these; it can only narrow the call
     if origin := next((wire for marker, _, wire in CALL_ORIGINS if wire and marker in os.environ), None):
         call['origin'] = origin
     body = json.dumps(call, separators=(',', ':'), ensure_ascii=True).encode()
+    if len(body) > CORE_CALL_MAX:
+        too_big = OwnerStoreError(errno.EMSGSIZE, f'{store} refused {what}: the call is over {CORE_CALL_MAX} bytes')
+        too_big.wire_code = 'usage'
+        raise too_big
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM | socket.SOCK_CLOEXEC) as conn:
             conn.settimeout(OWNER_CALL_TIMEOUT_S)
@@ -391,14 +409,15 @@ def owner_call(action: str, kind: str, name: str | None = None, owner: str | Non
     except OwnerStoreError:
         raise
     except (OSError, ValueError) as e:
-        raise OwnerStoreError(errno.EIO, f'the ownership store (frostline-core) did not answer: {e}') from e
+        raise OwnerStoreError(errno.EIO, f'{store} (frostline-core) did not answer: {e}') from e
     error = frame.get('error')
     if frame.get('code') != 0 or error:
         message = error.get('message') if isinstance(error, dict) else None
         why = message or f"exit {frame.get('code')}"
-        if 'unknown command _owner' in why:
-            raise _PreStoreCore(errno.ENOSYS, why)
-        raise OwnerStoreError(errno.EIO, f'the ownership store refused {action} {kind}: {why}')
+        old = f'unknown command {verb}' in why
+        refused = _PreStoreCore(errno.ENOSYS, why) if old else OwnerStoreError(errno.EIO, f'{store} refused {what}: {why}')
+        refused.wire_code = (isinstance(error, dict) and error.get('code')) or 'refused'
+        raise refused
     result = frame.get('result')
     return result if isinstance(result, dict) else {}
 
@@ -1486,14 +1505,6 @@ class Outputs:
                                               'state': 'cleanup-failed; inspect remaining contents'})
         self.items = []
         return problems
-
-
-def data_owner(user, devdir):
-    """lab 4 L4-0228 (#438 review H4): whose app data a member's command uses: the device's recorded owner when it has one
-    and it is someone else (only an admin with --force gets that far), else the caller. Keyed on the account, never on a
-    folded device name, so two accounts never share data."""
-    o = read_owner(devdir)
-    return o if o and o != user else user
 
 
 def app_owner(apps_dir, path):

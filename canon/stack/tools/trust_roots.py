@@ -26,7 +26,6 @@ from pathlib import Path
 
 STORE_REL = 'private/var/protected/trustd/private/TrustStore.sqlite3'   # under the device home (/Users/runner)
 MAX_DEVICE_ROOTS = 32
-STRING_TAGS = {0x0c, 0x13, 0x14, 0x16, 0x1c, 0x1e}   # UTF8, Printable, T61, IA5, Universal, BMP
 
 
 def der_from(data):

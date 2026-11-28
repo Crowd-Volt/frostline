@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 from tests.test_flow_maestro import F, M
+import session_store_fake as SSF  # noqa: E402
 
 
 class FlowRedaction(unittest.TestCase):
@@ -61,12 +62,11 @@ class FlowRedaction(unittest.TestCase):
     def test_real_flow_transcript_excludes_raw_environment_arguments(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
-            session = run / 'session.json'
-            session.write_text(json.dumps({'run': str(run)}))
+            SSF.STORE.put('@solo', {'run': str(run)})
             args = ['flow', '--env=KEY=inline-fixture', '--env', 'OTHER=separate-fixture',
                     '-eSHORT=short-fixture', 'plan.yaml']
             result = {'cmd': 'flow', 'ok': True}
-            with mock.patch.object(F, 'SESSION', session), mock.patch.dict(F.CALL, {'argv': args}):
+            with mock.patch.dict(F.CALL, {'argv': args}):
                 F.transcript(result)
                 self.assertEqual(F.CALL['argv'], args)
             entry = json.loads((run / 'agent-calls.jsonl').read_text())
@@ -76,10 +76,9 @@ class FlowRedaction(unittest.TestCase):
     def test_dry_run_does_not_create_session_transcript(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
-            session = run / 'session.json'
-            session.write_text(json.dumps({'run': str(run)}))
+            SSF.STORE.put('@solo', {'run': str(run)})
             args = ['flow', '--dry-run', '--env=KEY=secret-fixture', 'plan.yaml']
-            with mock.patch.object(F, 'SESSION', session), mock.patch.dict(F.CALL, {'argv': args}):
+            with mock.patch.dict(F.CALL, {'argv': args}):
                 F.transcript({'cmd': 'flow', 'dry_run': True})
             self.assertFalse((run / 'agent-calls.jsonl').exists())
 

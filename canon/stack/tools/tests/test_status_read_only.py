@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import frostline_forward  # noqa: E402
 import frostline_runs  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 from _scratch import scratch_dir  # noqa: E402
 from frostline_commands import status  # noqa: E402
 from test_flow_maestro import F  # noqa: E402
@@ -31,7 +32,6 @@ class StatusReadOnly(unittest.TestCase):
 
         host = mock.Mock()
         host.DEVICE = "fixture"
-        host.SESSION = run / "session.json"
         host.RECIPE = run / "missing"
         host.STATE = run
         host._forward_dir.return_value = forward_dir
@@ -68,11 +68,9 @@ class StatusReadOnly(unittest.TestCase):
 
     def test_status_does_not_create_a_transcript_or_background_lock(self) -> None:
         run = Path(scratch_dir())
-        session = run / "session.json"
-        session.write_text(json.dumps({"run": str(run)}))
+        SSF.STORE.put("@solo", {"run": str(run)})
         lock = run / "bgcache.lock"
         with (
-            mock.patch.object(F, "SESSION", session),
             mock.patch.object(F, "BG_LOCK", lock),
         ):
             F.transcript({"cmd": "status", "ok": True})

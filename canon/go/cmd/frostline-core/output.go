@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 
+	"frostline/adapters/hostfacts"
 	"frostline/api/wire"
 	"frostline/service"
 )
@@ -133,7 +134,7 @@ func privateRoot(stateDir string) (string, error) {
 	return root, nil
 }
 
-func sweepPrivateIO(state string) error {
+func sweepPrivateIO(state string, sessions hostfacts.SessionBook) error {
 	root, err := privateRoot(state)
 	if err != nil {
 		return err
@@ -151,7 +152,7 @@ func sweepPrivateIO(state string) error {
 			return fmt.Errorf("remove stale caller I/O: %w", removeErr)
 		}
 	}
-	return sweepRecordings(context.Background(), state)
+	return sweepRecordings(context.Background(), state, sessions)
 }
 
 func prepareGesture(ctx context.Context, work string, input *os.File) error {

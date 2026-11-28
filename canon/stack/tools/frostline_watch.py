@@ -11,7 +11,6 @@ import math
 import os
 import select
 import struct
-import subprocess
 import time
 
 IN_MODIFY = 0x00000002
@@ -24,7 +23,6 @@ IN_Q_OVERFLOW = 0x00004000
 IN_IGNORED = 0x00008000
 IN_NONBLOCK_CLOEXEC = 0x00080800
 
-REOPEN_MASK = IN_Q_OVERFLOW | IN_IGNORED | IN_MOVE_SELF | IN_DELETE_SELF | IN_UNMOUNT
 _EV_HDR = struct.Struct('iIII')
 
 
@@ -50,32 +48,6 @@ def poll_fds(fds, timeout_s):
         return [fd for fd, _ in poller.poll(ms)]
     except InterruptedError:
         return []
-
-
-def wait_child(child, timeout):
-    """Block in the kernel (pidfd + poll) instead of CPython Popen.wait(timeout)'s 50 ms poll loop."""
-    if child.poll() is not None:
-        return child.returncode
-    if hasattr(os, 'pidfd_open'):
-        try:
-            pfd = os.pidfd_open(child.pid)
-        except OSError:
-            pfd = None
-        if pfd is not None:
-            try:
-                end = time.monotonic() + max(0.0, float(timeout))
-                while True:
-                    rem = end - time.monotonic()
-                    if rem <= 0:
-                        break
-                    if poll_fds([pfd], rem):
-                        return child.wait()
-            finally:
-                os.close(pfd)
-            if child.poll() is not None:
-                return child.returncode
-            raise subprocess.TimeoutExpired(child.args, timeout)
-    return child.wait(timeout=timeout)
 
 
 def _dev_ino(path):

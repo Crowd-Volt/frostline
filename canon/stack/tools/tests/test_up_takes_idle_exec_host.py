@@ -20,6 +20,7 @@ os.environ['FROSTLINE_HOME'] = str(Path(__file__).resolve().parents[2])
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='exec-takeover-'))
 sys.argv = ['frostline']
 import frostline_core as F  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 
 
 class TakeOver(unittest.TestCase):
@@ -30,13 +31,12 @@ class TakeOver(unittest.TestCase):
         self.helper = self.root / 'devices/flb-u1005'
         (self.helper / 'exec-slots').mkdir(parents=True)
         (self.helper / 'exec-slots/0.lock').write_text('')
-        (self.helper / 'session.json').write_text('{}')
         self.sess = {'id': 'helper', 'device': 'flb-u1005', 'exec_host': {'idle_s': 600, 'bound_s': 86400},
                      'app_data': {'store': str(self.store)}, 'ready_at': 1.0}
         self.downs = []
-        self.patches = [patch.object(F, 'MULTI', True), patch.object(F, 'CALLER', 'flbtest2'),
+        self.patches = [patch.object(F, 'AGENT_ROOT', self.root), patch.object(F, 'MULTI', True), patch.object(F, 'CALLER', 'flbtest2'),
                         patch.object(F, 'USERS', types.SimpleNamespace(read_owner=lambda d: self.owner, own_devices=lambda u: ['bob', 'bob-2'])),
-                        patch.object(F, 'live_sessions', lambda: [(self.helper / 'session.json', self.sess)]),
+                        patch.object(F, 'live_sessions', lambda: [('flb-u1005', self.sess)]),
                         patch.object(F, 'app_data_device', lambda: '@flbtest2'),
                         patch.object(F.subprocess, 'run', self.fake_run)]
         self.owner, self.down_ok = 'flbtest2', True
@@ -125,16 +125,15 @@ class TakeOver(unittest.TestCase):
             self.assertEqual(stop.call_count, 1)
 
     def test_the_stop_file_is_named_for_the_selected_session(self):
-        import json
 
-        path = self.helper / 'session.json'
+        path = 'flb-u1005'
         info = {'session': 'helper', 'device': 'flb-u1005', 'owner': self.owner}
-        path.write_text(json.dumps(dict(self.sess, id='replacement')))
+        SSF.STORE.put(path, dict(self.sess, id='replacement'))
         self.assertFalse(F.stop_saved_data_holder(path, info, self.store))
         self.assertFalse((self.helper / 'stop-helper').exists())
         (self.root / 'run').mkdir()
         (self.root / 'run/appdata-save.json').write_text('{"saved":true}')
-        path.write_text(json.dumps(dict(self.sess, run=str(self.root))))
+        SSF.STORE.put(path, dict(self.sess, run=str(self.root)))
         with patch.object(F, 'supervisor_alive', side_effect=[True, False, False]):
             self.assertTrue(F.stop_saved_data_holder(path, info, self.store))
         self.assertTrue((self.helper / 'stop-helper').exists())

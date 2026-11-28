@@ -19,13 +19,15 @@ import (
 	"time"
 )
 
-// fixture is a supervised session on disk: STATE (locks, counters, control-socket), a frames directory, session.json.
+// fixture is a supervised session on disk: STATE (locks, counters, control-socket), a frames directory, and its session record
+// in a fake core (the session store).
 type fixture struct {
-	state, frames, session, key string
-	textWait                    float64
-	conn                        net.Conn // shared by callV2
-	srv                         *ctrlServer
-	dev                         *ctrlDevice
+	state, frames, session, key, sock string
+	core                              *fakeCore
+	textWait                          float64
+	conn                              net.Conn // shared by callV2
+	srv                               *ctrlServer
+	dev                               *ctrlDevice
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -45,27 +47,21 @@ func newFixtureWait(t *testing.T, textWait float64) *fixture {
 			t.Fatal(err)
 		}
 	}
-	f.session = filepath.Join(f.state, "session.json")
+	f.session = "test-device" // the session store key
+	f.sock = filepath.Join(dir, "core.sock")
+	f.core = startFakeCore(t, f.sock)
 	f.writeSession(t, map[string]any{"id": "test", "state": "ready", "t_up": 1.5, "frames": f.frames, "context": 12})
 	return f
 }
 
-func (f *fixture) writeSession(t *testing.T, s map[string]any) {
-	b, _ := json.Marshal(s)
-	if err := os.WriteFile(f.session+".tmp", b, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(f.session+".tmp", f.session); err != nil {
-		t.Fatal(err)
-	}
-}
+func (f *fixture) writeSession(t *testing.T, s map[string]any) { f.core.set(s) }
 
 func (f *fixture) start(t *testing.T) { f.startScreen(t, 402, 874) }
 
 // startScreen starts the fixture's server for a display of w x h points.
 func (f *fixture) startScreen(t *testing.T, w, h float64) {
 	t.Helper()
-	dev, err := newCtrlDevice(map[string]any{"state": f.state, "socket_root": f.state, "key": f.key, "session_file": f.session, "sid": "test", "t_up": 1.5,
+	dev, err := newCtrlDevice(map[string]any{"state": f.state, "socket_root": f.state, "key": f.key, "session_key": f.session, "core_socket": f.sock, "sid": "test", "t_up": 1.5,
 		"frames": f.frames, "text_timeout_s": f.textWait, "screen_w": w, "screen_h": h, "app_scale": 3.0})
 	if err != nil {
 		t.Fatal(err)

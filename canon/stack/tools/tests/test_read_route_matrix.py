@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
 import frostline_users as U  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 from owner_store_fake import owner_store  # noqa: E402
 
 ACTIVE_OWNERS = []   # the running Base's FakeOwners, handed to the CLI child through T_OWNERS
@@ -35,7 +36,7 @@ SHIM = textwrap.dedent('''
     import frostline_users as U
     U.multi_user = lambda: True
     sys.path.insert(0, %r)
-    import owner_store_fake
+    import owner_store_fake, session_store_fake
     _fake = owner_store_fake.FakeOwners()   # the parent's recorded owners; the core's store is not running under test
     _fake.rows = {(k, n): o for k, n, o in json.loads(os.environ.get('T_OWNERS', '[]'))}
     U.owner_call = _fake.call
@@ -98,6 +99,8 @@ class Base(unittest.TestCase):
             self.skipTest('the CLI treats root as no caller')
         self.td = tempfile.TemporaryDirectory()
         self.state = Path(self.td.name)
+        os.environ['FL_FAKE_SESSIONS'] = str(self.state / 'fake-sessions.json')   # the CLI child shares the session store
+        self.addCleanup(os.environ.pop, 'FL_FAKE_SESSIONS', None)
         self.agent = self.state / 'frostline-agent'
         (self.agent / 'devices').mkdir(parents=True)
         (self.state / 'runs').mkdir()
@@ -133,7 +136,7 @@ class Base(unittest.TestCase):
         self.sups.append(sup)
         s = {'id': sid, 'state': 'ready', 'supervisor_pid': sup.p.pid, 'device': member, 'run': str(run), 'frames': str(frames),
              'app_run': str(app_run), 'app': {'display': 'com.example.private', 'bundle_id': 'com.example.private'}, 'prefix': str(frames)}
-        (dev / 'session.json').write_text(json.dumps(s))
+        SSF.put(dev, s)
         (run / 'session.json').write_text(json.dumps(s))
         U.claim(dev, member)
         U.claim(run, member)
@@ -209,7 +212,7 @@ class DiagnosticFallback(Base):
     def setUp(self):
         super().setUp()
         for d in (self.agent / 'devices' / 'flbob',):
-            (d / 'session.json').unlink()   # bob has no session of his own; alice's run is the newest on the box
+            SSF.drop(d)   # bob has no session of his own; alice's run is the newest on the box
         for p in ((self.state / 'runs' / 'sess-flbob'),):
             for f in p.iterdir():
                 f.unlink()

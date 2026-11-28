@@ -14,6 +14,7 @@ _REGISTERED_NAMES = {
     "SHOT": "_shot",
     "BLOB": "_blob",
     "OWNER": "_owner",
+    "SESSION": "_session",
     "ENROLL": "_enroll",
     "EVIDENCE": "_evidence",
 }
@@ -77,6 +78,7 @@ def build_parser(
             "SHOT",
             "BLOB",
             "OWNER",
+            "SESSION",
             "ENROLL",
             "EVIDENCE",
         ):
@@ -421,6 +423,7 @@ def build_parser(
     registered("SHOT")
     registered("BLOB")
     registered("OWNER")
+    registered("SESSION")
     registered("ENROLL")
     registered("EVIDENCE")
     registered("RELAUNCH")

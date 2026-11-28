@@ -32,15 +32,13 @@ type statusDeps struct {
 	now      func() time.Time
 }
 
-func newStatusDeps(home, state string, facts hostfacts.Host) statusDeps {
-	cache := hostfacts.NewLimitCache()                   // per run, how far its logs were read (REVIEW-1595 B2)
-	uid, gid := uint32(os.Getuid()), uint32(os.Getgid()) //nolint:gosec // the service's own ids
-	host := facts                                        // with its ownership store: ReadStatusSession reads the run owner there
+func newStatusDeps(home, state string, facts hostfacts.Host, sessions hostfacts.SessionBook) statusDeps {
+	cache := hostfacts.NewLimitCache() // per run, how far its logs were read (REVIEW-1595 B2)
+	uid := uint32(os.Getuid())         //nolint:gosec // the service's own id
+	host := facts                      // with its ownership store: ReadStatusSession reads the run owner there
 	host.State = state
 	return statusDeps{
-		session: func(ctx context.Context, device, account string) (hostfacts.StatusSession, error) {
-			return host.ReadStatusSession(ctx, device, account, uid, gid)
-		},
+		session:  (&hostfacts.StatusReads{State: state, Owners: facts.Owners, Sessions: sessions}).ReadStatusSession,
 		liveness: hostfacts.SupervisorLiveness,
 		limits: func(ctx context.Context, run string, appRun, frames model.GuestPath) (hostfacts.RunLimitsResult, error) {
 			return host.RunLimits(ctx, run, appRun, frames, uid, cache)

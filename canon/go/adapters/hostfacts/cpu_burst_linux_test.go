@@ -16,9 +16,10 @@ import (
 const burstUnit = "ios-linux-app-h85-I-20261125T000000Z-abcdef.service"
 
 type burstFixture struct {
+	roots  burstRoots
 	run    string
 	state  string
-	roots  burstRoots
+	doc    []byte
 	host   unix.CPUSet
 	pid    int
 	first  int
@@ -71,15 +72,18 @@ func newBurstFixture(t *testing.T) *burstFixture {
 	if err := os.MkdirAll(filepath.Join(run, "run"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(run, "session.json"), []byte(fmt.Sprintf(`{"id":"d","cpus":[%d]}`, first)), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	launch := fmt.Sprintf(`{"unit": %q, "other": 1}`+"\n", burstUnit)
 	if err := os.WriteFile(filepath.Join(run, "run", "launch.stdout"), []byte(launch), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return &burstFixture{run: run, state: state, pid: child.Process.Pid, uid: uid, host: host, first: first, second: second, roots: burstRoots{cgroup: root, proc: "/proc", optIn: optIn, optInOwner: uid}}
+	return &burstFixture{doc: []byte(fmt.Sprintf(`{"id":"d","cpus":[%d]}`, first)), run: run, state: state, pid: child.Process.Pid, uid: uid, host: host, first: first, second: second, roots: burstRoots{cgroup: root, proc: "/proc", optIn: optIn, optInOwner: uid}}
 }
+
+// setDoc replaces the session record the fixture's store holds; nil removes it.
+func (f *burstFixture) setDoc(body []byte) { f.doc = body }
+
+// read is the fixture device's session record, as the session store answers it.
+func (f *burstFixture) read() ([]byte, bool, error) { return f.doc, f.doc != nil, nil }
 
 // control is the session record the host read for the fixture's device.
 func (f *burstFixture) control() *ControlSession {
@@ -97,7 +101,7 @@ func (f *burstFixture) affinity(t *testing.T) unix.CPUSet {
 
 func TestCPUBurstWidensThenReturnsToTheBlock(t *testing.T) {
 	f := newBurstFixture(t)
-	burst, err := beginCPUBurst(f.roots, f.control(), f.uid)
+	burst, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read)
 	if err != nil || !burst.Active() {
 		t.Fatalf("burst did not start: %v", err)
 	}
@@ -115,13 +119,11 @@ func TestCPUBurstWidensThenReturnsToTheBlock(t *testing.T) {
 
 func TestCPUBurstFollowsABlockTheCoreMovedMeanwhile(t *testing.T) {
 	f := newBurstFixture(t)
-	burst, err := beginCPUBurst(f.roots, f.control(), f.uid)
+	burst, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(f.run, "session.json"), []byte(fmt.Sprintf(`{"id":"d","cpus":[%d]}`, f.second)), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	f.setDoc([]byte(fmt.Sprintf(`{"id":"d","cpus":[%d]}`, f.second)))
 	burst.End(f.uid)
 	var want unix.CPUSet
 	want.Set(f.second)
@@ -134,9 +136,7 @@ func TestCPUBurstIsOffWhenThereIsNothingToWiden(t *testing.T) {
 	cases := map[string]func(t *testing.T, f *burstFixture){
 		"no budget record": func(t *testing.T, f *burstFixture) {
 			t.Helper()
-			if err := os.WriteFile(filepath.Join(f.run, "session.json"), []byte(`{"id":"d"}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			f.setDoc([]byte(`{"id":"d"}`))
 		},
 		"every cpu already": func(t *testing.T, f *burstFixture) {
 			t.Helper()
@@ -149,9 +149,7 @@ func TestCPUBurstIsOffWhenThereIsNothingToWiden(t *testing.T) {
 					all += fmt.Sprint(cpu)
 				}
 			}
-			if err := os.WriteFile(filepath.Join(f.run, "session.json"), []byte(`{"id":"d","cpus":`+all+`]}`), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			f.setDoc([]byte(`{"id":"d","cpus":` + all + `]}`))
 		},
 		"no launch record": func(t *testing.T, f *burstFixture) {
 			t.Helper()
@@ -176,7 +174,7 @@ func TestCPUBurstIsOffWhenThereIsNothingToWiden(t *testing.T) {
 			if name == "not the service user's processes" {
 				uid++
 			}
-			burst, err := beginCPUBurst(f.roots, f.control(), uid)
+			burst, err := beginCPUBurst(f.roots, f.control(), uid, f.read)
 			if !errors.Is(err, ErrNoCPUBurst) || burst.Active() {
 				t.Fatalf("burst = %v, %v; want none", burst.Active(), err)
 			}
@@ -192,7 +190,7 @@ func TestCPUBurstOffSwitch(t *testing.T) {
 	f := newBurstFixture(t)
 	t.Setenv("FROSTLINE_CPU_BURST", "0") // the environment beats the admin's file
 	before := f.affinity(t)
-	if burst, err := beginCPUBurst(f.roots, f.control(), f.uid); !errors.Is(err, ErrNoCPUBurst) || burst.Active() {
+	if burst, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read); !errors.Is(err, ErrNoCPUBurst) || burst.Active() {
 		t.Fatalf("burst started with the switch off: %v", err)
 	}
 	if got := f.affinity(t); got != before {
@@ -253,7 +251,7 @@ func TestCPUBurstHealsAHoldAKilledCoreLeft(t *testing.T) {
 	if err := unix.SchedSetaffinity(f.pid, &f.host); err != nil { // the killed core never released: the device is already wide
 		t.Fatal(err)
 	}
-	burst, err := beginCPUBurst(f.roots, f.control(), f.uid)
+	burst, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read)
 	if err != nil || !burst.Active() {
 		t.Fatalf("a device found wide was not armed: %v", err)
 	}
@@ -316,13 +314,11 @@ func TestCPUBurstSwitchReadsAreSafe(t *testing.T) {
 
 func TestCPUBurstEndFallsBackToTheBlockItStartedWith(t *testing.T) {
 	f := newBurstFixture(t)
-	burst, err := beginCPUBurst(f.roots, f.control(), f.uid)
+	burst, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(f.run, "session.json")); err != nil { // the record cannot be read when the verb ends
-		t.Fatal(err)
-	}
+	f.setDoc(nil)
 	burst.End(f.uid)
 	var block unix.CPUSet
 	block.Set(f.first)
@@ -342,7 +338,7 @@ func TestCPUBurstRunRecordsAreReadSafely(t *testing.T) {
 			t.Skip(err)
 		}
 		done := make(chan error, 1)
-		go func() { _, err := beginCPUBurst(f.roots, f.control(), f.uid); done <- err }()
+		go func() { _, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read); done <- err }()
 		select {
 		case err := <-done:
 			if !errors.Is(err, ErrNoCPUBurst) {
@@ -352,29 +348,11 @@ func TestCPUBurstRunRecordsAreReadSafely(t *testing.T) {
 			t.Fatal("a FIFO in the run folder hung the tap")
 		}
 	})
-	t.Run("a link in place of the record is refused", func(t *testing.T) {
-		f := newBurstFixture(t)
-		path := filepath.Join(f.run, "session.json")
-		other := filepath.Join(f.state, "elsewhere.json")
-		body, _ := os.ReadFile(path) //nolint:gosec // a test file
-		if err := os.WriteFile(other, body, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Remove(path); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(other, path); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := beginCPUBurst(f.roots, f.control(), f.uid); !errors.Is(err, ErrNoCPUBurst) {
-			t.Fatalf("a linked run record was read: %v", err)
-		}
-	})
 	t.Run("a run outside the host runs folder is refused", func(t *testing.T) {
 		f := newBurstFixture(t)
 		session := f.control()
 		session.Run = filepath.Join(f.state, "elsewhere", "run-1")
-		if _, err := beginCPUBurst(f.roots, session, f.uid); !errors.Is(err, ErrNoCPUBurst) {
+		if _, err := beginCPUBurst(f.roots, session, f.uid, f.read); !errors.Is(err, ErrNoCPUBurst) {
 			t.Fatalf("a run outside runs was read: %v", err)
 		}
 	})
@@ -382,7 +360,7 @@ func TestCPUBurstRunRecordsAreReadSafely(t *testing.T) {
 		f := newBurstFixture(t)
 		session := f.control()
 		session.Endpoint.UID = f.uid + 1 // the host user is someone else: the files are not theirs
-		if _, err := beginCPUBurst(f.roots, session, f.uid+1); !errors.Is(err, ErrNoCPUBurst) {
+		if _, err := beginCPUBurst(f.roots, session, f.uid+1, f.read); !errors.Is(err, ErrNoCPUBurst) {
 			t.Fatalf("a record of another user was read: %v", err)
 		}
 	})
@@ -392,7 +370,7 @@ func TestCPUBurstRunRecordsAreReadSafely(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(f.run, "run", "launch.stdout"), []byte(big), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := beginCPUBurst(f.roots, f.control(), f.uid); !errors.Is(err, ErrNoCPUBurst) {
+		if _, err := beginCPUBurst(f.roots, f.control(), f.uid, f.read); !errors.Is(err, ErrNoCPUBurst) {
 			t.Fatalf("an oversized record was read: %v", err)
 		}
 	})

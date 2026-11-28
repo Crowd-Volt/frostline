@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import session_store_fake as SSF
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
@@ -239,9 +240,12 @@ class AppGone(unittest.TestCase):
             d, s = self.session(pid)
             s.update(supervisor_pid=supervisor.pid, t_up=time.time())
             Path(state, 'frostline-agent').mkdir(exist_ok=True)
-            Path(state, 'frostline-agent', 'session.json').write_text(json.dumps(s))
+            os.environ['FL_FAKE_SESSIONS'] = str(Path(state, 'fake-sessions.json'))
+            self.addCleanup(os.environ.pop, 'FL_FAKE_SESSIONS', None)
+            SSF.STORE.put('@solo', s)
             env = dict({k: v for k, v in os.environ.items() if not k.startswith('FROSTLINE_')}, FROSTLINE_HOME=str(HERE.parent.parent),
-                       FROSTLINE_STATE=state, FROSTLINE_OUTPUT='json')
+                       FROSTLINE_STATE=state, FROSTLINE_OUTPUT='json', FL_FAKE_SESSIONS=os.environ['FL_FAKE_SESSIONS'],
+                       PYTHONPATH=str(Path(__file__).resolve().parent / 'fake_core'))
             p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py'), 'doctor', '--last', '--stdout'], env=env,
                                capture_output=True, timeout=60, cwd='/')
             o = json.loads(p.stdout.decode().strip().splitlines()[-1])

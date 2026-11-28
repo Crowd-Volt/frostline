@@ -7,7 +7,6 @@ import (
 	"frostline/domain/domaintest"
 	"frostline/domain/lifecycle"
 	"frostline/domain/model"
-	"frostline/domain/readiness"
 	"frostline/domain/request"
 	"frostline/domain/settle"
 	"frostline/domain/tap"
@@ -110,15 +109,6 @@ func TestUnionsRefuseForeignAndNilMembers(t *testing.T) {
 	})
 	noPanic(t, "request nil event", func() error {
 		_, _, err := request.Transition(injected, nil)
-		return err
-	})
-	waiting := readiness.WaitingState{Identity: readiness.Identity{Session: snap.Session, AppEpoch: 2}}
-	noPanic(t, "readiness nil event", func() error {
-		_, _, err := readiness.Transition(waiting, nil)
-		return err
-	})
-	noPanic(t, "readiness nil state", func() error {
-		_, _, err := readiness.Transition(nil, readiness.Deadline{Identity: waiting.Identity})
 		return err
 	})
 }

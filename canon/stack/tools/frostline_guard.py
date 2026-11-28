@@ -13,7 +13,6 @@ import time
 
 # verbs with their own argv (or an interactive prompt) keep stdin: the MCP server, exec's tool, the installer flows
 STDIN_VERBS = {'_blob', 'run-session', 'watch', 'mcp', 'run', 'exec', 'setup', 'update', '_scrub', 'forward'}
-STDIN_FLAGS = ('--secret', '--secrets', '--env-file')
 MULTITOUCH_INPUT_BYTES = 16 << 20
 
 

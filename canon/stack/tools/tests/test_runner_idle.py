@@ -313,31 +313,25 @@ class MonitorIdleAndRelease(unittest.TestCase):
 
 
 class SupervisorIdle(unittest.TestCase):
-    def test_boot_id_is_cached_and_repin_follow_is_stat_gated(self):
+    def test_boot_id_is_cached_and_repin_follow_reads_the_record_once_per_timer(self):
         import frostline_core as F
         b1 = F._boot_id()
         self.assertIsNotNone(b1)
         self.assertEqual(F._boot_id(), b1)
-        # _repin_follow skips read_session when SESSION stat signature is unchanged and not active
-        with tempfile.TemporaryDirectory() as td:
-            sess = Path(td) / 'session.json'
-            sess.write_text(json.dumps({'id': 's1', 'cpus': [0, 1]}))
-            st = {}
-            calls = []
-            old_sess, old_read = F.SESSION, F.read_session
-            try:
-                F.SESSION = sess
-                F.read_session = lambda: (calls.append(1), json.loads(sess.read_text()))[1]
-                F._repin_follow('s1', state=st)
-                st['t'] = 0
-                F._repin_follow('s1', state=st)
-                self.assertEqual(len(calls), 1)
-                sess.write_text(json.dumps({'id': 's1', 'cpus': [2, 3], 'cpu_budget': {'moved_at': time.time() - 1000}}))
-                st['t'] = 0
-                F._repin_follow('s1', state=st)
-                self.assertEqual(len(calls), 2)
-            finally:
-                F.SESSION, F.read_session = old_sess, old_read
+        # _repin_follow asks the store for the record when its 2 s timer is due, never between
+        st = {}
+        calls = []
+        old_read = F.read_session
+        try:
+            F.read_session = lambda: (calls.append(1), {'id': 's1', 'cpus': [0, 1]})[1]
+            F._repin_follow('s1', state=st)
+            F._repin_follow('s1', state=st)   # the timer is not due
+            self.assertEqual(len(calls), 1)
+            st['t'] = 0
+            F._repin_follow('s1', state=st)
+            self.assertEqual(len(calls), 2)
+        finally:
+            F.read_session = old_read
 
     def test_supervise_tail_stop_file_wakes_immediately_even_after_dir_replacement(self):
         import frostline_core as F

@@ -816,7 +816,8 @@ def _cmd_down(
     if s.get("state") not in ("ended", "failed"):
         host.killrun(s, "KILL")
         s["state"], s["ended"] = "ended", host.time.time()
-        host.write_session(s, fields=("state", "ended"))
+        with contextlib.suppress(host.Fail):  # the supervisor finished it first
+            host.write_session(s, fields=("state", "ended"))
     left, reaped = host.reap_leftovers(
         s
     )  # lab 3 v53 L3-0299: down reaps what the teardown left (exact PIDs)
@@ -1406,7 +1407,7 @@ def _relaunch(
         generation=host._generation(fr),
         context=ctx or cur.get("context"),
     )
-    cur.setdefault("relaunches", []).append(rec)
+    cur["relaunches"] = [*cur.get("relaunches", []), rec][-20:]
     _record_relaunch(host, cur, ("state", "generation", "context", "relaunches"), t0)
     host.counter_set(cur, "reload", home)
     if ctx:
@@ -1586,7 +1587,7 @@ def _relaunch_app_only(
     ctx = host.context_id(fr)
     if ctx:
         cur["context"] = ctx
-    cur.setdefault("relaunches", []).append(rec)
+    cur["relaunches"] = [*cur.get("relaunches", []), rec][-20:]
     _record_relaunch(host, cur, ("state", "generation", "context", "relaunches"), t0)
     if ctx:
         host.counter_set(cur, "context", ctx)
@@ -1644,7 +1645,7 @@ def run_test(a: TestArgs | argparse.Namespace, host: Host) -> Result:
         raise host.Fail("usage", "name must match [0-9A-Za-z.-]+")
     out = host.RUNS / (name + ".test")
     host.RUNS.mkdir(parents=True, exist_ok=True)
-    with host.session_lock(out):
+    with host.path_lock(out):
         return _cmd_test(host, a, out, ft, FX)
 
 

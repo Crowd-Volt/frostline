@@ -92,33 +92,15 @@ def resolve(name, runs_dir, session=None, owner=None, read_owner=None):
 
 
 def session_of(run_dir, candidates=()):
-    """the session record of RUN: a session file that still names it, else its own copy (RUN/session.json)"""
+    """the session record of RUN: a stored record (CANDIDATES) that still names it, else its own copy (RUN/session.json, written by the core)"""
     want = str(run_dir).rstrip('/')
-    for c in candidates:   # a session file that still names this run is the freshest record
-        s = _json(c)
+    for s in candidates:   # a stored record that still names this run is the freshest
         if isinstance(s, dict) and str(s.get('run') or '').rstrip('/') == want:
-            return s, 'session file'
+            return s, 'session record'
     s = _json(Path(run_dir) / 'session.json')
     if isinstance(s, dict) and s.get('run'):
         return s, 'run record'
     return None, None
-
-
-def mirror_session(s):
-    """keep the session record in its run (RUN/session.json), so `run show NAME` answers after the next `up` replaced
-    the single session file. Advisory: never raises."""
-    try:
-        run = Path(s['run'])
-        if not run.is_dir():
-            return
-        tmp = run / ('.session.%d' % os.getpid())
-        keep = {k: v for k, v in s.items() if k != 'secrets'}
-        if isinstance(s.get('secrets'), dict):   # names only: never the secrets file path or anything from it
-            keep['secrets'] = {k: v for k, v in s['secrets'].items() if k != 'file'}
-        tmp.write_text(json.dumps(keep, indent=1) + '\n')
-        os.replace(tmp, run / 'session.json')
-    except (OSError, KeyError, TypeError, ValueError):
-        pass
 
 
 def _first_call(run_dir):

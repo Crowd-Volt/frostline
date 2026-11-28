@@ -25,13 +25,13 @@ func TestLookWithAnUntrustedControlSocketStaysAFailure(t *testing.T) {
 	doc, err := json.Marshal(map[string]any{"id": "s1", "boot_id": "b", "state": "ready", "frames": "/f", "run": "/r",
 		"t_up": 5.0, "supervisor_pid": 7})
 	must(t, err)
-	must(t, os.WriteFile(filepath.Join(agent, "session.json"), doc, 0o600))
+	seedSolo(t, state, doc)
 	sockets := filepath.Join(state, "control-socket")
 	must(t, os.MkdirAll(sockets, 0o700))
 	hash := sha256.Sum256([]byte(`["s1","b",5,7]`))
 	must(t, os.WriteFile(filepath.Join(sockets, fmt.Sprintf("%x.sock", hash[:12])), nil, 0o600)) // a file, not a socket
 	uid := uint32(os.Getuid())                                                                   //nolint:gosec // a process uid is not negative
-	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: "/bin/true"}}
+	bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &legacy.Runner{State: state, Wrapper: "/bin/true"}}
 	args, decodeErr := service.SchemaDecoder(catalog(), "look")(json.RawMessage(`{}`))
 	must(t, decodeErr)
 	call := &service.Call{Verb: "look", Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},

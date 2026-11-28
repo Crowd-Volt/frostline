@@ -173,11 +173,14 @@ func TestTransitionsAreLoggedAndRetained(t *testing.T) {
 	}
 }
 
+// The schema only grows, so an older core still opens a newer database. The one data rewrite is inside session_docs, a
+// table no core below its schema reads (the fence's own field, schema 7).
 func TestMigrationsAreAdditive(t *testing.T) {
 	for _, stmt := range sqlite.MigrationStatements() {
 		normalized := strings.Join(strings.Fields(strings.ToUpper(stmt)), " ")
 		additive := strings.HasPrefix(normalized, "CREATE TABLE ") || strings.HasPrefix(normalized, "CREATE INDEX ") ||
-			(strings.HasPrefix(normalized, "ALTER TABLE ") && strings.Contains(normalized, " ADD COLUMN "))
+			(strings.HasPrefix(normalized, "ALTER TABLE ") && strings.Contains(normalized, " ADD COLUMN ")) ||
+			strings.HasPrefix(normalized, "UPDATE SESSION_DOCS SET DOC = ")
 		if !additive {
 			t.Errorf("non-additive migration statement: %s", stmt)
 		}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,33 +12,29 @@ import (
 	"frostline/domain/model"
 )
 
-func writeRelaunchRecord(t *testing.T, device model.DeviceID, doc map[string]any) string {
+// relaunchFix is a host whose session store holds one record.
+type relaunchFix struct {
+	book  book
+	state string
+}
+
+func writeRelaunchRecord(t *testing.T, device model.DeviceID, doc map[string]any) relaunchFix {
 	t.Helper()
-	state := t.TempDir()
-	if err := os.Chmod(state, 0o700); err != nil { //nolint:gosec // owner-only state root for the pinned-directory check
-		t.Fatal(err)
-	}
-	dir := filepath.Join(state, "frostline-agent")
-	if device != "" {
-		dir = filepath.Join(dir, "devices", string(device))
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	doc["id"], doc["boot_id"], doc["frames"], doc["run"], doc["t_up"], doc["supervisor_pid"] = "s1", "boot", "/frames", "/run", 12.5, 4242
 	body, err := json.Marshal(doc)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(dir, "session.json"), body, 0o600); err != nil {
-		t.Fatal(err)
+	key := SoloSessionKey
+	if device != "" {
+		key = string(device)
 	}
-	return state
+	return relaunchFix{state: t.TempDir(), book: book{sessions: map[string][]byte{key: body}}}
 }
 
-func relaunchFailure(t *testing.T, state string, device model.DeviceID) *RelaunchError {
+func relaunchFailure(t *testing.T, fix relaunchFix, device model.DeviceID) *RelaunchError {
 	t.Helper()
-	_, err := ReadControlSession(context.Background(), state, uint32(os.Getuid()), device, book{}) //nolint:gosec // a process uid is not negative
+	_, err := ReadControlSession(context.Background(), fix.state, uint32(os.Getuid()), device, fix.book) //nolint:gosec // a process uid is not negative
 	var failure *RelaunchError
 	if !errors.As(err, &failure) {
 		t.Fatalf("want a relaunch error, got %v", err)
@@ -102,7 +97,8 @@ func TestAWronglyTypedStartTimeDoesNotFailTheRecord(t *testing.T) {
 			t.Errorf("%s: abandoned %v, started %v", name, failure.Abandoned, failure.Started)
 		}
 		ready := map[string]any{"state": "ready", "relaunch_t0": value}
-		if _, err := ReadControlSession(context.Background(), writeRelaunchRecord(t, "", ready), uint32(os.Getuid()), "", book{}); err != nil { //nolint:gosec // a process uid is not negative
+		fixReady := writeRelaunchRecord(t, "", ready)
+		if _, err := ReadControlSession(context.Background(), fixReady.state, uint32(os.Getuid()), "", fixReady.book); err != nil { //nolint:gosec // a process uid is not negative
 			t.Errorf("%s: a ready record with a mistyped relaunch_t0 must still read: %v", name, err)
 		}
 	}
@@ -112,8 +108,8 @@ func TestReadyAndOtherPhasesAreUnchangedByTheRelaunchMark(t *testing.T) {
 	marked := map[string]any{"relaunch_abandoned": map[string]any{"t0": 1.0}}
 	for _, phase := range []string{"ready", "failed", "starting"} {
 		doc := map[string]any{"state": phase, "relaunch_abandoned": marked["relaunch_abandoned"]}
-		state := writeRelaunchRecord(t, "", doc)
-		_, err := ReadControlSession(context.Background(), state, uint32(os.Getuid()), "", book{}) //nolint:gosec // a process uid is not negative
+		fix := writeRelaunchRecord(t, "", doc)
+		_, err := ReadControlSession(context.Background(), fix.state, uint32(os.Getuid()), "", fix.book) //nolint:gosec // a process uid is not negative
 		var failure *RelaunchError
 		if errors.As(err, &failure) {
 			t.Errorf("%s: only the relaunching phase is a relaunch error", phase)

@@ -29,6 +29,7 @@ import (
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/calllog"
+	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
 
 func main() {
@@ -75,7 +76,7 @@ func switching(lock string) error {
 
 // legacyBridge turns a service call into the adapter's request.
 type legacyBridge struct {
-	owners   hostfacts.OwnerBook
+	owners   hostfacts.StateBook
 	r        *legacy.Runner
 	blobs    *blobStore
 	procRoot string
@@ -192,7 +193,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 		if keyErr != nil {
 			return artifactFailure(c, false, keyErr)
 		}
-		scope, scopeErr := readRecordScope(ctx, b.r.State, c.Device, c.Gen, action == recordBackground)
+		scope, scopeErr := readRecordScope(ctx, b.owners, c.Device, c.Gen, action == recordBackground)
 		if scopeErr != nil {
 			return artifactFailure(c, false, scopeErr)
 		}
@@ -220,7 +221,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 					return commitErr
 				}
 			}
-			latest, scopeErr := readRecordScope(ctx, b.r.State, c.Device, c.Gen, action == recordBackground)
+			latest, scopeErr := readRecordScope(ctx, b.owners, c.Device, c.Gen, action == recordBackground)
 			if scopeErr != nil || latest != scope {
 				return errRecordSession
 			}
@@ -370,6 +371,7 @@ func serve(args []string) error {
 	}
 	defer func() { _ = store.Close() }()
 	bridge := &legacyBridge{r: runner, owners: store}
+	bridge.archives.sessions = store
 	decoders := service.SchemaDecoders(&cat)
 	maps.Copy(decoders, service.NativeDecoders(&cat)) // _blob and later Go verbs
 	facts := hostfacts.Host{State: *state, GroupFile: "/etc/group", PasswdFile: "/etc/passwd", Owners: store}
@@ -379,8 +381,8 @@ func serve(args []string) error {
 		Policies: policies, Accounts: local.SystemAccounts(), Verbs: verbs, Decoders: decoders,
 		Facts:  facts,
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
-		CallLog: calllog.New(hostfacts.RunCalls{State: *state, UID: uid}),
-		Handlers: map[string]service.Handler{"_blob": blobHandler(blobs), "_owner": ownerHandler(store, facts),
+		CallLog: calllog.New(hostfacts.RunCalls{Sessions: store, State: *state, UID: uid}),
+		Handlers: map[string]service.Handler{"_blob": blobHandler(blobs), "_owner": ownerHandler(store, facts), "_session": sessionHandler(store, facts, *state),
 			"_enroll": enrollHandler(store, boxMember(policies, local.SystemAccounts()), &signedmanifest.Signer{State: *state, Kit: *home})},
 		Park: func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error) {
 			return blobs.parkArtifact(ctx, p.Account, p.UID, size, src)
@@ -406,7 +408,7 @@ func serve(args []string) error {
 		return fmt.Errorf("socket: %w", err)
 	}
 	defer func() { _ = l.Close() }()
-	if err := sweepPrivateIO(*state); err != nil {
+	if err := sweepPrivateIO(*state, store); err != nil {
 		return err
 	}
 	sigs := make(chan os.Signal, 1)
@@ -415,11 +417,12 @@ func serve(args []string) error {
 		return err
 	}
 	ev := service.EvProbed
-	if n, err := service.Reconcile(*state, 10*time.Second); err != nil {
+	judge := service.Judge{Procfs: "/proc", BootID: service.HostBootID(), Now: time.Now()}
+	if n, ended, err := service.Reconcile(context.Background(), store, store, judge, 10*time.Second); err != nil {
 		log.Warn("reconcile", "err", err)
 		ev = service.EvProbeDeadline
 	} else {
-		log.Info("reconcile", "live_devices", n)
+		log.Info("reconcile", "live_devices", n, "orphaned", ended)
 	}
 	if err := srv.Step(ev); err != nil {
 		return err
@@ -458,7 +461,7 @@ func (b *legacyBridge) discardRecording(ctx context.Context, d *recordDirectory)
 
 // lateReadHandlers are the native device reads whose read gate depends on the session's own records.
 func lateReadHandlers(home, state string, facts hostfacts.Host, bridge *legacyBridge) map[string]service.Handler {
-	deps := newStatusDeps(home, state, facts)
+	deps := newStatusDeps(home, state, facts, bridge.owners)
 	handlers := map[string]service.Handler{"status": statusHandler(deps)}
 	for verb, handler := range observationHandlers(state, bridge, uint32(os.Getuid())) { //nolint:gosec // process uid
 		handlers[verb] = readGated(deps, verb, handler)
@@ -483,8 +486,11 @@ func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[str
 
 // coreHandlers registers native handlers (tests; main builds the same map around its own blob store). The manifest
 // controls caller routing. Look and screenshot are late-gated reads: see lateReadHandlers.
-func coreHandlers(state string, bridge *legacyBridge, owners ownerStore, facts groupFacts) map[string]service.Handler {
+func coreHandlers(state string, bridge *legacyBridge, owners interface {
+	ownerStore
+	lifecycleverbs.Store
+}, facts groupFacts) map[string]service.Handler {
 	// The blob store and resident ingestion share one archive reservation.
 	return map[string]service.Handler{"_blob": blobHandler(newBlobStore(state, &bridge.archives)),
-		"_owner": ownerHandler(owners, facts)}
+		"_owner": ownerHandler(owners, facts), "_session": sessionHandler(owners, facts, state)}
 }

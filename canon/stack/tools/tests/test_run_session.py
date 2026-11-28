@@ -15,6 +15,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import frostline_run_session as SESSION
+import session_store_fake  # noqa: F401  (the session store is the fake)
 
 # The real service loop in a process of its own: it delivers one call to the "device" (a line in a log), then is killed
 # with the reply unsent, as the worker scope's CPU kill does it.
@@ -320,6 +321,11 @@ class DispatchTests(unittest.TestCase):
             env = dict(
                 os.environ, FROSTLINE_HOME=str(tools.parent), FROSTLINE_STATE=directory
             )
+            child_env = dict(
+                env,
+                FL_FAKE_SESSIONS=str(Path(directory) / "fake-sessions.json"),
+                PYTHONPATH=str(Path(__file__).resolve().parent / "fake_core"),
+            )
             with (
                 mock.patch.dict(os.environ, env),
                 mock.patch.object(sys, "argv", ["frostline"]),
@@ -358,7 +364,7 @@ class DispatchTests(unittest.TestCase):
                         "--json",
                         *command,
                     ],
-                    env=env,
+                    env=child_env,
                     capture_output=True,
                     timeout=5,
                 )

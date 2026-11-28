@@ -232,3 +232,44 @@ func TestCanReplaceIsTheStoreSwapPolicy(t *testing.T) {
 		t.Error("app epoch went back")
 	}
 }
+
+func TestLegacyStatesMapToPhasesAndOrphanGoesThroughTheTable(t *testing.T) {
+	for _, tc := range []struct {
+		state      string
+		supervisor bool
+		want       model.SessionPhase
+		orphanable bool
+	}{
+		{"launching", false, model.PhaseClaimed, true},
+		{"launching", true, model.PhaseBooting, true},
+		{"relaunching", true, model.PhaseBooting, true},
+		{"ready", true, model.PhaseReady, true},
+		{"standby", true, model.PhaseReady, true},
+		{"stopping", true, model.PhaseStopping, true},
+		{"failed", true, model.PhaseFailed, false},
+		{"ended", false, model.PhaseEnded, false},
+	} {
+		snap, ok, err := lifecycle.SnapshotOf(&lifecycle.LegacyFacts{Device: "d1", State: tc.state, HasSupervisor: tc.supervisor, Revision: 3})
+		if err != nil || !ok || snap.Phase != tc.want || snap.Session.Generation != 1 || snap.Owner != lifecycle.Unowned {
+			t.Fatalf("%s: %+v %v %v", tc.state, snap, ok, err)
+		}
+		next, err := lifecycle.Orphan(&snap)
+		if (err == nil) != tc.orphanable {
+			t.Fatalf("%s: orphan err = %v, want orphanable %v", tc.state, err, tc.orphanable)
+		}
+		if tc.orphanable && (next.Phase != model.PhaseFailed || lifecycle.LegacyState(next.Phase) != "failed" || next.Revision != snap.Revision+1) {
+			t.Fatalf("%s: orphan -> %+v", tc.state, next)
+		}
+	}
+	if _, ok, err := lifecycle.SnapshotOf(&lifecycle.LegacyFacts{Device: "d1", State: "building"}); ok || err != nil {
+		t.Fatalf("an unknown state has a phase: %v %v", ok, err)
+	}
+	// the fence: a stale event (another generation or app epoch) is refused by the table
+	snap, _, _ := lifecycle.SnapshotOf(&lifecycle.LegacyFacts{Device: "d1", State: "ready", Generation: 4, AppEpoch: 2})
+	if _, _, err := lifecycle.Transition(snap, lifecycle.Fault{Session: model.SessionKey{DeviceID: "d1", Generation: 3}, AppEpoch: 2}); err == nil {
+		t.Fatal("a Fault for an older generation moved the snapshot")
+	}
+	if _, _, err := lifecycle.Transition(snap, lifecycle.Fault{Session: snap.Session, AppEpoch: 1}); err == nil {
+		t.Fatal("a Fault for an older app epoch moved the snapshot")
+	}
+}

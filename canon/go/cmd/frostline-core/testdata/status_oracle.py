@@ -25,11 +25,9 @@ def refuse(*_a, **_k):
 
 out = []
 for case in json.load(sys.stdin):
-    path = Path(tempfile.mkdtemp(prefix='fl-status-case-')) / 'session.json'
-    path.write_text(json.dumps(case['session']))
     sid = str(case['session'].get('id', '')).encode()
     argv = [b'python3', b'/kit/stack/tools/frostline.py', b'_supervise', sid] if case['matches'] else [b'sleep', b'60']
-    with mock.patch.object(F, 'SESSION', path), mock.patch.object(F, 'DEVICE', case['device']), \
+    with mock.patch.object(F.SS, 'read', lambda device, session=case['session']: session), mock.patch.object(F, 'DEVICE', case['device']), \
             mock.patch.object(F, 'MULTI', False), mock.patch.object(F, '_boot_id', lambda: case['boot'] or None), \
             mock.patch.object(F, 'pid_argv', lambda pid: argv if pid else None), \
             mock.patch.object(F, '_pid_running', lambda pid: bool(pid) and case['running']), \

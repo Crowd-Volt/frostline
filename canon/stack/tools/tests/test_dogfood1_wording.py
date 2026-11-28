@@ -37,12 +37,9 @@ class Wording(unittest.TestCase):
         import frostline_core as F
         rows = [({'id': 'a', 'state': 'ready', 'device': 'd1'}, True), ({'id': 'b', 'state': 'ended', 'device': 'd2'}, False),
                 ({'id': 'c', 'state': 'ready', 'device': F.BG_DEVICE}, True), ({'id': 'd', 'state': 'ready', 'device': 'd3'}, False)]
-        files = []
-        for i, (rec, _) in enumerate(rows):
-            m = mock.Mock(); m.read_text.return_value = json.dumps(rec); m.parent = mock.Mock(); m.parent.name = rec['device']
-            files.append(m)
+        files = {rec['device']: rec for rec, _ in rows}
         alive = {json.dumps(r): ok for r, ok in rows}
-        with mock.patch.object(F, 'session_files', return_value=files), \
+        with mock.patch.object(F, 'stored_sessions', return_value=files), \
                 mock.patch.object(F, 'supervisor_alive', side_effect=lambda s: alive[json.dumps(s)]), \
                 mock.patch.object(F.USERS, 'read_owner', return_value=None), mock.patch.object(F, '_bg_frozen_rec', return_value=None):
             short = F.cmd_devices(mock.Mock(all=False))

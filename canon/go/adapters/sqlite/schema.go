@@ -105,6 +105,39 @@ func migrations() []migration {
 				`CREATE INDEX enroll_codes_uid ON enroll_codes (uid, expires)`,
 			},
 		},
+		{
+			// The device session record (the legacy session.json) and the run's boot record: the only authority for
+			// "is a session live, in which state" (W2-lifecycle design 2.1). A core on schema 5 never reads them, so the
+			// floor stays 3; an older kit that still writes session.json is refused while sessions are live (install.sh).
+			version:     6,
+			compatFloor: 3,
+			statements: []string{
+				`CREATE TABLE session_docs (
+					device TEXT NOT NULL PRIMARY KEY CHECK (device <> ''),
+					session_id TEXT NOT NULL,
+					doc TEXT NOT NULL,
+					doc_rev INTEGER NOT NULL CHECK (doc_rev >= 1),
+					updated INTEGER NOT NULL
+				) WITHOUT ROWID`,
+				`CREATE TABLE boot_records (
+					run_id TEXT NOT NULL PRIMARY KEY CHECK (run_id <> ''),
+					doc TEXT NOT NULL,
+					updated INTEGER NOT NULL
+				) WITHOUT ROWID`,
+			},
+		},
+		{
+			// The core's stale-write fence gets its own document field, `fence`; `generation` is the app's frame count and
+			// the CLI's. Only the core's reconcile wrote app_epoch, and it wrote its fence into both, so a row with app_epoch
+			// holds the fence in `generation`.
+			version:     7,
+			compatFloor: 3,
+			statements: []string{
+				`UPDATE session_docs SET doc = json_remove(json_set(doc, '$.fence', json_object(
+					'generation', COALESCE(json_extract(doc, '$.generation'), 1), 'app_epoch', json_extract(doc, '$.app_epoch'))),
+					'$.generation', '$.app_epoch') WHERE json_type(doc, '$.app_epoch') = 'integer'`,
+			},
+		},
 	}
 }
 

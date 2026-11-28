@@ -14,6 +14,7 @@ from .interactive_specs import EVIDENCE as EVIDENCE
 from .interactive_specs import LOOK as LOOK
 from .interactive_specs import OWNER as OWNER
 from .interactive_specs import SCREENSHOT as SCREENSHOT
+from .interactive_specs import SESSION as SESSION
 from .interactive_specs import SHOT as SHOT
 from .interactive_specs import STATS as STATS
 from .interactive_specs import TAP as TAP
@@ -286,6 +287,7 @@ RECORD = Command[RecordArgs, Host, Result](
                 "frostline_parser.py",
                 "frostline_record.py",
                 "frostline_region_record.py",
+                "frostline_sessions.py",
                 "frostline_users.py",
             ],
             "policy": ["record", "free"],
@@ -3512,6 +3514,7 @@ OBSERVATION_COMMANDS = (
     SHOT,
     BLOB,
     OWNER,
+    SESSION,
     ENROLL,
     EVIDENCE,
 )

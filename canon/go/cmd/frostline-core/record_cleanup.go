@@ -13,6 +13,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"frostline/adapters/hostfacts"
 	"frostline/internal/strictjson"
 )
 
@@ -67,7 +68,7 @@ func removeRetiredTake(path string) error {
 
 // sweepRecordings resumes interrupted deletion and retires takes that have lost
 // their source session. A worker with a held lock keeps the take intact.
-func sweepRecordings(ctx context.Context, state string) error {
+func sweepRecordings(ctx context.Context, state string, sessions hostfacts.SessionBook) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -102,14 +103,14 @@ func sweepRecordings(ctx context.Context, state string) error {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("sweep recordings: %w", err)
 		}
-		if err := sweepTake(ctx, state, root, entry.Name()); err != nil {
+		if err := sweepTake(ctx, state, sessions, root, entry.Name()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func sweepTake(ctx context.Context, state string, root *os.Root, key string) error {
+func sweepTake(ctx context.Context, state string, sessions hostfacts.SessionBook, root *os.Root, key string) error {
 	take, err := openTake(root, key)
 	if err != nil {
 		return err
@@ -140,7 +141,7 @@ func sweepTake(ctx context.Context, state string, root *os.Root, key string) err
 	if err != nil {
 		return err
 	}
-	session, sessionErr := recordDeviceSession(ctx, state, saved.Device)
+	session, sessionErr := recordDeviceSession(ctx, sessions, saved.Device)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return ctxErr
 	}

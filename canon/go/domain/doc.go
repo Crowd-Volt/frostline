@@ -9,7 +9,6 @@
 //   - settle: post-action settlement (advance).
 //   - lifecycle: session lifecycle transitions and generation-scoped effects.
 //   - request: durable intent, injection and receipt delivery for one mutation.
-//   - readiness: readiness from scoped host evidence.
 //
 // Rules: no I/O, no clock, no globals other than immutable tables. Closed unions are sealed interfaces (an unexported
 // marker method) checked by go-check-sumtype, and switches over enums are checked by exhaustive. Every machine is a

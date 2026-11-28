@@ -20,8 +20,9 @@ const transcriptRecord = "agent-calls.jsonl"
 // RunCalls appends calls to the transcript of the run a device's session record names, under the host state folder State,
 // whose files the service user UID owns. It is the storage of service/calllog.
 type RunCalls struct {
-	State string
-	UID   uint32
+	Sessions SessionBook // the session store the record is read from
+	State    string
+	UID      uint32
 }
 
 // RecordCall adds one row to the run of device's session record (the solo record for an empty device), in whatever phase
@@ -29,7 +30,7 @@ type RunCalls struct {
 // the line, without its newline, from the session's time scale. A device with no session record, or a record with no run,
 // has no row.
 func (l RunCalls) RecordCall(ctx context.Context, device model.DeviceID, row func(model.TimeScale) []byte) error {
-	data, err := readSessionRecord(ctx, l.State, l.UID, device)
+	data, err := sessionRecord(ctx, l.Sessions, device)
 	if errors.Is(err, ErrNoControlSession) {
 		return nil
 	}

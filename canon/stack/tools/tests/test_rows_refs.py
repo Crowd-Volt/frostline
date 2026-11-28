@@ -59,6 +59,7 @@ SAMPLE_NODES = [
 ]
 
 
+import session_store_fake as SSF  # noqa: E402,F401
 from frostline_commands import tap  # noqa: E402
 from frostline_commands.specs import TAP as TAP_SPEC  # noqa: E402
 

@@ -319,7 +319,7 @@ class TeamBoxGate(unittest.TestCase):
             body = text[a:b]
             (Path(d) / 'frostline_nsguard.py').write_text('')    # the helper is in the kit; the question is the sudo rule
             ns = {'INSTALLED': False, 'MULTI': True, 'CALLER': 'm1', 'DEVICE': 'm1', 'Path': Path, 'sys': sys, 'os': os, 'CLI_FILE': str(Path(d) / 'frostline_core.py'),
-                  'SESSION': Path(d) / 'session.json', 'AGENT_ROOT': Path(d), 'STATE': Path(d)}
+                  'AGENT_ROOT': Path(d), 'STATE': Path(d)}
 
             class Fail(Exception):
                 def __init__(self, code, msg, next=None):

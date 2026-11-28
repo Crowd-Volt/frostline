@@ -103,6 +103,7 @@
         "_shot",
         "_blob",
         "_owner",
+        "_session",
         "_enroll",
         "_evidence",
         "relaunch",

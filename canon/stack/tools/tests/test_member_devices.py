@@ -148,13 +148,13 @@ class Cap(unittest.TestCase):
     def setUp(self) -> None:
         self.owners = self.enterContext(owner_store())
 
-    def box(self, held: list[str], cap: int = 3) -> list[tuple[Path, dict[str, Any]]]:
+    def box(self, held: list[str], cap: int = 3) -> list[tuple[str, dict[str, Any]]]:
         """patch the core into a member's shared box with HELD up for bob and one
         device of alice's; returns the live session list the count reads"""
         core = self.core
         tmp = Path(tempfile.mkdtemp(prefix="fl-md-box-"))
         self.addCleanup(shutil.rmtree, tmp, True)
-        sessions: list[tuple[Path, dict[str, Any]]] = []
+        sessions: list[tuple[str, dict[str, Any]]] = []
         for device, owner in [*((d, "bob") for d in held), ("u1002-x", "alice")]:
             sessions.append(self.row(tmp, device, owner))
         for patch in [
@@ -177,11 +177,11 @@ class Cap(unittest.TestCase):
 
     def row(
         self, root: Path, device: str, owner: str, **session: object
-    ) -> tuple[Path, dict[str, Any]]:
+    ) -> tuple[str, dict[str, Any]]:
         directory = root / "devices" / device
         directory.mkdir(parents=True, exist_ok=True)
         self.owners.claim(directory, owner)
-        return directory / "session.json", {"device": device, **session}
+        return device, {"device": device, **session}
 
     def refusal(self, call: Callable[[], object]) -> tuple[int | None, dict[str, Any]]:
         out = io.StringIO()

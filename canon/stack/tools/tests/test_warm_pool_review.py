@@ -30,10 +30,10 @@ T.NAMES.update(
     {
         "capacity_check",
         "own_live_devices",
+        "_session_dir",
         "cmd_supervise",
         "_standby_expire",
         "_claim_ui_deadline",
-        "_same_session",
         "_visible_holders",
         "_device_trust_roots",
         "_warm_trust_digest",
@@ -126,11 +126,7 @@ class P1CapacityCrossMember(unittest.TestCase):
         ns["_pool_evict_for_capacity"]("full")
         for d in ("a-2", "a-3"):
             self.assertEqual(
-                sorted(
-                    x.name
-                    for x in (box.agent / "devices" / d).iterdir()
-                    if x.name.startswith("stop-")
-                ),
+                sorted(x.name for x in (box.agent / "devices" / d).glob("stop-*")),
                 [],
                 d,
             )
@@ -525,14 +521,6 @@ class P2ClaimCommitsTheObservedRecord(unittest.TestCase):
             ns["_pool_up"](T.up_args())
         self.assertEqual(cm.exception.kind, "busy")
         self.assertEqual(box.stops, [])
-
-    def test_down_never_adopts_a_successor_record(self) -> None:
-        box = T.Box(self)
-        ns = box_ns(self, box)
-        box.put({"id": "new", "state": "standby"})
-        self.assertEqual(
-            ns["_same_session"]({"id": "old", "state": "ready"})["id"], "old"
-        )
 
 
 class P2RefillKeepsTheVerifiedApp(unittest.TestCase):

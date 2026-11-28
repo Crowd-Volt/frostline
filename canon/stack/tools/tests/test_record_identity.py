@@ -16,6 +16,11 @@ import frostline_record as R
 
 
 class Identity(unittest.TestCase):
+    def setUp(self) -> None:
+        # the recorder child processes run against the shared fake session store
+        self.enterContext(patch.dict(os.environ, {'FL_FAKE_SESSIONS': os.path.join(self.enterContext(tempfile.TemporaryDirectory()), 'fake-sessions.json'),
+                                                  'PYTHONPATH': str(Path(__file__).resolve().parent / 'fake_core')}))
+
     @contextmanager
     def worker(self, out, marker=False):
         code = '''import json,os,sys,time

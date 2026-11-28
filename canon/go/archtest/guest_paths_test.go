@@ -48,7 +48,6 @@ var ruling36Open = []string{"cmd/frostline-core/archive_budget.go:accountAppData
 var hostPathMints = map[string]int{ //nolint:gochecknoglobals // a fixed table
 	"adapters/hostfacts/runlogs_linux.go:RunLimits":                  1,
 	"adapters/hostfacts/control_linux.go:Dial":                       1,
-	"adapters/hostfacts/status_linux.go:ReadStatusSession":           1,
 	"adapters/hostfacts/observation_orientation_linux.go:OpenFrames": 1,
 	"adapters/hostfacts/url_routes_linux.go:readAppPlist":            1, // Endpoint.Root: the configured state folder
 }

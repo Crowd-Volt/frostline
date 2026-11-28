@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
@@ -24,7 +25,7 @@ import (
 // ownerStore is the ownership API of the core's state store (adapters/sqlite): the only authority for who owns a device
 // or a run (REVIEW-1660 finding 4; root ruling 11-26 "one state store").
 type ownerStore interface {
-	hostfacts.OwnerBook
+	hostfacts.StateBook
 	Owner(ctx context.Context, kind sqlite.OwnerKind, name string) (string, bool, error)
 	SetOwner(ctx context.Context, kind sqlite.OwnerKind, name, owner string) error
 	ClaimOwner(ctx context.Context, kind sqlite.OwnerKind, name, owner string) (bool, error)
@@ -66,6 +67,13 @@ func openStateStore(ctx context.Context, state string, uid uint32) (*sqlite.Stor
 	}
 	if n > 0 {
 		slog.Info("owners imported from owner.json", "records", n)
+	}
+	sessions, err := importLegacySessions(ctx, store, state, service.Judge{Procfs: "/proc", BootID: service.HostBootID(), Now: time.Now()})
+	if err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+	if sessions > 0 {
+		slog.Info("sessions imported from session.json", "records", sessions)
 	}
 	return store, nil
 }

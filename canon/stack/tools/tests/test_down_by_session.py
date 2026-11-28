@@ -33,6 +33,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='down-by-session-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 from frostline_commands import lifecycle  # noqa: E402
 
 
@@ -63,7 +64,6 @@ class Box:
     # ---- the world
     def device(self, name):
         F.STATE = self.root / 'devices' / name if name != 'default' else self.root
-        F.SESSION = F.STATE / 'session.json'
         F.DEVICE = None if name == 'default' else name
         F.STATE.mkdir(parents=True, exist_ok=True)
         return F.STATE
@@ -77,12 +77,12 @@ class Box:
         secrets.write_text('x')
         rec = dict({'id': sid, 'device': None if device == 'default' else device, 'state': state, 't_up': t_up or time.time(),
                     'run': str(run), 'prefix': str(self.root / 'pfx' / sid), 'supervisor_pid': 1, 'secrets': {'file': str(secrets)}}, **more)
-        (d / 'session.json').write_text(json.dumps(rec))
+        SSF.put(d, rec)
         self.alive[sid] = alive
         return rec
 
     def record(self, device):
-        return json.loads(((self.root / 'devices' / device) if device != 'default' else self.root).joinpath('session.json').read_text())
+        return SSF.get((self.root / 'devices' / device) if device != 'default' else self.root)
 
     def stop_files(self, device):
         d = (self.root / 'devices' / device) if device != 'default' else self.root
@@ -268,7 +268,7 @@ class InternalCallers(unittest.TestCase):
             box.publish('flb-u1', 'newer')
             return box.run_cli(argv, **kw)
         with mock.patch.object(F.subprocess, 'run', run):
-            took = F.take_over_exec_host(d / 'session.json', helper)
+            took = F.take_over_exec_host(d.name, helper)
         self.assertNotIn('ended', took)
         self.assertIn('newer', took['error'])
         box.untouched(self, 'flb-u1', 'newer')
@@ -335,7 +335,7 @@ class InternalCallers(unittest.TestCase):
         def claim(dev):
             rec = box.record('a-sb')
             rec.update(state='ready', standby=dict(rec['standby'], claimed_at=1050.0, claim_bundle_id='com.example.app'))
-            (box.root / 'devices' / 'a-sb' / 'session.json').write_text(json.dumps(rec))
+            SSF.put(box.root / 'devices' / 'a-sb', rec)
         out = self.down_all(['a-sb'], claim)
         self.assertTrue(out['ok'])
         self.assertEqual(out['started_meanwhile'], ['a-sb'])
@@ -358,7 +358,7 @@ class InternalCallers(unittest.TestCase):
             if not claimed:
                 rec = box.record('a-w')
                 rec.update(state='launching', standby=dict(rec['standby'], claimed_at=1005.0, claim_bundle_id='com.example.app'))
-                (d / 'session.json').write_text(json.dumps(rec))
+                SSF.put(d, rec)
                 os.close(held)
                 claimed.append(1)
         box.device('a-w')
@@ -528,7 +528,7 @@ class Leftovers(unittest.TestCase):
         rec = box.publish('flb-h', 'holder', app_data={'store': '/store/x'})
         (Path(rec['run']) / 'run').mkdir(parents=True, exist_ok=True)
         (Path(rec['run']) / 'run' / 'appdata-save.json').write_text(json.dumps({'saved': True}))
-        path = box.root / 'devices' / 'flb-h' / 'session.json'
+        path = 'flb-h'
         with mock.patch.object(F.time, 'sleep', lambda s: None):
             self.assertTrue(F.stop_saved_data_holder(path, {'session': 'holder', 'device': 'flb-h', 'owner': None}, '/store/x', timeout=5))
         self.assertIn('take over the saved app data', box.record('flb-h')['stop_by']['why'])

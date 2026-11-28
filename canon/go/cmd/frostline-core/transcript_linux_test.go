@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"frostline/adapters/hostfacts"
+	"frostline/adapters/sqlite"
 	"frostline/domain/model"
 	"frostline/service"
 )
@@ -43,11 +44,13 @@ func transcriptRows(t *testing.T, text string) []transcriptRow {
 func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 	t.Parallel()
 	var state string
+	var b *box
 	uid, _, _ := me(t)
-	owners := testOwners(t)
+	boxed := make(chan struct{}) // closed once state and b are set: the server is already running by then
 	native := map[string]service.Handler{
 		"look": func(ctx context.Context, c *service.Call) service.Outcome {
-			return renderObservationFailure(c, lookLabels(ctx, c, state, uid, owners, &lookHistory{}))
+			<-boxed
+			return renderObservationFailure(c, lookLabels(ctx, c, state, uid, b.owners, &lookHistory{}))
 		},
 		"screenshot": func(_ context.Context, c *service.Call) service.Outcome {
 			c.LogResult = json.RawMessage(`{"cmd":"screenshot","path":"/p.png","w":402,"_presented":"raw","ok":true}`)
@@ -56,14 +59,12 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 		},
 		"status": func(context.Context, *service.Call) service.Outcome { return service.Outcome{Started: true} },
 	}
-	b := newBoxWith(t, false, 0, native)
+	b = newBoxWith(t, false, 0, native)
 	state = b.state
+	close(boxed)
 	run := filepath.Join(state, "runs", "r1")
 	must(t, os.MkdirAll(run, 0o700))
-	device := filepath.Join(state, "frostline-agent", "devices", "d1")
-	must(t, os.MkdirAll(device, 0o700))
-	must(t, os.WriteFile(filepath.Join(device, "session.json"),
-		[]byte(`{"id":"s1","state":"relaunching","run":"`+run+`","time_scale":{"n":4}}`), 0o600))
+	seedSession(t, b.owners, "d1", []byte(`{"id":"s1","state":"relaunching","run":"`+run+`","time_scale":{"n":4}}`))
 
 	for _, verb := range []string{"look", "screenshot", "status"} {
 		if r := roundTrip(t, b.sock, call(verb, "d1", `{}`, nil)); r.exit == nil {
@@ -138,14 +139,14 @@ func TestTheTranscriptWritesOnlyIntoTheSessionRun(t *testing.T) {
 	uid, _, _ := me(t)
 	state := t.TempDir()
 	must(t, os.Chmod(state, 0o700)) //nolint:gosec // owner-only state root for the pinned-directory check
-	log := hostfacts.RunCalls{State: state, UID: uid}
+	store := testOwners(t)
+	log := hostfacts.RunCalls{Sessions: store, State: state, UID: uid}
 	row := func(model.TimeScale) []byte { return []byte(`{}`) }
 	must(t, os.MkdirAll(filepath.Join(state, "frostline-agent"), 0o700))
 	must(t, log.RecordCall(t.Context(), "", row))
 	run := filepath.Join(state, "runs", "r1")
 	must(t, os.MkdirAll(run, 0o700))
-	record := filepath.Join(state, "frostline-agent", "session.json")
-	must(t, os.WriteFile(record, []byte(`{"state":"ended","run":"`+run+`"}`), 0o600))
+	seedSession(t, store, sqlite.SoloSession, []byte(`{"state":"ended","run":"`+run+`"}`))
 	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
 	must(t, os.WriteFile(elsewhere, nil, 0o600))
 	transcript := filepath.Join(run, "agent-calls.jsonl")
@@ -162,7 +163,7 @@ func TestTheTranscriptWritesOnlyIntoTheSessionRun(t *testing.T) {
 	if body, err := os.ReadFile(transcript); err != nil || string(body) != "{}\n{}\n" { //nolint:gosec // a test file
 		t.Fatalf("transcript %q %v", body, err)
 	}
-	must(t, os.WriteFile(record, []byte(`{"state":"ready","run":"`+t.TempDir()+`"}`), 0o600))
+	seedSession(t, store, sqlite.SoloSession, []byte(`{"state":"ready","run":"`+t.TempDir()+`"}`))
 	if err := log.RecordCall(t.Context(), "", row); err == nil {
 		t.Fatal("a run outside the host runs folder was accepted")
 	}

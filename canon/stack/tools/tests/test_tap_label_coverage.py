@@ -14,6 +14,7 @@ state = tempfile.TemporaryDirectory()
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', state.name)
 import frostline_core as F  # noqa: E402
+import session_store_fake as SSF  # noqa: E402,F401
 
 
 class TapLabelCoverage(unittest.TestCase):

@@ -24,6 +24,8 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
+import frostline_sessions as SS  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 from warm_pool_fixture import load  # noqa: E402
 
 Record = dict[str, Any]
@@ -66,7 +68,6 @@ NAMES = {
     "_warm_trust_digest",
     "warm_pool_file_read",
     "_pool_cgroup_headroom_gb",
-    "_same_session",
     "_claim_ui_deadline",
     "_pool_reclaim_path",
     "_pool_should_yield",
@@ -164,20 +165,12 @@ class Box:
         self.holders = []
         self.max_devices = 5
 
-    def session_path(self, device: str | None = None) -> Path:
-        return self.agent / "devices" / (device or self.device) / "session.json"
-
     def put(self, s: Record, device: str | None = None, alive: bool = True) -> None:
-        p = self.session_path(device)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(s))
+        SSF.STORE.put(device or self.device, s)
         (self.alive.add if alive else self.alive.discard)(s["id"])
 
     def read(self, device: str | None = None) -> Record | None:
-        try:
-            return json.loads(self.session_path(device).read_text())
-        except (OSError, ValueError):
-            return None
+        return SSF.STORE.get(device or self.device)
 
     def ns(self, **over: object) -> Record:
         box = self
@@ -208,9 +201,12 @@ class Box:
 
         def live_sessions() -> object:
             out = []
-            for p in sorted((box.agent / "devices").glob("*/session.json")):
-                x = json.loads(p.read_text())
-                if x["id"] in box.alive and x.get("state") not in ("ended", "failed"):
+            for p, x in sorted(SSF.STORE.docs.items()):
+                if (
+                    p != "@solo"
+                    and x["id"] in box.alive
+                    and x.get("state") not in ("ended", "failed")
+                ):
                     out.append((p, x))
             return out
 
@@ -229,7 +225,8 @@ class Box:
             reap_leftovers=lambda s: ([], []),
             own_app_run=lambda s: None,
             live_sessions=live_sessions,
-            _session_device=lambda p: p.parent.name,
+            _session_device=lambda key: key,
+            SS=SS,
             _mem_available_gb=lambda: 20.0,
             device_budget=lambda: {"max_devices": box.max_devices},
             _holders=lambda: list(box.holders),

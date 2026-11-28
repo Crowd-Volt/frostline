@@ -1,6 +1,5 @@
 """A late prefix remains visible until the launch group is cleaned up."""
 
-import json
 import os
 import signal
 import sys
@@ -74,14 +73,12 @@ class LatePrefix(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             run = Path(directory)
             (run / "run-sh.log").write_text("prefix=/device/prefix\n")
-            session_path = run / "session.json"
             session: dict[str, object] = {"id": "trial", "state": "booting"}
             proc = mock.Mock(pid=42)
             proc.poll.side_effect = [None, 0]
 
             def update(**values: object) -> None:
                 session.update(values)
-                session_path.write_text(json.dumps(session))
 
             def wait(*args: object) -> bool:
                 pairs = core.live_sessions()
@@ -93,7 +90,11 @@ class LatePrefix(unittest.TestCase):
                 return False
 
             with (
-                mock.patch.object(core, "session_files", return_value=[session_path]),
+                mock.patch.object(
+                    core,
+                    "stored_sessions",
+                    side_effect=lambda: {"@solo": dict(session)},
+                ),
                 mock.patch.object(core, "supervisor_alive", return_value=True),
                 mock.patch.object(shutdown, "wait_for_launch_stop", side_effect=wait),
                 mock.patch.object(

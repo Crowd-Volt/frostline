@@ -341,7 +341,7 @@ class StopBackgroundJob(unittest.TestCase):
         script = install_text()
         start = script.index("    keep_cache_kit=''")
         end = script.index('    doit "Reconcile the background shared-cache job"', start)
-        reconcile = 'KITS=$1 recover_prev=$2 team_update=$3 FROSTLINE_RECOVERY_CANDIDATE=$4 KIT_ID=candidate\n'
+        reconcile = 'KITS=$1 recover_prev=$2 team_update=$3 FROSTLINE_RECOVERY_CANDIDATE=$4 KIT_ID=candidate crossing=\n'
         reconcile += script[start:end] + 'printf "%s" "$keep_cache_kit"'
         with subprocess.Popen([sys.executable, str(fake), '_cache-build']) as worker:
             try:
@@ -429,7 +429,8 @@ class StopOldCacheSession(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.t = Path(self.tmp.name)
         self.agent = self.t / 'agent'
-        (self.agent / 'devices' / 'bgcache').mkdir(parents=True)
+        self.state = self.t / 'state'   # the core's session store lives in STATE/control-socket
+        (self.state / 'control-socket').mkdir(parents=True)
         self.kit = self.t / 'kits' / 'old'
         (self.kit / 'stack/tools').mkdir(parents=True)
         (self.kit / 'bin').mkdir()
@@ -449,12 +450,21 @@ class StopOldCacheSession(unittest.TestCase):
         return p
 
     def session(self, pid: int, **extra: object) -> None:
-        (self.agent / 'devices/bgcache/session.json').write_text(json.dumps(dict({'id': self.SID, 'state': 'ready', 'supervisor_pid': pid}, **extra)))
+        import sqlite3
+        with sqlite3.connect(self.state / 'control-socket/tap-state.sqlite') as db:
+            db.execute('CREATE TABLE IF NOT EXISTS session_docs (device TEXT PRIMARY KEY, doc TEXT)')
+            db.execute('INSERT OR REPLACE INTO session_docs VALUES (?, ?)',
+                       ('bgcache', json.dumps(dict({'id': self.SID, 'state': 'ready', 'supervisor_pid': pid}, **extra))))
+
+    def doc(self) -> str:
+        got = subprocess.run([sys.executable, '-I', '-c', snippet('BG_SESSION_DOC_PY'), str(self.state)], capture_output=True, text=True, timeout=20)
+        self.assertEqual(got.returncode, 0, got.stderr)
+        return got.stdout
 
     def read(self, keep: str = '', roots: list[str] | None = None, owner: int | None = None) -> str:
         roots = [str(self.kit.resolve())] if roots is None else roots
         r = subprocess.run([sys.executable, '-I', '-c', snippet('STOP_BG_SESSION_PY'), str(self.agent), ME, keep,
-                            str(os.getuid() if owner is None else owner), *roots], capture_output=True, text=True, timeout=20)
+                            str(os.getuid() if owner is None else owner), *roots], input=self.doc(), capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
@@ -468,19 +478,14 @@ class StopOldCacheSession(unittest.TestCase):
         for case, setup in (
             ('ended', lambda: self.session(live.pid, state='ended')),
             ('another session id', lambda: self.session(self.supervisor(sid='bgcache-20261125T000000').pid)),
-            ('not a bgcache id', lambda: (self.session(live.pid), (self.agent / 'devices/bgcache/session.json').write_text(
-                json.dumps({'id': 'member-1', 'state': 'ready', 'supervisor_pid': live.pid})))),
+            ('not a bgcache id', lambda: self.session(live.pid, id='member-1')),
             ('pid of a plain process', lambda: self.session(os.getpid())),
             ('dead supervisor', lambda: self.session(999999)),
         ):
             with self.subTest(case):
                 setup()
                 self.assertEqual(self.read(), '')
-        real = self.t / 'real.json'
-        real.write_text(json.dumps({'id': self.SID, 'state': 'ready', 'supervisor_pid': live.pid}))
-        link = self.agent / 'devices/bgcache/session.json'
-        link.unlink()
-        link.symlink_to(real)
+        (self.state / 'control-socket/tap-state.sqlite').unlink()   # no store, no warm-up row
         self.assertEqual(self.read(), '')
 
     def test_keeps_the_staged_kits_own_warm_up(self) -> None:
@@ -525,12 +530,12 @@ class StopOldCacheSession(unittest.TestCase):
         (shims / 'sudo').write_text('#!/bin/sh\nshift 4\nexec "$@"\n')   # sudo -n -u USER -H COMMAND...
         (shims / 'sudo').chmod(0o755)
         roots = [self.kit.resolve()] if roots is None else roots
-        script = (f'KIT_SWITCH_PY=\'import os; print(os.environ["TEST_ROOTS"], end="")\'\nSTOP_BG_SESSION_PY=$1\n{old_kit_fn()}\n'
+        script = (f'KIT_SWITCH_PY=\'import os; print(os.environ["TEST_ROOTS"], end="")\'\nSTOP_BG_SESSION_PY=$1\nBG_SESSION_DOC_PY=$5\n{old_kit_fn()}\n'
                   'stop_old_cache_session "$2" "$3" "$4"')
         env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}", PREFIX='/unused', KITS='/unused', ROOT_UID=str(os.getuid()),
-                   STATE='/var/lib/frostline', TEST_ROOTS='\n'.join(map(str, roots)),
+                   STATE=str(self.state), TEST_ROOTS='\n'.join(map(str, roots)),
                    FROSTLINE_HOME='/inherited/kit', SUDO_USER='admin', SUDO_UID='1000', FROSTLINE_CALLER='admin', FROSTLINE_DEVICE='dev1')
-        return subprocess.run(['bash', '-c', script, '_', snippet('STOP_BG_SESSION_PY'), str(self.agent), ME, keep],
+        return subprocess.run(['bash', '-c', script, '_', snippet('STOP_BG_SESSION_PY'), str(self.agent), ME, keep, snippet('BG_SESSION_DOC_PY')],
                               capture_output=True, text=True, timeout=30, env=env)
 
     def fake_cli(self) -> Path:
@@ -553,7 +558,7 @@ class StopOldCacheSession(unittest.TestCase):
         self.assertIn('stopped the old kit warm-up', r.stdout)
         # the old kit and the state are named, the installer's identity and kit are not passed on
         self.assertEqual(envlog.read_text().strip(),
-                         f'home={self.kit.resolve()} state=/var/lib/frostline out=json sudo=unset uid=unset caller=unset device=unset')
+                         f'home={self.kit.resolve()} state={self.state} out=json sudo=unset uid=unset caller=unset device=unset')
 
     def test_installer_does_not_run_a_kit_it_does_not_list(self) -> None:
         self.session(self.supervisor().pid)

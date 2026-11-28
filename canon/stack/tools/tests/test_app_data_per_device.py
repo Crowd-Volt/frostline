@@ -26,6 +26,7 @@ _argv = sys.argv
 sys.argv = ['frostline']
 import frostline_core as F  # noqa: E402
 import frostline_users as U  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 from owner_store_fake import owner_store  # noqa: E402
 
 sys.argv = _argv
@@ -38,7 +39,7 @@ CHILD = textwrap.dedent('''
     import frostline_users as U
     U.multi_user = lambda: True
     sys.path.insert(0, %r)
-    import owner_store_fake
+    import owner_store_fake, session_store_fake
     U.owner_call = owner_store_fake.FakeOwners().call   # no owners recorded: the core's store is not running under test
     U.members = lambda: json.loads(os.environ['T_MEMBERS'])
     U.is_admin = lambda u: u is None or u == 'root' or u in json.loads(os.environ.get('T_ADMINS', '[]'))
@@ -49,8 +50,8 @@ CHILD = textwrap.dedent('''
     store = F.app_data_store(bundle)
     if os.environ.get('T_HOLD') == '1':   # this launch is a live session on its device, with its data step already done
         F.STATE.mkdir(parents=True, exist_ok=True)
-        F.SESSION.write_text(json.dumps({'id': sid, 'state': 'ready', 'app_data': {'store': str(store), 'device': F.app_data_device()},
-                                         't_up': time.time(), 'device': name}))
+        F.write_session({'id': sid, 'state': 'ready', 'app_data': {'store': str(store), 'device': F.app_data_device()},
+                         't_up': time.time(), 'device': name})
     barrier = os.environ.get('T_BARRIER')
     if barrier:   # every launch of the group holds its session before any of them looks for a holder
         deadline = time.time() + 30
@@ -69,6 +70,7 @@ CHILD = textwrap.dedent('''
 def child(state, device, caller='flbob', sid=None, hold=True, barrier=None, group=None, members=('flbob', 'flalice'), env=None):
     e = {k: v for k, v in os.environ.items() if not k.startswith(('FROSTLINE_', 'SUDO_'))}
     e.update(FROSTLINE_HOME=str(state), FROSTLINE_STATE=str(state), SUDO_USER=caller, T_DEVICE=device, T_BUNDLE=BUNDLE,
+             FL_FAKE_SESSIONS=os.environ.get('FL_FAKE_SESSIONS') or str(Path(state) / 'fake-sessions.json'),
              T_SID=sid or 'sid-' + device, T_HOLD='1' if hold else '0', T_MEMBERS=json.dumps(list(members)), OS_ACTIVITY_MODE='disable')
     if barrier:
         e.update(T_BARRIER=str(barrier), T_GROUP=str(group))
@@ -145,6 +147,8 @@ class Concurrent(unittest.TestCase):
         self.td = tempfile.TemporaryDirectory()
         self.addCleanup(self.td.cleanup)
         self.state = Path(self.td.name)
+        os.environ['FL_FAKE_SESSIONS'] = str(self.state / 'fake-sessions.json')   # the children share the session store
+        self.addCleanup(os.environ.pop, 'FL_FAKE_SESSIONS', None)
         (self.state / 'frostline-agent' / 'devices').mkdir(parents=True)
         self.barrier = self.state / 'barrier'
         self.barrier.mkdir()
@@ -158,7 +162,7 @@ class Concurrent(unittest.TestCase):
         marked = set()
         while len(marked) < len(devices) and time.time() < deadline:
             for d in devices:
-                if d not in marked and (self.state / 'frostline-agent' / 'devices' / d / 'session.json').exists():
+                if d not in marked and SSF.STORE.get(d):
                     (self.barrier / ('ready-' + d)).write_text('')
                     marked.add(d)
             time.sleep(0.05)

@@ -3,7 +3,6 @@ device; the whole-box session only with --solo (admins; refused while other memb
 (c) exec --up starts its own tool device (exec-host, a free slot), later
 execs find it, and a plain up while only tool devices are up takes a free device.
 Run: python3 -m unittest canon/stack/tools/tests/test_team_decisions.py"""
-import json
 import os
 import subprocess
 import sys
@@ -17,8 +16,9 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
-import frostline_users as U   # noqa: E402
-from test_users_security import cli, cli_owner_store   # noqa: E402
+import frostline_users as U  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
+from test_users_security import cli, cli_owner_store  # noqa: E402
 
 
 class FakeSupervisor:
@@ -38,6 +38,8 @@ class TeamBase(unittest.TestCase):
             self.skipTest('root is no caller')
         self.td = tempfile.TemporaryDirectory()
         self.state = Path(self.td.name)
+        os.environ['FL_FAKE_SESSIONS'] = str(self.state / 'fake-sessions.json')
+        self.addCleanup(os.environ.pop, 'FL_FAKE_SESSIONS', None)
         (self.state / 'frostline-agent' / 'devices').mkdir(parents=True)
         self.sups = []
         self.owners = self.enterContext(cli_owner_store())
@@ -56,7 +58,7 @@ class TeamBase(unittest.TestCase):
         s = {'id': sid, 'state': 'ready', 'supervisor_pid': sup.p.pid, 'device': dev, 'run': str(self.state / 'runs' / sid)}
         if exec_host:
             s['exec_host'] = {'idle_s': 1800, 'bound_s': 3600}
-        (d / 'session.json').write_text(json.dumps(s))
+        SSF.put(d, s)
         if owner:
             U.claim(d, owner)
         time.sleep(0.05)
@@ -98,9 +100,9 @@ class Team(TeamBase):
         import frostline_exec as E
         self.live('d3', exec_host=True)
         self.live('d4')
-        fl = mock.Mock()
+        fl = mock.Mock(AGENT_ROOT=self.state / 'frostline-agent')
         sys.path.insert(0, str(HERE))
-        fl.live_sessions = lambda: [(p, json.loads(p.read_text())) for p in (self.state / 'frostline-agent' / 'devices').glob('*/session.json')]
+        fl.live_sessions = lambda: [(k, d) for k, d in SSF.STORE.docs.items() if k != '@solo']
         self.assertEqual(E.tool_device(fl), 'd3')
         src = (HERE / 'frostline_exec.py').read_text()
         self.assertIn("own = [] if fl.DEVICE else ['--device', 'auto']", src)
@@ -113,11 +115,10 @@ class P1ToolDeviceOwner(TeamBase):
     def test_only_the_callers_own_tool_device(self):
         import frostline_exec as E
         self.live('d3', 'flalice', exec_host=True)
-        devs = self.state / 'frostline-agent' / 'devices'
 
         def fl(caller):
-            return mock.Mock(MULTI=True, CALLER=caller, USERS=U,
-                             live_sessions=lambda: [(p, json.loads(p.read_text())) for p in devs.glob('*/session.json')])
+            return mock.Mock(MULTI=True, CALLER=caller, USERS=U, AGENT_ROOT=self.state / 'frostline-agent',
+                             live_sessions=lambda: [(k, d) for k, d in SSF.STORE.docs.items() if k != '@solo'])
         with mock.patch.object(U, 'is_admin', lambda u: u in (None, 'carol')), mock.patch.object(U, 'members', lambda: []):
             self.assertIsNone(E.tool_device(fl('carol')))       # the admin's exec never lands in Alice's device
             self.assertIsNone(E.tool_device(fl('flbob')))

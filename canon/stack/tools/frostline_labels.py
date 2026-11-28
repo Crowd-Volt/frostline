@@ -7,9 +7,8 @@ every output keeps the canonical name in `device` with the label beside it in `l
 refused, so a label cannot impersonate a device in a listing; one owner's live sessions do not share a label.
 """
 
-import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -78,20 +77,14 @@ def shown(session: object, *, alive: bool = True) -> str | None:
 
 
 def live_rows(
-    paths: Iterable[Path],
-    owner_of: Callable[[Path], str | None],
+    sessions: Mapping[str, dict[str, Any]],
+    owner_of: Callable[[str], str | None],
     alive: Callable[[dict[str, Any]], bool],
     this_device: str | None,
 ) -> list[tuple[str | None, str]]:
-    """(owner, label) of every live labelled session in PATHS (session.json files) except THIS_DEVICE's own record"""
-    out = []
-    for p in paths:
-        if p.parent.name == this_device:
-            continue
-        try:
-            s = json.loads(p.read_text())
-        except (OSError, ValueError):
-            continue
-        if shown(s) and alive(s):
-            out.append((owner_of(p.parent), s["label"]))
-    return out
+    """(owner, label) of every live labelled session in SESSIONS (stored records by device key) except THIS_DEVICE's own record"""
+    return [
+        (owner_of(key), s["label"])
+        for key, s in sessions.items()
+        if key != this_device and shown(s) and alive(s)
+    ]

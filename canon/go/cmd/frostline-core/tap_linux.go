@@ -232,7 +232,13 @@ func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, e
 	// Opt-in (/etc/frostline/cpu-burst): the device may use every host CPU while a verb that waits for the screen runs; the handler
 	// starts the hold after the target is resolved and ends it on every path.
 	hold := func() func() {
-		burst, _ := hostfacts.BeginCPUBurst(&session, n.uid)
+		read := func() ([]byte, bool, error) {
+			// the hold ends after the verb: its read outlives the call's context, bounded on its own
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			return n.store.SessionDoc(readCtx, sessionKey(device))
+		}
+		burst, _ := hostfacts.BeginCPUBurst(&session, n.uid, read)
 		return func() { burst.End(n.uid) }
 	}
 	return tap.Call{Hold: hold, Ready: watcher.ready, Device: backend, Recheck: recheck, Resolve: watcher.resolveTarget, BeforeInject: watcher.consumeReference,

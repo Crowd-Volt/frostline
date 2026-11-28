@@ -25,7 +25,6 @@ import (
 	"frostline/domain/lifecycle"
 	"frostline/domain/machine"
 	"frostline/domain/model"
-	"frostline/domain/readiness"
 	"frostline/domain/request"
 	"frostline/domain/settle"
 	"frostline/domain/tap"
@@ -62,6 +61,9 @@ func TestOracleReplaysPythonDecisions(t *testing.T) {
 			}
 			t.Fatal(err)
 		}
+		if r.Fn == "readiness.transition" {
+			continue // Python's readiness machine has no Go counterpart: no caller in production, so it was not kept
+		}
 		counts[r.Fn+" "+strings.SplitN(r.Src, ".", 2)[0]]++
 		if msg := replay(&r); msg != "" {
 			failures++
@@ -89,8 +91,8 @@ func TestOracleReplaysPythonDecisions(t *testing.T) {
 		"settle.transition test_core_v2_domain": 1000, "settle.chain explorer": 2000,
 		"tap.plan_tap tap boundaries": 400, "tap.plan_tap test_core_v2_domain": 10, "budget.bound test_core_v2_domain": 4000,
 		"lifecycle.transition test_core_v2_machines": 1000, "lifecycle.vacant_after test_core_v2_machines": 10,
-		"request.transition test_core_v2_machines": 500, "readiness.transition test_core_v2_machines": 100,
-		"validate validation": 60, "cas.snapshot cas": 3000, "cas.operation cas": 100,
+		"request.transition test_core_v2_machines": 500,
+		"validate validation":                      60, "cas.snapshot cas": 3000, "cas.operation cas": 100,
 		"diagrams core_state_diagrams": 1,
 	} {
 		if counts[family] < least {
@@ -174,17 +176,6 @@ func replay(r *record) (msg string) {
 			}
 			out = []any{encRequestState(state), list}
 		}
-	case "readiness.transition":
-		var state readiness.State
-		var effects []readiness.Effect
-		state, effects, err = readiness.Transition(readinessState(r.In[0]), readinessEvent(r.In[1]))
-		if err == nil {
-			list := []any{}
-			for _, e := range effects {
-				list = append(list, encReadinessEffect(e))
-			}
-			out = []any{encReadinessState(state), list}
-		}
 	case "settle.chain":
 		return replayChain(r)
 	case "validate":
@@ -200,6 +191,12 @@ func replay(r *record) (msg string) {
 	case "cas.operation":
 		return operationCAS(r)
 	case "diagrams":
+		// Python still renders a Readiness machine the Go core does not keep (no production caller): compare the rest.
+		if text, ok := r.Out.(string); ok {
+			if cut, _, found := strings.Cut(text, "\n\n## Readiness"); found {
+				r.Out = cut + "\n"
+			}
+		}
 		// The Python rendering of the four tables (canon/ci/core_state_diagrams.py). Equal text means equal rows.
 		out = renderDiagrams()
 	default:
@@ -222,8 +219,7 @@ func renderDiagrams() string {
 		"PYTHONPATH=canon/stack/tools python3 canon/ci/core_state_diagrams.py > canon/docs/agent/core-state-machines.md\n```"
 	// Lifecycle renders only the core v2 rows: the reset and unit-exit rows are Go additions (review finding 8).
 	return strings.Join([]string{header, diagram("Settle", settle.Table().Rows()),
-		diagram("Lifecycle", lifecycle.CoreV2Rows()), diagram("Request delivery", requestOracleRows()),
-		diagram("Readiness", readiness.Table().Rows())}, "\n\n") + "\n"
+		diagram("Lifecycle", lifecycle.CoreV2Rows()), diagram("Request delivery", requestOracleRows())}, "\n\n") + "\n"
 }
 
 func directIntentResult(from, to request.Phase) bool {
@@ -239,7 +235,6 @@ func requestOracleRows() []machine.Row[request.Phase, request.EventKind] {
 func TestTablesAreWellFormed(t *testing.T) {
 	for name, err := range map[string]error{
 		"settle": settle.Table().Err(), "lifecycle": lifecycle.Table().Err(), "request": request.Table().Err(),
-		"readiness": readiness.Table().Err(),
 	} {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -801,47 +796,6 @@ func requestEvent(v any) request.Event {
 	panic("unknown request event " + tag(v))
 }
 
-func markers(v any) readiness.Markers {
-	var names []string
-	for _, name := range list(v) {
-		names = append(names, str(name))
-	}
-	return readiness.NewMarkers(names...)
-}
-
-func identity(v any) readiness.Identity {
-	return readiness.Identity{Session: key(field(v, "session_key")), AppEpoch: model.AppEpoch(integer(field(v, "app_epoch")))}
-}
-
-func hostEvidence(v any) readiness.HostEvidence {
-	return readiness.HostEvidence{Identity: identity(field(v, "identity")), AppAlive: boolean(field(v, "app_alive")),
-		FirstUIPresented: boolean(field(v, "first_ui_presented")), AXPresent: boolean(field(v, "ax_present")),
-		ExtensionMarkers: markers(field(v, "extension_markers"))}
-}
-
-func readinessState(v any) readiness.State {
-	switch tag(v) {
-	case "readiness.Waiting":
-		return readiness.WaitingState{Identity: identity(field(v, "identity")),
-			RequiredMarkers: markers(field(v, "required_markers"))}
-	case "readiness.Ready":
-		return readiness.ReadyState{Evidence: hostEvidence(field(v, "evidence"))}
-	case "readiness.Failed":
-		return readiness.FailedState{Identity: identity(field(v, "identity"))}
-	}
-	panic("unknown readiness state " + tag(v))
-}
-
-func readinessEvent(v any) readiness.Event {
-	switch tag(v) {
-	case "readiness.HostEvidence":
-		return hostEvidence(v)
-	case "readiness.Deadline":
-		return readiness.Deadline{Identity: identity(field(v, "identity"))}
-	}
-	panic("unknown readiness event " + tag(v))
-}
-
 // Encoding into the recorder's form.
 
 func encKey(k model.SessionKey) obj {
@@ -1057,43 +1011,6 @@ func encRequestEffect(e request.Effect) obj {
 		return obj{"$": "request.RecordResult", "state": encRequestState(e.State)}
 	}
 	panic(fmt.Sprintf("unknown request effect %T", e))
-}
-
-func encIdentity(i readiness.Identity) obj {
-	return obj{"$": "readiness.Identity", "session_key": encKey(i.Session), "app_epoch": int64(i.AppEpoch)}
-}
-
-func encMarkers(m readiness.Markers) []string {
-	if m == nil {
-		return []string{}
-	}
-	return m
-}
-
-func encReadinessState(s readiness.State) obj {
-	switch s := s.(type) {
-	case readiness.WaitingState:
-		return obj{"$": "readiness.Waiting", "identity": encIdentity(s.Identity),
-			"required_markers": encMarkers(s.RequiredMarkers)}
-	case readiness.ReadyState:
-		e := s.Evidence
-		return obj{"$": "readiness.Ready", "evidence": obj{"$": "readiness.HostEvidence",
-			"identity": encIdentity(e.Identity), "app_alive": e.AppAlive, "first_ui_presented": e.FirstUIPresented,
-			"ax_present": e.AXPresent, "extension_markers": encMarkers(e.ExtensionMarkers)}}
-	case readiness.FailedState:
-		return obj{"$": "readiness.Failed", "identity": encIdentity(s.Identity)}
-	}
-	panic(fmt.Sprintf("unknown readiness state %T", s))
-}
-
-func encReadinessEffect(e readiness.Effect) obj {
-	switch e := e.(type) {
-	case readiness.PublishReady:
-		return obj{"$": "readiness.PublishReady", "identity": encIdentity(e.Identity)}
-	case readiness.CollectEvidence:
-		return obj{"$": "readiness.CollectEvidence", "identity": encIdentity(e.Identity)}
-	}
-	panic(fmt.Sprintf("unknown readiness effect %T", e))
 }
 
 // replayChain runs a recorded explorer sequence on Go's own states: each decision and the final state must match.

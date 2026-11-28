@@ -1161,7 +1161,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual(out["ran"], False)
         self.assertIn("disk gone", out["error"])
         with mock.patch.object(GC, "auto", return_value={"ran": True}) as auto:
-            with mock.patch.object(F, "session_files", return_value=[]):
+            with mock.patch.object(F, "stored_sessions", return_value={}):
                 self.assertEqual(F.auto_gc(budget_s=5.0), {"ran": True})
         args, kw = auto.call_args
         self.assertEqual((args[0], args[1]), (F.R, F.RUNS))
@@ -1170,22 +1170,13 @@ class Wiring(unittest.TestCase):
     def test_live_sessions_are_passed_as_live_and_every_session_as_protected(
         self,
     ) -> None:
-        tmp = Path(
-            tempfile.mkdtemp(
-                prefix="fl-gcauto-s-", dir=scratch_dir(prefix="fl-gcauto-")
-            )
-        )
         files = {
             "a": {"state": "ready", "run": "/r/a", "app_run": "/l/a"},
             "b": {"state": "ended", "run": "/r/b", "app_run": "/l/b"},
         }
-        paths = []
-        for name, body in files.items():
-            (tmp / name).write_text(json.dumps(body))
-            paths.append(tmp / name)
         with (
             mock.patch.object(GC, "auto", return_value={}) as auto,
-            mock.patch.object(F, "session_files", return_value=paths),
+            mock.patch.object(F, "stored_sessions", return_value=files),
             mock.patch.object(F, "supervisor_alive", return_value=True),
         ):
             F.auto_gc()

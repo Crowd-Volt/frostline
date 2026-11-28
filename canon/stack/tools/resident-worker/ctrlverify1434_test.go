@@ -272,7 +272,7 @@ func TestACorruptedPageIsRepairedWhileWaiting(t *testing.T) {
 
 func TestADeviceRecordWithoutASessionKeyIsRefused(t *testing.T) {
 	f := newFixture(t)
-	if _, err := newCtrlDevice(map[string]any{"state": f.state, "socket_root": f.state, "key": "", "session_file": f.session,
+	if _, err := newCtrlDevice(map[string]any{"state": f.state, "socket_root": f.state, "key": "", "session_key": f.session, "core_socket": f.sock,
 		"sid": "test", "t_up": 1.5, "frames": f.frames, "text_timeout_s": 2.0, "screen_w": 402.0, "screen_h": 874.0, "app_scale": 3.0}); err == nil {
 		t.Fatal("a device record without a session key was accepted")
 	}

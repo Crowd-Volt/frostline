@@ -8,6 +8,7 @@ import (
 	"syscall"
 	"testing"
 
+	"frostline/adapters/sqlite"
 	"frostline/api/local"
 	"frostline/schema"
 )
@@ -27,8 +28,8 @@ func TestRecordingSweepLeavesPinnedWorkerUntouched(t *testing.T) {
 	t.Cleanup(func() { _ = pinned.Close() })
 	must(t, syscall.Flock(int(pinned.Fd()), syscall.LOCK_SH))
 	d.Close()
-	must(t, os.Remove(filepath.Join(state, "frostline-agent", "devices", "dev", "session.json")))
-	must(t, sweepRecordings(t.Context(), state))
+	clearRecordSession(t, state)
+	must(t, sweepRecordings(t.Context(), state, sessionsOf(state)))
 	if _, statErr := os.Stat(private); statErr != nil {
 		t.Fatalf("pinned worker lost its take: %v", statErr)
 	}
@@ -38,7 +39,7 @@ func TestRecordingSweepLeavesPinnedWorkerUntouched(t *testing.T) {
 		}
 	}
 	must(t, pinned.Close())
-	must(t, sweepRecordings(t.Context(), state))
+	must(t, sweepRecordings(t.Context(), state, sessionsOf(state)))
 	if _, statErr := os.Stat(private); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("released take survived: %v", statErr)
 	}
@@ -55,7 +56,7 @@ func TestRetiredTakeIsCountedAndRestartableWithoutIdentity(t *testing.T) {
 	if charges.owner.bytes == 0 || charges.owner != charges.complete {
 		t.Fatalf("partial cleanup not accounted: %+v", charges)
 	}
-	must(t, sweepRecordings(t.Context(), state))
+	must(t, sweepRecordings(t.Context(), state, sessionsOf(state)))
 	if _, statErr := os.Stat(path); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("restart did not finish deleting retired take: %v", statErr)
 	}
@@ -72,14 +73,13 @@ func TestAdmissionCannotSweepOtherAccountWithUnknownSession(t *testing.T) {
 	}
 	private := d.path
 	d.Close()
-	session := filepath.Join(state, "frostline-agent", "devices", "dev", "session.json")
-	must(t, os.WriteFile(session, []byte("{"), 0o600))
-	b := archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
+	seedSession(t, sessionsOf(state).(*sqlite.Store), "dev", []byte("{}")) //nolint:forcetypeassert // the fixture's store: a record that names no session
+	b := archiveBudget{sessions: sessionsOf(state), probe: func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: 128 << 30, inodes: 1_000_000}, 4096, nil
 	}}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if sweepErr := sweepRecordings(ctx, state); !errors.Is(sweepErr, context.Canceled) {
+	if sweepErr := sweepRecordings(ctx, state, sessionsOf(state)); !errors.Is(sweepErr, context.Canceled) {
 		t.Fatalf("cancelled sweep continued: %v", sweepErr)
 	}
 	must(t, b.reserve(t.Context(), state, "bob", 1001, 512))
@@ -99,7 +99,7 @@ func TestRecordingStartupReapsDeadSessionsAndOldBoots(t *testing.T) {
 			case "prior-session":
 				scope.SessionID = "previous-session"
 			case "gone-session":
-				must(t, os.Remove(filepath.Join(state, "frostline-agent", "devices", "dev", "session.json")))
+				clearRecordSession(t, state)
 			}
 			caller := local.Principal{Account: "alice", UID: 1000}
 			path, yes := "/caller/take", true
@@ -110,7 +110,7 @@ func TestRecordingStartupReapsDeadSessionsAndOldBoots(t *testing.T) {
 			}
 			private := d.path
 			d.Close()
-			must(t, sweepRecordings(t.Context(), state))
+			must(t, sweepRecordings(t.Context(), state, sessionsOf(state)))
 			_, statErr := os.Stat(private)
 			if stale == "live-complete" || stale == "orphan" {
 				must(t, statErr)
@@ -132,7 +132,7 @@ func TestAdmissionSamplesFreeSpaceAfterTakeExport(t *testing.T) {
 	}
 	defer d.Close()
 	probes := 0
-	b := archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
+	b := archiveBudget{sessions: sessionsOf(state), probe: func(string) (archiveUsage, uint64, error) {
 		probes++
 		if probes == 1 {
 			// Simulate completion just after the old free-space sample.
@@ -180,9 +180,9 @@ func TestFailedRemovalLeavesRestartableRetirement(t *testing.T) {
 	if charges.owner != takeReservation(4096) {
 		t.Fatalf("interrupted take lost its reservation: %+v", charges)
 	}
-	must(t, sweepRecordings(t.Context(), state))
+	must(t, sweepRecordings(t.Context(), state, sessionsOf(state)))
 	must(t, os.Chmod(retiredBlocked, 0o700)) //nolint:gosec // restore traversal on the test directory
-	must(t, sweepRecordings(t.Context(), state))
+	must(t, sweepRecordings(t.Context(), state, sessionsOf(state)))
 	if _, statErr := os.Stat(retired); !errors.Is(statErr, os.ErrNotExist) {
 		t.Fatalf("could not resume deletion: %v", statErr)
 	}
@@ -191,7 +191,7 @@ func TestFailedRemovalLeavesRestartableRetirement(t *testing.T) {
 func TestCancelledSweepDoesNotEnterEvenAnEmptyState(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := sweepRecordings(ctx, t.TempDir()); !errors.Is(err, context.Canceled) {
+	if err := sweepRecordings(ctx, t.TempDir(), nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled sweep returned %v", err)
 	}
 }

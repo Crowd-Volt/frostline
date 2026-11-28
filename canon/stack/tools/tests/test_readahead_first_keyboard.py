@@ -369,6 +369,7 @@ sys.path.insert(0, str(HERE))
 sys.argv = ["frostline"]
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 
 
 class CapturePass(unittest.TestCase):
@@ -501,9 +502,7 @@ class CapturePass(unittest.TestCase):
         finishes: list = []
         devices = Path(self.t.name) / "agent"
         (devices / "devices" / F.BG_DEVICE).mkdir(parents=True, exist_ok=True)
-        (devices / "devices" / F.BG_DEVICE / "session.json").write_text(
-            json.dumps({"prefix": "/prefix"})
-        )
+        SSF.STORE.put(F.BG_DEVICE, {"prefix": "/prefix"})
         field = {
             "cls": "UISearchBarTextField",
             "vis": True,

@@ -76,7 +76,7 @@ func (r *lookLabelReply) noteTreeCut(cut *observe.TreeCut) {
 }
 
 // lookLabels serves look from the device's resident control socket.
-func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, owners hostfacts.OwnerBook,
+func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, owners hostfacts.StateBook,
 	history *lookHistory) service.Outcome {
 	args, ok := service.TypedArguments(c.Args).(*schema.LookArgs)
 	if !ok {

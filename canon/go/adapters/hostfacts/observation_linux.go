@@ -18,7 +18,7 @@ import (
 type ObservationSession struct {
 	cut       *observe.TreeCut
 	completed observe.Report
-	owners    OwnerBook
+	owners    StateBook
 	state     string
 	device    model.DeviceID
 	identity  ctrl.Identity
@@ -36,7 +36,7 @@ type ObservationSession struct {
 var ErrNoControlSocket = errors.New("the device has no resident control socket")
 
 // OpenObservation resolves a running session and verifies its native endpoint.
-func OpenObservation(ctx context.Context, state string, uid uint32, device model.DeviceID, owners OwnerBook) (*ObservationSession, error) {
+func OpenObservation(ctx context.Context, state string, uid uint32, device model.DeviceID, owners StateBook) (*ObservationSession, error) {
 	session, err := ReadControlSession(ctx, state, uid, device, owners)
 	if err != nil {
 		return nil, err
