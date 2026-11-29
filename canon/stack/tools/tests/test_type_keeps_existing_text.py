@@ -4,6 +4,7 @@ MEASURED (W2-tap r12, lab 4, stock 4.38.6, Settings search): the field read "ab"
 `type x` answered ok:false and left "b", 5 of 5 (with --no-check: "axb", 5 of 5). The check expected an append, called
 "axb" doubled keys and sent 5 backspaces from the caret."""
 
+import argparse
 import importlib
 import itertools
 import tempfile
@@ -58,7 +59,11 @@ class Field:
 
 
 def run(
-    field: Field, text: str, arrives: str | None = None, secret: bool = False
+    field: Field,
+    text: str,
+    arrives: str | None = None,
+    secret: bool = False,
+    selection: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """type TEXT (ARRIVES: what the first try delivered, when keys were lost or doubled), then the check; a retype is exact"""
     before = field.values()
@@ -67,7 +72,6 @@ def run(
     with (
         tempfile.TemporaryDirectory() as d,
         mock.patch.object(F, "TYPE_SETTLE", False),
-        mock.patch.object(F, "TYPE_TRACE", False),
         mock.patch.object(F, "TYPE_HASH", False),
         mock.patch.object(F, "SECRET_RETYPES", 2),
         mock.patch.object(F.time, "sleep"),
@@ -83,10 +87,66 @@ def run(
         ),
         mock.patch.object(F, "send_plan", side_effect=field.send),
     ):
-        return F.secret_check({}, text, [0] * len(text), before, secret=secret)
+        return F.secret_check(
+            {}, text, [0] * len(text), before, secret=secret, selection=selection
+        )
 
 
 class Check(unittest.TestCase):
+    def test_a_selection_the_text_extends_is_not_retyped(self) -> None:
+        """REVIEW-1773 S2: "Price: 10", 10 selected, 100 typed read as two lost keys and became "Price: 10100"."""
+        for text, start, end, typed in (
+            ("Price: 10", 7, 9, "100"),
+            ("hello wor", 6, 9, "world"),
+            ("abc", 2, 3, "cd"),
+        ):
+            want = text[:start] + typed + text[end:]
+            for selection, check in (
+                ((end - start, len(text)), "ok"),
+                (None, "unverified"),
+            ):
+                with self.subTest(text=text, selection=selection):
+                    field = Field(text, start, end)
+                    r = run(field, typed, selection=selection)
+                    self.assertEqual((field.text, field.backspaces), (want, 0))
+                    self.assertTrue(r["check"].startswith(check), r)
+        field = Field("Price: 10")  # no selection: the same reading is lost keys
+        r = run(field, "100", arrives="0", selection=(0, 9))
+        self.assertEqual(
+            (field.text, r["check"]), ("Price: 10100", "ok after 1 retype")
+        )
+
+    def test_a_plan_not_reported_done_is_never_sent_again(self) -> None:
+        """REVIEW-1773 S3: on an unchanged field the plan was sent again 0.5 s later, and late keys were typed twice."""
+        sent: list[object] = []
+
+        def send(_s: object, plan: object, **_k: object) -> tuple[int, dict[str, str]]:
+            sent.append(plan)
+            return 1, {"status": "aborted"}
+
+        with (
+            mock.patch.object(F, "live_session", return_value={}),
+            mock.patch.object(
+                F,
+                "text_cmd",
+                return_value={"status": "ok", "still_first_responder": 1},
+            ),
+            mock.patch.object(F, "_classify_focused_field_secure", return_value=False),
+            mock.patch.object(F, "field_values", return_value={KEY: "xy"}),
+            mock.patch.object(F, "type_echo_enabled", return_value=False),
+            mock.patch.object(F, "_selection_before", return_value=None),
+            mock.patch.object(F, "send_plan", side_effect=send),
+            mock.patch.object(F.time, "sleep"),
+        ):
+            r = F.cmd_type(
+                argparse.Namespace(
+                    text="ab", via=None, secret=False, verify=False, check=True
+                )
+            )
+        self.assertEqual(len(sent), 1, r)
+        self.assertEqual((r["ok"], r["injector"]), (False, "aborted"))
+        self.assertTrue(r["check"].startswith("unverified: outcome unknown"), r)
+
     def test_r12_caret_between_the_letters(self) -> None:
         field = Field("ab", 1)
         r = run(field, "x")
@@ -208,6 +268,9 @@ class Paced(unittest.TestCase):
             res = ACK.Outcome(False, state, after)
             with (
                 self.subTest(after=after),
+                mock.patch.object(
+                    F.TS, "FORGET_READS", [False]
+                ),  # a secret's test before this one leaves it set
                 mock.patch.object(F, "_AckQuery", return_value=reader),
                 mock.patch.object(F, "_AckPorts", return_value=mock.Mock(sent=1)),
                 mock.patch.object(ACK, "run", return_value=res),

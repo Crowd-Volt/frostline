@@ -253,6 +253,9 @@ func Timeline(spec string, parse func(value, what string) (int64, error)) ([]Edg
 	return edges, held, nil
 }
 
+// Repr quotes text as Python's %r does.
+func Repr(text string) string { return pyRepr(text) }
+
 // pyRepr quotes text as Python's %r does.
 func pyRepr(text string) string {
 	quoted := strconv.Quote(text)

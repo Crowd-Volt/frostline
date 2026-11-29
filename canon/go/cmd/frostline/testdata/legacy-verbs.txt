@@ -41,7 +41,6 @@ take
 tap-label
 test
 trust
-type
 up
 update
 version

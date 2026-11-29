@@ -268,6 +268,7 @@ NATIVE = frozenset(
         "screenshot",
         "swipe",
         "tap",
+        "type",
         "ui-tree",
         "wait-for",
         "wait-stable",

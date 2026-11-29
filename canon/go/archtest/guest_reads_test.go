@@ -48,6 +48,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/frame_step_linux.go:FrameStepHeld",           // host: the take's status records in that folder, lstat and the same bounded reads
 		"adapters/hostfacts/frame_step_linux.go:runnerAlive",             // host: the runner's time page under the pinned protected folder, O_NOFOLLOW|O_NONBLOCK, flock only
 		"adapters/hostfacts/hostfacts.go:groups",                         // host: the host's group file
+		"adapters/hostfacts/markers_linux.go:ControlledFieldClasses",     // host: the installed kit's extension folder
+		"adapters/hostfacts/markers_linux.go:readInstalled",              // host: a kit file, O_NOFOLLOW|O_NONBLOCK, regular, owner and mode checked, bounded
+		"adapters/hostfacts/typist_linux.go:MainThreadWait",              // host: /proc schedstat of a pid placed inside the session's launch
 		"adapters/hostfacts/hostfacts.go:passwd",                         // host: the host's passwd file
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id

@@ -393,7 +393,7 @@ func serve(args []string) error {
 		LateReadHandlers: lateReadHandlers(*home, *state, facts, bridge),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	closeTap, tapErr := configureNativeTap(ctx, &cfg, &cat, store, *state, uid, model.Owner(svcName), &bridge.pages)
+	closeTap, tapErr := configureNativeTap(ctx, &cfg, &cat, store, *home, *state, uid, model.Owner(svcName), &bridge.pages)
 	cancel()
 	if tapErr != nil {
 		return tapErr

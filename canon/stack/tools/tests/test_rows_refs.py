@@ -60,7 +60,6 @@ SAMPLE_NODES = [
 
 
 import session_store_fake as SSF  # noqa: E402,F401
-from frostline_commands import tap  # noqa: E402
 from frostline_commands.specs import TAP as TAP_SPEC  # noqa: E402
 
 
@@ -282,7 +281,7 @@ class ResolveAndVerbs(unittest.TestCase):
             self.assertEqual(ctx.exception.kind, 'stale-ref')
             self.assertIn('no ref @e5~s1', ctx.exception.message)
 
-    def test_tap_ref_rejects_extra_y_and_type_ref_routes_to_field(self):
+    def test_tap_ref_rejects_extra_y(self):
         with mock.patch.object(F, 'get_tree', return_value={'nodes': SAMPLE_NODES}), \
              mock.patch.object(F, 'scene_orientation', return_value=1):
             publish(self.s)
@@ -291,28 +290,6 @@ class ResolveAndVerbs(unittest.TestCase):
             TAP_SPEC.handler(TAP_SPEC.bind(p.parse_args(['tap', '@e5~s1', '200'])), F.CommandHost(vars(F)))
         self.assertEqual(ctx.exception.kind, 'usage')
 
-        # @e5~s1 is Sign In (button), refused by type
-        with mock.patch.object(F, 'live_session', return_value=self.s), \
-             mock.patch.object(F, 'get_tree', return_value={'nodes': SAMPLE_NODES}), \
-             mock.patch.object(F, 'scene_orientation', return_value=1):
-            with self.assertRaises(F.Fail) as ctx2:
-                F.cmd_type(p.parse_args(['type', '@e5~s1', 'hello']))
-            self.assertEqual(ctx2.exception.kind, 'usage')
-            self.assertIn('not a text field', ctx2.exception.message)
-
-        # @e3~s1 is Username (field), accepted by type
-        with mock.patch.object(F, 'live_session', return_value=self.s), \
-             mock.patch.object(F, 'get_tree', return_value={'nodes': SAMPLE_NODES}), \
-             mock.patch.object(F, 'scene_orientation', return_value=1), \
-             mock.patch.object(F, 'text_cmd', return_value={'status': 'ok', 'still_first_responder': True}), \
-             mock.patch.object(tap, 'tap_point', return_value={'ok': True}) as tap_mock, \
-             mock.patch.object(F, '_type_text', return_value={'ok': True, 'text': 'alice'}) as type_mock:
-            out = F.cmd_type(p.parse_args(['type', '@e3~s1', 'alice']))
-            self.assertTrue(out['ok'])
-            self.assertEqual(out['into']['ref'], '@e3~s1')
-            self.assertEqual(out['into']['label'], 'Username')
-            tap_mock.assert_called_once()
-            type_mock.assert_called_once()
 
 class ClientAndMcp(unittest.TestCase):
     def test_client_look_only_does_not_steal_only_value_as_dest(self):

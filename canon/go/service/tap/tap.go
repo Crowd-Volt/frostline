@@ -3,6 +3,9 @@ package tap
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -219,6 +222,49 @@ func (r *Runner) Run(ctx context.Context, c *Call) (Result, error) {
 	}
 	if c.Recheck(ctx) != nil {
 		return result, model.Fail(model.CodeStaleSession, model.StageSettle, effect, "session changed during tap")
+	}
+	return result, nil
+}
+
+// Sent reports whether the journal already holds an input of id for the call's owner and device, in any state: a repeated
+// request.
+func (r *Runner) Sent(ctx context.Context, c *Call, id model.RequestID) (bool, error) {
+	_, found, err := r.journal.LookupID(ctx, c.Owner, id, c.Snapshot.Session.DeviceID)
+	if err != nil {
+		return false, fmt.Errorf("tap journal: %w", err)
+	}
+	return found, nil
+}
+
+// Now is the journal's monotonic clock, for a receipt of an input that is not an injector plan.
+func (r *Runner) Now() model.MonotonicNS { return r.clock.Now() }
+
+// Digest is the InputPlan.Gesture of an input that is not an injector plan, keyed by a salt so the journal holds nothing its
+// content could be guessed from.
+func Digest(content, salt []byte) string {
+	mac := hmac.New(sha256.New, salt)
+	_, _ = mac.Write(content)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// SettleAfter watches the screen after a delivered input until it is still again, for the call's settle limit, with its
+// loop rule: for a verb that sends several inputs and reads between them, and settles once, after the last.
+func (r *Runner) SettleAfter(ctx context.Context, c *Call, receipt model.ActionReceipt) (Result, error) {
+	result := Result{Receipt: receipt, Settlement: settle.EvidenceUnavailable}
+	delivered, ok := receipt.(model.DeliveredReceipt)
+	if !ok {
+		return result, nil
+	}
+	began := r.clock.Now()
+	sampled, err := r.sample(ctx, c, delivered, c.deadline(began, c.SettleLimit), c.Loop)
+	result.Settlement, result.Moving, result.Changed = sampled.phase, sampled.moving, sampled.changed
+	result.Stages.Settle = model.HostDurationNS(r.clock.Now() - began)
+	result.DeviceNS = result.Stages.Settle
+	if result.Settlement == settle.Invalidated {
+		return result, model.Fail(model.CodeStaleSession, model.StageSettle, model.EffectDelivered, "session changed during the settle")
+	}
+	if err != nil {
+		return result, fmt.Errorf("settle the input: %w", err)
 	}
 	return result, nil
 }

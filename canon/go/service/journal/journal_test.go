@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 
@@ -333,7 +334,8 @@ func TestFullJournalOfPendingRecordsIsBusy(t *testing.T) {
 	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: domaintest.Receipt()}})
 	c := newContext(t, store, device, clock, model.ModeControl)
 	_, err := execute(t.Context(), c, command())
-	if refused := commandError(t, err); refused.Code != model.CodeBusy || len(device.Injections()) != 0 {
+	if refused := commandError(t, err); refused.Code != model.CodeBusy || len(device.Injections()) != 0 ||
+		!strings.Contains(refused.Error(), "relaunch the device: its input log is full; nothing was sent") {
 		t.Fatalf("full of pending: %v", refused)
 	}
 }

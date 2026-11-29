@@ -119,15 +119,6 @@ class Echo(unittest.TestCase):
              patch.object(F, 'field_values', side_effect=values):
             self.assertTrue(F.type_echo({}, 'Ab', F.hid_keys('Ab'), {})['ok'])
 
-    def test_observer_retries_only_explicit_no_insertion(self):
-        with patch.object(F, 'text_cmd', side_effect=[{'status': 'no-first-responder'}, {'status': 'ok'}]) as cmd, \
-             patch.object(F.time, 'sleep'):
-            self.assertEqual(F.type_observer({}, 'text')['status'], 'ok')
-            self.assertEqual(cmd.call_count, 2)
-        with patch.object(F, 'text_cmd', side_effect=F.Fail('timeout', 'no result')) as cmd:
-            with self.assertRaises(F.Fail): F.type_observer({}, 'text')
-            self.assertEqual(cmd.call_count, 1)
-
     def test_exact_echo_precedes_unrelated_secure_change(self):
         password,email=('h',42,0),('h',42,1)
         before={password:'Password',email:'Email'}

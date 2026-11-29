@@ -88,7 +88,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'back', 'expect', 'find', 'key', 'look', 'screenshot', 'swipe', 'tap', 'ui-tree', 'wait-for', 'wait-stable'})
+GO_SERVED = frozenset({'back', 'expect', 'find', 'key', 'look', 'screenshot', 'swipe', 'tap', 'type', 'ui-tree', 'wait-for', 'wait-stable'})
 
 
 def via_front(me, args):
@@ -8477,7 +8477,7 @@ def evidence_node_key(node, salt):
     return evidence_digest(json.dumps([fold_label(node_name(node)), node.get('cls'), node.get('id')]), salt)
 
 
-def remember_action(s, nodes, typed=None, *, carry_echo=False, target=None, kind=None, typed_scope=None, salt=None):
+def remember_action(s, nodes, *, carry_echo=False, target=None, kind=None):
     """Keep only private fingerprints of the labels and input, scoped to this run."""
     import tempfile
 
@@ -8485,20 +8485,15 @@ def remember_action(s, nodes, typed=None, *, carry_echo=False, target=None, kind
         return
     previous = read_action_evidence(s) if carry_echo else None
     echo = previous.get('echo') if previous else None
-    salt = salt or (previous['salt'] if echo else os.urandom(16).hex())
+    salt = previous['salt'] if echo else os.urandom(16).hex()
     fp = collections.Counter(evidence_node_key(n, salt) for n in (nodes or ()) if n.get('vis') and node_name(n))
     record = {'before': fp if nodes is not None else None, 'salt': salt}
-    if typed:
-        value = fold_label(typed)
-        echo = [len(value), evidence_digest(value, salt)]
     if echo:
         record['echo'] = echo
     if target is not None:
         record['target'] = target
     if kind is not None:
         record['kind'] = kind
-    if typed_scope is not None:
-        record['typed_scope'] = typed_scope
     path = action_evidence_path(s)
     try:
         with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as f:
@@ -8510,51 +8505,6 @@ def remember_action(s, nodes, typed=None, *, carry_echo=False, target=None, kind
                 Path(f.name).unlink(missing_ok=True)
     except OSError:
         pass
-
-
-def editable_nodes(nodes):
-    from frostline_look import FIELD_CLASSES
-
-    return [n for n in (nodes or ()) if n.get('vis') and n.get('c') and len(n.get('f') or ()) == 4
-            and (n.get('field') or n.get('secure') or n.get('isSecure') or
-                 any(part in str(n.get('cls')) for part in FIELD_CLASSES))]
-
-
-def field_surface(node):
-    return node.get('pid'), tuple(node['f'])
-
-
-def typed_echo_scope(before, after, out, typed, secret, *, salt=None):
-    """Identify one editable surface without storing its text or accessibility identifier."""
-    old = {field_surface(n): n for n in editable_nodes(before)}
-    into = (out.get('into') or {}).get('c')
-    wanted = fold_label(typed) if typed else ''
-    candidates = {}
-
-    def value(node):
-        return str(node.get('value') or node.get('text') or node.get('label') or '')
-
-    for node in editable_nodes(after):
-        surface = field_surface(node)
-        x, y, w, h = node['f']
-        secure = bool(node.get('secure') or node.get('isSecure'))
-        if secret and not secure:
-            continue
-        if not secret and (not wanted or wanted not in fold_label(value(node))):
-            continue
-        if into:
-            if not (x <= into[0] <= x + w and y <= into[1] <= y + h):
-                continue
-        elif surface not in old or value(old[surface]) == value(node):
-            continue
-        entry = {'f': list(node['f']), 'pid': node.get('pid'), 'secure': secure}
-        if secure and salt is not None:
-            entry['id_hash'] = evidence_digest(fold_label(node.get('id') or ''), salt)
-            entry['label_hash'] = evidence_digest(fold_label(node.get('label') or ''), salt)
-        candidates[surface] = entry
-    if len(candidates) == 1:
-        return next(iter(candidates.values()))
-    return None
 
 
 def closest_labels(label: str, labels: Sequence[str], limit: int = 3) -> list[str]:
@@ -8630,103 +8580,6 @@ def _stage_umask(out):
         os.umask(0)
 
 
-RETURN_KEY_NAMES = ('return', 'go', 'search', 'done', 'next', 'send', 'join', 'continue', 'enter', 'route', 'yahoo', 'google', 'emergency call')
-
-
-def _type_target(s, a):
-    """`type --into LABEL`: find the field (the label `look` prints, `<secure field>` included), tap it unless it is the field that
-    has focus now, and wait for the focus. Returns what was done."""
-    import frostline_look as LK
-    ref_used = None
-    if LK.is_ref(a.into):   # a ref from `look --only`: the row is checked against the screen now, and tapped by its centre
-        row = resolve_ref(s, a.into)
-        if row['role'] != 'field':
-            raise Fail('usage', '%s is a %s, not a text field' % (row['ref'], row['role']), next='frostline look --only fields')
-        ref_used = row['ref']
-        cur = get_tree(s, False).get('nodes', [])
-        o = scene_orientation(s)
-        if o != 1:
-            cur = nodes_to_interface(o, cur)
-        cx, cy = row['c']
-        near = [n for n in cur if n.get('c') and abs(n['c'][0] - cx) <= 3 and abs(n['c'][1] - cy) <= 3 and n.get('vis') is not False]
-        node = next((n for n in near if n.get('field') or n.get('secure') or 'Text' in str(n.get('cls'))), None) or {'c': row['c'], 'secure': row.get('label') == SECURE_FIELD_LABEL, 'cls': 'field'}
-        fields = [node]
-
-        def tap_it():
-            from frostline_commands import tap
-
-            return tap.run(tap.TapArgs(x=cx, y=cy), CommandHost(globals(), entry_file=CLI_FILE))
-    else:
-        ns = parser().parse_args(['tap-label', a.into, '--wait', str(a.into_wait)] + (['--index', str(a.index)] if a.index is not None else []))
-        hits, nodes = find_nodes(s, ns)
-        if not hits:
-            raise Fail('not-found', 'no visible node labelled %r to type into' % a.into, visible=[x['label'] for x in compact(nodes)][:60],
-                       next='frostline look   (type --into takes a label it prints; a password field is "%s")' % SECURE_FIELD_LABEL)
-        fields = [n for n in hits if n.get('field') or n.get('secure') or n.get('isSecure') or 'TextField' in str(n.get('cls')) or 'TextView' in str(n.get('cls'))]
-        if not fields:
-            raise Fail('usage', '%r is on the screen but is not a text field (%s)' % (a.into, ', '.join(sorted({str(n.get('cls')) for n in hits})[:3])),
-                       next='frostline ui-tree   (the field has its own label, or use --index)')
-        if a.index is None and len(fields) > 1 and any(n.get('secure') or n.get('isSecure') for n in fields) and a.into.lower() == SECURE_FIELD_LABEL:
-            raise Fail('usage', '%d secure fields are on the screen: say which with --index N (0 is the first)' % len(fields), count=len(fields))
-        node = fields[a.index] if a.index is not None and a.index < len(fields) else fields[0]
-
-        def tap_it():
-            return cmd_tap_label(ns)
-    secure = bool(node.get('secure') or node.get('isSecure'))
-    info = {'label': (row.get('label') or row.get('desc') or ref_used) if ref_used else a.into, 'secure': secure, 'cls': node.get('cls'), 'c': node.get('c')}
-    if ref_used:
-        info['ref'] = ref_used
-    focused = False
-    q = text_cmd(s, 'query', forget=True)
-    if q.get('status') == 'ok' and q.get('still_first_responder') and not secure:
-        have = q.get('after', q.get('field_text'))
-        want = node.get('value') if node.get('value') is not None else node.get('text')
-        same = [n for n in fields if (n.get('value') if n.get('value') is not None else n.get('text')) == want]
-        focused = have is not None and want is not None and str(have) == str(want) and len(same) == 1
-    info['tapped'] = not focused
-    if not focused:
-        r = tap_it()
-        info['tap'] = {k: r.get(k) for k in ('ok', 'strategy') if k in r}
-        end = time.time() + TYPE_FOCUS_WAIT_S
-        while time.time() < end:   # the keyboard and the focus come a moment after the tap
-            q = text_cmd(s, 'query', forget=True)
-            if q.get('status') == 'ok' and q.get('still_first_responder'):
-                break
-            time.sleep(0.25)
-        else:
-            raise Fail('no-effect', 'tapped %r but no text input has focus' % a.into, next='frostline look')
-    return info
-
-
-def press_chord(s, spec):
-    """`type`'s own presses (--replace, --submit), sent from the planners: the `key` verb is the Go core's."""
-    chord = key_chord(spec)
-    if len(chord) == 1:
-        _, r = send_plan(s, plan_keys([chord[0][1]]))
-    else:
-        steps, _ = plan_key_timeline([(0, True, u) for _, u in chord] + [(0, False, u) for _, u in reversed(chord)])
-        _, r = send_plan(s, steps)
-    return FRAME.plan_done(r)
-
-
-def _submit_key(s, key):
-    """press KEY (default return) as a hardware key, and say whether the screen answered; a keyboard with no return key
-    (a number pad) is said, not guessed"""
-    try:
-        nodes = get_tree(s, False).get('nodes', [])
-    except Fail:
-        nodes = []
-    soft = [n for n in nodes if n.get('vis') and str(n.get('label') or '').strip().lower() in RETURN_KEY_NAMES and 'Key' in str(n.get('cls', '')) + str(n.get('trait', 'Key'))]
-    before = field_values(s)
-    pressed = press_chord(s, key)
-    time.sleep(0.4)
-    after = field_values(s)
-    out = {'key': key, 'ok': pressed, 'return_key_on_keyboard': bool(soft)}
-    if pressed and key.lower() == 'return' and not soft and before == after:
-        out['note'] = 'the keyboard shows no return key and nothing changed: the app may not take a submit here'
-    return out
-
-
 def _classify_focused_field_secure(s, focus=None, info=None, query_if_missing=True):
     """Classify the currently focused text field for the journal: True (secure), False (proved non-secure), or 'unknown'.
     Fail-closed: recipe save emits literal text ONLY when field_secure is False."""
@@ -8779,13 +8632,7 @@ def _classify_focused_field_secure(s, focus=None, info=None, query_if_missing=Tr
 
 
 def cmd_type(a, *, secret_text=None):
-    from frostline_commands import input
-
-    return input.type_text(a, CommandHost(globals(), entry_file=CLI_FILE), secret_text=secret_text)
-
-
-def _type_text(a, *, secret_text=None):
-    """Secret text comes from stdin or an in-memory flow value, uses HID only,
+    """A flow's inputText (`type` itself is the Go core's; this goes when flows are ported). Secret text comes from stdin or an in-memory flow value, uses HID only,
     deletes sensitive plans on success/failure, and reports its length. Flows skip
     field checks so raw command/query/before-after files are never created.
     """
@@ -8845,21 +8692,15 @@ def _type_text(a, *, secret_text=None):
             out['field_secure'] = True if out.get('compare') in ('hash', 'length') else field_secure
             return out
         gap = 40
+        selection = _selection_before(s, before) if check else None
         n, r = send_plan(s, plan_text_keys(keys, gap_ms=gap), timeout=10 + (0.08 + gap / 1000.0) * len(text), sensitive=bool(a.secret))
         if a.secret:
             forget_files(frames(s), ['frostline-input-plan-%d.bin' % n, 'frostline-input-plan-%d.taken' % n])
         out.update(plan=n, injector=r.get('status'), ok=r.get('status') == 'done')
-        if check and not out['ok'] and before is not None:
-            # L4-0138: the plan did not finish (MEASURED turn 39 stress: 2 of 61 strings, nothing arrived). When the field is
-            # unchanged, nothing was typed: send it once more.
-            time.sleep(0.5)
-            if field_values(s) == before:
-                n, r = send_plan(s, plan_text_keys(keys, gap_ms=gap), timeout=10 + (0.08 + gap / 1000.0) * len(text), sensitive=bool(a.secret))
-                if a.secret:
-                    forget_files(frames(s), ['frostline-input-plan-%d.bin' % n, 'frostline-input-plan-%d.taken' % n])
-                out.update(plan=n, injector=r.get('status'), ok=r.get('status') == 'done', resent=True)
         if check and out['ok']:
-            out.update(secret_check(s, text, keys, before, secret=a.secret))
+            out.update(secret_check(s, text, keys, before, secret=a.secret, selection=selection))
+        elif check:   # it may still land: never sent again (on a timer, late keys were typed twice)
+            out['check'] = 'unverified: outcome unknown (the injector did not say the keys finished); nothing was sent again'
         if a.verify:
             time.sleep(0.15)
     else:
@@ -8933,7 +8774,6 @@ SECURE_DOT = '\u2022'
 #  - a field in a hosted process is re-read from that process alone (no app tree, no other hosted process each time).
 # FROSTLINE_TYPE_SETTLE=0: the old fixed timing.
 TYPE_SETTLE = os.environ.get('FROSTLINE_TYPE_SETTLE', '1') != '0'
-TYPE_TRACE = os.environ.get('FROSTLINE_TYPE_TRACE') == '1'   # diagnostic: [s after the injector, characters held, read ms] per read
 TYPE_SETTLE_S = 1.0
 # lab 4 L4-0175: a secure field is judged by its text (the observer's keyed hash), not only by its bullet count. A kit whose
 # observer predates L4-0175 sends no hash and the check stays a count ('compare': 'length'). FROSTLINE_TYPE_HASH=0: off.
@@ -9256,7 +9096,7 @@ def ack_type(s: dict, text: str, keys: list, *, secret: bool, sensitive: bool = 
                 '_hidden': secret or sensitive or reader.saw_secure}
     ports = _AckPorts(s, keys, reader, secret or sensitive or reader.saw_secure)
     t0 = time.monotonic()
-    res = ACK.run(ports, before, text, measure=reader.measure, trace=TYPE_TRACE)
+    res = ACK.run(ports, before, text, measure=reader.measure)
     st, value = res.state, res.value
     hide = secret or sensitive or reader.saw_secure or ACK.secure(value or '') or ACK.secure(reader.before)
     if isinstance(reader, _AckTree) and reader.field is not None:
@@ -9265,8 +9105,6 @@ def ack_type(s: dict, text: str, keys: list, *, secret: bool, sensitive: bool = 
            'echo_ms': round(st.echo_seen_s * 1000), 'type_s': round(time.monotonic() - t0, 2)}
     if st.first_wait_extended:   # FIRST_ECHO_WAIT: a starved device's first key was waited for past ECHO_FIRST_S (reported)
         out['first_key_wait_ms'] = round(st.first_wait_s * 1000)
-    if TYPE_TRACE:   # diagnostic: [s, phase, characters shown, action], never a value
-        out['ack_trace'] = [list(r) for r in res.trace]
     # one key over a selection: the field holds the whole text where the selection was
     replaced = st.reason == 'changed' and bool(reader.before) and not ACK.secure(value or '') and _inserted(reader.before, value or '', text)
     if res.ok or replaced:
@@ -9449,16 +9287,6 @@ def type_echo_enabled(before, secret):
     return sum(not row.get('internal') for _, row in live_sessions()) > 1
 
 
-def type_observer(s, text):
-    """Retry only an explicit no-first-responder result: it guarantees no insertion occurred."""
-    end = time.monotonic() + 3.0
-    while True:
-        result = text_cmd(s, 'type', text, timeout=30.0)
-        if result.get('status') != 'no-first-responder' or time.monotonic() >= end:
-            return result
-        time.sleep(0.2)
-
-
 def type_unobserved(s, text, keys, before):
     """The first character was sent once but this input exposes no echo. Never replay that prefix."""
     if len(keys) > 1:
@@ -9625,10 +9453,7 @@ def type_echo(s, text, keys, before):
                 if offset == 1 and i is None:
                     return type_unobserved(s, text, keys, before)
                 return {'ok': False, 'error': 'verify', 'check': 'echo: character not confirmed; input not replayed',
-                        'confirmed_chars': offset - 1, 'echo_lengths': sorted(len(v) for v in after.values()),
-                        **({'echo_changed_fields': sum(v != before.get(k) for k, v in after.items()),
-                            'echo_casefold_matches': sum(v.casefold() == text[:offset].casefold() for v in after.values()),
-                            'echo_secure_lengths': sorted(len(v) for v in after.values() if _secure(v))} if TYPE_TRACE else {})}
+                        'confirmed_chars': offset - 1, 'echo_lengths': sorted(len(v) for v in after.values())}
             time.sleep(0.02)
         if expanded and previous in (text, before.get(field, '') + text):
             break
@@ -9636,12 +9461,25 @@ def type_echo(s, text, keys, before):
             'settle_s': [round(time.monotonic() - started, 3)]}
 
 
-def secret_check(s, text, keys, before, secret=True):
+def _selection_before(s, before):
+    """(characters selected, UTF-16 length) of the focused native field, from the observer's text-free caret verb, or None"""
+    if not before or not any(before.values()):
+        return None
+    try:
+        if 'caret' not in (get_tree(s, False, 'noax', forget=True).get('caps') or ()):
+            return None
+        r = text_cmd(s, 'caret', forget=True)
+    except (Fail, OSError):
+        return None
+    return (r.get('selected'), r.get('length')) if r.get('status') == 'ok' else None
+
+
+def secret_check(s, text, keys, before, secret=True, selection=None):
     if before is None:
         return {'check': 'unverified: the tree could not be read before typing'}
     import secrets as _secrets
     key = _secrets.token_hex(16) if TYPE_HASH else None   # L4-0175: this check's own key, never written to a report
-    retyped, pid, waited, trace, how = 0, None, [], [], None
+    retyped, pid, waited, how = 0, None, [], None
     gap = None
     while True:
         after, i, st = None, None, None
@@ -9649,11 +9487,7 @@ def secret_check(s, text, keys, before, secret=True):
         deadline, last, since = t0 + 1.5, object(), t0
         while True:   # the field updates on the app's (or the hosted process's) main thread: allow it a moment
             time.sleep(0.5 if pid is not None else 0.25)   # C99: a hosted web field's read runs a script in WebContent
-            tr0 = time.time()
             after = field_values(s, pid, key)
-            if TYPE_TRACE and after is not None:   # lengths only: never a value
-                j, _ = _arrived(before, after, text)
-                trace.append([round(tr0 - t0, 2), len(after.get(j) or '') if j is not None else -1, round((time.time() - tr0) * 1000)])
             if after is None:
                 return {'check': 'unverified: the tree could not be read after typing'}
             i, st, how = _arrived_how(before, after, text, key)
@@ -9663,8 +9497,6 @@ def secret_check(s, text, keys, before, secret=True):
                     r['retype_gap_ms'] = gap
                 if TYPE_SETTLE:
                     r['settle_s'] = waited + [round(time.time() - t0, 2)]
-                if TYPE_TRACE:
-                    r['settle_trace'] = trace
                 return r
             if TYPE_SETTLE and i is not None:
                 if pid is None and _hosted_pid(i) is not None:   # C99: the field is a hosted process's: read it alone
@@ -9681,6 +9513,13 @@ def secret_check(s, text, keys, before, secret=True):
         if i is None:
             return {'check': 'unverified: no field in the tree changed (a web view or a field outside the tree)'}
         own = _own_chars(before.get(i), after[i])   # never delete what this type did not put there
+        held = before.get(i)
+        if selection is not None and selection[0]:   # a selection takes characters away as the keys add theirs
+            own = None
+        elif (own is not None and held and not _secure(after[i]) and _inserted(held, after[i], text)
+              and selection != (0, len(held.encode('utf-16-le')) // 2)):
+            return {'check': 'unverified: the field reads as the text over a selection, or as lost keys, and the selection '
+                             'before typing is not known; nothing erased', 'compare': how}
         if not secret and own is not None and st[0] == 'differs' and not _secure(after[i]) and not _key_loss(before.get(i) or '', after[i], text):
             # L4-0138: plain text the app changed (smart dashes "--" -> en dash, autocorrect, formatting): not a lost key
             # (MEASURED turn 39 stress: Swiftfin's username field turned "--" into an en dash)
@@ -9699,8 +9538,7 @@ def secret_check(s, text, keys, before, secret=True):
         if retyped >= SECRET_RETYPES:
             return {'ok': False, 'check': 'mismatch: the field holds %s characters where %d were typed, after %d retypes%s' % (
                 st[1], len(text), retyped, ' (other characters)' if st[0] == 'differs' else ''), 'compare': how, 'error': 'verify',
-                    **({'settle_s': waited} if TYPE_SETTLE else {}),
-                    **({'settle_trace': trace} if TYPE_TRACE else {})}
+                    **({'settle_s': waited} if TYPE_SETTLE else {})}
         b = before.get(i) or ''
         retyped += 1
         # lab 5 r14: the retype and the backspaces before it are paced slower than the first try (RETYPE_GAPS_MS): at 40 ms the
@@ -9727,8 +9565,7 @@ def secret_check(s, text, keys, before, secret=True):
                         break
         if cleared is None or cleared.get(i) not in (None, '', before.get(i)):   # back to what it held (or its placeholder)
             return {'ok': False, 'check': 'mismatch: the field held %s of %d characters and could not be cleared' % (st[1], len(text)),
-                    'compare': how, 'error': 'verify', **({'settle_s': waited} if TYPE_SETTLE else {}),
-                    **({'settle_trace': trace} if TYPE_TRACE else {})}
+                    'compare': how, 'error': 'verify', **({'settle_s': waited} if TYPE_SETTLE else {})}
         n, r = send_plan(s, plan_text_keys(keys, gap_ms=gap), timeout=10 + (0.08 + gap / 1000.0) * len(text), sensitive=bool(secret))
         forget_files(frames(s), ['frostline-input-plan-%d.bin' % n, 'frostline-input-plan-%d.taken' % n])
         if r.get('status') != 'done':
@@ -10333,10 +10170,6 @@ def action_rows_requested(a):
             or getattr(a, 'ref', None) or getattr(a, 'between', None)
             or getattr(a, 'surprise_config', None)):
         return True
-    if a.cmd == 'type':
-        from frostline_look import is_ref
-        return is_ref(getattr(a, 'into', None)) or (
-            (getattr(a, 'text2', None) is not None or getattr(a, 'secret', False)) and is_ref(a.text))
     return False
 
 
@@ -11039,9 +10872,9 @@ def surprise_config(value):
         raise argparse.ArgumentTypeError('invalid surprise configuration') from error
 
 
-# `swipe`, `key` and `back` are Go, and refuse these (the refusal names the command to run instead): the parser still reads
+# `swipe`, `key`, `back` and `type` are Go, and refuse these (the refusal names the command to run instead): the parser still reads
 # them, so that the refusal is what a caller gets, and neither --help nor help --json lists them.
-GO_INPUTS = ('swipe', 'key', 'back')
+GO_INPUTS = ('swipe', 'key', 'back', 'type')
 
 
 def add_settle_args(p, default, go=False):
@@ -17908,26 +17741,12 @@ def main(*, session_limit=None, headless_tree=None):
             out = fn(a)
         action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
         if action_ok:
-            typed = None
-            if a.cmd == 'type' and not a.secret:
-                typed = a.text2 if a.text2 is not None else a.text
             orientation = settle.orientation if settle else scene_orientation(action_session)
             target = action_target(out, orientation, size=screen_size(action_session))
             # Preserve action evidence even when a later settle assertion fails.
-            remember_action(action_session, action_nodes, typed, carry_echo=a.cmd in EXPECT_ACTIONS and a.cmd != 'type',
-                            target=target, kind=a.cmd)
+            remember_action(action_session, action_nodes, carry_echo=a.cmd in EXPECT_ACTIONS, target=target, kind=a.cmd)
         if settle:
             out = settle.finish(out)
-        if action_ok and a.cmd == 'type':
-            before, after = action_nodes, settle.after_nodes if settle else []
-            if not settle:
-                before = nodes_to_interface(orientation, before) if before is not None else None
-                with contextlib.suppress(Fail):
-                    after = nodes_to_interface(scene_orientation(action_session), get_tree(action_session).get('nodes', []))
-            ev_salt = (read_action_evidence(action_session) or {}).get('salt')
-            scope = typed_echo_scope(before, after, out, typed, a.secret, salt=ev_salt)
-            if scope is not None:
-                remember_action(action_session, action_nodes, typed, target=target, kind='type', typed_scope=scope, salt=ev_salt)
         if held and isinstance(out, dict):
             out['frame_step'] = {k: held.get(k) for k in ('id', 'state', 'step')}
         if exp:

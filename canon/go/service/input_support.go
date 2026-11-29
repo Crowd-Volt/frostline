@@ -4,11 +4,16 @@ package service
 // records and the CLI's failure objects.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"strconv"
 	"time"
+	"unicode/utf8"
 
+	"frostline/domain/locator"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 	"frostline/ports"
 	"frostline/schema"
 	tapservice "frostline/service/tap"
@@ -205,4 +210,63 @@ type Expecter interface {
 type Expecting interface {
 	// Check waits until the conditions hold after the input.
 	Check(ctx context.Context, done *InputDone) Expected
+}
+
+// TypeArgs is a type call's decoded arguments.
+func TypeArgs(args Args) (*schema.TypeArgs, bool) {
+	decoded, ok := args.(schemaArgs)
+	if !ok {
+		return nil, false
+	}
+	typed, ok := decoded.typed.(*schema.TypeArgs)
+	return typed, ok && typed != nil
+}
+
+// TypedEcho is what the run's record keeps of a type: Text is the typed text, empty for a secret, and Scope finds the one
+// surface it went into, given the record's salt (nil: the screen after it was not read).
+type TypedEcho struct {
+	Scope func(salt string) *observe.TypedScope
+	Text  string
+}
+
+// KeepTypedAction is KeepAction for `type`: the record also fingerprints the typed text (remember_action), and a type does
+// not carry an earlier one's.
+func KeepTypedAction(ctx context.Context, device *tapservice.Call, before *tapservice.Screen, echo *TypedEcho) {
+	if device.Records == nil {
+		return
+	}
+	var names []locator.Named
+	if before != nil {
+		names = before.Named
+	}
+	_ = device.Records.KeepAction(ctx, typedRecord(names, before != nil, echo, randomSalt()))
+}
+
+// typedRecord is the bytes json.dump writes for a type's record.
+func typedRecord(named []locator.Named, known bool, echo *TypedEcho, salt string) []byte {
+	var out bytes.Buffer
+	out.WriteString(`{"before": `)
+	if known {
+		writeCounts(&out, named, salt)
+	} else {
+		out.WriteString("null")
+	}
+	out.WriteString(`, "salt": `)
+	observe.WritePyString(&out, salt)
+	if echo.Text != "" {
+		value := observe.FoldLabel(echo.Text)
+		out.WriteString(`, "echo": [` + strconv.Itoa(utf8.RuneCountInString(value)) + `, "` +
+			observe.EvidenceDigest(salt, value) + `"]`)
+	}
+	out.WriteString(`, "kind": "type"`)
+	if echo.Scope != nil {
+		if scope := echo.Scope(salt); scope != nil {
+			if raw, err := json.Marshal(scope); err == nil {
+				out.WriteString(`, "typed_scope": `)
+				out.Write(raw)
+			}
+		}
+	}
+	out.WriteString("}")
+	return out.Bytes()
 }

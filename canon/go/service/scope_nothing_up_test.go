@@ -24,6 +24,7 @@ func TestAnInputWithNothingUpSaysNoAppIsRunning(t *testing.T) {
 	}{
 		{name: "key, nothing ever started", verb: "key", want: true},
 		{name: "swipe, nothing ever started", verb: "swipe", want: true},
+		{name: "type, nothing ever started", verb: "type", want: true},
 		{name: "a session is recorded on the default device: not ours to answer", verb: "key", started: []string{"alice"}},
 		{name: "another name", verb: "key", device: "alice-9"},
 		{name: "the records cannot be read", verb: "key", sessionsErr: context.DeadlineExceeded},

@@ -77,6 +77,28 @@ func (d *Directory) unlinkStage(conn syscall.RawConn, stage string) {
 	_ = conn.Control(func(dir uintptr) { _ = unix.Unlinkat(int(dir), stage, 0) })
 }
 
+// Remove unlinks name from d, whatever it is but a folder; a missing name is not an error. It never follows a link.
+func (d *Directory) Remove(ctx context.Context, name string) error {
+	if !validName(name) {
+		return ErrEscape
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("remove guest file: %w", err)
+	}
+	conn, err := d.file.SyscallConn()
+	if err != nil {
+		return fmt.Errorf("access guest directory descriptor: %w", err)
+	}
+	var removeErr error
+	if ctlErr := conn.Control(func(dir uintptr) { removeErr = unix.Unlinkat(int(dir), name, 0) }); ctlErr != nil {
+		return fmt.Errorf("access guest directory descriptor: %w", ctlErr)
+	}
+	if removeErr != nil && !errors.Is(removeErr, syscall.ENOENT) {
+		return fmt.Errorf("remove guest file: %w", removeErr)
+	}
+	return nil
+}
+
 // Exists says whether name is there, of any type (a link or a folder counts: a name the guest took is taken). It never
 // follows a link.
 func (d *Directory) Exists(ctx context.Context, name string) (bool, error) {

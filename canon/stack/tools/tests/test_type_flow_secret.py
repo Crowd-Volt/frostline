@@ -84,7 +84,7 @@ class FlowSecretCheck(unittest.TestCase):
                 F, "live_sessions", lambda: [(str(n), {}) for n in range(sessions)]
             ),
         ):
-            out = F._type_text(ns, secret_text=typed)
+            out = F.cmd_type(ns, secret_text=typed)
         query.assert_not_called()
         self.assertTrue(reads)
         self.assertTrue(all(reads), "every field read of a secret check is forgotten")
@@ -118,7 +118,7 @@ class FlowSecretCheck(unittest.TestCase):
             F, "live_session", side_effect=RuntimeError("stop after the flag")
         ):
             with self.assertRaises(RuntimeError):
-                F._type_text(argparse.Namespace(text="x", secret=False))
+                F.cmd_type(argparse.Namespace(text="x", secret=False))
         self.assertFalse(TS.FORGET_READS[0])
 
     def test_the_check_starts_from_settled_field_values(self) -> None:

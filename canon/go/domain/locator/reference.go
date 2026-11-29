@@ -40,6 +40,12 @@ type StaleReference struct{ Reason string }
 
 func (e *StaleReference) Error() string { return e.Reason }
 
+// IsReference reports whether text is spelled as a screen reference (`@e3~s1`, `e3`).
+func IsReference(text string) bool {
+	_, _, err := ParseReference(Reference(text))
+	return err == nil
+}
+
 // ParseReference accepts both current and historical spellings.
 func ParseReference(ref Reference) (Reference, uint64, error) {
 	parts := refPattern.FindStringSubmatch(strings.TrimSpace(string(ref)))

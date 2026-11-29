@@ -153,7 +153,7 @@ class PipeTests(unittest.TestCase):
     def test_a_service_killed_mid_input_delivers_it_once(self) -> None:
         for argv in (
             ["tap", "20", "20"],
-            ["type", "--", "hello"],
+            ["tap-label", "--", "hello"],
         ):
             with self.subTest(argv[0]):
                 reply, delivered, ends_run = self._killed_in_flight(argv)
@@ -266,7 +266,7 @@ class PipeTests(unittest.TestCase):
         self.addCleanup(os.close, reader)
         self.addCleanup(os.close, writer)
         deadline = time.monotonic() + 2
-        value = {"argv": ["type", "--", "test ✓"], "seconds": 2}
+        value = {"argv": ["tap-label", "--", "test ✓"], "seconds": 2}
         SESSION.send(writer, value, 4096, deadline)
         self.assertEqual(SESSION.receive(reader, 4096, deadline), value)
         with self.assertRaises(SESSION.CTRL.ProtocolError):
@@ -289,7 +289,8 @@ class PipeTests(unittest.TestCase):
         # look and screenshot are the Go core's: the session never takes them
         self.assertFalse(SESSION.accepts(["look", "--broker-frame"]))
         self.assertFalse(SESSION.accepts(["screenshot", "-"]))
-        self.assertTrue(SESSION.accepts(["type", "--", "--device"]))
+        self.assertTrue(SESSION.accepts(["tap-label", "--", "--device"]))
+        self.assertFalse(SESSION.accepts(["type", "--", "a"]))  # `type` is the core's
 
     def test_device_started_after_service_open_stops_service_on_down(self) -> None:
         code = """

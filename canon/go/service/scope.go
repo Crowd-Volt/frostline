@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,7 +34,7 @@ const scopeReadLimit = 5 * time.Second
 // the one device they have up, else their default device. A verb that flips to Go and is in the Python set is added here.
 func actsOnLiveDevice(verb string) bool {
 	switch verb {
-	case "tap", "swipe", "key", "back", "look", "screenshot", "ui-tree":
+	case "tap", "swipe", "key", "back", "type", "look", "screenshot", "ui-tree":
 		return true
 	default:
 		return false
@@ -82,12 +83,12 @@ func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Ve
 	return authz.DefaultDevice(caller.Account, s.cfg.Facts), nil
 }
 
-// nothingRunning answers a member's swipe, key or back on their default device when nothing was ever started there: the device
+// nothingRunning answers a member's swipe, key, back or type on their default device when nothing was ever started there: the device
 // has no owner yet, so the call has no grant, and "no app is running" is what it needs to hear. ok is false for every other
 // call, which keeps its refusal.
 func (s *Server) nothingRunning(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, deferred authz.LegacyOnly) (
 	printed []byte, out Outcome, ok bool) {
-	if verb.Name != "swipe" && verb.Name != "key" && verb.Name != "back" || !deferred.Valid() || s.cfg.Sessions == nil || caller.Account == "" ||
+	if !slices.Contains([]string{"swipe", "key", "back", "type"}, verb.Name) || !deferred.Valid() || s.cfg.Sessions == nil || caller.Account == "" ||
 		w.RunOwnerOnly || string(w.Device) != authz.DefaultDevice(caller.Account, s.cfg.Facts) {
 		return nil, Outcome{}, false
 	}

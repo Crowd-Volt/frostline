@@ -7,6 +7,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,6 +76,13 @@ type box struct { //nolint:govet // read order
 	opened   int
 	// app is the whole screen `back` reads.
 	app *appScreen
+	// field is the text input `type` types into.
+	field *testField
+	// beforeInject is the target's step before an input, resolve the point a ref resolves to, and screenReads how often the
+	// effect's screen was read.
+	beforeInject func(context.Context) error
+	resolve      *model.Point
+	screenReads  int
 }
 
 func newBox(t *testing.T) *box {
@@ -133,31 +142,60 @@ func (b *box) run(id string, argv ...string) *answer {
 	device := &still{Device: fake.NewDevice(b.clock, nil, []fake.ReceiptStep{delivered, nudged}), clock: b.clock}
 	b.judge.plans = func() int { return len(b.sent) }
 	screens := func(context.Context, model.DeviceID) (ports.Observer, error) {
+		if b.field != nil {
+			return &fieldScreen{field: b.field}, nil
+		}
 		b.app.sent = func() int { return len(b.sent) }
 		return b.app, nil
 	}
 	verbs := inputverbs.New(tap.New(journal.New(b.store, b.clock), b.clock), func(context.Context, *service.Call) (inputverbs.Device, error) {
 		b.opened++
-		return inputverbs.Device{Held: b.held, Keys: &b.keys, Outdated: b.outdated,
-			Call: tap.Call{Owner: snap.Owner, Snapshot: snap, Budget: model.Budget{Deadline: 1e12}, Mode: model.ModeControl,
+		admitted := inputverbs.Device{Held: b.held, Keys: &b.keys, Outdated: b.outdated,
+			Call: tap.Call{Device: device, Owner: snap.Owner, Snapshot: snap, Budget: model.Budget{Deadline: 1e12}, Mode: model.ModeControl,
 				Geometry: b.screen, Recheck: func(context.Context) error { return nil }, Records: &b.records, Render: ports.NoRender},
-			Send: func(steps []byte, await time.Duration) (ports.Device, string) {
+			Send: func(steps []byte, await time.Duration, salt []byte) (ports.Device, string) {
 				b.sent, b.awaits = append(b.sent, steps), append(b.awaits, await)
-				sum := sha256.Sum256(steps)
+				sum := sha256.Sum256(append(slices.Clone(salt), steps...))
+				if b.field != nil {
+					b.field.salts = append(b.field.salts, len(salt))
+					return &typingDevice{still: device, field: b.field, steps: steps}, hex.EncodeToString(sum[:])
+				}
 				return device, hex.EncodeToString(sum[:])
-			}}, nil
+			}}
+		admitted.Call.BeforeInject = b.beforeInject
+		if b.resolve != nil {
+			admitted.Call.Resolve = func(context.Context, *schema.TapArgs) (model.Point, error) { return *b.resolve, nil }
+		}
+		if b.field != nil {
+			admitted.Call.Screen = func(context.Context) (tap.Screen, error) {
+				b.screenReads++
+				return tap.Screen{}, nil
+			}
+		}
+		return admitted, nil
 	}, screens, b.judge, nil)
 	verbs.Hurry()
+	if b.field != nil {
+		verbs.Virtual()
+		verbs.WithTyping(inputverbs.Typing{Controlled: []string{"RCT"},
+			Open: func(context.Context, model.DeviceID) (ports.Typist, error) { return b.field, nil }})
+	}
 	var handler inputverbs.Handler = verbs.Swipe()
 	switch argv[0] {
 	case "key":
 		handler = verbs.Key()
 	case "back":
 		handler = verbs.Back()
+	case "type":
+		handler = verbs.Type()
+	}
+	var stdin io.Reader
+	if b.field != nil {
+		stdin = strings.NewReader(b.field.stdin)
 	}
 	var stdout bytes.Buffer
 	out := &answer{outcome: verbs.Serve(handler)(t.Context(), &service.Call{Verb: wire.VerbName(argv[0]), Args: args,
-		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, RequestID: model.RequestID(id)})}
+		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, RequestID: model.RequestID(id), Stdin: stdin})}
 	out.raw = strings.TrimSpace(stdout.String())
 	if out.raw == "" && out.outcome.Err != nil {
 		return out // a failure the front words from the wire error

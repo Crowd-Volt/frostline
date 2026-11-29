@@ -4,7 +4,7 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
-## New in 0.1: `swipe`, `key` and `back` are answered by the Go core
+## New in 0.1: `swipe`, `key`, `back` and `type` are answered by the Go core
 
 - Replies keep their fields (`ok`, `from`/`to`/`duration_ms`/`ease`/`kick` or `key`/`count`/`held`, `plan`,
   `injector`, `effect`, `settled`, `settle_ms`, `time`). `--no-wait`, `--settle-timeout`, `--strict`, `--between`,
@@ -32,6 +32,33 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
   - the status-bar tap that finishes a pending pop is an input of its own, journaled under the call's id plus `.nudge`;
   - while a frame-step take or `frame freeze` holds the device clock, `back` is refused with nothing sent.
 - A flow's `back` step still runs the Python code, until flows move to the Go core.
+- **`type`** keeps its reply fields on every path (`text`, `via`, `plan`/`injector` or the insert's status or `pacing`, `ok`,
+  `check`, `compare`, `settle_s`, `field`, `responder`, `field_secure`, `into`, `replaced`, `submit`, `effect`, `settled`,
+  `settle_ms`, `time`) and its failures (`verify`, exit 10; `no-effect`, exit 18). The typed-field check never deletes
+  text it cannot prove this call typed (a caret inside the text, a replaced selection and a secure field that already
+  held text are left as they are). Text typed over a selection is not typed again, also when it starts with the selected
+  text; where the app cannot say whether there was a selection (a web field), such a reading answers `unverified`. It takes `--expect-*` as `swipe` and
+  `key` do and refuses the same options. What differs:
+  - a ref (`type REF TEXT`, `--into REF`) no longer returns screen rows with the reply: run `frostline look`;
+  - `--into LABEL` picks the field `tap-label` picked before: of several text fields with the label, the last one a
+    touch reaches. `--index N` counts the matching text fields from 0, and the reply's `into.tap` says only `ok`. The
+    field that has focus is left untapped only when its text is the target's and no other field on the screen holds it;
+    otherwise the target is tapped (also an empty one). A field under the keyboard is scrolled up first, as before;
+  - when the device does not say that typed keys finished, nothing is sent again: the field is read, and unless it shows
+    the whole text the call fails with `unverified: outcome unknown` (look at the field before typing again);
+  - every input of one call is journaled (the first under the call's own id), so a repeated request types nothing and
+    says `unverified`; the journal keeps only a salted digest of a secret's keys;
+  - the files a read of the field leaves in the device's folder are removed once read for every `type`, not only for
+    secrets;
+  - while a frame-step take or `frame freeze` holds the device clock, `type` is refused with nothing sent;
+  - the old check's debugging switches (its forced one-key pace, old timing, hash, trace, focus wait, retype pace and
+    key hold time) no longer change `type`.
+- A flow's `inputText` and `eraseText` still run the Python code, until flows move to the Go core. The two rules above
+  about selections and unfinished keys hold for them too, for a field typed in one run of keys.
+- A device takes 65,536 inputs in one app launch. Typing into a React Native field, and typing a secret or into a
+  web-page field with two or more devices up, uses one for every key: about 6 hours of continuous typing fills it. Every
+  later tap, type, swipe and key is then refused with `relaunch the device: its input log is full; nothing was sent`.
+  Run `frostline relaunch`.
 
 ## Remote device workflows
 

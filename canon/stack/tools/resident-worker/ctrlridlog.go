@@ -83,7 +83,7 @@ func (l *ridLog) admit(gen, want int, rid string) error {
 			map[string]any{"guest_receipt": receiptOrNil(e)})
 	}
 	if len(l.entries) >= ridMaxIDs {
-		return cfail("busy", "the device request log is full for this generation; nothing was sent", nil)
+		return cfail("busy", "relaunch the device: its input log is full; nothing was sent", nil)
 	}
 	l.entries[rid] = &ridEntry{inFlight: true}
 	return nil

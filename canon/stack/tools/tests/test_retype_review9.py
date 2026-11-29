@@ -13,9 +13,9 @@ class Retype(unittest.TestCase):
             {'f': 'xy'}, {'f': ''}, {'f': 'xy'}, {'f': ''}, {'f': 'xy'}]
         statuses = [('f', ('short', 2), 'len'), ('f', 'ok', 'len')] if recovered else [
             ('f', ('short', 2), 'len')] * 3
-        clock = itertools.count()
+        clock = itertools.count(step=2)  # one tick a read: the loop reads once before its 1.5 s
         with tempfile.TemporaryDirectory() as d, \
-                mock.patch.object(F, 'TYPE_SETTLE', False), mock.patch.object(F, 'TYPE_TRACE', False), \
+                mock.patch.object(F, 'TYPE_SETTLE', False), \
                 mock.patch.object(F, 'TYPE_HASH', False), mock.patch.object(F, 'SECRET_RETYPES', 2), \
                 mock.patch.object(F.time, 'sleep'), mock.patch.object(F.time, 'time', side_effect=lambda: next(clock)), \
                 mock.patch.object(F, 'field_values', side_effect=values), \

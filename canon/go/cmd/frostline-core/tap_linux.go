@@ -45,7 +45,7 @@ type nativeTap struct {
 }
 
 // configureNativeTap composes the journal and handlers when the installed schema declares them.
-func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schema.Catalog, store *sqlite.Store, state string,
+func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schema.Catalog, store *sqlite.Store, home, state string,
 	uid uint32, owner model.Owner, pages *service.PageSlot) (func() error, error) {
 	tapVerb, hasTap := catalog.Verbs["tap"]
 	_, hasReceipt := catalog.Verbs["receipt"]
@@ -78,7 +78,7 @@ func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schem
 		cfg.Routes["tap"] = service.TapRoute
 		cfg.Decoders["tap"] = service.SchemaDecoder(catalog, "tap")
 	}
-	inputverbs.New(tap.New(log, clock), native.inputTarget, hostfacts.OpenObserver(state, uid, store), &observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}, cfg.Log).Register(cfg, catalog, inputs, pages)
+	inputverbs.New(tap.New(log, clock), native.inputTarget, hostfacts.OpenObserver(state, uid, store), &observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}, cfg.Log).WithTyping(inputverbs.Typing{Open: hostfacts.OpenTypist(state, uid, store), Controlled: hostfacts.ControlledFieldClasses(home)}).Register(cfg, catalog, inputs, pages)
 	if hasReceipt {
 		cfg.Handlers["receipt"] = service.ReceiptHandler(log)
 		cfg.Decoders["receipt"] = service.SchemaDecoder(catalog, "receipt")
@@ -139,9 +139,9 @@ func (n *nativeTap) inputTarget(ctx context.Context, call *service.Call) (inputv
 	if !isControl || !keepsRecords {
 		return inputverbs.Device{}, errors.New("input needs the control receiver")
 	}
-	return inputverbs.Device{Call: admitted, Held: held, Keys: records, Outdated: !backend.Client.TakesPlans(), Send: func(steps []byte, await time.Duration) (ports.Device, string) {
-		return &ctrl.GestureDevice{TapDevice: backend, Steps: steps, Await: await}, ctrl.StepsDigest(steps)
-	}}, nil
+	return inputverbs.Device{Call: admitted, Held: held, Keys: records, Outdated: !backend.Client.TakesPlans(), Send: func(steps []byte, await time.Duration, salt []byte) (ports.Device, string) {
+		return &ctrl.GestureDevice{TapDevice: backend, Steps: steps, Await: await, Salt: salt}, ctrl.StepsDigest(steps, salt...)
+	}, ExpireRefs: hostfacts.RefsExpirer(&records.session, model.DeviceID(call.Device))}, nil
 }
 
 func (r *runRecords) HeldKeys(context.Context) []byte {

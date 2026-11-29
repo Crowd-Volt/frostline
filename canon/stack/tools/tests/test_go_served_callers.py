@@ -96,7 +96,9 @@ class GoServedCallers(unittest.TestCase):
                 F.via_front(me, ["ui-tree"]),
                 [F.KIT_FRONT, "--device", "bgcache", "ui-tree"],
             )
-            self.assertEqual(F.via_front(me, ["type", "a"]), [*me, "type", "a"])
+            self.assertEqual(
+                F.via_front(me, ["tap-label", "a"]), [*me, "tap-label", "a"]
+            )
         with mock.patch.object(F, "INSTALLED", False):
             self.assertEqual(F.via_front(me, ["ui-tree"]), [*me, "ui-tree"])
 
@@ -112,7 +114,7 @@ class GoServedCallers(unittest.TestCase):
             mock.patch.object(F.subprocess, "run", run),
         ):
             F._capture_child(["find", "--unique", "Done"], 5, mock.Mock())
-            F._capture_child(["type", "a"], 5, mock.Mock())
+            F._capture_child(["tap-label", "a"], 5, mock.Mock())
         self.assertEqual(seen[0][0], F.KIT_FRONT)
         self.assertEqual(seen[1][0], sys.executable)
 

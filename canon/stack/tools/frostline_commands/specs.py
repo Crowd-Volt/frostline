@@ -2202,7 +2202,7 @@ class TypeArgs:
 TYPE = Command[TypeArgs, Host, Result](
     name="type",
     args_type=TypeArgs,
-    handler=LazyHandler("input", "type_text"),
+    handler=LazyHandler("input", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
     examples=(
         'frostline type "hello"',
@@ -2258,7 +2258,7 @@ TYPE = Command[TypeArgs, Host, Result](
         "type": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.type.r_type",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
@@ -2276,7 +2276,6 @@ TYPE = Command[TypeArgs, Host, Result](
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
-                "frostline_look.py",
                 "frostline_parser.py",
                 "frostline_tapjudge.py",
             ],

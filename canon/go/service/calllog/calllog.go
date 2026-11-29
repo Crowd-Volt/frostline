@@ -8,9 +8,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
+	"frostline/domain/locator"
 	"frostline/domain/model"
 	"frostline/domain/observe"
 )
@@ -56,10 +58,31 @@ func (l *Log) Record(ctx context.Context, row *Row) error {
 	if verb == "flow" || verb == "open-url" {
 		kept.Argv = row.Argv[:1]
 	}
+	if verb == "type" {
+		kept.Argv = withoutSecret(row.Argv)
+	}
 	if err := l.runs.RecordCall(ctx, kept.Device, kept.line); err != nil {
 		return fmt.Errorf("record %s call: %w", verb, err)
 	}
 	return nil
+}
+
+// withoutSecret is a `type --secret` line without its words that are not options or refs: the secret comes on stdin, and a
+// caller who put it on the line was refused, so the log must not keep it either. The core's canonical argv attaches every
+// option's value (--into=NAME).
+func withoutSecret(argv []string) []string {
+	if !slices.Contains(argv, "--secret") {
+		return argv
+	}
+	out := []string{argv[0]}
+	options := true // until --, after which every word is a text, whatever it looks like
+	for _, word := range argv[1:] {
+		if options && strings.HasPrefix(word, "--") || locator.IsReference(word) {
+			out = append(out, word)
+		}
+		options = options && word != "--"
+	}
+	return out
 }
 
 // line is the row's agent-calls.jsonl line, without its newline, or nil when its result is not one JSON object.

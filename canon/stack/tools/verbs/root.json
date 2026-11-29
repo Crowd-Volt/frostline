@@ -437,7 +437,7 @@
     "tap": "public",
     "tap-label": "core",
     "test": "core",
-    "type": "core",
+    "type": "public",
     "ui-tree": "public",
     "up": "core",
     "version": "core",

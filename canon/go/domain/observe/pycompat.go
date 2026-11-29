@@ -12,6 +12,14 @@ import (
 // Python-compatible text helpers: the labels, fingerprints and JSON the Python CLI wrote and read, which the Go verbs keep byte for
 // byte (the run's last-action record and the label comparison of every selector).
 
+// FoldRune is str.casefold of one character.
+func FoldRune(r rune) string {
+	if folded, ok := foldExceptions[r]; ok {
+		return folded
+	}
+	return string(unicode.ToLower(r))
+}
+
 // FoldLabel is Python's fold_label: the label with typographic quotes and spaces made plain, case-folded (full folding: sharp s is ss),
 // and stripped of the whitespace str.strip removes.
 func FoldLabel(label string) string {
@@ -25,11 +33,7 @@ func FoldLabel(label string) string {
 		case 0x00a0, 0x2007, 0x2009, 0x202f: // no-break, figure, thin and narrow no-break spaces
 			out.WriteByte(' ')
 		default:
-			if folded, ok := foldExceptions[r]; ok {
-				out.WriteString(folded)
-			} else {
-				out.WriteRune(unicode.ToLower(r))
-			}
+			out.WriteString(FoldRune(r))
 		}
 	}
 	return strings.TrimFunc(out.String(), isPySpace)

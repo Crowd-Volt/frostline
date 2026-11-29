@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -86,8 +87,9 @@ func TestAFullLogNeverForgetsAnID(t *testing.T) {
 		}
 		l.finish(1, id, map[string]any{"plan": i + 1, "injector": "done"})
 	}
-	if err := l.admit(1, 1, "r3"); code(err) != "busy" {
-		t.Fatalf("a full log took a new ID: %v", err)
+	if err := l.admit(1, 1, "r3"); code(err) != "busy" ||
+		!strings.Contains(err.Error(), "relaunch the device: its input log is full; nothing was sent") {
+		t.Fatalf("a full log took a new ID, or did not say what to do: %v", err)
 	}
 	for i := range 3 {
 		id := "r" + strconv.Itoa(i)

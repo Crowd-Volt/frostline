@@ -1,4 +1,4 @@
-// Package inputverbs holds the verb handlers of the input family: `swipe`, `key` and `back`. Each plans its steps in
+// Package inputverbs holds the verb handlers of the input family: `swipe`, `key`, `back` and `type`. Each plans its steps in
 // domain/gesture and injects them through the tap's journal and the device's request log, each input once.
 package inputverbs
 
@@ -43,8 +43,11 @@ type Device struct {
 	// Keys is the run's held-key record.
 	Keys HeldKeys
 	// Send is the device that injects the encoded steps, waiting at most await for the injector to play them (zero: publish
-	// them and return a queued receipt), and the digest the plan must carry.
-	Send func(steps []byte, await time.Duration) (device ports.Device, digest string)
+	// them and return a queued receipt), and the digest the plan must carry. With a salt the digest is keyed by it: the
+	// journal then keeps nothing a typed secret could be guessed from.
+	Send func(steps []byte, await time.Duration, salt []byte) (device ports.Device, digest string)
+	// ExpireRefs ends the screen's saved refs before an input that is not a plan (the injector's own path ends them).
+	ExpireRefs func(context.Context)
 	// Held, when set, says a take holds the device clock: the app cannot answer a read until it steps on.
 	Held *HeldClock
 	// Call is the admitted call, as the tap's.
@@ -101,7 +104,7 @@ type Handler interface {
 }
 
 // Verbs is what the input handlers share.
-type Verbs struct {
+type Verbs struct { //nolint:govet // read order
 	runner *tapservice.Runner
 	target Target
 	log    *slog.Logger
@@ -110,11 +113,25 @@ type Verbs struct {
 	screens ports.ObserverOpener
 	// millisecond is one millisecond of `back`'s own waits; tests shorten it.
 	millisecond time.Duration
+	typing      Typing
+	// now and pause are `type`'s clock; tests run it in virtual time.
+	now   func() time.Time
+	pause func(context.Context, time.Duration)
 }
 
 // New returns the input verbs over the journaled runner. judge judges --expect-*.
 func New(runner *tapservice.Runner, target Target, screens ports.ObserverOpener, judge service.Expecter, log *slog.Logger) *Verbs {
-	return &Verbs{runner: runner, target: target, screens: screens, judge: judge, log: log, millisecond: time.Millisecond}
+	return &Verbs{runner: runner, target: target, screens: screens, judge: judge, log: log, millisecond: time.Millisecond,
+		now: time.Now, pause: sleep}
+}
+
+func sleep(ctx context.Context, d time.Duration) {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+	case <-timer.C:
+	}
 }
 
 // delivery is a plan that may have reached the device: its failure is not "nothing was sent".
@@ -149,7 +166,11 @@ func (v *Verbs) Serve(verb Handler) service.Handler {
 		var failed *noEffect
 		var sent *delivery
 		var stayed *backFailure
+		var untyped *typeFailure
 		switch {
+		case errors.As(err, &untyped):
+			out = untyped.outcome(call, request.Start)
+			out.DeviceNS = int64(reply.DeviceNS)
 		case errors.As(err, &failed):
 			out = failed.outcome(call, request.Start)
 			out.Started, out.DeviceNS = true, int64(reply.DeviceNS)
@@ -174,7 +195,7 @@ func (v *Verbs) Serve(verb Handler) service.Handler {
 }
 
 func render(call *service.Call, reply *Reply) service.Outcome {
-	raw, err := json.Marshal(reply.Body)
+	raw, err := plainJSON(reply.Body)
 	if err != nil {
 		return service.InputFailure(call, time.Now(), err)
 	}
@@ -359,7 +380,7 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	if o.device.Held == nil {
 		await = injectorMargin + time.Duration(gesture.Duration(steps)*o.scale())*time.Millisecond
 	}
-	backend, digest := o.device.Send(body, await)
+	backend, digest := o.device.Send(body, await, nil)
 	// A held clock: the take runs the plan at its next step, so there is no screen to wait for or to read.
 	wait := model.WaitSettle
 	if o.options.noWait || o.device.Held != nil {

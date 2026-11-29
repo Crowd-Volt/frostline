@@ -61,7 +61,7 @@ class RetypeGap(unittest.TestCase):
         before = {'f': ''}
         with mock.patch.object(F, 'RETYPE_GAPS_MS', (5000, 6000)), \
                 mock.patch.object(F, 'TYPE_SETTLE', False), mock.patch.object(F.time, 'sleep'), \
-                mock.patch.object(F.time, 'time', side_effect=range(20)), \
+                mock.patch.object(F.time, 'time', side_effect=range(0, 40, 2)), \
                 mock.patch.object(F, 'field_values', side_effect=[{'f': '2'}, before, {'f': '2'}, before, {'f': '20'}]), \
                 mock.patch.object(F, 'plan_keys', return_value=b'backspace') as clear, \
                 mock.patch.object(F, 'plan_text_keys', return_value=b'retype') as retype, \
@@ -155,7 +155,7 @@ class SecretPace(unittest.TestCase):
                 mock.patch.object(F, 'send_plan', lambda *a, **k: (1, {'status': 'done'})), \
                 mock.patch.object(F, 'forget_files', lambda *a, **k: None), \
                 mock.patch.object(F, 'frames', lambda s: '/nonexistent'):
-            out = F._type_text(ns, secret_text='2025550101')
+            out = F.cmd_type(ns, secret_text='2025550101')
         query.assert_not_called()
         return sent, out
 

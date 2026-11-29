@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 
 type recordsCase struct {
 	Typed       string             `json:"typed,omitempty"`
+	Seed        string             `json:"seed,omitempty"`
 	SeedSalt    string             `json:"seed_salt"`
 	Salt        string             `json:"salt"`
 	Nodes       []map[string]any   `json:"nodes"`
@@ -28,7 +30,7 @@ type recordsCase struct {
 }
 
 type recordsAnswer struct {
-	Seed    *string   `json:"seed"`
+	Echo    []any     `json:"echo"`
 	File    string    `json:"file"`
 	Display []float64 `json:"display"`
 }
@@ -46,6 +48,7 @@ func randomRecordsCase(r *rand.Rand) recordsCase {
 	c.TargetAt = c.Target
 	if r.IntN(3) == 0 {
 		c.Typed = pick(recordsNames())
+		c.Seed = string(typedRecord(nil, true, &TypedEcho{Text: c.Typed}, c.SeedSalt))
 	}
 	for range r.IntN(14) {
 		node := map[string]any{}
@@ -119,8 +122,14 @@ func TestRunRecordsAgreeWithPython(t *testing.T) {
 	for i := range cases {
 		c, answer := &cases[i], &want.Cases[i]
 		var previous []byte
-		if answer.Seed != nil {
-			previous = []byte(*answer.Seed)
+		if c.Seed != "" {
+			previous = []byte(c.Seed)
+			var seed struct {
+				Echo []any `json:"echo"`
+			}
+			if err := json.Unmarshal(previous, &seed); err != nil || !reflect.DeepEqual(seed.Echo, answer.Echo) {
+				t.Errorf("case %d: typed %+q: go echo %v, python %v", i, c.Typed, seed.Echo, answer.Echo)
+			}
 		}
 		var names []locator.Named
 		if c.Known {

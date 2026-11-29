@@ -27,7 +27,7 @@ class KeyLoss(unittest.TestCase):
 class Pacing(unittest.TestCase):
     def gaps(self, statuses, values):
         text = 'appear'
-        clock = itertools.count()
+        clock = itertools.count(step=2)  # one tick a read: the loop reads once before its 1.5 s
         seen = []
         real = F.plan_text_keys
 
@@ -35,7 +35,7 @@ class Pacing(unittest.TestCase):
             seen.append(gap_ms)
             return real(keys, hold_ms, gap_ms)
         with tempfile.TemporaryDirectory() as d, \
-                mock.patch.object(F, 'TYPE_SETTLE', False), mock.patch.object(F, 'TYPE_TRACE', False), \
+                mock.patch.object(F, 'TYPE_SETTLE', False), \
                 mock.patch.object(F, 'TYPE_HASH', False), mock.patch.object(F, 'SECRET_RETYPES', 2), \
                 mock.patch.object(F, 'RETYPE_GAPS_MS', (120, 250)), \
                 mock.patch.object(F.time, 'sleep'), mock.patch.object(F.time, 'time', side_effect=lambda: next(clock)), \

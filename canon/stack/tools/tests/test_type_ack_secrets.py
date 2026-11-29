@@ -127,7 +127,7 @@ def run_type(f: Field, *, secret: bool) -> dict:
     for p in ps:
         p.start()
     try:
-        return F._type_text(ns, secret_text=f.text if secret else None)
+        return F.cmd_type(ns, secret_text=f.text if secret else None)
     finally:
         for p in reversed(ps):
             p.stop()
@@ -562,7 +562,7 @@ class EmptyInput(unittest.TestCase):
                         responder_hint="RCTUITextField",
                         paced_check=True,
                     )
-                    out = F._type_text(ns, secret_text="Phone")
+                    out = F.cmd_type(ns, secret_text="Phone")
                 finally:
                     TS.FORGET_READS[0] = False
                     for p in reversed(ps):

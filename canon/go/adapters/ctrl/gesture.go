@@ -2,6 +2,7 @@ package ctrl
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -22,6 +23,8 @@ type GestureDevice struct { //nolint:govet // one value per call
 	// Await is how long the device may take to play the plan. Zero publishes it and returns a queued receipt: a frame-step
 	// take holds the device clock and runs it at its next step.
 	Await time.Duration
+	// Salt, when set, keys the digest the plan carries.
+	Salt []byte
 }
 
 type planParams struct {
@@ -35,8 +38,14 @@ type planParams struct {
 // maxAwait is the longest injector wait the server admits.
 const maxAwait = time.Hour
 
-// StepsDigest is the InputPlan.Gesture of encoded steps.
-func StepsDigest(steps []byte) string {
+// StepsDigest is the InputPlan.Gesture of encoded steps. A salt keys it, for steps whose plain digest would let a reader
+// of the journal guess what they typed.
+func StepsDigest(steps []byte, salt ...byte) string {
+	if len(salt) != 0 {
+		mac := hmac.New(sha256.New, salt)
+		_, _ = mac.Write(steps)
+		return hex.EncodeToString(mac.Sum(nil))
+	}
 	sum := sha256.Sum256(steps)
 	return hex.EncodeToString(sum[:])
 }
@@ -46,7 +55,7 @@ func (d *GestureDevice) Inject(ctx context.Context, plan *model.InputPlan, id mo
 	if plan.Session != d.Scope.Session || plan.AppEpoch != d.Scope.AppEpoch {
 		return nil, model.Fail(model.CodeStaleSession, model.StageInject, model.EffectNone, "input scope changed")
 	}
-	if plan.Route != model.RouteControl || plan.Gesture != StepsDigest(d.Steps) {
+	if plan.Route != model.RouteControl || plan.Gesture != StepsDigest(d.Steps, d.Salt...) {
 		return nil, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "the plan needs an active control receiver and its own steps")
 	}
 	await := min(max(d.Await, 0), maxAwait)

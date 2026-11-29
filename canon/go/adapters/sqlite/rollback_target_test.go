@@ -101,6 +101,8 @@ func journalPaths() [][]request.Event {
 		sent,
 		append(slices.Clone(sent), request.ReceiptArrived{Receipt: queued}),
 		append(slices.Clone(sent), request.ReceiptArrived{Receipt: delivered}),
+		// `type`'s observer insert: delivered with no injector plan, its digest keyed by a salt as a secret's plan's is.
+		append(slices.Clone(sent), request.ReceiptArrived{Receipt: domaintest.Receipt()}),
 		append(slices.Clone(sent), request.LostReceipt{}),
 	}
 	for _, code := range model.ErrorCodes() {

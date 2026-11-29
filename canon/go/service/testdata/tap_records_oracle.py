@@ -21,14 +21,21 @@ for case in request['cases']:
     run = tempfile.mkdtemp(prefix='run-', dir=os.environ['FROSTLINE_STATE'])
     session = {'run': run}
     path = core.action_evidence_path(session)
-    seed = None
-    if case.get('typed'):
-        core.remember_action(session, [], case['typed'], salt=case['seed_salt'], kind='type')
-        seed = path.read_text()
+    # A type's record is the Go core's (typedRecord): Python reads it, and its typed fingerprint must be the one Python's fold
+    # and digest give.
+    seed = case.get('seed') or None
+    echo = None
+    if seed:
+        path.write_text(seed)
+        value = core.fold_label(case['typed'])
+        echo = [len(value), core.evidence_digest(value, case['seed_salt'])]
     nodes = case['nodes'] if case['known'] else None
-    carried = bool(case.get('typed'))
-    core.remember_action(session, nodes, carry_echo=True, target=case['target'], kind='tap', salt=None if carried else case['salt'])
-    cases.append({'seed': seed, 'file': path.read_text(),
+    urandom, core.os.urandom = core.os.urandom, lambda n, salt=case['salt']: bytes.fromhex(salt)   # a record's new salt
+    try:
+        core.remember_action(session, nodes, carry_echo=True, target=case['target'], kind='tap')
+    finally:
+        core.os.urandom = urandom
+    cases.append({'echo': echo, 'file': path.read_text(),
                   'display': list(core.to_display(case['orientation'], *case['target_at'], size=(402, 874)))})
 
 folded = {}

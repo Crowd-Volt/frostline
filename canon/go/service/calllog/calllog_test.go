@@ -2,6 +2,7 @@ package calllog_test
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -63,4 +64,37 @@ func TestARowIsOnePythonShapedLine(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A secret put on the command line is refused; the log keeps the options and a ref, never the word.
+func TestATypedSecretOnTheLineIsNotKept(t *testing.T) {
+	runs := &keptRuns{}
+	row := calllog.Row{Argv: []string{"type", "--secret", "--into=Password", "hunter2", "@e3~s1"}, Result: []byte(`{"cmd":"type","ok":false}`)}
+	if err := calllog.New(runs).Record(t.Context(), &row); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(runs.line, "hunter2") || !strings.Contains(runs.line, `["type","--secret","--into=Password","@e3~s1"]`) {
+		t.Fatalf("line %s", runs.line)
+	}
+}
+
+// Every word after -- is a text, whatever it looks like.
+func TestAWordAfterTheDoubleDashIsNotKept(t *testing.T) {
+	runs := &keptRuns{}
+	row := calllog.Row{Argv: []string{"type", "--secret", "--into=Password", "--", "--hunter2", "-x", "@e3~s1"},
+		Result: []byte(`{"cmd":"type","ok":false}`)}
+	if err := calllog.New(runs).Record(t.Context(), &row); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(runs.line, "hunter2") || strings.Contains(runs.line, `"-x"`) ||
+		!strings.Contains(runs.line, `["type","--secret","--into=Password","--","@e3~s1"]`) {
+		t.Fatalf("line %s", runs.line)
+	}
+}
+
+type keptRuns struct{ line string }
+
+func (r *keptRuns) RecordCall(_ context.Context, _ model.DeviceID, line func(model.TimeScale) []byte) error {
+	r.line = string(line(1))
+	return nil
 }

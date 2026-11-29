@@ -5,12 +5,15 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"os"
+	"regexp"
 	"slices"
 	"testing"
 
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/schema"
 	"frostline/service/authz"
 )
 
@@ -164,12 +167,45 @@ func TestCommitRefusesACodeModeCallWhoseRunChangedHands(t *testing.T) {
 func TestEveryScopedVerbIsOnPythonsLiveDeviceList(t *testing.T) {
 	t.Parallel()
 	got := []string{}
-	for _, verb := range []string{"_blob", "_enroll", "_owner", "_session", "key", "look", "screenshot", "swipe", "tap", "ui-tree", "up"} {
+	for _, verb := range []string{"_blob", "_enroll", "_owner", "_session", "key", "look", "screenshot", "swipe", "tap", "type", "ui-tree", "up"} {
 		if actsOnLiveDevice(verb) {
 			got = append(got, verb)
 		}
 	}
-	if !slices.Equal(got, []string{"key", "look", "screenshot", "swipe", "tap", "ui-tree"}) {
+	if !slices.Equal(got, []string{"key", "look", "screenshot", "swipe", "tap", "type", "ui-tree"}) {
 		t.Fatalf("scoped verbs %v", got)
+	}
+}
+
+// A verb Go serves that acts on a live device in Python must be scoped here: a flip that forgets this list leaves its Code
+// Mode call, and a member's call that names no device, refused with no Python verb left to take them (MEASURED lab 4,
+// `type`: "this call needs a check Frostline cannot make yet"). The observation waits gate their reads themselves.
+func TestEveryGoVerbThatActsOnALiveDeviceIsScoped(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile("../../stack/tools/frostline_core.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := regexp.MustCompile(`(?s)ACTS_ON_LIVE_DEVICE = frozenset\(\((.*?)\)\)`).FindSubmatch(source)
+	if listed == nil {
+		t.Fatal("ACTS_ON_LIVE_DEVICE not found")
+	}
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, name := range regexp.MustCompile(`'([a-z-]+)'`).FindAllStringSubmatch(string(listed[1]), -1) {
+		verb, known := catalog.Verbs[name[1]]
+		if !known || verb.Impl != string(ImplGo) || slices.Contains([]string{"expect", "find", "wait-for", "wait-stable"}, name[1]) {
+			continue
+		}
+		checked++
+		if !actsOnLiveDevice(name[1]) {
+			t.Errorf("%s is served by Go and acts on a live device, and is not scoped", name[1])
+		}
+	}
+	if checked < 8 {
+		t.Fatalf("only %d verbs checked", checked)
 	}
 }

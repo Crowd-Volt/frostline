@@ -27,11 +27,11 @@ from .specs import TypeArgs as TypeArgs
 
 
 def core_only(a: argparse.Namespace, host: Host) -> Result:
-    """swipe, key and back are served by the Go core (canon/go/service/verbs/input); this CLI only declares their
+    """swipe, key, back and type are served by the Go core (canon/go/service/verbs/input); this CLI only declares their
     arguments."""
     raise host.Fail(
         "usage",
-        "swipe, key and back run through the Go core",
+        "swipe, key, back and type run through the Go core",
         next="use the installed frostline command",
     )
 
@@ -129,67 +129,6 @@ def pinch(a: PinchArgs | argparse.Namespace, host: Host) -> Result:
         "plan": n,
         "injector": r.get("status"),
     }
-
-
-def type_text(
-    a: TypeArgs | argparse.Namespace, host: Host, *, secret_text: str | None = None
-) -> Result:
-    """`type [TEXT] [--into LABEL] [--submit [KEY]]`: with --into the field is found by the label `look` prints and tapped first unless it
-    already has focus; with --submit a key (return) is pressed after the text. Without either it is the plain typing below."""
-    if isinstance(a, TypeArgs):
-        a = argparse.Namespace(**asdict(a))
-    if (
-        getattr(a, "text2", None) is not None
-    ):  # `type f1 "text"`: a ref and then the text
-        import frostline_look as LK
-
-        if not LK.is_ref(a.text) or getattr(a, "into", None):
-            raise host.Fail(
-                "usage",
-                "type takes TEXT, or REF TEXT (a ref from `look --only fields`), not two words",
-                next="frostline help type",
-            )
-        a.into, a.text, a.text2 = a.text, a.text2, None
-    elif (
-        getattr(a, "secret", False)
-        and a.text is not None
-        and not getattr(a, "into", None)
-    ):  # `type --secret f1 < pass.txt`
-        import frostline_look as LK
-
-        if LK.is_ref(a.text):
-            a.into, a.text = a.text, None
-    into, submit, replace = (
-        getattr(a, "into", None),
-        getattr(a, "submit", None),
-        getattr(a, "replace", False),
-    )
-    if not into and not submit and not replace:
-        return host._type_text(a, secret_text=secret_text)
-    s = host.live_session()
-    info = host._type_target(s, a) if into else None
-    if replace:  # select everything in the field and delete it, so the text replaces what was there instead of following it
-        for chord in ("cmd+a", "backspace"):
-            host.press_chord(s, chord)
-        time.sleep(0.2)
-    out = host._type_text(a, secret_text=secret_text)
-    if replace:
-        out["replaced"] = True
-    if info:
-        out["into"] = info
-        if (
-            info.get("secure")
-            or str(info.get("label") or "").strip().lower() == host.SECURE_FIELD_LABEL
-            or "secure" in str(info.get("cls") or "").lower()
-        ):
-            out["field_secure"] = True
-        elif (
-            out.get("field_secure") in (None, "unknown") and info.get("secure") is False
-        ):
-            out["field_secure"] = False
-    if submit and out.get("ok", True):
-        out["submit"] = host._submit_key(s, submit)
-    return out
 
 
 def status_band(host: Host, session: dict, nodes: list[dict], y: float) -> float:

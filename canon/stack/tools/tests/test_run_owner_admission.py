@@ -94,10 +94,10 @@ class OwnerOnlyDispatch(unittest.TestCase):
     def test_inner_calls_of_a_run_carry_the_owner_only_mark(self):
         with mock.patch.dict(os.environ, {'FROSTLINE_RUN_ID': 'r-0123456789ab'}):
             self.assertEqual(client.dispatch_argv(['look'], False)[:3], [client.FRONT, '_dispatch', '--'])
-            self.assertIn('--run-owner-only', client.dispatch_argv(['type', 'up'], False))
+            self.assertIn('--run-owner-only', client.dispatch_argv(['tap-label', 'up'], False))
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('FROSTLINE_RUN_ID', None)
-            self.assertNotIn('--run-owner-only', client.dispatch_argv(['type', 'up'], False))
+            self.assertNotIn('--run-owner-only', client.dispatch_argv(['tap-label', 'up'], False))
 
     def test_a_shared_or_reassigned_device_is_refused_at_dispatch(self) -> None:
         for owner, refused in (('bob', False), ('alice', True), (None, True)):
@@ -213,7 +213,9 @@ class FrontCommandSelection(unittest.TestCase):
         self.assertEqual(client.code_mode_command(look), [client.FRONT, '_dispatch', '--', *look])
         tap = ['--json', 'tap', '1', '2']  # a whole-verb route since the Go tap serves it for every caller
         self.assertEqual(client.code_mode_command(tap), [client.FRONT, '_dispatch', '--', *tap])
-        typed = ['--json', 'type', 'hello']  # a core-forms-only verb still runs in the service's CLI
+        typing = ['--json', 'type', '--into=Name', '--', 'a']   # no Python verb: it always goes through the core
+        self.assertEqual(client.code_mode_command(typing), [client.FRONT, '_dispatch', '--', *typing])
+        typed = ['--json', 'tap-label', 'hello']  # a core-forms-only verb still runs in the service's CLI
         with mock.patch.dict(os.environ, {'FROSTLINE_RUN_ID': 'r-0123456789ab'}):
             command = client.dispatch_argv(typed, False)
         self.assertEqual(command[0], client.SUDO)

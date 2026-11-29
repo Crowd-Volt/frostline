@@ -95,7 +95,7 @@ func (j *Journal) RunSettled(ctx context.Context, m *Mutation) (request.State, e
 	recorded, err := j.store.CompareAndSwapOperation(ctx, nil, intent)
 	switch {
 	case errors.Is(err, ports.ErrJournalFull):
-		return nil, model.Fail(model.CodeBusy, model.StagePlan, model.EffectNone, "receipt journal is full")
+		return nil, model.Fail(model.CodeBusy, model.StagePlan, model.EffectNone, "relaunch the device: its input log is full; nothing was sent")
 	case errors.Is(err, ports.ErrStaleGeneration):
 		return nil, Stale()
 	case err != nil:

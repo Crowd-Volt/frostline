@@ -23,7 +23,6 @@ VERBS = frozenset(
     (
         "tap",
         "tap-label",
-        "type",
     )
 )
 
@@ -74,7 +73,6 @@ def _send(fd: int, data: bytes, deadline: float | None) -> None:
 _FLAGS = {
     "tap": {"--hold"},
     "tap-label": {"--contains", "--index", "--wait"},
-    "type": {"--into", "--submit", "--replace", "--via"},
 }
 
 
@@ -83,7 +81,7 @@ def accepts(argv: list[str]) -> bool:
         return False
     for word in argv[1:]:
         if word == "--":
-            return argv[0] in {"type", "tap-label"}
+            return argv[0] in {"tap-label"}
         if (
             word.startswith("-")
             and word != "-"

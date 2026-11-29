@@ -78,6 +78,12 @@ var ErrNoAnswer = errors.New("the hosted process did not answer")
 // Command sends one command to the app's observer and returns its answer (a JSON document). A wait that ends with no
 // answer is a *StallError.
 func (m *Mailbox) Command(ctx context.Context, verb, argument string, wait time.Duration) (json.RawMessage, error) {
+	return m.Exchange(ctx, verb, argument, wait, false)
+}
+
+// Exchange is Command; with forget the command and its result are removed once the wait ends, however it ends, so what a
+// reply says (a field's text) does not stay in the guest's folder.
+func (m *Mailbox) Exchange(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error) {
 	watch, err := m.Dir.Watch()
 	if err != nil {
 		return nil, fmt.Errorf("observer command: %w", err)
@@ -93,6 +99,9 @@ func (m *Mailbox) Command(ctx context.Context, verb, argument string, wait time.
 	began := time.Now()
 	waitCtx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
+	if forget {
+		defer m.forget(ctx, n)
+	}
 	reply, err := m.await(waitCtx, watch, textName("result", n, ".json"))
 	if err == nil {
 		return reply, nil
@@ -125,6 +134,22 @@ func (m *Mailbox) HostedCommand(ctx context.Context, pid int, verb, argument str
 		return nil, ErrNoAnswer
 	}
 	return reply, err
+}
+
+// forget removes command n and its result. An unclaimed command stays: the observer claims commands strictly in order, so
+// removing one would stall its channel.
+func (m *Mailbox) forget(ctx context.Context, n int) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if taken, err := m.Dir.Exists(ctx, textName("cmd", n, ".taken")); err != nil || !taken {
+		if answered, readErr := m.Dir.Exists(ctx, textName("result", n, ".json")); readErr != nil || !answered {
+			return
+		}
+	}
+	for _, name := range []string{textName("cmd", n, ".txt"), textName("cmd", n, ".taken"), textName("cmd", n, ".started"),
+		textName("result", n, ".json")} {
+		_ = m.Dir.Remove(ctx, name)
+	}
 }
 
 func textName(kind string, n int, suffix string) string {
