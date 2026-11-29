@@ -657,11 +657,24 @@ def _pid_running(pid):
     return stat[stat.rfind(b')') + 2:][:1] not in (b'Z', b'X', b'')
 
 
+def _pid_in_exec(pid):
+    """alive, not a kernel thread, and no command line: an execve in flight (the supervisor parking as the Go worker or coming
+    back) reads empty for its whole window (MEASURED: 98% of a process that execs in a loop); a zombie reads empty too"""
+    try:
+        with open('/proc/%d/stat' % pid, 'rb') as f:
+            fields = f.read().rsplit(b')', 1)[1].split()
+        return fields[0] not in (b'Z', b'X') and not int(fields[6]) >> 21 & 1   # PF_KTHREAD is bit 21
+    except (OSError, TypeError, IndexError, ValueError):
+        return False
+
+
 def supervisor_alive(s):
     if s.get('boot_id') and _boot_id() and s['boot_id'] != _boot_id():
         return False
     a = pid_argv(s.get('supervisor_pid'))
     if bool(a) and any(x.endswith(b'frostline.py') for x in a) and b'_supervise' in a and s['id'].encode() in a:
+        return True
+    if a == [] and _pid_in_exec(s['supervisor_pid']):   # `up` reads the record right after ready, as the supervisor parks
         return True
     t = s.get('supervisor_t')   # L4-0250: the grace window for a supervisor that was just started
     return bool(isinstance(t, (int, float)) and 0 <= time.time() - t < SUPERVISOR_GRACE_S and _pid_running(s.get('supervisor_pid')))

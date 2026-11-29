@@ -84,7 +84,7 @@ func (j Judge) Judge(r *SessionRecord) Verdict {
 		}
 		return Alive
 	}
-	if j.supervisorCmdline(r) {
+	if j.supervisorCmdline(r) || j.inExec(r.SupervisorPID) {
 		return Alive
 	}
 	if t, ok := number(r.SupervisorT); ok && now-t >= 0 && now-t < SupervisorGraceS && j.running(r.SupervisorPID) {
@@ -108,15 +108,37 @@ func (j Judge) supervisorCmdline(r *SessionRecord) bool {
 	return script && supervise && id
 }
 
-// running is true when the process exists and is not a zombie.
-func (j Judge) running(pid int) bool {
+// pfKthread is the kernel-thread bit of a process's stat flags.
+const pfKthread = 0x00200000
+
+// stat is the fields of /proc/PID/stat after the command: the state letter first, the flags seventh.
+func (j Judge) stat(pid int) []string {
 	b, err := os.ReadFile(j.Procfs + "/" + strconv.Itoa(pid) + "/stat")
 	if err != nil {
+		return nil
+	}
+	return strings.Fields(string(b[bytes.LastIndexByte(b, ')')+1:]))
+}
+
+// running is true when the process exists and is not a zombie.
+func (j Judge) running(pid int) bool {
+	f := j.stat(pid)
+	return len(f) > 0 && f[0] != "Z" && f[0] != "X"
+}
+
+// inExec is true when the process is alive and its command line reads empty: an execve in flight, which the supervisor goes
+// through each time it parks as the Go worker or comes back (the Python rule's _pid_in_exec). A zombie and a kernel thread
+// read empty too, and neither is a supervisor.
+func (j Judge) inExec(pid int) bool {
+	if b, err := os.ReadFile(j.Procfs + "/" + strconv.Itoa(pid) + "/cmdline"); err != nil || len(b) != 0 {
 		return false
 	}
-	rest := b[bytes.LastIndexByte(b, ')')+1:]
-	rest = bytes.TrimLeft(rest, " ")
-	return len(rest) > 0 && rest[0] != 'Z' && rest[0] != 'X'
+	f := j.stat(pid)
+	if len(f) < 7 || !j.running(pid) {
+		return false
+	}
+	flags, err := strconv.ParseUint(f[6], 10, 64)
+	return err == nil && flags&pfKthread == 0
 }
 
 // Reconcile rebuilds the device picture from the store once at start (design 2.3): every session record that is not ended or

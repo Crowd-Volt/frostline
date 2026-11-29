@@ -186,6 +186,8 @@ func hostReadHelper(file, function string) bool {
 		"service/env.go:LoadEnvKeep",                                     // host: the kit's environment allowlist
 		"service/reconcile.go:supervisorCmdline",                         // host: /proc of the host supervisor
 		"service/reconcile.go:running",                                   // host: /proc of the host supervisor
+		"service/reconcile.go:stat",                                      // host: /proc of the host supervisor
+		"service/reconcile.go:inExec",                                    // host: /proc of the host supervisor
 		"service/reconcile.go:HostBootID",                                // host: the kernel's boot id
 		"service/verbs.go:LoadManifest",                                  // host: the kit's verb manifests
 		"cli/serve/builds.go:LoadBuilds",                                 // host: the kit's own client-build pin files

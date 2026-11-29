@@ -12,6 +12,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from _scratch import scratch_dir
 
@@ -76,6 +77,40 @@ class SupervisorGrace(unittest.TestCase):
         self.assertEqual(READ_SESSION()['state'], 'failed')
         os.waitpid(pid, 0)
         self.assertFalse(F.supervisor_alive(s))                           # reaped: gone
+
+    def test_a_supervisor_in_execve_is_alive_past_the_grace(self):
+        """`up` reads the record right after ready, as the supervisor parks as the Go worker (os.execv, same pid): the command
+        line reads empty for the window. P-false-launch-failed: 'supervisor exited before cleanup (session was ready)'."""
+        pid, w = fork_without_exec()
+        try:
+            s = {'id': 'sid-4', 'state': 'ready', 'supervisor_pid': pid, 'supervisor_t': time.time() - 60, 't_up': time.time() - 60}
+            self.write(s)
+            self.assertEqual(READ_SESSION()['state'], 'failed')           # another command line: a reused pid
+            with mock.patch.object(F, 'pid_argv', return_value=[]):
+                self.assertTrue(F.supervisor_alive(s))
+                out = READ_SESSION()
+            self.assertEqual(out['state'], 'ready')
+            self.assertNotIn('orphaned', out)
+        finally:
+            os.write(w, b'x')
+            os.close(w)
+            os.waitpid(pid, 0)
+
+    def test_an_empty_command_line_is_no_supervisor_when_the_process_is_a_zombie_or_a_kernel_thread(self):
+        pid, w = fork_without_exec()
+        os.write(w, b'x')
+        os.close(w)
+        deadline = time.time() + 5
+        while F._pid_running(pid) and time.time() < deadline:
+            time.sleep(0.01)
+        try:
+            self.assertFalse(F._pid_in_exec(pid))                         # zombie
+            with mock.patch('builtins.open', mock.mock_open(read_data=b'2 (kthreadd) S 0 0 0 0 -1 2129984 0')):
+                self.assertFalse(F._pid_in_exec(2))                       # PF_KTHREAD
+            with mock.patch('builtins.open', mock.mock_open(read_data=b'4242 (python3) S 1 1 1 0 -1 4194560 0')):
+                self.assertTrue(F._pid_in_exec(4242))
+        finally:
+            os.waitpid(pid, 0)
 
     def test_real_supervise_cmdline_still_matches(self):
         sid = 'sid-3'

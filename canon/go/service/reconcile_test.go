@@ -186,3 +186,30 @@ func TestReconcileNeverOverwritesANewSupervisor(t *testing.T) {
 		}
 	}
 }
+
+// A supervisor parking as the Go worker (or coming back) is in execve: its command line reads empty for the whole window. A
+// judge that called it gone would fail a ready session whose device is up.
+func TestJudgeCountsAnExecInFlightAsAlive(t *testing.T) {
+	now := time.Now()
+	record := &SessionRecord{ID: "s-1", State: "ready", SupervisorPID: 4242, SupervisorT: json.RawMessage("1")}
+	for name, c := range map[string]struct {
+		state string
+		want  Verdict
+	}{
+		"in exec":       {"4242 (python3) S 1 1 1 0 -1 4194560 0", Alive},
+		"zombie":        {"4242 (python3) Z 1 1 1 0 -1 4194560 0", SupervisorGone},
+		"kernel thread": {"4242 (kworker/0:1) I 2 0 0 0 -1 69238880 0", SupervisorGone},
+	} {
+		proc := procWith(t, 4242)
+		if err := os.WriteFile(filepath.Join(proc, "4242", "stat"), []byte(c.state), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if v := (Judge{Procfs: proc, Now: now}).Judge(record); v != c.want {
+			t.Errorf("%s: Judge = %v, want %v", name, v, c.want)
+		}
+	}
+	other := procWith(t, 4242, "sleep", "30") // another program at the pid: reuse
+	if v := (Judge{Procfs: other, Now: now}).Judge(record); v != SupervisorGone {
+		t.Errorf("a reused pid: Judge = %v, want SupervisorGone", v)
+	}
+}
