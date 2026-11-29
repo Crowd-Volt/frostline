@@ -321,7 +321,6 @@ frostline add MyApp.app                   # filed as you/MyApp; --shared puts it
 frostline up bob/MyApp                    # someone else's app, on your device
 frostline remove MyApp                    # remove an app you added
 frostline down --all                      # stops your devices; an admin's stops every device on the box, others' too
-frostline up MyApp --solo                 # admins only: the whole-box session (refused while others' devices are up)
 claude mcp add frostline -- ssh you@BOX frostline mcp   # an agent's MCP acts as you, on your own device
 frostline --device auto up MyApp          # another device of yours (you, you-2 ... you-16); shared names are refused
 ```
@@ -329,8 +328,8 @@ frostline --device auto up MyApp          # another device of yours (you, you-2 
 Device reads are private by default: a member's screen, tree, logs and recordings are readable by its owner only.
 
 Files you ask for (screenshots, recordings, reports, flow output) are written as your own files. A plain
-`frostline up` goes to your own device, admins included; the whole-box session needs `--solo`. Root or the service user
-itself keeps the old single-session behaviour. Setup and update are for admins.
+`frostline up` goes to your own device, admins included. Only root or the service user itself (and a box with no
+accounts) gets the single whole-box session. Setup and update are for admins.
 
 ## Move to a fixed kit
 

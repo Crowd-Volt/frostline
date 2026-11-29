@@ -1211,7 +1211,7 @@ else changes (same runtime core, same compiled parts).
   folder can make `frostline snapshot` and the runtime image helper wait forever. The installer warns when it is on.
 - **Shared boxes (`install --team`, 4.36):** `frostline up` as root or as the service user itself (not through your own
   account) still takes the solo session, which holds the whole box: members' launches wait 30 s and fail `busy` until it
-  ends. From your own account, admins included, a plain `up` goes to your own device; `--solo` asks for the whole box.
+  ends. From your own account, admins included, `up` goes to your own device; `--solo` is not accepted.
   Devices started before the upgrade belong to the admins until they end.
 - **If the simulator's server process dies, the session holds its device until you run `frostline down`.** The app and
   its screen are gone; `frostline status` and `run show` say `ended` with the reason `server-died`. Run `frostline
