@@ -248,6 +248,9 @@ type Principal struct {
 	UID     uint32
 	GID     uint32
 	PID     int32
+	// Delegated marks a call the service account made for Account (wire Call.ActingFor): UID, GID, Groups and PID are the
+	// service's, Account and Role are the account's.
+	Delegated bool
 }
 
 // Refusal is a connection the §3 table refuses. Message is what the front prints; the exit status is RefusedExit.
@@ -268,18 +271,23 @@ const RefusedMessage = "frostline: this account may not use Frostline on this bo
 // FileAccounts is the account database read from the passwd and group files, re-parsed only when either file changes
 // (identity, size or modification time), so a group change applies to the next call and repeated checks cost a stat.
 type FileAccounts struct {
-	passwd map[uint32]account
-	groups map[string][]uint32 // account → groups that list it
-	Passwd string
-	Group  string
-	key    [8]int64
-	mu     sync.Mutex
+	passwd    map[uint32]account
+	named     map[string]uint32   // account name → uid, for a name one line holds
+	ambiguous map[string]bool     // names more than one line holds
+	groups    map[string][]uint32 // account → groups that list it
+	Passwd    string
+	Group     string
+	key       [8]int64
+	mu        sync.Mutex
 }
 
 type account struct {
 	name string
 	gid  uint32
 }
+
+// ErrAmbiguousAccount is a name that more than one passwd line holds: which account it means is not known.
+var ErrAmbiguousAccount = errors.New("more than one account has this name")
 
 // SystemAccounts is the box's own database (/etc/passwd, /etc/group).
 func SystemAccounts() *FileAccounts { return &FileAccounts{Passwd: "/etc/passwd", Group: "/etc/group"} }
@@ -314,6 +322,8 @@ func (a *FileAccounts) load() error {
 		return fmt.Errorf("account database: %w", err)
 	}
 	passwd := map[uint32]account{}
+	named := map[string]uint32{}
+	ambiguous := map[string]bool{}
 	for _, line := range strings.Split(string(pb), "\n") {
 		f := strings.Split(line, ":")
 		if len(f) < 4 || strings.HasPrefix(line, "#") {
@@ -326,6 +336,10 @@ func (a *FileAccounts) load() error {
 		}
 		if _, dup := passwd[uint32(uid)]; !dup {
 			passwd[uint32(uid)] = account{name: f[0], gid: uint32(gid)}
+			if _, again := named[f[0]]; again {
+				ambiguous[f[0]] = true
+			}
+			named[f[0]] = uint32(uid)
 		}
 	}
 	groups := map[string][]uint32{}
@@ -344,8 +358,28 @@ func (a *FileAccounts) load() error {
 			}
 		}
 	}
-	a.passwd, a.groups, a.key = passwd, groups, key
+	for name := range ambiguous {
+		delete(named, name)
+	}
+	a.passwd, a.groups, a.named, a.ambiguous, a.key = passwd, groups, named, ambiguous, key
 	return nil
+}
+
+// UID is the uid of the account called name, as the passwd file says now. A name two lines hold is refused.
+func (a *FileAccounts) UID(name string) (uint32, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.load(); err != nil {
+		return 0, err
+	}
+	if a.ambiguous[name] {
+		return 0, ErrAmbiguousAccount
+	}
+	uid, ok := a.named[name]
+	if !ok {
+		return 0, fmt.Errorf("no account named %q", name)
+	}
+	return uid, nil
 }
 
 // Name is the account name of uid.
@@ -392,6 +426,8 @@ func liveMember(accounts Accounts, uid, gid uint32) bool {
 // Accounts is the live account database (NSS): names for uids and group membership now, not at the peer's login.
 type Accounts interface {
 	Name(uid uint32) (string, error)
+	// UID is the uid of the account called name now, or an error when there is none or the name is not one account's.
+	UID(name string) (uint32, error)
 	// GroupIDs is the account's groups now: its primary group and every group that lists it.
 	GroupIDs(uid uint32) ([]uint32, error)
 }
@@ -447,6 +483,43 @@ func (pol Policy) Admit(p Peer, accounts Accounts) (Principal, error) {
 		return deny(fmt.Sprintf("account %q is not a name Frostline can act for", name))
 	}
 	return Principal{UID: p.UID, GID: p.GID, Groups: p.Groups, PID: p.PID, Account: name, Role: role}, nil
+}
+
+// Delegate is who a call from the admitted principal p acts as, given the account its call says it is made for
+// (wire Call.ActingFor). Only the service account speaks for another: the service-side CLI the box's sudo rule or the
+// core itself starts calls the core through the front for the member it serves, and the front names that account from
+// SUDO_USER. The call is then the account's, decided under the account's rules, as the admission table would have
+// admitted it: the admin recorded in the policy, or a live member of the users group. An account the table would not
+// admit is refused here, never answered as the service. A call that names nobody, root, or the service's own account is
+// the kit's own job and stays the service's; so does any call on a box that is not a team box (single-user authority),
+// and any statement from a principal that is not the service account (void: it can only keep its own authority).
+func (pol Policy) Delegate(p Principal, actingFor string, accounts Accounts) (Principal, error) {
+	if actingFor == "" || p.Role != RoleService || pol.UsersGID == nil || actingFor == "root" || actingFor == p.Account {
+		return p, nil
+	}
+	deny := func(reason string) (Principal, error) {
+		return Principal{}, &Refusal{Reason: reason, Message: RefusedMessage}
+	}
+	if !accountRE.MatchString(actingFor) {
+		return deny(fmt.Sprintf("service pid %d made a call for %q, which is not an account name Frostline can act for", p.PID, actingFor))
+	}
+	uid, err := accounts.UID(actingFor)
+	if err != nil {
+		return deny(fmt.Sprintf("service pid %d made a call for %q: %v", p.PID, actingFor, err))
+	}
+	role := RoleMember
+	switch {
+	case uid == 0 || uid == p.UID:
+		return p, nil
+	case pol.AdminUID != nil && uid == *pol.AdminUID:
+		role = RoleAdmin
+	case !liveMember(accounts, uid, *pol.UsersGID):
+		return deny(fmt.Sprintf("service pid %d made a call for %q (uid %d), who is neither the admin nor in the users group", p.PID, actingFor, uid))
+	}
+	if name, nerr := accounts.Name(uid); nerr != nil || name != actingFor {
+		return deny(fmt.Sprintf("service pid %d made a call for %q, which uid %d does not carry", p.PID, actingFor, uid))
+	}
+	return Principal{UID: p.UID, GID: p.GID, Groups: p.Groups, PID: p.PID, Account: actingFor, Role: role, Delegated: true}, nil
 }
 
 // accountRE is frostline_users.OWNER_RE.

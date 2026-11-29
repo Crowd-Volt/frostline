@@ -7,6 +7,7 @@ import fcntl
 import json
 import math
 import os
+import re
 import signal
 import stat
 import time
@@ -201,7 +202,39 @@ def plan_done(r: dict[str, Any]) -> bool:
 
 
 TAKE_TILES = 12
+# What a take's step may be: what is done to the screen of the take's own session, and what looks at it. Not the account or the box
+# (add, remove, apps, devices, ps, logs, setup, update, exec, run, data, ...): a step runs as a child of the service-side CLI
+# (the service user), so what it names must stay the take's own, and the owner rules it meets must be the caller's. REVIEW-1799b P1:
+# `take OUT --step 'remove bob/X'` removed another member's app, because the front's call then reached the core as the service.
+TAKE_STEP_VERBS = frozenset(
+    {
+        "tap", "tap-label", "type", "key", "swipe", "pinch", "back", "rotate",
+        "wait", "wait-for", "wait-stable", "expect", "find", "look", "ui-tree", "ocr", "screenshot",
+    }
+)  # fmt: skip
+# A step runs the installed front as the service user, in `/`, and the front writes or reads exactly the path a step names with that
+# user's rights (no stage, no owner check): a step takes no file path. `multitouch PATH` (reads any service-readable file) is not a
+# step, and `screenshot` is only the bare capture, with its own options (REVIEW-1807 B1).
+# options that move a step off the take's own device or past the owner gate (the CLI reads a device word anywhere)
+TAKE_STEP_MOVES = frozenset({"--device", "--solo", "--force", "--run-owner-only"})
 TAKE_PIXEL_TOKENS = 750.0  # about one token per this many pixels of a picture
+
+
+def _screenshot_step(cli: ModuleType | SimpleNamespace, words: list[str]) -> None:
+    """`screenshot` as a step is the capture alone: no path (not even `-`), only its own flags and numeric values"""
+    rest = iter(words[1:])
+    for w in rest:
+        flag, eq, value = w.partition("=")
+        if (flag in ("--native", "--alpha") and not eq) or (
+            flag in ("--scale", "--hard-timeout")
+            and re.fullmatch(r"[0-9.]+", value if eq else next(rest, ""))
+        ):
+            continue
+        raise cli.Fail(
+            "usage",
+            f"--step screenshot {w}: a step takes no file path (the service user's front would write it): only --native, --alpha, --scale N or --hard-timeout N",
+            next="frostline take OUT --step screenshot",
+        )
 
 
 def take_steps(
@@ -225,6 +258,23 @@ def take_steps(
                 f"--step {words[0]} would change the session the take is recording: bring the app to its start first, then take",
                 next="frostline take OUT --step 'tap-label \"General\"'",
             )
+        if words[0] not in TAKE_STEP_VERBS:
+            raise cli.Fail(
+                "usage",
+                f"--step {words[0]} is not something a take does to the screen: a step is {', '.join(sorted(TAKE_STEP_VERBS))}",
+                next="frostline take OUT --step 'tap-label \"General\"'",
+            )
+        options = (
+            words[1 : words.index("--")] if "--" in words else words[1:]
+        )  # after `--` they are the step's own text
+        if moved := [w for w in options if w.split("=", 1)[0] in TAKE_STEP_MOVES]:
+            raise cli.Fail(
+                "usage",
+                f"--step {words[0]} {moved[0]}: a step runs on this take's own device, as you; it takes no {moved[0]}",
+                next="frostline --device NAME take OUT --step 'tap-label \"General\"'",
+            )
+        if words[0] == "screenshot":
+            _screenshot_step(cli, words)
         steps.append(words)
     for flow in a.flow or []:
         steps.append(["flow", str(Path(flow).resolve())])
@@ -505,7 +555,6 @@ def take_frame_step(
             "tap",
             "swipe",
             "pinch",
-            "multitouch",
             "key",
         ):
             plain.append((words, None))
@@ -513,7 +562,7 @@ def take_frame_step(
             raise cli.Fail(
                 "usage",
                 f"--step {words[0]} needs the screen or the keyboard to answer, which a frame-step take holds still; steps here are "
-                "tap, tap-label, swipe, pinch, multitouch and key",
+                "tap, tap-label, swipe, pinch and key",
             )
     motion = bool(a.motion)
     if motion:
@@ -2092,7 +2141,7 @@ def add_parsers(
             "--step",
             action="append",
             metavar="CMD",
-            help="a frostline command to run while recording, without the word frostline (repeatable, in order)",
+            help="a screen command to run while recording, without the word frostline: tap, tap-label, type, key, swipe, wait-stable, ... (repeatable, in order)",
         )
         tk.add_argument(
             "--flow",

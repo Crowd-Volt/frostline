@@ -655,6 +655,25 @@ func TestRawMembersAreTypedBeforeDecoding(t *testing.T) {
 	}
 }
 
+func TestActingForRoundTripsAndIsBoundedToAName(t *testing.T) {
+	acting := sampleCall()
+	acting.ActingFor = "alice"
+	got, err := Decode(FromClient, payloadOf(t, acting))
+	if c, ok := got.(Call); err != nil || !ok || c.ActingFor != "alice" {
+		t.Fatalf("acting_for did not round-trip: %v", err)
+	}
+	if bare := payloadOf(t, sampleCall()); strings.Contains(string(bare), "acting_for") {
+		t.Fatalf("a call for nobody names no account: %s", bare)
+	}
+	for name, who := range map[string]string{"control byte": "al\x01ce", "newline": "alice\nbob", "delete": "alice\x7f", "too long": strings.Repeat("a", MaxActingFor+1)} {
+		bad := sampleCall()
+		bad.ActingFor = who
+		if _, err := AppendFrame(nil, bad); !errors.Is(err, ErrProtocol) {
+			t.Errorf("%s: encoded %q", name, who)
+		}
+	}
+}
+
 func TestEncodeRefusesWhatTheReceiverWould(t *testing.T) {
 	if b, err := Encode(Stdin{}); err != nil || string(b) != `{"t":"stdin","b64":""}` {
 		t.Fatalf("zero stdin: %s %v", b, err)

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -121,6 +122,10 @@ func u32(v uint32) *uint32 { return &v }
 type fakeAccounts map[uint32][]uint32
 
 func (fakeAccounts) Name(uid uint32) (string, error) { return "acct" + strconv.Itoa(int(uid)), nil }
+func (fakeAccounts) UID(name string) (uint32, error) {
+	n, err := strconv.ParseUint(strings.TrimPrefix(name, "acct"), 10, 32)
+	return uint32(n), err
+}
 func (f fakeAccounts) GroupIDs(uid uint32) ([]uint32, error) {
 	return append([]uint32{uid}, f[uid]...), nil
 }
@@ -277,6 +282,7 @@ func TestLoadPolicyRefusesAFileRootDoesNotOwn(t *testing.T) {
 type noAccounts struct{}
 
 func (noAccounts) Name(uint32) (string, error)       { return "", errors.New("no such user") }
+func (noAccounts) UID(string) (uint32, error)        { return 0, errors.New("no such user") }
 func (noAccounts) GroupIDs(uint32) ([]uint32, error) { return nil, errors.New("no such user") }
 
 func TestAThreadWithNoNewPrivsIsRefused(t *testing.T) {
@@ -469,6 +475,7 @@ func TestAnAccountTheCLICannotRepresentIsRefused(t *testing.T) {
 type oddAccounts struct{}
 
 func (oddAccounts) Name(uint32) (string, error)           { return "bad name", nil }
+func (oddAccounts) UID(string) (uint32, error)            { return 0, errors.New("no such user") }
 func (oddAccounts) GroupIDs(uid uint32) ([]uint32, error) { return []uint32{uid}, nil }
 
 func TestTrustedDirRefusesDirectoriesOthersControl(t *testing.T) {

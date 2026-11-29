@@ -138,7 +138,7 @@ func enrollManifest(sign manifestSigner) service.Reply {
 }
 
 func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p local.Principal, origin wire.Origin, action, value string) service.Reply {
-	if p.Role != local.RoleRoot && p.Role != local.RoleAdmin && p.Role != local.RoleMember {
+	if p.Delegated || p.Role != local.RoleRoot && p.Role != local.RoleAdmin && p.Role != local.RoleMember {
 		return enrollRefusal(wire.CodeDenied, errors.New("_enroll is for the box's people, not the service"))
 	}
 	switch action {

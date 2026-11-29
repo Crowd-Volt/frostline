@@ -184,6 +184,7 @@ type pinAccounts struct {
 }
 
 func (pinAccounts) Name(uint32) (string, error)         { return "", errors.New("unused") }
+func (pinAccounts) UID(string) (uint32, error)          { return 0, errors.New("unused") }
 func (a pinAccounts) GroupIDs(uint32) ([]uint32, error) { return a.ids, a.err }
 
 // TestBoxMemberRefusalsPinned lists every refusal of boxMember (enroll_handler.go:47) with its exact error. The existing

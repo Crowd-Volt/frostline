@@ -472,15 +472,43 @@ func (s *Server) handle(raw *net.UnixConn) {
 
 // commitCheck is the last admission and authorization check: ONE snapshot of the policy decides both halves, so a
 // change between two reads (a revoked principal, a team flag) can never be split across them.
+//
+// p is the connection's principal. A call the service account made for an account (wire Call.ActingFor) is decided again
+// as that account's, under the same snapshot: a member removed from the users group since the call began is refused.
 func (s *Server) commitCheck(wc *wire.Conn, p local.Principal, verb *Verb, w *wire.Call, args Args) error {
 	pol, err := s.cfg.Policies.Current()
 	if err != nil {
 		return err
 	}
-	if err := checkSender(pol, s.cfg.Accounts, wc, p); err != nil {
+	if senderErr := checkSender(pol, s.cfg.Accounts, wc, p); senderErr != nil {
+		return senderErr
+	}
+	acting, err := s.actingAs(pol, p, w)
+	if err != nil {
 		return err
 	}
-	return s.reauthorize(pol, p, verb, w, args)
+	return s.reauthorize(pol, acting, verb, w, args)
+}
+
+// principalFor is actingAs under the policy in force now.
+func (s *Server) principalFor(peer local.Principal, w *wire.Call) (local.Principal, error) {
+	if w.ActingFor == "" {
+		return peer, nil
+	}
+	pol, err := s.cfg.Policies.Current()
+	if err != nil {
+		return local.Principal{}, err
+	}
+	return s.actingAs(pol, peer, w)
+}
+
+// actingAs is the principal a call is decided as: the connection's own, or, when the service account makes the call for an
+// account (wire Call.ActingFor, set by the front from the SUDO_USER that sudo or the core wrote), that account, under the
+// rules admission gives it. A call for an account the box does not admit is an error, never a call as the service. This
+// is how the service-side CLI's calls through the front carry the member they serve (REVIEW-1799b P1): the service
+// principal is the kit's own jobs, which name nobody.
+func (s *Server) actingAs(pol local.Policy, p local.Principal, w *wire.Call) (local.Principal, error) {
+	return pol.Delegate(p, w.ActingFor, s.cfg.Accounts)
 }
 
 // admitSender is checkSender under the policy in force now (one snapshot).
@@ -589,9 +617,19 @@ func usage(msg string) *wire.Error {
 	return &wire.Error{Code: wire.CodeUsage, Message: msg, Effect: wire.EffectNone}
 }
 
-func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool, w *wire.Call, files []*os.File,
+func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bool, w *wire.Call, files []*os.File,
 	step func(CallEvent)) {
 	started := time.Now()
+	// peer is who the kernel says connected; p is who the call is decided as. They are the same unless the service account
+	// made the call for an account (wire Call.ActingFor): every rule below then sees that account, never the service.
+	p, actErr := s.principalFor(peer, w)
+	if actErr != nil {
+		step(CeRefused)
+		s.cfg.Log.Warn("refused call made for another account", "uid", peer.UID, "for", w.ActingFor, "why", actErr)
+		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage,
+			Effect: wire.EffectNone}, local.RefusedExit)
+		return
+	}
 	if !s.State().Admits() {
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeServiceRestarting, Message: "the Frostline service is restarting; nothing was sent",
@@ -827,7 +865,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	}
 	// commit is the last admission and authorization check, run by the handler (the legacy adapter: right before it
 	// starts the CLI) immediately before the call's external effect. See api/wire/SPEC.md, "Admission commit".
-	commit := func() error { return s.commitCheck(wc, p, &verb, w, args) }
+	commit := func() error { return s.commitCheck(wc, peer, &verb, w, args) }
 	var parkedMu sync.Mutex
 	var parked []string
 	noteParked := func(sha string) {
@@ -887,7 +925,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	defer stopWatch()
 	// Admission is re-validated at dispatch: the sender may have sandboxed itself, exec'd or exited while queued, or the
 	// policy or its groups changed.
-	if err := s.admitSender(wc, p); err != nil {
+	if err := s.admitSender(wc, peer); err != nil {
 		step(CeRefused)
 		s.cfg.Log.Warn("sender no longer admitted at dispatch", "uid", p.UID, "why", err)
 		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage,

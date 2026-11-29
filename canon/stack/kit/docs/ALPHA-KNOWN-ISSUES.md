@@ -406,7 +406,9 @@ an app: start what the project needs, act, see what changed.
   takes `into`, `submit` and `replace`.
 - **`frostline take /tmp/take1 --step 'tap-label "General"'`** records while the steps run, stops when the screen is
   still and returns numbers (frames, changes, when the screen was still), flags (a flicker, a gap between frames, a late
-  change) and one strip of pictures at the change points. `--assert` checks them without a picture
+  change) and one strip of pictures at the change points. A step is something done to the screen, or a look at it (`tap`,
+  `tap-label`, `type`, `key`, `swipe`, `pinch`, `back`, `rotate`, `wait*`, `expect`, `find`, `look`, `ui-tree`, `ocr`,
+  bare `screenshot`), on the take's own device, and names no file: `--step 'remove ...'`, `--step apps`, `--step 'screenshot PATH'` and the like are refused. `--assert` checks them without a picture
   (`--assert 'no:flicker'`, `--assert 'still_at<=1500'`); a failed check ends the take with error `expectation`. `--map`
   adds one picture of where the screen changed.
 - **MCP handles execute requests in order on each connection.** Use a separate connection for independent work

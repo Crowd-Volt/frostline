@@ -82,7 +82,7 @@
         "nargs": null,
         "default": null,
         "required": false,
-        "help": "a frostline command to run while recording, without the word frostline (repeatable, in order)",
+        "help": "a screen command to run while recording, without the word frostline: tap, tap-label, type, key, swipe, wait-stable, ... (repeatable, in order)",
         "metavar": "CMD",
         "const": null
       },

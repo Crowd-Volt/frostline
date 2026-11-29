@@ -2379,10 +2379,10 @@ def _bg_stop_recording():
     if str(s.get('id') or '').startswith('bgcache-') and _bg_record().get('state') == 'building':
         return None
     t = time.time()
-    try:
+    try:   # the kit's own stop of its own device inside someone's launch: named for no one, so the core does not decide it as theirs
         p = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', BG_DEVICE],
                                      ['down', '--json', '--session', str(s.get('id')), '--why', 'a foreground up ends the background order recording']),
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)   # down-by-session: only the recording it read
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, env=_cache_worker_env())   # down-by-session: only the recording it read
         rc = p.returncode
     except (OSError, subprocess.TimeoutExpired):
         rc = None
