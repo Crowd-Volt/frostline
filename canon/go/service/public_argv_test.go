@@ -75,7 +75,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		})
 		delete(custom, name)
 	}
-	if count != 40 || len(custom) != 0 {
+	if count != 39 || len(custom) != 0 {
 		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
 	}
 }
@@ -97,7 +97,7 @@ func TestLegacySubcommandEncodingRefusesUnknownSelectorsAndFields(t *testing.T) 
 }
 
 func TestExactAuditedLegacySet(t *testing.T) {
-	want := []string{"down"} // the observation verbs and tap are native Go verbs now
+	var want []string // every audited verb is a native Go verb now
 	registered := slices.Sorted(maps.Keys(SchemaDecoders(catalog(t))))
 	var got, coreOnly []string
 	for _, name := range registered {
@@ -129,7 +129,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 
 func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
 	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
-	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "back", "devices", "expect", "find", "key", "logs", "look", "multitouch", "ps", "remove", "screenshot", "swipe", "tap", "tap-label", "type", "ui-tree", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
+	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "back", "devices", "down", "expect", "find", "key", "logs", "look", "multitouch", "ps", "remove", "screenshot", "swipe", "tap", "tap-label", "type", "ui-tree", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
 		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

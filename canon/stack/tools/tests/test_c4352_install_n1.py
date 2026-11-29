@@ -438,7 +438,7 @@ class StopOldCacheSession(unittest.TestCase):
         (self.kit / 'bin').mkdir()
         self.calls = self.t / 'calls'
         (self.kit / 'bin/frostline').write_text(f'#!/bin/sh\necho "$@" >> {self.calls}\n')
-        for d in (self.kit, self.kit / 'bin'):
+        for d in (self.kit, self.kit / 'bin', self.kit / 'stack', self.kit / 'stack/tools'):
             d.chmod(0o755)   # a root kit is closed to group and others whatever the umask
         (self.kit / 'bin/frostline').chmod(0o755)
         (self.kit / 'stack/tools/frostline.py').write_text('import time\ntime.sleep(60)\n')
@@ -475,6 +475,89 @@ class StopOldCacheSession(unittest.TestCase):
         self.session(self.supervisor().pid)
         kit = self.kit.resolve()
         self.assertEqual(self.read(), f'STOP\t{kit / "bin/frostline"}\t{self.SID}\t{kit}')
+
+    def serve_down_from_the_core(self) -> Path:
+        """the kit's core serves `down` (core-dispatch.json), so its CLI refuses it: the client front is the one to run"""
+        arch = {'aarch64': 'arm64', 'arm64': 'arm64', 'x86_64': 'amd64'}[os.uname().machine]
+        front = self.kit / f'libexec/frostline-client/frostline-linux-{arch}'
+        front.parent.mkdir(parents=True)
+        front.write_text(f'#!/bin/sh\necho "$@" >> {self.calls}\n')
+        for d in (self.kit / 'libexec', front.parent):
+            d.chmod(0o755)
+        front.chmod(0o755)
+        dispatch = self.kit / 'stack/tools/core-dispatch.json'
+        dispatch.write_text('{"verbs": {"down": "public"}, "go": ["apps", "down", "ps"]}')
+        dispatch.chmod(0o644)
+        return front
+
+    def test_names_the_client_front_when_the_kits_core_serves_down(self) -> None:
+        # lab 5 r17: a Go-served `down` is refused by the kit's CLI ("served by the box service"), so the warm-up was never stopped
+        self.session(self.supervisor().pid)
+        front = self.serve_down_from_the_core()
+        kit = self.kit.resolve()
+        self.assertEqual(self.read(), f'STOP\t{kit / front.relative_to(self.kit)}\t{self.SID}\t{kit}')
+        (self.kit / 'stack/tools/core-dispatch.json').write_text('{"go": ["apps", "ps"]}')
+        self.assertEqual(self.read(), f'STOP\t{kit / "bin/frostline"}\t{self.SID}\t{kit}')
+        (self.kit / 'stack/tools/core-dispatch.json').write_text('not json')
+        self.assertEqual(self.read(), f'STOP\t{kit / "bin/frostline"}\t{self.SID}\t{kit}')
+
+    def test_reads_core_dispatch_only_as_a_root_file_never_through_a_link_or_a_pipe(self) -> None:
+        # REVIEW-1787 N1: root opens the file the service user could have swapped, so a link, a FIFO and a file or folder others
+        # write all leave the answer at the kit's own CLI (and never hang the updater)
+        self.session(self.supervisor().pid)
+        self.serve_down_from_the_core()
+        kit = self.kit.resolve()
+        fallback = f'STOP\t{kit / "bin/frostline"}\t{self.SID}\t{kit}'
+        dispatch = self.kit / 'stack/tools/core-dispatch.json'
+        goes = dispatch.read_text()
+        for case in ('a link', 'a fifo', 'a file group writable', 'tools writable by others', 'stack writable by others'):
+            with self.subTest(case):
+                folder = None
+                if case == 'a link':
+                    elsewhere = self.kit / 'elsewhere.json'
+                    elsewhere.write_text(goes)
+                    dispatch.unlink()
+                    dispatch.symlink_to(elsewhere)
+                elif case == 'a fifo':
+                    dispatch.unlink()
+                    os.mkfifo(dispatch)
+                elif case == 'a file group writable':
+                    dispatch.chmod(0o664)
+                else:
+                    folder = self.kit / ('stack/tools' if 'tools' in case else 'stack')
+                    folder.chmod(0o777)
+                t0 = time.monotonic()
+                self.assertEqual(self.read(), fallback)
+                self.assertLess(time.monotonic() - t0, 10)
+                if folder is not None:
+                    folder.chmod(0o755)
+                if dispatch.is_symlink() or not dispatch.is_file():
+                    dispatch.unlink()
+                    dispatch.write_text(goes)
+                dispatch.chmod(0o644)
+        self.assertIn('libexec/frostline-client', self.read())   # and the closed, plain file still names the front
+
+    def test_never_runs_a_front_that_is_not_closed(self) -> None:
+        self.session(self.supervisor().pid)
+        front = self.serve_down_from_the_core()
+        for case, path, mode in (('front writable by group', front, 0o775), ('its folder writable by others', front.parent, 0o777),
+                                 ('libexec writable by others', self.kit / 'libexec', 0o777)):
+            with self.subTest(case):
+                original = path.stat().st_mode & 0o777
+                path.chmod(mode)
+                self.addCleanup(path.chmod, original)
+                out = self.read()
+                self.assertNotIn('STOP', out)
+                self.assertIn('not a root-owned kit', out)
+                path.chmod(original)
+
+    def test_installer_runs_the_client_front_for_a_kit_whose_core_serves_down(self) -> None:
+        self.session(self.supervisor().pid)
+        self.serve_down_from_the_core()
+        r = self.run_glue()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.calls.read_text().strip(), f'--device bgcache down --session {self.SID} --why kit update: the old kit warm-up')
+        self.assertIn('stopped the old kit warm-up', r.stdout)
 
     def test_names_every_kit_job_on_the_cache_device(self) -> None:
         # canary 11-29: the old kit's order recording (prewarm-order-...) was skipped, then refused the update as a live session

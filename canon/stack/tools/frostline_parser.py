@@ -483,6 +483,40 @@ def build_parser(
         wa.add_argument("--name", required=True)
         wa.add_argument("--bundle-id", default=None)
         wa.add_argument("--no-warm", action="store_true")
+    if wanted("_down-step"):
+        ds = sub.add_parser(
+            "_down-step"
+        )  # (core-only): the host effects of `down`, one phase per process, asked by the Go verb (service/verbs/lifecycle/down.go). It takes no session record and no scope: the step reads the record from the store and takes who may be stopped from the caller it runs as (REVIEW-1787 B1)
+        ds.add_argument(
+            "phase",
+            choices=[
+                "begin",
+                "refuse",
+                "ask",
+                "reap",
+                "finish",
+                "end",
+                "all-begin",
+                "all-end",
+            ],
+        )
+        ds.add_argument("--sid", default=None)
+        ds.add_argument("--session", default=None)
+        ds.add_argument("--started-before", type=float, default=None)
+        ds.add_argument("--only-unclaimed", dest="unclaimed", action="store_true")
+        ds.add_argument("--timeout", type=float, default=240)
+        ds.add_argument("--no-refill", action="store_true")
+        ds.add_argument("--wait", action="store_true")
+        ds.add_argument("--why", default=None)
+        ds.add_argument("--message", default=None)
+        ds.add_argument("--execs", default=None)
+        ds.add_argument("--audio", default=None)
+        ds.add_argument("--alive-at-down", action="store_true")
+        ds.add_argument("--pool-epoch", type=int, default=None)
+        ds.add_argument("--prefixes", default="[]")
+        ds.add_argument("--meant", default="[]")
+        ds.add_argument("--started", type=float, default=0.0)
+        ds.add_argument("--finish-by", type=float, default=0.0)
     if wanted("_order-check"):
         oc = sub.add_parser(
             "_order-check"

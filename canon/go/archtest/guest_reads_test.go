@@ -47,6 +47,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/device_clock_linux.go:readControlFile",       // host: a record of that folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
 		"adapters/hostfacts/frame_step_linux.go:FrameStepHeld",           // host: the take's status records in that folder, lstat and the same bounded reads
 		"adapters/hostfacts/frame_step_linux.go:runnerAlive",             // host: the runner's time page under the pinned protected folder, O_NOFOLLOW|O_NONBLOCK, flock only
+		"adapters/hostfacts/stop_linux.go:StandbyClaim",                  // host: STATE/standby-claim.lock, O_NOFOLLOW, the lock `up --warm` holds while it claims a standby
 		"adapters/hostfacts/hostfacts.go:groups",                         // host: the host's group file
 		"adapters/hostfacts/markers_linux.go:ControlledFieldClasses",     // host: the installed kit's extension folder
 		"adapters/hostfacts/markers_linux.go:readInstalled",              // host: a kit file, O_NOFOLLOW|O_NONBLOCK, regular, owner and mode checked, bounded

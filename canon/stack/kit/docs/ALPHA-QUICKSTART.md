@@ -314,7 +314,7 @@ frostline devices                         # every device with its owner
 frostline add MyApp.app                   # filed as you/MyApp; --shared puts it there for everyone
 frostline up bob/MyApp                    # someone else's app, on your device
 frostline remove MyApp                    # remove an app you added
-frostline --device bob down --force       # admins only: act on someone else's device
+frostline down --all                      # stops your devices; an admin's stops every device on the box, others' too
 frostline up MyApp --solo                 # admins only: the whole-box session (refused while others' devices are up)
 claude mcp add frostline -- ssh you@BOX frostline mcp   # an agent's MCP acts as you, on your own device
 frostline --device auto up MyApp          # another device of yours (you, you-2 ... you-16); shared names are refused

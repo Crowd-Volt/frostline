@@ -116,6 +116,7 @@
         "_views-gc",
         "_cache-kick",
         "_warm-app",
+        "_down-step",
         "_order-check",
         "_supervise"
       ],

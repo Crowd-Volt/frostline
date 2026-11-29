@@ -63,3 +63,51 @@ func TestAnInputWithNothingUpSaysNoAppIsRunning(t *testing.T) {
 		})
 	}
 }
+
+// Ruling 11-29: a `down` of a device that was never started says there is no session there, whatever the device is called
+// (stock answered no-session, exit 3). Only a native that asks for it is answered for a named device: the input verbs keep
+// their refusal for another name (TestAnInputWithNothingUpSaysNoAppIsRunning).
+func TestADownOfANamedDeviceNeverStartedIsAnsweredAsNothingRunning(t *testing.T) {
+	t.Parallel()
+	answer := func(call *Request) Reply {
+		_, _ = call.Stdout.Write([]byte(`{"ok":false,"cmd":"down","error":"no-session"}` + "\n"))
+		return Reply{Code: 3}
+	}
+	idleHandler := func(context.Context, *Request) (Reply, error) { return Reply{}, nil }
+	natives, err := NewNatives(
+		Native{Name: "down", Handle: idleHandler, Repeat: Converges, Gate: GrantRequired, OnLiveDevice: true, NothingRunning: answer, NothingRunningNamed: true},
+		Native{Name: "key", Handle: idleHandler, Repeat: Journaled, Gate: GrantRequired, OnLiveDevice: true, NothingRunning: answer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, verb, device string
+		started            []string
+		want               bool
+	}{
+		{name: "a named device, nothing ever started", verb: "down", device: "alice-9", want: true},
+		{name: "the default device, nothing ever started", verb: "down", want: true},
+		{name: "a named device with a record: the stop is the handler's", verb: "down", device: "alice-9", started: []string{"alice-9"}},
+		{name: "another verb keeps its refusal for a named device", verb: "key", device: "alice-9"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := &Server{cfg: Config{Facts: scopeFacts{map[string]string{}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				Sessions: &scopeSessions{live: map[string][]string{}, started: tc.started}, Natives: natives}}
+			verb := &Verb{Name: tc.verb, Impl: ImplGo}
+			w := &wire.Call{Verb: wire.VerbName(tc.verb), Device: wire.DeviceID(tc.device), Reply: wire.ReplyText, Output: wire.OutputJSON}
+			caller := authz.Caller{Team: true, Account: "alice"}
+			_, deferred, _, refusal := server.permit(caller, verb, w, noArgs{})
+			if refusal != nil {
+				t.Fatalf("refused: %v", refusal)
+			}
+			printed, out, ok := server.nothingRunning(t.Context(), caller, verb, w, deferred)
+			if ok != tc.want {
+				t.Fatalf("answered %v, want %v: %s", ok, tc.want, printed)
+			}
+			if ok && (out.Code != 3 || !strings.Contains(string(printed), `"no-session"`)) {
+				t.Fatalf("outcome %+v %s", out, printed)
+			}
+		})
+	}
+}

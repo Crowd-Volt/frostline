@@ -36,7 +36,12 @@ def _host(
     host._prewarm_order.return_value = {"ok": True, "seconds": 3, "order": "recorded"}
     host.warm_shots_dir.return_value = root / "shots"
     host.own_launch_session.return_value = "sid1"
-    host.down_own.return_value = ["down", "--session", "sid1"]
+    host.down_own.side_effect = lambda me, sid, why: [
+        *me,
+        "down",
+        "--session",
+        sid,
+    ]  # the CLI list it was given, then the stop
 
     def run(argv: list[str], **kw: str | bool | dict[str, str]) -> SimpleNamespace:
         runs.append((argv, cast("dict[str, Any]", kw)))

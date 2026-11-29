@@ -116,6 +116,46 @@ class GoServedCallers(unittest.TestCase):
         self.assertEqual(seen[0][0], F.KIT_FRONT)
         self.assertEqual(seen[1][0], sys.executable)
 
+    def test_a_launch_that_ends_its_own_session_does_it_through_the_front(self) -> None:
+        # r17c (canary-lite lab 6): the cache build ended its warm-up with `me + down_own(...)`: this CLI refused the `down` (exit 2)
+        # and the warm-up stayed live its 23 minutes, holding the device against the update's rollback and every later wait
+        me = ["python", "-B", "frostline.py", "--device", "bgcache"]
+        want = [
+            "down",
+            "--session",
+            "bgcache-1",
+            "--why",
+            "cache build: its own launch",
+        ]
+        with mock.patch.object(F, "INSTALLED", True):
+            self.assertEqual(
+                F.down_own(me, "bgcache-1", "cache build: its own launch"),
+                [F.KIT_FRONT, "--device", "bgcache", *want],
+            )
+            self.assertIsNone(F.down_own(me, None, "never after a busy refusal"))
+        with mock.patch.object(F, "INSTALLED", False):
+            self.assertEqual(
+                F.down_own(me, "bgcache-1", "cache build: its own launch"),
+                [*me, *want],
+            )
+
+    def test_no_caller_puts_a_down_in_front_of_this_cli_by_hand(self) -> None:
+        # `cli + down_own(...)`: down_own now returns the whole command line (the front on an installed kit)
+        bad = []
+        for path in sorted(TOOLS.rglob("*.py")):
+            rel = path.relative_to(TOOLS)
+            if rel.parts[0] in ("tests", "verbs", "resident-worker"):
+                continue
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.BinOp) and any(
+                    isinstance(side, ast.Call) and callee(side) == "down_own"
+                    for side in (node.left, node.right)
+                ):
+                    bad.append(f"{rel}:{node.lineno}")
+        self.assertEqual(
+            bad, [], "down_own(...) already carries the CLI to run: do not add one"
+        )
+
     def test_no_caller_runs_a_served_verb_as_a_child_of_this_cli(self) -> None:
         bad = []
         for path in sorted(TOOLS.rglob("*.py")):

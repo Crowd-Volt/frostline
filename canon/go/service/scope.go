@@ -78,13 +78,16 @@ func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Ve
 }
 
 // nothingRunning answers a member's call on their default device when nothing was ever started there, for a verb that says what
-// it answers (Native.NothingRunning): the device has no owner yet, so the call has no grant. ok is false for every other call,
-// which keeps its refusal.
+// it answers (Native.NothingRunning): the device has no owner yet, so the call has no grant. A verb that says so
+// (NothingRunningNamed) is answered for a device the call names as well. ok is false for every other call, which keeps its
+// refusal.
 func (s *Server) nothingRunning(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, deferred authz.LegacyOnly) (
 	printed []byte, out Reply, ok bool) {
 	native, registered := s.cfg.Natives.Lookup(verb.Name)
-	if !registered || native.NothingRunning == nil || !deferred.Valid() || s.cfg.Sessions == nil || caller.Account == "" ||
-		w.RunOwnerOnly || string(w.Device) != authz.DefaultDevice(caller.Account, s.cfg.Facts) {
+	if !registered || native.NothingRunning == nil || !deferred.Valid() || s.cfg.Sessions == nil || caller.Account == "" || w.RunOwnerOnly {
+		return nil, Reply{}, false
+	}
+	if string(w.Device) != authz.DefaultDevice(caller.Account, s.cfg.Facts) && (!native.NothingRunningNamed || w.Device == "") {
 		return nil, Reply{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, scopeReadLimit)

@@ -89,8 +89,9 @@ class Devices(unittest.TestCase):
 
     def test_admin_needs_force(self):
         d = self.dev('alice', 'alice')
-        r = U.device_check('down', 'alice', d, 'carol', True, False)
+        r = U.device_check('relaunch', 'alice', d, 'carol', True, False)
         self.assertIn('--force', r[1])
+        self.assertIn('down --all', U.device_check('down', 'alice', d, 'carol', True, False)[1])   # down takes no --force
         self.assertIsNone(U.device_check('down', 'alice', d, 'carol', True, True))
         self.assertIsNotNone(U.device_check('down', 'alice', d, 'bob', True, True))   # --force is for admins only
 

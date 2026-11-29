@@ -599,7 +599,8 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		return
 	}
 	verb, ok := s.cfg.Verbs.Lookup(string(w.Verb))
-	if !ok {
+	if !ok || authz.InternalStep(verb.Name) {
+		// a step of the core's own verbs is never a command a caller can name, whoever the caller is (REVIEW-1787 B1)
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, usage("unknown command "+string(w.Verb)), 2)
 		return

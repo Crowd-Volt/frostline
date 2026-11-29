@@ -12,7 +12,6 @@ import threading
 import time
 import unittest
 import unittest.mock
-from argparse import Namespace
 from collections.abc import Generator
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,8 +21,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 import test_warm_pool_auto as T  # noqa: E402
-from frostline_commands.host import Host  # noqa: E402
-from frostline_commands.lifecycle import _down_all  # noqa: E402
 
 Record = dict[str, Any]
 
@@ -249,51 +246,6 @@ class P1DownFencing(unittest.TestCase):
         with self.assertRaises(Fail) as cm:
             ns["_pool_down_cancel"]()
         self.assertEqual(cm.exception.kind, "busy")
-
-    def test_bulk_down_withdraws_pending_requests_and_asks_for_no_refill(self) -> None:
-        box = T.Box(self, device="a-1")
-        box.put({"id": "live", "state": "ready"}, device="a-1")
-        (box.agent / "devices/a-2").mkdir()
-        (box.agent / "devices/a-2/pool-refill.json").write_text(
-            json.dumps({"token": "x", "t": time.time()})
-        )
-        argvs = []
-
-        def run(argv: list[str], **kw: object) -> SimpleNamespace:
-            argvs.append(argv)
-            return SimpleNamespace(stdout=json.dumps({"ok": True}), stderr="")
-
-        import frostline_commands.lifecycle as LC
-        import frostline_sessions as S
-
-        for owner, name, value in (
-            (LC, "_wait_gone", lambda *a, **k: (True, 0.0, [], [])),
-            (S, "scan", lambda: []),
-            (S, "ps", lambda: {"devices": [], "leftover": []}),
-            (S, "live", lambda include_internal=True: rows),
-        ):
-            patcher = unittest.mock.patch.object(owner, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        rows = [
-            {
-                "device": "a-1",
-                "session": "live",
-                "app": "x",
-                "prefix": "/p1",
-                "owner": None,
-            }
-        ]
-        ns = box_ns(
-            self,
-            box,
-            subprocess=SimpleNamespace(
-                run=run, TimeoutExpired=TimeoutError, DEVNULL=-3
-            ),
-        )
-        _down_all(Host(ns), Namespace(timeout=5, wait=True))
-        self.assertTrue(argvs and all("--no-refill" in a for a in argvs), argvs)
-        self.assertFalse((box.agent / "devices/a-2/pool-refill.json").exists())
 
     def test_an_unclaimed_standby_does_not_make_the_team_default_ambiguous(
         self,
@@ -826,42 +778,6 @@ class P3NoForeignMetadata(unittest.TestCase):
         out = ns["_visible_holders"](rows)
         self.assertNotIn("Secret", json.dumps(out))
         self.assertNotIn("a-2", json.dumps(out))
-
-    def test_bulk_down_names_no_foreign_pool_standby(self) -> None:
-        box = T.Box(self, device="a-1")
-        pool_standby(box, "alice-dev", "sb", 5, owner="alice")
-        import frostline_commands.lifecycle as LC
-        import frostline_sessions as S
-
-        for owner, name, value in (
-            (LC, "_wait_gone", lambda *a, **k: (True, 0.0, [], [])),
-            (S, "scan", lambda: []),
-            (S, "ps", lambda: {"devices": [], "leftover": []}),
-            (S, "live", lambda include_internal=True: rows),
-        ):
-            patcher = unittest.mock.patch.object(owner, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-        rows = [
-            {
-                "device": "alice-dev",
-                "session": "sb",
-                "app": "Settings",
-                "prefix": "/p",
-                "owner": "alice",
-            }
-        ]
-        ns = box_ns(
-            self,
-            box,
-            MULTI=True,
-            CALLER="bob",
-            subprocess=SimpleNamespace(
-                run=lambda *a, **k: None, TimeoutExpired=TimeoutError, DEVNULL=-3
-            ),
-        )
-        out = _down_all(Host(ns), Namespace(timeout=5, wait=True))
-        self.assertNotIn("alice-dev", json.dumps(out))
 
     def test_a_full_pool_reason_names_no_device(self) -> None:
         box = T.Box(self)

@@ -134,6 +134,12 @@ func memberHidden(v string) bool {
 	return false
 }
 
+// InternalStep reports the steps the core runs itself, as the caller, for one of its own verbs (`down` runs `_down-step`). No call
+// from any route may name one: the service answers it as an unknown command to a member, an admin, the service and root alike,
+// and the step itself refuses to run unless the core started it. They are not in MEMBER_HIDDEN: that list is what a member may
+// type, and nobody may type these.
+func InternalStep(v string) bool { return v == "_down-step" }
+
 var (
 	deviceRE  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,15}$`)
 	slotRE    = regexp.MustCompile(`^[dt][0-9]{1,2}$`)
@@ -610,6 +616,10 @@ func deviceCheck(c Caller, r *Request, admin bool, v *view) Verdict {
 	if admin {
 		next = fmt.Sprintf("frostline %s --force   (you are an admin: act on it anyway)", r.Verb)
 		needs = " (or --force)"
+		if r.Verb == "down" { // down takes no --force (the usage error says so): an admin reaches another account's devices through --all
+			next = "frostline down --all   (you are an admin: it stops every device on the box, other accounts' too)"
+			needs = ""
+		}
 	} else {
 		next = fmt.Sprintf("frostline %s   (on your own device, %s; frostline devices shows who owns what)", r.Verb, defaultDevice(c.Account, v))
 		needs = " or an admin with --force"

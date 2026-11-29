@@ -359,6 +359,7 @@
     "_ls-prep": "@@verb:_ls-prep@@",
     "_order-check": "@@verb:_order-check@@",
     "_warm-app": "@@verb:_warm-app@@",
+    "_down-step": "@@verb:_down-step@@",
     "_read-run": "@@verb:_read-run@@",
     "_scrub": "@@verb:_scrub@@",
     "_shot": "@@verb:_shot@@",

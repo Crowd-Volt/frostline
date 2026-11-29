@@ -1,0 +1,121 @@
+package lifecycle
+
+import (
+	"fmt"
+	"math"
+	"strings"
+	"time"
+)
+
+// The decisions of `down` that need no host: which session a stop means, which devices `down --all` stops for a caller, and
+// the words of each refusal. They are the Python oracle (frostline_core.down_mismatch, lifecycle.down and _down_all) as pure
+// code, so the verb that runs them and the table test that pins them share one source.
+
+// DownAsk is what a `down` names besides the device: its session (--session), its time (--started-before) or the unclaimed
+// standby (--only-unclaimed, the row `down --all` makes of a standby).
+type DownAsk struct {
+	StartedBefore *float64
+	Session       string
+	Unclaimed     bool
+}
+
+// DownSession is the part of a stored session record a stop is judged by.
+type DownSession struct {
+	ID            string
+	ClaimBundleID string // the app a standby was claimed for ("" when none is named)
+	TUp           float64
+	ClaimedAt     float64 // standby.claimed_at, 0 while the standby is unclaimed
+}
+
+// Started is when the session's present occupant began: its `up`, or the warm claim that turned a standby into this
+// app's session (frostline_core.session_started).
+func (s *DownSession) Started() float64 { return math.Max(s.TUp, s.ClaimedAt) }
+
+// epochText is frostline_core._epoch_text: the time of day in UTC.
+func epochText(t float64) string {
+	if math.IsNaN(t) || math.IsInf(t, 0) || t < -62135596800 || t > 253402300799 {
+		return fmt.Sprint(t)
+	}
+	sec := math.Floor(t)
+	return time.Unix(int64(sec), 0).UTC().Format("15:04:05")
+}
+
+// ValidStartedBefore is the range check of --started-before (REVIEW-1286 F9): a time in seconds since 1970.
+func ValidStartedBefore(t float64) bool {
+	return !math.IsNaN(t) && !math.IsInf(t, 0) && t >= 0 && t < 1e11
+}
+
+// DownMismatch says why a down that names its session, its time or an unclaimed standby must leave the device's present
+// session alone, "" when it is the one meant (or the down names none of these: a person's `down` means whatever is there).
+// device is the device's name ("" for the solo device, shown as "default").
+func DownMismatch(ask DownAsk, device string, s *DownSession) string {
+	if device == "" {
+		device = "default"
+	}
+	if ask.Session != "" && (s == nil || s.ID != ask.Session) {
+		now := "no session"
+		if s != nil {
+			now = "it runs session " + s.ID
+		}
+		return fmt.Sprintf("session %s is not on device %s now (%s)", ask.Session, device, now)
+	}
+	if ask.StartedBefore != nil && s != nil && s.Started() > *ask.StartedBefore {
+		return fmt.Sprintf("session %s on device %s began at %s, after %s: a stop meant for an earlier session leaves it alone",
+			s.ID, device, epochText(s.Started()), epochText(*ask.StartedBefore))
+	}
+	if ask.Unclaimed && s != nil && s.ClaimedAt != 0 {
+		app := s.ClaimBundleID
+		if app == "" {
+			app = "an app"
+		}
+		return fmt.Sprintf("the standby %s on device %s was claimed for %s at %s: a stop meant for the unclaimed standby leaves it alone",
+			s.ID, device, app, epochText(s.ClaimedAt))
+	}
+	return ""
+}
+
+// DownAllUsage is the refusal of `down --all` combined with a flag that names one session, "" when the flags agree.
+func DownAllUsage(ask DownAsk) string {
+	if ask.Session != "" || ask.StartedBefore != nil || ask.Unclaimed {
+		return "down --all stops every device of yours; --session names one session (use --device DEV down --session SID)"
+	}
+	return ""
+}
+
+// DownRow is one live session as `down --all` lists it (frostline_sessions.live).
+type DownRow struct {
+	Device  string
+	Session string
+	Owner   string
+	State   string
+	Launch  string // the folder prefix of its launch
+	App     string
+}
+
+// DownAllScope is the rows a `down --all` stops. The runtime's own devices are never listed (live, include_internal off).
+// On a shared box a member stops only their own sessions (the row's owner is the caller), and the leftover scan names no
+// process of anyone else's: the second result is false for such a caller.
+func DownAllScope(rows []DownRow, caller string, member bool) (mine []DownRow, scanOthers bool) {
+	for _, r := range rows {
+		if member && r.Owner != caller {
+			continue
+		}
+		mine = append(mine, r)
+	}
+	return mine, !member
+}
+
+// StopsOne is the narrowing each child down of a `down --all` carries: the session its listing saw (so one that began
+// since is left alone) and, for a standby, that it must still be unclaimed (REVIEW-1286 F2).
+func (r *DownRow) StopsOne() DownAsk {
+	return DownAsk{Session: r.Session, Unclaimed: r.State == "standby"}
+}
+
+// DownWhy is --why as a stop record keeps it: one capped line (frostline_core._why_text before the secret scrub).
+func DownWhy(why string) string {
+	text := strings.Join(strings.Fields(why), " ")
+	if r := []rune(text); len(r) > 160 {
+		text = string(r[:160])
+	}
+	return text
+}

@@ -266,6 +266,7 @@ NATIVE = frozenset(
         "apps",
         "back",
         "devices",
+        "down",
         "expect",
         "find",
         "key",

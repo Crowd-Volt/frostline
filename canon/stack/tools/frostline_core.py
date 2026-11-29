@@ -88,7 +88,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'expect', 'find', 'key', 'logs', 'look', 'multitouch', 'ps', 'remove', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
+GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'down', 'expect', 'find', 'key', 'logs', 'look', 'multitouch', 'ps', 'remove', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
                        'wait-for', 'wait-stable'})
 
 
@@ -110,6 +110,7 @@ LAUNCH_LOCK = R / 'LAUNCH.lock'
 AGENT_ROOT = STATE
 HOST_LOCK = LAUNCH_LOCK
 DEVICE = None
+CORE_STEP = False   # set by main(): this process is a step the core runs itself, not a command a caller typed
 DEVICE_MAX = 16
 # canon4.15: the reserved device that builds the simulator shared cache in the background (never holds the host LAUNCH.lock)
 BG_DEVICE = 'bgcache'
@@ -2379,8 +2380,8 @@ def _bg_stop_recording():
         return None
     t = time.time()
     try:
-        p = subprocess.run([sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', BG_DEVICE, 'down', '--json',
-                            '--session', str(s.get('id')), '--why', 'a foreground up ends the background order recording'],
+        p = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', BG_DEVICE],
+                                     ['down', '--json', '--session', str(s.get('id')), '--why', 'a foreground up ends the background order recording']),
                            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120)   # down-by-session: only the recording it read
         rc = p.returncode
     except (OSError, subprocess.TimeoutExpired):
@@ -6097,8 +6098,8 @@ def take_over_exec_host(key, o):
         env.pop('FROSTLINE_DEVICE', None)
         t0 = time.time()
         try:   # down-by-session: the stop names the helper's own session, never whatever runs on that device by then
-            r = subprocess.run([sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', devdir.name, 'down', '--json',
-                                '--session', str(o.get('id')), '--why', 'up: take over the idle exec host for its saved app data'],
+            r = subprocess.run(via_front([sys.executable, '-B', str(Path(CLI_FILE).resolve()), '--device', devdir.name],
+                                         ['down', '--json', '--session', str(o.get('id')), '--why', 'up: take over the idle exec host for its saved app data']),
                                capture_output=True, text=True, stdin=subprocess.DEVNULL, env=env, timeout=EXEC_TAKEOVER_DOWN_S)
             res = json.loads((r.stdout.strip().splitlines() or ['{}'])[-1])
         except (subprocess.TimeoutExpired, ValueError, OSError) as e:
@@ -6302,12 +6303,6 @@ def _forward_rows(devdir, rows):
     return [{k: v for k, v in r.items() if k not in ('name', 'name_mapped', 'name_why', 'names_limited')} for r in rows]
 
 
-def cmd_down(a):
-    from frostline_commands import lifecycle
-
-    return lifecycle.down(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
 def release_dead_mounts(s: dict) -> None:
     """For a session that has ended with no process left: the mounts a runner that was killed could not release. The
     mount helper is the installed kit's; on the lab route nothing is done."""
@@ -6432,9 +6427,10 @@ def own_launch_session(answer):
     return sid if isinstance(sid, str) and sid else None
 
 
-def down_own(sid, why):
-    """the argv tail of a `down` of a session this command started (see own_launch_session); None: there is nothing of its own"""
-    return ['down', '--session', sid, '--why', why] if sid else None
+def down_own(me, sid, why):
+    """the command line of a `down` of a session this command started (see own_launch_session), through the installed front: this CLI
+    refuses `down` (r17c: the cache build's own warm-up stayed live its 23 minutes); None: there is nothing of its own"""
+    return via_front(me, ['down', '--session', sid, '--why', why]) if sid else None
 
 
 def note_stop(s, entry):
@@ -6481,85 +6477,6 @@ def down_mismatch(a, s):
         return 'the standby %s on device %s was claimed for %s at %s: a stop meant for the unclaimed standby leaves it alone' % (
             s.get('id'), dev, (s['standby'].get('claim_bundle_id') or 'an app'), _epoch_text(s['standby']['claimed_at']))
     return None
-
-
-def _down_addressed(a):
-    out = {}
-    if getattr(a, 'session', None):
-        out['session'] = a.session
-    if getattr(a, 'started_before', None) is not None:
-        out['started_before'] = a.started_before
-    if getattr(a, 'unclaimed', False):
-        out['unclaimed'] = True
-    return out or {'device': DEVICE or 'default'}
-
-
-@contextlib.contextmanager
-def _standby_claim_held(s, timeout):
-    """REVIEW-1286 F2: `up --warm` holds STATE/standby-claim.lock while it stages and claims the standby (same session id, a new
-    app). A down of a standby session takes it too, so it sees a claim whole: not begun (it stops the standby) or done (a claimed
-    app with claimed_at, which a stop meant for the standby leaves alone), never half-staged. Other sessions: no lock."""
-    if not (s or {}).get('standby'):
-        yield False
-        return
-    fd = os.open(STATE / 'standby-claim.lock', os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-    try:
-        deadline = time.monotonic() + max(float(timeout or 0), 1.0)
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise Fail('busy', 'a warm claim of the standby on this device is in progress: nothing was stopped',
-                               next='frostline %sdown   (again, once the claim is done)' % ('--device %s ' % DEVICE if DEVICE else ''))
-                time.sleep(0.1)
-        yield True
-    finally:
-        os.close(fd)
-
-
-def _down_ask(a, s, by):
-    """the part of `down` that decides and asks: -> (answer, None) when it is done here (not the session meant, or already ended),
-    else (None, (s, stopped_execs, alive_at_down, out_audio)) once the stop is asked of the session S"""
-    miss = down_mismatch(a, s)
-    if miss:   # down-by-session: a stop for a session that is no longer current is a no-op that says so
-        note_stop(s, dict(by, action='refused', session=(s or {}).get('id'), message=miss))
-        return {'ok': True, 'already': True, 'not_current': True, 'session': getattr(a, 'session', None), 'current': (s or {}).get('id'),
-                'current_state': (s or {}).get('state'), 'message': miss + ': nothing was stopped'}, None
-    if not s:
-        raise Fail('no-session', 'no frostline session', shutdown_resources={
-            'runtime_stopped': None, 'private_mounts': 'unknown', 'retained_shared_caches': [],
-            'errors': ['no-session'], 'cleanup_verified': False})
-    if s.get('state') in ('ended', 'failed') and not supervisor_alive(s):
-        stopped_execs, left, reaped = reap_dead_session(s)
-        out = {'ok': not left, 'session': s['id'], 'state': s['state'], 'already': True, 'leftover': left, 'reaped': reaped}
-        if stopped_execs:
-            out['execs_stopped'] = stopped_execs
-            out['ok'] = out['ok'] and all(r.get('released') or r.get('left_alone') for r in stopped_execs)
-        out['shutdown_resources'] = shutdown_resources(s, left)
-        out['ok'] = out['ok'] and out['shutdown_resources']['cleanup_verified']
-        if s.get('doctor') and not os.path.exists(os.path.join(s['run'], 'doctor', 'doctor.json')):
-            out['doctor'] = run_doctor(s)
-        return out, None
-    stopped_execs = stop_execs(sid=s['id'])   # lab 4 t86: a stuck exec must not keep the device (or this down) waiting; F6: this session's
-    alive_at_down = app_pid(s) is not None   # canon4.19 goal 4 (learned services)
-    out_audio = _keep_audio(s)   # lab 2 C109: before the stop (the teardown removes the device's frames)
-    if s.get('standby') and (own := own_app_run(s)) is not None:
-        try:
-            cfd, _ = control_dir(own)
-            try:
-                fcntl.flock(cfd, fcntl.LOCK_EX)
-                control_write(cfd, 'teardown', {'t': time.time()})
-            finally:
-                os.close(cfd)
-        except (Fail, OSError):
-            pass   # run.sh also publishes teardown when the supervisor stops it
-    (STATE / ('stop-' + s['id'])).write_text(json.dumps(by, default=str) + '\n')
-    # REVIEW-1286 F9: the first stop asked is the one that ended it; a second down during the teardown does not rename it
-    write_session(dict(s, stop_by=by), fields=('stop_by',))   # merged only while the record is still this session's
-    note_stop(s, dict(by, action='stop', session=s['id']))
-    return None, (s, stopped_execs, alive_at_down, out_audio)
 
 
 def _keep_audio(s):
@@ -7234,9 +7151,7 @@ def _open_url_session(url: str) -> URL.Record:
         raise Fail('unsupported', 'The installed iOS runtime does not provide Safari.', delivered=False)
     browser_args = parser().parse_args(['up', 'safari', '--variant', 'webkit', '--no-recipe'])
     sid = s['id']
-    from frostline_commands.specs import DownArgs
-
-    ended = cmd_down(DownArgs(session=sid, timeout=25, wait=True, no_refill=True))
+    ended = _down_own_session(sid)
     if not ended.get('ok') or ended.get('not_current') or ended.get('superseded_by'):
         raise Fail('busy', 'The foreground app changed while opening the URL.', delivered=False)
     started = _launch_up(browser_args)
@@ -7247,6 +7162,20 @@ def _open_url_session(url: str) -> URL.Record:
     if current.get('id') != started.get('session') or (current.get('app') or {}).get('bundle_id') != H.SAFARI_BUNDLE:
         raise Fail('busy', 'The foreground app changed while opening the URL.', delivered=False)
     return current
+
+
+def _down_own_session(sid):
+    """the stop of the foreground session SID, by session (the Go core's `down`, through the front): its answer, or the refusal it gave"""
+    env = dict(os.environ)
+    env.pop('FROSTLINE_DEVICE', None)
+    me = [sys.executable, '-B', str(Path(CLI_FILE).resolve())] + (['--device', DEVICE] if DEVICE else [])
+    p = subprocess.run(via_front(me, ['down', '--json', '--session', sid, '--timeout', '25', '--wait', '--no-refill',
+                                      '--why', 'opening a URL in Safari']),
+                       stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=120)
+    try:
+        return json.loads(p.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {'ok': False, 'error': 'internal', 'message': (p.stderr or p.stdout)[-300:]}
 
 
 def open_url(a: argparse.Namespace) -> URL.Record:
@@ -11494,7 +11423,7 @@ def _doctor_bisect(a):
         if live.get('ui') is not False:
             raise Fail('busy', 'a session is running on this device (%s): bisecting needs the device' % live.get('id'),
                        next='frostline down; frostline doctor --bisect %s' % (run or ''))
-        subprocess.run(cli + down_own(live['id'], 'doctor --bisect: the failed session that was kept'), capture_output=True, env=env)
+        subprocess.run(down_own(cli, live['id'], 'doctor --bisect: the failed session that was kept'), capture_output=True, env=env)
 
     def launch(p):
         args = cli + ['up'] + ([p['app']] if p['app'] == 'settings' else ['--app', p['app']]) + [
@@ -11505,9 +11434,9 @@ def _doctor_bisect(a):
             r = json.loads(q.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
             r = {'ok': False, 'message': (q.stderr or q.stdout)[-300:]}
-        own = down_own(own_launch_session(r), 'doctor --bisect: its own launch')   # REVIEW-1286 F8: never after a busy refusal
+        own = down_own(cli, own_launch_session(r), 'doctor --bisect: its own launch')   # REVIEW-1286 F8: never after a busy refusal
         if own:
-            subprocess.run(cli + own, capture_output=True, env=env)
+            subprocess.run(own, capture_output=True, env=env)
         return bool(r.get('ok')), r.get('message')
     res = ERR.bisect_launch(failed, launch, max_launches=max(3, min(int(getattr(a, 'max_launches', None) or 8), 20)))
     return dict(res, ok=True, cmd='doctor', mode='bisect', run=str(run), failed_launch={k: v for k, v in failed.items() if k != 'app'},
@@ -14403,7 +14332,7 @@ def cmd_prewarm(a):
                 subprocess.run([KIT_FRONT, 'screenshot', os.path.abspath(a.shot)], capture_output=True, env=env, timeout=60)
                 shot = a.shot if Path(a.shot).exists() else None
             lsd_wait = _prewarm_lsd_store(s.get('app_run')) if up.get('ok') else None   # canon4.12 r18
-            d = subprocess.run(me + down_own(name, 'prewarm: its own launch'), capture_output=True, text=True, env=env, timeout=180)
+            d = subprocess.run(down_own(me, name, 'prewarm: its own launch'), capture_output=True, text=True, env=env, timeout=180)
             caches['lsd_store'] = lsd_wait
             rows.append(dict({'app': str(path), 'attempt': attempt, 'ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
                               'first_frame_s': (up.get('boot') or {}).get('first_frame'), 'screenshot': shot,
@@ -14883,7 +14812,7 @@ def cmd_cache_build(a):
         app_run = own_app_run(bs) if bs.get('id') == name else None
         before = _launch_caches(app_run)
         if still_live:
-            down = me + down_own(name, 'cache build: its own launch')
+            down = down_own(me, name, 'cache build: its own launch')
             _, down_stderr, down_exit, down_error = _bg_launch(down, env, 240)
             if down_exit != 0 and silent and read_background_session().get('id') == name:   # the core is back
                 _, down_stderr, down_exit, down_error = _bg_launch(down, env, 240)
@@ -15299,7 +15228,7 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
         row.update(result=res)
         return row
     finally:
-        _bg_launch(me + down_own(name, 'first-keyboard profile: its own launch'), env, 180)
+        _bg_launch(down_own(me, name, 'first-keyboard profile: its own launch'), env, 180)
         row.update(finished=time.time(), seconds=round(time.time() - row['started'], 1),
                    state='done' if dict(row.get('result') or {}).get('written') else 'failed')
         # REVIEW-1547 #2: a foreground session that started, ended or ran meanwhile ended this pass (_bg_stop_recording) or shared
@@ -15520,7 +15449,7 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=()):
             except (OSError, EOFError, ValueError, TypeError, AttributeError):
                 pass
             time.sleep(0.5)
-        d = subprocess.run(me + down_own(oname, 'prewarm: its own order launch'), capture_output=True, text=True, env=env, timeout=180)
+        d = subprocess.run(down_own(me, oname, 'prewarm: its own order launch'), capture_output=True, text=True, env=env, timeout=180)
         return up, stats, d
 
     seeds = settle()
@@ -15764,9 +15693,17 @@ def _ls_prep_once(app, me, env):
     while time.time() < deadline and not kept:
         kept = _ls_kept(app, t)
         time.sleep(1)
-    subprocess.run(me + down_own(name, 'services prep: its own launch'), capture_output=True, env=env, timeout=300)
+    subprocess.run(down_own(me, name, 'services prep: its own launch'), capture_output=True, env=env, timeout=300)
     return {'ok': bool(kept), 'app': str(app), 'kept': kept, 'up_ok': bool(up.get('ok')), 'seconds': round(time.time() - t, 1),
             'message': None if kept else (up.get('message') or 'no kept registration within 90 s')}
+
+
+def cmd_down_step(a):
+    from frostline_commands import lifecycle
+
+    if not CORE_STEP:   # REVIEW-1787 B1: nobody types this, whoever they are
+        raise Fail('usage', 'unknown command _down-step', next='frostline help')
+    return lifecycle.down_step(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def cmd_warm_app(a):
@@ -16942,6 +16879,8 @@ def main(*, session_limit=None, headless_tree=None):
         if ctypes.CDLL(None, use_errno=True).prctl(pr_set_dumpable, 0, 0, 0, 0) != 0:
             raise SystemExit('frostline: could not disable legacy process dumpability')
     argv = ['--help' if x == '--help-all' else x for x in ARGV]
+    global CORE_STEP
+    CORE_STEP = os.environ.pop('FROSTLINE_CORE_STEP', '') == '1'   # only the core sets it, on the steps it runs itself (adapters/legacy Capture)
     G.detach_stdin(argv)   # tooling lane: stdin is /dev/null unless this command reads it (no `< /dev/null` needed)
     # lab 4 L4-0228 (#438 review C3): the device name is checked before anything uses it (exec and test --headless run
     # before the parser, and --device ../x pointed STATE at a folder the caller made)
@@ -16958,7 +16897,7 @@ def main(*, session_limit=None, headless_tree=None):
         from frostline_run_session import serve
 
         sys.exit(serve(sys.modules[__name__], argv[1:]))
-    if MULTI and not GATED and argv:   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
+    if MULTI and not GATED and argv and not (CORE_STEP and argv[0] == '_down-step'):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
         refused = USERS.setup_check(argv[0], argv[1:], CALLER) or USERS.hidden_check(argv[0], CALLER)
         if refused:
             _refuse(argv[0], refused)
@@ -17179,7 +17118,7 @@ def main(*, session_limit=None, headless_tree=None):
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': cmd_audio,
                   'forward': cmd_forward, '_scrub': cmd_scrub,
                   'net': net, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
-                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app}[a.cmd]
+                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_down-step': cmd_down_step}[a.cmd]
             out = fn(a)
         action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
         if action_ok:

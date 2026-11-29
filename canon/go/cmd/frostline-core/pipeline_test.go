@@ -325,3 +325,30 @@ func TestAHandlerThatFailsIsAnsweredByThePipeline(t *testing.T) {
 		t.Errorf("a failed call still has its row: %q", rows)
 	}
 }
+
+// REVIEW-1787 B1: `_down-step` is a step the core runs itself. Called through the socket it is an unknown command, whoever calls,
+// and its handler (none) and the legacy CLI are never reached: the stubbed natives would answer ok for any verb they hold.
+func TestTheDownStepIsNoCommandAnyCallerCanName(t *testing.T) {
+	t.Parallel()
+	ran := make(chan string, 8)
+	sock, _, _ := walkBox(t, stubbed(productionNatives(t), func(_ context.Context, req *service.Request) (service.Reply, error) {
+		ran <- string(req.Verb)
+		return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
+	}))
+	for _, c := range []wire.Call{
+		call("_down-step", "", `{"phase":"all-begin"}`, nil),
+		call("_down-step", "d1", `{"phase":"finish","sid":"s1"}`, nil),
+		call("_down-step", "d1", `{"phase":"begin","force":true}`, nil),
+	} {
+		r := roundTrip(t, sock, c)
+		if r.exit == nil || r.exit.Code != 2 || r.exit.Error == nil || r.exit.Error.Code != wire.CodeUsage ||
+			!strings.Contains(r.exit.Error.Message, "unknown command _down-step") {
+			t.Errorf("%s %s: %+v (%+v)", c.Verb, c.Device, r.exit, r.exit.Error)
+		}
+	}
+	select {
+	case verb := <-ran:
+		t.Fatalf("%s reached a handler", verb)
+	default:
+	}
+}

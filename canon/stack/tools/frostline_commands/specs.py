@@ -2915,7 +2915,7 @@ class DownArgs:
 DOWN = Command[DownArgs, Host, Result](
     name="down",
     args_type=DownArgs,
-    handler=LazyHandler("lifecycle", "down"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
         "frostline down",
@@ -2925,7 +2925,7 @@ DOWN = Command[DownArgs, Host, Result](
         "down": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.down.r_down",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
@@ -2938,14 +2938,12 @@ DOWN = Command[DownArgs, Host, Result](
             "kit": [
                 "frostline.py",
                 "frostline_commands/host.py",
-                "frostline_commands/lifecycle.py",
+                "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_sessions.py",
-                "frostline_users.py",
             ],
             "policy": ["down", "late"],
             "skill": False,

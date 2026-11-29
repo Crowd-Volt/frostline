@@ -5,11 +5,11 @@ import contextlib
 import fcntl
 import functools
 import json
-import math
 import os
 import re
 import shutil
 import signal
+import stat
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -123,11 +123,9 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         )
         w["screenshot"] = str(shot) if shot.exists() else None
     own = host.down_own(
-        host.own_launch_session(r), "add: the warm-up launch"
+        cli, host.own_launch_session(r), "add: the warm-up launch"
     )  # REVIEW-1286 F8: never after a busy refusal
-    stopped = (
-        host.subprocess.run(cli + own, capture_output=True, env=env) if own else None
-    )
+    stopped = host.subprocess.run(own, capture_output=True, env=env) if own else None
     if (
         r.get("error") == "launch-failed"
         and w["message"]
@@ -348,172 +346,199 @@ def _teardown_result(out: Result) -> Result:
     return out
 
 
-def down(a: DownArgs | argparse.Namespace, host: Host) -> Result:
-    if getattr(a, "all", False):
-        if (
-            getattr(a, "session", None)
-            or getattr(a, "started_before", None) is not None
-            or getattr(a, "unclaimed", False)
-        ):
-            raise host.Fail(
-                "usage",
-                "down --all stops every device of yours; --session names one session (use --device DEV down --session SID)",
-            )
-        return _down_all(host, a)
-    before = getattr(a, "started_before", None)
-    if before is not None and not (
-        isinstance(before, (int, float))
-        and math.isfinite(before)
-        and 0 <= before < 1e11
-    ):
-        raise host.Fail(
-            "usage",
-            f"--started-before takes a time in seconds since 1970 (got {before!r})",
-        )  # REVIEW-1286 F9
-    s, pool_epoch = host._pool_down_cancel(a)
-    if (s or {}).get("dev_overlay"):
-        return _teardown_result(_cmd_down(host, a, s))
-    if host.DEVICE == host.BG_DEVICE:
-        host._bg_thaw()  # a frozen unit takes no stop signal: its own `down` resumes it first (lab 2 t127)
-    else:
-        host._bg_release_if_due()  # canon4.15/4.16
-    try:
-        return _teardown_result(_cmd_down(host, a, s, pool_epoch))
-    finally:
-        host._bg_hold()  # canon4.16: the hold counts from the user's last down
-
-
-def _leftover_next(pids: list[int]) -> str:
-    return (
-        "these processes belong to no live session. Usually they end within a minute of `down`; if they stay: "
-        "frostline doctor   (it names them), and kill by exact PID as the service user: kill "
-        + " ".join(str(p) for p in pids[:6])
+def _down_args(a: argparse.Namespace) -> argparse.Namespace:
+    """the `down` words a step needs (the pool's cancel judges `down_mismatch` of them)"""
+    return argparse.Namespace(
+        session=a.session,
+        started_before=a.started_before,
+        unclaimed=a.unclaimed,
+        timeout=a.timeout,
+        no_refill=a.no_refill,
+        wait=a.wait,
+        why=a.why,
     )
 
 
-def _wait_gone(
-    host: Host,
-    prefixes: set[str],
-    scan_fn: Callable[[], list[dict[str, Any]]],
-    live_fn: Callable[[], list[str]],
-    timeout: float = 60.0,
-    period: float = 0.25,
-) -> tuple[bool, float, list[dict[str, Any]], list[str]]:
-    """until no process names one of `prefixes` and live_fn() (device names still live) is empty, or timeout.
-    -> (ok, waited_s, left processes, still-live devices)"""
-    t0 = host.time.time()
-    while True:
-        left = [p for p in scan_fn() if p.get("prefix") in prefixes]
-        live = live_fn()
-        waited = host.time.time() - t0
-        if not left and not live:
-            return True, round(waited, 2), [], []
-        if waited >= timeout:
-            return False, round(waited, 2), left, live
-        host.time.sleep(period)
+def down_step(a: argparse.Namespace, host: Host) -> Result:
+    """`_down-step PHASE` (core-only: frostline_core refuses it unless the core started it): the host effects of `down` that the Go
+    verb (service/verbs/lifecycle/down.go) asks for one at a time, each in its own process as the caller. Go decides (which session
+    is meant, what is already ended, the wait for the supervisor, the record's `stop_by` and `ended`); these phases do what only the
+    host can, on the record the store holds for --sid and for the caller they run as (never a record or a scope they are handed):
+      begin   the pool's cancel under its lock, the background build's thaw -> {session, pool_epoch}
+      refuse  the stop request a mismatch refused (--message) is noted in the session's run folder
+      ask     the stop is asked of session --sid: execs, the audio copy, the standby's teardown, the stop file
+              -> {session, by, execs_stopped, alive_at_down, audio} (a changed record answers {changed, current})
+      reap    an ended session with no supervisor: execs, processes, mounts -> the answer of `down`
+      finish  everything after the supervisor is gone -> the answer of `down` (a newer session on the device: this one's run copy)
+      end     the background build's hold (after a down that did not end in `dev_overlay`)
+      all-begin / all-end   `down --all`: the pool's refills withdrawn; then the leftover check and the shared roots"""
+    phase = a.phase
+    if phase == "begin":
+        s, epoch = host._pool_down_cancel(_down_args(a))
+        if (s or {}).get("dev_overlay"):
+            return {"session": s, "pool_epoch": epoch}
+        if host.DEVICE == host.BG_DEVICE:
+            host._bg_thaw()  # a frozen unit takes no stop signal: its own `down` resumes it first (lab 2 t127)
+        else:
+            host._bg_release_if_due()  # canon4.15/4.16
+        return {"session": s, "pool_epoch": epoch}
+    if phase == "end":
+        host._bg_hold()  # canon4.16: the hold counts from the user's last down
+        return {}
+    if phase == "all-begin":
+        # lab 3 v198 (REVIEW-1266 P1-3): before the Go verb's snapshot, so no refill starts after it. A member's own only: who the
+        # caller is says so, never a flag (REVIEW-1787 B1)
+        who = host.CALLER if host.MULTI and not host.GATED else None
+        return {
+            "withdrawn": host._pool_withdraw_all(
+                bool(who and not host.USERS.is_admin(who))
+            )
+        }
+    if phase == "all-end":
+        return _down_all_end(a, host)
+    by = dict(host.stop_requester(a.why), addressed=_addressed(a))
+    s = host.read_session()
+    if phase == "finish":
+        if s is not None and s.get("id") == a.sid:
+            return _teardown_result(_down_finish(a, host, s, None))
+        newer = (s or {}).get(
+            "id"
+        )  # the device runs another session now: the verb's session is the one that ended
+        old = _stopped_record(host, a.sid)
+        if old is not None:
+            return _teardown_result(_down_finish(a, host, old, newer))
+        if newer is None:
+            raise host.Fail("no-session", "no frostline session")
+        # nothing is left that a record can name: the newer session's `up` ended this launch before it replaced the record
+        return _teardown_result(
+            {"ok": True, "session": a.sid, "already": True, "superseded_by": newer}
+        )
+    if phase == "refuse":
+        host.note_stop(
+            s,
+            dict(by, action="refused", session=(s or {}).get("id"), message=a.message),
+        )
+        return {}
+    if phase == "ask":
+        if s is None or s.get("id") != a.sid:
+            return {"changed": True, "current": (s or {}).get("id")}
+        stopped_execs = host.stop_execs(
+            sid=s["id"]
+        )  # lab 4 t86; REVIEW-1286 F6: this session's
+        alive_at_down = (
+            host.app_pid(s) is not None
+        )  # canon4.19 goal 4 (learned services)
+        out_audio = host._keep_audio(
+            s
+        )  # lab 2 C109: before the stop (the teardown removes the device's frames)
+        if s.get("standby") and (own := host.own_app_run(s)) is not None:
+            try:
+                cfd, _ = host.control_dir(own)
+                try:
+                    fcntl.flock(cfd, fcntl.LOCK_EX)
+                    host.control_write(cfd, "teardown", {"t": host.time.time()})
+                finally:
+                    os.close(cfd)
+            except (host.Fail, OSError):
+                pass  # run.sh also publishes teardown when the supervisor stops it
+        (host.STATE / ("stop-" + s["id"])).write_text(
+            json.dumps(by, default=str) + "\n"
+        )
+        host.note_stop(s, dict(by, action="stop", session=s["id"]))
+        return {
+            "session": s,
+            "by": by,
+            "execs_stopped": stopped_execs,
+            "alive_at_down": alive_at_down,
+            "audio": out_audio,
+        }
+    if s is None or s.get("id") != a.sid:
+        raise host.Fail("no-session", "no frostline session")
+    if phase == "reap":
+        stopped_execs, left, reaped = host.reap_dead_session(s)
+        out: Result = {
+            "ok": not left,
+            "session": s["id"],
+            "state": s["state"],
+            "already": True,
+            "leftover": left,
+            "reaped": reaped,
+        }
+        if stopped_execs:
+            out["execs_stopped"] = stopped_execs
+            out["ok"] = out["ok"] and all(
+                r.get("released") or r.get("left_alone") for r in stopped_execs
+            )
+        out["shutdown_resources"] = host.shutdown_resources(s, left)
+        out["ok"] = out["ok"] and out["shutdown_resources"]["cleanup_verified"]
+        if s.get("doctor") and not os.path.exists(
+            os.path.join(s["run"], "doctor", "doctor.json")
+        ):
+            out["doctor"] = host.run_doctor(s)
+        return _teardown_result(out)
+    raise host.Fail("usage", f"_down-step has no phase {phase!r}")
 
 
-def _down_all(host: Host, a: DownArgs | argparse.Namespace) -> Result:
-    """tooling lane (audit row 7): `down --all [--wait]`: stop every device of the caller (on a shared box only the caller's
-    own; never the runtime's background device), then check that none of their processes is left and report what is"""
+def _stopped_record(host: Host, sid: str | None) -> dict[str, Any] | None:
+    """the last record of session SID, which the device's record no longer is (a newer session replaced it): the copy the core
+    wrote into the session's run folder (runs/SID/session.json). Read only as the core wrote it (a regular file this user owns and
+    nobody else may write, in a folder of that kind, never through a link) and only when it names this session, this run folder
+    and this device."""
+    if (
+        not sid
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", sid)
+        or ".." in sid
+    ):
+        return None
+    run, me, fds = host.RUNS / sid, os.geteuid(), []
+
+    def own(fd: int, kind: Callable[[int], bool]) -> bool:
+        st = os.fstat(fd)
+        return (
+            kind(st.st_mode)
+            and st.st_uid == me
+            and not st.st_mode & 0o022
+            and st.st_size < 1 << 18
+        )
+
+    try:
+        fds.append(os.open(run, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
+        fds.append(
+            os.open(
+                "session.json",
+                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                dir_fd=fds[0],
+            )
+        )
+        doc = (
+            json.loads(os.read(fds[1], 1 << 18))
+            if own(fds[0], stat.S_ISDIR) and own(fds[1], stat.S_ISREG)
+            else None
+        )
+    except (OSError, ValueError):
+        doc = None
+    finally:
+        for fd in fds:
+            os.close(fd)
+    ours = isinstance(doc, dict) and (doc.get("id"), doc.get("run")) == (sid, str(run))
+    return (
+        doc if ours and (doc.get("device") or None) == (host.DEVICE or None) else None
+    )
+
+
+def _down_all_end(a: argparse.Namespace, host: Host) -> Result:
+    """`down --all` after its devices were stopped: until none of their launch's processes and none of the devices the verb meant
+    is left (--wait, up to --timeout), else what is there now; what anyone else left over; the shared roots no launch uses"""
     import frostline_sessions as S
 
-    member = (
-        host.MULTI
-        and not host.GATED
-        and host.CALLER
-        and not host.USERS.is_admin(host.CALLER)
-    )
-    withdrawn = host._pool_withdraw_all(
-        member
-    )  # lab 3 v198 (REVIEW-1266 P1-3): before the snapshot, so no refill starts after it
-    # The core answers this child's `ps` as the service user: every device and every leftover on the box. A team account sees
-    # what its own `ps` shows (its own devices, no leftover of anyone else's), so the rest is neither stopped nor named.
-    team = bool(host.MULTI and host.CALLER)
-    mine = [
-        r
-        for r in S.live(include_internal=False)
-        if not member or r.get("owner") == host.CALLER
-    ]
-    stopped, t0 = [], host.time.time()
-    env = dict(os.environ)
-    env.pop("FROSTLINE_DEVICE", None)
-    for r in mine:
-        # down-by-session: each device's down names the session this listing saw, so a session that started on that device
-        # after the listing (another agent's `up`, a warm claim) is not stopped by a down --all that never saw it
-        argv = (
-            [sys.executable, "-B", str(Path(host.entry_file).resolve())]
-            + (["--device", r["device"]] if r["device"] else [])
-            + [
-                "down",
-                "--timeout",
-                str(a.timeout),
-                "--json",
-                "--no-refill",
-                "--why",
-                "down --all",
-            ]
-            + (["--session", str(r["session"])] if r.get("session") else [])
-            + (["--only-unclaimed"] if r.get("state") == "standby" else [])
-        )  # REVIEW-1286 F2: a standby claimed since keeps its id: not ours
-        try:
-            p = host.subprocess.run(
-                argv,
-                capture_output=True,
-                text=True,
-                stdin=host.subprocess.DEVNULL,
-                env=env,
-                timeout=a.timeout + 60,
-            )
-            try:
-                res = json.loads(p.stdout.strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                res = {"ok": False, "message": (p.stderr or p.stdout)[-300:]}
-        except host.subprocess.TimeoutExpired:
-            res = {
-                "ok": False,
-                "error": "timeout",
-                "message": "down did not return within %.0f s" % (a.timeout + 60),
-            }
-        stopped.append(
-            {
-                "device": r["device"],
-                "session": r["session"],
-                "app": r["app"],
-                "ok": bool(res.get("ok")),
-                "down_s": res.get("down_s"),
-                "leftover": res.get("leftover") or [],
-                "reaped": res.get("reaped") or [],
-                **(
-                    {"remaining_resources": res["remaining_resources"]}
-                    if res.get("remaining_resources")
-                    else {}
-                ),
-                **(
-                    {"not_current": True, "current": res.get("current")}
-                    if res.get("not_current")
-                    else {}
-                ),
-                **(
-                    {"superseded_by": res.get("superseded_by")}
-                    if res.get("superseded_by")
-                    else {}
-                ),
-                **({"message": res.get("message")} if not res.get("ok") else {}),
-            }
-        )
-    prefixes = {r["prefix"] for r in mine if r.get("prefix")}
-    newer = {
-        s["device"] for s in stopped if s.get("not_current") or s.get("superseded_by")
-    }
-    meant = {(r["device"], r["session"]) for r in mine if r["device"] not in newer}
+    prefixes = set(json.loads(a.prefixes))
+    meant = {(device or "", sid) for device, sid in json.loads(a.meant)}
 
-    # a device counts as still live only while the session this down --all meant is on it (a newer one is not ours to wait for)
     def live_fn() -> list[str]:
         return sorted(
             str(x["device"])
-            for x in S.live(include_internal=False)  # noqa: E731
-            if (x["device"], x.get("session")) in meant
+            for x in S.live(include_internal=False)
+            if ((x["device"] or ""), x.get("session")) in meant
         )
 
     if a.wait:
@@ -523,113 +548,38 @@ def _down_all(host: Host, a: DownArgs | argparse.Namespace) -> Result:
     else:
         left, live = [p for p in S.scan() if p.get("prefix") in prefixes], live_fn()
         ok, waited = not left and not live, 0.0
-    others = [] if team else S.ps()["leftover"]
-    out = {
-        "ok": ok and all(s["ok"] for s in stopped),
-        "all": True,
-        "stopped": stopped,
-        "count": len(stopped),
-        "still_live": live,
-        "left_processes": [
-            {k: p[k] for k in ("pid", "comm", "prefix", "age_s")} for p in left
-        ][:40],
-        "cleanup_verified": bool(ok and a.wait),
-        "waited_s": waited,
-        "total_s": round(host.time.time() - t0, 1),
-        "other_leftover": [line for line in others if line["prefix"] not in prefixes],
+    release = getattr(host, "_release_stale_stable_roots", None)
+    return {
+        "settled": ok,
+        "waited": waited,
+        "left": [
+            {k: p.get(k) for k in ("pid", "comm", "prefix", "age_s")} for p in left
+        ],
+        "live": live,
+        "others": [] if host.MULTI and host.CALLER else S.ps()["leftover"],
+        "freed": release() if release else [],
     }
-    release = getattr(
-        host, "_release_stale_stable_roots", None
-    )  # a host without it (a test double) releases nothing
-    freed = (
-        release() if release else []
-    )  # the shared stable roots no launch uses go with the devices
-    if freed:
-        out["stable_views_released"] = freed
-    if withdrawn:
-        out["refills_withdrawn"] = withdrawn
-    started = sorted(newer, key=str)
-    if started:
-        out["started_meanwhile"] = (
-            started  # down-by-session: these devices run a session that began after the listing; left alone
-        )
-    if not stopped:
-        out["note"] = "nothing of yours was up"
-    out["teardown"] = "complete"
-    out["remaining_resources"] = (
-        [{"kind": "device", "device": dev} for dev in live]
-        + ([{"kind": "runtime-processes", "count": len(left)}] if left else [])
-        + [
-            dict(resource, device=row["device"])
-            for row in stopped
-            for resource in row.get("remaining_resources", [])
-        ]
-    )
-    if not out["ok"]:
-        out["teardown"] = "partial" if out["remaining_resources"] else "unverified"
-        raise host.Fail(
-            "cleanup-failed",
-            f"down --all stopped {len(stopped):d} device(s) but {(f'{len(left):d} process(es) are left after {waited:.0f} s' if left else 'still live: {}'.format(', '.join(live)) if live else 'a down failed')!s}",
-            next=_leftover_next([p["pid"] for p in left])
-            if left
-            else "frostline ps   (what is still up)",
-            **{k: v for k, v in out.items() if k != "ok"},
-        )
-    if not a.wait and stopped:
-        out["note"] = (
-            "add --wait to have the leftover check repeated until nothing is left"
-        )
-    return out
 
 
-def _cmd_down(
-    host: Host,
-    a: DownArgs | argparse.Namespace,
-    s: dict | None,
-    pool_epoch: int | None = None,
+def _addressed(a: argparse.Namespace) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if a.session:
+        out["session"] = a.session
+    if a.started_before is not None:
+        out["started_before"] = a.started_before
+    if a.unclaimed:
+        out["unclaimed"] = True
+    return out or {"device": "default"}
+
+
+def _down_finish(
+    a: argparse.Namespace, host: Host, s0: dict, superseded: str | None
 ) -> Result:
-    by = dict(
-        host.stop_requester(getattr(a, "why", None)), addressed=host._down_addressed(a)
-    )
-    with host._standby_claim_held(s, getattr(a, "timeout", None)) as held:
-        if held and s is not None:
-            current = host.read_session()
-            if current is None or current.get("id") != s["id"]:
-                return {
-                    "ok": True,
-                    "already": True,
-                    "session": s["id"],
-                    "superseded_by": (current or {}).get("id"),
-                }
-            s = current
-        early, asked = host._down_ask(a, s, by)
-    if early is not None:
-        return early
-    s, stopped_execs, alive_at_down, out_audio = asked
-    deadline = host.time.time() + a.timeout
-    while host.time.time() < deadline and host.supervisor_alive(s):
-        host.time.sleep(0.25)
-    if host.supervisor_alive(s):
-        # perf-census wishlist: `down --timeout 12` at 12 devices left the teardown going and the next `up` said "already
-        # stopping" with nothing to wait on. The stop was asked for and goes on: say so, and what waits for its end.
-        dv = f"--device {host.DEVICE} " if host.DEVICE else ""
-        raise host.Fail(
-            "timeout",
-            f"the stop was asked for, but the device is still tearing down after {int(a.timeout):d} s (it goes on by itself)",
-            session=s["id"],
-            stopping=True,
-            teardown="partial",
-            remaining_resources=[
-                {"kind": "supervisor", "pid": s.get("supervisor_pid")}
-            ],
-            next=f"frostline {dv}wait --for device-gone --timeout 120   (returns when it is down); or frostline {dv}down --wait --timeout 120",
-        )
-    # REVIEW-1263 F4: the record read again after the wait may be a NEWER session (this one ended, an `up` waiting on the device
-    # lock published its own). Everything below acts on the session this down read first; the newer one is never touched.
-    cur = host.read_session()
-    superseded = cur.get("id") if cur and cur.get("id") != s["id"] else None
-    if cur and not superseded:
-        s = cur
+    """the second half of the old `_cmd_down`, from the record read after the supervisor ended (REVIEW-1263 F4: it acts on
+    the session this down meant; a newer one on the device, SUPERSEDED, is never touched)"""
+    s = s0
+    stopped_execs = json.loads(a.execs) if a.execs else []
+    out_audio = json.loads(a.audio) if a.audio else None
     host._drop_launch_secrets(
         s
     )  # canon4.26 goal 2: normally the runner deleted it already
@@ -637,23 +587,19 @@ def _cmd_down(
     if s.get("state") not in ("ended", "failed"):
         host.killrun(s, "KILL")
         s["state"], s["ended"] = "ended", host.time.time()
-        with contextlib.suppress(host.Fail):  # the supervisor finished it first
-            host.write_session(s, fields=("state", "ended"))
     left, reaped = host.reap_leftovers(
         s
     )  # lab 3 v53 L3-0299: down reaps what the teardown left (exact PIDs)
     waited = None
-    if getattr(a, "wait", False) and s.get(
-        "prefix"
-    ):  # perf-census wishlist: one device, verifiably stopped (as down --all --wait)
+    if a.wait and s.get("prefix"):
         import frostline_sessions as S
 
-        gone, waited, still, _ = _wait_gone(
+        _gone, waited, still, _ = _wait_gone(
             host,
             {s["prefix"]},
             S.scan,
             lambda: [],
-            timeout=max(1.0, deadline - host.time.time()),
+            timeout=max(1.0, a.finish_by - host.time.time()),
         )
         left = left or [p["pid"] for p in still]
     mldr = [
@@ -661,11 +607,11 @@ def _cmd_down(
         for p in os.listdir("/proc")
         if p.isdigit() and host._comm(p) in (b"mldr", b"DisplayHost", b"darlingserver")
     ]
-    out = {
+    out: Result = {
         "ok": not left,
         "session": s["id"],
         "state": s.get("state"),
-        "down_s": round(host.time.time() - host.T_START, 1),
+        "down_s": round(host.time.time() - a.started, 1),
         "leftover": left,
         "reaped": reaped,
         "darling_procs_on_host": len(mldr),
@@ -689,7 +635,7 @@ def _cmd_down(
     ):  # lab 2 wave 1 (H11): every --doctor session ends with its report in RUN/doctor/
         out["doctor"] = host.run_doctor(s)
     try:  # canon4.19 goal 4
-        lr = host._learn_services_at_down(s, alive_at_down)
+        lr = host._learn_services_at_down(s, a.alive_at_down)
         if lr:
             out["services_learned"] = lr
     except Exception as error:  # noqa: BLE001 - advisory, never fails down
@@ -704,17 +650,34 @@ def _cmd_down(
     if kick:
         out["order_records"] = kick
     try:  # lab 3 v197: the warm pool boots this device's next standby (advisory, never fails down)
-        # lab 3 v198 (REVIEW-1266 P1-3): `down --all` asks its children for none
-        pool = (
-            None
-            if getattr(a, "no_refill", False)
-            else host._pool_request_refill(s, out, pool_epoch)
-        )
+        pool = None if a.no_refill else host._pool_request_refill(s, out, a.pool_epoch)
         if pool:
             out["warm_pool"] = pool
     except Exception as error:  # noqa: BLE001
         out["warm_pool"] = {"error": repr(error)[:200]}
     return out
+
+
+def _wait_gone(
+    host: Host,
+    prefixes: set[str],
+    scan_fn: Callable[[], list[dict[str, Any]]],
+    live_fn: Callable[[], list[str]],
+    timeout: float = 60.0,
+    period: float = 0.25,
+) -> tuple[bool, float, list[dict[str, Any]], list[str]]:
+    """until no process names one of `prefixes` and live_fn() (device names still live) is empty, or timeout.
+    -> (ok, waited_s, left processes, still-live devices)"""
+    t0 = host.time.time()
+    while True:
+        left = [p for p in scan_fn() if p.get("prefix") in prefixes]
+        live = live_fn()
+        waited = host.time.time() - t0
+        if not left and not live:
+            return True, round(waited, 2), [], []
+        if waited >= timeout:
+            return False, round(waited, 2), left, live
+        host.time.sleep(period)
 
 
 def relaunch(a: RelaunchArgs | argparse.Namespace, host: Host) -> Result:
@@ -1773,10 +1736,31 @@ def _cmd_test(
         finally:
             pixels.close()
         note(f"iteration {iname} stop={stop} app_run={app_run}")
-        try:
-            host.cmd_down(argparse.Namespace(timeout=300))
-        except host.Fail as f:
-            note(f"down: {f.kind} {f.message}")
+        try:  # the Go core's `down`, through the front (the device's own stop, whatever session runs there)
+            downed = host.subprocess.run(
+                host.via_front(
+                    [sys.executable, "-B", str(Path(host.entry_file).resolve())]
+                    + (["--device", host.DEVICE] if host.DEVICE else []),
+                    [
+                        "down",
+                        "--json",
+                        "--timeout",
+                        "300",
+                        "--why",
+                        "test: the iteration is over",
+                    ],
+                ),
+                capture_output=True,
+                text=True,
+                stdin=host.subprocess.DEVNULL,
+                timeout=420,
+            )
+            if downed.returncode:
+                note(
+                    f"down: exit {downed.returncode} {(downed.stdout or downed.stderr)[-200:]}"
+                )
+        except (OSError, host.subprocess.TimeoutExpired) as error:
+            note(f"down: {type(error).__name__}")
         if same_ctx is not None:
             try:
                 same_ctx.__exit__(None, None, None)

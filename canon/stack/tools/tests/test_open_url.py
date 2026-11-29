@@ -55,13 +55,13 @@ class OpenURL(unittest.TestCase):
         with (
             patch.object(F, "live_session", side_effect=[before, browser]),
             patch.object(F.H, "resolve_registry_app", return_value="/Safari.app"),
-            patch.object(F, "cmd_down", return_value={"ok": True}) as stop,
+            patch.object(F, "_down_own_session", return_value={"ok": True}) as stop,
             patch.object(
                 F, "_launch_up", return_value={"ok": True, "session": "browser"}
             ) as launch,
         ):
             self.assertIs(F._open_url_session("https://example.com"), browser)
-        self.assertEqual(stop.call_args.args[0].session, "settings")
+        stop.assert_called_once_with("settings")
         self.assertEqual(launch.call_args.args[0].target, "safari")
         self.assertEqual(launch.call_args.args[0].variant, "webkit")
 
@@ -70,7 +70,9 @@ class OpenURL(unittest.TestCase):
         with (
             patch.object(F, "live_session", return_value=before),
             patch.object(F.H, "resolve_registry_app", return_value="/Safari.app"),
-            patch.object(F, "cmd_down", return_value={"ok": True, "not_current": True}),
+            patch.object(
+                F, "_down_own_session", return_value={"ok": True, "not_current": True}
+            ),
             patch.object(F, "_launch_up") as launch,
             self.assertRaises(F.Fail) as error,
         ):
@@ -86,7 +88,7 @@ class OpenURL(unittest.TestCase):
         }
         with (
             patch.object(F, "live_session", return_value=browser),
-            patch.object(F, "cmd_down") as stop,
+            patch.object(F, "_down_own_session") as stop,
         ):
             self.assertIs(F._open_url_session("http://example.com"), browser)
         stop.assert_not_called()

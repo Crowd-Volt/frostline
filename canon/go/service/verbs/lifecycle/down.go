@@ -1,0 +1,717 @@
+package lifecycleverbs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/domain/lifecycle"
+	"frostline/domain/status"
+	"frostline/ports"
+	"frostline/schema"
+	"frostline/service"
+)
+
+// DownSessions is the session records `down` reads and writes: the core's own store, written as the core (the same write as
+// `_session merge`, so the run folder's projection follows).
+type DownSessions interface {
+	Get(ctx context.Context, key string) ([]byte, bool, error)
+	Merge(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage) (bool, error)
+}
+
+// Down serves `frostline down` (frostline_commands.lifecycle.down): it decides which session is meant, orders the stop, waits
+// for the supervisor and records the end; the host's effects (pool, execs, processes, mounts) are the Stopper's steps.
+type Down struct {
+	Stopper  ports.DeviceStopper
+	Sessions DownSessions
+	// Claim takes the device's standby-claim lock, the one `up --warm` holds (ports.ErrClaimBusy when a claim holds it for longer
+	// than within). The solo device is "".
+	Claim func(ctx context.Context, device string, within time.Duration) (release func(), err error)
+	// Exit returns once the process is gone, after within, or when ctx ends, and reports whether it is gone.
+	Exit func(ctx context.Context, pid int, within time.Duration) (bool, error)
+	Reads
+}
+
+// downTimeout is `down --timeout`'s default.
+const downTimeout = 240.0
+
+// downOpts are the words of one call that are not about which session is meant.
+type downOpts struct {
+	why      string
+	timeout  float64
+	wait     bool
+	noRefill bool
+	force    bool // set for the children of an admin's --all: they act on other accounts' devices (stock's children skipped the owner gate)
+}
+
+func (o downOpts) words(ask lifecycle.DownAsk) ports.StopWords {
+	return ports.StopWords{Session: ask.Session, StartedBefore: ask.StartedBefore, Unclaimed: ask.Unclaimed, Why: o.why,
+		Timeout: o.timeout, NoRefill: o.noRefill, Wait: o.wait}
+}
+
+func unixSeconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
+
+// stopFailure is a refusal as the CLI's Fail makes it.
+func stopFailure(class, message string, fields map[string]any) *ports.StopFailure {
+	raw := make(map[string]json.RawMessage, len(fields))
+	for k, v := range fields {
+		raw[k] = mustRaw(v)
+	}
+	return &ports.StopFailure{Class: class, Message: message, Fields: raw}
+}
+
+// plain is a step's answer as the object the verb works on.
+func plain(a ports.StopAnswer) map[string]any {
+	out := make(map[string]any, len(a))
+	for k, v := range a {
+		var value any
+		if json.Unmarshal(v, &value) == nil {
+			out[k] = value
+		}
+	}
+	return out
+}
+
+// rowsOf is a JSON list of objects (nil for none).
+func rowsOf(raw json.RawMessage) []map[string]any {
+	rows := []map[string]any{}
+	if json.Unmarshal(raw, &rows) != nil || rows == nil {
+		return []map[string]any{}
+	}
+	return rows
+}
+
+// failureOf is err as a refusal: a step's own, else an internal failure.
+func failureOf(err error) *ports.StopFailure {
+	var f *ports.StopFailure
+	if errors.As(err, &f) {
+		return f
+	}
+	return stopFailure("internal", err.Error(), nil)
+}
+
+// defaultNext is frostline_core.NEXT_BY_KIND for the classes `down` answers with: the next step of an error that names none.
+var defaultNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
+	"usage":          "frostline down --help",
+	"busy":           "frostline devices",
+	"no-session":     "frostline up NAME   (frostline apps lists the names; frostline status says what is running)",
+	"timeout":        "frostline screenshot, then frostline wait-for LABEL --timeout 20 (or wait-stable --timeout 20)",
+	"cleanup-failed": "ask the administrator to check cleanup helper permissions and retry down",
+	"error":          "frostline doctor --last",
+	"internal":       "frostline report --out /tmp   (a bundle to attach)",
+}
+
+// exitOf is frostline_core.EXIT for the classes `down` answers with (anything else is a plain error, 1).
+func exitOf(class string) (exit int, code wire.Code) {
+	switch class {
+	case "usage":
+		return 2, wire.CodeUsage
+	case "no-session":
+		return 3, wire.CodeNoSession
+	case "busy":
+		return 4, wire.CodeBusy
+	case "timeout":
+		return 5, wire.CodeDeadline
+	case "internal":
+		return 22, wire.CodeDeviceFailure
+	}
+	return 1, wire.CodeDeviceFailure
+}
+
+// downRec is a stored session as `down` judges it.
+type downRec struct {
+	doc     map[string]any
+	raw     []byte
+	id      string
+	state   string
+	rec     service.SessionRecord
+	standby bool
+}
+
+func (r *downRec) session() *lifecycle.DownSession {
+	if r == nil {
+		return nil
+	}
+	s := &lifecycle.DownSession{ID: r.id}
+	s.TUp, _ = r.doc["t_up"].(float64)
+	if sb, ok := r.doc["standby"].(map[string]any); ok {
+		s.ClaimedAt, _ = sb["claimed_at"].(float64)
+		s.ClaimBundleID = str(sb, "claim_bundle_id")
+	}
+	return s
+}
+
+func (r *downRec) value(key string) any {
+	if r == nil {
+		return nil
+	}
+	return nilIfEmpty(str(r.doc, key))
+}
+
+func (h *Down) read(ctx context.Context, key string) (*downRec, error) {
+	raw, found, err := h.Sessions.Get(ctx, key)
+	if err != nil || !found {
+		return nil, err
+	}
+	r := &downRec{raw: raw}
+	if json.Unmarshal(raw, &r.doc) != nil || json.Unmarshal(raw, &r.rec) != nil || r.doc == nil {
+		return nil, nil //nolint:nilnil,nilerr // a record that is not a session is none
+	}
+	r.id, r.state = str(r.doc, "id"), str(r.doc, "state")
+	r.standby = r.doc["standby"] != nil && r.doc["standby"] != false
+	return r, nil
+}
+
+func (h *Down) alive(r *downRec) bool {
+	return r.rec.SupervisorPID > 0 && h.Judge().Judge(&r.rec) == service.Alive
+}
+
+// supervisorGone waits until the session's supervisor has ended, up to until (frostline_core.supervisor_alive, watched
+// instead of polled): its process is watched for exit, then the record is judged again, which still counts a supervisor
+// that has just started as alive for a few seconds.
+func (h *Down) supervisorGone(ctx context.Context, r *downRec, until time.Time) bool {
+	if h.Judge().Judge(&r.rec) != service.Alive {
+		return true
+	}
+	if pid := r.rec.SupervisorPID; pid > 0 && h.Exit != nil {
+		gone, err := h.Exit(ctx, pid, max(0, until.Sub(h.now())))
+		if err != nil || !gone {
+			return false
+		}
+	}
+	if h.Judge().Judge(&r.rec) != service.Alive {
+		return true
+	}
+	timer := time.NewTimer(min(max(0, until.Sub(h.now())), time.Duration(service.SupervisorGraceS*float64(time.Second))))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-ctx.Done():
+		return false
+	}
+	return h.Judge().Judge(&r.rec) != service.Alive
+}
+
+func target(c *service.Request, device string) ports.StopTarget {
+	account := c.Principal.Account
+	if c.Principal.Role == local.RoleService {
+		account = ""
+	}
+	return ports.StopTarget{Device: device, Account: account, Env: c.Env}
+}
+
+// Handle answers one down call.
+func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
+	started := h.now()
+	args, ok := typedArgs[schema.DownArgs](c.Args)
+	if !ok {
+		return service.Reply{}, failure(wire.CodeUsage, "down takes no arguments of that kind")
+	}
+	ask := lifecycle.DownAsk{Session: deref(args.Session), StartedBefore: args.StartedBefore, Unclaimed: isSet(args.Unclaimed)}
+	opts := downOpts{why: deref(args.Why), timeout: downTimeout, wait: isSet(args.Wait), noRefill: isSet(args.NoRefill)}
+	if args.Timeout != nil {
+		opts.timeout = *args.Timeout
+	}
+	if isSet(args.All) {
+		if msg := lifecycle.DownAllUsage(ask); msg != "" {
+			return h.refuse(c, started, stopFailure("usage", msg, nil)), nil
+		}
+		return h.all(ctx, c, started, opts)
+	}
+	if ask.StartedBefore != nil && !lifecycle.ValidStartedBefore(*ask.StartedBefore) {
+		return h.refuse(c, started, stopFailure("usage", fmt.Sprintf("--started-before takes a time in seconds since 1970 (got %v)", *ask.StartedBefore), nil)), nil
+	}
+	res, err := h.one(ctx, c, string(c.Device), ask, opts, started)
+	if err != nil {
+		return h.refuse(c, started, failureOf(err)), nil
+	}
+	return h.answer(c, started, res)
+}
+
+// one stops one device (frostline_commands.lifecycle.down and _cmd_down): the pool's cancel, the decision, the stop asked, the
+// wait for the supervisor, the end of the record, the rest of the teardown, and the background build's hold at the end.
+func (h *Down) one(ctx context.Context, c *service.Request, device string, ask lifecycle.DownAsk, o downOpts, started time.Time) (map[string]any, error) {
+	tgt, words, key := target(c, device), o.words(ask), device
+	tgt.Force = o.force
+	if key == "" {
+		key = soloKey
+	}
+	begun, err := h.Stopper.Begin(ctx, tgt, words)
+	if err != nil {
+		return nil, err
+	}
+	if !begun.Overlay {
+		defer func() { _ = h.Stopper.End(context.WithoutCancel(ctx), tgt) }() // the hold counts from the user's last down
+	}
+	cur, err := h.read(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	release := func() {}
+	if cur != nil && cur.standby {
+		within := time.Duration(max(o.timeout, 1) * float64(time.Second))
+		raw, claimErr := h.Claim(ctx, device, within)
+		release = sync.OnceFunc(raw) // let go once, whichever of the paths below gets there first
+		if err = claimErr; err != nil {
+			if errors.Is(err, ports.ErrClaimBusy) {
+				dv := ""
+				if device != "" {
+					dv = "--device " + device + " "
+				}
+				return nil, stopFailure("busy", "a warm claim of the standby on this device is in progress: nothing was stopped",
+					map[string]any{"next": "frostline " + dv + "down   (again, once the claim is done)"})
+			}
+			return nil, err
+		}
+		again, rerr := h.read(ctx, key)
+		if rerr != nil {
+			release()
+			return nil, rerr
+		}
+		if again == nil || again.id != cur.id {
+			release()
+			return alreadyStopped(map[string]any{"ok": true, "already": true, "session": cur.id, "superseded_by": again.value("id")}), nil
+		}
+		cur = again
+	}
+	defer release()
+	early, asked, err := h.ask(ctx, tgt, key, device, ask, words, cur)
+	release()
+	if early != nil || err != nil {
+		return early, err
+	}
+	if cur == nil {
+		return nil, noSession()
+	}
+	deadline := h.now().Add(time.Duration(o.timeout * float64(time.Second)))
+	if !h.supervisorGone(ctx, cur, deadline) {
+		dv := ""
+		if device != "" {
+			dv = "--device " + device + " "
+		}
+		return nil, stopFailure("timeout", fmt.Sprintf("the stop was asked for, but the device is still tearing down after %d s (it goes on by itself)", int(o.timeout)),
+			map[string]any{"session": cur.id, "stopping": true, "teardown": "partial",
+				"remaining_resources": []map[string]any{{"kind": "supervisor", "pid": cur.rec.SupervisorPID}},
+				"next":                "frostline " + dv + "wait --for device-gone --timeout 120   (returns when it is down); or frostline " + dv + "down --wait --timeout 120"})
+	}
+	// the record read again may be a NEWER session (this one ended, an `up` waiting on the device lock published its own): what
+	// follows acts on the session this down read first, and the newer one is never touched
+	after, err := h.read(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	fin := &ports.StopFinish{Execs: asked.ExecsStopped, Audio: asked.Audio, AliveAtDown: asked.AliveAtDown, PoolEpoch: begun.PoolEpoch,
+		Started: unixSeconds(started), Deadline: unixSeconds(deadline)}
+	before := cur.state
+	if after != nil && after.id == cur.id {
+		before = after.state // a newer session on the device is the step's to name (it reads the store), never this down's to end
+	}
+	answered, err := h.Stopper.Finish(ctx, tgt, words, cur.id, fin)
+	if err != nil {
+		return nil, err
+	}
+	res := plain(answered)
+	// the record is ended after the teardown, by the core: a session whose supervisor did not finish it is ended here, but only
+	// while the record is still this session's
+	if !terminal(before) && res["state"] == "ended" {
+		// the store applies a merge only to the record whose id the document carries (MergeSession), so the id is in it
+		doc, merr := json.Marshal(map[string]any{"id": cur.id, "state": "ended", "ended": unixSeconds(h.now())})
+		if merr == nil {
+			_, _ = h.Sessions.Merge(ctx, key, doc, []string{"state", "ended"}, map[string]json.RawMessage{"id": mustRaw(cur.id)})
+		}
+	}
+	return res, nil
+}
+
+// alreadyStopped is the stock teardown result of an answer that stopped nothing (_teardown_result: no resources remain).
+func alreadyStopped(m map[string]any) map[string]any {
+	m["remaining_resources"], m["teardown"] = []any{}, "already-stopped"
+	return m
+}
+
+func mustRaw(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+// ask is the part of `down` that decides and asks (_down_ask): the answer when it is done here (not the session meant, or
+// already ended), else the stop asked of the session.
+func (h *Down) ask(ctx context.Context, tgt ports.StopTarget, key, device string, ask lifecycle.DownAsk, words ports.StopWords, cur *downRec) (map[string]any, ports.StopAsk, error) {
+	if miss := lifecycle.DownMismatch(ask, device, cur.session()); miss != "" {
+		if err := h.Stopper.Refuse(ctx, tgt, words, miss); err != nil {
+			return nil, ports.StopAsk{}, err
+		}
+		return alreadyStopped(map[string]any{"ok": true, "already": true, "not_current": true, "session": nilIfEmpty(ask.Session), "current": cur.value("id"),
+			"current_state": cur.value("state"), "message": miss + ": nothing was stopped"}), ports.StopAsk{}, nil
+	}
+	if cur == nil {
+		return nil, ports.StopAsk{}, noSession()
+	}
+	if terminal(cur.state) && !h.alive(cur) {
+		res, err := h.Stopper.Reap(ctx, tgt, words, cur.id)
+		return plain(res), ports.StopAsk{}, err
+	}
+	asked, err := h.Stopper.Ask(ctx, tgt, words, cur.id)
+	if err != nil {
+		return nil, asked, err
+	}
+	if asked.Changed {
+		return map[string]any{"ok": true, "already": true, "session": cur.id, "superseded_by": nilIfEmpty(asked.Current)}, asked, nil
+	}
+	// REVIEW-1286 F9: the first stop asked is the one that ended it; a second down during the teardown does not rename it
+	doc, err := json.Marshal(map[string]json.RawMessage{"id": mustRaw(cur.id), "stop_by": asked.By}) // the store's rule: the id of the record meant
+	if err != nil {
+		return nil, asked, err
+	}
+	if _, err := h.Sessions.Merge(ctx, key, doc, []string{"stop_by"}, map[string]json.RawMessage{"id": mustRaw(cur.id)}); err != nil {
+		return nil, asked, fmt.Errorf("the stop could not be recorded: %w", err)
+	}
+	return nil, asked, nil
+}
+
+// all is `down --all` (_down_all): every live device of the caller (a member's own on a shared box, never the runtime's own
+// device), each stopped by the session its listing saw, then the check that none of their processes is left.
+func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o downOpts) (service.Reply, error) {
+	w := h.who(c)
+	member := w.Team && w.Account != "" && !w.Admin
+	tgt := target(c, "")
+	withdrawn, err := h.Stopper.AllBegin(ctx, tgt) // before the snapshot, so no refill starts after it
+	if err != nil {
+		return h.refuse(c, started, failureOf(err)), nil
+	}
+	rows, err := h.rows(ctx, w)
+	if err != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device's session records could not be read; nothing was done")
+	}
+	mine, _ := lifecycle.DownAllScope(rows, w.Account, member)
+	child := downOpts{why: "down --all", timeout: o.timeout, noRefill: true, force: w.Admin}
+	stopped := make([]map[string]any, 0, len(mine))
+	for i := range mine {
+		r := &mine[i]
+		res, err := h.one(ctx, c, r.Device, r.StopsOne(), child, h.now())
+		if err != nil {
+			f := failureOf(err)
+			res = map[string]any{"ok": false, "error": f.Class, "message": f.Message}
+			for k, v := range plain(f.Fields) {
+				res[k] = v
+			}
+		}
+		row := map[string]any{"device": nilIfEmpty(r.Device), "session": nilIfEmpty(r.Session), "app": nilIfEmpty(r.App), "ok": res["ok"] == true,
+			"down_s": res["down_s"], "leftover": listOr(res["leftover"]), "reaped": listOr(res["reaped"])}
+		if v, ok := res["remaining_resources"]; ok && truthy(v) {
+			row["remaining_resources"] = v
+		}
+		if res["not_current"] == true {
+			row["not_current"], row["current"] = true, res["current"]
+		}
+		if v, ok := res["superseded_by"]; ok && truthy(v) {
+			row["superseded_by"] = v
+		}
+		if res["ok"] != true {
+			row["message"] = res["message"]
+		}
+		stopped = append(stopped, row)
+	}
+	return h.allEnd(ctx, c, started, o, tgt, mine, stopped, withdrawn)
+}
+
+func listOr(v any) any {
+	if l, ok := v.([]any); ok && len(l) > 0 {
+		return l
+	}
+	return []any{}
+}
+
+func truthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case []any:
+		return len(x) > 0
+	}
+	return true
+}
+
+// rows are the live sessions as `down --all` lists them (frostline_sessions.live without the runtime's own devices).
+func (h *Down) rows(ctx context.Context, w who) ([]lifecycle.DownRow, error) {
+	all, err := h.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	owners, err := h.owners(ctx, w)
+	if err != nil {
+		return nil, err
+	}
+	var rows []lifecycle.DownRow
+	for _, s := range all {
+		if terminal(str(s.doc, "state")) || !s.alive || s.device() == bgDevice {
+			continue
+		}
+		app := ""
+		if a, ok := s.doc["app"].(map[string]any); ok {
+			app = str(a, "app_name")
+		}
+		rows = append(rows, lifecycle.DownRow{Device: s.device(), Session: str(s.doc, "id"), Owner: owners.of(s), State: str(s.doc, "state"),
+			Launch: str(s.doc, "prefix"), App: app})
+	}
+	return rows, nil
+}
+
+func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time, o downOpts, tgt ports.StopTarget,
+	mine []lifecycle.DownRow, stopped []map[string]any, withdrawn json.RawMessage) (service.Reply, error) {
+	prefixes := map[string]bool{}
+	for _, r := range mine {
+		if r.Launch != "" {
+			prefixes[r.Launch] = true
+		}
+	}
+	newer := map[string]bool{}
+	for _, s := range stopped {
+		if s["not_current"] == true || truthy(s["superseded_by"]) {
+			newer[fmt.Sprint(s["device"])] = true
+		}
+	}
+	var meant [][2]string
+	for _, r := range mine {
+		if !newer[fmt.Sprint(nilIfEmpty(r.Device))] {
+			meant = append(meant, [2]string{r.Device, r.Session})
+		}
+	}
+	end := ports.AllEnd{Meant: meant, Timeout: o.timeout, Wait: o.wait}
+	for p := range prefixes {
+		end.Prefixes = append(end.Prefixes, p)
+	}
+	ended, err := h.Stopper.AllEnd(ctx, tgt, end)
+	if err != nil {
+		return h.refuse(c, started, failureOf(err)), nil
+	}
+	stoppedOK := true
+	for _, s := range stopped {
+		stoppedOK = stoppedOK && s["ok"] == true
+	}
+	ok := ended.Settled && stoppedOK
+	left := rowsOf(ended.Left)
+	live := ended.Live
+	if live == nil {
+		live = []string{}
+	}
+	shown := left[:min(len(left), 40)]
+	if shown == nil {
+		shown = []map[string]any{}
+	}
+	others := []map[string]any{}
+	for _, line := range rowsOf(ended.Others) {
+		if p, _ := line["prefix"].(string); !prefixes[p] {
+			others = append(others, line)
+		}
+	}
+	out := map[string]any{"ok": ok, "all": true, "stopped": stopped, "count": len(stopped), "still_live": live, "left_processes": shown,
+		"cleanup_verified": ok && o.wait && ended.Settled, "waited_s": ended.Waited, "total_s": round1(h.now().Sub(started).Seconds()),
+		"other_leftover": others}
+	if len(ended.Freed) > 0 && string(ended.Freed) != "null" && string(ended.Freed) != "[]" {
+		out["stable_views_released"] = ended.Freed
+	}
+	if len(withdrawn) > 0 && string(withdrawn) != "null" && string(withdrawn) != "[]" && string(withdrawn) != "0" && string(withdrawn) != "false" {
+		out["refills_withdrawn"] = withdrawn
+	}
+	var meanwhile []string
+	for d := range newer {
+		if d == fmt.Sprint(nil) { // the solo session has no device name
+			d = "the solo session"
+		}
+		meanwhile = append(meanwhile, d)
+	}
+	if len(meanwhile) > 0 {
+		slices.Sort(meanwhile)
+		out["started_meanwhile"] = meanwhile
+	}
+	if len(stopped) == 0 {
+		out["note"] = "nothing of yours was up"
+	}
+	out["teardown"] = "complete"
+	remaining := []map[string]any{}
+	for _, d := range live {
+		remaining = append(remaining, map[string]any{"kind": "device", "device": d})
+	}
+	if len(left) > 0 {
+		remaining = append(remaining, map[string]any{"kind": "runtime-processes", "count": len(left)})
+	}
+	for _, row := range stopped {
+		if rr, isList := row["remaining_resources"].([]any); isList {
+			for _, r := range rr {
+				if m, isMap := r.(map[string]any); isMap {
+					merged := map[string]any{"device": row["device"]}
+					for k, v := range m {
+						merged[k] = v
+					}
+					remaining = append(remaining, merged)
+				}
+			}
+		}
+	}
+	out["remaining_resources"] = remaining
+	if !ok {
+		out["teardown"] = "unverified"
+		if len(remaining) > 0 {
+			out["teardown"] = "partial"
+		}
+		return h.refuse(c, started, allFailure(out, stopped, left, live, ended.Waited)), nil
+	}
+	if !o.wait && len(stopped) > 0 {
+		out["note"] = "add --wait to have the leftover check repeated until nothing is left"
+	}
+	return h.answer(c, started, out)
+}
+
+// allFailure is the cleanup-failed refusal of a `down --all` that left something: it carries the whole answer.
+func allFailure(out map[string]any, stopped []map[string]any, left []map[string]any, live []string, waited float64) *ports.StopFailure {
+	what := "a down failed"
+	next := "frostline ps   (what is still up)"
+	switch {
+	case len(left) > 0:
+		what = fmt.Sprintf("%d process(es) are left after %.0f s", len(left), waited)
+		pids := []int{}
+		for _, p := range left {
+			if n, ok := p["pid"].(float64); ok {
+				pids = append(pids, int(n))
+			}
+		}
+		next = leftoverNext(pids[:min(len(pids), 6)])
+	case len(live) > 0:
+		what = "still live: " + strings.Join(live, ", ")
+	}
+	fields := map[string]any{"next": next}
+	for k, v := range out {
+		if k != "ok" {
+			fields[k] = v
+		}
+	}
+	return stopFailure("cleanup-failed", fmt.Sprintf("down --all stopped %d device(s) but %s", len(stopped), what), fields)
+}
+
+// answer writes a `down` result; one that is not ok (a teardown that left something) is a refusal of class cleanup-failed.
+func (h *Down) answer(c *service.Request, started time.Time, res map[string]any) (service.Reply, error) {
+	if res["ok"] == false {
+		class, _ := res["error"].(string)
+		message, _ := res["message"].(string)
+		fields := map[string]any{}
+		for k, v := range res {
+			if k != "ok" && k != "error" && k != "message" {
+				fields[k] = v
+			}
+		}
+		return h.refuse(c, started, stopFailure(class, message, fields)), nil
+	}
+	return h.reply(c, "down", started, res, func(m status.Marks) []string { return downLines(m, res) })
+}
+
+// refuse is frostline_core's Fail for `down`: the JSON object on stdout (the human line on stderr), the exit of its class.
+func (h *Down) refuse(c *service.Request, started time.Time, f *ports.StopFailure) service.Reply {
+	exit, code := exitOf(f.Class)
+	obj := map[string]any{"ok": false, "cmd": "down", "error": f.Class, "message": f.Message}
+	for k, v := range f.Fields {
+		obj[k] = v
+	}
+	next := ""
+	if raw, ok := f.Fields["next"]; ok {
+		_ = json.Unmarshal(raw, &next) // the fields are raw JSON: a string only after decoding
+	}
+	if next == "" && defaultNext[f.Class] != "" {
+		next = defaultNext[f.Class]
+		obj["next"] = next
+	}
+	obj["ms"] = round1(float64(h.now().Sub(started).Microseconds()) / 1000)
+	body, err := json.Marshal(obj)
+	if err != nil {
+		body = nil
+	}
+	out, text := c.Stdout, string(body)+"\n"
+	if c.Output != wire.OutputJSON {
+		marks := status.UnicodeMarks
+		if h.Marks != nil {
+			marks = h.Marks(c)
+		}
+		out, text = c.Stderr, strings.Join(failureLines(marks, f.Message, "", next), "\n")+"\n"
+	}
+	if out != nil {
+		_, _ = fmt.Fprint(out, text)
+	}
+	return service.Reply{Code: exit, Started: true, Err: &wire.Error{Code: code, Message: f.Message, Effect: wire.EffectNone, Data: body}}
+}
+
+// downLines is frostline_human.r_down (no colour).
+func downLines(m status.Marks, o map[string]any) []string {
+	ok := func(text string) string { return m.OK + " " + text }
+	if o["not_current"] == true {
+		message, _ := o["message"].(string)
+		if message == "" {
+			message = "That session is not running here: nothing was stopped."
+		}
+		return []string{ok(message)}
+	}
+	if o["already"] == true {
+		return []string{ok("Nothing was running.")}
+	}
+	var newer []string
+	if s, _ := o["superseded_by"].(string); s != "" {
+		newer = append(newer, "  The device runs a newer session "+s+" now, which this down left alone.")
+	}
+	if list, ok := o["started_meanwhile"].([]string); ok {
+		for _, d := range list {
+			newer = append(newer, "  Left alone: a newer session started meanwhile on "+d)
+		}
+	}
+	if left, _ := o["leftover"].([]any); len(left) > 0 {
+		plural := "es"
+		if len(left) == 1 {
+			plural = ""
+		}
+		lines := []string{fmt.Sprintf("%s Stopped, but %d process%s outlived the session:", m.Warn, len(left), plural)}
+		for _, l := range left[:min(len(left), 5)] {
+			text := fmt.Sprint(l)
+			if r := []rune(text); len(r) > 120 {
+				text = string(r[:120])
+			}
+			lines = append(lines, "  "+text)
+		}
+		return append(append(lines, newer...), "  Next:  frostline down   (again; it only ever touches this session)")
+	}
+	seconds, _ := o["down_s"].(float64)
+	if math.IsNaN(seconds) {
+		seconds = 0
+	}
+	return append([]string{ok("Stopped  (" + status.HumanTime(seconds) + ")")}, newer...)
+}
+
+// Native is down, ready to register: a stop that repeats finds the device stopped, and answers so.
+func (h *Down) Native() service.Native {
+	return service.Native{Name: "down", Handle: h.Handle, Repeat: service.Converges, Gate: service.GrantRequired, OnLiveDevice: true,
+		NothingRunning: h.nothingRunning, NothingRunningNamed: true}
+}
+
+// nothingRunning is a down of a device where nothing was ever started: the default device, or one the call names (ruling 11-29:
+// `no-session`, exit 3, as stock).
+func (h *Down) nothingRunning(c *service.Request) service.Reply {
+	return h.refuse(c, h.now(), noSession())
+}
+
+// noSession is the refusal of a stop with nothing to stop, with the shutdown block of a teardown that was not done.
+func noSession() *ports.StopFailure {
+	return stopFailure("no-session", "no frostline session", map[string]any{"shutdown_resources": map[string]any{
+		"runtime_stopped": nil, "private_mounts": "unknown", "retained_shared_caches": []string{}, "errors": []string{"no-session"}, "cleanup_verified": false}})
+}

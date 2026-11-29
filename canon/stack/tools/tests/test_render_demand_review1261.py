@@ -224,7 +224,7 @@ class F1XctLease(Base):
         )  # every second of the wait, until the frames are there
         finally_close = body.index("pixels.close()", sleep)
         self.assertLess(body.rindex("finally:", 0, finally_close), finally_close)
-        self.assertLess(finally_close, body.index("host.cmd_down("))
+        self.assertLess(finally_close, body.index("host.via_front("))
 
 
 # ------------------------------------------------------------------------------------------------------------ finding 2

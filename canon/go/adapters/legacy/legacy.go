@@ -25,6 +25,10 @@ const KillGrace = 2 * time.Second
 // SecurePath is sudo's secure_path on Debian and Ubuntu, what the Python CLI saw under sudo.
 const SecurePath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
+// CoreStepEnv is the variable only the core sets, on the steps it runs itself (Runner.Capture); a caller's value is dropped
+// like FROSTLINE_CORE_IO_DIR. The CLI's core-only steps refuse to run without it.
+const CoreStepEnv = "FROSTLINE_CORE_STEP"
+
 // Runner runs the wrapper.
 type Runner struct {
 	Wrapper    string // $PREFIX/bin/frostline (the service-side Python CLI)
@@ -47,6 +51,9 @@ type Request struct {
 	Output  string
 	Argv    []string
 	Cols    int
+	// Step marks a step the core runs itself for one of its own verbs (Runner.Capture): the CLI runs the core-only steps
+	// (`_down-step`) only when it carries FROSTLINE_CORE_STEP.
+	Step bool
 }
 
 // Result is how the process ended.
@@ -60,7 +67,7 @@ type Result struct {
 // variable when the call names no device.
 func stripped(name string) bool {
 	return strings.HasPrefix(name, "SUDO_") || name == "FROSTLINE_GATED" || name == "FROSTLINE_CORE_IO_DIR" ||
-		name == "FROSTLINE_CORE_NONDUMPABLE" ||
+		name == "FROSTLINE_CORE_NONDUMPABLE" || name == CoreStepEnv ||
 		name == "FROSTLINE_DEVICE"
 }
 
@@ -76,6 +83,9 @@ func (r *Runner) Environ(req *Request) []string {
 	}
 	env["FROSTLINE_OUTPUT"] = req.Output
 	env["FROSTLINE_CORE_NONDUMPABLE"] = "1"
+	if req.Step {
+		env[CoreStepEnv] = "1"
+	}
 	if req.Cols > 0 {
 		env["COLUMNS"] = strconv.Itoa(req.Cols)
 	}
@@ -213,11 +223,11 @@ func exitCode(ps *os.ProcessState, err error) int {
 	return ps.ExitCode()
 }
 
-// Capture runs the wrapper once for an internal step of a Go verb, as account (the caller's account, "" for the service),
+// Capture runs the wrapper once for an internal step of a Go verb (the core's own child: it carries CoreStepEnv), as account (the caller's account, "" for the service),
 // and returns what it printed on stdout. An exit status other than 0 is an error, with the last of stderr in it.
 func (r *Runner) Capture(ctx context.Context, argv []string, env map[string]string, account string) ([]byte, error) {
 	var out, errOut limited
-	res, err := r.Run(ctx, &Request{Stdout: &out, Stderr: &errOut, Env: env, Argv: argv, Account: account, Output: "json"})
+	res, err := r.Run(ctx, &Request{Stdout: &out, Stderr: &errOut, Env: env, Argv: argv, Account: account, Output: "json", Step: true})
 	if err != nil {
 		return out.buf, err
 	}

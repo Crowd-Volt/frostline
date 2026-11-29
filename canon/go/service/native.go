@@ -96,6 +96,9 @@ type Native struct {
 	// OnLiveDevice marks the verbs frostline_core.ACTS_ON_LIVE_DEVICE names: a member's call that names no device runs on the
 	// one device they have up, else on their default device (the scope stage).
 	OnLiveDevice bool
+	// NothingRunningNamed extends NothingRunning to a device the call names, not only the default one: a stop of a device that was
+	// never started says there is no session there (as stock `down` did), for a member's own namespace and an admin's alike.
+	NothingRunningNamed bool
 }
 
 // ErrNative is a registration the pipeline refuses to build.

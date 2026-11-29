@@ -548,15 +548,15 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
         what = 'device %s (it belongs to %s)' % (device, owner)
     if admin and force:
         return None
-    nxt = ('frostline %s --force   (you are an admin: act on it anyway)' % cmd) if admin else \
+    nxt = ('frostline down --all   (you are an admin: it stops every device on the box, other accounts\' too)' if cmd == 'down' else 'frostline %s --force   (you are an admin: act on it anyway)' % cmd) if admin else \
         'frostline %s   (on your own device, %s; frostline devices shows who owns what)' % (cmd, default_device(user))
-    return ('%s is not yours: %s needs its owner%s' % (what, cmd, ' or an admin with --force' if not admin else ' (or --force)'), nxt)
+    return ('%s is not yours: %s needs its owner%s' % (what, cmd, ' or an admin with --force' if not admin else '' if cmd == 'down' else ' (or --force)'), nxt)
 
 
 # lab 4 L4-0228 (#438 review H1): the hidden commands a member may type (through the client): _shot (the client's screenshot
 # copy) and _scrub (a scoreboard run's secret scrub, limited to the caller's own runs by cmd_scrub). The rest (_supervise,
 # _cache-build, _views-gc, ...) and prewarm/ls-prep are the runtime's own: the CLI starts them with GATE_ENV set.
-MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run', '_blob', '_enroll', '_warm-app'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; _warm-app = the launch step of a member's add, which the core runs as them
+MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run', '_blob', '_enroll', '_warm-app'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; _warm-app = the launch step of a member's add, which the core runs as them. NOT `_down-step`: it is the core's own step, not a command anyone may type (frostline_core.main refuses it without the core's FROSTLINE_CORE_STEP)
 # lab 4 L4-0228 (#438 review C2): what a member may run of setup and update (they read; everything else changes the box)
 MEMBER_SETUP_FLAGS = {'setup': {'--status', '--list', '--json', '-h', '--help'}, 'update': {'--list', '--json', '-h', '--help'}}
 

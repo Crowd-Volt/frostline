@@ -30,7 +30,7 @@ func TestMemberCannotReachServiceAuthority(t *testing.T) {
 	var out bytes.Buffer
 	req := &Request{Stdout: &out, Stderr: &out, Account: "bob", Output: "json",
 		Env: map[string]string{"SUDO_USER": "frostline", "SUDO_UID": "0", "FROSTLINE_GATED": "1",
-			"FROSTLINE_CORE_IO_DIR": "/tmp/x", "FROSTLINE_CORE_NONDUMPABLE": "0", "FROSTLINE_HOME": "/home/bob/kit", "PATH": "/home/bob/bin",
+			"FROSTLINE_CORE_IO_DIR": "/tmp/x", "FROSTLINE_CORE_NONDUMPABLE": "0", CoreStepEnv: "1", "FROSTLINE_HOME": "/home/bob/kit", "PATH": "/home/bob/bin",
 			"FROSTLINE_DEVICE": "bob"}}
 	res, err := r.Run(context.Background(), req)
 	if err != nil || res.Code != 0 {
@@ -43,7 +43,7 @@ func TestMemberCannotReachServiceAuthority(t *testing.T) {
 			t.Errorf("missing %q in\n%s", want, env)
 		}
 	}
-	for _, bad := range []string{"SUDO_UID=", "FROSTLINE_GATED=", "FROSTLINE_CORE_IO_DIR=", "FROSTLINE_CORE_NONDUMPABLE=0", "SUDO_USER=frostline", "FROSTLINE_DEVICE="} {
+	for _, bad := range []string{CoreStepEnv + "=", "SUDO_UID=", "FROSTLINE_GATED=", "FROSTLINE_CORE_IO_DIR=", "FROSTLINE_CORE_NONDUMPABLE=0", "SUDO_USER=frostline", "FROSTLINE_DEVICE="} {
 		if strings.Contains(env, bad) {
 			t.Errorf("caller value %q reached the CLI", bad)
 		}
@@ -201,5 +201,21 @@ func TestCaptureReturnsWhatTheStepPrintedAsTheCaller(t *testing.T) {
 	failing := wrapper(t, `echo "partial"; echo "the step said no" >&2; exit 3`)
 	if out, err = failing.Capture(context.Background(), nil, nil, ""); err == nil || !strings.Contains(err.Error(), "exit 3: the step said no") || string(out) != "partial\n" {
 		t.Fatalf("out %q, err %v", out, err)
+	}
+}
+
+// REVIEW-1787 B1: only the core's own steps carry the marker the CLI's core-only steps ask for; a caller's cannot.
+func TestOnlyTheCoresOwnStepCarriesTheStepMarker(t *testing.T) {
+	r := wrapper(t, `echo "{\"step\":\"${FROSTLINE_CORE_STEP:-none}\"}"`)
+	out, err := r.Capture(context.Background(), []string{"_down-step", "begin"}, map[string]string{CoreStepEnv: "forged"}, "alice")
+	if err != nil || string(out) != "{\"step\":\"1\"}\n" {
+		t.Fatalf("a step of the core: %q %v", out, err)
+	}
+	var viaCall bytes.Buffer
+	if _, err := r.Run(context.Background(), &Request{Stdout: &viaCall, Account: "alice", Env: map[string]string{CoreStepEnv: "1"}, Output: "json"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(viaCall.String()); got != `{"step":"none"}` {
+		t.Fatalf("a call a caller made carries the marker: %q", got)
 	}
 }

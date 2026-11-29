@@ -190,14 +190,9 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		if json.Unmarshal([]byte(deref(args.Fields)), &fields) != nil {
 			return nil, fmt.Errorf("%w: --fields is a JSON list of names", errSessionUsage)
 		}
-		wrote, rev, err := store.MergeSession(ctx, key, doc, fields, expect, own...)
+		wrote, rev, err := h.merge(ctx, key, doc, fields, expect, own)
 		if err != nil {
 			return nil, err
-		}
-		if wrote {
-			if merged, _, found, gerr := store.Session(ctx, key); gerr == nil && found {
-				h.projectSession(merged)
-			}
 		}
 		return map[string]any{"wrote": wrote, "rev": rev}, nil
 	case "list":
@@ -219,6 +214,50 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		return map[string]any{"doc": rawOrNull(got, found)}, nil
 	}
 	return nil, errSessionUsage
+}
+
+// merge is a compare-and-set merge of the record at key, projected to its run folder when it wrote.
+func (h *Session) merge(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage, own []lifecycle.BoxState) (bool, int64, error) {
+	wrote, rev, err := h.Store.MergeSession(ctx, key, doc, fields, expect, own...)
+	if err != nil {
+		return false, 0, err
+	}
+	if wrote {
+		if merged, _, found, gerr := h.Store.Session(ctx, key); gerr == nil && found {
+			h.projectSession(merged)
+		}
+	}
+	return wrote, rev, nil
+}
+
+// Merge is the core's own write of fields of a session record (down's `stop_by` and `ended`): as the service, projected as a
+// _session merge is. It reports whether it wrote; expect makes it a compare-and-set.
+func (h *Session) Merge(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage) (bool, error) {
+	doc, err := withExpectedID(doc, expect)
+	if err != nil {
+		return false, err
+	}
+	wrote, _, err := h.merge(ctx, key, doc, fields, expect, []lifecycle.BoxState{lifecycle.BoxState(h.State)})
+	return wrote, err
+}
+
+// withExpectedID is doc with the id of the record expect names: the store applies a merge only to the record whose id the
+// document carries, so a write that is meant for one session (expect id) names it. A document that names another session is
+// refused, not rewritten.
+func withExpectedID(doc []byte, expect map[string]json.RawMessage) ([]byte, error) {
+	want, ok := expect["id"]
+	if !ok {
+		return doc, nil
+	}
+	var m map[string]json.RawMessage
+	if json.Unmarshal(doc, &m) != nil || m == nil {
+		return nil, fmt.Errorf("%w: a merge document is a JSON object", errSessionUsage)
+	}
+	if have, named := m["id"]; named && string(have) != string(want) {
+		return nil, fmt.Errorf("%w: the document names session %s, the merge is for %s", errSessionUsage, have, want)
+	}
+	m["id"] = want
+	return json.Marshal(m)
 }
 
 // mayWrite holds a person's write to _owner's rule (root ruling on REVIEW-1746): never a device another account owns, nor
@@ -451,4 +490,10 @@ func (h *Session) projectRunFile(run, name string, body []byte) {
 	if err != nil {
 		slog.Warn("run projection not written", "run", run, "file", name, "err", err)
 	}
+}
+
+// Get is a session record as the store holds it, for the verbs that read and write one themselves.
+func (h *Session) Get(ctx context.Context, key string) ([]byte, bool, error) {
+	doc, _, found, err := h.Store.Session(ctx, key)
+	return doc, found, err
 }
