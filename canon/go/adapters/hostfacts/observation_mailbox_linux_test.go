@@ -147,7 +147,8 @@ func TestCommandStallSaysWhichSideStopped(t *testing.T) {
 		t.Run(c.state, func(t *testing.T) {
 			mailbox, folder := newMailbox(t)
 			go func() { time.Sleep(10 * time.Millisecond); c.setup(folder) }()
-			_, err := mailbox.Command(context.Background(), "tree", "", 150*time.Millisecond)
+			// the wait leaves the 10 ms setup room on a loaded check pool (150 ms let it land late: a queued case read as no-pickup)
+			_, err := mailbox.Command(context.Background(), "tree", "", 800*time.Millisecond)
 			var stall *ax.StallError
 			if !errors.As(err, &stall) || stall.State != c.state || stall.N != 1 || stall.Verb != "tree" {
 				t.Fatalf("want a %s stall, got %#v (%v)", c.state, stall, err)

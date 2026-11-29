@@ -147,7 +147,8 @@ func TestABoxThatDropsRightAfterHelloIsGivenUpOn(t *testing.T) {
 	if code := h.exit(t); code != 0 {
 		t.Fatalf("exit %d", code)
 	}
-	if n := dials.Load(); n < 3 || n > 100 {
+	// at least one reconnect (a loaded check pool fits only two dials in 300 ms), and a bounded number: it gave up
+	if n := dials.Load(); n < 2 || n > 100 {
 		t.Fatalf("%d dials", n)
 	}
 	recent := h.store.Recent("c", "d")
