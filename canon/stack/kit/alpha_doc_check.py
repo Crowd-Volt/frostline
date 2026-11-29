@@ -252,10 +252,10 @@ class CLI:
         if cmd == 'mcp':
             if toks[1:] in ([], ['--connect']):
                 return None
-            if len(toks) == 6 and toks[1:5] == ['install', '--client', 'claude', '--device'] and re.fullmatch(
-                    r'[A-Za-z0-9][A-Za-z0-9-]*', toks[5]):
-                return None
-            return 'use mcp --connect or mcp install --client claude --device NAME'
+            if toks[1:2] == ['install'] and re.fullmatch(
+                    r'( --client (claude|codex|cursor)| --device [A-Za-z0-9][A-Za-z0-9-]*| --dry-run)*', ''.join(' ' + t for t in toks[2:])):
+                return None   # go/cli/mcpinstall parses it
+            return 'use mcp --connect or mcp install [--client claude|codex|cursor] [--device NAME] [--dry-run]'
         if cmd != 'add':   # lab 4 L4-0224: --force is the CLI's global owner override (add keeps its own --force)
             toks = [t for t in toks if t != '--force']
         toks = [t for t in toks if t != '--solo']   # lab 4 L4-0232: the CLI's global whole-box flag (taken before the parser)

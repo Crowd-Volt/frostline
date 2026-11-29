@@ -16,6 +16,7 @@ import (
 
 	"frostline/api/mcp"
 	"frostline/cli/codemode"
+	"frostline/cli/frontdocs"
 	"frostline/cli/session"
 )
 
@@ -81,15 +82,16 @@ func TestListToolsReportMatchesPython(t *testing.T) {
 
 func TestMCPHelpConnectAndInstall(t *testing.T) {
 	app, stdout, _ := mcpApp(t, t.TempDir(), "/bin/true", "")
-	if code := app.run(t.Context(), []string{"mcp", "--help"}); code != 0 || !strings.HasPrefix(stdout.String(), "usage: frostline mcp [--connect]") {
+	if code := app.run(t.Context(), []string{"mcp", "--help"}); code != 0 || !strings.HasPrefix(stdout.String(), "usage: frostline mcp [--connect]") ||
+		!strings.Contains(stdout.String(), "--device NAME") || !strings.Contains(stdout.String(), frontdocs.MCPHelp) {
 		t.Fatalf("help %d %q", code, stdout.String())
 	}
 	app, stdout, _ = mcpApp(t, t.TempDir(), "/bin/true", "")
-	if code := app.run(t.Context(), []string{"mcp", "--connect"}); code != 0 || stdout.String() != "frostline mcp install --client claude --device alice\n" {
+	if code := app.run(t.Context(), []string{"mcp", "--connect"}); code != 0 || stdout.String() != "frostline mcp install --device alice\n" {
 		t.Fatalf("connect %d %q", code, stdout.String())
 	}
 	app, stdout, _ = mcpApp(t, t.TempDir(), "/bin/true", "")
-	if code := app.run(t.Context(), []string{"mcp", "install"}); code != 2 || !strings.Contains(stdout.String(), `"run MCP install on the laptop (after frostline login)"`) {
+	if code := app.run(t.Context(), []string{"mcp", "install"}); code != 2 || !strings.Contains(stdout.String(), `"run mcp install on your own machine (after frostline login): it writes that machine's agent configs"`) {
 		t.Fatalf("install %d %q", code, stdout.String())
 	}
 	app, _, stderr := mcpApp(t, t.TempDir(), "/bin/true", "")

@@ -19,20 +19,20 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/callerio"
 	"frostline/cli/codemode"
+	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/session"
 	"frostline/render"
 )
 
-// remoteMCP is `frostline mcp` through a context: a pipe over one call. The MCP server and its agent session run on the
-// box; this end only reads the check files that execute names, which are on this machine.
+// remoteMCP serves MCP through a context: a pipe over one call to the box's server; this end reads execute's check files.
 func (app *frontend) remoteMCP(ctx context.Context, tokens []string, device wire.DeviceID, jsonMode bool) int {
 	if len(tokens) == 0 {
 		return writeFailure(app.stderr, errInternalUsage)
 	}
 	words := tokens[1:]
 	if helpRequested(words) {
-		_, _ = fmt.Fprint(app.stdout, mcpHelp)
+		_, _ = fmt.Fprint(app.stdout, frontdocs.MCPHelp)
 		return 0
 	}
 	options, problem := parseMCP(words)

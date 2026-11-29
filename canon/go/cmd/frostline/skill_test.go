@@ -148,7 +148,7 @@ func TestHelpTeamNamesRealVerbs(t *testing.T) {
 			t.Errorf("help team names frostline %s, which is no verb", verb)
 		}
 	}
-	if strings.Contains(frontdocs.TeamGuide, "mcp install") {
-		t.Error("frostline mcp install is not implemented by this front")
+	if !strings.Contains(frontdocs.TeamGuide, "frostline mcp install --device NAME") {
+		t.Error("help team must name the one command that sets up a laptop's agents")
 	}
 }

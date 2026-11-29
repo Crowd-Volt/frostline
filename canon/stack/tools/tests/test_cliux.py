@@ -187,15 +187,6 @@ class Help(unittest.TestCase):
         code, out, _ = run('help', '--json')
         self.assertEqual([v['name'] for v in json.loads(out)['verbs'] if not v.get('summary')], [])
 
-    def test_mcp_help_does_not_start_the_server(self):   # DOGFOOD-1 #7
-        for flag in ('--help', '-h'):
-            code, out, err = run('mcp', flag)
-            self.assertEqual(code, 0)
-            self.assertIn('frostline mcp --connect', out)
-            self.assertIn('--device NAME', out)
-            self.assertNotIn('ready', err)
-
-
     def test_update_takes_json(self):
         src = (HERE / 'frostline_update.py').read_text()
         self.assertIn("ap.add_argument('--json'", src)

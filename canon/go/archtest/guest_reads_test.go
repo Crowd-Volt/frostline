@@ -99,6 +99,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/install.go:fingerprint",                       // host: a file of the installed or staged app
 		"adapters/appstore/signature.go:signatureOverrun",                // host: a Mach-O file of the staged app, headers only
 		"adapters/appstore/signature.go:checkSignatures",                 // host: the staged app
+		"cli/mcpinstall/confine.go:read",                                 // host: the caller's own agent configs, under an os.Root of the config folder, bounded
+		"cli/mcpinstall/confine.go:openFolder",                           // host: looks at that folder, then opens the os.Root
+		"cli/mcpinstall/confine.go:write",                                // host: stages the new text beside one of them under that os.Root, O_EXCL
 		"cli/callerio/add_source.go:SourceSig",                           // host: the caller's own build, stat and bounded reads
 		"internal/apptree/rows.go:Rows",                                  // host: the app tree the caller names, or the copy the registry keeps
 		"cmd/frostline-core/archive_budget.go:installedUsage",            // host: the core-owned installed-apps store

@@ -71,6 +71,21 @@
         "const": null
       },
       {
+        "name": "wait",
+        "flags": [
+          "--wait"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "wait up to S s (0.1-20; default 4) for a new frame",
+        "metavar": "S",
+        "const": null
+      },
+      {
         "name": "inline_png",
         "flags": [
           "--inline-png"
@@ -116,7 +131,8 @@
         "members": [
           0,
           2,
-          3
+          3,
+          4
         ]
       }
     ],

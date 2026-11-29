@@ -777,9 +777,8 @@ class Broker:
 
         if op == 'open_url':
             url = _url(args, 4096)
-            if 'wait' in args:
-                _num(args['wait'], 'wait', 0.1, 20)
-            return ['open-url', url], '', 'action'
+            wait = ['--wait', '%g' % _num(args['wait'], 'wait', 0.1, 20)] if 'wait' in args else []
+            return ['open-url', *wait, url], '', 'action'
 
         if op == 'net_probe':
             from frostline_net_probe import backend_endpoint
@@ -1628,7 +1627,7 @@ class Broker:
             return self._reject(op, seq, t0, (str(e)[:200] or 'invalid request') + (f'. Accepted: {accepted}' if accepted else ''),
                                 terminal=True, extra={'accepted': accepted} if accepted else None)
 
-        max_seconds = args.get('wait') if op == 'open_url' else args.get('timeout') if op == 'net_probe' else None
+        max_seconds = args.get('timeout') if op == 'net_probe' else None
         if kind == 'look':
             if self.capture_images and (args.get('image') or args.get('zoom') is not None or args.get('diff')) and not self._image_room():
                 return self._reject(op, seq, t0, 'execute may attach at most three images', error='image-budget')

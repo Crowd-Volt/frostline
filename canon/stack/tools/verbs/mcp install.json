@@ -3,9 +3,9 @@
   "aliases": [],
   "impl": "legacy",
   "manifest": {
-    "parser": "go:cmd/frostline/mcp.go:routeMCP",
+    "parser": "go:cmd/frostline/mcp.go:contextMCP",
     "json": "global",
-    "human": "go:cmd/frostline/mcp.go:routeMCP",
+    "human": "go:cmd/frostline/mcp.go:contextMCP",
     "mcp": {},
     "guard": {
       "device_gate": "exempt",

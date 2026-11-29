@@ -106,6 +106,25 @@ class VerbArguments(unittest.TestCase):
         cli.assert_not_called()
 
 
+class CallLimit(unittest.TestCase):
+    def test_every_script_search_counts_toward_the_call_limit(self) -> None:
+        """REVIEW-1795 N4: each search() starts a front process, so a loop of them must run into the run's call limit."""
+        asked = []
+        broker = RUN.Broker(mock.Mock(), run_id="r-test", journal=False, max_calls=3)
+        with mock.patch.object(
+            RUN, "catalog_search", side_effect=lambda a: asked.append(a) or {}
+        ):
+            replies = [
+                broker.handle({"op": "search", "args": {"query": "tap"}})
+                for _ in range(5)
+            ]
+        self.assertEqual(
+            [reply.get("error") for reply in replies],
+            [None, None, None, "call-limit", "run-stopped"],
+        )
+        self.assertEqual((len(asked), RUN.MAX_CALLS), (3, 2000))
+
+
 class MotionRoute(unittest.TestCase):
     """task 36: the motion calls the agents wrote, each refused before"""
 

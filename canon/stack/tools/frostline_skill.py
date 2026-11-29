@@ -103,7 +103,7 @@ frostline --version
 
 _12. MCP (an agent on a laptop, the device on the Linux machine)_
 
-- After installing the laptop client, run the command printed by `frostline mcp --connect`: `frostline mcp install --client claude --device NAME`. It registers the MCP server and installs this skill in Claude Code. Every tool takes `device`; each tool's
+- On a laptop that has logged in, run `frostline mcp install --device NAME` (`frostline mcp --connect` on the box prints it). It adds the MCP server to Claude Code (with this skill), Codex and Cursor. Every tool takes `device`; each tool's
   description ends with one working example. The tools mirror the verbs: `up`, `ui_tree`, `tap_label`, `wait_for`, `expect`
   (4.37.5), `record`, `logs`, `doctor`, `report`, `down`, and `help` (the whole CLI as JSON, or `verb: "time"`).
   Start with `first_hour` (4.37.6): the first-hour path as tool calls.

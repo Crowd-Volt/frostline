@@ -1,5 +1,6 @@
 import argparse
 import base64
+import functools
 import json
 import plistlib
 import tempfile
@@ -216,6 +217,57 @@ class OpenURL(unittest.TestCase):
                 (True, True, "toy", None),
             )
             self.assertIn("expect --visible", result["next"])
+
+    def test_wait_sets_how_long_a_new_frame_is_awaited(self) -> None:
+        """REVIEW-1795 N2: openUrl's `wait` was checked and then dropped, so the frame wait stayed at 4 s."""
+        still = {"source": [1, 2], "count": 4}
+        late = dict(still, count=5, present_ns=123)
+        for given, scale, found in ((None, 1, False), ("9", 1, True), (None, 3, True)):
+            args = F.parser().parse_args(
+                ["open-url", *(["--wait", given] if given else []), "toy://test"]
+            )
+            session = dict(self.session, time_scale={"n": scale})
+            clock = [0.0]
+            # the app draws its new screen 6 s after the link
+            frame = functools.partial(
+                lambda now, _s: (b"new", late) if now[0] >= 6 else (b"old", still),
+                clock,
+            )
+            tick = functools.partial(
+                lambda now, _seconds: now.__setitem__(0, now[0] + 0.5), clock
+            )
+
+            with (
+                self.subTest(wait=given, time_scale=scale),
+                patch.object(F, "read_session", return_value=None),
+                patch.object(F, "live_session", return_value=session),
+                patch.object(F, "deliver_url", return_value="toy"),
+                patch.object(F, "flow_frame", side_effect=frame),
+                patch.object(F, "app_pid", return_value=4242),
+                patch.object(F, "scene_orientation", return_value=1),
+                patch.object(F, "interface_frame", return_value=(b"new", 1, 1)),
+                patch.object(
+                    F.URL.time,
+                    "monotonic",
+                    side_effect=functools.partial(clock.__getitem__, 0),
+                ),
+                patch.object(F.URL.time, "sleep", side_effect=tick),
+            ):
+                self.assertEqual(F.open_url(args)["frame"] is not None, found)
+
+    def test_a_wait_out_of_range_opens_nothing(self) -> None:
+        for given in ("0.01", "21", "soon"):
+            args = F.parser().parse_args(["open-url", "--wait", given, "toy://test"])
+            with (
+                self.subTest(given),
+                patch.object(F, "read_session", return_value=None),
+                patch.object(F, "live_session", return_value=self.session),
+                patch.object(F, "deliver_url") as deliver,
+                self.assertRaises(F.Fail) as raised,
+            ):
+                F.open_url(args)
+            self.assertEqual(raised.exception.kind, "usage")
+            deliver.assert_not_called()
 
     def test_an_app_that_died_on_the_link_is_not_a_success(self) -> None:
         """REVIEW-1795 B1: UIKit's acknowledgement comes before the app handles the URL; no new frame and no app process

@@ -312,7 +312,7 @@ def usage_extra(p, argv, message):
 EXTRA_VERBS = {
     'setup': 'the iOS runtime, once: frostline setup [--status|--verify|--derive]   (frostline setup --help)',
     'update': 'move to a fixed kit in one command, or roll back   (frostline update --help)',
-    'mcp': 'the tools over MCP stdio   (frostline mcp --connect prints the line for Claude Code)',
+    'mcp': 'the tools over MCP stdio   (frostline mcp --connect prints the command that adds them to your agents)',
     'skill': 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code',
     'version': 'the kit version and source offer (also --version)',
 }
@@ -412,7 +412,7 @@ def session_limit_line(limit):
     return 'Session length: --minutes 1 to %d, or exactly %s; %s.' % (limit['max'], ' or '.join(str(x) for x in limit['also']), limit['why'])
 
 
-def first_hour(version=None, limit=None, *, mcp_install='frostline mcp install --client claude --device you'):
+def first_hour(version=None, limit=None, *, mcp_install='frostline mcp install --device you'):
     """the first-hour path as one object (frostline help first-hour --json; MCP first_hour). limit = session_limit()"""
     out = {'ok': True, 'cmd': 'help', 'topic': 'first-hour', 'version': version, 'laptop': dict(FIRST_HOUR_LAPTOP, mcp_install=mcp_install),
            'steps': [dict(step=i + 1, **st) for i, st in enumerate(FIRST_HOUR)], 'rules': list(FIRST_HOUR_RULES),
@@ -424,10 +424,10 @@ def first_hour(version=None, limit=None, *, mcp_install='frostline mcp install -
     return out
 
 
-def first_hour_lines(limit=None, *, mcp_install='frostline mcp install --client claude --device you'):
+def first_hour_lines(limit=None, *, mcp_install='frostline mcp install --device you'):
     w = max(len(st['cli']) for st in FIRST_HOUR)
     out = ['From a laptop, once: %s' % FIRST_HOUR_LAPTOP['cli'], '  (%s)' % FIRST_HOUR_LAPTOP['then'],
-           'Add Claude Code and the Frostline skill: %s' % mcp_install, '', 'The first hour, in order:', '']
+           'Add Frostline to your agents (Claude Code, Codex, Cursor): %s' % mcp_install, '', 'The first hour, in order:', '']
     out += ['  %2d  %s   %s' % (i + 1, st['cli'].ljust(w), st['goal']) for i, st in enumerate(FIRST_HOUR)]
     out += ['', 'Three rules:'] + ['  - ' + r for r in FIRST_HOUR_RULES]
     if limit:
@@ -556,32 +556,6 @@ SUMMARIES = {
     'find': 'find the element with this label (like tap-label, without the tap)', 'back': 'go back one screen',
     'relaunch': 'restart the app process on the running device', 'doctor': 'check this machine, or explain the last launch',
 }
-
-MCP_HELP = """usage: frostline mcp [--connect] [--device NAME] [--session ID | --name NAME] [--keep] [--grace SECONDS]
-       frostline mcp call TOOL [JSON-OBJECT]
-
-Run JavaScript or TypeScript with execute. Search for operations or read the frostline://run/fl.d.ts resource.
-The MCP client speaks JSON-RPC on stdin/stdout.
-
-  frostline mcp                    serve the tools on stdio (what the client runs)
-  frostline mcp --connect          print the laptop command that adds this box to Claude Code
-  frostline mcp install --client claude --device NAME
-                                   on the laptop client, register MCP and install the Frostline skill
-  frostline mcp --device NAME      every tool call goes to this device unless the call names another
-                                   (the same as FROSTLINE_DEVICE=NAME)
-
-One connection is one agent session with its own device, a-ID (a-NAME with --name); calls that name no device go to it. When the
-connection ends, the device and its services go down after the grace (--grace SECONDS, 5 to 3600, default 120); --keep opts out.
-Reconnect with --session ID within the grace and it is the same session. The agent is told its ID when it connects.
-
-A shell call prints one JSON MCP tool result with content blocks and exits 1
-if the tool reports an error. Arguments default to {}.
-
-examples:
-  frostline mcp call execute '{"device":"sim-2","script":"console.log(d.status())"}'
-  claude mcp add frostline -- frostline mcp
-  claude mcp add frostline -- ssh USER@BOX frostline mcp
-The tools mirror the CLI verbs (up, tap, screenshot, ui_tree, ...); the `help` tool lists every verb and option."""
 
 
 def help_all(p):

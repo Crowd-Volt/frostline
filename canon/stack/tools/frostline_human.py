@@ -88,7 +88,7 @@ def mcp_install_line(device=None):
     device = device or user
     if device == 'frostline' or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9-]*', device):
         device = 'you'
-    return 'frostline mcp install --client claude --device %s' % device
+    return 'frostline mcp install --device %s' % device
 
 
 def mcp_line(cfg):
@@ -1149,7 +1149,7 @@ HELP = [
                               ('gc --dry-run', 'disk: what can be removed (gc --yes removes it)')]),
     ('Workflows', [('flow FILE.yaml', 'run a Maestro flow')]),
     ('Agents and CI', [('skill [--install]', 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code'),
-                       ('mcp', 'MCP server on stdio (Claude Code: frostline mcp --connect)'),
+                       ('mcp', 'MCP server on stdio (your agents: frostline mcp --connect)'),
                        ('test DIR', 'run XCTest bundles, write JUnit XML')]),
 ]
 

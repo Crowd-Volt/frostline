@@ -22,6 +22,9 @@ import (
 	"frostline/api/mcp"
 	"frostline/api/wire"
 	"frostline/cli/codemode"
+	"frostline/cli/frontdocs"
+	"frostline/cli/mcpinstall"
+	"frostline/cli/remote"
 	"frostline/cli/session"
 )
 
@@ -30,34 +33,6 @@ const (
 	mcpOneShotTimeout = 4*time.Hour + time.Minute
 	maxInvokeStdout   = 64 << 20
 )
-
-// mcpHelp is frostline_cliux.MCP_HELP.
-const mcpHelp = `usage: frostline mcp [--connect] [--device NAME] [--session ID | --name NAME] [--keep] [--grace SECONDS]
-       frostline mcp call TOOL [JSON-OBJECT]
-
-Run JavaScript or TypeScript with execute. Search for operations or read the frostline://run/fl.d.ts resource.
-The MCP client speaks JSON-RPC on stdin/stdout.
-
-  frostline mcp                    serve the tools on stdio (what the client runs)
-  frostline mcp --connect          print the laptop command that adds this box to Claude Code
-  frostline mcp install --client claude --device NAME
-                                   on the laptop client, register MCP and install the Frostline skill
-  frostline mcp --device NAME      every tool call goes to this device unless the call names another
-                                   (the same as FROSTLINE_DEVICE=NAME)
-
-One connection is one agent session with its own device, a-ID (a-NAME with --name); calls that name no device go to it. When the
-connection ends, the device and its services go down after the grace (--grace SECONDS, 5 to 3600, default 120); --keep opts out.
-Reconnect with --session ID within the grace and it is the same session. The agent is told its ID when it connects.
-
-A shell call prints one JSON MCP tool result with content blocks and exits 1
-if the tool reports an error. Arguments default to {}.
-
-examples:
-  frostline mcp call execute '{"device":"sim-2","script":"console.log(d.status())"}'
-  claude mcp add frostline -- frostline mcp
-  claude mcp add frostline -- ssh USER@BOX frostline mcp
-The tools mirror the CLI verbs (up, tap, screenshot, ui_tree, ...); the ` + "`help`" + ` tool lists every verb and option.
-`
 
 var releasePattern = regexp.MustCompile(`canon(\d+\.\d+(?:\.\d+){0,2})`)
 
@@ -139,19 +114,13 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 	words := tokens[1:]
 	switch {
 	case helpRequested(words):
-		_, _ = fmt.Fprint(app.stdout, mcpHelp)
+		_, _ = fmt.Fprint(app.stdout, frontdocs.MCPHelp)
 		return 0, true
 	case len(words) > 0 && words[0] == "install":
-		_ = app.printResult(true, struct {
-			Command string `json:"cmd"`
-			Error   string `json:"error"`
-			Message string `json:"message"`
-			Next    string `json:"next"`
-			OK      bool   `json:"ok"`
-		}{"mcp install", "usage", "run MCP install on the laptop (after frostline login)", "frostline login INVITE", false}, "")
+		_ = app.printResult(true, mcpinstall.NotHere(app.uid != nil && app.uid() == 0), "") // root opens no saved box: sudo ends here
 		return 2, true
 	case len(words) > 0 && words[0] == "--connect":
-		_, _ = fmt.Fprintln(app.stdout, mcpInstallLine(app.getenv))
+		_, _ = fmt.Fprintln(app.stdout, mcpinstall.ConnectLine(app.getenv))
 		return 0, true
 	case len(words) > 0 && words[0] == "call":
 		return app.mcpCall(ctx, words[1:], device), true
@@ -172,18 +141,21 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 	return app.serveMCP(ctx, surface, options, device, kit), true
 }
 
-func mcpInstallLine(getenv func(string) string) string {
-	user := "you"
-	for _, key := range []string{"FROSTLINE_CALLER", "SUDO_USER", "USER"} {
-		if value := getenv(key); value != "" {
-			user = value
-			break
-		}
+// contextMCP is `frostline mcp` through a context: `install` writes this machine's agent configs and sends the box nothing;
+// everything else is a pipe to the box's server. named is --device as the caller typed it.
+func (app *frontend) contextMCP(ctx context.Context, tokens []string, rc *remote.Resolved, device, named wire.DeviceID, jsonMode bool) int {
+	if len(tokens) < 2 || tokens[1] != "install" || helpRequested(tokens[2:]) {
+		return app.remoteMCP(ctx, tokens, device, jsonMode)
 	}
-	if user == "frostline" || !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`).MatchString(user) {
-		user = "you"
+	dir, err := app.configDir()
+	if err == nil {
+		dir, err = filepath.Abs(dir)
 	}
-	return "frostline mcp install --client claude --device " + user
+	if err != nil {
+		return app.remoteFailure("mcp install", jsonMode, err)
+	}
+	here := mcpinstall.Machine{Out: app.stdout, Getenv: app.getenv, Executable: app.self(), Context: rc.Name, ContextDir: dir, Device: string(named), JSON: jsonMode}
+	return app.answered("mcp install", jsonMode, here.Install(tokens[2:]))
 }
 
 func listToolsReport(surface *codemode.Surface, version string) string {

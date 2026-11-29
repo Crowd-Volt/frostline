@@ -235,7 +235,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 				}
 			}
 			if command == "mcp" {
-				return app.remoteMCP(ctx, tokens, device, jsonMode)
+				return app.contextMCP(ctx, tokens, &rc, device, explicitDevice, jsonMode)
 			}
 			if command == "skill" && len(tokens) > 0 {
 				here := frontdocs.Machine{Out: app.stdout, Home: app.getenv("HOME"), Context: rc.Name, JSON: jsonMode}

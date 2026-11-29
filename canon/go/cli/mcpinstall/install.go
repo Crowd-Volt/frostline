@@ -1,0 +1,551 @@
+// Package mcpinstall is `frostline mcp install`: it puts Frostline's MCP server into the agent configs of the machine it
+// runs on, so that Claude Code, Codex or Cursor there drives the box of a saved context. It asks nothing, shows what it
+// changed, and sends the box nothing.
+package mcpinstall
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+
+	"frostline/cli/frontdocs"
+	"frostline/render"
+	"frostline/schema"
+)
+
+const (
+	// Usage is the usage line of `frostline mcp install`.
+	Usage      = "frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--dry-run]"
+	serverName = "frostline"
+	configEnv  = "FROSTLINE_CONFIG"
+	hidden     = "(hidden)"
+)
+
+var deviceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+
+// ConnectLine is what `frostline mcp --connect` prints on the box: the command a member runs on their own machine.
+func ConnectLine(getenv func(string) string) string {
+	user := "you"
+	for _, key := range []string{"FROSTLINE_CALLER", "SUDO_USER", "USER"} {
+		if value := getenv(key); value != "" {
+			user = value
+			break
+		}
+	}
+	if user == "frostline" || !deviceName.MatchString(user) {
+		user = "you"
+	}
+	return "frostline mcp install --device " + user
+}
+
+// Elsewhere is the answer where there is no saved box to install for.
+type Elsewhere struct {
+	Command string `json:"cmd"`
+	Error   string `json:"error"`
+	Message string `json:"message"`
+	Next    string `json:"next"`
+	OK      bool   `json:"ok"`
+}
+
+// NotHere is that answer: on the box, or for root (`sudo frostline mcp install`), whose command never opens saved boxes.
+func NotHere(root bool) Elsewhere {
+	if root {
+		return Elsewhere{Command: "mcp install", Error: "usage", Next: "frostline mcp install",
+			Message: "run frostline mcp install as yourself, not with sudo: it writes your own agents' configs for a box you logged in to. Nothing was written"}
+	}
+	return Elsewhere{Command: "mcp install", Error: "usage", Next: "frostline login INVITE",
+		Message: "run mcp install on your own machine (after frostline login): it writes that machine's agent configs"}
+}
+
+// Machine is the caller's own: where the agents and their configs are.
+type Machine struct {
+	Out    io.Writer
+	Getenv func(string) string
+	// Tests stand in for the process and the account database; nil asks them.
+	euid       func() int
+	rootsHome  func() (string, error)
+	Executable string // this front, as the agents will start it
+	Context    string // the saved context the server connects through
+	ContextDir string // where this front keeps its contexts
+	Device     string // --device as the caller typed it, or ""
+	JSON       bool
+}
+
+// entry is the server as every agent's config describes it.
+type entry struct {
+	env     map[string]string
+	command string
+	args    []string
+}
+
+// change is what editing one config comes to.
+type change struct {
+	removed, added string // the entry's old and new text, for the diff
+	data           []byte
+	unchanged      bool
+}
+
+type agent struct {
+	edit   func([]byte, *entry) (change, error)
+	skill  *file // Claude Code also gets the agent skill
+	name   string
+	title  string
+	table  string // what the diff's hunk is about
+	config file
+	here   bool // this machine has the agent
+}
+
+// agents are the ones this command knows, at the places they read on this machine.
+//
+//   - Claude Code, user scope: .claude.json in CLAUDE_CONFIG_DIR, else in HOME; the older .config.json in its config folder
+//     wins when it exists (checked against claude 2.1.332).
+//   - Codex: config.toml in CODEX_HOME, else ~/.codex (checked against codex-cli 0.172.0).
+//   - Cursor, editor and CLI: ~/.cursor/mcp.json (cursor.com/docs/context/mcp).
+func agents(getenv func(string) string) ([]agent, error) {
+	home := getenv("HOME")
+	if !filepath.IsAbs(home) {
+		return nil, errors.New("HOME is not set to a folder")
+	}
+	folder := func(key, fallback string) (string, bool, error) {
+		set := getenv(key)
+		if set == "" {
+			return filepath.Join(home, fallback), false, nil
+		}
+		abs, err := filepath.Abs(set)
+		if err != nil {
+			return "", false, fmt.Errorf("resolve %s: %w", key, err)
+		}
+		return abs, true, nil
+	}
+	claudeDir, claudeMoved, err := folder("CLAUDE_CONFIG_DIR", ".claude")
+	if err != nil {
+		return nil, err
+	}
+	codexDir, _, err := folder("CODEX_HOME", ".codex")
+	if err != nil {
+		return nil, err
+	}
+	claude := file{folder: home, name: ".claude.json"}
+	if claudeMoved {
+		claude.folder = claudeDir
+	}
+	if exists(filepath.Join(claudeDir, ".config.json")) {
+		claude = file{folder: claudeDir, name: ".config.json"}
+	}
+	cursorDir := filepath.Join(home, ".cursor")
+	return []agent{
+		{name: "claude", title: "Claude Code", table: serversKey + "." + serverName, config: claude, edit: editJSON,
+			skill: &file{folder: claudeDir, name: filepath.Join("skills", serverName, "SKILL.md")},
+			here:  exists(claudeDir) || exists(claude.path())},
+		{name: "codex", title: "Codex", table: codexTable + "." + serverName, edit: editTOML,
+			config: file{folder: codexDir, name: "config.toml"}, here: exists(codexDir)},
+		{name: "cursor", title: "Cursor", table: serversKey + "." + serverName, edit: editJSON,
+			config: file{folder: cursorDir, name: "mcp.json"}, here: exists(cursorDir)},
+	}, nil
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return !errors.Is(err, fs.ErrNotExist)
+}
+
+func usage(message string) error {
+	return &frontdocs.Refusal{Kind: render.ClientUsage, Message: message, Next: Usage}
+}
+
+type options struct {
+	clients []string
+	dryRun  bool
+}
+
+func parse(args []string) (options, error) {
+	var o options
+	for i := 0; i < len(args); i++ {
+		flag, value, inline := strings.Cut(args[i], "=")
+		switch {
+		case args[i] == "--dry-run":
+			o.dryRun = true
+		case flag == "--client" && (inline || i+1 < len(args)):
+			if !inline {
+				i++
+				value = args[i]
+			}
+			if !slices.Contains([]string{"claude", "codex", "cursor"}, value) {
+				return o, usage("--client is claude, codex or cursor, not " + fmt.Sprintf("%q", value))
+			}
+			o.clients = append(o.clients, value)
+		default:
+			return o, usage("mcp install takes --client, --device and --dry-run, not " + args[i])
+		}
+	}
+	return o, nil
+}
+
+// choose is the named agents or, with none named, every agent this machine has.
+func choose(all []agent, named []string) ([]agent, error) {
+	var chosen []agent
+	for i := range all {
+		if slices.Contains(named, all[i].name) || len(named) == 0 && all[i].here {
+			chosen = append(chosen, all[i])
+		}
+	}
+	if len(chosen) == 0 {
+		return nil, &frontdocs.Refusal{Kind: render.ClientUsage,
+			Message: "found no Claude Code, Codex or Cursor config on this machine; name the one you use",
+			Next:    "frostline mcp install --client claude|codex|cursor"}
+	}
+	return chosen, nil
+}
+
+func (m *Machine) entry() *entry {
+	want := &entry{command: m.Executable, args: []string{"--context", m.Context, "mcp"}}
+	if m.Device != "" {
+		want.args = append(want.args, "--device", m.Device)
+	}
+	// An agent starts the server with its own environment. Contexts kept anywhere but the default are named in the entry.
+	if m.ContextDir != filepath.Join(m.Getenv("HOME"), ".config", "frostline") {
+		want.env = map[string]string{configEnv: m.ContextDir}
+	}
+	return want
+}
+
+// result is one file in the report.
+type result struct {
+	Agent  string `json:"client"`
+	Kind   string `json:"kind"` // "config" or "skill"
+	Path   string `json:"path"`
+	Change string `json:"change"` // "added", "updated", "unchanged" or "skipped"
+	Diff   string `json:"diff,omitempty"`
+	Note   string `json:"note,omitempty"`
+}
+
+type write struct {
+	to   file
+	data []byte
+	old  content
+}
+
+// Install answers `frostline mcp install ARGS`. Every config is read and edited, and every new file staged, before any is
+// renamed into place, so one that cannot be changed safely leaves all of them as they were.
+func (m *Machine) Install(args []string) error {
+	o, err := parse(args)
+	if err != nil {
+		return err
+	}
+	if m.Device != "" && !deviceName.MatchString(m.Device) {
+		return usage("a device name has only letters, digits and dashes")
+	}
+	if !filepath.IsAbs(m.Executable) || !filepath.IsAbs(m.ContextDir) {
+		return &frontdocs.Refusal{Kind: render.ClientPublication, Message: "could not resolve where this frostline and its contexts are", Next: "run frostline by its full path"}
+	}
+	all, err := agents(m.Getenv)
+	if err != nil {
+		return usage(err.Error())
+	}
+	root := m.isRoot()
+	if root {
+		if err = m.rootsOwnHome(m.Getenv("HOME")); err != nil {
+			return refuseSudo(err)
+		}
+	}
+	chosen, err := choose(all, o.clients)
+	if err != nil {
+		return err
+	}
+	if root {
+		if err = rootsOwnFolders(chosen); err != nil {
+			return refuseSudo(err)
+		}
+	}
+	results, writes, err := plan(chosen, m.entry())
+	if err != nil {
+		return err
+	}
+	if !o.dryRun {
+		if err := apply(writes); err != nil {
+			return err
+		}
+	}
+	return m.report(results, o.dryRun, len(writes) > 0)
+}
+
+func (m *Machine) isRoot() bool {
+	if m.euid != nil {
+		return m.euid() == 0
+	}
+	return os.Geteuid() == 0
+}
+
+// rootsOwnHome fails unless HOME is the folder the account database gives root, and root's. `sudo -E`, or a sudo that keeps
+// HOME, leaves it the user's: what root makes there is root's, and the user's agents cannot read it.
+func (m *Machine) rootsOwnHome(home string) error {
+	lookup := m.rootsHome
+	if lookup == nil {
+		lookup = func() (string, error) {
+			account, err := user.LookupId("0")
+			if err != nil {
+				return "", fmt.Errorf("look up root: %w", err)
+			}
+			return account.HomeDir, nil
+		}
+	}
+	theirs, err := lookup()
+	if err != nil {
+		return fmt.Errorf("cannot tell where root's home is: %w", err)
+	}
+	here, hereErr := os.Stat(home)
+	there, thereErr := os.Stat(theirs)
+	if hereErr != nil || thereErr != nil || !os.SameFile(here, there) || !ownedByRoot(here) {
+		return fmt.Errorf("HOME (%s) is not root's own home", home)
+	}
+	return nil
+}
+
+// rootsOwnFolders fails when root would write where another user's files are: CODEX_HOME or CLAUDE_CONFIG_DIR can name such
+// a folder while HOME is root's.
+func rootsOwnFolders(chosen []agent) error {
+	for _, a := range chosen {
+		files := []file{a.config}
+		if a.skill != nil {
+			files = append(files, *a.skill)
+		}
+		for _, f := range files {
+			dir := filepath.Dir(f.path())
+			info, err := os.Stat(dir)
+			for errors.Is(err, fs.ErrNotExist) && dir != filepath.Dir(dir) {
+				dir = filepath.Dir(dir)
+				info, err = os.Stat(dir)
+			}
+			if err != nil || info == nil || !ownedByRoot(info) {
+				return fmt.Errorf("%s is not root's folder", dir)
+			}
+		}
+	}
+	return nil
+}
+
+func ownedByRoot(info fs.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && stat.Uid == 0
+}
+
+func refuseSudo(cause error) error {
+	return &frontdocs.Refusal{Kind: render.ClientUsage,
+		Message: "running as root, and " + cause.Error() + ": run frostline mcp install as yourself, not with sudo. Nothing was written",
+		Next:    "frostline mcp install"}
+}
+
+// apply stages every file, checks that none changed, and only then renames them into place.
+func apply(writes []write) error {
+	ready := make([]*staged, 0, len(writes))
+	defer func() {
+		for _, s := range slices.Backward(ready) { // newest first: its folders may be inside an older one's
+			s.discard()
+		}
+	}()
+	for _, w := range writes {
+		s, err := w.to.stage(w.old, w.data)
+		if err != nil {
+			return refuseWrite(err, nil, nil)
+		}
+		ready = append(ready, s)
+	}
+	for _, s := range ready {
+		if err := s.unchanged(); err != nil {
+			return refuseWrite(err, nil, nil)
+		}
+	}
+	return commit(ready)
+}
+
+// commit renames the staged files into place. No rename covers two files, so a failure after the first one says which
+// files have the new text and which do not.
+func commit(ready []*staged) error {
+	for i, s := range ready {
+		if err := s.commit(); err != nil {
+			return refuseWrite(err, ready[:i], ready[i:])
+		}
+	}
+	return nil
+}
+
+func refuseWrite(cause error, written, left []*staged) error {
+	paths := func(files []*staged) string {
+		out := make([]string, len(files))
+		for i, s := range files {
+			out[i] = s.to.path()
+		}
+		return strings.Join(out, ", ")
+	}
+	message := "could not write: " + cause.Error() + ". Nothing was written"
+	if len(written) > 0 {
+		message = "could not write: " + cause.Error() + ". Written: " + paths(written) + ". Not written: " + paths(left)
+	}
+	return &frontdocs.Refusal{Kind: render.ClientPublication, Message: message, Next: "frostline mcp install --dry-run"}
+}
+
+func plan(chosen []agent, want *entry) ([]result, []write, error) {
+	var results []result
+	var writes []write
+	for _, a := range chosen {
+		old, err := a.config.read()
+		var c change
+		if err == nil {
+			c, err = a.edit(old.data, want)
+			if err == nil && !c.unchanged {
+				err = old.editable()
+			}
+			if err != nil {
+				err = fmt.Errorf("%s %w", a.config.path(), err)
+			}
+		}
+		if err != nil {
+			return nil, nil, refuseConfig(&a, want, err)
+		}
+		r := result{Agent: a.name, Kind: "config", Path: a.config.path(), Change: "unchanged"}
+		if !c.unchanged {
+			r.Change, r.Diff = "added", diff(a.config.path(), a.table, c.removed, c.added)
+			if c.removed != "" {
+				r.Change = "updated"
+			}
+			writes = append(writes, write{to: a.config, old: old, data: c.data})
+		}
+		results = append(results, r)
+		if a.skill == nil {
+			continue
+		}
+		r, w := planSkill(a.name, *a.skill)
+		results = append(results, r)
+		if w != nil {
+			writes = append(writes, *w)
+		}
+	}
+	return results, writes, nil
+}
+
+// planSkill is the agent skill's file. One that cannot be replaced safely (a link out of the config folder, as some dotfile
+// setups have, or a read-only file) does not stop the server's entry: the report says how to install the skill there.
+func planSkill(client string, to file) (result, *write) {
+	r := result{Agent: client, Kind: "skill", Path: to.path(), Change: "unchanged"}
+	skip := func(why string) (result, *write) {
+		r.Change, r.Note = "skipped", why+"; install it there yourself with frostline skill --install --dir "+filepath.Dir(to.path())
+		return r, nil
+	}
+	old, err := to.read()
+	if err != nil {
+		return skip(err.Error())
+	}
+	text := []byte(schema.AgentSkill())
+	if old.exists && bytes.Equal(old.data, text) {
+		return r, nil
+	}
+	if err := old.editable(); err != nil {
+		return skip(to.path() + " " + err.Error())
+	}
+	r.Change = "added"
+	if old.exists {
+		r.Change = "updated"
+	} else {
+		old.mode = 0o644 // not a secret, and `skill --install` writes it so
+	}
+	return r, &write{to: to, old: old, data: text}
+}
+
+func refuseConfig(a *agent, want *entry, cause error) error {
+	var byHand string
+	if a.config.name == "config.toml" {
+		if c, err := editTOML([]byte{}, want); err == nil {
+			byHand = c.added
+		}
+	} else if text, err := renderJSON(want, nil, "", "  "); err == nil {
+		byHand = quoteJSON(serversKey) + ": {" + quoteJSON(serverName) + ": " + text + "}"
+	}
+	return &frontdocs.Refusal{Kind: render.ClientPublication,
+		Message: a.title + ": " + cause.Error() + ". Nothing was written. To add the server yourself, put this in " + a.config.path() + ":\n" + byHand,
+		Next:    "fix the file and run frostline mcp install again, or pick the others with --client"}
+}
+
+// diff shows the entry's old and new lines. The rest of the file is not part of it: it does not change, and an agent's
+// config holds other servers' keys.
+func diff(path, table, removed, added string) string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "--- %s\n+++ %s\n@@ %s @@\n", path, path, table)
+	mark := func(sign, text string) {
+		if text == "" {
+			return
+		}
+		lines := strings.Split(strings.ReplaceAll(text, "\r", ""), "\n")
+		// A JSON entry's lines stand where it does in the file; the diff takes that indentation off.
+		last := lines[len(lines)-1]
+		indent := ""
+		if strings.TrimSpace(last) == "}" {
+			indent = strings.TrimSuffix(last, "}")
+		}
+		for _, line := range lines {
+			out.WriteString(sign + strings.TrimPrefix(line, indent) + "\n")
+		}
+	}
+	mark("-", removed)
+	mark("+", added)
+	return out.String()
+}
+
+func (m *Machine) report(results []result, dryRun, changes bool) error {
+	next := "restart the agent, or reload its MCP servers; it then has Frostline's execute and search"
+	switch {
+	case !changes:
+		next = "nothing to change: the agents here already have this entry"
+	case dryRun:
+		next = "run it without --dry-run to write these changes"
+	}
+	if m.JSON {
+		enc := json.NewEncoder(m.Out)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(struct {
+			Command string   `json:"cmd"`
+			Context string   `json:"context"`
+			Device  string   `json:"device,omitempty"`
+			Next    string   `json:"next"`
+			Files   []result `json:"files"`
+			DryRun  bool     `json:"dry_run"`
+			OK      bool     `json:"ok"`
+		}{"mcp install", m.Context, m.Device, next, results, dryRun, true}); err != nil {
+			return fmt.Errorf("print the result: %w", err)
+		}
+		return nil
+	}
+	var out strings.Builder
+	if dryRun {
+		out.WriteString("Dry run: nothing is written.\n")
+	}
+	for _, r := range results {
+		what := r.Change
+		if dryRun && (what == "added" || what == "updated") {
+			what = "would be " + what
+		}
+		label := r.Agent
+		if r.Kind == "skill" {
+			label += " skill"
+		}
+		fmt.Fprintf(&out, "%s: %s %s\n", label, r.Path, what)
+		if r.Note != "" {
+			out.WriteString("  " + r.Note + "\n")
+		}
+		out.WriteString(r.Diff)
+	}
+	out.WriteString("  Next:  " + next + "\n")
+	if _, err := io.WriteString(m.Out, out.String()); err != nil {
+		return fmt.Errorf("print: %w", err)
+	}
+	return nil
+}

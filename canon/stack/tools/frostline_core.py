@@ -7253,7 +7253,8 @@ def open_url(a: argparse.Namespace) -> URL.Record:
     return URL.run(a, lambda: _open_url_session(a.url), flow_frame, deliver_url,
                    scene_orientation, interface_frame, png_bytes,
                    lambda s: app_pid(s) is not None,
-                   lambda s: Fail('gone', ERR.app_gone(s, DEVICE)[0], **ERR.app_gone(s, DEVICE)[1]))
+                   lambda s: Fail('gone', ERR.app_gone(s, DEVICE)[0], **ERR.app_gone(s, DEVICE)[1]),
+                   lambda s: dur(getattr(a, 'wait', None) or 4, '--wait', 's', 0.1, 20, session_time_scale(s)) * session_time_scale(s))
 
 
 
@@ -16989,17 +16990,7 @@ def main(*, session_limit=None, headless_tree=None):
     if argv[:1] == ['artifacts']:
         from frostline_client_main import artifacts_as_caller
         sys.exit(artifacts_as_caller(argv[1:]))
-    if argv[:1] == ['mcp']:   # canon4.6: stdio MCP server wrapping this CLI
-        if CU.help_requested(argv[1:]):   # DOGFOOD-1 #7: `frostline mcp --help` started the server
-            print(CU.MCP_HELP)
-            sys.exit(0)
-        if argv[1:2] == ['install']:
-            emit({'ok': False, 'cmd': 'mcp install', 'error': 'usage', 'message': 'run MCP install on the laptop (after frostline login)',
-                  'next': 'frostline login INVITE'})
-            sys.exit(EXIT['usage'])
-        if argv[1:2] == ['--connect']:
-            print(H.mcp_install_line())
-            sys.exit(0)
+    if argv[:1] == ['mcp']:
         # Ruling 34: the Go front serves MCP as the member; the service account never does.
         emit({'ok': False, 'cmd': 'mcp', 'error': 'usage', 'message': 'run frostline mcp from your own account',
               'next': 'frostline mcp'})

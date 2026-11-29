@@ -37,9 +37,8 @@ func asksForRNHelp(tokens []string) bool {
 	return tokens[0] == "rn" && (tokens[1] == "help" || helpRequested(tokens[1:]))
 }
 
-// routeContextInfo answers `version` and `help` when a context is chosen. A laptop has no kit, so neither can come from
-// the files a box reads: version shows this front and asks the box for its build, and help lists what a context carries.
-// It reports false when no context is chosen, and for every other command.
+// routeContextInfo answers `version` and `help` when a context is chosen: a laptop has no kit, so version shows this front
+// and asks the box for its build, and help lists what a context carries. It reports false for every other command or none.
 func (app *frontend) routeContextInfo(ctx context.Context, tokens []string, contextName string, jsonMode bool, opts argparse.Options) (int, bool) {
 	command := ""
 	if len(tokens) > 0 {
@@ -71,8 +70,7 @@ func (app *frontend) routeContextInfo(ctx context.Context, tokens []string, cont
 	return app.contextHelp(&rc, words, jsonMode, opts), true
 }
 
-// contextVersion prints this front's build, then the box's own answer to `version`. A box that does not answer fails the
-// command after the front's line, so the half that is known is never lost.
+// contextVersion prints this front's build, then the box's own `version`; a box that does not answer fails after that line.
 func (app *frontend) contextVersion(ctx context.Context, caller remoteCaller, rc *remote.Resolved, jsonMode bool) int {
 	build, err := app.build()
 	if err != nil {
@@ -142,6 +140,8 @@ func (app *frontend) contextHelp(rc *remote.Resolved, words []string, jsonMode b
 		return say(rn.Usage)
 	case "skill":
 		return say("usage: " + frontdocs.SkillUsage)
+	case "mcp":
+		return say(frontdocs.MCPHelp)
 	}
 	if !builtIn(&catalog, words[0]) {
 		return writeCommandError(app.stdout, app.stderr, "help", jsonMode, render.ClientUsage,

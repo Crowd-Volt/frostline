@@ -213,7 +213,7 @@ interface FrostlineDeviceNamespace {
   /** Set the device’s folding posture. */
   posture(options: { state: "closed" | "half" | "open"; wait?: number }): FrostlineEnvironment;
   posture(state: "closed" | "half" | "open", options?: { wait?: number }): FrostlineEnvironment;
-  /** Open a URL or an app deep link on the selected device: d.device.openUrl("myapp://item/1"). It succeeds once the app accepts the URL; frame is null when no new frame arrived within 4 s (a download first, say), so check the destination with d.expect or d.wait. */
+  /** Open a URL or an app deep link on the selected device: d.device.openUrl("myapp://item/1"). It succeeds once the app accepts the URL; frame is null when no new frame arrived within wait seconds (default 4, up to 20; a download first, say), so check the destination with d.expect or d.wait. */
   openUrl(options: { url: string; wait?: number }): FrostlineOpenUrl;
   openUrl(url: string, options?: { wait?: number }): FrostlineOpenUrl;
   /** Add a caller-owned CA certificate for subsequent launches. */

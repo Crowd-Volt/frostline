@@ -141,13 +141,15 @@ def run(
     png_bytes: Callable[..., bytes],
     app_alive: Callable[[Record], bool],
     app_gone: Callable[[Record], Exception],
+    frame_wait: Callable[[Record], float],
 ) -> Record:
     s = live_session()
+    wait_s = frame_wait(s)  # before delivery: a bad --wait opens nothing
     _, before = flow_frame(s)
     previous_count = before.get("count", 0)
     scheme = deliver_url(s, a.url)
     web = web_url(a.url)
-    deadline = time.monotonic() + 4
+    deadline = time.monotonic() + wait_s
     while time.monotonic() < deadline:
         raw, meta = flow_frame(s)
         count = meta.get("count", 0)
@@ -195,6 +197,9 @@ def add_parser(sub: argparse._SubParsersAction, ex: Callable[..., Record]) -> No
         **ex("frostline open-url 'myapp://fixture/list'"),
     )
     link.add_argument("url")
+    link.add_argument(
+        "--wait", metavar="S", help="wait up to S s (0.1-20; default 4) for a new frame"
+    )
     link.add_argument(
         "--inline-png", action="store_true", help="include the PNG in the JSON result"
     )

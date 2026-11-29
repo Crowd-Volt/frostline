@@ -219,8 +219,13 @@ frostline ps                                          # your own devices on the 
 frostline help                                        # the verbs that run from a laptop
 ```
 
-**MCP from the laptop.** The invite's token is enough: `frostline mcp install --client claude --device NAME` registers the laptop's MCP
-server, and its `execute` and `search` act on your own devices. Code Mode (`run`) is on by default, so `execute` works with the invite's token; an admin can turn it off with `--no-code-mode` at install or `echo off | sudo tee /etc/frostline/run`. To give an agent one device only, make a pinned token on the box
+**MCP from the laptop.** The invite's token is enough. On the laptop, `frostline mcp install --device NAME` adds Frostline's MCP server to
+each agent it finds there: Claude Code (`~/.claude.json`, which also gets the agent skill), Codex (`~/.codex/config.toml`) and Cursor
+(`~/.cursor/mcp.json`). `--client claude|codex|cursor` names the ones you want, and `--dry-run` prints the change and writes nothing. It
+asks nothing, prints what it changes, writes only the laptop's files, and changes nothing when run again. Run it as yourself, not with sudo. It writes every
+file or none, and refuses a config that is read-only, hard-linked or that it cannot parse (`frostline mcp --help`). The entry starts the laptop's
+`frostline` with your current context (or `--context NAME`). Restart the agent afterwards; the server's `execute` and `search` act on your
+own devices. Code Mode (`run`) is on by default, so `execute` works with the invite's token; an admin can turn it off with `--no-code-mode` at install or `echo off | sudo tee /etc/frostline/run`. To give an agent one device only, make a pinned token on the box
 as NAME (`frostline token create --name N --scope drive --device D`; it prints the token once, so save it in a file on the laptop) and log in with
 it under its own name: take URL and PIN from the invite login (`frostline context ls --json`: the `url` and `pin` fields) and FP from the invite
 (the 64 hex digits after the pin: `flinv3:HOST:PORT:PIN:FP:...`). Always give the login a `--name`: without one it is named after the box, the
@@ -357,7 +362,7 @@ A group container that another installed app on the same device also uses is kep
 ## For the agent itself
 
 ```sh
-frostline mcp --connect                   # prints the Claude Code and skill install command for the laptop client
+frostline mcp --connect                   # on the box: prints the `frostline mcp install` command to run on your laptop
 ```
 
 Output is JSON when piped or with `--json`; every error names the next command to run. One app runs per device at a

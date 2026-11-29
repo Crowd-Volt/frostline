@@ -19,7 +19,7 @@ On this machine:
   compare      compare two builds or runs
   forward      let the box's device reach a service on this machine (Metro, a backend)
   rn           React Native: run this machine's Metro for a device
-  mcp          the MCP server for an agent on this machine
+  mcp          the MCP server for the agents on this machine; mcp install adds it to them
   skill        --install the agent skill on this machine, or --print it
   version      this front and the box's build
   help         this list; help VERB shows a verb's flags
@@ -32,6 +32,46 @@ help team: setting up a teammate, and what a context does not carry yet.
 `
 	LaptopWidth = 100
 )
+
+// MCPHelp is `frostline mcp --help`, on a box and through a context.
+const MCPHelp = `usage: frostline mcp [--connect] [--device NAME] [--session ID | --name NAME] [--keep] [--grace SECONDS]
+       frostline mcp install [--client claude|codex|cursor]... [--device NAME] [--dry-run]
+       frostline mcp call TOOL [JSON-OBJECT]
+
+Run JavaScript or TypeScript with execute. Search for operations or read the frostline://run/fl.d.ts resource.
+The MCP client speaks JSON-RPC on stdin/stdout.
+
+  frostline mcp                    serve the tools on stdio (what the client runs)
+  frostline mcp --connect          on the box: print the command to run on your own machine
+  frostline mcp install            on your own machine, after frostline login: add this server to the agents there
+  frostline mcp --device NAME      every tool call goes to this device unless the call names another
+                                   (the same as FROSTLINE_DEVICE=NAME)
+
+mcp install writes the "frostline" server into the user config of each agent it finds, or of each --client named:
+Claude Code (~/.claude.json, or under CLAUDE_CONFIG_DIR; it also gets the agent skill), Codex (~/.codex/config.toml,
+or under CODEX_HOME) and Cursor (~/.cursor/mcp.json). The entry starts this frostline with the current context (or
+--context NAME). It prints what it changes and asks nothing; --dry-run prints that and writes nothing. Running it again
+changes nothing. It changes only this machine's files, never the box's, and does not follow a link out of a config
+folder. Run it as yourself, not with sudo. A file it replaces keeps its owner, group and mode.
+
+It writes every file or none: each new file is written beside the old one before any takes its place. It writes nothing
+when a config cannot be parsed or is read-only, hard-linked or not a regular file (it prints the entry to add by hand),
+or when a file cannot be written. If one cannot be moved into place after others were, it lists which were written and
+which were not. A skill file it cannot safely replace is skipped, with a note.
+
+One connection is one agent session with its own device, a-ID (a-NAME with --name); calls that name no device go to it. When the
+connection ends, the device and its services go down after the grace (--grace SECONDS, 5 to 3600, default 120); --keep opts out.
+Reconnect with --session ID within the grace and it is the same session. The agent is told its ID when it connects.
+
+A shell call prints one JSON MCP tool result with content blocks and exits 1
+if the tool reports an error. Arguments default to {}.
+
+examples:
+  frostline mcp call execute '{"device":"sim-2","script":"console.log(d.status())"}'
+  frostline mcp install --client claude --device NAME
+  claude mcp add frostline -- ssh USER@BOX frostline mcp
+The tools mirror the CLI verbs (up, tap, screenshot, ui_tree, ...); the ` + "`help`" + ` tool lists every verb and option.
+`
 
 // TeamGuide is `frostline help team`: how a teammate or their agent gets onto a box. The front answers it on the box and on a
 // laptop, where there is no kit to read.
@@ -50,8 +90,10 @@ A laptop can also drive the box with its own frostline, without ssh:
      and one install line.
   2. Run that line on the laptop. It installs frostline, checks it against the box's key and logs in, so
      there is no separate login step.
-  3. For Claude Code on the laptop:  claude mcp add frostline -- frostline mcp --device NAME
-     and  frostline skill --install
+  3. For the agents on the laptop:  frostline mcp install --device NAME
+     It adds the MCP server to Claude Code (with the agent skill), Codex and Cursor, whichever are there, and shows
+     what it changes (--dry-run only shows it). Another agent: have it run frostline mcp --device NAME, and
+     frostline skill --install --dir DIR puts the skill where it reads skills.
 
 Then frostline up App, frostline look and the rest run from the laptop with your own token.
 frostline context ls lists your boxes, frostline help the verbs that run from the laptop (help VERB for
