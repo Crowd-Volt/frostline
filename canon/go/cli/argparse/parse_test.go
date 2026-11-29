@@ -2,6 +2,8 @@ package argparse
 
 import (
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 
 	"frostline/schema"
@@ -43,5 +45,25 @@ func TestParsedArgumentsUseGeneratedTypes(t *testing.T) {
 				t.Fatalf("invalid argument object %q", wire)
 			}
 		})
+	}
+}
+
+// A path after look is a file the verb used to write: the answer says where that went, and a flag typo keeps its own hint.
+func TestLookWithAPathPointsToScreenshot(t *testing.T) {
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, argv := range [][]string{{"look", "out.png"}, {"look", "--labels", "5", "out.png"}} {
+		_, perr := Parse(&catalog, argv, Options{})
+		var usage *UsageError
+		if !errors.As(perr, &usage) || usage.Verb != "look" || usage.Next != "frostline screenshot PATH" || !strings.Contains(usage.Message, "look no longer saves a file") {
+			t.Fatalf("%q: %+v (%v)", argv, usage, perr)
+		}
+	}
+	_, err = Parse(&catalog, []string{"look", "--imagee"}, Options{})
+	var usage *UsageError
+	if !errors.As(err, &usage) || strings.Contains(usage.Message, "no longer saves") {
+		t.Fatalf("a flag typo took the file hint: %+v", usage)
 	}
 }

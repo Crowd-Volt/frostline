@@ -211,6 +211,12 @@ it. It downloads the front from the box, checks it against the box's pinned key,
 so there is no separate login step. The invite is used up only by that last step: if anything before it fails, fix it and
 run the same line again. The invite's token covers driving devices, installing apps and forwarding.
 
+**Did you install an older frostline client?** The first alpha's laptop client was a Python file that ran `frostline` over ssh
+(you saved a box with `context add NAME ssh://...`). It is gone, and the install line above replaces it: it overwrites
+`~/.local/bin/frostline`, says so, and logs in again (the boxes the old client saved are not read). A box built from this
+change answers the old client's `look` with `this frostline client is older than the box` and the command that makes the install
+line (`sudo frostline team invite NAME`, run by an admin on the box), where earlier boxes said `unrecognized arguments`.
+
 ```sh
 frostline up MyApp                                    # runs on the box; local .app files are uploaded
 frostline context ls                                  # the boxes this laptop has logged in to

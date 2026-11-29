@@ -24,6 +24,7 @@ import (
 	"frostline/cli/compare"
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
+	"frostline/cli/refusal"
 	"frostline/cli/remote"
 	"frostline/cli/rn"
 	"frostline/cli/serve"
@@ -157,7 +158,6 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		if problem := deviceProblem(device, command); problem != "" {
 			return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, problem, "frostline help "+command, 2)
 		}
-
 		if err := render.Version(ctx, app.stdout, installedKit(kit), jsonMode); err != nil {
 			return writeFailure(app.stderr, err)
 		}
@@ -183,8 +183,8 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if len(argv) > 0 && argv[0] == "_dispatch" {
 		return writeFailure(app.stderr, errInternalUsage)
 	}
-	if removed := removedCommand(tokens); removed != "" && !dispatchOnly {
-		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientRemoved, removed, "frostline help", 2)
+	if kind, text, next := refusal.Command(tokens); text != "" && !dispatchOnly {
+		return writeCommandError(app.stdout, app.stderr, command, jsonMode, kind, text, next, 2)
 	}
 	if len(tokens) > 0 && command == "up" && exposesAppURL(tokens[1:]) {
 		return writeCommandError(app.stdout, app.stderr, command, jsonMode, render.ClientUsage, "pass URLs with userinfo, a query or a fragment via --secrets and --secret-arg", "frostline help up", 2)

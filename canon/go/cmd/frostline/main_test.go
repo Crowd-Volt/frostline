@@ -22,6 +22,7 @@ import (
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
 	"frostline/cli/local"
+	"frostline/cli/refusal"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -104,10 +105,10 @@ func TestRemovedSpellingsNameTheirReplacement(t *testing.T) {
 			}
 		})
 	}
-	if text := removedCommand([]string{"type", "--", "--locate"}); text != "" {
+	if text := refusal.Removed([]string{"type", "--", "--locate"}); text != "" {
 		t.Fatalf("typed text read as a flag: %q", text)
 	}
-	if text := removedCommand([]string{"up", "MyApp", "--", "--metro"}); text != "" {
+	if text := refusal.Removed([]string{"up", "MyApp", "--", "--metro"}); text != "" {
 		t.Fatalf("an app's own word read as a flag: %q", text)
 	}
 }
@@ -1033,6 +1034,57 @@ func TestSoloIsRefusedOnRoutesTheFrontServes(t *testing.T) {
 					t.Fatalf("exit %d, stderr %q", code, stderr.String())
 				}
 			})
+		}
+	}
+}
+
+// The ssh client that came before the Go laptop front asks for a look with `look /tmp/frostline-look.XXXX/screen.png --json`
+// (a `--device` before the verb or not). Its answer must say to install the current client and how, not "unrecognized
+// arguments". Its other shape, `look --inline-png`, is still a flag of look, and a person's own `look out.png` keeps the
+// screenshot hint.
+func TestOlderClientLookIsToldToInstallTheLaptopClient(t *testing.T) {
+	newApp := func(stdout, stderr *bytes.Buffer) frontend {
+		return frontend{stdout: stdout, stderr: stderr, getenv: func(string) string { return "" },
+			lookupEnv: func(string) (string, bool) { return "", false }, isTeam: func() bool { return true },
+			isService: func() bool { return false }, uid: func() int { return 1000 },
+			exec:   func(string, []string, []string) int { t.Error("exec route"); return 125 },
+			legacy: func(string, []string) int { t.Error("legacy route"); return 125 },
+			client: local.Client{Socket: filepath.Join(t.TempDir(), "absent.sock")}}
+	}
+	account := refusal.Account() // the caller's own account, or NAME for root
+	if account == "" {
+		account = "NAME"
+	}
+	reply := func(t *testing.T, line string) (int, struct{ Kind, Message, Next string }) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		app := newApp(&stdout, &stderr)
+		status := app.run(t.Context(), strings.Fields(line))
+		var out struct{ Kind, Message, Next string }
+		var raw struct {
+			Kind    string `json:"error"`
+			Message string `json:"message"`
+			Next    string `json:"next"`
+		}
+		_ = json.Unmarshal(stdout.Bytes(), &raw)
+		out.Kind, out.Message, out.Next = raw.Kind, raw.Message, raw.Next
+		return status, out
+	}
+	for _, line := range []string{
+		"look /tmp/frostline-look.Ab3dEf9x/screen.png --json",
+		"--device alice-phone look /tmp/frostline-look.Ab3dEf9x/screen.png --json",
+		"look /tmp/frostline-look.Ab3dEf9x/screen.png --json --labels 5 --scale 2",
+	} {
+		status, got := reply(t, line)
+		if status != 2 || got.Kind != "usage" || !strings.Contains(got.Message, "this frostline client is older than the box: install the current laptop client") ||
+			!strings.Contains(got.Message, "`sudo frostline team invite "+account+"`") || !strings.Contains(got.Next, "sudo frostline team invite "+account) ||
+			strings.Contains(got.Message, "unrecognized") {
+			t.Fatalf("%s: status %d, %+v", line, status, got)
+		}
+	}
+	for _, line := range []string{"look out.png --json", "look /tmp/other/screen.png --json", "look /tmp/frostline-look.x/other.png --json"} {
+		if _, got := reply(t, line); strings.Contains(got.Message, "older than the box") || !strings.Contains(got.Message, "look no longer saves a file") {
+			t.Fatalf("%s: %+v", line, got)
 		}
 	}
 }

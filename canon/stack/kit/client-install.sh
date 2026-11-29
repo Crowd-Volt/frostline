@@ -105,6 +105,11 @@ new=$(mktemp "$dest/.frostline.XXXXXX") || die "cannot write in $dest"
 cp "$work/frostline" "$new" && chmod 755 "$new" || { rm -f "$new"; die "cannot write in $dest"; }
 # it must start here (where it will run from) before the invite is spent on it
 FROSTLINE_CONFIG="$work/config" "$new" context ls >/dev/null || { rm -f "$new"; die "the downloaded client does not run on this machine ($target)"; }
+# the ssh client that came before this front is a Python file in the same place: say that it is replaced, and that its saved
+# boxes (~/.config/frostline/contexts.json) are not read by this front: `frostline login` below saves this box
+if [ -f "$dest/frostline" ] && head -c 400 "$dest/frostline" 2>/dev/null | grep -q 'remote client'; then
+	printf 'note: replacing the older ssh frostline client at %s/frostline; its saved boxes are not used any more, this login replaces them\n' "$dest" >&2
+fi
 mv -f "$new" "$dest/frostline" || { rm -f "$new"; die "cannot write $dest/frostline"; }
 unused=""   # login redeems the code; it says so when it used the invite and still failed
 "$dest/frostline" login "$inv" --set-origin ${address:+--address "$address"} ||

@@ -152,6 +152,12 @@ func unameShim(t *testing.T, system, machine string) string {
 // laptop's home and what the script printed.
 func install(t *testing.T, shell string, script []byte, inv *remote.Invite, system, machine string, more ...string) (string, string, error) {
 	t.Helper()
+	return installIn(t, t.TempDir(), shell, script, inv, system, machine, more...)
+}
+
+// installIn is install on a laptop whose home is already made (it may hold an older client).
+func installIn(t *testing.T, home, shell string, script []byte, inv *remote.Invite, system, machine string, more ...string) (string, string, error) {
+	t.Helper()
 	for _, tool := range []string{"curl", "sh", "base64", "sha256sum", "mktemp"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
@@ -160,7 +166,6 @@ func install(t *testing.T, shell string, script []byte, inv *remote.Invite, syst
 	if os.Getuid() == 0 {
 		t.Skip("the installer refuses root")
 	}
-	home := t.TempDir()
 	cmd := exec.CommandContext(t.Context(), shell, append([]string{"-s", "--", inv.String()}, more...)...) // #nosec G204 -- the test runs the installer under sh
 	cmd.Stdin = bytes.NewReader(script)
 	cmd.Env = []string{"HOME=" + home, "PATH=" + unameShim(t, system, machine) + ":" + os.Getenv("PATH"), "TMPDIR=" + home}
@@ -481,5 +486,31 @@ func TestPrevIsNotExecutable(t *testing.T) {
 	}
 	if info, err := os.Stat(u.exe); err != nil || info.Mode().Perm() != 0o755 {
 		t.Fatalf("front after rollback %v %v", info, err)
+	}
+}
+
+// The ssh client that came before the Go laptop front is a Python file in the same place. The install line replaces it
+// and says so, and leaves what it saved (its boxes, its ssh sockets) where it was: the new front does not read them.
+func TestInstallReplacesTheOlderSshClient(t *testing.T) {
+	script := installerScript(t)
+	front := []byte("#!/bin/sh\n")
+	kit, digest := kitWith(t, front, front, script)
+	r := startRunKit(t, kit, digest)
+	inv := r.invite()
+	home := t.TempDir()
+	bin := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	older := "#!/usr/bin/env python3\n\"\"\"frostline (remote client, lab 4 first cut, 2026-11-17): run every `frostline` verb from a laptop\n\"\"\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "frostline"), []byte(older), 0o755); err != nil { //nolint:gosec // a test laptop
+		t.Fatal(err)
+	}
+	_, out, err := installIn(t, home, "sh", script, &inv, "Linux", "aarch64")
+	if err != nil || !strings.Contains(out, "replacing the older ssh frostline client at "+bin+"/frostline") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got, rerr := os.ReadFile(filepath.Join(bin, "frostline")); rerr != nil || !bytes.Equal(got, front) { //nolint:gosec // a test home
+		t.Fatalf("the older client is still there: %q (%v)", got, rerr)
 	}
 }

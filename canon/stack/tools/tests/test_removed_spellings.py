@@ -48,7 +48,7 @@ class Pointers(Base):
         self.assertIsNone(CU.removed_box_command(["type", "--", "--locate"]))
 
     def test_the_go_front_answers_with_the_same_lines(self) -> None:
-        go = (TOOLS.parents[1] / "go/cmd/frostline/refusals.go").read_text()
+        go = (TOOLS.parents[1] / "go/cli/refusal/refusal.go").read_text()
         for verb, line in CU.REPLACED.items():
             with self.subTest(verb=verb):
                 self.assertIn(f'"{verb}":', go)

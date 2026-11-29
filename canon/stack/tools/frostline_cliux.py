@@ -164,7 +164,7 @@ BUILD_LOCALLY = 'Build on your machine or build service, then upload the app wit
 NAME_THE_DEVICE = ('Name the device on each call with `--device NAME`, or `export FROSTLINE_DEVICE=NAME`; '
                    '`frostline mcp` still gives each connection its own device.')
 LOOK_THEN_TAP = 'Use `frostline look --only buttons`, then `frostline tap REF`.'
-# a removed verb -> the command that does its job now (canon/go/cmd/frostline/refusals.go holds the same lines)
+# a removed verb -> the command that does its job now (canon/go/cli/refusal/refusal.go holds the same lines)
 REPLACED = {
     'recipe': 'Use `frostline flow FILE`.',
     'use': NAME_THE_DEVICE,

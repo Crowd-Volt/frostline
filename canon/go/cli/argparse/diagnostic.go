@@ -2,6 +2,7 @@ package argparse
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -94,6 +95,12 @@ func (p *parser) diagnostic(failure *parseError, args []string) *UsageError {
 		result.Message = "no verb given"
 		result.Next = discover
 	case strings.HasPrefix(failure.message, "unrecognized arguments:"):
+		if word := strings.TrimSpace(strings.TrimPrefix(failure.message, "unrecognized arguments:")); verb == "look" && !strings.HasPrefix(word, "-") && slices.Contains(args, word) {
+			// look saved a file once; the Python front said where that went and this front must too
+			result.Message = "look no longer saves a file; use `frostline screenshot PATH` (or `look --image` for inline JSON)"
+			result.Next = "frostline screenshot PATH"
+			break
+		}
 		result.Suggestions = p.flagSuggestions(verbs, first, strings.TrimPrefix(failure.message, "unrecognized arguments:"))
 		switch {
 		case len(result.Suggestions) > 0:
