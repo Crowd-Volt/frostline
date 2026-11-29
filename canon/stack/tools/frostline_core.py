@@ -88,7 +88,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'expect', 'find', 'key', 'logs', 'look', 'ps', 'screenshot', 'swipe', 'tap', 'type', 'ui-tree', 'wait-for', 'wait-stable'})
+GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'expect', 'find', 'key', 'logs', 'look', 'ps', 'remove', 'screenshot', 'swipe', 'tap', 'type', 'ui-tree', 'wait-for', 'wait-stable'})
 
 
 def via_front(me, args):
@@ -16594,12 +16594,6 @@ def shlex_quote(x):
     return shlex.quote(x)
 
 
-def cmd_remove(a):
-    from frostline_commands import lifecycle
-
-    return lifecycle.remove(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
 def cmd_trust(a):
     """Manage the selected device's roots. A running session keeps its original trust store."""
     import trust_roots as trm
@@ -16795,7 +16789,7 @@ def _owner_gate(cmd, force, sub=None):
         USERS.claim(devdir, CALLER)   # the caller's own device is theirs from their first command on it
 
 
-OWN_FORCE = {'add', 'up', 'data', 'relaunch', 'test', 'snapshot'}
+OWN_FORCE = {'add', 'up', 'data', 'relaunch', 'remove', 'test', 'snapshot'}
 OWNER_FORCE = False   # set by main(): an admin's --force on a shared box   # L4-0228: commands whose parser has its own --force (tests/test_users.py checks the parser against it)
 
 

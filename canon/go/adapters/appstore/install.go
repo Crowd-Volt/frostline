@@ -82,10 +82,15 @@ func (s Store) Stage(ctx context.Context, in ports.AppStage) (ports.StagedApp, e
 	return st, nil
 }
 
-// Sweep removes the staging folders (STATE/tmp/add-*) that a core killed in the middle of an add left behind, those not
-// changed for age: an add that is still unpacking changes its folder, so only a dead one is old. Only real folders are
+// Sweep removes the staging folders (STATE/tmp/add-*) that a core killed in the middle of an add left behind, and the apps a
+// remove moved out and did not finish deleting (STATE/apps/.removed-*), those not changed for age: an add that is still
+// unpacking changes its folder, so only a dead one is old (a removed app keeps its own time: see sweepRemoved). Only real folders are
 // considered: a link named like one is left alone, never followed, and neither is anything inside a folder followed out of it.
 func (s Store) Sweep(age time.Duration) error {
+	return errors.Join(s.sweepStaging(age), s.sweepRemoved(age))
+}
+
+func (s Store) sweepStaging(age time.Duration) error {
 	tmp := filepath.Join(s.State, "tmp")
 	entries, err := os.ReadDir(tmp)
 	if errors.Is(err, fs.ErrNotExist) {

@@ -84,7 +84,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/extract.go:extractZipEntry",                   // host: creates a file of the private staging folder, O_NOFOLLOW
 		"adapters/appstore/extract.go:extractTarEntry",                   // host: creates a file of the private staging folder, O_EXCL|O_NOFOLLOW
 		"adapters/appstore/extract.go:copyEarlier",                       // host: copies a file this unpack wrote into another of the private staging folder, O_NOFOLLOW
-		"adapters/appstore/install.go:Sweep",                             // host: lists the state's own staging folders
+		"adapters/appstore/install.go:sweepStaging",                      // host: lists the state's own staging folders
+		"adapters/appstore/remove.go:sweepRemoved",                       // host: lists the registry's own folder for what a remove left
 		"adapters/appstore/extract.go:findApp",                           // host: the private staging folder
 		"adapters/appstore/extract.go:innerApp",                          // host: the private staging folder
 		"adapters/appstore/install.go:unpack",                            // host: the private staging folder's input copy, O_EXCL

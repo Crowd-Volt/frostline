@@ -80,6 +80,9 @@ func (s *fakeStore) Install(_ ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 		Info: &lifecycle.AppInfo{BundleID: &bid, Version: &ver, Executable: &exe, Platforms: []string{"iPhoneSimulator"}, Display: "SheetProbe"}}, nil
 }
 
+func (s *fakeStore) Locate(string) (string, bool)                        { return "", false }
+func (s *fakeStore) Remove(*ports.AppRemoval) (*ports.AppRemoved, error) { return nil, ports.ErrNoApp }
+
 func derefStr(s *string) string {
 	if s == nil {
 		return ""

@@ -1,7 +1,7 @@
 {
   "name": "remove",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
@@ -19,13 +19,12 @@
     "kit": [
       "frostline.py",
       "frostline_commands/host.py",
-      "frostline_commands/lifecycle.py",
+      "frostline_commands/host_reads.py",
       "frostline_commands/schema.py",
       "frostline_core.py",
       "frostline_guard.py",
       "frostline_human.py",
-      "frostline_parser.py",
-      "frostline_users.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "remove",
@@ -74,6 +73,21 @@
         "const": null
       },
       {
+        "name": "force",
+        "flags": [
+          "--force"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": null,
+        "const": true
+      },
+      {
         "name": "hard_timeout",
         "flags": [
           "--deadline",
@@ -103,7 +117,8 @@
         "description": null,
         "members": [
           0,
-          2
+          2,
+          3
         ]
       }
     ],

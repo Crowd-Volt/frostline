@@ -46,12 +46,15 @@ func ReadsOf(host ports.LifecycleHost, facts authz.Facts, serviceUID uint32) *Re
 // Natives are the verbs of the family for the core's registry. ps, devices and apps answer from the stored session records
 // and the host's own facts, change nothing, and are late reads (each row is gated by the handler against its session's
 // owner). add files a caller's app in the registry: it needs a grant, and an add of the same name converges on one registry
-// entry (one atomic exchange under the install lock), so a repeat is safe.
-func Natives(reads *Reads, store ports.AppInstaller, warm Warmer, budget Budget) []service.Native {
+// entry (one atomic exchange under the install lock), so a repeat is safe. remove takes an app out by one rename under the
+// same lock; removing what is gone answers not-found as the first time did, so a repeat is safe too.
+func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget) []service.Native {
 	add := &Add{Reads: *reads, Store: store, Warm: warm, Budget: budget}
+	remove := &Remove{Reads: *reads, Store: store}
 	read := func(name string, handle service.Handler) service.Native {
 		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead}
 	}
 	return []service.Native{{Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
+		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
 		read("apps", (&Apps{Reads: *reads}).Handle), read("devices", (&Devices{Reads: *reads}).Handle), read("ps", (&Ps{Reads: *reads}).Handle)}
 }

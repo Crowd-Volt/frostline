@@ -2686,13 +2686,19 @@ class RemoveArgs:
         "target",
         help="the added app (name, OWNER/NAME, display name or bundle id)",
     )
-    owner_force: bool = False
+    force: bool = flag(
+        False,
+        "--force",
+        visibility=Visibility.HIDDEN,
+        action="store_true",
+        help="multi-user box, an admin: remove another member's app",
+    )
 
 
 REMOVE = Command[RemoveArgs, Host, Result](
     name="remove",
     args_type=RemoveArgs,
-    handler=LazyHandler("lifecycle", "remove"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="remove an added app (its copy; its saved data stays: frostline data clear)",
     examples=(
@@ -2715,13 +2721,12 @@ REMOVE = Command[RemoveArgs, Host, Result](
             "kit": [
                 "frostline.py",
                 "frostline_commands/host.py",
-                "frostline_commands/lifecycle.py",
+                "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_users.py",
             ],
             "policy": ["remove", "plan"],
             "skill": False,

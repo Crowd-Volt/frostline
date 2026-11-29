@@ -99,7 +99,6 @@ class FlowAppAsMember(unittest.TestCase):
                 (['relaunch', '--app', name], lambda a: F._relaunch_stage({}, a)),
                 (['push-file', name, '-'], F.cmd_push_file),
                 (['data', 'clear', name], F.cmd_data),
-                (['remove', name], F.cmd_remove),
             ):
                 with self.subTest(argv=argv), mock.patch.object(F, 'MULTI', True), \
                         mock.patch.object(F, 'CALLER', 'bob'), mock.patch.object(F.USERS, 'is_admin', return_value=False), \

@@ -23,7 +23,6 @@ prewarm
 push-file
 record
 relaunch
-remove
 report
 rotate
 run

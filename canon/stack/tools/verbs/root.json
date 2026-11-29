@@ -435,6 +435,7 @@
     "push-file": "core",
     "record": "core",
     "relaunch": "core",
+    "remove": "public",
     "screenshot": "public",
     "swipe": "public",
     "tap": "public",

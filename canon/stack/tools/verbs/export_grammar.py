@@ -272,6 +272,7 @@ NATIVE = frozenset(
         "logs",
         "look",
         "ps",
+        "remove",
         "screenshot",
         "swipe",
         "tap",

@@ -262,58 +262,9 @@ func (h *Add) refused(c *service.Request, started time.Time, err error) (service
 	return service.Reply{}, failure(wire.CodeDeviceFailure, "the app could not be added")
 }
 
-// refuse is frostline_core's Fail for a refusal of the caller's app: the JSON object on stdout with its class, the human
-// words on stderr, and the exit of its class (usage and permission 2, stage 125).
+// refuse answers a refusal of the caller's app (see refuseApp).
 func (h *Add) refuse(c *service.Request, started time.Time, e *ports.AppError) (service.Reply, error) {
-	exit, code := 2, wire.CodeUsage
-	switch e.Class {
-	case "permission":
-		code = wire.CodeDenied
-	case "stage":
-		exit = 125
-	}
-	next := e.Next
-	if next == "" {
-		next = "frostline add --help"
-	}
-	obj := map[string]any{"ok": false, "cmd": "add", "error": e.Class, "message": e.What, "next": next,
-		"ms": round1(float64(h.now().Sub(started).Microseconds()) / 1000)}
-	if e.Why != "" {
-		obj["why"] = e.Why
-	}
-	body, err := json.Marshal(obj)
-	if err != nil {
-		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not encode add")
-	}
-	out, text := c.Stdout, string(body)+"\n"
-	if c.Output != wire.OutputJSON {
-		marks := status.UnicodeMarks
-		if h.Marks != nil {
-			marks = h.Marks(c)
-		}
-		out, text = c.Stderr, strings.Join(failureLines(marks, e.What, e.Why, next), "\n")+"\n"
-	}
-	if out != nil {
-		_, _ = fmt.Fprint(out, text)
-	}
-	return service.Reply{Code: exit, Started: true, Err: &wire.Error{Code: code, Message: e.What, Effect: wire.EffectNone, Data: body}}, nil
-}
-
-// failureLines is frostline_human.failure for an add: the sentence, why when the message does not say it, and the next step.
-func failureLines(m status.Marks, message, why, next string) []string {
-	text := strings.TrimSpace(message)
-	if text == "" {
-		text = "Something went wrong"
-	}
-	text = strings.ToUpper(text[:1]) + text[1:]
-	if !strings.HasSuffix(text, ".") && !strings.HasSuffix(text, "?") && !strings.HasSuffix(text, "!") && !strings.HasSuffix(text, ")") {
-		text += "."
-	}
-	lines := []string{m.Fail + " " + text}
-	if why != "" && !strings.Contains(message, strings.TrimSuffix(why, ".")) {
-		lines = append(lines, "  "+why)
-	}
-	return append(lines, "  Next:  "+next)
+	return h.refuseApp(c, "add", started, e, nil)
 }
 
 // addLines is frostline_human.r_add (no colour).

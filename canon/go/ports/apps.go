@@ -9,7 +9,8 @@ import (
 )
 
 // AppError is a refusal of the app the caller gave. Class "usage" is the caller's to fix (What, Why and Next in the CLI's
-// words), "permission" is the registry's ownership rule, "stage" is an input the service could not take in.
+// words), "permission" is the registry's ownership rule, "stage" is an input the service could not take in, "busy" is an app
+// a live session runs.
 type AppError struct {
 	Class, What, Why, Next string
 }
@@ -67,6 +68,38 @@ type StagedApp interface {
 	Close() error
 }
 
+// ErrNoApp is what AppRemover.Remove answers when the registry has no app of the name asked for (any more).
+var ErrNoApp = errors.New("no such app in the registry")
+
+// AppRemoval is what `remove` decided before taking an app out. Its functions run under the registry's install lock, one
+// after the other, so an add of the same name cannot slip in between them and the rename that takes the app out.
+type AppRemoval struct {
+	// Pick names the app to remove as the registry holds it now ("NAME" or "OWNER/NAME"); ok is false when there is none.
+	Pick func() (rel string, ok bool)
+	// Check refuses the removal of an app the caller does not own (nil: nobody is refused).
+	Check func(lifecycle.InstalledApp) *lifecycle.AppRefusal
+	// Busy refuses the removal of the app while a live session runs it (nil: nothing is running). isApp says whether a
+	// session's app source is the app being removed, a link or not.
+	Busy func(isApp func(source string) bool) *AppError
+}
+
+// AppRemoved is the app that went: where it was filed.
+type AppRemoved struct {
+	Path string
+}
+
+// AppRemover is the host side of `remove`: the registry's apps, taken out one at a time under the install lock.
+type AppRemover interface {
+	// Locate is the registry entry ("NAME" or "OWNER/NAME") that the folder at the absolute path is, links resolved; ok is
+	// false when it is no entry of the registry.
+	Locate(path string) (rel string, ok bool)
+	// Remove takes the app plan picks out of the registry: it moves it, whole, to a name nothing lists, drops its records,
+	// then deletes what it moved. ErrNoApp when plan.Pick finds none or the app is gone; an *AppError for a refusal by Check
+	// or Busy, in which case nothing has changed. A tree that cannot be deleted is left under that name for the next sweep, and
+	// the app is gone all the same.
+	Remove(plan *AppRemoval) (*AppRemoved, error)
+}
+
 // AppInstaller is the host side of `add`: the registry and the private staging in front of it.
 type AppInstaller interface {
 	// Existing is the app filed as rel ("NAME" or "OWNER/NAME"), when there is one.
@@ -79,4 +112,10 @@ type AppInstaller interface {
 	Stage(ctx context.Context, in AppStage) (StagedApp, error)
 	// Install files the staged app in the registry.
 	Install(st StagedApp, plan *AppPlan) (*AppAdded, error)
+}
+
+// AppStore is the whole registry: what `add` and `remove` both work on.
+type AppStore interface {
+	AppInstaller
+	AppRemover
 }
