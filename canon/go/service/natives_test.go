@@ -12,7 +12,11 @@ func liveNatives(tb testing.TB, tapRoute Route) *Natives {
 	idle := func(context.Context, *Request) (Reply, error) { return Reply{}, nil }
 	verbs := []Native{{Name: "tap", Handle: idle, Route: tapRoute, Repeat: Journaled, Gate: GrantRequired, OnLiveDevice: true}}
 	for _, name := range []string{"swipe", "key", "back", "type"} {
-		verbs = append(verbs, Native{Name: name, Handle: idle, Repeat: Journaled, Gate: GrantRequired, OnLiveDevice: true})
+		verbs = append(verbs, Native{Name: name, Handle: idle, Repeat: Journaled, Gate: GrantRequired, OnLiveDevice: true,
+			NothingRunning: func(call *Request) Reply { // what the input verbs answer, as far as these tests look
+				_, _ = call.Stdout.Write([]byte(`{"ok":false,"cmd":"` + string(call.Verb) + `","device":"` + string(call.Device) + `"}` + "\n"))
+				return Reply{Code: 3}
+			}})
 	}
 	for _, name := range []string{"look", "screenshot", "ui-tree", "logs"} {
 		verbs = append(verbs, Native{Name: name, Handle: idle, Repeat: ReadOnly, Gate: LateRead, OnLiveDevice: true})

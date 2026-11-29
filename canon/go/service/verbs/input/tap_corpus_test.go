@@ -1,4 +1,4 @@
-package service
+package inputverbs
 
 import (
 	"bytes"
@@ -20,6 +20,7 @@ import (
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
+	"frostline/service"
 	"frostline/service/journal"
 	"frostline/service/tap"
 )
@@ -30,11 +31,11 @@ func TestCoordinateTapCorpus(t *testing.T) {
 		t.Fatal(err)
 	}
 	var masks []parity.Mask
-	decodeTapFixture(t, filepath.Join("..", "parity", "masks", "tap.json"), &masks)
+	decodeTapFixture(t, filepath.Join("..", "..", "..", "parity", "masks", "tap.json"), &masks)
 	for _, name := range []string{"default", "json", "hold", "missing-aim", "no-session", "invalid", "outside-screen", "hard-deadline", "legacy-wait", "only", "step", "expect-pixel"} {
 		t.Run(name, func(t *testing.T) {
 			var recorded parity.Case
-			decodeTapFixture(t, filepath.Join("..", "parity", "corpus", "tap", name, "case.json"), &recorded)
+			decodeTapFixture(t, filepath.Join("..", "..", "..", "parity", "corpus", "tap", name, "case.json"), &recorded)
 			diffs, err := parity.Replay(&recorded, masks, func(input *parity.Case) (*parity.Result, error) {
 				return replayCoordinateTap(t, &catalog, input), nil
 			})
@@ -87,7 +88,7 @@ func replayCoordinateTap(t *testing.T, catalog *schema.Catalog, input *parity.Ca
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := SchemaDecoder(catalog, "tap")(encoded)
+	args, err := service.SchemaDecoder(catalog, "tap")(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +109,7 @@ func replayCoordinateTap(t *testing.T, catalog *schema.Catalog, input *parity.Ca
 		receipt.InjectorPlan = traceTapPlan(t, input.Trace)
 	}
 	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt}})
-	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(_ context.Context, call *Request) (tap.Call, error) {
+	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(_ context.Context, call *service.Request) (tap.Call, error) {
 		if input.Name == "no-session" || input.Name == "invalid" {
 			return tap.Call{}, &TapNoSession{Device: model.DeviceID(call.Device)}
 		}
@@ -121,7 +122,7 @@ func replayCoordinateTap(t *testing.T, catalog *schema.Catalog, input *parity.Ca
 	if parsed.JSON {
 		output = wire.OutputJSON
 	}
-	reply, _ := handler(ctx, &Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
+	reply, _ := handler(ctx, &service.Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
 		Output: output, RequestID: receipt.RequestID, Device: wire.DeviceID(input.Argv[1])})
 	injections := device.Injections()
 	if len(injections) > 1 || (len(injections) == 1) != wantsInjection {
@@ -142,14 +143,14 @@ func replayCoordinateTap(t *testing.T, catalog *schema.Catalog, input *parity.Ca
 // released once, on the success path.
 // holdRun runs the recorded default tap with the given argument tail through a handler whose resolver is resolve,
 // and counts how often the CPU hold was started and ended.
-func holdRun(t *testing.T, tail []string, resolve func(context.Context, *schema.TapArgs) (model.Point, error), injectErr error) (reply Reply, stages map[string]int64, started, released int) {
+func holdRun(t *testing.T, tail []string, resolve func(context.Context, *schema.TapArgs) (model.Point, error), injectErr error) (reply service.Reply, stages map[string]int64, started, released int) {
 	t.Helper()
 	catalog, err := schema.Commands()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var recorded parity.Case
-	decodeTapFixture(t, filepath.Join("..", "parity", "corpus", "tap", "default", "case.json"), &recorded)
+	decodeTapFixture(t, filepath.Join("..", "..", "..", "parity", "corpus", "tap", "default", "case.json"), &recorded)
 	parsed, err := argparse.Parse(&catalog, append([]string{"tap"}, tail...), argparse.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +159,7 @@ func holdRun(t *testing.T, tail []string, resolve func(context.Context, *schema.
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := SchemaDecoder(&catalog, "tap")(encoded)
+	args, err := service.SchemaDecoder(&catalog, "tap")(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,14 +172,14 @@ func holdRun(t *testing.T, tail []string, resolve func(context.Context, *schema.
 	receipt := domaintest.Receipt()
 	receipt.InjectorPlan = traceTapPlan(t, recorded.Trace)
 	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt, Err: injectErr}})
-	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Request) (tap.Call, error) {
+	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *service.Request) (tap.Call, error) {
 		return tap.Call{Owner: snap.Owner, Device: device, Snapshot: snap, Budget: domaintest.Budget(), Mode: model.ModeControl,
 			Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait},
 			Recheck:  func(context.Context) error { return nil }, Resolve: resolve, Render: ports.NoRender,
 			Hold: func() func() { started++; return func() { released++ } }}, nil
 	})
 	var stdout, stderr bytes.Buffer
-	call := &Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText, Stages: &Stages{},
+	call := &service.Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText, Stages: &service.Stages{},
 		Output: wire.OutputJSON, RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])}
 	reply, _ = handler(t.Context(), call)
 	return reply, call.Stages.Snapshot(), started, released

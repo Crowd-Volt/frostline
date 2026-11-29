@@ -1,4 +1,4 @@
-package service
+package inputverbs
 
 import (
 	"bytes"
@@ -15,6 +15,7 @@ import (
 	"frostline/domain/locator"
 	"frostline/domain/model"
 	"frostline/domain/observe"
+	"frostline/service"
 	tapservice "frostline/service/tap"
 )
 
@@ -22,11 +23,11 @@ import (
 // remember_action: wait-for --new and the typed-echo filter read it) and the answer for a device whose app has exited
 // (frostline_core._raise_if_app_exited). The tap handler calls tapAppExited before it injects and tapKeepAction after. The
 // run's call record, agent-calls.jsonl, is the call log's (service/calllog): one row per tap, from the reply the handler sets
-// in Reply.Row.
+// in service.Reply.Row.
 
 // tapAppExited answers a tap on a device whose app has exited, before anything is sent. It is nil while the app runs, and when the
 // target bound no records.
-func tapAppExited(ctx context.Context, call *Request, start time.Time, device *tapservice.Call) *Reply {
+func tapAppExited(ctx context.Context, call *service.Request, start time.Time, device *tapservice.Call) *service.Reply {
 	if device.Records == nil {
 		return nil
 	}
@@ -73,7 +74,7 @@ type tapGoneExit struct {
 }
 
 // tapGone is the `gone` answer: exit status 6, a stale-session error before anything was sent.
-func tapGone(call *Request, start time.Time, exit *tapservice.AppExit) Reply {
+func tapGone(call *service.Request, start time.Time, exit *tapservice.AppExit) service.Reply {
 	var account tapGoneExit
 	record := exit.Record
 	if len(record) == 0 || json.Unmarshal(record, &account) != nil {
@@ -117,7 +118,7 @@ func tapGone(call *Request, start time.Time, exit *tapservice.AppExit) Reply {
 	id, _ := json.Marshal(struct {
 		ID model.RequestID `json:"id"`
 	}{call.RequestID})
-	return Reply{Row: row, Code: 6, Err: &wire.Error{Code: wire.CodeStaleSession, Message: reply.Message,
+	return service.Reply{Row: row, Code: 6, Err: &wire.Error{Code: wire.CodeStaleSession, Message: reply.Message,
 		Phase: model.StagePlan.String(), Effect: wire.EffectNone, Data: id}}
 }
 

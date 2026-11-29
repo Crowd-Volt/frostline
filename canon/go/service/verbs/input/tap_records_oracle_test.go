@@ -1,4 +1,4 @@
-package service
+package inputverbs
 
 import (
 	"bytes"
@@ -104,7 +104,7 @@ func TestRunRecordsAgreeWithPython(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.CommandContext(t.Context(), "python3", "-I", filepath.Join("testdata", "tap_records_oracle.py"), //nolint:gosec // the kit's own oracle
-		filepath.Join("..", "..", "stack", "tools"))
+		filepath.Join("..", "..", "..", "..", "stack", "tools"))
 	cmd.Stdin = bytes.NewReader(input)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

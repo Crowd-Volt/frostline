@@ -1,4 +1,4 @@
-package service
+package inputverbs
 
 import (
 	"bytes"
@@ -18,6 +18,7 @@ import (
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
+	"frostline/service"
 	"frostline/service/journal"
 	"frostline/service/tap"
 )
@@ -42,8 +43,8 @@ type recordedRun struct {
 	records *fakeTapRecords
 	device  *fake.Device
 	stdout  string
-	call    *Request
-	reply   Reply
+	call    *service.Request
+	reply   service.Reply
 }
 
 // recordedTap runs `tap 200 500 tail...` against a fake device whose screen before the input is before, with the given records.
@@ -54,7 +55,7 @@ func recordedTap(t *testing.T, records *fakeTapRecords, before *tap.Screen, tail
 		t.Fatal(err)
 	}
 	var recorded parity.Case
-	decodeTapFixture(t, filepath.Join("..", "parity", "corpus", "tap", "default", "case.json"), &recorded)
+	decodeTapFixture(t, filepath.Join("..", "..", "..", "parity", "corpus", "tap", "default", "case.json"), &recorded)
 	parsed, err := argparse.Parse(&catalog, append([]string{"tap", "200", "500"}, tail...), argparse.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +64,7 @@ func recordedTap(t *testing.T, records *fakeTapRecords, before *tap.Screen, tail
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := SchemaDecoder(&catalog, "tap")(encoded)
+	args, err := service.SchemaDecoder(&catalog, "tap")(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,13 +86,13 @@ func recordedTap(t *testing.T, records *fakeTapRecords, before *tap.Screen, tail
 		}
 		return *before, nil
 	}
-	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Request) (tap.Call, error) {
+	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *service.Request) (tap.Call, error) {
 		return tap.Call{Owner: snap.Owner, Device: device, Snapshot: snap, Budget: model.Budget{Deadline: 1e12}, Mode: model.ModeControl,
 			Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}, Records: records, Screen: screen, Render: ports.NoRender,
 			Recheck: func(context.Context) error { return nil }, Run: "run 1"}, nil
 	})
 	var stdout, stderr bytes.Buffer
-	run.call = &Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText, Output: wire.OutputJSON,
+	run.call = &service.Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText, Output: wire.OutputJSON,
 		RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])}
 	run.reply, _ = handler(t.Context(), run.call)
 	run.stdout = stdout.String()

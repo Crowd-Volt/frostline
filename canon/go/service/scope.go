@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -78,12 +77,13 @@ func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Ve
 	return authz.DefaultDevice(caller.Account, s.cfg.Facts), nil
 }
 
-// nothingRunning answers a member's swipe, key, back or type on their default device when nothing was ever started there: the device
-// has no owner yet, so the call has no grant, and "no app is running" is what it needs to hear. ok is false for every other
-// call, which keeps its refusal.
+// nothingRunning answers a member's call on their default device when nothing was ever started there, for a verb that says what
+// it answers (Native.NothingRunning): the device has no owner yet, so the call has no grant. ok is false for every other call,
+// which keeps its refusal.
 func (s *Server) nothingRunning(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, deferred authz.LegacyOnly) (
 	printed []byte, out Reply, ok bool) {
-	if !slices.Contains([]string{"swipe", "key", "back", "type"}, verb.Name) || !deferred.Valid() || s.cfg.Sessions == nil || caller.Account == "" ||
+	native, registered := s.cfg.Natives.Lookup(verb.Name)
+	if !registered || native.NothingRunning == nil || !deferred.Valid() || s.cfg.Sessions == nil || caller.Account == "" ||
 		w.RunOwnerOnly || string(w.Device) != authz.DefaultDevice(caller.Account, s.cfg.Facts) {
 		return nil, Reply{}, false
 	}
@@ -93,8 +93,7 @@ func (s *Server) nothingRunning(ctx context.Context, caller authz.Caller, verb *
 		return nil, Reply{}, false
 	}
 	var stdout bytes.Buffer
-	call := &Request{Verb: w.Verb, RequestID: model.RequestID(w.ID), Reply: w.Reply, Output: w.Output, Stdout: &stdout}
-	out = writeTapFailure(call, time.Now(), &TapNoSession{Device: model.DeviceID(w.Device)})
+	out = native.NothingRunning(&Request{Verb: w.Verb, Device: w.Device, RequestID: model.RequestID(w.ID), Reply: w.Reply, Output: w.Output, Stdout: &stdout})
 	return stdout.Bytes(), out, true
 }
 

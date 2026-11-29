@@ -1,5 +1,5 @@
-// Package inputverbs holds the verb handlers of the input family: `swipe`, `key`, `back` and `type`. Each plans its steps in
-// domain/gesture and injects them through the tap's journal and the device's request log, each input once.
+// Package inputverbs holds the verb handlers of the input family: `tap`, `swipe`, `key`, `back` and `type`. Each injects through the
+// journal and the device's request log, each input once; all but the tap plan their steps in domain/gesture.
 package inputverbs
 
 import (
@@ -62,7 +62,7 @@ func restartFirst(device string) error {
 	if device != "" {
 		command += " --device " + device
 	}
-	return &service.InputRefusal{Next: command + " down   (then " + command + " up APP; relaunch keeps the old supervisor)",
+	return &InputRefusal{Next: command + " down   (then " + command + " up APP; relaunch keeps the old supervisor)",
 		Message: "this device was started before this update, so it cannot take a swipe or a key yet: stop it and start it again " +
 			"(nothing was sent)"}
 }
@@ -85,7 +85,7 @@ type Reply struct { //nolint:govet // read order
 	// Body is the reply object, and Text the line a human reads.
 	Body     Body
 	Text     string
-	Watched  *service.Watched
+	Watched  *Watched
 	DeviceNS model.HostDurationNS
 }
 
@@ -165,10 +165,10 @@ func (v *Verbs) Serve(verb Handler) service.Handler {
 			out = stayed.outcome(call, request.Start)
 			out.DeviceNS = int64(reply.DeviceNS)
 		case errors.As(err, &sent):
-			out = service.InputFailure(call, request.Start, sent.err)
+			out = writeTapFailure(call, request.Start, sent.err)
 			out.Started, out.DeviceNS = sent.started, int64(sent.device)
 		case err != nil:
-			out = service.InputFailure(call, request.Start, err)
+			out = writeTapFailure(call, request.Start, err)
 		case reply.Early != nil:
 			out = *reply.Early
 		case unmet != nil:
@@ -183,7 +183,7 @@ func (v *Verbs) Serve(verb Handler) service.Handler {
 func render(call *service.Request, reply *Reply) service.Reply {
 	raw, err := plainJSON(reply.Body)
 	if err != nil {
-		return service.InputFailure(call, time.Now(), err)
+		return writeTapFailure(call, time.Now(), err)
 	}
 	if call.Reply == wire.ReplyText {
 		if call.Output == wire.OutputJSON {
@@ -203,14 +203,14 @@ func render(call *service.Request, reply *Reply) service.Reply {
 
 // refusal is a usage error, in the CLI's words.
 func refusal(next, format string, args ...any) error {
-	return &service.InputRefusal{Message: fmt.Sprintf(format, args...), Next: next}
+	return &InputRefusal{Message: fmt.Sprintf(format, args...), Next: next}
 }
 
 // asRefusal turns a planner's refusal into the CLI's.
 func asRefusal(err error) error {
 	var usage *gesture.UsageError
 	if errors.As(err, &usage) {
-		return &service.InputRefusal{Message: usage.Message, Next: usage.Next}
+		return &InputRefusal{Message: usage.Message, Next: usage.Next}
 	}
 	return err
 }
@@ -275,7 +275,7 @@ func supported(verb string, flags []string, own ...string) error {
 
 // check refuses a --settle-timeout that does not read, before the device is opened.
 func (c common) check() error {
-	if service.SettleTimes(c.settle, 1) == nil {
+	if settleTime(c.settle, 1) == nil {
 		return refusal(timeHelp, "--settle-timeout '%s': use a number of seconds, 800ms, 1.5s, app:4s or wall:64s", text(c.settle))
 	}
 	return nil
@@ -320,7 +320,7 @@ func (v *Verbs) open(ctx context.Context, request Request, options common) (o op
 	if err != nil {
 		return opened{}, nil, err
 	}
-	if gone := service.AppExited(ctx, request.Call, request.Start, &device.Call); gone != nil {
+	if gone := tapAppExited(ctx, request.Call, request.Start, &device.Call); gone != nil {
 		return opened{}, gone, nil // nothing is sent to an app that has exited
 	}
 	if device.Outdated {
@@ -340,7 +340,7 @@ const injectorMargin = 10 * time.Second
 
 // sent is what one injected plan came back with.
 type sent struct {
-	watched  *service.Watched
+	watched  *Watched
 	queued   bool
 	plan     model.PlanID
 	deviceNS model.HostDurationNS
@@ -387,13 +387,13 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	lap := call.Stages.Lap
 	switch {
 	case wait == model.WaitSettle:
-		before, cost, err := service.ArmSettle(ctx, device, o.options.settle)
+		before, cost, err := armSettle(ctx, device, o.options.settle)
 		if err != nil {
 			return out, err
 		}
 		o.before, out.deviceNS = before, cost
 	case o.device.Held == nil:
-		o.before = service.ScreenBefore(ctx, device) // wait-for --new compares with the screen before the input
+		o.before = readScreen(ctx, device) // wait-for --new compares with the screen before the input
 	}
 	lap("arm")
 	res, err := v.runner.Run(ctx, device)
@@ -410,10 +410,10 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	_, out.queued = res.Receipt.(model.QueuedReceipt)
 	if res.Settlement != 0 {
 		began := time.Now()
-		out.watched = service.WatchEffect(ctx, v.runner, device, &res, o.before, call.Env["FROSTLINE_STAGES"] == "1")
+		out.watched = watchEffect(ctx, v.runner, device, &res, o.before, call.Env["FROSTLINE_STAGES"] == "1")
 		out.deviceNS += model.HostDurationNS(time.Since(began))
 		lap("effect")
-		if late := service.LateDraw(out.watched); late > 0 {
+		if late := lateDrawOf(out.watched); late > 0 {
 			call.Stages.Add("effect", -late)
 			call.Stages.Add("late_draw", late)
 		}
@@ -430,7 +430,7 @@ type footer struct { //nolint:govet // wire key order
 	AppMS     *float64        `json:"app_ms,omitempty"`
 	TimeScale int64           `json:"time_scale,omitempty"`
 	FrameStep *HeldClock      `json:"frame_step,omitempty"`
-	Time      *service.Times  `json:"time,omitempty"`
+	Time      *Times          `json:"time,omitempty"`
 }
 
 // end closes a reply object with its footer.
@@ -445,14 +445,14 @@ func (o *opened) footer(s *sent) *footer {
 	out := &footer{Command: string(o.request.Call.Verb), Millis: tenth(float64(time.Since(o.request.Start)) / float64(time.Millisecond)),
 		FrameStep: o.device.Held}
 	if s.watched != nil {
-		if settle := service.SettleTimes(o.options.settle, o.scale()); settle != nil {
+		if settle := settleTime(o.options.settle, o.scale()); settle != nil {
 			maps.Copy(o.times, settle.Durations)
 		}
 	}
 	if len(o.times) == 0 {
 		return out
 	}
-	out.Time = &service.Times{Base: "app", Scale: o.scale(), Durations: o.times}
+	out.Time = &Times{Base: "app", Scale: o.scale(), Durations: o.times}
 	if o.scale() > 1 {
 		app := tenth(out.Millis / float64(o.scale()))
 		out.AppMS, out.TimeScale = &app, o.scale()
@@ -475,7 +475,7 @@ func (e *noEffect) outcome(call *service.Request, start time.Time) service.Reply
 	e.reply["ms"] = tenth(float64(time.Since(start)) / float64(time.Millisecond))
 	raw, err := json.Marshal(e.reply)
 	if err != nil {
-		return service.InputFailure(call, start, err)
+		return writeTapFailure(call, start, err)
 	}
 	if call.Reply == wire.ReplyText {
 		_, _ = fmt.Fprintln(call.Stdout, string(raw))
@@ -497,12 +497,12 @@ func (e *noEffect) outcome(call *service.Request, start time.Time) service.Reply
 
 // strictly fails a --strict call that showed no effect. keep are the reply's own keys the failure repeats.
 func (o *opened) strictly(s *sent, keep map[string]any) error {
-	if !o.options.strict || !service.Unchanged(s.watched) {
+	if !o.options.strict || !unchanged(s.watched) {
 		return nil
 	}
 	reply := map[string]any{"effect": s.watched.Effect, "settle_ms": s.watched.SettleMS}
 	maps.Copy(reply, keep)
-	return &noEffect{reply: reply, note: service.EffectNote(s.watched)}
+	return &noEffect{reply: reply, note: effectNote(s.watched)}
 }
 
 // deadline applies --deadline (--timeout), in host seconds.

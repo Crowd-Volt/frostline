@@ -1,4 +1,4 @@
-package service
+package inputverbs
 
 import (
 	"context"
@@ -38,8 +38,8 @@ type tapEffect struct {
 	JudgedAfterAnimation bool            `json:"judged_after_animation,omitempty"`
 }
 
-// tapWatched is the part of a reply that a tap which waited for the screen adds.
-type tapWatched struct { //nolint:govet // wire key order
+// Watched is the part of a reply that a tap which waited for the screen adds.
+type Watched struct { //nolint:govet // wire key order
 	Effect       *tapEffect `json:"effect,omitempty"`
 	Settled      *bool      `json:"settled,omitempty"`
 	SettleMS     *int64     `json:"settle_ms,omitempty"`
@@ -75,13 +75,13 @@ func readScreen(ctx context.Context, device *tapservice.Call) *tapservice.Screen
 
 // watchedEffect builds what the reply says after the settle ended. It never fails the call: the input is already delivered.
 func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapservice.Call, input *model.TapArgs,
-	result *tapservice.Result, before *tapservice.Screen, explain bool) *tapWatched {
+	result *tapservice.Result, before *tapservice.Screen, explain bool) *Watched {
 	scale := float64(max(1, device.Snapshot.TimeScale))
 	settled := result.Settlement == settle.Settled
 	wall := float64(result.Stages.Settle) / 1e6
 	appMS := int64(math.RoundToEven(wall / scale))
 	wallMS := int64(math.RoundToEven(wall))
-	out := &tapWatched{Settled: &settled, SettleMS: &appMS}
+	out := &Watched{Settled: &settled, SettleMS: &appMS}
 	if device.Snapshot.TimeScale > 1 {
 		out.SettleWallMS = &wallMS
 	}

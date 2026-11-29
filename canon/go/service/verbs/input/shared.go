@@ -1,0 +1,162 @@
+package inputverbs
+
+// What the tap and the other input verbs share: the settle windows, the effect a reply reports, the run records and the CLI's
+// failure objects.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"frostline/service"
+	"strconv"
+	"time"
+	"unicode/utf8"
+
+	"frostline/domain/locator"
+	"frostline/domain/model"
+	"frostline/domain/observe"
+	"frostline/ports"
+	"frostline/schema"
+	tapservice "frostline/service/tap"
+)
+
+// InputRefusal is a call an input verb refuses before anything is sent, in the CLI's words. Next is the way on (the verb's
+// own help when empty); Screen is the screen's size, for a point outside it.
+type InputRefusal struct {
+	Message string
+	Next    string
+	Screen  []int64
+}
+
+func (e *InputRefusal) Error() string { return e.Message }
+
+// commandOf is the verb a reply's "cmd" names.
+func commandOf(call *service.Request) string {
+	if call.Verb == "" {
+		return "tap"
+	}
+	return string(call.Verb)
+}
+
+// typedArgs is a call's decoded arguments, as the verb's own type.
+func typedArgs[T any, P interface {
+	*T
+	schema.Arguments
+}](args service.Args) (P, bool) {
+	typed, ok := service.TypedArguments(args).(P)
+	return typed, ok && typed != nil
+}
+
+// arrived corrects an effect for a change that showed only after the settle had ended: the screen did change, the tree did,
+// and it is another screen, so nothing the effect said about no effect or a stale screen holds.
+func arrived(watched *Watched) {
+	if watched == nil || watched.Effect == nil {
+		return
+	}
+	effect, yes := watched.Effect, true
+	effect.ScreenChanged, effect.TreeChanged, effect.Navigated = true, &yes, &yes
+	effect.ScreenMayBeStale, effect.Note, effect.Check = false, "", ""
+}
+
+// armSettle readies an admitted input that waits for the screen: it reads the screen before the input, sets the settle's
+// windows and takes the baseline observation. The screen is nil when the tree cannot be read; the effect then says
+// "unknown". It returns what the reads cost the device.
+func armSettle(ctx context.Context, device *tapservice.Call, timeout *schema.NumberOrText) (*tapservice.Screen, model.HostDurationNS, error) {
+	began := time.Now()
+	before := readScreen(ctx, device)
+	if err := configureSettle(device, timeout); err != nil {
+		return nil, 0, err
+	}
+	probe := ports.EvidenceRequest{Session: device.Snapshot.Session, AppEpoch: device.Snapshot.AppEpoch,
+		Channels: ports.ChannelSet(ports.ChannelActivity, ports.ChannelLayerHash), Render: device.Render}
+	if evidence, err := device.Device.Observe(ctx, probe, device.Budget); err == nil {
+		if presented, observed := evidence.(model.Presented); observed && model.ValidateObservation(presented) == nil {
+			device.Baseline = &presented
+		}
+	}
+	return before, model.HostDurationNS(time.Since(began)), nil
+}
+
+// watchEffect builds what the reply says after the settle ended. explain adds effect.navigated_by.
+func watchEffect(ctx context.Context, runner *tapservice.Runner, device *tapservice.Call, result *tapservice.Result,
+	before *tapservice.Screen, explain bool) *Watched {
+	input := model.TapArgs{} // a swipe or a key aims at no element
+	return watchedEffect(ctx, runner, device, &input, result, before, explain)
+}
+
+// unchanged reports whether neither the screen nor the tree showed an effect.
+func unchanged(watched *Watched) bool {
+	return watched != nil && watched.Effect != nil && !watched.Effect.ScreenChanged && !is(watched.Effect.TreeChanged)
+}
+
+// setEffectNote replaces what the reply says about an input that showed no effect.
+func setEffectNote(watched *Watched, note string) {
+	if watched != nil && watched.Effect != nil {
+		watched.Effect.Note = note
+	}
+}
+
+// effectNote is the effect's note.
+func effectNote(watched *Watched) string {
+	if watched == nil || watched.Effect == nil {
+		return ""
+	}
+	return watched.Effect.Note
+}
+
+// lateDrawOf is the part of the settle spent watching a screen that had not drawn yet.
+func lateDrawOf(watched *Watched) time.Duration {
+	if watched == nil {
+		return 0
+	}
+	return watched.lateDraw
+}
+
+// TypedEcho is what the run's record keeps of a type: Text is the typed text, empty for a secret, and Scope finds the one
+// surface it went into, given the record's salt (nil: the screen after it was not read).
+type TypedEcho struct {
+	Scope func(salt string) *observe.TypedScope
+	Text  string
+}
+
+// KeepTypedAction is keepAction for `type`: the record also fingerprints the typed text (remember_action), and a type does
+// not carry an earlier one's.
+func KeepTypedAction(ctx context.Context, device *tapservice.Call, before *tapservice.Screen, echo *TypedEcho) {
+	if device.Records == nil {
+		return
+	}
+	var names []locator.Named
+	if before != nil {
+		names = before.Named
+	}
+	_ = device.Records.KeepAction(ctx, typedRecord(names, before != nil, echo, randomSalt()))
+}
+
+// typedRecord is the bytes json.dump writes for a type's record.
+func typedRecord(named []locator.Named, known bool, echo *TypedEcho, salt string) []byte {
+	var out bytes.Buffer
+	out.WriteString(`{"before": `)
+	if known {
+		writeCounts(&out, named, salt)
+	} else {
+		out.WriteString("null")
+	}
+	out.WriteString(`, "salt": `)
+	observe.WritePyString(&out, salt)
+	if echo.Text != "" {
+		value := observe.FoldLabel(echo.Text)
+		out.WriteString(`, "echo": [` + strconv.Itoa(utf8.RuneCountInString(value)) + `, "` +
+			observe.EvidenceDigest(salt, value) + `"]`)
+	}
+	out.WriteString(`, "kind": "type"`)
+	if echo.Scope != nil {
+		if scope := echo.Scope(salt); scope != nil {
+			if raw, err := json.Marshal(scope); err == nil {
+				out.WriteString(`, "typed_scope": `)
+				out.Write(raw)
+			}
+		}
+	}
+	out.WriteString("}")
+	return out.Bytes()
+}

@@ -35,9 +35,9 @@ const (
 	exitGrace     = KillGrace + time.Second // how long a drained call has to deliver its exit frame
 )
 
-// exitFor is the exit status of an error the service itself produces (frostline_core.EXIT); render/ owns the table once
+// ExitFor is the exit status of an error the service itself produces (frostline_core.EXIT); render/ owns the table once
 // it lands.
-func exitFor(c wire.Code) int {
+func ExitFor(c wire.Code) int {
 	switch c {
 	case wire.CodeUsage, wire.CodeDenied:
 		return 2
@@ -396,13 +396,13 @@ func (s *Server) handle(raw *net.UnixConn) {
 	}
 	if !s.takeSlot(kuid) {
 		s.refuse(c, "", wire.OutputHuman, busy("connections", fmt.Sprintf("this account already has %d Frostline connections open", MaxPerUID+MaxStoreConns)),
-			exitFor(wire.CodeBusy))
+			ExitFor(wire.CodeBusy))
 		return
 	}
 	defer s.dropSlot(kuid)
 	if !s.admitting.TryAcquire() {
 		s.refuse(c, "", wire.OutputHuman, busy("admission", "the Frostline service is admitting too many connections; try again"),
-			exitFor(wire.CodeBusy))
+			ExitFor(wire.CodeBusy))
 		return
 	}
 	admitted := false
@@ -600,7 +600,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	if !s.State().Admits() {
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeServiceRestarting, Message: "the Frostline service is restarting; nothing was sent",
-			Effect: wire.EffectNone}, exitFor(wire.CodeServiceRestarting))
+			Effect: wire.EffectNone}, ExitFor(wire.CodeServiceRestarting))
 		return
 	}
 	verb, ok := s.cfg.Verbs.Lookup(string(w.Verb))
@@ -613,7 +613,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	if !ok {
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", MaxPerUID)),
-			exitFor(wire.CodeBusy))
+			ExitFor(wire.CodeBusy))
 		return
 	}
 	defer releaseCall()
@@ -817,7 +817,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	ticket, berr := s.sched.Admit(ctx, device, p.UID, class)
 	if berr != nil {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, berr, exitFor(berr.Code))
+		s.refuse(c, string(w.Verb), w.Output, berr, ExitFor(berr.Code))
 		return
 	}
 	defer ticket.Release()
@@ -908,7 +908,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	if err := ctx.Err(); err != nil {
 		step(CeCancelled)
 		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeDeadline, Message: "the call ended before it ran; nothing was sent",
-			Effect: wire.EffectNone}, exitFor(wire.CodeDeadline))
+			Effect: wire.EffectNone}, ExitFor(wire.CodeDeadline))
 		return
 	}
 	step(CeStarted)
@@ -982,16 +982,16 @@ func (s *Server) settle(ctx context.Context, out Reply, mut bool) Reply { //noli
 	case cause == nil || errors.Is(cause, context.Canceled) && ctx.Err() == nil:
 		return out
 	case errors.Is(cause, errRestarting) && mut && out.Started:
-		return Reply{Code: exitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
+		return Reply{Code: ExitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
 			Message: "the service restarted while the call ran; it may have taken effect: look up its receipt", Effect: wire.EffectUnknown}}
 	case errors.Is(cause, errRestarting):
-		return Reply{Code: exitFor(wire.CodeServiceRestarting), Err: &wire.Error{Code: wire.CodeServiceRestarting,
+		return Reply{Code: ExitFor(wire.CodeServiceRestarting), Err: &wire.Error{Code: wire.CodeServiceRestarting,
 			Message: "the service restarted while the call ran; run it again", Effect: wire.EffectNone}}
 	case errors.Is(cause, context.DeadlineExceeded) && mut && out.Started:
-		return Reply{Code: exitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
+		return Reply{Code: ExitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
 			Message: "the call's deadline passed while it ran; it may have taken effect: look up its receipt", Effect: wire.EffectUnknown}}
 	case errors.Is(cause, context.DeadlineExceeded):
-		return Reply{Code: exitFor(wire.CodeDeadline), Err: &wire.Error{Code: wire.CodeDeadline,
+		return Reply{Code: ExitFor(wire.CodeDeadline), Err: &wire.Error{Code: wire.CodeDeadline,
 			Message: "the call's deadline passed", Effect: wire.EffectNone}}
 	default:
 		return out // cancelled by the caller: the handler's own exit (130 for the legacy CLI)

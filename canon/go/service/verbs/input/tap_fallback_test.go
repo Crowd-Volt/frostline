@@ -1,4 +1,4 @@
-package service
+package inputverbs
 
 import (
 	"bytes"
@@ -8,21 +8,22 @@ import (
 
 	"frostline/api/wire"
 	"frostline/ports/fake"
+	"frostline/service"
 	"frostline/service/journal"
 	"frostline/service/tap"
 )
 
 type legacyStub struct{ calls int }
 
-func (l *legacyStub) Run(context.Context, *Request) Reply {
+func (l *legacyStub) Run(context.Context, *service.Request) service.Reply {
 	l.calls++
-	return Reply{Code: 0, Result: []byte(`{"ok":true}`)}
+	return service.Reply{Code: 0, Result: []byte(`{"ok":true}`)}
 }
 
 func TestTapFallsBackToPythonBeforeAnyInput(t *testing.T) {
 	t.Parallel()
 	catalog := catalog(t)
-	args, err := SchemaDecoder(catalog, "tap")([]byte(`{"text":"Nowhere"}`))
+	args, err := service.SchemaDecoder(catalog, "tap")([]byte(`{"text":"Nowhere"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,15 +41,15 @@ func TestTapFallsBackToPythonBeforeAnyInput(t *testing.T) {
 			store := fake.NewStore(0)
 			clock := fake.NewClock(100)
 			legacy := &legacyStub{}
-			handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Request) (tap.Call, error) { return tap.Call{}, tc.target },
+			handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *service.Request) (tap.Call, error) { return tap.Call{}, tc.target },
 				TapFallback(legacy))
 			var stdout bytes.Buffer
-			out, _ := handler(t.Context(), &Request{Args: args, Stdout: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, Device: "d1"})
+			out, _ := handler(t.Context(), &service.Request{Args: args, Stdout: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, Device: "d1"})
 			if legacy.calls != 1 || out.Code != 0 || stdout.Len() != 0 || out.Fallback != tc.why {
 				t.Fatalf("legacy ran %d times, Go wrote %q, outcome %+v", legacy.calls, stdout.String(), out)
 			}
-			plain := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Request) (tap.Call, error) { return tap.Call{}, tc.target })
-			if out, _ := plain(t.Context(), &Request{Args: args, Stdout: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, Device: "d1"}); out.Code == 0 {
+			plain := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *service.Request) (tap.Call, error) { return tap.Call{}, tc.target })
+			if out, _ := plain(t.Context(), &service.Request{Args: args, Stdout: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, Device: "d1"}); out.Code == 0 {
 				t.Fatalf("without a fallback the failure must stay a failure: %+v", out)
 			}
 		})

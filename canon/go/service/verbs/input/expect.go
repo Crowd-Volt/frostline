@@ -92,7 +92,7 @@ func (f *footer) restamp(start time.Time, checked map[string]service.Duration, s
 			maps.Copy(all, f.Time.Durations)
 		}
 		maps.Copy(all, checked)
-		f.Time = &service.Times{Base: "app", Scale: scale, Durations: all}
+		f.Time = &Times{Base: "app", Scale: scale, Durations: all}
 	}
 	if scale > 1 {
 		app := tenth(f.Millis / float64(scale))

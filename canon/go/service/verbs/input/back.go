@@ -15,6 +15,7 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/request"
 	"frostline/ports"
+	"frostline/schema"
 	"frostline/service"
 )
 
@@ -87,7 +88,7 @@ type backReply struct { //nolint:govet // wire key order
 	*backTap
 	*backDrag
 	SettledS *json.Number `json:"settled_s,omitempty"`
-	*service.Watched
+	*Watched
 	footer
 }
 
@@ -109,7 +110,7 @@ func (e *backFailure) outcome(call *service.Request, start time.Time) service.Re
 			err = json.Unmarshal(raw, &fields)
 		}
 		if err != nil {
-			return service.InputFailure(call, start, err)
+			return writeTapFailure(call, start, err)
 		}
 	}
 	if e.known {
@@ -122,7 +123,7 @@ func (e *backFailure) outcome(call *service.Request, start time.Time) service.Re
 	}
 	raw, err := json.Marshal(fields)
 	if err != nil {
-		return service.InputFailure(call, start, err)
+		return writeTapFailure(call, start, err)
 	}
 	if call.Reply == wire.ReplyText {
 		_, _ = fmt.Fprintln(call.Stdout, string(raw))
@@ -133,7 +134,7 @@ func (e *backFailure) outcome(call *service.Request, start time.Time) service.Re
 		Next  string          `json:"next"`
 	}{call.RequestID, e.kind, e.next})
 	if err != nil {
-		return service.InputFailure(call, start, err)
+		return writeTapFailure(call, start, err)
 	}
 	code := wire.CodeDeviceFailure
 	switch e.kind {
@@ -348,7 +349,7 @@ func (v *Verbs) nudge(ctx context.Context, o *opened, width int64) (model.HostDu
 // Handle sends one step back and answers when the app shows another screen.
 func (h *Back) Handle(ctx context.Context, request Request) (Reply, error) {
 	call := request.Call
-	args, ok := service.BackArgs(call.Args)
+	args, ok := typedArgs[schema.BackArgs](call.Args)
 	if !ok {
 		return Reply{}, &model.InvalidValue{Field: "back arguments"}
 	}
@@ -379,7 +380,7 @@ func (h *Back) Handle(ctx context.Context, request Request) (Reply, error) {
 
 // readFailed is a read of the screen that did not answer: an app that exited says so.
 func readFailed(ctx context.Context, o *opened, err error, sent bool) (Reply, error) {
-	if gone := service.AppExited(ctx, o.request.Call, o.request.Start, &o.device.Call); gone != nil {
+	if gone := tapAppExited(ctx, o.request.Call, o.request.Start, &o.device.Call); gone != nil {
 		if sent {
 			gone.Started = true
 			if gone.Err != nil {
@@ -423,7 +424,7 @@ func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error)
 	if err != nil {
 		return Reply{}, err
 	}
-	service.KeepAction(ctx, &o.device.Call, "back", nil, o.before)
+	keepAction(ctx, &o.device.Call, "back", nil, o.before)
 	device := sent.deviceNS
 	mark = time.Now()
 	// The first look is right after the settle; a screen that is another one only later arrived after it.
@@ -462,7 +463,7 @@ func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error)
 		watched := sent.watched
 		undrawn := watched != nil && watched.Effect != nil && !watched.Effect.ScreenChanged
 		if looks > 1 || undrawn {
-			service.Arrived(watched)
+			arrived(watched)
 		}
 		step.quiet(ctx, looks == 1 && !undrawn && watched != nil)
 		done := seconds(time.Since(began))

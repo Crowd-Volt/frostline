@@ -62,7 +62,7 @@ func nativeInput(ctx context.Context, legacy service.LegacyRunner, catalog *sche
 	}
 	var natives []service.Native
 	if tapEnabled {
-		natives = append(natives, service.TapNative(tap.New(log, clock), native.target, service.TapFallback(legacy)))
+		natives = append(natives, inputverbs.TapNative(tap.New(log, clock), native.target, inputverbs.TapFallback(legacy)))
 	}
 	input := inputverbs.New(tap.New(log, clock), native.inputTarget, hostfacts.OpenObserver(state, uid, store),
 		&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}).
@@ -104,7 +104,7 @@ func (n *nativeTap) target(ctx context.Context, call *service.Request) (tap.Call
 	return n.open(ctx, call, func(hostfacts.FrameStep) error {
 		// A take or a freeze holds the device clock: the app cannot answer a tree read until it steps on, so the Python tap
 		// queues the plan for the next step at once (lab 3 v181) instead of waiting out the 10 s read.
-		return &service.TapFallbackError{Why: "frame-step", Err: errors.New("a frame-step take holds the device clock")}
+		return &inputverbs.TapFallbackError{Why: "frame-step", Err: errors.New("a frame-step take holds the device clock")}
 	})
 }
 
@@ -144,7 +144,7 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 	device := model.DeviceID(call.Device)
 	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
 	if errors.Is(err, hostfacts.ErrNoControlSession) {
-		return tap.Call{}, &service.TapNoSession{Device: device}
+		return tap.Call{}, &inputverbs.TapNoSession{Device: device}
 	}
 	if err != nil {
 		return tap.Call{}, fmt.Errorf("tap session: %w", err)

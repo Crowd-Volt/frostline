@@ -1,4 +1,4 @@
-package service
+package inputverbs
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"frostline/schema"
+	"frostline/service"
 )
 
 // A tap is served by the Go handler unless the call asks for something only the Python tap does. The route is decided per
@@ -51,21 +52,17 @@ func tapPythonEnv() []string {
 }
 
 // TapRoute decides which implementation serves one tap. granted is a positive grant from the authorisation (not a deferral).
-func TapRoute(args Args, granted bool, env map[string]string) (Impl, error) {
+func TapRoute(args service.Args, granted bool, env map[string]string) (service.Impl, error) {
 	if !granted {
-		return ImplLegacy, nil
+		return service.ImplLegacy, nil
 	}
-	decoded, ok := args.(schemaArgs)
+	typed, ok := typedArgs[schema.TapArgs](args)
 	if !ok {
-		return "", fmt.Errorf("%w: tap arguments", ErrArgs)
-	}
-	typed, ok := decoded.typed.(*schema.TapArgs)
-	if !ok || typed == nil {
-		return "", fmt.Errorf("%w: tap arguments", ErrArgs)
+		return "", fmt.Errorf("%w: tap arguments", service.ErrArgs)
 	}
 	for _, key := range tapPythonEnv() {
 		if _, set := env[key]; set {
-			return ImplLegacy, nil
+			return service.ImplLegacy, nil
 		}
 	}
 	value := reflect.ValueOf(typed).Elem()
@@ -79,7 +76,7 @@ func TapRoute(args Args, granted bool, env map[string]string) (Impl, error) {
 		}
 		side, known := fields[name]
 		if !known {
-			return "", fmt.Errorf("%w: tap --%s is not available", ErrArgs, strings.ReplaceAll(name, "_", "-"))
+			return "", fmt.Errorf("%w: tap --%s is not available", service.ErrArgs, strings.ReplaceAll(name, "_", "-"))
 		}
 		if side == tapPython {
 			kind = tapPython
@@ -94,9 +91,9 @@ func TapRoute(args Args, granted bool, env map[string]string) (Impl, error) {
 		}
 	}
 	if kind == tapPython {
-		return ImplLegacy, nil
+		return service.ImplLegacy, nil
 	}
-	return ImplGo, nil
+	return service.ImplGo, nil
 }
 
 // TapRouteFields lists the TapArgs fields the route classifies, for the test that no field is left out.

@@ -84,6 +84,9 @@ type Native struct {
 	Handle Handler
 	// Route, when set, lets one call choose the Python CLI (the tap's fallbacks). Without it the Go handler serves every call.
 	Route Route
+	// NothingRunning, when set, is the answer to a member's call on their default device when nothing was ever started there: the
+	// device has no owner yet, so the call has no grant, and "no app is running" is what it needs to hear (the input verbs).
+	NothingRunning func(*Request) Reply
 	// Name is the verb, as the manifest names it.
 	Name string
 	// Repeat is what the same call sent twice does.

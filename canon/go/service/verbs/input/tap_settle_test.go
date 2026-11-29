@@ -1,4 +1,4 @@
-package service
+package inputverbs
 
 import (
 	"bytes"
@@ -19,6 +19,7 @@ import (
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
+	"frostline/service"
 	"frostline/service/journal"
 	"frostline/service/tap"
 )
@@ -102,7 +103,7 @@ func button(screen *tap.Screen, name string, covered bool) *tap.Screen {
 }
 
 type settleRun struct { //nolint:govet // read order
-	reply  Reply
+	reply  service.Reply
 	stdout string
 	log    []string
 }
@@ -131,7 +132,7 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 		t.Fatal(err)
 	}
 	var recorded parity.Case
-	decodeTapFixture(t, filepath.Join("..", "parity", "corpus", "tap", "default", "case.json"), &recorded)
+	decodeTapFixture(t, filepath.Join("..", "..", "..", "parity", "corpus", "tap", "default", "case.json"), &recorded)
 	parsed, err := argparse.Parse(&catalog, append([]string{"tap", x, y}, w.extra...), argparse.Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +141,7 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args, err := SchemaDecoder(&catalog, "tap")(encoded)
+	args, err := service.SchemaDecoder(&catalog, "tap")(encoded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +171,7 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 		}
 		return *read, nil
 	}
-	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Request) (tap.Call, error) {
+	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *service.Request) (tap.Call, error) {
 		return tap.Call{Owner: snap.Owner, Device: device, Snapshot: snap, Budget: model.Budget{Deadline: 1e12},
 			Mode: model.ModeControl, Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait},
 			Recheck: func(context.Context) error { return nil }, Screen: screen, PixelsChanged: w.pixels, Run: "run 1",
@@ -185,7 +186,7 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 	if w.text {
 		output = wire.OutputHuman
 	}
-	run.reply, _ = handler(t.Context(), &Request{Args: args, Env: w.env, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
+	run.reply, _ = handler(t.Context(), &service.Request{Args: args, Env: w.env, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
 		Output: output, RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])})
 	run.stdout = stdout.String()
 	return run

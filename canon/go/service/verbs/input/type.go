@@ -18,6 +18,7 @@ import (
 	"frostline/domain/request"
 	"frostline/domain/typing"
 	"frostline/ports"
+	"frostline/schema"
 	"frostline/service"
 )
 
@@ -101,7 +102,7 @@ func readSecret(stdin io.Reader) (string, error) {
 }
 
 func parseType(call *service.Request) (typeCall, error) {
-	args, ok := service.TypeArgs(call.Args)
+	args, ok := typedArgs[schema.TypeArgs](call.Args)
 	if !ok {
 		return typeCall{}, &model.InvalidValue{Field: "type arguments"}
 	}
@@ -325,7 +326,7 @@ func (t *typed) repeated() error {
 // unread is a screen or observer read that did not answer: an app that exited says so.
 func (t *typed) unread(ctx context.Context, err error) (Reply, error) {
 	sent := t.inputs > 0
-	if gone := service.AppExited(ctx, t.o.request.Call, t.o.request.Start, &t.o.device.Call); gone != nil {
+	if gone := tapAppExited(ctx, t.o.request.Call, t.o.request.Start, &t.o.device.Call); gone != nil {
 		if sent {
 			gone.Started = true
 			if gone.Err != nil {
@@ -357,13 +358,13 @@ func (t *typed) run(ctx context.Context) (Reply, error) {
 	before, beforeErr := t.screen(ctx)
 	lap("before")
 	if waiting {
-		screen, cost, err := service.ArmSettle(ctx, device, t.o.options.settle)
+		screen, cost, err := armSettle(ctx, device, t.o.options.settle)
 		if err != nil {
 			return Reply{}, err
 		}
 		t.o.before, t.deviceNS = screen, t.deviceNS+cost
 	} else {
-		t.o.before = service.ScreenBefore(ctx, device)
+		t.o.before = readScreen(ctx, device)
 	}
 	lap("arm")
 	var into *target
@@ -409,16 +410,16 @@ func (t *typed) run(ctx context.Context) (Reply, error) {
 		body.set("submit", pressed)
 		lap("submit")
 	}
-	var watched *service.Watched
+	var watched *Watched
 	if waiting && t.last != nil {
 		settled, err := t.v.runner.SettleAfter(ctx, device, t.last)
 		if err != nil {
 			return Reply{}, &delivery{err: err, started: true, device: t.deviceNS}
 		}
-		watched = service.WatchEffect(ctx, t.v.runner, device, &settled, t.o.before, t.o.request.Call.Env["FROSTLINE_STAGES"] == "1")
+		watched = watchEffect(ctx, t.v.runner, device, &settled, t.o.before, t.o.request.Call.Env["FROSTLINE_STAGES"] == "1")
 		t.deviceNS += settled.DeviceNS
 		lap("effect")
-		if late := service.LateDraw(watched); late > 0 {
+		if late := lateDrawOf(watched); late > 0 {
 			call.Stages.Add("effect", -late)
 			call.Stages.Add("late_draw", late)
 		}
@@ -478,7 +479,7 @@ type seen struct { //nolint:govet // read order
 // keep writes the run's last-action record: the screen before the input, and, for what a `wait-for` must not read as the
 // app's answer, the typed text's fingerprint and the one editable surface it went into.
 func (t *typed) keep(ctx context.Context, before *seen, into *target) {
-	echo := service.TypedEcho{}
+	echo := TypedEcho{}
 	if !t.call.secret {
 		echo.Text = t.call.text
 	}
@@ -495,5 +496,5 @@ func (t *typed) keep(ctx context.Context, before *seen, into *target) {
 			return typing.EchoScope(earlier, after.upright, at, echo.Text, t.call.secret, salt)
 		}
 	}
-	service.KeepTypedAction(ctx, &t.o.device.Call, t.o.before, &echo)
+	KeepTypedAction(ctx, &t.o.device.Call, t.o.before, &echo)
 }

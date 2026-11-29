@@ -34,7 +34,7 @@ type keyCall struct { //nolint:govet // read order
 }
 
 func parseKey(call *service.Request) (keyCall, error) {
-	args, ok := service.KeyArgs(call.Args)
+	args, ok := typedArgs[schema.KeyArgs](call.Args)
 	if !ok {
 		return keyCall{}, &model.InvalidValue{Field: "key arguments"}
 	}
@@ -145,7 +145,7 @@ type (
 		Count    int64        `json:"count"`
 		Plan     model.PlanID `json:"plan"`
 		Injector string       `json:"injector"`
-		*service.Watched
+		*Watched
 		footer
 	}
 	chordReply struct { //nolint:govet // wire key order
@@ -156,7 +156,7 @@ type (
 		Plan     model.PlanID `json:"plan"`
 		Injector string       `json:"injector"`
 		Held     []string     `json:"held,omitempty"`
-		*service.Watched
+		*Watched
 		footer
 	}
 	edgeReply struct { //nolint:govet // wire key order
@@ -166,7 +166,7 @@ type (
 		Held     []string     `json:"held"`
 		Plan     model.PlanID `json:"plan"`
 		Injector string       `json:"injector"`
-		*service.Watched
+		*Watched
 		footer
 	}
 	timelineReply struct { //nolint:govet // wire key order
@@ -175,7 +175,7 @@ type (
 		Total    int64          `json:"total_ms"`
 		Plan     model.PlanID   `json:"plan"`
 		Injector string         `json:"injector"`
-		*service.Watched
+		*Watched
 		footer
 	}
 	releasedReply struct { //nolint:govet // wire key order
@@ -333,7 +333,7 @@ func (h *Key) Handle(ctx context.Context, request Request) (Reply, error) {
 		_ = o.device.Keys.KeepHeldKeys(ctx, writeHeld(planned.keep))
 	}
 	if o.device.Held == nil {
-		service.KeepAction(ctx, &o.device.Call, "key", nil, o.before)
+		keepAction(ctx, &o.device.Call, "key", nil, o.before)
 	}
 	body := planned.body(out)
 	reply := Reply{Body: body, Text: planned.text, Watched: out.watched, DeviceNS: out.deviceNS}

@@ -56,7 +56,7 @@ func (s *Server) dispatch(ctx context.Context, verb *Verb, req *Request, mut boo
 // serve runs a Go verb's handler under the panic guard and makes one outcome of what it returned.
 func (s *Server) serve(ctx context.Context, native Native, registered bool, req *Request) (out Reply) {
 	if !registered {
-		return Reply{Code: exitFor(wire.CodeDeviceFailure), Err: &wire.Error{Code: wire.CodeDeviceFailure,
+		return Reply{Code: ExitFor(wire.CodeDeviceFailure), Err: &wire.Error{Code: wire.CodeDeviceFailure,
 			Message: string(req.Verb) + " has no Go handler", Effect: wire.EffectNone}}
 	}
 	defer func() {
@@ -82,9 +82,9 @@ func (s *Server) serve(ctx context.Context, native Native, registered bool, req 
 func failedReply(req *Request, err error) Reply {
 	var failed *wire.Error
 	if errors.As(err, &failed) && failed != nil {
-		return Reply{Code: exitFor(failed.Code), Err: failed}
+		return Reply{Code: ExitFor(failed.Code), Err: failed}
 	}
-	return Reply{Code: exitFor(wire.CodeDeviceFailure), Err: &wire.Error{Code: wire.CodeDeviceFailure,
+	return Reply{Code: ExitFor(wire.CodeDeviceFailure), Err: &wire.Error{Code: wire.CodeDeviceFailure,
 		Message: "the service failed while it served " + string(req.Verb), Effect: wire.EffectUnknown}}
 }
 

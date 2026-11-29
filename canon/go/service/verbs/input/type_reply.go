@@ -24,7 +24,7 @@ type member struct { //nolint:govet // read order
 
 // fields is an ordered JSON object. Setting a key again keeps its place.
 type fields struct { //nolint:govet // read order
-	watched *service.Watched
+	watched *Watched
 	list    []member
 	closing footer
 }
@@ -169,7 +169,7 @@ func (e *typeFailure) outcome(call *service.Request, start time.Time) service.Re
 	}
 	raw, err := plainJSON(reply)
 	if err != nil {
-		return service.InputFailure(call, start, err)
+		return writeTapFailure(call, start, err)
 	}
 	if call.Reply == wire.ReplyText {
 		_, _ = fmt.Fprintln(call.Stdout, string(raw))
@@ -180,7 +180,7 @@ func (e *typeFailure) outcome(call *service.Request, start time.Time) service.Re
 		Next  string          `json:"next"`
 	}{call.RequestID, e.kind, e.next})
 	if err != nil {
-		return service.InputFailure(call, start, err)
+		return writeTapFailure(call, start, err)
 	}
 	code := wire.CodeDeviceFailure
 	switch e.kind {

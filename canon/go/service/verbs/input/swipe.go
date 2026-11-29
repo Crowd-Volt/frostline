@@ -38,7 +38,7 @@ type swipeCall struct { //nolint:govet // read order
 }
 
 func parseSwipe(call *service.Request) (swipeCall, error) {
-	args, ok := service.SwipeArgs(call.Args)
+	args, ok := typedArgs[schema.SwipeArgs](call.Args)
 	if !ok {
 		return swipeCall{}, &model.InvalidValue{Field: "swipe arguments"}
 	}
@@ -147,7 +147,7 @@ type swipeReply struct { //nolint:govet // wire key order
 	Kick     *kick          `json:"kick"`
 	Plan     model.PlanID   `json:"plan"`
 	Injector string         `json:"injector"`
-	*service.Watched
+	*Watched
 	footer
 }
 
@@ -163,7 +163,7 @@ type dragReply struct { //nolint:govet // wire key order
 	Steps    int            `json:"steps"`
 	Plan     model.PlanID   `json:"plan"`
 	Injector string         `json:"injector"`
-	*service.Watched
+	*Watched
 	footer
 }
 
@@ -208,7 +208,7 @@ func onScreen(display model.Geometry, from, to [2]float64) error {
 	}
 	both := []([2]float64){from, to}
 	message := fmt.Sprintf("point %.6g,%.6g is outside the %dx%d screen (points, not pixels)", from[0], from[1], width, height)
-	out := &service.InputRefusal{Message: message, Screen: []int64{width, height},
+	out := &InputRefusal{Message: message, Screen: []int64{width, height},
 		Next: "frostline ui-tree --compact   (the frames of what is on screen, in points)"}
 	pixels := !slices.ContainsFunc(both, func(p [2]float64) bool { return !inside([2]float64{p[0] / 3, p[1] / 3}) })
 	if pixels {
@@ -278,7 +278,7 @@ func (h *Swipe) Handle(ctx context.Context, request Request) (Reply, error) {
 		return Reply{}, err
 	}
 	if o.device.Held == nil {
-		service.KeepAction(ctx, &o.device.Call, "swipe", &target, o.before)
+		keepAction(ctx, &o.device.Call, "swipe", &target, o.before)
 	}
 	noMovement(out.watched, kicked)
 	ease := parsed.ease
@@ -300,15 +300,15 @@ func (h *Swipe) Handle(ctx context.Context, request Request) (Reply, error) {
 }
 
 // noMovement says what a swipe that changed nothing probably was.
-func noMovement(watched *service.Watched, kicked bool) {
-	if !service.Unchanged(watched) {
+func noMovement(watched *Watched, kicked bool) {
+	if !unchanged(watched) {
 		return
 	}
 	note := "no movement recognised: the screen did not change. A drag that starts slowly is read as a long press"
 	if !kicked {
 		note += " (this one was sent without the start kick)"
 	}
-	service.SetEffectNote(watched, note)
+	setEffectNote(watched, note)
 }
 
 // drag is one finger down at the start, held --hold (app time), moved to the end over the swipe's duration, held there
@@ -337,7 +337,7 @@ func (h *Swipe) drag(ctx context.Context, o *opened, parsed *swipeCall, from, to
 	noMovement(out.watched, false) // a held drag never gets the start kick
 	target := [2]float64{points[2], points[3]}
 	if o.device.Held == nil {
-		service.KeepAction(ctx, &o.device.Call, "swipe", &target, o.before)
+		keepAction(ctx, &o.device.Call, "swipe", &target, o.before)
 	}
 	frames := 0
 	for _, step := range steps {

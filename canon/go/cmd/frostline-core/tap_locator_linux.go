@@ -14,8 +14,8 @@ import (
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/schema"
-	"frostline/service"
 	"frostline/service/tap"
+	inputverbs "frostline/service/verbs/input"
 )
 
 func (e *tapEvidence) resolveTarget(ctx context.Context, args *schema.TapArgs) (model.Point, error) {
@@ -148,7 +148,7 @@ func textTarget(tree *validated.Tree, args *schema.TapArgs) (model.Point, bool, 
 
 func missingTapText() error {
 	// Python's tap has OCR and a wait for the text to appear: the call goes there before any input.
-	return &service.TapFallbackError{Why: "text-miss", Err: model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "visible tap text unavailable")}
+	return &inputverbs.TapFallbackError{Why: "text-miss", Err: model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "visible tap text unavailable")}
 }
 
 func (e *tapEvidence) consumeReference(ctx context.Context) error {

@@ -49,15 +49,16 @@ func TestAnInputWithNothingUpSaysNoAppIsRunning(t *testing.T) {
 			if !ok {
 				return
 			}
-			for _, part := range []string{`"ok":false`, `"cmd":"` + tc.verb + `"`, `"error":"no-session"`, `"why":"never-started"`,
-				`"message":"no app is running: nothing has been started on device alice"`,
-				`"next":"frostline --device alice up NAME   (frostline apps lists the names)"`} {
+			// The reply's words are the input verbs' own (service/verbs/input: nothing_running_test.go pins them for a named
+			// device); this stage must hand that verb the resolved device, or the reply loses the device and its next command
+			// (REVIEW-1780 B1).
+			for _, part := range []string{`"ok":false`, `"cmd":"` + tc.verb + `"`, `"device":"alice"`} {
 				if !strings.Contains(string(printed), part) {
 					t.Errorf("reply lacks %s: %s", part, printed)
 				}
 			}
-			if out.Code == 0 || out.Err == nil || out.Err.Effect != wire.EffectNone {
-				t.Errorf("outcome %+v %+v", out, out.Err)
+			if out.Code == 0 {
+				t.Errorf("outcome %+v", out)
 			}
 		})
 	}

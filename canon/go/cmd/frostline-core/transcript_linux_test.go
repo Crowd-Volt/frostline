@@ -16,6 +16,7 @@ import (
 	"frostline/domain/model"
 	"frostline/service"
 	"frostline/service/tap"
+	inputverbs "frostline/service/verbs/input"
 )
 
 type transcriptRow struct {
@@ -58,7 +59,9 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 			_, _ = c.Stdout.Write([]byte("saved\n"))
 			return service.Reply{Started: true, Row: json.RawMessage(`{"cmd":"screenshot","path":"/p.png","w":402,"_presented":"raw","ok":true}`)}, nil
 		},
-		"status": func(context.Context, *service.Request) (service.Reply, error) { return service.Reply{Started: true}, nil },
+		"status": func(context.Context, *service.Request) (service.Reply, error) {
+			return service.Reply{Started: true}, nil
+		},
 	}
 	b = newBoxWith(t, false, 0, native)
 	state = b.state
@@ -192,12 +195,14 @@ func (l *legacyTap) Run(context.Context, *service.Request) service.Reply {
 func TestATapIsInTheRunTranscriptOnce(t *testing.T) {
 	t.Parallel()
 	python := &legacyTap{}
-	handler := func(target service.TapTarget) map[string]service.Handler {
-		return map[string]service.Handler{"tap": service.TapHandler(nil, target, service.TapFallback(python))}
+	handler := func(target inputverbs.TapTarget) map[string]service.Handler {
+		return map[string]service.Handler{"tap": inputverbs.TapHandler(nil, target, inputverbs.TapFallback(python))}
 	}
-	exited := handler(func(context.Context, *service.Request) (tap.Call, error) { return tap.Call{Records: exitedRecords{}}, nil })
+	exited := handler(func(context.Context, *service.Request) (tap.Call, error) {
+		return tap.Call{Records: exitedRecords{}}, nil
+	})
 	noSession := handler(func(context.Context, *service.Request) (tap.Call, error) {
-		return tap.Call{}, &service.TapNoSession{Device: "d1"}
+		return tap.Call{}, &inputverbs.TapNoSession{Device: "d1"}
 	})
 	for name, test := range map[string]struct {
 		native  map[string]service.Handler
