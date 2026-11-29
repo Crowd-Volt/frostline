@@ -789,8 +789,15 @@ func TestRNIsAnswered(t *testing.T) {
 			isTeam: func() bool { return member }, lookupEnv: func(string) (string, bool) { return "", false },
 			legacy:    func(string, []string) int { t.Error("rn reached Python"); return 125 },
 			extension: func(*extensionCall) (int, bool) { t.Error("rn ran an extension"); return 0, true }}
-		if code := app.run(t.Context(), []string{"--device", "d2", "rn", "status"}); code != 1 || !strings.Contains(stdout.String(), "no RN session is running") {
-			t.Fatalf("member %v: rn status returned %d, stdout %q", member, code, stdout.String())
+		for _, argv := range [][]string{
+			{"--device", "d2", "rn", "status"},
+			{"--device", "d2", "rn", "status", "--json"},
+			{"--device", "d2", "--json", "rn", "status"},
+		} {
+			stdout.Reset()
+			if code := app.run(t.Context(), argv); code != 1 || !strings.Contains(stdout.String(), "no RN session is running") {
+				t.Fatalf("member %v: %q returned %d, stdout %q", member, argv, code, stdout.String())
+			}
 		}
 	}
 }

@@ -2,8 +2,10 @@ package rn
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -132,5 +134,55 @@ func TestAdapterRefusesAnAppOrMinutesTheCommandLineWouldNot(t *testing.T) {
 		if err := request.validate(); err != nil {
 			t.Errorf("%q %d: %v", request.App, request.Minutes, err)
 		}
+	}
+}
+
+// Every rn subcommand answers JSON, so each takes the front's global switches, before or after its own words: 4.38.7 refused
+// `rn status --json` with "rn status takes no arguments".
+func TestEverySubcommandTakesTheGlobalSwitches(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	answered := func(args ...string) {
+		t.Helper()
+		var out bytes.Buffer
+		// the front `down` calls is this test binary as the fake front; stdin is the adapter's request
+		e := &Env{Home: t.TempDir(), Device: "d1", Cwd: t.TempDir(), IO: IO{Stdin: strings.NewReader("{}"), Stdout: &out, Stderr: io.Discard},
+			CLI: CLI{Argv: []string{os.Args[0]}, Env: append(os.Environ(), "RN_FAKE_FRONT=1", "RN_FAKE_DIR="+t.TempDir())}}
+		if _, err := Run(t.Context(), e, args); err != nil {
+			t.Fatalf("%v: %v", args, err)
+		}
+		var answer map[string]any
+		if err := json.Unmarshal(out.Bytes(), &answer); err != nil || answer["ok"] == nil {
+			t.Fatalf("%v answered %q: %v", args, out.String(), err)
+		}
+	}
+	for _, global := range []string{"--json", "--quiet", "--verbose", "-q", "-v"} {
+		for _, verb := range []string{"status", "down", "reload", "adapter"} {
+			answered(verb, global)
+			answered(global, verb)
+		}
+		// up and push have options of their own: the global switch is neither an unknown option nor an app name. What they
+		// refuse here is the next thing on the line.
+		for _, tc := range []struct {
+			want string
+			args []string
+		}{
+			{"--port takes a whole number", []string{"up", "MyApp", global, "--port", "x"}},
+			{"rn up takes one app name", []string{"up", global, "One", "Two"}},
+			{"rn push takes the registered app name", []string{"push", global, "--stage-only"}},
+		} {
+			if _, err := Run(t.Context(), &Env{}, tc.args); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("%v: %v", tc.args, err)
+			}
+		}
+		// A word that is not a global switch is still refused.
+		for _, verb := range []string{"status", "down", "adapter"} {
+			if _, err := Run(t.Context(), &Env{}, []string{verb, global, "extra"}); !errors.Is(err, ErrUsage) || !strings.Contains(err.Error(), "takes no arguments") {
+				t.Errorf("%s %s extra: %v", verb, global, err)
+			}
+		}
+	}
+	flags, err := parseWords([]string{"MyApp", "--app-arg", "--json", "--json"}, []string{"--app-arg"}, nil)
+	if err != nil || !reflect.DeepEqual(flags.values["--app-arg"], []string{"--json"}) || !reflect.DeepEqual(flags.words, []string{"MyApp"}) {
+		t.Errorf("an option's value is not a global switch: %+v %v", flags, err)
 	}
 }

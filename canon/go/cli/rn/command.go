@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,6 +26,24 @@ const maxMinutes = 1440
 // reloadSettle is how long a second reload waits after the first: a reload right after one reached home crashed the app; 30 s
 // apart passed 3 of 3.
 const reloadSettle = 20 * time.Second
+
+// globalFlag is a switch the front takes anywhere on a command line (--json already set Env.JSON): every rn subcommand
+// answers JSON and takes it, before or after its own words. A value of an option is never one (`--app-arg --json`).
+func globalFlag(arg string) bool {
+	switch arg {
+	case "--json", "--verbose", "--quiet", "-v", "-q":
+		return true
+	}
+	return false
+}
+
+// noArguments is the usage check of a subcommand that takes no words or options of its own.
+func noArguments(verb string, args []string) error {
+	if slices.ContainsFunc(args, func(arg string) bool { return !globalFlag(arg) }) {
+		return fmt.Errorf("%w: rn %s takes no arguments", ErrUsage, verb)
+	}
+	return nil
+}
 
 type verbFlags struct {
 	values map[string][]string // option -> values, for options that take one
@@ -43,6 +62,9 @@ func parseWords(args []string, values, switches []string) (*verbFlags, error) {
 	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
+		if globalFlag(arg) {
+			continue
+		}
 		name, inline, hasInline := strings.Cut(arg, "=")
 		if !strings.HasPrefix(arg, "--") {
 			out.words = append(out.words, arg)
@@ -90,6 +112,9 @@ func (v *verbFlags) number(name string, low, high int) (int, bool, error) {
 // Run answers `frostline rn ARGS` and returns the exit code. A usage mistake is returned as an error wrapping ErrUsage with
 // nothing printed: the front prints it in its own style.
 func Run(ctx context.Context, e *Env, args []string) (int, error) {
+	for len(args) > 0 && globalFlag(args[0]) {
+		args = args[1:]
+	}
 	if len(args) == 0 {
 		return 0, fmt.Errorf("%w: frostline rn needs a subcommand: up, down, push, status, reload or adapter", ErrUsage)
 	}
@@ -100,20 +125,20 @@ func Run(ctx context.Context, e *Env, args []string) (int, error) {
 	case "push":
 		return e.runPush(ctx, rest)
 	case "down":
-		if len(rest) > 0 {
-			return 0, fmt.Errorf("%w: rn down takes no arguments", ErrUsage)
+		if err := noArguments(verb, rest); err != nil {
+			return 0, err
 		}
 		return e.runDown(ctx), nil
 	case "status":
-		if len(rest) > 0 {
-			return 0, fmt.Errorf("%w: rn status takes no arguments", ErrUsage)
+		if err := noArguments(verb, rest); err != nil {
+			return 0, err
 		}
 		return e.runControl(ctx, "status"), nil
 	case "reload":
 		return e.runReload(ctx, rest)
 	case "adapter":
-		if len(rest) > 0 {
-			return 0, fmt.Errorf("%w: rn adapter takes no arguments", ErrUsage)
+		if err := noArguments(verb, rest); err != nil {
+			return 0, err
 		}
 		return e.runAdapter(ctx), nil
 	}
