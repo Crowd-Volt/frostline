@@ -19,6 +19,7 @@ import (
 	"frostline/cli/compare"
 	"frostline/cli/local"
 	"frostline/cli/remote"
+	"frostline/cli/rn"
 	"frostline/render"
 	"frostline/schema"
 )
@@ -43,14 +44,7 @@ On your devices on the box:
 Every other command is box-only for now: run it over ssh (ssh YOU@%s frostline COMMAND).
 `
 	helpWidth = 100
-	rnUsage   = `Launch a React Native or Expo development build with a local Metro packager.
-
-usage: frostline rn up [APP] [--port PORT] [--forward PORT] [--wait-for LABEL]   run where Metro runs, and leave it running
-       frostline rn up --attach | rn down | rn status
-       frostline rn reload [--expect LABEL] [--settle S]
-       frostline rn push ... | rn adapter
-
-example: frostline rn up MyApp --port 8081 --wait-for Home`
+	rnUsage   = rn.Usage
 )
 
 // asksForRNHelp is `help rn`, `rn help` and `rn ... --help` (anything after `--` is not a help request). The front answers

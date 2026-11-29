@@ -106,17 +106,17 @@ def request(uid, argv, svc, team, *, state: Path | None = None):
 
 def _member_forward_device(uid: int, caller: str, device: str, state: Path | None) -> str:
     """the device a member's forward is for. A member types the name they gave `up` (`lap1`); the box keeps it as
-    u<uid>-lap1 (frostline_users.member_device, which every other verb applies). The alias resolves only to THIS caller's own
-    device: it must already exist, with an owner record naming the caller. A name another member owns or reserves is left
-    as it is (member_device keeps it) and refused as theirs; an alias that does not resolve is refused, never passed on as
-    a raw name. An admin, or a name that is already the caller's, is unchanged."""
+    u<uid>-lap1 (frostline_users.member_device, which every other verb applies). The alias resolves only into THIS caller's
+    own namespace: to their device, or to one `up` has not made yet (a client may arm its forwards first; the agent asks for the
+    owner record again when the session appears). A name another member owns or reserves is refused as theirs, and so is an
+    alias recorded to someone else. An admin, or a name that is already the caller's, is unchanged."""
     devices = state / 'frostline-agent' / 'devices' if state is not None else Path('/nonexistent')
     try:
         mapped = USERS.member_device(caller, device, devices) or device
     except ValueError:   # too long once prefixed: no alias, so the name is judged as it was given
         mapped = device
-    if mapped != device:   # an alias: the member's own, existing device or nothing
-        if state is None or USERS.read_owner(devices / mapped) != caller:
+    if mapped != device:   # an alias: always u<uid>-NAME, the caller's own namespace
+        if state is None or USERS.read_owner(devices / mapped) not in (None, caller):
             raise Refused('permission', 'start forwards on a device assigned to your member account')
         device = mapped
     if not _team_may_forward(uid, caller, device, state):

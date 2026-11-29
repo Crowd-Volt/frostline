@@ -92,6 +92,16 @@ func fakeAgent(dir string, args []string) int {
 		}
 	}
 	_ = os.WriteFile(filepath.Join(dir, "agent-"+port+".pid"), []byte(strconv.Itoa(os.Getpid())), 0o600) //nolint:gosec // the test's own file
+	switch os.Getenv("RN_FAKE_REFUSE") {                                                                 // the box's helper refuses before the agent's first frame
+	case "stderr":
+		_, _ = os.Stderr.WriteString("{\"ok\": false, \"error\": \"permission\", \"message\": \"start forwards on a device assigned to your member account\", \"next\": \"frostline forward ls; ask the box admin\"}\n")
+		return 1
+	case "stdout":
+		_, _ = os.Stdout.WriteString("{\"ok\": false, \"error\": \"unsupported\", \"message\": \"forward is switched off on a shared box\"}\n")
+		return 1
+	case "silent":
+		return 3
+	}
 	mux := lforward.NewMux(os.Stdin, os.Stdout)
 	if mux.Send(lforward.FrameHello, 0, []byte(`{"ok":true,"armed":true,"address":"127.150.2.3"}`)) != nil {
 		return 1
@@ -247,6 +257,9 @@ func TestAttachedUp(t *testing.T) {
 	if app, _ := result["app_ready"].(map[string]any); !ok(app) {
 		t.Fatalf("no ready label proof: %s", line)
 	}
+	if result["metro_url"] != "http://127.150.2.3:"+strconv.Itoa(box.metroTCP) || result["run"] == nil {
+		t.Fatalf("no dev server URL or run folder: %s", line)
+	}
 	waitFile(t, filepath.Join(box.dir, "up.log"), "--app-arg=127.150.2.3:"+strconv.Itoa(box.metroTCP))
 	waitFile(t, filepath.Join(box.dir, "agent-"+strconv.Itoa(box.metroTCP)+".got"), "packager-status:running")
 	waitFile(t, filepath.Join(box.dir, "agent-"+strconv.Itoa(box.backTCP)+".got"), "ping")
@@ -340,5 +353,126 @@ func TestNoPackager(t *testing.T) {
 	result, code := box.run(t, "up", "MyApp", "--attach", "--port", strconv.Itoa(box.metroTCP))
 	if code != 1 || result["error"] != "preflight" || !strings.Contains(text(result, "message"), "start your packager") {
 		t.Fatalf("answer %v (%d)", result, code)
+	}
+}
+
+func refusedBox(t *testing.T, how string) (map[string]any, int, *fakeBox) {
+	t.Helper()
+	box := newFakeBox(t, false)
+	box.env.CLI.Env = append(box.env.CLI.Env, "RN_FAKE_REFUSE="+how)
+	result, code := box.run(t, "up", "MyApp", "--attach", "--port", strconv.Itoa(box.metroTCP))
+	return result, code, box
+}
+
+func TestRefusedForwardNamesTheBoxsReasonAndLeavesARun(t *testing.T) {
+	result, code, box := refusedBox(t, "stderr")
+	message := text(result, "message")
+	if code != 1 || ok(result) || !strings.Contains(message, "closed before startup") ||
+		!strings.Contains(message, "permission: start forwards on a device assigned to your member account") {
+		t.Fatalf("answer %v (%d)", result, code)
+	}
+	if !strings.Contains(text(result, "next"), "frostline forward ls; ask the box admin") || result["device_started"] != false {
+		t.Fatalf("next or device state: %v", result)
+	}
+	run := text(result, "run")
+	if run == "" || text(result, "forward_log") != filepath.Join(run, "forward.log") {
+		t.Fatalf("no run named: %v", result)
+	}
+	log, _ := os.ReadFile(filepath.Join(run, "forward.log")) //nolint:gosec // the test's own file
+	if !strings.Contains(string(log), "device assigned to your member account") {
+		t.Fatalf("forward.log %q", log)
+	}
+	if _, err := os.Stat(filepath.Join(run, "result.json")); err != nil {
+		t.Fatalf("the run holds no answer: %v", err)
+	}
+	if names, _ := filepath.Glob(filepath.Join(box.dir, "up.log")); len(names) > 0 {
+		t.Fatal("the device was launched after the forward refused")
+	}
+	status, _ := box.run(t, "status") // no session, so the answer names the run the last launch left
+	last, _ := status["last_run"].(map[string]any)
+	if ok(status) || last["run"] != run || !strings.Contains(text(last, "message"), "member account") {
+		t.Fatalf("status %v", status)
+	}
+}
+
+func TestForwardThatPrintsOnTheFrameChannelIsHeard(t *testing.T) {
+	result, _, _ := refusedBox(t, "stdout")
+	if !strings.Contains(text(result, "message"), "unsupported: forward is switched off on a shared box") {
+		t.Fatalf("answer %v", result)
+	}
+}
+
+func TestSilentForwardNamesItsExit(t *testing.T) {
+	result, _, _ := refusedBox(t, "silent")
+	if message := text(result, "message"); !strings.Contains(message, "closed before startup") || !strings.Contains(message, "ended with exit status 3") {
+		t.Fatalf("answer %v", result)
+	}
+}
+
+func TestOldRunsGoWhenANewLaunchStarts(t *testing.T) {
+	dir := t.TempDir()
+	runs := make([]string, 0, keepRuns+3)
+	for i := range keepRuns + 3 {
+		run, err := os.MkdirTemp(dir, "run-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		when := time.Now().Add(time.Duration(i-100) * time.Minute)
+		if err = os.Chtimes(run, when, when); err != nil {
+			t.Fatal(err)
+		}
+		runs = append(runs, run)
+	}
+	keep := filepath.Join(dir, "lock")
+	if err := os.WriteFile(keep, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pruneRuns(dir, runs[0]) // the oldest is the one starting: it stays
+	left := runFolders(dir)
+	if len(left) != keepRuns+1 {
+		t.Fatalf("%d runs left, want %d", len(left), keepRuns+1)
+	}
+	if _, err := os.Stat(runs[0]); err != nil {
+		t.Fatalf("the current run was removed: %v", err)
+	}
+	if _, err := os.Stat(runs[1]); err == nil {
+		t.Fatal("an old run stayed")
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("a file that is not a run was removed: %v", err)
+	}
+}
+
+func TestLongStatePathIsNamedBeforeAnythingStarts(t *testing.T) {
+	box := newFakeBox(t, false)
+	long := filepath.Join(os.Getenv("XDG_STATE_HOME"), strings.Repeat("deep", 20))
+	if err := os.MkdirAll(long, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", long)
+	result, code := box.run(t, "up", "MyApp", "--attach", "--port", strconv.Itoa(box.metroTCP))
+	if code != 1 || !strings.Contains(text(result, "message"), "XDG_STATE_HOME") || result["device_started"] != false {
+		t.Fatalf("answer %v (%d)", result, code)
+	}
+	if names, _ := filepath.Glob(filepath.Join(box.dir, "agent-*")); len(names) > 0 {
+		t.Fatalf("a forward was started: %v", names)
+	}
+}
+
+func TestRunRecordKeepsTheShortAnswerOfALongOne(t *testing.T) {
+	dir := t.TempDir()
+	run := filepath.Join(dir, "run-x")
+	if err := os.Mkdir(run, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	long := map[string]any{"ok": true, "session": "s-1", "metro_url": "http://127.1.2.3:8081", "app": strings.Repeat("x", 20000), "run": run}
+	writeResult(run, long)
+	last := lastRun(dir)
+	if last == nil || last["run"] != run || last["ok"] != true {
+		t.Fatalf("last run %v", last)
+	}
+	data, err := readPrivateText(filepath.Join(run, "result.json"))
+	if err != nil || strings.Contains(data, "xxxx") {
+		t.Fatalf("result.json %q: %v", data, err)
 	}
 }

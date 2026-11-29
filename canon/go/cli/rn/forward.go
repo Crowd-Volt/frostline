@@ -35,6 +35,9 @@ type Forward struct {
 	stderr   io.Writer
 	handler  func(net.Conn)
 	hello    chan Answer
+	said     *agentSaid
+	tee      io.Reader // the agent's frame channel, as the mux reads it, with its first bytes kept
+	out      *os.File
 	closed   chan struct{}
 	waited   chan struct{}
 	pipes    map[uint32]*lforward.Pipe
@@ -59,19 +62,28 @@ func StartForward(ctx context.Context, cli CLI, port int, stderr io.Writer, back
 	}
 	f.process = cli.Command(ctx, "forward", "agent", "--id", f.id, "--port", fmt.Sprint(port))
 	f.process.Cancel = func() error { return nil } // the forward ends by its input closing, in Close
-	f.process.Stderr = stderr
+	f.said = &agentSaid{}
+	f.process.Stderr = io.MultiWriter(stderr, f.said.stderr()) // the log keeps all of it; the answer needs the last words
 	in, err := f.process.StdinPipe()
 	if err != nil {
 		return nil, fmt.Errorf("rn: %w", err)
 	}
-	out, err := f.process.StdoutPipe()
+	// The frame channel is a pipe of our own, not StdoutPipe: Wait closes that one when the command exits, and a refusal the
+	// command printed just before it exited would be lost before the reason is read.
+	out, outW, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("rn: %w", err)
 	}
-	if err = f.process.Start(); err != nil {
+	f.process.Stdout = outW
+	err = f.process.Start()
+	_ = outW.Close()
+	if err != nil {
+		_ = out.Close()
 		return nil, fmt.Errorf("rn: %w", err)
 	}
-	f.stdin, f.mux = in, lforward.NewMux(out, in)
+	f.tee = io.TeeReader(out, f.said.stdout())
+	f.stdin, f.mux = in, lforward.NewMux(f.tee, in)
+	f.out = out
 	go func() { _ = f.process.Wait(); close(f.waited) }()
 	go f.receive(ctx)
 	go f.ping()
@@ -190,8 +202,9 @@ func (f *Forward) carry(cid uint32, channel net.Conn) bool {
 func (f *Forward) receive(ctx context.Context) {
 	acknowledged := false
 	defer func() {
+		defer func() { _ = f.out.Close() }()
 		if !acknowledged {
-			f.setHello(map[string]any{"ok": false, "message": "the device forward closed before startup"})
+			f.setHello(f.closedBeforeStartup())
 		}
 		f.mu.Lock()
 		f.ended = true
@@ -242,6 +255,32 @@ func (f *Forward) receive(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// closedBeforeStartup is the answer for a forward whose stream ended before it said hello or goodbye. The box's reason is not in
+// the frames then: the privileged helper refuses on its standard error, and a kit that fails after the lease may print on
+// the frame channel. Both are read once the process is gone, so nothing the agent said last is lost.
+func (f *Forward) closedBeforeStartup() map[string]any {
+	go func() { _, _ = io.CopyN(io.Discard, f.tee, saidHead) }() // a line the mux stopped reading at its header is still the reason
+	select {
+	case <-f.waited:
+	case <-time.After(3 * time.Second):
+	}
+	out := map[string]any{"ok": false, "message": "the device forward closed before startup"}
+	reason, next := f.said.reason()
+	if reason == "" {
+		if state := f.process.ProcessState; state != nil && !state.Success() {
+			reason = "the forward command ended with " + state.String()
+		}
+	}
+	if reason != "" {
+		out["message"] = fmt.Sprintf("the device forward closed before startup: %s", reason)
+		out["reason"] = reason
+	}
+	if next != "" {
+		out["next"] = next
+	}
+	return out
 }
 
 func decodeObject(data []byte) map[string]any {

@@ -168,6 +168,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/rn/push_fs.go:pushOpen",                                     // host: the caller's own project, shell, cache and lock files
 		"cli/rn/push_fs.go:pushReadlink",                                 // host: link targets in the caller's own shell copy and project
 		"cli/rn/session.go:lockSession",                                  // host: the caller's own RN session lock, O_NOFOLLOW
+		"cli/rn/runs.go:runFolders",                                      // host: the caller's own RN state folder, its run-* folders
 		"cli/rn/session.go:launch",                                       // host: the caller's own RN forward log, O_NOFOLLOW
 		"cli/lforward/files.go:readPrivate",                              // host: the client's own private forward file
 		"cli/lforward/files.go:writePrivate",                             // host: the client's own private forward file

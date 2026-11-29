@@ -279,15 +279,30 @@ class Request(unittest.TestCase):
     def test_member_alias_never_reaches_another_members_device(self) -> None:
         owners = {'u995-lap1': 'm995'}   # only m995 has a lap1
         self.assertEqual(self.alias_request('lap1', owners), ('m995', 'u995-lap1'))
-        self.assert_forward_refused_as('lap1', owners, uid=996)
+        self.assertEqual(self.alias_request('lap1', owners, uid=996), ('m996', 'u996-lap1'))   # m996's own lap1, never m995's
         self.assert_forward_refused_as('u995-lap1', owners, uid=996)   # nor by its raw namespaced name
         # a plain name another account owns stays theirs: the alias is not tried when the name itself has an owner
         self.assert_forward_refused_as('lap1', {'lap1': 'm996', 'u995-lap1': 'm995'}, uid=995)
 
-    def test_unknown_alias_is_refused(self) -> None:
-        self.assert_forward_refused_as('lap1', {}, uid=995)
-        self.assert_forward_refused_as('lap1', {'u995-lap1': 'm996'}, uid=995)   # recorded to someone else
-        self.assert_forward_refused_as('lap9', {'u995-lap1': 'm995'}, uid=995)
+    def test_alias_of_a_device_not_started_yet_is_the_members_own_namespace(self) -> None:
+        # `rn up --device NEW` arms its forwards before `up` makes the device: the alias must reach u<uid>-NEW and nothing else
+        self.assertEqual(self.alias_request('lap1', {}), ('m995', 'u995-lap1'))
+        self.assertEqual(self.alias_request('lap9', {'u995-lap1': 'm995'}), ('m995', 'u995-lap9'))
+        self.assertEqual(self.alias_request('lap1', {}, uid=996), ('m996', 'u996-lap1'))   # the same word is another member's device
+
+    def test_alias_recorded_to_someone_else_is_refused(self) -> None:
+        self.assert_forward_refused_as('lap1', {'u995-lap1': 'm996'}, uid=995)
+
+    def test_alias_of_a_name_another_account_owns_stays_theirs(self) -> None:
+        self.assert_forward_refused_as('lap1', {'lap1': 'm996'}, uid=995)
+
+    def test_a_failing_owner_store_never_lets_an_alias_through(self) -> None:
+        self.m['own_devices'].return_value = []
+        with tempfile.TemporaryDirectory() as state, owner_store() as store:
+            store.fail = True
+            with mock.patch.object(FL.USERS, 'user_uid', lambda user: 995), \
+                    self.assertRaises((FL.Refused, USERS.OwnerStoreError)):
+                FL.request(995, self.args('--device', 'lap1'), self.SVC, True, state=Path(state))
 
     def assert_forward_refused_as(self, device: str, owners: dict[str, str], uid: int) -> None:
         with self.subTest(device=device, uid=uid):

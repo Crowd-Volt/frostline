@@ -20,7 +20,7 @@ frostline record /tmp/take --seconds 5 --video --min-frames 1   # a clip as evid
 frostline down --all --wait               # end: every device of yours, and proof that nothing is left
 ```
 
-For a React Native or Expo development build, run `frostline rn up MyApp --port 8081 --wait-for Home` on the machine running Metro; it returns once the app is ready and `frostline rn down` ends it. Use your own ready label.
+For a React Native or Expo development build, run `frostline rn up MyApp --port 8081 --wait-for Home` on the machine running Metro; it returns once the app is ready and `frostline rn down` ends it (`--forward PORT` for a local backend). Use your own ready label.
 
 ## Rules
 

@@ -25,6 +25,7 @@ const (
 	upDeadline     = 1500 * time.Second // outlasts every bounded step of a detached `up`: prewarm, forwards, launch, ready label
 	adapterDeadine = 540 * time.Second
 	reapWait       = 60 * time.Second
+	maxSocketPath  = 100 // a Unix socket address holds 104 bytes on macOS, 108 on Linux
 )
 
 // lockWait is how long a new session waits for the keeper of one that `down` just ended (a variable so a test can shorten it).
@@ -76,10 +77,13 @@ func (e *Env) getenv(name string) string {
 type session struct {
 	env     *Env
 	front   *Front
+	answer  func(map[string]any, bool)
 	dir     string
+	run     string
 	id      string
 	forward []sessionForward
 	mu      sync.Mutex
+	started bool // the device's `up` was sent: a failure after it leaves the device up
 }
 
 type sessionForward struct {
@@ -233,7 +237,7 @@ func (s *session) preflight(ctx context.Context, o *Options) []backendFailure {
 		if why == "" {
 			why = "the packager did not answer"
 		}
-		failures = append(failures, backendFailure{Port: o.Port, Role: "metro", Why: fmt.Sprintf("%s; start your packager on %s first", why, s.front.UpstreamName())})
+		failures = append(failures, backendFailure{Port: o.Port, Role: "metro", Why: s.metroHint(ctx, o, why)})
 	}
 	for _, port := range o.Forward {
 		conn, err := backendConnect(ctx, port, 3*time.Second)
@@ -253,6 +257,23 @@ func (s *session) preflight(ctx context.Context, o *Options) []backendFailure {
 	return failures
 }
 
+// metroHint says what to do when Metro does not answer on this machine's loopback. rn up looks for Metro on the machine it
+// runs on, which is the laptop with a context and the box itself without one; and Metro's own default (`--host localhost`)
+// can bind only [::1], which this front does not use.
+func (s *session) metroHint(ctx context.Context, o *Options, why string) string {
+	text := fmt.Sprintf("%s; start your packager on %s first (Frostline never starts Metro)", why, s.front.UpstreamName())
+	if c, err := dialTimeout(ctx, "tcp", net.JoinHostPort("::1", strconv.Itoa(o.Port)), time.Second); err == nil {
+		_ = c.Close()
+		return fmt.Sprintf("%s. Something listens on [::1]:%d, so Metro is bound to IPv6 only: start it with --host 127.0.0.1 "+
+			"(or NODE_OPTIONS=--dns-result-order=ipv4first)", why, o.Port)
+	}
+	if s.env.Context == "" {
+		text += ". This machine is the box that runs the device: to use a Metro on your laptop, run frostline rn up on the laptop " +
+			"(frostline login INVITE once), where the packager runs"
+	}
+	return text
+}
+
 // lockSession takes the one-session-per-device lock. The keeper of a session that `down` just ended may need a moment.
 func (s *session) lockSession(ctx context.Context) (*os.File, error) {
 	file, err := os.OpenFile(filepath.Join(s.dir, "lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- inside the private state folder
@@ -262,7 +283,7 @@ func (s *session) lockSession(ctx context.Context) (*os.File, error) {
 	if err = syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil { // #nosec G115 -- a descriptor number
 		return file, nil
 	}
-	busy := errors.New("an RN session is already active for this device. Run frostline down first")
+	busy := &nextError{msg: "an RN session is already active for this device. Run frostline down first", next: "frostline rn down ends it (frostline rn status describes it)"}
 	if status, serr := s.env.CLI.JSON(ctx, []string{"status"}, 30*time.Second); serr == nil {
 		if alive, _ := status["supervisor_alive"].(bool); alive {
 			_ = file.Close()
@@ -297,6 +318,29 @@ func (s *session) lockSession(ctx context.Context) (*os.File, error) {
 	return nil, busy
 }
 
+// nextError is a failure with its own hint for the next step: the box's, for a forward it did not start, or ours.
+type nextError struct{ msg, next string }
+
+func (e *nextError) Error() string { return e.msg }
+
+// fail ends a launch with one answer that says how far it got and where its logs are. The run folder stays: it is what a
+// failed launch leaves for the person (or agent) who reads it afterwards.
+func (s *session) fail(err error) int {
+	result := map[string]any{"ok": false, "error": "rn", "message": err.Error(), "device_started": s.started,
+		"forward_log": filepath.Join(s.run, "forward.log")}
+	next := "the logs of this launch are in " + s.run
+	var hinted *nextError
+	if errors.As(err, &hinted) && hinted.next != "" {
+		next = hinted.next + "   (logs: " + s.run + ")"
+	}
+	if s.started {
+		next = "the device is still up: frostline down, then run frostline rn up again. " + next
+	}
+	result["next"] = next
+	s.answer(result, false)
+	return 1
+}
+
 func forwardRow(port int, role, address string) map[string]any {
 	return map[string]any{"role": role, "port": port, "local": fmt.Sprintf("127.0.0.1:%d", port), "device": fmt.Sprintf("%s:%d", address, port)}
 }
@@ -319,7 +363,11 @@ func awaitArmed(ctx context.Context, fwd *Forward, port int, backend bool, publi
 		if message == "" {
 			message = "the device forward refused the launch"
 		}
-		return errors.New(where + message)
+		next := text(hello, "next")
+		if next == "" {
+			next = "read forward_log in this answer, fix what it says, then run frostline rn up again"
+		}
+		return &nextError{msg: where + message, next: next}
 	}
 	if armed, _ := hello["armed"].(bool); !armed {
 		return errors.New(where + "the selected device is already up: run frostline down before starting the RN session")
@@ -337,11 +385,18 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 	if err != nil {
 		return failure(e.IO.Stdout, err)
 	}
+	pruneRuns(dir, run)
+	inner := answer
+	answer = func(result map[string]any, ready bool) { // every launch leaves its answer beside its logs
+		result["run"] = run
+		writeResult(run, result)
+		inner(result, ready)
+	}
 	front := NewFront(FrontConfig{
 		UpstreamHost: o.Host, UpstreamPort: o.Port, PublicHost: "127.0.0.1",
 		LogPath: filepath.Join(run, "front.log"), EventsPath: filepath.Join(run, "events.jsonl"), PrewarmPath: filepath.Join(run, "prewarm.json"),
 	})
-	s := &session{env: e, front: front, dir: dir}
+	s := &session{env: e, front: front, dir: dir, run: run, answer: answer}
 	if failures := s.preflight(ctx, o); len(failures) > 0 {
 		parts := make([]string, len(failures))
 		for i, f := range failures {
@@ -356,21 +411,25 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 	}
 	lock, err := s.lockSession(ctx)
 	if err != nil {
-		return failure(e.IO.Stdout, err)
+		return s.fail(err)
 	}
 	defer func() { _ = lock.Close() }()
 	socketPath := filepath.Join(dir, "control")
+	if len(socketPath) > maxSocketPath {
+		return s.fail(fmt.Errorf("the RN state folder %s is too long for the session's control socket (%d characters, at most %d): set XDG_STATE_HOME to a shorter folder",
+			dir, len(socketPath), maxSocketPath))
+	}
 	_ = os.Remove(socketPath)
 	state, err := e.CLI.JSON(ctx, []string{"status"}, 30*time.Second)
 	if err != nil {
-		return failure(e.IO.Stdout, err)
+		return s.fail(err)
 	}
 	if alive, _ := state["supervisor_alive"].(bool); alive {
-		return failure(e.IO.Stdout, errors.New("the selected device is already up: run frostline down before starting the RN session"))
+		return s.fail(&nextError{msg: "the selected device is already up: run frostline down before starting the RN session", next: "frostline down"})
 	}
 	route, err := e.CLI.JSON(ctx, []string{"forward", "address"}, 30*time.Second)
 	if err != nil {
-		return failure(e.IO.Stdout, err)
+		return s.fail(err)
 	}
 	address, perr := netip.ParseAddr(text(route, "address"))
 	if !ok(route) || perr != nil {
@@ -378,7 +437,7 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 		if message == "" {
 			message = "could not resolve the device forward address"
 		}
-		return failure(e.IO.Stdout, errors.New(message))
+		return s.fail(errors.New(message))
 	}
 	public := address.String()
 	front.SetPublicHost(public)
@@ -398,7 +457,7 @@ func (e *Env) launch(ctx context.Context, o *Options, dir string, answer func(ma
 	}
 	forwardLog, err := os.OpenFile(filepath.Join(run, "forward.log"), os.O_WRONLY|os.O_CREATE|os.O_APPEND|syscall.O_NOFOLLOW, 0o600) // #nosec G304 -- inside the private run folder
 	if err != nil {
-		return failure(e.IO.Stdout, err)
+		return s.fail(err)
 	}
 	defer func() { _ = forwardLog.Close() }()
 	return s.hold(ctx, o, &holdArgs{socketPath: socketPath, public: public, run: run, log: forwardLog, prewarm: prewarm}, answer)
@@ -429,16 +488,16 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 		}
 		fwd, err := StartForward(ctx, e.CLI, port, h.log, i != 0, handler) // one at a time: each is armed (or refused) before the next
 		if err != nil {
-			return failure(e.IO.Stdout, err)
+			return s.fail(err)
 		}
 		s.forward = append(s.forward, sessionForward{fwd: fwd, port: port, role: role, addr: h.public})
 		if err = awaitArmed(ctx, fwd, port, i != 0, h.public); err != nil {
-			return failure(e.IO.Stdout, err)
+			return s.fail(err)
 		}
 	}
 	listener, err := new(net.ListenConfig).Listen(ctx, "unix", h.socketPath)
 	if err != nil {
-		return failure(e.IO.Stdout, err)
+		return s.fail(err)
 	}
 	defer func() { _ = listener.Close() }()
 	rows := make([]any, len(s.forward))
@@ -454,12 +513,13 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 	go s.front.HealthLoop(hctx)
 	args, err := appArgs(fmt.Sprintf("%s:%d", h.public, o.Port), o.AppArgs)
 	if err != nil {
-		return failure(e.IO.Stdout, err)
+		return s.fail(err)
 	}
 	upArgs := append(append([]string{"up", o.App, "--minutes", strconv.Itoa(o.Minutes)}, args...), o.UpOptions...)
+	s.started = true // from here a failure leaves the device up (the box may have started it even when the answer is lost)
 	result, err := e.CLI.JSON(ctx, upArgs, 420*time.Second)
 	if err != nil {
-		return failure(e.IO.Stdout, err)
+		return s.fail(err)
 	}
 	if ok(result) && o.WaitFor != "" {
 		ready, rerr := e.CLI.JSON(ctx, []string{"wait-for", o.WaitFor, "--timeout", "60"}, 90*time.Second)
@@ -497,6 +557,7 @@ func (s *session) hold(ctx context.Context, o *Options, h *holdArgs, answer func
 	}
 	if ok(result) {
 		result["forwards"], result["keeper_pid"] = rows, os.Getpid()
+		result["metro_url"] = fmt.Sprintf("http://%s:%d", h.public, o.Port) // for a deep link built from it (a dev client's launcher URL)
 	}
 	answer(result, ok(result))
 	if !ok(result) {

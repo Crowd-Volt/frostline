@@ -126,6 +126,14 @@ func (e *Env) runControl(ctx context.Context, verb string) int {
 		return failure(e.IO.Stdout, err)
 	}
 	reply, err := e.control(ctx, dir, verb)
+	if errors.Is(err, errNoSession) && verb == "status" {
+		answer := map[string]any{"ok": false, "error": "rn", "message": err.Error()}
+		if last := lastRun(dir); last != nil {
+			answer["last_run"] = last // what the last launch left: its logs and how it ended
+		}
+		printJSON(e.IO.Stdout, answer)
+		return 1
+	}
 	if err != nil {
 		return failure(e.IO.Stdout, err)
 	}
