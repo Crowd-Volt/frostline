@@ -81,14 +81,15 @@ func Reserved(v string) bool {
 	return false
 }
 
-// LateReadGate reports the device reads frostline_core.main checks later, against their own sources. A native handler for
-// one of them must apply that gate itself (StatusRead for status, ReadDenial for look and screenshot).
+// LateReadGate reports the reads frostline_core.main checks later, against their own sources. A native handler for one of
+// them must apply that gate itself (StatusRead for status, ReadDenial for look and screenshot and for every row ps and
+// devices list).
 func LateReadGate(v string) bool { return lateReadGate(v) || gatedObservation(v) }
 
 // lateReadGate: device reads frostline_core.main checks later, against their own sources.
 func lateReadGate(v string) bool {
 	switch v {
-	case "logs", "record", "audio", "status", "snapshot":
+	case "logs", "record", "audio", "status", "snapshot", "ps", "devices", "apps":
 		return true
 	}
 	return false

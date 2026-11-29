@@ -1,0 +1,1 @@
+{"id": "duo", "name": "iPhone Duo", "screen": {"points": [320, 568]}, "requires_runtime": {"min_version": "27.1"}, "posture": "fold", "covers": [{"model": "Duo"}, {"model": "Duo 2"}]}

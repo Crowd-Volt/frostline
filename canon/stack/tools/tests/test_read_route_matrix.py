@@ -193,15 +193,6 @@ class RouteMatrix(Base):
                 else:
                     self.assertNotIn('sess-flalice', names, text)
 
-    def test_devices_and_ps_omit_unreadable_rows(self):
-        for role in ROLES:
-            with self.subTest(role=role):
-                actor, allowed = self.role(role)
-                for args in (['devices'], ['ps']):
-                    rc, out, text = run_cli(args, self.state, actor)
-                    self.assertEqual(('flalice' in text), allowed and role != 'missing' or role == 'service', (args, text[-300:]))
-                    self.assertNotIn('com.example.private', text if not allowed else '', text)
-
 
 class DiagnosticFallback(Base):
     """finding 1: report and doctor --bundle never fall back to another member's run"""

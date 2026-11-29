@@ -88,7 +88,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'back', 'expect', 'find', 'key', 'logs', 'look', 'screenshot', 'swipe', 'tap', 'type', 'ui-tree', 'wait-for', 'wait-stable'})
+GO_SERVED = frozenset({'apps', 'back', 'devices', 'expect', 'find', 'key', 'logs', 'look', 'ps', 'screenshot', 'swipe', 'tap', 'type', 'ui-tree', 'wait-for', 'wait-stable'})
 
 
 def via_front(me, args):
@@ -6380,22 +6380,6 @@ def _learn_services_at_down(s, alive):
     return row
 
 
-def _ps_sessions(include_internal=True, *, readable=False):
-    """tooling lane (audit row 7): every live session as a row for ps / down --all"""
-    rows = []
-    for key, s in live_sessions():
-        dname = s.get('device') or _session_device(key)
-        if readable and USERS.read_denial(AGENT_ROOT, dname, s):
-            continue
-        if dname == BG_DEVICE and not include_internal:
-            continue
-        rows.append({'device': dname, 'owner': USERS.read_owner(_session_dir(key)) if dname else None, 'session': s.get('id'),
-                     'app': (s.get('app') or {}).get('app_name'), 'state': s.get('state'), 'prefix': s.get('prefix'),
-                     't_up': s.get('t_up'), 'bound_end': s.get('bound_end'), 'supervisor_pid': s.get('supervisor_pid'),
-                     'internal': dname == BG_DEVICE})
-    return rows
-
-
 def _forward_rows(devdir, rows):
     """review 9 I1: the host names a member maps (api.corp.internal, an SSO host) are shown to the device's owner and to
     admins only. status and ps are open to every member of a box; they keep the id, the address and the counters."""
@@ -6406,12 +6390,6 @@ def _forward_rows(devdir, rows):
     if mine:
         return rows
     return [{k: v for k, v in r.items() if k not in ('name', 'name_mapped', 'name_why', 'names_limited')} for r in rows]
-
-
-def cmd_ps(a):
-    from frostline_commands import host_reads
-
-    return host_reads.ps(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def cmd_down(a):
@@ -6741,12 +6719,6 @@ def _comm(p):
 
 def cmd_status_config():
     return dict(CFG.as_dict(), resources=FC.resources(CFG))
-
-
-def cmd_devices(a):
-    from frostline_commands import host_reads
-
-    return host_reads.devices(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 CACHE_RETRY = 'frostline setup   (retry the shared cache build), then frostline wait --for cache-ready'
@@ -16626,27 +16598,6 @@ def cmd_remove(a):
     from frostline_commands import lifecycle
 
     return lifecycle.remove(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
-def apps_with_up_names(apps, caller):
-    """DOGFOOD-2 #17: one name per app. On a team box `apps` listed T3Code (shared) next to amelia/T3Code (the caller's) and
-    agents picked either. Each row now carries `up`: what to pass to `frostline up` to start exactly that app (the caller's own
-    apps by their short name, which `up` looks up first; a shared app that one of them hides: none, with a note)."""
-    if caller is None:
-        for x in apps:
-            x['up'] = x['name']
-        return apps
-    mine = {H.norm(x['name'].split('/', 1)[1]) for x in apps if x.get('owner') == caller and '/' in x['name']}
-    for x in apps:
-        if x.get('owner') == caller and '/' in x['name']:
-            x['up'] = x['name'].split('/', 1)[1]
-        elif x.get('shared') and H.norm(x['name']) in mine:
-            x['up'] = None   # a member cannot start it by path either (staging refuses the service's folder: MEASURED 4.37.5)
-            x['note'] = ('hidden by your own app %s/%s: up %s starts yours. To start this shared one, remove yours (frostline remove '
-                         '%s) or add yours again under another --name' % (caller, x['name'], x['name'], x['name']))
-        else:
-            x['up'] = x['name']
-    return apps
 
 
 def cmd_trust(a):

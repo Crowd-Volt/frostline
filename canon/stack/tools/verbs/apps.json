@@ -4,11 +4,11 @@
     "list",
     "ls"
   ],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.apps.r_apps",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "exempt",

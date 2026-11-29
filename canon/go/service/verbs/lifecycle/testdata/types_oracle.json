@@ -1,0 +1,70 @@
+{
+ "default": "iphone-17",
+ "ok": true,
+ "types": [
+  {
+   "covers": [
+    "Duo",
+    "Duo 2"
+   ],
+   "default": false,
+   "diagonal_in": null,
+   "display_corner_radius": null,
+   "family": null,
+   "id": "duo",
+   "model_identifier": null,
+   "name": "iPhone Duo",
+   "pixels": [
+    1206,
+    2622
+   ],
+   "points": [
+    320,
+    568
+   ],
+   "posture": "fold",
+   "ppi": null,
+   "profile_sha256": "0d25b8cf0e9f64ddfbc28916762a569675faa7f9f697290da742348894c2d9c4",
+   "requires_runtime": "27.1",
+   "safe_area_portrait": null,
+   "scale": 3,
+   "status_bar_height": null,
+   "unmeasured": []
+  },
+  {
+   "covers": [
+    "iPhone 17"
+   ],
+   "default": true,
+   "diagonal_in": 6.3,
+   "display_corner_radius": 62,
+   "family": "iphone",
+   "id": "iphone-17",
+   "model_identifier": "iPhone18,1",
+   "name": "iPhone 17",
+   "pixels": [
+    1206,
+    2622
+   ],
+   "points": [
+    402,
+    874
+   ],
+   "posture": null,
+   "ppi": 460,
+   "profile_sha256": "729556a2d5f2eedf0e95bcf435d5861dd215ec5df1271c97b21e73ec1a19c790",
+   "requires_runtime": null,
+   "safe_area_portrait": [
+    62,
+    0,
+    34,
+    0
+   ],
+   "scale": 3,
+   "status_bar_height": 54,
+   "unmeasured": [
+    "ppi"
+   ]
+  }
+ ]
+}

@@ -33,22 +33,6 @@ class Wording(unittest.TestCase):
 
 
 
-    def test_cli_devices_hides_ended_unless_all(self):
-        import frostline_core as F
-        rows = [({'id': 'a', 'state': 'ready', 'device': 'd1'}, True), ({'id': 'b', 'state': 'ended', 'device': 'd2'}, False),
-                ({'id': 'c', 'state': 'ready', 'device': F.BG_DEVICE}, True), ({'id': 'd', 'state': 'ready', 'device': 'd3'}, False)]
-        files = {rec['device']: rec for rec, _ in rows}
-        alive = {json.dumps(r): ok for r, ok in rows}
-        with mock.patch.object(F, 'stored_sessions', return_value=files), \
-                mock.patch.object(F, 'supervisor_alive', side_effect=lambda s: alive[json.dumps(s)]), \
-                mock.patch.object(F.USERS, 'read_owner', return_value=None), mock.patch.object(F, '_bg_frozen_rec', return_value=None):
-            short = F.cmd_devices(mock.Mock(all=False))
-            full = F.cmd_devices(mock.Mock(all=True))
-        self.assertEqual([d['session'] for d in short['devices']], ['a', 'd'])   # d is orphaned: it stays, it needs a down
-        self.assertEqual(short['not_listed'], '2 ended or internal (--all lists them)')
-        self.assertEqual(len(full['devices']), 4); self.assertNotIn('not_listed', full)
-        self.assertEqual(short['live'], full['live'])
-
     def test_connect_line_uses_a_name(self):
         with mock.patch.dict(os.environ, {'FROSTLINE_CONNECT_HOST': 'team-box', 'SUDO_USER': 'dogfood'}):
             self.assertEqual(H.mcp_line(None), 'claude mcp add frostline -- ssh dogfood@team-box frostline mcp')

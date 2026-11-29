@@ -193,7 +193,7 @@ class ClientDevice(unittest.TestCase):
             self.assertNotIn('--device', FCL.dispatch_argv(['status'], False))
     def test_unadmitted_command_keeps_legacy_sudo(self) -> None:
         with mock.patch.object(FCL, 'DEVICE_ARG', None), mock.patch.dict(os.environ, {}, clear=True):
-            for args in (['status'], ['doctor'], ['apps'], ['setup', '--status']):
+            for args in (['status'], ['doctor'], ['stats'], ['setup', '--status']):
                 self.assertEqual(FCL.dispatch_argv(args, False), [FCL.SUDO, '-n', '-u', FCL.SVC, '-H', FCL.BIN, *args])
             self.assertEqual(FCL.dispatch_argv(['status'], True), [FCL.SUDO, '-u', FCL.SVC, '-H', FCL.BIN, 'status'])
 

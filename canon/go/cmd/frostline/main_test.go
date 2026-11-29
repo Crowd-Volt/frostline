@@ -322,7 +322,7 @@ func listenTestSocket(ctx context.Context, path string) (net.Listener, error) {
 
 func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 	for _, args := range [][]string{
-		{"status"}, {"apps"}, {"setup", "--status"},
+		{"status"}, {"setup", "--status"},
 		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"forward", "ls"}, {"forward", "address"}, {"forward", "ended"},
 		{"_dispatch", "--", "forward", "ls"}, {"_dispatch", "--", "update"},
 		{"add", "-"}, {"up", "Demo", "--secrets", "-"}, {"multitouch", "-"},
@@ -657,7 +657,7 @@ func TestLegacyFallbackRatchet(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := strings.Fields(string(data))
-	const fallbackLimit = 47
+	const fallbackLimit = 45
 	if len(expected) != fallbackLimit || len(fallback) != fallbackLimit || !slices.Equal(expected, fallback) {
 		t.Fatalf("fallback verbs (%d) = %v, want ratchet (%d) %v", len(fallback), fallback, len(expected), expected)
 	}
@@ -821,13 +821,13 @@ func TestForwardAgentExecutesNoninteractiveSudo(t *testing.T) {
 func TestServiceUserHandoverPinsKit(t *testing.T) {
 	t.Setenv("FROSTLINE_HOME", "/untrusted")
 	app := frontend{isService: func() bool { return true }, exec: func(path string, args, env []string) int {
-		if path != "/kit/bin/frostline" || !slices.Equal(args, []string{"devices"}) ||
+		if path != "/kit/bin/frostline" || !slices.Equal(args, []string{"stats"}) ||
 			!slices.Contains(env, "FROSTLINE_HOME=/kit") || slices.Contains(env, "FROSTLINE_HOME=/untrusted") {
 			t.Fatalf("unexpected service handover to %q, args %q", path, args)
 		}
 		return 29
 	}}
-	if code, handled := app.routeCaller(context.Background(), "/kit", []string{"devices"}, []string{"devices"}, "", false); !handled || code != 29 {
+	if code, handled := app.routeCaller(context.Background(), "/kit", []string{"stats"}, []string{"stats"}, "", false); !handled || code != 29 {
 		t.Fatalf("handover result %d, handled %t", code, handled)
 	}
 }

@@ -1,6 +1,5 @@
 add
 appearance
-apps
 artifacts
 audio
 autopsy
@@ -22,7 +21,6 @@ open-url
 pinch
 posture
 prewarm
-ps
 push-file
 record
 relaunch

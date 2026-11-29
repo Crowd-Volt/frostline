@@ -448,3 +448,55 @@ func xmlFrom(decoder *xml.Decoder, kind string, depth int, visits *int) (any, er
 	}
 	return nil, errPlist
 }
+
+// AppInfo is the part of an app's Info.plist `frostline apps` lists (frostline_human.read_app_plist). A field the kit
+// never writes with another type refuses the whole plist.
+type AppInfo struct {
+	BundleID, Version, DisplayName, Name, Executable *string
+	Platforms                                        []string
+	HasPlatforms                                     bool
+}
+
+// ParseAppInfo reads an Info.plist (binary or XML, at most MaxPlistBytes) into its AppInfo.
+func ParseAppInfo(plist []byte) (AppInfo, bool) {
+	if len(plist) == 0 || len(plist) > MaxPlistBytes {
+		return AppInfo{}, false
+	}
+	var top any
+	var err error
+	if bytes.HasPrefix(plist, []byte("bplist00")) {
+		top, err = parseBinaryPlist(plist)
+	} else {
+		top, err = parseXMLPlist(plist)
+	}
+	root, ok := top.(map[string]any)
+	if err != nil || !ok {
+		return AppInfo{}, false
+	}
+	var info AppInfo
+	for key, dst := range map[string]**string{"CFBundleIdentifier": &info.BundleID, "CFBundleShortVersionString": &info.Version,
+		"CFBundleDisplayName": &info.DisplayName, "CFBundleName": &info.Name, "CFBundleExecutable": &info.Executable} {
+		if v, present := root[key]; present {
+			text, isText := v.(string)
+			if !isText {
+				return AppInfo{}, false
+			}
+			*dst = &text
+		}
+	}
+	if v, present := root["CFBundleSupportedPlatforms"]; present {
+		list, isList := v.([]any)
+		if !isList {
+			return AppInfo{}, false
+		}
+		info.HasPlatforms, info.Platforms = true, []string{}
+		for _, x := range list {
+			text, isText := x.(string)
+			if !isText {
+				return AppInfo{}, false
+			}
+			info.Platforms = append(info.Platforms, text)
+		}
+	}
+	return info, true
+}

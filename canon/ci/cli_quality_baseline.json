@@ -450,14 +450,6 @@
     "ruff:unformatted": 1,
     "ty:import-not-found": 2
   },
-  "canon/stack/tools/frostline_ps.py": {
-    "ruff:ANN001": 16,
-    "ruff:ANN201": 4,
-    "ruff:ANN202": 2,
-    "ruff:E741": 1,
-    "ruff:UP031": 1,
-    "ruff:unformatted": 1
-  },
   "canon/stack/tools/frostline_rate.py": {
     "ruff:ANN001": 32,
     "ruff:ANN201": 12,
@@ -918,11 +910,6 @@
     "ruff:unformatted": 1,
     "ty:invalid-argument-type": 1,
     "ty:invalid-assignment": 2
-  },
-  "canon/stack/tools/tests/test_apps_up_names.py": {
-    "ruff:ANN201": 3,
-    "ruff:F401": 1,
-    "ruff:unformatted": 1
   },
   "canon/stack/tools/tests/test_audio_mux_guard.py": {
     "ruff:ANN001": 8,

@@ -630,10 +630,6 @@ def launch_recipe_result(cfg: Config | SimpleNamespace, app_path: str | Path, gi
     return out
 
 
-def recipe_line(recipe: dict) -> str:
-    return ' '.join(f'--{k} {recipe[k]}' for k in RECIPE_KEYS if recipe.get(k) not in (None, ''))
-
-
 def _tree_rows(app):
     """lab 4 L4-0136: (relpath, size, mtime_ns, mode, link) of every entry of an .app tree, as `add` copies it (no ._*, .DS_Store)"""
     rows = []
@@ -1109,16 +1105,6 @@ def r_add(ui, o, cfg):
     return lines
 
 
-def r_apps(ui, o, cfg):
-    apps = o.get('apps') or []
-    if not apps:
-        return ['No apps added yet.  Add one: frostline add MyApp.app   (or try: frostline up settings)']
-    w = max(len(a['name']) for a in apps)
-    return ['%-*s  %-10s %s' % (w, a['name'], a.get('version') or '', _dim(ui, a.get('bundle_id') or '')) +
-            (_dim(ui, '  up replays: ' + recipe_line(a['launch']['recipe'])) if (a.get('launch') or {}).get('recipe') else '') for a in apps] + \
-           [_dim(ui, 'Launch one: frostline up NAME')]
-
-
 def r_data(ui, o, cfg):   # canon4.25 goal 1
     if 'cleared' in o:
         c = o.get('cleared') or []
@@ -1208,38 +1194,6 @@ def _device_with_label(row: dict) -> str:
     return f"{device} ({row['label']})" if row.get('label') else device
 
 
-def r_devices(ui, o, cfg):
-    if isinstance(o.get('types'), list):
-        types = o['types']
-        if not types:
-            return ['No device types found.']
-        w = max(len(t['id']) for t in types)
-        lines = []
-        for t in types:
-            pts, pxs = t['points'], t['pixels']
-            tag = ' (default)' if t.get('default') else ''
-            if t.get('requires_runtime'):
-                tag += f" [iOS {t['requires_runtime']}+]"
-            if t.get('unmeasured'):
-                tag += f" [provisional: {len(t['unmeasured'])} values unmeasured]"
-            cov = ', '.join(t.get('covers') or ())
-            lines.append('  %-*s  %dx%d pt (%dx%d @%dx)%s%s' % (
-                w, t['id'], pts[0], pts[1], pxs[0], pxs[1], t.get('scale', 3), tag,
-                ('  ' + _dim(ui, cov)) if cov else ''))
-        return ['Device types (frostline up APP --device-type ID):'] + lines
-    devs = o.get('devices') or []
-    if not devs:
-        return ['No live devices.  Start one: frostline up NAME   (types: frostline devices types)']
-    lines = []
-    for d in devs:
-        dt = d.get('device_type') or {}
-        sz = (' %dx%d' % (dt['points'][0], dt['points'][1])) if dt.get('points') else ''
-        lines.append('  %-12s %-10s %s%s' % (_device_with_label(d), d.get('state') or '', d.get('app') or '', _dim(ui, sz)))
-    if o.get('not_listed'):
-        lines.append('  ' + _dim(ui, o['not_listed']))
-    return lines
-
-
 def r_net(ui: object, o: dict, cfg: object) -> list[str]:
     lines = [f"  {o.get('method')} {o.get('origin')} · HTTP {o.get('http_status') or 'unavailable'}"]
     lines.extend(f"  {stage.upper()}  {(o.get(stage) or {}).get('state', 'unknown')}"
@@ -1255,8 +1209,8 @@ def r_autopsy(ui: object, o: dict, cfg: object) -> list[str]:
     return AU.render_human(o)
 
 
-RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'devices': r_devices, 'screenshot': r_screenshot, 'tap': r_point, 
-          'look': r_look, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add, 'apps': r_apps,
+RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 
+          'look': r_look, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add,
           'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
           'report': r_report, 'autopsy': r_autopsy, 'gc': r_gc}
 

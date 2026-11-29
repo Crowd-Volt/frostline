@@ -25,8 +25,8 @@ func TestManifestAndAllowlistFromTheCompiledSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	dec := SchemaDecoders(cat)
-	if dec["devices"] == nil || dec["multitouch"] == nil {
-		t.Fatal("devices and multitouch must have live schema decoders")
+	if dec["multitouch"] == nil {
+		t.Fatal("multitouch must have live schema decoders")
 	}
 	for _, never := range []string{"run", "mcp", "setup", "exec", "_supervise", "_evidence", "_scrub", "_read-run", "_shot"} {
 		if dec[never] != nil {

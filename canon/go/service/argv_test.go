@@ -227,7 +227,6 @@ func TestNewLegacyVerbsEncodeThroughTheirSchema(t *testing.T) {
 		args json.RawMessage
 		want []string
 	}{
-		{"devices", json.RawMessage(`{"action":"types","all":true}`), []string{"--all", "types"}},
 		{"multitouch", json.RawMessage(`{"path":"/tmp/gesture.json","surprise_key":"--","keep_target":["--device=foreign"]}`),
 			[]string{"--surprise-key=--", "--keep-target=--device=foreign", "/tmp/gesture.json"}},
 	} {
@@ -243,9 +242,6 @@ func TestNewLegacyVerbsEncodeThroughTheirSchema(t *testing.T) {
 			t.Errorf("%s argv %q, want %q", tc.verb, args.Argv(), tc.want)
 		}
 		field := "path"
-		if tc.verb == "devices" {
-			field = "action"
-		}
 		for _, value := range []string{"--device=foreign", "--"} {
 			if _, err := decoder(mustArgs(t, schema.RawArgs{field: mustQuote(value)})); err == nil {
 				t.Errorf("%s accepted standalone value %q", tc.verb, value)

@@ -75,14 +75,6 @@ class Status(unittest.TestCase):
                         ({'variant': 'leanish'}, 'warm')):
             self.assertEqual(eval(self.EXPR, {'s': s}), want, s)   # noqa: S307  (the shipped expression, nothing else)
 
-    def test_status_json_carries_the_profile(self):
-        src = (HERE / 'frostline_commands/host_reads.py').read_text()
-        status = (HERE / 'frostline_commands/status.py').read_text()
-        self.assertIn('"profile":', status)
-        self.assertIn(self.EXPR.replace("'", '"'), status)
-        self.assertIn('"profile":', src)
-        self.assertIn(self.EXPR.replace("'", '"'), ' '.join(src.split()))
-
     def test_human_status_names_lean_only(self):
         ui = mock.Mock()
         ui.mark.side_effect = lambda k: ''

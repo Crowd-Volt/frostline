@@ -1,0 +1,83 @@
+package lifecycle
+
+import (
+	"encoding/json"
+	"errors"
+)
+
+// DefaultDeviceType is frostline_devices.DEFAULT_ID: the device type `devices types` marks as the default.
+const DefaultDeviceType = "iphone-17"
+
+// App is one registry app as `frostline apps` lists it (frostline_human.list_apps). The fields are the order Python
+// wrote them in; Owner is "" for an app with no recorded adder.
+type App struct {
+	BundleID   *string         `json:"bundle_id"`
+	Version    *string         `json:"version"`
+	Executable *string         `json:"executable"`
+	Owner      *string         `json:"owner"`
+	Up         *string         `json:"up"`
+	Name       string          `json:"name"`
+	Path       string          `json:"path"`
+	Display    string          `json:"display"`
+	Note       string          `json:"note,omitempty"`
+	Platforms  []string        `json:"platforms"`
+	Launch     json.RawMessage `json:"launch,omitempty"`
+	Shared     bool            `json:"shared,omitempty"`
+}
+
+// DeviceType is one row of `frostline devices types` (frostline_devices.list_types).
+type DeviceType struct {
+	ID                  string          `json:"id"`
+	Name                string          `json:"name"`
+	ProfileSHA256       string          `json:"profile_sha256"`
+	DiagonalIn          json.RawMessage `json:"diagonal_in"`
+	ModelIdentifier     json.RawMessage `json:"model_identifier"`
+	Pixels              []int           `json:"pixels"`
+	Unmeasured          json.RawMessage `json:"unmeasured"`
+	PPI                 json.RawMessage `json:"ppi"`
+	Family              json.RawMessage `json:"family"`
+	Covers              []string        `json:"covers"`
+	Points              []int           `json:"points"`
+	SafeAreaPortrait    json.RawMessage `json:"safe_area_portrait"`
+	StatusBarHeight     json.RawMessage `json:"status_bar_height"`
+	DisplayCornerRadius json.RawMessage `json:"display_corner_radius"`
+	RequiresRuntime     json.RawMessage `json:"requires_runtime"`
+	Posture             json.RawMessage `json:"posture"`
+	Scale               int             `json:"scale"`
+	Default             bool            `json:"default"`
+}
+
+// DeviceProc is one process of a device: mldr, darlingserver or any process naming a device prefix (.../dn-XXXX/p).
+// Prefix is "" for a bare mldr or darlingserver that no ancestor ties to a device; AgeS is nil when the boot time or the
+// process start is unknown.
+type DeviceProc struct {
+	AgeS   *float64 `json:"age_s"`
+	Comm   string   `json:"comm"`
+	Folder string   `json:"-"`
+	PID    int      `json:"pid"`
+}
+
+// Forward is a device's live forward as ps lists it: its id, the address it reaches and the host name a member mapped.
+type Forward struct {
+	ID         string
+	Reach      string
+	Name       *string
+	NameMapped json.RawMessage
+}
+
+// ErrProcDeadline is a device-process query that did not finish within its deadline (`ps` reports a timeout).
+var ErrProcDeadline = errors.New("process inspection deadline exceeded")
+
+// BgPause is the background build's pause record (AGENT_ROOT/bgcache.frozen): it waits while the user works.
+type BgPause struct {
+	Launching bool
+	HoldUntil float64
+}
+
+// ProcScope is which cgroups a ps looks in: the device units of UIDs, the served slices of ServedUIDs, and every served
+// slice when AllServed.
+type ProcScope struct {
+	UIDs       []uint32
+	ServedUIDs []uint32
+	AllServed  bool
+}

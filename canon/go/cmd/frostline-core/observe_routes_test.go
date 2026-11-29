@@ -14,8 +14,8 @@ func TestObservationHandlersMatchNativeCatalog(t *testing.T) {
 	t.Parallel()
 	handlers := observationHandlers("", &legacyBridge{}, 0)
 	for name, entry := range catalog().Verbs {
-		if name == "_blob" || name == "_owner" || name == "_session" || name == "_enroll" || name == "tap" || name == "swipe" || name == "key" || name == "back" || name == "type" || name == "logs" {
-			continue // served by the core's own handlers (coreNatives), by the native input verbs (tap_linux.go) or by the logs late handler, not observation verbs
+		if name == "_blob" || name == "_owner" || name == "_session" || name == "_enroll" || name == "tap" || name == "swipe" || name == "key" || name == "back" || name == "type" || name == "logs" || name == "apps" || name == "devices" || name == "ps" {
+			continue // served by the core's own handlers (coreNatives), by the native input verbs (tap_linux.go) or by the logs late handler or by the lifecycle reads (lifecycleNatives), not observation verbs
 		}
 		if (entry.Impl == "go") != (handlers[name] != nil) {
 			t.Errorf("%s catalog implementation %q disagrees with the handler map", name, entry.Impl)

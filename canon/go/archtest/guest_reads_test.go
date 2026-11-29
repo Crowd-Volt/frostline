@@ -188,6 +188,20 @@ func hostReadHelper(file, function string) bool {
 		"cmd/schemagen/main.go:run",                                      // host: the generator reads its own source tree
 		"parity/cmd/corpusdiff/main.go:read",                             // host: a developer tool reading its own corpus
 		"service/env.go:LoadEnvKeep",                                     // host: the kit's environment allowlist
+		"adapters/hostfacts/device_procs_linux.go:ReadDeviceProcs",       // host: the pids of the host cgroups ps queries (device units, served slices): their /proc entries and cwd links
+		"adapters/hostfacts/device_procs_linux.go:cgroupPids",            // host: host cgroup.procs of those cgroups
+		"adapters/hostfacts/device_procs_linux.go:readCapped",            // host: a host cgroup or /proc file of a pid they list, capped
+		"adapters/hostfacts/device_procs_linux.go:bootTime",              // host: the kernel boot time in /proc/stat
+		"adapters/hostfacts/lifecycle_host_linux.go:LaunchAlias",         // host: the core's own state folder entries
+		"adapters/hostfacts/lifecycle_host_linux.go:HostCPUs",            // host: the host cpuset and online CPU files
+		"adapters/hostfacts/lifecycle_host_linux.go:ReadForwards",        // host: the forward records of a device folder the core owns
+		"adapters/hostfacts/lifecycle_host_linux.go:pidStart",            // host: /proc/PID/stat of a forward agent
+		"adapters/hostfacts/lifecycle_host_linux.go:ReadBgFrozen",        // host: the background build pause record in the agent folder
+		"adapters/hostfacts/lifecycle_reads_linux.go:ReadApps",           // host: the app registry folder (STATE/apps), bundle names only
+		"adapters/hostfacts/lifecycle_reads_linux.go:readApp",            // host: the .added.json of a registry app
+		"adapters/hostfacts/lifecycle_reads_linux.go:launchSettings",     // host: the .launch.json stored beside a registry app
+		"adapters/hostfacts/lifecycle_reads_linux.go:readRegistryPlist",  // host: a registry app Info.plist: no link, regular, at most 1 MiB, parsed by observe.ParseAppInfo (ruling 38 bounded parse)
+		"adapters/hostfacts/lifecycle_reads_linux.go:ReadDeviceTypes",    // host: the kit own device profiles
 		"service/reconcile.go:supervisorCmdline",                         // host: /proc of the host supervisor
 		"service/reconcile.go:running",                                   // host: /proc of the host supervisor
 		"service/reconcile.go:stat",                                      // host: /proc of the host supervisor

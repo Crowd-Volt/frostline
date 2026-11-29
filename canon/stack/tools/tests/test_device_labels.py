@@ -198,7 +198,7 @@ class LaunchLabels(unittest.TestCase):
     def test_orphaned_sessions_hide_the_label(self) -> None:
         self.assertIsNone(LBL.shown({"state": "ready", "label": "rt1"}, alive=False))
 
-    def test_human_status_and_devices_show_the_label_beside_the_device(self) -> None:
+    def test_human_status_shows_the_label_beside_the_device(self) -> None:
         row = {
             "device": "alice",
             "session": "abc",
@@ -207,9 +207,6 @@ class LaunchLabels(unittest.TestCase):
         }
         ui = UI()
         self.assertIn("alice (DJ lane)", "\n".join(H.r_status(ui, row, None)))
-        self.assertIn(
-            "alice (DJ lane)", "\n".join(H.r_devices(ui, {"devices": [row]}, None))
-        )
 
 
 if __name__ == "__main__":

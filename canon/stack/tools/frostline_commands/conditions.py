@@ -3,6 +3,8 @@
 import argparse
 import math
 
+import frostline_sessions as S
+
 from .defaults import EXPECT_TIMEOUT_S as EXPECT_TIMEOUT_S
 from .defaults import LOOP_SHARE as LOOP_SHARE
 from .defaults import WAIT_STILL_S as WAIT_STILL_S
@@ -118,7 +120,7 @@ def wait(a: WaitArgs | argparse.Namespace, host: Host) -> Result:
             if cond == "quiet":
                 # the whole box: every background job of the kit (build, order pass, app registration, queued ones) and every
                 # device (an order pass measures a box nobody else uses). A member sees counts, never another member's device.
-                up = len(host._ps_sessions(include_internal=False))
+                up = len(S.live(include_internal=False))
                 busy = [
                     x
                     for x in (

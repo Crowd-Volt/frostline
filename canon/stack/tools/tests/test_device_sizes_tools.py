@@ -25,7 +25,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ds-tools-'))
 
 import frostline_core as F  # noqa: E402
 import frostline_devices as DEV  # noqa: E402
-import frostline_human as FH  # noqa: E402
 import frostline_lookdiff as LD  # noqa: E402
 import frostline_report as FR  # noqa: E402
 
@@ -56,20 +55,6 @@ from frostline_commands import tap  # noqa: E402
 
 
 class DeviceProfilesCatalog(unittest.TestCase):
-    def test_list_types_returns_seven_profiles_with_one_default(self):
-        types = DEV.list_types(DEVICES)
-        self.assertEqual([t['id'] for t in types],
-                         ['iphone-16', 'iphone-17', 'iphone-air', 'iphone-16-plus', 'iphone-17-pro-max',
-                          'iphone-duo-closed', 'iphone-duo'])
-        defaults = [t['id'] for t in types if t['default']]
-        self.assertEqual(defaults, ['iphone-17'])
-        for t in types:
-            w, h = {**FIVE, **DUO}[t['id']]
-            self.assertEqual(t['points'], [w, h])
-            self.assertEqual(t['pixels'], [w * 3, h * 3])
-            self.assertEqual(t['scale'], 3)
-            self.assertTrue(t['profile_sha256'] and len(t['profile_sha256']) == 64)
-
     def test_resolve_type_accepts_id_model_and_dimensions(self):
         cases = [
             ('iphone-16', 'iphone-16'),
@@ -275,31 +260,6 @@ class CliAndStatusContracts(unittest.TestCase):
             F._device_type_variant(bad)
         self.assertEqual(cm.exception.kind, 'usage')
         self.assertIn('devices types', cm.exception.extra.get('next', ''))
-
-    def test_devices_types_command_and_human_renderer(self):
-        args = F.parser().parse_args(['devices', 'types'])
-        self.assertEqual(args.action, 'types')
-        res = F.cmd_devices(args)
-        self.assertTrue(res['ok'])
-        self.assertEqual(res['default'], 'iphone-17')
-        self.assertEqual(len(res['types']), 7)   # five iOS 26 sizes + the two iPhone Duo postures (lab 3 v187)
-        duo = {t['id']: t for t in res['types']}['iphone-duo']
-        self.assertEqual((duo['requires_runtime'], duo['posture'], duo['points']), ('27.1', 'open', [669, 951]))
-        # the Duo's safe areas, status bar, island and identity values are inferred placeholders: the listing says so
-        self.assertIn('chrome.safe_area_portrait', duo['unmeasured'])
-        measured = {t['id']: t for t in res['types']}['iphone-17']
-        self.assertEqual((measured['requires_runtime'], measured['unmeasured']), (None, []))
-        ui = F.U.UI(json_out=False)
-        lines = FH.r_devices(ui, res, F.CFG)
-        text = '\n'.join(lines)
-        self.assertIn('iphone-16', text)
-        self.assertIn('393x852', text)
-        self.assertIn('iphone-17-pro-max', text)
-        self.assertIn('440x956', text)
-        duo_line = next(line for line in lines if 'iphone-duo ' in line)
-        self.assertIn('[iOS 27.1+]', duo_line)
-        self.assertIn(f"[provisional: {len(duo['unmeasured'])} values unmeasured]", duo_line)
-        self.assertNotIn('provisional', next(line for line in lines if 'iphone-17 ' in line))
 
     def test_status_limits_scales_frame_mb_from_device_profile(self):
         # Default 402x874

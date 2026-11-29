@@ -11,6 +11,7 @@ import re
 import shutil
 import signal
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Never
@@ -582,10 +583,40 @@ def down(a: DownArgs | argparse.Namespace, host: Host) -> Result:
         host._bg_hold()  # canon4.16: the hold counts from the user's last down
 
 
+def _leftover_next(pids: list[int]) -> str:
+    return (
+        "these processes belong to no live session. Usually they end within a minute of `down`; if they stay: "
+        "frostline doctor   (it names them), and kill by exact PID as the service user: kill "
+        + " ".join(str(p) for p in pids[:6])
+    )
+
+
+def _wait_gone(
+    host: Host,
+    prefixes: set[str],
+    scan_fn: Callable[[], list[dict[str, Any]]],
+    live_fn: Callable[[], list[str]],
+    timeout: float = 60.0,
+    period: float = 0.25,
+) -> tuple[bool, float, list[dict[str, Any]], list[str]]:
+    """until no process names one of `prefixes` and live_fn() (device names still live) is empty, or timeout.
+    -> (ok, waited_s, left processes, still-live devices)"""
+    t0 = host.time.time()
+    while True:
+        left = [p for p in scan_fn() if p.get("prefix") in prefixes]
+        live = live_fn()
+        waited = host.time.time() - t0
+        if not left and not live:
+            return True, round(waited, 2), [], []
+        if waited >= timeout:
+            return False, round(waited, 2), left, live
+        host.time.sleep(period)
+
+
 def _down_all(host: Host, a: DownArgs | argparse.Namespace) -> Result:
     """tooling lane (audit row 7): `down --all [--wait]`: stop every device of the caller (on a shared box only the caller's
     own; never the runtime's background device), then check that none of their processes is left and report what is"""
-    import frostline_ps as PS
+    import frostline_sessions as S
 
     member = (
         host.MULTI
@@ -596,21 +627,13 @@ def _down_all(host: Host, a: DownArgs | argparse.Namespace) -> Result:
     withdrawn = host._pool_withdraw_all(
         member
     )  # lab 3 v198 (REVIEW-1266 P1-3): before the snapshot, so no refill starts after it
+    # The core answers this child's `ps` as the service user: every device and every leftover on the box. A team account sees
+    # what its own `ps` shows (its own devices, no leftover of anyone else's), so the rest is neither stopped nor named.
+    team = bool(host.MULTI and host.CALLER)
     mine = [
         r
-        for r in host._ps_sessions(include_internal=False)
+        for r in S.live(include_internal=False)
         if not member or r.get("owner") == host.CALLER
-    ]
-    # lab 3 v198 (REVIEW-1266 P3, MEASURED in the two-user proof): another member's free pool standby is not named either
-    pool_free = (
-        {d for d, x in host._pool_standbys() if (x.get("standby") or {}).get("pool")}
-        if member
-        else set()
-    )
-    skipped = [
-        r["device"]
-        for r in host._ps_sessions(include_internal=False)
-        if r not in mine and r["device"] not in pool_free
     ]
     stopped, t0 = [], host.time.time()
     env = dict(os.environ)
@@ -689,18 +712,18 @@ def _down_all(host: Host, a: DownArgs | argparse.Namespace) -> Result:
     def live_fn() -> list[str]:
         return sorted(
             str(x["device"])
-            for x in host._ps_sessions(include_internal=False)  # noqa: E731
+            for x in S.live(include_internal=False)  # noqa: E731
             if (x["device"], x.get("session")) in meant
         )
 
     if a.wait:
-        ok, waited, left, live = PS.wait_gone(
-            prefixes, PS.scan, live_fn, timeout=a.timeout
+        ok, waited, left, live = _wait_gone(
+            host, prefixes, S.scan, live_fn, timeout=a.timeout
         )
     else:
-        left, live = [p for p in PS.scan() if p.get("prefix") in prefixes], live_fn()
+        left, live = [p for p in S.scan() if p.get("prefix") in prefixes], live_fn()
         ok, waited = not left and not live, 0.0
-    others = PS.table(host._ps_sessions(), PS.scan())["leftover"]
+    others = [] if team else S.ps()["leftover"]
     out = {
         "ok": ok and all(s["ok"] for s in stopped),
         "all": True,
@@ -725,8 +748,6 @@ def _down_all(host: Host, a: DownArgs | argparse.Namespace) -> Result:
         out["stable_views_released"] = freed
     if withdrawn:
         out["refills_withdrawn"] = withdrawn
-    if skipped:
-        out["not_yours"] = skipped
     started = sorted(newer, key=str)
     if started:
         out["started_meanwhile"] = (
@@ -749,7 +770,7 @@ def _down_all(host: Host, a: DownArgs | argparse.Namespace) -> Result:
         raise host.Fail(
             "cleanup-failed",
             f"down --all stopped {len(stopped):d} device(s) but {(f'{len(left):d} process(es) are left after {waited:.0f} s' if left else 'still live: {}'.format(', '.join(live)) if live else 'a down failed')!s}",
-            next=PS.leftover_next([{"pids": [p["pid"] for p in left]}])
+            next=_leftover_next([p["pid"] for p in left])
             if left
             else "frostline ps   (what is still up)",
             **{k: v for k, v in out.items() if k != "ok"},
@@ -825,11 +846,12 @@ def _cmd_down(
     if getattr(a, "wait", False) and s.get(
         "prefix"
     ):  # perf-census wishlist: one device, verifiably stopped (as down --all --wait)
-        import frostline_ps as PS
+        import frostline_sessions as S
 
-        gone, waited, still, _ = PS.wait_gone(
+        gone, waited, still, _ = _wait_gone(
+            host,
             {s["prefix"]},
-            PS.scan,
+            S.scan,
             lambda: [],
             timeout=max(1.0, deadline - host.time.time()),
         )

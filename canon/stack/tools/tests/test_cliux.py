@@ -72,8 +72,6 @@ class Guessed(unittest.TestCase):
         self.assertEqual(CU.canonical(['list', '--x']), ['apps', '--x'])
         self.assertEqual(CU.canonical(['ui']), ['ui-tree'])
         self.assertEqual(CU.canonical(['tap', 'list']), ['tap', 'list'])
-        code, out, _ = run('list')
-        self.assertEqual((code, last_json(out)['cmd']), (0, 'apps'))
 
     def test_unknown_verbs_say_what_to_run(self):
         for word, want in (('tap-text', 'frostline tap --text'), ('location', 'up NAME --location'), ('screnshot', 'screenshot'),

@@ -1,11 +1,11 @@
 {
   "name": "devices",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.devices.r_devices",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "exempt",
@@ -25,12 +25,9 @@
       "frostline_commands/host_reads.py",
       "frostline_commands/schema.py",
       "frostline_core.py",
-      "frostline_devices.py",
       "frostline_guard.py",
       "frostline_human.py",
-      "frostline_labels.py",
-      "frostline_parser.py",
-      "frostline_users.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "devices",

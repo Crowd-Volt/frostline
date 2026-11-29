@@ -1,0 +1,344 @@
+{
+ "alive_pids": [
+  11,
+  14
+ ],
+ "cases": {
+  "all": {
+   "devices": [
+    {
+     "app": "Hello.app",
+     "cpu_budget": {
+      "cpus": 2,
+      "mode": "x",
+      "pool_cpus": 4
+     },
+     "device": null,
+     "device_type": {
+      "id": "iphone-17",
+      "name": "iPhone 17",
+      "points": [
+       402,
+       874
+      ],
+      "profile_sha256": "729556a2d5f2eedf0e95bcf435d5861dd215ec5df1271c97b21e73ec1a19c790",
+      "scale": 3
+     },
+     "internal": false,
+     "label": "rt1",
+     "orphaned": false,
+     "owner": null,
+     "prefix": "/s/dn-111111/p",
+     "profile": "lean",
+     "run": "/r/1",
+     "session": "solo1",
+     "state": "ready"
+    },
+    {
+     "app": "demoapp",
+     "cpu_budget": null,
+     "device": "bgcache",
+     "device_type": {
+      "id": "iphone-17",
+      "name": "iPhone 17",
+      "points": [
+       402,
+       874
+      ],
+      "profile_sha256": "729556a2d5f2eedf0e95bcf435d5861dd215ec5df1271c97b21e73ec1a19c790",
+      "scale": 3
+     },
+     "internal": true,
+     "label": null,
+     "orphaned": false,
+     "owner": null,
+     "paused": {
+      "until": "22:13:20",
+      "why": "waiting while you use frostline"
+     },
+     "prefix": null,
+     "profile": "warm",
+     "run": null,
+     "session": "bg1",
+     "state": "ready"
+    },
+    {
+     "app": "demoapp",
+     "cpu_budget": null,
+     "device": "d2",
+     "device_type": {
+      "id": "iphone-17",
+      "name": "iPhone 17",
+      "points": [
+       402,
+       874
+      ],
+      "profile_sha256": "729556a2d5f2eedf0e95bcf435d5861dd215ec5df1271c97b21e73ec1a19c790",
+      "scale": 3
+     },
+     "internal": false,
+     "label": null,
+     "orphaned": false,
+     "owner": null,
+     "prefix": "/s/dn-222222/p",
+     "profile": "warm",
+     "run": null,
+     "session": "two",
+     "state": "failed"
+    },
+    {
+     "app": "demoapp",
+     "cpu_budget": null,
+     "device": "d3",
+     "device_type": {
+      "id": "duo",
+      "name": "iPhone Duo",
+      "points": [
+       320,
+       568
+      ],
+      "profile_sha256": "0d25b8cf0e9f64ddfbc28916762a569675faa7f9f697290da742348894c2d9c4",
+      "scale": 3
+     },
+     "internal": false,
+     "label": null,
+     "orphaned": true,
+     "owner": null,
+     "prefix": null,
+     "profile": "warm",
+     "run": null,
+     "session": "three",
+     "state": "orphaned"
+    }
+   ],
+   "host_cpus": "0-2,5",
+   "live": 2,
+   "ok": true
+  },
+  "all_launching": {
+   "devices": [
+    {
+     "app": "Hello.app",
+     "cpu_budget": {
+      "cpus": 2,
+      "mode": "x",
+      "pool_cpus": 4
+     },
+     "device": null,
+     "device_type": {
+      "id": "iphone-17",
+      "name": "iPhone 17",
+      "points": [
+       402,
+       874
+      ],
+      "profile_sha256": "729556a2d5f2eedf0e95bcf435d5861dd215ec5df1271c97b21e73ec1a19c790",
+      "scale": 3
+     },
+     "internal": false,
+     "label": "rt1",
+     "orphaned": false,
+     "owner": null,
+     "prefix": "/s/dn-111111/p",
+     "profile": "lean",
+     "run": "/r/1",
+     "session": "solo1",
+     "state": "ready"
+    },
+    {
+     "app": "demoapp",
+     "cpu_budget": null,
+     "device": "bgcache",
+     "device_type": {
+      "id": "iphone-17",
+      "name": "iPhone 17",
+      "points": [
+       402,
+       874
+      ],
+      "profile_sha256": "729556a2d5f2eedf0e95bcf435d5861dd215ec5df1271c97b21e73ec1a19c790",
+      "scale": 3
+     },
+     "internal": true,
+     "label": null,
+     "orphaned": false,
+     "owner": null,
+     "paused": {
+      "until": null,
+      "why": "an app is starting"
+     },
+     "prefix": null,
+     "profile": "warm",
+     "run": null,
+     "session": "bg1",
+     "state": "ready"
+    },
+    {
+     "app": "demoapp",
+     "cpu_budget": null,
+     "device": "d2",
+     "device_type": {
+      "id": "iphone-17",
+      "name": "iPhone 17",
+      "points": [
+       402,
+       874
+      ],
+      "profile_sha256": "729556a2d5f2eedf0e95bcf435d5861dd215ec5df1271c97b21e73ec1a19c790",
+      "scale": 3
+     },
+     "internal": false,
+     "label": null,
+     "orphaned": false,
+     "owner": null,
+     "prefix": "/s/dn-222222/p",
+     "profile": "warm",
+     "run": null,
+     "session": "two",
+     "state": "failed"
+    },
+    {
+     "app": "demoapp",
+     "cpu_budget": null,
+     "device": "d3",
+     "device_type": {
+      "id": "duo",
+      "name": "iPhone Duo",
+      "points": [
+       320,
+       568
+      ],
+      "profile_sha256": "0d25b8cf0e9f64ddfbc28916762a569675faa7f9f697290da742348894c2d9c4",
+      "scale": 3
+     },
+     "internal": false,
+     "label": null,
+     "orphaned": true,
+     "owner": null,
+     "prefix": null,
+     "profile": "warm",
+     "run": null,
+     "session": "three",
+     "state": "orphaned"
+    }
+   ],
+   "host_cpus": "0-2,5",
+   "live": 2,
+   "ok": true
+  },
+  "default": {
+   "devices": [
+    {
+     "app": "Hello.app",
+     "cpu_budget": {
+      "cpus": 2,
+      "mode": "x",
+      "pool_cpus": 4
+     },
+     "device": null,
+     "device_type": {
+      "id": "iphone-17",
+      "name": "iPhone 17",
+      "points": [
+       402,
+       874
+      ],
+      "profile_sha256": "729556a2d5f2eedf0e95bcf435d5861dd215ec5df1271c97b21e73ec1a19c790",
+      "scale": 3
+     },
+     "internal": false,
+     "label": "rt1",
+     "orphaned": false,
+     "owner": null,
+     "prefix": "/s/dn-111111/p",
+     "profile": "lean",
+     "run": "/r/1",
+     "session": "solo1",
+     "state": "ready"
+    },
+    {
+     "app": "demoapp",
+     "cpu_budget": null,
+     "device": "d3",
+     "device_type": {
+      "id": "duo",
+      "name": "iPhone Duo",
+      "points": [
+       320,
+       568
+      ],
+      "profile_sha256": "0d25b8cf0e9f64ddfbc28916762a569675faa7f9f697290da742348894c2d9c4",
+      "scale": 3
+     },
+     "internal": false,
+     "label": null,
+     "orphaned": true,
+     "owner": null,
+     "prefix": null,
+     "profile": "warm",
+     "run": null,
+     "session": "three",
+     "state": "orphaned"
+    }
+   ],
+   "host_cpus": "0-2,5",
+   "live": 2,
+   "not_listed": "2 ended or internal (--all lists them)",
+   "ok": true
+  }
+ },
+ "now": 1100.0,
+ "sessions": {
+  "@solo": {
+   "app": {
+    "app_name": "Hello.app"
+   },
+   "cpu_budget": {
+    "cpus": 2,
+    "extra": 1,
+    "mode": "x",
+    "pool_cpus": 4
+   },
+   "id": "solo1",
+   "label": "rt1",
+   "prefix": "/s/dn-111111/p",
+   "run": "/r/1",
+   "state": "ready",
+   "supervisor_pid": 11,
+   "supervisor_t": 1099.0,
+   "variant": "lean+x"
+  },
+  "bgcache": {
+   "device": "bgcache",
+   "id": "bg1",
+   "state": "ready",
+   "supervisor_pid": 14,
+   "supervisor_t": 1099.0
+  },
+  "d2": {
+   "device": "d2",
+   "device_type": {
+    "id": "iphone-17",
+    "name": "iPhone 17",
+    "points": [
+     402,
+     874
+    ],
+    "scale": 3
+   },
+   "id": "two",
+   "prefix": "/s/dn-222222/p",
+   "state": "failed",
+   "supervisor_pid": 12
+  },
+  "d3": {
+   "device": "d3",
+   "id": "three",
+   "state": "ready",
+   "supervisor_pid": 13,
+   "supervisor_t": 1000.0,
+   "variant": "devicetype.duo"
+  }
+ },
+ "tz": "UTC"
+}

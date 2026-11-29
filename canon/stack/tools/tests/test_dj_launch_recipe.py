@@ -99,10 +99,6 @@ class Store(unittest.TestCase):
         kept = H.launch_settings(self.app, self.cfg)
         self.assertNotIn("metro_url", kept)
         self.assertEqual(kept["recipe"], dict(WORKED, at=100))
-        self.assertEqual(
-            H.recipe_line(kept["recipe"]),
-            "--variant indiummetal --minutes 60 --timezone America/New_York",
-        )
 
     def test_a_plain_launch_does_not_erase_it_and_the_same_recipe_is_not_rewritten(
         self,
@@ -125,22 +121,6 @@ class Store(unittest.TestCase):
             mine.mkdir()
             self.assertIsNone(H.save_recipe(self.cfg, mine, WORKED))
             self.assertEqual(os.listdir(d), ["Mine.app"])
-
-    def test_apps_shows_what_up_replays(self) -> None:
-        row = {
-            "name": "DJ",
-            "version": "1.0",
-            "bundle_id": "com.demoapp.dev",
-            "launch": {"recipe": dict(WORKED, at=1)},
-        }
-        ui = mock.Mock()
-        ui.dim = lambda x: x
-        with mock.patch.object(H, "_dim", lambda ui, x: x):
-            line = H.r_apps(ui, {"apps": [row]}, None)[0]
-        self.assertIn(
-            "up replays: --variant indiummetal --minutes 60 --timezone America/New_York",
-            line,
-        )
 
     def test_second_member_can_select_app_but_cannot_read_or_overwrite_recipe(
         self,

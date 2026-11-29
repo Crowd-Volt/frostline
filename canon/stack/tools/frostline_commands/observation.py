@@ -30,14 +30,14 @@ from .schema import Result
 def stats(a: StatsArgs | argparse.Namespace, host: Host) -> Result:
     """tooling lane (audit row 8): one measured window: the app's frame rate where it can be known (Metal layer frame
     statistics), what the screen and the compositor did (labelled as such), and memory and CPU of every process of the device"""
-    import frostline_ps as PS
+    import frostline_sessions as S
     import frostline_stats as ST
 
     if not 0.2 <= a.seconds <= 600:
         raise host.Fail("usage", "--seconds takes 0.2 to 600 (wall seconds)")
     s = host.live_session(need_ready=False)
     prefix = str(s.get("prefix") or "")
-    pids = sorted(r["pid"] for r in PS.scan() if prefix and r.get("prefix") == prefix)
+    pids = sorted(r["pid"] for r in S.scan() if prefix and r.get("prefix") == prefix)
     pid = host.app_pid(s)
     if pid and pid not in pids:
         pids.append(pid)

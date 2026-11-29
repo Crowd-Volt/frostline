@@ -1,0 +1,144 @@
+{
+ "cases": {
+  "clean_live": {
+   "clean": true,
+   "devices": [
+    {
+     "age_s": 100.0,
+     "app": "Hello.app",
+     "device": "d1",
+     "owner": null,
+     "processes": 1,
+     "remaining_s": 200.0,
+     "session": "s1",
+     "state": "ready",
+     "supervisor_pid": 4242
+    }
+   ],
+   "leftover": [],
+   "live": 1,
+   "next": "frostline down --all --wait   (stops your devices and checks nothing is left)",
+   "ok": true,
+   "status": "running"
+  },
+  "empty": {
+   "clean": true,
+   "devices": [],
+   "leftover": [],
+   "live": 0,
+   "ok": true,
+   "status": "empty"
+  },
+  "leftover": {
+   "clean": false,
+   "devices": [
+    {
+     "age_s": null,
+     "app": null,
+     "device": "bgcache",
+     "internal": true,
+     "owner": null,
+     "processes": 0,
+     "remaining_s": null,
+     "session": "bg",
+     "state": "ready",
+     "supervisor_pid": 5
+    },
+    {
+     "age_s": 100.0,
+     "app": "Hello.app",
+     "device": "d1",
+     "owner": null,
+     "processes": 1,
+     "remaining_s": 200.0,
+     "session": "s1",
+     "state": "ready",
+     "supervisor_pid": 4242
+    }
+   ],
+   "leftover": [
+    {
+     "count": 2,
+     "names": {
+      "darlingserver": 1,
+      "mldr": 1
+     },
+     "oldest_s": 90.0,
+     "pids": [
+      7,
+      8
+     ],
+     "prefix": "/s/dn-bbbbbb/p"
+    },
+    {
+     "count": 1,
+     "names": {
+      "mldr": 1
+     },
+     "oldest_s": null,
+     "pids": [
+      9
+     ],
+     "prefix": null
+    }
+   ],
+   "live": 1,
+   "next": "these processes belong to no live session. Usually they end within a minute of `down`; if they stay: frostline doctor   (it names them), and kill by exact PID as the service user: kill 7 8 9",
+   "ok": true,
+   "status": "running"
+  }
+ },
+ "now": 1100.0,
+ "procs": [
+  {
+   "age_s": 12.5,
+   "comm": "mldr",
+   "pid": 3,
+   "prefix": "/s/dn-aaaaaa/p"
+  },
+  {
+   "age_s": 90.0,
+   "comm": "mldr",
+   "pid": 7,
+   "prefix": "/s/dn-bbbbbb/p"
+  },
+  {
+   "age_s": 80.0,
+   "comm": "darlingserver",
+   "pid": 8,
+   "prefix": "/s/dn-bbbbbb/p"
+  },
+  {
+   "age_s": null,
+   "comm": "mldr",
+   "pid": 9,
+   "prefix": null
+  }
+ ],
+ "rows": [
+  {
+   "app": null,
+   "bound_end": null,
+   "device": "bgcache",
+   "internal": true,
+   "owner": null,
+   "prefix": null,
+   "session": "bg",
+   "state": "ready",
+   "supervisor_pid": 5,
+   "t_up": null
+  },
+  {
+   "app": "Hello.app",
+   "bound_end": 1300,
+   "device": "d1",
+   "internal": false,
+   "owner": null,
+   "prefix": "/s/dn-aaaaaa/p",
+   "session": "s1",
+   "state": "ready",
+   "supervisor_pid": 4242,
+   "t_up": 1000
+  }
+ ]
+}

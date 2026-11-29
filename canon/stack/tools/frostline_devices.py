@@ -83,37 +83,6 @@ def load_profiles(devices=None):
     return out
 
 
-def list_types(devices=None):
-    """Public summary rows for `frostline devices types`."""
-    rows = []
-    for d in load_profiles(devices):
-        sc = d.get('screen') or {}
-        ch = d.get('chrome') or {}
-        ident = d.get('identity') or {}
-        covers = [c['model'] for c in d.get('covers') or [] if isinstance(c, dict) and c.get('model')]
-        rows.append({
-            'id': d['id'],
-            'name': d.get('name') or d['id'],
-            'default': bool(d.get('default')),
-            'family': d.get('family'),
-            'points': list(sc.get('points') or DEFAULT_SCREEN),
-            'pixels': list(sc.get('pixels') or [DEFAULT_SCREEN[0] * DEFAULT_SCALE, DEFAULT_SCREEN[1] * DEFAULT_SCALE]),
-            'scale': int(sc.get('scale') or DEFAULT_SCALE),
-            'ppi': sc.get('ppi'),
-            'diagonal_in': sc.get('diagonal_in'),
-            'covers': covers,
-            'model_identifier': ident.get('model_identifier'),
-            'safe_area_portrait': ch.get('safe_area_portrait'),
-            'status_bar_height': ch.get('status_bar_height'),
-            'display_corner_radius': ch.get('display_corner_radius'),
-            'requires_runtime': (d.get('requires_runtime') or {}).get('min_version'),   # iPhone Duo: 27.1
-            'posture': d.get('posture'),
-            'unmeasured': d.get('unmeasured', []),   # inferred placeholders: a layout made against them is provisional
-            'profile_sha256': d.get('_sha256'),
-        })
-    return rows
-
-
 def resolve_type(spec, devices=None):
     """Resolve an id (`iphone-16`), a model name (`iPhone 16 Pro`), or `WxH` (`393x852` / `1179x2556`) to its profile."""
     if not isinstance(spec, str) or not spec.strip():

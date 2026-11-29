@@ -676,6 +676,7 @@ WAIT = Command[WaitArgs, Host, Result](
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
+                "frostline_sessions.py",
                 "frostline_wait.py",
             ],
             "policy": ["wait", "free"],
@@ -1472,7 +1473,7 @@ class AppsArgs:
 APPS = Command[AppsArgs, Host, Result](
     name="apps",
     args_type=AppsArgs,
-    handler=LazyHandler("host_reads", "apps"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="list installed apps",
     examples=("frostline apps", "frostline apps --json"),
@@ -1483,7 +1484,7 @@ APPS = Command[AppsArgs, Host, Result](
         "apps": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.apps.r_apps",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
@@ -1519,7 +1520,7 @@ class PsArgs:
 PS = Command[PsArgs, Host, Result](
     name="ps",
     args_type=PsArgs,
-    handler=LazyHandler("host_reads", "ps"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="what is up on this box: devices, whose, how old, time left, and processes left over from ended sessions",
     examples=(
@@ -1547,12 +1548,9 @@ PS = Command[PsArgs, Host, Result](
                 "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
-                "frostline_forward.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_ps.py",
-                "frostline_users.py",
             ],
             "policy": ["ps", "free"],
             "skill": False,
@@ -1583,7 +1581,7 @@ class DevicesArgs:
 DEVICES = Command[DevicesArgs, Host, Result](
     name="devices",
     args_type=DevicesArgs,
-    handler=LazyHandler("host_reads", "devices"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE, Route.CODE_MODE)),
     summary="the devices on this host in use: session, state, CPU budget (lab 4 L4-0097); --all adds ended ones; `devices types` lists screen sizes",
     code_mode=CodeMode(
@@ -1598,7 +1596,7 @@ DEVICES = Command[DevicesArgs, Host, Result](
         "devices": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.devices.r_devices",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
@@ -1614,12 +1612,9 @@ DEVICES = Command[DevicesArgs, Host, Result](
                 "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
-                "frostline_devices.py",
                 "frostline_guard.py",
                 "frostline_human.py",
-                "frostline_labels.py",
                 "frostline_parser.py",
-                "frostline_users.py",
             ],
             "policy": ["devices", "free"],
             "skill": False,
@@ -2950,7 +2945,7 @@ DOWN = Command[DownArgs, Host, Result](
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_ps.py",
+                "frostline_sessions.py",
                 "frostline_users.py",
             ],
             "policy": ["down", "late"],

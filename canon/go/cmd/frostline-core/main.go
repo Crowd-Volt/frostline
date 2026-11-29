@@ -30,6 +30,7 @@ import (
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/calllog"
+	lifecycleverbs "frostline/service/verbs/lifecycle"
 	observeverbs "frostline/service/verbs/observe"
 )
 
@@ -384,7 +385,7 @@ func serve(args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	natives, closeNatives, err := coreNatives(ctx, bridge, store, &cat, facts, boxMember(policies, local.SystemAccounts()),
-		&signedmanifest.Signer{State: *state, Kit: *home}, blobs, *home, *state, model.Owner(svcName))
+		&signedmanifest.Signer{State: *state, Kit: *home}, blobs, *home, *state, uid, model.Owner(svcName))
 	cancel()
 	if err != nil {
 		return err
@@ -483,14 +484,13 @@ func gatedObservations(bridge *legacyBridge, facts hostfacts.Host, home, state s
 
 // coreNatives is every Go verb the core serves, for the registry. The closer ends the input verbs' connections.
 func coreNatives(ctx context.Context, bridge *legacyBridge, store *sqlite.Store, catalog *schema.Catalog, facts hostfacts.Host,
-	member enrollAccount, sign manifestSigner, blobs *blobStore, home, state string, owner model.Owner) ([]service.Native, func() error, error) {
-	uid := uint32(os.Getuid()) //nolint:gosec // process uid
+	member enrollAccount, sign manifestSigner, blobs *blobStore, home, state string, uid uint32, owner model.Owner) ([]service.Native, func() error, error) {
 	internal := func(name string, handle service.Handler) service.Native {
 		return service.Native{Name: name, Handle: handle, Repeat: service.Converges, Gate: service.GrantRequired}
 	}
-	natives := append([]service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
+	natives := append(append([]service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
 		internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign))},
-		gatedObservations(bridge, facts, home, state, uid)...)
+		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid))...)
 	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)
 	return append(natives, input...), closeInput, err
 }

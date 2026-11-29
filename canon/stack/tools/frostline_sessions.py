@@ -232,3 +232,28 @@ def supervisor_merge(device: str, sid: str, changes: Mapping[str, Any]) -> bool:
     if held.get("id") == sid:
         held.update({k: doc[k] for k in took if k in doc})
     return len(took) == len(changes)
+
+
+def ps() -> dict[str, Any]:
+    """the core's `ps` answer for the caller: the live devices (with their pids and prefix) and the device processes of no
+    live session. A caller sees what `ps` shows them."""
+    try:
+        return U.core_call("ps", {}, "the process query", "ps")
+    except U.OwnerStoreError as e:
+        kind = SessionStoreError if e.unreachable else SessionRefused
+        raise kind(e.errno, str(e)) from e
+
+
+def live(include_internal: bool = True) -> list[dict[str, Any]]:
+    """the live devices as ps rows (device, owner, session, prefix, internal, ...)"""
+    return [d for d in ps()["devices"] if include_internal or not d.get("internal")]
+
+
+def scan() -> list[dict[str, Any]]:
+    """every device process ps shows, a live device's or a leftover's: [{pid, prefix}]"""
+    out = ps()
+    return [
+        {"pid": pid, "prefix": row.get("prefix")}
+        for row in (*out["devices"], *out["leftover"])
+        for pid in row.get("pids", [])
+    ]

@@ -322,3 +322,18 @@ func TestMemberDeviceNamespacesAMembersNames(t *testing.T) {
 		t.Fatal("a member may start only their own namespace")
 	}
 }
+
+// ps, devices and apps are answered by the core's lifecycle handlers, which read the session store and skip every row
+// ReadDenial refuses; Decide leaves the verdict to them, so the server runs them as late read handlers on a team box.
+func TestPsDevicesAndAppsAreLateGatedReads(t *testing.T) {
+	fx := load(t)
+	alice := Caller{Account: "alice", Team: true}
+	for _, verb := range []string{"ps", "devices", "apps"} {
+		if !LateReadGate(verb) {
+			t.Errorf("%s is not a late-gated read", verb)
+		}
+		if _, ok := Decide(alice, &Request{Verb: verb, Read: true}, fx).(LegacyOnly); !ok {
+			t.Errorf("%s with no device: want a deferral to the handler", verb)
+		}
+	}
+}

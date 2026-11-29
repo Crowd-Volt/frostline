@@ -34,7 +34,7 @@ func productionNatives(t *testing.T) *service.Natives {
 	cat := catalog()
 	natives, closeNatives, err := coreNatives(t.Context(), bridge, store, cat, hostfacts.Host{State: state, Owners: store},
 		func(string) (uint32, error) { return 0, errors.New("not a member") }, nil, newBlobStore(state, &bridge.archives),
-		t.TempDir(), state, "owner")
+		t.TempDir(), state, 0, "owner")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -447,7 +447,7 @@ STATS = Command[StatsArgs, Host, Result](
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_ps.py",
+                "frostline_sessions.py",
                 "frostline_stats.py",
             ],
             "policy": ["stats", "free"],

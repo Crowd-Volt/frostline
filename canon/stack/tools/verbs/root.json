@@ -419,6 +419,7 @@
   ],
   "core_routes": {
     "add": "core",
+    "apps": "public",
     "back": "public",
     "devices": "public",
     "down": "public",
@@ -429,7 +430,7 @@
     "logs": "public",
     "look": "public",
     "multitouch": "core",
-    "ps": "core",
+    "ps": "public",
     "push-file": "core",
     "record": "core",
     "relaunch": "core",

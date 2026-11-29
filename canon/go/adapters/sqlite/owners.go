@@ -257,3 +257,13 @@ func (s *Store) DeviceOwner(ctx context.Context, device string) (string, bool, e
 func (s *Store) RunOwner(ctx context.Context, run string) (string, bool, error) {
 	return s.Owner(ctx, OwnerRun, run)
 }
+
+// RunOwners returns the owner of every run that has one, by run id.
+func (s *Store) RunOwners(ctx context.Context) (map[string]string, error) {
+	return s.Owners(ctx, OwnerRun)
+}
+
+// DeviceOwners returns the owner of every device that has one.
+func (s *Store) DeviceOwners(ctx context.Context) (map[string]string, error) {
+	return s.Owners(ctx, OwnerDevice)
+}

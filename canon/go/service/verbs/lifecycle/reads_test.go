@@ -1,0 +1,188 @@
+package lifecycleverbs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/domain/lifecycle"
+	"frostline/domain/status"
+	"frostline/service"
+)
+
+func str1(s string) *string { return &s }
+
+func TestUpNamesAndAppsLines(t *testing.T) {
+	apps := []lifecycle.App{
+		{Name: "amelia/T3Code", Owner: str1("amelia"), Version: str1("1.0"), BundleID: str1("a.b")},
+		{Name: "T3Code", Owner: str1("amelia"), Shared: true},
+		{Name: "Wikipedia", Shared: true},
+	}
+	got := withUpNames(apps, "amelia", true)
+	if *got[0].Up != "T3Code" || got[1].Up != nil || got[1].Note == "" || *got[2].Up != "Wikipedia" {
+		t.Fatalf("up names %+v", got)
+	}
+	lines := appsLines(got)
+	if !strings.HasPrefix(lines[0], "amelia/T3Code") || lines[len(lines)-1] != "Launch one: frostline up NAME" {
+		t.Fatalf("lines %q", lines)
+	}
+	if got := appsLines(nil); !strings.HasPrefix(got[0], "No apps added yet.") {
+		t.Fatalf("empty: %q", got)
+	}
+}
+
+func TestCPUTextAndLeftoverNext(t *testing.T) {
+	if got := cpuText([]int{0, 1, 2, 5}); got != "0-2,5" {
+		t.Fatalf("cpu text %q", got)
+	}
+	if got := leftoverNext([]int{7, 8}); !strings.HasSuffix(got, "kill 7 8") {
+		t.Fatalf("next %q", got)
+	}
+}
+
+// psReads is a host with one live device (prefix P1) and two stray processes of an old prefix.
+func psReads(t *testing.T, docs map[string]string) Reads {
+	t.Helper()
+	now := time.Unix(1100, 0)
+	proc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(proc, "4242"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proc, "4242", "stat"), []byte("4242 (x) S 1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return Reads{
+		Sessions: func(context.Context) (map[string]json.RawMessage, error) {
+			out := map[string]json.RawMessage{}
+			for k, v := range docs {
+				out[k] = json.RawMessage(v)
+			}
+			return out, nil
+		},
+		Owners:    func(context.Context) (map[string]string, error) { return map[string]string{}, nil },
+		RunOwners: func(context.Context) (map[string]string, error) { return map[string]string{}, nil },
+		Judge:     func() service.Judge { return service.Judge{Procfs: proc, Now: now} },
+		Profiles:  func() ([]status.Profile, error) { return nil, nil },
+		Procs: func(context.Context, lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) {
+			return []lifecycle.DeviceProc{{PID: 3, Comm: "mldr", Folder: "/s/dn-aaaaaa/p"}, {PID: 7, Comm: "mldr", Folder: "/s/dn-bbbbbb/p"},
+				{PID: 8, Comm: "darlingserver", Folder: "/s/dn-bbbbbb/p"}}, nil
+		},
+		Forwards: func(string) []lifecycle.Forward { return nil },
+		Now:      func() time.Time { return now },
+	}
+}
+
+func call(out *bytes.Buffer) *service.Request {
+	return &service.Request{Stdout: out, Output: wire.OutputJSON}
+}
+
+func TestPsTableLeftoverAndEmpty(t *testing.T) {
+	// the supervisor grace (supervisor_t within 3 s of now) keeps the record alive without a /proc entry
+	live := `{"id":"s1","device":"d1","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
+	h := &Ps{Reads: psReads(t, map[string]string{"d1": live})}
+	row, left := h.table(mustLive(t, h), mustProcs(t, h), ownerBook{}, who{}, 1100)
+	if len(row) != 1 || row[0]["age_s"] != 100.0 || row[0]["remaining_s"] != 200.0 || row[0]["processes"] != 1 {
+		t.Fatalf("row %+v", row)
+	}
+	if len(left) != 1 || left[0]["count"] != 2 || left[0]["prefix"] != "/s/dn-bbbbbb/p" {
+		t.Fatalf("leftover %+v", left)
+	}
+	empty := &Ps{Reads: psReads(t, nil)}
+	var buf bytes.Buffer
+	out, _ := empty.Handle(context.Background(), call(&buf))
+	if out.Err != nil || !strings.Contains(buf.String(), `"clean":false`) || !strings.Contains(buf.String(), `"status":"running"`) {
+		t.Fatalf("ps %v %s", out.Err, buf.String())
+	}
+}
+
+func mustLive(t *testing.T, h *Ps) []*stored {
+	t.Helper()
+	all, err := h.load(context.Background())
+	if err != nil || len(all) != 1 || !all[0].alive {
+		t.Fatalf("load %v %+v", err, all)
+	}
+	return all
+}
+
+func mustProcs(t *testing.T, h *Ps) []lifecycle.DeviceProc {
+	t.Helper()
+	p, err := h.Procs(context.Background(), lifecycle.ProcScope{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// ps on an empty box says the selected device's last launch failed, unless it was orphaned or ended cleanly
+// (test_ps.test_ps_distinguishes_empty_launch_failure_and_inspection_timeout, moved from Python).
+func TestPsEmptyBoxReportsALaunchFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, doc string
+		want      string
+	}{
+		{"failed", `{"id":"f1","state":"failed"}`, "launch-failed"},
+		{"exited before ui", `{"id":"f1","state":"ready","app_exited_before_ui":true,"supervisor_pid":0,"t_up":1099}`, "launch-failed"},
+		{"ended", `{"id":"f1","state":"ended","app_exited_before_ui":true}`, "empty"},
+		{"orphaned", `{"id":"f1","state":"launching","app_exited_before_ui":true,"supervisor_pid":4343,"supervisor_t":10}`, "empty"},
+	} {
+		var out bytes.Buffer
+		h := &Ps{Reads: psReads(t, map[string]string{"@solo": tc.doc})}
+		h.Procs = func(context.Context, lifecycle.ProcScope) ([]lifecycle.DeviceProc, error) { return nil, nil }
+		if _, err := h.Handle(context.Background(), call(&out)); err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		var reply map[string]any
+		if err := json.Unmarshal(out.Bytes(), &reply); err != nil || reply["status"] != tc.want {
+			t.Fatalf("%s: %v %s", tc.name, err, out.String())
+		}
+	}
+}
+
+func TestTypeLines(t *testing.T) {
+	types := []lifecycle.DeviceType{{ID: "iphone-17", Default: true, Points: []int{402, 874}, Pixels: []int{1206, 2622}, Scale: 3,
+		Covers: []string{"iPhone 17"}, RequiresRuntime: json.RawMessage(`"27.1"`), Unmeasured: json.RawMessage(`["ppi"]`)}}
+	got := typeLines(types)
+	want := "  iphone-17  402x874 pt (1206x2622 @3x) (default) [iOS 27.1+] [provisional: 1 values unmeasured]  iPhone 17"
+	if len(got) != 2 || got[0] != "Device types (frostline up APP --device-type ID):" || got[1] != want {
+		t.Fatalf("%q", got)
+	}
+}
+
+// `apps` shows what `up` replays and `devices` shows a label beside the device (test_dj_launch_recipe and test_device_labels,
+// moved from Python with frostline_human.r_apps and r_devices).
+func TestHumanLinesShowReplayAndLabel(t *testing.T) {
+	app := lifecycle.App{Name: "DJ", Version: str1("1.0"), BundleID: str1("com.demoapp.dev"),
+		Launch: json.RawMessage(`{"recipe":{"variant":"indiummetal","minutes":60,"timezone":"America/New_York","at":1}}`)}
+	if got := appsLines([]lifecycle.App{app})[0]; !strings.Contains(got, "up replays: --variant indiummetal --minutes 60 --timezone America/New_York") {
+		t.Fatalf("apps line %q", got)
+	}
+	res := map[string]any{"devices": []map[string]any{{"device": "alice", "label": "DJ lane", "state": "ready", "app": "Hello.app"}}}
+	if got := deviceLines(res); len(got) != 1 || !strings.Contains(got[0], "alice (DJ lane)") {
+		t.Fatalf("device lines %q", got)
+	}
+}
+
+// A device (or a dead prefix) with more than 40 processes is counted whole: `stats` and `down --wait` read these pids
+// (REVIEW-1782 N3).
+func TestPsPidsAreNotCapped(t *testing.T) {
+	live := `{"id":"s1","device":"d1","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
+	h := &Ps{Reads: psReads(t, map[string]string{"d1": live})}
+	var procs []lifecycle.DeviceProc
+	for pid := 1; pid <= 120; pid++ {
+		procs = append(procs, lifecycle.DeviceProc{PID: pid, Comm: "mldr", Folder: "/s/dn-aaaaaa/p"},
+			lifecycle.DeviceProc{PID: 1000 + pid, Comm: "mldr", Folder: "/s/dn-bbbbbb/p"})
+	}
+	row, left := h.table(mustLive(t, h), procs, ownerBook{}, who{}, 1100)
+	if got, _ := row[0]["pids"].([]int); len(got) != 120 || row[0]["processes"] != 120 {
+		t.Fatalf("device pids %d, processes %v", len(got), row[0]["processes"])
+	}
+	if got, _ := left[0]["pids"].([]int); len(got) != 120 || left[0]["count"] != 120 {
+		t.Fatalf("leftover pids %d, count %v", len(got), left[0]["count"])
+	}
+}

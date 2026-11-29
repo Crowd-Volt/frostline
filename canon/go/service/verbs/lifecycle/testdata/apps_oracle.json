@@ -1,0 +1,101 @@
+{
+ "amelia": {
+  "apps": [
+   {
+    "bundle_id": "org.wiki",
+    "display": "Wikipedia",
+    "executable": "Wiki",
+    "launch": {
+     "recipe": {
+      "minutes": 5,
+      "variant": "lean"
+     }
+    },
+    "name": "Wikipedia",
+    "owner": "amelia",
+    "path": "../../go/service/verbs/lifecycle/testdata/state/apps/Wikipedia.app",
+    "platforms": [
+     "iPhoneSimulator"
+    ],
+    "shared": true,
+    "up": "Wikipedia",
+    "version": "7.1"
+   },
+   {
+    "bundle_id": "dev.t3",
+    "display": "T3 Code",
+    "executable": null,
+    "name": "amelia/T3Code",
+    "owner": "amelia",
+    "path": "../../go/service/verbs/lifecycle/testdata/state/apps/amelia/T3Code.app",
+    "platforms": null,
+    "up": "T3Code",
+    "version": null
+   }
+  ],
+  "dir": "../../go/service/verbs/lifecycle/testdata/state/apps",
+  "ok": true
+ },
+ "bob": {
+  "apps": [
+   {
+    "bundle_id": "org.wiki",
+    "display": "Wikipedia",
+    "executable": "Wiki",
+    "name": "Wikipedia",
+    "owner": "amelia",
+    "path": "../../go/service/verbs/lifecycle/testdata/state/apps/Wikipedia.app",
+    "platforms": [
+     "iPhoneSimulator"
+    ],
+    "shared": true,
+    "up": "Wikipedia",
+    "version": "7.1"
+   },
+   {
+    "bundle_id": "dev.t3",
+    "display": "T3 Code",
+    "executable": null,
+    "name": "amelia/T3Code",
+    "owner": "amelia",
+    "path": "../../go/service/verbs/lifecycle/testdata/state/apps/amelia/T3Code.app",
+    "platforms": null,
+    "up": "amelia/T3Code",
+    "version": null
+   }
+  ],
+  "dir": "../../go/service/verbs/lifecycle/testdata/state/apps",
+  "ok": true
+ },
+ "single": {
+  "apps": [
+   {
+    "bundle_id": "org.wiki",
+    "display": "Wikipedia",
+    "executable": "Wiki",
+    "name": "Wikipedia",
+    "owner": "amelia",
+    "path": "../../go/service/verbs/lifecycle/testdata/state/apps/Wikipedia.app",
+    "platforms": [
+     "iPhoneSimulator"
+    ],
+    "shared": true,
+    "up": "Wikipedia",
+    "version": "7.1"
+   },
+   {
+    "bundle_id": "dev.t3",
+    "display": "T3 Code",
+    "executable": null,
+    "name": "amelia/T3Code",
+    "owner": "amelia",
+    "path": "../../go/service/verbs/lifecycle/testdata/state/apps/amelia/T3Code.app",
+    "platforms": null,
+    "up": "amelia/T3Code",
+    "version": null
+   }
+  ],
+  "dir": "../../go/service/verbs/lifecycle/testdata/state/apps",
+  "ok": true
+ }
+}

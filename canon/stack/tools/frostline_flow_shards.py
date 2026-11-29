@@ -311,13 +311,13 @@ def split(flows, count, mode, times):
     return mode, assignments
 
 
-def resolve_shared_app(cli, flows, alias):
+def resolve_shared_app(front, flows, alias):
     bundle_ids = {flow.app_id for flow in flows}
     if not alias and len(bundle_ids) != 1:
         raise ShardError('the suite names multiple app IDs; use --app NAME to select a shared build')
     bundle = alias or next(iter(bundle_ids))
     try:
-        proc = subprocess.run([cli, 'apps', '--json'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        proc = subprocess.run([front, 'apps', '--json'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                               check=True, timeout=20)
         apps = json.loads(proc.stdout)['apps']
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
