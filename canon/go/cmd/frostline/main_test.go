@@ -20,6 +20,7 @@ import (
 	boxapi "frostline/api/local"
 	"frostline/api/wire"
 	"frostline/cli/argparse"
+	"frostline/cli/callerio"
 	"frostline/cli/local"
 	"frostline/schema"
 	"frostline/service"
@@ -940,7 +941,7 @@ func TestFrontKeepsTheControlSocketSwitchAndDropsOtherVariables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := keptEnvironment(catalog.EnvKeep)
+	got := callerio.KeptEnvironment(catalog.EnvKeep)
 	if got["FROSTLINE_STAGES"] != "1" {
 		t.Fatalf("the control socket switch did not cross the front: %v", got)
 	}
@@ -1000,7 +1001,7 @@ func TestLocaleIsForwardedOnlyAsAPlainName(t *testing.T) {
 				t.Setenv(other, "")
 			}
 			t.Setenv(name, value)
-			env := keptEnvironment(keep)
+			env := callerio.KeptEnvironment(keep)
 			if got, ok := env[name]; ok != forwarded || (ok && got != value) {
 				t.Errorf("%s=%q forwarded %t (%q), want %t", name, value, ok, got, forwarded)
 			}

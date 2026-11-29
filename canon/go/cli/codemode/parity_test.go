@@ -14,23 +14,18 @@ import (
 
 // oracleLine is one rendering of the Python modules this package replaces.
 type oracleLine struct {
-	Page    *json.RawMessage `json:"page"`
-	Kind    string           `json:"kind"`
-	Text    string           `json:"text"`
-	Execute string           `json:"execute"`
-	Types   string           `json:"types"`
-	Prelude string           `json:"prelude"`
-	Args    string           `json:"args"`
-	Default string           `json:"default"`
-	MCP     string           `json:"mcp"`
-	Body    string           `json:"body"`
-	Error   string           `json:"error"`
-	Caps    []Capability     `json:"caps"`
-	Entries []Entry          `json:"entries"`
+	Kind    string       `json:"kind"`
+	Text    string       `json:"text"`
+	Execute string       `json:"execute"`
+	Types   string       `json:"types"`
+	Prelude string       `json:"prelude"`
+	Body    string       `json:"body"`
+	Caps    []Capability `json:"caps"`
+	Entries []Entry      `json:"entries"`
 }
 
 // TestPythonParity checks that the Go surface renders exactly what frostline_code_mode.py and frostline_run.py render
-// today: entries, the execute description, fl.d.ts, the worker prelude and search pages and refusals.
+// today: entries, the execute description, fl.d.ts and the worker prelude. Search is only here (search_test.go).
 func TestPythonParity(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("Python supplied by the CLI check environment")
@@ -57,7 +52,7 @@ func TestPythonParity(t *testing.T) {
 	}
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	scanner.Buffer(make([]byte, 1<<16), 1<<24)
-	var checked, searches int
+	var checked int
 	for scanner.Scan() {
 		var line oracleLine
 		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
@@ -83,23 +78,6 @@ func TestPythonParity(t *testing.T) {
 				t.Errorf("caps %v: prelude differs:\n%s", line.Caps, firstDifference(got, line.Prelude))
 			}
 			checked++
-		case "search":
-			page, err := surfaceFor(line.Caps).Search([]byte(line.Args))
-			switch {
-			case line.Error != "":
-				if err == nil || err.Error() != line.Error {
-					t.Errorf("search %s: error %v, want %q", line.Args, err, line.Error)
-				}
-			case err != nil:
-				t.Errorf("search %s: %v", line.Args, err)
-			case !sameJSON(t, page, *line.Page):
-				t.Errorf("search %s: page differs", line.Args)
-			case page.PythonJSON(false, true) != line.Default:
-				t.Errorf("search %s: json.dumps bytes differ:\n%s", line.Args, firstDifference(page.PythonJSON(false, true), line.Default))
-			case page.PythonJSON(true, false) != line.MCP:
-				t.Errorf("search %s: MCP bytes differ:\n%s", line.Args, firstDifference(page.PythonJSON(true, false), line.MCP))
-			}
-			searches++
 		case "guest":
 			if got := GuestBody(line.Text); got != line.Body {
 				t.Errorf("guest body of %q: %q, want %q", line.Text, got, line.Body)
@@ -111,24 +89,9 @@ func TestPythonParity(t *testing.T) {
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if checked != 2 || searches < 100 {
-		t.Fatalf("oracle covered %d surfaces and %d searches", checked, searches)
+	if checked != 2 {
+		t.Fatalf("oracle covered %d surfaces", checked)
 	}
-}
-
-func sameJSON(t *testing.T, got any, want json.RawMessage) bool {
-	t.Helper()
-	encoded, err := json.Marshal(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var left, right any
-	if json.Unmarshal(encoded, &left) != nil || json.Unmarshal(want, &right) != nil {
-		t.Fatal("undecodable search page")
-	}
-	a, _ := json.Marshal(left)
-	b, _ := json.Marshal(right)
-	return bytes.Equal(a, b)
 }
 
 func firstDifference(got, want string) string {

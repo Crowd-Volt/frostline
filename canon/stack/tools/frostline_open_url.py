@@ -139,7 +139,8 @@ def run(
     scene_orientation: Callable[[Record], int],
     interface_frame: Callable[[bytes, int], tuple[bytes, int, int]],
     png_bytes: Callable[..., bytes],
-    fail: Callable[..., Exception],
+    app_alive: Callable[[Record], bool],
+    app_gone: Callable[[Record], Exception],
 ) -> Record:
     s = live_session()
     _, before = flow_frame(s)
@@ -174,14 +175,17 @@ def run(
         if not before.get("source"):
             break
         time.sleep(0.01)
-    raise fail(
-        "timeout",
-        "UIKit accepted the URL, but no newer coherent presentation was observed.",
-        delivered=True,
-        scheme=scheme,
-        frame=None,
-        next="frostline look",
-    )
+    # UIKit accepted the URL, so it opened. No new frame in time (a download first, an app busy loading) is not a failure,
+    # but an app that died on the link is (REVIEW-1795 B1: the acknowledgement comes before the app handles the URL).
+    if not app_alive(s):
+        raise app_gone(s)
+    return {
+        "ok": True,
+        "delivered": True,
+        "scheme": scheme,
+        "frame": None,
+        "next": "frostline expect --visible LABEL   (opened; no new frame yet, so check the destination)",
+    }
 
 
 def add_parser(sub: argparse._SubParsersAction, ex: Callable[..., Record]) -> None:

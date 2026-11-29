@@ -98,9 +98,8 @@ SCREENSHOT = Command[ScreenshotArgs, Host, Result | None](
                 "frostline_parser.py",
             ],
             "policy": ["screenshot", "free"],
-            "skill": False,
+            "skill": True,
             "cli_only": "Use code mode for typed device operations.",
-            "not_in_skill": "Reference surface outside the agent quickstart.",
         }
     },
 )
@@ -542,8 +541,7 @@ UI_TREE = Command[UiTreeArgs, Host, Result](
                 "frostline_parser.py",
             ],
             "policy": ["ui-tree", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
+            "skill": True,
             "cli_only": "Use code mode for typed device operations.",
         }
     },

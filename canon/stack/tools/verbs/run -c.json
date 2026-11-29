@@ -44,7 +44,8 @@
       "frostline_run_policy.py",
       "frostline_run_session.py",
       "frostline_run_verbs.py",
-      "frostline_users.py"
+      "frostline_users.py",
+      "prelude.js"
     ],
     "policy": [
       "run",

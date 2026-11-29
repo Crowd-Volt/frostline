@@ -10,6 +10,7 @@ Plus the motion route takes what agents write (task 36) and tap-label never taps
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -300,23 +301,125 @@ class GuestPrelude(unittest.TestCase):
         )
 
     def test_an_unknown_name_answers_with_the_one_to_use(self) -> None:
-        for name, replacement in (
-            ("tapLabel", "tap"),
-            ("doubleTap", "tap"),
-            ("openUrl", "device.openUrl"),
-            ("lok", "look"),
-            ("waitFor", "wait"),
-            ("frame.foo", "frame.step"),
+        """The DJ team, 11-29: a wrong name listed declarations but not what to write. CLI verbs have other names in a script."""
+        for name, meant, declared in (
+            ("wait_stable", "d.wait({still: true})", "wait"),
+            ("waitStable", "d.wait({still: true})", "wait"),
+            (
+                "back",
+                'd.tap("Go back") (or d.tap("Back")) for a back button, or d.key("escape") to close a sheet',
+                "tap",
+            ),
+            ("tapLabel", 'd.tap("LABEL")', "tap"),
+            ('["tap-label"]', 'd.tap("LABEL")', "tap"),
+            ("waitFor", 'd.wait("LABEL")', "wait"),
+            ("screenshot", "d.look({image: true})", "look"),
+            ("openUrl", 'd.device.openUrl("URL")', "device.openUrl"),
+            ("openurll", "d.device.openUrl", "device.openUrl"),
+            ("lok", "d.look", "look"),
+            ("probe", "d.net.probe", "net.probe"),
+            ("frame.stpe", "d.frame.step", "frame.step"),
+            ("device.open_url", "d.device.openUrl", "device.openUrl"),
         ):
-            code, out, frames = self.run_guest(f"d.{name}()")
-            self.assertNotEqual(code, 0)
-            self.assertIn(f"d.{name} is not a device method", out)
-            self.assertIn("Accepted: " + (RUN.call_declaration(replacement) or ""), out)
-            self.assertEqual(frames, [])
+            with self.subTest(name=name):
+                code, out, frames = self.run_guest(
+                    "d" + (name if name.startswith("[") else "." + name) + "()"
+                )
+                self.assertNotEqual(code, 0)
+                shown = name[2:-2] if name.startswith("[") else name
+                self.assertIn(
+                    f"d.{shown} is not a device method; did you mean {meant}", out
+                )
+                self.assertIn(
+                    "Accepted: " + (RUN.call_declaration(declared) or ""), out
+                )
+                self.assertEqual(frames, [])
+        code, out, _ = self.run_guest("d.frame.foo()")
+        self.assertIn(
+            'd.frame.foo is not a device method; d.frame has freeze, step, resume, status; search("foo")',
+            out,
+        )
+        code, out, _ = self.run_guest("d.quux()")
+        self.assertIn(
+            'TypeError: d.quux is not a device method; search("quux") finds typed methods\n',
+            out,
+        )
         code, out, _ = self.run_guest(
             "return [typeof d.then, typeof d.toJSON, Object.keys(d).includes('tap')]"
         )
         self.assertEqual(json.loads(out), ["undefined", "undefined", True])
+
+    def test_every_suggested_call_names_a_documented_method(self) -> None:
+        """a suggestion must not send the script to a method that does not exist"""
+        prelude = Path(RUN.__file__).with_name("prelude.js").read_text()
+        table = prelude[
+            prelude.index("const MEANT = new Map();") : prelude.index(
+                "function distance("
+            )
+        ]
+        documented = {entry["path"][2:] for entry in RUN.CODE.entries()}
+        suggested = set(re.findall(r"\bd\.([A-Za-z]+(?:\.[A-Za-z]+)?)\(", table))
+        self.assertEqual(suggested - documented, set())
+        self.assertGreater(len(suggested), 15)
+
+    def test_one_required_string_can_come_first_on_every_method(self) -> None:
+        """The DJ team, 11-29: key took a string, openUrl only an object. One rule, applied to every method of the catalog."""
+        surface = RUN.CODE.surface()
+        types = surface["types"]
+
+        def text(shape: object) -> bool:
+            if isinstance(shape, list):
+                return all(text(part) for part in shape)
+            if not isinstance(shape, str):
+                return False
+            return (
+                shape == "string"
+                or shape.startswith('"')
+                or (shape in types and text(types[shape]))
+            )
+
+        rule = {}
+        for path, method in surface["methods"].items():
+            if (
+                "capability" in method
+                or not isinstance(method["args"], dict)
+                or path == "on"
+            ):
+                continue
+            required = [key for key in method["args"] if not key.endswith("?")]
+            if len(required) == 1 and text(method["args"][required[0]]):
+                rule[path] = required[0]
+        self.assertGreater(len(rule), 12)
+        code, out, frames = self.run_guest(
+            "".join(
+                f'd.{path}("v"); d.{path}({{{key}: "v"}});'
+                for path, key in rule.items()
+            )
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            frames,
+            [
+                ["device", {"path": path, "options": {key: "v"}}]
+                for path, key in rule.items()
+                for _ in range(2)
+            ],
+        )
+        declared = RUN.typescript_declaration()
+        for path, key in rule.items():
+            with self.subTest(declared=path):
+                self.assertRegex(
+                    declared,
+                    rf"\b{path.split('.')[-1]}\({key}: [^;\n]*(, options\??: \{{.*)?\)",
+                )
+        code, _, frames = self.run_guest(
+            'd.device.openUrl("app://x", {wait: 2}); d.net.probe("https://h/", {timeout: 5});'
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            [row[1]["options"] for row in frames],
+            [{"url": "app://x", "wait": 2}, {"url": "https://h/", "timeout": 5}],
+        )
 
     def test_wrong_shapes_fail_with_the_declaration_not_a_malformed_frame(self) -> None:
         code, out, frames = self.run_guest('d.tap("Save", [])')

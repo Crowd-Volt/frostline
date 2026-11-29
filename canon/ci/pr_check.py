@@ -1354,9 +1354,11 @@ def changed_paths(base=None):
     return sorted({p for p in (diff + '\n' + new).splitlines() if p})
 
 
-# The Go Code Mode surface is generated from these and checked against the Python modules that still render it.
+# The Go Code Mode surface is generated from these and checked against the Python modules that still render it; the front
+# also carries the agent skill.
 GO_CODE_MODE_INPUTS = ('canon/stack/tools/verbs.json', 'canon/stack/tools/fl.js', 'canon/stack/tools/fl.d.ts',
-                       'canon/stack/tools/frostline_code_mode.py', 'canon/stack/tools/frostline_run.py')
+                       'canon/stack/tools/prelude.js', 'canon/stack/tools/frostline_code_mode.py', 'canon/stack/tools/frostline_run.py',
+                       'canon/docs/agent/SKILL.md')
 
 
 # What a pinned binary is built from (canon/stack/kit/go-pins.sh and the four build.sh it runs).
@@ -1372,7 +1374,7 @@ def goru_input(path):
     if not path.startswith(GORU_TOOLS):
         return False
     name = path.removeprefix(GORU_TOOLS)
-    return name.startswith('goru-worker/') or re.fullmatch(r'frostline_run(_\w+)?\.py|frostline_client_main\.py', name) is not None
+    return name.startswith('goru-worker/') or re.fullmatch(r'frostline_run(_\w+)?\.py|frostline_client_main\.py|prelude\.js', name) is not None
 
 
 def go_plan(env, *, do_lint, do_tests):

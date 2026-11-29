@@ -66,7 +66,7 @@ func (s *Surface) Types() string {
 	lines = append(lines,
 		"type FrostlineNamespace = "+strings.Join(quoted, " | ")+";",
 		"interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }",
-		`interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced" }`,
+		`interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced"; types?: string }`,
 		"interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }",
 		"declare function search(query?: string | FrostlineSearchOptions): FrostlineSearchPage;",
 		"",
@@ -99,6 +99,9 @@ func namespaceLines(namespace string, documented []member) []string {
 				lines = append(lines, "   */")
 			}
 			lines = append(lines, "  "+declaration(name, m.value, "")+";")
+			for _, overload := range m.value.strings("overloads") {
+				lines = append(lines, "  "+name+"("+overload+"): "+m.value.text("reply")+";")
+			}
 		}
 	}
 	return lines

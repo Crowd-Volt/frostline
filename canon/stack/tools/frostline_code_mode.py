@@ -9,8 +9,6 @@ from typing import Any
 import frostline_config as FC
 
 MANIFEST = Path(__file__).with_name("verbs.json")
-DEFAULT_LIMIT = 20
-MAX_LIMIT = 50
 
 
 @functools.lru_cache(maxsize=1)
@@ -109,50 +107,6 @@ def execute_description() -> str:
     if advanced:
         lines.append("Advanced device methods: " + ", ".join(advanced))
     return "\n".join(lines)
-
-
-def search(args: object) -> dict[str, Any]:
-    if isinstance(args, str):
-        args = {"query": args}
-    if not isinstance(args, dict) or args.keys() - {
-        "query",
-        "namespace",
-        "limit",
-        "offset",
-    }:
-        raise ValueError(
-            "search takes a query string or query, namespace, limit and offset options"
-        )
-    query = args.get("query", "")
-    if not isinstance(query, str) or len(query) > 120:
-        raise ValueError("query must be a string up to 120 characters")
-    namespace = args.get("namespace")
-    if "namespace" in args and (
-        not isinstance(namespace, str) or namespace not in surface()["namespaces"]
-    ):
-        raise ValueError("namespace must be " + ", ".join(surface()["namespaces"]))
-    limit, offset = args.get("limit", DEFAULT_LIMIT), args.get("offset", 0)
-    if type(limit) is not int or not 1 <= limit <= MAX_LIMIT:
-        raise ValueError(f"limit must be an integer from 1 to {MAX_LIMIT}")
-    if type(offset) is not int or offset < 0:
-        raise ValueError("offset must be a non-negative integer")
-    tokens = query.casefold().split()
-    found = []
-    for entry in entries():
-        if namespace and not entry["path"].startswith(f"d.{namespace}."):
-            continue
-        words = (
-            entry["path"] + " " + entry["description"] + " " + entry.get("group", "")
-        ).casefold()
-        if all(token in words for token in tokens):
-            found.append(dict(entry))
-    end = offset + limit
-    remaining = max(0, len(found) - end)
-    return {
-        "items": found[offset:end],
-        "remaining": remaining,
-        "next": end if remaining else None,
-    }
 
 
 def mismatch(value: object, shape: object) -> str | None:
@@ -318,11 +272,15 @@ def render_types(manifest: dict[str, Any], capabilities: tuple[str, ...] = ()) -
                 else:
                     lines.extend(["  /**", *(f"   * {line}" for line in doc), "   */"])
                 lines.append("  " + declaration(name, method, prefix="") + ";")
+                lines.extend(
+                    f"  {name}({shape}): {method['reply']};"
+                    for shape in method.get("overloads", ())
+                )
         lines.extend(["}", ""])
     lines += [
         "type FrostlineNamespace = " + " | ".join(map(json.dumps, namespaces)) + ";",
         "interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }",
-        'interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced" }',
+        'interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced"; types?: string }',
         "interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }",
         "declare function search(query?: string | FrostlineSearchOptions): FrostlineSearchPage;",
         "",

@@ -29,6 +29,7 @@ type Entry struct {
 	Description string `json:"description"`
 	Signature   string `json:"signature"`
 	Group       string `json:"group,omitempty"`
+	Types       string `json:"types,omitempty"` // in a search reply: the declarations of the types the query named
 }
 
 var errContract = errors.New("the code mode contract is incomplete")
@@ -165,14 +166,18 @@ func (s *Surface) Entries() []Entry {
 	documented := s.documented()
 	result := make([]Entry, 0, len(documented))
 	for _, m := range documented {
-		result = append(result, Entry{
-			Path:        "d." + m.key,
-			Description: description(m.key, m.value),
-			Signature:   declaration(m.key, m.value, "d."),
-			Group:       m.value.text("group"),
-		})
+		result = append(result, entryOf(m))
 	}
 	return result
+}
+
+func entryOf(m member) Entry {
+	return Entry{
+		Path:        "d." + m.key,
+		Description: description(m.key, m.value),
+		Signature:   declaration(m.key, m.value, "d."),
+		Group:       m.value.text("group"),
+	}
 }
 
 // ExecuteDescription is the MCP execute tool's description.

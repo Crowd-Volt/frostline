@@ -5,6 +5,7 @@
 // These end the run, and every later call throws run-stopped naming the call that did: a call whose reply was lost or timed out, a broken tool or device (internal, tool-failed, device-failed, cleanup-failed), a teardown that left resources, the call limit, the run deadline, and a malformed or unknown call.
 // A FrostlineError the script does not catch fails the run with that call's code and evidence.
 // Time. Durations are app time, as in the CLI: on a --time-scale N device the app's clock runs at 1/N of the host's. The sandbox has no host clock, so Date.now() and new Date() read the broker's: they start at the run's start and advance by themselves in app time (host time divided by the time scale), so a loop that never calls the device still sees time pass; each reading is a round trip to the broker, not a device call. Every reply has run_elapsed_ms (app ms since the run started, never decreasing) and call_ms (app ms of this call); wait, settle_ms and timeout options are app time too. Only the run's --timeout is host time. To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom; setTimeout and setInterval throw with the d.wait call to use instead.
+// Arguments. A method takes one options object with the names below. Where exactly one option is required and it is a string, you can pass it first instead: d.key("return"), d.device.openUrl("app://x"), d.net.probe(url, {timeout: 5}). d.tap takes its target first (or x, y), d.wait a label or a predicate, and d.swipe also takes x1, y1, x2, y2, ms.
 // Limits. A script stops after 300 s of host time by default: pass --timeout N to frostline run, or timeout to execute, up to 600 s. A run that runs out of time fails with error timeout, and its message gives the timeout it had. A run makes at most 2000 calls.
 // Typing. d.type types key by key by default: about 13 s a call, ASCII only, and exact for masked and formatted fields such as phone numbers. via: "text" sets the text in about 0.9 s and is exact for emoji and accents; use it for long or non-ASCII text and keep the default for masked fields.
 // Images. d.look({ image: true }) and d.watch attach an image only when the caller can receive one (MCP execute). Otherwise the reply says image_attached: false and image_reason: "no-image-channel", and d.watch still returns its measurements.
@@ -69,7 +70,7 @@ interface FrostlineForwardStatus extends FrostlineResult { forwards?: { id: stri
 interface FrostlineTape extends FrostlineResult { mode: "record" | "replay" | "off"; entries?: number; served?: number; misses?: number }
 interface FrostlineState extends FrostlineResult { snapshot?: string; snapshots?: { name: string; bundle_id?: string; bytes: number }[]; count?: number; bytes?: number; device?: string; removed?: string }
 interface FrostlineEnvironment extends FrostlineResult { device?: string; interface?: string | number; appearance?: Appearance; posture?: "closed" | "half" | "open"; applied_scenes?: number }
-interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } }
+interface FrostlineOpenUrl extends FrostlineResult { delivered: true; scheme: string; frame: { present_count: number; present_ns: number; skipped: number; w: number; h: number } | null; next?: string }
 interface FrostlineDevices extends FrostlineResult { devices: { device?: string | null; state?: string; app?: string; profile?: string }[]; truncated: boolean }
 interface FrostlineTest extends FrostlineResult { passed?: number; failed?: number; skipped?: number; artifact?: FrostlineArtifact; artifacts?: FrostlineArtifact[] }
 
@@ -85,7 +86,7 @@ interface FrostlineDevice {
   relaunch(options: Record<string, never>): FrostlineLifecycle;
   /** Check the selected device and app lifecycle. */
   status(): FrostlineLifecycle;
-  /** Another device of yours with this same API; d stays the run's device. d.on("b").up("App") starts or attaches it, d.on("b").tap(...) drives it, d.on("b").down() stops it. On a shared box NAME is in your own namespace (two members' "b" are two devices), only you can see, drive or stop it, and your devices up at once are capped, 3 unless the box's admin set another ("device cap reached (N)"; frostline devices lists them). d.watch runs only on the run's device. */
+  /** Another device of yours with this same API; d stays the run's device. d.on("b") and d.on({name: "b"}) are the same. It is not started for you: d.on("b").up("App") starts or attaches it, d.on("b").tap(...) drives it, d.on("b").down() stops it. On a shared box NAME is in your own namespace (two members' "b" are two devices), only you can see, drive or stop it, and your devices up at once are capped, 3 unless the box's admin set another ("device cap reached (N)"; frostline devices lists them). d.watch runs only on the run's device. */
   on(options: { name: string }): FrostlineDevice;
   on(name: string): FrostlineDevice;
   /** Read the screen, attach an image or zoom, or inspect a change since the previous observation. The reply has labels (not with labels: 0, which skips the tree read): what a person sees, once each, as {label, role, x, y, frame?, id?}, at most `labels` of them (default 50; labels_total counts all; labels_note says so). A default look leaves out views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: raw shows it), keyboard keys, text that is only an identifier and a second entry for the same text in the same place; nodes_hidden counts each (covered, keyboard_key, identifier_only, duplicate) and raw: true lists them all. With only the reply also has rows: the same screen with a ref per entry (rows_total) for d.tap({ref}), and labels keeps the entries of that role. A zoom takes a label or a region in points (a big region comes back at a smaller scale). Truncation: the value your script returns is cut to out_tokens (default 3000), so return what you need, such as the labels mapped to strings. */
@@ -159,6 +160,7 @@ interface FrostlineMotionNamespace {
    * Example: d.motion.analyze({"element": "EaseInOut", "capture": "out/tap-motion", "channel": "cx", "plot": "out/curve.png"})
    */
   analyze(options: { element: string; capture?: string; channel?: MotionChannel; plot?: string }): FrostlineMotion;
+  analyze(element: string, options?: { capture?: string; channel?: MotionChannel; plot?: string }): FrostlineMotion;
   /**
    * Measure missed frames. Omit capture to use the latest stop on this device.
    * Example: d.motion.stutter()
@@ -171,11 +173,13 @@ interface FrostlineMotionNamespace {
    * Example: d.motion.timeline({"element": "Badge", "capture": "out/tap-motion"})
    */
   timeline(options: { element: string; capture?: string; every?: number; fields?: MotionField[] }): FrostlineMotion;
+  timeline(element: string, options?: { capture?: string; every?: number; fields?: MotionField[] }): FrostlineMotion;
 }
 
 interface FrostlineNetNamespace {
   /** Probe an HTTP(S) backend from the selected device. */
   probe(options: { url: string; timeout?: number }): FrostlineProbe;
+  probe(url: string, options?: { timeout?: number }): FrostlineProbe;
 }
 
 interface FrostlineForwardNamespace {
@@ -188,6 +192,7 @@ interface FrostlineStateNamespace {
   save(options: { name: string; app: string; limitMiB?: number; replace?: boolean }): FrostlineState;
   /** Restore a named snapshot to the selected device. */
   restore(options: { name: string; limitMiB?: number }): FrostlineState;
+  restore(name: string, options?: { limitMiB?: number }): FrostlineState;
   /** List the caller’s saved app-data snapshots. */
   list(): FrostlineState;
   /** Copy a caller-owned file or directory into an app container. */
@@ -195,19 +200,25 @@ interface FrostlineStateNamespace {
   // Advanced
   /** Remove a named app-data snapshot. */
   rm(options: { name: string }): FrostlineState;
+  rm(name: string): FrostlineState;
 }
 
 interface FrostlineDeviceNamespace {
   /** Rotate the selected device. */
   rotate(options: { orientation: Orientation }): FrostlineEnvironment;
+  rotate(orientation: Orientation): FrostlineEnvironment;
   /** Set the device’s light or dark appearance. */
   appearance(options: { style: Appearance }): FrostlineEnvironment;
+  appearance(style: Appearance): FrostlineEnvironment;
   /** Set the device’s folding posture. */
   posture(options: { state: "closed" | "half" | "open"; wait?: number }): FrostlineEnvironment;
-  /** Open a URL on the selected device. */
+  posture(state: "closed" | "half" | "open", options?: { wait?: number }): FrostlineEnvironment;
+  /** Open a URL or an app deep link on the selected device: d.device.openUrl("myapp://item/1"). It succeeds once the app accepts the URL; frame is null when no new frame arrived within 4 s (a download first, say), so check the destination with d.expect or d.wait. */
   openUrl(options: { url: string; wait?: number }): FrostlineOpenUrl;
+  openUrl(url: string, options?: { wait?: number }): FrostlineOpenUrl;
   /** Add a caller-owned CA certificate for subsequent launches. */
   trustAddRoot(options: { certificate: string }): FrostlineEnvironment;
+  trustAddRoot(certificate: string): FrostlineEnvironment;
   /** List devices available to the caller. */
   list(): FrostlineDevices;
 }
@@ -215,15 +226,17 @@ interface FrostlineDeviceNamespace {
 interface FrostlineTestNamespace {
   /** Run an XCTest plan staged in the caller area. */
   xctest(options: { project: string; target?: string; xctestrun?: string; timeout?: number; junit?: string }): FrostlineTest;
+  xctest(project: string, options?: { target?: string; xctestrun?: string; timeout?: number; junit?: string }): FrostlineTest;
   /** Run a staged Maestro YAML flow and retain its results. */
   flow(options: { file: string; output?: string; strict?: boolean }): FrostlineTest;
+  flow(file: string, options?: { output?: string; strict?: boolean }): FrostlineTest;
   /** List retained evidence, or read a bounded byte range by handle. */
   artifacts(options?: { cursor?: string; limit?: number } | { id: string; range?: { offset?: number; length?: number } }): FrostlineArtifactPage | FrostlineArtifactChunk;
 }
 
 type FrostlineNamespace = "frame" | "motion" | "net" | "forward" | "state" | "device" | "test";
 interface FrostlineSearchOptions { query?: string; namespace?: FrostlineNamespace; limit?: number; offset?: number }
-interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced" }
+interface FrostlineSearchItem { path: string; description: string; signature: string; group?: "advanced"; types?: string }
 interface FrostlineSearchPage { items: FrostlineSearchItem[]; remaining: number; next: number | null }
 declare function search(query?: string | FrostlineSearchOptions): FrostlineSearchPage;
 

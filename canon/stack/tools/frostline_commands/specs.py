@@ -783,8 +783,7 @@ WAIT_FOR = Command[WaitForArgs, Host, Result](
                 "frostline_parser.py",
             ],
             "policy": ["wait-for", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
+            "skill": True,
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -888,8 +887,7 @@ WAIT_STABLE = Command[WaitStableArgs, Host, Result](
                 "frostline_parser.py",
             ],
             "policy": ["wait-stable", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
+            "skill": True,
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -980,8 +978,7 @@ EXPECT = Command[ExpectArgs, Host, Result](
                 "frostline_parser.py",
             ],
             "policy": ["expect", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
+            "skill": True,
             "cli_only": "Use code mode for typed device operations.",
         }
     },
@@ -1024,10 +1021,10 @@ class RunArgs:
         help="script language (default: file extension or js)",
     )
     timeout: float = flag(
-        60.0,
+        300.0,
         "--timeout",
         convert=float,
-        help="code mode: wall timeout in seconds (default 60, max 600)",
+        help="code mode: wall timeout in seconds (default 300, max 600)",
     )
     out_tokens: int = flag(
         3000,
@@ -1063,7 +1060,7 @@ RUN = Command[RunArgs, Host, Result](
         "frostline run show --json            the last run of this device",
         "frostline run list",
         "frostline run -c 'console.log(d.look({only: \"buttons\"}))'",
-        "frostline run - --timeout 60 --out-tokens 3000 < script.py",
+        "frostline run - --timeout 600 --out-tokens 6000 < long-check.ts",
     ),
     manifest_verbs={
         "run": {
@@ -1132,6 +1129,7 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_run_session.py",
                 "frostline_run_verbs.py",
                 "frostline_users.py",
+                "prelude.js",
             ],
             "policy": ["run", "free"],
             "skill": False,
@@ -1211,6 +1209,7 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_run_session.py",
                 "frostline_run_verbs.py",
                 "frostline_users.py",
+                "prelude.js",
             ],
             "policy": ["run", "free"],
             "skill": False,
@@ -2584,8 +2583,7 @@ BACK = Command[BackArgs, Host, Result](
                 "frostline_parser.py",
             ],
             "policy": ["back", "free"],
-            "skill": False,
-            "not_in_skill": "See the CLI help for this command.",
+            "skill": True,
             "cli_only": "Use code mode for typed device operations.",
         }
     },

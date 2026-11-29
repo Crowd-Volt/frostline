@@ -41,11 +41,11 @@ class RunTypes(unittest.TestCase):
         with mock.patch.object(code, 'kit_capabilities', return_value=(), create=True):
             self.assertNotIn('record(options:', run.typescript_declaration())
             self.assertNotIn('d.net.record', code.execute_description())
-            self.assertEqual([x['path'] for x in code.search({'namespace': 'net'})['items']], ['d.net.probe'])
+            self.assertEqual([x['path'] for x in code.entries() if x['path'].startswith('d.net.')], ['d.net.probe'])
         with mock.patch.object(code, 'kit_capabilities', return_value=('network-tape',), create=True):
             self.assertIn('record(options:', run.typescript_declaration())
             self.assertIn('d.net (4)', code.execute_description())
-            self.assertEqual(len(code.search({'namespace': 'net'})['items']), 4)
+            self.assertEqual(len([x for x in code.entries() if x['path'].startswith('d.net.')]), 4)
 
     def test_advanced_methods_remain_in_their_namespaces(self) -> None:
         docs = run.typescript_declaration()

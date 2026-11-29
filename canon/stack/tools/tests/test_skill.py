@@ -43,6 +43,12 @@ class SkillCommand(unittest.TestCase):
             self.assertEqual((dest / 'SKILL.md').read_bytes(), SKILL.read_bytes())
             self.assertEqual(out['installed'], str(dest / 'SKILL.md'))
 
+    def test_a_relative_dir_is_reported_as_the_real_path(self) -> None:
+        with tempfile.TemporaryDirectory() as d, contextlib.chdir(d):
+            code, out = call(['--install', '--dir', 'skills'])
+            self.assertEqual(code, 0)
+            self.assertEqual(out['installed'], str(Path.cwd() / 'skills/SKILL.md'))
+
     def test_install_default_is_claude_skills_in_home(self):
         with tempfile.TemporaryDirectory() as d:
             old = os.environ.get('HOME')
@@ -85,7 +91,8 @@ class SkillFile(unittest.TestCase):
         m = re.match(r'---\nname: frostline\ndescription: (.+)\n---\n', text)
         self.assertTrue(m, 'SKILL.md needs name/description frontmatter')
         self.assertGreater(len(m.group(1)), 80)
-        self.assertLessEqual(len(text.splitlines()), 70)
+        self.assertLessEqual(len(text.splitlines()), 85)   # the shell-to-script table and the example check are a line a fact
+        self.assertLessEqual(len(text.encode()), 9059)     # what an agent reads each turn: no bigger than before they came
         self.assertLessEqual(len((KIT / 'docs/agent/AGENTS.md').read_text().splitlines()), 40)
 
     def test_commands_exist(self):

@@ -1,7 +1,9 @@
 package codemode
 
 import (
+	"cmp"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -32,7 +34,7 @@ func searchError(message string) error { return &SearchError{message: message} }
 
 var errSearchShape = searchError("search takes a query string or query, namespace, limit and offset options")
 
-// Search finds documented methods whose path, description and group contain every query word.
+// Search finds documented methods by their names, other names (keywords), declared types and documentation.
 // args is the JSON a script or the MCP tool sent: a string, or an object of query, namespace, limit and offset.
 func (s *Surface) Search(args []byte) (SearchPage, error) {
 	if len(args) == 0 {
@@ -81,30 +83,82 @@ func (s *Surface) Search(args []byte) (SearchPage, error) {
 }
 
 func (s *Surface) search(query, namespace string, limit, offset int) SearchPage {
-	tokens := pythonFields(casefold(query))
-	found := []Entry{}
-	for _, entry := range s.Entries() {
-		if namespace != "" && !strings.HasPrefix(entry.Path, "d."+namespace+".") {
-			continue
-		}
-		words := casefold(entry.Path + " " + entry.Description + " " + entry.Group)
-		matched := true
-		for _, token := range tokens {
-			if !strings.Contains(words, token) {
-				matched = false
-				break
-			}
-		}
-		if matched {
-			found = append(found, entry)
-		}
-	}
+	found := s.ranked(queryTerms(query), namespace)
 	end := offset + limit
 	page := SearchPage{Items: found[min(offset, len(found)):min(end, len(found))], Remaining: max(0, len(found)-end)}
 	if page.Remaining > 0 {
 		page.Next = &end
 	}
 	return page
+}
+
+// ranked returns the methods that match every term, best first (catalog order between equals). When no method matches them
+// all, it returns the methods that match some term as a whole word, the ones matching the most terms first.
+func (s *Surface) ranked(terms []string, namespace string) []Entry {
+	type hit struct {
+		entry          Entry
+		matched, score int
+		whole          bool
+	}
+	var all, some []hit
+	for _, m := range s.documented() {
+		if namespace != "" && !strings.HasPrefix(m.key, namespace+".") {
+			continue
+		}
+		found := hit{entry: entryOf(m)}
+		doc := documentOf(&found.entry, m.value.text("keywords"))
+		for _, term := range terms {
+			points, whole := doc.score(term)
+			if points == 0 {
+				continue
+			}
+			found.matched++
+			found.score += points
+			found.whole = found.whole || whole
+		}
+		found.entry.Types = s.namedTypes(&found.entry, terms)
+		switch {
+		case found.matched == len(terms):
+			all = append(all, found)
+		case found.whole:
+			some = append(some, found)
+		}
+	}
+	if len(all) == 0 {
+		all = some
+	}
+	slices.SortStableFunc(all, func(a, b hit) int {
+		return cmp.Or(cmp.Compare(b.matched, a.matched), cmp.Compare(b.score, a.score))
+	})
+	result := make([]Entry, 0, len(all))
+	for i := range all {
+		result = append(result, all[i].entry)
+	}
+	return result
+}
+
+func documentOf(entry *Entry, keywords string) document {
+	name := strings.TrimPrefix(entry.Path, "d.")
+	text := entry.Path + " " + entry.Description + " " + entry.Group
+	return document{
+		name: words(name), keywords: words(keywords), types: words(entry.Signature), doc: words(entry.Description + " " + entry.Group),
+		text:    casefold(text + " " + keywords + " " + entry.Signature),
+		compact: squash(name) + " " + squash(keywords),
+	}
+}
+
+// namedTypes declares the catalog types the query names and the method's declaration uses, so a search for "TapTarget" shows
+// what it is.
+func (s *Surface) namedTypes(entry *Entry, terms []string) string {
+	var lines []string
+	used := words(entry.Signature)
+	for _, m := range s.catalog.get("types").members {
+		folded := casefold(m.key)
+		if used[folded] && slices.ContainsFunc(terms, func(term string) bool { return casefold(term) == folded }) {
+			lines = append(lines, "type "+m.key+" = "+typescript(m.value)+";")
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 var errNotInteger = errors.New("not an integer")
@@ -149,6 +203,9 @@ func (p SearchPage) PythonJSON(compact, asciiOnly bool) string {
 		}}
 		if entry.Group != "" {
 			item.members = append(item.members, member{key: "group", value: &value{kind: kindString, str: entry.Group}})
+		}
+		if entry.Types != "" {
+			item.members = append(item.members, member{key: "types", value: &value{kind: kindString, str: entry.Types}})
 		}
 		items.items = append(items.items, item)
 	}

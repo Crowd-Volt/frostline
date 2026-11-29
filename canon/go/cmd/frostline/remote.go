@@ -498,8 +498,8 @@ func remoteRefusal(command string) string {
 		return "" // a pipe to the box's MCP server (remoteMCP)
 	case "forward":
 		return "" // ls and address are reads the box's core answers; agent is the box end of a tunnel, a stream serve carries
-	case "rn":
-		return "" // the front answers rn itself on this machine and drives the box through its own tokened calls (rnCommand)
+	case "rn", "skill":
+		return "" // the front answers both itself on this machine: rn drives the box through its own tokened calls (rnCommand)
 	}
 	// Core and public verbs are registered with the core; the rest still run in Python on the box.
 	if status, known := schema.CoreRoute(command); known && (status == schema.RouteCore || status == schema.RoutePublic) {

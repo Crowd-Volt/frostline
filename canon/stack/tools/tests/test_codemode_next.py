@@ -4,6 +4,7 @@ member, an admin-only option is dropped (review of #1488)."""
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
@@ -142,10 +143,32 @@ class AtTheChokePoint(unittest.TestCase):
         self.assertEqual((code, json.loads(out)), (0, [False, False]), out)
 
     def test_a_search_pages_offset_is_not_a_hint(self) -> None:
-        code, out, _ = bridge.run_guest(
-            'return search({namespace: "frame", limit: 2}).next', Device()
-        )
+        page = {"items": [], "remaining": 2, "next": 2}
+        with mock.patch.object(RUN, "catalog_search", return_value=page) as ask:
+            code, out, _ = bridge.run_guest(
+                'return search({namespace: "frame", limit: 2}).next', Device()
+            )
         self.assertEqual((code, out.strip()), (0, "2"), out)
+        ask.assert_called_once_with({"namespace": "frame", "limit": 2})
+
+    def test_search_in_a_script_asks_the_go_front(self) -> None:
+        """one ranking: the broker passes the arguments to the front and its refusals back (go/cli/codemode tests the ranking)"""
+        front = (
+            Path(self.enterContext(tempfile.TemporaryDirectory(prefix="fl-front-")))
+            / "front"
+        )
+        front.write_text(
+            '#!/bin/sh\n[ "$1" = _search ] || exit 3\ncase $2 in *limit*) echo \'{"error":"limit must be small"}\';;'
+            ' *) printf \'{"items":[%s],"remaining":0,"next":null}\' "$2";; esac\n'
+        )
+        front.chmod(0o755)
+        with mock.patch.object(RUN, "SEARCH_FRONT", front):
+            self.assertEqual(RUN.catalog_search("deep link")["items"], ["deep link"])
+            with self.assertRaisesRegex(ValueError, "limit must be small"):
+                RUN.catalog_search({"limit": 0})
+        with mock.patch.object(RUN, "SEARCH_FRONT", front.with_name("missing")):
+            with self.assertRaisesRegex(ValueError, "search is unavailable"):
+                RUN.catalog_search("tap")
 
     def test_an_artifact_cursor_is_not_a_hint(self) -> None:
         page = {"ok": True, "artifacts": [], "next": "cursor/with/slashes-123"}

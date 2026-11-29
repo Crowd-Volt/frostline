@@ -17,7 +17,6 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest import mock
 
-import frostline_code_mode as CODE
 import frostline_record as RECORD
 import frostline_run as RUN
 import test_goru_containment as containment
@@ -41,13 +40,6 @@ def execute(
     if reply.returncode:
         out["ok"] = False
     return out
-
-
-class Search(unittest.TestCase):
-    def test_search_finds_an_operation_by_name(self) -> None:
-        self.assertEqual(
-            CODE.search({"query": "rotate"})["items"][0]["path"], "d.device.rotate"
-        )
 
 
 class BrokerRoutes(unittest.TestCase):

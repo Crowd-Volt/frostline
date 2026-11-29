@@ -238,7 +238,7 @@ def run(argv, root=None, json_out=True):
         sys.stdout.buffer.write(p['skill'].read_bytes())
         return 0
     if a.install:
-        dest = Path(a.dir).expanduser() if a.dir else default_dest()
+        dest = (Path(a.dir).expanduser() if a.dir else default_dest()).absolute()   # `installed` is the real path
         try:
             dest.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(p['skill'], dest / 'SKILL.md')

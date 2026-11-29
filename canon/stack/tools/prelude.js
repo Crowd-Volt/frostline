@@ -58,6 +58,16 @@ function alias(path, args, from, to) {
     delete args[from];
 }
 
+// One argument rule: a method takes one options object, and where exactly one option is required and it is a string, that string
+// can come first instead: d.key("return"), d.device.openUrl("app://x"), d.net.probe(url, {timeout: 5}). (d.tap takes its target
+// first, d.wait a label or a predicate, and d.swipe also takes x1, y1, x2, y2, ms.)
+const LEADING = Object.freeze({
+    up: "app", type: "text", key: "name", wait: "label", "motion.analyze": "element", "motion.timeline": "element",
+    "net.probe": "url", "net.record": "name", "net.replay": "name", "state.restore": "name", "state.rm": "name",
+    "device.rotate": "orientation", "device.appearance": "style", "device.posture": "state", "device.openUrl": "url",
+    "device.trustAddRoot": "certificate", "test.xctest": "project", "test.flow": "file",
+});
+
 function shaped(path, given) {
     const [first, second, third, fourth, fifth] = given;
     if (path === "tap") {
@@ -84,7 +94,7 @@ function shaped(path, given) {
     if (path === "swipe" && given.length >= 4 && given.length <= 5) {
         return {x1: first, y1: second, x2: third, y2: fourth, ...(fifth === undefined ? {} : {ms: fifth})};
     }
-    const leading = {up: "app", wait: "label", type: "text", key: "name"}[path];
+    const leading = LEADING[path];
     const shortForm = leading && typeof first === "string";
     if (given.length > (shortForm ? 2 : 1)) throw usage(path, "takes one named options object or a documented short form");
     const args = shortForm ? withLeading(path, leading, first, second) : options(path, first);
@@ -283,17 +293,39 @@ function wait(device, given) {
     return invoke("wait", shaped("wait", given), device);
 }
 
-const INSTEAD = Object.freeze({
-    tapLabel: "tap", tap_label: "tap", "tap-label": "tap", tapText: "tap", doubleTap: "tap",
-    double_tap: "tap", "double-tap": "tap", hold: "tap", tapOn: "tap", click: "tap",
-    typeText: "type", fill: "type", input: "type", enterText: "type", press: "key", pressKey: "key",
-    waitFor: "wait", wait_for: "wait", waitStable: "wait", wait_stable: "wait", sleep: "wait", pause: "wait",
-    delay: "wait", until: "wait", waitUntil: "wait", wait_until: "wait", poll: "wait",
-    screenshot: "look", screen: "look", labels: "look", tree: "look", rows: "look", find: "look",
-    inspect: "status", devices: "device.list", rotate: "device.rotate", appearance: "device.appearance",
-    openUrl: "device.openUrl", open_url: "device.openUrl", net_probe: "net.probe", artifacts: "test.artifacts",
-    scroll: "swipe", drag: "gesture", launch: "up", start: "up", assert: "expect", log: "logs",
-});
+// What a guessed name means, mostly a CLI verb whose script call has another name. A guess is compared in lower case without "-"
+// and "_", so waitStable, wait_stable and wait-stable are one guess: [guesses, the call to write, the method it names].
+const MEANT = new Map();
+for (const [guesses, call, path] of [
+    ["back goback navigateback", 'd.tap("Go back") (or d.tap("Back")) for a back button, or d.key("escape") to close a sheet', "tap"],
+    ["taplabel tapon click", 'd.tap("LABEL")', "tap"], ["taptext", 'd.tap({text: "TEXT"})', "tap"],
+    ["doubletap", "d.tap(target, {count: 2})", "tap"], ["hold longpress longtap", "d.tap(target, {holdMs: 800})", "tap"],
+    ["typetext fill input entertext", 'd.type("TEXT") (options: {target: "FIELD"})', "type"],
+    ["press presskey", 'd.key("return")', "key"],
+    ["waitstable waitforstable waitidle settle", "d.wait({still: true})", "wait"],
+    ["waitfor waitforlabel", 'd.wait("LABEL")', "wait"],
+    ["waitforgone waituntilgone", 'd.wait({label: "LABEL", gone: true})', "wait"],
+    ["sleep pause delay", "d.wait({ms: 500}) (a label or a predicate is better)", "wait"],
+    ["until waituntil poll", "d.wait(() => cond)", "wait"],
+    ["screenshot", "d.look({image: true})", "look"],
+    ["screen labels tree uitree rows find", "d.look()", "look"],
+    ["scroll", "d.swipe(200, 600, 200, 200) (x1, y1, x2, y2: swiping up scrolls down)", "swipe"],
+    ["drag", 'd.gesture({kind: "drag", fromPoint: {x, y}, to: {x, y}})', "gesture"],
+    ["pinch zoom", 'd.gesture({kind: "pinch", center: {x, y}, scale: 2})', "gesture"],
+    ["launch start", 'd.up("APP")', "up"], ["stop terminate kill", "d.down()", "down"],
+    ["restart reload reopen", "d.relaunch()", "relaunch"],
+    ["assert assertvisible", 'd.expect({visible: "LABEL"})', "expect"],
+    ["assertgone", 'd.expect({gone: "LABEL"})', "expect"],
+    ["log console", "d.logs()", "logs"], ["inspect", "d.status()", "status"],
+    ["openurl openlink deeplink open", 'd.device.openUrl("URL") for a link (d.up("APP") launches an app)', "device.openUrl"],
+    ["rotate", 'd.device.rotate("landscape-left")', "device.rotate"],
+    ["appearance darkmode", 'd.device.appearance("dark")', "device.appearance"],
+    ["devices", "d.device.list()", "device.list"],
+    ["record recording video", "d.watch({target, during}) for a region, or d.motion.start() then d.motion.stop()", "watch"],
+    ["netprobe", "d.net.probe(url)", "net.probe"], ["artifacts", "d.test.artifacts()", "test.artifacts"],
+]) {
+    for (const guess of guesses.split(" ")) MEANT.set(guess, {call, path});
+}
 
 function distance(a, b) {
     const row = Array.from({length: b.length + 1}, (_, i) => i);
@@ -308,6 +340,18 @@ function distance(a, b) {
     return row[b.length];
 }
 
+// The call a wrong name most likely meant: a known guess, else the nearest spelling(s), the same name in a namespace first.
+function meant(namespace, name) {
+    const wanted = name.toLowerCase().replace(/[-_]/g, "");
+    if (!namespace && MEANT.has(wanted)) return MEANT.get(wanted);
+    const scope = Object.keys(DECLARATIONS).filter(path => !namespace || path.startsWith(namespace + "."));
+    const scored = scope.map(path => ({path, score: distance(wanted, path.split(".").pop().toLowerCase())}));
+    const best = Math.min(...scored.map(entry => entry.score));
+    if (best > (wanted.length < 4 ? 1 : Math.max(2, Math.floor(wanted.length / 3)))) return null;
+    const near = scored.filter(entry => entry.score === best).slice(0, 3).map(entry => entry.path);
+    return {call: near.map(path => "d." + path).join(" or "), path: near[0]};
+}
+
 const PROBES = new Set(["then", "toJSON", "constructor", "toString", "valueOf", "length", "name", "prototype",
     "nodeType", "asymmetricMatch", "$$typeof", "@@__IMMUTABLE_ITERABLE__@@"]);
 function deviceObject(fields, namespace = "") {
@@ -319,13 +363,12 @@ function deviceObject(fields, namespace = "") {
             if (!namespace && name === "verb") {
                 throw usage(name, 'is retired. Use search("query") to find a typed method');
             }
-            const nearest = Object.keys(DECLARATIONS).filter(path => path.startsWith(prefix) &&
-                (namespace || !path.includes("."))).reduce((best, path) => {
-                const score = distance(name.toLowerCase(), path.slice(prefix.length).toLowerCase());
-                return score < best.score ? {path, score} : best;
-            }, {path: "", score: Infinity}).path;
-            const replacement = !namespace && Object.hasOwn(INSTEAD, name) ? INSTEAD[name] : nearest;
-            throw usage(prefix + name, "is not a device method", DECLARATIONS[replacement]);
+            const found = meant(namespace, name);
+            if (!found) {
+                const known = namespace ? "; d." + namespace + " has " + Object.keys(target).join(", ") : "";
+                throw usage(prefix + name, "is not a device method" + known + '; search("' + name + '") finds typed methods', null);
+            }
+            throw usage(prefix + name, "is not a device method; did you mean " + found.call + "?", DECLARATIONS[found.path]);
         },
     });
 }

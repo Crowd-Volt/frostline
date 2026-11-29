@@ -17,6 +17,7 @@ import (
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
 	"frostline/cli/compare"
+	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/remote"
 	"frostline/cli/rn"
@@ -24,31 +25,8 @@ import (
 	"frostline/schema"
 )
 
-const (
-	helpHeader = `frostline through the context %s (%s): devices run on the box; files you name are uploaded from this machine.
-
-On this machine:
-  login        log in to a box (an invite, or a URL with its pin and a token)
-  context      ls | use NAME | rm NAME: the boxes this machine has logged in to
-  update       replace this front with the build the box pins
-  compare      compare two builds or runs
-  forward      let the box's device reach a service on this machine (Metro, a backend)
-  rn           React Native: run this machine's Metro for a device
-  mcp          the MCP server for an agent on this machine (mcp install registers it)
-  version      this front and the box's build
-  help         this list; help VERB shows a verb's flags
-
-On your devices on the box:
-`
-	helpFooter = `
-Every other command is box-only for now: run it over ssh (ssh YOU@%s frostline COMMAND).
-`
-	helpWidth = 100
-	rnUsage   = rn.Usage
-)
-
 // asksForRNHelp is `help rn`, `rn help` and `rn ... --help` (anything after `--` is not a help request). The front answers
-// them from rnUsage; through a context, contextHelp answers `help rn` first, with the same text.
+// them from rn.Usage; through a context, contextHelp answers `help rn` first, with the same text.
 func asksForRNHelp(tokens []string) bool {
 	switch {
 	case len(tokens) < 2:
@@ -161,7 +139,9 @@ func (app *frontend) contextHelp(rc *remote.Resolved, words []string, jsonMode b
 	case "compare":
 		return say(compare.Help)
 	case "rn":
-		return say(rnUsage)
+		return say(rn.Usage)
+	case "skill":
+		return say("usage: " + frontdocs.SkillUsage)
 	}
 	if !builtIn(&catalog, words[0]) {
 		return writeCommandError(app.stdout, app.stderr, "help", jsonMode, render.ClientUsage,
@@ -206,24 +186,24 @@ func (app *frontend) laptopHelp(catalog *schema.Catalog, rc *remote.Resolved, ho
 			Local   []string `json:"this_machine"`
 			Box     []string `json:"box"`
 			OK      bool     `json:"ok"`
-		}{"help", rc.Name, []string{"login", "context", "update", "compare", "forward", "rn", "mcp", "version", "help"}, verbs, true})
+		}{"help", rc.Name, []string{"login", "context", "update", "compare", "forward", "rn", "mcp", "skill", "version", "help"}, verbs, true})
 		if encodeErr != nil {
 			return writeFailure(app.stderr, encodeErr)
 		}
 		return 0
 	}
 	var text strings.Builder
-	fmt.Fprintf(&text, helpHeader, rc.Name, rc.URL)
+	fmt.Fprintf(&text, frontdocs.LaptopHeader, rc.Name, rc.URL)
 	line := " "
 	for _, verb := range verbs {
-		if len(line)+1+len(verb) > helpWidth {
+		if len(line)+1+len(verb) > frontdocs.LaptopWidth {
 			text.WriteString(line + "\n")
 			line = " "
 		}
 		line += " " + verb
 	}
 	text.WriteString(line + "\n")
-	fmt.Fprintf(&text, helpFooter, host)
+	fmt.Fprintf(&text, frontdocs.LaptopFooter, host)
 	if _, err := io.WriteString(app.stdout, text.String()); err != nil {
 		return writeFailure(app.stderr, err)
 	}

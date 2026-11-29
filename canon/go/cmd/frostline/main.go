@@ -4,7 +4,6 @@ package main
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -21,9 +20,12 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
+	"frostline/cli/codemode"
 	"frostline/cli/compare"
+	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/remote"
+	"frostline/cli/rn"
 	"frostline/cli/serve"
 	"frostline/cli/session"
 	"frostline/render"
@@ -87,6 +89,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	if len(argv) == 2 && argv[0] == forwardDaemonCommand {
 		return app.forwardDaemon(ctx, argv[1])
 	}
+	if len(argv) == 2 && argv[0] == codemode.SearchCommand {
+		return app.answered("search", false, codemode.AnswerSearch(app.stdout, configuredKit(), argv[1]))
+	}
 	dispatchOnly := len(argv) >= 2 && argv[0] == "_dispatch" && argv[1] == "--"
 	if dispatchOnly {
 		argv = argv[2:]
@@ -140,6 +145,9 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 	}
 	kit := configuredKit()
 	if !dispatchOnly {
+		if slices.Equal(tokens, []string{"help", "team"}) {
+			return app.answered("help", jsonMode, frontdocs.HelpTeam(app.stdout, jsonMode))
+		}
 		// version and help describe this machine and the box together when a context is chosen; a laptop has no kit to read.
 		if code, handled := app.routeContextInfo(ctx, tokens, contextName, jsonMode, opts); handled {
 			return code
@@ -167,7 +175,7 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 		return app.legacy(kit, raw)
 	}
 	if !dispatchOnly && asksForRNHelp(tokens) {
-		if _, werr := fmt.Fprintln(app.stdout, rnUsage); werr != nil {
+		if _, werr := fmt.Fprintln(app.stdout, rn.Usage); werr != nil {
 			return writeFailure(app.stderr, werr)
 		}
 		return 0
@@ -228,6 +236,10 @@ func (app *frontend) run(ctx context.Context, argv []string) int {
 			}
 			if command == "mcp" {
 				return app.remoteMCP(ctx, tokens, device, jsonMode)
+			}
+			if command == "skill" && len(tokens) > 0 {
+				here := frontdocs.Machine{Out: app.stdout, Home: app.getenv("HOME"), Context: rc.Name, JSON: jsonMode}
+				return app.answered("skill", jsonMode, here.Skill(tokens[1:]))
 			}
 		}
 	}
@@ -374,7 +386,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	call := &wire.Call{
 		V: wire.Version, ID: wire.CallID(rand.Text()), Verb: wire.VerbName(verb), Args: args,
 		Device: device, Solo: target.solo, Reply: wire.ReplyText, Output: mode, TTY: tty, Cwd: callCwd,
-		Env: keptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: requireRunCustody(app.lookupEnv), FDs: transfer.Specs,
+		Env: callerio.KeptEnvironment(catalog.EnvKeep), FlowEnv: flowEnv, LaunchSecrets: launchSecrets, Origin: origin, RunOwnerOnly: callerio.RequireRunCustody(app.lookupEnv), FDs: transfer.Specs,
 	}
 	interrupts := make(chan os.Signal, 2)
 	signal.Notify(interrupts, os.Interrupt)
@@ -384,7 +396,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		call.Output = wire.OutputJSON
 		streams.Stdout = &shot.output
 	}
-	if streamsInput(catalog, verb, args) {
+	if callerio.StreamsInput(catalog, verb, args) {
 		streams.Stdin = app.stdin
 	}
 	var publication error
@@ -442,6 +454,18 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 		shot.write(app, reply.Code, parsed.JSON)
 	}
 	return reply.Code
+}
+
+// answered ends a command the front answered itself, from what its package returned.
+func (app *frontend) answered(verb string, jsonMode bool, err error) int {
+	var refused *frontdocs.Refusal
+	if errors.As(err, &refused) {
+		return writeCommandError(app.stdout, app.stderr, verb, jsonMode, refused.Kind, refused.Message, refused.Next, 2)
+	}
+	if err != nil {
+		return writeFailure(app.stderr, err)
+	}
+	return 0
 }
 
 func failure(err error) int { return writeFailure(os.Stderr, err) }
@@ -524,27 +548,6 @@ func takeDevice(argv []string, environmentDevice string) ([]string, wire.DeviceI
 	return result, wire.DeviceID(explicit)
 }
 
-func keptEnvironment(keep []string) map[string]string {
-	env := make(map[string]string)
-	for _, entry := range os.Environ() {
-		name, value, _ := strings.Cut(entry, "=")
-		if schema.EnvKept(keep, name, value) {
-			env[name] = value
-		}
-	}
-	return env
-}
-
-func streamsInput(catalog *schema.Catalog, verb string, args json.RawMessage) bool {
-	var manifest struct {
-		Guard struct {
-			StdinWhen schema.StdinWhen `json:"stdin_when"`
-			Stdin     bool
-		}
-	}
-	return json.Unmarshal(catalog.Verbs[verb].Manifest, &manifest) == nil && (manifest.Guard.Stdin || manifest.Guard.StdinWhen.Matches(args))
-}
-
 func reservedExtension(name string) bool {
 	switch name {
 	case "context", "control", "dev", "exec", "flb", "job", "project", "push", "recipe", "restart-app", "rn", "svc":
@@ -582,11 +585,4 @@ func hiddenMemberCommand(command string) bool {
 	default:
 		return false
 	}
-}
-
-func requireRunCustody(lookup func(string) (string, bool)) bool {
-	_, codeMode := lookup("FROSTLINE_RUN_ID")
-	_, mcpAuth := lookup("FROSTLINE_MCP_RUN_AUTH")
-	_, mcpChild := lookup("FROSTLINE_MCP_CHILD")
-	return codeMode || mcpAuth || mcpChild
 }

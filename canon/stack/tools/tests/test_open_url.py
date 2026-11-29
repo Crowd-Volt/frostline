@@ -189,17 +189,50 @@ class OpenURL(unittest.TestCase):
         self.assertEqual(result["frame"]["present_count"], 5)
         self.assertEqual(result["frame"]["skipped"], 0)
 
-    def test_reports_delivery_when_frame_is_unavailable(self) -> None:
+    def test_an_accepted_url_without_a_new_frame_is_a_success(self) -> None:
+        """The DJ team, 11-29: a dev client downloaded its bundle before drawing, and openUrl threw `timeout` after 4.3 s
+        although the link had opened. Delivery is UIKit's acknowledgement; the frame is evidence when one arrives."""
+        still = {"source": [1, 2], "count": 4}
+        clock = iter(range(0, 100))
+        for name, frames in (
+            ("no frame source", [(None, {"source": None})] * 2),
+            ("the screen never redrew", [(b"old", still)] * 20),
+        ):
+            with (
+                self.subTest(name),
+                patch.object(F, "read_session", return_value=None),
+                patch.object(F, "live_session", return_value=self.session),
+                patch.object(F, "deliver_url", return_value="toy"),
+                patch.object(F, "flow_frame", side_effect=frames),
+                patch.object(F, "app_pid", return_value=4242),
+                patch.object(F.URL.time, "monotonic", side_effect=lambda: next(clock)),
+                patch.object(F.URL.time, "sleep"),
+            ):
+                result = F.open_url(
+                    argparse.Namespace(url="toy://test", inline_png=True)
+                )
+            self.assertEqual(
+                (result["ok"], result["delivered"], result["scheme"], result["frame"]),
+                (True, True, "toy", None),
+            )
+            self.assertIn("expect --visible", result["next"])
+
+    def test_an_app_that_died_on_the_link_is_not_a_success(self) -> None:
+        """REVIEW-1795 B1: UIKit's acknowledgement comes before the app handles the URL; no new frame and no app process
+        is the app exiting on the link, not a slow load."""
+        clock = iter(range(0, 100))
         with (
             patch.object(F, "read_session", return_value=None),
             patch.object(F, "live_session", return_value=self.session),
             patch.object(F, "deliver_url", return_value="toy"),
-            patch.object(F, "flow_frame", return_value=(None, {"source": None})),
+            patch.object(F, "flow_frame", side_effect=[(None, {"source": None})] * 2),
+            patch.object(F, "app_pid", return_value=None),
+            patch.object(F.URL.time, "monotonic", side_effect=lambda: next(clock)),
+            patch.object(F.URL.time, "sleep"),
         ):
-            with self.assertRaises(F.Fail) as err:
-                F.open_url(argparse.Namespace(url="toy://test", inline_png=True))
-        self.assertTrue(err.exception.extra["delivered"])
-        self.assertIsNone(err.exception.extra["frame"])
+            with self.assertRaises(F.Fail) as raised:
+                F.open_url(argparse.Namespace(url="toy://test", inline_png=False))
+        self.assertEqual(raised.exception.kind, "gone")
 
     def test_explicit_png_skips_oversized_images_and_accepts_bare_separator(
         self,

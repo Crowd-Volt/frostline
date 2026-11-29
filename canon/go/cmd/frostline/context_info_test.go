@@ -114,10 +114,11 @@ func TestHelpForAVerbAndForWhatIsBoxOnly(t *testing.T) {
 	r := newRig(t, "")
 	r.save(t, "one", "")
 	for want, argv := range map[string][]string{
-		"usage: frostline tap":    {"help", "tap"},
-		"usage: frostline ps":     {"help", "ps"},
-		"frostline forward allow": {"help", "forward"},
-		"usage: frostline login":  {"help", "login"},
+		"usage: frostline tap":         {"help", "tap"},
+		"usage: frostline ps":          {"help", "ps"},
+		"frostline forward allow":      {"help", "forward"},
+		"usage: frostline login":       {"help", "login"},
+		"sudo frostline team add NAME": {"help", "team"},
 	} {
 		if code := r.run(t, argv...); code != 0 || !strings.Contains(r.stdout.String(), want) {
 			t.Errorf("%v: %d %s %s", argv, code, r.stdout, r.stderr)
@@ -125,7 +126,6 @@ func TestHelpForAVerbAndForWhatIsBoxOnly(t *testing.T) {
 	}
 	for want, argv := range map[string][]string{
 		"topic pages are text in the box's kit": {"help", "media"},
-		"changed in a shell on the box":         {"help", "team"},
 		"is box-only":                           {"help", "doctor"},
 	} {
 		if code := r.run(t, argv...); code != 2 || !strings.Contains(strings.ToLower(r.stderr.String()), want) || !strings.Contains(r.stderr.String(), "ssh YOU@box.example frostline help "+argv[1]) {

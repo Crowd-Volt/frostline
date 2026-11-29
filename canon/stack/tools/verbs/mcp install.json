@@ -23,7 +23,8 @@
       "mcp",
       "help"
     ],
-    "skill": true,
+    "skill": false,
+    "not_in_skill": "Laptop and teammate setup is `frostline help team`.",
     "cli_only": "Runtime or local installation entry point."
   },
   "grammar": null,

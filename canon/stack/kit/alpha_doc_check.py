@@ -224,6 +224,7 @@ class CLI:
             import frostline_cliux as CU
             import frostline_skill as SK
             known = set(CU.public_verbs(self.parser)) | set(CU.EXTRA_VERBS) | set(CU.ALIASES) | {'time', 'first-hour', 'loop', '--all', '--json'} | set(SK.GUIDE_TOPICS) | set(SK.GUIDE_ALIASES)
+            known.add('team')   # the Go front answers `help team` itself (go/cmd/frostline/helpteam.go)
             bad = [t for t in toks[1:] if t not in known and not t.isupper()]   # VERB is a placeholder
             return 'help does not know %s' % ' '.join(bad) if bad else None
         if cmd == 'setup':

@@ -51,6 +51,7 @@ SYSTEMD_RUN = '/usr/bin/systemd-run'
 PRLIMIT = '/usr/bin/prlimit'
 SETPRIV = '/usr/bin/setpriv'
 ENV = '/usr/bin/env'
+SEARCH_FRONT = Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64'
 LAUNCH_TOOLS = (PRLIMIT, SETPRIV, ENV)
 SCOPE_MEMORY_MAX_BYTES = 1 << 30
 SCOPE_TASKS_MAX = 64
@@ -1562,7 +1563,7 @@ class Broker:
                     flags['scale'] = str(flags['scale'])
                 return self._generic_call({'name': 'screenshot', 'args': {'pos': [args.get('path')], 'flags': flags}}, seq, t0, hot=True)
             if op == 'search':
-                return {'ok': True, **CODE.search(args)}
+                return {'ok': True, **catalog_search(args)}
             if op == 'device':
                 if not isinstance(args, dict) or set(args) != {'path', 'options'}:
                     raise MalformedCall('expected a typed device method and its options')
@@ -1843,6 +1844,17 @@ class TypedArgsError(ValueError):
         return {key: value for key, value in (('argument', ', '.join(self.arguments)), ('accepted', self.accepted)) if value}
 
 
+def catalog_search(args: object) -> dict[str, Any]:
+    """search() in a script: the Go front answers it with the ranking the MCP search tool uses (go/cli/codemode)"""
+    try:
+        reply = json.loads(subprocess.run([str(SEARCH_FRONT), '_search', json.dumps(args)], capture_output=True, timeout=20).stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        raise ValueError('search is unavailable: the frostline front did not answer') from None
+    if 'error' in reply:
+        raise ValueError(str(reply['error']))
+    return reply
+
+
 # ------------------------------------------------------------------------------------------------ guest harness
 
 def typescript_declaration():
@@ -1876,416 +1888,13 @@ def script_error_message(stdout_text: str | None) -> str | None:
 
 
 def goru_prelude(started_ms: float | None = None):
-    declarations = {entry['path'][2:]: entry['signature'] for entry in CODE.entries()}
-    device_api = r'''
-const DECLARATIONS = Object.freeze(%s);
-const NAMESPACES = %s;
-const plainObject = value => value !== null && typeof value === "object" && !Array.isArray(value);
-
-// The sandbox has no host clock (its Date.now reads one fixed instant), so the script's clock is the broker's: every reply carries
-// run_elapsed_ms (app time, host time divided by the device's --time-scale), and a bare Date.now() asks the broker (the `clock` op: not a
-// call, not charged) so a loop that never calls the device still sees time pass. The origin is the run's start; zero is the run time of
-// the script's first reading, so the worker's own start-up is not the script's time.
-const clock = {origin: %d, zero: null, elapsed: 0};
-function observe(reply) {
-    if (plainObject(reply) && Number.isFinite(reply.run_elapsed_ms)) {
-        if (clock.zero === null) clock.zero = reply.run_elapsed_ms - (Number.isFinite(reply.call_ms) ? reply.call_ms : 0);
-        clock.elapsed = Math.max(clock.elapsed, reply.run_elapsed_ms - clock.zero);
-    }
-}
-function rpc(op, args) {
-    const reply = call(op, args);
-    observe(reply);
-    return reply;
-}
-const clockNow = () => {
-    try {
-        observe(call("clock", {}));
-    } catch (_) { /* the bridge is gone (the run is ending): the last reading stands */ }
-    return clock.origin + Math.round(clock.elapsed);
-};
-Object.defineProperty(Date, "now", {value: clockNow, writable: true, configurable: true});
-globalThis.Date = new Proxy(Date, {
-    construct: (target, args, newTarget) => Reflect.construct(target, args.length ? args : [clockNow()], newTarget),
-    apply: target => new target(clockNow()).toString(),
-});
-
-function usage(path, problem, accepted = DECLARATIONS[path]) {
-    const error = new TypeError("d." + path + " " + problem + (accepted ? ". Accepted: " + accepted : ""));
-    error.kind = "usage";
-    error.code = "usage";
-    error.accepted = accepted;
-    return error;
-}
-
-function options(path, value) {
-    if (value === undefined) return {};
-    if (!plainObject(value)) throw usage(path, "takes a named options object");
-    return {...value};
-}
-
-function withLeading(path, key, value, extra) {
-    const args = options(path, extra);
-    if (Object.hasOwn(args, key)) throw usage(path, "received " + key + " twice");
-    return {...args, [key]: value};
-}
-
-function alias(path, args, from, to) {
-    if (!Object.hasOwn(args, from)) return;
-    if (Object.hasOwn(args, to)) throw usage(path, "received " + to + " twice");
-    args[to] = args[from];
-    delete args[from];
-}
-
-function shaped(path, given) {
-    const [first, second, third, fourth, fifth] = given;
-    if (path === "tap") {
-        if (given.length > 2) throw usage(path, "takes a target and optional options");
-        if (typeof first === "number" && typeof second === "number") return {target: {x: first, y: second}};
-        if (plainObject(first)) {
-            const target = {...first};
-            const legacy = {};
-            for (const key of ["hold_ms", "contains", "index", "wait"]) {
-                if (Object.hasOwn(target, key)) {
-                    legacy[key === "hold_ms" ? "holdMs" : key] = target[key];
-                    delete target[key];
-                }
-            }
-            const args = withLeading(path, "target", target, second);
-            for (const key of Object.keys(legacy)) {
-                if (Object.hasOwn(args, key)) throw usage(path, "received " + key + " twice");
-                args[key] = legacy[key];
-            }
-            return args;
-        }
-        return withLeading(path, "target", first, second);
-    }
-    if (path === "swipe" && given.length >= 4 && given.length <= 5) {
-        return {x1: first, y1: second, x2: third, y2: fourth, ...(fifth === undefined ? {} : {ms: fifth})};
-    }
-    const leading = {up: "app", wait: "label", type: "text", key: "name"}[path];
-    const shortForm = leading && typeof first === "string";
-    if (given.length > (shortForm ? 2 : 1)) throw usage(path, "takes one named options object or a documented short form");
-    const args = shortForm ? withLeading(path, leading, first, second) : options(path, first);
-    if (path === "wait") {
-        alias(path, args, "or_after", "orAfter");
-        alias(path, args, "for", "label");
-        alias(path, args, "text", "label");
-    }
-    if (path === "type") {
-        alias(path, args, "target", "into");
-        alias(path, args, "field", "into");
-        alias(path, args, "value", "text");
-        alias(path, args, "replace", "clear");
-    }
-    if (path === "logs") alias(path, args, "since_last", "sinceLast");
-    return args;
-}
-
-// Replies are synchronous, with a thenable shim for saved checks that await them.
-function settled(reply) {
-    if (plainObject(reply) && !Object.isFrozen(reply) && !("then" in reply)) {
-        const copy = () => ({...reply});
-        Object.defineProperties(reply, {
-            then: {value: (done, failed) => Promise.resolve(copy()).then(done, failed)},
-            catch: {value: failed => Promise.resolve(copy()).catch(failed)},
-            finally: {value: after => Promise.resolve(copy()).finally(after)},
-        });
-    }
-    return reply;
-}
-
-// One rule: a call that does not succeed throws a FrostlineError (code, message, reply and the verb's evidence); a call that
-// returns always has ok: true. Bad arguments throw a TypeError that prints the accepted shape.
-class FrostlineError extends Error {
-    constructor(path, reply) {
-        super(failureText(reply));
-        this.name = "FrostlineError";
-        this.code = typeof reply.error === "string" ? reply.error : "device-error";
-        this.call = path;
-        this.reply = reply;
-        for (const key of ["first_unmet", "screen", "rows", "teardown", "remaining_resources", "artifact", "image_reason", "url_schemes", "next"]) {
-            if (Object.hasOwn(reply, key)) this[key] = reply[key];
-        }
-    }
-}
-
-function failureText(reply) {
-    let text = typeof reply.message === "string" && reply.message ? reply.message : String(reply.error || "call failed");
-    if (typeof reply.first_unmet === "string" && !text.includes(reply.first_unmet)) text += ". Unmet: " + reply.first_unmet;
-    const labels = plainObject(reply.screen) && Array.isArray(reply.screen.labels) ? reply.screen.labels : null;
-    if (labels && labels.length && !text.includes("Screen shows: ")) text += ". Screen shows: " + labels.slice(0, 8).map(String).join(" | ");
-    if (typeof reply.next === "string" && reply.next) text += ". Next: " + reply.next;
-    return text.slice(0, 1500);
-}
-
-function usageFailure(path, reply) {
-    if (reply.argument) return usage(path, "refused " + reply.argument);
-    const said = typeof reply.message === "string" ? reply.message.replace(/\s+/g, " ").slice(0, 400) : "";
-    if (!said) return usage(path, "refused its options");
-    const accepted = DECLARATIONS[path];
-    const error = new TypeError(said.includes("Accepted: ") || !accepted ? said : said + ". Accepted: " + accepted);
-    error.kind = error.code = "usage";
-    error.accepted = accepted;
-    return error;
-}
-
-function checked(path, reply) {
-    if (reply.ok) return reply;
-    throw reply.error === "usage" ? usageFailure(path, reply) : failures.register(new FrostlineError(path, reply), reply.failure_id);
-}
-
-// Which uncaught value is a FrostlineError this prelude raised for a call? Kept in a WeakMap nothing else can reach, not as a
-// property: a script can set any property, subclass FrostlineError or build one by hand, and none of that is registered here.
-const failures = (() => {
-    const ids = new WeakMap();
-    return {
-        register: (error, id) => { if (Number.isInteger(id)) ids.set(error, id); return error; },
-        idOf: value => (value !== null && typeof value === "object" ? ids.get(value) : undefined),
-    };
-})();
-const bridge = call;
-
-// The end of the script, reported to the broker over the bridge (the one structured channel: stdout is the script's own).
-// __flUncaught is the rejection handler guest_body chains on the script; __flValue prints a returned value.
-Object.defineProperties(globalThis, {
-    __flUncaught: {value: error => {
-        const id = failures.idOf(error);
-        try {
-            bridge("uncaught", {failure_id: id === undefined ? null : id, kind: id === undefined ? "other" : "frostline"});
-        } catch (_) { /* the run already ended: its own failure is the result */ }
-        throw error;
-    }},
-    __flValue: {value: value => {
-        if (value !== undefined) console.log(typeof value === "string" ? value : JSON.stringify(value));
-    }},
-});
-
-function invoke(path, args, device = null) {
-    return settled(checked(path, rpc("device", device === null ? {path, options: args} : {path, options: args, device})));
-}
-
-function watch(...given) {
-    if (given.length !== 1) throw usage("watch", "takes one named options object");
-    const {during, ...args} = options("watch", given[0]);
-    if (typeof during !== "function") throw usage("watch", "needs a synchronous during callback");
-    if (Object.hasOwn(args, "action")) throw usage("watch", "does not take action");
-    // the contact strip holds 2-12 frames: a larger count is clamped and reported, not refused
-    const requested = args.frames;
-    if (Number.isInteger(requested) && requested > 12) args.frames = 12;
-    checked("watch", rpc("watch", {...args, action: "start"}));
-    let action, result;
-    try {
-        action = during();
-        if (action instanceof Promise) throw usage("watch", "runs its callback synchronously");
-    } finally {
-        result = rpc("watch", {action: "stop"});
-    }
-    checked("watch", result);
-    return settled(Number.isInteger(requested) && requested > 12 ? {...result, frames_requested: requested} : result);
-}
-
-// d.wait(() => cond, {timeout, every}) waits for a condition the script computes: it calls the synchronous predicate and, while the
-// value is falsy, pauses `every` app seconds (d.wait({ms}), a broker pause) and asks again, for at most `timeout` app seconds. The reply's
-// value is the first truthy result; the error at the timeout carries the value it gave up on as `last`.
-function waitFor(predicate, second) {
-    if (predicate.constructor && predicate.constructor.name === "AsyncFunction") {
-        throw usage("wait", "runs its predicate synchronously: pass a plain function, not an async one");
-    }
-    const {timeout = 15, every = 0.5, ...rest} = options("wait", second);
-    const extra = Object.keys(rest);
-    if (extra.length) throw usage("wait", "refused " + extra[0] + " with a predicate");
-    if (typeof timeout !== "number" || !Number.isFinite(timeout) || timeout < 0 || timeout > 600) {
-        throw usage("wait", "takes timeout from 0 to 600 app seconds with a predicate");
-    }
-    if (typeof every !== "number" || !Number.isFinite(every) || every < 0.25 || every > 60) {
-        throw usage("wait", "takes every from 0.25 to 60 app seconds with a predicate");
-    }
-    // Every poll costs at least one call (the pause), so a wait that could spend half of what the run has left is refused here,
-    // where the script can still fix it, instead of ending the run at the call limit.
-    const polls_max = Math.floor(timeout / every) + 1;
-    const budget = rpc("clock", {});
-    if (plainObject(budget) && Number.isFinite(budget.calls_left) && polls_max > budget.calls_left / 2) {
-        throw usage("wait", "could poll " + polls_max + " times (timeout " + timeout + " s / every " + every + " s), more than half of the " +
-            budget.calls_left + " calls left in this run; raise every or lower timeout");
-    }
-    const started = Date.now();
-    let polls = 0;
-    let last;
-    let cut = false;
-    const ask = () => {
-        polls++;
-        last = predicate();
-        if (last instanceof Promise) {
-            last.catch(() => {});
-            throw usage("wait", "runs its predicate synchronously: it returned a Promise");
-        }
-        return last;
-    };
-    const met = () => settled({ok: true, value: last, polls, waited_ms: Date.now() - started, run_elapsed_ms: Math.round(clock.elapsed)});
-    while (true) {
-        if (ask()) return met();
-        const remaining = timeout * 1000 - (Date.now() - started);
-        if (remaining <= 0) break;
-        // Near the run deadline the pause is cut to the time left; when there is none, the predicate gets one last look.
-        const left = rpc("clock", {});
-        let pause = Math.min(every * 1000, remaining);
-        if (plainObject(left) && Number.isFinite(left.run_left_ms)) pause = Math.min(pause, left.run_left_ms - 100);
-        if (pause < 1) {
-            cut = true;
-            break;
-        }
-        try {
-            invoke("wait", {ms: pause});
-        } catch (error) {
-            if (!(error instanceof FrostlineError) || error.code !== "timeout") throw error;
-            cut = true;
-            break;
-        }
-    }
-    if (cut && ask()) return met();
-    let shown;
-    try { shown = JSON.stringify(last); } catch (_) { shown = undefined; }
-    const text = String(shown === undefined ? last : shown).slice(0, 200);
-    const error = new FrostlineError("wait", {ok: false, error: "timeout",
-        message: "d.wait gave up after " + (cut ? Math.round(Date.now() - started) / 1000 : timeout) + " app s and " + polls + " poll(s)" +
-            (cut ? ", cut short by the run deadline" : "") + "; the predicate last returned " + text});
-    error.last = last;
-    throw error;
-}
-
-function wait(device, given) {
-    if (typeof given[0] === "function") {
-        if (given.length > 2) throw usage("wait", "takes a predicate and optional options");
-        return waitFor(given[0], given[1]);
-    }
-    return invoke("wait", shaped("wait", given), device);
-}
-
-const INSTEAD = Object.freeze({
-    tapLabel: "tap", tap_label: "tap", "tap-label": "tap", tapText: "tap", doubleTap: "tap",
-    double_tap: "tap", "double-tap": "tap", hold: "tap", tapOn: "tap", click: "tap",
-    typeText: "type", fill: "type", input: "type", enterText: "type", press: "key", pressKey: "key",
-    waitFor: "wait", wait_for: "wait", waitStable: "wait", wait_stable: "wait", sleep: "wait", pause: "wait",
-    delay: "wait", until: "wait", waitUntil: "wait", wait_until: "wait", poll: "wait",
-    screenshot: "look", screen: "look", labels: "look", tree: "look", rows: "look", find: "look",
-    inspect: "status", devices: "device.list", rotate: "device.rotate", appearance: "device.appearance",
-    openUrl: "device.openUrl", open_url: "device.openUrl", net_probe: "net.probe", artifacts: "test.artifacts",
-    scroll: "swipe", drag: "gesture", launch: "up", start: "up", assert: "expect", log: "logs",
-});
-
-function distance(a, b) {
-    const row = Array.from({length: b.length + 1}, (_, i) => i);
-    for (let i = 1; i <= a.length; i++) {
-        let previous = row[0]++;
-        for (let j = 1; j <= b.length; j++) {
-            const current = row[j];
-            row[j] = Math.min(row[j] + 1, row[j - 1] + 1, previous + (a[i - 1] === b[j - 1] ? 0 : 1));
-            previous = current;
-        }
-    }
-    return row[b.length];
-}
-
-const PROBES = new Set(["then", "toJSON", "constructor", "toString", "valueOf", "length", "name", "prototype",
-    "nodeType", "asymmetricMatch", "$$typeof", "@@__IMMUTABLE_ITERABLE__@@"]);
-function deviceObject(fields, namespace = "") {
-    return new Proxy(Object.freeze(Object.assign(Object.create(null), fields)), {
-        get(target, prop) {
-            if (typeof prop !== "string" || Object.hasOwn(target, prop) || PROBES.has(prop)) return target[prop];
-            const name = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(prop) ? prop : "<unknown>";
-            const prefix = namespace ? namespace + "." : "";
-            if (!namespace && name === "verb") {
-                throw usage(name, 'is retired. Use search("query") to find a typed method');
-            }
-            const nearest = Object.keys(DECLARATIONS).filter(path => path.startsWith(prefix) &&
-                (namespace || !path.includes("."))).reduce((best, path) => {
-                const score = distance(name.toLowerCase(), path.slice(prefix.length).toLowerCase());
-                return score < best.score ? {path, score} : best;
-            }, {path: "", score: Infinity}).path;
-            const replacement = !namespace && Object.hasOwn(INSTEAD, name) ? INSTEAD[name] : nearest;
-            throw usage(prefix + name, "is not a device method", DECLARATIONS[replacement]);
-        },
-    });
-}
-
-// d is the run's device; d.on(NAME) is the same API on another device of the caller's (on a shared box, NAME is in the
-// caller's own namespace, and the service checks every call against its owner).
-function makeDevice(device) {
-    const core = {};
-    const groups = Object.fromEntries(NAMESPACES.map(namespace => [namespace, {}]));
-    for (const path of Object.keys(DECLARATIONS)) {
-        const [first, second] = path.split(".");
-        let method;
-        if (path === "watch") {
-            method = device === null ? watch : () => {
-                throw usage("watch", "runs on the run's own device: use d.watch, or run execute with device " + JSON.stringify(device));
-            };
-        } else if (path === "wait") {
-            method = (...given) => wait(device, given);
-        } else if (path === "on") {
-            method = on;
-        } else {
-            method = (...given) => invoke(path, shaped(path, given), device);
-        }
-        if (second) groups[first][second] = method;
-        else core[first] = method;
-    }
-    for (const [name, group] of Object.entries(groups)) core[name] = deviceObject(group, name);
-    return deviceObject(core);
-}
-
-function on(...given) {
-    const named = given.length === 1 && plainObject(given[0]) && Object.keys(given[0]).join() === "name";
-    const name = named ? given[0].name : given[0];
-    if (given.length !== 1 || typeof name !== "string" || !/^[0-9A-Za-z][0-9A-Za-z-]{0,15}$/.test(name)) {
-        throw usage("on", "takes one device name: letters, digits and hyphens, at most 16 characters");
-    }
-    return makeDevice(name);
-}
-
-const d = makeDevice(null);
-
-const search = (query = {}) => {
-    const reply = rpc("search", typeof query === "string" ? {query} : query);
-    if (!reply.ok) throw new TypeError(reply.message || "invalid search options");
-    const {items, remaining, next} = reply;
-    return {items, remaining, next};
-};
-
-const artifactAccess = Object.freeze({
-    list: (options = {}) => settled(checked("artifacts.list", rpc("artifacts", {...options, action: "list"}))),
-    read: (id, options = {}) => settled(checked("artifacts.read", rpc("artifacts", {...options, id, action: "read"}))),
-});
-// There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom. setTimeout and setInterval
-// throw with the d.wait call to write instead (an awaited `new Promise(r => setTimeout(r, ms))` rejects with the same message).
-const pauseCode = ms => "d.wait({ms: " + (typeof ms === "number" && Number.isFinite(ms) && ms >= 0 ? ms : "N") + "})";
-Object.defineProperty(globalThis, "setTimeout", {writable: true, configurable: true, value: (_, ms) => {
-    throw new TypeError("setTimeout is unavailable in Frostline scripts. Use " + pauseCode(ms) +
-        " to pause, or d.wait(() => cond) to wait for a condition.");
-}});
-Object.defineProperty(globalThis, "setInterval", {writable: true, configurable: true, value: (_, ms) => {
-    throw new TypeError("setInterval is unavailable in Frostline scripts. Loop instead: for (let i = 0; i < n; i++) { " + pauseCode(ms) +
-        "; ... }, or use d.wait(() => cond) to wait for a condition.");
-}});
-''' % (json.dumps(declarations), json.dumps(list(CODE.surface()['namespaces'])),
-         int(started_ms if started_ms is not None else time.time() * 1000))
-    reducers = Path(__file__).with_name('fl.js').read_text(encoding='utf-8')
-    return device_api + """
-Object.defineProperty(globalThis, "fl", {
-    configurable: true,
-    get() {
-        // inline, not eval: the worker removes eval and the code-from-string constructors (goru review finding 7)
-        // Reducers use the same checked device API: a failed call throws the same FrostlineError.
-        const internal = {...d, tree: args => checked("tree", rpc("tree", args)), rows: args => checked("rows", rpc("rows", args))};
-        const device = Object.freeze(Object.fromEntries(Object.entries(internal).filter(([, method]) => typeof method === "function")));
-        const helpers = (device => { return %s })(device);
-        const reducers = Object.freeze({...helpers, artifacts: artifactAccess});
-        Object.defineProperty(globalThis, "fl", {value: reducers, configurable: false});
-        return reducers;
-    }
-});
-""" % reducers.strip()
+    """the JavaScript the worker runs before the script: prelude.js, which the Go surface renders too"""
+    values = {'DECLARATIONS': json.dumps({entry['path'][2:]: entry['signature'] for entry in CODE.entries()}),
+              'NAMESPACES': json.dumps(list(CODE.surface()['namespaces'])),
+              'ORIGIN_MS': '%d' % int(started_ms if started_ms is not None else time.time() * 1000),
+              'REDUCERS': Path(__file__).with_name('fl.js').read_text(encoding='utf-8').strip()}
+    template = Path(__file__).with_name('prelude.js').read_text(encoding='utf-8')
+    return re.sub(r'\{\{([A-Z_]+)\}\}', lambda slot: values[slot[1]], template)
 
 
 def run_capped(argv, *, env=None, timeout, cap_bytes=MAX_CALL_REPLY_BYTES, input_data=None):

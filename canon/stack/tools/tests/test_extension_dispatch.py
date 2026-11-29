@@ -161,7 +161,6 @@ class ExtensionDispatch(unittest.TestCase):
             shipped.assert_called_once_with(self.prefix / 'libexec/frostline/frostline-custom', shipped=True)
 
     def test_metadata_surfaces_shell_commands(self) -> None:
-        from frostline_code_mode import search
         from frostline_commands.host import Host
         from frostline_commands.host_reads import doctor
         from frostline_human import help_lines
@@ -192,8 +191,6 @@ class ExtensionDispatch(unittest.TestCase):
             self.assertIn('Launch with a local packager', lines)
             self.assertNotIn('\x1b', lines)
             self.assertEqual([row['name'] for row in CU.help_json(argparse.ArgumentParser())['extensions']], ['custom'])
-            query = {'query': 'local packager'}
-            self.assertEqual(search(query)['items'], [])
             host = Host({
                 'read_session': lambda: None, 'CFG': object(), 'visible_session': lambda _: None,
                 '_doctor_shared_cache': lambda: {'check_status': 'fail', 'note': 'cache failed', 'next': 'retry cache'},

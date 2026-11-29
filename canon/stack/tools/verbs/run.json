@@ -39,7 +39,7 @@
   "grammar": {
     "prog": "frostline run",
     "description": "In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit d.up, d.down, and d.relaunch.",
-    "epilog": "examples:\n  frostline run show --json            the last run of this device\n  frostline run list\n  frostline run -c 'console.log(d.look({only: \"buttons\"}))'\n  frostline run - --timeout 60 --out-tokens 3000 < script.py",
+    "epilog": "examples:\n  frostline run show --json            the last run of this device\n  frostline run list\n  frostline run -c 'console.log(d.look({only: \"buttons\"}))'\n  frostline run - --timeout 600 --out-tokens 6000 < long-check.ts",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
@@ -145,9 +145,9 @@
         "type": "float",
         "choices": null,
         "nargs": null,
-        "default": 60.0,
+        "default": 300.0,
         "required": false,
-        "help": "code mode: wall timeout in seconds (default 60, max 600)",
+        "help": "code mode: wall timeout in seconds (default 300, max 600)",
         "metavar": null,
         "const": null
       },

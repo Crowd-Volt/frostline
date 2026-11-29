@@ -38,41 +38,6 @@ class TypedDiscovery(unittest.TestCase):
         self.assertIn(code.surface()["saved_check_lifecycle"], execute)
         self.assertLess(len("\n".join(execute)), 3500)
 
-    def test_discovery_uses_public_paths_and_stable_pagination(self) -> None:
-        first = code.search({"namespace": "frame", "limit": 2})
-        last = code.search({"namespace": "frame", "offset": first["next"]})
-        self.assertEqual(
-            (first["remaining"], last["remaining"], last["next"]), (2, 0, None)
-        )
-        self.assertEqual(
-            [row["path"] for row in [*first["items"], *last["items"]]],
-            ["d.frame.freeze", "d.frame.step", "d.frame.resume", "d.frame.status"],
-        )
-        self.assertEqual(
-            code.search("device rotate")["items"][0]["path"], "d.device.rotate"
-        )
-        self.assertEqual(
-            code.search({"namespace": "frame", "query": "resume"})["items"],
-            last["items"][:1],
-        )
-        for query in (
-            "_supervise",
-            "double-tap",
-            "tap-label",
-            "ui-tree",
-            "screenshot",
-            "d." + "verb",
-        ):
-            self.assertEqual(code.search(query)["items"], [], query)
-        for options in (
-            {"limit": True},
-            {"offset": -1},
-            {"namespace": "internal"},
-            {"query": None},
-        ):
-            with self.subTest(options=options), self.assertRaises(ValueError):
-                code.search(options)
-
 
 class TypedBroker(unittest.TestCase):
     def setUp(self) -> None:
@@ -182,7 +147,9 @@ class TypedBroker(unittest.TestCase):
         self.assertEqual(no_capture["error"], "not-found")
         self.cli.assert_not_called()
         declarations = Path(code.__file__).with_name("fl.d.ts").read_text()
-        for entry in code.search({"namespace": "motion"})["items"]:
+        for entry in [
+            row for row in code.entries() if row["path"].startswith("d.motion.")
+        ]:
             path = entry["path"].removeprefix("d.")
             method = code.methods()[path]
             examples = method["examples"]

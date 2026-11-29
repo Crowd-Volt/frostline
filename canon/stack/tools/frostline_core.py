@@ -7251,7 +7251,9 @@ def _open_url_session(url: str) -> URL.Record:
 
 def open_url(a: argparse.Namespace) -> URL.Record:
     return URL.run(a, lambda: _open_url_session(a.url), flow_frame, deliver_url,
-                   scene_orientation, interface_frame, png_bytes, Fail)
+                   scene_orientation, interface_frame, png_bytes,
+                   lambda s: app_pid(s) is not None,
+                   lambda s: Fail('gone', ERR.app_gone(s, DEVICE)[0], **ERR.app_gone(s, DEVICE)[1]))
 
 
 

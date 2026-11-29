@@ -33,9 +33,8 @@
       "screenshot",
       "free"
     ],
-    "skill": false,
-    "cli_only": "Use code mode for typed device operations.",
-    "not_in_skill": "Reference surface outside the agent quickstart."
+    "skill": true,
+    "cli_only": "Use code mode for typed device operations."
   },
   "grammar": {
     "prog": "frostline screenshot",
