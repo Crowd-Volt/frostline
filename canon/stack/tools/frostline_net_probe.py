@@ -38,6 +38,26 @@ METADATA_V4 = frozenset(
     )
 )
 METADATA_V6 = ipaddress.IPv6Network("fd00:ec2::/32")
+# Tailscale's own service addresses (MagicDNS and the node's web client). Never an app's backend, whatever the box allows.
+TAILNET_SERVICE = tuple(
+    map(ipaddress.ip_network, ("100.100.100.0/24", "fd7a:115c:a1e0::53/128"))
+)
+# Where a tailnet host lives. Reaching it needs the administrator's line for that exact origin, like any private range.
+TAILNET = tuple(map(ipaddress.ip_network, ("100.64.0.0/10", "fd7a:115c:a1e0::/48")))
+MAX_OWN_ADDRESSES = 8
+PROBE_HELP = """origins the probe reaches:
+  public hosts the app has already reached, with no setup.
+  private, loopback, link-local and tailnet hosts (10/8, 172.16/12, 192.168/16, 100.64.0.0/10, fd7a:115c:a1e0::/48):
+    only when the box administrator lists the exact origin, one line each, in /etc/frostline/probe-origins
+    (a root-owned file in a root-owned directory, no group or world write). A tailnet host on another machine
+    needs the line, e.g. https://laptop.example.ts.net:8447
+  never: cloud metadata, 100.100.100.0/24 (Tailscale's services) and this box's own tailnet addresses, even when listed.
+    To reach a backend on the box, run it where you run the client and use frostline forward PORT."""
+ADMIN_NEXT = (
+    "Only the box administrator can allow this origin: as root, add the line {origin} to /etc/frostline/probe-origins "
+    "(a root-owned file in a root-owned directory, no group or world write). A tailnet host (100.64.0.0/10) is allowed "
+    "that way and no other. The box's own tailnet addresses and 100.100.100.0/24 are never allowed."
+)
 NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
 HOST = re.compile(r"[a-z0-9._-]{1,253}", re.ASCII)
 
@@ -50,6 +70,49 @@ def _address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
             return ipaddress.IPv4Address(socket.inet_aton(host))
         except OSError:
             return None
+
+
+def _plain(
+    ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    """The IPv4 address inside a mapped or NAT64 form, else the address itself."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return ip.ipv4_mapped
+        if ip in NAT64:
+            return ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+    return ip
+
+
+def own_tailnet_addresses(
+    fib: str = "/proc/net/fib_trie", inet6: str = "/proc/net/if_inet6"
+) -> tuple[str, ...]:
+    """This box's own tailnet addresses: a listener on 0.0.0.0 or tailscale0 answers there like on loopback."""
+    found: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
+    try:
+        last = ""
+        for line in (
+            Path(fib).read_text(encoding="ascii", errors="replace").splitlines()
+        ):
+            line = line.strip()
+            if line.startswith("|--"):
+                last = line[3:].strip()
+            elif line.startswith("/32 host LOCAL"):
+                found.add(ipaddress.IPv4Address(last))
+    except (OSError, ValueError):
+        pass
+    try:
+        for line in (
+            Path(inet6).read_text(encoding="ascii", errors="replace").splitlines()
+        ):
+            found.add(ipaddress.IPv6Address(bytes.fromhex(line.split()[0])))
+    except (OSError, ValueError, IndexError):
+        pass
+    own = sorted(
+        (ip for ip in found if any(ip in net for net in TAILNET)),
+        key=lambda ip: (ip.version, int(ip)),
+    )
+    return tuple(ip.compressed for ip in own[:MAX_OWN_ADDRESSES])
 
 
 def backend_endpoint(value: object) -> SplitResult:
@@ -107,16 +170,14 @@ def address_class(host: str) -> str:
     ip = _address(host)
     if ip is None:
         return "public"
-    if isinstance(ip, ipaddress.IPv6Address):
-        if ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        elif ip in NAT64:
-            ip = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
-        elif ip in METADATA_V6 or 1 < int(ip) < 1 << 32:
+    if _plain(ip) is ip and isinstance(ip, ipaddress.IPv6Address):
+        if ip in METADATA_V6 or 1 < int(ip) < 1 << 32:
             return "blocked"
+    ip = _plain(ip)
     if (
         ip.is_unspecified
         or ip.is_multicast
+        or any(ip in net for net in TAILNET_SERVICE)
         or (
             ip.version == 4
             and (ip in METADATA_V4 or ip.packed[0] == 0 or ip.packed[0] >= 240)
@@ -242,11 +303,20 @@ class Probe:
             raise self.failure(
                 "usage", "Cloud metadata and special-use addresses are blocked."
             )
+        own = own_tailnet_addresses()
+        ip = _address(endpoint.hostname or "")
+        if ip is not None and _plain(ip).compressed in own:
+            raise self.failure(
+                "usage",
+                "A probe never reaches this box's own tailnet address.",
+                next="Run the backend where you run the client and use frostline forward PORT.",
+            )
         admin_exception = target in admin_origins()
         if kind == "restricted" and not admin_exception:
             raise self.failure(
                 "usage",
                 "The box administrator must authorize probes to this restricted origin.",
+                next=ADMIN_NEXT.format(origin=target),
             )
         if not observed_origin(s.get("frames"), target):
             raise self.failure(
@@ -257,6 +327,7 @@ class Probe:
             "method": method,
             "contains": contains,
             "allow_restricted": admin_exception,
+            "deny": own,  # the device refuses these answers for any name, whatever the box allows
         }
         r = self.send(
             s,
@@ -270,7 +341,8 @@ class Probe:
         if r.get("status") == "refused":
             raise self.failure(
                 "usage",
-                "The device refused an address for this target. The address may be restricted by the box administrator policy.",
+                "The device refused an address this origin resolves to: a private, loopback, link-local, tailnet or metadata address.",
+                next=ADMIN_NEXT.format(origin=target),
             )
         if r.get("status") == "invalid":
             raise self.failure(
@@ -287,10 +359,9 @@ class Probe:
         http_ok = (
             isinstance(r.get("http_status"), int) and 200 <= r["http_status"] < 300
         )
+        matched = r.get("matched") in (True, 1)  # the device writes its BOOL as 1 or 0
         response_ok = (
-            http_ok
-            and (contains is None or r.get("matched") is True)
-            and r.get("error_code") is None
+            http_ok and (contains is None or matched) and r.get("error_code") is None
         )
         return {
             "ok": response_ok,
@@ -315,7 +386,7 @@ class Probe:
             "response_check": {
                 "ok": response_ok,
                 "http_2xx": http_ok,
-                "contains_matched": r.get("matched") if contains is not None else None,
+                "contains_matched": matched if contains is not None else None,
             },
             **(
                 {}
@@ -342,7 +413,10 @@ def add_parser(sub: argparse._SubParsersAction, ex: Callable[..., Record]) -> No
         ),
     )
     probe = net.add_subparsers(dest="action", required=True).add_parser(
-        "probe", help="make a read-only HTTP(S) request inside the app"
+        "probe",
+        help="make a read-only HTTP(S) request inside the app",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=PROBE_HELP,
     )
     probe.add_argument("url")
     probe.add_argument("--method", choices=("GET", "HEAD"), default="GET")

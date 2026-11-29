@@ -1,3 +1,4 @@
+import ipaddress
 import json
 import shutil
 import subprocess
@@ -9,8 +10,15 @@ from unittest.mock import patch
 import frostline_net_probe as origin_policy
 from test_flow_maestro import F
 
+REAL_OWN_ADDRESSES = origin_policy.own_tailnet_addresses
+
 
 class NetProbe(unittest.TestCase):
+    def setUp(self) -> None:
+        self.enterContext(  # this machine's own addresses are not the test's business
+            patch.object(origin_policy, "own_tailnet_addresses", return_value=())
+        )
+
     def test_read_only_request_and_redacted_stage_result(self) -> None:
         response = {
             "status": "done",
@@ -40,6 +48,7 @@ class NetProbe(unittest.TestCase):
                 "method": "GET",
                 "contains": "healthy",
                 "allow_restricted": False,
+                "deny": [],
             },
         )
         self.assertTrue(send.call_args.kwargs["forget"])
@@ -93,6 +102,9 @@ class NetProbePolicy(unittest.TestCase):
     session = {"frames": backend}
 
     def setUp(self) -> None:
+        self.enterContext(
+            patch.object(origin_policy, "own_tailnet_addresses", return_value=())
+        )
         observed = origin_policy.observed_origin
         self.enterContext(
             patch.object(
@@ -120,6 +132,15 @@ class NetProbePolicy(unittest.TestCase):
             "http://[::ffff:169.254.169.254]/",
             "http://[64:ff9b::a9fe:a9fe]/",
             "http://100.100.100.200/",
+            "http://100.100.100.100/",  # Tailscale's service range, whatever the box lists
+            "http://100.100.100.0/",
+            "http://100.100.100.255:8080/",
+            "http://1684300900/",
+            "http://0x64646464/",
+            "http://0144.0144.0144.0144/",
+            "http://[fd7a:115c:a1e0::53]/",
+            "http://[::ffff:100.100.100.100]/",
+            "http://[64:ff9b::6464:6464]/",
             "http://168.63.129.16/",
             "http://[ff02::1]/",
             "http://Metadata.Google.Internal./",
@@ -245,6 +266,223 @@ class NetProbePolicy(unittest.TestCase):
             path.symlink_to(Path(work) / "wanted")
             self.assertEqual(origin_policy.admin_origins(path), set())
 
+    def test_a_tailnet_host_needs_the_boxs_line_for_that_exact_origin(self) -> None:
+        # REVIEW-1796 B1: an origin the app itself wrote as "reached" opened every tailnet host. It opens none.
+        tailnet = (
+            "http://100.101.102.103:8443",  # another tailnet machine
+            "http://100.90.1.2:22",  # any port
+            "http://100.64.0.1",
+            "http://100.127.255.254",
+            "http://[2001:db8::a:1]:5252",
+            "http://[2001:db8::a:1]",
+            "http://[::ffff:100.90.1.2]:22",
+            "http://[64:ff9b::645a:102]:22",
+            f"http://{int(ipaddress.ip_address('100.90.1.2'))}/",  # as one number
+        )
+        with patch.object(F, "text_cmd", return_value=self.native) as send:
+            for url in tailnet:
+                with self.subTest(url=url):
+                    session = {"frames": url}
+                    with (
+                        patch.object(
+                            origin_policy, "admin_origins", return_value=set()
+                        ),
+                        self.assertRaises(F.Fail) as caught,
+                    ):
+                        F._probe().request(session, url, "explicit")
+                    self.assertIn("administrator", caught.exception.message)
+                    self.assertIn(
+                        f"add the line {origin_policy.origin(url)} to /etc/frostline/probe-origins",
+                        caught.exception.extra["next"],
+                    )
+            send.assert_not_called()
+            # one line for one origin opens that origin alone
+            allowed = "http://100.101.102.103:8443"
+            line = {origin_policy.origin(allowed)}
+            for url in tailnet + (allowed, allowed + "/health?x=1"):
+                with (
+                    self.subTest(line=url),
+                    patch.object(origin_policy, "admin_origins", return_value=line),
+                ):
+                    session = {"frames": url}
+                    if origin_policy.origin(url) in line:
+                        send.reset_mock()
+                        self.assertTrue(
+                            F._probe().request(session, url, "explicit")["ok"]
+                        )
+                        self.assertTrue(
+                            json.loads(send.call_args.args[2])["allow_restricted"]
+                        )
+                    else:
+                        with self.assertRaisesRegex(F.Fail, "administrator"):
+                            F._probe().request(session, url, "explicit")
+            self.assertEqual(send.call_count, 1)
+
+    def test_the_services_and_the_boxs_own_tailnet_addresses_are_never_a_backend(
+        self,
+    ) -> None:
+        own = ("100.101.102.103", "2001:db8::a:1")
+        urls = (
+            "http://100.101.102.103:8447/",
+            "https://[2001:db8::a:1]/",
+            "http://[::ffff:100.101.102.103]/",
+            "http://[64:ff9b::6465:6667]/",
+            f"http://{int(ipaddress.ip_address('100.101.102.103'))}/",
+            "http://100.100.100.100/",
+            "http://[fd7a:115c:a1e0::53]/",
+        )
+        with (
+            patch.object(origin_policy, "own_tailnet_addresses", return_value=own),
+            patch.object(F, "text_cmd", return_value=self.native) as send,
+        ):
+            for url in urls:
+                with self.subTest(url=url):
+                    for line in (set(), {origin_policy.origin(url)}):
+                        with (
+                            patch.object(
+                                origin_policy, "admin_origins", return_value=line
+                            ),
+                            self.assertRaises(F.Fail),
+                        ):
+                            F._probe().request({"frames": url}, url, "explicit")
+            send.assert_not_called()
+            # a name is resolved on the device, which is told this box's addresses to refuse
+            host = "https://box-backend.example.test:8447"
+            with patch.object(origin_policy, "admin_origins", return_value={host}):
+                self.assertTrue(
+                    F._probe().request({"frames": host}, host, "explicit")["ok"]
+                )
+            self.assertEqual(json.loads(send.call_args.args[2])["deny"], list(own))
+
+    def test_a_name_that_resolves_into_the_tailnet_is_decided_on_the_device(
+        self,
+    ) -> None:
+        # DNS rebinding after the observation: the controller opens nothing for a name, so the device refuses its answers
+        name = "https://api.example.test"
+        with patch.object(origin_policy, "admin_origins", return_value=set()):
+            with patch.object(F, "text_cmd", return_value=self.native) as send:
+                F._probe().request({"frames": name}, name, "explicit")
+            payload = json.loads(send.call_args.args[2])
+            self.assertIs(payload["allow_restricted"], False)
+            self.assertNotIn("allow_shared", payload)
+            with patch.object(F, "text_cmd", return_value={"status": "refused"}):
+                with self.assertRaises(F.Fail) as caught:
+                    F._probe().request({"frames": name}, name, "explicit")
+            self.assertIn("refused", caught.exception.message)
+            self.assertIn(
+                "add the line https://api.example.test to /etc/frostline/probe-origins",
+                caught.exception.extra["next"],
+            )
+            self.assertIn("100.100.100.0/24", caught.exception.extra["next"])
+
+    def test_loopback_private_and_metadata_stay_refused_in_every_encoding(self) -> None:
+        urls = (
+            "http://2130706433/",
+            "http://0x7f.1/",
+            "http://0177.0.0.1/",
+            "http://127.1/",
+            "http://[::ffff:7f00:1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::1]/",
+            "http://0xa000001/",
+            "http://10.1/",
+            "http://3232235777/",
+            "http://[fd12:3456::1]/",
+            "http://[::ffff:10.0.0.1]/",
+            "http://[64:ff9b::a00:1]/",
+            "http://localhost/",
+            "http://2852039166/",
+            "http://0xa9fea9fe/",
+            "http://[::ffff:a9fe:a9fe]/",
+        )
+        with patch.object(F, "text_cmd", return_value=self.native) as send:
+            for url in urls:
+                with (
+                    self.subTest(url=url),
+                    patch.object(origin_policy, "admin_origins", return_value=set()),
+                    self.assertRaises(F.Fail),
+                ):
+                    F._probe().request({"frames": url}, url, "explicit")
+            send.assert_not_called()
+
+    def test_own_tailnet_addresses_come_from_the_interfaces_and_only_the_tailnet(
+        self,
+    ) -> None:
+        trie = """Local:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 0.0.0.0
+        /0 universe UNICAST
+     +-- 10.0.0.0/8 2 0 2
+        |-- 192.0.2.4
+           /32 host LOCAL
+     +-- 100.64.0.0/10 2 0 2
+        |-- 100.101.102.103
+           /32 host LOCAL
+        |-- 100.101.102.200
+           /32 link UNICAST
+     +-- 127.0.0.0/8 2 0 2
+        |-- 127.0.0.1
+           /32 host LOCAL
+"""
+        v6 = (
+            "fd7a115ca1e0ab12000000000000abcd 04 80 00 80 tailscale0\n"
+            "fe800000000000000000000000000001 02 40 20 80 eth0\n"
+            "00000000000000000000000000000001 01 80 10 80 lo\n"
+        )
+        with tempfile.TemporaryDirectory() as work:
+            fib, inet6 = Path(work, "fib_trie"), Path(work, "if_inet6")
+            fib.write_text(trie)
+            inet6.write_text(v6)
+            self.assertEqual(
+                REAL_OWN_ADDRESSES(str(fib), str(inet6)),
+                ("100.101.102.103", "2001:db8::a:1"),
+            )
+            self.assertEqual(
+                REAL_OWN_ADDRESSES(str(Path(work, "none")), str(Path(work, "none"))),
+                (),
+            )
+
+    def test_a_match_the_device_writes_as_one_is_a_match(self) -> None:
+        # the observer's JSON carries its BOOL as 1 or 0: --contains reported failure for every match on a real device
+        for matched, ok in (
+            (1, True),
+            (True, True),
+            (0, False),
+            (False, False),
+            (None, False),
+            ("1", False),
+        ):
+            with (
+                self.subTest(matched=matched),
+                patch.object(
+                    F,
+                    "text_cmd",
+                    return_value={
+                        "status": "done",
+                        "http_status": 200,
+                        "matched": matched,
+                    },
+                ),
+                patch.object(origin_policy, "observed_origin", return_value=True),
+            ):
+                result = F._probe().request(
+                    self.session, self.backend, "explicit", contains="healthy"
+                )
+            self.assertEqual(result["ok"], ok)
+            self.assertIs(result["response_check"]["contains_matched"], ok)
+
+    def test_the_probe_help_says_how_the_administrator_allows_an_origin(self) -> None:
+        help_text = origin_policy.PROBE_HELP
+        for word in (
+            "/etc/frostline/probe-origins",
+            "100.64.0.0/10",
+            "100.100.100.0/24",
+            "own tailnet",
+            "frostline forward",
+        ):
+            self.assertIn(word, help_text)
+        self.assertIn("/etc/frostline/probe-origins", origin_policy.ADMIN_NEXT)
+
     def test_native_answers_map_to_usage_not_unsupported(self) -> None:
         for status, kind, word in (
             ("refused", "usage", "refused"),
@@ -337,6 +575,16 @@ class NativeProbePolicy(unittest.TestCase):
 
     def test_rejects_restricted_dns_answers_without_admin_approval(self) -> None:
         self.check_policy("restricted")
+
+    def test_tailnet_answers_need_the_boxs_line_and_never_reach_the_services(
+        self,
+    ) -> None:
+        self.check_policy("tailnet")
+
+    def test_the_boxs_own_tailnet_addresses_are_refused_even_with_its_line(
+        self,
+    ) -> None:
+        self.check_policy("deny")
 
     def test_redirect_response_is_terminal(self) -> None:
         self.check_policy("redirect")

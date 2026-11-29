@@ -34,9 +34,9 @@
   "grammar": {
     "prog": "frostline net probe",
     "description": null,
-    "epilog": null,
+    "epilog": "origins the probe reaches:\n  public hosts the app has already reached, with no setup.\n  private, loopback, link-local and tailnet hosts (10/8, 172.16/12, 192.168/16, 100.64.0.0/10, fd7a:115c:a1e0::/48):\n    only when the box administrator lists the exact origin, one line each, in /etc/frostline/probe-origins\n    (a root-owned file in a root-owned directory, no group or world write). A tailnet host on another machine\n    needs the line, e.g. https://laptop.example.ts.net:8447\n  never: cloud metadata, 100.100.100.0/24 (Tailscale's services) and this box's own tailnet addresses, even when listed.\n    To reach a backend on the box, run it where you run the client and use frostline forward PORT.",
     "usage": null,
-    "formatter": "HelpFormatter",
+    "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,
     "defaults": {},
     "arguments": [

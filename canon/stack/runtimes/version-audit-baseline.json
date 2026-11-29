@@ -184,7 +184,7 @@
   "canon/stack/tools/frostline_net_probe.py": {
    "offset": {
     "count": 1,
-    "digest": "67fa09b9c5219904366a38d40341ea988888d55d6441f6e226f5aa7d6dbbcb79"
+    "digest": "87213ed401b4a9fb3c2224b6de325908435affb93abdad06b88f332d6249e0cd"
    }
   },
   "canon/stack/tools/frostline_nsguard.py": {
@@ -1148,7 +1148,7 @@
   "runtime/demoapp-launch/net_probe_policy.h": {
    "offset": {
     "count": 6,
-    "digest": "5b3a41db6f28049861d95174f4ee99b58f8069e56ca487dd6085577f68589b0e"
+    "digest": "d5f6c0fbcf341b6d303d551c8355f9e7d0c7822cbd7fb9b64d4b28082ade7f57"
    }
   },
   "runtime/demoapp-launch/run.py": {
