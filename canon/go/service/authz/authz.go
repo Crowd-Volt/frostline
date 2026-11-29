@@ -64,6 +64,11 @@ func NoDevice(v string) bool {
 	return false
 }
 
+// StoreVerb reports the internal verbs that read and write the core's own database (the session and ownership stores).
+// The CLI's tools call them while a call of the same account runs, so the service gives them a lane and connection slots of
+// their own: a store call is never refused because the calls it serves fill the device lane or the account's call slots.
+func StoreVerb(v string) bool { return v == "_session" || v == "_owner" }
+
 // Internal reports INTERNAL membership.
 func Internal(v string) bool { return v == "prewarm" || v == "ls-prep" }
 

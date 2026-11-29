@@ -19,6 +19,11 @@ const (
 	Exclusive
 	// Reset is `down --force`: it bypasses the queue and a wedge, and bumps the device's generation.
 	Reset
+	// Store is a call to an internal store verb (`_session`, `_owner`): short reads and writes of the core's own database,
+	// made by the CLI's tools while a call of the same account runs. They never queue behind a device: they run on their
+	// own lane (StoreBound calls at once, MaxStorePerUID per account), outside the box-wide MaxAdmitted, and no wedge
+	// marks it, so a full or wedged device never keeps a call from reading who owns it.
+	Store
 )
 
 // Scheduler admits calls per device: a bounded queue (QueueBound calls admitted at once, running or waiting), FIFO
@@ -29,15 +34,19 @@ const (
 type Scheduler struct {
 	devices map[wire.DeviceID]*deviceQ
 	gens    map[wire.DeviceID]uint64
+	storeBy map[uint32]int  // store calls admitted, by account
 	order   []wire.DeviceID // generation store, oldest first
 	bound   int
 	total   int // calls admitted box-wide
+	stores  int // store calls admitted
 	mu      sync.Mutex
 }
 
 // Box-wide limits.
 const (
 	MaxAdmitted    = 256  // calls admitted at once across all devices
+	StoreBound     = 128  // store calls admitted at once, box-wide
+	MaxStorePerUID = 32   // store calls one account holds at once
 	MaxGenerations = 4096 // devices whose bumped generation is remembered after they go idle
 )
 
@@ -55,7 +64,8 @@ const MaxPerUIDPerDevice = 6
 
 // NewScheduler builds a scheduler whose per-device queue admits bound calls.
 func NewScheduler(bound int) *Scheduler {
-	return &Scheduler{devices: map[wire.DeviceID]*deviceQ{}, gens: map[wire.DeviceID]uint64{}, bound: bound}
+	return &Scheduler{devices: map[wire.DeviceID]*deviceQ{}, gens: map[wire.DeviceID]uint64{}, bound: bound,
+		storeBy: map[uint32]int{}}
 }
 
 func (s *Scheduler) device(name wire.DeviceID) *deviceQ {
@@ -79,6 +89,7 @@ type Ticket struct {
 	uid      uint32
 	holding  bool
 	reset    bool
+	store    bool
 	released bool
 }
 
@@ -95,6 +106,15 @@ func busy(reason, message string) *wire.Error {
 // device can always be reset, and is bounded on its own: one Reset per device at a time.
 func (s *Scheduler) Admit(ctx context.Context, device wire.DeviceID, uid uint32, class Class) (*Ticket, *wire.Error) {
 	s.mu.Lock()
+	if class == Store {
+		defer s.mu.Unlock()
+		if s.stores >= StoreBound || s.storeBy[uid] >= MaxStorePerUID {
+			return nil, busy("queue-full", "the store already has its limit of calls queued; nothing was sent")
+		}
+		s.stores++
+		s.storeBy[uid]++
+		return &Ticket{s: s, device: device, uid: uid, store: true}, nil
+	}
 	d := s.device(device)
 	switch {
 	case class == Reset && d.resetting:
@@ -142,6 +162,16 @@ func (t *Ticket) Release() {
 		return
 	}
 	t.once.Do(func() {
+		if t.store {
+			t.s.mu.Lock()
+			t.released = true
+			t.s.stores--
+			if t.s.storeBy[t.uid]--; t.s.storeBy[t.uid] <= 0 {
+				delete(t.s.storeBy, t.uid)
+			}
+			t.s.mu.Unlock()
+			return
+		}
 		if t.holding {
 			t.d.turn <- struct{}{}
 		}
@@ -166,8 +196,8 @@ func (t *Ticket) Release() {
 // Wedge marks the ticket's device wedged by call id: the watchdog's verdict. A released ticket wedges nothing, so a
 // watchdog racing the call's end cannot recreate an evicted entry or leave a wedge nobody owns.
 func (t *Ticket) Wedge(id wire.CallID) bool {
-	if t == nil || t.d == nil {
-		return false
+	if t == nil || t.d == nil || t.store {
+		return false // a store call has no device to wedge
 	}
 	t.s.mu.Lock()
 	defer t.s.mu.Unlock()

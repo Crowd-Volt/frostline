@@ -212,3 +212,69 @@ func TestResetIsBoundedPerDevice(t *testing.T) {
 		r2.Release()
 	}
 }
+
+// A store call (`_session`, `_owner`) has its own lane: a device lane that is full, wedged or the box's MaxAdmitted do not
+// refuse it, it has its own per-account and box limits, and it never wedges anything.
+func TestStoreCallsHaveALaneOfTheirOwn(t *testing.T) {
+	s := NewScheduler(16)
+	const lane = wire.DeviceID("-1001")
+	for range MaxPerUIDPerDevice {
+		if _, e := s.Admit(t.Context(), lane, 1001, Shared); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, e := s.Admit(t.Context(), lane, 1001, Shared); e == nil {
+		t.Fatal("the lane was not full")
+	}
+	s.Wedge(lane, "c1")
+	held := make([]*Ticket, 0, MaxStorePerUID)
+	for range MaxStorePerUID {
+		tk, e := s.Admit(t.Context(), lane, 1001, Store)
+		if e != nil {
+			t.Fatalf("a store call was refused beside a full, wedged lane: %v", e)
+		}
+		if tk.Wedge("c2") {
+			t.Fatal("a store call wedged a device")
+		}
+		held = append(held, tk)
+	}
+	if _, e := s.Admit(t.Context(), lane, 1001, Store); e == nil || e.Code != wire.CodeBusy || e.Effect != wire.EffectNone {
+		t.Fatalf("one account held more than its share of the store lane: %v", e)
+	}
+	if tk, e := s.Admit(t.Context(), lane, 1002, Store); e != nil {
+		t.Fatalf("another account was crowded out of the store lane: %v", e)
+	} else {
+		tk.Release()
+	}
+	held[0].Release()
+	held[0].Release() // idempotent
+	tk, e := s.Admit(t.Context(), lane, 1001, Store)
+	if e != nil {
+		t.Fatalf("a released store place was not freed: %v", e)
+	}
+	tk.Release()
+	for _, h := range held[1:] {
+		h.Release()
+	}
+	if s.stores != 0 || len(s.storeBy) != 0 {
+		t.Fatalf("store places leaked: %d %v", s.stores, s.storeBy)
+	}
+}
+
+func TestStoreCallsAreNotCountedInTheBoxLimit(t *testing.T) {
+	s := NewScheduler(MaxAdmitted)
+	for i := range MaxAdmitted {
+		uid := uint32(2000 + i) //nolint:gosec // i < MaxAdmitted
+		if _, e := s.Admit(t.Context(), wire.DeviceID("d"+strconv.Itoa(i)), uid, Shared); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if _, e := s.Admit(t.Context(), "dx", 3000, Shared); e == nil {
+		t.Fatal("the box was not full")
+	}
+	if tk, e := s.Admit(t.Context(), "dx", 3000, Store); e != nil {
+		t.Fatalf("a full box refused a store call: %v", e)
+	} else {
+		tk.Release()
+	}
+}

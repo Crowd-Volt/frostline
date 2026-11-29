@@ -26,7 +26,8 @@ import (
 
 // Limits (design §3, root's rulings 9).
 const (
-	MaxPerUID     = 8                       // connections one uid may hold at once (root is exempt)
+	MaxPerUID     = 8                       // calls one uid may hold at once (root is exempt)
+	MaxStoreConns = 32                      // store calls (`_session`, `_owner`) one uid may hold besides, each made by a call above
 	QueueBound    = 16                      // calls admitted per device, running or waiting
 	CallReadLimit = 5 * time.Second         // time a peer has to send its call frame after it connects
 	DrainCap      = 5 * time.Second         // how long a stop waits for calls in flight before it ends them
@@ -168,7 +169,9 @@ func (s semaphore) Release() { <-s }
 
 // Server is the box service.
 type Server struct {
-	perUID     map[uint32]int
+	perUID     map[uint32]int // connections, from accept to the end of the call
+	callsUID   map[uint32]int // calls other than store calls, from the decoded verb to the end of the call
+	storesUID  map[uint32]int // store calls
 	admitting  semaphore
 	sched      *Scheduler
 	stopped    chan struct{}
@@ -216,7 +219,7 @@ func NewServer(config *Config) (*Server, error) {
 	}
 	return &Server{cfg: cfg, sched: NewScheduler(QueueBound), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
 		acceptDone: make(chan struct{}),
-		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, state: Starting}, nil
+		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, storesUID: map[uint32]int{}, state: Starting}, nil
 }
 
 // Scheduler exposes the device scheduler (tests).
@@ -396,7 +399,7 @@ func (s *Server) handle(raw *net.UnixConn) {
 		return
 	}
 	if !s.takeSlot(kuid) {
-		s.refuse(c, "", wire.OutputHuman, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", MaxPerUID)),
+		s.refuse(c, "", wire.OutputHuman, busy("connections", fmt.Sprintf("this account already has %d Frostline connections open", MaxPerUID+MaxStoreConns)),
 			exitFor(wire.CodeBusy))
 		return
 	}
@@ -542,14 +545,38 @@ func (s *Server) reauthorize(pol local.Policy, p local.Principal, verb *Verb, w 
 	return nil
 }
 
+// takeSlot admits a connection before its call frame is read, so it does not yet know whether the call is a store call:
+// the ceiling is the sum of both limits, which keeps one account's connections from crowding out another's.
 func (s *Server) takeSlot(uid uint32) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if uid != 0 && s.perUID[uid] >= MaxPerUID {
+	if uid != 0 && s.perUID[uid] >= MaxPerUID+MaxStoreConns {
 		return false
 	}
 	s.perUID[uid]++
 	return true
+}
+
+// takeCall holds the account's share for a decoded call: MaxPerUID calls, and besides them MaxStoreConns store calls,
+// which the tools of a running call make (a call never fails to read its own session because the account runs other calls).
+func (s *Server) takeCall(uid uint32, store bool) (release func(), ok bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	held, limit := s.callsUID, MaxPerUID
+	if store {
+		held, limit = s.storesUID, MaxStoreConns
+	}
+	if uid != 0 && held[uid] >= limit {
+		return nil, false
+	}
+	held[uid]++
+	return func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		if held[uid]--; held[uid] <= 0 {
+			delete(held, uid)
+		}
+	}, true
 }
 
 // Slots is how many connections uid holds now (tests wait on it instead of on time).
@@ -586,6 +613,14 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		s.refuse(c, string(w.Verb), w.Output, usage("unknown command "+string(w.Verb)), 2)
 		return
 	}
+	releaseCall, ok := s.takeCall(p.UID, authz.StoreVerb(verb.Name))
+	if !ok {
+		step(CeRefused)
+		s.refuse(c, string(w.Verb), w.Output, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", MaxPerUID)),
+			exitFor(wire.CodeBusy))
+		return
+	}
+	defer releaseCall()
 	// A declared origin can only narrow a call. Privileged forwarding stays
 	// on the direct sudo path, and Code Mode always gets the live custody check.
 	if w.Origin.Restricted() && verb.Name == "forward" && !servedForwardRead(w) {
@@ -759,7 +794,9 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		device = wire.DeviceID("-" + strconv.FormatUint(uint64(p.UID), 10))
 	}
 	class := Shared
-	if verb.Impl == ImplGo && !isRead(verb.Name) && verb.Guard.DeviceGate == "owner" {
+	if authz.StoreVerb(verb.Name) {
+		class = Store
+	} else if verb.Impl == ImplGo && !isRead(verb.Name) && verb.Guard.DeviceGate == "owner" {
 		class = Exclusive
 	}
 	// Read frames from the caller while the call waits and runs: stdin (for a verb that reads it), stdin_eof, cancel; a

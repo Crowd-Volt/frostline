@@ -492,7 +492,7 @@ func TestPerUIDConnectionCap(t *testing.T) {
 	if got := b.srv.Slots(uid); got != service.MaxPerUID {
 		t.Fatalf("service holds %d of %d slots", got, service.MaxPerUID)
 	}
-	r := collect(t, dial(t, b.sock))
+	r := roundTrip(t, b.sock, call("look", "dx", `{}`, nil))
 	if r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeBusy {
 		t.Fatalf("%+v", r)
 	}
