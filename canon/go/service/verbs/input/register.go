@@ -15,7 +15,7 @@ func (v *Verbs) Natives(catalog *schema.Catalog, pages *service.PageSlot) []serv
 	for _, verb := range []struct {
 		handler Handler
 		name    string
-	}{{v.Swipe(), "swipe"}, {v.Key(), "key"}, {v.Back(), "back"}, {v.Type(), "type"}} {
+	}{{v.Swipe(), "swipe"}, {v.Key(), "key"}, {v.Back(), "back"}, {v.Type(), "type"}, {v.Multitouch(), "multitouch"}, {v.TapLabel(), "tap-label"}} {
 		row, ok := catalog.Verbs[verb.name]
 		if !ok || row.Impl != string(service.ImplGo) {
 			continue

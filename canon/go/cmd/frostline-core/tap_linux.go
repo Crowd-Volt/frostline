@@ -60,13 +60,13 @@ func nativeInput(ctx context.Context, legacy service.LegacyRunner, catalog *sche
 	if _, err := log.Reconcile(ctx, native.openRequestLog); err != nil {
 		return nil, nil, err
 	}
+	input := inputverbs.New(tap.New(log, clock), native.inputTarget, hostfacts.OpenObserver(state, uid, store), &observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}).
+		WithTyping(inputverbs.Typing{Open: hostfacts.OpenTypist(state, uid, store), Controlled: hostfacts.ControlledFieldClasses(home)}).
+		WithLabels(&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(), Pages: pages}, hostfacts.StatusBarHeight(home, state, uid, store))
 	var natives []service.Native
 	if tapEnabled {
-		natives = append(natives, inputverbs.TapNative(tap.New(log, clock), native.target, inputverbs.TapFallback(legacy)))
+		natives = append(natives, input.TapNative(tap.New(log, clock), native.target, inputverbs.TapFallback(legacy)))
 	}
-	input := inputverbs.New(tap.New(log, clock), native.inputTarget, hostfacts.OpenObserver(state, uid, store),
-		&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}).
-		WithTyping(inputverbs.Typing{Open: hostfacts.OpenTypist(state, uid, store), Controlled: hostfacts.ControlledFieldClasses(home)})
 	return append(natives, input.Natives(catalog, pages)...), native.close, nil
 }
 

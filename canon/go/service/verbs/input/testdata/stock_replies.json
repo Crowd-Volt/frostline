@@ -1,0 +1,6 @@
+{
+ "_doc": "Replies of the sealed 4.38.6 (the Python verbs) on lab 4, 11-29: tap-label General in Settings, multitouch of a two-finger spread on Wikipedia's map, and tap X Y --hold 11000. The Go handlers must answer every key with the same JSON type.",
+ "tap-label": {"ok":true,"label":"General","cls":"SwiftUI.AccessibilityNode","tap":[201,319.3],"frame":[16,293.3,370,52],"candidates":1,"plan":1,"injector":"done","settle":{"waited_ms":0,"stable":null},"selected_hittable":true,"effect":{"screen_changed":true,"tree_changed":true,"navigated":true,"target_hittable":true,"covered":false,"target":"General"},"settled":true,"settle_ms":934,"cmd":"tap-label","ms":1411.6,"time":{"base":"app","scale":1,"durations":{"settle_timeout":{"app_ms":5000.0,"wall_ms":5000.0,"given":"5.0"},"wait":{"app_ms":0.0,"wall_ms":0.0,"given":"0"}}}},
+ "multitouch": {"ok":true,"fingers":2,"duration_ms":460.0,"frames":30,"plan":15,"injector":"done","semantics":"frames","cmd":"multitouch","ms":544.6},
+ "long-press": {"x":201.0,"y":258.0,"ok":true,"plan":7,"injector":"done","effect":{"screen_changed":true,"tree_changed":true,"navigated":false,"target_hittable":true,"covered":false,"target":"Map"},"settled":true,"settle_ms":734,"cmd":"tap","ms":12301.0,"time":{"base":"app","scale":1,"durations":{"settle_timeout":{"app_ms":5000.0,"wall_ms":5000.0,"given":"5.0"}}}}
+}

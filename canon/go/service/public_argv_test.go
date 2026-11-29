@@ -22,7 +22,6 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		"forward":    {"ls"},
 		"frame":      {"status"},
 		"motion":     {"list"},
-		"multitouch": {"--surprise-key=--", "/gesture"},
 		"net":        {"probe", "https://example.com/", "--contains=--"},
 		"open-url":   {"https://example.com/"},
 		"pinch":      {"1.5"},
@@ -32,7 +31,6 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		"rotate":     {"left"},
 		"snapshot":   {"list"},
 		"take":       {"/out"},
-		"tap-label":  {"Continue"},
 		"test":       {"/suite.xctestrun"},
 		"trust":      {"list"},
 		"wait":       {"--for", "ready"},
@@ -77,7 +75,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		})
 		delete(custom, name)
 	}
-	if count != 42 || len(custom) != 0 {
+	if count != 40 || len(custom) != 0 {
 		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
 	}
 }
@@ -116,7 +114,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 			t.Errorf("registered %s without a generated status", name)
 		}
 	}
-	if !slices.Equal(coreOnly, []string{"flow", "multitouch", "push-file", "record", "relaunch", "tap-label", "test", "up", "version", "wait"}) {
+	if !slices.Equal(coreOnly, []string{"flow", "push-file", "record", "relaunch", "test", "up", "version", "wait"}) {
 		t.Fatalf("core-only dispatch set %v", coreOnly)
 	}
 	if !slices.Equal(got, want) {
@@ -131,7 +129,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 
 func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
 	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
-	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "back", "devices", "expect", "find", "key", "logs", "look", "ps", "remove", "screenshot", "swipe", "tap", "type", "ui-tree", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
+	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "back", "devices", "expect", "find", "key", "logs", "look", "multitouch", "ps", "remove", "screenshot", "swipe", "tap", "tap-label", "type", "ui-tree", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
 		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

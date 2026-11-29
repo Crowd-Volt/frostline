@@ -1,0 +1,403 @@
+package gesture
+
+import (
+	"encoding/json"
+	"math"
+	"slices"
+	"strings"
+)
+
+// The planners of `multitouch`: the injector steps Python's plan_multitouch, plan_multitouch_fit and plan_xctest_paths write.
+
+const (
+	// MaxFingers is how many fingers one gesture has.
+	MaxFingers = 5
+	// minFrameMS is the shortest frame period a gesture is resampled to.
+	minFrameMS = 4
+	// DefaultFrameMS is a gesture's frame period when its file names none.
+	DefaultFrameMS = 16
+	// XCTestHz is the touch-scan rate XCTest's pointer paths are played at.
+	XCTestHz = 60.0
+)
+
+// xctestCurve is Recap's touch curve, cubic-bezier(0.2621, 0.1795, 0.7583, 0.8902).
+var xctestCurve = bezierCurve([4]float64{0.2621, 0.1795, 0.7583, 0.8902})
+
+func fingerChecks(paths [][]Sample) error {
+	if len(paths) == 0 || len(paths) > MaxFingers {
+		return usagef("multitouch: 1..5 fingers")
+	}
+	for _, f := range paths {
+		if len(f) < 2 {
+			return usagef("multitouch: each finger needs >= 2 samples in time order")
+		}
+		for i := range len(f) - 1 {
+			if f[i+1].TMS < f[i].TMS {
+				return usagef("multitouch: each finger needs >= 2 samples in time order")
+			}
+		}
+	}
+	return nil
+}
+
+func clamp(x, y, width, height float64) (float64, float64) {
+	return min(max(x, 0.0), width-0.5), min(max(y, 0.0), height-0.5)
+}
+
+// PlanFingers is fingers' paths as touch frames every frameMS from the first down to the last up: positions interpolated
+// linearly, every finger in contact in every frame (moved or stationary), as a device reports it. Frames in which every finger
+// rests merge into the frame before, but for one keep-alive frame every holdFrameMS.
+func PlanFingers(paths [][]Sample, frameMS int64, width, height float64) ([]Step, error) {
+	if err := fingerChecks(paths); err != nil {
+		return nil, err
+	}
+	return planFingers(paths, frameMS, width, height), nil
+}
+
+func planFingers(paths [][]Sample, frameMS int64, width, height float64) []Step {
+	t0, t1 := math.Inf(1), math.Inf(-1)
+	for _, f := range paths {
+		t0, t1 = min(t0, f[0].TMS), max(t1, f[len(f)-1].TMS)
+	}
+	var ticks []float64
+	for k := range int64(math.Floor((t1-t0)/float64(frameMS))) + 1 {
+		ticks = append(ticks, t0+float64(k*frameMS))
+	}
+	for _, f := range paths {
+		ticks = append(ticks, f[0].TMS, f[len(f)-1].TMS)
+	}
+	slices.Sort(ticks)
+	ticks = slices.Compact(ticks)
+	type place struct {
+		x, y   float64
+		lifted bool
+	}
+	last := map[int]place{}
+	var out []Step
+	held, heldSince := false, 0.0
+	frameAt := -1
+	for i, t := range ticks {
+		var fingers []Step
+		allStay := true
+		for slot, f := range paths {
+			if t < f[0].TMS || t > f[len(f)-1].TMS {
+				continue
+			}
+			if p, seen := last[slot]; seen && p.lifted {
+				continue
+			}
+			x, y := at(f, t)
+			phase := uint32(phaseDown)
+			if p, seen := last[slot]; seen {
+				switch {
+				case t >= f[len(f)-1].TMS:
+					phase = phaseUp
+				case x != p.x || y != p.y:
+					phase = phaseMove
+				default:
+					phase = phaseStay
+				}
+			}
+			last[slot] = place{x: x, y: y, lifted: phase == phaseUp}
+			allStay = allStay && phase == phaseStay
+			cx, cy := clamp(x, y, width, height)
+			fingers = append(fingers, Step{Kind: Finger, X: cx, Y: cy, Arg: uint32(slot), Reserved: phase}) //nolint:gosec // at most 5
+		}
+		if len(fingers) == 0 {
+			continue
+		}
+		delay := int64(0)
+		if i+1 < len(ticks) {
+			delay = int64(math.RoundToEven(ticks[i+1] - t))
+		}
+		if allStay && len(out) != 0 && held && t-heldSince < holdFrameMS {
+			out[frameAt].Delay += ms(delay)
+			continue
+		}
+		held = allStay
+		if allStay {
+			heldSince = t
+		}
+		frameAt = len(out)
+		out = append(out, Step{Kind: TouchFrame, Delay: ms(delay), Arg: uint32(len(fingers))}) //nolint:gosec // at most 5
+		out = append(out, fingers...)
+	}
+	return out
+}
+
+// FitFingers is PlanFingers within the injector's step limit: stationary stretches are merged (a hold of any length fits), and a
+// gesture that still moves too long for its frame period is resampled at a coarser one, which is returned.
+func FitFingers(paths [][]Sample, frameMS int64, width, height float64) ([]Step, int64, error) {
+	if err := fingerChecks(paths); err != nil {
+		return nil, 0, err
+	}
+	frame := max(minFrameMS, frameMS)
+	for range 12 {
+		out := planFingers(paths, frame, width, height)
+		if len(out) <= MaxSteps {
+			return out, frame, nil
+		}
+		frame = int64(math.Ceil(float64(frame) * float64(len(out)) / float64(MaxSteps-16)))
+	}
+	return nil, 0, usagef("multitouch: the gesture needs more than %d injector steps even at frame_ms %d; split it", MaxSteps, frame)
+}
+
+type contact struct {
+	slot  int
+	x, y  float64
+	phase uint32
+}
+
+type pointerFrame struct {
+	fingers []contact
+	t       float64
+}
+
+// pointerFrames is XCTest's own pointer-path playback (testmanagerd and Recap, measured on runtime 23F77): a path of exactly down,
+// move, up is ONE move from the down point to the lift point over the whole time; any other path is played state by state, at
+// every distinct offset each finger in contact moving from its previous position to the new one over the time between the
+// offsets, one sample per touch-scan interval eased by Recap's touch curve and then the destination. Every sample is a move event,
+// also when the finger has not moved.
+func pointerFrames(paths [][]Sample, hz float64) []pointerFrame {
+	interval := 1000.0 / hz
+	if !slices.ContainsFunc(paths, func(f []Sample) bool { return len(f) != 3 }) {
+		short := make([][]Sample, len(paths))
+		for i, f := range paths {
+			short[i] = []Sample{f[0], f[2]}
+		}
+		paths = short
+	}
+	var offsets []float64
+	for _, f := range paths {
+		for _, s := range f {
+			offsets = append(offsets, s.TMS)
+		}
+	}
+	slices.Sort(offsets)
+	offsets = slices.Compact(offsets)
+	var frames []pointerFrame
+	cur := map[int][2]float64{}
+	now := offsets[0]
+	sortedCur := func() []int {
+		slots := make([]int, 0, len(cur))
+		for slot := range cur {
+			slots = append(slots, slot)
+		}
+		slices.Sort(slots)
+		return slots
+	}
+	for k, t := range offsets {
+		var downs, ups []int
+		for i, f := range paths {
+			if f[0].TMS == t {
+				downs = append(downs, i)
+			}
+			if _, in := cur[i]; in && f[len(f)-1].TMS == t {
+				ups = append(ups, i)
+			}
+		}
+		movers := map[int][2]float64{}
+		for i, f := range paths {
+			if _, in := cur[i]; in {
+				x, y := at(f, t)
+				movers[i] = [2]float64{x, y}
+			}
+		}
+		if len(movers) != 0 && k != 0 {
+			d := t - offsets[k-1]
+			start := maps(cur)
+			n := 1
+			for d > interval && float64(n)*interval <= d-interval+1e-6 {
+				e := xctestCurve(float64(n) * interval / d)
+				var fs []contact
+				for _, i := range sortedCur() {
+					x, y := cur[i][0], cur[i][1]
+					if to, moving := movers[i]; moving {
+						x, y = start[i][0]+(to[0]-start[i][0])*e, start[i][1]+(to[1]-start[i][1])*e
+					}
+					fs = append(fs, contact{i, x, y, phaseMove})
+					cur[i] = [2]float64{x, y}
+				}
+				frames = append(frames, pointerFrame{t: now + float64(n)*interval, fingers: fs})
+				n++
+			}
+			if d > interval {
+				now += float64(n) * interval
+			}
+			var fs []contact
+			for _, i := range sortedCur() {
+				if slices.Contains(ups, i) {
+					continue
+				}
+				p := cur[i]
+				if to, moving := movers[i]; moving {
+					p = to
+				}
+				fs = append(fs, contact{i, p[0], p[1], phaseMove})
+				cur[i] = p
+			}
+			if len(fs) != 0 {
+				frames = append(frames, pointerFrame{t: now, fingers: fs})
+			}
+		}
+		if len(downs) != 0 || len(ups) != 0 {
+			var fs []contact
+			for _, i := range sortedCur() {
+				if !slices.Contains(ups, i) {
+					fs = append(fs, contact{i, cur[i][0], cur[i][1], phaseStay})
+				}
+			}
+			for _, i := range ups {
+				p := cur[i]
+				if to, moving := movers[i]; moving {
+					p = to
+				}
+				fs = append(fs, contact{i, p[0], p[1], phaseUp})
+				delete(cur, i)
+			}
+			for _, i := range downs {
+				cur[i] = [2]float64{paths[i][0].X, paths[i][0].Y}
+				fs = append(fs, contact{i, cur[i][0], cur[i][1], phaseDown})
+			}
+			slices.SortFunc(fs, func(a, b contact) int { return a.slot - b.slot })
+			frames = append(frames, pointerFrame{t: now, fingers: fs})
+		}
+	}
+	return frames
+}
+
+func maps(from map[int][2]float64) map[int][2]float64 {
+	out := make(map[int][2]float64, len(from))
+	for k, v := range from {
+		out[k] = v
+	}
+	return out
+}
+
+// PlanXCTest is the paths as XCTest plays them, as an injector plan (frame delays rounded on the absolute schedule).
+func PlanXCTest(paths [][]Sample, width, height float64) ([]Step, error) {
+	if err := fingerChecks(paths); err != nil {
+		return nil, err
+	}
+	frames := pointerFrames(paths, XCTestHz)
+	if len(frames) == 0 {
+		return nil, usagef("multitouch: no finger goes down")
+	}
+	first := frames[0].t
+	var out []Step
+	for j, f := range frames {
+		delay := int64(0)
+		if j+1 < len(frames) {
+			delay = int64(math.RoundToEven(frames[j+1].t-first)) - int64(math.RoundToEven(f.t-first))
+		}
+		out = append(out, Step{Kind: TouchFrame, Delay: ms(max(0, delay)), Arg: uint32(len(f.fingers))}) //nolint:gosec // at most 5
+		for _, c := range f.fingers {
+			x, y := clamp(c.x, c.y, width, height)
+			out = append(out, Step{Kind: Finger, X: x, Y: y, Arg: uint32(c.slot), Reserved: c.phase}) //nolint:gosec // at most 5
+		}
+	}
+	if len(out) > MaxSteps {
+		return nil, usagef("multitouch: %d injector steps at %d Hz exceed %d; split the gesture", len(out), int(XCTestHz), MaxSteps)
+	}
+	return out, nil
+}
+
+// Frames is how many touch frames a plan has.
+func Frames(steps []Step) int {
+	n := 0
+	for _, s := range steps {
+		if s.Kind == TouchFrame {
+			n++
+		}
+	}
+	return n
+}
+
+// Shape is what a gesture file looks like, as every usage refusal about one says.
+const Shape = `A gesture is {"fingers": [FINGER, ...], "frame_ms": 16} or just the list of fingers; a finger is its samples in time order, ` +
+	`each [t_ms, x, y]: for example {"fingers": [[[0, 100, 300], [300, 100, 200]]]} is one finger moving up 100 points in 300 ms.`
+
+// Gesture is a decoded gesture file.
+type Gesture struct {
+	// Semantics is "frames", "xctest", or "" when the file names none.
+	Semantics string
+	// Paths are the fingers' samples in interface points.
+	Paths [][]Sample
+	// FrameMS is the frame period the file asks for, zero for none.
+	FrameMS int64
+}
+
+// ParseGesture reads a gesture file: {"fingers": [...], "frame_ms": N, "semantics": S} or a bare list of fingers.
+func ParseGesture(raw []byte) (Gesture, error) {
+	var document json.RawMessage
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return Gesture{}, usagef("%s", err.Error())
+	}
+	var out Gesture
+	fingers := document
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(document, &doc) == nil && doc != nil {
+		fingers = doc["fingers"]
+		if v, has := doc["frame_ms"]; has {
+			var n float64
+			if json.Unmarshal(v, &n) == nil {
+				out.FrameMS = int64(n)
+			}
+		}
+		if v, has := doc["semantics"]; has {
+			var s string
+			if json.Unmarshal(v, &s) == nil {
+				out.Semantics = s
+			}
+		}
+	}
+	var list []json.RawMessage
+	if json.Unmarshal(fingers, &list) != nil || len(list) == 0 {
+		return Gesture{}, usagef("multitouch: no fingers. %s", Shape)
+	}
+	for n, f := range list {
+		var samples []json.RawMessage
+		if json.Unmarshal(f, &samples) != nil || len(samples) == 0 {
+			return Gesture{}, usagef("multitouch: finger %d is not a list of samples. %s", n+1, Shape)
+		}
+		path := make([]Sample, 0, len(samples))
+		for m, s := range samples {
+			var triple []any
+			dec := json.NewDecoder(strings.NewReader(string(s)))
+			dec.UseNumber()
+			bad := dec.Decode(&triple) != nil || len(triple) != 3
+			var v [3]float64
+			for i := 0; !bad && i < 3; i++ {
+				num, isNumber := triple[i].(json.Number)
+				x, err := num.Float64()
+				bad = !isNumber || err != nil
+				v[i] = x
+			}
+			if bad {
+				return Gesture{}, usagef("multitouch: sample %d of finger %d is %s, not [t_ms, x, y] (three numbers). %s", m+1, n+1,
+					clip(string(s)), Shape)
+			}
+			path = append(path, Sample{TMS: v[0], X: v[1], Y: v[2]})
+		}
+		out.Paths = append(out.Paths, path)
+	}
+	return out, nil
+}
+
+// clip is json.dumps(sample)[:60], the sample as Python prints it.
+func clip(sample string) string {
+	var values []any
+	if json.Unmarshal([]byte(sample), &values) != nil {
+		return sample
+	}
+	parts := make([]string, len(values))
+	for i, v := range values {
+		raw, _ := json.Marshal(v)
+		parts[i] = string(raw)
+	}
+	text := "[" + strings.Join(parts, ", ") + "]"
+	if len([]rune(text)) > 60 {
+		text = string([]rune(text)[:60])
+	}
+	return text
+}

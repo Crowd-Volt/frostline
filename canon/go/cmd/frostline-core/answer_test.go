@@ -173,8 +173,9 @@ func TestInputVerbsAnswerWhileTheSessionChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := natives.Names(); len(got) != 4 {
-		t.Fatalf("the input verbs the manifest serves: %v", got)
+	names := natives.Names()
+	if len(names) < 4 {
+		t.Fatalf("the input verbs the manifest serves: %v", names)
 	}
 	sock, _, _ := walkBox(t, natives)
 	stop := make(chan struct{})
@@ -198,7 +199,7 @@ func TestInputVerbsAnswerWhileTheSessionChanges(t *testing.T) {
 		go func() {
 			defer workers.Done()
 			for i := range 24 {
-				name := natives.Names()[(worker+i)%4]
+				name := names[(worker+i)%len(names)]
 				r := callNative(t, sock, name)
 				if problem := judgeAnswer(&r, name); problem != "" {
 					failed.Store(fmt.Sprintf("%s #%d", name, i), fmt.Sprintf("%s (exit %v)", problem, r.exit))

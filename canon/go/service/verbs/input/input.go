@@ -110,6 +110,12 @@ type Verbs struct { //nolint:govet // read order
 	// millisecond is one millisecond of `back`'s own waits; tests shorten it.
 	millisecond time.Duration
 	typing      Typing
+	// finder is the search `tap-label` looks for its label with.
+	finder service.Finder
+	// copies bounds the gesture files read for `multitouch`: a read can stay in the kernel after its call ends.
+	copies gestureCopies
+	// statusBar is the height of the device's status bar, 0 when it is not known.
+	statusBar StatusBar
 	// now and pause are `type`'s clock; tests run it in virtual time.
 	now   func() time.Time
 	pause func(context.Context, time.Duration)

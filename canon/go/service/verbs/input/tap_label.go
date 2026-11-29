@@ -1,0 +1,471 @@
+package inputverbs
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"math"
+	"slices"
+	"strconv"
+	"time"
+
+	"frostline/domain/gesture"
+	"frostline/domain/model"
+	"frostline/domain/observe"
+	"frostline/ports"
+	"frostline/schema"
+	"frostline/service"
+	tapservice "frostline/service/tap"
+)
+
+// TapLabel serves `tap-label LABEL`: the visible node the label names, tapped once. Of the matches it takes the ones a touch
+// reaches (the app's hit test, and not under the keyboard), the exact label before a partial one, a hosted sheet or the system
+// alert before the app's own screen, a control before a plain view, and of those the last (the topmost). A match under the keyboard
+// is scrolled out from under it, twice at most. Unless --no-settle, the tap waits for the screen under the target to stop moving
+// and takes the node again from the settled screen: a sheet's tree frame is final while it still slides.
+type TapLabel struct{ verbs *Verbs }
+
+// TapLabel returns the tap-label handler.
+func (v *Verbs) TapLabel() *TapLabel { return &TapLabel{verbs: v} }
+
+// WithLabels sets what `tap-label` needs: find's search for its label, and the height of the status bar of a device.
+func (v *Verbs) WithLabels(finder service.Finder, bar StatusBar) *Verbs {
+	v.finder, v.statusBar = finder, bar
+	return v
+}
+
+// TapNative is the tap, ready to register: the Go tap, and a hold the control socket cannot press as a plan of one finger.
+func (v *Verbs) TapNative(runner *tapservice.Runner, target TapTarget, options ...TapOption) service.Native {
+	native := TapNative(runner, target, options...)
+	native.Handle = v.LongPress(native.Handle)
+	return native
+}
+
+const (
+	// labelSettle is the longest tap-label waits for the screen under its target to stop moving, and labelQuiet how long that
+	// screen must be still, both in app time.
+	labelSettle = 1.5
+	labelQuiet  = 0.25
+	// A match no touch reaches is looked at again for this long, at least, in app seconds.
+	coveredWait = 2.0
+	coveredPoll = 500 * time.Millisecond
+	// The scroll that takes a match out from under the keyboard: attempts, its length in app time, and the pause after it.
+	labelScrolls   = 2
+	labelScrollMS  = 350
+	labelScrollGap = 800 * time.Millisecond
+	// pointsBelow is the margin below the status bar's band within which a node is only reachable through the band.
+	pointsBelow = 4.0
+	// controlHoldMS is the longest hold a tap presses for as down, wait, up; a longer one is a plan of keep-alive frames.
+	controlHoldMS = 10_000
+
+	exitSelection = 13
+)
+
+type labelCall struct { //nolint:govet // read order
+	args          *schema.TapLabelArgs
+	index         *int64
+	scrollDir     string
+	label         string
+	options       common
+	scroll        int64
+	hold          int64
+	contains      bool
+	unique        bool
+	drawn         bool
+	noSettle      bool
+	allowCovered  bool // --allow-occluded and not --unique: the hit test, the covered-target refusal and the status-bar band are off
+	allowOccluded bool // --allow-occluded as given: only the keyboard scroll-out is off (Python input.py:298)
+	strictHit     bool
+}
+
+func parseTapLabel(call *service.Request) (labelCall, error) {
+	args, ok := typedArgs[schema.TapLabelArgs](call.Args)
+	if !ok {
+		return labelCall{}, &model.InvalidValue{Field: "tap-label arguments"}
+	}
+	if err := supported("tap-label", call.Args.Flags(), "--contains", "--index", "--unique", "--wait", "--hold", "--no-settle", "--drawn",
+		"--exact", "--allow-occluded", "--strict-hit", "--scroll", "--scroll-dir"); err != nil {
+		return labelCall{}, err
+	}
+	out := labelCall{args: args, index: args.Index, contains: set(args.Contains), unique: set(args.Unique), drawn: set(args.Drawn),
+		noSettle: set(args.NoSettle), allowCovered: set(args.AllowOccluded) && !set(args.Unique), allowOccluded: set(args.AllowOccluded), strictHit: set(args.StrictHit), hold: 80, scrollDir: "down",
+		options: common{settle: args.SettleTimeout, hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict),
+			expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectPixel, args.ExpectChange, args.ExpectNavigated,
+				args.ExpectContains, args.ExpectTimeout, args.Step)}}
+	if args.Label != nil {
+		out.label = *args.Label
+	}
+	if args.Hold != nil {
+		out.hold = *args.Hold
+	}
+	if args.Scroll != nil {
+		out.scroll = min(max(*args.Scroll, 0), observe.ScrollMaxPages)
+	}
+	if args.ScrollDir != nil {
+		out.scrollDir = *args.ScrollDir
+	}
+	if args.Label == nil {
+		return out, refusal("frostline tap-label --help", "tap-label takes a LABEL")
+	}
+	return out, out.options.check()
+}
+
+// seekFailure is a search that did not find, as a refusal of this verb.
+func seekFailure(f *service.SeekFailure) *typeFailure {
+	out := &typeFailure{kind: f.Kind, exit: f.Exit, message: f.Message}
+	for _, field := range f.Fields {
+		if field.Key == "next" {
+			_ = json.Unmarshal(field.Value, &out.next)
+			continue
+		}
+		out.extra = append(out.extra, member{field.Key, field.Value})
+	}
+	return out
+}
+
+// Handle finds the label, picks the node and taps it once.
+func (h *TapLabel) Handle(ctx context.Context, request Request) (Reply, error) {
+	parsed, err := parseTapLabel(request.Call)
+	if err != nil {
+		return Reply{}, err
+	}
+	if h.verbs.finder == nil {
+		return Reply{}, refusal("frostline find LABEL, then frostline tap X Y", "this core cannot look for a label")
+	}
+	ctx, cancel := deadline(ctx, parsed.options)
+	defer cancel()
+	device, early, err := h.verbs.open(ctx, request, parsed.options)
+	if err != nil || early != nil {
+		return Reply{Early: early}, err
+	}
+	if device.device.Held != nil {
+		// the tree cannot answer while a frame-step take holds the clock
+		return Reply{}, notTyped("usage", exitUsage, `frostline take DIR --frame-step 60 --step 'tap-label "General"'`,
+			"tap-label reads the screen, and a frame-step take holds the device clock: use tap X Y (frostline take --frame-step "+
+				"turns tap-label steps into points before it starts)")
+	}
+	run := &labelRun{TapLabel: h, labelCall: parsed, o: &device, keep: &choice{skipped: map[string]bool{}}}
+	return run.tap(ctx)
+}
+
+// labelRun is one tap-label call in flight.
+type labelRun struct { //nolint:govet // read order
+	*TapLabel
+	labelCall
+	o      *opened
+	obs    ports.Observer
+	keep   *choice
+	found  service.Found
+	report *observe.ScrollReport
+	// skippedCovered and scrolledOut say what the keyboard cost: the matches left out, and the scrolls it took.
+	skippedCovered, scrolledOut int
+}
+
+// look finds the label on the screen now: waiting wait app seconds, scrolling pages when it is not there, looking for ink when asked.
+func (r *labelRun) look(ctx context.Context, wait float64, pages int64, drawn bool) (service.Found, *labelView, error) {
+	q := service.SeekQuery{Label: r.label, Contains: r.contains, Drawn: drawn, Unique: r.unique, Wait: wait, Scroll: pages, ScrollDir: r.scrollDir}
+	found, failed := r.verbs.finder.Seek(ctx, r.o.request.Call, r.obs, q)
+	if failed != nil {
+		return found, nil, seekFailure(failed)
+	}
+	return found, viewOf(&found.Screen), nil
+}
+
+// waitFor is --wait, in app seconds, spelled as Python echoes it: the default "0", a number as a float.
+func (r *labelRun) waitFor() (float64, error) {
+	given := "0"
+	switch w := r.args.Wait; {
+	case w == nil:
+	case w.Text != nil:
+		given = *w.Text
+	case w.Number != nil && *w.Number != 0:
+		given = number(*w.Number).String()
+	}
+	parsed, err := gesture.ParseTime(given, "--wait", "s", r.o.scale())
+	if err != nil {
+		return 0, asRefusal(err)
+	}
+	r.o.times["wait"] = service.Duration{Given: parsed.Given, AppMS: parsed.AppMS, WallMS: parsed.WallMS}
+	return parsed.AppMS / 1000, nil
+}
+
+func (r *labelRun) tap(ctx context.Context) (Reply, error) {
+	wait, err := r.waitFor()
+	if err != nil {
+		return Reply{}, err
+	}
+	obs, err := r.verbs.screens(ctx, model.DeviceID(r.o.request.Call.Device))
+	if err != nil {
+		return Reply{}, unreadType(err)
+	}
+	r.obs = obs
+	found, view, err := r.look(ctx, wait, 0, r.drawn)
+	if err != nil {
+		return Reply{}, err
+	}
+	if len(found.Hits) == 0 && !r.unique && r.scroll > 0 {
+		if found, view, err = r.look(ctx, 0, r.scroll, r.drawn); err != nil {
+			return Reply{}, err
+		}
+	}
+	if found.Report != nil && found.Report.Pages > 0 {
+		r.report = found.Report
+	}
+	if len(found.Hits) == 0 {
+		return Reply{}, seekFailure(r.verbs.finder.NoMatch(r.label, &found))
+	}
+	if r.unique && len(found.Hits) != 1 {
+		return Reply{}, seekFailure(r.verbs.finder.Ambiguous(&found))
+	}
+	r.found = found
+	pool := r.candidates(ctx, obs, view, found.Hits, r.keep)
+	if !r.unique && !r.allowCovered && view.unreached(pool) {
+		// every match is covered by another view: the screen may be about to change
+		end := r.verbs.now().Add(time.Duration(max(wait, coveredWait) * float64(r.o.scale()) * float64(time.Second)))
+		for r.verbs.now().Before(end) && view.unreached(pool) && ctx.Err() == nil {
+			r.verbs.pause(ctx, coveredPoll)
+			again, next, lookErr := r.look(ctx, 0, 0, false)
+			if lookErr != nil {
+				return Reply{}, lookErr
+			}
+			if len(again.Hits) != 0 {
+				found, view = again, next
+				pool = r.candidates(ctx, obs, view, again.Hits, r.keep)
+			}
+		}
+	}
+	if !r.allowOccluded {
+		if pool, view, err = r.clearOfKeyboard(ctx, view, pool); err != nil {
+			return Reply{}, err
+		}
+	}
+	return r.settleAndTap(ctx, view, r.pick(view, pool))
+}
+
+// clearOfKeyboard keeps the matches the keyboard does not cover. When it covers them all, the content above it is scrolled up (twice
+// at most) and the screen read again; still covered is a refusal, never a tap on the keyboard.
+func (r *labelRun) clearOfKeyboard(ctx context.Context, view *labelView, pool []int) ([]int, *labelView, error) {
+	for attempt := 0; ; attempt++ {
+		keyboards := view.keyboardViews()
+		free := slices.DeleteFunc(slices.Clone(pool), func(i int) bool { return view.covering(i, keyboards) })
+		if len(free) != 0 || len(keyboards) == 0 {
+			if len(free) < len(pool) {
+				r.skippedCovered, r.scrolledOut = len(pool)-len(free), attempt
+			}
+			if len(free) != 0 {
+				pool = free
+			}
+			return pool, view, nil
+		}
+		if r.unique || attempt == labelScrolls {
+			tail := "; scrolled twice and it stayed covered"
+			if r.unique {
+				tail = ""
+			}
+			frames := [][]float64{}
+			for _, i := range pool[:min(len(pool), labelReceivers)] {
+				frames = append(frames, view.raw[i].Frame)
+			}
+			failed := notTyped("occluded", exitFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
+				"%s is only under the keyboard%s", observe.PyRepr(r.label), tail)
+			failed.extra = []member{{"frames", frames}}
+			return nil, nil, failed
+		}
+		if err := r.scrollOut(ctx, view, keyboards, pool[len(pool)-1], attempt+1); err != nil {
+			return nil, nil, err
+		}
+		r.verbs.pause(ctx, labelScrollGap)
+		found, next, err := r.look(ctx, 0, 0, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		view = next
+		if pool = r.candidates(ctx, r.obs, view, found.Hits, r.keep); len(pool) == 0 {
+			return nil, nil, notTyped("not-found", exitNotFound, "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10",
+				"no visible node labelled %s after scrolling it out from under the keyboard", observe.PyRepr(r.label))
+		}
+	}
+}
+
+// scrollOut drags the content above the keyboard up, so that the match is clear of it.
+func (r *labelRun) scrollOut(ctx context.Context, w *labelView, keyboards []*observe.Node, match, n int) error {
+	width, _ := w.screen.Geometry.Bounds(model.SpaceInterface)
+	top := w.height() * 0.6
+	if len(keyboards) != 0 {
+		top = keyboards[0].Frame[1]
+		for _, k := range keyboards {
+			top = min(top, k.Frame[1])
+		}
+	}
+	aim := w.up[match].Center[1]
+	travel := math.Min(math.Max(aim-(top-80), 120), top-140)
+	x, y := float64(width)/2, math.Max(math.Min(top-40, aim), 200)
+	geometry := w.screen.Geometry
+	x0, y0 := geometry.DisplayPoint(w.screen.Orientation, x, y)
+	x1, y1 := geometry.DisplayPoint(w.screen.Orientation, x, math.Max(y-travel, 100))
+	plan := gesture.Swipe{X0: x0, Y0: y0, X1: x1, Y1: y1, MS: labelScrollMS}
+	steps, err := plan.Plan()
+	if err != nil {
+		return asRefusal(err)
+	}
+	_, err = r.verbs.sendAlso(ctx, r.o, steps, "tap-label-scroll", n)
+	return err
+}
+
+// sendAlso is one more input of a call that has its own: journaled once under an id of its own, without watching the screen.
+func (v *Verbs) sendAlso(ctx context.Context, o *opened, steps []gesture.Step, name string, n int) (sent, error) {
+	call := *o.request.Call
+	sum := sha256.Sum256([]byte(name + "/" + string(o.request.Call.RequestID) + "/" + strconv.Itoa(n)))
+	call.RequestID = model.RequestID(hex.EncodeToString(sum[:16]))
+	second := *o
+	second.request.Call, second.options.noWait, second.before = &call, true, nil
+	second.device.Call.Baseline = nil
+	return v.send(ctx, &second, steps)
+}
+
+// stillness is what the wait for the screen under the target saw.
+type stillness struct {
+	stable    *bool
+	waitedMS  int64
+	animating bool
+}
+
+// holdStill waits until the screen under the node has stopped moving, at most labelSettle of app time: a tap on a sheet that still
+// slides would land where the target was.
+func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int) stillness {
+	scale := float64(r.o.scale())
+	began := r.verbs.now()
+	var watch *observe.StillWatch
+	for ctx.Err() == nil {
+		count, known := r.obs.Activity(ctx)
+		hashes, grid, err := r.obs.Tiles(ctx, false)
+		t := r.verbs.now().Sub(began).Seconds() / scale
+		if err == nil {
+			if watch == nil {
+				var target map[int]bool
+				if f := w.raw[i].Frame; len(f) == 4 {
+					target = grid.TilesIn([4]float64{f[0], f[1], f[2], f[3]})
+				}
+				if len(target) == 0 {
+					target = nil
+				}
+				watch = observe.NewStillWatch(grid, labelQuiet, false, target, 0, false)
+			}
+			if verdict := watch.Feed(t, hashes); verdict != nil {
+				yes := verdict.Still
+				return stillness{waitedMS: r.wallMS(began), stable: &yes}
+			}
+		}
+		if t >= labelSettle {
+			break
+		}
+		left := time.Duration((labelSettle - t) * scale * float64(time.Second))
+		if known {
+			_ = r.obs.AwaitPresent(ctx, count, max(min(50*time.Millisecond, left), time.Millisecond))
+		} else {
+			r.verbs.pause(ctx, min(50*time.Millisecond, left))
+		}
+	}
+	no := false
+	out := stillness{waitedMS: r.wallMS(began), stable: &no}
+	if watch != nil {
+		out.animating = len(watch.Moving().Tiles) != 0
+	}
+	return out
+}
+
+func (r *labelRun) wallMS(since time.Time) int64 {
+	return int64(math.RoundToEven(r.verbs.now().Sub(since).Seconds() * 1000))
+}
+
+// settleAndTap waits for the screen under the node to stop moving, takes the node again from the settled screen, and taps it.
+func (r *labelRun) settleAndTap(ctx context.Context, w *labelView, node int) (Reply, error) {
+	out := &labelReply{}
+	ink := r.inkOf(ctx, w, node)
+	credit := r.o.request.Call.Env["FROSTLINE_TAP_CREDIT"] != "0"
+	age, told := r.obs.LastChangeAge(ctx)
+	still := credit && told && age.Seconds() >= labelQuiet && !r.animationPending(ctx)
+	if !r.noSettle && !still {
+		s := r.holdStill(ctx, w, node)
+		out.Settle = settleInfo{WaitedMS: s.waitedMS, Stable: s.stable}
+		out.TargetAnimating = s.animating && s.stable != nil && !*s.stable
+		found, fresh, err := r.look(ctx, 0, 0, false)
+		if err != nil {
+			return Reply{}, err
+		}
+		if r.unique && (len(found.Hits) != 1 || !sameSelection(&w.raw[node], &fresh.raw[found.Hits[0]])) {
+			return Reply{}, notTyped("selection-changed", exitSelection, "read the current tree and retry",
+				"the unique candidate changed while settling")
+		}
+		if len(found.Hits) != 0 {
+			pool := r.candidates(ctx, r.obs, fresh, found.Hits, r.keep)
+			if !r.allowCovered {
+				keyboards := fresh.keyboardViews()
+				pool = slices.DeleteFunc(pool, func(i int) bool { return fresh.covering(i, keyboards) })
+				if len(pool) == 0 {
+					failed := notTyped("occluded", exitFailed, "frostline key return (dismiss the keyboard), or --allow-occluded",
+						"%s moved under the keyboard before the tap", observe.PyRepr(r.label))
+					failed.extra = []member{{"covered_by", []map[string]string{{"cls": "keyboard"}}}}
+					return Reply{}, failed
+				}
+			}
+			w, node = fresh, r.pick(fresh, pool)
+			if r.drawn {
+				// the settled frame decides; an earlier verdict carries over
+				if now := r.inkNow(ctx, w, node); now {
+					ink = true
+				}
+			}
+		}
+	}
+	return r.fire(ctx, w, node, out, ink)
+}
+
+func sameSelection(before, after *observe.Node) bool {
+	return before.ID == after.ID && before.Parent == after.Parent && before.Identifier == after.Identifier &&
+		before.Label == after.Label && before.Text == after.Text && before.Class == after.Class && before.Process == after.Process &&
+		before.PID == after.PID && before.Synthetic == after.Synthetic && slices.Equal(before.Frame, after.Frame) &&
+		slices.Equal(before.Center, after.Center) && equalIndex(before.HostedIndex, after.HostedIndex)
+}
+
+func equalIndex(a, b *int) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }
+
+// inkOf is the verdict --drawn reports for the node the search found: ink in its frame (true or false), or "ocr" when the frame's
+// text shows the label and no node holds ink. It is nil without --drawn.
+func (r *labelRun) inkOf(_ context.Context, w *labelView, i int) any {
+	if !r.drawn {
+		return nil
+	}
+	if r.found.ByOCR {
+		return "ocr"
+	}
+	return r.found.Drawn[w.up[i].ID]
+}
+
+// inkNow is whether the node holds ink on the frame now.
+func (r *labelRun) inkNow(ctx context.Context, w *labelView, i int) bool {
+	pixels, err := r.obs.Frame(ctx)
+	if err != nil {
+		return false
+	}
+	ink, ok := observe.NodeInk(pixels.RGBA, pixels.Width, pixels.Height, w.raw[i].Frame)
+	return ok && ink.Share >= observe.InkMinShare && ink.Pixels >= observe.InkMinPixels
+}
+
+// animationPending reports whether QuartzCore says an animation runs.
+func (r *labelRun) animationPending(ctx context.Context) bool { return r.obs.AnimationPending(ctx) }
+
+// StatusBar is how tall the status bar of a device is, in points: what its device profile says, 0 when that is not known.
+type StatusBar func(ctx context.Context, device model.DeviceID) float64
+
+// pressSteps is the press: down at the point for the hold, then up; a hold the control socket cannot press is a plan of one
+// finger's keep-alive frames.
+func pressSteps(w *labelView, x, y float64, hold int64) ([]gesture.Step, error) {
+	if hold <= controlHoldMS {
+		return []gesture.Step{{Kind: gesture.Down, X: x, Y: y, Delay: uint32(max(hold, 0))}, {Kind: gesture.Up, X: x, Y: y}}, nil //nolint:gosec // within 10 s
+	}
+	path := []gesture.Sample{{TMS: 0, X: x, Y: y}, {TMS: float64(hold), X: x, Y: y}}
+	steps, _, err := gesture.FitFingers([][]gesture.Sample{path}, gesture.DefaultFrameMS, float64(w.screen.Geometry.Width), float64(w.screen.Geometry.Height))
+	return steps, asRefusal(err)
+}

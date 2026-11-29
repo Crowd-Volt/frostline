@@ -33,21 +33,6 @@ _spec.loader.exec_module(F)
 sys.argv = _argv
 
 
-class Gesture(unittest.TestCase):
-    def refused(self, fingers):
-        with self.assertRaises(F.Fail) as caught:
-            F._check_fingers(fingers)
-        self.assertEqual(caught.exception.kind, 'usage')
-        self.assertIn('[t_ms, x, y]', caught.exception.message)
-
-    def test_wrong_shapes_are_usage_errors_that_show_the_shape(self):
-        for bad in ([[[1.0]]], [[{'x': 100, 'y': 300, 't': 0}, {'x': 100, 'y': 200, 't': 300}]], [], None, [[]], [3], [[[0, 1, 'a']]]):
-            self.refused(bad)
-
-    def test_the_documented_shape_passes(self):
-        F._check_fingers([[[0, 100, 300], [300, 100, 200]], [[0, 50, 300], [300, 60, 200]]])
-
-
 class Bench(unittest.TestCase):
     def call(self, argv):
         out, err = io.StringIO(), io.StringIO()

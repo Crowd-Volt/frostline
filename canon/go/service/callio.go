@@ -21,10 +21,11 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		return wire.CheckFD(specs[0].Kind, files[0])
 	}
+	if verb.Name == "multitouch" {
+		expected = wire.FDSpec{Name: "path", Kind: wire.FDInFile}
+	}
 	if verb.Impl == ImplLegacy {
 		switch verb.Name {
-		case "multitouch":
-			expected = wire.FDSpec{Name: "path", Kind: wire.FDInFile}
 		case "up", "relaunch":
 			if len(specs) == 0 && len(files) == 0 {
 				return nil

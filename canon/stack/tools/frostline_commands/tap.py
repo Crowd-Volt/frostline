@@ -72,27 +72,16 @@ def tap_point(args: TapArgs, host: Host) -> Result:
         control = host._control_socket_call(session, "tap", x=dx, y=dy, hold_ms=hold)
     if control is None:
         if hold > CONTROL_HOLD_MAX_MS:
-            number, reply = long_press(host, session, (dx, dy), size, hold)
-        else:
-            number, reply = host.send_plan(session, host.plan_tap(dx, dy, hold))
+            raise host.Fail(
+                "usage",
+                "a hold over 10 s is a long press, which the Go core sends: use the installed frostline command",
+                next="frostline tap X Y --hold 20000",
+            )
+        number, reply = host.send_plan(session, host.plan_tap(dx, dy, hold))
         state = reply.get("status")
     else:
         number, state = control["plan"], control["injector"]
     return dict(where, ok=state in ("done", "queued"), plan=number, injector=state)
-
-
-def long_press(
-    host: Host,
-    session: dict[str, Any],
-    point: tuple[float, float],
-    size: tuple[int, int],
-    hold: int,
-) -> tuple[int, dict]:
-    """One finger held in place, as a plan with keep-alive frames; the wait covers the whole hold."""
-    path = [(0.0, *point), (float(hold), *point)]
-    pressed, _ = host.plan_multitouch_fit([path], 16, size=size)
-    wall_s = hold / 1000.0 * host.session_time_scale(session)
-    return host.send_plan(session, pressed, timeout=10 + wall_s)
 
 
 def double_tap(

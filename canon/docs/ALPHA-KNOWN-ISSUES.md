@@ -4,7 +4,7 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
-## New in 0.1: `swipe`, `key`, `back` and `type` are answered by the Go core
+## New in 0.1: `swipe`, `key`, `back`, `type`, `tap-label` and `multitouch` are answered by the Go core
 
 - Replies keep their fields (`ok`, `from`/`to`/`duration_ms`/`ease`/`kick` or `key`/`count`/`held`, `plan`,
   `injector`, `effect`, `settled`, `settle_ms`, `time`). `--no-wait`, `--settle-timeout`, `--strict`, `--between`,
@@ -53,6 +53,26 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
   - while a frame-step take or `frame freeze` holds the device clock, `type` is refused with nothing sent;
   - the old check's debugging switches (its forced one-key pace, old timing, hash, trace, focus wait, retype pace and
     key hold time) no longer change `type`.
+- **`tap-label`** keeps its reply fields (`label`, `cls`, `tap`, `frame`, `candidates`, `plan`, `injector`, `settle`, and when they
+  apply `target_animating`, `occlusion`, `scrolled`/`scroll`, `covered_by`, `skipped_unhittable`, `selected_hittable`,
+  `hit_moved`, `occluded_receiver`/`occluded_tap`, `drawn`, then `effect`, `settled`, `settle_ms`, `time`), its options
+  (`--contains`, `--index`, `--unique`, `--wait`, `--hold`, `--no-settle`, `--drawn`, `--scroll`, `--scroll-dir`,
+  `--allow-occluded`, `--strict-hit`, `--expect-*`) and its failures (`not-found`, `ambiguous`, `occluded`, `not-drawn`,
+  `selection-changed`). It searches as `find` does. What differs:
+  - `--only`, `--verify-settle`, `--surprise-key`, `--surprise-config` and `--keep-target` are refused with nothing sent; run
+    `frostline look` after the tap for the rows;
+  - a label under the status bar is moved below it only where the device profile says how tall the bar is and the screen
+    shows a status-bar view; the check that looked for the status-bar window is gone;
+  - the global `--verbose` no longer adds a hosted view service's process name to the reply;
+  - the scrolls that take a label out from under the keyboard, and `--scroll`'s pages, are inputs of their own, journaled
+    under ids derived from the call's;
+  - while a frame-step take or `frame freeze` holds the device clock, `tap-label` is refused with nothing sent, as before.
+- **`multitouch FILE`** keeps its reply (`fingers`, `duration_ms`, `frames`, `plan`, `injector`, `semantics`, `frame_ms_used`)
+  and its two semantics. The file is read by the core as a regular file of at most 16 MiB and is checked before anything is
+  planned (1 to 5 fingers, 2 to 4,096 samples each, at most 600 s); `multitouch -` (stdin) is gone.
+- **`tap --hold`** over 10 s (a long press) is one finger held for the whole time, sent as a plan, by the Go core. It takes
+  `X Y`, `REF` and `--text`, `--expect-*`, `--no-wait` and `--settle-timeout`; `--count`, `--gap`, `--wait` and `--ocr-only` do
+  not go with it.
 - A flow's `inputText` and `eraseText` still run the Python code, until flows move to the Go core. The two rules above
   about selections and unfinished keys hold for them too, for a field typed in one run of keys.
 - A device takes 65,536 inputs in one app launch. Typing into a React Native field, and typing a secret or into a

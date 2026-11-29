@@ -125,10 +125,6 @@
    "offset": {
     "count": 12,
     "digest": "eceb5f80f81a6405c6e9c908c278e63ee1d6235e1af510d070601f8bbd811bef"
-   },
-   "version": {
-    "count": 1,
-    "digest": "83a14616e9fa6b8969ed5242c18d40d0c408b73e1d9025282e5bf0bf9f9eed36"
    }
   },
   "canon/stack/tools/frostline_demand.py": {

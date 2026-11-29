@@ -893,10 +893,6 @@ def r_look(ui, o, cfg):
     return lines
 
 
-def r_taplabel(ui, o, cfg):
-    return [_ok(ui, 'Tapped %s' % json.dumps(o.get('label') or o.get('tapped') or ''))]
-
-
 def _selftest_summary(k, c):
     if not c.get('ok') and c.get('error'):
         return c['error'][:120]
@@ -1028,7 +1024,7 @@ def r_autopsy(ui: object, o: dict, cfg: object) -> list[str]:
 
 
 RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 
-          'look': r_look, 'tap-label': r_taplabel, 'selftest': r_selftest,
+          'look': r_look, 'selftest': r_selftest,
           'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
           'report': r_report, 'autopsy': r_autopsy, 'gc': r_gc}
 

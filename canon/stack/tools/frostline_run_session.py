@@ -19,12 +19,7 @@ from types import ModuleType
 import frostline_ctrl_sock as CTRL
 from frostline_served import started_in_run
 
-VERBS = frozenset(
-    (
-        "tap",
-        "tap-label",
-    )
-)
+VERBS = frozenset(("tap",))
 
 
 def _wait(fd: int, event: int, deadline: float | None) -> None:
@@ -72,7 +67,6 @@ def _send(fd: int, data: bytes, deadline: float | None) -> None:
 
 _FLAGS = {
     "tap": {"--hold"},
-    "tap-label": {"--contains", "--index", "--wait"},
 }
 
 
@@ -81,7 +75,7 @@ def accepts(argv: list[str]) -> bool:
         return False
     for word in argv[1:]:
         if word == "--":
-            return argv[0] in {"tap-label"}
+            return False
         if (
             word.startswith("-")
             and word != "-"

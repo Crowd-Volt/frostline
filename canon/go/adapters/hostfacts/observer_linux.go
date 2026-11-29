@@ -161,6 +161,17 @@ func (o observer) LastChangeAge(ctx context.Context) (time.Duration, bool) {
 	return time.Duration(host - min(changed, host)), true
 }
 
+// AnimationPending reads the display host's animation-pending record. A folder that cannot be opened is "pending": unknown is never
+// "no animation".
+func (o observer) AnimationPending(ctx context.Context) bool {
+	dir, err := OpenFrames(ctx, o.session.state, o.session.uid, &o.session.session)
+	if err != nil {
+		return true
+	}
+	defer func() { _ = dir.Close() }()
+	return frames.ReadAnimationPending(ctx, dir)
+}
+
 func (o observer) ForwardsDown(ctx context.Context) []string {
 	if ctx.Err() != nil {
 		return nil

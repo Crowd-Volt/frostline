@@ -3,7 +3,6 @@ package gesture
 import (
 	"math"
 	"regexp"
-	"slices"
 	"strconv"
 )
 
@@ -56,6 +55,11 @@ func Ease(name string) (Curve, error) {
 			return nil, usagef("ease: cubic-bezier x1 and x2 must be in 0..1")
 		}
 	}
+	return bezierCurve(c), nil
+}
+
+// bezierCurve is the easing of cubic-bezier(x1,y1,x2,y2): bisection on the curve's x, so a plan is the same on every run.
+func bezierCurve(c [4]float64) Curve {
 	x1, y1, x2, y2 := c[0], c[1], c[2], c[3]
 	bezier := func(a, b, u float64) float64 {
 		// Each product is rounded before the sum, so the compiler cannot fuse them: the plan is the same on every machine.
@@ -74,7 +78,7 @@ func Ease(name string) (Curve, error) {
 			}
 		}
 		return bezier(y1, y2, (lo+hi)/2)
-	}, nil
+	}
 }
 
 // Swipe is one finger's swipe from X0,Y0 to X1,Y1 over MS of app time.
@@ -164,7 +168,7 @@ func PlanDrag(path []Sample, width, height float64) ([]Step, error) {
 	}
 	frame := int64(dragFrameMS)
 	for range 12 {
-		out := frames(path, frame, width, height)
+		out := planFingers([][]Sample{path}, frame, width, height)
 		if len(out) <= MaxSteps {
 			return out, nil
 		}
@@ -186,55 +190,4 @@ func at(path []Sample, t float64) (x, y float64) {
 	}
 	last := path[len(path)-1]
 	return last.X, last.Y
-}
-
-func frames(path []Sample, frameMS int64, width, height float64) []Step {
-	first, last := path[0].TMS, path[len(path)-1].TMS
-	var ticks []float64
-	for k := range int64((last-first)/float64(frameMS)) + 1 {
-		ticks = append(ticks, first+float64(k*frameMS))
-	}
-	ticks = append(ticks, first, last)
-	slices.Sort(ticks)
-	ticks = slices.Compact(ticks)
-	var out []Step
-	var down, lifted bool
-	var heldX, heldY, heldSince float64
-	held := false
-	frameAt := -1 // the index of the latest frame step kept
-	for i, t := range ticks {
-		if lifted {
-			break
-		}
-		x, y := at(path, t)
-		phase := uint32(phaseStay)
-		switch {
-		case !down:
-			phase = phaseDown
-		case t >= last:
-			phase = phaseUp
-		case x != heldX || y != heldY:
-			phase = phaseMove
-		}
-		down, lifted, heldX, heldY = true, phase == phaseUp, x, y
-		delay := int64(0)
-		if i+1 < len(ticks) {
-			delay = int64(math.RoundToEven(ticks[i+1] - t))
-		}
-		// A hold is not a stream of identical frames: stationary frames merge into the frame before, but for one keep-alive
-		// frame every holdFrameMS.
-		still := phase == phaseStay
-		if still && len(out) != 0 && held && t-heldSince < holdFrameMS {
-			out[frameAt].Delay += ms(delay)
-			continue
-		}
-		held = still
-		if still {
-			heldSince = t
-		}
-		frameAt = len(out)
-		out = append(out, Step{Kind: TouchFrame, Delay: ms(delay), Arg: 1},
-			Step{Kind: Finger, X: min(max(x, 0.0), width-0.5), Y: min(max(y, 0.0), height-0.5), Reserved: phase})
-	}
-	return out
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	domaintap "frostline/domain/tap"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -59,6 +60,9 @@ func TapRoute(args service.Args, granted bool, env map[string]string) (service.I
 	typed, ok := typedArgs[schema.TapArgs](args)
 	if !ok {
 		return "", fmt.Errorf("%w: tap arguments", service.ErrArgs)
+	}
+	if typed.Hold != nil && *typed.Hold > domaintap.ControlMaxHoldMS {
+		return service.ImplGo, nil // a long press is a plan, which only the Go core sends
 	}
 	for _, key := range tapPythonEnv() {
 		if _, set := env[key]; set {

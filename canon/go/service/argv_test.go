@@ -226,10 +226,7 @@ func TestNewLegacyVerbsEncodeThroughTheirSchema(t *testing.T) {
 		verb string
 		args json.RawMessage
 		want []string
-	}{
-		{"multitouch", json.RawMessage(`{"path":"/tmp/gesture.json","surprise_key":"--","keep_target":["--device=foreign"]}`),
-			[]string{"--surprise-key=--", "--keep-target=--device=foreign", "/tmp/gesture.json"}},
-	} {
+	}{} {
 		decoder := decoders[tc.verb]
 		if decoder == nil {
 			t.Fatalf("no decoder for %s", tc.verb)

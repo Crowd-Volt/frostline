@@ -13,7 +13,6 @@ import time
 
 # verbs with their own argv (or an interactive prompt) keep stdin: the MCP server, exec's tool, the installer flows
 STDIN_VERBS = {'_blob', 'run-session', 'watch', 'mcp', 'run', 'exec', 'setup', 'update', '_scrub', 'forward'}
-MULTITOUCH_INPUT_BYTES = 16 << 20
 
 
 def needs_stdin(argv):
@@ -22,9 +21,9 @@ def needs_stdin(argv):
     words = [x for x in argv if not x.startswith('-')]
     if not words or words[0] in STDIN_VERBS:
         return bool(words)
-    for i, x in enumerate(argv):
+    for x in argv:
         if x == '--':
-            return words[0] == 'multitouch' and argv[i + 1:] == ['-']
+            return False
         if x == '-':
             return True
         if x == '--secret' and words[0] == 'type':

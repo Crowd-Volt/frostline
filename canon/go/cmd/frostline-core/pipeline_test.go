@@ -196,13 +196,14 @@ func callNative(t *testing.T, sock, name string) reply {
 		device = ""
 	}
 	body, given := map[string]string{"tap": `{"x":10,"y":20}`, "swipe": `{"x1":200,"y1":700,"x2":200,"y2":300,"ms":300}`,
-		"key": `{"name":"return","count":1}`, "type": `{"text":"hello","check":true,"verify":true}`}[name]
+		"key": `{"name":"return","count":1}`, "type": `{"text":"hello","check":true,"verify":true}`, "tap-label": `{"label":"Next"}`}[name]
 	if !given {
 		body = `{}`
 	}
 	c := call(name, device, body, nil)
 	w := dial(t, sock)
-	if name == "add" { // an app folder's tar comes in a descriptor
+	switch name {
+	case "add": // an app folder's tar comes in a descriptor
 		input, err := os.CreateTemp(t.TempDir(), "app-*.tar")
 		must(t, err)
 		c.Args = json.RawMessage(`{"source":"/caller/Demo.app"}`)
@@ -212,7 +213,19 @@ func callNative(t *testing.T, sock, name string) reply {
 		must(t, w.Send(c, ro))
 		_ = ro.Close()
 		_ = input.Close()
-	} else {
+	case "multitouch": // a gesture file comes in a descriptor
+		input, err := os.CreateTemp(t.TempDir(), "gesture-*.json")
+		must(t, err)
+		_, err = input.WriteString(`[[[0,10,10],[300,20,20]]]`)
+		must(t, err)
+		c.Args = json.RawMessage(`{"path":"/caller/gesture.json"}`)
+		c.FDs = []wire.FDSpec{{Name: "path", Kind: wire.FDInFile}}
+		ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
+		must(t, err)
+		must(t, w.Send(c, ro))
+		_ = ro.Close()
+		_ = input.Close()
+	default:
 		must(t, w.Send(c))
 	}
 	return collect(t, w)
@@ -312,4 +325,3 @@ func TestAHandlerThatFailsIsAnsweredByThePipeline(t *testing.T) {
 		t.Errorf("a failed call still has its row: %q", rows)
 	}
 }
-

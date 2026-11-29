@@ -17,7 +17,6 @@ import (
 
 const (
 	maxScreenshotBytes = 64 << 20
-	maxGestureBytes    = 16 << 20
 	maxFlowPlanBytes   = 4 << 20
 	maxPushBytes       = 64 << 20
 	maxPushAppBytes    = 1 << 20
@@ -29,11 +28,6 @@ var errScreenshotArtifact = errors.New("invalid private screenshot output")
 func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiveLimit, appLimit int64) (string, error) {
 	var pattern string
 	switch c.Verb {
-	case "multitouch":
-		if c.InputFile == nil {
-			return "", errors.New("gesture file is missing")
-		}
-		pattern = "gesture-"
 	case "up", "relaunch":
 		if c.InputFile == nil {
 			return "", nil
@@ -53,10 +47,6 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiv
 	}
 	var stageErr error
 	switch c.Verb {
-	case "multitouch":
-		stageErr = b.gestures.run(ctx, c.Principal.UID, c.InputFile, func(ctx context.Context, input *os.File) error {
-			return prepareGesture(ctx, work, input)
-		})
 	case "add", "test", "up", "relaunch":
 		stageErr = stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit)
 	case "flow":
@@ -142,17 +132,6 @@ func sweepPrivateIO(state string, sessions hostfacts.SessionBook) error {
 		}
 	}
 	return sweepRecordings(context.Background(), state, sessions)
-}
-
-func prepareGesture(ctx context.Context, work string, input *os.File) error {
-	if err := stageInput(ctx, filepath.Join(work, "path.json"), input, wire.FDInFile, maxGestureBytes); err != nil {
-		return err
-	}
-	body, err := os.ReadFile(filepath.Join(work, "path.json")) //nolint:gosec // core-owned quarantine
-	if err != nil {
-		return fmt.Errorf("read private gesture: %w", err)
-	}
-	return validateGesture(body)
 }
 
 func stageInput(ctx context.Context, path string, input *os.File, kind wire.FDKind, limit int64) error {

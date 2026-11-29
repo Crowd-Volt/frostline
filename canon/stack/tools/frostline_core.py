@@ -77,7 +77,7 @@ import frostline_frame as FRAME   # noqa: E402
 import frostline_type_secret as TS   # cv-ci r2: flow secrets into controlled fields
 from frostline_type_secret import _alnum, _subseq
 from frostline_commands.host import Host as CommandHost  # noqa: E402
-from frostline_commands.defaults import EXPECT_TIMEOUT_S, KICK_MS, KICK_PT, LOOP_SHARE, SCROLL_MAX_PAGES, TEAM_CACHE_WARM_TIMEOUT_S  # noqa: E402
+from frostline_commands.defaults import EXPECT_TIMEOUT_S, KICK_MS, KICK_PT, LOOP_SHARE, TEAM_CACHE_WARM_TIMEOUT_S  # noqa: E402
 
 if TYPE_CHECKING:
     import frostline_net_probe as NP
@@ -88,7 +88,8 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'expect', 'find', 'key', 'logs', 'look', 'ps', 'remove', 'screenshot', 'swipe', 'tap', 'type', 'ui-tree', 'wait-for', 'wait-stable'})
+GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'expect', 'find', 'key', 'logs', 'look', 'multitouch', 'ps', 'remove', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
+                       'wait-for', 'wait-stable'})
 
 
 def via_front(me, args):
@@ -1573,97 +1574,6 @@ def plan_multitouch(paths, frame_ms=16, size=None):
 HOLD_FRAME_MS = 250   # lab 4 L4-0155: a held finger's keep-alive frame period
 SWIPE_MAX_MS = 60000   # lab 3 v122: one swipe plan at 8 ms moves (7500 moves) fits PLAN_MAX_STEPS
 PLAN_MAX_STEPS = 8192   # the injector's CV_PLAN_MAX_STEPS (lab 3 v122: was 512, which forced a 6.5 s drag to 27 ms frames)
-
-
-# lab 2 t120: XCTest's own pointer-path playback, so a gesture an agent sends to Apple's simulator through XCTest (agent-device's
-# swipe, XCUICoordinate drags) reaches the app as the same touch samples on Frostline. MEASURED (testmanagerd and Recap.framework of
-# runtime 23F77, disassembly; Apple's BikeShare trace inbox/lab2/mac-swipe-trace-results, 13/13 samples within 0.2 pt):
-# - testmanagerd plays a path of exactly down, move, up as ONE move from the down point to the lift point over the whole
-#   down-to-lift time (XCTouchGesturePerformer: the middle event's offset is not used). agent-device's swipe (down, move at 100 ms,
-#   lift at 100 + hold ms) therefore moves for the full 200 ms on Apple and has no resting finger at all.
-# - any other path is played state by state: at every distinct offset each finger in contact moves from its previous position to
-#   the new one over the time between the offsets (a stationary stretch is a move to the same point, so it has samples too).
-# - a move is Recap's -[RCPSyntheticEventStream moveToPoints:...duration:]: one sample per touch-scan interval (the simulator
-#   screen's touchScanRate, 60 Hz) eased by Recap's touch curve, cubic-bezier(0.2621, 0.1795, 0.7583, 0.8902)
-#   (RCPMediaTimingFunctionForInputType(0, 0)), then the destination; the lift carries the last point. Every sample is a move event
-#   (-[RCPSyntheticEventStream _updateTouchPoints:count:] event type 2), also when the finger has not moved: a finger resting before
-#   its lift reaches UIKit as samples (PH_MOVE at the same point), unlike plan_multitouch's merged PH_STAY keep-alive frames.
-RECAP_TOUCH_HZ = 60.0
-RECAP_TOUCH_CURVE = (0.2621, 0.1795, 0.7583, 0.8902)
-
-
-def xctest_pointer_frames(paths, hz=RECAP_TOUCH_HZ):
-    """paths: per finger [(t_ms, x, y), ...] as XCPointerEventPath events (down at the first, lift at the last). Returns
-    [(t_ms, [(slot, x, y, phase), ...]), ...] with phase PH_DOWN/PH_MOVE/PH_STAY/PH_UP, in time order."""
-    curve = ease_curve('cubic-bezier(%s)' % ','.join(str(c) for c in RECAP_TOUCH_CURVE))
-    iv = 1000.0 / hz
-    if all(len(f) == 3 for f in paths):   # testmanagerd: down, move, up = one move to the lift point over the whole time
-        paths = [[f[0], f[2]] for f in paths]
-    offsets = sorted(set(t for f in paths for t, _, _ in f))
-
-    def pos(f, t):   # the finger's point at offset t (an event there, or interpolated between its neighbours, as testmanagerd does)
-        for (ta, xa, ya), (tb, xb, yb) in zip(f, f[1:]):
-            if ta <= t <= tb:
-                u = 0.0 if tb == ta else (t - ta) / float(tb - ta)
-                return xa + (xb - xa) * u, ya + (yb - ya) * u
-        return f[-1][1], f[-1][2]
-    frames, cur, now = [], {}, offsets[0]   # cur: slot -> (x, y) while in contact; now: Recap's stream time
-    for k, t in enumerate(offsets):
-        downs = [i for i, f in enumerate(paths) if f[0][0] == t]
-        ups = [i for i, f in enumerate(paths) if f[-1][0] == t and i in cur]
-        movers = {i: pos(f, t) for i, f in enumerate(paths) if i in cur}
-        if movers and k:
-            d = t - offsets[k - 1]
-            start = dict(cur)
-            n = 1
-            while d > iv and n * iv <= d - iv + 1e-6:   # Recap: a sample per interval while elapsed < duration - interval
-                e = curve(n * iv / d)
-                fs = []
-                for i in sorted(cur):
-                    if i in movers:
-                        (x0, y0), (x1, y1) = start[i], movers[i]
-                        x, y = x0 + (x1 - x0) * e, y0 + (y1 - y0) * e
-                    else:
-                        x, y = cur[i]
-                    fs.append((i, x, y, PH_MOVE)); cur[i] = (x, y)   # Recap: every sample is a move event, moved or not
-                frames.append((now + n * iv, fs)); n += 1
-            now = now + (n * iv if d > iv else 0)
-            fs = []
-            for i in sorted(cur):   # then the destination (a lifting finger's destination rides on its lift)
-                if i in ups:
-                    continue
-                x, y = movers.get(i, cur[i])
-                fs.append((i, x, y, PH_MOVE)); cur[i] = (x, y)
-            if fs:
-                frames.append((now, fs))
-        if downs or ups:
-            fs = [(i, cur[i][0], cur[i][1], PH_STAY) for i in sorted(cur) if i not in ups]
-            for i in ups:
-                x, y = movers.get(i, cur[i]); fs.append((i, x, y, PH_UP)); del cur[i]
-            for i in downs:
-                cur[i] = (paths[i][0][1], paths[i][0][2]); fs.append((i, cur[i][0], cur[i][1], PH_DOWN))
-            frames.append((now, sorted(fs)))
-    return frames
-
-
-def plan_xctest_paths(paths, hz=RECAP_TOUCH_HZ, size=None):
-    """lab 2 t120: xctest_pointer_frames as an injector plan (frame delays rounded on the absolute schedule, like plan_swipe)."""
-    if not paths or len(paths) > 5:
-        raise Fail('usage', 'multitouch: 1..5 fingers')
-    sw, sh = size or (SCREEN_W, SCREEN_H)
-    for f in paths:
-        if len(f) < 2 or any(f[i + 1][0] < f[i][0] for i in range(len(f) - 1)):
-            raise Fail('usage', 'multitouch: each finger needs >= 2 samples in time order')
-    frames = xctest_pointer_frames(paths, hz)
-    t0 = frames[0][0]
-    out = []
-    for j, (t, fs) in enumerate(frames):
-        delay = int(round(frames[j + 1][0] - t0)) - int(round(t - t0)) if j + 1 < len(frames) else 0
-        out.append(step(STEP_TOUCH_FRAME, 0, 0, max(0, delay), len(fs)))
-        out.extend(step(STEP_FINGER, min(max(x, 0.0), sw - 0.5), min(max(y, 0.0), sh - 0.5), 0, i, ph) for i, x, y, ph in fs)
-    if len(out) > PLAN_MAX_STEPS:
-        raise Fail('usage', 'multitouch: %d injector steps at %d Hz exceed %d; split the gesture' % (len(out), hz, PLAN_MAX_STEPS))
-    return out
 
 
 def plan_multitouch_fit(paths, frame_ms=16, size=None):
@@ -7693,62 +7603,6 @@ def _frames(plan):
     return sum(1 for p in plan if struct.unpack('<I', p[:4])[0] == STEP_TOUCH_FRAME)
 
 
-GESTURE_SHAPE = ('A gesture is {"fingers": [FINGER, ...], "frame_ms": 16} or just the list of fingers; a finger is its samples in time order, '
-                 'each [t_ms, x, y]: for example {"fingers": [[[0, 100, 300], [300, 100, 200]]]} is one finger moving up 100 points in 300 ms.')
-
-
-def _check_fingers(fingers):
-    """r25 T6: bad input is a usage error that shows the shape (it ended in `internal`: a missing list index)"""
-    if not isinstance(fingers, list) or not fingers:
-        raise Fail('usage', 'multitouch: no fingers. ' + GESTURE_SHAPE)
-    for n, finger in enumerate(fingers, 1):
-        if not isinstance(finger, list) or not finger:
-            raise Fail('usage', 'multitouch: finger %d is not a list of samples. %s' % (n, GESTURE_SHAPE))
-        for m, sample in enumerate(finger, 1):
-            ok = isinstance(sample, (list, tuple)) and len(sample) == 3 and all(
-                isinstance(v, (int, float)) and not isinstance(v, bool) for v in sample)
-            if not ok:
-                raise Fail('usage', 'multitouch: sample %d of finger %d is %s, not [t_ms, x, y] (three numbers). %s'
-                           % (m, n, json.dumps(sample)[:60], GESTURE_SHAPE))
-
-
-def cmd_multitouch(a):
-    """lab 2 glass phase N: fingers from a JSON file: {"fingers": [[[t_ms, x, y], ...], ...], "frame_ms": 16} (or a bare list)"""
-    s = live_session()
-    sz = screen_size(s)
-    try:
-        if a.path == '-':
-            raw = sys.stdin.buffer.read(G.MULTITOUCH_INPUT_BYTES + 1)
-            if len(raw) > G.MULTITOUCH_INPUT_BYTES:
-                raise Fail('usage', 'multitouch: gesture input exceeds 16 MiB')
-            d = json.loads(raw)
-        else:
-            d = json.loads(Path(a.path).read_text())
-    except FileNotFoundError:
-        raise Fail('not-found', 'no file %s on the machine frostline runs on' % a.path, next='frostline help multitouch')
-    except ValueError as e:
-        raise Fail('usage', 'multitouch: %s is not JSON (%s). %s' % (a.path, e, GESTURE_SHAPE))
-    fingers = d.get('fingers') if isinstance(d, dict) else d
-    _check_fingers(fingers)
-    o = scene_orientation(s)   # lab 2 C119: finger points in interface points
-    fingers = [[(float(p[0]),) + tuple(map(float, to_display(o, float(p[1]), float(p[2]), size=sz))) for p in f] for f in fingers]
-    want = int((d.get('frame_ms') if isinstance(d, dict) else 0) or 16)
-    semantics = (d.get('semantics') if isinstance(d, dict) else None) or getattr(a, 'semantics', None) or 'frames'
-    if semantics not in ('frames', 'xctest'):
-        raise Fail('usage', 'multitouch: semantics is frames (default) or xctest')
-    if semantics == 'xctest':   # lab 2 t120: XCTest's pointer-path playback (plan_xctest_paths)
-        plan, fm = plan_xctest_paths(fingers, size=sz), want
-    else:
-        plan, fm = plan_multitouch_fit(fingers, want, size=sz)
-    dur = max(f[-1][0] for f in fingers) - min(f[0][0] for f in fingers)
-    n, r = send_plan(s, plan, timeout=10 + dur / 1000.0 * session_time_scale(s))
-    out = {'ok': FRAME.plan_done(r), 'fingers': len(fingers), 'duration_ms': dur, 'frames': _frames(plan),
-           'plan': n, 'injector': r.get('status'), 'semantics': semantics}
-    if fm != want:
-        out['frame_ms_used'] = fm   # L4-0155: resampled to fit the injector's 512 steps
-    return out
-
-
 def _device_clock(s: "LegacySession | None") -> "tuple[str, Any]":
     """live frame step: frostline_frame.device_clock, the launch mapping when there is no session or control folder to read"""
     try:
@@ -10712,9 +10566,9 @@ def surprise_config(value):
         raise argparse.ArgumentTypeError('invalid surprise configuration') from error
 
 
-# `swipe`, `key`, `back` and `type` are Go, and refuse these (the refusal names the command to run instead): the parser still reads
+# `swipe`, `key`, `back`, `type`, `tap-label` and `multitouch` are Go, and refuse these (the refusal names the command to run instead): the parser still reads
 # them, so that the refusal is what a caller gets, and neither --help nor help --json lists them.
-GO_INPUTS = ('swipe', 'key', 'back', 'type')
+GO_INPUTS = ('swipe', 'key', 'back', 'type', 'tap-label', 'multitouch')
 
 
 def add_settle_args(p, default, go=False):
@@ -11040,189 +10894,9 @@ def node_ink(raw, f, size=None):
     return round(n / float(len(px)), 4), n
 
 
-def node_drawn(raw, n, size=None):
-    r = node_ink(raw, n.get('f'), size=size)
-    return bool(r) and r[0] >= INK_MIN and r[1] >= INK_PX
-
-
-def ocr_shows(s, label):
-    import frostline_ocr as O
-    try:
-        return bool(O.find(ocr_frame(s)['lines'], label, True))
-    except Fail:
-        return False
-
-
 SUBSTRING_MIN = 3   # lab 2 t115: a label shorter than this (a key letter, a digit) never matches inside another name without --contains
 
 
-def find_nodes(s, a):
-    hits, nodes, _tree = find_nodes_tree(s, a)
-    return hits, nodes
-
-
-def find_nodes_tree(s, a):
-    """find_nodes, and the tree read it matched in (perf(ax): its scrollers, for tap-label --scroll)"""
-    deadline = time.time() + dur(a.wait or 0, '--wait', 's', n=session_time_scale(s)) * session_time_scale(s)   # lab 5 r5: app time
-    want_drawn = getattr(a, 'drawn', False)
-    tw = TreeWait(s, 0.3)   # lab 5 r5
-    while True:
-        tree = tw.last() if time.time() >= deadline else tw.read()
-        nodes = tree.get('nodes', [])
-        hits = match(nodes, a.label, a.contains)
-        if not hits and not a.contains and len(fold_label(a.label)) >= SUBSTRING_MIN:
-            hits = match(nodes, a.label, True)
-        # lab 2 t115: a label shorter than SUBSTRING_MIN (a key letter, a digit) matches only exactly, polled for the whole --wait.
-        # A third-party keyboard's keys are a hosted tree; with them missing from a read, tap-label "H" took the app's "Search"
-        # field and "I" the status bar's "Wi-Fi" (MEASURED lab 2 t115, Scribe's keyboard). --contains keeps the old behaviour.
-        if hits and want_drawn:   # L4-0138
-            raw = frame_bytes(s)
-            for n in hits:
-                n['drawn'] = node_drawn(raw, n)
-            if any(n['drawn'] for n in hits):
-                # every match stays a candidate: an empty text field has no ink of its own while its caption does (MEASURED
-                # turn 39, Bluesky: dropping the RCTUITextField made tap-label "Password" tap the caption, and the password
-                # went nowhere); the drawn rule only asks that what the label names is on screen
-                return hits, nodes, tree
-            if time.time() >= deadline:
-                if ocr_shows(s, a.label):
-                    for n in hits:
-                        n['drawn'] = 'ocr'
-                    return hits, nodes, tree
-                ink = [node_ink(raw, n.get('f')) for n in hits]
-                raise Fail('not-drawn', '%r is in the ui-tree but not drawn: no ink in its frame%s and OCR does not show it' % (
-                    a.label, '' if len(hits) == 1 else 's'), ink=[i[0] if i else None for i in ink][:8],
-                    frames=[n.get('f') for n in hits][:8])
-        elif hits or time.time() >= deadline:
-            return hits, nodes, tree
-        tw.pause()
-
-
-
-SCROLL_PAGE = 0.6            # a page = this share of the scroll view's visible extent
-SCROLL_MIN_MOVE = 1.0        # points of content offset that count as progress
-
-
-def pick_scroller(tree, later):
-    """the scroll view a `--scroll` page moves: of the visible scroll views that can still go that way, the one with the most
-    screen area (the page's main list, not a carousel inside a row), its vertical axis before its horizontal one.
-    Returns (scroller, axis) or (None, None); axes need the observer's `scrollers`."""
-    best, best_area = (None, None), -1.0
-    for sc in (tree or {}).get('scrollers') or []:
-        f = sc.get('f') or [0, 0, 0, 0]
-        area = float(f[2]) * float(f[3])
-        axes = sorted(sc.get('axes') or [], key=lambda x: x.get('a') != 'y')
-        for ax in axes:
-            room = (float(ax['max']) - float(ax['pos'])) if later else (float(ax['pos']) - float(ax['min']))
-            if room > SCROLL_MIN_MOVE and area > best_area:
-                best, best_area = (sc, ax), area
-                break
-    return best
-
-
-def scroll_state(tree, ref):
-    """the scroller and axis of REF (cls, id, axis name) in a later tree read: the nearest in frame to where it was"""
-    if not ref:
-        return None, None
-    cls, ident, name, frame = ref
-    found = []
-    for sc in (tree or {}).get('scrollers') or []:
-        if sc.get('cls') != cls or sc.get('id') != ident:
-            continue
-        for ax in sc.get('axes') or []:
-            if ax.get('a') == name:
-                f = sc.get('f') or [0, 0, 0, 0]
-                found.append((sum(abs(float(f[i]) - float(frame[i])) for i in range(4)), sc, ax))
-    found.sort(key=lambda x: x[0])
-    return (found[0][1], found[0][2]) if found else (None, None)
-
-
-def scroll_plan(sc, ax, later):
-    """a page: a drag along the axis's display direction `d` (the way the offset grows, so the viewport moves over the content), the
-    opposite way for later content (the content, and the finger, go against it), through the middle of the visible part, 60% of its extent;
-    it ends at rest (no fling: MEASURED on a 3000-row table a 300 ms swipe with the kick moved the content ~40 rows, 2.5 screens)"""
-    x, y, w, h = [float(v) for v in sc['f']]
-    dx, dy = [float(v) for v in ax['d']]
-    extent = abs(dx) * w + abs(dy) * h
-    half = SCROLL_PAGE * extent / 2.0
-    sign = -1.0 if later else 1.0
-    cx, cy = x + w / 2.0, y + h / 2.0
-    x0, y0 = cx - sign * dx * half, cy - sign * dy * half
-    x1, y1 = cx + sign * dx * half, cy + sign * dy * half
-    clamp = lambda v, hi: min(max(v, 1.0), hi - 1.0)
-    return (clamp(x0, SCREEN_W), clamp(y0, SCREEN_H), clamp(x1, SCREEN_W), clamp(y1, SCREEN_H))
-
-
-def scroll_find(s, a, tree=None):
-    """perf(ax): tap-label / find --scroll N. The default tree lists what is on screen (a long list's off-screen rows are not read), so a
-    label further down is found by scrolling to it: up to N pages (at most SCROLL_MAX_PAGES), the visible tree read after each, until a node
-    matches. Which way and when to stop come from the scroll view itself (the observer's `scrollers`: its content offset, its range and the
-    display direction the offset grows along, in the current interface orientation), not from the labels: the search ends when a page moves
-    the offset by less than a point (the end of the content), however often a label repeats. Only the largest visible scroll view moves.
-    The viewport stays where the search stopped, found or not. Returns (hits, nodes, report); report = {pages, stopped, ...} where it stopped:
-    stopped is found, limit (N pages), end (no room left that way), stuck (a page did not move it) or no-scroller."""
-    limit = min(max(int(getattr(a, 'scroll', 0) or 0), 0), SCROLL_MAX_PAGES)
-    later = getattr(a, 'scroll_dir', 'down') != 'up'
-    report = {'pages': 0, 'stopped': 'limit' if limit else 'none', 'requested': int(getattr(a, 'scroll', 0) or 0)}
-    nodes, ref = [], None
-    if limit and tree is None:
-        tree = get_tree(s)
-        nodes = tree.get('nodes', [])
-    for _ in range(limit):
-        sc, ax = scroll_state(tree, ref) if ref else pick_scroller(tree, later)
-        if sc is None:
-            sc, ax = pick_scroller(tree, later)
-        if sc is None:
-            every = sorted(((float((c.get('f') or [0, 0, 0, 0])[2]) * float((c.get('f') or [0, 0, 0, 0])[3]), i, c, x)
-                            for i, (c, x) in enumerate((c, x) for c in (tree or {}).get('scrollers') or [] for x in c.get('axes') or [])),
-                           key=lambda e: (-e[0], e[1]))
-            report['stopped'] = 'end' if every else 'no-scroller'
-            if every:   # nothing has room that way: say where the biggest one is
-                _, _, c, x = every[0]
-                report.update(container=c.get('cls'), axis=x['a'], offset=x['pos'], range=[x['min'], x['max']])
-            break
-        report.update(container=sc.get('cls'), axis=ax['a'], offset=ax['pos'], range=[ax['min'], ax['max']])
-        if sc.get('id'):
-            report['id'] = sc['id']
-        room = (float(ax['max']) - float(ax['pos'])) if later else (float(ax['pos']) - float(ax['min']))
-        if room <= SCROLL_MIN_MOVE:
-            report['stopped'] = 'end'
-            break
-        before = float(ax['pos'])
-        x0, y0, x1, y1 = scroll_plan(sc, ax, later)
-        send_plan(s, plan_swipe(x0, y0, x1, y1, 700, ease='ease-out', kick=False))
-        report['pages'] += 1
-        time.sleep(0.5)
-        hits, nodes, tree = find_nodes_tree(s, argparse.Namespace(**dict(vars(a), wait=0)))
-        ref = (sc.get('cls'), sc.get('id'), ax['a'], sc['f'])
-        sc2, ax2 = scroll_state(tree, ref)
-        if sc2 is not None:
-            report.update(offset=ax2['pos'], range=[ax2['min'], ax2['max']])
-        if hits:
-            report['stopped'] = 'found'
-            return hits, nodes, report
-        if sc2 is None or abs(float(ax2['pos']) - before) < SCROLL_MIN_MOVE:
-            report['stopped'] = 'stuck'
-            break
-        if ((float(ax2['max']) - float(ax2['pos'])) if later else (float(ax2['pos']) - float(ax2['min']))) <= SCROLL_MIN_MOVE:
-            report['stopped'] = 'end'   # this page reached the end of the content
-            break
-    return [], nodes, report
-
-
-def scroll_note(report):
-    """the words for where a --scroll search stopped"""
-    if not report or not report.get('pages') and report.get('stopped') in (None, 'none'):
-        return ''
-    why = {'limit': 'the page limit', 'end': 'the end of the content', 'stuck': 'a page that did not move the content',
-           'no-scroller': 'no scrollable view on screen', 'found': 'the match'}.get(report.get('stopped'), report.get('stopped'))
-    where = ''
-    if report.get('offset') is not None and report.get('range'):
-        where = ' at offset %g of %g..%g' % (report['offset'], report['range'][0], report['range'][1])
-    return ' after scrolling %d page(s), stopped at %s%s' % (report.get('pages', 0), why, where)
-
-
-TAP_SETTLE_S = 1.5   # lab 2 C60: the longest tap-label waits for the screen to stop moving
 # canon4.24 (wave 4: PocketDex+, Amperfy): the keyboard's own views, in its window or as the in-app host of a remote keyboard
 KEYBOARD_CLS = ('UIKB', 'KBKey', 'UIKeyboard', 'UIInputSetHostView', 'UIInputSetContainerView', '_UIRemoteKeyboardPlaceholderView',
                 'UIRemoteKeyboardWindow', 'TUIKeyplane', 'UISystemKeyboardDockController', '_UIKBCompatInputView')
@@ -11271,30 +10945,6 @@ def _covered(nodes, n, occ):
         if f[0] <= c[0] <= f[0] + f[2] and f[1] <= c[1] <= f[1] + f[3] and (win >= mine or why == 'keyboard'):
             return why
     return None
-
-
-def _tap_receiver(nodes, node):
-    receiver = next((n for n in nodes if node.get('hit_by') is not None and n.get('i') == node['hit_by']), None)
-    if receiver is None:
-        return {'cls': node.get('hit_by_cls') or 'unknown view'}
-    out = {'cls': receiver.get('cls') or 'unknown view', 'frame': receiver.get('f')}
-    if not (receiver.get('secure') or receiver.get('isSecure')):
-        label = _name(receiver)
-        if label:
-            out['label'] = label[:120]
-    return out
-
-
-def _tap_actionable(node):
-    cls = str(node.get('cls', ''))
-    return (node.get('button') or cls in ('UISwitch', 'UIControl', 'UISegmentedControl', 'UISlider')
-            or cls.endswith(('Button', 'Switch'))) and not (node.get('noint') or node.get('disabled'))
-
-
-def cmd_tap_label(a):
-    from frostline_commands import input
-
-    return input.tap_label(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 BACK_LABELS = ('Go back', 'Back')
@@ -16898,7 +16548,7 @@ def _member_io(a):
     _member_installed_apps(a)
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('up', 'relaunch', 'multitouch', 'test', 'flow', 'record', 'push-file')
+    bound_io = a.cmd in ('up', 'relaunch', 'test', 'flow', 'record', 'push-file')
     if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
         prefix, name = {
             'up': ('archive-', 'source.tar'),
@@ -16907,7 +16557,6 @@ def _member_io(a):
             'flow': ('archive-', 'plan.yaml'),
             'record': ('take-', 'output'),
             'push-file': ('archive-', 'source.bin'),
-            'multitouch': ('gesture-', 'path.json'),
         }[a.cmd]
         try:
             service = Path('/etc/frostline/user').read_text().strip()
@@ -17123,8 +16772,6 @@ def _member_io(a):
         elif cmd == 'test':
             a.junit = OUTS.file(a.junit)
             a.evidence_dir = OUTS.dir(getattr(a, 'evidence_dir', None))
-        elif cmd == 'multitouch' and a.path != '-':
-            os.close(USERS.stage_open(CALLER, a.path, os.O_RDONLY | os.O_NONBLOCK))
         # lab 4 L4-0240 (#438 review #3 R3): input paths are read as the service user: only what the member could read
         inputs = _member_inputs(a)
         for x in inputs:
@@ -17534,7 +17181,7 @@ def main(*, session_limit=None, headless_tree=None):
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
-            fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': cmd_multitouch,
+            fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': core_only_verb,
                   'take': cmd_take, 'frame': frame,
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': cmd_audio,
                   'forward': cmd_forward, '_scrub': cmd_scrub,

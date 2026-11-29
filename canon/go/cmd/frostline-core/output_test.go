@@ -2,14 +2,11 @@ package main
 
 import (
 	"bytes"
-	"context"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"frostline/adapters/legacy"
 	"frostline/api/local"
@@ -35,27 +32,6 @@ func TestScreenshotRefusesSubstitutedOutput(t *testing.T) {
 	must(t, os.Link(victim, path))
 	if err := sendScreenshot(c, dir); err == nil {
 		t.Error("hard link was accepted")
-	}
-}
-
-func TestGestureUsesABoundedPrivateCopy(t *testing.T) {
-	t.Parallel()
-	sourceDir, work := t.TempDir(), t.TempDir()
-	path := filepath.Join(sourceDir, "caller.json")
-	must(t, os.WriteFile(path, []byte("original"), 0o600))
-	source, err := os.Open(path) //nolint:gosec // test fixture
-	must(t, err)
-	defer func() { _ = source.Close() }()
-	must(t, stageInput(t.Context(), filepath.Join(work, "path.json"), source, wire.FDInFile, maxGestureBytes))
-	must(t, os.WriteFile(path, []byte("changed"), 0o600))
-	body, err := os.ReadFile(filepath.Join(work, "path.json")) //nolint:gosec // test fixture
-	must(t, err)
-	if string(body) != "original" {
-		t.Fatalf("private copy changed: %q", body)
-	}
-	must(t, os.Truncate(path, maxGestureBytes+1))
-	if err := stageInput(t.Context(), filepath.Join(t.TempDir(), "path.json"), source, wire.FDInFile, maxGestureBytes); err == nil || !strings.Contains(err.Error(), "size limit") {
-		t.Fatalf("oversize gesture: %v", err)
 	}
 }
 
@@ -90,47 +66,6 @@ func TestCoreIOSweepRemovesTransientDirs(t *testing.T) {
 	}
 }
 
-func TestGestureBridgeRejectsMissingOrInvalidInputBeforeSpawn(t *testing.T) {
-	t.Parallel()
-	state := t.TempDir()
-	path := filepath.Join(state, "gesture.json")
-	must(t, os.WriteFile(path, []byte(`[[[0,10,10],[1e9,20,20]]]`), 0o600))
-	b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: "/bin/true"}}
-	input, err := os.Open(path) //nolint:gosec // private test fixture
-	must(t, err)
-	defer func() { _ = input.Close() }()
-	for _, f := range []*os.File{nil, input} {
-		out := b.Run(t.Context(), &service.Request{Verb: "multitouch", Stdout: io.Discard, Stderr: io.Discard, InputFile: f})
-		if out.Started || out.Code != 125 {
-			t.Fatalf("unsafe gesture reached the wrapper: %+v", out)
-		}
-	}
-}
-
-func TestGestureStagingRestrictsAndClosesTheInput(t *testing.T) {
-	t.Parallel()
-	path := filepath.Join(t.TempDir(), "gesture.json")
-	writable, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // private test fixture
-	must(t, err)
-	defer func() { _ = writable.Close() }()
-	if stageErr := stageInput(t.Context(), filepath.Join(t.TempDir(), "path.json"), writable, wire.FDInFile, maxGestureBytes); stageErr == nil {
-		t.Fatal("writable file admitted")
-	}
-	input, err := os.Open(path) //nolint:gosec // private test fixture
-	must(t, err)
-	defer func() { _ = input.Close() }()
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	_ = stageInput(ctx, filepath.Join(t.TempDir(), "path.json"), input, wire.FDInFile, maxGestureBytes)
-	deadline := time.Now().Add(time.Second)
-	for time.Now().Before(deadline) {
-		if _, statErr := input.Stat(); errors.Is(statErr, os.ErrClosed) {
-			return
-		}
-		time.Sleep(time.Millisecond)
-	}
-	t.Fatal("cancelled input was not closed")
-}
 func TestArchiveQuotaRefusesASecondCallBeforeStaging(t *testing.T) {
 	t.Parallel()
 	state := t.TempDir()

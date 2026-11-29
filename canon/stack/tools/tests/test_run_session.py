@@ -41,7 +41,7 @@ class PipeTests(unittest.TestCase):
         import frostline_users as users
 
         run_id = "r-000000000000"
-        hot_verbs = (["tap-label", "--", "General"], ["tap", "20", "20", "--no-wait"])
+        hot_verbs = (["tap", "10", "10"], ["tap", "20", "20", "--no-wait"])
 
         def run_script(
             _script: str,
@@ -151,10 +151,7 @@ class PipeTests(unittest.TestCase):
         self.assertEqual(session.VERBS & caller.go_served_verbs(), {"tap"})
 
     def test_a_service_killed_mid_input_delivers_it_once(self) -> None:
-        for argv in (
-            ["tap", "20", "20"],
-            ["tap-label", "--", "hello"],
-        ):
+        for argv in (["tap", "20", "20"],):
             with self.subTest(argv[0]):
                 reply, delivered, ends_run = self._killed_in_flight(argv)
                 self.assertEqual(delivered, [argv[0]])
@@ -289,7 +286,10 @@ class PipeTests(unittest.TestCase):
         # look and screenshot are the Go core's: the session never takes them
         self.assertFalse(SESSION.accepts(["look", "--broker-frame"]))
         self.assertFalse(SESSION.accepts(["screenshot", "-"]))
-        self.assertTrue(SESSION.accepts(["tap-label", "--", "--device"]))
+        self.assertFalse(
+            SESSION.accepts(["tap-label", "--", "--device"])
+        )  # `tap-label` is the core's
+        self.assertFalse(SESSION.accepts(["tap", "--", "1", "1"]))
         self.assertFalse(SESSION.accepts(["type", "--", "a"]))  # `type` is the core's
 
     def test_device_started_after_service_open_stops_service_on_down(self) -> None:
@@ -439,7 +439,7 @@ class DispatchTests(unittest.TestCase):
                 core, "_member_io", side_effect=lambda _args: time.sleep(0.2)
             ):
                 with self.assertRaises(core.RunSessionExpired):
-                    SESSION._capture_call(core, ["tap-label", "x"], 0.03, 4096)
-            code, raw = SESSION._capture_call(core, ["tap-label", "x"], 1, 4096)
+                    SESSION._capture_call(core, ["tap", "1", "1"], 0.03, 4096)
+            code, raw = SESSION._capture_call(core, ["tap", "1", "1"], 1, 4096)
         self.assertEqual(code, core.EXIT["no-session"])
         self.assertEqual(json.loads(raw.splitlines()[-1])["error"], "no-session")

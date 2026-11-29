@@ -2455,7 +2455,7 @@ class TapLabelArgs:
 TAP_LABEL = Command[TapLabelArgs, Host, Result](
     name="tap-label",
     args_type=TapLabelArgs,
-    handler=LazyHandler("input", "tap_label"),
+    handler=LazyHandler("input", "core_only"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
         'frostline tap-label "Settings"',
@@ -2497,7 +2497,7 @@ TAP_LABEL = Command[TapLabelArgs, Host, Result](
         "tap-label": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.tap-label.r_taplabel",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
@@ -2508,14 +2508,12 @@ TAP_LABEL = Command[TapLabelArgs, Host, Result](
             },
             "kit": [
                 "frostline.py",
-                "frostline_cliux.py",
                 "frostline_commands/host.py",
                 "frostline_commands/input.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
-                "frostline_look.py",
                 "frostline_parser.py",
                 "frostline_tapjudge.py",
             ],

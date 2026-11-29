@@ -663,17 +663,6 @@ class HeldClockInput(unittest.TestCase):
                 16 + 2 * len(F.step(F.STEP_UP, 1, 2, 0)),
             )
 
-    def test_tap_label_refuses_at_once_under_a_held_clock(self) -> None:
-        self.status("paused")
-        a = F.parser().parse_args(["tap-label", "General"])
-        with (
-            mock.patch.object(F, "read_session", return_value=self.s),
-            mock.patch.object(F, "get_tree", side_effect=AssertionError("tree read")),
-        ):
-            with self.assertRaises(F.Fail) as e:
-                F.cmd_tap_label(a)
-        self.assertIn("tap X Y", e.exception.message)
-
 
 if __name__ == "__main__":
     unittest.main()

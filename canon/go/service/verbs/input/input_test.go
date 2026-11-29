@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -78,10 +79,14 @@ type box struct { //nolint:govet // read order
 	app *appScreen
 	// field is the text input `type` types into.
 	field *testField
+	// labels is the app `tap-label` looks at, and gesture the file `multitouch` plays.
+	labels  *labelScreens
+	gesture *os.File
 	// beforeInject is the target's step before an input, resolve the point a ref resolves to, and screenReads how often the
 	// effect's screen was read.
 	beforeInject func(context.Context) error
 	resolve      *model.Point
+	resolveErr   error
 	screenReads  int
 }
 
@@ -139,9 +144,17 @@ func (b *box) run(id string, argv ...string) *answer {
 	second := receipt
 	second.RequestID = model.RequestID(id + ".nudge")
 	nudged.Receipt = model.QueuedReceipt(second)
-	device := &still{Device: fake.NewDevice(b.clock, nil, []fake.ReceiptStep{delivered, nudged}), clock: b.clock}
+	still := &still{Device: fake.NewDevice(b.clock, nil, []fake.ReceiptStep{delivered, nudged}), clock: b.clock}
+	var device ports.Device = still
+	if b.labels != nil {
+		device = &anyRequest{still}
+	}
 	b.judge.plans = func() int { return len(b.sent) }
 	screens := func(context.Context, model.DeviceID) (ports.Observer, error) {
+		if b.labels != nil {
+			b.labels.sent = func() int { return len(b.sent) }
+			return b.labels, nil
+		}
 		if b.field != nil {
 			return &fieldScreen{field: b.field}, nil
 		}
@@ -158,13 +171,18 @@ func (b *box) run(id string, argv ...string) *answer {
 				sum := sha256.Sum256(append(slices.Clone(salt), steps...))
 				if b.field != nil {
 					b.field.salts = append(b.field.salts, len(salt))
-					return &typingDevice{still: device, field: b.field, steps: steps}, hex.EncodeToString(sum[:])
+					return &typingDevice{still: still, field: b.field, steps: steps}, hex.EncodeToString(sum[:])
 				}
 				return device, hex.EncodeToString(sum[:])
 			}}
 		admitted.Call.BeforeInject = b.beforeInject
-		if b.resolve != nil {
-			admitted.Call.Resolve = func(context.Context, *schema.TapArgs) (model.Point, error) { return *b.resolve, nil }
+		if b.resolve != nil || b.resolveErr != nil {
+			admitted.Call.Resolve = func(context.Context, *schema.TapArgs) (model.Point, error) {
+				if b.resolveErr != nil {
+					return model.Point{}, b.resolveErr
+				}
+				return *b.resolve, nil
+			}
 		}
 		if b.field != nil {
 			admitted.Call.Screen = func(context.Context) (tap.Screen, error) {
@@ -180,8 +198,22 @@ func (b *box) run(id string, argv ...string) *answer {
 		verbs.WithTyping(inputverbs.Typing{Controlled: []string{"RCT"},
 			Open: func(context.Context, model.DeviceID) (ports.Typist, error) { return b.field, nil }})
 	}
+	if b.labels != nil {
+		verbs.Virtual()
+		verbs.WithLabels(b.labels, func(context.Context, model.DeviceID) float64 { return b.labels.bar })
+	}
 	var handler inputverbs.Handler = verbs.Swipe()
+	var served service.Handler
 	switch argv[0] {
+	case "multitouch":
+		handler = verbs.Multitouch()
+	case "tap-label":
+		handler = verbs.TapLabel()
+	case "tap":
+		served = verbs.LongPress(func(context.Context, *service.Request) (service.Reply, error) {
+			t.Fatal("a tap that is no long press reached the tap handler")
+			return service.Reply{}, nil
+		})
 	case "key":
 		handler = verbs.Key()
 	case "back":
@@ -194,8 +226,12 @@ func (b *box) run(id string, argv ...string) *answer {
 		stdin = strings.NewReader(b.field.stdin)
 	}
 	var stdout bytes.Buffer
-	reply, _ := verbs.Serve(handler)(t.Context(), &service.Request{Verb: wire.VerbName(argv[0]), Args: args,
-		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, RequestID: model.RequestID(id), Stdin: stdin})
+	if served == nil {
+		served = verbs.Serve(handler)
+	}
+	reply, _ := served(t.Context(), &service.Request{Verb: wire.VerbName(argv[0]), Args: args, InputFile: b.gesture,
+		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, RequestID: model.RequestID(id), Stdin: stdin,
+		Env: map[string]string{}, Commit: func() error { return nil }})
 	out := &answer{outcome: reply}
 	out.raw = strings.TrimSpace(stdout.String())
 	if out.raw == "" && out.outcome.Err != nil {

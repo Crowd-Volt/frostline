@@ -83,6 +83,7 @@ func (o *fakeObserver) ActivityRecord(context.Context) (observe.ActivityRead, bo
 	o.recordAt++
 	return record, true
 }
+func (o *fakeObserver) AnimationPending(context.Context) bool               { return false }
 func (o *fakeObserver) LastChangeAge(context.Context) (time.Duration, bool) { return o.age, o.age != 0 }
 func (o *fakeObserver) ForwardsDown(context.Context) []string               { return o.forwards }
 func (o *fakeObserver) AwaitPresent(_ context.Context, _ uint64, wait time.Duration) error {

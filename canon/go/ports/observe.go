@@ -100,6 +100,9 @@ type Observer interface {
 	// LastChangeAge is how long ago the display last changed by its own record's time; false when it cannot be told (no record, or a
 	// device whose clock does not run at the host's rate).
 	LastChangeAge(ctx context.Context) (time.Duration, bool)
+	// AnimationPending says QuartzCore reports a running animation (the display host's own record). A record that cannot be read as
+	// "none" is pending: a settle never ends early on it.
+	AnimationPending(ctx context.Context) bool
 	// ForwardsDown names the session's forwards that are down, as "forward-down: NAME" (nothing when none is).
 	ForwardsDown(ctx context.Context) []string
 	// AwaitPresent returns when the display presented after count, or when wait has passed (a timeout is not an error).

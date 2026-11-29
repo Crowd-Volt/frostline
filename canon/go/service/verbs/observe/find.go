@@ -51,30 +51,16 @@ func (v *Verbs) find(ctx context.Context, c *service.Request) (service.Reply, er
 	if f != nil {
 		return r.failed(f), nil
 	}
-	deadline := r.clock.Now().Add(time.Duration(wait * float64(r.scale) * float64(time.Second)))
-	found, f := v.search(ctx, r, obs, args, deadline)
+	found, report, f := v.seek(ctx, c, r, obs, args, wait)
 	if f != nil {
 		return r.failed(f), nil
 	}
-	var report *observe.ScrollReport
-	if len(found.hits) == 0 && !unique && args.Scroll != nil && *args.Scroll > 0 {
-		found, report, f = v.scrollFind(ctx, c, r, obs, args, pages)
-		if f != nil {
-			return r.failed(f), nil
-		}
-	}
 	screen, hits, drawn, byOCR := found.screen, found.hits, found.drawn, found.byOCR
 	if len(hits) == 0 {
-		failed := fail("not-found", fmt.Sprintf("no visible node labelled %s%s", observe.PyRepr(label), report.Note())).
-			with("visible", observe.VisibleNames(screen.Nodes, 60))
-		if report != nil {
-			failed.with("scroll", report)
-		}
-		return r.failed(failed.with("next", "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10")), nil
+		return r.failed(noMatch(label, &screen, report)), nil
 	}
 	if unique && len(hits) != 1 {
-		return r.failed(fail("ambiguous", "expected one visible match").with("count", len(hits)).
-			with("candidates", candidates(screen.Nodes, hits)).with("next", "add --index N or a longer label")), nil
+		return r.failed(ambiguous(&screen, hits)), nil
 	}
 	annotated := v.annotate(ctx, obs, screen.Nodes, hits)
 	picked := make([]observe.Node, len(hits))
@@ -116,6 +102,35 @@ func (v *Verbs) find(ctx context.Context, c *service.Request) (service.Reply, er
 		reply.set("scroll", report)
 	}
 	return r.finish(reply, nil), nil
+}
+
+// noMatch is the failure of a search that found nothing.
+func noMatch(label string, screen *ports.Screen, report *observe.ScrollReport) *failure {
+	failed := fail("not-found", fmt.Sprintf("no visible node labelled %s%s", observe.PyRepr(label), report.Note())).
+		with("visible", observe.VisibleNames(screen.Nodes, 60))
+	if report != nil {
+		failed.with("scroll", report)
+	}
+	return failed.with("next", "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10")
+}
+
+// ambiguous is the failure of --unique over more than one match.
+func ambiguous(screen *ports.Screen, hits []int) *failure {
+	return fail("ambiguous", "expected one visible match").with("count", len(hits)).
+		with("candidates", candidates(screen.Nodes, hits)).with("next", "add --index N or a longer label")
+}
+
+// seek looks for the label, waiting for it up to wait app seconds and scrolling to it when --scroll says so.
+func (v *Verbs) seek(ctx context.Context, c *service.Request, r *run, obs ports.Observer, args *schema.FindArgs, wait float64) (searched, *observe.ScrollReport, *failure) {
+	deadline := r.clock.Now().Add(time.Duration(wait * float64(r.scale) * float64(time.Second)))
+	found, f := v.search(ctx, r, obs, args, deadline)
+	if f != nil {
+		return found, nil, f
+	}
+	if len(found.hits) == 0 && !flag(args.Unique) && args.Scroll != nil && *args.Scroll > 0 {
+		return v.scrollFind(ctx, c, r, obs, args, min(max(deref64(args.Scroll), 0), observe.ScrollMaxPages))
+	}
+	return found, nil, nil
 }
 
 // search reads the screen until a label matches or the deadline passes, and with --drawn until a match holds ink.

@@ -82,7 +82,6 @@ type legacyBridge struct {
 	blobs    *blobStore
 	procRoot string
 	pages    service.PageSlot // find --scroll's swipe, set when the core serves one
-	gestures gestureCopies
 	archives archiveBudget
 }
 

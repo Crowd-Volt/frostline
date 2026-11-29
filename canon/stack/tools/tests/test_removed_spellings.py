@@ -33,10 +33,7 @@ REMOVED = (
     (["hold", "105", "165"], "frostline swipe X1 Y1 X2 Y2 MS --hold MS"),
     (["recipe", "save"], "frostline flow FILE"),
 )
-REPLACEMENTS = (
-    ["tap", "201", "437", "--count", "2"],
-    ["tap", "105", "165", "--hold", "20000"],
-)
+REPLACEMENTS = (["tap", "201", "437", "--count", "2"],)
 
 
 class Pointers(Base):
@@ -144,19 +141,6 @@ class SamePlans(unittest.TestCase):
             with self.subTest(why=why), self.assertRaisesRegex(host.Fail, why):
                 tap.run(args, host)
         host.send_plan.assert_not_called()
-
-    def test_a_hold_longer_than_the_control_socket_takes_is_one_finger_and_waited_for(
-        self,
-    ) -> None:
-        host = fake_host()
-        host.session_time_scale.return_value = 8
-        tap.run(tap.TapArgs(x=105.0, y=165.0, hold=20000), host)
-        self.assertEqual(
-            host.plan_multitouch_fit.call_args.args[0],
-            [[(0.0, 105.0, 165.0), (20000.0, 105.0, 165.0)]],
-        )
-        self.assertEqual(host.send_plan.call_args.kwargs["timeout"], 10 + 20 * 8)
-        host._control_socket_call.assert_not_called()
 
     def test_code_mode_drag_sends_swipe_with_the_old_defaults(self) -> None:
         drag = {"kind": "drag", "fromPoint": {"x": 1, "y": 2}, "to": {"x": 3, "y": 4}}

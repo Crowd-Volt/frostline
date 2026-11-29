@@ -1,4 +1,4 @@
-package main
+package inputverbs
 
 import (
 	"context"
@@ -50,4 +50,11 @@ func TestBlockedGestureCopyReleasesCallButRetainsWorkerPermit(t *testing.T) {
 		t.Fatal("abandoned worker released its permit before the read completed")
 	}
 	must(t, source.Close())
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
 }
