@@ -31,6 +31,7 @@ type tapEffect struct {
 	NavigatedBy          json.RawMessage `json:"navigated_by,omitempty"`
 	TargetAnimating      bool            `json:"target_animating,omitempty"`
 	Target               string          `json:"target,omitempty"`
+	CoveredBy            string          `json:"covered_by,omitempty"`
 	ScreenMayBeStale     bool            `json:"screen_may_be_stale,omitempty"`
 	Note                 string          `json:"note,omitempty"`
 	Check                string          `json:"check,omitempty"`
@@ -131,10 +132,11 @@ func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapse
 	if unchanged && effect.TargetAnimating {
 		unchanged = judgeAfterAnimation(ctx, runner, device, result, effect, before)
 	}
-	if unchanged {
+	if is(effect.Covered) {
+		// The point was under another view or window: whatever changed, the touch went to that, not to the target.
+		effect.Note = coveredNote(effect, unchanged)
+	} else if unchanged {
 		switch {
-		case is(effect.Covered):
-			effect.Note = "no effect: another view covers the target"
 		case effect.TargetHittable != nil && !*effect.TargetHittable:
 			effect.Note = "no effect: nothing tappable is at that point"
 		default:
@@ -142,6 +144,18 @@ func watchedEffect(ctx context.Context, runner *tapservice.Runner, device *tapse
 		}
 	}
 	return out
+}
+
+// coveredNote says the tap went to what covers its target: a sheet, a floating window (a dev overlay, a chat bubble).
+func coveredNote(effect *tapEffect, unchanged bool) string {
+	by := ""
+	if effect.CoveredBy != "" {
+		by = " " + strconv.Quote(effect.CoveredBy)
+	}
+	if unchanged {
+		return "no effect: another view" + by + " covers the target"
+	}
+	return "the target is covered by another view" + by + ": the tap went to it, not to the target"
 }
 
 // unsettledNote is what a reply says when the screen was still changing after app seconds (Python's settle note).
@@ -202,11 +216,14 @@ func aimedAt(effect *tapEffect, before *tapservice.Screen, point model.Point, mo
 		return
 	}
 	element, found := locator.At(before.Elements, point.X, point.Y)
-	hittable := found && !element.Covered
+	covered := found && element.CoveredAtPoint(point.X, point.Y)
+	hittable := found && !covered
 	effect.TargetHittable = &hittable
 	if found {
-		covered := element.Covered
 		effect.Covered, effect.Target = &covered, element.Name
+		if covered {
+			effect.CoveredBy = element.CoveredBy
+		}
 	}
 }
 

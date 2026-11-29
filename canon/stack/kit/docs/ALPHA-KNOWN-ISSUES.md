@@ -4,6 +4,20 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
 4.36"; the timings are 4.35's unless marked with a later release). Every number was measured on the release it names. "Fresh machine" means a new 4-CPU,
 16 GB Azure Arm VM (Standard_D4ps_v6, Ubuntu 24.04, standard SSD) set up exactly as the quickstart says.
 
+## New in 0.1: a window floated over the app covers what is under it (W2-input r1)
+
+- A window in front of the app's own that takes a touch (Expo's dev-tools gear, a debug overlay, a chat bubble) now covers
+  what is under it. `ui-tree --hit` marks such a node `hit: false` with `hit_by` (the overlay's node, or `hit_by_cls`) and
+  `hit_win` (its window's class); the default `look` leaves it out; `tap-label` names the overlay in `covered_by` and
+  `occluded_tap`, refuses it with `--strict-hit`, and its `effect.covered` is true. Before, the hit test ran only in the
+  node's own window: a tap under the gear reported `covered: false, navigated: true` while the gear took it.
+- The `effect` of `tap` reads the tree with the hit test now: `covered`, `target_hittable`, and a new `covered_by` (what takes
+  the touch) and `note` say that the point you tapped was under a sheet or a floating window, whether or not the screen changed.
+  The test is made at a node's centre, so a point beside the covering view, in the same node, reaches it and is not covered.
+- Not covering: the keyboard's windows (the keyboard rule owns them), hidden or transparent windows, windows that take no
+  touches, and pass-through windows where they answer nothing. Frostline's status bar band (a tap in it scrolls to top, as on a
+  device) covers what is under it. The read costs one hit pass over the visible nodes (about 0.26 ms a node) on each tap's read.
+
 ## New in 0.1: `swipe`, `key`, `back`, `type`, `tap-label` and `multitouch` are answered by the Go core
 
 - Replies keep their fields (`ok`, `from`/`to`/`duration_ms`/`ease`/`kick` or `key`/`count`/`held`, `plan`,

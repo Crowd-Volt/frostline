@@ -471,3 +471,31 @@ func TestTheLoopingRegionIsTurnedWithALandscapeScreen(t *testing.T) {
 		t.Fatalf("effect %s, animating %v", effect, reply.Animating)
 	}
 }
+
+// A tap whose point is under a floating window (a dev overlay) says so, and by what, whether or not the screen changed: the touch
+// went to the window, not to the target (DJ feedback item 20: it reported covered false, navigated true).
+func TestATapUnderAFloatingWindowSaysItWasCovered(t *testing.T) {
+	for name, changed := range map[string]bool{"the overlay took the tap and the tree changed": true, "the overlay took it and nothing changed": false} {
+		t.Run(name, func(t *testing.T) {
+			before := button(screenOf(map[string]float64{"Home": 300}), "Target", true)
+			before.Elements[1].CoveredBy = "Gear"
+			after := screenOf(map[string]float64{"Home": 300})
+			if changed {
+				after = screenOf(map[string]float64{"Gear hit": 300})
+			}
+			got := (&waitingRun{show: stillAfter(0), before: before, after: after}).run(t)
+			var reply struct {
+				Effect map[string]any `json:"effect"`
+			}
+			if err := json.Unmarshal([]byte(got.stdout), &reply); err != nil {
+				t.Fatalf("%v: %q", err, got.stdout)
+			}
+			effect := reply.Effect
+			note, _ := effect["note"].(string)
+			if effect["covered"] != true || effect["target_hittable"] != false || effect["covered_by"] != "Gear" ||
+				!strings.Contains(note, `"Gear"`) || !strings.Contains(note, "covers") && !strings.Contains(note, "covered") {
+				t.Fatalf("effect %v", effect)
+			}
+		})
+	}
+}

@@ -367,3 +367,36 @@ func TestTreeReadsTheObserversCutReport(t *testing.T) {
 		}
 	}
 }
+
+// A node another window covers names what takes the touch: the node the observer says receives it, else the view's class.
+func TestElementsNameWhatCoversThem(t *testing.T) {
+	data := []byte(`{"status":"ok","nodes":[` +
+		`{"i":0,"p":-1,"label":"Target","button":true,"vis":true,"c":[201,300],"f":[101,270,200,60],"hit":false,"hit_by":2,"hit_win":"UIWindow"},` +
+		`{"i":1,"p":-1,"label":"Plain","button":true,"vis":true,"c":[20,20],"f":[0,0,40,40],"hit":false,"hit_by_cls":"FloatingView"},` +
+		`{"i":2,"p":-1,"label":"Gear","button":true,"vis":true,"c":[201,300],"f":[169,262,64,76],"hit":true},` +
+		`{"i":3,"p":-1,"label":"Free","button":true,"vis":true,"c":[300,500],"f":[280,480,40,40],"hit":true}]}`)
+	checked, err := ValidateTree(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, _ := checked.Value()
+	got := map[string][2]any{}
+	for _, e := range tree.Elements() {
+		got[e.Name] = [2]any{e.Covered, e.CoveredBy}
+	}
+	want := map[string][2]any{"Target": {true, "Gear"}, "Plain": {true, "FloatingView"}, "Gear": {false, ""}, "Free": {false, ""}}
+	for name, w := range want {
+		if got[name] != w {
+			t.Errorf("%s: %v, want %v", name, got[name], w)
+		}
+	}
+	// The hit test is made at a node's centre: a touch elsewhere in the node is taken only where what covers it is.
+	for _, e := range tree.Elements() {
+		if e.Name != "Target" {
+			continue
+		}
+		if !e.CoveredAtPoint(201, 300) || e.CoveredAtPoint(110, 300) || e.CoveredAtPoint(201, 340) {
+			t.Errorf("covered at the centre %v, left of the overlay %v, below it %v", e.CoveredAtPoint(201, 300), e.CoveredAtPoint(110, 300), e.CoveredAtPoint(201, 340))
+		}
+	}
+}

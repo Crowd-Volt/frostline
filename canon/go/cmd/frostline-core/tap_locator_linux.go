@@ -118,9 +118,9 @@ func (e *tapEvidence) recordReady(quiet *quietResult) {
 	*e.ready = tap.Ready{Waited: true, Quiet: quiet.Quiet, WaitMS: quiet.Wait.Milliseconds(), LastPresent: quiet.LastPresent}
 }
 
-// targetTree reads and validates the live accessibility tree.
+// targetTree reads and validates the live accessibility tree, with the hit test (the effect says what covers the point aimed at).
 func (e *tapEvidence) targetTree(ctx context.Context) (validated.Tree, error) {
-	raw, err := e.client.Tree(ctx, e.identity, false, false)
+	raw, err := e.client.Tree(ctx, e.identity, false, true)
 	if err != nil {
 		return validated.Tree{}, fmt.Errorf("read tap target tree: %w", err)
 	}
