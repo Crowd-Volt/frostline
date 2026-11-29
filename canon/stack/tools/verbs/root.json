@@ -234,7 +234,7 @@
         },
         {
           "name": "stats",
-          "help": "is it smooth, is it leaking: one measured window with the app's frame rate (Metal apps started with up --framestats), what the screen showed (labelled: not the app's rate), and memory and CPU of every process of the device",
+          "help": "is it smooth, is it leaking: one measured window with the app's frame rate (apps that draw with Metal), what the screen showed (labelled: not the app's rate), and memory and CPU of every process of the device",
           "metavar": "stats"
         },
         {
@@ -409,6 +409,7 @@
     "flow --out": "frostline flow FILE --output DIR",
     "* --session": "sessions are named by device: frostline --device NAME %(verb)s ...   (frostline devices lists them)",
     "* --text": "frostline tap --text TEXT   (or: frostline tap-label TEXT; frostline type TEXT types)",
+    "up --framestats": "frame statistics are in every launch now: start the app as usual and run frostline stats --seconds 5",
     "status --clear-state": "--clear-state belongs to up, relaunch and test: frostline relaunch --clear-state",
     "down --clear-state": "--clear-state belongs to up, relaunch and test: frostline data clear NAME erases saved data"
   },

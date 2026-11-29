@@ -95,6 +95,7 @@ FLAG_HINTS = {
     ('flow', '--out'): 'frostline flow FILE --output DIR',
     ('*', '--session'): 'sessions are named by device: frostline --device NAME %(verb)s ...   (frostline devices lists them)',
     ('*', '--text'): 'frostline tap --text TEXT   (or: frostline tap-label TEXT; frostline type TEXT types)',
+    ('up', '--framestats'): 'frame statistics are in every launch now: start the app as usual and run frostline stats --seconds 5',
     ('status', '--clear-state'): '--clear-state belongs to up, relaunch and test: frostline relaunch --clear-state',
     ('down', '--clear-state'): '--clear-state belongs to up, relaunch and test: frostline data clear NAME erases saved data',
 }
@@ -528,7 +529,7 @@ SINCE_FLAGS = {   # (verb, flag): release
     ('record', '--native'): '4.37.5',
     ('tap', '--expect-visible'): '4.37.5',  # and the other --expect-* options, on every input verb
     ('down', '--all'): '4.37.6', ('logs', '--run'): '4.37.6', ('logs', '--service'): '4.37.6',
-    ('ui-tree', '--text'): '4.37.6', ('up', '--framestats'): '4.37.6',
+    ('ui-tree', '--text'): '4.37.6',
     ('record', '--status'): '4.37.6', ('record', '--start-on-motion'): '4.37.6', ('expect', '--pixel'): '4.37.6',
     ('flow', '--strict'): '4.37.6', ('tap-label', '--strict'): '4.37.6',   # and --strict / --no-wait on the other input verbs
     ('wait-stable', '--or-after'): '4.37.6', ('up', '--timezone'): '4.37.6',

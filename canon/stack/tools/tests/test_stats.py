@@ -1,6 +1,8 @@
 """tooling lane (TOOLING-GAP-AUDIT row 8): `frostline stats`. The app's frame rate comes only from the Metal layer's frame
 statistics; the screen's and the compositor's rates are named as such; memory and CPU come from /proc.
 Run: python3 -m unittest canon/stack/tools/tests/test_stats.py"""
+import contextlib
+import io
 import os
 import struct
 import sys
@@ -16,6 +18,7 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-stats-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
+import frostline_cliux as CU  # noqa: E402
 import frostline_core as F  # noqa: E402
 import frostline_stats as ST  # noqa: E402
 
@@ -102,7 +105,7 @@ class Measure(Box):
         self.log.write_bytes(b'FLIndiumMetal: device llvmpipe\n')
         o = self.measure()
         self.assertIn('started without frame statistics', o['app_fps']['why'])
-        self.assertEqual(o['app_fps']['how'], 'frostline down; frostline up Game --framestats; frostline stats --seconds 2')
+        self.assertEqual(o['app_fps']['how'], 'frostline down; frostline up Game; frostline stats --seconds 2')
         o = self.measure(enabled=True)
         self.assertIn('fewer than 30 Metal frames', o['app_fps']['why'])
         self.log.write_bytes(b'boot line\n')   # statistics on, a SwiftUI app: not "a slow scene"
@@ -147,7 +150,11 @@ class Wiring(unittest.TestCase):
         p = F.parser()
         self.assertEqual(p.parse_args(['stats']).seconds, 5.0)
         self.assertEqual(p.parse_args(['stats', '--seconds', '10']).seconds, 10.0)
-        self.assertTrue(p.parse_args(['up', 'Game', '--framestats']).framestats)
+        with self.assertRaises(SystemExit):   # statistics are in every launch: the flag is gone
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                p.parse_args(['up', 'Game', '--framestats'])
+        said = CU.usage_extra(p, ['up', 'Game', '--framestats'], 'unrecognized arguments: --framestats')
+        self.assertIn('frame statistics are in every launch now', said['message'])   # and it says where they went
 
     def test_the_line_format_is_the_runtimes(self):
         src = HERE.parent.parent.parent / 'runtime' / 'indium-metal' / 'FLIndiumMetal.mm'

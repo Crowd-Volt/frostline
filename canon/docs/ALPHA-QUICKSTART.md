@@ -36,7 +36,7 @@ Three rules that replace most helper scripts:
   `frostline logs --run last` (a finished run's logs), `frostline doctor` (why a launch failed), `frostline gc --dry-run`
   (disk). Every error carries `next`: the command to run next.
 
-New in 4.37.6 on this page: `wait --for`, `look`, `stats` (with `up --framestats`), `ps`, `down --all --wait`, `run show` /
+New in 4.37.6 on this page: `wait --for`, `look`, `stats` (its frame rate needed `up --framestats`; every launch has frame statistics now), `ps`, `down --all --wait`, `run show` /
 `run list`, `logs --run` / `--service` / `--launcher`, `gc`, `ui-tree --text`.
 New in 4.37.5 on this page: `expect` and the `--expect-*` options, time units (`frostline help time`), `help VERB` /
 `help --all` / `help --json`, `--timeout` on every verb, `up --minutes N` for any N from 1 to 1440, `record --native`.

@@ -4,7 +4,8 @@ Why: 15 hand-written sampler scripts in a week, and a wrong fps figure reached r
 counter was read as the app's frame rate. This verb measures one window and names every rate by what it counts:
 
   app_fps     the APP's own frames. Only one source can say that today: the Metal layer's frame statistics (the interval
-              between the app's presents), which the app writes when the device was started with `up --framestats`.
+              between the app's presents), which the Metal layer writes in every launch (a device started before this kit, or with
+              FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_FRAMESTATS=0, has none).
               No such lines in the window -> fps is null and `why` says which of the three reasons it is. Never estimated
               from the screen.
   display     what the SCREEN did: changed frames shown per second, and frames the compositor rendered per second. A still
@@ -22,7 +23,7 @@ import time
 
 FRAMESTATS_RX = re.compile(rb'framestats mode=(\S+) frames=(\d+) interval_ms p50=([\d.]+) p90=([\d.]+) mean=([\d.]+) fps=([\d.]+)')
 FRAMESTATS_ENV = 'FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_FRAMESTATS'
-FRAMESTATS_WINDOW = 30          # presents per statistics line with `up --framestats` (a line every half second at 60 fps)
+FRAMESTATS_WINDOW = 30          # presents per statistics line (a line every half second at 60 fps)
 METAL_RX = re.compile(rb'FLIndiumMetal')
 LOG_CAP = 8 << 20
 _PRESENT = struct.Struct('<IIQQ')
@@ -140,7 +141,7 @@ def app_fps(win, earlier, enabled, seconds, app_name='NAME'):
     if win.get('fps') is not None:
         return dict(base, fps=win['fps'], frames=win['frames'], interval_ms_p50=win.get('interval_ms_p50'),
                     interval_ms_p90_worst=win.get('interval_ms_p90'), statistics_lines=win['lines'])
-    how = 'frostline down; frostline up %s --framestats; frostline stats --seconds %g' % (app_name, seconds)
+    how = 'frostline down; frostline up %s; frostline stats --seconds %g' % (app_name, seconds)
     metal = earlier.get('metal_seen') or win.get('metal_seen')
     if enabled and not metal and not earlier.get('lines'):
         return dict(base, fps=None, why='frame statistics are on, but this app has not drawn with Metal (no Metal layer line in its '
@@ -152,7 +153,8 @@ def app_fps(win, earlier, enabled, seconds, app_name='NAME'):
                     '(under %.1f a second): a still or very slow scene' % (FRAMESTATS_WINDOW, seconds, FRAMESTATS_WINDOW / max(seconds, 0.001)),
                     how='frostline stats --seconds %g   (a longer window), or move the scene' % max(30, seconds * 4))
     if metal:
-        return dict(base, fps=None, why='this app draws with Metal, but the device was started without frame statistics', how=how)
+        return dict(base, fps=None, why='this app draws with Metal, but this device was started without frame statistics (an older kit, or '
+                    'FROSTLINE_CHILD_ENV_FROSTLINE_INDIUM_FRAMESTATS=0)', how=how)
     return dict(base, fps=None, why='no Metal layer in this app\'s log: a UIKit / SwiftUI app has no frame counter here. '
                 'display.screen_changes_per_s below is what the screen showed, not the app\'s frame rate',
                 how='frostline record --motion DIR, then frostline motion stutter DIR   (the app\'s display-link rate)')

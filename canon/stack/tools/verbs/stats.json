@@ -39,7 +39,7 @@
   "grammar": {
     "prog": "frostline stats",
     "description": null,
-    "epilog": "examples:\n  frostline stats --seconds 5 --json\n  frostline up Game --framestats; frostline stats --seconds 10   (the app's own frame rate)",
+    "epilog": "examples:\n  frostline stats --seconds 5 --json\n  frostline up Game; frostline stats --seconds 10   (the app's own frame rate, for an app that draws with Metal)",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,

@@ -417,10 +417,10 @@ STATS = Command[StatsArgs, Host, Result](
     args_type=StatsArgs,
     handler=LazyHandler("observation", "stats"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    summary="is it smooth, is it leaking: one measured window with the app's frame rate (Metal apps started with up --framestats), what the screen showed (labelled: not the app's rate), and memory and CPU of every process of the device",
+    summary="is it smooth, is it leaking: one measured window with the app's frame rate (apps that draw with Metal), what the screen showed (labelled: not the app's rate), and memory and CPU of every process of the device",
     examples=(
         "frostline stats --seconds 5 --json",
-        "frostline up Game --framestats; frostline stats --seconds 10   (the app's own frame rate)",
+        "frostline up Game; frostline stats --seconds 10   (the app's own frame rate, for an app that draws with Metal)",
     ),
     manifest_routes={
         "stats": {

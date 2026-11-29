@@ -3608,12 +3608,6 @@ class UpArgs:
     fixture_route: tuple[str, ...] = flag(
         (), "--fixture-route", action="append", visibility=Visibility.HIDDEN
     )
-    framestats: bool = flag(
-        False,
-        "--framestats",
-        action="store_true",
-        help="an app that draws with Metal (games, Flutter, maps) logs its own frame statistics, so `frostline stats` can report the app's frame rate; one log line every 30 frames",
-    )
     time_scale: int = flag(
         1,
         "--time-scale",
@@ -3936,7 +3930,6 @@ UP = Command[UpArgs, Host, Result](
                 "--no-wait": "F",
                 "--app": "PI",
                 "--app-arg": "L+",
-                "--framestats": "F",
                 "--scale": "N:3",
                 "--slots": "N:64",
                 "--cpus": "N:64",

@@ -341,7 +341,6 @@ for _v in SETTLE_ACTIONS:
     VERBS[_v][2].update({"--no-wait": "F", "--settle-timeout": "W", "--strict": "F"})
 VERBS["swipe"][2].update({"--curve": "W", "--no-kick": "F"})
 VERBS["wait-stable"][2].update({"--whole": "F"})
-VERBS["up"][2].update({"--framestats": "F"})  # #714
 VERBS["ui-tree"][2].update({"--text": "F"})  # #712
 # logs of a run record (#695): --run RUN, or --service / --launcher, which read the device's last run (pinned by serve)
 VERBS["logs"][2].update(

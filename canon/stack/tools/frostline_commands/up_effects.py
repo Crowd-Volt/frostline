@@ -690,17 +690,17 @@ def stage_launch(
         s["frame_rate_mode"] = a.frame_rate
     if device_type_info:
         s["device_type"] = device_type_info
-    if getattr(a, "framestats", False):
-        # tooling lane (audit row 8): the Metal layer logs its present-to-present statistics every N frames; `frostline stats`
-        # reads them as the app's frame rate. The switch reaches the app as every FROSTLINE_CHILD_ENV_* variable does.
-        import frostline_stats as ST
+    # The Metal layer logs its present-to-present statistics every N frames, in every launch: `frostline stats` reads them as the
+    # app's frame rate, with no relaunch (measured: no cost in first UI, CPU or memory, w2-observe r14). It reaches the app as every
+    # FROSTLINE_CHILD_ENV_* variable does; a caller's own value of the variable (0 = off) is kept.
+    import frostline_stats as ST
 
-        os.environ.setdefault(ST.FRAMESTATS_ENV, str(ST.FRAMESTATS_WINDOW))
-        s["framestats"] = (
-            int(os.environ[ST.FRAMESTATS_ENV])
-            if os.environ[ST.FRAMESTATS_ENV].isdigit()
-            else ST.FRAMESTATS_WINDOW
-        )
+    os.environ.setdefault(ST.FRAMESTATS_ENV, str(ST.FRAMESTATS_WINDOW))
+    s["framestats"] = (
+        int(os.environ[ST.FRAMESTATS_ENV])
+        if os.environ[ST.FRAMESTATS_ENV].isdigit()
+        else ST.FRAMESTATS_WINDOW
+    )
     if ts_n != 1:  # lab 3 v61 L3-0331
         s["time_scale"] = {
             "n": ts_n,

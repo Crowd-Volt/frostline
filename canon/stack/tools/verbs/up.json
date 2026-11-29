@@ -195,21 +195,6 @@
         "const": null
       },
       {
-        "name": "framestats",
-        "flags": [
-          "--framestats"
-        ],
-        "action": "storetrue",
-        "type": "str",
-        "choices": null,
-        "nargs": 0,
-        "default": false,
-        "required": false,
-        "help": "an app that draws with Metal (games, Flutter, maps) logs its own frame statistics, so `frostline stats` can report the app's frame rate; one log line every 30 frames",
-        "metavar": null,
-        "const": true
-      },
-      {
         "name": "time_scale",
         "flags": [
           "--time-scale"
@@ -1035,8 +1020,7 @@
           49,
           50,
           51,
-          52,
-          53
+          52
         ]
       }
     ],

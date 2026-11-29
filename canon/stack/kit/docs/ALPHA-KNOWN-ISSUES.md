@@ -740,7 +740,7 @@ else changes (same runtime core, same compiled parts).
   - `frostline run show`, `run list` and `frostline logs --run ID --service NAME` read a run's record and logs without
     `sudo`.
   - `frostline look` gives the picture and the labels on it in one call; `frostline stats --seconds 5` gives one
-    measured window (frame rate for a Metal app started with `up --framestats`, what the screen showed, memory, CPU).
+    measured window (frame rate for an app that draws with Metal, from the frame statistics every launch has now, what the screen showed, memory, CPU).
   - `frostline gc` shows what old run records can go and frees them with `--yes`; `frostline doctor --host` lists the
     disk floor, the CPU check and every host tool a command needs.
   - Run and launch records no longer pile up. A launch removes its temporary `view-record-lists.json` when it ends (about 39 MiB
