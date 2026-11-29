@@ -198,3 +198,68 @@ func TestTheFrozenDecoderRefusesWhatStoppedTheOldCore(t *testing.T) {
 		}
 	}
 }
+
+// The target's own statements on the owners table, FROZEN (alpha-4.38.6, adapters/sqlite/owners.go): they must run against the
+// database this core migrated, and what they change must not leave a run's launch to an owner it was not recorded for.
+const (
+	rollbackOwner    = `SELECT owner FROM owners WHERE kind = ? AND name = ?`
+	rollbackSetOwner = `INSERT INTO owners (kind, name, owner, updated) VALUES (?, ?, ?, ?)
+		ON CONFLICT (kind, name) DO UPDATE SET owner = excluded.owner, updated = excluded.updated`
+	rollbackClaimOwner = `INSERT INTO owners (kind, name, owner, updated) VALUES (?, ?, ?, ?)
+		ON CONFLICT (kind, name) DO UPDATE SET updated = excluded.updated WHERE owners.owner = excluded.owner`
+	rollbackClearOwner    = `DELETE FROM owners WHERE kind = ? AND name = ?`
+	rollbackListOwners    = `SELECT name, owner FROM owners WHERE kind = ? ORDER BY name`
+	rollbackReleaseOwners = `SELECT kind, name, owner FROM owners ORDER BY kind, name`
+)
+
+func TestTheRollbackTargetKeepsOwnersOverARecordedLaunch(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	store := open(t, path, sqlite.Options{})
+	owned(t, store, "alice", "r1", "r2", "r3")
+	for i, run := range []string{"r1", "r2", "r3"} {
+		launched(t, store, fmt.Sprintf("d%d", i), run, appRunOf("L"+run), boxState)
+	}
+	must(t, store.Close())
+
+	old := rawDB(t, path)
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := old.ExecContext(ctx, statement, args...); err != nil {
+			t.Fatalf("%s cannot run on this core's database: %v\n%s", rollbackTarget, err, statement)
+		}
+	}
+	exec(rollbackSetOwner, "run", "r1", "bob", 1)     // the old core gives the name to bob
+	exec(rollbackClaimOwner, "run", "r2", "alice", 2) // and claims r2 for its owner again
+	exec(rollbackSetOwner, "run", "r4", "bob", 3)
+	exec(rollbackClearOwner, "run", "r3")
+	var owner string
+	must(t, old.QueryRowContext(ctx, rollbackOwner, "run", "r1").Scan(&owner))
+	if owner != "bob" {
+		t.Fatalf("owner %q", owner)
+	}
+	for _, query := range []struct {
+		statement string
+		args      []any
+		rows      int
+	}{{rollbackListOwners, []any{"run"}, 3}, {rollbackReleaseOwners, nil, 3}} {
+		rows, err := old.QueryContext(ctx, query.statement, query.args...)
+		must(t, err)
+		n := 0
+		for rows.Next() {
+			n++
+		}
+		must(t, errors.Join(rows.Err(), rows.Close()))
+		if n != query.rows {
+			t.Fatalf("%d rows, want %d: %s", n, query.rows, query.statement)
+		}
+	}
+
+	// back on this core: bob never reads what alice's launch wrote
+	again := open(t, path, sqlite.Options{})
+	for run, want := range map[string]string{"r1": "", "r2": "Lr2@d1", "r3": "", "r4": ""} {
+		if got := recorded(t, again, run); got != want {
+			t.Errorf("%s after a rollback and back: %q, want %q", run, got, want)
+		}
+	}
+}

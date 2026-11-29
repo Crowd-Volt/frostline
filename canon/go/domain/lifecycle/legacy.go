@@ -26,6 +26,10 @@ func LegacyState(p model.SessionPhase) string {
 	return ""
 }
 
+// BoxState is the box's state folder, passed with a write of a session record that the box itself makes: the store then records
+// which app-run folder beneath it the record's run got. A person's write passes none.
+type BoxState string
+
 // Fence is the core's stale-write fence, the document's `fence` field. Only the core writes it. (`generation` in the
 // document is the app's frame count and belongs to the CLI.)
 type Fence struct {

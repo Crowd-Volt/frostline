@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -99,6 +100,46 @@ func (h *LogReads) RunOwner(ctx context.Context, run string) (string, error) {
 		return "", nil
 	}
 	return owner, nil
+}
+
+// launchBook is a store that keeps, beside a run's owner, which app-run folder its launch got, as the core's does.
+type launchBook interface {
+	RunLaunch(ctx context.Context, run string) (launch, device string, recorded time.Time, found bool, err error)
+}
+
+// RunLaunch is the app-run folder the store recorded for a run: STATE/demoapp-launch/r and the recorded id, never a path a
+// record or a run folder spells. The folder must be there, pinned with no link on the way, and no younger than the record: one
+// made since is another launch's under the same name. A filesystem that keeps no birth time answers none.
+func (h *LogReads) RunLaunch(ctx context.Context, run string) (ports.RunLaunch, bool, error) {
+	book, ok := h.Book.(launchBook)
+	if !ok {
+		return ports.RunLaunch{}, false, ErrNoOwnerBook
+	}
+	id, device, recorded, found, err := book.RunLaunch(ctx, run)
+	if err != nil {
+		return ports.RunLaunch{}, false, fmt.Errorf("launch of run %s: %w", run, err)
+	}
+	if !found || !plainName(id) {
+		return ports.RunLaunch{}, false, nil
+	}
+	dir := model.NewGuestPath(filepath.Join(h.State, "demoapp-launch", "r", id))
+	pinnedDir, err := h.folder(ctx, dir)
+	if err != nil {
+		// gone, a link, a file, another account's: no folder of this launch, and nothing that tells such a run from a missing one
+		if cut := ctx.Err(); cut != nil {
+			return ports.RunLaunch{}, false, fmt.Errorf("launch of run %s: %w", run, cut)
+		}
+		return ports.RunLaunch{}, false, nil
+	}
+	defer func() { _ = pinnedDir.Close() }()
+	born, known, err := pinnedDir.Born()
+	if err != nil {
+		return ports.RunLaunch{}, false, fmt.Errorf("age of app run %s: %w", id, err)
+	}
+	if !known || born.After(recorded) {
+		return ports.RunLaunch{}, false, nil
+	}
+	return ports.RunLaunch{AppRun: dir, Device: device}, true, nil
 }
 
 // runsFolder pins the box's runs folder: beneath the pinned state folder, no link on the way, the service account's own.

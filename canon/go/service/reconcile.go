@@ -18,7 +18,8 @@ import (
 // SessionRecords is the part of the state store Reconcile uses: the session documents and the compare-and-set merge.
 type SessionRecords interface {
 	SessionRows(ctx context.Context) (docs map[string]json.RawMessage, revs map[string]int64, err error)
-	MergeSession(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage) (bool, int64, error)
+	MergeSession(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage,
+		box ...lifecycle.BoxState) (bool, int64, error)
 }
 
 // SessionRecord is the part of a stored session document the liveness rule reads.

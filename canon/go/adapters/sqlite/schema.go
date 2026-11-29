@@ -146,6 +146,20 @@ func migrations() []migration {
 			compatFloor: 3,
 			statements:  []string{`ALTER TABLE operations ADD COLUMN gesture TEXT NOT NULL DEFAULT ''`},
 		},
+		{
+			// Where a run's app logs are, beside its owner (runlaunch.go). An older core names the owners columns it reads and
+			// writes, and the new ones have defaults, so the floor stays 3. launch_owner is the owner the record was written
+			// under: an older core that gives the run another owner voids it without knowing of it.
+			version:     9,
+			compatFloor: 3,
+			statements: []string{
+				`ALTER TABLE owners ADD COLUMN launch TEXT NOT NULL DEFAULT ''`,
+				`ALTER TABLE owners ADD COLUMN launch_device TEXT NOT NULL DEFAULT ''`,
+				`ALTER TABLE owners ADD COLUMN launch_owner TEXT NOT NULL DEFAULT ''`,
+				`ALTER TABLE owners ADD COLUMN launched INTEGER NOT NULL DEFAULT 0`,
+				`CREATE INDEX owners_launch ON owners (launch) WHERE launch <> ''`,
+			},
+		},
 	}
 }
 

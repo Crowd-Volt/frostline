@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"frostline/domain/lifecycle"
 )
 
 // fakeRecords is an in-memory SessionRecords with the store's compare-and-set on the expect fields.
@@ -29,7 +31,8 @@ func (f *fakeRecords) SessionRows(context.Context) (map[string]json.RawMessage, 
 	return out, revs, nil
 }
 
-func (f *fakeRecords) MergeSession(_ context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage) (bool, int64, error) {
+func (f *fakeRecords) MergeSession(_ context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage,
+	_ ...lifecycle.BoxState) (bool, int64, error) {
 	cur, ok := f.docs[key]
 	if !ok {
 		return false, 0, nil

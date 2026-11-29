@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"frostline/domain/model"
 )
@@ -416,4 +417,19 @@ func openHowAt(dir int, name string, flags, resolve uint64) (int, error) {
 		return -1, ErrEscape
 	}
 	return openat2(dir, path, openHow{flags: flags | syscall.O_CLOEXEC, resolve: resolve})
+}
+
+// Born is when the pinned folder was made. known is false where the filesystem keeps no birth time.
+func (d *Directory) Born() (born time.Time, known bool, err error) {
+	conn, err := d.file.SyscallConn()
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("age of guest directory: %w", err)
+	}
+	var st statxRecord
+	var statErr error
+	if err = conn.Control(func(fd uintptr) { st, statErr = statFD(int(fd)) }); err != nil || statErr != nil {
+		return time.Time{}, false, fmt.Errorf("age of guest directory: %w", errors.Join(err, statErr))
+	}
+	ns := st.birth()
+	return time.Unix(0, int64(ns)), ns != 0, nil //nolint:gosec // a timestamp
 }

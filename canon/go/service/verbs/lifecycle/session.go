@@ -33,8 +33,9 @@ import (
 // record and a run's boot record (W2-lifecycle design 2.1; root ruling 11-26 "one state store").
 type Store interface {
 	Session(ctx context.Context, key string) ([]byte, int64, bool, error)
-	PutSession(ctx context.Context, key string, doc []byte, gone func(stored []byte) bool) (int64, error)
-	MergeSession(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage) (bool, int64, error)
+	PutSession(ctx context.Context, key string, doc []byte, gone func(stored []byte) bool, box ...lifecycle.BoxState) (int64, error)
+	MergeSession(ctx context.Context, key string, doc []byte, fields []string, expect map[string]json.RawMessage,
+		box ...lifecycle.BoxState) (bool, int64, error)
 	// Sessions is every record, read at one moment.
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
 	// DeviceOwner and RunOwner are the ownership store's two questions.
@@ -110,7 +111,11 @@ func (h *Session) Handle(ctx context.Context, c *service.Call) service.Outcome {
 			return refusal(wire.CodeDeviceFailure, err)
 		}
 	}
-	result, err := h.run(ctx, *args.Action, key, args)
+	var own []lifecycle.BoxState
+	if box {
+		own = []lifecycle.BoxState{lifecycle.BoxState(h.State)}
+	}
+	result, err := h.run(ctx, *args.Action, key, args, own)
 	if h.Store.IsRecordError(err) || errors.Is(err, errSessionUsage) {
 		return refusal(wire.CodeUsage, err)
 	}
@@ -153,7 +158,7 @@ func transitionRefusal(e *lifecycle.TransitionError) service.Outcome {
 	return service.Outcome{Code: 20, Err: &wire.Error{Code: wire.CodeStaleSession, Message: e.Error(), Effect: wire.EffectNone, Data: data}}
 }
 
-func (h *Session) run(ctx context.Context, action, key string, args *schema.InternalSessionArgs) (any, error) {
+func (h *Session) run(ctx context.Context, action, key string, args *schema.InternalSessionArgs, own []lifecycle.BoxState) (any, error) {
 	store := h.Store
 	doc := []byte(deref(args.Doc))
 	expect, err := parseExpect(deref(args.Expect))
@@ -168,7 +173,7 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		}
 		return map[string]any{"doc": rawOrNull(got, found), "rev": rev}, nil
 	case "put":
-		rev, err := store.PutSession(ctx, key, doc, h.Gone)
+		rev, err := store.PutSession(ctx, key, doc, h.Gone, own...)
 		if err != nil {
 			return nil, err
 		}
@@ -179,7 +184,7 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		if json.Unmarshal([]byte(deref(args.Fields)), &fields) != nil {
 			return nil, fmt.Errorf("%w: --fields is a JSON list of names", errSessionUsage)
 		}
-		wrote, rev, err := store.MergeSession(ctx, key, doc, fields, expect)
+		wrote, rev, err := store.MergeSession(ctx, key, doc, fields, expect, own...)
 		if err != nil {
 			return nil, err
 		}

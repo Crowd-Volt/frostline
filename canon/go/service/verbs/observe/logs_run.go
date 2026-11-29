@@ -85,7 +85,9 @@ func storedRecordOf(run string, keys []string, records map[string]*record) *reco
 	return nil
 }
 
-// runSource is frostline_core._run_source: the session record the run belongs to, and the device it was on.
+// runSource is frostline_core._run_source: the session record the run belongs to, and the device it was on. The store keeps one
+// session record per device, so for a run that is no longer its device's last it answers with the launch it recorded beside the
+// run's owner: an ended session of that run alone, on the recorded device, with the app's logs and no live folders.
 func (l *logsCall) runSource(ctx context.Context, name string, current *record) (saved *record, device string, f *failure) {
 	keys, records, f := l.storedSessions(ctx, name)
 	if f != nil {
@@ -99,6 +101,15 @@ func (l *logsCall) runSource(ctx context.Context, name string, current *record) 
 	}
 	if saved != nil && path.Clean(saved.Run) != actual {
 		saved = nil
+	}
+	if saved == nil {
+		kept, found, err := l.Logs.RunLaunch(ctx, name)
+		if err != nil {
+			return nil, "", fail("device-failed", "the run's launch record could not be read; nothing was done")
+		}
+		if found {
+			saved = &record{Run: actual, AppRun: kept.AppRun, Device: kept.Device, State: "ended"}
+		}
 	}
 	if saved != nil {
 		device = saved.Device

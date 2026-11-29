@@ -35,6 +35,13 @@ type LogRun struct {
 	Changed float64
 }
 
+// RunLaunch is what the store recorded of a run's launch, beside the run's owner: where the app's logs are and the device it ran
+// on. It is how a run stays readable after its device's next `up`.
+type RunLaunch struct {
+	AppRun model.GuestPath
+	Device string
+}
+
 // LogHost is where `frostline logs` finds the records and the bytes it reads: the stored session records and who owns each run, the
 // run folders, and the logs themselves, which are opened pinned beneath the box's state folder (the run's own files are the host's,
 // the app's and the device's service logs are the guest's, and none of them is trusted).
@@ -46,6 +53,9 @@ type LogHost interface {
 	Sessions(ctx context.Context) (map[string][]byte, error)
 	// RunOwner is the recorded owner of a run, "" when it has none.
 	RunOwner(ctx context.Context, run string) (string, error)
+	// RunLaunch is the recorded launch of a run. found is false when none is recorded for the run's present owner, or its app-run
+	// folder is gone or is a later one of the same name.
+	RunLaunch(ctx context.Context, run string) (launch RunLaunch, found bool, err error)
 	// Runs lists the run folders newest first; a name beginning with a dot is no run.
 	Runs(ctx context.Context) ([]LogRun, error)
 	// RunExists says whether name is a folder of the box's runs.

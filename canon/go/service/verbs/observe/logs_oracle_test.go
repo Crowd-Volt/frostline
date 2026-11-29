@@ -35,7 +35,9 @@ import (
 var logsOracle []byte
 
 type oracleWorld struct {
-	World map[string]struct {
+	// Launches is what the store recorded of each run's launch.
+	Launches map[string]ports.RunLaunch `json:"-"`
+	World    map[string]struct {
 		Data  string  `json:"data"`
 		Dir   bool    `json:"dir"`
 		Mtime float64 `json:"mtime"`
@@ -120,6 +122,11 @@ func (h *worldHost) Sessions(context.Context) (map[string][]byte, error) {
 
 func (h *worldHost) RunOwner(_ context.Context, run string) (string, error) {
 	return h.w.Owners[run], nil
+}
+
+func (h *worldHost) RunLaunch(_ context.Context, run string) (ports.RunLaunch, bool, error) {
+	kept, found := h.w.Launches[run]
+	return kept, found, nil
 }
 
 func (h *worldHost) Runs(context.Context) ([]ports.LogRun, error) {
