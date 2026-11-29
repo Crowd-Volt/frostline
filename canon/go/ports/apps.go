@@ -46,7 +46,9 @@ type AppPlan struct {
 	// AddedBy is recorded beside a shared app.
 	AddedBy string
 	// Sig is the identity of the source build (the client's), "" when it could not be told.
-	Sig           string
+	Sig string
+	// Via marks how the app arrived: "upload" for the folder a launch installed. A later `add` of the same bytes drops the mark.
+	Via           string
 	Shared        bool
 	ResourcesOnly bool
 }
@@ -64,6 +66,8 @@ type AppAdded struct {
 type StagedApp interface {
 	// Stem is the bundle's name without ".app".
 	Stem() string
+	// Sig is the identity of the staged build (frostline_human.source_sig of its folder), "" when it cannot be told.
+	Sig() string
 	// Close removes everything staged.
 	Close() error
 }
@@ -106,6 +110,8 @@ type AppInstaller interface {
 	Existing(rel string) (lifecycle.InstalledApp, bool)
 	// Kept is the app filed as rel when it was added from a build with sig and its copy is untouched, else nil.
 	Kept(rel, sig string) *lifecycle.AppInfo
+	// AddedVia is how the app filed as rel arrived ("upload" for a launch's install), "" for an `add`, an older record or none.
+	AddedVia(rel string) string
 	// MarkAdded drops the upload mark of the app filed as rel.
 	MarkAdded(rel string)
 	// Stage copies the caller's input once into a private folder, unpacks it and finds the app.

@@ -9,7 +9,7 @@
     "mcp": {},
     "guard": {
       "device_gate": "owner",
-      "shared_box": "member",
+      "shared_box": "runtime/admin",
       "stdin": false,
       "default_deadline_s": null,
       "serve_scope": []

@@ -92,7 +92,9 @@ class R3Inputs(StageCase):
             # The launch's preflight refuses while ANY process on the box is named mldr or DisplayHost, and the gate runs other
             # tests' fixtures (and other lanes' devices) beside this one: "Another launch is running on this box" (#1471, #1502 and
             # #1505 gates). The child does not look at the host's processes; the box is not what this test is about.
-            _, service, output = self.run_cli(args, caller=None, extra_env={'FROSTLINE_MIN_FREE_GB': '0', 'T_HIDE_HOST_PROCS': '1'})
+            # `up` is the Go core's on a box; its launches are the host step's: the runtime's own launch path (`_up-step run`) names the path itself
+            step = ['_up-step', 'run', '--argv', json.dumps(args[1:])]
+            _, service, output = self.run_cli(step, caller=None, extra_env={'FROSTLINE_MIN_FREE_GB': '0', 'T_HIDE_HOST_PROCS': '1', 'FROSTLINE_CORE_STEP': '1'})
         # The fixture has no runtime (and the launch's free-space gate is off: the box's disk is not the subject). The path passes staging and reaches launch.
         self.assertIn('FileNotFoundError', service.get('message', ''), output)
         self.refused_installed(args)

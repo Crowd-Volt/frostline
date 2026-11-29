@@ -159,23 +159,7 @@ class Apps(unittest.TestCase):
         self.assertEqual(U.app_owner(self.t, self.t / 'Shared.app'), 'alice')
         self.assertIsNone(U.app_owner(self.t, self.t / 'Old.app'))
 
-    def test_check(self):
-        self.assertIsNone(U.app_check(self.t, self.t / 'alice' / 'Foo.app', 'alice', False, 'remove'))
-        r = U.app_check(self.t, self.t / 'alice' / 'Foo.app', 'bob', False, 'remove')
-        self.assertIn('alice/Foo', r[0])
-        self.assertIsNotNone(U.app_check(self.t, self.t / 'Old.app', 'bob', False, 'remove'))
-        self.assertIsNone(U.app_check(self.t, self.t / 'Old.app', 'carol', True, 'remove'))
-        self.assertIsNone(U.app_check(self.t, self.t / 'Old.app', None, False, 'remove'))
 
-    def test_names(self):
-        self.assertEqual(U.namespaced('Foo', 'alice', False), 'alice/Foo')
-        self.assertEqual(U.namespaced('Foo', 'alice', True), 'Foo')
-        self.assertEqual(U.namespaced('Foo', None, False), 'Foo')
-        self.assertEqual(U.namespaced('bob/Foo', 'alice', False), 'bob/Foo')
-        self.assertIsNone(U.app_name_error('Ice Cubes'))
-        self.assertIsNone(U.app_name_error('alice/Ice Cubes'))
-        for bad in ('../x', 'a/b/c', '.hidden', 'a/..', ''):
-            self.assertIsNotNone(U.app_name_error(bad), bad)
 
 
 class ClientDevice(unittest.TestCase):

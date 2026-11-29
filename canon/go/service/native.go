@@ -59,6 +59,11 @@ const (
 	// LateRead is a device read whose gate depends on the session's own records (authz.LateReadGate): authz defers it, and the
 	// handler applies the read gate itself against the host records. It may run on a deferral.
 	LateRead
+	// LateWrite is a verb that starts or restarts an app (up, relaunch): authz decides what it can and defers what needs the
+	// device's live state (a device nobody has started, a slot another account may claim). The handler runs on a deferral too,
+	// and its first host step is the Python CLI's own device check as the caller (frostline_users.device_check), before anything
+	// is changed: it refuses what authz would have, with the same words. A denial stays a denial.
+	LateWrite
 )
 
 func (g Gate) String() string {
@@ -66,6 +71,8 @@ func (g Gate) String() string {
 	case GateNone:
 	case GrantRequired:
 		return "grant"
+	case LateWrite:
+		return "late-write"
 	case LateRead:
 		return "late-read"
 	}
@@ -93,9 +100,16 @@ type Native struct {
 	Repeat Repeat
 	// Gate is how a call reaches Handle.
 	Gate Gate
+	// Concurrent lets the verb's calls share their device with the others, as the legacy verbs do: it keeps its own locks, and a
+	// `down` must be able to stop a launch in the middle of its wait.
+	Concurrent bool
 	// OnLiveDevice marks the verbs frostline_core.ACTS_ON_LIVE_DEVICE names: a member's call that names no device runs on the
 	// one device they have up, else on their default device (the scope stage).
 	OnLiveDevice bool
+	// OwnDevice marks a verb that, named no device, means the caller's own default device on a team box (stock `_DEV_ARG =
+	// USERS.default_device(CALLER)`), and never the solo session: `up`. Unlike OnLiveDevice it does not follow the one device the
+	// caller has up, and two devices up do not refuse it: a plain `up` takes the default device, as it always did.
+	OwnDevice bool
 	// NothingRunningNamed extends NothingRunning to a device the call names, not only the default one: a stop of a device that was
 	// never started says there is no session there (as stock `down` did), for a member's own namespace and an admin's alike.
 	NothingRunningNamed bool
@@ -125,8 +139,10 @@ func NewNatives(verbs ...Native) (*Natives, error) {
 			return nil, fmt.Errorf("%w: %s has no handler", ErrNative, v.Name)
 		case v.Repeat == RepeatNone || v.Repeat > Journaled:
 			return nil, fmt.Errorf("%w: %s declares no repeat semantics", ErrNative, v.Name)
-		case v.Gate == GateNone || v.Gate > LateRead:
+		case v.Gate == GateNone || v.Gate > LateWrite:
 			return nil, fmt.Errorf("%w: %s declares no gate", ErrNative, v.Name)
+		case v.Gate == LateWrite && authz.LateReadGate(v.Name):
+			return nil, fmt.Errorf("%w: %s is a read and cannot take the late write gate", ErrNative, v.Name)
 		case (v.Gate == LateRead) != authz.LateReadGate(v.Name):
 			return nil, fmt.Errorf("%w: %s declares gate %s, which disagrees with authz.LateReadGate", ErrNative, v.Name, v.Gate)
 		case (v.Repeat == ReadOnly) != authz.IsRead(v.Name):

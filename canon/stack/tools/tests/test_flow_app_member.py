@@ -26,7 +26,6 @@ APPS = [{'name': 'Hello', 'path': STORE + '/Hello.app', 'shared': True, 'bundle_
         {'name': 'alice/Private', 'path': STORE + '/alice/Private.app', 'owner': 'alice', 'bundle_id': 'dev.example.private'}]
 
 
-from frostline_commands.specs import UP as UP_SPEC  # noqa: E402
 
 
 class FlowAppAsMember(unittest.TestCase):
@@ -63,9 +62,16 @@ class FlowAppAsMember(unittest.TestCase):
 
     def test_a_registry_result_is_admitted_without_the_read_check(self):
         for name, path in (('Hello', STORE + '/Hello.app'), ('hello', STORE + '/Hello.app'), ('Mine', STORE + '/bob/Mine.app'),
-                           ('alice/Private', STORE + '/alice/Private.app')):   # the last: an exact OWNER/NAME, as `up` takes it
+                           ('bob/Mine', STORE + '/bob/Mine.app')):   # the last: her own, as OWNER/NAME
             got, seen = self.select(name)
             self.assertEqual((got, seen), ({'app': path, 'bundle_id': 'dev.example.app'}, []), name)
+
+    def test_another_members_private_app_is_refused_by_owner_slash_name_and_an_admin_keeps_it(self) -> None:
+        # root ruling 11-29 (REVIEW-1799): private means private; members share an app by making it shared
+        with self.assertRaises(F.Fail):
+            self.select('alice/Private')
+        got, seen = self.select('alice/Private', admin=True)
+        self.assertEqual((got, seen), ({'app': STORE + '/alice/Private.app', 'bundle_id': 'dev.example.app'}, []))
 
     def test_another_members_app_is_not_found_by_its_bare_name(self):
         with self.assertRaises(F.Fail):
@@ -94,8 +100,8 @@ class FlowAppAsMember(unittest.TestCase):
             (self.cwd / name).mkdir()
             target = str((self.cwd / name).resolve())
             for argv, call in (
-                (['up', name], lambda a: UP_SPEC.handler(UP_SPEC.bind(a), F.CommandHost(vars(F)))),
-                (['up', '--app', name], lambda a: UP_SPEC.handler(UP_SPEC.bind(a), F.CommandHost(vars(F)))),
+                (['up', name], F._launch_up),   # the lab route's own launch (the runtime's launches run it); the core's `up` never reads the service's disk
+                (['up', '--app', name], F._launch_up),
                 (['relaunch', '--app', name], lambda a: F._relaunch_stage({}, a)),
                 (['push-file', name, '-'], F.cmd_push_file),
                 (['data', 'clear', name], F.cmd_data),

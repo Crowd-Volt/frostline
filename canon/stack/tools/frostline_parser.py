@@ -483,6 +483,22 @@ def build_parser(
         wa.add_argument("--name", required=True)
         wa.add_argument("--bundle-id", default=None)
         wa.add_argument("--no-warm", action="store_true")
+    if wanted("_up-step"):
+        us = sub.add_parser(
+            "_up-step"
+        )  # (hidden): the host phases of `up`, one per process, asked by the Go verb (service/verbs/lifecycle/up.go)
+        us.add_argument("phase", choices=["check", "launch", "finish", "run"])
+        us.add_argument("--argv", required=True)
+        us.add_argument("--app-path", default=None)
+        us.add_argument("--carry", default=None)
+        us.add_argument("--running", action="store_true")
+        us.add_argument("--transient", default="{}")
+    if wanted("_relaunch-step"):
+        rs = sub.add_parser(
+            "_relaunch-step"
+        )  # (hidden): `relaunch` as the Go verb (service/verbs/lifecycle/relaunch.go) asks for it
+        rs.add_argument("--argv", required=True)
+        rs.add_argument("--app-path", default=None)
     if wanted("_down-step"):
         ds = sub.add_parser(
             "_down-step"

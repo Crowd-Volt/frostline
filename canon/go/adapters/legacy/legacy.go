@@ -226,8 +226,13 @@ func exitCode(ps *os.ProcessState, err error) int {
 // Capture runs the wrapper once for an internal step of a Go verb (the core's own child: it carries CoreStepEnv), as account (the caller's account, "" for the service),
 // and returns what it printed on stdout. An exit status other than 0 is an error, with the last of stderr in it.
 func (r *Runner) Capture(ctx context.Context, argv []string, env map[string]string, account string) ([]byte, error) {
+	return r.CaptureStdin(ctx, argv, env, account, nil)
+}
+
+// CaptureStdin is Capture for a step that reads its standard input (the launch secrets of an up).
+func (r *Runner) CaptureStdin(ctx context.Context, argv []string, env map[string]string, account string, stdin io.Reader) ([]byte, error) {
 	var out, errOut limited
-	res, err := r.Run(ctx, &Request{Stdout: &out, Stderr: &errOut, Env: env, Argv: argv, Account: account, Output: "json", Step: true})
+	res, err := r.Run(ctx, &Request{Stdin: stdin, Stdout: &out, Stderr: &errOut, Env: env, Argv: argv, Account: account, Output: "json", Step: true})
 	if err != nil {
 		return out.buf, err
 	}

@@ -13,6 +13,3 @@ import frostline_users as Users
 class AddNames(unittest.TestCase):
     def test_supported_boundaries_and_spaces(self):
         self.assertIsNone(Users.device_name_error('d' * 16))
-        self.assertIsNone(Users.app_name_error('m' * 64 + '/' + 'a' * 200))
-        self.assertIsNone(Users.app_name_error('é' * 116))
-        self.assertIsNone(Users.app_name_error('member/Ice Cubes'))

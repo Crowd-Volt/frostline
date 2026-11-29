@@ -21,7 +21,6 @@ posture
 prewarm
 push-file
 record
-relaunch
 report
 rotate
 run
@@ -34,7 +33,6 @@ status
 take
 test
 trust
-up
 update
 version
 wait

@@ -1,11 +1,11 @@
 {
   "name": "up",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.up.r_up",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "owner",

@@ -109,25 +109,12 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 		}
 		stdin = input
 	}
-	if c.Verb == "up" {
-		if err := service.CheckLaunchSecrets(c.Args, c.LaunchSecrets); err != nil {
-			return artifactFailure(c, false, err)
-		}
-	}
-	if len(c.LaunchSecrets) > 0 {
-		if c.Verb != "up" || stdin != nil {
-			return artifactFailure(c, false, errLaunchSecretStdin)
-		}
-		input, err := launchSecretsStdin(c.LaunchSecrets)
-		if err != nil {
-			return artifactFailure(c, false, err)
-		}
-		stdin = input
+	if len(c.LaunchSecrets) > 0 { // `up` is the only verb that takes them and it is served natively (service/verbs/lifecycle/up.go)
+		return artifactFailure(c, false, errLaunchSecretStdin)
 	}
 	var archiveLimit, appLimit int64
 	clean, hold := true, uint64(0) // hold is the archive budget's handle for this call
-	if c.Verb == "add" || c.Verb == "test" || c.Verb == "flow" || c.Verb == "push-file" ||
-		((c.Verb == "up" || c.Verb == "relaunch") && c.InputFile != nil) {
+	if c.Verb == "add" || c.Verb == "test" || c.Verb == "flow" || c.Verb == "push-file" {
 		if c.InputFile == nil {
 			return artifactFailure(c, false, errArchiveInput)
 		}
@@ -238,9 +225,6 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 	argv = append(argv, string(c.Verb))
 	if len(c.FlowEnv) > 0 {
 		argv = append(argv, "--env-file=-")
-	}
-	if len(c.LaunchSecrets) > 0 {
-		argv = append(argv, "--secrets=-")
 	}
 	argv = append(argv, c.Args.Argv()...)
 	account := c.Principal.Account
@@ -489,7 +473,7 @@ func coreNatives(ctx context.Context, bridge *legacyBridge, store *sqlite.Store,
 	}
 	natives := append(append([]service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
 		internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign))},
-		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit})...)
+		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}, legacy.Launcher{CLI: bridge.r})...)
 	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)
 	return append(natives, input...), closeInput, err
 }

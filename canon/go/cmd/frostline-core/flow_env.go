@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -28,18 +27,4 @@ func flowEnvStdin(values map[string]string) (*strings.Reader, error) {
 	return strings.NewReader(body.String()), nil
 }
 
-var errLaunchSecretStdin = errors.New("launch secrets require private up stdin")
-
-func launchSecretsStdin(values map[string]string) (*strings.Reader, error) {
-	if err := wire.ValidateLaunchSecrets(values); err != nil {
-		return nil, err
-	}
-	// ValidateLaunchSecrets measures values unescaped; HTML escaping (< > & as \u003c) would let the payload grow sixfold.
-	var body strings.Builder
-	enc := json.NewEncoder(&body)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(values); err != nil {
-		return nil, errLaunchSecretStdin
-	}
-	return strings.NewReader(body.String()), nil
-}
+var errLaunchSecretStdin = errors.New("launch secrets are only taken by up")

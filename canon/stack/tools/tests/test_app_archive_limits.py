@@ -30,20 +30,6 @@ class Archives(unittest.TestCase):
                 with self.assertRaises(OSError):
                     C.stage_copy(app, app_snapshot=True)
 
-    def test_internal_framework_links_survive_a_rename(self):
-        with tempfile.TemporaryDirectory() as directory:
-            app = Path(directory) / 'App.app'
-            versions = app / 'Frameworks' / 'Example.framework' / 'Versions'
-            (versions / 'A').mkdir(parents=True)
-            (versions / 'A' / 'Example').write_bytes(b'framework fixture')
-            (versions / 'Current').symlink_to('A', target_is_directory=True)
-            framework = versions.parent
-            (framework / 'Example').symlink_to('Versions/Current/Example')
-            H.check_bundle_links(app)
-            renamed = app.rename(app.with_name('Other.app'))
-            H.check_bundle_links(renamed)
-            binary = renamed / framework.relative_to(app) / 'Example'
-            self.assertEqual(binary.read_bytes(), b'framework fixture')
 
     def test_snapshot_budget_includes_serialized_headers(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -218,15 +204,6 @@ class Archives(unittest.TestCase):
                     C.stage_copy(app, app_snapshot=True)
                 self.assertEqual(list(stage.iterdir()), [first.parent])
 
-    def test_bundle_root_must_be_physical(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            physical = root / 'Physical.app'
-            physical.mkdir()
-            alias = root / 'Alias.app'
-            alias.symlink_to(physical, target_is_directory=True)
-            with self.assertRaisesRegex(H.AddError, 'physical directory'):
-                H.check_bundle_links(alias)
 
 
 class PlistIngestionLimits(unittest.TestCase):

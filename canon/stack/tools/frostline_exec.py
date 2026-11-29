@@ -176,8 +176,10 @@ def device_session(fl, up_app):
         env = dict(os.environ)
         if own:
             env.pop('FROSTLINE_DEVICE', None)
-        r = subprocess.run([sys.executable, '-B', str(Path(fl.__file__).resolve())] + own + ['up', up_app, '--json']
-                           + (['--exec-host'] if own else []),
+        # REVIEW-1799 B2: the launch is a child of this process, as it always was (`_up-step run`: the caller's account and the gate
+        # variable stay, so NAME means her own and the shared apps and her saved data is hers); through the front it would reach
+        # the core as the service user, which has no account to resolve for
+        r = subprocess.run([sys.executable, '-B', str(Path(fl.__file__).resolve())] + own + fl._up_run(up_app, *(['--exec-host'] if own else [])),
                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
         if r.returncode != 0:
             raise ExecError(EXIT_EXEC, 'could not start a device (frostline up %s exited %d): %s'

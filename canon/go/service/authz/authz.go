@@ -128,17 +128,20 @@ func setupLook(verb, flag string) (isSetupVerb, ok bool) {
 // memberHidden: MEMBER_HIDDEN.
 func memberHidden(v string) bool {
 	switch v {
-	case "_shot", "_scrub", "_evidence", "_read-run", "_blob", "_enroll", "_warm-app":
+	case "_shot", "_scrub", "_evidence", "_read-run", "_blob", "_enroll":
 		return true
 	}
 	return false
 }
 
-// InternalStep reports the steps the core runs itself, as the caller, for one of its own verbs (`down` runs `_down-step`). No call
+// InternalStep reports the steps the core runs itself, as the caller, for one of its own verbs (`down` runs `_down-step`, `up` runs
+// `_up-step`, `relaunch` runs `_relaunch-step`, `add` runs `_warm-app`). No call
 // from any route may name one: the service answers it as an unknown command to a member, an admin, the service and root alike,
 // and the step itself refuses to run unless the core started it. They are not in MEMBER_HIDDEN: that list is what a member may
 // type, and nobody may type these.
-func InternalStep(v string) bool { return v == "_down-step" }
+func InternalStep(v string) bool {
+	return v == "_down-step" || v == "_up-step" || v == "_relaunch-step" || v == "_warm-app"
+}
 
 var (
 	deviceRE  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,15}$`)
@@ -515,6 +518,9 @@ func notUp(device string) *Denial {
 // Hidden is frostline_users.hidden_check: the runtime's own commands (_* except MEMBER_HIDDEN, prewarm, ls-prep) are an
 // admin's on a shared box. It runs before arguments are decoded.
 func Hidden(c Caller, verb string, f Facts) *Denial {
+	if InternalStep(verb) {
+		return &Denial{Message: "this is a step of a Frostline command, run by the service itself; no caller runs it", Next: "frostline help"}
+	}
 	if c.Account == "" || !c.Team {
 		return nil
 	}

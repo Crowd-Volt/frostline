@@ -78,9 +78,9 @@ func TestArchiveQuotaRefusesASecondCallBeforeStaging(t *testing.T) {
 	const uid uint32 = 1000
 	bridge.archives.book.Add(uid, archiveUsage{bytes: 1})
 	var stderr strings.Builder
-	call := &service.Request{Verb: "up", Stderr: &stderr, Stdout: io.Discard, InputFile: input}
+	call := &service.Request{Verb: "test", Stderr: &stderr, Stdout: io.Discard, InputFile: input}
 	call.Principal.UID = uid
-	call.Args, err = service.SchemaDecoders(catalog())["up"]([]byte(`{"app":"/Demo.app"}`))
+	call.Args, err = service.SchemaDecoders(catalog())["test"]([]byte(`{"target":"/Demo.xctestrun","list":true}`))
 	must(t, err)
 	out := bridge.Run(t.Context(), call)
 	if out.Started || out.Code != 125 || !strings.Contains(stderr.String(), "quota is busy") {
@@ -160,9 +160,9 @@ func TestPushStorageFailuresConcealPrivatePaths(t *testing.T) {
 	}
 }
 
-func TestLocalAppLaunchArchivesReserveAndCleanUp(t *testing.T) {
+func TestLocalArchivesReserveAndCleanUp(t *testing.T) {
 	t.Parallel()
-	for _, verb := range []string{"up", "relaunch"} {
+	for _, verb := range []string{"test"} {
 		t.Run(verb, func(t *testing.T) {
 			state := t.TempDir()
 			script := filepath.Join(state, "wrapper")
@@ -177,7 +177,7 @@ test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
 			input, err := os.Open(path) //nolint:gosec // private test fixture
 			must(t, err)
 			defer func() { _ = input.Close() }()
-			args, err := service.SchemaDecoders(catalog())[verb]([]byte(`{"app":"/caller/Demo.app"}`))
+			args, err := service.SchemaDecoders(catalog())[verb]([]byte(`{"target":"/caller/Demo.xctestrun","list":true}`))
 			must(t, err)
 			const uid = 1000
 			b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script}, archives: archiveBudget{

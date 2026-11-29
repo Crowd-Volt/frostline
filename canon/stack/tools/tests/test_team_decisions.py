@@ -106,7 +106,7 @@ class Team(TeamBase):
         self.assertEqual(E.tool_device(fl), 'd3')
         src = (HERE / 'frostline_exec.py').read_text()
         self.assertIn("own = [] if fl.DEVICE else ['--device', 'auto']", src)
-        self.assertIn("+ (['--exec-host'] if own else [])", src)
+        self.assertIn("*(['--exec-host'] if own else [])", src)
 
 
 class P1ToolDeviceOwner(TeamBase):

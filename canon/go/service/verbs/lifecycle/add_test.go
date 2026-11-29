@@ -39,6 +39,7 @@ type fakeStore struct {
 type fakeStaged struct{ s *fakeStore }
 
 func (f fakeStaged) Stem() string { return "Probe" }
+func (f fakeStaged) Sig() string  { return "tree:probe" }
 func (f fakeStaged) Close() error { f.s.closed = true; return nil }
 
 func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
@@ -47,6 +48,7 @@ func (s *fakeStore) Existing(rel string) (lifecycle.InstalledApp, bool) {
 }
 func (s *fakeStore) Kept(rel, sig string) *lifecycle.AppInfo { return s.kept[rel+"|"+sig] }
 func (s *fakeStore) MarkAdded(rel string)                    { s.marked = append(s.marked, rel) }
+func (s *fakeStore) AddedVia(string) string                  { return "" }
 func (s *fakeStore) Stage(_ context.Context, in ports.AppStage) (ports.StagedApp, error) {
 	s.staged = in
 	for _, n := range s.grows {
@@ -361,7 +363,7 @@ func TestHumanLines(t *testing.T) {
 
 func TestAddIsRegisteredAsAGrantedVerbThatConverges(t *testing.T) {
 	var found bool
-	for _, n := range Natives(&Reads{}, &fakeStore{}, nil, Budget{}, &Down{}) {
+	for _, n := range Natives(&Reads{}, &fakeStore{}, nil, Budget{}, &Down{}, nil) {
 		if n.Name == "add" {
 			found = n.Repeat == service.Converges && n.Gate == service.GrantRequired
 		}
@@ -369,7 +371,7 @@ func TestAddIsRegisteredAsAGrantedVerbThatConverges(t *testing.T) {
 	if !found {
 		t.Fatal("add is not registered as granted and converging")
 	}
-	if _, err := service.NewNatives(Natives(&Reads{}, &fakeStore{}, nil, Budget{}, &Down{})...); err != nil {
+	if _, err := service.NewNatives(Natives(&Reads{}, &fakeStore{}, nil, Budget{}, &Down{}, nil)...); err != nil {
 		t.Fatal(err)
 	}
 	_ = authz.AdminGroup

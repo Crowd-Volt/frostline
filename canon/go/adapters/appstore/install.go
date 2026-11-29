@@ -49,6 +49,15 @@ type Staged struct {
 // Stem is the staged bundle's name without ".app".
 func (st *Staged) Stem() string { return strings.TrimSuffix(filepath.Base(st.app), ".app") }
 
+// Sig is the build's identity as an `add` from its folder would sign it: "tree:" and the digest of the folder's name and rows.
+func (st *Staged) Sig() string {
+	rows, err := apptree.Rows(os.DirFS(st.app))
+	if err != nil {
+		return ""
+	}
+	return lifecycle.SourceTreeSig(filepath.Base(st.app), rows)
+}
+
 // Close removes the staging folder and whatever an exchange left in it.
 func (st *Staged) Close() error {
 	if err := os.RemoveAll(st.work); err != nil {
@@ -242,6 +251,9 @@ func (s Store) records(dest string, p *ports.AppPlan) error {
 			return usage(err.Error(), "", "")
 		}
 		doc := map[string]any{"sig": p.Sig, "copy": lifecycle.TreeDigest(rows), "at": time.Now().Unix()}
+		if p.Via != "" {
+			doc["via"] = p.Via
+		}
 		if err := writeRecord(source, doc); err != nil {
 			return err
 		}
@@ -373,6 +385,21 @@ func (s Store) Kept(rel, sig string) *lifecycle.AppInfo {
 		return nil
 	}
 	return readInfo(dest)
+}
+
+// AddedVia is frostline_human.added_via: how the app filed as rel arrived, from its source record.
+func (s Store) AddedVia(rel string) string {
+	raw, err := os.ReadFile(filepath.Join(s.apps(), rel+".source.json")) //nolint:gosec // a registry record
+	if err != nil {
+		return ""
+	}
+	var rec struct {
+		Via string `json:"via"`
+	}
+	if json.Unmarshal(raw, &rec) != nil {
+		return ""
+	}
+	return rec.Via
 }
 
 // MarkAdded is frostline_human.mark_added: an `add` of the same bytes drops the upload mark of the app filed as rel.

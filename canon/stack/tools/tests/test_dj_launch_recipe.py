@@ -122,7 +122,7 @@ class Store(unittest.TestCase):
             self.assertIsNone(H.save_recipe(self.cfg, mine, WORKED))
             self.assertEqual(os.listdir(d), ["Mine.app"])
 
-    def test_second_member_can_select_app_but_cannot_read_or_overwrite_recipe(
+    def test_second_member_cannot_select_the_app_nor_read_or_overwrite_its_recipe(
         self,
     ) -> None:
         app = self.apps / "alice" / "DJ.app"
@@ -137,29 +137,62 @@ class Store(unittest.TestCase):
             ):
                 saved = H.save_recipe(self.cfg, app, WORKED, now=100)
                 self.assertEqual(saved, dict(WORKED, at=100) if expected else None)
-                self.assertEqual(H.resolve_registry_app(self.cfg, "alice/DJ"), str(app))
+                # root ruling 11-29 (REVIEW-1799): another account's private app is not selectable by OWNER/NAME either
+                self.assertEqual(
+                    H.resolve_registry_app(self.cfg, "alice/DJ"),
+                    str(app) if expected else None,
+                )
                 self.assertEqual(
                     H.list_apps(self.cfg)[0].get("launch", {}).get("recipe"), saved
                 )
-                with (
-                    mock.patch.object(fl, "CFG", self.cfg),
-                    mock.patch.object(fl, "GATED", False),
-                    mock.patch.object(fl, "IN_RUN", True),
-                    mock.patch.object(fl, "CU", mock.Mock()),
-                    mock.patch.object(
-                        up_effects.plan,
-                        "readiness",
-                        side_effect=RuntimeError("end before launch"),
-                    ),
-                ):
-                    a = ns(target="alice/DJ", app=None, timeout=None)
-                    with self.assertRaisesRegex(RuntimeError, "end before launch"):
-                        up_effects.configure_launch(a, fl.CommandHost(vars(fl)))
-                    self.assertEqual(a.minutes, 60 if expected else 23)
+                if expected:
+                    self.assertEqual(self.configured_minutes("alice/DJ"), 60)
         with mock.patch.object(H, "CALLER", "alice"):
             self.assertEqual(
                 H.launch_settings(app, self.cfg)["recipe"], dict(WORKED, at=100)
             )
+
+    def test_an_admin_who_selects_another_accounts_app_does_not_get_its_recipe(
+        self,
+    ) -> None:
+        # REVIEW-1799b N3: since the root ruling only an admin is a non-owner who can still select a private app
+        app = self.apps / "alice" / "DJ.app"
+        app.mkdir(parents=True)
+        (app / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": "example.test"})
+        )
+        with (
+            mock.patch.object(H, "CALLER", "alice"),
+            mock.patch.object(H, "RECIPE_GATED", False),
+        ):
+            self.assertEqual(
+                H.save_recipe(self.cfg, app, WORKED, now=100), dict(WORKED, at=100)
+            )
+        with (
+            mock.patch.object(H, "CALLER", "carol"),
+            mock.patch.object(H.USERS, "is_admin", return_value=True),
+            mock.patch.object(H, "RECIPE_GATED", False),
+        ):
+            self.assertEqual(H.resolve_registry_app(self.cfg, "alice/DJ"), str(app))
+            self.assertEqual(self.configured_minutes("alice/DJ"), 23)
+
+    def configured_minutes(self, target: str) -> int:
+        """the lifetime `up TARGET` (23 minutes unless a recipe says else) is configured with, stopped before it launches"""
+        with (
+            mock.patch.object(fl, "CFG", self.cfg),
+            mock.patch.object(fl, "GATED", False),
+            mock.patch.object(fl, "IN_RUN", True),
+            mock.patch.object(fl, "CU", mock.Mock()),
+            mock.patch.object(
+                up_effects.plan,
+                "readiness",
+                side_effect=RuntimeError("end before launch"),
+            ),
+        ):
+            a = ns(target=target, app=None, timeout=None)
+            with self.assertRaisesRegex(RuntimeError, "end before launch"):
+                up_effects.configure_launch(a, fl.CommandHost(vars(fl)))
+        return a.minutes
 
 
 class Surface(unittest.TestCase):

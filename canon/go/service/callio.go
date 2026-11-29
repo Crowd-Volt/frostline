@@ -21,19 +21,20 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		return wire.CheckFD(specs[0].Kind, files[0])
 	}
+	if verb.Name == "up" || verb.Name == "relaunch" { // Go's: the caller's app folder as a tar (the verb installs it), or no folder
+		if len(specs) == 0 && len(files) == 0 {
+			return nil
+		}
+		if len(specs) != 1 || len(files) != 1 || specs[0].Kind != wire.FDInDir {
+			return errFileSlot
+		}
+		return wire.CheckFD(wire.FDInDir, files[0])
+	}
 	if verb.Name == "multitouch" {
 		expected = wire.FDSpec{Name: "path", Kind: wire.FDInFile}
 	}
 	if verb.Impl == ImplLegacy {
 		switch verb.Name {
-		case "up", "relaunch":
-			if len(specs) == 0 && len(files) == 0 {
-				return nil
-			}
-			if len(specs) != 1 || len(files) != 1 || specs[0].Kind != wire.FDInDir {
-				return errFileSlot
-			}
-			return wire.CheckFD(wire.FDInDir, files[0])
 		case "test":
 			expected = wire.FDSpec{Name: "target", Kind: wire.FDInDir}
 		case "flow":
@@ -92,7 +93,13 @@ func checkLaunchAppBinding(args Args, specs []wire.FDSpec) error {
 		path, slot = target, "target"
 	}
 	if len(specs) == 0 {
-		if filepath.IsAbs(path) || strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") || strings.HasPrefix(path, "~/") {
+		// A path with no folder behind it is an installed app named by its path (a member cannot open STATE/apps, so the client
+		// sends it as written) or one that is not there: the launch step looks it up in the registry only, never on the
+		// service's disk, and answers the owner's refusal or not-found. The client makes every other spelling absolute.
+		if strings.HasPrefix(path, "./") || strings.HasPrefix(path, "../") || strings.HasPrefix(path, "~/") {
+			return errFileSlot
+		}
+		if filepath.IsAbs(path) && (filepath.Clean(path) != path || strings.ContainsRune(path, 0) || filepath.Ext(path) != ".app" || filepath.Base(path) == ".app") {
 			return errFileSlot
 		}
 		return nil

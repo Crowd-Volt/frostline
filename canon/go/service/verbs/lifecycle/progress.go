@@ -1,0 +1,74 @@
+package lifecycleverbs
+
+import (
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"frostline/domain/status"
+)
+
+// What a person sees while `up` waits (frostline_core.up_progress_line and the terminal's stage line). On a terminal one line,
+// redrawn at every look; off one, a line on stderr once the launch has taken longer than progressQuiet and then every
+// progressEvery. The JSON on stdout is untouched; stderr is no contract.
+const (
+	progressQuiet = 15 * time.Second
+	progressEvery = 10 * time.Second
+)
+
+var spinner = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"} //nolint:gochecknoglobals // a fixed table
+
+type launchProgress struct {
+	begun, last time.Time
+	w           io.Writer
+	app         string
+	frame       int
+	tty, drawn  bool
+}
+
+func newLaunchProgress(w io.Writer, tty bool, app string, now time.Time) *launchProgress {
+	if w == nil {
+		return nil
+	}
+	return &launchProgress{w: w, tty: tty, app: app, begun: now}
+}
+
+// phase is where the launch is, in plain words, from the record's state.
+func phase(state string) string {
+	switch state {
+	case "booting":
+		return "Preparing the runtime"
+	case "launching":
+		return "Starting iOS"
+	case "first-ui":
+		return "Starting the app"
+	}
+	return "Checking the kit"
+}
+
+// look draws one look at the record (state) taken at now.
+func (p *launchProgress) look(now time.Time, state string) {
+	if p == nil {
+		return
+	}
+	elapsed := now.Sub(p.begun)
+	if p.tty {
+		p.frame++
+		p.drawn = true
+		_, _ = fmt.Fprintf(p.w, "\r\x1b[K  %s Launching %s  %s · %s", spinner[p.frame%len(spinner)], p.app, phase(state), status.HumanTime(elapsed.Seconds()))
+		return
+	}
+	if elapsed < progressQuiet || (!p.last.IsZero() && now.Sub(p.last) < progressEvery) {
+		return
+	}
+	p.last = now
+	_, _ = fmt.Fprintf(p.w, "frostline up: %s, %d s so far\n", strings.ToLower(phase(state)), int(elapsed.Seconds()))
+}
+
+// done clears the terminal line the answer is about to replace.
+func (p *launchProgress) done() {
+	if p != nil && p.drawn {
+		_, _ = fmt.Fprint(p.w, "\r\x1b[K")
+	}
+}

@@ -164,54 +164,6 @@ func TestSocketFlowEnvPreservesTypedSecretsAndDefaultAdmission(t *testing.T) {
 	}
 }
 
-func TestLaunchSecretsUsePrivateStdin(t *testing.T) {
-	t.Parallel()
-	state := t.TempDir()
-	wrapper := filepath.Join(state, "wrapper")
-	must(t, writeExec(wrapper, []byte(`#!/usr/bin/python3
-import json
-import os
-import sys
-from pathlib import Path
-
-assert sys.argv[1:3] == ["up", "--secrets=-"]
-assert "never-log-me" not in repr(sys.argv) + repr(dict(os.environ))
-for pid in (os.getpid(), os.getppid()):
-    for name in ("cmdline", "environ"):
-        assert b"never-log-me" not in (Path("/proc") / str(pid) / name).read_bytes()
-assert json.load(sys.stdin) == {"fixture.password": "never-log-me\nsecond line"}
-print("ok")
-`), 0o600))
-	must(t, os.Chmod(wrapper, 0o700)) //nolint:gosec // private test wrapper
-	bridge := legacyBridge{r: &legacy.Runner{Wrapper: wrapper, State: state}}
-	args, err := service.SchemaDecoder(catalog(), "up")([]byte(`{"target":"Demo","app_arg":[{"secret":"fixture.password"}]}`))
-	must(t, err)
-	var output, stderr bytes.Buffer
-	call := &service.Request{Verb: "up", Args: args, Stdout: &output, Stderr: &stderr,
-		LaunchSecrets: map[string]string{"fixture.password": "never-log-me\nsecond line"}}
-	if result := bridge.Run(t.Context(), call); result.Code != 0 || strings.TrimSpace(output.String()) != "ok" {
-		t.Fatalf("launch did not receive private stdin: code=%d error=%s", result.Code, stderr.String())
-	}
-	if strings.Contains(output.String()+stderr.String(), "never-log-me") {
-		t.Fatal("launch exposed a secret in subprocess output")
-	}
-	for _, values := range []map[string]string{
-		{"wrong.name": "value"},
-		{"fixture.password": "bad\x00value"},
-	} {
-		call.LaunchSecrets = values
-		if result := bridge.Run(t.Context(), call); result.Code == 0 || result.Started {
-			t.Fatal("launch accepted invalid or mismatched bridge values")
-		}
-	}
-	call.LaunchSecrets = map[string]string{"fixture.password": "valid"}
-
-	call.Stdin = strings.NewReader("raw input")
-	if result := bridge.Run(t.Context(), call); result.Code == 0 || result.Started {
-		t.Fatal("launch accepted raw stdin alongside typed secrets")
-	}
-}
-
 func TestSocketLaunchSecretsAdmission(t *testing.T) {
 	t.Parallel()
 	const ref = `{"secret_env":["TOKEN=key"]}`
@@ -312,31 +264,41 @@ func TestSocketLaunchSecretsAdmission(t *testing.T) {
 	}
 }
 
-func TestLaunchSecretsStdinRevalidatesValues(t *testing.T) {
+// lab 5 r19: a member's uploaded app folder, over the socket, reaches the Go `up` and `relaunch` with its descriptor (the admission
+// of a folder was written for the legacy bridge and refused the Go verbs' folder as an unknown slot).
+func TestSocketAnAppFolderReachesTheGoLaunchVerbs(t *testing.T) {
 	t.Parallel()
-	if _, err := launchSecretsStdin(map[string]string{"key": "invalid\x00value"}); err == nil {
-		t.Fatal("private stdin encoder accepts a NUL value")
+	got := make(chan string, 8)
+	handler := func(verb string) service.Handler {
+		return func(_ context.Context, c *service.Request) (service.Reply, error) {
+			size := int64(-1)
+			if c.InputFile != nil {
+				if st, err := c.InputFile.Stat(); err == nil {
+					size = st.Size()
+				}
+			}
+			got <- fmt.Sprintf("%s %s %d", verb, c.InputKind, size)
+			return service.Reply{}, nil
+		}
 	}
-}
-
-// The payload is as large as the values the budget measured: HTML characters are not escaped six bytes each (REVIEW-1561-r1
-// nit 4), and the Python reader still gets the same object back.
-func TestLaunchSecretsStdinMatchesTheMeasuredBudget(t *testing.T) {
-	t.Parallel()
-	value := strings.Repeat("<>&", 1000)
-	in, err := launchSecretsStdin(map[string]string{"key": value})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(body) > len(value)+len(`{"key":""}`)+1 || strings.Contains(string(body), "\\u003c") {
-		t.Fatalf("%d bytes for a %d-byte value", len(body), len(value))
-	}
-	var back map[string]string
-	if err := json.Unmarshal(body, &back); err != nil || back["key"] != value {
-		t.Fatalf("round trip: %v", err)
+	b := newBoxWith(t, false, time.Second, map[string]service.Handler{"up": handler("up"), "relaunch": handler("relaunch")})
+	path := filepath.Join(t.TempDir(), "source.tar")
+	must(t, os.WriteFile(path, []byte("an app folder as a tar"), 0o600))
+	input, err := os.Open(path) //nolint:gosec // test fixture
+	must(t, err)
+	defer func() { _ = input.Close() }()
+	for _, tc := range []struct {
+		verb, args, slot string
+	}{{"up", `{"app":"/caller/Demo.app"}`, "app"}, {"up", `{"target":"/caller/Demo.app"}`, "target"}, {"relaunch", `{"app":"/caller/Demo.app"}`, "app"}} {
+		c := call(tc.verb, "", tc.args, nil)
+		c.FDs = []wire.FDSpec{{Name: wire.SlotName(tc.slot), Kind: wire.FDInDir}}
+		w := dial(t, b.sock)
+		must(t, w.Send(c, input))
+		if r := collect(t, w); !r.accepted || r.exit == nil || r.exit.Code != 0 {
+			t.Fatalf("%s with a folder: %+v", tc.verb, r)
+		}
+		if want, line := fmt.Sprintf("%s %s 22", tc.verb, wire.FDInDir), <-got; line != want {
+			t.Fatalf("%s: the handler saw %q, want %q", tc.verb, line, want)
+		}
 	}
 }

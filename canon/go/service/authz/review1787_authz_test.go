@@ -22,7 +22,7 @@ func TestAMemberMayNotRunDownStepOnHerOwnDevice(t *testing.T) {
 			t.Errorf("%+v was allowed", r)
 		}
 	}
-	if !InternalStep("_down-step") || InternalStep("down") || InternalStep("_warm-app") {
+	if !InternalStep("_down-step") || !InternalStep("_warm-app") || InternalStep("down") || InternalStep("add") {
 		t.Fatal("InternalStep names the steps the core runs for its own verbs")
 	}
 	if memberHidden("_down-step") {

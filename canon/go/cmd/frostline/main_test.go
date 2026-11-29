@@ -328,7 +328,6 @@ func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 		{"status"}, {"setup", "--status"},
 		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"forward", "ls"}, {"forward", "address"}, {"forward", "ended"},
 		{"_dispatch", "--", "forward", "ls"}, {"_dispatch", "--", "update"},
-		{"up", "Demo", "--secrets", "-"},
 		{"matrix"},
 		{"wait"}, {"wait", "--for", "file", "x"}, {"flow", "x"}, {"flow", "--devices", "2", "x"},
 		{"record", "--status", "/tmp/absent"}, {"test", "/tmp/build.xctestrun"},
@@ -660,7 +659,7 @@ func TestLegacyFallbackRatchet(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := strings.Fields(string(data))
-	const fallbackLimit = 41
+	const fallbackLimit = 39
 	if len(expected) != fallbackLimit || len(fallback) != fallbackLimit || !slices.Equal(expected, fallback) {
 		t.Fatalf("fallback verbs (%d) = %v, want ratchet (%d) %v", len(fallback), fallback, len(expected), expected)
 	}
@@ -851,6 +850,25 @@ func TestServiceUserLookAndScreenshotAreNotHandedToPython(t *testing.T) {
 	for _, verb := range []string{"look", "screenshot"} {
 		if _, handled := app.routeCaller(context.Background(), "/kit", []string{verb}, []string{verb}, "", false); handled {
 			t.Fatalf("%s was handled before the core", verb)
+		}
+	}
+}
+
+// Root ruling r17e: `sudo -u frostline frostline up` and then `down` the same way take one route. While one of them was handed to the
+// Python CLI it acted for sudo's account and the other for the service account, on two devices.
+func TestServiceUserUpRelaunchAndDownAllReachTheCore(t *testing.T) {
+	app := frontend{isService: func() bool { return true }, getenv: func(key string) string {
+		return map[string]string{"SUDO_USER": "rowan"}[key]
+	}, exec: func(path string, args, _ []string) int {
+		t.Fatalf("a core verb was handed to %q %q", path, args)
+		return 1
+	}}
+	for _, verb := range []string{"up", "relaunch", "down"} {
+		if _, handled := app.routeCaller(context.Background(), "/kit", []string{verb}, []string{verb}, "", false); handled {
+			t.Errorf("%s was handled before the core", verb)
+		}
+		if status, known := schema.CoreRoute(verb); !known || status != schema.RoutePublic {
+			t.Errorf("%s is not the core's route: the front would hand it to the legacy caller (%v %v)", verb, status, known)
 		}
 	}
 }

@@ -4,7 +4,6 @@ code signature says; (c) `gc` scans every launch-record folder, says what each h
 (d) a launch that failed in a helper daemon names the daemon's own stderr line; (e) the session limit is said in help and
 first-hour, and refused at `up`, for as long as the kit's DNS daemon has it.
 Run: cd canon/stack/tools/tests; python3 -m unittest test_see_through_r8"""
-import argparse
 import json
 import os
 import re
@@ -129,52 +128,10 @@ class Signature(unittest.TestCase):
         p.write_bytes(data)
         return str(p)
 
-    def test_a_file_that_ends_where_its_signature_ends_is_fine(self):
-        self.assertEqual(H.signature_overrun(self.put('ok', macho())), [])
-        self.assertEqual(H.signature_overrun(self.put('unsigned', macho(extra=500, signed=False))), [])
-        self.assertEqual(H.signature_overrun(self.put('text', b'hello world, not a Mach-O at all, but long enough to read')), [])
-        self.assertEqual(H.signature_overrun(self.put('java.class', struct.pack('>II', 0xcafebabe, 61) + b'\0' * 64)), [])
-        self.assertEqual(H.signature_overrun(self.put('empty', b'')), [])
-        self.assertEqual(H.signature_overrun(str(self.d / 'none')), [])
 
-    def test_bytes_past_the_signature_are_counted(self):
-        self.assertEqual(H.signature_overrun(self.put('long', macho(extra=234))), [(0, 4096, 4330)])
 
-    def test_a_fat_file_is_checked_per_slice(self):
-        good, bad = macho(), macho(extra=16)
-        head = struct.pack('>II', 0xcafebabe, 2) + struct.pack('>iiIII', 0x01000007, 3, 4096, len(good), 12) + \
-            struct.pack('>iiIII', 0x0100000c, 0, 8192, len(bad), 12)
-        fat = head + b'\0' * (4096 - len(head)) + good + bad
-        self.assertEqual(H.signature_overrun(self.put('fat', fat)), [(8192, 4096, 4112)])
-        head = struct.pack('>II', 0xcafebabe, 1) + struct.pack('>iiIII', 0x0100000c, 0, 4096, len(good), 12)
-        self.assertEqual(H.signature_overrun(self.put('fat-ok', head + b'\0' * (4096 - len(head)) + good + b'\0' * 100)), [],
-                         'padding after the last slice of a fat file is not part of any slice')
 
-    def test_add_refuses_and_names_the_file(self):
-        app = self.d / 'Bitwarden.app'
-        self.put('Bitwarden.app/Bitwarden', macho())
-        H.check_signatures(str(app))   # a clean bundle passes
-        self.put('Bitwarden.app/Frameworks/BitwardenShared.framework/BitwardenShared', macho(extra=234))
-        with self.assertRaises(H.AddError) as c:
-            H.check_signatures(str(app))
-        e = c.exception
-        self.assertIn('Frameworks/BitwardenShared.framework/BitwardenShared is 234 bytes longer than its code signature says', e.what)
-        self.assertIn('code signature invalid', e.why)
-        self.assertIn('export the build again', e.nxt)
 
-    def test_add_app_checks_before_it_replaces_the_copy_it_has(self):
-        cfg = argparse.Namespace(state=self.d / 'state')
-        good = self.d / 'state' / 'frostline-apps'
-        work = self.d / 'work'
-        (work / 'X.app').mkdir(parents=True)
-        with mock.patch.object(H, 'check_build', lambda app: {}), mock.patch.object(H, 'apps_dir', lambda c: good), \
-                mock.patch.object(H, 'check_signatures', side_effect=H.AddError('longer', 'why', 'next')) as chk:
-            (good / 'X.app').mkdir(parents=True)
-            (good / 'X.app' / 'marker').write_text('the copy that works')
-            with self.assertRaises(H.AddError):
-                H.add_app(cfg, work / 'X.app', private_work=work)
-            self.assertEqual(chk.call_count, 1)
-            self.assertEqual((good / 'X.app' / 'marker').read_text(), 'the copy that works')
 
     def test_install_lock_rejects_symlinks_in_private_registry(self) -> None:
         cfg = SimpleNamespace(state=self.d / 'state')

@@ -556,7 +556,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
 # lab 4 L4-0228 (#438 review H1): the hidden commands a member may type (through the client): _shot (the client's screenshot
 # copy) and _scrub (a scoreboard run's secret scrub, limited to the caller's own runs by cmd_scrub). The rest (_supervise,
 # _cache-build, _views-gc, ...) and prewarm/ls-prep are the runtime's own: the CLI starts them with GATE_ENV set.
-MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run', '_blob', '_enroll', '_warm-app'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; _warm-app = the launch step of a member's add, which the core runs as them. NOT `_down-step`: it is the core's own step, not a command anyone may type (frostline_core.main refuses it without the core's FROSTLINE_CORE_STEP)
+MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run', '_blob', '_enroll'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; _warm-app (add's warm-up) is the core's own step now, like `_down-step`. NOT `_down-step`: it is the core's own step, not a command anyone may type (frostline_core.main refuses it without the core's FROSTLINE_CORE_STEP)
 # lab 4 L4-0228 (#438 review C2): what a member may run of setup and update (they read; everything else changes the box)
 MEMBER_SETUP_FLAGS = {'setup': {'--status', '--list', '--json', '-h', '--help'}, 'update': {'--list', '--json', '-h', '--help'}}
 
@@ -1520,49 +1520,6 @@ def app_owner(apps_dir, path):
         return json.loads(p.with_name(p.stem + '.added.json').read_text()).get('by')
     except (OSError, ValueError, AttributeError):
         return None
-
-
-def app_check(apps_dir, path, user, force, verb):
-    """None when USER may replace or remove the added app at PATH, else (message, next)"""
-    if user is None:
-        return None
-    owner = app_owner(apps_dir, path)
-    if owner == user:
-        return None
-    admin = is_admin(user)
-    if admin and force:
-        return None
-    name = Path(path).stem if owner is None or len(Path(path).resolve().relative_to(Path(apps_dir).resolve()).parts) == 1 \
-        else '%s/%s' % (owner, Path(path).stem)
-    who = ('it belongs to %s' % owner) if owner else 'a shared app added before multi-user mode belongs to the admins'
-    nxt = ('frostline %s %s --force   (you are an admin)' % (verb, name)) if admin else \
-        ('frostline add PATH --name %s   (your own copy, %s/%s)' % (Path(path).stem, user, Path(path).stem) if verb == 'add' else
-         'frostline apps   (yours are listed as %s/NAME)' % user)
-    return ('%s is not yours (%s): %s needs its owner%s' % (name, who, verb, ' or an admin with --force' if not admin else ' (or --force)'), nxt)
-
-
-def namespaced(name, user, shared):
-    """the name `add` files an app under: <user>/<name> in multi-user mode (unless --shared or a name with its own owner/)"""
-    if user is None or shared or '/' in name:
-        return name
-    return '%s/%s' % (user, name)
-
-
-def app_name_error(name):
-    parts = name.split('/')
-    if len(parts) > 2:
-        return '--name takes an app alias or MEMBER/ALIAS'
-    if len(parts) == 2 and (problem := member_name_error(parts[0])):
-        return problem
-    alias = parts[-1]
-    if len(alias) > APP_ALIAS_LIMIT:
-        return 'app alias allows at most %d characters (got %d)' % (APP_ALIAS_LIMIT, len(alias))
-    size = len(os.fsencode(alias))
-    if size > APP_ALIAS_BYTES:
-        return 'app alias allows at most %d filename bytes (got %d)' % (APP_ALIAS_BYTES, size)
-    if not alias or alias.startswith('.') or '\x00' in alias:
-        return 'app alias must be nonempty and cannot start with a dot or contain a NUL'
-    return None
 
 
 def code_read_denial(root: Path, device: str | None, session: dict[str, Any] | None, selected: str, owner_only: bool) -> str | None:

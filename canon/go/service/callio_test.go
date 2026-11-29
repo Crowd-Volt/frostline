@@ -75,6 +75,16 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"push-file", ImplLegacy, []*os.File{input, pipe}, []wire.FDSpec{pushSource, pushApp}, false},
 		{"push-file", ImplLegacy, []*os.File{input, input}, []wire.FDSpec{pushApp, pushSource}, false},
 		{"push-file", ImplLegacy, []*os.File{input, input, input}, []wire.FDSpec{pushSource, pushApp, pushApp}, false},
+		// lab 5 r19: a member's uploaded app folder reached the Go `up` and was refused as an unknown slot
+		{"up", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "app", Kind: wire.FDInDir}}, true},
+		{"up", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}, true},
+		{"up", ImplGo, nil, nil, true},
+		{"up", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "app", Kind: wire.FDInDir}}, false},
+		{"up", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "app", Kind: wire.FDInFile}}, false},
+		{"up", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "app", Kind: wire.FDInDir}, {Name: "target", Kind: wire.FDInDir}}, false},
+		{"relaunch", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "app", Kind: wire.FDInDir}}, true},
+		{"relaunch", ImplGo, nil, nil, true},
+		{"relaunch", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "app", Kind: wire.FDInDir}}, false},
 		{"devices", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, false},
 	} {
 		err := checkLegacyInput(&Verb{Name: tc.verb, Impl: tc.impl}, tc.specs, tc.files)

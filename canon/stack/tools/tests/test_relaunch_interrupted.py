@@ -1,6 +1,6 @@
 """W2-observe soak (lab 6) and REVIEW-1586: a relaunch stopped at any point must leave a true record, never `relaunching` with
-nobody working on it, and never a pending request for the runner to carry out later. The real `relaunch` runs in a child
-process (parsed by the real parser, armed as main() arms it, run through the registry handler) against a fixture
+nobody working on it, and never a pending request for the runner to carry out later. The real `_relaunch-step` (the host part of the Go core's `relaunch`) runs in a child
+process (parsed by the real parser, armed with the caller's limit, run through its step) against a fixture
 session; the test plays the runner: it takes the request, archives frames/ and starts a new app on cue."""
 
 import json
@@ -91,10 +91,11 @@ F._relaunch_stage = lambda s, a, **k: None
 F.ReadyWatch = F.HomeWatch = Watch
 F.control_dir = lambda app_run: (os.open(str(ctl), os.O_RDONLY), ctl)
 F.control_write = control_write
-ns = F.parser().parse_args(['relaunch', *argv])
-disarm = F.G.arm(ns.cmd, F.G.limit_s(ns, 1), True, ())   # as main() arms the caller's limit
+ns = F.parser().parse_args(['relaunch', *argv])   # the caller's words, as the core hands them to the step
+step = F.parser().parse_args(['_relaunch-step', '--argv', json.dumps(argv)])
+disarm = F.G.arm(step.cmd, F.G.limit_s(ns, 1), True, ())   # the core's limit on the step is the caller's
 try:
-    lifecycle.RELAUNCH.handler(lifecycle.RELAUNCH.bind(ns), Host(vars(F), entry_file=F.CLI_FILE))
+    lifecycle.relaunch_step(step, Host(vars(F), entry_file=F.CLI_FILE))
 except F.Fail as e:
     print(json.dumps({'error': e.kind, 'message': e.message, 'next': e.extra.get('next')}), flush=True)
     sys.exit(3)

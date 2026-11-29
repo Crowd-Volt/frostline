@@ -576,32 +576,24 @@ class PresentedDeferredContent(unittest.TestCase):
         host.session_time_scale.return_value = 1
         host.dur.return_value = 3
         host.watch_home.return_value = self.watch
-        intent = up_effects.LaunchIntent(
-            overlay_source=None,
-            overlay_expected=None,
-            device_type_info=None,
-            budget=10,
-            deadline=core.time.monotonic() - 1,
-            recipe_app=None,
-            given={},
-            replayed={},
+        carry = {
+            "session": "fixture",
+            "run": str(folder),
+            "budget": 10,
+            "app_seconds": 10,
+            "lifetime": {},
+            "free_gb": 10,
+            "cache_warning": None,
+            "recipe_app": None,
+            "given": {},
+            "replayed": {},
+            "t_start": 100,
+        }
+        host.RUNS = folder.parent
+        host.read_session.side_effect = [session, session]
+        result = up_effects.finish_launch(
+            Namespace(no_wait=False), host, carry, running=True, transient={}
         )
-        staged = up_effects.StagedLaunch(
-            session=session,
-            sid="fixture",
-            run=folder,
-            launch_secrets_file=None,
-            app_seconds=10,
-            lifetime={},
-        )
-        pending = dict(session, state="first-ui", ready_confirm_until=104.5)
-        host.read_session.side_effect = [pending, session, session]
-        host.up_poll_verdict.side_effect = ["wait", "stop"]
-        with mock.patch.object(core.time, "sleep") as pause:
-            result = up_effects.wait_for_launch(
-                Namespace(no_wait=False), host, intent, staged, mock.Mock(), None, 10
-            )
-        pause.assert_called_once_with(0.05)
         host.read_session.side_effect = None
         inspected = status.run(status.StatusArgs(), host)
         for receipt in (result, inspected):

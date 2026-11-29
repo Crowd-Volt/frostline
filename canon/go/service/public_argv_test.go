@@ -75,7 +75,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		})
 		delete(custom, name)
 	}
-	if count != 39 || len(custom) != 0 {
+	if count != 37 || len(custom) != 0 {
 		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
 	}
 }
@@ -114,7 +114,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 			t.Errorf("registered %s without a generated status", name)
 		}
 	}
-	if !slices.Equal(coreOnly, []string{"flow", "push-file", "record", "relaunch", "test", "up", "version", "wait"}) {
+	if !slices.Equal(coreOnly, []string{"flow", "push-file", "record", "test", "version", "wait"}) {
 		t.Fatalf("core-only dispatch set %v", coreOnly)
 	}
 	if !slices.Equal(got, want) {
@@ -129,7 +129,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 
 func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
 	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
-	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "back", "devices", "down", "expect", "find", "key", "logs", "look", "multitouch", "ps", "remove", "screenshot", "swipe", "tap", "tap-label", "type", "ui-tree", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
+	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "back", "devices", "down", "expect", "find", "key", "logs", "look", "multitouch", "ps", "relaunch", "remove", "screenshot", "swipe", "tap", "tap-label", "type", "ui-tree", "up", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
 		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

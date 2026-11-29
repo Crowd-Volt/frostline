@@ -56,7 +56,7 @@ def _host(
                     "session": "sid1",
                 }
             )
-            if "up" in argv
+            if "_up-step" in argv
             else ""
         )
         return SimpleNamespace(stdout=out, stderr="", returncode=0)
@@ -108,7 +108,10 @@ class WarmApp(unittest.TestCase):
         self.assertEqual(warm["first_frame_s"], 5.5)
         self.assertEqual(Path(warm["screenshot"]).name, "alice-X-first.png")
         argvs = [argv for argv, _ in runs]
-        self.assertEqual(argvs[0][3:6], ["up", "--app", "/s/apps/alice/X.app"])
+        self.assertEqual(
+            argvs[0][3:6], ["_up-step", "run", "--argv"]
+        )  # the runtime's own launch: the host step of `up`
+        self.assertEqual(json.loads(argvs[0][6])[:2], ["--app", "/s/apps/alice/X.app"])
         self.assertIn("screenshot", argvs[1])
         self.assertEqual(argvs[2][3:], ["down", "--session", "sid1"])
         for _, kw in runs:
@@ -143,11 +146,31 @@ class WarmApp(unittest.TestCase):
                 ),
                 host,
             )
-        self.assertIn("noautoservices", runs[0][0])
+        self.assertIn("noautoservices", json.loads(runs[0][0][6]))
         warm = cast("dict[str, Any]", got["warm"])
         self.assertIn("services", warm)
         self.assertNotIn("order", warm)
         host._prewarm_order.assert_not_called()
+
+    def test_a_members_app_the_core_just_filed_needs_no_read_check_of_hers(
+        self,
+    ) -> None:
+        """lab 5 r19: the member's `add` answered warm ok false; the prep refused the path she cannot read (it is the registry's)"""
+        with tempfile.TemporaryDirectory() as d:
+            runs: list[tuple[list[str], dict[str, Any]]] = []
+            host = _host(Path(d), runs, needs="learned")
+            host.USERS.is_admin.return_value = False
+            host.USERS.member_may_read.side_effect = AssertionError("read as a file")
+            got = lifecycle.warm_app(
+                argparse.Namespace(
+                    app="/s/apps/alice/X.app",
+                    name="alice/X",
+                    bundle_id="b.x",
+                    no_warm=True,
+                ),
+                host,
+            )
+        self.assertEqual(got, {"ls_prep": {"state": "queued", "why": "learned"}})
 
 
 if __name__ == "__main__":

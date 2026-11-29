@@ -525,7 +525,7 @@ func (s *Server) reauthorize(pol local.Policy, p local.Principal, verb *Verb, w 
 	case authz.Denied:
 		return v.Denial
 	case authz.LegacyOnly:
-		if verb.Impl == ImplGo && !s.lateRead(verb.Name, v.Valid()) || !v.Valid() {
+		if verb.Impl == ImplGo && !s.lateRead(verb.Name, v.Valid()) && !s.lateWrite(verb.Name, v.Valid()) || !v.Valid() {
 			return errors.New("the call is no longer authorized")
 		}
 	case authz.Allowed:
@@ -747,7 +747,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	}
 	// A native handler runs only on a positive grant; a deferral is the legacy CLI's to decide, never a native allowance,
 	// except for a registered late-gated read handler, which applies the read gate itself.
-	if verb.Impl == ImplGo && !grant.Valid() && !s.lateRead(verb.Name, deferred.Valid()) {
+	if verb.Impl == ImplGo && !grant.Valid() && !s.lateRead(verb.Name, deferred.Valid()) && !s.lateWrite(verb.Name, deferred.Valid()) {
 		step(CeRefused)
 		if printed, out, ok := s.nothingRunning(context.Background(), caller, &verb, w, deferred); ok {
 			if len(printed) > 0 {
@@ -781,7 +781,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	class := Shared
 	if authz.StoreVerb(verb.Name) {
 		class = Store
-	} else if verb.Impl == ImplGo && !isRead(verb.Name) && verb.Guard.DeviceGate == "owner" {
+	} else if verb.Impl == ImplGo && !isRead(verb.Name) && verb.Guard.DeviceGate == "owner" && !s.concurrent(verb.Name) {
 		class = Exclusive
 	}
 	// Read frames from the caller while the call waits and runs: stdin (for a verb that reads it), stdin_eof, cancel; a
@@ -1070,6 +1070,19 @@ func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
 func (s *Server) lateRead(verb string, deferred bool) bool {
 	native, ok := s.cfg.Natives.Lookup(verb)
 	return deferred && ok && native.Gate == LateRead
+}
+
+// lateWrite reports whether a deferred call may run the verb's Go handler: only a registered late-write verb, whose first host
+// step makes the check authz could not.
+func (s *Server) lateWrite(verb string, deferred bool) bool {
+	native, ok := s.cfg.Natives.Lookup(verb)
+	return deferred && ok && native.Gate == LateWrite
+}
+
+// concurrent reports whether the verb's calls share their device (Native.Concurrent).
+func (s *Server) concurrent(verb string) bool {
+	native, ok := s.cfg.Natives.Lookup(verb)
+	return ok && native.Concurrent
 }
 
 func sentence(m string) string {

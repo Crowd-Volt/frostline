@@ -95,6 +95,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/appstore/install.go:installed",                         // host: the registry's added-by record
 		"adapters/appstore/install.go:Kept",                              // host: the registry's source record and installed app
 		"adapters/appstore/install.go:MarkAdded",                         // host: the registry's source record
+		"adapters/appstore/install.go:AddedVia",                          // host: the registry's source record
+		"adapters/appstore/install.go:Sig",                               // host: the staged app's own files
 		"adapters/appstore/install.go:treeBytes",                         // host: the installed app's files
 		"adapters/appstore/install.go:nativeFiles",                       // host: the installed or staged app's files
 		"adapters/appstore/install.go:fingerprint",                       // host: a file of the installed or staged app

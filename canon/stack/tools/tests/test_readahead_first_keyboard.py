@@ -438,7 +438,7 @@ class CapturePass(unittest.TestCase):
             argv: list[str], env: dict[str, str], timeout: int
         ) -> tuple[str, str, int, None]:
             seen.append(env)
-            if "up" in argv:
+            if "_up-step" in argv:
                 return (
                     '{"ok": false, "error": "permission", "message": "refused"}\n',
                     "",
@@ -514,7 +514,7 @@ class CapturePass(unittest.TestCase):
             argv: list[str], env: dict[str, str], timeout: int
         ) -> tuple[str, str, int, None]:
             argvs.append(argv)
-            if "up" in argv:
+            if "_up-step" in argv:
                 return '{"ok": true}\n', "", 0, None
             if "ui-tree" in argv:
                 return json.dumps({"nodes": [field]}) + "\n", "", 0, None

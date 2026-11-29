@@ -28,11 +28,6 @@ var errScreenshotArtifact = errors.New("invalid private screenshot output")
 func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiveLimit, appLimit int64) (string, error) {
 	var pattern string
 	switch c.Verb {
-	case "up", "relaunch":
-		if c.InputFile == nil {
-			return "", nil
-		}
-		pattern = "archive-"
 	case "add", "test", "flow", "push-file":
 		if c.InputFile == nil {
 			return "", errArchiveInput
@@ -47,7 +42,7 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiv
 	}
 	var stageErr error
 	switch c.Verb {
-	case "add", "test", "up", "relaunch":
+	case "add", "test":
 		stageErr = stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit)
 	case "flow":
 		stageErr = stageInput(ctx, filepath.Join(work, "plan.yaml"), c.InputFile, wire.FDInFile, archiveLimit)

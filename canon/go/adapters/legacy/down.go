@@ -58,18 +58,36 @@ func words(w ports.StopWords) []string {
 // run runs one phase and decodes the object on its last line. A phase the CLI failed (it exits non-zero with its refusal as
 // JSON) is a *ports.StopFailure.
 func (s Stopper) run(ctx context.Context, t ports.StopTarget, phase string, flags ...string) (map[string]json.RawMessage, error) {
+	out, err := s.CLI.Capture(ctx, stepArgv(t, "_down-step", phase, flags, true), t.Env, t.Account)
+	return decodeStep(out, err, phase)
+}
+
+// stepArgv is the command line of one phase of the hidden verb step on the target's device. An admin's --force (the owner gate)
+// goes last: the CLI reads it before the verb. No device is the solo session by name (--solo: a caller of a shared box would else
+// get their own default device's) only when solo says the verb's scope decided that (`down`'s). A launch step with no device
+// gets no flag: the CLI then means the caller's own default device on a team box, and the one session of a box with no accounts
+// (REVIEW-1799 B1); it never means the whole box because the caller named nothing.
+func stepArgv(t ports.StopTarget, step, phase string, flags []string, solo bool) []string {
 	var argv []string
-	if t.Device != "" {
+	switch {
+	case t.Device != "":
 		argv = append(argv, "--device", t.Device)
-	} else {
-		argv = append(argv, "--solo") // the solo session by name: a caller of a shared box would else get their own default device's
+	case solo:
+		argv = append(argv, "--solo")
 	}
-	argv = append(argv, "_down-step", phase)
+	argv = append(argv, step)
+	if phase != "" {
+		argv = append(argv, phase)
+	}
 	argv = append(argv, flags...)
 	if t.Force {
 		argv = append(argv, "--force")
 	}
-	out, err := s.CLI.Capture(ctx, argv, t.Env, t.Account)
+	return argv
+}
+
+// decodeStep is the answer of one phase: the object on its last line, or the refusal the step printed as JSON when it failed.
+func decodeStep(out []byte, err error, phase string) (map[string]json.RawMessage, error) {
 	obj, decoded := lastObject(out)
 	if err != nil {
 		var class, message string

@@ -2,7 +2,7 @@
   "aliases": {"list": "apps", "log": "logs", "ls": "apps", "stop": "down", "tree": "ui-tree", "ui": "ui-tree"},
   "generic_mcp": [],
   "core_admitted": ["add", "apps", "back", "devices", "down", "expect", "find", "flow", "key", "logs", "look", "multitouch", "ps", "push-file", "record", "relaunch", "remove", "screenshot", "swipe", "tap", "tap-label", "test", "type", "ui-tree", "up", "version", "wait", "wait-for", "wait-stable"],
-  "public_forms": {"add": "all-b10", "apps": "all-b10", "back": "all-b10", "devices": "all-b10", "down": "all-b10", "expect": "all-b10", "find": "all-b10", "flow": "core-forms-only", "key": "all-b10", "logs": "all-b10", "look": "all-b10", "multitouch": "all-b10", "ps": "all-b10", "push-file": "regular-file-to-installed-app", "record": "resident-session-only", "relaunch": "registered-or-local-app", "remove": "all-b10", "screenshot": "all-b10", "swipe": "all-b10", "tap": "all-b10", "tap-label": "all-b10", "test": "list-only", "type": "all-b10", "ui-tree": "all-b10", "up": "non-stdin", "version": "core-forms-only", "wait": "core-forms-only", "wait-for": "all-b10", "wait-stable": "all-b10"},
+  "public_forms": {"add": "all-b10", "apps": "all-b10", "back": "all-b10", "devices": "all-b10", "down": "all-b10", "expect": "all-b10", "find": "all-b10", "flow": "core-forms-only", "key": "all-b10", "logs": "all-b10", "look": "all-b10", "multitouch": "all-b10", "ps": "all-b10", "push-file": "regular-file-to-installed-app", "record": "resident-session-only", "relaunch": "all-b10", "remove": "all-b10", "screenshot": "all-b10", "swipe": "all-b10", "tap": "all-b10", "tap-label": "all-b10", "test": "list-only", "type": "all-b10", "ui-tree": "all-b10", "up": "all-b10", "version": "core-forms-only", "wait": "core-forms-only", "wait-for": "all-b10", "wait-stable": "all-b10"},
   "code_mode": {
     "surface": {
       "saved_check_lifecycle": "In a saved check, the app under test is already running. Leave its lifecycle to the caller and omit d.up, d.down, and d.relaunch.",
@@ -360,6 +360,8 @@
     "_order-check": "@@verb:_order-check@@",
     "_warm-app": "@@verb:_warm-app@@",
     "_down-step": "@@verb:_down-step@@",
+    "_up-step": "@@verb:_up-step@@",
+    "_relaunch-step": "@@verb:_relaunch-step@@",
     "_read-run": "@@verb:_read-run@@",
     "_scrub": "@@verb:_scrub@@",
     "_shot": "@@verb:_shot@@",

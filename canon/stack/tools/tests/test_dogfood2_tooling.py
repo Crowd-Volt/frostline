@@ -3,7 +3,6 @@ N6 a flow says it left its device up and the busy error names `frostline down`; 
 N10 report packs the caller's last run, not one of the kit's own launches; run-1 21 a slow launch says where it is.
 Run: python3 -m unittest canon/stack/tools/tests/test_dogfood2_tooling.py"""
 import inspect
-import io
 import json
 import os
 import sys
@@ -103,19 +102,6 @@ class ReportPacksTheCallersRun(unittest.TestCase):
 
 
 class ASlowLaunchSaysWhereItIs(unittest.TestCase):
-    def test_silent_at_first_then_a_line_every_ten_seconds(self):
-        run = Path(scratch_dir(self.addCleanup))
-        s = {'t_up': F.T_START}
-        err = io.StringIO()
-        self.assertEqual(F.up_progress_line(s, run, 0.0, now=F.T_START + 5, stream=err), 0.0)
-        self.assertEqual(err.getvalue(), '')
-        last = F.up_progress_line(s, run, 0.0, now=F.T_START + 16, stream=err)
-        self.assertEqual(last, F.T_START + 16)
-        self.assertRegex(err.getvalue(), r'^frostline up: [a-z ]+, 16 s so far \(longer than a usual launch')
-        self.assertEqual(F.up_progress_line(s, run, last, now=F.T_START + 20, stream=err), last)   # not yet
-        F.up_progress_line(s, run, last, now=F.T_START + 27, stream=err)
-        self.assertEqual(len(err.getvalue().splitlines()), 2)
-        self.assertNotIn('longer than', err.getvalue().splitlines()[1])   # the reason is said once
 
     def test_status_has_progress_while_a_launch_is_on_its_way(self):
         o = F.up_progress({'t_up': time.time() - 40}, Path(scratch_dir(self.addCleanup)))

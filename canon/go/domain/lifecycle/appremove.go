@@ -34,7 +34,9 @@ func systemApp(name string) bool {
 
 // ResolveApp is the registry's answer for name as caller sees the registry: the app `frostline up NAME` would start, out of
 // apps (frostline_human.list_apps, in its order). A caller of a team box (caller non-empty) means its own apps first (named
-// without their OWNER/), then the shared ones, and another member's app only as OWNER/NAME; a box with no accounts matches
+// without their OWNER/), then the shared ones, and another member's app only as OWNER/NAME (`remove` takes it to refuse it by its
+// owner's name; a launch does not, REVIEW-1799: frostline_human.resolve_registry_app answers a member only theirs and the shared
+// ones); a box with no accounts matches
 // every app. ok is false when nothing matches, or when more than one does. contains says whether the last resort is allowed,
 // the one app whose name merely holds what was asked for: a verb that starts an app may take it, a verb that destroys one must
 // not, or a repeat of `remove foo` that found foo gone would take foobar.

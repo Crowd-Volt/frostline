@@ -165,6 +165,7 @@ func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[s
 // of the parked blobs a call announced when it ends.
 func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[string]service.Handler,
 	park func(context.Context, local.Principal, int64, *os.File) (string, error), release func(local.Principal, []string),
+	edit ...func(*service.Config),
 ) *box {
 	t.Helper()
 	dir := t.TempDir()
@@ -230,10 +231,14 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 	bridge.archives.probe = func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}
-	srv, err := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
+	cfg := &service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
 		Decoders: decoders(native, late), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd, Owners: owners},
 		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Natives: registered(t, native, late), Park: park, Release: release,
-		CallLog: calllog.New(hostfacts.RunCalls{Sessions: owners, State: state, UID: uid})})
+		CallLog: calllog.New(hostfacts.RunCalls{Sessions: owners, State: state, UID: uid})}
+	for _, change := range edit {
+		change(cfg)
+	}
+	srv, err := service.NewServer(cfg)
 	if err != nil || srv == nil {
 		t.Fatalf("new server: %v", err)
 	}
@@ -567,6 +572,8 @@ func decoders(handlers ...map[string]service.Handler) map[string]service.ArgsDec
 	d["look"] = service.SchemaDecoder(catalog(), "look")
 	d["tap"] = service.SchemaDecoder(catalog(), "tap") // likewise: the fake CLI serves the legacy route of tap
 	d["add"] = service.SchemaDecoder(catalog(), "add") // and of add, whose admission rules these boxes exercise
+	d["up"] = service.SchemaDecoder(catalog(), "up")   // and of up and relaunch: their admission of an app folder is the pipeline's
+	d["relaunch"] = service.SchemaDecoder(catalog(), "relaunch")
 	for _, native := range handlers {
 		for name := range native {
 			d[name] = service.SchemaDecoder(catalog(), name)

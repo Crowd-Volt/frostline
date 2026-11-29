@@ -24,9 +24,10 @@ class UpApp(unittest.TestCase):
     def test_a_bare_word_after_app_is_a_name(self):
         with tempfile.TemporaryDirectory() as d:
             env = dict({k: v for k, v in os.environ.items() if not k.startswith('FROSTLINE_')}, FROSTLINE_HOME=str(HERE.parent.parent),
-                       FROSTLINE_STATE=d, FROSTLINE_OUTPUT='json')
+                       FROSTLINE_STATE=d, FROSTLINE_OUTPUT='json', FROSTLINE_CORE_STEP='1')   # as the core starts its own step
             out = []
-            for argv in (['up', '--app', 'nosuchapp'], ['up', 'nosuchapp']):
+            for words in (['--app', 'nosuchapp'], ['nosuchapp']):   # the words of `up`, as the core hands them to its launch step
+                argv = ['_up-step', 'launch', '--argv', json.dumps(words)]
                 p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py')] + argv, env=env, capture_output=True, timeout=120, cwd='/')
                 o = json.loads(p.stdout.decode().strip().splitlines()[-1])
                 o.pop('ms', None)

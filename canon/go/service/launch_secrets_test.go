@@ -3,7 +3,7 @@ package service
 import "testing"
 
 func TestLaunchSecretsBindToUpReferences(t *testing.T) {
-	decode := SchemaDecoders(catalog(t))["up"]
+	decode := NativeDecoders(catalog(t))["up"]
 	for name, tc := range map[string]struct {
 		secrets map[string]string
 		args    string

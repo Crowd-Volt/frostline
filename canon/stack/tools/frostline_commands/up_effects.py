@@ -13,7 +13,7 @@ import time
 from collections.abc import Generator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import frostline_labels as LBL
 
@@ -24,7 +24,39 @@ from .specs import UP
 
 
 def execute(a: argparse.Namespace, host: Host) -> Result:
-    # Own refused-run cleanup here so it cannot replace the original startup error.
+    """The lab route's `up` (no core there; the installed `up` is the Go core's, which waits itself) and the runtime's own launches."""
+    started = begin(a, host)
+    if not isinstance(started, Launched):
+        return started
+    if a.no_wait:
+        return no_wait_reply(a, host, started)
+    c = carry(a, host, started)
+    transient = {"orphan_reads": 0, "foreign_reads": 0}  # L4-0250
+    deadline, sid = time.monotonic() + cast(float, c["wait_s"]), cast(str, c["session"])
+    proc = started.proc
+    proc_alive = lambda: proc.poll() is None  # noqa: E731
+    while True:
+        s = host.read_session() or {}
+        verdict = host.up_poll_verdict(s, sid, proc_alive())
+        confirming_until = s.get("ready_confirm_until") if s.get("id") == sid else None
+        confirming = (
+            confirming_until is not None and time.time() < confirming_until + 0.5
+        )
+        if time.monotonic() >= deadline and not confirming:
+            break
+        if verdict in transient:
+            transient[verdict] += 1
+            time.sleep(0.05)
+            continue
+        if verdict == "stop":
+            break
+        time.sleep(0.05 if s.get("state") == "first-ui" else 0.25)
+    return finish_launch(a, host, c, running=proc_alive(), transient=transient)
+
+
+def begin(a: argparse.Namespace, host: Host) -> "Launched | Result":
+    """Everything up to the started supervisor: an early answer (a standby claimed, the app already running) or the launch.
+    Own refused-run cleanup here so it cannot replace the original startup error."""
     try:
         try:
             return launch(a, host)
@@ -85,6 +117,21 @@ class StagedLaunch:
     launch_secrets_file: Path | None
     app_seconds: int
     lifetime: dict[str, object] | None
+
+
+@dataclass(frozen=True, slots=True)
+class Launched:
+    """A launch whose supervisor is running: what the wait that follows it needs."""
+
+    intent: LaunchIntent
+    staged: StagedLaunch
+    proc: subprocess.Popen[bytes]
+    free_gb: float
+    cache_warning: str | None
+
+    @property
+    def pid(self) -> int:
+        return self.proc.pid
 
 
 def _check_label(label: str, host: Host) -> None:
@@ -155,7 +202,7 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
     }
 
 
-def launch(a: argparse.Namespace, host: Host) -> Result:
+def launch(a: argparse.Namespace, host: Host) -> Launched | Result:
     label = getattr(a, "label", None)
     if label is not None:
         _check_label(label, host)
@@ -179,9 +226,51 @@ def launch(a: argparse.Namespace, host: Host) -> Result:
             with contextlib.suppress(OSError):
                 a._pending_launch_secrets.unlink()
             a._pending_launch_secrets = None
-    return wait_for_launch(
-        a, host, intent, staged, proc, cache_warning, reservation.free_gb
-    )
+    return Launched(intent, staged, proc, reservation.free_gb, cache_warning)
+
+
+def no_wait_reply(a: argparse.Namespace, host: Host, launched: Launched) -> Result:
+    s = launched.staged
+    return {
+        "ok": True,
+        "session": s.sid,
+        "state": "booting",
+        "run": str(s.run),
+        "disk_free_gb": round(launched.free_gb, 1),
+        "device": host.DEVICE,
+        "moved": getattr(a, "_moved", None),
+        "cpu_budget": s.session.get("cpu_budget"),
+        "phases": host.up_phase_times(),
+        **({"warnings": [launched.cache_warning]} if launched.cache_warning else {}),
+    }
+
+
+def carry(a: argparse.Namespace, host: Host, launched: Launched) -> Result:
+    """What the wait for a started launch needs, as the JSON the Go verb hands back to `finish`."""
+    i, s = launched.intent, launched.staged
+    return {
+        "session": s.sid,
+        "run": str(s.run),
+        "pid": launched.pid,
+        "device": host.DEVICE,
+        "budget": i.budget,
+        "wait_s": max(0.0, i.deadline - time.monotonic()),
+        "app_seconds": s.app_seconds,
+        "lifetime": s.lifetime,
+        "free_gb": launched.free_gb,
+        "cache_warning": launched.cache_warning,
+        "moved": getattr(a, "_moved", None),
+        "warm": getattr(a, "_warm", None),
+        "recipe_app": i.recipe_app,
+        "given": i.given,
+        "replayed": i.replayed,
+        "t_start": host.T_START,
+        "app": getattr(a, "app", None),
+        "variant": getattr(a, "variant", None),
+        "bg_frozen": bool(s.session.get("bg_frozen")),
+        "standby": bool(getattr(a, "standby", False)),
+        "no_wait": bool(a.no_wait),
+    }
 
 
 def configure_launch(a: argparse.Namespace, host: Host) -> LaunchIntent | Result:
@@ -493,7 +582,7 @@ def reserve_launch(
                     "busy",
                     f"Device {host.DEVICE} is busy: another `up` or `down` on it is in progress. Pick {host._another_device_text()}, or wait a moment "
                     "and try again.",
-                    next=host._same_up_on_device(),
+                    next=host._same_up_on_device(getattr(a, "_typed_argv", None)),
                 ) from None
             host.busy_if_devices()  # devices hold the host lock shared
             raise host.Fail(
@@ -1087,108 +1176,50 @@ def start_supervisor(
     return proc, cache_warning
 
 
-def wait_for_launch(
+def finish_launch(
     a: argparse.Namespace,
     host: Host,
-    intent: LaunchIntent,
-    staged: StagedLaunch,
-    proc: subprocess.Popen[bytes],
-    cache_warning: str | None,
-    free_gb: float,
+    c: dict[str, Any],
+    *,
+    running: bool,
+    transient: dict[str, int],
 ) -> Result:
-    s: dict[str, Any] = staged.session
-    sid, run = staged.sid, staged.run
-    app_seconds, lifetime = staged.app_seconds, staged.lifetime
-    budget, up_deadline = intent.budget, intent.deadline
-    recipe_app, given, replayed = intent.recipe_app, intent.given, intent.replayed
-    if a.no_wait:
-        return {
-            "ok": True,
-            "session": sid,
-            "state": "booting",
-            "run": str(run),
-            "disk_free_gb": round(free_gb, 1),
-            "device": host.DEVICE,
-            "moved": getattr(a, "_moved", None),
-            "cpu_budget": s.get("cpu_budget"),
-            "phases": host.up_phase_times(),
-            **({"warnings": [cache_warning]} if cache_warning else {}),
-        }
-    deadline = up_deadline
-    stage = None
-    frozen = s.get("bg_frozen")
-    if (
-        host.UIO.live
-        and not host.GFLAGS["quiet"]
-        and not os.environ.get("FROSTLINE_NO_PROGRESS")
-    ):
-        stage = host.UIO.stage(
-            "Launching %s"
-            % (
-                (s.get("app") or {}).get("display")
-                or Path((s.get("app") or {}).get("app_name") or "the app").stem
-            )
-        ).__enter__()
-    last_phase = 0.0
-    transient = {"orphan_reads": 0, "foreign_reads": 0}  # L4-0250
+    """The answer of a launch the Go verb waited for: `c` is `carry`'s object, `running` whether the supervisor still ran when
+    the wait ended, `transient` the reads that wait ignored. The record is read once more; a launch that is not ready raises."""
+    # Nothing in `c` names a file or a process: the run is the session's own folder, the app and variant are the record's, and a
+    # recipe is read only from an app of the registry. What `c` carries shapes the answer's numbers and words.
+    sid = c["session"]
+    if not isinstance(sid, str) or not re.fullmatch(r"[0-9A-Za-z.-]+", sid):
+        raise host.Fail("usage", "no such launch")
+    run = host.RUNS / sid
+    app_seconds, lifetime, free_gb = c["app_seconds"], c["lifetime"], c["free_gb"]
+    budget, cache_warning = c["budget"], c["cache_warning"]
+    recipe_app, given, replayed = c["recipe_app"], c["given"], c["replayed"]
+    if recipe_app and not host.H.is_registry_path(host.CFG, recipe_app):
+        recipe_app = None
+    a._warm, a._moved = c.get("warm"), c.get("moved")
     try:
-        while True:
-            s = host.read_session() or {}
-            verdict = host.up_poll_verdict(s, sid, proc.poll() is None)
-            confirming_until = (
-                s.get("ready_confirm_until") if s.get("id") == sid else None
+        s = host.read_session() or {}
+        if (
+            s.get("id") == sid
+        ):  # as the launch configured them (the cache and order checks read them)
+            a.app, a.variant = (
+                cast(dict[str, Any], s.get("app") or {}).get("source"),
+                s.get("variant"),
             )
-            # The short receipt grace covers publication after the app-clock wait ends.
-            confirming = (
-                confirming_until is not None and time.time() < confirming_until + 0.5
-            )
-            if time.monotonic() >= deadline and not confirming:
-                break
-            if verdict in transient:
-                transient[verdict] += 1
-                time.sleep(0.05)
-                continue
-            if verdict == "stop":
-                break
-            if stage and time.time() - last_phase > 0.5:
-                last_phase = time.time()
-                stage.progress(
-                    0,
-                    None,
-                    f"{host._up_phase(s, run)} · {host.U.human_time(time.time() - host.T_START)}",
-                )
-            elif (
-                not stage
-                and not host.GFLAGS["quiet"]
-                and not os.environ.get("FROSTLINE_NO_PROGRESS")
-            ):
-                last_phase = host.up_progress_line(s, run, last_phase)
-            time.sleep(
-                0.05 if s.get("state") == "first-ui" else 0.25
-            )  # canon4.23: return within 50 ms of ready (was 0.25 s)
     finally:
-        if frozen:  # canon4.15; canon4.16: held BG_HOLD_S after the launch (resumed by _bg_release_if_due)
+        if c.get(
+            "bg_frozen"
+        ):  # canon4.15; canon4.16: held BG_HOLD_S after the launch (resumed by _bg_release_if_due)
             host._bg_hold()
-        if stage:
-            host.read_session()
-            stage.closed = True
-            stage._stop.set()
-            with host.UIO.lock:
-                host.UIO.stage_open = None
-                if host.UIO.live:
-                    sys.stderr.write("\r\033[K")
-                    sys.stderr.flush()
-    s = host.read_session() or {}
     if s.get("id") not in (
         None,
         sid,
     ):  # L4-0250: never report another session's record as this launch
-        s = {
-            "state": "failed",
-            "reason": "the session record now belongs to session {}".format(
-                s.get("id")
-            ),
-        }
+        s = dict[str, Any](
+            state="failed",
+            reason="the session record now belongs to session {}".format(s.get("id")),
+        )
     if getattr(
         a, "standby", False
     ):  # lab 3 v193 (Wave 2C): the device is up and waits for its app
@@ -1200,7 +1231,7 @@ def wait_for_launch(
                 "state": "standby",
                 "run": str(run),
                 "device": host.DEVICE,
-                "standby_s": round(time.time() - host.T_START, 1),
+                "standby_s": round(time.time() - c["t_start"], 1),
                 "standby": s.get("standby"),
                 "disk_free_gb": round(free_gb, 1),
                 "next": f"frostline {dv}up APP   (claims this standby)",
@@ -1224,7 +1255,7 @@ def wait_for_launch(
         "session": sid,
         "state": s.get("state"),
         "run": str(run),
-        "up_s": round(time.time() - host.T_START, 1),
+        "up_s": round(time.time() - c["t_start"], 1),
         "boot": s.get("boot"),
         "context": s.get("context"),
         "phases": host.up_phase_times(s, run),
@@ -1386,7 +1417,7 @@ def wait_for_launch(
     if any(transient.values()):
         out["transient_reads"] = transient  # L4-0250: what the wait ignored
     if s.get("state") in ("failed", "ended", "launch-pending") or (
-        proc.poll() is not None and s.get("state") != "ready"
+        not running and s.get("state") != "ready"
     ):
         if s.get(
             "stop_by"
@@ -1398,7 +1429,7 @@ def wait_for_launch(
                 next=s.get("failure_next") or "frostline doctor --last",
             )
         raise host.Fail(
-            "launch-failed", host.launch_failed_reason(s, proc, run), **out
+            "launch-failed", host.launch_failed_reason(s, None, run), **out
         )  # L4-0250: a dead supervisor is a failure
     try:  # tooling lane: the stage reached, the cache state, and whether to wait or stop
         msg, extra = host.ERR.home_not_ready(

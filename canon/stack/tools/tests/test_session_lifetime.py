@@ -19,7 +19,6 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_cliux as CU  # noqa: E402
 import frostline_core as F  # noqa: E402
-import frostline_human as H  # noqa: E402
 
 
 def args(*argv):
@@ -52,13 +51,6 @@ class Lifetime(unittest.TestCase):
         self.assertEqual((one['host_minutes'], one['app_minutes']), (23, 23.0))
         self.assertNotIn('note', one)
 
-    def test_the_human_line_and_the_lean_mcp_record(self):
-        import frostline_ui as U
-        UI = lambda: U.UI(json_out=False)   # noqa: E731
-        o = {'app': {'display': 'Settings'}, 'boot': {'first_ui': 5}, 'lifetime': F.session_lifetime(240, 6)}
-        text = '\n'.join(H.r_up(UI(), o, None))
-        self.assertIn('Lives       240 host min = 40 app min at --time-scale 6', text)
-        self.assertNotIn('Lives', '\n'.join(H.r_up(UI(), dict(o, lifetime=F.session_lifetime(23, 1)), None)))
 
     def test_status_remaining_in_both_clocks(self):
         s = {'bound_end': 1000.0 + 600, 'time_scale': {'n': 6}, 'state': 'ready'}

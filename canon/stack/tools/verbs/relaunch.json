@@ -1,11 +1,11 @@
 {
   "name": "relaunch",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.relaunch.<lambda>",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "owner",
@@ -24,7 +24,7 @@
     "kit": [
       "frostline.py",
       "frostline_commands/host.py",
-      "frostline_commands/lifecycle.py",
+      "frostline_commands/host_reads.py",
       "frostline_commands/schema.py",
       "frostline_core.py",
       "frostline_guard.py",

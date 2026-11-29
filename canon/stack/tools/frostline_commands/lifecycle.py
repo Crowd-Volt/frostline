@@ -16,6 +16,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Never
 
+from . import up_effects
 from .host import Host
 from .schema import Result
 from .specs import DATA as DATA
@@ -31,7 +32,8 @@ from .specs import TestArgs as TestArgs
 def _ls_prep(host: Host, path: str, bundle_id: str | None) -> Result:
     """lab 2 C58, canon4.19 goal 4: the LaunchServices store and this app's registration, in the background, on the background-build
     device (bgcache), queued behind the cache build: it never holds LAUNCH.lock. On by default for an app that needs the services
-    (FROSTLINE_LS_PREP=off); for a later `up --variant services`, run `frostline ls-prep APP` first."""
+    (FROSTLINE_LS_PREP=off); for a later `up --variant services`, run `frostline ls-prep APP` first. The path is the app the
+    core's own step just filed (nobody types `_warm-app`), so it needs no read check of a member's."""
     if not (host.INSTALLED and os.environ.get("FROSTLINE_LS_PREP", "on") != "off"):
         return {}
     need = host._app_needs_services(path, bundle_id)
@@ -52,6 +54,62 @@ def warm_app(a: argparse.Namespace, host: Host) -> Result:
         out["warm"] = _warm_launch(a, host)
     out.update(_ls_prep(host, a.app, a.bundle_id))
     return out
+
+
+def _launch_args(
+    host: Host, verb: str, a: argparse.Namespace, *, registry: bool = True
+) -> argparse.Namespace:
+    """the `up` or `relaunch` the Go verb asked for, parsed by the same grammar and bound to its app as the core bound it: an app
+    folder the member uploaded is the registry app the verb installed (`--app-path`), else the name or registry path is the
+    registry's to resolve"""
+    ua = host.parser().parse_args([verb, *json.loads(a.argv)])
+    ua._typed_argv = json.loads(a.argv)
+    ua._member_app_snapshot = None
+    if not registry:  # the runtime's own launches name the app they mean (a path of their own, a member's installed one too)
+        return host._member_installed_apps(ua) or ua
+    ua._core_registry_app = verb
+    host._member_installed_apps(ua)
+    if a.app_path:
+        if not host.H.is_registry_path(host.CFG, a.app_path):
+            raise host.Fail(
+                "usage", "the app is not one of the registry's", next="frostline apps"
+            )
+        ua.app = ua._member_app_snapshot = a.app_path
+        if verb == "up":
+            ua.target = None
+    elif verb == "up" and ua.app:
+        ua.target, ua.app = ua.app, None
+    return ua
+
+
+def up_step(a: argparse.Namespace, host: Host) -> Result:
+    """`_up-step PHASE` (hidden, the core's own): check (the device gate), launch (configure, reserve, stage, start the supervisor),
+    finish (the answer of a launch the Go verb waited for) and run (the runtime's own launches, waiting)."""
+    # the shared-cache build, prewarm, the LaunchServices prep and add's warm-up name their own app path
+    if a.phase == "run":
+        return up_effects.execute(_launch_args(host, "up", a, registry=False), host)
+    ua = _launch_args(host, "up", a)
+    if a.phase == "check":
+        return {}
+    if a.phase == "finish":
+        return up_effects.finish_launch(
+            ua,
+            host,
+            json.loads(a.carry),
+            running=a.running,
+            transient=json.loads(a.transient),
+        )
+    started = up_effects.begin(ua, host)
+    if not isinstance(started, up_effects.Launched):
+        return {"reply": started}
+    if ua.no_wait:
+        return {"reply": up_effects.no_wait_reply(ua, host, started)}
+    return {"launched": up_effects.carry(ua, host, started)}
+
+
+def relaunch_step(a: argparse.Namespace, host: Host) -> Result:
+    """`_relaunch-step` (hidden, the core's own): the runner's request and the wait for the new generation, as the caller"""
+    return relaunch(_launch_args(host, "relaunch", a), host)
 
 
 def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
@@ -85,17 +143,23 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
     p = host.subprocess.run(
         cli
         + [
-            "up",
-            "--app",
-            a.app,
-            "--ui-timeout",
-            "150",
-            "--timeout",
-            "400",
-            "--minutes",
-            "10",
-        ]
-        + (["--variant", "noautoservices"] if ls_cold else []),
+            "_up-step",
+            "run",
+            "--argv",
+            json.dumps(
+                [
+                    "--app",
+                    a.app,
+                    "--ui-timeout",
+                    "150",
+                    "--timeout",
+                    "400",
+                    "--minutes",
+                    "10",
+                ]
+                + (["--variant", "noautoservices"] if ls_cold else [])
+            ),
+        ],
         capture_output=True,
         text=True,
         env=env if shared else dict(env, FROSTLINE_READAHEAD_TRACE="1"),
@@ -166,69 +230,6 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         }
         w["seconds"] = round(host.time.time() - t, 1)
     return w
-
-
-def install_upload(tree: Path, work: Path, host: Host) -> Result:
-    """The install a member's launch makes of an app folder it uploaded (`up`/`relaunch --app DIR`): filed under the caller's
-    own name in the registry, replacing only an earlier upload of the same name, never an app someone added. It is the part
-    of `add` the launch verbs still need, and goes with them."""
-    keep_name = tree.stem
-    if problem := host.USERS.app_name_error(keep_name):
-        raise host.Fail("usage", problem, next="frostline help add")
-    owner = host.CALLER if host.MULTI else None
-    if owner and "." in owner:
-        raise host.Fail(
-            "permission",
-            "app registry namespace account names cannot contain dots",
-            next="ask a box administrator for an account without dots",
-        )
-    sig = host.H.source_sig(tree)
-    keep_name = host.USERS.namespaced(keep_name, owner, False)
-    existing = host.H.apps_dir(host.CFG) / (keep_name + ".app")
-    if owner and existing.exists():
-        refused = host.USERS.app_check(
-            host.H.apps_dir(host.CFG), existing, owner, False, "add"
-        )
-        if refused:
-            raise host.Fail("permission", refused[0], next=refused[1])
-    kept = host.H.added_unchanged(host.CFG, keep_name, sig)
-    if (
-        not kept
-        and existing.exists()
-        and host.H.added_via(host.CFG, keep_name) != "upload"
-    ):  # REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload, never an app someone added
-        raise host.Fail(
-            "usage",
-            f"an app named {keep_name} is already registered, and a launch did not install it; launching this build "
-            "would replace it",
-            next=f"frostline add {tree}   (replace it on purpose), or rename the .app bundle",
-        )
-    if kept:
-        return dict(kept, ok=True, unchanged=True)
-
-    def _check(dest: Path) -> None:
-        r = host.USERS.app_check(host.H.apps_dir(host.CFG), dest, owner, False, "add")
-        if r:
-            raise host.H.AddError(r[0], None, r[1])
-
-    try:
-        info = host.H.add_app(
-            host.CFG,
-            tree,
-            None,
-            sig=sig,
-            name_fn=(lambda n: host.USERS.namespaced(n, owner, False))
-            if owner
-            else None,
-            check=_check if owner else None,
-            private_work=work,
-            via="upload",
-        )
-    except host.H.AddError as e:
-        raise host.Fail("usage", e.what, why=e.why, next=e.nxt) from e
-    except PermissionError as e:
-        raise host.Fail("usage", f"frostline can't read {tree}", why=str(e)) from e
-    return dict(info, ok=True, **_ls_prep(host, info["path"], info.get("bundle_id")))
 
 
 def data(a: DataArgs | argparse.Namespace, host: Host) -> Result:

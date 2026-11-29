@@ -247,14 +247,19 @@ def resolve_registry_app(cfg, name):
         return None
     want = norm(name.removesuffix('.app'))
     apps = list_apps(cfg)
-    if CALLER is not None:   # lab 4 L4-0224: a caller's own apps, then the shared ones; another caller's only as owner/name
-        if '/' in name:
-            hit = [a for a in apps if a['name'] == name.removesuffix('.app')]
-            return hit[0]['path'] if len(hit) == 1 else None
+    if '/' in name:
+        # OWNER/NAME names one app exactly. A member means their own (the plain NAME works too); another account's private app is not
+        # theirs to launch: members share an app by making it shared. An admin, and a call with no account (the solo box's user, the
+        # service, root), keep OWNER/NAME (REVIEW-1799, root ruling 11-29)
+        hit = [a for a in apps if a['name'] == name.removesuffix('.app') and (CALLER is None or a.get('owner') == CALLER or USERS.is_admin(CALLER))]
+        return hit[0]['path'] if len(hit) == 1 else None
+    if CALLER is not None:   # lab 4 L4-0224: a caller's own apps, then the shared ones
         mine = [dict(a, name=a['name'].split('/', 1)[1]) for a in apps if a.get('owner') == CALLER and '/' in a['name']]
         shared = [a for a in apps if a.get('shared')]
         return _resolve_in(mine, name, want) or _resolve_in(shared, name, want)
-    return _resolve_in(apps, name, want)
+    # no account (the solo box's user, the service, root): the shared apps, never another account's private one by a name it merely
+    # holds (REVIEW-1799 B2: the service user once resolved a member's `exec --up NAME` across every account)
+    return _resolve_in([a for a in apps if a.get('shared')], name, want)
 
 
 def _resolve_in(apps, name, want):
@@ -318,115 +323,6 @@ def bundle_path(root, relative):
     return path
 
 
-def check_bundle_links(app):
-    app = Path(app)
-    if app.is_symlink() or not app.is_dir():
-        raise AddError('The app bundle root must be a physical directory.')
-    root = app.resolve()
-    for directory, folders, files in os.walk(root, followlinks=False):
-        for name in folders + files:
-            path = Path(directory) / name
-            if path.is_symlink():
-                try:
-                    bundle_path(root, path.relative_to(root))
-                except (ValueError, OSError) as e:
-                    raise AddError('The bundle link %s must stay inside the app.' % path.relative_to(root)) from e
-
-
-def check_build(app):
-    i = app_info(app)
-    name = i.get('executable') if i else None
-    try:
-        executable = bundle_path(Path(app).resolve(), name) if isinstance(name, str) and name else None
-    except (ValueError, OSError):
-        executable = None
-    if not i or not i.get('bundle_id') or not executable or not executable.is_file():
-        raise AddError("%s doesn't look like a complete app." % Path(app).name,
-                       'Its Info.plist needs CFBundleIdentifier and CFBundleExecutable, and the executable must be inside.')
-    plats = i.get('platforms') or []
-    if plats and 'iPhoneSimulator' not in plats:
-        raise AddError('%s is a device build (%s), not a simulator build.' % (Path(app).name, ', '.join(plats)),
-                       'Frostline runs iOS simulator builds for arm64.',
-                       'xcodebuild -sdk iphonesimulator -arch arm64 ... then frostline add the .app from Build/Products')
-    return i
-
-
-def signature_overrun(path):
-    """tooling r8: how many bytes a Mach-O file runs past the end its own code signature states, per arm64 or thin slice:
-    [(slice offset, signed end, real end)] for each slice that is longer; [] for a file that is fine, unsigned, or no Mach-O.
-    The signature is the last thing in a signed Mach-O, so bytes after it (or inserted before it) mean the file was changed
-    after signing; dyld then refuses it ("code signature invalid", errno 85: MEASURED lab 4 t102, Bitwarden's framework was
-    234 bytes longer). Reads the headers only."""
-    import struct
-    out = []
-    try:
-        size = os.path.getsize(path)
-        with open(path, 'rb') as f:
-            head = f.read(4096)
-            if len(head) < 32:
-                return []
-            magic = struct.unpack('>I', head[:4])[0]
-            slices = []
-            if magic in (0xcafebabe, 0xcafebabf):
-                n, wide = struct.unpack('>I', head[4:8])[0], magic == 0xcafebabf
-                if n > 16:   # a Java class file shares the magic
-                    return []
-                for i in range(n):
-                    if wide:
-                        _cpu, _sub, off, ln = struct.unpack('>iiQQ', head[8 + 32 * i:8 + 32 * i + 24])
-                    else:
-                        _cpu, _sub, off, ln = struct.unpack('>iiII', head[8 + 20 * i:8 + 20 * i + 16])
-                    slices.append((off, ln))
-            elif struct.unpack('<I', head[:4])[0] == 0xfeedfacf:
-                slices.append((0, size))
-            for off, ln in slices:
-                f.seek(off)
-                h = f.read(32)
-                if len(h) < 32 or struct.unpack('<I', h[:4])[0] != 0xfeedfacf:
-                    continue
-                ncmds, sizeofcmds = struct.unpack('<II', h[16:24])
-                if ncmds > 4096 or sizeofcmds > 1 << 22:
-                    continue
-                cmds = f.read(sizeofcmds)
-                o = 0
-                for _ in range(ncmds):
-                    if o + 8 > len(cmds):
-                        break
-                    cmd, csize = struct.unpack('<II', cmds[o:o + 8])
-                    if csize < 8:
-                        break
-                    if cmd == 0x1d and o + 16 <= len(cmds):   # LC_CODE_SIGNATURE: dataoff, datasize (of the slice)
-                        doff, dsize = struct.unpack('<II', cmds[o + 8:o + 16])
-                        if doff and dsize and ln > doff + dsize:
-                            out.append((off, doff + dsize, ln))
-                    o += csize
-    except (OSError, struct.error):
-        return []
-    return out
-
-
-def check_signatures(app, limit=20000):
-    """tooling r8: refuse a build with a Mach-O file longer than its code signature says, naming the file. `add` took such a
-    copy and every `up` of it then died in the loader with a message only the native log held."""
-    bad, n = [], 0
-    for dp, dn, fn in os.walk(app):
-        for name in fn:
-            q = os.path.join(dp, name)
-            n += 1
-            if n > limit or os.path.islink(q):
-                continue
-            for _off, signed, real in signature_overrun(q):
-                bad.append((os.path.relpath(q, app), real - signed, signed, real))
-                break
-    if bad:
-        rel, extra, signed, real = bad[0]
-        raise AddError('%s: %s is %d bytes longer than its code signature says (%d bytes on disk, the signature ends at %d)%s.'
-                       % (Path(app).name, rel, extra, real, signed, '; %d more files like it' % (len(bad) - 1) if len(bad) > 1 else ''),
-                       'The file was changed or damaged after it was signed (a copy or archive step that pads or rewrites files); '
-                       'the loader refuses it ("code signature invalid") and the app exits before its first screen.',
-                       'export the build again from Xcode or flb and add that copy (compare sizes: stat -c %%s %s)' % rel)
-
-
 def _launch_settings(path: str | Path) -> dict:
     """canon4.16: the launch settings `frostline add` stored beside an added app (APP.launch.json), or {}."""
     p = Path(path)
@@ -469,6 +365,7 @@ def explicit_flag(argv: list[str], flag: str) -> bool:
 
 def up_recipe(a: argparse.Namespace, stored: dict | None, argv: list[str]) -> tuple[dict, dict]:
     """Replay only options the caller omitted, before variant tokens are added."""
+    argv = getattr(a, '_typed_argv', argv)   # a launch step of the core is handed the words (its own process has none of them)
     given = {'variant': a.variant or None, 'minutes': a.minutes if explicit_flag(argv, '--minutes') else None,
              'timezone': getattr(a, 'timezone', None)}
     replayed = {}
@@ -526,95 +423,6 @@ def launch_recipe_result(cfg: Config | SimpleNamespace, app_path: str | Path, gi
     return out
 
 
-def _tree_rows(app):
-    """lab 4 L4-0136: (relpath, size, mtime_ns, mode, link) of every entry of an .app tree, as `add` copies it (no ._*, .DS_Store)"""
-    rows = []
-    total = 0
-    for dp, dn, fn in os.walk(app):
-        dn[:] = sorted(d for d in dn if not d.startswith('._') and d != '.DS_Store')
-        for f in sorted(dn + fn):
-            if f.startswith('._') or f == '.DS_Store':
-                continue
-            q = os.path.join(dp, f)
-            st = os.lstat(q)
-            rel = os.path.relpath(q, app)
-            total += st.st_size if stat.S_ISREG(st.st_mode) else 0
-            check_archive_entry(rel, len(rows) + 1, total)
-            rows.append([rel, st.st_size if not stat.S_ISDIR(st.st_mode) else 0,
-                         st.st_mtime_ns if not stat.S_ISDIR(st.st_mode) else 0, st.st_mode & 0o7777 if stat.S_ISREG(st.st_mode) else 0,
-                         os.readlink(q) if stat.S_ISLNK(st.st_mode) else None])
-    return rows
-
-
-def _digest(obj):
-    import hashlib
-
-    return hashlib.sha256(json.dumps(obj, separators=(',', ':')).encode()).hexdigest()[:32]
-
-
-def source_sig(src):
-    """lab 4 L4-0136: a cheap identity of a build to add (stat only, no hashing of app bytes): a .app folder (or a folder holding
-    exactly one) by its tree; an archive by its size, mtime and first and last MiB. None when it cannot be told."""
-    import hashlib
-
-    src = Path(src)
-    try:
-        if src.is_dir():
-            if src.suffix != '.app':
-                inner = [p for p in src.iterdir() if p.suffix == '.app' and p.is_dir()]
-                if len(inner) != 1:
-                    return None
-                src = inner[0]
-            return 'tree:' + _digest([src.name, _tree_rows(src)])
-        fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-        with os.fdopen(fd, 'rb') as f:
-            st = os.fstat(fd)
-            if not stat.S_ISREG(st.st_mode):
-                return None
-            h = hashlib.sha256(b'%d %d ' % (st.st_size, st.st_mtime_ns))
-            h.update(f.read(1 << 20))
-            if st.st_size > 2 << 20:
-                f.seek(-(1 << 20), 2)
-                h.update(f.read(1 << 20))
-        return 'file:' + h.hexdigest()[:32]
-    except (OSError, AddError):
-        return None
-
-
-def added_via(cfg: object, name: str) -> str | None:
-    """how the app registered as NAME arrived ('upload' for an archive a launch installed), or None (a `frostline add`, an older
-    record, or none)"""
-    try:
-        rec = json.loads((apps_dir(cfg) / (name + '.source.json')).read_text())
-    except (OSError, ValueError):
-        return None
-    return rec.get('via') if isinstance(rec, dict) else None
-
-
-def added_unchanged(cfg, name, sig):
-    """lab 4 L4-0136: the info of the app added as NAME when it was added from a build with this SIG and its copy is untouched
-    since (the tree recorded at the add); else None. `add` then keeps it: no copy, no new inodes, so the app's first-touch order
-    records stay current (readahead's identity is dev/inode/size/mtime). Before, every scoreboard run re-copied the app."""
-    if not sig or not name:
-        return None
-    dest = apps_dir(cfg) / (name + '.app')
-    try:
-        rec = json.loads(dest.with_name(dest.stem + '.source.json').read_text())
-    except (OSError, ValueError):
-        return None
-    if rec.get('sig') != sig or not dest.is_dir():
-        return None
-    try:
-        if _digest(_tree_rows(dest)) != rec.get('copy'):
-            return None
-    except (OSError, AddError):
-        return None
-    info = app_info(dest)
-    if info and (settings := launch_settings(dest, cfg)):
-        info['launch'] = settings
-    return info
-
-
 def is_registry_path(cfg: Config | SimpleNamespace, path: str | Path) -> bool:
     return Path(path).resolve().is_relative_to(apps_dir(cfg).resolve())
 
@@ -634,63 +442,6 @@ def app_install_lock(cfg: Config | SimpleNamespace, *, shared: bool = False) -> 
         yield
     finally:
         os.close(fd)
-
-
-def exchange_app_staging(staged: Path, installed: Path) -> None:
-    """Atomically replace the installed app and leave the old one in call scratch."""
-    import ctypes
-
-    libc = ctypes.CDLL(None, use_errno=True)
-    rename = libc.renameat2
-    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-    rename.restype = ctypes.c_int
-    if rename(-100, os.fsencode(staged), -100, os.fsencode(installed), 2) != 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code), str(installed))
-
-
-def add_app(cfg, src, name=None, sig=None, name_fn=None, check=None, *, private_work: Path, via: str | None = None):
-    """File an app folder staged in PRIVATE_WORK in STATE/apps (readable by the service user), checked. Returns the app info.
-    lab 4 L4-0224: name_fn maps the name to the one it is filed under (owner/name), check(dest) raises AddError when the caller
-    may not replace an existing app there. The Go core's `add` does the same for a caller's `frostline add`; this is the
-    install a member's launch makes of an uploaded folder, and goes with `up`."""
-    app = Path(src)
-    if app.parent != private_work or app.suffix != '.app':
-        raise AddError('The private app bundle does not match its staging directory.')
-    check_bundle_links(app)
-    alias = name if name is not None else app.stem
-    if problem := USERS.app_name_error(alias):
-        raise AddError(problem, nxt='frostline add PATH --name ALIAS')
-    check_build(app)
-    check_signatures(app)
-    dest = apps_dir(cfg) / ((name_fn or (lambda n: n))(alias) + '.app')
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    with app_install_lock(cfg):
-        if dest.exists() and check:
-            check(dest)
-        if dest.exists():
-            exchange_app_staging(app, dest)
-        else:
-            os.rename(app, dest)
-        src_rec = dest.with_name(dest.stem + '.source.json')   # lab 4 L4-0136: what `add` copied, so an unchanged build is kept
-        if sig:
-            tmp = src_rec.with_name(src_rec.name + '.%d' % os.getpid())
-            rec = {'sig': sig, 'copy': _digest(_tree_rows(dest)), 'at': round(time.time())}
-            if via:   # how the copy arrived: 'upload' = an app archive a launch (up/relaunch) installed
-                rec['via'] = via
-            tmp.write_text(json.dumps(rec, sort_keys=True) + '\n')
-            os.replace(tmp, src_rec)
-        else:
-            src_rec.unlink(missing_ok=True)
-        if dest.parent == apps_dir(cfg):
-            dest.with_name(dest.stem + '.added.json').unlink(missing_ok=True)   # lab 4 L4-0224: who added a shared app
-        info = app_info(dest)
-        if dest.parent != apps_dir(cfg):
-            info['name'], info['owner'] = '%s/%s' % (dest.parent.name, dest.stem), dest.parent.name
-        info['bytes'] = sum(p.stat().st_size for p in dest.rglob('*') if p.is_file() and not p.is_symlink())
-        if settings := launch_settings(dest, cfg):
-            info['launch'] = settings
-        return info
 
 
 # ---------------------------------------------------------------------------------------------------- renderers
@@ -725,37 +476,6 @@ def render(ui, cmd, o, cfg=None):
     effect = o.get('effect') or {}
     if effect.get('screen_may_be_stale'):
         lines = [*(lines or []), '  ' + effect['note'], '  Check  ' + effect['check']]
-    return lines
-
-
-def r_up(ui, o, cfg):
-    app = (o.get('app') or {})
-    name = app.get('display') or Path(app.get('app_name') or 'the app').stem
-    first = (o.get('boot') or {}).get('first_frame')
-    lines = [_ok(ui, '%s is on screen  %s' % (name, _dim(ui, '(%s)' % U.human_time(first or o.get('up_s') or 0))))]
-    if o.get('state') == 'booting':
-        lines[0] = _ok(ui, 'Device is booting · frostline wait --for ready')
-    phases = o.get('phases')
-    if phases:
-        labels = (('prepare_s', 'prepare'), ('device_boot_s', 'boot'), ('install_s', 'install'),
-                  ('launch_s', 'launch'), ('first_frame_s', 'first frame'), ('settle_s', 'settle'))
-        times = ['%s %gs' % (label, phases[key]) for key, label in labels if phases[key] is not None]
-        cache = {True: 'admitted', False: 'uncached', None: 'unknown'}[phases['cache_admitted']]
-        lines.append('  Phases      ' + ' · '.join(times + ['cache ' + cache]))
-    if o.get('screenshot'):
-        lines.append('  Screenshot  %s' % o['screenshot'])
-    if probe := o.get('backend_probe'):
-        fallback = f"{probe.get('origin')} HTTP {probe.get('http_status')}"
-        lines.append('  Backend     ' + (probe.get('message') or fallback))
-    if (o.get('metal') or {}).get('hint'):   # canon4.22: a Flutter app without the Metal layer (one line, never a failure)
-        lines.append('  Metal       off: %s' % o['metal']['hint'])
-    life = o.get('lifetime') or {}
-    if life.get('time_scale', 1) > 1:   # a slowed clock: say both lengths (--minutes is host time)
-        lines.append('  Lives       %g host min = %g app min at --time-scale %d  (--minutes is host time)' % (
-            life['host_minutes'], life['app_minutes'], life['time_scale']))
-    lines += ['  Drive it    frostline tap 200 400 · frostline tap-label "Settings" · frostline ui-tree',
-              '  Agents      %s' % (o.get('mcp') or 'frostline mcp'),
-              '  Stop        frostline down']
     return lines
 
 
@@ -1008,9 +728,8 @@ def r_autopsy(ui: object, o: dict, cfg: object) -> list[str]:
     return AU.render_human(o)
 
 
-RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 
+RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'data': r_data, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 
           'look': r_look, 'selftest': r_selftest,
-          'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
           'report': r_report, 'autopsy': r_autopsy, 'gc': r_gc}
 
 

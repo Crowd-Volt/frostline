@@ -3029,13 +3029,13 @@ class RelaunchArgs:
 RELAUNCH = Command[RelaunchArgs, Host, Result](
     name="relaunch",
     args_type=RelaunchArgs,
-    handler=LazyHandler("lifecycle", "relaunch"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     manifest_verbs={
         "relaunch": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.relaunch.<lambda>",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
@@ -3048,7 +3048,7 @@ RELAUNCH = Command[RelaunchArgs, Host, Result](
             "kit": [
                 "frostline.py",
                 "frostline_commands/host.py",
-                "frostline_commands/lifecycle.py",
+                "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
@@ -3951,7 +3951,7 @@ UP = Command[UpArgs, Host, Result](
         "up": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.up.r_up",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",

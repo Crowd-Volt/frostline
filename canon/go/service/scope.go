@@ -51,14 +51,22 @@ func (s *Server) timeScale(device string) model.TimeScale {
 }
 
 // defaultScope is the device a Go verb's call means when it names none, with exactly frostline_core._sessionless_device's
-// rule. "" leaves the call as it came: it is not such a call, or the host records could not be read for a call Python
-// serves (the call then keeps its deferral, so nothing is allowed on a guess). A refusal ends the call: two or more
+// rule (a verb that is OwnDevice, `up`, means the caller's default device with no look at what they have up, as stock did).
+// "" leaves the call as it came: it is not such a call, or the host records could not be read for a call Python serves (the
+// call then keeps its deferral, so nothing is allowed on a guess). A refusal ends the call: two or more
 // devices are up, or the records could not be read for a read, which never falls back to the default device.
 //
 // A Code Mode or MCP call that names no device is not resolved: Decide refuses it, as before.
 func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call) (device string, refusal *wire.Error) {
-	if native, ok := s.cfg.Natives.Lookup(verb.Name); s.cfg.Sessions == nil || verb.Impl != ImplGo || !ok || !native.OnLiveDevice || !caller.Team ||
-		caller.Account == "" || w.Device != "" || w.RunOwnerOnly {
+	native, ok := s.cfg.Natives.Lookup(verb.Name)
+	if !ok || verb.Impl != ImplGo || (!native.OnLiveDevice && !native.OwnDevice) || !caller.Team || caller.Account == "" || w.Device != "" ||
+		w.RunOwnerOnly {
+		return "", nil
+	}
+	if !native.OnLiveDevice { // the launch verbs: the caller's own default device, whatever they have up
+		return authz.DefaultDevice(caller.Account, s.cfg.Facts), nil
+	}
+	if s.cfg.Sessions == nil {
 		return "", nil
 	}
 	live, err := s.cfg.Sessions.OwnLive(ctx, caller.Account)

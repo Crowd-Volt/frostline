@@ -273,6 +273,7 @@ NATIVE = frozenset(
         "logs",
         "look",
         "ps",
+        "relaunch",
         "remove",
         "multitouch",
         "screenshot",
@@ -281,6 +282,7 @@ NATIVE = frozenset(
         "tap-label",
         "type",
         "ui-tree",
+        "up",
         "wait-for",
         "wait-stable",
     }
