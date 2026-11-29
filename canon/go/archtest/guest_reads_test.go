@@ -77,6 +77,29 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/output.go:sweepPrivateIO",                    // host: the core-owned private IO folder
 		"cmd/frostline-core/output.go:prepareGesture",                    // host: the caller's own staged input
 		"cmd/frostline-core/output.go:stageInput",                        // host: the caller's own input descriptor, bounded
+		"adapters/appstore/bundle.go:bundlePath",                         // host: a staged app's link, lstat and readlink under the private staging folder
+		"adapters/appstore/bundle.go:checkBundleLinks",                   // host: the staged app under the private staging folder
+		"adapters/appstore/bundle.go:readInfo",                           // host: the staged or registered app's Info.plist, O_NOFOLLOW|O_NONBLOCK, regular, bounded
+		"adapters/appstore/extract.go:writeEntry",                        // host: creates a file of the private staging folder, O_EXCL|O_NOFOLLOW
+		"adapters/appstore/extract.go:extractZipEntry",                   // host: creates a file of the private staging folder, O_NOFOLLOW
+		"adapters/appstore/extract.go:extractTarEntry",                   // host: creates a file of the private staging folder, O_EXCL|O_NOFOLLOW
+		"adapters/appstore/extract.go:copyEarlier",                       // host: copies a file this unpack wrote into another of the private staging folder, O_NOFOLLOW
+		"adapters/appstore/install.go:Sweep",                             // host: lists the state's own staging folders
+		"adapters/appstore/extract.go:findApp",                           // host: the private staging folder
+		"adapters/appstore/extract.go:innerApp",                          // host: the private staging folder
+		"adapters/appstore/install.go:unpack",                            // host: the private staging folder's input copy, O_EXCL
+		"adapters/appstore/install.go:records",                           // host: the registry's records beside the installed app
+		"adapters/appstore/install.go:lock",                              // host: the registry's install lock, O_NOFOLLOW, owner and mode checked
+		"adapters/appstore/install.go:installed",                         // host: the registry's added-by record
+		"adapters/appstore/install.go:Kept",                              // host: the registry's source record and installed app
+		"adapters/appstore/install.go:MarkAdded",                         // host: the registry's source record
+		"adapters/appstore/install.go:treeBytes",                         // host: the installed app's files
+		"adapters/appstore/install.go:nativeFiles",                       // host: the installed or staged app's files
+		"adapters/appstore/install.go:fingerprint",                       // host: a file of the installed or staged app
+		"adapters/appstore/signature.go:signatureOverrun",                // host: a Mach-O file of the staged app, headers only
+		"adapters/appstore/signature.go:checkSignatures",                 // host: the staged app
+		"cli/callerio/add_source.go:SourceSig",                           // host: the caller's own build, stat and bounded reads
+		"internal/apptree/rows.go:Rows",                                  // host: the app tree the caller names, or the copy the registry keeps
 		"cmd/frostline-core/archive_budget.go:installedUsage",            // host: the core-owned installed-apps store
 		"cmd/frostline-core/archive_budget.go:accountAppDataUsage",       // ruling 36 open: walks app data the guest writes, in the core (to move into the device)
 		"cmd/frostline-core/blob_store.go:findPart",                      // host: the core-owned member blob store

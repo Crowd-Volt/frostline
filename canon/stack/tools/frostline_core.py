@@ -88,7 +88,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'apps', 'back', 'devices', 'expect', 'find', 'key', 'logs', 'look', 'ps', 'screenshot', 'swipe', 'tap', 'type', 'ui-tree', 'wait-for', 'wait-stable'})
+GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'expect', 'find', 'key', 'logs', 'look', 'ps', 'screenshot', 'swipe', 'tap', 'type', 'ui-tree', 'wait-for', 'wait-stable'})
 
 
 def via_front(me, args):
@@ -16116,10 +16116,10 @@ def _ls_prep_once(app, me, env):
             'message': None if kept else (up.get('message') or 'no kept registration within 90 s')}
 
 
-def cmd_add(a):
+def cmd_warm_app(a):
     from frostline_commands import lifecycle
 
-    return lifecycle.add(a, CommandHost(globals(), entry_file=CLI_FILE))
+    return lifecycle.warm_app(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 class _Null:
@@ -16904,10 +16904,9 @@ def _member_io(a):
     _member_installed_apps(a)
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('add', 'up', 'relaunch', 'multitouch', 'test', 'flow', 'record', 'push-file')
+    bound_io = a.cmd in ('up', 'relaunch', 'multitouch', 'test', 'flow', 'record', 'push-file')
     if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
         prefix, name = {
-            'add': ('archive-', 'source.tar'),
             'up': ('archive-', 'source.tar'),
             'relaunch': ('archive-', 'source.tar'),
             'test': ('archive-', 'source.tar'),
@@ -16929,12 +16928,12 @@ def _member_io(a):
         except (OSError, ValueError):
             _refuse(a.cmd, ('invalid private caller I/O directory', 'retry through the frostline command'))
         OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs')
-        if a.cmd in ('add', 'up', 'relaunch'):
-            if a.cmd != 'add' and IN_RUN:
+        if a.cmd in ('up', 'relaunch'):
+            if IN_RUN:
                 _refuse(a.cmd, ('code mode launches require a registered app', 'frostline apps'))
             app = getattr(a, 'app', None)
             target = getattr(a, 'target', None) if a.cmd == 'up' else None
-            selected = a.source if a.cmd == 'add' else (app or target)
+            selected = str(app or target or '')
             try:
                 if not selected or (app and target):
                     raise ValueError('choose one app source')
@@ -16947,21 +16946,17 @@ def _member_io(a):
             except (OSError, ValueError, RuntimeError):
                 _refuse(a.cmd, ('could not stage app: invalid app input archive', 'retry through the frostline command'))
             OUTS.map[str(tree)] = selected
-            if a.cmd == 'add':
-                a.source = str(tree)
-                a._core_app_work = work
-            else:
-                try:
-                    installed = cmd_add(argparse.Namespace(
-                        source=str(tree), name=None, no_warm=True, _core_app_work=work, _core_launch_upload=True,
-                    ))
-                except Fail as e:   # REVIEW-1562-1563-r2 N2: say why (the caller's path is shown through OUTS.map)
-                    raise Fail(e.kind, 'could not install the selected app: %s' % e.message, **e.extra) from e
-                except (OSError, ValueError, RuntimeError):
-                    _refuse(a.cmd, ('could not install the selected app', 'frostline add PATH'))
-                a.app = a._member_app_snapshot = str(Path(installed['path']).resolve())
-                if a.cmd == 'up':
-                    a.target = None
+            try:
+                from frostline_commands import lifecycle
+
+                installed = lifecycle.install_upload(tree, work, CommandHost(globals(), entry_file=CLI_FILE))
+            except Fail as e:   # REVIEW-1562-1563-r2 N2: say why (the caller's path is shown through OUTS.map)
+                raise Fail(e.kind, 'could not install the selected app: %s' % e.message, **e.extra) from e
+            except (OSError, ValueError, RuntimeError):
+                _refuse(a.cmd, ('could not install the selected app', 'frostline add PATH'))
+            a.app = a._member_app_snapshot = str(Path(str(installed['path'])).resolve())
+            if a.cmd == 'up':
+                a.target = None
             return
         if a.cmd == 'test':
             try:
@@ -17089,7 +17084,7 @@ def _member_io(a):
             os.close(fd)
             staged_admin_flow = True
     caller_report = (a.cmd == 'report' or (a.cmd == 'doctor' and getattr(a, 'bundle', False))) and CALLER and not GATED
-    caller_app = CALLER and not GATED and a.cmd in ('add', 'up', 'relaunch', 'push-file', 'flow') and bool(_member_inputs(a))
+    caller_app = CALLER and not GATED and a.cmd in ('up', 'relaunch', 'push-file', 'flow') and bool(_member_inputs(a))
     caller_test = CALLER and not GATED and a.cmd == 'test' and getattr(a, 'evidence_dir', None)
     if not (member_route or caller_report or caller_app or staged_admin_flow or caller_test):
         return
@@ -17183,9 +17178,7 @@ def _member_inputs(a):
         return []
     cmd, out = a.cmd, []
     installed = getattr(a, '_installed_apps', ())   # selected apps, not files of yours, whatever your current folder holds
-    if cmd == 'add' and a.source not in (None, '-'):
-        out.append(a.source)
-    elif cmd in ('up', 'relaunch', 'flow'):
+    if cmd in ('up', 'relaunch', 'flow'):
         out += [x for x in (getattr(a, 'app', None), getattr(a, 'target', None) if cmd == 'up' else None)
                 if x not in installed and _pathish(x)]
     elif cmd == 'test':
@@ -17463,10 +17456,6 @@ def main(*, session_limit=None, headless_tree=None):
         except overlay.Refused as error:
             emit({'ok': False, 'cmd': a.cmd, 'error': 'usage', 'message': str(error)})
             sys.exit(EXIT['usage'])
-    if a.cmd == 'add':
-        if a.name is not None and (problem := USERS.app_name_error(a.name)):
-            emit({'ok': False, 'cmd': 'add', 'error': 'usage', 'message': problem, 'next': 'frostline help add'})
-            sys.exit(EXIT['usage'])
     if a.cmd == 'net':
         CALL['argv'] = ['net', 'probe']
     a.owner_force = force
@@ -17556,7 +17545,7 @@ def main(*, session_limit=None, headless_tree=None):
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': cmd_audio,
                   'forward': cmd_forward, '_scrub': cmd_scrub,
                   'net': net, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
-                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check}[a.cmd]
+                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app}[a.cmd]
             out = fn(a)
         action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
         if action_ok:

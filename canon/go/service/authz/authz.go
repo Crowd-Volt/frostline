@@ -128,7 +128,7 @@ func setupLook(verb, flag string) (isSetupVerb, ok bool) {
 // memberHidden: MEMBER_HIDDEN.
 func memberHidden(v string) bool {
 	switch v {
-	case "_shot", "_scrub", "_evidence", "_read-run", "_blob", "_enroll":
+	case "_shot", "_scrub", "_evidence", "_read-run", "_blob", "_enroll", "_warm-app":
 		return true
 	}
 	return false

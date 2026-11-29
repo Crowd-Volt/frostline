@@ -258,6 +258,7 @@ def collect() -> dict[str, Any]:
 # the Python CLI.
 NATIVE = frozenset(
     {
+        "add",
         "_blob",
         "_owner",
         "_session",

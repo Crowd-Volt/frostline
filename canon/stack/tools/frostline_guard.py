@@ -57,7 +57,7 @@ DEFAULT_S = {
     'audio': 120, 'doctor': 300, 'autopsy': 30, 'selftest': 300, 'report': 600, 'remove': 120, 'data': 120, 'trust': 120,
     'tap': 60, 'tap-label': 60, 'swipe': 60, 'pinch': 60, 'multitouch': 60, 'key': 60,
     'type': 120, 'rotate': 60, 'motion': 300, 'push-file': 600,
-    'add': None, 'test': None, 'flow': None, 'record': None, 'ls-prep': None, 'forward': None,
+    'add': None, 'test': None, 'flow': None, 'record': None, 'ls-prep': None, 'forward': None, '_warm-app': None,
 }
 GENERIC_S = 300
 _DUR = re.compile(r'\s*(?:app:|wall:)?\s*([0-9]*\.?[0-9]+)\s*(ms|s)?\s*')

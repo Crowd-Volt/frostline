@@ -165,30 +165,16 @@ class Signature(unittest.TestCase):
     def test_add_app_checks_before_it_replaces_the_copy_it_has(self):
         cfg = argparse.Namespace(state=self.d / 'state')
         good = self.d / 'state' / 'frostline-apps'
-        with mock.patch.object(H, 'unpack_source', lambda src, work, shown: Path(work) / 'X.app'), \
-                mock.patch.object(H, 'check_build', lambda app: {}), mock.patch.object(H, 'apps_dir', lambda c: good), \
+        work = self.d / 'work'
+        (work / 'X.app').mkdir(parents=True)
+        with mock.patch.object(H, 'check_build', lambda app: {}), mock.patch.object(H, 'apps_dir', lambda c: good), \
                 mock.patch.object(H, 'check_signatures', side_effect=H.AddError('longer', 'why', 'next')) as chk:
             (good / 'X.app').mkdir(parents=True)
             (good / 'X.app' / 'marker').write_text('the copy that works')
             with self.assertRaises(H.AddError):
-                H.add_app(cfg, self.d / 'src')
+                H.add_app(cfg, work / 'X.app', private_work=work)
             self.assertEqual(chk.call_count, 1)
             self.assertEqual((good / 'X.app' / 'marker').read_text(), 'the copy that works')
-
-    def test_resource_only_install_refuses_native_replacement(self) -> None:
-        cfg = argparse.Namespace(state=self.d / 'state')
-        installed = self.d / 'apps'
-        current = installed / 'Demo.app'
-        current.mkdir(parents=True)
-        (current / 'native').write_bytes(bytes.fromhex('cffaedfe') + b'old')
-        source = self.d / 'Demo.app'
-        source.mkdir()
-        (source / 'native').write_bytes(bytes.fromhex('cffaedfe') + b'new')
-        with mock.patch.object(H, 'apps_dir', return_value=installed), mock.patch.object(H, 'check_build'), mock.patch.object(H, 'check_signatures'):
-            (source / 'Info.plist').write_bytes(b'plist')
-            with self.assertRaisesRegex(H.AddError, 'native files changed'):
-                H.add_app(cfg, source, resources_only=True)
-        self.assertEqual((current / 'native').read_bytes(), bytes.fromhex('cffaedfe') + b'old')
 
     def test_install_lock_rejects_symlinks_in_private_registry(self) -> None:
         cfg = SimpleNamespace(state=self.d / 'state')

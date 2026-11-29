@@ -94,7 +94,7 @@ func PrepareBundle(ctx context.Context, path, home string) (*Bundle, error) {
 				return lerr
 			}
 			if linkErr := checkLink(name, target); linkErr != nil {
-				return linkErr
+				return linkRefusal(ctx, name, linkErr)
 			}
 			if _, statErr := root.Stat(name); statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 				return fmt.Errorf("verify input link %q: %w", name, statErr)
@@ -159,6 +159,9 @@ func (b *Bundle) hashFile(ctx context.Context, name string, remaining *int64) (*
 		return nil, err
 	}
 	if info.Mode().Perm() == 0o600 {
+		if refusal := privateRefusal(ctx, name); refusal != nil {
+			return nil, refusal
+		}
 		return nil, nil //nolint:nilnil // a skipped file is not an error and has no entry
 	}
 	if info.Size() > *remaining {

@@ -1,14 +1,8 @@
-import errno
-import hashlib
-import io
 import os
-import stat
 import sys
-import tarfile
 import tempfile
 import unittest
 from unittest import mock
-import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -19,58 +13,6 @@ import frostline_client as C
 
 
 class Archives(unittest.TestCase):
-    def test_zip_expanded_size_is_checked_before_writing_the_entry(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            src = root / 'App.zip'
-            with zipfile.ZipFile(src, 'w', compression=zipfile.ZIP_DEFLATED) as z:
-                z.writestr('App.app/Info.plist', b'fixture' * 64)
-            with patch.object(H, 'APP_ARCHIVE_BYTES', 128, create=True):
-                with self.assertRaisesRegex(H.AddError, 'expanded byte limit'):
-                    H.unpack_source(src, root / 'work')
-            self.assertFalse((root / 'work/App.app/Info.plist').exists())
-
-    def test_tar_entry_count_includes_empty_directories(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            src = root / 'App.tar'
-            with tarfile.open(src, 'w') as tar:
-                for name in ('a', 'b'):
-                    entry = tarfile.TarInfo(name)
-                    entry.type = tarfile.DIRTYPE
-                    tar.addfile(entry)
-            with patch.object(H, 'APP_ARCHIVE_ENTRIES', 1, create=True):
-                with self.assertRaisesRegex(H.AddError, 'entry limit'):
-                    H.unpack_source(src, root / 'work')
-
-    def test_bundle_link_must_stay_inside_the_selected_bundle(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            src = root / 'App.tar'
-            with tarfile.open(src, 'w') as tar:
-                for name in ('App.app/Info.plist', 'fixture'):
-                    entry = tarfile.TarInfo(name)
-                    entry.size = 1
-                    tar.addfile(entry, io.BytesIO(b'a'))
-                link = tarfile.TarInfo('App.app/resources')
-                link.type = tarfile.SYMTYPE
-                link.linkname = '../fixture'
-                tar.addfile(link)
-            with self.assertRaisesRegex(H.AddError, 'inside the app'):
-                H.unpack_source(src, root / 'work')
-
-    def test_caller_stream_preserves_internal_bundle_links(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            app = root / 'App.app'
-            app.mkdir()
-            (app / 'Info.plist').write_bytes(b'fixture')
-            (app / 'Metadata').symlink_to('Info.plist')
-            data = io.BytesIO()
-            C.write_app_source(app, data)
-            with tarfile.open(fileobj=io.BytesIO(data.getvalue())) as tar:
-                self.assertEqual(tar.getmember('App.app/Metadata').linkname, 'Info.plist')
-                self.assertEqual(tar.extractfile('App.app/Info.plist').read(), b'fixture')
 
     def test_caller_snapshot_keeps_only_files_from_the_app_tree(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -87,114 +29,6 @@ class Archives(unittest.TestCase):
                 (app / 'Alias').symlink_to('../unrelated')
                 with self.assertRaises(OSError):
                     C.stage_copy(app, app_snapshot=True)
-
-    def test_caller_can_stream_their_own_selected_private_archive(self):
-        with tempfile.TemporaryDirectory() as directory:
-            archive = Path(directory) / 'App.zip'
-            with zipfile.ZipFile(archive, 'w') as z:
-                z.writestr('App.app/Info.plist', b'fixture')
-            archive.chmod(0o600)
-            output = io.BytesIO()
-            C.write_app_source(archive, output)
-            self.assertEqual(output.getvalue(), archive.read_bytes())
-            self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
-
-            output = io.BytesIO()
-            with patch.object(C.os, 'geteuid', return_value=archive.stat().st_uid + 1):
-                with self.assertRaisesRegex(H.AddError, 'belongs to another user'):
-                    C.write_app_source(archive, output)
-            self.assertEqual(output.getvalue(), b'')
-
-            link = archive.with_name('Alias.zip')
-            link.symlink_to(archive.name)
-            with self.assertRaisesRegex(H.AddError, 'physical app or archive'):
-                C.write_app_source(link, io.BytesIO())
-
-    def test_readable_archives_accept_other_owners_and_hard_links(self):
-        with tempfile.TemporaryDirectory() as directory:
-            archive = Path(directory) / 'App.zip'
-            archive.write_bytes(b'fixture')
-            link = archive.with_name('Hardlink.zip')
-            os.link(archive, link)
-            self.assertEqual(link.stat().st_nlink, 2)
-            with patch.object(C.os, 'geteuid', return_value=archive.stat().st_uid + 1):
-                for mode in (0o640, 0o644):
-                    with self.subTest(mode=oct(mode)):
-                        archive.chmod(mode)
-                        output = io.BytesIO()
-                        C.write_app_source(link, output)
-                        self.assertEqual(output.getvalue(), b'fixture')
-
-    def test_archive_replacement_cannot_change_the_bytes_behind_its_signature(self):
-        with tempfile.TemporaryDirectory() as directory:
-            archive = Path(directory) / 'App.zip'
-            archive.write_bytes(b'first build')
-            replacement = archive.with_name('Rebuilt.zip')
-            replacement.write_bytes(b'second build')
-            open_source = C.open_source
-
-            def replace_after_open(path):
-                fd = open_source(path)
-                replacement.replace(archive)
-                return fd
-
-            output = io.BytesIO()
-            with patch.object(C, 'open_source', side_effect=replace_after_open) as opener:
-                signature = C.write_app_source(archive, output)
-            opener.assert_called_once_with(archive)
-            self.assertEqual(output.getvalue(), b'first build')
-            self.assertEqual(signature, 'archive:' + hashlib.sha256(output.getvalue()).hexdigest()[:32])
-            self.assertNotEqual(signature, C.write_app_source(archive, io.BytesIO()))
-
-    def test_archive_has_no_signature_when_force_is_used(self):
-        with tempfile.TemporaryDirectory() as directory:
-            archive = Path(directory) / 'App.zip'
-            archive.write_bytes(b'fixture')
-            output = io.BytesIO()
-            self.assertIsNone(C.write_app_source(archive, output, sign=False))
-            self.assertEqual(output.getvalue(), b'fixture')
-
-    def test_archive_rejects_symlinked_ancestor(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            real = root / 'real'
-            real.mkdir()
-            (real / 'App.zip').write_bytes(b'fixture')
-            link = root / 'link'
-            link.symlink_to(real, target_is_directory=True)
-            output = io.BytesIO()
-            with self.assertRaisesRegex(H.AddError, 'physical app or archive'):
-                C.write_app_source(link / 'App.zip', output)
-            self.assertEqual(output.getvalue(), b'')
-
-    def test_archive_rejects_fifo_and_device_descriptors(self):
-        with tempfile.TemporaryDirectory() as directory:
-            fifo = Path(directory) / 'fifo'
-            os.mkfifo(fifo)
-            output = io.BytesIO()
-            with self.assertRaisesRegex(H.AddError, 'regular file or directory'):
-                C.write_app_source(fifo, output)
-            with patch.object(C.os, 'fstat', return_value=SimpleNamespace(st_mode=stat.S_IFCHR | 0o644)):
-                with self.assertRaisesRegex(H.AddError, 'regular file or directory'):
-                    C.write_app_source(fifo, output)
-            self.assertEqual(output.getvalue(), b'')
-
-    def test_unreadable_archive_names_the_remedy_without_disclosing_the_path(self):
-        path = '/private-fixture/AnotherMember.zip'
-        with patch.object(C, 'open_source', side_effect=PermissionError(errno.EACCES, 'Permission denied', path)):
-            with self.assertRaisesRegex(H.AddError, 'Ask the owner for a copy your account can read') as error:
-                C.write_app_source(Path(path), io.BytesIO())
-        self.assertNotIn(path, str(error.exception))
-
-    def test_directory_input_still_refuses_nested_owner_only_files(self):
-        with tempfile.TemporaryDirectory() as directory:
-            app = Path(directory) / 'App.app'
-            app.mkdir()
-            private = app / 'private'
-            private.write_bytes(b'private fixture')
-            private.chmod(0o600)
-            with self.assertRaisesRegex(H.AddError, 'owner-only file'):
-                C.write_app_source(app, io.BytesIO())
 
     def test_internal_framework_links_survive_a_rename(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -410,20 +244,3 @@ class PlistIngestionLimits(unittest.TestCase):
             self.assertGreater(plist.stat().st_size, H.APP_PLIST_BYTES)
             with patch.object(plistlib, "loads", side_effect=AssertionError("parser reached for oversize plist")):
                 self.assertIsNone(H.app_info(bundle))
-
-    def test_delta_and_resident_reject_the_same_path_collision(self) -> None:
-        from frostline_app_blobs import manifest_files
-
-        entries = {"Info.plist": ["a" * 64, 0, 0o644], "info.plist": ["b" * 64, 0, 0o644]}
-        with self.assertRaisesRegex(ValueError, "case-colliding"):
-            manifest_files(entries)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            app_archive = root / "assembled.tar"
-            with tarfile.open(app_archive, "w") as archive:
-                for name in entries:
-                    archive.addfile(tarfile.TarInfo(f"Input.app/{name}"))
-            stage = root / "stage"
-            stage.mkdir()
-            with self.assertRaisesRegex(H.AddError, "case-colliding"):
-                H.unpack_source(app_archive, stage)

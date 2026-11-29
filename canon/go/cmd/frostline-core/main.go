@@ -1,6 +1,5 @@
-// Command frostline-core is the box service. `frostline-core serve` is the only dispatcher on the box: it admits callers
-// on /run/frostline/core.sock by their kernel credentials and runs each verb (through the legacy Python CLI until the verb
-// is ported).
+// Command frostline-core is the box service. `frostline-core serve` is the only dispatcher on the box: it admits callers on
+// /run/frostline/core.sock by their kernel credentials and runs each verb (through the legacy Python CLI until it is ported).
 package main
 
 import (
@@ -20,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"frostline/adapters/appstore"
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/legacy"
 	"frostline/adapters/sqlite"
@@ -126,7 +126,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 		stdin = input
 	}
 	var archiveLimit, appLimit int64
-	clean := true
+	clean, hold := true, uint64(0) // hold is the archive budget's handle for this call
 	if c.Verb == "add" || c.Verb == "test" || c.Verb == "flow" || c.Verb == "push-file" ||
 		((c.Verb == "up" || c.Verb == "relaunch") && c.InputFile != nil) {
 		if c.InputFile == nil {
@@ -166,16 +166,16 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 			if dest == "" || strings.HasSuffix(dest, "/") {
 				depth++ // caller's basename is appended
 			}
-			err = b.archives.reservePush(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit, depth, appLimit, c.InputKind == wire.FDInDir)
+			hold, err = b.archives.reservePush(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit, depth, appLimit, c.InputKind == wire.FDInDir)
 		} else {
-			err = b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit)
+			hold, err = b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit)
 		}
 		if err != nil {
 			return artifactFailure(c, false, err)
 		}
 		defer func() {
 			if clean {
-				b.archives.release(c.Principal.UID)
+				b.archives.release(hold)
 			}
 		}()
 	}
@@ -490,7 +490,7 @@ func coreNatives(ctx context.Context, bridge *legacyBridge, store *sqlite.Store,
 	}
 	natives := append(append([]service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
 		internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign))},
-		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid))...)
+		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release})...)
 	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)
 	return append(natives, input...), closeInput, err
 }

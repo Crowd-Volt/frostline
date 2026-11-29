@@ -556,7 +556,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
 # lab 4 L4-0228 (#438 review H1): the hidden commands a member may type (through the client): _shot (the client's screenshot
 # copy) and _scrub (a scoreboard run's secret scrub, limited to the caller's own runs by cmd_scrub). The rest (_supervise,
 # _cache-build, _views-gc, ...) and prewarm/ls-prep are the runtime's own: the CLI starts them with GATE_ENV set.
-MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run', '_blob', '_enroll'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only
+MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run', '_blob', '_enroll', '_warm-app'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; _warm-app = the launch step of a member's add, which the core runs as them
 # lab 4 L4-0228 (#438 review C2): what a member may run of setup and update (they read; everything else changes the box)
 MEMBER_SETUP_FLAGS = {'setup': {'--status', '--list', '--json', '-h', '--help'}, 'update': {'--list', '--json', '-h', '--help'}}
 
@@ -1563,10 +1563,6 @@ def app_name_error(name):
     if not alias or alias.startswith('.') or '\x00' in alias:
         return 'app alias must be nonempty and cannot start with a dot or contain a NUL'
     return None
-
-
-def valid_app_name(name):
-    return app_name_error(name) is None
 
 
 def code_read_denial(root: Path, device: str | None, session: dict[str, Any] | None, selected: str, owner_only: bool) -> str | None:

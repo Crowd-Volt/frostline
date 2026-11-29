@@ -212,3 +212,27 @@ func exitCode(ps *os.ProcessState, err error) int {
 	}
 	return ps.ExitCode()
 }
+
+// Capture runs the wrapper once for an internal step of a Go verb, as account (the caller's account, "" for the service),
+// and returns what it printed on stdout. An exit status other than 0 is an error, with the last of stderr in it.
+func (r *Runner) Capture(ctx context.Context, argv []string, env map[string]string, account string) ([]byte, error) {
+	var out, errOut limited
+	res, err := r.Run(ctx, &Request{Stdout: &out, Stderr: &errOut, Env: env, Argv: argv, Account: account, Output: "json"})
+	if err != nil {
+		return out.buf, err
+	}
+	if res.Code != 0 {
+		return out.buf, fmt.Errorf("exit %d: %s", res.Code, strings.TrimSpace(string(errOut.buf)))
+	}
+	return out.buf, nil
+}
+
+// limited keeps the first MiB of what is written to it and drops the rest.
+type limited struct{ buf []byte }
+
+func (l *limited) Write(p []byte) (int, error) {
+	if room := 1<<20 - len(l.buf); room > 0 {
+		l.buf = append(l.buf, p[:min(len(p), room)]...)
+	}
+	return len(p), nil
+}

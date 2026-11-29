@@ -18,13 +18,11 @@ from typing import Any, Never
 
 from .host import Host
 from .schema import Result
-from .specs import ADD as ADD
 from .specs import DATA as DATA
 from .specs import DOWN as DOWN
 from .specs import RELAUNCH as RELAUNCH
 from .specs import REMOVE as REMOVE
 from .specs import TEST as TEST
-from .specs import AddArgs as AddArgs
 from .specs import DataArgs as DataArgs
 from .specs import DownArgs as DownArgs
 from .specs import RelaunchArgs as RelaunchArgs
@@ -32,343 +30,209 @@ from .specs import RemoveArgs as RemoveArgs
 from .specs import TestArgs as TestArgs
 
 
-def add(a: AddArgs | argparse.Namespace, host: Host) -> Result:
-    """devx: copy a simulator build into STATE/apps once, checked; then one warm-up launch does its one-time work.
-    lab 4 L4-0136: a build already added under this name from the same source (H.source_sig; the client sends it for a streamed
-    add) whose copy is untouched is kept as it is ('unchanged': no copy, no warm-up), so its first-touch order records stay
-    current; --force copies it again."""
-    assert a.source is not None
-    src = Path(a.source).expanduser()
-    keep_name = a.name or (
-        src.stem if a.source != "-" and src.suffix == ".app" else None
+def _ls_prep(host: Host, path: str, bundle_id: str | None) -> Result:
+    """lab 2 C58, canon4.19 goal 4: the LaunchServices store and this app's registration, in the background, on the background-build
+    device (bgcache), queued behind the cache build: it never holds LAUNCH.lock. On by default for an app that needs the services
+    (FROSTLINE_LS_PREP=off); for a later `up --variant services`, run `frostline ls-prep APP` first."""
+    if not (host.INSTALLED and os.environ.get("FROSTLINE_LS_PREP", "on") != "off"):
+        return {}
+    need = host._app_needs_services(path, bundle_id)
+    if not need:
+        return {}
+    kept = host._ls_kept(path)
+    return {
+        "ls_prep": {"kept": kept} if kept else dict(host._bg_ls_queue(path), why=need)
+    }
+
+
+def warm_app(a: argparse.Namespace, host: Host) -> Result:
+    """`_warm-app`: what `add` leaves to the launch machinery once the Go core has filed an app (service/verbs/lifecycle/add.go).
+    One warm-up launch does the app's one-time work (skipped with --no-warm, or while another app runs), then the
+    LaunchServices prep. Prints {"warm": ..., "ls_prep": ...}: the keys the add reply takes over."""
+    out: Result = {}
+    if not a.no_warm:
+        out["warm"] = _warm_launch(a, host)
+    out.update(_ls_prep(host, a.app, a.bundle_id))
+    return out
+
+
+def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
+    """lab 4 L4-0117: the warm-up launch is traced (as prewarm traces its launches), so the order launch has a record of this app's
+    files to evict first; untraced, the order launch recorded every already-resident page (MEASURED c415p: Ice Cubes 3.17 GB)."""
+    s = host.read_session()
+    if s and s.get("state") not in ("ended", "failed") and host.supervisor_alive(s):
+        return {"skipped": "another app is running; it warms up on its first launch"}
+    t = host.time.time()
+    owner = host.CALLER if host.MULTI else None
+    env = dict(os.environ, FROSTLINE_OUTPUT="json")
+    env.pop(
+        "FROSTLINE_CORE_NONDUMPABLE", None
+    )  # the launch is a child of this command, as under sudo
+    cli = [sys.executable, "-B", str(Path(host.entry_file).resolve())]
+    if host.DEVICE:
+        cli += ["--device", host.DEVICE]
+    shared = bool(host.DEVICE) and any(
+        x.get("device") != host.DEVICE for _, x in host.live_sessions()
     )
-    if keep_name is not None and (problem := host.USERS.app_name_error(keep_name)):
+    # canon4.19 goal 4: the first services launch on a host seeds the LaunchServices store (MEASURED canon4.19 r2 VMs: iSH's
+    # warm-up first frame 123-125 s instead of ~12 s; one VM's later launches never drew). For an app that needs the services
+    # while no registration is kept yet, the warm-up runs without them (first screen + screenshot only) and the background
+    # job (bgcache device) seeds the store, keeps the app's registration and records its first-touch order
+    ls_cold = bool(
+        host.INSTALLED
+        and os.environ.get("FROSTLINE_LS_PREP", "on") != "off"
+        and host._app_needs_services(a.app, a.bundle_id)
+        and not host._ls_any_kept()
+    )
+    p = host.subprocess.run(
+        cli
+        + [
+            "up",
+            "--app",
+            a.app,
+            "--ui-timeout",
+            "150",
+            "--timeout",
+            "400",
+            "--minutes",
+            "10",
+        ]
+        + (["--variant", "noautoservices"] if ls_cold else []),
+        capture_output=True,
+        text=True,
+        env=env if shared else dict(env, FROSTLINE_READAHEAD_TRACE="1"),
+    )
+    try:
+        r: dict = json.loads(p.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        r = {"ok": False, "message": (p.stderr or p.stdout)[-300:]}
+    w: dict = {
+        "ok": bool(r.get("ok")),
+        "message": r.get("message"),
+        "first_frame_s": (r.get("boot") or {}).get("first_frame"),
+        "run": r.get("run"),
+    }
+    if r.get("ok"):
+        shot = host.warm_shots_dir(owner) / (
+            "{}-first.png".format(re.sub(r"[^0-9A-Za-z.-]+", "-", a.name))
+        )
+        shot.parent.mkdir(parents=True, exist_ok=True)
+        front = [host.KIT_FRONT]
+        if host.DEVICE:
+            front += ["--device", host.DEVICE]
+        host.subprocess.run(
+            [*front, "screenshot", str(shot)], capture_output=True, env=env
+        )
+        w["screenshot"] = str(shot) if shot.exists() else None
+    own = host.down_own(
+        host.own_launch_session(r), "add: the warm-up launch"
+    )  # REVIEW-1286 F8: never after a busy refusal
+    stopped = (
+        host.subprocess.run(cli + own, capture_output=True, env=env) if own else None
+    )
+    if (
+        r.get("error") == "launch-failed"
+        and w["message"]
+        and stopped is not None
+        and stopped.returncode == 0
+    ):
+        reason = w["message"].split("; the session is kept", 1)[0]
+        w["message"] = reason + ". The warm-up session has ended."
+    w["seconds"] = round(host.time.time() - t, 1)
+    if ls_cold:
+        w["services"] = (
+            "off for this warm-up; the background LaunchServices prep seeds the store and records the order"
+        )
+    over = (
+        host._order_over_budget(w) if w["ok"] and not ls_cold and not shared else None
+    )  # lab 4 L4-0140
+    if over:  # bounded under host load: the warm launch's record, provisional; the background pass refines it
+        o = host._order_provisional(Path(a.app), argparse.Namespace(variant=None), over)
+        w["order"] = {k: o.get(k) for k in ("ok", "seconds", "order", "provisional")}
+        w["seconds"] = round(host.time.time() - t, 1)
+    elif (
+        w["ok"] and not ls_cold
+    ):  # canon4.12 r7 (lab 4 L4-0081): record the first-touch order (one evicted launch, ~15-20 s)
+        o = host._prewarm_order(
+            cli, env, Path(a.app), argparse.Namespace(variant=None, timeout=400)
+        )
+        w["order"] = {
+            k: o.get(k)
+            for k in (
+                "ok",
+                "seconds",
+                "first_frame_s",
+                "order",
+                "message",
+                "skipped",
+                "coverage",
+            )
+        }
+        w["seconds"] = round(host.time.time() - t, 1)
+    return w
+
+
+def install_upload(tree: Path, work: Path, host: Host) -> Result:
+    """The install a member's launch makes of an app folder it uploaded (`up`/`relaunch --app DIR`): filed under the caller's
+    own name in the registry, replacing only an earlier upload of the same name, never an app someone added. It is the part
+    of `add` the launch verbs still need, and goes with them."""
+    keep_name = tree.stem
+    if problem := host.USERS.app_name_error(keep_name):
         raise host.Fail("usage", problem, next="frostline help add")
     owner = host.CALLER if host.MULTI else None
-    shared = bool(getattr(a, "shared", False))
-    requested_owner, separator, _ = (keep_name or "").partition("/")
-    if (
-        owner
-        and not host.USERS.is_admin(owner)
-        and (shared or (separator and requested_owner != owner))
-    ):
-        raise host.Fail(
-            "permission",
-            "member app uploads must use the caller's own registry namespace",
-            next="frostline help add",
-        )
-    namespace = requested_owner if separator else owner if not shared else None
-    if namespace and "." in namespace:
+    if owner and "." in owner:
         raise host.Fail(
             "permission",
             "app registry namespace account names cannot contain dots",
             next="ask a box administrator for an account without dots",
         )
-
-    sig = None
-    if not getattr(a, "force", False):
-        sig = (
-            getattr(a, "source_sig", None)
-            if a.source == "-"
-            else (host.H.source_sig(src) if src.exists() else None)
-        )
-    if keep_name:
-        keep_name = host.USERS.namespaced(keep_name, owner, shared)
-        existing = host.H.apps_dir(host.CFG) / (keep_name + ".app")
-        refused = (
-            host.USERS.app_check(
-                host.H.apps_dir(host.CFG),
-                existing,
-                owner,
-                getattr(a, "owner_force", False),
-                "add",
-            )
-            if owner and existing.exists()
-            else None
+    sig = host.H.source_sig(tree)
+    keep_name = host.USERS.namespaced(keep_name, owner, False)
+    existing = host.H.apps_dir(host.CFG) / (keep_name + ".app")
+    if owner and existing.exists():
+        refused = host.USERS.app_check(
+            host.H.apps_dir(host.CFG), existing, owner, False, "add"
         )
         if refused:
             raise host.Fail("permission", refused[0], next=refused[1])
-        if (
-            owner
-            and "/" in keep_name
-            and keep_name.split("/")[0] != owner
-            and not existing.exists()
-            and not (host.USERS.is_admin(owner) and getattr(a, "owner_force", False))
-        ):
-            raise host.Fail(
-                "permission",
-                "only {} (or an admin with --force) adds apps under {}/".format(
-                    keep_name.split("/")[0], keep_name.split("/")[0]
-                ),
-                next="frostline add {} --name {}".format(
-                    a.source, keep_name.split("/", 1)[1]
-                ),
-            )
     kept = host.H.added_unchanged(host.CFG, keep_name, sig)
-    upload = bool(getattr(a, "_core_launch_upload", False))
     if (
-        upload
-        and not kept
-        and keep_name
-        and (host.H.apps_dir(host.CFG) / (keep_name + ".app")).exists()
+        not kept
+        and existing.exists()
         and host.H.added_via(host.CFG, keep_name) != "upload"
     ):  # REVIEW-1562-1563-r2 N1: a launch's upload replaces only an earlier upload, never an app someone added
         raise host.Fail(
             "usage",
             f"an app named {keep_name} is already registered, and a launch did not install it; launching this build "
             "would replace it",
-            next=f"frostline add {a.source}   (replace it on purpose), or rename the .app bundle",
+            next=f"frostline add {tree}   (replace it on purpose), or rename the .app bundle",
         )
-    if (
-        kept and not upload
-    ):  # REVIEW-1578 r1 nit 3: an add of the same bytes makes the entry an added app again
-        host.H.mark_added(host.CFG, keep_name)
-    if kept:  # before any stdin is read: a streamed add of an unchanged build ends here (the client stops on the closed pipe)
-        kept_result: Result = dict(kept, ok=True, unchanged=True)
-        if host.INSTALLED and os.environ.get("FROSTLINE_LS_PREP", "on") != "off":
-            need = host._app_needs_services(kept["path"], kept.get("bundle_id"))
-            if need:
-                kept_result["ls_prep"] = (
-                    {"kept": host._ls_kept(kept["path"])}
-                    if host._ls_kept(kept["path"])
-                    else dict(host._bg_ls_queue(kept["path"]), why=need)
-                )
-        return kept_result
-    if (
-        a.source == "-"
-    ):  # the client streams a tar from the caller's account (frostline_client.py)
-        # lab 4 L4-0233 (#438 second review N5): an exclusive, unguessable name (R/tmp is writable by tools and apps)
-        import tempfile
+    if kept:
+        return dict(kept, ok=True, unchanged=True)
 
-        (host.R / "tmp").mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(
-            prefix="add-stdin-", suffix=".tar", dir=str(host.R / "tmp")
-        )
-        tmp = Path(tmp)
-        try:
-            with os.fdopen(fd, "wb") as f:
-                remaining = host.H.APP_ARCHIVE_BYTES + (
-                    128 << 20
-                )  # include tar headers and padding
-                while block := sys.stdin.buffer.read(min(1 << 20, remaining + 1)):
-                    remaining -= len(block)
-                    if remaining < 0:
-                        raise host.Fail(
-                            "usage", "the app input exceeds the archive byte limit"
-                        )
-                    f.write(block)
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-        src = tmp
-    elif not src.exists():
-        raise host.Fail(
-            "usage",
-            f"no file or folder at {src}",
-            next="frostline add path/to/MyApp.app",
-        )
+    def _check(dest: Path) -> None:
+        r = host.USERS.app_check(host.H.apps_dir(host.CFG), dest, owner, False, "add")
+        if r:
+            raise host.H.AddError(r[0], None, r[1])
+
     try:
-        label = a.name or (getattr(a, "from_name", None) or src.name).split(".")[0]
-        with (
-            host.UIO.stage(f"Add {label}")
-            if host.UIO.live and not host.GFLAGS["quiet"]
-            else host._Null()
-        ):
-
-            def _check(dest: Path) -> None:
-                r = host.USERS.app_check(
-                    host.H.apps_dir(host.CFG),
-                    dest,
-                    owner,
-                    getattr(a, "owner_force", False),
-                    "add",
-                )
-                if r:
-                    raise host.H.AddError(r[0], None, r[1])
-
-            info = host.H.add_app(
-                host.CFG,
-                src,
-                a.name,
-                shown=getattr(a, "from_name", None),
-                sig=sig,
-                name_fn=(lambda n: host.USERS.namespaced(n, owner, shared))
-                if owner
-                else None,
-                check=_check if owner else None,
-                added_by=owner if shared else None,
-                resources_only=getattr(a, "resources_only", False),
-                private_work=getattr(a, "_core_app_work", None),
-                via="upload" if upload else None,
-            )
+        info = host.H.add_app(
+            host.CFG,
+            tree,
+            None,
+            sig=sig,
+            name_fn=(lambda n: host.USERS.namespaced(n, owner, False))
+            if owner
+            else None,
+            check=_check if owner else None,
+            private_work=work,
+            via="upload",
+        )
     except host.H.AddError as e:
         raise host.Fail("usage", e.what, why=e.why, next=e.nxt) from e
     except PermissionError as e:
-        raise host.Fail(
-            "usage",
-            f"frostline can't read {src}",
-            why=str(e),
-            next=f"run it from your own account: frostline add {src}   (the frostline command copies it for you)",
-        ) from e
-    finally:
-        if a.source == "-":
-            src.unlink(missing_ok=True)
-    out: Result = dict(info, ok=True)
-    if not a.no_warm:
-        s = host.read_session()
-        if s and s.get("state") not in ("ended", "failed") and host.supervisor_alive(s):
-            out["warm"] = {
-                "skipped": "another app is running; it warms up on its first launch"
-            }
-        else:
-            t = host.time.time()
-            env = dict(os.environ, FROSTLINE_OUTPUT="json")
-            cli = [sys.executable, "-B", str(Path(host.entry_file).resolve())]
-            if host.DEVICE:
-                cli += ["--device", host.DEVICE]
-            stage = (
-                host.UIO.stage("First launch of {}".format(info["name"])).__enter__()
-                if host.UIO.live and not host.GFLAGS["quiet"]
-                else None
-            )
-            # lab 4 L4-0117: the warm-up launch is traced (as prewarm traces its launches), so the order launch below has a
-            # record of this app's files to evict first. Untraced, a fresh add had no seed record: nothing was evicted and the
-            # order launch recorded every already-resident page of each file it opened (MEASURED c415p: Ice Cubes 3.17 GB,
-            # 1.32 GB of it shared cache, `seeds: 0`; the replay then spent its whole 60 s deadline on it).
-            shared = bool(host.DEVICE) and any(
-                x.get("device") != host.DEVICE for _, x in host.live_sessions()
-            )
-            # canon4.19 goal 4: the first services launch on a host seeds the LaunchServices store (MEASURED canon4.19 r2 VMs: iSH's
-            # warm-up first frame 123-125 s instead of ~12 s; one VM's later launches never drew). For an app that needs the services
-            # while no registration is kept yet, the warm-up runs without them (first screen + screenshot only) and the background
-            # job (bgcache device) seeds the store, keeps the app's registration and records its first-touch order
-            ls_cold = bool(
-                host.INSTALLED
-                and os.environ.get("FROSTLINE_LS_PREP", "on") != "off"
-                and host._app_needs_services(info["path"], info.get("bundle_id"))
-                and not host._ls_any_kept()
-            )
-            p = host.subprocess.run(
-                cli
-                + [
-                    "up",
-                    "--app",
-                    info["path"],
-                    "--ui-timeout",
-                    "150",
-                    "--timeout",
-                    "400",
-                    "--minutes",
-                    "10",
-                ]
-                + (["--variant", "noautoservices"] if ls_cold else []),
-                capture_output=True,
-                text=True,
-                env=env if shared else dict(env, FROSTLINE_READAHEAD_TRACE="1"),
-            )
-            try:
-                r: dict = json.loads(p.stdout.strip().splitlines()[-1])
-            except (ValueError, IndexError):
-                r = {"ok": False, "message": (p.stderr or p.stdout)[-300:]}
-            w: dict = {
-                "ok": bool(r.get("ok")),
-                "message": r.get("message"),
-                "first_frame_s": (r.get("boot") or {}).get("first_frame"),
-                "run": r.get("run"),
-            }
-            if r.get("ok"):
-                shot = host.warm_shots_dir(owner) / (
-                    "{}-first.png".format(re.sub(r"[^0-9A-Za-z.-]+", "-", info["name"]))
-                )
-                shot.parent.mkdir(parents=True, exist_ok=True)
-                front = [host.KIT_FRONT]
-                if host.DEVICE:
-                    front += ["--device", host.DEVICE]
-                host.subprocess.run(
-                    [*front, "screenshot", str(shot)], capture_output=True, env=env
-                )
-                w["screenshot"] = str(shot) if shot.exists() else None
-            own = host.down_own(
-                host.own_launch_session(r), "add: the warm-up launch"
-            )  # REVIEW-1286 F8: never after a busy refusal
-            stopped = (
-                host.subprocess.run(cli + own, capture_output=True, env=env)
-                if own
-                else None
-            )
-            if (
-                r.get("error") == "launch-failed"
-                and w["message"]
-                and stopped is not None
-                and stopped.returncode == 0
-            ):
-                reason = w["message"].split("; the session is kept", 1)[0]
-                w["message"] = reason + ". The warm-up session has ended."
-            w["seconds"] = round(host.time.time() - t, 1)
-            if ls_cold:
-                w["services"] = (
-                    "off for this warm-up; the background LaunchServices prep seeds the store and records the order"
-                )
-            over = (
-                host._order_over_budget(w)
-                if w["ok"] and not ls_cold and not shared
-                else None
-            )  # lab 4 L4-0140
-            if over:  # bounded under host load: the warm launch's record, provisional; the background pass refines it
-                o = host._order_provisional(
-                    Path(info["path"]), argparse.Namespace(variant=None), over
-                )
-                w["order"] = {
-                    k: o.get(k) for k in ("ok", "seconds", "order", "provisional")
-                }
-                w["seconds"] = round(host.time.time() - t, 1)
-            elif (
-                w["ok"] and not ls_cold
-            ):  # canon4.12 r7 (lab 4 L4-0081): record the first-touch order (one evicted launch, ~15-20 s)
-                o = host._prewarm_order(
-                    cli,
-                    env,
-                    Path(info["path"]),
-                    argparse.Namespace(variant=None, timeout=400),
-                )
-                w["order"] = {
-                    k: o.get(k)
-                    for k in (
-                        "ok",
-                        "seconds",
-                        "first_frame_s",
-                        "order",
-                        "message",
-                        "skipped",
-                        "coverage",
-                    )
-                }
-                w["seconds"] = round(host.time.time() - t, 1)
-            if stage:
-                (
-                    stage.ok(
-                        "first screen in {}".format(
-                            host.U.human_time(w["first_frame_s"] or w["seconds"])
-                        )
-                    )
-                    if w["ok"]
-                    else stage.warn("no first screen")
-                )
-            out["warm"] = w
-    # lab 2 C58: the LaunchServices store and this app's registration, in the background. canon4.18: opt-in
-    # (FROSTLINE_LS_PREP=on): the prep held LAUNCH.lock, so the `up` right after `add` failed busy (MEASURED, r3 seal VM); for a
-    # later `up --variant services`, run `frostline ls-prep APP` first
-    # canon4.19 goal 4: the prep runs on the background-build device (bgcache), queued behind the cache build: it never holds
-    # LAUNCH.lock, pauses while a foreground launch boots, and is on by default for an app that needs the services (FROSTLINE_LS_PREP=off)
-    if host.INSTALLED and os.environ.get("FROSTLINE_LS_PREP", "on") != "off":
-        need = host._app_needs_services(info["path"], info.get("bundle_id"))
-        if need:
-            out["ls_prep"] = (
-                {"kept": host._ls_kept(info["path"])}
-                if host._ls_kept(info["path"])
-                else dict(host._bg_ls_queue(info["path"]), why=need)
-            )
-    return out
+        raise host.Fail("usage", f"frostline can't read {tree}", why=str(e)) from e
+    return dict(info, ok=True, **_ls_prep(host, info["path"], info.get("bundle_id")))
 
 
 def remove(a: RemoveArgs | argparse.Namespace, host: Host) -> Result:

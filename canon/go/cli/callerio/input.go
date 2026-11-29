@@ -163,7 +163,7 @@ func archiveTree(ctx context.Context, root *os.Root, writer *tar.Writer, team bo
 				return err
 			}
 			if linkErr := checkLink(name, target); linkErr != nil {
-				return linkErr
+				return linkRefusal(ctx, name, linkErr)
 			}
 			if _, statErr := root.Stat(name); statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 				return fmt.Errorf("verify input link %q: %w", name, statErr)
@@ -196,7 +196,7 @@ func archiveFile(ctx context.Context, root *os.Root, writer *tar.Writer, name st
 		return err
 	}
 	if team && info.Mode().Perm() == 0o600 {
-		return nil
+		return privateRefusal(ctx, name)
 	}
 	header := &tar.Header{Name: name, Typeflag: tar.TypeReg, Mode: int64(info.Mode().Perm()), Size: info.Size(), Format: tar.FormatPAX}
 	if headerErr := writer.WriteHeader(header); headerErr != nil {

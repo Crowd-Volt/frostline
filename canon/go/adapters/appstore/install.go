@@ -1,0 +1,486 @@
+//go:build linux
+
+package appstore
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"frostline/domain/lifecycle"
+	"frostline/internal/apptree"
+	"frostline/ports"
+)
+
+// Store is STATE/apps, the registry of added apps.
+type Store struct{ State string }
+
+// staleStaging is how long a staging folder may go untouched before the core, starting, takes it for a dead add's.
+const staleStaging = time.Hour
+
+// NewStore opens the registry at state and clears the staging folders a core killed in the middle of an add left behind. The
+// sweep is a courtesy: a folder it cannot remove is tried again at the next start, and does not keep the core from starting.
+func NewStore(state string) Store {
+	s := Store{State: state}
+	_ = s.Sweep(staleStaging)
+	return s
+}
+
+func (s Store) apps() string { return filepath.Join(s.State, "apps") }
+
+// Staged is one caller's app, unpacked and link-checked in a private folder of the service's. It is installed once or
+// closed; Close removes everything staged.
+type Staged struct {
+	work string
+	app  string
+}
+
+// Stem is the staged bundle's name without ".app".
+func (st *Staged) Stem() string { return strings.TrimSuffix(filepath.Base(st.app), ".app") }
+
+// Close removes the staging folder and whatever an exchange left in it.
+func (st *Staged) Close() error {
+	if err := os.RemoveAll(st.work); err != nil {
+		return fmt.Errorf("remove the staging folder: %w", err)
+	}
+	return nil
+}
+
+// Stage copies the caller's descriptor once into a private folder (wire.Quarantine: never re-read the caller's file),
+// expands it there and finds the app, then runs the link check (frostline_core's core-io staging, unpack_source and
+// check_bundle_links). Nothing is installed.
+func (s Store) Stage(ctx context.Context, in ports.AppStage) (ports.StagedApp, error) {
+	if err := os.MkdirAll(filepath.Join(s.State, "tmp"), 0o755); err != nil { //nolint:gosec // the state's own scratch folder
+		return nil, fmt.Errorf("make the staging root: %w", err)
+	}
+	work, err := os.MkdirTemp(filepath.Join(s.State, "tmp"), scratchPrefix)
+	if err != nil {
+		return nil, fmt.Errorf("make a staging folder: %w", err)
+	}
+	st := &Staged{work: work}
+	app, stageErr := s.unpack(ctx, in, work)
+	if stageErr != nil {
+		_ = st.Close()
+		return nil, stageErr
+	}
+	st.app = app
+	if linkErr := checkBundleLinks(app); linkErr != nil {
+		_ = st.Close()
+		return nil, linkErr
+	}
+	return st, nil
+}
+
+// Sweep removes the staging folders (STATE/tmp/add-*) that a core killed in the middle of an add left behind, those not
+// changed for age: an add that is still unpacking changes its folder, so only a dead one is old. Only real folders are
+// considered: a link named like one is left alone, never followed, and neither is anything inside a folder followed out of it.
+func (s Store) Sweep(age time.Duration) error {
+	tmp := filepath.Join(s.State, "tmp")
+	entries, err := os.ReadDir(tmp)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("list the staging folders: %w", err)
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), scratchPrefix) {
+			continue
+		}
+		if info, infoErr := e.Info(); infoErr != nil || time.Since(info.ModTime()) < age {
+			continue
+		}
+		if rmErr := os.RemoveAll(filepath.Join(tmp, e.Name())); rmErr != nil {
+			return fmt.Errorf("remove a stale staging folder: %w", rmErr)
+		}
+	}
+	return nil
+}
+
+func (s Store) unpack(ctx context.Context, in ports.AppStage, work string) (string, error) {
+	quarantined, err := os.OpenFile(filepath.Join(work, "input"), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // a fixed name in a private folder
+	if err != nil {
+		return "", fmt.Errorf("create the private input: %w", err)
+	}
+	defer func() { _ = quarantined.Close() }()
+	size, err := in.Copy(ctxWriter{ctx, quarantined}, lifecycle.AppArchiveBytes+128<<20)
+	if err != nil {
+		return "", stageFailure()
+	}
+	dst := filepath.Join(work, "in")
+	if mkErr := os.Mkdir(dst, dirMode); mkErr != nil {
+		return "", fmt.Errorf("make the unpack folder: %w", mkErr)
+	}
+	if !in.Tree {
+		return unpackFile(quarantined, size, dst, in.Shown, in.Grow)
+	}
+	root := in.Root
+	if root == "" || root == "." || root == ".." || strings.ContainsRune(root, '/') || strings.ContainsRune(root, 0) {
+		return "", stageFailure()
+	}
+	tree := filepath.Join(dst, root)
+	if mkErr := os.Mkdir(tree, dirMode); mkErr != nil {
+		return "", fmt.Errorf("make the unpack folder: %w", mkErr)
+	}
+	if exErr := extractTree(quarantined, size, tree); exErr != nil {
+		return "", stageFailure()
+	}
+	if strings.HasSuffix(root, ".app") {
+		if plist, statErr := os.Stat(filepath.Join(tree, "Info.plist")); statErr != nil || !plist.Mode().IsRegular() {
+			return "", usage("No .app inside "+in.Shown+".", "It needs an iOS simulator build (a folder ending in .app).", "frostline add path/to/MyApp.app")
+		}
+		return tree, nil
+	}
+	return innerApp(tree, in.Shown)
+}
+
+type ctxWriter struct {
+	ctx context.Context
+	w   io.Writer
+}
+
+func (c ctxWriter) Write(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, fmt.Errorf("transfer cancelled: %w", err)
+	}
+	n, err := c.w.Write(p)
+	if err != nil {
+		return n, fmt.Errorf("write the private input: %w", err)
+	}
+	return n, nil
+}
+
+// Install files the staged app in the registry (frostline_human.add_app with a private staging folder): the name is
+// checked, the bundle is checked, and under the install lock the old copy is exchanged out and the new one in with one
+// rename, so a reader sees the old app or the new one. The source record and the added-by record follow.
+func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdded, error) {
+	st, ok := staged.(*Staged)
+	if !ok {
+		return nil, errors.New("not a staged app of this store")
+	}
+	alias := st.Stem()
+	if p.Alias != nil {
+		alias = *p.Alias
+	}
+	if problem := lifecycle.AppNameError(alias); problem != "" {
+		return nil, usage(problem, "", "frostline add PATH --name ALIAS")
+	}
+	info, err := checkBuild(st.app)
+	if err != nil {
+		return nil, err
+	}
+	if sigErr := checkSignatures(st.app); sigErr != nil {
+		return nil, sigErr
+	}
+	rel := lifecycle.NamespacedApp(alias, p.Owner, p.Shared)
+	dest := filepath.Join(s.apps(), rel+".app")
+	// The lock makes the registry folder, with its final mode (0700), before anything else makes it. A member's folder follows.
+	unlock, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if mkErr := os.MkdirAll(filepath.Dir(dest), dirMode); mkErr != nil {
+		return nil, fmt.Errorf("make the registry folder: %w", mkErr)
+	}
+	if filepath.Dir(dest) != s.apps() { // the registry folder keeps the mode it has (0700 where the lock made it), as stock left it
+		_ = os.Chmod(filepath.Dir(dest), dirMode) //nolint:gosec // the umask must not decide a member's folder
+	}
+	exists := isDir(dest)
+	if exists && p.Check != nil {
+		if refused := p.Check(s.installed(dest)); refused != nil {
+			return nil, &ports.AppError{Class: "permission", What: refused.Message, Next: refused.Next}
+		}
+	}
+	if p.ResourcesOnly && nativeChanged(dest, st.app) {
+		return nil, usage("native files changed → build and add", "", "frostline add PATH")
+	}
+	if exists {
+		if exErr := exchange(st.app, dest); exErr != nil {
+			return nil, fmt.Errorf("replace the installed app: %w", exErr)
+		}
+	} else if renErr := os.Rename(st.app, dest); renErr != nil {
+		return nil, fmt.Errorf("install the app: %w", renErr)
+	}
+	if recErr := s.records(dest, p); recErr != nil {
+		return nil, recErr
+	}
+	added := &ports.AppAdded{Info: readInfo(dest), Name: strings.TrimSuffix(filepath.Base(dest), ".app"), Path: dest}
+	if added.Info == nil {
+		added.Info = info
+	}
+	if filepath.Dir(dest) != s.apps() {
+		added.Owner = filepath.Base(filepath.Dir(dest))
+		added.Name = added.Owner + "/" + added.Name
+	}
+	added.Bytes = treeBytes(dest)
+	return added, nil
+}
+
+func (s Store) records(dest string, p *ports.AppPlan) error {
+	stem := strings.TrimSuffix(dest, ".app")
+	source := stem + ".source.json"
+	if p.Sig != "" {
+		rows, err := apptree.Rows(os.DirFS(dest))
+		if err != nil {
+			return usage(err.Error(), "", "")
+		}
+		doc := map[string]any{"sig": p.Sig, "copy": lifecycle.TreeDigest(rows), "at": time.Now().Unix()}
+		if err := writeRecord(source, doc); err != nil {
+			return err
+		}
+	} else if err := os.Remove(source); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the source record: %w", err)
+	}
+	added := stem + ".added.json"
+	if filepath.Dir(dest) != s.apps() {
+		return nil
+	}
+	if p.AddedBy != "" {
+		return writeRecord(added, map[string]any{"by": p.AddedBy})
+	}
+	if err := os.Remove(added); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove the added-by record: %w", err)
+	}
+	return nil
+}
+
+// writeRecord writes a sidecar as json.dumps(sort_keys=True) plus a newline, through a temporary name and one rename.
+func writeRecord(path string, doc map[string]any) error {
+	body, err := json.Marshal(doc) // map keys are sorted
+	if err != nil {
+		return fmt.Errorf("encode a record: %w", err)
+	}
+	tmp := fmt.Sprintf("%s.%d", path, os.Getpid())
+	if err := os.WriteFile(tmp, append(body, '\n'), 0o644); err != nil { //nolint:gosec // read by the service's own readers
+		return fmt.Errorf("write a record: %w", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write a record: %w", err)
+	}
+	return nil
+}
+
+func isDir(p string) bool {
+	st, err := os.Stat(p)
+	if err != nil {
+		return false
+	}
+	return st.IsDir()
+}
+
+// lock takes the registry's install lock exclusively (frostline_human.app_install_lock): one file under the registry, the
+// service's own, never group- or world-writable.
+func (s Store) lock() (func(), error) {
+	if err := os.MkdirAll(s.apps(), 0o700); err != nil {
+		return nil, fmt.Errorf("make the registry: %w", err)
+	}
+	fd, err := unix.Open(filepath.Join(s.apps(), ".app-install.lock"), unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open the install lock: %w", err)
+	}
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFREG || int(stat.Uid) != os.Geteuid() || stat.Mode&0o022 != 0 { //nolint:gosec // a uid
+		_ = unix.Close(fd)
+		return nil, errors.New("invalid app install lock")
+	}
+	if err := unix.Flock(fd, unix.LOCK_EX); err != nil {
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("take the install lock: %w", err)
+	}
+	return func() { _ = unix.Close(fd) }, nil
+}
+
+// exchange swaps staged and installed in one step (renameat2 RENAME_EXCHANGE): staged then holds the old app, to be
+// removed with the staging folder.
+func exchange(staged, installed string) error {
+	if err := unix.Renameat2(unix.AT_FDCWD, staged, unix.AT_FDCWD, installed, unix.RENAME_EXCHANGE); err != nil {
+		return fmt.Errorf("exchange %s: %w", filepath.Base(installed), err)
+	}
+	return nil
+}
+
+// installed is the ownership view of the registry app at dest (frostline_users.app_owner): its namespace folder, else
+// the account recorded as having added it.
+func (s Store) installed(dest string) lifecycle.InstalledApp {
+	app := lifecycle.InstalledApp{Stem: strings.TrimSuffix(filepath.Base(dest), ".app")}
+	rel, err := filepath.Rel(s.apps(), dest)
+	if err != nil {
+		return app
+	}
+	if parts := strings.Split(rel, string(filepath.Separator)); len(parts) == 2 {
+		app.Owner, app.Namespaced = parts[0], true
+		return app
+	}
+	var by struct {
+		By *string `json:"by"`
+	}
+	if raw, readErr := os.ReadFile(strings.TrimSuffix(dest, ".app") + ".added.json"); readErr == nil && json.Unmarshal(raw, &by) == nil && by.By != nil { //nolint:gosec // a registry record
+		app.Owner = *by.By
+	}
+	return app
+}
+
+// Existing is the app filed as rel ("NAME" or "OWNER/NAME"), when there is one.
+func (s Store) Existing(rel string) (lifecycle.InstalledApp, bool) {
+	dest := filepath.Join(s.apps(), rel+".app")
+	if !isDir(dest) {
+		return lifecycle.InstalledApp{}, false
+	}
+	return s.installed(dest), true
+}
+
+// Kept is frostline_human.added_unchanged: the app filed as rel when it was added from a build with this signature and
+// its copy is untouched since, else nil. A kept app is not copied again.
+func (s Store) Kept(rel, sig string) *lifecycle.AppInfo {
+	if sig == "" || rel == "" {
+		return nil
+	}
+	dest := filepath.Join(s.apps(), rel+".app")
+	raw, err := os.ReadFile(strings.TrimSuffix(dest, ".app") + ".source.json") //nolint:gosec // a registry record
+	if err != nil {
+		return nil
+	}
+	var rec struct {
+		Sig  string `json:"sig"`
+		Copy string `json:"copy"`
+	}
+	if json.Unmarshal(raw, &rec) != nil || rec.Sig != sig {
+		return nil
+	}
+	if !isDir(dest) {
+		return nil
+	}
+	rows, err := apptree.Rows(os.DirFS(dest))
+	if err != nil || lifecycle.TreeDigest(rows) != rec.Copy {
+		return nil
+	}
+	return readInfo(dest)
+}
+
+// MarkAdded is frostline_human.mark_added: an `add` of the same bytes drops the upload mark of the app filed as rel.
+func (s Store) MarkAdded(rel string) {
+	source := filepath.Join(s.apps(), rel+".source.json")
+	raw, err := os.ReadFile(source) //nolint:gosec // a registry record
+	if err != nil {
+		return
+	}
+	var rec map[string]any
+	if json.Unmarshal(raw, &rec) != nil {
+		return
+	}
+	if _, marked := rec["via"]; !marked {
+		return
+	}
+	delete(rec, "via")
+	_ = writeRecord(source, rec)
+}
+
+// Path is where the app filed as rel lives.
+func (s Store) Path(rel string) string { return filepath.Join(s.apps(), rel+".app") }
+
+func treeBytes(root string) int64 {
+	var total int64
+	_ = filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
+			return nil //nolint:nilerr // an unreadable entry adds nothing
+		}
+		if info, infoErr := d.Info(); infoErr == nil && info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+// nativeChanged is frostline_app_blobs.native_changed: whether a resources-only update changes a native file.
+func nativeChanged(installed, staged string) bool {
+	if !isDir(installed) {
+		return true
+	}
+	a, b := nativeFiles(installed), nativeFiles(staged)
+	if len(a) != len(b) {
+		return true
+	}
+	for k, v := range a {
+		if b[k] != v {
+			return true
+		}
+	}
+	return false
+}
+
+func machoMagic(prefix string) bool {
+	switch prefix {
+	case "feedface", "feedfacf", "cefaedfe", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca":
+		return true
+	}
+	return false
+}
+
+// nativeFiles fingerprints native executables and signing metadata (frostline_app_blobs.native_files).
+func nativeFiles(app string) map[string]string {
+	files := map[string]string{}
+	_ = filepath.WalkDir(app, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == app {
+			return nil //nolint:nilerr // an unreadable entry is left out
+		}
+		rel, _ := filepath.Rel(app, p)
+		protected := false
+		for _, part := range strings.Split(rel, string(filepath.Separator)) {
+			protected = protected || strings.EqualFold(part, "_codesignature")
+		}
+		base := strings.ToLower(d.Name())
+		protected = protected || base == "info.plist" || base == "embedded.mobileprovision"
+		switch {
+		case d.Type()&fs.ModeSymlink != 0:
+			target, _ := os.Readlink(p)
+			files[rel] = "link:" + target
+		case d.IsDir():
+			if protected {
+				files[rel] = "directory"
+			}
+		case d.Type().IsRegular():
+			if sum, keep := fingerprint(p, protected); keep {
+				files[rel] = sum
+			}
+		}
+		return nil
+	})
+	return files
+}
+
+func fingerprint(p string, protected bool) (string, bool) {
+	f, err := os.Open(p) //nolint:gosec // a staged or registry bundle file
+	if err != nil {
+		return "", false
+	}
+	defer func() { _ = f.Close() }()
+	prefix := make([]byte, 4)
+	n, _ := io.ReadFull(f, prefix)
+	prefix = prefix[:n]
+	if !protected && !machoMagic(hex.EncodeToString(prefix)) {
+		return "", false
+	}
+	sum := sha256.New()
+	sum.Write(prefix)
+	_, _ = io.Copy(sum, f)
+	st, _ := f.Stat()
+	exec := uint32(0)
+	if st != nil {
+		exec = uint32(st.Mode().Perm()) & 0o111
+	}
+	return fmt.Sprintf("%d:%s", exec, hex.EncodeToString(sum.Sum(nil))), true
+}

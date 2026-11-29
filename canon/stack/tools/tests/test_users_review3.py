@@ -80,10 +80,6 @@ class R3Inputs(StageCase):
         self.assertNotIn('secret build', text)
         return text
 
-    def test_add_from_another_members_apps(self):
-        self.refused(['add', str(self.bob_app), '--name', 'x'])
-        self.assertFalse((self.state / 'apps' / 'flalice').exists())
-
     def test_up_and_relaunch_app_path(self):
         self.refused_installed(['up', '--app', str(self.bob_app)])
         self.refused_installed(['up', str(self.bob_app)])

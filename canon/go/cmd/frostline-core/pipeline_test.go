@@ -207,7 +207,22 @@ func TestEveryRegisteredVerbRunsThePipeline(t *testing.T) {
 			body = `{}`
 		}
 		rowsBefore, linesBefore := len(runs.rows()), len(logs.lines())
-		r := roundTrip(t, sock, call(native.Name, device, body, nil))
+		c := call(native.Name, device, body, nil)
+		w := dial(t, sock)
+		if native.Name == "add" { // an app folder's tar comes in a descriptor
+			input, err := os.CreateTemp(t.TempDir(), "app-*.tar")
+			must(t, err)
+			c.Args = json.RawMessage(`{"source":"/caller/Demo.app"}`)
+			c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}
+			ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
+			must(t, err)
+			must(t, w.Send(c, ro))
+			_ = ro.Close()
+			_ = input.Close()
+		} else {
+			must(t, w.Send(c))
+		}
+		r := collect(t, w)
 		if r.exit == nil || r.exit.Code != 0 || r.exit.Error != nil {
 			t.Errorf("%s: exit %+v, out %q, err %q", native.Name, r.exit, r.out, r.errText)
 			continue

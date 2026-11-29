@@ -161,15 +161,12 @@ class PushFile(unittest.TestCase):
                     mock.patch.object(fl.USERS, 'user_uid', return_value=os.getuid()),
                     mock.patch.object(Path, 'read_text', return_value='fixture-service'),
                     mock.patch.object(fl.USERS, 'extract_app_archive') as extract,
-                    mock.patch.object(fl, 'cmd_add', return_value={'path': str(installed)}) as add,
+                    mock.patch('frostline_commands.lifecycle.install_upload', return_value={'path': str(installed)}) as add,
                 ):
                     fl._member_io(args)
                 tree = work / 'Demo.app'
                 extract.assert_called_once_with(work / 'source.tar', tree, owner=os.getuid())
-                install_args = add.call_args.args[0]
-                self.assertEqual(install_args.source, str(tree))
-                self.assertEqual(install_args._core_app_work, work)
-                self.assertTrue(install_args.no_warm)
+                self.assertEqual(add.call_args.args[:2], (tree, work))
                 self.assertEqual(args.app, str(installed))
                 self.assertEqual(args._member_app_snapshot, str(installed))
                 self.assertIsNone(getattr(args, 'target', None))
@@ -274,29 +271,6 @@ class PushFile(unittest.TestCase):
         self.assertEqual((added / 'Demo').read_bytes(), b'alice added this')
         first = self._core_archive_launch('relaunch', b'v1', caller='bob')   # another member's own namespace is separate
         self.assertEqual(first.app, str(self.d / 'apps' / 'bob' / 'Demo.app'))
-
-    def test_adding_the_uploaded_build_again_makes_it_an_added_app(self) -> None:
-        # REVIEW-1578 r1 nit 3: `frostline add` of the same bytes claims the entry, so the next upload no longer replaces it
-        import shutil
-        from types import SimpleNamespace
-
-        self._core_archive_launch('up', b'v1')
-        installed = self.d / 'apps' / 'Demo.app'
-        self.assertEqual(fl.H.added_via(SimpleNamespace(state=self.d), 'Demo'), 'upload')
-        source = self.d / 'mine' / 'Demo.app'
-        shutil.copytree(installed, source)
-        with (
-            mock.patch.object(fl, 'MULTI', False),
-            mock.patch.object(fl, 'CALLER', None),
-            mock.patch.object(fl, 'UIO', mock.Mock(live=False)),
-            mock.patch.object(fl, 'CFG', SimpleNamespace(state=self.d)),
-        ):
-            again = fl.cmd_add(argparse.Namespace(source=str(source), name=None, no_warm=True))
-        self.assertTrue(again.get('unchanged'), again)
-        self.assertIsNone(fl.H.added_via(SimpleNamespace(state=self.d), 'Demo'))
-        with self.assertRaises(fl.Fail):
-            self._core_archive_launch('up', b'v2')
-        self.assertEqual((installed / 'Demo').read_bytes(), b'v1')
 
     def test_core_launch_upload_replaces_its_own_earlier_upload(self) -> None:
         installed = self.d / 'apps' / 'Demo.app'

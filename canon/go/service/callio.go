@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"frostline/api/wire"
-	"frostline/schema"
 )
 
 var errFileSlot = errors.New("invalid input descriptor slot for this command")
@@ -16,6 +15,12 @@ var errFileSlot = errors.New("invalid input descriptor slot for this command")
 // after authorization, before the Python process can read any bytes.
 func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 	var expected wire.FDSpec
+	if verb.Name == "add" { // Go's: the caller's app folder as a tar, or one archive file (.zip, .tar, .tar.gz, .tgz)
+		if len(files) != 1 || len(specs) != 1 || specs[0].Name != "source" || (specs[0].Kind != wire.FDInDir && specs[0].Kind != wire.FDInFile) {
+			return errFileSlot
+		}
+		return wire.CheckFD(specs[0].Kind, files[0])
+	}
 	if verb.Impl == ImplLegacy {
 		switch verb.Name {
 		case "multitouch":
@@ -28,8 +33,6 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 				return errFileSlot
 			}
 			return wire.CheckFD(wire.FDInDir, files[0])
-		case "add":
-			expected = wire.FDSpec{Name: "source", Kind: wire.FDInDir}
 		case "test":
 			expected = wire.FDSpec{Name: "target", Kind: wire.FDInDir}
 		case "flow":
@@ -73,25 +76,6 @@ func checkPushBindings(args Args, specs []wire.FDSpec) error {
 	}
 	if filepath.IsAbs(FileArgument(args, "app")) != (len(specs) == 2) {
 		return errFileSlot
-	}
-	return nil
-}
-
-var errMemberAddNamespace = errors.New("member app uploads must use the caller's own registry namespace")
-
-func checkMemberAddNamespace(args Args, account string) error {
-	decoded, ok := args.(schemaArgs)
-	if !ok {
-		return errMemberAddNamespace
-	}
-	add, ok := decoded.typed.(*schema.AddArgs)
-	if !ok || add == nil || account == "" || strings.ContainsRune(account, '.') || (add.Shared != nil && *add.Shared) {
-		return errMemberAddNamespace
-	}
-	if add.Name != nil {
-		if owner, _, qualified := strings.Cut(*add.Name, "/"); qualified && owner != account {
-			return errMemberAddNamespace
-		}
 	}
 	return nil
 }

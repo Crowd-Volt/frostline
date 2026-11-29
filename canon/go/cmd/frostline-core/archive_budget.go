@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"frostline/adapters/hostfacts"
+	"frostline/internal/holdbook"
 )
 
 const (
@@ -39,8 +40,12 @@ func (a archiveUsage) plus(b archiveUsage) archiveUsage {
 	return archiveUsage{bytes: a.bytes + b.bytes, inodes: a.inodes + b.inodes}
 }
 
+func (a archiveUsage) minus(b archiveUsage) archiveUsage {
+	return archiveUsage{bytes: a.bytes - b.bytes, inodes: a.inodes - b.inodes}
+}
+
 type archiveBudget struct {
-	active   map[uint32]archiveUsage
+	book     holdbook.Book[archiveUsage] // the live holds, one per caller, each ended or changed by its own handle only
 	probe    func(string) (archiveUsage, uint64, error)
 	clock    func() time.Time      // tests age partial blobs
 	sessions hostfacts.SessionBook // the session store the recording sweep asks whether a take's session is live
@@ -61,39 +66,44 @@ func (b *archiveBudget) byteLimits() (uid, box uint64) {
 
 func (b *archiveBudget) blobLedger() *blobLedgerCache { return &b.blobs }
 
-// reserve keeps disk usage, the floor and reservations in one admission check.
-func (b *archiveBudget) reserve(ctx context.Context, state, account string, uid uint32, size int64) error {
+// reserve keeps disk usage, the floor and reservations in one admission check. It answers the hold's handle: only that handle
+// ends or resizes the hold (release, resize), whatever else the caller starts meanwhile.
+func (b *archiveBudget) reserve(ctx context.Context, state, account string, uid uint32, size int64) (uint64, error) {
 	if size < 1 || size > maxArchiveBytes {
-		return errArchiveInput
+		return 0, errArchiveInput
 	}
 	return b.reserveInput(ctx, state, account, uid, uint64(size), -1, 0, false)
 }
 
-func (b *archiveBudget) reservePush(ctx context.Context, state, account string, uid uint32, size int64, depth int, appSize int64, tree bool) error {
+func (b *archiveBudget) reservePush(ctx context.Context, state, account string, uid uint32, size int64, depth int, appSize int64, tree bool) (uint64, error) {
 	if size < 0 || size > maxPushBytes || appSize < 0 || appSize > maxPushAppBytes || depth < 0 || depth > 37 {
-		return errArchiveInput
+		return 0, errArchiveInput
 	}
 	return b.reserveInput(ctx, state, account, uid, uint64(size), depth, uint64(appSize), tree)
 }
 
-func (b *archiveBudget) reserveInput(ctx context.Context, state, account string, uid uint32, size uint64, pushDepth int, appSize uint64, tree bool) error {
+// archiveReserve is the room an input of size bytes needs: twice its size, and the tar needs one block per explicit member.
+// Implicit parents can add up to 31 more, and the extractor caps explicit and implicit paths together.
+func archiveReserve(size, block uint64) archiveUsage {
+	nodes := min((size/512)*32, uint64(archiveInodeLimit)) + 16
+	return archiveUsage{bytes: 2*size + nodes*block, inodes: nodes}
+}
+
+func (b *archiveBudget) reserveInput(ctx context.Context, state, account string, uid uint32, size uint64, pushDepth int, appSize uint64, tree bool) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if _, busy := b.active[uid]; busy {
-		return errArchiveInput
+	if b.book.Busy(uid) {
+		return 0, errArchiveInput
 	}
 	_, block, err := b.volume(state)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	// The tar needs one block per explicit member. Implicit parents can add
-	// up to 31 more, and the extractor caps explicit and implicit paths together.
-	nodes := min((size/512)*32, uint64(archiveInodeLimit)) + 16
-	reserve := archiveUsage{bytes: 2*size + nodes*block, inodes: nodes}
+	reserve := archiveReserve(size, block)
 	if pushDepth >= 0 {
 		// Quarantine plus the saved and live copies, their parents, and
 		// the saved store lock. Each file can consume one partial block.
-		nodes = uint64(2*pushDepth + 8) //nolint:gosec // push depth is bounded above
+		nodes := uint64(2*pushDepth + 8) //nolint:gosec // push depth is bounded above
 		if appSize != 0 {
 			nodes += 2 // the private plist directory and its only file
 		}
@@ -106,14 +116,34 @@ func (b *archiveBudget) reserveInput(ctx context.Context, state, account string,
 		reserve = archiveUsage{bytes: copies*size + appSize + nodes*block, inodes: nodes}
 	}
 	if err := b.checkSpace(ctx, state, account, uid, block, reserve); err != nil {
+		return 0, err
+	}
+	b.held = b.held.plus(reserve)
+	return b.book.Add(uid, reserve), nil
+}
+
+// resize makes a live archive hold the room an input of size bytes needs, in one step under the lock: the hold's own room is
+// left out while the wider one is judged, and a refusal leaves the hold exactly as it was. A handle that is not live is refused.
+func (b *archiveBudget) resize(ctx context.Context, state, account string, handle uint64, size int64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	old, live := b.book.Get(handle)
+	if !live || size < 1 || size > maxArchiveBytes {
+		return errArchiveInput
+	}
+	_, block, err := b.volume(state)
+	if err != nil {
 		return err
 	}
-	if b.active == nil {
-		b.active = make(map[uint32]archiveUsage)
+	next := archiveReserve(uint64(size), block)
+	b.held = b.held.minus(old)
+	b.book.Put(handle, archiveUsage{})
+	if err = b.checkSpace(ctx, state, account, holdbook.UID(handle), block, next); err != nil {
+		next = old
 	}
-	b.active[uid] = reserve
-	b.held = b.held.plus(reserve)
-	return nil
+	b.held = b.held.plus(next)
+	b.book.Put(handle, next)
+	return err
 }
 
 func (b *archiveBudget) volume(state string) (archiveUsage, uint64, error) {
@@ -161,7 +191,7 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 	if err != nil {
 		return err
 	}
-	if !archiveFits(free, owner.plus(takes.owner).plus(blobs.owner).plus(b.active[uid]), total.plus(takes.complete).plus(blobs.complete),
+	if !archiveFits(free, owner.plus(takes.owner).plus(blobs.owner).plus(b.book.Of(uid)), total.plus(takes.complete).plus(blobs.complete),
 		b.held.plus(takes.active).plus(blobs.active), reserve, uidBytes, boxBytes) {
 		return errArchiveSpace
 	}
@@ -192,17 +222,22 @@ func archiveFits(free, owner, installed, held, incoming archiveUsage, uidBytes, 
 		box.bytes <= boxBytes && box.inodes <= archiveBoxInodes
 }
 
-func (b *archiveBudget) release(uid uint32) {
+// release ends the hold the handle names, and no other.
+func (b *archiveBudget) release(handle uint64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	reserved := b.active[uid]
-	b.held.bytes -= reserved.bytes
-	b.held.inodes -= reserved.inodes
-	delete(b.active, uid)
+	if reserved, live := b.book.Drop(handle); live {
+		b.held = b.held.minus(reserved)
+	}
+}
+
+func usageOf(u hostfacts.TreeUsage) archiveUsage {
+	return archiveUsage{bytes: u.Bytes, inodes: u.Inodes}
 }
 
 func installedUsage(ctx context.Context, root, account string, block, boxBytes uint64) (owner, total archiveUsage, err error) {
-	return walkInstalledUsage(ctx, root, account, block, archiveUsage{bytes: boxBytes, inodes: archiveBoxInodes}, filepath.WalkDir)
+	o, t, err := hostfacts.WalkUsage(ctx, root, account, block, hostfacts.TreeUsage{Bytes: boxBytes, Inodes: archiveBoxInodes}, errArchiveSpace, filepath.WalkDir)
+	return usageOf(o), usageOf(t), err
 }
 
 func accountAppDataUsage(ctx context.Context, root, account string, block, uidBytes uint64) (archiveUsage, error) {
@@ -238,8 +273,8 @@ func accountAppDataUsage(ctx context.Context, root, account string, block, uidBy
 			}
 		}
 	}
-	_, usage, err := walkInstalledUsage(ctx, root, "", block, archiveUsage{bytes: uidBytes, inodes: archiveUIDInodes}, walk)
-	return usage, err
+	_, usage, err := hostfacts.WalkUsage(ctx, root, "", block, hostfacts.TreeUsage{Bytes: uidBytes, Inodes: archiveUIDInodes}, errArchiveSpace, walk)
+	return usageOf(usage), err
 }
 
 func ownsAppDataKey(account, name string) bool {
@@ -249,50 +284,4 @@ func ownsAppDataKey(account, name string) bool {
 	}
 	owner := "@" + account
 	return name == owner || strings.HasPrefix(name, owner+"@")
-}
-
-func walkInstalledUsage(ctx context.Context, root, account string, block uint64, limit archiveUsage,
-	walk func(string, fs.WalkDirFunc) error) (owner, total archiveUsage, err error) {
-	err = walk(root, func(path string, entry fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			// Periodic saves replace their trees while admission walks them.
-			if errors.Is(walkErr, fs.ErrNotExist) {
-				return nil
-			}
-			return walkErr
-		}
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return ctxErr
-		}
-		info, statErr := entry.Info()
-		if errors.Is(statErr, fs.ErrNotExist) {
-			return nil
-		}
-		if statErr != nil {
-			return statErr
-		}
-		usage := archiveUsage{bytes: block, inodes: 1}
-		if info.Mode().IsRegular() {
-			usage.bytes += uint64(info.Size()) //nolint:gosec // regular file size is nonnegative
-		}
-		total = total.plus(usage)
-		relative, relErr := filepath.Rel(root, path)
-		if relErr != nil {
-			return relErr
-		}
-		first, _, _ := strings.Cut(relative, string(os.PathSeparator))
-		// Root-level apps are shared. Conservatively charge them to each
-		// account until installed-app ownership has a single durable ledger.
-		if account == "" || first == account || strings.HasSuffix(first, ".app") || strings.HasPrefix(first, ".") {
-			owner = owner.plus(usage)
-		}
-		if total.bytes > limit.bytes || total.inodes > limit.inodes {
-			return errArchiveSpace
-		}
-		return nil
-	})
-	if err != nil {
-		return owner, total, fmt.Errorf("account for %s: %w", filepath.Base(root), err)
-	}
-	return owner, total, nil
 }

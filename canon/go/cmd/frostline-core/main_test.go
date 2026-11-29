@@ -566,6 +566,7 @@ func decoders(handlers ...map[string]service.Handler) map[string]service.ArgsDec
 	// look is a native verb in the catalog, so a box that runs it as a legacy verb (to exercise process draining) needs its decoder.
 	d["look"] = service.SchemaDecoder(catalog(), "look")
 	d["tap"] = service.SchemaDecoder(catalog(), "tap") // likewise: the fake CLI serves the legacy route of tap
+	d["add"] = service.SchemaDecoder(catalog(), "add") // and of add, whose admission rules these boxes exercise
 	for _, native := range handlers {
 		for name := range native {
 			d[name] = service.SchemaDecoder(catalog(), name)
@@ -713,42 +714,6 @@ func TestLegacyLaunchClaimAuthorizesOwner(t *testing.T) {
 		if denied, ok := got.(authz.Denied); !ok || denied.Denial.Owner != "alice" {
 			t.Errorf("%s: other member verdict = %#v", req.Verb, got)
 		}
-	}
-}
-
-func TestAddRejectsForeignNamespaceBeforeAccept(t *testing.T) {
-	t.Parallel()
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses member app namespace authorization")
-	}
-	b := newBox(t, true, time.Second)
-	path := filepath.Join(t.TempDir(), "source.tar")
-	must(t, os.WriteFile(path, []byte("must not stage"), 0o600))
-	input, err := os.Open(path) //nolint:gosec // test fixture
-	must(t, err)
-	defer func() { _ = input.Close() }()
-	for _, args := range []string{
-		`{"source":"/caller/Demo.app","shared":true}`,
-		`{"source":"/caller/Demo.app","name":"foreign/Demo"}`,
-	} {
-		c := call("add", "", args, nil)
-		c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}
-		w := dial(t, b.sock)
-		must(t, w.Send(c, input))
-		r := collect(t, w)
-		if r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeUsage || r.accepted {
-			t.Fatalf("member upload crossed admission: %+v", r)
-		}
-	}
-	_, gid, account := me(t)
-	group := "frostline-users:x:" + strconv.Itoa(int(gid)) + ":" + account + "\nfrostline-admin:x:4999:" + account + "\n"
-	must(t, os.WriteFile(filepath.Join(filepath.Dir(b.state), "group"), []byte(group), 0o600))
-	c := call("add", "", `{"source":"/caller/Demo.app","shared":true}`, nil)
-	c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}
-	w := dial(t, b.sock)
-	must(t, w.Send(c, input))
-	if r := collect(t, w); !r.accepted || r.exit == nil || r.exit.Code != 3 {
-		t.Fatalf("group admin did not reach the fixture launcher: %+v", r)
 	}
 }
 

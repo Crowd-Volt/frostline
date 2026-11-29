@@ -138,12 +138,12 @@ class Help(unittest.TestCase):
             fake = Path(d) / 'frostline'
             fake.write_text('#!/bin/sh\necho "$@"\n')
             fake.chmod(0o755)
-            code = ('import sys, runpy; sys.argv = ["frostline", "add", "--help"]; import os\n'
+            code = ('import sys, runpy; sys.argv = ["frostline", "push-file", "--help"]; import os\n'
                     'sys.path.insert(0, %r); import frostline_client as C; C.SUDO = %r; C.main()' % (str(HERE), str(fake)))
             p = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                env=dict(os.environ, FROSTLINE_HOME=str(HERE.parent.parent)), timeout=30)
             self.assertEqual(p.returncode, 0, p.stderr)
-            self.assertTrue(p.stdout.strip().endswith(' add --help'), p.stdout)
+            self.assertTrue(p.stdout.strip().endswith(' push-file --help'), p.stdout)
             self.assertNotIn('no file or folder', p.stdout + p.stderr)
 
     def test_help_verb(self):

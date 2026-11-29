@@ -141,11 +141,11 @@ func TestArchiveQuotaRefusesASecondCallBeforeStaging(t *testing.T) {
 	defer func() { _ = input.Close() }()
 	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: "/bin/true"}}
 	const uid uint32 = 1000
-	bridge.archives.active = map[uint32]archiveUsage{uid: {bytes: 1}}
+	bridge.archives.book.Add(uid, archiveUsage{bytes: 1})
 	var stderr strings.Builder
-	call := &service.Request{Verb: "add", Stderr: &stderr, Stdout: io.Discard, InputFile: input}
+	call := &service.Request{Verb: "up", Stderr: &stderr, Stdout: io.Discard, InputFile: input}
 	call.Principal.UID = uid
-	call.Args, err = service.SchemaDecoders(catalog())["add"]([]byte(`{"source":"/Demo.app"}`))
+	call.Args, err = service.SchemaDecoders(catalog())["up"]([]byte(`{"app":"/Demo.app"}`))
 	must(t, err)
 	out := bridge.Run(t.Context(), call)
 	if out.Started || out.Code != 125 || !strings.Contains(stderr.String(), "quota is busy") {
@@ -188,14 +188,14 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 	}
 	defer func() { _ = input.Close() }()
 	c.InputFile = input
-	must(t, b.archives.reserve(t.Context(), state, "alice", 1000, 7))
+	hold := take(t)(b.archives.reserve(t.Context(), state, "alice", 1000, 7))
 	if outcome := b.Run(t.Context(), c); outcome.Code == 0 || outcome.Started {
 		t.Fatalf("exhausted quota spawned wrapper: %+v", outcome)
 	}
 	if _, statErr := os.Stat(filepath.Join(state, "core-io")); !os.IsNotExist(statErr) {
 		t.Fatalf("quota refusal created a private staging root: %v", statErr)
 	}
-	b.archives.release(1000)
+	b.archives.release(hold)
 
 	for _, test := range []struct {
 		kill string
@@ -209,8 +209,8 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 		if listErr != nil || len(entries) != 0 {
 			t.Fatalf("staging not cleaned: entries=%v error=%v", entries, listErr)
 		}
-		must(t, b.archives.reserve(t.Context(), state, "alice", 1000, 7))
-		b.archives.release(1000)
+		hold := take(t)(b.archives.reserve(t.Context(), state, "alice", 1000, 7))
+		b.archives.release(hold)
 	}
 }
 
@@ -252,14 +252,14 @@ test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
 			}}
 			c := &service.Request{Verb: wire.VerbName(verb), Args: args, InputFile: input, InputKind: wire.FDInDir,
 				Principal: local.Principal{UID: uid, Account: "alice"}, Stdout: io.Discard, Stderr: io.Discard}
-			must(t, b.archives.reserve(t.Context(), state, "alice", uid, 7))
+			hold := take(t)(b.archives.reserve(t.Context(), state, "alice", uid, 7))
 			if outcome := b.Run(t.Context(), c); outcome.Code == 0 || outcome.Started {
 				t.Fatalf("quota refusal crossed staging: %+v", outcome)
 			}
 			if _, statErr := os.Stat(filepath.Join(state, "core-io")); !os.IsNotExist(statErr) {
 				t.Fatalf("quota refusal created a staging root: %v", statErr)
 			}
-			b.archives.release(uid)
+			b.archives.release(hold)
 			if outcome := b.Run(t.Context(), c); outcome.Code != 0 || !outcome.Started {
 				t.Fatalf("launch bridge did not stage archive: %+v", outcome)
 			}
@@ -268,8 +268,8 @@ test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
 			if len(entries) != 0 {
 				t.Fatalf("launch left staging directories: %v", entries)
 			}
-			must(t, b.archives.reserve(t.Context(), state, "alice", uid, 7))
-			b.archives.release(uid)
+			hold = take(t)(b.archives.reserve(t.Context(), state, "alice", uid, 7))
+			b.archives.release(hold)
 		})
 	}
 }

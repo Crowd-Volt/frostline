@@ -689,13 +689,6 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
 		return
 	}
-	if verb.Name == "add" && team && !authz.IsAdmin(caller, s.cfg.Facts) {
-		if err := checkMemberAddNamespace(args, p.Account); err != nil {
-			step(CeRefused)
-			s.refuse(c, string(w.Verb), w.Output, usage(err.Error()), 2)
-			return
-		}
-	}
 	if verb.Name == "up" || verb.Name == "relaunch" {
 		if w.RunOwnerOnly && len(w.FDs) > 0 {
 			step(CeRefused)

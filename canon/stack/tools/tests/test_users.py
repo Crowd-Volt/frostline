@@ -171,10 +171,10 @@ class Apps(unittest.TestCase):
         self.assertEqual(U.namespaced('Foo', 'alice', True), 'Foo')
         self.assertEqual(U.namespaced('Foo', None, False), 'Foo')
         self.assertEqual(U.namespaced('bob/Foo', 'alice', False), 'bob/Foo')
-        self.assertTrue(U.valid_app_name('Ice Cubes'))
-        self.assertTrue(U.valid_app_name('alice/Ice Cubes'))
+        self.assertIsNone(U.app_name_error('Ice Cubes'))
+        self.assertIsNone(U.app_name_error('alice/Ice Cubes'))
         for bad in ('../x', 'a/b/c', '.hidden', 'a/..', ''):
-            self.assertFalse(U.valid_app_name(bad), bad)
+            self.assertIsNotNone(U.app_name_error(bad), bad)
 
 
 class ClientDevice(unittest.TestCase):

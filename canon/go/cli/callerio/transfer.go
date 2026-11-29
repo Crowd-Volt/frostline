@@ -60,6 +60,8 @@ type Transfer struct {
 	Files   []*os.File
 	Bundles []*Bundle
 	bundles bool
+	// add is `frostline add`: its source may also be one archive file, and a file the tree cannot send is refused, not left out.
+	add bool
 }
 
 // Prepare opens input descriptors, canonicalizes path arguments, and records output targets.
@@ -78,6 +80,14 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 	if grammar == nil {
 		return result, nil
 	}
+	if result.add = grammar.Prog == "frostline add"; result.add {
+		if err := refuseName(args); err != nil {
+			return nil, err
+		}
+		if err := refuseMissing(args); err != nil {
+			return nil, err
+		}
+	}
 	for _, argument := range grammar.Arguments {
 		raw := args[argument.Name]
 		if argument.IOKind == "" || len(raw) == 0 || string(raw) == "null" {
@@ -86,9 +96,16 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 		value, err := result.prepareValue(ctx, argument, raw, home, team)
 		if err != nil {
 			result.Close()
+			var refusal *InputRefusal
+			if errors.As(err, &refusal) {
+				return nil, refusal
+			}
 			return nil, fmt.Errorf("%s: %w", argument.Name, err)
 		}
 		args[argument.Name] = value
+	}
+	if result.add {
+		signSource(args)
 	}
 	return result, nil
 }
@@ -157,13 +174,20 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 	case schema.InFile, schema.EnvFile, schema.TestBundle, schema.InDir:
 		var bundle *Bundle
 		file, fdKind, openErr := (*os.File)(nil), wire.FDKind(""), error(nil)
-		if t.bundles && (kind == schema.InDir || kind == schema.TestBundle) && !isIPA(kind, path) {
+		if t.add {
+			ctx = withPrivateRefusal(ctx, filepath.Base(path))
+		}
+		switch {
+		case t.add && isArchiveFile(path):
+			file, openErr = OpenFile(ctx, path)
+			fdKind = wire.FDInFile
+		case t.bundles && (kind == schema.InDir || kind == schema.TestBundle) && !isIPA(kind, path):
 			if kind == schema.TestBundle {
 				path = filepath.Dir(path)
 			}
 			bundle, openErr = PrepareBundle(ctx, path, home)
 			fdKind = wire.FDInDir
-		} else {
+		default:
 			file, fdKind, openErr = openInput(ctx, kind, path, home, team)
 		}
 		if openErr != nil {

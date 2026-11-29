@@ -475,6 +475,14 @@ def build_parser(
             "_cache-kick"
         )  # canon4.24 (hidden): setup on an already set-up state starts the shared-cache build
         ck.add_argument("--app", required=True)
+    if wanted("_warm-app"):
+        wa = sub.add_parser(
+            "_warm-app"
+        )  # (hidden): what `add` leaves to the launch machinery once the Go core filed an app: the warm-up launch, the LS prep
+        wa.add_argument("--app", required=True)
+        wa.add_argument("--name", required=True)
+        wa.add_argument("--bundle-id", default=None)
+        wa.add_argument("--no-warm", action="store_true")
     if wanted("_order-check"):
         oc = sub.add_parser(
             "_order-check"

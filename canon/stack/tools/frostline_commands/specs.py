@@ -2639,7 +2639,7 @@ class AddArgs:
 ADD = Command[AddArgs, Host, Result](
     name="add",
     args_type=AddArgs,
-    handler=LazyHandler("lifecycle", "add"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="install a simulator build (once per build)",
     examples=(
@@ -2652,7 +2652,7 @@ ADD = Command[AddArgs, Host, Result](
         "add": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.add.r_add",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
@@ -2664,14 +2664,12 @@ ADD = Command[AddArgs, Host, Result](
             "kit": [
                 "frostline.py",
                 "frostline_commands/host.py",
-                "frostline_commands/lifecycle.py",
+                "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_ui.py",
-                "frostline_users.py",
             ],
             "policy": ["add", "plan"],
             "skill": True,

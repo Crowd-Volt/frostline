@@ -8,7 +8,6 @@ Also here: the no-argument overview, `frostline add` / `frostline apps` (install
 and app name resolution for `frostline up NAME`.
 """
 import argparse
-import contextlib
 import json
 import os
 import re
@@ -334,109 +333,6 @@ def check_bundle_links(app):
                     raise AddError('The bundle link %s must stay inside the app.' % path.relative_to(root)) from e
 
 
-def unpack_source(src, work, shown=None, *, reserve=None):
-    """A .app directory, or a .tar/.tar.gz/.tgz/.zip holding one .app (macOS AppleDouble ._* files are dropped).
-    Returns the .app directory inside work."""
-    import shutil
-    import tarfile
-    import zipfile
-
-    src = Path(src)
-    if src.is_dir():
-        if src.suffix != '.app':
-            inner = [p for p in src.iterdir() if p.suffix == '.app' and p.is_dir()]
-            if len(inner) != 1:
-                raise AddError('%s is not an .app folder.' % src, 'Point at the simulator build itself, for example MyApp.app.',
-                               'frostline add path/to/MyApp.app')
-            src = inner[0]
-        if src.is_symlink():
-            raise AddError('The app bundle root must be a physical directory.')
-        dst = work / src.name
-        shutil.copytree(src, dst, symlinks=True, ignore=shutil.ignore_patterns('._*', '.DS_Store'))
-        check_bundle_links(dst)
-        return dst
-    shown = shown or src.name
-    name = src.name.lower()
-    if name.endswith('.zip') or zipfile.is_zipfile(src):
-        with src.open('rb') as stream:
-            # Check central-directory bounds before ZipFile allocates its index.
-            end = zipfile._EndRecData(stream)
-            if not end:
-                raise AddError('Cannot read the ZIP directory')
-            check_archive_entry('.', end[zipfile._ECD_ENTRIES_TOTAL], 0)
-            if end[zipfile._ECD_SIZE] > APP_ARCHIVE_METADATA_BYTES:
-                raise AddError('The app exceeds the archive metadata limit')
-            with zipfile.ZipFile(stream) as z:
-                size = 0
-                for index, entry in enumerate(z.infolist(), 1):
-                    size += entry.file_size
-                    check_archive_entry(entry.filename, index, size)
-                    if not Path(entry.filename).name.startswith('._') and '__MACOSX' not in Path(entry.filename).parts:
-                        if reserve is not None:
-                            reserve(entry.file_size)
-                        z.extract(entry, work)
-    elif name == 'assembled.tar':
-        # App-delta emits this uncompressed framing. Its payload goes through
-        # the same confined staging extractor as a resident directory upload.
-        try:
-            USERS.extract_app_archive(src, work, reserve=reserve)
-        except (OSError, ValueError, RuntimeError) as e:
-            raise AddError('Cannot unpack the app archive: %s' % e) from e
-    else:
-        class AppTarInfo(tarfile.TarInfo):
-            def _proc_member(self, archive):
-                metadata = (tarfile.XHDTYPE, tarfile.XGLTYPE, tarfile.SOLARIS_XHDTYPE,
-                            tarfile.GNUTYPE_LONGNAME, tarfile.GNUTYPE_LONGLINK)
-                archive.fl_entries = getattr(archive, 'fl_entries', 0) + 1
-                check_archive_entry(self.name, archive.fl_entries, self.size)
-                if self.type in metadata:
-                    archive.fl_metadata = getattr(archive, 'fl_metadata', 0) + self.size
-                    archive.fl_headers = getattr(archive, 'fl_headers', 0) + 1
-                    if self.size > 1 << 20 or archive.fl_metadata > APP_ARCHIVE_METADATA_BYTES or archive.fl_headers > 8:
-                        raise AddError('The app exceeds the archive metadata limit')
-                else:
-                    archive.fl_headers = 0
-                if self.size < 0:
-                    raise AddError('The app archive has an invalid tar entry size')
-                if self.type == tarfile.GNUTYPE_SPARSE:
-                    raise AddError('Sparse entries are not supported in app archives')
-                return super()._proc_member(archive)
-
-            def _reject_sparse(self, *args):
-                raise AddError('Sparse entries are not supported in app archives')
-
-            _proc_gnusparse_00 = _proc_gnusparse_01 = _proc_gnusparse_10 = _reject_sparse
-
-        try:
-            archive = tarfile.open(src, 'r|*', tarinfo=AppTarInfo)
-        except tarfile.ReadError as e:
-            raise AddError("%s isn't an app Frostline can read." % shown,
-                           'Give it MyApp.app, or a .zip / .tar.gz with one .app inside (an iOS simulator build).',
-                           'frostline add path/to/MyApp.app') from e
-        with archive as t:
-            size = 0
-            for index, entry in enumerate(t, 1):
-                size += entry.size
-                check_archive_entry(entry.name, index, size)
-                if entry.sparse:
-                    raise AddError('Sparse entries are not supported in app archives')
-                if not entry.isdev() and not entry.isfifo() and not Path(entry.name).name.startswith('._') and Path(entry.name).name != '.DS_Store':
-                    if reserve is not None and entry.isfile():
-                        reserve(entry.size)
-                    t.extract(entry, work, filter='data')
-    found = [p for p in work.rglob('*.app') if p.is_dir() and (p / 'Info.plist').is_file() and '.app' not in str(p.parent)]
-    if not found:
-        raise AddError('No .app inside %s.' % shown, 'It needs an iOS simulator build (a folder ending in .app).',
-                       'frostline add path/to/MyApp.app')
-    depth = min(len(p.relative_to(work).parts) for p in found)
-    top = [p for p in found if len(p.relative_to(work).parts) == depth]
-    if len(top) != 1:   # e.g. an app and a test host side by side: ask which
-        raise AddError('%s holds %d apps: %s.' % (shown, len(top), ', '.join(str(p.relative_to(work)) for p in top[:4])),
-                       'Frostline adds one app at a time.', 'unpack it and run: frostline add path/to/the/one.app')
-    check_bundle_links(top[0])
-    return top[0]   # deeper copies (test hosts under tests/, embedded apps) are left out
-
-
 def check_build(app):
     i = app_info(app)
     name = i.get('executable') if i else None
@@ -695,26 +591,6 @@ def added_via(cfg: object, name: str) -> str | None:
     return rec.get('via') if isinstance(rec, dict) else None
 
 
-def mark_added(cfg: object, name: str) -> None:
-    """drop the upload mark of the app registered as NAME: a `frostline add` claimed it, so a launch upload no longer
-    replaces it"""
-    rec_path = apps_dir(cfg) / (name + '.source.json')
-    try:
-        rec = json.loads(rec_path.read_text())
-    except (OSError, ValueError):
-        return
-    if not isinstance(rec, dict) or 'via' not in rec:
-        return
-    rec.pop('via')
-    tmp = rec_path.with_name(rec_path.name + '.%d' % os.getpid())
-    try:
-        tmp.write_text(json.dumps(rec, sort_keys=True) + '\n')
-        os.replace(tmp, rec_path)
-    except OSError:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
-
-
 def added_unchanged(cfg, name, sig):
     """lab 4 L4-0136: the info of the app added as NAME when it was added from a build with this SIG and its copy is untouched
     since (the tree recorded at the add); else None. `add` then keeps it: no copy, no new inodes, so the app's first-touch order
@@ -773,88 +649,48 @@ def exchange_app_staging(staged: Path, installed: Path) -> None:
         raise OSError(code, os.strerror(code), str(installed))
 
 
-def add_app(cfg, src, name=None, replace=True, shown=None, sig=None, name_fn=None, check=None, added_by=None, *, resources_only: bool = False, private_work: Path | None = None, via: str | None = None):
-    """Copy a simulator build into STATE/apps (readable by the service user), checked. Returns the app info.
+def add_app(cfg, src, name=None, sig=None, name_fn=None, check=None, *, private_work: Path, via: str | None = None):
+    """File an app folder staged in PRIVATE_WORK in STATE/apps (readable by the service user), checked. Returns the app info.
     lab 4 L4-0224: name_fn maps the name to the one it is filed under (owner/name), check(dest) raises AddError when the caller
-    may not replace an existing app there, added_by is recorded beside a shared app (its owner)."""
-    import shutil
-    import tarfile
-    import tempfile
-    import zipfile
-
-    # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared tmp
-    if private_work is None:
-        (cfg.state / 'tmp').mkdir(parents=True, exist_ok=True)
-        work = Path(tempfile.mkdtemp(prefix='add-', dir=str(cfg.state / 'tmp')))
-    else:
-        work = private_work
-    try:
-        try:
-            if private_work is None:
-                app = unpack_source(src, work, shown)
-            else:
-                app = Path(src)
-                if app.parent != work or app.suffix != '.app':
-                    raise AddError('The private app bundle does not match its staging directory.')
-                check_bundle_links(app)
-        except (tarfile.TarError, zipfile.BadZipFile) as e:
-            raise AddError('Cannot unpack the app archive: %s' % e) from e
-        alias = name if name is not None else app.stem
-        if problem := USERS.app_name_error(alias):
-            raise AddError(problem, nxt='frostline add PATH --name ALIAS')
-        info = check_build(app)
-        check_signatures(app)
-        dest = apps_dir(cfg) / ((name_fn or (lambda n: n))(alias) + '.app')
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        with app_install_lock(cfg):
-            if dest.exists() and check:
-                check(dest)
-            if resources_only:
-                from frostline_app_blobs import native_changed
-
-                if native_changed(dest, app):
-                    raise AddError('native files changed → build and add', nxt='frostline add PATH')
-            if dest.exists():
-                if not replace:
-                    raise AddError('%s is already added.' % dest.stem, None, 'frostline add --replace %s' % src)
-                if private_work is not None:
-                    exchange_app_staging(app, dest)
-                else:
-                    old = dest.with_name('.old-%s-%d' % (dest.name, os.getpid()))
-                    os.rename(dest, old)
-                    try:
-                        os.rename(app, dest)
-                    except OSError:
-                        os.rename(old, dest)
-                        raise
-                    shutil.rmtree(old, ignore_errors=True)
-            else:
-                os.rename(app, dest)
-            src_rec = dest.with_name(dest.stem + '.source.json')   # lab 4 L4-0136: what `add` copied, so an unchanged build is kept
-            if sig:
-                tmp = src_rec.with_name(src_rec.name + '.%d' % os.getpid())
-                rec = {'sig': sig, 'copy': _digest(_tree_rows(dest)), 'at': round(time.time())}
-                if via:   # how the copy arrived: 'upload' = an app archive a launch (up/relaunch) installed
-                    rec['via'] = via
-                tmp.write_text(json.dumps(rec, sort_keys=True) + '\n')
-                os.replace(tmp, src_rec)
-            else:
-                src_rec.unlink(missing_ok=True)
-            by_rec = dest.with_name(dest.stem + '.added.json')   # lab 4 L4-0224: who added a shared app
-            if added_by and dest.parent == apps_dir(cfg):
-                by_rec.write_text(json.dumps({'by': added_by}) + '\n')
-            elif dest.parent == apps_dir(cfg):
-                by_rec.unlink(missing_ok=True)
-            info = app_info(dest)
-            if dest.parent != apps_dir(cfg):
-                info['name'], info['owner'] = '%s/%s' % (dest.parent.name, dest.stem), dest.parent.name
-            info['bytes'] = sum(p.stat().st_size for p in dest.rglob('*') if p.is_file() and not p.is_symlink())
-            if settings := launch_settings(dest, cfg):
-                info['launch'] = settings
-            return info
-    finally:
-        if private_work is None:
-            shutil.rmtree(work, ignore_errors=True)
+    may not replace an existing app there. The Go core's `add` does the same for a caller's `frostline add`; this is the
+    install a member's launch makes of an uploaded folder, and goes with `up`."""
+    app = Path(src)
+    if app.parent != private_work or app.suffix != '.app':
+        raise AddError('The private app bundle does not match its staging directory.')
+    check_bundle_links(app)
+    alias = name if name is not None else app.stem
+    if problem := USERS.app_name_error(alias):
+        raise AddError(problem, nxt='frostline add PATH --name ALIAS')
+    check_build(app)
+    check_signatures(app)
+    dest = apps_dir(cfg) / ((name_fn or (lambda n: n))(alias) + '.app')
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with app_install_lock(cfg):
+        if dest.exists() and check:
+            check(dest)
+        if dest.exists():
+            exchange_app_staging(app, dest)
+        else:
+            os.rename(app, dest)
+        src_rec = dest.with_name(dest.stem + '.source.json')   # lab 4 L4-0136: what `add` copied, so an unchanged build is kept
+        if sig:
+            tmp = src_rec.with_name(src_rec.name + '.%d' % os.getpid())
+            rec = {'sig': sig, 'copy': _digest(_tree_rows(dest)), 'at': round(time.time())}
+            if via:   # how the copy arrived: 'upload' = an app archive a launch (up/relaunch) installed
+                rec['via'] = via
+            tmp.write_text(json.dumps(rec, sort_keys=True) + '\n')
+            os.replace(tmp, src_rec)
+        else:
+            src_rec.unlink(missing_ok=True)
+        if dest.parent == apps_dir(cfg):
+            dest.with_name(dest.stem + '.added.json').unlink(missing_ok=True)   # lab 4 L4-0224: who added a shared app
+        info = app_info(dest)
+        if dest.parent != apps_dir(cfg):
+            info['name'], info['owner'] = '%s/%s' % (dest.parent.name, dest.stem), dest.parent.name
+        info['bytes'] = sum(p.stat().st_size for p in dest.rglob('*') if p.is_file() and not p.is_symlink())
+        if settings := launch_settings(dest, cfg):
+            info['launch'] = settings
+        return info
 
 
 # ---------------------------------------------------------------------------------------------------- renderers
@@ -1087,24 +923,6 @@ def r_selftest(ui, o, cfg):
     return lines
 
 
-def r_add(ui, o, cfg):
-    if o.get('unchanged'):   # lab 4 L4-0136
-        return [_ok(ui, '%s is already added from this build; kept as it is  %s' % (o.get('display') or o.get('name'), _dim(ui, '(frostline add --force copies it again)'))),
-                '  Launch it:  frostline up %s' % (json.dumps(o.get('name')) if ' ' in (o.get('name') or '') else o.get('name'))]
-    lines = [_ok(ui, 'Added %s %s  %s' % (o.get('display') or o.get('name'), o.get('version') or '',
-                                         _dim(ui, '(%s, %s)' % (o.get('bundle_id'), U.human_bytes(o.get('bytes') or 0)))))]
-    w = o.get('warm') or {}
-    if w.get('ok'):
-        lines.append(_ok(ui, 'First launch done in %s; the next one is a normal cold start.' % U.human_time(w.get('first_frame_s') or w.get('seconds') or 0)))
-        if w.get('screenshot'):
-            lines.append('  First screen  %s' % w['screenshot'])
-    elif w.get('message'):
-        lines.append('%s The warm-up launch did not reach a first screen: %s' % (ui.mark('warn'), w['message'][:160]))
-        lines.append('  Next:  frostline up %s --doctor   (then frostline doctor)' % json.dumps(o.get('name')))
-    lines.append('  Launch it:  frostline up %s' % (json.dumps(o.get('name')) if ' ' in (o.get('name') or '') else o.get('name')))
-    return lines
-
-
 def r_data(ui, o, cfg):   # canon4.25 goal 1
     if 'cleared' in o:
         c = o.get('cleared') or []
@@ -1210,7 +1028,7 @@ def r_autopsy(ui: object, o: dict, cfg: object) -> list[str]:
 
 
 RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'up': r_up, 'data': r_data, 'down': r_down, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 
-          'look': r_look, 'tap-label': r_taplabel, 'selftest': r_selftest, 'add': r_add,
+          'look': r_look, 'tap-label': r_taplabel, 'selftest': r_selftest,
           'relaunch': lambda ui, o, c: [_ok(ui, 'Relaunched  %s' % _dim(ui, '(%s)' % U.human_time(o.get('relaunch_s') or 0)))],
           'report': r_report, 'autopsy': r_autopsy, 'gc': r_gc}
 

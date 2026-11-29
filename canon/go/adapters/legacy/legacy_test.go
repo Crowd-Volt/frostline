@@ -191,3 +191,15 @@ func TestPreStartRefusalDoesNotAllocateStdinPipes(t *testing.T) {
 		t.Fatalf("pre-start refusals leaked descriptors: %d before, %d after", before, after)
 	}
 }
+
+func TestCaptureReturnsWhatTheStepPrintedAsTheCaller(t *testing.T) {
+	r := wrapper(t, `echo "{\"as\":\"$SUDO_USER\",\"argv\":\"$*\"}"`)
+	out, err := r.Capture(context.Background(), []string{"_warm-app", "--app", "/x.app"}, map[string]string{"SUDO_USER": "mallory"}, "alice")
+	if err != nil || string(out) != "{\"as\":\"alice\",\"argv\":\"_warm-app --app /x.app\"}\n" {
+		t.Fatalf("out %q, err %v", out, err)
+	}
+	failing := wrapper(t, `echo "partial"; echo "the step said no" >&2; exit 3`)
+	if out, err = failing.Capture(context.Background(), nil, nil, ""); err == nil || !strings.Contains(err.Error(), "exit 3: the step said no") || string(out) != "partial\n" {
+		t.Fatalf("out %q, err %v", out, err)
+	}
+}

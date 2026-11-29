@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 import frostline_app_blobs as app_blobs
-from frostline_app_blobs import BlobStore, manifest_files, native_changed
+from frostline_app_blobs import BlobStore, manifest_files
 
 
 def digest(data: bytes) -> str:
@@ -45,23 +45,6 @@ class AppBlobs(unittest.TestCase):
                     [digest(b"b")],
                 )
                 self.assertEqual(len(list(Path(temp).glob("[0-9a-f]*"))), 3)
-
-    def test_resource_only_guard_refuses_macho_and_signature_changes(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            old, new = Path(temp, "old.app"), Path(temp, "new.app")
-            old.mkdir()
-            (old / "Demo").write_bytes(bytes.fromhex("cffaedfe") + b"executable")
-            (old / "_CodeSignature").mkdir()
-            (old / "_CodeSignature/CodeResources").write_bytes(b"sealed")
-            (old / "main.jsbundle").write_bytes(b"original")
-            shutil.copytree(old, new)
-            (new / "main.jsbundle").write_bytes(b"edited")
-            self.assertFalse(native_changed(old, new))
-            (new / "_CodeSignature/CodeResources").write_bytes(b"modified")
-            self.assertTrue(native_changed(old, new))
-            (new / "_CodeSignature/CodeResources").write_bytes(b"sealed")
-            (new / "Demo").write_bytes(bytes.fromhex("cffaedfe") + b"modified")
-            self.assertTrue(native_changed(old, new))
 
     def test_case_collisions_and_chained_links_are_refused(self) -> None:
         row = [digest(b"x"), 1, 0o644]
@@ -242,16 +225,3 @@ class AppBlobs(unittest.TestCase):
                     )
                 self.assertFalse(blob.exists())
                 self.assertEqual(list(store.root.glob(".partial-*")), [])
-
-    def test_native_metadata_is_case_insensitive(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            old, new = Path(temp, "old"), Path(temp, "new")
-            old.mkdir()
-            new.mkdir()
-            self.assertFalse(native_changed(old, new))
-            for relative in ("info.plist", "_codesignature/CodeResources"):
-                path = new / relative
-                path.parent.mkdir(exist_ok=True)
-                path.write_bytes(b"native metadata")
-                self.assertTrue(native_changed(old, new))
-                path.unlink()

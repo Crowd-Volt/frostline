@@ -82,8 +82,8 @@ func TestAdmissionCannotSweepOtherAccountWithUnknownSession(t *testing.T) {
 	if sweepErr := sweepRecordings(ctx, state, sessionsOf(state)); !errors.Is(sweepErr, context.Canceled) {
 		t.Fatalf("cancelled sweep continued: %v", sweepErr)
 	}
-	must(t, b.reserve(t.Context(), state, "bob", 1001, 512))
-	defer b.release(1001)
+	hold := take(t)(b.reserve(t.Context(), state, "bob", 1001, 512))
+	defer b.release(hold)
 	_, err = os.Stat(private)
 	must(t, err)
 }
@@ -141,7 +141,7 @@ func TestAdmissionSamplesFreeSpaceAfterTakeExport(t *testing.T) {
 		}
 		return archiveUsage{bytes: archiveDiskFloor, inodes: 1_000_000}, 4096, nil
 	}}
-	if reserveErr := b.reserve(t.Context(), state, "bob", 1001, 512); !errors.Is(reserveErr, errArchiveSpace) || probes != 2 {
+	if _, reserveErr := b.reserve(t.Context(), state, "bob", 1001, 512); !errors.Is(reserveErr, errArchiveSpace) || probes != 2 {
 		t.Fatalf("admission used the pre-export free space: probes=%d error=%v", probes, reserveErr)
 	}
 }

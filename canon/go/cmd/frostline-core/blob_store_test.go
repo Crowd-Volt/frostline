@@ -175,17 +175,18 @@ func TestBlobAndResidentUploadsShareOneLedger(t *testing.T) {
 		t.Fatalf("second upload crossed the floor: %v", err)
 	}
 	// Resident ingestion sees the same charge: an add of 600 MiB (twice that staged) does not fit, one of 400 MiB does.
-	if err := budget.reserve(t.Context(), s.state, "carol", 1002, 600<<20); !errors.Is(err, errArchiveSpace) {
+	if _, err := budget.reserve(t.Context(), s.state, "carol", 1002, 600<<20); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("a resident add crossed the floor beside an upload: %v", err)
 	}
-	if err := budget.reserve(t.Context(), s.state, "carol", 1002, 400<<20); err != nil {
+	hold, err := budget.reserve(t.Context(), s.state, "carol", 1002, 400<<20)
+	if err != nil {
 		t.Fatalf("a resident add that fits: %v", err)
 	}
 	// And the resident reservation now holds back uploads: 1 GiB no longer fits either.
 	if _, err := s.put(t.Context(), "bob", 1001, b, gib, 0, bytes.NewReader(nil)); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("an upload crossed the floor beside a resident add: %v", err)
 	}
-	budget.release(1002)
+	budget.release(hold)
 	// Serve died mid-upload: after the partial TTL the abandoned upload is reaped and its space returns.
 	now = now.Add(2 * blobPartialTTL)
 	dir, _ := s.dir(1000)
@@ -407,16 +408,16 @@ func TestCommittedBlobsCountAgainstTheBoxAndTheOwner(t *testing.T) {
 	s, budget := testBlobStore(t, 1000*gib)
 	budget.uidLimit = testUIDBytes
 	sparseBlob(t, s, 1001, "others", testBoxBytes-mib)
-	if err := budget.reserve(t.Context(), s.state, "carol", 1002, add); !errors.Is(err, errArchiveSpace) {
+	if _, err := budget.reserve(t.Context(), s.state, "carol", 1002, add); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("a resident add crossed the box limit beside committed blobs: %v", err)
 	}
 	s2, budget2 := testBlobStore(t, 1000*gib)
 	budget2.uidLimit = testUIDBytes
 	sparseBlob(t, s2, 1000, "mine", testUIDBytes-mib/2)
-	if err := budget2.reserve(t.Context(), s2.state, "alice", 1000, add); !errors.Is(err, errArchiveSpace) {
+	if _, err := budget2.reserve(t.Context(), s2.state, "alice", 1000, add); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("a member's add crossed its share beside its own blobs: %v", err)
 	}
-	if err := budget2.reserve(t.Context(), s2.state, "bob", 1001, add); err != nil {
+	if _, err := budget2.reserve(t.Context(), s2.state, "bob", 1001, add); err != nil {
 		t.Fatalf("another member was charged for alice's blobs: %v", err)
 	}
 }

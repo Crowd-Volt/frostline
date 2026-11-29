@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/adapters/hostfacts"
 	"frostline/adapters/legacy"
 	"frostline/api/wire"
 	"frostline/service"
@@ -23,8 +24,8 @@ func TestSecondArchiveCannotCrossFloorBeforeQuarantine(t *testing.T) {
 		return archiveUsage{bytes: archiveDiskFloor + 300000, inodes: archiveInodeFloor + 1000}, 4096, nil
 	}
 	// A separate authenticated UID has an outstanding reservation.
-	must(t, b.archives.reserve(t.Context(), state, "alice", 1000, 512))
-	defer b.archives.release(1000)
+	hold := take(t)(b.archives.reserve(t.Context(), state, "alice", 1000, 512))
+	defer b.archives.release(hold)
 	path := filepath.Join(t.TempDir(), "input.tar")
 	must(t, os.WriteFile(path, make([]byte, 512), 0o600))
 	source, err := os.Open(path) //nolint:gosec // test input
@@ -74,16 +75,16 @@ func TestArchiveInstalledAppsCountAgainstCaller(t *testing.T) {
 	b := archiveBudget{uidLimit: testUIDBytes, probe: func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}}
-	if err := b.reserve(t.Context(), state, "alice", 1000, 512); !errors.Is(err, errArchiveSpace) {
+	if _, err := b.reserve(t.Context(), state, "alice", 1000, 512); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("installed app wasn't charged: %v", err)
 	}
 }
 
 func archiveTestCall(t *testing.T, input *os.File, stdout, stderr io.Writer) *service.Request {
 	t.Helper()
-	args, err := service.SchemaDecoders(catalog())["add"]([]byte(`{"source":"/Sample.app"}`))
+	args, err := service.SchemaDecoders(catalog())["up"]([]byte(`{"app":"/Sample.app"}`))
 	must(t, err)
-	return &service.Request{Verb: "add", InputFile: input, Stdout: stdout, Stderr: stderr, Args: args}
+	return &service.Request{Verb: "up", InputFile: input, Stdout: stdout, Stderr: stderr, Args: args}
 }
 
 func TestKilledInstallerLeavesNoCallStaging(t *testing.T) {
@@ -114,8 +115,8 @@ func TestKilledInstallerLeavesNoCallStaging(t *testing.T) {
 	if len(dir) != 0 {
 		t.Fatalf("killed installer left scratch: %v", dir)
 	}
-	must(t, b.archives.reserve(t.Context(), state, "alice", c.Principal.UID, 512))
-	b.archives.release(c.Principal.UID)
+	hold := take(t)(b.archives.reserve(t.Context(), state, "alice", c.Principal.UID, 512))
+	b.archives.release(hold)
 }
 
 func TestPushChargesAppDataOnlyToItsOwnerAndChecksFreeSpace(t *testing.T) {
@@ -130,22 +131,22 @@ func TestPushChargesAppDataOnlyToItsOwnerAndChecksFreeSpace(t *testing.T) {
 	b := archiveBudget{uidLimit: testUIDBytes, probe: func(string) (archiveUsage, uint64, error) {
 		return free, 4096, nil
 	}}
-	if err := b.reservePush(t.Context(), state, "alice", 1000, 1, 1, 0, false); !errors.Is(err, errArchiveSpace) {
+	if _, err := b.reservePush(t.Context(), state, "alice", 1000, 1, 1, 0, false); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("saved app data was not charged to its owner: %v", err)
 	}
 	for _, account := range []string{"bob", "al", ""} {
-		must(t, b.reservePush(t.Context(), state, account, 1001, 1, 1, 0, false))
-		b.release(1001)
+		hold := take(t)(b.reservePush(t.Context(), state, account, 1001, 1, 1, 0, false))
+		b.release(hold)
 	}
 	must(t, os.Truncate(path, testUIDBytes-8*4096))
 	if _, err := accountAppDataUsage(t.Context(), filepath.Join(state, "appdata"), "alice", 4096, testUIDBytes); err != nil {
 		t.Fatalf("precondition: saved data exceeds its own cap: %v", err)
 	}
-	if err := b.reservePush(t.Context(), state, "alice", 1000, 3*4096, 1, 0, false); !errors.Is(err, errArchiveSpace) {
+	if _, err := b.reservePush(t.Context(), state, "alice", 1000, 3*4096, 1, 0, false); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("saved app data was not combined with the pending upload: %v", err)
 	}
 	free.bytes = archiveDiskFloor
-	if err := b.reservePush(t.Context(), state, "bob", 1001, 1, 1, 0, false); !errors.Is(err, errArchiveSpace) {
+	if _, err := b.reservePush(t.Context(), state, "bob", 1001, 1, 1, 0, false); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("push ignored actual free-space floor: %v", err)
 	}
 }
@@ -184,11 +185,11 @@ func TestPushQuarantinesAndReleasesOnExit(t *testing.T) {
 	b.archives.probe = func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveDiskFloor + 200_000, inodes: archiveInodeFloor + 100}, 4096, nil
 	}
-	must(t, b.archives.reserve(t.Context(), state, "alice", 1000, 512))
+	hold := take(t)(b.archives.reserve(t.Context(), state, "alice", 1000, 512))
 	if out := b.Run(t.Context(), c); out.Started || out.Code != 125 {
 		t.Fatalf("push bypassed the caller's reservation: %+v", out)
 	}
-	b.archives.release(c.Principal.UID)
+	b.archives.release(hold)
 	for i := 0; i < 2; i++ {
 		if out := b.Run(t.Context(), c); !out.Started || out.Code != 137 {
 			t.Fatalf("staged child did not reach its termination: %+v", out)
@@ -208,11 +209,11 @@ func TestPushReservationAccountsForThreeCopiesAndDirectories(t *testing.T) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}}
 	const size, depth = 8192, 13
-	must(t, b.reservePush(t.Context(), state, "alice", 1000, size, depth, 0, false))
-	if got, want := b.active[1000], (archiveUsage{bytes: 3*size + (2*depth+8)*4096, inodes: 2*depth + 8}); got != want {
+	hold := take(t)(b.reservePush(t.Context(), state, "alice", 1000, size, depth, 0, false))
+	if got, want := b.book.Of(1000), (archiveUsage{bytes: 3*size + (2*depth+8)*4096, inodes: 2*depth + 8}); got != want {
 		t.Fatalf("reservation %+v, want %+v", got, want)
 	}
-	b.release(1000)
+	b.release(hold)
 }
 
 func TestInstalledUsageSkipsVanishedSaveEntriesAndChargesTheRest(t *testing.T) {
@@ -238,9 +239,9 @@ func TestInstalledUsageSkipsVanishedSaveEntriesAndChargesTheRest(t *testing.T) {
 			return visit(path, entry, err)
 		})
 	}
-	owner, total, err := walkInstalledUsage(t.Context(), root, "@alice", 4096, archiveUsage{bytes: archiveUIDBytes, inodes: archiveUIDInodes}, walk)
+	owner, total, err := hostfacts.WalkUsage(t.Context(), root, "@alice", 4096, hostfacts.TreeUsage{Bytes: archiveUIDBytes, Inodes: archiveUIDInodes}, errArchiveSpace, walk)
 	must(t, err)
-	if want := (archiveUsage{bytes: 3*4096 + 6, inodes: 3}); owner != want || total != want {
+	if want := (hostfacts.TreeUsage{Bytes: 3*4096 + 6, Inodes: 3}); owner != want || total != want {
 		t.Fatalf("owner %+v, box %+v; want %+v for both", owner, total, want)
 	}
 }
@@ -250,7 +251,7 @@ func TestInstalledUsageRefusesOtherWalkErrors(t *testing.T) {
 	walk := func(root string, visit fs.WalkDirFunc) error {
 		return visit(filepath.Join(root, "@alice"), nil, fs.ErrPermission)
 	}
-	if _, _, err := walkInstalledUsage(t.Context(), t.TempDir(), "@alice", 4096, archiveUsage{bytes: archiveUIDBytes, inodes: archiveUIDInodes}, walk); !errors.Is(err, fs.ErrPermission) {
+	if _, _, err := hostfacts.WalkUsage(t.Context(), t.TempDir(), "@alice", 4096, hostfacts.TreeUsage{Bytes: archiveUIDBytes, Inodes: archiveUIDInodes}, errArchiveSpace, walk); !errors.Is(err, fs.ErrPermission) {
 		t.Fatalf("permission error was swallowed: %v", err)
 	}
 }
@@ -306,11 +307,12 @@ func TestPushQuotaToleratesConcurrentAppDataSave(t *testing.T) {
 			must(t, err)
 			return
 		default:
-			if err := b.reservePush(t.Context(), state, "alice", 1000, 1, 1, 0, false); err != nil {
+			h, err := b.reservePush(t.Context(), state, "alice", 1000, 1, 1, 0, false)
+			if err != nil {
 				<-done
 				t.Fatalf("save interrupted admission: %v", err)
 			}
-			b.release(1000)
+			b.release(h)
 		}
 	}
 }
@@ -406,7 +408,7 @@ func TestPushTreeReservesQuarantineExtractionAndBothHomes(t *testing.T) {
 		budget := archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
 			return available, 4096, nil
 		}}
-		err := budget.reservePush(t.Context(), state, "alice", 1000, size, depth, 0, true)
+		_, err := budget.reservePush(t.Context(), state, "alice", 1000, size, depth, 0, true)
 		if !errors.Is(err, errArchiveSpace) || budget.held != (archiveUsage{}) {
 			t.Fatalf("underfunded tree reservation %+v: %v", budget.held, err)
 		}
@@ -445,7 +447,7 @@ func TestPushTreeReservationCapsInodeEstimate(t *testing.T) {
 	b := archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveDiskFloor + 4*size + nodes*4096, inodes: archiveInodeFloor + nodes}, 4096, nil
 	}}
-	must(t, b.reservePush(t.Context(), state, "alice", 1000, size, 2, 0, true))
+	take(t)(b.reservePush(t.Context(), state, "alice", 1000, size, 2, 0, true))
 	if b.held.inodes != nodes {
 		t.Fatalf("inode estimate = %d, want %d", b.held.inodes, nodes)
 	}

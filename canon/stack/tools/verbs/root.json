@@ -115,6 +115,7 @@
         "_warm-wait",
         "_views-gc",
         "_cache-kick",
+        "_warm-app",
         "_order-check",
         "_supervise"
       ],
@@ -418,7 +419,7 @@
     "version"
   ],
   "core_routes": {
-    "add": "core",
+    "add": "public",
     "apps": "public",
     "back": "public",
     "devices": "public",

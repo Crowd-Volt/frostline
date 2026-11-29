@@ -210,20 +210,20 @@ func TestDeferredRecordAndUploadShareTheFreeSpaceFloor(t *testing.T) {
 	path, yes := "/caller/take", true
 	args := &schema.RecordArgs{Out: &path, Background: &yes}
 	scope := writeRecordSessionFixture(t, state)
-	must(t, b.reserve(t.Context(), state, "bob", 1001, archiveBytes))
+	hold := take(t)(b.reserve(t.Context(), state, "bob", 1001, archiveBytes))
 	if _, err := b.beginRecording(t.Context(), state, first, "dev", scope, args); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("recording crossed floor while archive reserved: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(state, "core-io")); !os.IsNotExist(err) {
 		t.Fatalf("refused recording created directory: %v", err)
 	}
-	b.release(1001)
+	b.release(hold)
 	recording, err := b.beginRecording(t.Context(), state, first, "dev", scope, args)
 	if err != nil {
 		t.Fatal(err)
 	}
 	recording.Close()
-	if err := b.reserve(t.Context(), state, "bob", 1001, archiveBytes); !errors.Is(err, errArchiveSpace) {
+	if _, err := b.reserve(t.Context(), state, "bob", 1001, archiveBytes); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("archive crossed floor while recording reserved: %v", err)
 	}
 }
