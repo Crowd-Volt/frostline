@@ -476,6 +476,19 @@ class StopOldCacheSession(unittest.TestCase):
         kit = self.kit.resolve()
         self.assertEqual(self.read(), f'STOP\t{kit / "bin/frostline"}\t{self.SID}\t{kit}')
 
+    def test_names_every_kit_job_on_the_cache_device(self) -> None:
+        # canary 11-29: the old kit's order recording (prewarm-order-...) was skipped, then refused the update as a live session
+        kit = self.kit.resolve()
+        for sid in ('prewarm-order-47ad5db3-1795929549', 'prewarm-order-again-47ad5db3-1795929549', 'lsprep-20261129T051909',
+                    'prewarm-20261129T051909-a1b2c3'):
+            with self.subTest(sid):
+                self.session(self.supervisor(sid=sid).pid, id=sid)
+                self.assertEqual(self.read(), f'STOP\t{kit / "bin/frostline"}\t{sid}\t{kit}')
+        for sid in ('prewarm-order-47ad5db3-1795929549 --all', '--all', 'prewarm-order-XYZ-1', 'lsprep-x'):
+            with self.subTest(sid):
+                self.session(self.supervisor(sid=sid).pid, id=sid)
+                self.assertEqual(self.read(), '')
+
     def test_leaves_alone_what_is_not_a_live_old_kit_warm_up(self) -> None:
         live = self.supervisor()
         for case, setup in (
