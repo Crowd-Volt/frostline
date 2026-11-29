@@ -24,8 +24,6 @@ VERBS = frozenset(
         "tap",
         "tap-label",
         "type",
-        "wait-for",
-        "wait-stable",
     )
 )
 
@@ -73,15 +71,10 @@ def _send(fd: int, data: bytes, deadline: float | None) -> None:
         frame = frame[os.write(fd, frame[: select.PIPE_BUF]) :]
 
 
-# Verbs that change nothing on the device: only these may run again after a sent request got no reply.
-_REPEATABLE = frozenset(("wait-for", "wait-stable"))
-
 _FLAGS = {
     "tap": {"--hold"},
     "tap-label": {"--contains", "--index", "--wait"},
     "type": {"--into", "--submit", "--replace", "--via"},
-    "wait-for": {"--timeout", "--gone", "--contains"},
-    "wait-stable": {"--timeout", "--whole", "--or-after"},
 }
 
 
@@ -90,7 +83,7 @@ def accepts(argv: list[str]) -> bool:
         return False
     for word in argv[1:]:
         if word == "--":
-            return argv[0] in {"type", "tap-label", "wait-for"}
+            return argv[0] in {"type", "tap-label"}
         if (
             word.startswith("-")
             and word != "-"
@@ -418,4 +411,4 @@ class Client:
         except (OSError, EOFError, ValueError) as error:
             self.reason = f"session transport ended ({type(error).__name__})"
             self.close()
-            return (b"", 0, "cut") if sent and argv[0] not in _REPEATABLE else None
+            return (b"", 0, "cut") if sent else None

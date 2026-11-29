@@ -82,6 +82,11 @@ class GoServedCallers(unittest.TestCase):
     def test_the_set_is_the_manifests_go_verbs(self) -> None:
         self.assertEqual(set(F.GO_SERVED), go_verbs())
 
+    def test_the_code_mode_router_reads_the_same_set(self) -> None:
+        import frostline_client_main as client
+
+        self.assertEqual(client.go_served_verbs(), F.GO_SERVED)
+
     def test_the_router_sends_a_served_verb_to_the_front_only_on_an_installed_kit(
         self,
     ) -> None:

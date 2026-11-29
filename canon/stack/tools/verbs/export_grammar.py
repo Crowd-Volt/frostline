@@ -335,7 +335,11 @@ def main() -> None:
         (VERBS / name, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
         for name, data in render_files(manifest, collect())
     ]
-    routing = {"verbs": core_routes(manifest), "aliases": manifest["aliases"]}
+    routing = {
+        "verbs": core_routes(manifest),
+        "aliases": manifest["aliases"],
+        "go": sorted(name for name in NATIVE if not name.startswith("_")),
+    }
     paths.append(
         (
             TOOLS / "core-dispatch.json",

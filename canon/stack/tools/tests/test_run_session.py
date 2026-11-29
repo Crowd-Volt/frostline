@@ -41,7 +41,7 @@ class PipeTests(unittest.TestCase):
         import frostline_users as users
 
         run_id = "r-000000000000"
-        hot_verbs = (["wait-stable"], ["tap", "20", "20", "--no-wait"])
+        hot_verbs = (["tap-label", "--", "General"], ["tap", "20", "20", "--no-wait"])
 
         def run_script(
             _script: str,
@@ -125,22 +125,41 @@ class PipeTests(unittest.TestCase):
                     [caller.FRONT, "_dispatch", "--", *argv],
                 )
 
+    def test_every_go_served_verb_goes_to_the_front_not_the_python_cli(self) -> None:
+        import frostline_client_main as caller
+        import frostline_run_session as session
+
+        for argv in (
+            ["--json", "wait-for", "--timeout", "2", "--", "About"],
+            ["--json", "wait-stable", "250", "--timeout=wall:2s"],
+            ["--json", "find", "Search"],
+            ["--json", "expect", "--visible", "Settings"],
+            ["--json", "ui-tree", "--compact"],
+        ):
+            with self.subTest(argv[1:]):
+                self.assertFalse(session.accepts(argv[1:]))
+                self.assertEqual(
+                    caller.code_mode_command(argv),
+                    [caller.FRONT, "_dispatch", "--", *argv],
+                )
+
+    def test_the_run_session_serves_only_verbs_the_python_cli_has(self) -> None:
+        import frostline_client_main as caller
+        import frostline_run_session as session
+
+        # the session runs the Python CLI in process: a verb the Go core serves would only be refused there
+        self.assertEqual(session.VERBS & caller.go_served_verbs(), {"tap"})
+
     def test_a_service_killed_mid_input_delivers_it_once(self) -> None:
         for argv in (
             ["tap", "20", "20"],
             ["type", "--", "hello"],
-            ["wait-stable"],
         ):
             with self.subTest(argv[0]):
                 reply, delivered, ends_run = self._killed_in_flight(argv)
-                # A wait changes nothing, so the per-call path may repeat it.
-                if argv[0] == "wait-stable":
-                    self.assertEqual(delivered, ["wait-stable", "cold"])
-                    self.assertTrue(reply["ok"])
-                else:
-                    self.assertEqual(delivered, [argv[0]])
-                    self.assertEqual(reply["error"], "outcome-unknown")
-                    self.assertTrue(ends_run, "a script must not retry it either")
+                self.assertEqual(delivered, [argv[0]])
+                self.assertEqual(reply["error"], "outcome-unknown")
+                self.assertTrue(ends_run, "a script must not retry it either")
 
     def _killed_in_flight(
         self, argv: list[str]
