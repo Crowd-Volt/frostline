@@ -264,6 +264,7 @@ NATIVE = frozenset(
         "expect",
         "find",
         "key",
+        "logs",
         "look",
         "screenshot",
         "swipe",

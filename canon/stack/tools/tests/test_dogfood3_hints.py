@@ -128,28 +128,6 @@ class SlowMotionSummary(unittest.TestCase):
         self.assertEqual(F.slowmo_summary(8, 38, None, None, None), 'time scale 8: 38 frames kept')
 
 
-class NativeLogNoise(unittest.TestCase):
-    """F23: `logs --native --tail 40` ("the app's own output") was the runtime's lines. Samples from a 4.37.6 device."""
-    RT = '/Volumes/SystemRoot/var/lib/frostline/cache/runtimes/ios-26.5-23F77-arm64/RuntimeRoot/System/Library/PrivateFrameworks'
-
-    def test_runtime_lines_are_hidden_and_app_lines_are_not(self):
-        Points.setUpClass()
-        rx = Points.F.RUNTIME_LINE
-        noise = ['Unimplemented syscall (494) mono_us=2165469108',
-                 '{"source_write_guard": "Landlock", "abi": 8, "allowed_outputs": ["/var/lib/frostline/tmp"]}',
-                 'objc[78755]: Class DKMessage is implemented in both %s/A.framework/A (0x1f2a0) and %s/B.framework/B (0x2f3b0). '
-                 'One of the duplicates must be removed or renamed.' % (self.RT, self.RT),
-                 'frostline-sk-metal-switch: SpriteKit has no Metal device: SKDefaults.enableMetal = NO (registration domain)',
-                 'FLIndiumMetal: device created', '[FLIndiumMetal] drawable 1206x2622', ') fence=1 suppression=0',
-                 'frostline-tick n=4', 'linux-display present 12', 'darling: something']
-        app = ['2026-11-18 16:10:40.123 Hello[78755:1] tapped 3 times', 'Fatal error: Index out of range',
-               'objc[78755]: Class MyModel is implemented in both /var/lib/frostline/frostline-apps/x/expanded/Hello.app/Hello (0x1) and '
-               '%s/B.framework/B (0x2). One of the duplicates must be removed or renamed.' % self.RT,
-               'Unimplemented feature in my app', 'frostline is great', '{"event": "login"}']
-        self.assertEqual([l for l in noise if not rx.match(l)], [])
-        self.assertEqual([l for l in app if rx.match(l)], [])
-
-
 class McpInCallChecks(unittest.TestCase):
     """the MCP input tools take the CLI's in-call checks (expect_change, expect_navigated, ...)"""
 

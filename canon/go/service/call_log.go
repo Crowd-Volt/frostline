@@ -64,7 +64,7 @@ func (s *Server) logCall(ctx context.Context, call *Call, out *Outcome, began ti
 	}
 	row := calllog.Row{Device: model.DeviceID(call.Device), Argv: []string{string(call.Verb)}, Result: call.LogResult,
 		Began: began, Took: time.Since(began)}
-	if call.Args != nil {
+	if call.Args != nil && !call.LogBare {
 		row.Argv = append(row.Argv, call.Args.Argv()...)
 	}
 	switch {

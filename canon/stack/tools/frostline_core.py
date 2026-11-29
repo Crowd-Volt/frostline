@@ -88,7 +88,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'back', 'expect', 'find', 'key', 'look', 'screenshot', 'swipe', 'tap', 'type', 'ui-tree', 'wait-for', 'wait-stable'})
+GO_SERVED = frozenset({'back', 'expect', 'find', 'key', 'logs', 'look', 'screenshot', 'swipe', 'tap', 'type', 'ui-tree', 'wait-for', 'wait-stable'})
 
 
 def via_front(me, args):
@@ -9642,15 +9642,6 @@ def watch_home(s, timeout, tree_period=0.5):
     return watch
 
 
-# the runtime's own stderr lines, and the pieces of its multi-line dumps (xpc dictionaries: tab-indented "KEY" => ..., lone braces)
-# DOGFOOD-3 F23 (open since dogfood 1 #15): the rest of what a new user saw instead of the app's lines: the write guard's
-# one-line JSON, "Unimplemented syscall (N)", FLIndiumMetal's lines, `frostline-NAME:` with a colon, and objc's duplicate
-# class warning when BOTH copies are in the simulator runtime (an app's own duplicate class is still shown).
-_RT = r'\S*/(?:RuntimeRoot|runtime-resources)/\S+'
-RUNTIME_LINE = re.compile(r'^(?:(?:linux-display|linux-ui-observer|frostline-[a-z0-9-]+:?|darling:|MEASURED)(?=\s|$)|\t+"|\s*[{}]\s*$|<dictionary: 0x'
-                          r'|\{"source_write_guard":|Unimplemented syscall \(\d+\)|\[?FLIndiumMetal\b|\) fence=\d+ suppression=\d+'
-                          r'|objc\[\d+\]: Class \S+ is implemented in both ' + _RT + r' \(0x[0-9a-f]+\) and ' + _RT + r')')
-
 
 def _run_source(run, current=None):
     """Identify the exact run shown, including records predating the session mirror."""
@@ -9719,129 +9710,6 @@ def cmd_run(a):
 
     return flows.run(a, CommandHost(globals(), entry_file=CLI_FILE))
 
-
-def _log_source(run, session):
-    return {'run': Path(run).name, 'session': (session or {}).get('id')} if run else None
-
-
-def _logs_of_run(a):
-    """Read the selected run's logs through the same grant check as live logs."""
-    import frostline_report as FR
-    FRU, d, _, s = _run_arg(a.run or 'last')
-    source = 'launcher' if a.launcher else 'app-stdout' if a.app_stdout else 'native'
-    if a.js:
-        raise Fail('usage', 'the JS console lives on the running device: frostline logs --js (without --run)',
-                   next='frostline logs --run %s --native   (the app process stderr of that run)' % d.name)
-    try:
-        drop = (lambda l: bool(RUNTIME_LINE.match(l))) if not a.grep and not a.all else None
-        out = FRU.logs(d, s, source, a.service, a.tail, a.grep, FR.gather_secrets(CFG, d), FR.scrub_bytes, drop, head=getattr(a, 'head', None))
-    except LookupError as e:
-        raise Fail('not-found', e.args[0], next=e.args[1], **e.args[2])
-    return dict(out, read_source=_log_source(d, s))
-
-
-def cmd_logs(a):
-    from frostline_commands import logs
-
-    return logs.logs(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
-# L4-0170: rows carry RCTLogLevel numbers (rctlog) or nothing (older exception rows); `logs` names the level so an agent can
-# filter on 'error'. Exceptions are errors (fatal ones 'fatal'); an HTTP failure is a warning.
-JS_LEVELS = {0: 'trace', 1: 'info', 2: 'warn', 3: 'error', 4: 'fatal'}
-JS_KIND_LEVEL = {'js-error': 3, 'js-exception': 3, 'soft-exception': 3, 'http-failure': 2}
-def js_log_line(r, secrets=()):
-    """One js log row for `frostline logs`: named level, redacted message, and for exceptions the error name and the first JS
-    stack frames as 'method (file:line:column)'."""
-    from frostline_report import js_http_endpoint, js_redact
-
-    level = r.get('level')
-    if not isinstance(level, int):
-        level = JS_KIND_LEVEL.get(r.get('kind'))
-    if r.get('fatal') and r.get('kind') in ('js-error', 'js-exception'):
-        level = 4
-    out = {'t': r.get('t'), 'level': JS_LEVELS.get(level, level), 'kind': r.get('kind'),
-           'message': js_redact((r.get('message') or '')[:2000])}
-    if out['kind'] == 'http-failure' and (url := js_http_endpoint(r.get('url'), secrets)):
-        out['url'] = url
-        method = r.get('method')
-        if isinstance(method, str) and re.fullmatch(r'[A-Z]{1,16}', method):
-            out['method'] = method
-    if r.get('name'):
-        out['name'] = r['name']
-    frames = r.get('stack')
-    if isinstance(frames, list) and frames:
-        out['stack'] = ['%s (%s:%s:%s)' % (f.get('methodName') or '?', js_redact(str(f.get('file') or '?')).rsplit('?', 1)[0][-120:],
-                                           f.get('lineNumber', '?'), f.get('column', '?'))
-                        for f in frames[:12] if isinstance(f, dict)]
-    if r.get('component_stack'):
-        out['component_stack'] = js_redact(r['component_stack'])[:600]
-    return out
-
-
-LOG_WINDOW = 1 << 20      # logs without --tail or --cursor: the last 1 MiB (the old view; now reported as truncated)
-LOG_TAIL_MAX = 256 << 20  # logs --tail: read back at most this much
-
-
-def read_log_window(path, size, cursor):
-    """The old view: from cursor (max 8 MiB), or the last LOG_WINDOW bytes starting at a line boundary. -> (lines, start, end)"""
-    start = cursor if cursor is not None else max(0, size - LOG_WINDOW)
-    with open(path, 'rb') as f:
-        f.seek(start)
-        data = f.read(min(8 << 20, max(0, size - start)))
-    end = start + len(data)
-    if cursor is None and start > 0:
-        cut = data.find(b'\n') + 1
-        data, start = data[cut:], start + cut
-    lines = data.decode('utf-8', 'replace').splitlines()
-    if data and not data.endswith(b'\n'):
-        end -= len(data) - (data.rfind(b'\n') + 1)
-        lines = lines[:-1]
-    return lines, start, end
-
-
-def read_log_tail(path, size, want, keep=None, block=1 << 20, cap=None):
-    """L4-0141: the last `want` complete lines that keep() accepts (every line without keep), read backwards in blocks, at
-    most `cap` bytes (LOG_TAIL_MAX). A partial last line (still being written) is left for the next cursor.
-    -> (lines, start, end, cut): start = offset of the earliest line examined, end = the cursor, cut = the cap stopped it
-    before `want` lines were found and before the file's start."""
-    cap = LOG_TAIL_MAX if cap is None else cap
-    got = []
-    with open(path, 'rb') as f:
-        end, p = 0, size
-        while p > 0:   # the cursor: just after the last newline
-            n = min(block, p)
-            p -= n
-            f.seek(p)
-            i = f.read(n).rfind(b'\n')
-            if i >= 0:
-                end = p + i + 1
-                break
-        pos, buf, start = end, b'', end
-        while pos > 0 and len(got) < want and end - pos < cap:
-            n = min(block, pos, cap - (end - pos))
-            pos -= n
-            f.seek(pos)
-            buf = f.read(n) + buf
-            if pos > 0:
-                i = buf.find(b'\n')
-                if i < 0:
-                    continue   # no line starts inside what was read yet
-                head, done = buf[:i + 1], buf[i + 1:]
-            else:
-                head, done = b'', buf
-            off = pos + len(head) + len(done)
-            for raw in reversed(done.split(b'\n')[:-1]):   # done ends with a newline: drop the empty last piece
-                off -= len(raw) + 1
-                start = off
-                l = raw.decode('utf-8', 'replace')
-                if keep is None or keep(l):
-                    got.append(l)
-                    if len(got) >= want:
-                        break
-            buf = head
-    got.reverse()
-    return got, start, end, len(got) < want and start > 0
 
 
 def name_tabs(nodes, s=None):

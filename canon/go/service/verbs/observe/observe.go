@@ -22,6 +22,7 @@ import (
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
+	"frostline/service/authz"
 )
 
 // Clock is the time the waits run on. Now carries a monotonic reading; Wait returns after d or when ctx ends.
@@ -47,6 +48,9 @@ func RealClock() Clock {
 // Verbs serves the waiting observation verbs for one core.
 type Verbs struct {
 	Open ports.ObserverOpener
+	// Logs and Facts are what `logs` reads: the box's records and logs, and the accounts its read gate asks about.
+	Logs  ports.LogHost
+	Facts authz.Facts
 	// Text reads the text on a frame, for find --drawn's OCR when no match has ink (nil: none).
 	Text  ports.TextReader
 	Clock Clock
@@ -327,6 +331,8 @@ func defaultNext(kind, verb string) string {
 		return "add --index N or a longer label"
 	case "device-failed":
 		return "frostline status   (is the app still up?), then repeat; frostline doctor --last if it repeats"
+	case "permission":
+		return "write under /tmp, e.g. frostline " + verb + " /tmp/out"
 	}
 	return ""
 }
@@ -364,6 +370,8 @@ func (r *run) human(reply *object) service.Outcome {
 		}
 	case "find":
 		text = findLines(reply)
+	case "logs":
+		text = logsHuman(reply)
 	default:
 		text = "✓ " + r.verb
 		var label string

@@ -80,7 +80,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		})
 		delete(custom, name)
 	}
-	if count != 48 || len(custom) != 0 {
+	if count != 47 || len(custom) != 0 {
 		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
 	}
 }
@@ -134,7 +134,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 
 func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
 	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
-	if want := []string{"_blob", "_enroll", "_owner", "_session", "back", "expect", "find", "key", "look", "screenshot", "swipe", "tap", "type", "ui-tree", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
+	if want := []string{"_blob", "_enroll", "_owner", "_session", "back", "expect", "find", "key", "logs", "look", "screenshot", "swipe", "tap", "type", "ui-tree", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
 		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

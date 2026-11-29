@@ -44,7 +44,6 @@
       "frostline_run_policy.py",
       "frostline_run_session.py",
       "frostline_run_verbs.py",
-      "frostline_runs.py",
       "frostline_users.py"
     ],
     "policy": [

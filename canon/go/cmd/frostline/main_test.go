@@ -322,7 +322,7 @@ func listenTestSocket(ctx context.Context, path string) (net.Listener, error) {
 
 func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 	for _, args := range [][]string{
-		{"status"}, {"logs"}, {"apps"}, {"setup", "--status"},
+		{"status"}, {"apps"}, {"setup", "--status"},
 		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"forward", "ls"}, {"forward", "address"}, {"forward", "ended"},
 		{"_dispatch", "--", "forward", "ls"}, {"_dispatch", "--", "update"},
 		{"add", "-"}, {"up", "Demo", "--secrets", "-"}, {"multitouch", "-"},
@@ -657,7 +657,7 @@ func TestLegacyFallbackRatchet(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := strings.Fields(string(data))
-	const fallbackLimit = 48
+	const fallbackLimit = 47
 	if len(expected) != fallbackLimit || len(fallback) != fallbackLimit || !slices.Equal(expected, fallback) {
 		t.Fatalf("fallback verbs (%d) = %v, want ratchet (%d) %v", len(fallback), fallback, len(expected), expected)
 	}

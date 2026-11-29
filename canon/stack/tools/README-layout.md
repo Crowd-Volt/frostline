@@ -17,7 +17,7 @@ help.
 | `add`, `remove`, `data`, `relaunch`, `down`, `test` | [lifecycle.py](frostline_commands/lifecycle.py) owns app, data, and device lifecycle handlers. |
 | `look`, `ui-tree`, `screenshot`, `stats` | [observation.py](frostline_commands/observation.py) owns observation and the internal `_shot` and `_evidence` routes. |
 | `tap`, `tap-label`, `swipe`, `pinch`, `rotate`, `type`, `key`, `back` | [tap.py](frostline_commands/tap.py) owns coordinate and reference taps. [input.py](frostline_commands/input.py) owns the other input handlers. |
-| `wait`, `wait-for`, `wait-stable`, `expect`, `logs` | [conditions.py](frostline_commands/conditions.py) owns waits and assertions. [logs.py](frostline_commands/logs.py) owns log reads. |
+| `wait`, `wait-for`, `wait-stable`, `expect` | [conditions.py](frostline_commands/conditions.py) owns waits and assertions. |
 | `record`, `motion`, `take`, `frame` | [capture.py](frostline_commands/capture.py) owns recording and motion. [frostline_frame.py](frostline_frame.py) owns `take` and frame stepping. |
 | `flow`, `run` | [flows.py](frostline_commands/flows.py) owns declarations and handlers. [frostline_core.py](frostline_core.py) executes Maestro flows. [frostline_client_main.py](frostline_client_main.py) handles caller-side staging and code-mode run admission. |
 | `compare` | The Go front runs it as a client workflow: [compare.go](../../go/cmd/frostline/compare.go) and [cli/compare](../../go/cli/compare). |

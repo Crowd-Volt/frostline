@@ -1,0 +1,197 @@
+package logs
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"path"
+	"strings"
+	"time"
+)
+
+// The words of a call that needs a running session when none runs (frostline_errors.no_session): why nothing is running, and the
+// line to run next. The session limit the Python words mention (a kit whose DNS daemon refuses sessions of 61 to 1439 minutes) does
+// not exist in a kit that has this verb: its daemon takes any length.
+
+// sessionFacts are the fields of a session record the words read.
+type sessionFacts struct {
+	App        map[string]json.RawMessage `json:"app"`
+	ID         json.RawMessage            `json:"id"`
+	State      json.RawMessage            `json:"state"`
+	Reason     json.RawMessage            `json:"reason"`
+	Ended      json.RawMessage            `json:"ended"`
+	Run        json.RawMessage            `json:"run"`
+	AppSeconds json.RawMessage            `json:"app_seconds"`
+}
+
+func rawText(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	return ""
+}
+
+func rawNumber(raw json.RawMessage) float64 {
+	var f float64
+	if json.Unmarshal(raw, &f) != nil {
+		return 0
+	}
+	return f
+}
+
+func (s *sessionFacts) appName() string {
+	source := strings.TrimRight(rawText(s.App["source"]), "/")
+	if source != "" {
+		source = path.Base(source)
+	}
+	name := source
+	if !strings.HasSuffix(source, ".app") {
+		if name = rawText(s.App["app_name"]); name == "" {
+			name = rawText(s.App["display"])
+		}
+	}
+	return strings.TrimSuffix(name, ".app")
+}
+
+func clockUTC(raw json.RawMessage) string {
+	var t float64
+	if json.Unmarshal(raw, &t) != nil || math.IsNaN(t) || math.IsInf(t, 0) {
+		return ""
+	}
+	whole, frac := math.Modf(t)
+	return time.Unix(int64(whole), int64(frac*1e9)).UTC().Format("15:04") + " UTC"
+}
+
+func upLine(name, device string, minutes int) string {
+	if name == "" {
+		name = "NAME"
+	}
+	if strings.Contains(name, " ") {
+		name = `"` + name + `"`
+	}
+	line := "frostline "
+	if device != "" {
+		line += "--device " + device + " "
+	}
+	line += "up " + name
+	if minutes != 0 {
+		line += fmt.Sprintf(" --minutes %d", minutes)
+	}
+	return line
+}
+
+// NoSession is the message and the fields (why, next, and the last session) of a refusal for lack of a running session. raw is the
+// stored session record (nil when the device never had one), state its state as the CLI sees it (an orphaned record reads failed),
+// alive whether its supervisor lives.
+func NoSession(raw []byte, state string, alive bool, device string) (message string, fields []Field) {
+	add := func(key string, value any) {
+		encoded, _ := json.Marshal(value)
+		fields = append(fields, Field{Key: key, Value: encoded})
+	}
+	if raw == nil {
+		where := "this box"
+		if device != "" {
+			where = "device " + device
+		}
+		hint := "frostline up NAME   (frostline apps lists the names)"
+		if device != "" {
+			hint = "frostline --device " + device + " up NAME   (frostline apps lists the names)"
+		}
+		add("why", "never-started")
+		add("next", hint)
+		return "no app is running: nothing has been started on " + where, fields
+	}
+	var s sessionFacts
+	_ = json.Unmarshal(raw, &s)
+	reason, app := rawText(s.Reason), s.appName()
+	named := app
+	if named == "" {
+		named = "the app"
+	}
+	ended := clockUTC(s.Ended)
+	last := &orderedMap{}
+	for _, kv := range []struct {
+		key   string
+		value string
+	}{{"session", rawText(s.ID)}, {"app", app}, {"state", state}, {"reason", reason}, {"ended", ended}, {"run", rawText(s.Run)}} {
+		if kv.value != "" {
+			last.set(kv.key, kv.value)
+		}
+	}
+	add("state", state)
+	add("last_session", last)
+	when := ""
+	if ended != "" {
+		when = " at " + ended
+	}
+	minutes := int(math.RoundToEven(rawNumber(s.AppSeconds) / 60))
+	switch {
+	case state == "ended" && reason == "down":
+		add("why", "down")
+		add("next", upLine(app, device, 0))
+		return fmt.Sprintf("no app is running: %s was stopped by `frostline down`%s", named, when), fields
+	case state == "ended" && reason == "app bound reached":
+		count := ""
+		if minutes != 0 {
+			count = fmt.Sprintf(" (%d)", minutes)
+		}
+		add("why", "minutes")
+		add("next", upLine(app, device, max(60, minutes*2))+"   (a longer session)")
+		return fmt.Sprintf("no app is running: the session of %s ended%s because its --minutes%s ran out", named, when, count), fields
+	case state == "failed":
+		detail := ""
+		if reason != "" {
+			detail = ": " + reason
+		}
+		add("why", "launch-failed")
+		add("next", "frostline doctor --last   (explains it from the run record), then "+upLine(app, device, 0))
+		return fmt.Sprintf("no app is running: the launch of %s failed%s", named, detail), fields
+	case state == "ended":
+		detail := ""
+		if reason != "" {
+			detail = " (" + reason + ")"
+		}
+		add("why", "ended")
+		add("next", "frostline doctor --last   (why it ended), then "+upLine(app, device, 0))
+		return fmt.Sprintf("no app is running: the session of %s ended%s%s", named, when, detail), fields
+	case !alive:
+		add("why", "supervisor-gone")
+		add("next", "frostline down   (cleans up what is left), then "+upLine(app, device, 0))
+		return fmt.Sprintf("no app is running: the session of %s (state %s) lost its supervisor, so the launch crashed or was killed; its run record is %s",
+			named, state, rawText(s.Run)), fields
+	}
+	add("next", upLine(app, device, 0))
+	return "no app is running", fields
+}
+
+// orderedMap is a JSON object that keeps the order its keys were set in.
+type orderedMap struct {
+	keys   []string
+	values []any
+}
+
+func (m *orderedMap) set(key string, value any) {
+	m.keys, m.values = append(m.keys, key), append(m.values, value)
+}
+
+// MarshalJSON writes the keys in the order they were set.
+func (m *orderedMap) MarshalJSON() ([]byte, error) {
+	var out strings.Builder
+	out.WriteByte('{')
+	for i, key := range m.keys {
+		if i != 0 {
+			out.WriteByte(',')
+		}
+		k, _ := json.Marshal(key)
+		v, err := json.Marshal(m.values[i])
+		if err != nil {
+			return nil, fmt.Errorf("encode %s: %w", key, err)
+		}
+		out.Write(k)
+		out.WriteByte(':')
+		out.Write(v)
+	}
+	out.WriteByte('}')
+	return []byte(out.String()), nil
+}

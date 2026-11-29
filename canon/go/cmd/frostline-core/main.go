@@ -388,8 +388,7 @@ func serve(args []string) error {
 			return blobs.parkArtifact(ctx, p.Account, p.UID, size, src)
 		},
 		Release: func(p local.Principal, shas []string) { blobs.releaseParked(p.UID, shas) },
-		// Late-gated reads: each handler applies its read gate itself (authz.StatusRead for status, authz.ReadDenial for
-		// look and screenshot). Status stays dark until the catalog routes it to Go.
+		// Late-gated reads: each handler applies its read gate itself (status, logs, look and screenshot).
 		LateReadHandlers: lateReadHandlers(*home, *state, facts, bridge),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -462,7 +461,8 @@ func (b *legacyBridge) discardRecording(ctx context.Context, d *recordDirectory)
 // lateReadHandlers are the native device reads whose read gate depends on the session's own records.
 func lateReadHandlers(home, state string, facts hostfacts.Host, bridge *legacyBridge) map[string]service.Handler {
 	deps := newStatusDeps(home, state, facts, bridge.owners)
-	handlers := map[string]service.Handler{"status": statusHandler(deps)}
+	handlers := (&observeverbs.Verbs{Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uint32(os.Getuid())}, Facts: facts, Clock: observeverbs.RealClock()}).LateHandlers() //nolint:gosec // process uid
+	handlers["status"] = statusHandler(deps)
 	for verb, handler := range observationHandlers(state, bridge, uint32(os.Getuid())) { //nolint:gosec // process uid
 		handlers[verb] = readGated(deps, verb, handler)
 	}

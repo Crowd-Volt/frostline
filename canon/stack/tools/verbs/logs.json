@@ -3,7 +3,7 @@
   "aliases": [
     "log"
   ],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
@@ -29,15 +29,12 @@
     "kit": [
       "frostline.py",
       "frostline_commands/host.py",
-      "frostline_commands/logs.py",
+      "frostline_commands/observation.py",
       "frostline_commands/schema.py",
       "frostline_core.py",
       "frostline_guard.py",
       "frostline_human.py",
-      "frostline_parser.py",
-      "frostline_report.py",
-      "frostline_run.py",
-      "frostline_runs.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "logs",

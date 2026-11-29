@@ -153,12 +153,9 @@ ROLES = ('owner', 'unshared', 'missing', 'service')
 # (arguments for a read of ALICE's device, what the allowed answer contains)
 DEVICE_ROUTES = {
     'status': (['--device', 'flalice', 'status'], 'sess-flalice'),
-    'logs-js': (['--device', 'flalice', 'logs', '--js', '--tail', '20'], '"source":"js"'),
-    'logs-native': (['--device', 'flalice', 'logs', '--native', '--tail', '20', '--all'], SECRET),
-    'logs-run': (['--device', 'flalice', 'logs', '--run', 'sess-flalice', '--launcher'], SECRET),
     'run-show': (['run', 'show', 'sess-flalice'], 'sess-flalice'),
 }
-NOT_FOUND_WHEN_DENIED = {'logs-run', 'run-show'}   # a run the caller cannot read answers as a run that does not exist
+NOT_FOUND_WHEN_DENIED = {'run-show'}   # a run the caller cannot read answers as a run that does not exist
 
 
 class RouteMatrix(Base):

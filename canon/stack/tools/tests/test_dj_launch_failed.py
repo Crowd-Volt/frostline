@@ -87,16 +87,13 @@ class KeptLogs(unittest.TestCase):
             (app_run / 'empty.stderr').write_text('')
             s = session(run, 180, False, str(app_run))
             s['state'] = 'ended'
-            r = FRU.logs(run, s, 'service', service='list')
-            self.assertEqual(r['services'], ['dns-sd'])   # the trace: services []
-            self.assertNotIn('note', r)
-            self.assertIn(DAEMON_LINE, '\n'.join(str(x) for x in FRU.logs(run, s, 'service', service='dns-sd')['lines']))
+            self.assertEqual(sorted(FRU.services(run, None, str(app_run))), ['dns-sd'])   # the trace: services []
             self.assertEqual(FRU.keep_helper_logs(str(app_run), run / 'frames-logs'), ['dns-sd'])
             kept = run / 'frames-logs' / 'dns-sd.stderr'
             self.assertEqual(kept.stat().st_mode & 0o777, 0o600)
             for p in app_run.iterdir():
                 p.unlink()   # the app run is collected; the run record still answers
-            self.assertEqual(FRU.logs(run, dict(s, app_run=None), 'service', service='list')['services'], ['dns-sd'])
+            self.assertEqual(sorted(FRU.services(run, None, None)), ['dns-sd'])
 
 
 class Doctor(unittest.TestCase):

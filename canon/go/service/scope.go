@@ -34,7 +34,7 @@ const scopeReadLimit = 5 * time.Second
 // the one device they have up, else their default device. A verb that flips to Go and is in the Python set is added here.
 func actsOnLiveDevice(verb string) bool {
 	switch verb {
-	case "tap", "swipe", "key", "back", "type", "look", "screenshot", "ui-tree":
+	case "tap", "swipe", "key", "back", "type", "look", "screenshot", "ui-tree", "logs":
 		return true
 	default:
 		return false

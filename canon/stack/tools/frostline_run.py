@@ -1,5 +1,4 @@
 """Contained JavaScript and TypeScript code mode and its device broker."""
-import argparse
 import base64
 import contextlib
 import fcntl
@@ -466,91 +465,6 @@ def device_reply(op, reply):
 
 TAKE_ENDED_ERRORS = ('still', 'recorder-gone')   # `record --stop` verdicts of a take that is over
 
-
-def broker_logs(a: argparse.Namespace, path: Path, source: str, config: dict, js_log_line: Callable[[dict], dict], fail: Callable[..., Exception]) -> dict:
-    """Read a bounded window of complete, scrubbed lines for the run broker."""
-    import frostline_report as FR
-    import frostline_runs as FRU
-
-    raw_cursor = a.broker_window
-    if raw_cursor and not re.fullmatch(r'(?:[0-9]{1,20}:){2}[0-9]{1,20}', raw_cursor):
-        raise fail('usage', 'invalid log cursor')
-    if (a.tail is None or not 1 <= a.tail <= RUN_LOG_LINES or a.cursor is not None
-            or a.since is not None or a.level is not None or a.head is not None
-            or (a.grep is not None and (not a.grep or len(a.grep) > 256))):
-        raise fail('usage', 'bounded logs need a tail from 1 to 100 and an optional literal filter')
-
-    previous = tuple(map(int, raw_cursor.split(':'))) if raw_cursor else None
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    except FileNotFoundError:
-        return {'ok': True, 'cursor': '0:0:0', 'lines': [], 'truncated': bool(previous and any(previous))}
-    except OSError:
-        raise fail('permission', 'could not safely open device log') from None
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise fail('permission', 'device log must be a regular file')
-        identity = (info.st_dev, info.st_ino)
-        reset = previous and any(previous) and (previous[:2] != identity or previous[2] > info.st_size)
-        start = previous[2] if previous and not reset else 0
-        # Include a byte before the window so an exact line boundary stays intact.
-        cap = 4 * RUN_LOG_BYTES
-        window = max(start, info.st_size - cap)
-        offset = max(0, window - 1)
-        data = os.pread(fd, info.st_size - offset, offset)
-    finally:
-        os.close(fd)
-    end = start
-    if window:
-        boundary, data = data[:1], data[1:]
-        if boundary != b'\n':
-            skip = data.find(b'\n') + 1
-            data = data[skip:] if skip else b''
-            window += skip
-            if skip:
-                end = window
-    complete, sep, _ = data.rpartition(b'\n')
-    # Leave a partial line for the next read. If a window clipped a giant line,
-    # keep its previous offset until a newline allows us to skip it.
-    if sep:
-        end = window + len(complete) + 1
-    truncated = bool(reset or (previous is not None and info.st_size - start > cap))
-    known = FR.gather_secrets(config, None)
-
-    def scrub(text: str) -> str:
-        return FR.scrub_bytes(text.encode('utf-8', 'replace'), known).decode('utf-8', 'replace')
-
-    lines = complete.decode('utf-8', 'replace').split('\n') if sep else []
-    lines_out: list[str] | list[dict[str, str]]
-    if source == 'js':
-        clean = []
-        for line in lines:
-            try:
-                row = json.loads(line)
-            except (ValueError, RecursionError):
-                truncated = True
-                continue
-            if isinstance(row, dict) and row.get('kind') == 'http-origin':
-                continue
-            if not isinstance(row, dict) or not isinstance(row.get('message'), str):
-                truncated = True
-                continue
-            # Legacy levels and fatal flags are normalized by the ordinary JS log reader.
-            row['message'] = '\n'.join(FRU.collapse_pem(scrub(row['message']).splitlines(), loose=True))
-            entry = js_log_line({k: row[k] for k in ('message', 'level', 'kind', 'fatal')
-                                 if isinstance(row.get(k), (str, int, bool))})
-            clean.append({k: scrub(v) for k, v in entry.items() if k in ('kind', 'level', 'message') and isinstance(v, str)})
-        lines_out = [row for row in clean if a.grep is None or a.grep in row['message']]
-    else:
-        lines_out = FRU.collapse_pem([scrub(line) for line in lines], loose=True)
-        if a.grep is not None:
-            lines_out = [line for line in lines_out if a.grep in line]
-    if previous is not None and len(lines_out) > a.tail:
-        truncated = True
-    if previous is None and info.st_size > cap and len(lines_out) < a.tail:
-        truncated = True
-    return {'ok': True, 'cursor': f"{identity[0]}:{identity[1]}:{end}", 'lines': lines_out[-a.tail:], 'truncated': truncated}
 
 
 class Broker:

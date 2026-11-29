@@ -426,6 +426,7 @@
     "find": "public",
     "flow": "core",
     "key": "public",
+    "logs": "public",
     "look": "public",
     "multitouch": "core",
     "ps": "core",

@@ -101,6 +101,8 @@ type Call struct {
 	Remote        bool
 	RunOwnerOnly  bool
 	Team          bool
+	// LogBare keeps the call's arguments out of the call log, which then holds the verb's name alone (a bounded logs read's cursor).
+	LogBare bool
 }
 
 // Handler serves one verb.

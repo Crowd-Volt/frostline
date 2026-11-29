@@ -177,6 +177,7 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/forward_down_linux.go:ForwardsDown",          // host: the device's forward folder, written by the host's forward agent
 		"adapters/hostfacts/forward_down_linux.go:readForwardRecord",     // host: one record of that folder, a small regular file
 		"adapters/hostfacts/forward_down_linux.go:processStart",          // host: /proc/PID/stat of a forward agent
+		"adapters/hostfacts/logs_linux.go:Secrets",                       // host: the kit's own lab fixtures (root-owned), small regular files
 		"adapters/hostfacts/ocr_linux.go:ocrHomeEngine",                  // host: the state's own unpacked Tesseract (its lib and tessdata folders)
 		"adapters/hostfacts/ocr_fetch_linux.go:lockOCRHome",              // host: the state's OCR fetch lock, O_NOFOLLOW, as Python's frostline_ocr takes it
 		"adapters/hostfacts/ocr_fetch_linux.go:ocrDebs",                  // host: the packages this fetch downloaded into its own stage folder
