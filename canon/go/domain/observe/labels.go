@@ -124,6 +124,10 @@ type LabelOptions struct {
 	Width, Height int
 	Orientation   model.Orientation
 	Verbose       bool
+	// Raw lists every named node as the tree has it. The default drops what is not on the screen the person sees or is noise:
+	// views covered by a sheet or another view (the tree's hit test says so), keyboard keys, text that is only an identifier, and a
+	// second entry for the same text in the same place.
+	Raw bool
 }
 
 const labelSampleLimit = 50
@@ -160,6 +164,9 @@ func SummarizeLabels(nodes []Node, opts LabelOptions) LabelSummary {
 		inBar[node.ID] = bar
 		control := isBarControl(node.Class) || node.Button && (bar || node.Synthetic == "system-alert")
 		key, reason := labelCandidate(&node, width, height)
+		if reason == "" && !opts.Raw {
+			reason = noiseReason(&node)
+		}
 		if reason == "" {
 			controls[key] = controls[key] || control
 			if seen[key] {
@@ -178,6 +185,9 @@ func SummarizeLabels(nodes []Node, opts LabelOptions) LabelSummary {
 		rows = append(rows, labelEntry{key: key, row: makeLabelRow(&node, key.name, opts.Verbose)})
 	}
 
+	if !opts.Raw {
+		rows = dropNested(rows, out.Hidden)
+	}
 	slices.SortStableFunc(rows, func(a, b labelEntry) int {
 		if rank := cmp.Compare(math.RoundToEven(float64(a.row.Y)/8), math.RoundToEven(float64(b.row.Y)/8)); rank != 0 {
 			return rank
@@ -336,9 +346,15 @@ func isBarControl(s string) bool {
 }
 
 func nodeRole(n *Node) string {
-	switch {
-	case n.Noninteractive || n.Disabled || n.Hit != nil && !*n.Hit:
+	if n.Noninteractive || n.Disabled || n.Hit != nil && !*n.Hit {
 		return "text"
+	}
+	return kindRole(n)
+}
+
+// kindRole is what the node is, whether or not it can be pressed now: a disabled button is still a button.
+func kindRole(n *Node) string {
+	switch {
 	case n.Field || n.Secure || n.IsSecure || containsAny(n.Class, "TextField", "TextView", "SearchField", "SecureText"):
 		return "field"
 	case strings.HasSuffix(n.Class, "Label") && !n.Button:
@@ -362,4 +378,69 @@ func copyVisible(visible *bool) *bool {
 	}
 	value := *visible
 	return &value
+}
+
+// noiseReason says why a labelled, visible node is left out of the default look, or "".
+func noiseReason(n *Node) string {
+	switch {
+	case n.Keyboard || containsAny(n.Class, "KBKey", "KeyboardLayout"):
+		return "keyboard_key"
+	case n.Hit != nil && !*n.Hit && n.Synthetic == "" && !strings.Contains(n.Class, "StatusBar"):
+		// the tree's hit test at the node's centre reached another view: a sheet or an overlay is above it; text drawn outside its parent edges fails the chain too and reads covered
+		return "covered"
+	case n.Label == "" && n.Text == "" && n.Identifier != "" && kindRole(n) == "text":
+		return "identifier_only"
+	}
+	return ""
+}
+
+// dropNested removes a second entry for the same text where the first holds its centre: a text and the cell that carries it, a button
+// and the image inside it. The one kept is the one that does something (a button, a field, a link), else the first in tree order.
+func dropNested(rows []labelEntry, hidden map[string]int) []labelEntry {
+	byName := make(map[string][]int)
+	for i := range rows {
+		byName[rows[i].row.Label] = append(byName[rows[i].row.Label], i)
+	}
+	drop := make(map[int]bool)
+	for _, group := range byName {
+		for ai, a := range group {
+			for _, b := range group[ai+1:] {
+				if drop[a] || drop[b] || !holds(&rows[a].row, &rows[b].row) && !holds(&rows[b].row, &rows[a].row) {
+					continue
+				}
+				if rank(&rows[b].row) > rank(&rows[a].row) {
+					drop[a] = true
+				} else {
+					drop[b] = true
+				}
+			}
+		}
+	}
+	if len(drop) == 0 {
+		return rows
+	}
+	kept := make([]labelEntry, 0, len(rows)-len(drop))
+	for i := range rows {
+		if !drop[i] {
+			kept = append(kept, rows[i])
+		}
+	}
+	hidden["duplicate"] += len(drop)
+	return kept
+}
+
+// holds says a's frame contains b's centre (within a point).
+func holds(a, b *LabelRow) bool {
+	if len(a.Frame) != 4 {
+		return false
+	}
+	x, y := float64(b.X), float64(b.Y)
+	return x >= float64(a.Frame[0])-1 && x <= float64(a.Frame[0]+a.Frame[2])+1 && y >= float64(a.Frame[1])-1 && y <= float64(a.Frame[1]+a.Frame[3])+1
+}
+
+func rank(r *LabelRow) int {
+	if r.Role == "text" {
+		return 0
+	}
+	return 1
 }

@@ -221,7 +221,20 @@ func (l *logsCall) runArg(ctx context.Context, name string) (run string, saved *
 		if listFailure != nil {
 			return "", nil, listFailure
 		}
-		if newest != "" {
+		switch {
+		case newest == "":
+		case l.cmdDevice() != "":
+			// another session's run is never read under "last": a named device's last run is its own, and with none the answer says
+			// which run is the newest on the box and how to read it on purpose (a failed launch writes no session record, so the
+			// device's last run can be older than the attempt)
+			whose := "the newest run on this box is " + newest + ", which may belong to another session"
+			if l.team && l.account != "" {
+				whose = "your newest run is " + newest // a team member is only ever offered their own runs
+			}
+			return "", nil, fail("not-found", fmt.Sprintf("device %s has no run record of its own to read as its last run; %s", l.cmdDevice(), whose)).
+				with("newest_run", newest).
+				with("next", "frostline logs --run "+newest+"   (to read that run), or frostline run list")
+		default:
 			run, how = newest, "the newest run record"
 		}
 	}

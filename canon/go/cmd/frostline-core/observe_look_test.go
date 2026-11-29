@@ -95,7 +95,7 @@ func TestLookRowsAreTerminalSafeAndTheStoredRowsStayRaw(t *testing.T) {
 			RefTraits: observe.RefTraits{Value: "a\x1b[2Jb", Placeholder: "p\tq"}, Description: "near '" + label + "'"},
 		{Role: "button", Base: "@e2", Ref: "@e2~s9", Description: "unlabeled button 20x20, top, near '\x9b31mred'"},
 	}
-	public := projectRefRows(rows)
+	public := observe.ProjectRefRows(rows)
 	body, err := json.Marshal(public)
 	if err != nil {
 		t.Fatal(err)

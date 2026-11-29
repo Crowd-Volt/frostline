@@ -85,7 +85,7 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 		if result.regional {
 			stableMS = 0
 			if result.settled {
-				stableMS = observe.LoopHold * 1000
+				stableMS = max(ms, observe.LoopHold*1000) // the hold the wait kept: the loop hold, or the caller's longer ms
 			}
 		}
 		var activity any

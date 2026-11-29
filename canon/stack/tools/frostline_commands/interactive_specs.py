@@ -133,6 +133,12 @@ class LookArgs:
         action="store_true",
         help="show every visible label in the tree",
     )
+    raw: bool = flag(
+        False,
+        "--raw",
+        action="store_true",
+        help="list every named node as the tree has it. By default a look leaves out what a person does not see or does not need: views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: --raw shows it), keyboard keys, text that is only an identifier, and a second entry for the same text in the same place (nodes_hidden counts them)",
+    )
     only: str | None = flag(
         None,
         "--only",

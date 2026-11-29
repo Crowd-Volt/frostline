@@ -242,6 +242,19 @@ func (w *StillWatch) regional(t float64) *StillVerdict {
 			covered++
 		}
 	}
+	// An explicit hold longer than the loop hold is the caller's: the screen outside the moving region must have been still that long
+	// (d.wait({still: true, ms: 2500}) came back after about a second, with a spinner on screen).
+	if w.quiet > LoopHold {
+		outside := w.t0
+		for i, at := range w.changedAt {
+			if !inside[i] && (w.watch == nil || w.watch[i]) {
+				outside = max(outside, at)
+			}
+		}
+		if t-outside < w.quiet {
+			return nil
+		}
+	}
 	if float64(covered) <= regionalShare*float64(area) || loopMS != 0 {
 		return &StillVerdict{Still: area > covered, Animating: &rect, Regional: true, Moving: &motion, LoopMS: loopMS}
 	}

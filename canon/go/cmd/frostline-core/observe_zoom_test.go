@@ -15,21 +15,6 @@ import (
 	"frostline/domain/observe"
 )
 
-func TestBoundedLookZoomPadsAndClipsToDisplay(t *testing.T) {
-	t.Parallel()
-	box, ok := parseZoom("0, 1, 20, 30")
-	if !ok {
-		t.Fatal("valid rectangle was rejected")
-	}
-	got, err := boundedZoom(box, 402, 874)
-	if err != nil || got != image.Rect(0, 0, 24, 35) {
-		t.Fatalf("crop %v, error %v", got, err)
-	}
-	if _, err := boundedZoom([4]float64{0, 0, 402, 874}, 402, 874); !errors.Is(err, errLookZoom) {
-		t.Fatalf("oversized crop accepted: %v", err)
-	}
-}
-
 type zoomSessionFixture struct {
 	lookPixelFixture
 }

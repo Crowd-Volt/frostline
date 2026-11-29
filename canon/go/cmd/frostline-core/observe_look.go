@@ -26,7 +26,7 @@ type lookLabelReply struct {
 
 	ImageReason string           `json:"image_reason,omitempty"`
 	Next        string           `json:"next,omitempty"`
-	Rows        *[]lookPublicRow `json:"rows,omitempty"`
+	Rows        *[]observe.PublicRow `json:"rows,omitempty"`
 	RowsTotal   *int             `json:"rows_total,omitempty"`
 	ImageBounds *lookBounds      `json:"image_bounds,omitempty"`
 	Blank       *observe.PyFloat `json:"blank_pct,omitempty"`
@@ -83,7 +83,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		return observeError(wire.CodeUsage, "invalid look arguments", 2)
 	}
 	limit := 50
-	opts := observe.LabelOptions{Limit: &limit}
+	opts := observe.LabelOptions{Limit: &limit, Raw: lookFlag(args.Raw)}
 	if args.Labels != nil {
 		if *args.Labels < 0 {
 			return observeError(wire.CodeUsage, "--labels takes a nonnegative count", 2)
@@ -109,7 +109,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	}
 	var labels observe.LabelSummary
 	var geometry model.Geometry
-	var publicRows *[]lookPublicRow
+	var publicRows *[]observe.PublicRow
 	var generation uint64
 	skippedTree := false
 	var pixels lookCaptureSession = device
@@ -131,8 +131,14 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		if rowErr != nil {
 			return observeError(wire.CodeEvidenceUnavailable, "the resident could not publish checked screen refs", 21)
 		}
-		projected := projectRefRows(rows)
+		projected := observe.ProjectRefRows(rows)
 		publicRows, generation, geometry = &projected, gen, scene
+		// one shape: the same entries are in labels too (without refs), so a script that reads labels never meets a look without them
+		var treeErr error
+		if labels, _, treeErr = device.Labels(ctx, observe.LabelOptions{Raw: opts.Raw}); treeErr != nil {
+			return captureFailure(treeErr)
+		}
+		labels.KeepRoles(*args.Only, opts.Limit)
 	case lookReadsTree(args, opts.Limit):
 		var treeErr error
 		labels, geometry, treeErr = device.Labels(ctx, opts)
@@ -157,7 +163,8 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	if publicRows != nil {
 		count := len(*publicRows)
 		out.RowsTotal = &count
-	} else if !skippedTree {
+	}
+	if !skippedTree {
 		out.LabelSummary = &labels
 	}
 	out.treeSkipped = skippedTree
@@ -168,6 +175,9 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	if shown := len(labels.Labels); shown < labels.LabelCount {
 		out.LabelsNote = fmt.Sprintf("%d of %d labels shown. Pass --all-labels to see all.", shown, labels.LabelCount)
 	}
+	if note := observe.NoiseNote(labels.Hidden); note != "" {
+		out.LabelsNote = strings.TrimSpace(out.LabelsNote + " " + note)
+	}
 	if lookNeedsPixels(args, lookVisibleCount(&out)) || labels.SystemAlert != nil {
 		if captureErr := addLookPixels(ctx, pixels, args, geometry.Orientation, &out); captureErr != nil {
 			return captureFailure(captureErr)
@@ -176,7 +186,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	if args.Zoom != nil {
 		if zoomErr := addLookZoom(ctx, device, *args.Zoom, geometry.Orientation, &out); zoomErr != nil {
 			if errors.Is(zoomErr, errLookZoom) {
-				return observeError(wire.CodeUsage, errLookZoom.Error(), 2)
+				return observeError(wire.CodeUsage, zoomErr.Error(), 2)
 			}
 			return captureFailure(zoomErr)
 		}
@@ -209,7 +219,7 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 		}
 		for i := range labels.Labels {
 			row := &labels.Labels[i]
-			fmt.Fprintf(&page, "  %s  (%g,%g)\n", row.Label, row.X, row.Y)
+			fmt.Fprintf(&page, "  %g,%g %s %s\n", row.X, row.Y, row.Role, row.Label)
 		}
 		if out.Rows != nil {
 			for _, row := range *out.Rows {
@@ -250,15 +260,6 @@ func lookLabels(ctx context.Context, c *service.Request, state string, uid uint3
 	return service.Reply{Started: true}
 }
 
-type lookPublicRow struct {
-	Label       *string `json:"label,omitempty"`
-	Ref         string  `json:"ref"`
-	Role        string  `json:"role"`
-	Description string  `json:"desc,omitempty"`
-	observe.RefTraits
-	Center [2]observe.PyFloat `json:"c"`
-}
-
 func lookVisibleCount(out *lookLabelReply) int {
 	if out.RowsTotal != nil {
 		return *out.RowsTotal
@@ -267,21 +268,6 @@ func lookVisibleCount(out *lookLabelReply) int {
 		return out.LabelCount
 	}
 	return 0
-}
-
-// projectRefRows turns the published rows into the rows a caller sees. The rows
-// carry the guest's strings unchanged, because the legacy resolver compares them
-// exactly, so every row passes through Terminal before anything is printed or
-// encoded: no escape sequence or control character leaves in a label, a
-// description, a value or a placeholder.
-func projectRefRows(rows []observe.RefRow) []lookPublicRow {
-	projected := make([]lookPublicRow, 0, len(rows))
-	for i := range rows {
-		row := rows[i].Terminal()
-		projected = append(projected, lookPublicRow{RefTraits: row.RefTraits, Ref: row.Ref, Role: row.Role, Label: row.Label,
-			Center: [2]observe.PyFloat{observe.PyFloat(row.Center[0]), observe.PyFloat(row.Center[1])}, Description: row.Description})
-	}
-	return projected
 }
 
 // lookReadsTree reports whether a look reads the accessibility tree. A limit of

@@ -14,7 +14,7 @@ import (
 // record. It holds the device input lock from the generation read to the
 // write, so a mutating action cannot interleave with a publication.
 func (s *ObservationSession) PublishRefRows(ctx context.Context, scope string, authorize func() error) ([]observe.RefRow, uint64, model.Geometry, error) {
-	return publishRefRows(ctx, &s.session, s.device, refSource{tree: s.uprightTree, check: s.Check}, scope, authorize)
+	return publishRefRows(ctx, &s.session, s.device, refSource{tree: func(ctx context.Context) (validated.Tree, model.Geometry, error) { return s.uprightTree(ctx, false) }, check: s.Check}, scope, authorize)
 }
 
 // refSource is the live evidence a publication needs: the upright tree, and a

@@ -122,6 +122,21 @@
         "const": true
       },
       {
+        "name": "raw",
+        "flags": [
+          "--raw"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "list every named node as the tree has it. By default a look leaves out what a person does not see or does not need: views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: --raw shows it), keyboard keys, text that is only an identifier, and a second entry for the same text in the same place (nodes_hidden counts them)",
+        "metavar": null,
+        "const": true
+      },
+      {
         "name": "only",
         "flags": [
           "--only"
@@ -238,7 +253,8 @@
           7,
           8,
           9,
-          10
+          10,
+          11
         ]
       }
     ],

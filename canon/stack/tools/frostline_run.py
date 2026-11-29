@@ -394,7 +394,7 @@ ARG_KEYS = {
     'type': 'target text submit replace via',
     'swipe': 'x1 y1 x2 y2 ms', 'key': 'name count hold', 'back': 'timeout',
     'wait': 'label gone contains still ms timeout or_after',
-    'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff allLabels',
+    'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff allLabels raw',
     'screenshot': 'path native scale',
     'take': 'action seconds video dir',
     'open_url': 'url wait', 'logs': 'source tail grep since_last',
@@ -404,7 +404,7 @@ ARG_KEYS = {
     'appearance': 'style', 'inspect': '',
 }
 GUEST_OPS = ('device', 'watch', 'tree', 'rows', 'artifacts', 'search', 'uncaught', 'clock')
-BOOL_KEYS = {'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native'}
+BOOL_KEYS = {'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native', 'raw'}
 
 
 APPEARANCES = ('light', 'dark')
@@ -723,7 +723,7 @@ class Broker:
                 raise ValueError('choose one of image, zoom and diff')
             if zoom is not None:
                 if isinstance(zoom, dict) and set(zoom) == {'x', 'y', 'w', 'h'}:
-                    zoom = ','.join(str(_num(zoom[key], key, -4000 if key in 'xy' else 0.001, 4000))
+                    zoom = ','.join('%g' % _num(zoom[key], key, -4000 if key in 'xy' else 0.001, 4000)
                                     for key in ('x', 'y', 'w', 'h'))
                 argv.append('--zoom=' + _str(zoom, 'zoom', 256))
             if args.get('only') is not None:
@@ -735,6 +735,8 @@ class Broker:
                 argv.append('--all-labels')
             elif args.get('labels') is not None:
                 argv += ['--labels', str(_int(args['labels'], 'labels', 0, 200))]
+            if args.get('raw'):
+                argv.append('--raw')
             return argv, args.get('only') or 'look', 'look'
 
         if op == 'up':
@@ -1724,6 +1726,7 @@ class Broker:
             res = {k: v for k, v in res.items() if k != 'png_b64'}
 
         if kind == 'rows' and ok:
+            res.pop('labels', None)   # d.rows is the refs; the same entries without refs are not paid for twice
             rows = res.get('rows') or []
             if args.get('diff') and self.last_rows is not None:
                 prev_keys = {(r.get('role'), r.get('label') or r.get('desc')) for r in self.last_rows}

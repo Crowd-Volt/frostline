@@ -294,6 +294,7 @@ VERBS = {
             "--zoom": "T",
             "--labels": "N:200",
             "--all-labels": "F",
+            "--raw": "F",
             "--only": "W",
         },
     ),

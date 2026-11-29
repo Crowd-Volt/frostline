@@ -689,6 +689,54 @@ class LookImage(unittest.TestCase):
             (code, json.loads(out)), (0, [False, "no-image-channel", "undefined"]), out
         )
 
+    def test_a_zoom_rect_and_its_string_form_reach_look_as_the_same_region(
+        self,
+    ) -> None:
+        """the DJ team's d.look({zoom: {x,y,w,h}}) and zoom: "0,180,402,280" were reported rejected: both pass as --zoom=x,y,w,h
+        (a region too big for 3x now comes back at a smaller scale, in the core)"""
+
+        class Spy(Device):
+            argvs: list[list[str]] = []
+
+            def __call__(
+                self, argv: list[str], run_id: str, **more: object
+            ) -> dict[str, Any]:
+                if argv[3] == "look":
+                    self.argvs.append(list(argv))
+                return super().__call__(argv, run_id, **more)
+
+        device = Spy(look={"ok": True, "cmd": "look", "labels": []})
+        code, out, _ = bridge.run_guest(
+            'd.look({zoom: {x: 0, y: 180, w: 402, h: 280}}); d.look({zoom: "0,180,402,280"}); return 1',
+            device,
+        )
+        self.assertEqual(code, 0, out)
+        self.assertEqual(
+            [[a for a in argv if a.startswith("--zoom")] for argv in device.argvs],
+            [["--zoom=0,180,402,280"]] * 2,
+        )
+
+    def test_raw_asks_look_for_every_named_node(self) -> None:
+        """a default look leaves out covered views, keyboard keys, id-only text and repeats; raw: true is the opt-in"""
+
+        class Spy(Device):
+            argvs: list[list[str]] = []
+
+            def __call__(
+                self, argv: list[str], run_id: str, **more: object
+            ) -> dict[str, Any]:
+                if argv[3] == "look":
+                    self.argvs.append(list(argv))
+                return super().__call__(argv, run_id, **more)
+
+        device = Spy(look={"ok": True, "cmd": "look", "labels": []})
+        code, out, _ = bridge.run_guest(
+            "d.look(); d.look({raw: true, labels: 80}); return 1", device
+        )
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("--raw", device.argvs[0])
+        self.assertIn("--raw", device.argvs[1])
+
     def test_a_zoom_without_a_channel_says_why_too(self) -> None:
         code, out, _ = bridge.run_guest(
             "const r = d.look({zoom: {x: 0, y: 0, w: 10, h: 10}}); return [r.image_attached, r.image_reason]",

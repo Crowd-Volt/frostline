@@ -358,8 +358,12 @@ func (w *waiter) found(candidates []observe.Node, hits []int, screen *ports.Scre
 	}
 	node := newObject().set("i", h.ID).set("label", label).set("c", pyList(h.Center)).set("f", pyList(h.Frame)).
 		set("cls", h.Class).set("button", h.Button)
-	return newObject().set("ok", true).set("label", w.label).set("polls", polls).set("checks", w.tw.checks).set("node", node).
+	out := newObject().set("ok", true).set("label", w.label).set("polls", polls).set("checks", w.tw.checks).set("node", node).
 		set("matches", len(hits))
+	if w.evidence != nil {
+		out.set("new_since", w.evidence.Kind) // --new: the input whose screen was the baseline (a wait-for is never one)
+	}
+	return out
 }
 
 func firstNonEmpty(values ...string) string {
@@ -407,6 +411,9 @@ func (w *waiter) timedOut(ctx context.Context, nodes []observe.Node, cut *observ
 	if stall != nil {
 		line, next = w.stallReply(stall, line, next)
 		more.set("read_state", stall.read.State).set("queued_ms", queuedMS(stall.read)).set("waited_ms", int64(math.Round(stall.read.WaitedMS)))
+	}
+	if w.evidence != nil {
+		more.set("new_since", w.evidence.Kind)
 	}
 	timeout := w.timeout
 	suffix := ""

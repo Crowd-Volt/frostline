@@ -270,12 +270,12 @@ func TestWaitForNewIgnoresWhatWasThereBeforeTheAction(t *testing.T) {
 	record, _ := json.Marshal(map[string]any{"before": before, "salt": salt, "kind": "tap"})
 	o := &fakeObserver{files: map[string][]byte{lastActionRecord: record}, screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
 	got := serve(t, o, "wait-for", `{"label":"General","new":true,"timeout":2}`)
-	if got.str("error") != "timeout" || !strings.Contains(got.str("message"), "no new visible node labelled 'General'") {
+	if got.str("error") != "timeout" || !strings.Contains(got.str("message"), "no new visible node labelled 'General'") || got.str("new_since") != "tap" {
 		t.Fatalf("answer %s", got.stdout)
 	}
 	o = &fakeObserver{files: map[string][]byte{lastActionRecord: record}, screens: []ports.Screen{screenOf(on(1, "General", 200, 300), on(2, "General", 200, 340))}}
-	if got = serve(t, o, "wait-for", `{"label":"General","new":true,"timeout":2}`); !got.flag("ok") {
-		t.Fatalf("a second General is new: %s", got.stdout)
+	if got = serve(t, o, "wait-for", `{"label":"General","new":true,"timeout":2}`); !got.flag("ok") || got.str("new_since") != "tap" {
+		t.Fatalf("a second General is new, and the answer names the input it is new since: %s", got.stdout)
 	}
 	o = &fakeObserver{screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
 	if got = serve(t, o, "wait-for", `{"label":"General","new":true,"timeout":2}`); got.str("error") != "expectation" {
@@ -341,6 +341,9 @@ func TestWaitStableSettlesOnAStillScreenAndReportsALoop(t *testing.T) {
 	got = serve(t, o, "wait-stable", `{"ms":300,"timeout":20}`)
 	if !got.flag("ok") || !got.flag("still") || got.body["animating"] == nil || string(got.body["loop_ms"]) == "" {
 		t.Fatalf("a spinner: %s", got.stdout)
+	}
+	if got = serve(t, o, "wait-stable", `{"ms":2500,"timeout":20}`); !got.flag("ok") || !got.flag("still") || string(got.body["stable_ms"]) != "2500" {
+		t.Fatalf("a spinner with a longer hold reports the hold it kept: %s", got.stdout)
 	}
 }
 

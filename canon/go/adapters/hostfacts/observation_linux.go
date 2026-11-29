@@ -153,7 +153,7 @@ func (s *ObservationSession) Completed() observe.Report { return s.completed }
 
 // Labels summarizes the tree in the interface coordinate space.
 func (s *ObservationSession) Labels(ctx context.Context, opts observe.LabelOptions) (observe.LabelSummary, model.Geometry, error) {
-	tree, geometry, err := s.uprightTree(ctx)
+	tree, geometry, err := s.uprightTree(ctx, !opts.Raw) // the default look drops what a sheet or another view covers: it needs the hit test
 	if err != nil {
 		return observe.LabelSummary{}, model.Geometry{}, err
 	}
@@ -164,7 +164,7 @@ func (s *ObservationSession) Labels(ctx context.Context, opts observe.LabelOptio
 
 // MatchLabels reads a current, generation-fenced sample of visible labels.
 func (s *ObservationSession) MatchLabels(ctx context.Context, label string, contains bool) ([]observe.LabelMatch, error) {
-	tree, geometry, err := s.uprightTree(ctx)
+	tree, geometry, err := s.uprightTree(ctx, false)
 	if err != nil {
 		return nil, err
 	}
@@ -186,12 +186,12 @@ func (s *ObservationSession) DisplayGeometry(ctx context.Context) (model.Geometr
 	return geometry, nil
 }
 
-func (s *ObservationSession) uprightTree(ctx context.Context) (validated.Tree, model.Geometry, error) {
+func (s *ObservationSession) uprightTree(ctx context.Context, hit bool) (validated.Tree, model.Geometry, error) {
 	orientation, err := s.Orientation(ctx)
 	if err != nil {
 		return validated.Tree{}, model.Geometry{}, err
 	}
-	tree, err := s.FullTree(ctx, false, false)
+	tree, err := s.FullTree(ctx, false, hit)
 	if err != nil {
 		return validated.Tree{}, model.Geometry{}, err
 	}

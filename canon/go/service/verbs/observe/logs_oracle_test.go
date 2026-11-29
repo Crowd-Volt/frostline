@@ -280,9 +280,26 @@ func TestLogsEqualsPython(t *testing.T) {
 	onPurpose := map[int]string{
 		86: `--grep x --level fatal: Python's two rows matched only the x inside the fixture secret, which --grep no longer sees`,
 	}
+	// `--run last` on a device with no run record of its own no longer reads the newest run on the box (another session's, in the DJ
+	// team's report): it answers not-found and names that run. Python read it.
+	ownRunOnly := map[int]bool{246: true, 288: true, 290: true, 325: true, 375: true}
 	for i := range w.Cases {
 		c := &w.Cases[i]
 		got, code := logsReply(t, &w, c)
+		if ownRunOnly[i] {
+			var kind, newest string
+			_ = json.Unmarshal(got["error"], &kind)
+			_ = json.Unmarshal(got["newest_run"], &newest)
+			if code != 7 || kind != "not-found" || newest == "" {
+				t.Errorf("case %d (%s): last of a device with no run record of its own: exit %d, %v", i, describeCase(c), code, got)
+			}
+			var message string
+			_ = json.Unmarshal(got["message"], &message)
+			if member := len(c.Team) == 2 && c.Team[0] != "" && c.Team[1] != true; member && strings.Contains(message, "another session") {
+				t.Errorf("case %d (%s): a team member is offered their own runs, not told one may be another's: %s", i, describeCase(c), message)
+			}
+			continue
+		}
 		if why := onPurpose[i]; why != "" {
 			if code != 0 || string(got["count"]) != "0" || string(got["lines"]) != "[]" {
 				t.Errorf("case %d (%s), %s: %v", i, describeCase(c), why, got)
