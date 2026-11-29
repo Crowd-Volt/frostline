@@ -45,13 +45,13 @@ done
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per documented variant
   F="python3 -B $CANON/stack/tools/frostline.py"
-  # `down` is the Go core's and the lab CLI refuses it: the recording's launches end through the installed command
-  inst_down() { sudo -n -u frostline env -C / FROSTLINE_OUTPUT=json HOME=/var/lib/frostline/home /usr/local/bin/frostline down < /dev/null; }
+  # a recording's launch runs from this tree as this user, so the tree stops it itself (the box service's `down` cannot reach it)
+  lab_down() { python3 -B "$CANON/stack/tools/lab_down.py" < /dev/null; }
   grep -v "^#" "$HERE/variants.txt" | sed "s/#.*//" | while read -r v; do [ -n "$v" ] || continue
     case "$v" in xct.*) continue ;; esac   # lab 3 0232: recorded by --record-xct below
     t=pbrec; [ "$v" = default ] || t="pbrec+$v"
     $F up --ephemeral --name "kitrec-${v//_/-}-$(date +%s)" --minutes 10 --app "$RECAPP" --ui-timeout 240 --timeout 380 --variant "$t" < /dev/null | cut -c1-120   # canon4.12: stdin closed (a launch read the variant list)
-    inst_down | cut -c1-80
+    lab_down | cut -c1-200
   done
   # lab 3 0232: XCTest launches run without the hosted services (launch.py: no services/share sheet for xct), so their observer
   # link differs from every `up` variant; an installed kit without these entries refuses every `frostline test` at observer-link
@@ -59,7 +59,7 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
   for x in ${RECXCT[@]+"${RECXCT[@]}"}; do
     d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
     $F test "$d" ${tg:+--target "$tg"} --name "kitrec-xct-$(date +%s)" --variant pbrec --max-iterations 1 --minutes 10 < /dev/null | cut -c1-160
-    inst_down | cut -c1-80
+    lab_down | cut -c1-200
   done
   for x in ${RECUI[@]+"${RECUI[@]}"}; do
     d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
@@ -67,7 +67,7 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
     FROSTLINE_UITEST_TARGET_JOB=1 FROSTLINE_UITEST_APP_SCENE=1 FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1 \
       $F test "$d" ${tg:+--target "$tg"} --name "kitrec-ui-$(date +%s)" --variant pbrec \
         --max-iterations 1 --minutes 10 --test-hang 600 --stall 700 < /dev/null | cut -c1-160 || rc=$?
-    inst_down | cut -c1-80
+    lab_down | cut -c1-200
     [ "$rc" = 0 ] || { echo "UI prebuilt recording failed (test exit $rc)"; exit "$rc"; }
   done
   exit 0
