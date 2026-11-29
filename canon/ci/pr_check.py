@@ -100,6 +100,7 @@ REPO = Path(__file__).resolve().parents[2]
 # one (lab tooling). The private tree runs both; an export carries a copy with only `public`. Paths are relative to the repo root.
 SUITES_FILE = REPO / 'canon/ci/suites.json'
 _TI = []
+WARNINGS = []   # a full check's warnings (merge_warnings), repeated after its verdict
 
 
 def ti():
@@ -1311,17 +1312,40 @@ def tests(suites, env, run_dir, only=None, own_slot=True, record=None, profile=N
 
 # ---- --changed: the test files a diff can affect (for iterating; never the check of record) -------------------------------
 
+def merge_base(base=None):
+    """HEAD's merge base with origin/main (or main, or `base`); None when git cannot say."""
+    for ref in ([base] if base else ['origin/main', 'main']):
+        r = subprocess.run(['git', '-C', str(REPO), 'merge-base', 'HEAD', ref], capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    return None
+
+
+def merge_warnings():
+    """Warnings a full check ends with; they never change its verdict. Today one, from a module a public export leaves out:
+    a change to verb routing, the installer or the release scripts whose pull request names no canary-lite PASS."""
+    module = REPO / 'canon/valtools/release-driver/canary_lite_note.py'
+    if not module.is_file():
+        return []
+    try:
+        base, paths = merge_base(), changed_paths()
+        if not base or not paths:
+            return []
+        spec = importlib.util.spec_from_file_location('frostline_canary_lite_note', module)
+        note = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(note)
+        return note.for_checkout(REPO, paths, base)
+    except Exception as exc:   # a reminder that breaks says so; it does not take the check with it
+        return [f'PR-CHECK WARNING canary-lite: the reminder itself failed: {exc!r}']
+
+
 def changed_paths(base=None):
     """Paths (relative to the repo) that differ from the merge base with origin/main (or main), plus untracked files. None when git
     cannot say."""
     def git(*args):
         r = subprocess.run(['git', '-C', str(REPO)] + list(args), capture_output=True, text=True)
         return r.stdout.strip() if r.returncode == 0 else None
-    mb = None
-    for ref in ([base] if base else ['origin/main', 'main']):
-        mb = git('merge-base', 'HEAD', ref)
-        if mb:
-            break
+    mb = merge_base(base)
     if not mb:
         return None
     diff, new = git('diff', '--name-only', '--no-renames', mb), git('ls-files', '--others', '--exclude-standard')
@@ -2073,7 +2097,8 @@ def summarize(log_text, rc, log_path, limit=WAIT_LINES):
     lint = [l[:200] for l in lines if re.match(r'\S+:\d+:\d+: [A-Z]+\d+ ', l)]
     reruns = [l.strip() for l in lines if l.strip().startswith('RERUN-PASSED ')]
     leaks = [l.strip() for l in lines if re.match(r'  \S+: \S+: \d+ \(', l)]
-    rows = [e[1] for e in extra] + ['%s %s (%s)' % t for t in seen] + lint + leaks + reruns
+    warnings = list(dict.fromkeys(l[:300] for l in lines if l.startswith('PR-CHECK WARNING ')))
+    rows = warnings + [e[1] for e in extra] + ['%s %s (%s)' % t for t in seen] + lint + leaks + reruns
     room = limit - len(out)
     if len(rows) > room:
         rows = rows[:room - 1] + ['(+%d more lines: see the log)' % (len(rows) - room + 1)]
@@ -2521,6 +2546,11 @@ def main(argv=None):
         return fast_check(SUITES)
     full = not (a.lint or a.suite or a.only or a.changed or a.affected or a._units or a._inventory
                 or a.inventory is not None)
+    if full and not (os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER') or os.environ.get('FROSTLINE_PR_CHECK_BUDGET_HELD')):
+        # computed where the pull request can be read (a runner has no GitHub credentials), said again after the verdict
+        WARNINGS[:] = merge_warnings()
+        for line in WARNINGS:
+            say(line)
     fast_done = os.environ.pop('FROSTLINE_PR_CHECK_FAST_DONE', None)
     if full and not (fast_done or os.environ.get('FROSTLINE_PR_CHECK_ON_RUNNER')):
         rc = fast_check(SUITES)
@@ -2715,4 +2745,7 @@ def terminate(signum, _frame):
 if __name__ == '__main__':
     signal.signal(signal.SIGTERM, terminate)
     signal.signal(signal.SIGHUP, terminate)
-    sys.exit(main())
+    rc = main()
+    for line in WARNINGS:
+        say(line)
+    sys.exit(rc)
