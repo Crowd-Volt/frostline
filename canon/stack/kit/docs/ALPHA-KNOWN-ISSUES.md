@@ -529,7 +529,10 @@ Newer tools again on the 4.37.8 runtime: the core, the prebuilt files and the la
   own account pass `--junit PATH` for a copy of the results. Before, a failed run could say `ok: false` and nothing else.
 - **`look` lists up to 50 labels (it was 20) and never drops labels silently.** On a screen with more than the limit it
   keeps the buttons of navigation bars, tab bars, toolbars and alerts, says "N of M labels shown" (`labels_note`), and
-  `look --all-labels` (MCP: `all_labels: true`) lists every one.
+  `look --all-labels` (MCP: `all_labels: true`) lists every one. A default `look` lists what a person sees once: it
+  leaves out views covered by a sheet or another view, keyboard keys, text that is only an identifier and repeats of a text
+  already listed, and `labels_note` says how many of each; `--all-labels` lifts the limit and keeps that filter, `--raw`
+  turns the filter off.
 - **`ui-tree --compact` and the terminal tree read in screen order**, top to bottom, so the controls of a presented sheet
   come where they are on screen and not after everything under the sheet. `ui-tree` without `--compact` keeps the tree's
   own order in JSON.

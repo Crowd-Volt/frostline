@@ -11,8 +11,8 @@ func TestLookNoiseNoteNamesWhatWasLeftOut(t *testing.T) {
 	if got := NoiseNote(map[string]int{"duplicate": 3, "not_visible": 9}); got != "" {
 		t.Fatalf("a repeat and an invisible node are not noise to announce: %q", got)
 	}
-	got := NoiseNote(map[string]int{"covered": 38, "keyboard_key": 66, "identifier_only": 2})
-	want := "Left out: 38 covered by a sheet or another view, 66 keyboard keys, 2 text that is only an identifier. Pass --raw to list them."
+	got := NoiseNote(map[string]int{"covered": 38, "keyboard_key": 66, "identifier_only": 2, "repeated": 3})
+	want := "Left out: 38 covered by a sheet or another view, 66 keyboard keys, 2 text that is only an identifier, 3 repeats of a text already listed. Pass --raw to list them."
 	if got != want {
 		t.Fatalf("note %q, want %q", got, want)
 	}

@@ -10,6 +10,7 @@ func NoiseNote(hidden map[string]int) string {
 	var parts []string
 	for _, reason := range [...]struct{ key, words string }{
 		{"covered", "covered by a sheet or another view"}, {"keyboard_key", "keyboard keys"}, {"identifier_only", "text that is only an identifier"},
+		{"repeated", "repeats of a text already listed"},
 	} {
 		if n := hidden[reason.key]; n > 0 {
 			parts = append(parts, fmt.Sprintf("%d %s", n, reason.words))

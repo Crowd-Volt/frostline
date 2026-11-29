@@ -130,13 +130,13 @@ class LookArgs:
         False,
         "--all-labels",
         action="store_true",
-        help="show every visible label in the tree",
+        help="lift the limit of 50 labels: list every label the default look keeps (covered views, keyboard keys, identifier-only text and repeats stay left out and are named in labels_note; add --raw to list those too)",
     )
     raw: bool = flag(
         False,
         "--raw",
         action="store_true",
-        help="list every named node as the tree has it. By default a look leaves out what a person does not see or does not need: views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: --raw shows it), keyboard keys, text that is only an identifier, and a second entry for the same text in the same place (nodes_hidden counts them)",
+        help="turn the filter off: list every named node as the tree has it, with no note. By default a look lists what a person sees once: it leaves out views covered by a sheet or another view (text drawn outside its parent's edges reads covered too: --raw shows it), keyboard keys, text that is only an identifier, and repeats of a text already listed (nodes_hidden counts each; labels_note says what was left out). The limit of 50 labels still applies: add --all-labels to lift it",
     )
     only: str | None = flag(
         None,

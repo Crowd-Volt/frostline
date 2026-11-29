@@ -50,7 +50,7 @@ func TestDefaultLookDropsWhatIsCoveredNoisyOrTwice(t *testing.T) {
 		t.Fatalf("the Add Account kept is the button, not its text: %+v", got.Labels[2])
 	}
 	hidden := got.Hidden
-	if hidden["covered"] != 1 || hidden["keyboard_key"] != 2 || hidden["identifier_only"] != 1 || hidden["duplicate"] != 1 {
+	if hidden["covered"] != 1 || hidden["keyboard_key"] != 2 || hidden["identifier_only"] != 1 || hidden["repeated"] != 1 || hidden["duplicate"] != 0 {
 		t.Fatalf("hidden counts: %v", hidden)
 	}
 }
@@ -73,7 +73,7 @@ func TestDefaultLookOnRecordedScreens(t *testing.T) {
 		app                                               string
 		raw, shown, covered, keys, idOnly, repeatsDropped int
 	}{
-		{"icecubes", 126, 22, 34, 67, 3, 0},
+		{"icecubes", 126, 22, 34, 67, 3, 1},
 		{"wikipedia", 10, 7, 1, 0, 2, 0},
 		{"bluesky", 8, 4, 2, 0, 2, 0},
 		{"localsend", 2, 1, 0, 0, 1, 0},
@@ -89,9 +89,9 @@ func TestDefaultLookOnRecordedScreens(t *testing.T) {
 		all := observe.SummarizeLabels(screen.Nodes, observe.LabelOptions{Width: 402, Height: 874, Raw: true})
 		def := observe.SummarizeLabels(screen.Nodes, observe.LabelOptions{Width: 402, Height: 874})
 		if all.LabelCount != c.raw || def.LabelCount != c.shown || def.Hidden["covered"] != c.covered || def.Hidden["keyboard_key"] != c.keys ||
-			def.Hidden["identifier_only"] != c.idOnly {
-			t.Errorf("%s: raw %d, default %d, hidden %v; want raw %d, default %d, covered %d, keys %d, id-only %d", c.app, all.LabelCount, def.LabelCount,
-				def.Hidden, c.raw, c.shown, c.covered, c.keys, c.idOnly)
+			def.Hidden["identifier_only"] != c.idOnly || def.Hidden["repeated"] != c.repeatsDropped {
+			t.Errorf("%s: raw %d, default %d, hidden %v; want raw %d, default %d, covered %d, keys %d, id-only %d, repeats %d", c.app, all.LabelCount, def.LabelCount,
+				def.Hidden, c.raw, c.shown, c.covered, c.keys, c.idOnly, c.repeatsDropped)
 		}
 		// everything shown by default is in the raw list, and what is missing is exactly what the counts say
 		inRaw := map[string]bool{}
@@ -103,9 +103,13 @@ func TestDefaultLookOnRecordedScreens(t *testing.T) {
 				t.Errorf("%s: %q (%s) is in the default look and not in the raw one", c.app, row.Label, row.Role)
 			}
 		}
-		left := def.Hidden["covered"] + def.Hidden["keyboard_key"] + def.Hidden["identifier_only"] + def.Hidden["duplicate"] - all.Hidden["duplicate"]
+		left := def.Hidden["covered"] + def.Hidden["keyboard_key"] + def.Hidden["identifier_only"] + def.Hidden["repeated"] + def.Hidden["duplicate"] - all.Hidden["duplicate"]
 		if all.LabelCount-def.LabelCount != left {
 			t.Errorf("%s: %d entries fewer by default but the counts explain %d", c.app, all.LabelCount-def.LabelCount, left)
+		}
+		// the note is there exactly when the default look listed fewer than --raw
+		if noted := observe.NoiseNote(def.Hidden) != ""; noted != (all.LabelCount != def.LabelCount) {
+			t.Errorf("%s: note %q, but raw lists %d and the default %d", c.app, observe.NoiseNote(def.Hidden), all.LabelCount, def.LabelCount)
 		}
 		// nothing a person could press is lost to a repeat or an identifier, node by node: every raw button, field or tab, and every node
 		// flagged a button or a field (greyed out ones too), is still listed by its name, unless the node is covered or a keyboard key

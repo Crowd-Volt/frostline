@@ -396,6 +396,8 @@ func noiseReason(n *Node) string {
 
 // dropNested removes a second entry for the same text where the first holds its centre: a text and the cell that carries it, a button
 // and the image inside it. The one kept is the one that does something (a button, a field, a link), else the first in tree order.
+// They are counted as "repeated", not "duplicate": a duplicate (the same text at the same point) is dropped by --raw too, a repeat is
+// only dropped by the default look, so the note says so.
 func dropNested(rows []labelEntry, hidden map[string]int) []labelEntry {
 	byName := make(map[string][]int)
 	for i := range rows {
@@ -425,7 +427,7 @@ func dropNested(rows []labelEntry, hidden map[string]int) []labelEntry {
 			kept = append(kept, rows[i])
 		}
 	}
-	hidden["duplicate"] += len(drop)
+	hidden["repeated"] += len(drop)
 	return kept
 }
 
