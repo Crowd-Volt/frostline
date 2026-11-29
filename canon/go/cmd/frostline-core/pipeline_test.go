@@ -1,0 +1,293 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"maps"
+	"net"
+	"os"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"frostline/adapters/hostfacts"
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/domain/model"
+	"frostline/service"
+	"frostline/service/calllog"
+)
+
+// productionNatives is the registry the core builds, over a fresh store.
+func productionNatives(t *testing.T) *service.Natives {
+	t.Helper()
+	state := t.TempDir()
+	store := testOwners(t)
+	bridge := &legacyBridge{owners: store}
+	bridge.archives.sessions = store
+	cat := catalog()
+	natives, closeNatives, err := coreNatives(t.Context(), bridge, store, cat, hostfacts.Host{State: state, Owners: store},
+		func(string) (uint32, error) { return 0, errors.New("not a member") }, nil, newBlobStore(state, &bridge.archives),
+		t.TempDir(), state, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = closeNatives() })
+	registry, err := service.NewNatives(natives...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return registry
+}
+
+// The registry the core builds is exactly the verbs the manifest calls Go: a verb flipped to Go with no registration fails
+// here, not a user, and a registration for a verb the manifest does not call Go is dead code.
+func TestTheRegistryIsTheManifestsGoVerbs(t *testing.T) {
+	t.Parallel()
+	var want []string
+	for name, row := range catalog().Verbs {
+		if row.Impl == string(service.ImplGo) {
+			want = append(want, name)
+		}
+	}
+	slices.Sort(want)
+	if got := productionNatives(t).Names(); !slices.Equal(got, want) {
+		t.Fatalf("registered %v, the manifest's Go verbs %v", got, want)
+	}
+}
+
+// A verb's OnLiveDevice is frostline_core.ACTS_ON_LIVE_DEVICE: a verb that flips to Go and is in the Python set is scoped.
+func TestScopedVerbsAreThoseOnPythonsLiveDeviceList(t *testing.T) {
+	t.Parallel()
+	source, err := os.ReadFile("../../../stack/tools/frostline_core.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listed := regexp.MustCompile(`(?s)ACTS_ON_LIVE_DEVICE = frozenset\(\((.*?)\)\)`).FindSubmatch(source)
+	if listed == nil {
+		t.Fatal("ACTS_ON_LIVE_DEVICE not found")
+	}
+	python := map[string]bool{}
+	for _, name := range regexp.MustCompile(`'([a-z-]+)'`).FindAllStringSubmatch(string(listed[1]), -1) {
+		python[name[1]] = true
+	}
+	registry := productionNatives(t)
+	checked := 0
+	for _, native := range registry.Verbs() {
+		// The observation waits gate their reads themselves, and are in Python's set for a reason that is not the live device.
+		if slices.Contains([]string{"expect", "find", "wait-for", "wait-stable"}, native.Name) {
+			continue
+		}
+		checked++
+		if native.OnLiveDevice != python[native.Name] {
+			t.Errorf("%s: OnLiveDevice %v, Python's ACTS_ON_LIVE_DEVICE %v", native.Name, native.OnLiveDevice, python[native.Name])
+		}
+	}
+	for name := range python {
+		if _, registered := registry.Lookup(name); !registered && catalog().Verbs[name].Impl == string(service.ImplGo) {
+			t.Errorf("%s is served by Go and acts on a live device, and is not registered", name)
+		}
+	}
+	if checked < 10 {
+		t.Fatalf("only %d verbs checked", checked)
+	}
+}
+
+// walkRuns keeps the lines the call log writes.
+type walkRuns struct {
+	lines []string
+	mu    sync.Mutex
+}
+
+func (r *walkRuns) RecordCall(_ context.Context, _ model.DeviceID, line func(model.TimeScale) []byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lines = append(r.lines, string(line(1)))
+	return nil
+}
+
+func (r *walkRuns) rows() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.lines)
+}
+
+// lockedBuffer is a log destination the server and the test both touch.
+type lockedBuffer struct {
+	b  bytes.Buffer
+	mu sync.Mutex
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) lines() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Split(strings.TrimSpace(l.b.String()), "\n")
+}
+
+// walkBox serves natives on the real manifest and a socket, as the service account on a box with no team. The call log goes to runs and the core's log to logs.
+func walkBox(t *testing.T, natives *service.Natives) (sock string, runs *walkRuns, logs *lockedBuffer) {
+	t.Helper()
+	uid, _, _ := me(t)
+	cat := catalog()
+	verbs, err := service.ManifestFromSchema(cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keep, err := service.ParseEnvKeep([]byte(`["NO_COLOR"]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoders := service.SchemaDecoders(cat)
+	maps.Copy(decoders, service.NativeDecoders(cat))
+	state := t.TempDir()
+	runs, logs = &walkRuns{}, &lockedBuffer{}
+	srv, err := service.NewServer(&service.Config{Policies: local.StaticPolicy(local.Policy{SvcUID: uid}), Accounts: local.SystemAccounts(),
+		Facts: hostfacts.Host{State: state}, Verbs: verbs, Decoders: decoders, EnvKeep: keep, Natives: natives,
+		CallLog: calllog.New(runs), Log: slog.New(slog.NewTextHandler(logs, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock = shortSocket(t)
+	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+	must(t, err)
+	must(t, local.PassSenders(l))
+	must(t, os.Chmod(sock, 0o666)) //nolint:gosec // the socket unit's SocketMode
+	must(t, srv.Step(service.EvOpened))
+	must(t, srv.Step(service.EvProbed))
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() {
+		srv.Stop()
+		_ = l.Close()
+	})
+	return sock, runs, logs
+}
+
+// stubbed is natives with every handler replaced by one that answers ok: the pipeline is under test, not the verbs.
+func stubbed(registry *service.Natives, handle service.Handler) *service.Natives {
+	verbs := registry.Verbs()
+	for i := range verbs {
+		verbs[i].Handle = handle
+	}
+	natives, err := service.NewNatives(verbs...)
+	if err != nil {
+		panic(err)
+	}
+	return natives
+}
+
+// Every verb the core registers goes through the one pipeline: a call-log row (or none, for the verbs calllog does not keep), one
+// line naming who served it, and the admit, handler and record stages in the exit frame. A verb that registers cannot skip a stage.
+func TestEveryRegisteredVerbRunsThePipeline(t *testing.T) {
+	t.Parallel()
+	registry := productionNatives(t)
+	sock, runs, logs := walkBox(t, stubbed(registry, func(_ context.Context, req *service.Request) (service.Reply, error) {
+		req.Stages.Add("stub", time.Millisecond)
+		return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
+	}))
+	args := map[string]string{"tap": `{"x":10,"y":20}`}
+	for _, native := range registry.Verbs() {
+		device := "d1"
+		if strings.HasPrefix(native.Name, "_") {
+			device = ""
+		}
+		body := args[native.Name]
+		if body == "" {
+			body = `{}`
+		}
+		rowsBefore, linesBefore := len(runs.rows()), len(logs.lines())
+		r := roundTrip(t, sock, call(native.Name, device, body, nil))
+		if r.exit == nil || r.exit.Code != 0 || r.exit.Error != nil {
+			t.Errorf("%s: exit %+v, out %q, err %q", native.Name, r.exit, r.out, r.errText)
+			continue
+		}
+		for _, stage := range []string{"admit", "handler", "record", "stub"} {
+			if _, ok := r.exit.Timing.StagesNS[stage]; !ok {
+				t.Errorf("%s: stages %v miss %s", native.Name, r.exit.Timing.StagesNS, stage)
+			}
+		}
+		rows := runs.rows()[rowsBefore:]
+		wantRows := 1
+		if strings.HasPrefix(native.Name, "_") {
+			wantRows = 0 // the core's own verbs are not call records (calllog)
+		}
+		if len(rows) != wantRows || wantRows == 1 && !strings.Contains(rows[0], `"argv":["`+native.Name) {
+			t.Errorf("%s: call-log rows %q, want %d", native.Name, rows, wantRows)
+		}
+		served := logs.lines()[linesBefore:]
+		var line string
+		for _, candidate := range served {
+			if strings.Contains(candidate, "msg=served") {
+				if line != "" {
+					t.Errorf("%s: more than one served line: %q", native.Name, served)
+				}
+				line = candidate
+			}
+		}
+		for _, want := range []string{"verb=" + native.Name, "by=go", "gate=" + native.Gate.String(), "repeat=" + native.Repeat.String(), "exit=0"} {
+			if !strings.Contains(line, want) {
+				t.Errorf("%s: served line %q misses %s", native.Name, line, want)
+			}
+		}
+	}
+}
+
+// A handler that returns an error it did not render is answered as a device failure with a fixed message; the cause is only in the
+// core's log. A *wire.Error is answered as it is, with the standard exit for its code. A panic is answered like the first.
+func TestAHandlerThatFailsIsAnsweredByThePipeline(t *testing.T) {
+	t.Parallel()
+	failures := map[string]service.Handler{
+		"look": func(context.Context, *service.Request) (service.Reply, error) {
+			return service.Reply{Code: 99, Result: json.RawMessage(`{"ok":true}`)}, errors.New("secret detail at /var/lib/frostline")
+		},
+		"screenshot": func(context.Context, *service.Request) (service.Reply, error) {
+			return service.Reply{}, &wire.Error{Code: wire.CodeBusy, Message: "the device is busy", Effect: wire.EffectNone}
+		},
+		"ui-tree": func(context.Context, *service.Request) (service.Reply, error) { panic("boom") },
+	}
+	var verbs []service.Native
+	for name, handle := range failures {
+		verbs = append(verbs, service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead})
+	}
+	natives, err := service.NewNatives(verbs...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sock, runs, logs := walkBox(t, natives)
+	for name, want := range map[string]struct {
+		errCode wire.Code
+		message string
+		code    int
+	}{
+		"look":       {wire.CodeDeviceFailure, "the service failed while it served look", 20},
+		"screenshot": {wire.CodeBusy, "the device is busy", 4},
+		"ui-tree":    {wire.CodeDeviceFailure, "the service failed while it served ui-tree", 20},
+	} {
+		r := roundTrip(t, sock, call(name, "d1", `{}`, nil))
+		if r.exit == nil || r.exit.Code != want.code || r.exit.Error == nil || r.exit.Error.Code != want.errCode ||
+			r.exit.Error.Message != want.message || len(r.exit.Result) != 0 {
+			t.Errorf("%s: %+v (%+v)", name, r.exit, r.exit.Error)
+		}
+		if strings.Contains(r.out+r.errText, "secret detail") || r.exit != nil && r.exit.Error != nil && strings.Contains(r.exit.Error.Message, "secret") {
+			t.Errorf("%s: the cause reached the caller: %q %q", name, r.out, r.errText)
+		}
+	}
+	if !strings.Contains(strings.Join(logs.lines(), "\n"), "secret detail at /var/lib/frostline") {
+		t.Errorf("the cause of the failure is not in the core's log: %q", logs.lines())
+	}
+	if rows := runs.rows(); len(rows) != 3 {
+		t.Errorf("a failed call still has its row: %q", rows)
+	}
+}
+

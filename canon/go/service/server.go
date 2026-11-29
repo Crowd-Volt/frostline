@@ -57,25 +57,28 @@ func exitFor(c wire.Code) int {
 	return 22
 }
 
-// Outcome is what a handler reports when it ends.
-type Outcome struct {
+// Reply is what a handler reports when it ends.
+type Reply struct {
 	Err *wire.Error
-	// Stages names the stages of the call in nanoseconds, for handlers that measure them (tap).
-	Stages   map[string]int64
+	// Fallback says why the Python CLI served a call a Go handler took (the tap's listed fallbacks), "" when Go did. The CLI keeps
+	// its own call record, so the pipeline adds none.
+	Fallback string
+	// Row is the reply object the call log keeps for a verb a Go handler serves: what it prints when that is not the typed Result.
+	// Without it the log keeps the typed result or the failure reply.
+	Row      json.RawMessage
 	Result   json.RawMessage
 	DeviceNS int64
 	Code     int
 	Started  bool
-	// Recorded says a legacy process served the call and kept its own call record, so the call log adds none.
-	Recorded bool
+	// RowBare keeps the call's arguments out of the call-log row, which then holds the verb's name alone (a bounded logs read's cursor).
+	RowBare bool
 }
 
-// Call is everything a handler gets. No handler reads package state.
-type Call struct {
+// Request is everything a handler gets. No handler reads package state.
+type Request struct {
 	Deadline time.Time
-	// LogResult is the reply object the call log keeps for a verb a Go handler serves. A handler sets it to what it
-	// replies with; without it the log keeps the typed result or the failure reply.
-	LogResult     json.RawMessage
+	// Stages is where the handler's time went, for the finer stages it measures beside the pipeline's own (admit, handler, record).
+	Stages        *Stages
 	Args          Args
 	Stderr        io.Writer
 	Stdin         io.Reader
@@ -101,16 +104,11 @@ type Call struct {
 	Remote        bool
 	RunOwnerOnly  bool
 	Team          bool
-	// LogBare keeps the call's arguments out of the call log, which then holds the verb's name alone (a bounded logs read's cursor).
-	LogBare bool
 }
-
-// Handler serves one verb.
-type Handler func(ctx context.Context, c *Call) Outcome
 
 // LegacyRunner runs a verb through the Python CLI (adapters/legacy, wired by cmd/frostline-core).
 type LegacyRunner interface {
-	Run(ctx context.Context, c *Call) Outcome
+	Run(ctx context.Context, c *Request) Reply
 }
 
 // Config is the service's fixed configuration.
@@ -125,15 +123,9 @@ type Config struct {
 	Sessions Sessions
 	Verbs    *Manifest
 	Decoders map[string]ArgsDecoder
-	Handlers map[string]Handler
-	// LateReadHandlers are Go handlers for late-gated device reads (authz.LateReadGate). Each applies the verb's read gate
-	// against the host records it reads (authz.StatusRead for status), so it may run on a deferral. Any other Go handler
-	// runs only on a positive grant.
-	LateReadHandlers map[string]Handler
-	// Routes decide, per call and after the caller is authorised, which implementation serves a verb whose manifest says go:
-	// ImplLegacy sends this call to the Python CLI (class, deadline and the commit check follow the route). An error refuses
-	// the call as a usage error. granted is true only for a positive grant, not a deferral.
-	Routes map[string]func(args Args, granted bool, env map[string]string) (Impl, error)
+	// Natives is every Go verb, registered once (native.go). The manifest says which verbs Go serves; NewServer refuses a
+	// registration the manifest does not call Go.
+	Natives *Natives
 	// Park stores a remote call's artifact over wire.MaxInlineArtifact in the caller's own blob store and returns the sha256
 	// the artifact frame announces. Without it such an artifact is sent with its descriptor, which a remote front refuses.
 	Park func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error)
@@ -191,7 +183,7 @@ type Server struct {
 
 type running struct {
 	cancel context.CancelCauseFunc
-	call   *Call
+	call   *Request
 	mut    bool
 }
 
@@ -201,15 +193,17 @@ var (
 	errRestarting = errors.New("the service is restarting")
 )
 
-// ErrLateReadHandler is a LateReadHandlers entry that is not a late-gated device read, or is also an ordinary handler: it
-// would run on a positive grant without applying a read gate of its own (REVIEW-1573-r1 N2).
-var ErrLateReadHandler = errors.New("late read handler for a verb that is not a late-gated read, or also an ordinary handler")
+// ErrNotGo is a registered native verb the manifest does not call Go: the pipeline would never run it, so it is dead code.
+var ErrNotGo = errors.New("a native verb whose manifest impl is not go")
 
-// NewServer builds a service in state Starting. It refuses a misplaced late read handler (ErrLateReadHandler).
+// NewServer builds a service in state Starting. It refuses a registered verb the manifest does not call Go (ErrNotGo).
 func NewServer(config *Config) (*Server, error) {
-	for verb := range config.LateReadHandlers {
-		if !authz.LateReadGate(verb) || config.Handlers[verb] != nil {
-			return nil, fmt.Errorf("%w: %s", ErrLateReadHandler, verb)
+	for _, name := range config.Natives.Names() {
+		if config.Verbs == nil {
+			break
+		}
+		if row, ok := config.Verbs.Lookup(name); !ok || row.Impl != ImplGo {
+			return nil, fmt.Errorf("%w: %s", ErrNotGo, name)
 		}
 	}
 	cfg := *config
@@ -885,7 +879,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		a.Out = out
 		return c.send(a)
 	}
-	call := &Call{Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+	call := &Request{Stages: &Stages{}, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Principal: p, Origin: w.Origin, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY, Gen: ticket.Gen, Team: team}
 	mut := !isRead(verb.Name)
@@ -918,26 +912,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 		return
 	}
 	step(CeStarted)
-	var out Outcome
-	began := time.Now()
-	switch verb.Impl {
-	case ImplGo:
-		h := s.cfg.Handlers[verb.Name]
-		if h == nil {
-			h = s.cfg.LateReadHandlers[verb.Name]
-		}
-		if h == nil {
-			out = Outcome{Code: 22, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: verb.Name + " has no Go handler", Effect: wire.EffectNone}}
-		} else {
-			out = s.runRecovered(ctx, h, call)
-		}
-	case ImplLegacy:
-		out = s.cfg.Legacy.Run(ctx, call)
-	}
-	out = s.settle(ctx, out, mut)
-	if verb.Impl == ImplGo {
-		s.logCall(ctx, call, &out, began)
-	}
+	out, stages := s.dispatch(ctx, &verb, call, mut, started)
 	switch {
 	case out.Err != nil && out.Err.Code == wire.CodeOutcomeUnknown:
 		step(CeLost)
@@ -952,7 +927,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p local.Principal, team bool,
 	}
 	_ = c.send(wire.Exit{Code: out.Code, Result: out.Result, Error: out.Err,
 		Timing: wire.Timing{DispatchNS: time.Since(started).Nanoseconds() - out.DeviceNS, DeviceNS: out.DeviceNS,
-			StagesNS: out.Stages}})
+			StagesNS: stages}})
 }
 
 const (
@@ -1001,37 +976,26 @@ func callDeadline(start time.Time, requestedMS int64, verb *Verb) time.Time {
 
 // settle maps how the context ended onto the outcome: a drain ends a read ServiceRestarting and a started mutation
 // OutcomeUnknown; a deadline likewise ends a started mutation OutcomeUnknown.
-func (s *Server) settle(ctx context.Context, out Outcome, mut bool) Outcome {
+func (s *Server) settle(ctx context.Context, out Reply, mut bool) Reply { //nolint:gocritic // a reply is a value
 	cause := context.Cause(ctx)
 	switch {
 	case cause == nil || errors.Is(cause, context.Canceled) && ctx.Err() == nil:
 		return out
 	case errors.Is(cause, errRestarting) && mut && out.Started:
-		return Outcome{Code: exitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
+		return Reply{Code: exitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
 			Message: "the service restarted while the call ran; it may have taken effect: look up its receipt", Effect: wire.EffectUnknown}}
 	case errors.Is(cause, errRestarting):
-		return Outcome{Code: exitFor(wire.CodeServiceRestarting), Err: &wire.Error{Code: wire.CodeServiceRestarting,
+		return Reply{Code: exitFor(wire.CodeServiceRestarting), Err: &wire.Error{Code: wire.CodeServiceRestarting,
 			Message: "the service restarted while the call ran; run it again", Effect: wire.EffectNone}}
 	case errors.Is(cause, context.DeadlineExceeded) && mut && out.Started:
-		return Outcome{Code: exitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
+		return Reply{Code: exitFor(wire.CodeOutcomeUnknown), Err: &wire.Error{Code: wire.CodeOutcomeUnknown,
 			Message: "the call's deadline passed while it ran; it may have taken effect: look up its receipt", Effect: wire.EffectUnknown}}
 	case errors.Is(cause, context.DeadlineExceeded):
-		return Outcome{Code: exitFor(wire.CodeDeadline), Err: &wire.Error{Code: wire.CodeDeadline,
+		return Reply{Code: exitFor(wire.CodeDeadline), Err: &wire.Error{Code: wire.CodeDeadline,
 			Message: "the call's deadline passed", Effect: wire.EffectNone}}
 	default:
 		return out // cancelled by the caller: the handler's own exit (130 for the legacy CLI)
 	}
-}
-
-func (s *Server) runRecovered(ctx context.Context, h Handler, c *Call) (out Outcome) {
-	defer func() {
-		if r := recover(); r != nil {
-			s.cfg.Log.Error("handler panic", "verb", c.Verb, "call", c.ID, "panic", r)
-			out = Outcome{Code: exitFor(wire.CodeDeviceFailure), Err: &wire.Error{Code: wire.CodeDeviceFailure,
-				Message: "the service failed while it served " + string(c.Verb), Effect: wire.EffectUnknown}}
-		}
-	}()
-	return h(ctx, c)
 }
 
 // watch is the stuck-call watchdog: a call still running WatchdogGrace past its deadline is logged with every goroutine's
@@ -1112,10 +1076,11 @@ func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
 	_ = c.send(wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: data}})
 }
 
-// lateRead reports whether a deferred call may run the verb's Go handler: only a late-gated device read whose handler is
-// registered as applying that gate.
+// lateRead reports whether a deferred call may run the verb's Go handler: only a registered late-gated device read, whose
+// handler applies the read gate itself.
 func (s *Server) lateRead(verb string, deferred bool) bool {
-	return deferred && authz.LateReadGate(verb) && s.cfg.LateReadHandlers[verb] != nil && s.cfg.Handlers[verb] == nil
+	native, ok := s.cfg.Natives.Lookup(verb)
+	return deferred && ok && native.Gate == LateRead
 }
 
 func sentence(m string) string {

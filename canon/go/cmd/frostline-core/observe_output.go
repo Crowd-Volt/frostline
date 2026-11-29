@@ -14,7 +14,7 @@ import (
 
 // publishScreenshot returns a checked PNG to the caller. Caller-supplied paths
 // are published by the caller process using the artifact descriptor.
-func (b *legacyBridge) publishScreenshot(ctx context.Context, c *service.Call, path string, checked *validated.Validated[validated.PNG]) error {
+func (b *legacyBridge) publishScreenshot(ctx context.Context, c *service.Request, path string, checked *validated.Validated[validated.PNG]) error {
 	png, ok := checked.Value()
 	if !ok {
 		return errScreenshotArtifact

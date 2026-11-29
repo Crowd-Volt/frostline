@@ -29,7 +29,7 @@ const recordTarName = "artifact.tar"
 // member's blob store. A repeated stop announces that blob again instead of building a second archive.
 const recordParkedName = "parked"
 
-func (d *recordDirectory) send(ctx context.Context, c *service.Call) error {
+func (d *recordDirectory) send(ctx context.Context, c *service.Request) error {
 	if c.Artifact == nil {
 		return errRecordArtifact
 	}
@@ -93,14 +93,14 @@ func (d *recordDirectory) send(ctx context.Context, c *service.Call) error {
 	return streamRecording(ctx, c, reader, st.Size())
 }
 
-func announceParked(c *service.Call, sum blobDigest, size int64) error {
+func announceParked(c *service.Request, sum blobDigest, size int64) error {
 	return c.Artifact(wire.Artifact{Name: "out", Kind: wire.ArtifactDir, Size: size, Out: sum.String()}, nil)
 }
 
 // reannounce answers a repeated remote stop whose archive already moved into the member's store, when that blob is still
 // there. handled is false when there is nothing to reuse (not remote, no note, blob evicted): the caller builds the
 // archive again.
-func (d *recordDirectory) reannounce(_ context.Context, c *service.Call) (handled bool, err error) {
+func (d *recordDirectory) reannounce(_ context.Context, c *service.Request) (handled bool, err error) {
 	if !c.Remote || d.blobs == nil {
 		return false, nil
 	}
@@ -130,7 +130,7 @@ func (d *recordDirectory) reannounce(_ context.Context, c *service.Call) (handle
 }
 
 // The caller receives only a pipe. It cannot keep the archive inode alive.
-func streamRecording(ctx context.Context, c *service.Call, source *os.File, size int64) error {
+func streamRecording(ctx context.Context, c *service.Request, source *os.File, size int64) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

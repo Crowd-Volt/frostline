@@ -155,7 +155,7 @@ func newBoxWith(t *testing.T, team bool, drain time.Duration, native map[string]
 	return newBoxLate(t, team, drain, native, nil)
 }
 
-// newBoxLate also registers late read handlers (service.Config.LateReadHandlers); their verbs are Go verbs too.
+// newBoxLate also registers late read handlers; their verbs are Go verbs too.
 func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[string]service.Handler) *box {
 	t.Helper()
 	return newBoxPark(t, team, drain, native, late, nil, nil)
@@ -232,7 +232,7 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 	}
 	srv, err := service.NewServer(&service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
 		Decoders: decoders(native, late), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd, Owners: owners},
-		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Handlers: native, LateReadHandlers: late, Park: park, Release: release,
+		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Natives: registered(t, native, late), Park: park, Release: release,
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: owners, State: state, UID: uid})})
 	if err != nil || srv == nil {
 		t.Fatalf("new server: %v", err)
@@ -469,12 +469,12 @@ func TestPerUIDConnectionCap(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
-		"look": func(ctx context.Context, _ *service.Call) service.Outcome {
+		"look": func(ctx context.Context, _ *service.Request) (service.Reply, error) {
 			select {
 			case <-release:
 			case <-ctx.Done():
 			}
-			return service.Outcome{}
+			return service.Reply{}, nil
 		},
 	})
 	for i := range service.MaxPerUID {

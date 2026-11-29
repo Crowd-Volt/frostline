@@ -34,7 +34,7 @@ const heldExpect = "--expect reads the screen, and a frame-step take holds the d
 	"on): check the take's frames instead"
 
 // arm checks the conditions and keeps what the screen is before the input. A non-nil outcome ends the call with nothing sent.
-func (v *Verbs) arm(ctx context.Context, request Request, want *service.Conditions, device *Device) (*service.Outcome, error) {
+func (v *Verbs) arm(ctx context.Context, request Request, want *service.Conditions, device *Device) (*service.Reply, error) {
 	if device.Held != nil {
 		return nil, refusal(`frostline take DIR --frame-step 60 --step "tap X Y"`, "%s", heldExpect)
 	}
@@ -43,7 +43,7 @@ func (v *Verbs) arm(ctx context.Context, request Request, want *service.Conditio
 	}
 	began := time.Now()
 	expecting, refused := v.judge.Arm(ctx, request.Call, request.Start, want)
-	request.Stages["expect_arm"] += int64(time.Since(began))
+	request.Call.Stages.Add("expect_arm", time.Since(began))
 	if refused == nil {
 		*request.check = pending{expecting: expecting, scale: max(1, int64(device.Call.Snapshot.TimeScale))}
 	}
@@ -52,7 +52,7 @@ func (v *Verbs) arm(ctx context.Context, request Request, want *service.Conditio
 
 // conclude judges the call's expectation after its input. A met one is written into the reply; anything else is the
 // returned outcome, already answered, which says the input was sent.
-func (v *Verbs) conclude(ctx context.Context, request Request, reply *Reply) *service.Outcome {
+func (v *Verbs) conclude(ctx context.Context, request Request, reply *Reply) *service.Reply {
 	check := request.check
 	if check.expecting == nil {
 		return nil
@@ -72,7 +72,7 @@ func (v *Verbs) conclude(ctx context.Context, request Request, reply *Reply) *se
 	}
 	began := time.Now()
 	found := check.expecting.Check(ctx, done)
-	request.Stages["expect"] += int64(time.Since(began))
+	request.Call.Stages.Add("expect", time.Since(began))
 	if found.Failed != nil {
 		out := *found.Failed
 		out.DeviceNS = int64(reply.DeviceNS)

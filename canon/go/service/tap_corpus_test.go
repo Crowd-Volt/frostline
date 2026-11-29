@@ -108,7 +108,7 @@ func replayCoordinateTap(t *testing.T, catalog *schema.Catalog, input *parity.Ca
 		receipt.InjectorPlan = traceTapPlan(t, input.Trace)
 	}
 	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt}})
-	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(_ context.Context, call *Call) (tap.Call, error) {
+	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(_ context.Context, call *Request) (tap.Call, error) {
 		if input.Name == "no-session" || input.Name == "invalid" {
 			return tap.Call{}, &TapNoSession{Device: model.DeviceID(call.Device)}
 		}
@@ -121,7 +121,7 @@ func replayCoordinateTap(t *testing.T, catalog *schema.Catalog, input *parity.Ca
 	if parsed.JSON {
 		output = wire.OutputJSON
 	}
-	reply := handler(ctx, &Call{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
+	reply, _ := handler(ctx, &Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
 		Output: output, RequestID: receipt.RequestID, Device: wire.DeviceID(input.Argv[1])})
 	injections := device.Injections()
 	if len(injections) > 1 || (len(injections) == 1) != wantsInjection {
@@ -142,7 +142,7 @@ func replayCoordinateTap(t *testing.T, catalog *schema.Catalog, input *parity.Ca
 // released once, on the success path.
 // holdRun runs the recorded default tap with the given argument tail through a handler whose resolver is resolve,
 // and counts how often the CPU hold was started and ended.
-func holdRun(t *testing.T, tail []string, resolve func(context.Context, *schema.TapArgs) (model.Point, error), injectErr error) (reply Outcome, started, released int) {
+func holdRun(t *testing.T, tail []string, resolve func(context.Context, *schema.TapArgs) (model.Point, error), injectErr error) (reply Reply, stages map[string]int64, started, released int) {
 	t.Helper()
 	catalog, err := schema.Commands()
 	if err != nil {
@@ -171,29 +171,30 @@ func holdRun(t *testing.T, tail []string, resolve func(context.Context, *schema.
 	receipt := domaintest.Receipt()
 	receipt.InjectorPlan = traceTapPlan(t, recorded.Trace)
 	device := fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt, Err: injectErr}})
-	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Call) (tap.Call, error) {
+	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Request) (tap.Call, error) {
 		return tap.Call{Owner: snap.Owner, Device: device, Snapshot: snap, Budget: domaintest.Budget(), Mode: model.ModeControl,
 			Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait},
 			Recheck:  func(context.Context) error { return nil }, Resolve: resolve, Render: ports.NoRender,
 			Hold: func() func() { started++; return func() { released++ } }}, nil
 	})
 	var stdout, stderr bytes.Buffer
-	reply = handler(t.Context(), &Call{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
-		Output: wire.OutputJSON, RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])})
-	return reply, started, released
+	call := &Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText, Stages: &Stages{},
+		Output: wire.OutputJSON, RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])}
+	reply, _ = handler(t.Context(), call)
+	return reply, call.Stages.Snapshot(), started, released
 }
 
 func TestTapReportsStages(t *testing.T) {
-	reply, started, released := holdRun(t, []string{"200", "500", "--no-wait"}, nil, nil)
+	reply, stages, started, released := holdRun(t, []string{"200", "500", "--no-wait"}, nil, nil)
 	if reply.Code != 0 {
 		t.Fatalf("tap failed: %+v", reply)
 	}
 	for _, stage := range []string{"target", "ready", "inject", "settle", "journal"} {
-		if _, ok := reply.Stages[stage]; !ok {
-			t.Fatalf("stage %q missing from %v", stage, reply.Stages)
+		if _, ok := stages[stage]; !ok {
+			t.Fatalf("stage %q missing from %v", stage, stages)
 		}
-		if reply.Stages[stage] < 0 {
-			t.Fatalf("stage %q is negative: %d", stage, reply.Stages[stage])
+		if stages[stage] < 0 {
+			t.Fatalf("stage %q is negative: %d", stage, stages[stage])
 		}
 	}
 	// A tap that does not wait for the screen never holds the CPU.
@@ -206,7 +207,7 @@ func TestTapHoldNotStartedWhenTheTargetDoesNotResolve(t *testing.T) {
 	resolve := func(context.Context, *schema.TapArgs) (model.Point, error) {
 		return model.Point{}, &model.InvalidValue{Field: "text"}
 	}
-	reply, started, released := holdRun(t, []string{"--text", "Nowhere"}, resolve, nil)
+	reply, _, started, released := holdRun(t, []string{"--text", "Nowhere"}, resolve, nil)
 	if reply.Code == 0 {
 		t.Fatalf("an unresolved target succeeded: %+v", reply)
 	}
@@ -216,7 +217,7 @@ func TestTapHoldNotStartedWhenTheTargetDoesNotResolve(t *testing.T) {
 }
 
 func TestTapHoldEndsWhenTheInjectionFails(t *testing.T) {
-	reply, started, released := holdRun(t, []string{"200", "500"}, nil, errors.New("injector down"))
+	reply, _, started, released := holdRun(t, []string{"200", "500"}, nil, errors.New("injector down"))
 	if reply.Code == 0 {
 		t.Fatalf("a failed injection reported success: %+v", reply)
 	}

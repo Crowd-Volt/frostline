@@ -30,7 +30,7 @@ type InputRefusal struct {
 func (e *InputRefusal) Error() string { return e.Message }
 
 // commandOf is the verb a reply's "cmd" names.
-func commandOf(call *Call) string {
+func commandOf(call *Request) string {
 	if call.Verb == "" {
 		return "tap"
 	}
@@ -157,17 +157,14 @@ func KeepAction(ctx context.Context, device *tapservice.Call, kind string, targe
 }
 
 // AppExited answers an input to a device whose app has exited, before anything is sent. It is nil while the app runs.
-func AppExited(ctx context.Context, call *Call, start time.Time, device *tapservice.Call) *Outcome {
+func AppExited(ctx context.Context, call *Request, start time.Time, device *tapservice.Call) *Reply {
 	return tapAppExited(ctx, call, start, device)
 }
 
 // InputFailure is the outcome and the CLI's failure object of an input verb that failed.
-func InputFailure(call *Call, start time.Time, err error) Outcome {
+func InputFailure(call *Request, start time.Time, err error) Reply {
 	return writeTapFailure(call, start, err)
 }
-
-// Stages folds a run's stages into a call's stage map.
-func Stages(into map[string]int64, from *tapservice.Stages) { tapStages(into, from) }
 
 // Conditions are an input's --expect-*, as `frostline expect` takes them: what must hold after the input.
 type Conditions struct { //nolint:govet // read order
@@ -196,14 +193,14 @@ type InputDone struct { //nolint:govet // read order
 type Expected struct { //nolint:govet // read order
 	Met    json.RawMessage
 	Times  map[string]Duration
-	Failed *Outcome
+	Failed *Reply
 }
 
 // Expecter judges an input's conditions as `frostline expect` does.
 type Expecter interface {
 	// Arm runs before the input: it refuses a mistyped condition and keeps the screen --expect-change and
 	// --expect-navigated compare with. A non-nil outcome ends the call, already answered, with nothing sent.
-	Arm(ctx context.Context, call *Call, started time.Time, conditions *Conditions) (Expecting, *Outcome)
+	Arm(ctx context.Context, call *Request, started time.Time, conditions *Conditions) (Expecting, *Reply)
 }
 
 // Expecting is an armed Judge's second half.

@@ -619,8 +619,8 @@ func (t *typed) journal(ctx context.Context, backend ports.Device, digest string
 		t.o.device.Call.BeforeInject = nil
 	}
 	t.deviceNS += res.DeviceNS
-	t.o.request.Stages["inject"] += int64(res.Stages.Inject)
-	t.o.request.Stages["journal"] += int64(res.Stages.Journal)
+	t.o.request.Call.Stages.Add("inject", time.Duration(res.Stages.Inject))
+	t.o.request.Call.Stages.Add("journal", time.Duration(res.Stages.Journal))
 	if err != nil {
 		var failed model.CommandError
 		isCommand := errors.As(err, &failed)
@@ -629,7 +629,7 @@ func (t *typed) journal(ctx context.Context, backend ports.Device, digest string
 			return nil, err
 		}
 		started := t.inputs > 0 || res.Receipt != nil || isCommand && failed.Effect == model.EffectUnknown
-		return nil, &delivery{err: err, started: started, stages: t.o.request.Stages, device: t.deviceNS}
+		return nil, &delivery{err: err, started: started, device: t.deviceNS}
 	}
 	t.inputs++
 	t.last = res.Receipt

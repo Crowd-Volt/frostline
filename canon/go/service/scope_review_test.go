@@ -31,22 +31,23 @@ type forceArgs struct{ noArgs }
 
 func (forceArgs) Force() bool { return true }
 
-func reviewServer(owners map[string]string, sessions *scopeSessions) *Server {
+func reviewServer(t *testing.T, owners map[string]string, sessions *scopeSessions) *Server {
+	t.Helper()
+	route := func(_ Args, granted bool, _ map[string]string) (Impl, error) { //nolint:unparam // the route signature
+		if !granted {
+			return ImplLegacy, nil
+		}
+		return ImplGo, nil
+	}
 	return &Server{cfg: Config{Facts: reviewFacts{owners}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Sessions: sessions,
-		Routes: map[string]func(Args, bool, map[string]string) (Impl, error){
-			"tap": func(_ Args, granted bool, _ map[string]string) (Impl, error) { //nolint:unparam // the route signature
-				if !granted {
-					return ImplLegacy, nil
-				}
-				return ImplGo, nil
-			}}}}
+		Natives: liveNatives(t, route)}}
 }
 
 // An admin's --force reaches another member's device from a plain call, never from Code Mode, even on a run the admin owns.
 func TestCodeModeForceDoesNotReachAnotherMembersDevice(t *testing.T) {
 	t.Parallel()
 	owners := map[string]string{"alice": "alice", "bob": "bob", "carol": "carol"}
-	server := reviewServer(owners, &scopeSessions{runs: map[string]string{"bob": "carol"}})
+	server := reviewServer(t, owners, &scopeSessions{runs: map[string]string{"bob": "carol"}})
 	admin := authz.Caller{Account: "carol", Team: true}
 
 	code := &wire.Call{Verb: "tap", Device: "bob", RunOwnerOnly: true}
@@ -59,7 +60,7 @@ func TestCodeModeForceDoesNotReachAnotherMembersDevice(t *testing.T) {
 		t.Fatalf("plain tap --force on bob's device: grant %v denial %v refusal %v impl %s", grant.Valid(), denial, refusal, verb.Impl)
 	}
 	own := &wire.Call{Verb: "tap", Device: "carol", RunOwnerOnly: true}
-	server = reviewServer(owners, &scopeSessions{runs: map[string]string{"carol": "carol"}})
+	server = reviewServer(t, owners, &scopeSessions{runs: map[string]string{"carol": "carol"}})
 	verb = &Verb{Name: "tap", Impl: ImplGo}
 	if grant, _, denial, refusal := server.permit(admin, verb, own, forceArgs{}); !grant.Valid() || denial != nil || refusal != nil || verb.Impl != ImplGo {
 		t.Fatalf("Code Mode tap on the admin's own device and run: grant %v denial %v refusal %v", grant.Valid(), denial, refusal)
@@ -70,7 +71,7 @@ func TestCodeModeForceDoesNotReachAnotherMembersDevice(t *testing.T) {
 func TestCommitRefusesAResolvedDefaultDeviceThatChangedHands(t *testing.T) {
 	t.Parallel()
 	owners := map[string]string{"alice": "alice"}
-	server := reviewServer(owners, &scopeSessions{live: map[string][]string{"alice": {"alice"}}})
+	server := reviewServer(t, owners, &scopeSessions{live: map[string][]string{"alice": {"alice"}}})
 	verb := &Verb{Name: "tap", Impl: ImplGo}
 	call := &wire.Call{Verb: "tap"}
 	caller := authz.Caller{Account: "alice", Team: true}
@@ -88,7 +89,7 @@ func TestCommitRefusesAResolvedDefaultDeviceThatChangedHands(t *testing.T) {
 // The refusal for a call that names no device while several are up carries the next command as a JSON object.
 func TestSeveralDevicesRefusalNamesEveryDeviceAndTheNextCommand(t *testing.T) {
 	t.Parallel()
-	server := reviewServer(map[string]string{"alice": "alice", "alice-2": "alice"},
+	server := reviewServer(t, map[string]string{"alice": "alice", "alice-2": "alice"},
 		&scopeSessions{live: map[string][]string{"alice": {"alice", "alice-2"}}})
 	_, _, denial, refusal := server.permit(authz.Caller{Account: "alice", Team: true}, &Verb{Name: "look", Impl: ImplGo}, &wire.Call{Verb: "look"}, noArgs{})
 	if denial != nil || refusal == nil {

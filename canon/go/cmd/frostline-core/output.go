@@ -26,20 +26,9 @@ const (
 
 var errScreenshotArtifact = errors.New("invalid private screenshot output")
 
-func (b *legacyBridge) privateIO(ctx context.Context, c *service.Call, archiveLimit, appLimit int64) (string, error) {
+func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiveLimit, appLimit int64) (string, error) {
 	var pattern string
 	switch c.Verb {
-	case "screenshot":
-		// Only the no-control-socket route reaches here (screenshotWithoutSocket): the Python CLI writes the PNG into a
-		// private core directory and the core hands it to the caller as an artifact. The native route never uses it.
-		path := service.FileArgument(c.Args, "path")
-		if path == "" || path == "-" {
-			return "", nil
-		}
-		if !filepath.IsAbs(path) {
-			return "", errScreenshotArtifact
-		}
-		pattern = "shot-"
 	case "multitouch":
 		if c.InputFile == nil {
 			return "", errors.New("gesture file is missing")
@@ -200,7 +189,7 @@ func (w cancelWriter) Write(p []byte) (int, error) {
 	return w.dst.Write(p)
 }
 
-func sendScreenshot(c *service.Call, dir string) error {
+func sendScreenshot(c *service.Request, dir string) error {
 	file, err := os.OpenFile(filepath.Join(dir, "path.png"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // fixed file below a private call directory
 	if err != nil {
 		return fmt.Errorf("open screenshot output: %w", err)
@@ -220,11 +209,11 @@ func sendScreenshot(c *service.Call, dir string) error {
 	return c.Artifact(wire.Artifact{Name: "path", Kind: wire.ArtifactFile, Size: st.Size(), Mode: uint32(st.Mode().Perm() & 0o111)}, file)
 }
 
-func artifactFailure(c *service.Call, started bool, err error) service.Outcome {
+func artifactFailure(c *service.Request, started bool, err error) service.Reply {
 	var pathErr *os.PathError
 	if c.Verb == "push-file" && errors.As(err, &pathErr) {
 		err = errors.New("push-file could not access private storage")
 	}
 	_, _ = fmt.Fprintf(c.Stderr, "frostline: caller I/O failed: %v\n", err)
-	return service.Outcome{Code: 125, Started: started}
+	return service.Reply{Code: 125, Started: started}
 }

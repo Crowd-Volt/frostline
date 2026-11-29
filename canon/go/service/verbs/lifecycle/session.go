@@ -53,7 +53,7 @@ type Store interface {
 type Session struct {
 	Store Store
 	// DirectAdmin reports a frostline-admin calling from their own shell (the lab and dev route).
-	DirectAdmin func(*service.Call) bool
+	DirectAdmin func(*service.Request) bool
 	// Gone reports whether a stored record that is not over is dead all the same (service.Judge), so a new session may
 	// replace it.
 	Gone  func(stored []byte) bool
@@ -75,6 +75,12 @@ const soloKey = "@solo"
 
 var errSessionUsage = errors.New("usage: _session get|put|merge|list DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get RUN [--doc JSON]")
 
+// Native is _session, ready to register. A put or a merge converges (a replace; a compare-and-set that a repeat finds already
+// done), and a get or a list reads.
+func (h *Session) Native() service.Native {
+	return service.Native{Name: "_session", Handle: h.Handle, Repeat: service.Converges, Gate: service.GrantRequired}
+}
+
 // Handle serves the internal verb _session, the only way the Python CLI reads or writes a session record:
 //
 //	_session get DEVICE                  → {"doc": {...}|null, "rev": N}
@@ -90,25 +96,25 @@ var errSessionUsage = errors.New("usage: _session get|put|merge|list DEVICE [--d
 // reads every record (ps, devices and doctor need it) and writes under _owner's rule (mayWrite). The core
 // writes RUN/session.json and RUN/boot.json after a put, merge or boot-put as projections for `run show`, report and doctor:
 // never read back as authority.
-func (h *Session) Handle(ctx context.Context, c *service.Call) service.Outcome {
+func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	box := c.Principal.Role == local.RoleService || c.Principal.Role == local.RoleRoot
 	if !box && !h.DirectAdmin(c) {
-		return refusal(wire.CodeDenied, errSessionCaller)
+		return refusal(wire.CodeDenied, errSessionCaller), nil
 	}
 	args, ok := service.TypedArguments(c.Args).(*schema.InternalSessionArgs)
 	if !ok || args.Action == nil {
-		return refusal(wire.CodeUsage, errSessionUsage)
+		return refusal(wire.CodeUsage, errSessionUsage), nil
 	}
 	key := deref(args.Device)
 	if !box {
 		switch err := h.mayWrite(ctx, c.Principal.Account, *args.Action, key, []byte(deref(args.Doc))); {
 		case err == nil:
 		case errors.Is(err, errSessionOwner):
-			return refusal(wire.CodeDenied, err)
+			return refusal(wire.CodeDenied, err), nil
 		case h.Store.IsRecordError(err):
-			return refusal(wire.CodeUsage, err)
+			return refusal(wire.CodeUsage, err), nil
 		default:
-			return refusal(wire.CodeDeviceFailure, err)
+			return refusal(wire.CodeDeviceFailure, err), nil
 		}
 	}
 	var own []lifecycle.BoxState
@@ -117,20 +123,20 @@ func (h *Session) Handle(ctx context.Context, c *service.Call) service.Outcome {
 	}
 	result, err := h.run(ctx, *args.Action, key, args, own)
 	if h.Store.IsRecordError(err) || errors.Is(err, errSessionUsage) {
-		return refusal(wire.CodeUsage, err)
+		return refusal(wire.CodeUsage, err), nil
 	}
 	var illegal *lifecycle.TransitionError
 	if errors.As(err, &illegal) {
-		return transitionRefusal(illegal)
+		return transitionRefusal(illegal), nil
 	}
 	if err != nil {
-		return refusal(wire.CodeDeviceFailure, err)
+		return refusal(wire.CodeDeviceFailure, err), nil
 	}
 	body, err := json.Marshal(result)
 	if err != nil {
-		return refusal(wire.CodeDeviceFailure, err)
+		return refusal(wire.CodeDeviceFailure, err), nil
 	}
-	return service.Outcome{Code: 0, Started: true, Result: body}
+	return service.Reply{Code: 0, Started: true, Result: body}, nil
 }
 
 func deref(s *string) string {
@@ -140,22 +146,22 @@ func deref(s *string) string {
 	return *s
 }
 
-func refusal(code wire.Code, err error) service.Outcome {
+func refusal(code wire.Code, err error) service.Reply {
 	exit := 2
 	if code == wire.CodeDeviceFailure {
 		exit = 20
 	}
-	return service.Outcome{Code: exit, Err: &wire.Error{Code: code, Message: err.Error(), Effect: wire.EffectNone}}
+	return service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: err.Error(), Effect: wire.EffectNone}}
 }
 
 // transitionRefusal is the typed reply to a state change domain/lifecycle refuses: nothing was written. The session the
 // caller meant has moved on, so the code is stale_session; the data names the change.
-func transitionRefusal(e *lifecycle.TransitionError) service.Outcome {
+func transitionRefusal(e *lifecycle.TransitionError) service.Reply {
 	data, err := json.Marshal(map[string]string{"from": e.From, "to": e.To})
 	if err != nil {
 		data = nil
 	}
-	return service.Outcome{Code: 20, Err: &wire.Error{Code: wire.CodeStaleSession, Message: e.Error(), Effect: wire.EffectNone, Data: data}}
+	return service.Reply{Code: 20, Err: &wire.Error{Code: wire.CodeStaleSession, Message: e.Error(), Effect: wire.EffectNone, Data: data}}
 }
 
 func (h *Session) run(ctx context.Context, action, key string, args *schema.InternalSessionArgs, own []lifecycle.BoxState) (any, error) {

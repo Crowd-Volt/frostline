@@ -50,16 +50,15 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 	uid, _, _ := me(t)
 	boxed := make(chan struct{}) // closed once state and b are set: the server is already running by then
 	native := map[string]service.Handler{
-		"look": func(ctx context.Context, c *service.Call) service.Outcome {
+		"look": func(ctx context.Context, c *service.Request) (service.Reply, error) {
 			<-boxed
-			return renderObservationFailure(c, lookLabels(ctx, c, state, uid, b.owners, &lookHistory{}))
+			return renderObservationFailure(c, lookLabels(ctx, c, state, uid, b.owners, &lookHistory{})), nil
 		},
-		"screenshot": func(_ context.Context, c *service.Call) service.Outcome {
-			c.LogResult = json.RawMessage(`{"cmd":"screenshot","path":"/p.png","w":402,"_presented":"raw","ok":true}`)
+		"screenshot": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			_, _ = c.Stdout.Write([]byte("saved\n"))
-			return service.Outcome{Started: true}
+			return service.Reply{Started: true, Row: json.RawMessage(`{"cmd":"screenshot","path":"/p.png","w":402,"_presented":"raw","ok":true}`)}, nil
 		},
-		"status": func(context.Context, *service.Call) service.Outcome { return service.Outcome{Started: true} },
+		"status": func(context.Context, *service.Request) (service.Reply, error) { return service.Reply{Started: true}, nil },
 	}
 	b = newBoxWith(t, false, 0, native)
 	state = b.state
@@ -183,9 +182,9 @@ func (exitedRecords) KeepAction(context.Context, []byte) error {
 // legacyTap stands for the Python tap, which writes its own row: the Go side of the call adds none.
 type legacyTap struct{ calls atomic.Int32 }
 
-func (l *legacyTap) Run(context.Context, *service.Call) service.Outcome {
+func (l *legacyTap) Run(context.Context, *service.Request) service.Reply {
 	l.calls.Add(1)
-	return service.Outcome{}
+	return service.Reply{}
 }
 
 // A tap leaves one row in the run's transcript, the call log's: the reply it printed, a failure's too. A tap the Go handler
@@ -194,10 +193,10 @@ func TestATapIsInTheRunTranscriptOnce(t *testing.T) {
 	t.Parallel()
 	python := &legacyTap{}
 	handler := func(target service.TapTarget) map[string]service.Handler {
-		return map[string]service.Handler{"tap": service.TapHandler(nil, target, service.TapFallback(python, nil))}
+		return map[string]service.Handler{"tap": service.TapHandler(nil, target, service.TapFallback(python))}
 	}
-	exited := handler(func(context.Context, *service.Call) (tap.Call, error) { return tap.Call{Records: exitedRecords{}}, nil })
-	noSession := handler(func(context.Context, *service.Call) (tap.Call, error) {
+	exited := handler(func(context.Context, *service.Request) (tap.Call, error) { return tap.Call{Records: exitedRecords{}}, nil })
+	noSession := handler(func(context.Context, *service.Request) (tap.Call, error) {
 		return tap.Call{}, &service.TapNoSession{Device: "d1"}
 	})
 	for name, test := range map[string]struct {

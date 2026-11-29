@@ -19,15 +19,15 @@ import (
 // judge records what it is asked, and how many plans had been sent each time.
 type judge struct {
 	plans   func() int
-	refuse  *service.Outcome // the arm's answer, when set
-	unmet   *service.Outcome // the check's answer, when set
+	refuse  *service.Reply // the arm's answer, when set
+	unmet   *service.Reply // the check's answer, when set
 	wanted  []service.Conditions
 	done    []service.InputDone
 	armedAt []int
 	checked []int
 }
 
-func (j *judge) Arm(_ context.Context, _ *service.Call, _ time.Time, want *service.Conditions) (service.Expecting, *service.Outcome) {
+func (j *judge) Arm(_ context.Context, _ *service.Request, _ time.Time, want *service.Conditions) (service.Expecting, *service.Reply) {
 	j.wanted, j.armedAt = append(j.wanted, *want), append(j.armedAt, j.plans())
 	if j.refuse != nil {
 		return nil, j.refuse
@@ -96,7 +96,7 @@ func TestTheConditionsReachTheJudgeAsTheCallerWroteThem(t *testing.T) {
 
 func TestAnUnmetExpectationIsTheCallsOutcomeAfterOneInput(t *testing.T) {
 	b := newBox(t)
-	b.judge.unmet = &service.Outcome{Code: 16, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure, Effect: wire.EffectApplied}}
+	b.judge.unmet = &service.Reply{Code: 16, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure, Effect: wire.EffectApplied}}
 	got := b.run("r", "key", "return", "--expect-visible", "Nope")
 	if got.outcome.Code != 16 || len(b.sent) != 1 || !got.outcome.Started || got.outcome.Err == nil || got.outcome.Err.Effect != wire.EffectApplied {
 		t.Fatalf("plans %d, outcome %+v %+v %s", len(b.sent), got.outcome, got.outcome.Err, got.raw)
@@ -105,7 +105,7 @@ func TestAnUnmetExpectationIsTheCallsOutcomeAfterOneInput(t *testing.T) {
 
 func TestAConditionTheJudgeRefusesSendsNothing(t *testing.T) {
 	b := newBox(t)
-	b.judge.refuse = &service.Outcome{Code: 2, Err: &wire.Error{Code: wire.CodeUsage, Effect: wire.EffectNone}}
+	b.judge.refuse = &service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeUsage, Effect: wire.EffectNone}}
 	got := b.run("r", "swipe", "200", "700", "200", "300", "--expect-pixel", "999,1=ff0000")
 	if got.outcome.Code != 2 || len(b.sent) != 0 || len(b.judge.checked) != 0 || got.outcome.Started {
 		t.Fatalf("plans %d, outcome %+v %+v %s", len(b.sent), got.outcome, got.outcome.Err, got.raw)

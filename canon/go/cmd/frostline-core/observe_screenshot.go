@@ -34,7 +34,7 @@ type screenshotReply struct {
 }
 
 // screenshotToCaller encodes a checked resident capture under the active host session.
-func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Call, uid uint32) service.Outcome {
+func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Request, uid uint32) (answered service.Reply) {
 	args, ok := service.TypedArguments(c.Args).(*schema.ScreenshotArgs)
 	if !ok {
 		return observeError(wire.CodeUsage, "invalid screenshot arguments", 2)
@@ -107,7 +107,7 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Call, 
 	if err != nil {
 		return captureFailure(err)
 	}
-	c.LogResult = data
+	defer func() { answered.Row = data }() // the call log keeps what the CLI prints, a later failure too
 	if c.Reply == wire.ReplyText && path != "-" && c.Output == wire.OutputHuman {
 		var renderErr error
 		if callerDestination {
@@ -118,7 +118,7 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Call, 
 		if renderErr != nil {
 			return artifactFailure(c, true, renderErr)
 		}
-		return service.Outcome{Started: true}
+		return service.Reply{Started: true}
 	}
 	if c.Reply == wire.ReplyText && callerDestination {
 		quoted, marshalErr := json.Marshal(path)
@@ -128,7 +128,7 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Call, 
 		if _, writeErr := fmt.Fprintf(c.Stdout, `{"ok": true, "cmd": "screenshot", "path": %s, "message": null}`+"\n", quoted); writeErr != nil {
 			return artifactFailure(c, true, writeErr)
 		}
-		return service.Outcome{Started: true}
+		return service.Reply{Started: true}
 	}
 	if c.Reply == wire.ReplyText {
 		dst := c.Stdout
@@ -138,12 +138,12 @@ func (b *legacyBridge) screenshotToCaller(ctx context.Context, c *service.Call, 
 		if _, err := fmt.Fprintln(dst, string(data)); err != nil {
 			return artifactFailure(c, true, err)
 		}
-		return service.Outcome{Started: true}
+		return service.Reply{Started: true}
 	}
-	return service.Outcome{Started: true, Result: data}
+	return service.Reply{Started: true, Result: data}
 }
 
-func captureFailure(err error) service.Outcome {
+func captureFailure(err error) service.Reply {
 	var remote *ctrl.RemoteError
 	_ = errors.As(err, &remote)
 	var code string
@@ -204,16 +204,16 @@ func evidenceWhy(err error) string {
 }
 
 // observeNext is observeError with the public error name and the command to run next, which the text and JSON replies show.
-func observeNext(code wire.Code, message string, exit int, name, next string) service.Outcome {
+func observeNext(code wire.Code, message string, exit int, name, next string) service.Reply {
 	return observeDetail(code, message, exit, &service.Failure{Error: name, Next: next})
 }
 
-func observeDetail(code wire.Code, message string, exit int, fields *service.Failure) service.Outcome {
+func observeDetail(code wire.Code, message string, exit int, fields *service.Failure) service.Reply {
 	data, err := json.Marshal(fields)
 	if err != nil {
 		data = nil
 	}
-	return service.Outcome{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone, Data: data}}
+	return service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone, Data: data}}
 }
 
 // stallReport is the part of a resident's timeout answer a reply uses (soak 11-25): the state of the read, and the numbers
@@ -248,7 +248,7 @@ func observerStall(remote *ctrl.RemoteError) *stallReport {
 
 // observerStallOutcome says why a read timed out: not picked up, not started by the app's main thread (busy or blocked), blocked
 // (two reads in a row not started) or started and not finished. It never says the host is busy: nothing here measures that.
-func observerStallOutcome(report *stallReport) service.Outcome {
+func observerStallOutcome(report *stallReport) service.Reply {
 	if report == nil {
 		return observeError(wire.CodeDeadline, "the observation timed out", 5)
 	}
@@ -279,13 +279,13 @@ func observerStallOutcome(report *stallReport) service.Outcome {
 	return observeDetail(wire.CodeDeadline, message, 5, fields)
 }
 
-func observeError(code wire.Code, message string, exit int) service.Outcome {
-	return service.Outcome{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone}}
+func observeError(code wire.Code, message string, exit int) service.Reply {
+	return service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone}}
 }
 
 // renderObservationFailure keeps CLI failures visible to callers that consume
 // stdout while preserving the typed exit for clients that read wire frames.
-func renderObservationFailure(call *service.Call, outcome service.Outcome) service.Outcome {
+func renderObservationFailure(call *service.Request, outcome service.Reply) service.Reply { //nolint:gocritic // a reply is a value
 	if outcome.Err == nil || call.Reply != wire.ReplyText {
 		return outcome
 	}

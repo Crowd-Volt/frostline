@@ -90,9 +90,9 @@ func TestLookAndScreenshotRefuseAnotherSessionsResident(t *testing.T) {
 		t.Run(verb, func(t *testing.T) {
 			args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))
 			must(t, decodeErr)
-			call := &service.Call{Verb: wire.VerbName(verb), Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
+			call := &service.Request{Verb: wire.VerbName(verb), Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
 				Commit: func() error { return nil }, Principal: local.Principal{UID: uid, Role: local.RoleService}}
-			outcome := observationHandlers(state, bridge, uid)[verb](t.Context(), call)
+			outcome, _ := observationHandlers(state, bridge, uid)[verb](t.Context(), call)
 			if outcome.Err == nil || outcome.Err.Code != wire.CodeStaleSession {
 				t.Fatalf("outcome %+v: another session's resident is a stale session", outcome)
 			}
@@ -134,9 +134,9 @@ func TestLookAndScreenshotWithoutAControlSocketSayRelaunch(t *testing.T) {
 				args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))
 				must(t, decodeErr)
 				var stdout bytes.Buffer
-				call := &service.Call{Verb: wire.VerbName(verb), Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &stdout, Stderr: &bytes.Buffer{},
+				call := &service.Request{Verb: wire.VerbName(verb), Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &stdout, Stderr: &bytes.Buffer{},
 					Commit: func() error { return nil }, Principal: local.Principal{UID: uid, Role: local.RoleService}}
-				outcome := observationHandlers(state, bridge, uid)[verb](t.Context(), call)
+				outcome, _ := observationHandlers(state, bridge, uid)[verb](t.Context(), call)
 				if outcome.Err == nil || outcome.Err.Code != wire.CodeEvidenceUnavailable || outcome.Code != 21 ||
 					!strings.Contains(stdout.String(), `"next":"frostline relaunch`) || !strings.Contains(stdout.String(), "observer socket") {
 					t.Fatalf("outcome %+v, stdout %q: a device with no resident is told to relaunch", outcome, stdout.String())

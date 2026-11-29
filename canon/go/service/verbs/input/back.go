@@ -101,7 +101,7 @@ type backFailure struct { //nolint:govet // read order
 
 func (e *backFailure) Error() string { return e.message }
 
-func (e *backFailure) outcome(call *service.Call, start time.Time) service.Outcome {
+func (e *backFailure) outcome(call *service.Request, start time.Time) service.Reply {
 	fields := map[string]any{}
 	if e.reply != nil {
 		raw, err := json.Marshal(e.reply)
@@ -124,7 +124,6 @@ func (e *backFailure) outcome(call *service.Call, start time.Time) service.Outco
 	if err != nil {
 		return service.InputFailure(call, start, err)
 	}
-	call.LogResult = raw
 	if call.Reply == wire.ReplyText {
 		_, _ = fmt.Fprintln(call.Stdout, string(raw))
 	}
@@ -149,7 +148,7 @@ func (e *backFailure) outcome(call *service.Call, start time.Time) service.Outco
 	if e.sent {
 		effect = wire.EffectApplied
 	}
-	return service.Outcome{Code: e.exit, Started: e.sent,
+	return service.Reply{Row: raw, Code: e.exit, Started: e.sent,
 		Err: &wire.Error{Code: code, Message: e.message, Effect: effect, Data: data}}
 }
 
@@ -393,7 +392,7 @@ func readFailed(ctx context.Context, o *opened, err error, sent bool) (Reply, er
 }
 
 func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error) {
-	call, stages := o.request.Call, o.request.Stages
+	call := o.request.Call
 	if o.device.Held != nil {
 		return Reply{}, refusal(`frostline take DIR --frame-step 60 --step "tap X Y"`,
 			"back reads the screen until it has navigated, and a frame-step take holds the device clock: tap the back control")
@@ -418,7 +417,7 @@ func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error)
 	if tiles, _, tileErr := obs.Tiles(ctx, false); tileErr == nil {
 		step.tiles = tiles
 	}
-	stages["back_read"] += int64(time.Since(mark))
+	call.Stages.Add("back_read", time.Since(mark))
 	began := time.Now()
 	sent, err := h.verbs.send(ctx, o, aim.steps)
 	if err != nil {
@@ -470,7 +469,7 @@ func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error)
 		reply.SettledS = &done
 	}
 	step.repainted(ctx)
-	stages["back_wait"] += int64(time.Since(mark))
+	call.Stages.Add("back_wait", time.Since(mark))
 	reply.Share = number(math.RoundToEven(step.share*1000) / 1000)
 	if by == "" {
 		return Reply{DeviceNS: device}, didNotNavigate(reply, step.share, aim.how)

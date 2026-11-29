@@ -24,13 +24,13 @@ import (
 func TestTheStatusLateHandlerRunsOnTheReadDeferral(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
-	var got *service.Call
+	var got *service.Request
 	b := newBoxLate(t, true, time.Second, nil, map[string]service.Handler{
-		"status": func(_ context.Context, c *service.Call) service.Outcome {
+		"status": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			mu.Lock()
 			got = c
 			mu.Unlock()
-			return service.Outcome{Code: 0, Started: true}
+			return service.Reply{Code: 0, Started: true}, nil
 		},
 	})
 	r := roundTrip(t, b.sock, call("status", "free1", `{}`, nil))
@@ -44,49 +44,6 @@ func TestTheStatusLateHandlerRunsOnTheReadDeferral(t *testing.T) {
 	}
 }
 
-// The late registry is only for late-gated reads: NewServer refuses tap there, and status registered both ways
-// (REVIEW-1573-r1 N2). A misplaced entry can never run, on a deferral or on a grant.
-func TestNewServerRefusesAMisplacedLateReadHandler(t *testing.T) {
-	t.Parallel()
-	h := func(context.Context, *service.Call) service.Outcome { return service.Outcome{} }
-	for _, tc := range []struct {
-		native, late map[string]service.Handler
-		name         string
-	}{
-		{name: "tap is not a late-gated read", late: map[string]service.Handler{"tap": h}},
-		{name: "a read that is not late-gated", late: map[string]service.Handler{"stats": h}},
-		{name: "status in both registries", native: map[string]service.Handler{"status": h}, late: map[string]service.Handler{"status": h}},
-	} {
-		if _, err := service.NewServer(&service.Config{Handlers: tc.native, LateReadHandlers: tc.late}); !errors.Is(err, service.ErrLateReadHandler) {
-			t.Errorf("%s: %v", tc.name, err)
-		}
-	}
-	if _, err := service.NewServer(&service.Config{LateReadHandlers: map[string]service.Handler{"status": h}}); err != nil {
-		t.Fatalf("status alone: %v", err)
-	}
-}
-
-// An ordinary Go handler for a late-gated read still needs a positive grant: on a deferral it never runs.
-func TestAnOrdinaryHandlerForALateReadNeedsAGrant(t *testing.T) {
-	t.Parallel()
-	ran := false
-	var mu sync.Mutex
-	b := newBoxLate(t, true, time.Second, map[string]service.Handler{
-		"status": func(context.Context, *service.Call) service.Outcome {
-			mu.Lock()
-			ran = true
-			mu.Unlock()
-			return service.Outcome{Code: 0}
-		},
-	}, nil)
-	r := roundTrip(t, b.sock, call("status", "free1", `{}`, nil))
-	mu.Lock()
-	defer mu.Unlock()
-	if ran || r.exit == nil || r.exit.Code != 2 || r.exit.Error.Code != wire.CodeDenied {
-		t.Fatalf("ran %v, reply %+v", ran, r)
-	}
-}
-
 // The effect-time recheck applies the same late-read rule as dispatch: a registered late handler that commits on the
 // read gate's deferral is still authorized at commit (REVIEW-1573-r1 N1).
 func TestALateReadHandlerCommitsOnTheDeferral(t *testing.T) {
@@ -95,15 +52,15 @@ func TestALateReadHandlerCommitsOnTheDeferral(t *testing.T) {
 	var commitErr error
 	committed := false
 	b := newBoxLate(t, true, time.Second, nil, map[string]service.Handler{
-		"status": func(_ context.Context, c *service.Call) service.Outcome {
+		"status": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			err := c.Commit()
 			mu.Lock()
 			commitErr, committed = err, true
 			mu.Unlock()
 			if err != nil {
-				return service.Outcome{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: err.Error(), Effect: wire.EffectNone}}
+				return service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: err.Error(), Effect: wire.EffectNone}}, nil //nolint:nilerr // the failure is the reply
 			}
-			return service.Outcome{Code: 0, Started: true}
+			return service.Reply{Code: 0, Started: true}, nil
 		},
 	})
 	r := roundTrip(t, b.sock, call("status", "free1", `{}`, nil))
@@ -133,7 +90,7 @@ type statusOut struct {
 	strings.Builder
 }
 
-func statusCall(t *testing.T, account string, team bool, device string) *service.Call {
+func statusCall(t *testing.T, account string, team bool, device string) *service.Request {
 	t.Helper()
 	args, err := service.SchemaDecoder(catalog(), "status")(json.RawMessage(`{}`))
 	if err != nil {
@@ -143,7 +100,7 @@ func statusCall(t *testing.T, account string, team bool, device string) *service
 	if account == "" {
 		role = local.RoleService
 	}
-	return &service.Call{Args: args, Principal: local.Principal{Account: account, Role: role},
+	return &service.Request{Args: args, Principal: local.Principal{Account: account, Role: role},
 		Team: team, Device: wire.DeviceID(device), Output: wire.OutputJSON, Reply: wire.ReplyText}
 }
 
@@ -208,7 +165,7 @@ func TestTheStatusHandlerAppliesTheReadGateAndAnswersFromHostFacts(t *testing.T)
 			c := statusCall(t, tc.account, tc.team, tc.device)
 			var out, errOut statusOut
 			c.Stdout, c.Stderr = &out, &errOut
-			o := statusHandler(deps)(t.Context(), c)
+			o, _ := statusHandler(deps)(t.Context(), c)
 			wantDevice := tc.device
 			if wantDevice == "" {
 				wantDevice = "alice"
@@ -263,7 +220,8 @@ func TestTheStatusHandlerReportsTheRunsLimitHits(t *testing.T) {
 	c := statusCall(t, "", false, "")
 	var out statusOut
 	c.Stdout = &out
-	if o := statusHandler(deps)(t.Context(), c); o.Err != nil {
+	o, _ := statusHandler(deps)(t.Context(), c)
+	if o.Err != nil {
 		t.Fatalf("%+v", o)
 	}
 	var res struct {
@@ -296,20 +254,20 @@ func TestTheStatusHandlerHumanAndTypedReplies(t *testing.T) {
 	c.Output = wire.OutputHuman
 	var out statusOut
 	c.Stdout = &out
-	if o := statusHandler(deps)(t.Context(), c); o.Err != nil ||
+	if o, _ := statusHandler(deps)(t.Context(), c); o.Err != nil ||
 		out.String() != "No app is running.  Start one: frostline up NAME   (frostline apps lists them)\n" {
 		t.Fatalf("%+v %q", o, out.String())
 	}
 	out.Reset()
 	c.Reply = wire.ReplyTyped
-	if o := statusHandler(deps)(t.Context(), c); o.Err != nil || len(o.Result) == 0 || out.Len() != 0 {
+	if o, _ := statusHandler(deps)(t.Context(), c); o.Err != nil || len(o.Result) == 0 || out.Len() != 0 {
 		t.Fatalf("typed: %+v %q", o, out.String())
 	}
 	denied := statusCall(t, "alice", true, "bob")
 	denied.Output = wire.OutputHuman
 	var dout, derr statusOut
 	denied.Stdout, denied.Stderr = &dout, &derr
-	if o := statusHandler(deps)(t.Context(), denied); o.Err == nil || dout.Len() != 0 ||
+	if o, _ := statusHandler(deps)(t.Context(), denied); o.Err == nil || dout.Len() != 0 ||
 		derr.String() != "✗ Device bob is private to its owner.\n  Next:  "+statusPermissionNext+"\n" {
 		t.Fatalf("%+v %q %q", o, dout.String(), derr.String())
 	}
@@ -352,12 +310,13 @@ func TestTheStatusHandlerRefusals(t *testing.T) {
 		facts:    statusFacts{owners: map[string]string{"alice": "alice", "bob": "bob"}, members: []string{"alice", "bob", "carol"}},
 		now:      time.Now,
 	}
-	run := func(d statusDeps, account string, role local.Role, output wire.OutputMode, env map[string]string) (service.Outcome, string, string) {
+	run := func(d statusDeps, account string, role local.Role, output wire.OutputMode, env map[string]string) (service.Reply, string, string) {
 		c := statusCall(t, account, true, "bob")
 		c.Principal.Role, c.Output, c.Env = role, output, env
 		var out, errOut statusOut
 		c.Stdout, c.Stderr = &out, &errOut
-		return statusHandler(d)(t.Context(), c), out.String(), errOut.String()
+		reply, _ := statusHandler(d)(t.Context(), c)
+		return reply, out.String(), errOut.String()
 	}
 	o, out, errOut := run(deps, "alice", local.RoleMember, wire.OutputHuman, nil)
 	if o.Err == nil || o.Code != 2 || out != "" || errOut != "✗ Device bob is private to its owner.\n  Next:  "+statusPermissionNext+"\n" {
@@ -416,7 +375,7 @@ func TestTheStatusHandlerPrintsTheCallersMarks(t *testing.T) {
 		c.Output, c.Env = wire.OutputHuman, map[string]string{"LANG": env}
 		var out statusOut
 		c.Stdout = &out
-		if o := statusHandler(deps)(t.Context(), c); o.Err != nil || !strings.HasPrefix(out.String(), want) {
+		if o, _ := statusHandler(deps)(t.Context(), c); o.Err != nil || !strings.HasPrefix(out.String(), want) {
 			t.Errorf("LANG=%q: %+v %q", env, o, out.String())
 		}
 	}

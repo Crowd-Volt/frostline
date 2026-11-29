@@ -79,11 +79,11 @@ func TestArchiveInstalledAppsCountAgainstCaller(t *testing.T) {
 	}
 }
 
-func archiveTestCall(t *testing.T, input *os.File, stdout, stderr io.Writer) *service.Call {
+func archiveTestCall(t *testing.T, input *os.File, stdout, stderr io.Writer) *service.Request {
 	t.Helper()
 	args, err := service.SchemaDecoders(catalog())["add"]([]byte(`{"source":"/Sample.app"}`))
 	must(t, err)
-	return &service.Call{Verb: "add", InputFile: input, Stdout: stdout, Stderr: stderr, Args: args}
+	return &service.Request{Verb: "add", InputFile: input, Stdout: stdout, Stderr: stderr, Args: args}
 }
 
 func TestKilledInstallerLeavesNoCallStaging(t *testing.T) {

@@ -23,7 +23,7 @@ func TestScreenshotRefusesSubstitutedOutput(t *testing.T) {
 	victim := filepath.Join(dir, "victim")
 	must(t, os.WriteFile(victim, []byte("private"), 0o600))
 	path := filepath.Join(dir, "path.png")
-	c := &service.Call{Artifact: func(wire.Artifact, *os.File) error {
+	c := &service.Request{Artifact: func(wire.Artifact, *os.File) error {
 		t.Error("substituted output was published")
 		return nil
 	}}
@@ -70,7 +70,7 @@ func TestScreenshotSizeCap(t *testing.T) {
 		delivered = true
 		return nil
 	}
-	if err := sendScreenshot(&service.Call{Artifact: publish}, state); err == nil || delivered {
+	if err := sendScreenshot(&service.Request{Artifact: publish}, state); err == nil || delivered {
 		t.Fatalf("oversize screenshot delivered %v, error %v", delivered, err)
 	}
 }
@@ -100,7 +100,7 @@ func TestGestureBridgeRejectsMissingOrInvalidInputBeforeSpawn(t *testing.T) {
 	must(t, err)
 	defer func() { _ = input.Close() }()
 	for _, f := range []*os.File{nil, input} {
-		out := b.Run(t.Context(), &service.Call{Verb: "multitouch", Stdout: io.Discard, Stderr: io.Discard, InputFile: f})
+		out := b.Run(t.Context(), &service.Request{Verb: "multitouch", Stdout: io.Discard, Stderr: io.Discard, InputFile: f})
 		if out.Started || out.Code != 125 {
 			t.Fatalf("unsafe gesture reached the wrapper: %+v", out)
 		}
@@ -143,7 +143,7 @@ func TestArchiveQuotaRefusesASecondCallBeforeStaging(t *testing.T) {
 	const uid uint32 = 1000
 	bridge.archives.active = map[uint32]archiveUsage{uid: {bytes: 1}}
 	var stderr strings.Builder
-	call := &service.Call{Verb: "add", Stderr: &stderr, Stdout: io.Discard, InputFile: input}
+	call := &service.Request{Verb: "add", Stderr: &stderr, Stdout: io.Discard, InputFile: input}
 	call.Principal.UID = uid
 	call.Args, err = service.SchemaDecoders(catalog())["add"]([]byte(`{"source":"/Demo.app"}`))
 	must(t, err)
@@ -178,7 +178,7 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 	}}
 	args, err := service.SchemaDecoders(catalog())["test"]([]byte(`{"target":"/Products/run.xctestrun","list":true,"target_name":"Suite"}`))
 	must(t, err)
-	c := &service.Call{Verb: "test", Args: args, Principal: local.Principal{UID: 1000, Account: "alice"}, Stdout: io.Discard, Stderr: io.Discard}
+	c := &service.Request{Verb: "test", Args: args, Principal: local.Principal{UID: 1000, Account: "alice"}, Stdout: io.Discard, Stderr: io.Discard}
 	if outcome := b.Run(t.Context(), c); outcome.Code == 0 || outcome.Started {
 		t.Fatalf("missing archive spawned wrapper: %+v", outcome)
 	}
@@ -217,7 +217,7 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 func TestPushStorageFailuresConcealPrivatePaths(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	c := &service.Call{Verb: "push-file", Stderr: &output}
+	c := &service.Request{Verb: "push-file", Stderr: &output}
 	path := "/private/core-io/archive-abc/app/Info.plist"
 	artifactFailure(c, false, &os.PathError{Op: "open", Path: path, Err: os.ErrPermission})
 	if strings.Contains(output.String(), path) || !strings.Contains(output.String(), "private storage") {
@@ -250,7 +250,7 @@ test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
 					return archiveUsage{bytes: 64 << 30, inodes: 1_000_000}, 4096, nil
 				},
 			}}
-			c := &service.Call{Verb: wire.VerbName(verb), Args: args, InputFile: input, InputKind: wire.FDInDir,
+			c := &service.Request{Verb: wire.VerbName(verb), Args: args, InputFile: input, InputKind: wire.FDInDir,
 				Principal: local.Principal{UID: uid, Account: "alice"}, Stdout: io.Discard, Stderr: io.Discard}
 			must(t, b.archives.reserve(t.Context(), state, "alice", uid, 7))
 			if outcome := b.Run(t.Context(), c); outcome.Code == 0 || outcome.Started {

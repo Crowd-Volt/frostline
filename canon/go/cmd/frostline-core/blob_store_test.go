@@ -271,8 +271,8 @@ func (blobArgs) Force() bool      { return false }
 func (blobArgs) Sub() string      { return "" }
 func (blobArgs) Flags() []string  { return nil }
 func (blobArgs) String() string   { return "" }
-func blobCall(args ...string) *service.Call {
-	c := &service.Call{Args: blobArgs(args), Verb: "_blob", Stdout: io.Discard, Stderr: io.Discard}
+func blobCall(args ...string) *service.Request {
+	c := &service.Request{Args: blobArgs(args), Verb: "_blob", Stdout: io.Discard, Stderr: io.Discard}
 	c.Principal.UID, c.Principal.Account = 1000, "alice"
 	return c
 }
@@ -299,7 +299,7 @@ func TestBlobHandlerRoundTrip(t *testing.T) {
 	h := blobHandler(s)
 	data := []byte("handler bytes")
 	sha := digestOf(data).String()
-	state := func(out service.Outcome) string {
+	state := func(out service.Reply, _ error) string {
 		t.Helper()
 		var r struct {
 			State  string `json:"state"`
@@ -328,7 +328,7 @@ func TestBlobHandlerRoundTrip(t *testing.T) {
 		sent, err = io.ReadAll(f)
 		return err
 	}
-	if out := h(t.Context(), get); out.Code != 0 || !bytes.Equal(sent, data) {
+	if out, _ := h(t.Context(), get); out.Code != 0 || !bytes.Equal(sent, data) {
 		t.Fatalf("get %+v sent %q", out, sent)
 	}
 	// Refusals carry their kind for serve.
@@ -340,7 +340,7 @@ func TestBlobHandlerRoundTrip(t *testing.T) {
 	} {
 		c := blobCall(strings.Fields(args)...)
 		c.Stdin = strings.NewReader("abc")
-		out := h(t.Context(), c)
+		out, _ := h(t.Context(), c)
 		var d struct {
 			Blob string `json:"blob"`
 		}

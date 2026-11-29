@@ -220,7 +220,7 @@ var (
 // role (a second admin is admitted as a member); a group that cannot be read makes nobody an admin. A restricted origin
 // or a Code Mode inner call is never a direct shell. facts reads the group and passwd files, not NSS: an admin who exists
 // only in a directory service is refused.
-func directAdmin(c *service.Call, facts groupFacts) bool {
+func directAdmin(c *service.Request, facts groupFacts) bool {
 	p := c.Principal
 	if p.Role != local.RoleAdmin && p.Role != local.RoleMember {
 		return false
@@ -245,22 +245,22 @@ func directAdmin(c *service.Call, facts groupFacts) bool {
 // over a record, assign ownership to someone else, set a device's owner, or clear one. Everyone else is refused; other members already before this (authz: _owner is not in MEMBER_HIDDEN, so an underscore verb is
 // admin-only) and here. A refusal or an unreadable store is an error to the caller, never "no owner".
 func ownerHandler(store ownerStore, facts groupFacts) service.Handler {
-	return func(ctx context.Context, c *service.Call) service.Outcome {
+	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
 		box := c.Principal.Role == local.RoleService || c.Principal.Role == local.RoleRoot
 		if !box && !directAdmin(c, facts) {
-			return ownerRefusal(wire.CodeDenied, errOwnerCaller)
+			return ownerRefusal(wire.CodeDenied, errOwnerCaller), nil
 		}
 		args, ok := service.TypedArguments(c.Args).(*schema.InternalOwnerArgs)
 		if !ok || args.Action == nil || args.Kind == nil {
-			return ownerRefusal(wire.CodeUsage, errors.New("usage: _owner get|set|clear|list KIND [NAME [OWNER]]"))
+			return ownerRefusal(wire.CodeUsage, errors.New("usage: _owner get|set|clear|list KIND [NAME [OWNER]]")), nil
 		}
 		kind, name, owner := sqlite.OwnerKind(*args.Kind), deref(args.Name), deref(args.Owner)
 		if !box && *args.Action != "get" && *args.Action != "list" {
 			if *args.Action != "set" || owner != c.Principal.Account {
-				return ownerRefusal(wire.CodeDenied, errOwnerSelf)
+				return ownerRefusal(wire.CodeDenied, errOwnerSelf), nil
 			}
 			if kind != sqlite.OwnerRun {
-				return ownerRefusal(wire.CodeDenied, errOwnerRunsOnly)
+				return ownerRefusal(wire.CodeDenied, errOwnerRunsOnly), nil
 			}
 		}
 		var result any
@@ -281,7 +281,7 @@ func ownerHandler(store ownerStore, facts groupFacts) service.Handler {
 				claimed, err = store.ClaimOwner(ctx, kind, name, owner)
 			}
 			if err == nil && !claimed {
-				return ownerRefusal(wire.CodeDenied, errOwnerTaken)
+				return ownerRefusal(wire.CodeDenied, errOwnerTaken), nil
 			}
 			result = struct{}{}
 		case "clear":
@@ -295,16 +295,16 @@ func ownerHandler(store ownerStore, facts groupFacts) service.Handler {
 			err = fmt.Errorf("%w: action %q", sqlite.ErrOwnerRecord, *args.Action)
 		}
 		if errors.Is(err, sqlite.ErrOwnerRecord) {
-			return ownerRefusal(wire.CodeUsage, err)
+			return ownerRefusal(wire.CodeUsage, err), nil
 		}
 		if err != nil {
-			return ownerRefusal(wire.CodeDeviceFailure, err)
+			return ownerRefusal(wire.CodeDeviceFailure, err), nil
 		}
 		body, err := json.Marshal(result)
 		if err != nil {
-			return ownerRefusal(wire.CodeDeviceFailure, err)
+			return ownerRefusal(wire.CodeDeviceFailure, err), nil
 		}
-		return service.Outcome{Code: 0, Started: true, Result: body}
+		return service.Reply{Code: 0, Started: true, Result: body}, nil
 	}
 }
 
@@ -315,10 +315,10 @@ func deref(s *string) string {
 	return *s
 }
 
-func ownerRefusal(code wire.Code, err error) service.Outcome {
+func ownerRefusal(code wire.Code, err error) service.Reply {
 	exit := 2
 	if code == wire.CodeDeviceFailure {
 		exit = 20
 	}
-	return service.Outcome{Code: exit, Err: &wire.Error{Code: code, Message: err.Error(), Effect: wire.EffectNone}}
+	return service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: err.Error(), Effect: wire.EffectNone}}
 }

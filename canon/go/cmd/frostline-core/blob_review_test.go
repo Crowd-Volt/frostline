@@ -61,16 +61,16 @@ func TestBlobPutEndsWhenTheCallIsCancelled(t *testing.T) {
 	s, _ := testBlobStore(t, 1<<30)
 	data := bytes.Repeat([]byte{'z'}, 1<<20)
 	d := digestOf(data)
-	returned := make(chan service.Outcome, 1)
+	returned := make(chan service.Reply, 1)
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
-		"mcp": func(ctx context.Context, c *service.Call) service.Outcome {
+		"mcp": func(ctx context.Context, c *service.Request) (service.Reply, error) {
 			st, err := s.put(ctx, "a", 1, d, int64(len(data)), 0, c.Stdin)
 			out := blobResult(st)
 			if err != nil {
 				out = blobRefusal(err)
 			}
 			returned <- out
-			return out
+			return out, nil
 		},
 	})
 	w := dial(t, b.sock)
@@ -294,7 +294,7 @@ func TestBlobRefusalAfterAWriteHasAnEffect(t *testing.T) {
 	d := digestOf(bytes.Repeat([]byte{'x'}, 2*blobPutBytes))
 	c := blobCall("put", d.String(), "--size", "16777216", "--offset", "0")
 	c.Stdin = bytes.NewReader(body)
-	out := h(t.Context(), c)
+	out, _ := h(t.Context(), c)
 	st, _ := s.stat(t.Context(), 1000, d)
 	if out.Err == nil || out.Err.Effect == wire.EffectNone || st.Offset == 0 {
 		t.Fatalf("refusal %+v with durable offset %d", out.Err, st.Offset)
@@ -489,16 +489,16 @@ func TestBlobMixedConcurrentBurstHoldsTheFloor(t *testing.T) {
 }
 
 // within runs a handler call and fails the test, instead of hanging it, if the call does not return in time.
-func within(t *testing.T, h service.Handler, c *service.Call, limit time.Duration) service.Outcome {
+func within(t *testing.T, h service.Handler, c *service.Request, limit time.Duration) service.Reply {
 	t.Helper()
-	done := make(chan service.Outcome, 1)
-	go func() { done <- h(t.Context(), c) }()
+	done := make(chan service.Reply, 1)
+	go func() { out, _ := h(t.Context(), c); done <- out }()
 	select {
 	case out := <-done:
 		return out
 	case <-time.After(limit):
 		t.Fatalf("the call did not return within %v", limit)
-		return service.Outcome{}
+		return service.Reply{}
 	}
 }
 

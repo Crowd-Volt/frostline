@@ -75,15 +75,15 @@ func TestReadGatedAppliesTheReadGateAndResolvesTheDefaultDevice(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			probe := newGateProbe(owners, &tc.sess, tc.sessErr)
 			ran, ranDevice := false, ""
-			next := func(_ context.Context, c *service.Call) service.Outcome {
+			next := func(_ context.Context, c *service.Request) (service.Reply, error) {
 				ran, ranDevice = true, string(c.Device)
-				return service.Outcome{Started: true}
+				return service.Reply{Started: true}, nil
 			}
 			c := statusCall(t, tc.account, tc.team, tc.device)
 			c.RunOwnerOnly = tc.owner
 			var out, errOut statusOut
 			c.Stdout, c.Stderr = &out, &errOut
-			o := readGated(probe.deps, "look", next)(t.Context(), c)
+			o, _ := readGated(probe.deps, "look", next)(t.Context(), c)
 			if tc.wantRun != ran || ranDevice != tc.wantDevice && tc.wantRun {
 				t.Fatalf("ran %v on %q, want run %v on %q (outcome %+v)", ran, ranDevice, tc.wantRun, tc.wantDevice, o)
 			}
@@ -116,7 +116,7 @@ func TestReadGatedFailsClosedOnAnUnreadableSessionRecord(t *testing.T) {
 	ran := false
 	c := statusCall(t, "alice", true, "alice")
 	c.Stdout, c.Stderr = &statusOut{}, &statusOut{}
-	o := readGated(probe.deps, "screenshot", func(context.Context, *service.Call) service.Outcome { ran = true; return service.Outcome{} })(t.Context(), c)
+	o, _ := readGated(probe.deps, "screenshot", func(context.Context, *service.Request) (service.Reply, error) { ran = true; return service.Reply{}, nil })(t.Context(), c)
 	if ran || o.Err == nil || o.Err.Code != wire.CodeDeviceFailure {
 		t.Fatalf("ran %v outcome %+v", ran, o)
 	}
@@ -133,11 +133,11 @@ func TestLookAndScreenshotReachTheirHandlersForAMemberOnATeamBox(t *testing.T) {
 		var devices []string
 		probe := newGateProbe(owners, &hostfacts.StatusSession{}, os.ErrNotExist)
 		probe.deps.facts = statusFacts{owners: owners, members: []string{"alice", name}}
-		fake := func(_ context.Context, c *service.Call) service.Outcome {
+		fake := func(_ context.Context, c *service.Request) (service.Reply, error) {
 			mu.Lock()
 			devices = append(devices, string(c.Device))
 			mu.Unlock()
-			return service.Outcome{Code: 0, Started: true}
+			return service.Reply{Code: 0, Started: true}, nil
 		}
 		b := newBoxLate(t, true, time.Second, nil, map[string]service.Handler{verb: readGated(probe.deps, verb, fake)})
 		own := authz.DefaultDevice(name, probe.deps.facts)
@@ -156,28 +156,5 @@ func TestLookAndScreenshotReachTheirHandlersForAMemberOnATeamBox(t *testing.T) {
 			t.Fatalf("%s handler devices %v, want the default device %q twice", verb, devices, own)
 		}
 		mu.Unlock()
-	}
-}
-
-// review of #1447 r3: the production pair of registries goes through NewServer, which refuses a verb in both maps or a late
-// handler that is not a late-gated read. A verb added to both coreHandlers and lateReadHandlers fails here.
-func TestTheProductionHandlerRegistriesPassNewServer(t *testing.T) {
-	t.Parallel()
-	state := t.TempDir()
-	bridge := &legacyBridge{}
-	native := coreHandlers(state, bridge, testOwners(t), hostfacts.Host{State: state})
-	late := lateReadHandlers(t.TempDir(), state, hostfacts.Host{State: state}, bridge)
-	for verb := range late {
-		if native[verb] != nil {
-			t.Errorf("%s is in both registries", verb)
-		}
-	}
-	for _, verb := range []string{"status", "look", "screenshot"} {
-		if late[verb] == nil {
-			t.Errorf("%s has no late read handler", verb)
-		}
-	}
-	if _, err := service.NewServer(&service.Config{Handlers: native, LateReadHandlers: late}); err != nil {
-		t.Fatalf("the production registries: %v", err)
 	}
 }

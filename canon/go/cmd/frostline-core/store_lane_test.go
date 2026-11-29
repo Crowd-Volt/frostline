@@ -30,12 +30,12 @@ func TestStoreCallsAreNotRefusedWhileTheAccountsCallsFillItsLane(t *testing.T) {
 	defer close(release)
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
 		"_owner": ownerHandler(owners, h),
-		"look": func(ctx context.Context, _ *service.Call) service.Outcome {
+		"look": func(ctx context.Context, _ *service.Request) (service.Reply, error) {
 			select {
 			case <-release:
 			case <-ctx.Done():
 			}
-			return service.Outcome{}
+			return service.Reply{}, nil
 		},
 	})
 	// every call this account may hold: its whole share of its default lane (no device named), then two devices more

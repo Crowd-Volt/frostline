@@ -109,12 +109,12 @@ func enrollCodeFrom(r io.Reader) (string, error) {
 // another account, an unknown, expired or used one, are one answer and the code is not burned by a wrong account. The
 // service account never mints or redeems.
 func enrollHandler(store enrollStore, member enrollAccount, sign manifestSigner) service.Handler {
-	return func(ctx context.Context, c *service.Call) service.Outcome {
+	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
 		args, ok := service.TypedArguments(c.Args).(*schema.InternalEnrollArgs)
 		if !ok || args.Action == nil || args.Value == nil {
-			return enrollRefusal(wire.CodeUsage, errUsageEnroll)
+			return enrollRefusal(wire.CodeUsage, errUsageEnroll), nil
 		}
-		return enrollServe(ctx, store, member, sign, c.Principal, c.Origin, *args.Action, *args.Value)
+		return enrollServe(ctx, store, member, sign, c.Principal, c.Origin, *args.Action, *args.Value), nil
 	}
 }
 
@@ -126,7 +126,7 @@ type manifestSigner interface {
 	Signed() (signedmanifest.Manifest, error)
 }
 
-func enrollManifest(sign manifestSigner) service.Outcome {
+func enrollManifest(sign manifestSigner) service.Reply {
 	if sign == nil {
 		return enrollRefusal(wire.CodeDeviceFailure, errors.New("this core signs no client manifest"))
 	}
@@ -137,7 +137,7 @@ func enrollManifest(sign manifestSigner) service.Outcome {
 	return enrollResult(m)
 }
 
-func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p local.Principal, origin wire.Origin, action, value string) service.Outcome {
+func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p local.Principal, origin wire.Origin, action, value string) service.Reply {
 	if p.Role != local.RoleRoot && p.Role != local.RoleAdmin && p.Role != local.RoleMember {
 		return enrollRefusal(wire.CodeDenied, errors.New("_enroll is for the box's people, not the service"))
 	}
@@ -175,7 +175,7 @@ func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, s
 	}
 }
 
-func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p local.Principal, name string) service.Outcome {
+func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p local.Principal, name string) service.Reply {
 	if p.Role == local.RoleMember && name != p.Account {
 		return enrollRefusal(wire.CodeDenied, errors.New("a member may invite only itself; an admin invites others"))
 	}
@@ -214,7 +214,7 @@ func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, si
 
 // enrollRevoke withdraws an unused code by the id its mint printed. Only an administrator does: a member who lost a code asks
 // its admin, and a withdrawn code is one the box no longer knows (redeem says what it says for any unknown code).
-func enrollRevoke(ctx context.Context, store enrollStore, p local.Principal, id string) service.Outcome {
+func enrollRevoke(ctx context.Context, store enrollStore, p local.Principal, id string) service.Reply {
 	if p.Role != local.RoleRoot && p.Role != local.RoleAdmin {
 		return enrollRefusal(wire.CodeDenied, errors.New("only an administrator withdraws an invite"))
 	}
@@ -228,14 +228,14 @@ func enrollRevoke(ctx context.Context, store enrollStore, p local.Principal, id 
 	return enrollResult(map[string]any{"id": id, "revoked": n})
 }
 
-func enrollResult(v any) service.Outcome {
+func enrollResult(v any) service.Reply {
 	body, err := json.Marshal(v)
 	if err != nil {
 		return enrollRefusal(wire.CodeDeviceFailure, err)
 	}
-	return service.Outcome{Code: 0, Started: true, Result: body}
+	return service.Reply{Code: 0, Started: true, Result: body}
 }
 
-func enrollRefusal(code wire.Code, err error) service.Outcome {
+func enrollRefusal(code wire.Code, err error) service.Reply {
 	return ownerRefusal(code, err)
 }

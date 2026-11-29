@@ -62,7 +62,7 @@ func TestEvidenceUnavailableReplyCarriesWhy(t *testing.T) {
 		{"human", wire.OutputHuman, "  Why:   pin host state: permission denied"},
 	} {
 		var stdout, stderr bytes.Buffer
-		call := &service.Call{Verb: wire.VerbName("look"), Reply: wire.ReplyText, Output: mode.output, Stdout: &stdout, Stderr: &stderr}
+		call := &service.Request{Verb: wire.VerbName("look"), Reply: wire.ReplyText, Output: mode.output, Stdout: &stdout, Stderr: &stderr}
 		renderObservationFailure(call, out)
 		if got := stdout.String() + stderr.String(); !strings.Contains(got, mode.want) {
 			t.Errorf("%s: %q lacks %q", mode.name, got, mode.want)

@@ -48,7 +48,7 @@ func TestLookSaysWhyWhenTheReadGateCannotReadTheSession(t *testing.T) {
 		c := statusCall(t, "alice", true, "alice")
 		var out, errOut statusOut
 		c.Stdout, c.Stderr = &out, &errOut
-		o := handlers[verb](t.Context(), c)
+		o, _ := handlers[verb](t.Context(), c)
 		if o.Code != 20 || !strings.Contains(out.String(), `"error":"device-failed"`) ||
 			!strings.Contains(out.String(), "session record could not be read") {
 			t.Fatalf("%s: outcome %+v stdout %q stderr %q", verb, o, out.String(), errOut.String())

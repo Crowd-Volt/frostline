@@ -31,7 +31,7 @@ func TestPublishCheckedScreenshot(t *testing.T) {
 	}
 	bridge := legacyBridge{r: &legacy.Runner{State: t.TempDir()}, procRoot: hostProcFixture(t)}
 	var stdout, artifact bytes.Buffer
-	call := &service.Call{Stdout: &stdout, Artifact: func(meta wire.Artifact, fd *os.File) error {
+	call := &service.Request{Stdout: &stdout, Artifact: func(meta wire.Artifact, fd *os.File) error {
 		if meta.Name != "path" || meta.Kind != wire.ArtifactFile {
 			t.Fatalf("unexpected artifact: %+v", meta)
 		}

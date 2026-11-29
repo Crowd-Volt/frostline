@@ -23,17 +23,11 @@ import (
 	"frostline/service/authz"
 )
 
-// LateHandlers are the verbs that apply their own read gate (authz.LateReadGate): they answer from host records the gate reads, so
-// they may run on a deferral.
-func (v *Verbs) LateHandlers() map[string]service.Handler {
-	return map[string]service.Handler{"logs": v.serveLogs}
-}
-
 // logsCall is one call of `logs`.
 type logsCall struct {
 	*Verbs
 	r    *run
-	c    *service.Call
+	c    *service.Request
 	args *schema.LogsArgs
 	// started is when the call began: its reads stop logs.GrepSeconds after.
 	started time.Time
@@ -42,15 +36,17 @@ type logsCall struct {
 	// device is the device the call reads: its own, or the caller's default, or "solo".
 	device string
 	team   bool
+	// bare keeps the call's arguments out of its call-log row (a bounded read's cursor is no part of the record).
+	bare bool
 }
 
 // logs serves `frostline logs`: the running device's JS console and app logs, and the logs of a run (--run, --service, --launcher)
 // whether or not its device is up.
-func (v *Verbs) serveLogs(ctx context.Context, c *service.Call) service.Outcome {
+func (v *Verbs) serveLogs(ctx context.Context, c *service.Request) (service.Reply, error) {
 	r := v.begin(c, "logs")
 	args, ok := service.TypedArguments(c.Args).(*schema.LogsArgs)
 	if !ok {
-		return r.failed(fail("usage", "invalid logs arguments"))
+		return r.failed(fail("usage", "invalid logs arguments")), nil
 	}
 	l := &logsCall{Verbs: v, r: r, c: c, args: args, team: c.Team, started: v.Clock.Now()}
 	if c.Principal.Role == local.RoleAdmin || c.Principal.Role == local.RoleMember {
@@ -64,8 +60,16 @@ func (v *Verbs) serveLogs(ctx context.Context, c *service.Call) service.Outcome 
 		}
 	}
 	if f := logsLimits(args); f != nil {
-		return r.failed(f)
+		return r.failed(f), nil
 	}
+	out := l.answer(ctx)
+	out.RowBare = l.bare
+	return out, nil
+}
+
+// answer reads the log and renders the call's outcome.
+func (l *logsCall) answer(ctx context.Context) service.Reply {
+	r, c, args := l.r, l.c, l.args
 	var reply *object
 	var failed *failure
 	if deref(args.Run) != "" || args.Service != nil && *args.Service != "" || flag(args.Launcher) {
@@ -83,10 +87,10 @@ func (v *Verbs) serveLogs(ctx context.Context, c *service.Call) service.Outcome 
 		return r.failed(failed)
 	}
 	if err := c.Commit(); err != nil {
-		return service.Outcome{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: "logs authorization changed"}}
+		return service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: "logs authorization changed"}}
 	}
-	if v.Logs.LaunchAlias(ctx) {
-		publicLaunch(reply, v.Logs.StateDir())
+	if l.Logs.LaunchAlias(ctx) {
+		publicLaunch(reply, l.Logs.StateDir())
 	}
 	return r.finish(reply, nil)
 }

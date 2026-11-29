@@ -18,16 +18,16 @@ func TestPagerSendsEachPageAsItsOwnSwipe(t *testing.T) {
 	}
 	var ids []string
 	var flags [][]string
-	swipe := func(_ context.Context, c *service.Call) service.Outcome {
+	swipe := func(_ context.Context, c *service.Request) (service.Reply, error) {
 		if c.Verb != "swipe" || c.Stdout == nil || c.Commit == nil {
 			t.Errorf("a page is its own swipe call: %+v", c)
 		}
 		ids = append(ids, string(c.RequestID))
 		flags = append(flags, c.Args.Flags())
-		return service.Outcome{}
+		return service.Reply{}, nil
 	}
 	page := pagerOver(swipe, &catalog)
-	find := &service.Call{Verb: "find", RequestID: "find-1", Stdout: &bytes.Buffer{}}
+	find := &service.Request{Verb: "find", RequestID: "find-1", Stdout: &bytes.Buffer{}}
 	for n := 1; n <= 2; n++ {
 		if err = page(t.Context(), find, n, 201, 700, 201, 280, 700); err != nil {
 			t.Fatal(err)
@@ -51,11 +51,11 @@ func TestPagerSaysWhySwipeFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	swipe := func(_ context.Context, c *service.Call) service.Outcome {
+	swipe := func(_ context.Context, c *service.Request) (service.Reply, error) {
 		_, _ = c.Stdout.Write([]byte(`{"ok":false,"message":"device is private to its owner"}`))
-		return service.Outcome{Code: 2}
+		return service.Reply{Code: 2}, nil
 	}
-	err = pagerOver(swipe, &catalog)(t.Context(), &service.Call{Verb: "find", RequestID: "f"}, 1, 1, 2, 3, 4, 700)
+	err = pagerOver(swipe, &catalog)(t.Context(), &service.Request{Verb: "find", RequestID: "f"}, 1, 1, 2, 3, 4, 700)
 	if err == nil || err.Error() != "device is private to its owner" {
 		t.Fatalf("error %v", err)
 	}

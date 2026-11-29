@@ -181,7 +181,8 @@ func TestHumanLinesOfBuiltBodiesMatchThePythonRenderer(t *testing.T) {
 			c.Output = output
 			var out statusOut
 			c.Stdout = &out
-			if o := statusHandler(deps)(t.Context(), c); o.Err != nil {
+			o, _ := statusHandler(deps)(t.Context(), c)
+			if o.Err != nil {
 				t.Fatalf("%v %v: %+v", b.session["state"], output, o.Err)
 			}
 			if output == wire.OutputJSON {

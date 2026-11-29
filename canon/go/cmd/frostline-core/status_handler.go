@@ -64,10 +64,10 @@ type statusReply struct {
 // the supervisor's /proc entry, the kit's device profiles and release. It applies status's late read gate itself
 // (authz.StatusRead), so it is registered as a late read handler.
 func statusHandler(d statusDeps) service.Handler {
-	return func(ctx context.Context, c *service.Call) service.Outcome {
+	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
 		started := d.now()
 		if !statusArgv(c.Args.Argv()) {
-			return statusFailure(wire.CodeUsage, "status takes no arguments in the native route", 2)
+			return statusFailure(wire.CodeUsage, "status takes no arguments in the native route", 2), nil
 		}
 		caller := authz.Caller{Team: c.Team}
 		if c.Principal.Role == local.RoleAdmin || c.Principal.Role == local.RoleMember {
@@ -95,7 +95,7 @@ func statusHandler(d statusDeps) service.Handler {
 			subject.HasSession = true // another member's run: the gate refuses it with status's own words
 		case errors.Is(err, os.ErrNotExist):
 		default:
-			return statusFailure(wire.CodeDeviceFailure, "the device's session record could not be read; nothing was done", 20)
+			return statusFailure(wire.CodeDeviceFailure, "the device's session record could not be read; nothing was done", 20), nil
 		}
 		answer, denial := authz.StatusRead(caller, subject, c.RunOwnerOnly, d.facts)
 		var result status.Result
@@ -103,7 +103,7 @@ func statusHandler(d statusDeps) service.Handler {
 		switch answer {
 		case authz.StatusDenied:
 			ms := status.Round(float64(d.now().Sub(started).Microseconds())/1000, 1)
-			return statusDenied(c, denial, d.marks(c), ms)
+			return statusDenied(c, denial, d.marks(c), ms), nil
 		case authz.StatusUnclaimed:
 			result = status.Unclaimed(d.kit(), now)
 		case authz.StatusFull:
@@ -113,11 +113,11 @@ func statusHandler(d statusDeps) service.Handler {
 			}
 			parsed, perr := status.ParseSession(sess.Raw)
 			if perr != nil {
-				return statusFailure(wire.CodeDeviceFailure, "the device's session record is malformed; nothing was done", 20)
+				return statusFailure(wire.CodeDeviceFailure, "the device's session record is malformed; nothing was done", 20), nil //nolint:nilerr // the failure is the reply
 			}
 			profiles, perr := d.profiles()
 			if perr != nil {
-				return statusFailure(wire.CodeDeviceFailure, "the kit's device profiles could not be read", 20)
+				return statusFailure(wire.CodeDeviceFailure, "the kit's device profiles could not be read", 20), nil //nolint:nilerr // the failure is the reply
 			}
 			timeScale = status.TimeScaleN(parsed, parsed.State) // emit's session_time_scale reads the record as written
 			result = status.Build(&status.Inputs{Session: parsed, Kit: d.kit(), Device: device, Profiles: profiles, Now: now,
@@ -131,27 +131,27 @@ func statusHandler(d statusDeps) service.Handler {
 		}
 		body, err := json.Marshal(reply)
 		if err != nil {
-			return statusFailure(wire.CodeDeviceFailure, "could not encode status", 20)
+			return statusFailure(wire.CodeDeviceFailure, "could not encode status", 20), nil //nolint:nilerr // the failure is the reply
 		}
 		if c.Reply == wire.ReplyTyped {
 			if len(body) > wire.MaxFrame-4096 {
-				return statusFailure(wire.CodeEvidenceUnavailable, "the status result exceeds the typed reply limit", 21)
+				return statusFailure(wire.CodeEvidenceUnavailable, "the status result exceeds the typed reply limit", 21), nil
 			}
-			return service.Outcome{Started: true, Result: body}
+			return service.Reply{Started: true, Result: body}, nil
 		}
 		if c.Output != wire.OutputJSON {
 			// frostline_human.render as the caller's CLI printed it: no colour, the marks of the caller's locale
 			if lines := status.HumanLines(d.marks(c), body); len(lines) > 0 {
 				if _, err := fmt.Fprintln(c.Stdout, strings.Join(lines, "\n")); err != nil {
-					return statusFailure(wire.CodeDeviceFailure, "could not write status", 20)
+					return statusFailure(wire.CodeDeviceFailure, "could not write status", 20), nil //nolint:nilerr // the failure is the reply
 				}
 			}
-			return service.Outcome{Started: true}
+			return service.Reply{Started: true}, nil
 		}
 		if _, err := fmt.Fprintln(c.Stdout, string(body)); err != nil {
-			return statusFailure(wire.CodeDeviceFailure, "could not write status", 20)
+			return statusFailure(wire.CodeDeviceFailure, "could not write status", 20), nil //nolint:nilerr // the failure is the reply
 		}
-		return service.Outcome{Started: true}
+		return service.Reply{Started: true}, nil
 	}
 }
 
@@ -184,8 +184,8 @@ func statusArgv(argv []string) bool {
 	}
 }
 
-func statusFailure(code wire.Code, message string, exit int) service.Outcome {
-	return service.Outcome{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone}}
+func statusFailure(code wire.Code, message string, exit int) service.Reply {
+	return service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: message, Effect: wire.EffectNone}}
 }
 
 // statusPermissionNext is frostline_core.default_next('permission', 'status'): the hint status.py's refusal carries.
@@ -193,7 +193,7 @@ const statusPermissionNext = "write under /tmp, e.g. frostline status /tmp/out"
 
 // marks are the human marks of the caller's locale (the first of LC_ALL, LC_CTYPE and LANG it set), as Python's CLI
 // printed with them under sudo.
-func (d statusDeps) marks(c *service.Call) status.Marks {
+func (d statusDeps) marks(c *service.Request) status.Marks {
 	locale := ""
 	for _, k := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
 		if v := c.Env[k]; v != "" {
@@ -207,7 +207,7 @@ func (d statusDeps) marks(c *service.Call) status.Marks {
 // statusDenied answers as frostline_core's Fail('permission', ...) does for status, on the error stream as the server's
 // own refusals are, with the call's ms as emit adds it. A host fact that could not be read keeps its own next step
 // (frostline doctor): writing under /tmp does not help with an unreadable account database (REVIEW-1596 N1).
-func statusDenied(c *service.Call, d *authz.Denial, marks status.Marks, ms float64) service.Outcome {
+func statusDenied(c *service.Request, d *authz.Denial, marks status.Marks, ms float64) service.Reply {
 	next := statusPermissionNext
 	if d.Message == authz.FactErrorMessage && d.Next != "" {
 		next = d.Next
@@ -225,5 +225,5 @@ func statusDenied(c *service.Call, d *authz.Denial, marks status.Marks, ms float
 	if out != nil {
 		_, _ = fmt.Fprint(out, text)
 	}
-	return service.Outcome{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: data}}
+	return service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: data}}
 }

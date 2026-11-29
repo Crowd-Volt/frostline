@@ -30,15 +30,10 @@ type Sessions interface {
 // scopeReadLimit bounds the host reads of one scope decision.
 const scopeReadLimit = 5 * time.Second
 
-// actsOnLiveDevice are the Go verbs in frostline_core.ACTS_ON_LIVE_DEVICE: a member's call that names no device runs on
-// the one device they have up, else their default device. A verb that flips to Go and is in the Python set is added here.
-func actsOnLiveDevice(verb string) bool {
-	switch verb {
-	case "tap", "swipe", "key", "back", "type", "look", "screenshot", "ui-tree", "logs":
-		return true
-	default:
-		return false
-	}
+// actsOnLiveDevice reports a registered verb frostline_core.ACTS_ON_LIVE_DEVICE names.
+func (s *Server) actsOnLiveDevice(verb string) bool {
+	native, ok := s.cfg.Natives.Lookup(verb)
+	return ok && native.OnLiveDevice
 }
 
 // timeScale is device's time scale, and 1 when no session record says one: the wait is then not scaled.
@@ -63,7 +58,7 @@ func (s *Server) timeScale(device string) model.TimeScale {
 //
 // A Code Mode or MCP call that names no device is not resolved: Decide refuses it, as before.
 func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call) (device string, refusal *wire.Error) {
-	if s.cfg.Sessions == nil || verb.Impl != ImplGo || !actsOnLiveDevice(verb.Name) || !caller.Team ||
+	if native, ok := s.cfg.Natives.Lookup(verb.Name); s.cfg.Sessions == nil || verb.Impl != ImplGo || !ok || !native.OnLiveDevice || !caller.Team ||
 		caller.Account == "" || w.Device != "" || w.RunOwnerOnly {
 		return "", nil
 	}
@@ -87,18 +82,18 @@ func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Ve
 // has no owner yet, so the call has no grant, and "no app is running" is what it needs to hear. ok is false for every other
 // call, which keeps its refusal.
 func (s *Server) nothingRunning(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, deferred authz.LegacyOnly) (
-	printed []byte, out Outcome, ok bool) {
+	printed []byte, out Reply, ok bool) {
 	if !slices.Contains([]string{"swipe", "key", "back", "type"}, verb.Name) || !deferred.Valid() || s.cfg.Sessions == nil || caller.Account == "" ||
 		w.RunOwnerOnly || string(w.Device) != authz.DefaultDevice(caller.Account, s.cfg.Facts) {
-		return nil, Outcome{}, false
+		return nil, Reply{}, false
 	}
 	ctx, cancel := context.WithTimeout(ctx, scopeReadLimit)
 	defer cancel()
 	if started, err := s.cfg.Sessions.Started(ctx, string(w.Device)); err != nil || started {
-		return nil, Outcome{}, false
+		return nil, Reply{}, false
 	}
 	var stdout bytes.Buffer
-	call := &Call{Verb: w.Verb, RequestID: model.RequestID(w.ID), Reply: w.Reply, Output: w.Output, Stdout: &stdout}
+	call := &Request{Verb: w.Verb, RequestID: model.RequestID(w.ID), Reply: w.Reply, Output: w.Output, Stdout: &stdout}
 	out = writeTapFailure(call, time.Now(), &TapNoSession{Device: model.DeviceID(w.Device)})
 	return stdout.Bytes(), out, true
 }
@@ -120,7 +115,7 @@ func (s *Server) permit(caller authz.Caller, verb *Verb, w *wire.Call, args Args
 		declared, named := verb.Impl, *w
 		named.Device = wire.DeviceID(device)
 		grant, deferred, denial, refusal := s.routed(ctx, caller, verb, &named, args)
-		if s.cfg.Routes[verb.Name] == nil || denial == nil && refusal == nil && verb.Impl == ImplGo {
+		if native, _ := s.cfg.Natives.Lookup(verb.Name); native.Route == nil || denial == nil && refusal == nil && verb.Impl == ImplGo {
 			w.Device = named.Device
 			s.cfg.Log.Info("default device resolved", "verb", verb.Name, "device", device, "account", caller.Account)
 			return grant, deferred, denial, refusal
@@ -141,13 +136,12 @@ func (s *Server) routed(ctx context.Context, caller authz.Caller, verb *Verb, w 
 	case authz.Allowed:
 		grant = v
 	}
-	if route := s.cfg.Routes[verb.Name]; route != nil && verb.Impl == ImplGo {
-		impl, err := route(args, grant.Valid(), w.Env)
+	if native, _ := s.cfg.Natives.Lookup(verb.Name); native.Route != nil && verb.Impl == ImplGo {
+		impl, err := native.Route(args, grant.Valid(), w.Env)
 		if err != nil {
 			return grant, deferred, nil, usage(err.Error())
 		}
 		verb.Impl = impl
-		s.cfg.Log.Info("verb routed", "verb", verb.Name, "by", string(impl), "granted", grant.Valid(), "device", string(w.Device))
 	}
 	return grant, deferred, nil, nil
 }
@@ -183,7 +177,7 @@ func (s *Server) decide(ctx context.Context, caller authz.Caller, verb *Verb, w 
 		Flags: args.Flags(), Read: isRead(verb.Name), RunOwnerOnly: w.RunOwnerOnly}
 	verdict := authz.Decide(caller, request, s.cfg.Facts)
 	if _, deferred := verdict.(authz.LegacyOnly); !deferred || s.cfg.Sessions == nil || verb.Impl != ImplGo ||
-		!w.RunOwnerOnly || !actsOnLiveDevice(verb.Name) || authz.LateReadGate(verb.Name) || caller.Account == "" ||
+		!w.RunOwnerOnly || !s.actsOnLiveDevice(verb.Name) || authz.LateReadGate(verb.Name) || caller.Account == "" ||
 		w.Device == "" {
 		return verdict
 	}

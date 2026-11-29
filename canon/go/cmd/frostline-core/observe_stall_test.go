@@ -49,8 +49,8 @@ func TestATimedOutLookSaysWhereTheTimeWent(t *testing.T) {
 			t.Errorf("%s: the resident's own text reached the message: %q", tc.name, out.Err.Message)
 		}
 		var json1, human bytes.Buffer
-		renderObservationFailure(&service.Call{Verb: "look", Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &json1, Stderr: &bytes.Buffer{}}, out)
-		renderObservationFailure(&service.Call{Verb: "look", Reply: wire.ReplyText, Output: wire.OutputHuman, Stdout: &bytes.Buffer{}, Stderr: &human}, out)
+		renderObservationFailure(&service.Request{Verb: "look", Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &json1, Stderr: &bytes.Buffer{}}, out)
+		renderObservationFailure(&service.Request{Verb: "look", Reply: wire.ReplyText, Output: wire.OutputHuman, Stdout: &bytes.Buffer{}, Stderr: &human}, out)
 		var reply map[string]any
 		if err := json.Unmarshal(json1.Bytes(), &reply); err != nil {
 			t.Fatalf("%s: %v (%q)", tc.name, err, json1.String())

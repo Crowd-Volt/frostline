@@ -121,13 +121,13 @@ esac
 	original := filepath.Join(state, "caller", "recording")
 	published := 0
 	var commit func() error
-	call := func(caller local.Principal, action string) service.Outcome {
+	call := func(caller local.Principal, action string) service.Reply {
 		t.Helper()
 		raw, err := json.Marshal(map[string]any{"out": original, action: true})
 		must(t, err)
 		args, err := decode(raw)
 		must(t, err)
-		return bridge.Run(t.Context(), &service.Call{
+		return bridge.Run(t.Context(), &service.Request{
 			Verb: "record", Device: "dev", Args: args, Principal: caller, Stdout: io.Discard, Stderr: io.Discard, Commit: commit,
 			Artifact: func(frame wire.Artifact, file *os.File) error {
 				published++

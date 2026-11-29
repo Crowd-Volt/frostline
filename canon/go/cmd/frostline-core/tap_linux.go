@@ -44,46 +44,30 @@ type nativeTap struct {
 	uid         uint32
 }
 
-// configureNativeTap composes the journal and handlers when the installed schema declares them.
-func configureNativeTap(ctx context.Context, cfg *service.Config, catalog *schema.Catalog, store *sqlite.Store, home, state string,
-	uid uint32, owner model.Owner, pages *service.PageSlot) (func() error, error) {
+// nativeInput composes the journal and the input verbs (tap, swipe, key, back, type) the installed schema declares Go, with the
+// closer of the connections they hold.
+func nativeInput(ctx context.Context, legacy service.LegacyRunner, catalog *schema.Catalog, store *sqlite.Store, home, state string,
+	uid uint32, owner model.Owner, pages *service.PageSlot) ([]service.Native, func() error, error) {
 	tapVerb, hasTap := catalog.Verbs["tap"]
-	_, hasReceipt := catalog.Verbs["receipt"]
 	tapEnabled := hasTap && tapVerb.Impl == string(service.ImplGo)
-	inputs := inputverbs.Native(catalog)
-	if !hasReceipt && !tapEnabled && len(inputs) == 0 {
-		return func() error { return nil }, nil
-	}
 	clock, err := hostfacts.NewMonotonic()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	native := &nativeTap{store: store, clock: clock, state: state, owner: owner, uid: uid}
 	log := journal.New(store, clock)
 	// Reconcile on the boot-fenced database before serving any new input.
 	if _, err := log.Reconcile(ctx, native.openRequestLog); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if cfg.Handlers == nil {
-		cfg.Handlers = make(map[string]service.Handler)
-	}
-	if cfg.Decoders == nil {
-		cfg.Decoders = make(map[string]service.ArgsDecoder)
-	}
+	var natives []service.Native
 	if tapEnabled {
-		cfg.Handlers["tap"] = service.TapHandler(tap.New(log, clock), native.target, service.TapFallback(cfg.Legacy, cfg.Log))
-		if cfg.Routes == nil {
-			cfg.Routes = make(map[string]func(service.Args, bool, map[string]string) (service.Impl, error))
-		}
-		cfg.Routes["tap"] = service.TapRoute
-		cfg.Decoders["tap"] = service.SchemaDecoder(catalog, "tap")
+		natives = append(natives, service.TapNative(tap.New(log, clock), native.target, service.TapFallback(legacy)))
 	}
-	inputverbs.New(tap.New(log, clock), native.inputTarget, hostfacts.OpenObserver(state, uid, store), &observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}, cfg.Log).WithTyping(inputverbs.Typing{Open: hostfacts.OpenTypist(state, uid, store), Controlled: hostfacts.ControlledFieldClasses(home)}).Register(cfg, catalog, inputs, pages)
-	if hasReceipt {
-		cfg.Handlers["receipt"] = service.ReceiptHandler(log)
-		cfg.Decoders["receipt"] = service.SchemaDecoder(catalog, "receipt")
-	}
-	return native.close, nil
+	input := inputverbs.New(tap.New(log, clock), native.inputTarget, hostfacts.OpenObserver(state, uid, store),
+		&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, store), Clock: observeverbs.RealClock()}).
+		WithTyping(inputverbs.Typing{Open: hostfacts.OpenTypist(state, uid, store), Controlled: hostfacts.ControlledFieldClasses(home)})
+	return append(natives, input.Natives(catalog, pages)...), native.close, nil
 }
 
 func (n *nativeTap) openRequestLog(ctx context.Context, owner model.Owner, scope ports.Scope) (ports.RequestLog, error) {
@@ -116,7 +100,7 @@ func (n *nativeTap) lastInput(device model.DeviceID) (model.MonotonicNS, bool) {
 	return at.(model.MonotonicNS), true //nolint:forcetypeassert // only noteInput stores
 }
 
-func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, error) {
+func (n *nativeTap) target(ctx context.Context, call *service.Request) (tap.Call, error) {
 	return n.open(ctx, call, func(hostfacts.FrameStep) error {
 		// A take or a freeze holds the device clock: the app cannot answer a tree read until it steps on, so the Python tap
 		// queues the plan for the next step at once (lab 3 v181) instead of waiting out the 10 s read.
@@ -125,7 +109,7 @@ func (n *nativeTap) target(ctx context.Context, call *service.Call) (tap.Call, e
 }
 
 // inputTarget is the target of `swipe` and `key`: the same admitted call, with a held clock queued into rather than refused.
-func (n *nativeTap) inputTarget(ctx context.Context, call *service.Call) (inputverbs.Device, error) {
+func (n *nativeTap) inputTarget(ctx context.Context, call *service.Request) (inputverbs.Device, error) {
 	var held *inputverbs.HeldClock
 	admitted, err := n.open(ctx, call, func(step hostfacts.FrameStep) error {
 		held = &inputverbs.HeldClock{ID: step.ID, State: step.State, Step: step.Step}
@@ -156,7 +140,7 @@ func (r *runRecords) KeepHeldKeys(_ context.Context, record []byte) error {
 	return hostfacts.WriteRunFile(&r.session, hostfacts.HeldKeysRecord, record)
 }
 
-func (n *nativeTap) open(ctx context.Context, call *service.Call, onHeld func(hostfacts.FrameStep) error) (tap.Call, error) {
+func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func(hostfacts.FrameStep) error) (tap.Call, error) {
 	device := model.DeviceID(call.Device)
 	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
 	if errors.Is(err, hostfacts.ErrNoControlSession) {

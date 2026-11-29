@@ -50,7 +50,7 @@ func brokerRow(fields map[string]json.RawMessage) *logs.Row {
 // broker is broker_logs: a bounded window of complete, scrubbed lines of the live log, read from the cursor of the last window.
 func (l *logsCall) broker(ctx context.Context, _ *record, dir model.GuestPath, name string, native, stdout bool) (*object, *failure) {
 	a := l.args
-	l.c.LogBare = true // the cursor is no part of the call's record
+	l.bare = true // the cursor is no part of the call's record
 	raw := deref(a.BrokerWindow)
 	if raw != "" && !cursorText.MatchString(raw) {
 		return nil, fail("usage", "invalid log cursor")

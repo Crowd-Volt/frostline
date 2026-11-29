@@ -57,14 +57,14 @@ func FailureReply(verb wire.VerbName, failed *wire.Error) (json.RawMessage, Fail
 }
 
 // logCall adds the call a Go handler served to the call log, before the caller hears the outcome. A refused call is not
-// written into a run the caller may not touch, and a call a legacy process served has its own row. A log that cannot be written never fails the call.
-func (s *Server) logCall(ctx context.Context, call *Call, out *Outcome, began time.Time) {
-	if s.cfg.CallLog == nil || out.Recorded || out.Err != nil && out.Err.Code == wire.CodeDenied {
+// written into a run the caller may not touch, and a call the Python CLI served has its own row. A log that cannot be written never fails the call.
+func (s *Server) logCall(ctx context.Context, call *Request, out *Reply, began time.Time) {
+	if s.cfg.CallLog == nil || out.Fallback != "" || out.Err != nil && out.Err.Code == wire.CodeDenied {
 		return
 	}
-	row := calllog.Row{Device: model.DeviceID(call.Device), Argv: []string{string(call.Verb)}, Result: call.LogResult,
+	row := calllog.Row{Device: model.DeviceID(call.Device), Argv: []string{string(call.Verb)}, Result: out.Row,
 		Began: began, Took: time.Since(began)}
-	if call.Args != nil && !call.LogBare {
+	if call.Args != nil && !out.RowBare {
 		row.Argv = append(row.Argv, call.Args.Argv()...)
 	}
 	switch {

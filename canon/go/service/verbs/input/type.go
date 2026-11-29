@@ -100,7 +100,7 @@ func readSecret(stdin io.Reader) (string, error) {
 	return strings.TrimRight(line, "\r\n"), nil
 }
 
-func parseType(call *service.Call) (typeCall, error) {
+func parseType(call *service.Request) (typeCall, error) {
 	args, ok := service.TypeArgs(call.Args)
 	if !ok {
 		return typeCall{}, &model.InvalidValue{Field: "type arguments"}
@@ -278,7 +278,7 @@ func (h *Type) Handle(ctx context.Context, req Request) (Reply, error) {
 	}
 	defer typist.Close()
 	t.typist = typist
-	req.Stages["typist"] += int64(time.Since(mark))
+	req.Call.Stages.Add("typist", time.Since(mark))
 	reply, err := t.run(ctx)
 	reply.DeviceNS = t.deviceNS
 	var failed *typeFailure
@@ -293,7 +293,7 @@ func (h *Type) Handle(ctx context.Context, req Request) (Reply, error) {
 	var sentAlready *delivery
 	if err != nil && t.inputs > 0 && !errors.As(err, &sentAlready) {
 		// A deadline or a lost read after an input must not read as "nothing was sent": a caller would type it again.
-		err = &delivery{err: err, started: true, stages: req.Stages, device: t.deviceNS}
+		err = &delivery{err: err, started: true, device: t.deviceNS}
 	}
 	return reply, err
 }
@@ -345,15 +345,11 @@ func (t *typed) now() time.Time { return t.v.now() }
 
 // run is the whole call: the field, the text, the submit key, then the screen's settle and the run's record.
 func (t *typed) run(ctx context.Context) (Reply, error) {
-	stages := t.o.request.Stages
+	call := t.o.request.Call
 	device := &t.o.device.Call
 	waiting := !t.o.options.noWait
-	mark := time.Now()
-	lap := func(name string) {
-		now := time.Now()
-		stages[name] += now.Sub(mark).Nanoseconds()
-		mark = now
-	}
+	call.Stages.Mark()
+	lap := call.Stages.Lap
 	if waiting && device.Hold != nil {
 		defer device.Hold()()
 	}
@@ -417,14 +413,14 @@ func (t *typed) run(ctx context.Context) (Reply, error) {
 	if waiting && t.last != nil {
 		settled, err := t.v.runner.SettleAfter(ctx, device, t.last)
 		if err != nil {
-			return Reply{}, &delivery{err: err, started: true, stages: stages, device: t.deviceNS}
+			return Reply{}, &delivery{err: err, started: true, device: t.deviceNS}
 		}
 		watched = service.WatchEffect(ctx, t.v.runner, device, &settled, t.o.before, t.o.request.Call.Env["FROSTLINE_STAGES"] == "1")
 		t.deviceNS += settled.DeviceNS
 		lap("effect")
 		if late := service.LateDraw(watched); late > 0 {
-			stages["effect"] -= late.Nanoseconds()
-			stages["late_draw"] += late.Nanoseconds()
+			call.Stages.Add("effect", -late)
+			call.Stages.Add("late_draw", late)
 		}
 	}
 	if body.ok() {

@@ -22,11 +22,11 @@ import (
 // remember_action: wait-for --new and the typed-echo filter read it) and the answer for a device whose app has exited
 // (frostline_core._raise_if_app_exited). The tap handler calls tapAppExited before it injects and tapKeepAction after. The
 // run's call record, agent-calls.jsonl, is the call log's (service/calllog): one row per tap, from the reply the handler sets
-// in Call.LogResult.
+// in Reply.Row.
 
 // tapAppExited answers a tap on a device whose app has exited, before anything is sent. It is nil while the app runs, and when the
 // target bound no records.
-func tapAppExited(ctx context.Context, call *Call, start time.Time, device *tapservice.Call) *Outcome {
+func tapAppExited(ctx context.Context, call *Request, start time.Time, device *tapservice.Call) *Reply {
 	if device.Records == nil {
 		return nil
 	}
@@ -73,7 +73,7 @@ type tapGoneExit struct {
 }
 
 // tapGone is the `gone` answer: exit status 6, a stale-session error before anything was sent.
-func tapGone(call *Call, start time.Time, exit *tapservice.AppExit) Outcome {
+func tapGone(call *Request, start time.Time, exit *tapservice.AppExit) Reply {
 	var account tapGoneExit
 	record := exit.Record
 	if len(record) == 0 || json.Unmarshal(record, &account) != nil {
@@ -107,8 +107,9 @@ func tapGone(call *Call, start time.Time, exit *tapservice.AppExit) Outcome {
 		reply.Message += fmt.Sprintf(": Frostline's render watchdog killed the device's DisplayHost, not your app: no frame finished within its "+
 			"%d s budget%s. The host was too busy (or a render hung)", budget, stall)
 	}
+	var row json.RawMessage
 	if raw, err := json.Marshal(&reply); err == nil {
-		call.LogResult = raw // the call log keeps the reply the Python tap prints
+		row = raw // the call log keeps the reply the Python tap prints
 		if call.Reply == wire.ReplyText {
 			_, _ = fmt.Fprintln(call.Stdout, string(raw))
 		}
@@ -116,7 +117,7 @@ func tapGone(call *Call, start time.Time, exit *tapservice.AppExit) Outcome {
 	id, _ := json.Marshal(struct {
 		ID model.RequestID `json:"id"`
 	}{call.RequestID})
-	return Outcome{Code: 6, Err: &wire.Error{Code: wire.CodeStaleSession, Message: reply.Message,
+	return Reply{Row: row, Code: 6, Err: &wire.Error{Code: wire.CodeStaleSession, Message: reply.Message,
 		Phase: model.StagePlan.String(), Effect: wire.EffectNone, Data: id}}
 }
 

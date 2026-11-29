@@ -144,24 +144,24 @@ func TestServeParksALargeOutput(t *testing.T) {
 	big := randomBytes(t, 6<<20)
 	small := randomBytes(t, 1<<20)
 	which := make(chan []byte, 1)
-	handler := func(_ context.Context, c *service.Call) service.Outcome {
+	handler := func(_ context.Context, c *service.Request) (service.Reply, error) {
 		data := <-which
 		path := filepath.Join(t.TempDir(), "out")
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Error(err)
-			return service.Outcome{Code: 125, Started: true}
+			return service.Reply{Code: 125, Started: true}, nil
 		}
 		f, err := os.Open(path) //nolint:gosec // test file
 		if err != nil {
 			t.Error(err)
-			return service.Outcome{Code: 125, Started: true}
+			return service.Reply{Code: 125, Started: true}, nil
 		}
 		defer func() { _ = f.Close() }()
 		if err := c.Artifact(wire.Artifact{Name: "path", Kind: wire.ArtifactFile, Size: int64(len(data)), Mode: 0o644}, f); err != nil {
 			t.Errorf("artifact: %v", err)
-			return service.Outcome{Code: 125, Started: true}
+			return service.Reply{Code: 125, Started: true}, nil
 		}
-		return service.Outcome{Started: true}
+		return service.Reply{Started: true}, nil
 	}
 	native := map[string]service.Handler{"_blob": blobHandler(s), "mcp": handler}
 	released := make(chan []string, 4)

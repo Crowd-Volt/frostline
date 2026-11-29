@@ -34,7 +34,7 @@ func TestAnInputWithNothingUpSaysNoAppIsRunning(t *testing.T) {
 			t.Parallel()
 			sessions := &scopeSessions{live: map[string][]string{"alice": tc.live}, started: tc.started, err: tc.sessionsErr}
 			server := &Server{cfg: Config{Facts: scopeFacts{map[string]string{}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-				Sessions: sessions}}
+				Sessions: sessions, Natives: liveNatives(t, nil)}}
 			verb := &Verb{Name: tc.verb, Impl: ImplGo}
 			w := &wire.Call{Verb: wire.VerbName(tc.verb), Device: wire.DeviceID(tc.device), Reply: wire.ReplyText, Output: wire.OutputJSON}
 			caller := authz.Caller{Team: true, Account: "alice"}

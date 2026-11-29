@@ -172,10 +172,10 @@ func serve(t *testing.T, o *fakeObserver, verb, args string) answer {
 		o.clock = &fakeClock{now: time.Unix(1000, 0)}
 	}
 	var out, errs bytes.Buffer
-	call := &service.Call{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON,
+	call := &service.Request{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON,
 		Commit: func() error { return nil }, Env: o.env}
 	verbs := &Verbs{Open: func(context.Context, model.DeviceID) (ports.Observer, error) { return o, nil }, Text: o.text, Clock: o.clock.Clock()}
-	outcome := verbs.Handlers()[verb](t.Context(), call)
+	outcome, _ := verbs.handler(verb)(t.Context(), call)
 	got := answer{stdout: out.String(), code: outcome.Code}
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &got.body); err != nil {
 		t.Fatalf("%s %s answered %q (stderr %q): %v", verb, args, out.String(), errs.String(), err)
@@ -613,16 +613,16 @@ func scrolling(t *testing.T, o *fakeObserver, args string) (answer, [][4]float64
 	}
 	o.clock = &fakeClock{now: time.Unix(1000, 0)}
 	var out, errs bytes.Buffer
-	call := &service.Call{Verb: "find", Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON, Commit: func() error { return nil }}
+	call := &service.Request{Verb: "find", Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON, Commit: func() error { return nil }}
 	verbs := &Verbs{Open: func(context.Context, model.DeviceID) (ports.Observer, error) { return o, nil }, Clock: o.clock.Clock(),
-		Pages: pagesOf(func(_ context.Context, _ *service.Call, _ int, x0, y0, x1, y1 float64, ms int64) error {
+		Pages: pagesOf(func(_ context.Context, _ *service.Request, _ int, x0, y0, x1, y1 float64, ms int64) error {
 			if ms != observe.ScrollSwipeMS {
 				t.Errorf("a page takes %d ms", ms)
 			}
 			swipes = append(swipes, [4]float64{x0, y0, x1, y1})
 			return nil
 		})}
-	outcome := verbs.Handlers()["find"](t.Context(), call)
+	outcome, _ := verbs.handler("find")(t.Context(), call)
 	got := answer{stdout: out.String(), code: outcome.Code}
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &got.body); err != nil {
 		t.Fatalf("find %s answered %q: %v", args, out.String(), err)

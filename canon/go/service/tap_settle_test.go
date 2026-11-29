@@ -102,7 +102,7 @@ func button(screen *tap.Screen, name string, covered bool) *tap.Screen {
 }
 
 type settleRun struct { //nolint:govet // read order
-	reply  Outcome
+	reply  Reply
 	stdout string
 	log    []string
 }
@@ -170,7 +170,7 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 		}
 		return *read, nil
 	}
-	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Call) (tap.Call, error) {
+	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Request) (tap.Call, error) {
 		return tap.Call{Owner: snap.Owner, Device: device, Snapshot: snap, Budget: model.Budget{Deadline: 1e12},
 			Mode: model.ModeControl, Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait},
 			Recheck: func(context.Context) error { return nil }, Screen: screen, PixelsChanged: w.pixels, Run: "run 1",
@@ -185,7 +185,7 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 	if w.text {
 		output = wire.OutputHuman
 	}
-	run.reply = handler(t.Context(), &Call{Args: args, Env: w.env, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
+	run.reply, _ = handler(t.Context(), &Request{Args: args, Env: w.env, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText,
 		Output: output, RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])})
 	run.stdout = stdout.String()
 	return run

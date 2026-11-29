@@ -151,7 +151,7 @@ func unreadType(err error) *typeFailure {
 	return out
 }
 
-func (e *typeFailure) outcome(call *service.Call, start time.Time) service.Outcome {
+func (e *typeFailure) outcome(call *service.Request, start time.Time) service.Reply {
 	reply := e.body
 	if reply == nil {
 		reply = newFields()
@@ -171,7 +171,6 @@ func (e *typeFailure) outcome(call *service.Call, start time.Time) service.Outco
 	if err != nil {
 		return service.InputFailure(call, start, err)
 	}
-	call.LogResult = raw
 	if call.Reply == wire.ReplyText {
 		_, _ = fmt.Fprintln(call.Stdout, string(raw))
 	}
@@ -202,5 +201,5 @@ func (e *typeFailure) outcome(call *service.Call, start time.Time) service.Outco
 	if message == "" {
 		message = "type failed: " + e.kind
 	}
-	return service.Outcome{Code: e.exit, Started: e.applied, Err: &wire.Error{Code: code, Message: message, Effect: effect, Data: data}}
+	return service.Reply{Row: raw, Code: e.exit, Started: e.applied, Err: &wire.Error{Code: code, Message: message, Effect: effect, Data: data}}
 }

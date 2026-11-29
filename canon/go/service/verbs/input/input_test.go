@@ -94,7 +94,7 @@ func newBox(t *testing.T) *box {
 type answer struct {
 	reply   map[string]any
 	raw     string
-	outcome service.Outcome
+	outcome service.Reply
 }
 
 // run is one call as the core hands it to the handler. id names the request, so a second run with it is a repeat.
@@ -148,7 +148,7 @@ func (b *box) run(id string, argv ...string) *answer {
 		b.app.sent = func() int { return len(b.sent) }
 		return b.app, nil
 	}
-	verbs := inputverbs.New(tap.New(journal.New(b.store, b.clock), b.clock), func(context.Context, *service.Call) (inputverbs.Device, error) {
+	verbs := inputverbs.New(tap.New(journal.New(b.store, b.clock), b.clock), func(context.Context, *service.Request) (inputverbs.Device, error) {
 		b.opened++
 		admitted := inputverbs.Device{Held: b.held, Keys: &b.keys, Outdated: b.outdated,
 			Call: tap.Call{Device: device, Owner: snap.Owner, Snapshot: snap, Budget: model.Budget{Deadline: 1e12}, Mode: model.ModeControl,
@@ -173,7 +173,7 @@ func (b *box) run(id string, argv ...string) *answer {
 			}
 		}
 		return admitted, nil
-	}, screens, b.judge, nil)
+	}, screens, b.judge)
 	verbs.Hurry()
 	if b.field != nil {
 		verbs.Virtual()
@@ -194,8 +194,9 @@ func (b *box) run(id string, argv ...string) *answer {
 		stdin = strings.NewReader(b.field.stdin)
 	}
 	var stdout bytes.Buffer
-	out := &answer{outcome: verbs.Serve(handler)(t.Context(), &service.Call{Verb: wire.VerbName(argv[0]), Args: args,
-		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, RequestID: model.RequestID(id), Stdin: stdin})}
+	reply, _ := verbs.Serve(handler)(t.Context(), &service.Request{Verb: wire.VerbName(argv[0]), Args: args,
+		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, RequestID: model.RequestID(id), Stdin: stdin})
+	out := &answer{outcome: reply}
 	out.raw = strings.TrimSpace(stdout.String())
 	if out.raw == "" && out.outcome.Err != nil {
 		return out // a failure the front words from the wire error

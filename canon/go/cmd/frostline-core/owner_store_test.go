@@ -112,7 +112,7 @@ func TestOwnerHandlerRoles(t *testing.T) {
 				h := ownerHandler(owners, tc.facts)
 				args, err := decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(raw))
 				must(t, err)
-				out := h(t.Context(), &service.Call{Principal: tc.who, Args: args, Origin: tc.origin, RunOwnerOnly: tc.inner})
+				out, _ := h(t.Context(), &service.Request{Principal: tc.who, Args: args, Origin: tc.origin, RunOwnerOnly: tc.inner})
 				want := slices.Contains(tc.allowed, raw)
 				if got := out.Code == 0 && out.Err == nil; got != want {
 					t.Fatalf("%s: allowed %v, want %v (%+v)", raw, got, want, out.Err)
@@ -176,7 +176,7 @@ func TestOwnerAdminSetNeverTakesOver(t *testing.T) {
 			raw := `{"action":"set","kind":"` + string(tc.kind) + `","name":"` + tc.record + `","owner":"ada"}`
 			args, err := decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(raw))
 			must(t, err)
-			out := h(t.Context(), &service.Call{Principal: ada, Args: args, Origin: wire.OriginCLI})
+			out, _ := h(t.Context(), &service.Request{Principal: ada, Args: args, Origin: wire.OriginCLI})
 			after, _, err := owners.Owner(t.Context(), tc.kind, tc.record)
 			must(t, err)
 			want := "ada"
@@ -208,7 +208,7 @@ func TestOwnerReadsFailClosed(t *testing.T) {
 	for _, raw := range []string{`{"action":"get","kind":"run","name":"r1"}`, `{"action":"list","kind":"run"}`} {
 		args, err := decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(raw))
 		must(t, err)
-		out := h(t.Context(), &service.Call{Principal: local.Principal{Account: "ada", Role: local.RoleAdmin}, Args: args})
+		out, _ := h(t.Context(), &service.Request{Principal: local.Principal{Account: "ada", Role: local.RoleAdmin}, Args: args})
 		if out.Code == 0 || out.Err == nil || out.Result != nil {
 			t.Fatalf("%s on a closed store: %+v", raw, out)
 		}
@@ -239,7 +239,7 @@ func TestDirectCallerClaimReachesTheOwnerHandler(t *testing.T) {
 		t.Run(tc.mode, func(t *testing.T) {
 			var handler atomic.Pointer[service.Handler] // set after the server starts; Python's calls order nothing for Go
 			b := newBoxWith(t, true, time.Second, map[string]service.Handler{
-				"_owner": func(ctx context.Context, c *service.Call) service.Outcome { return (*handler.Load())(ctx, c) }})
+				"_owner": func(ctx context.Context, c *service.Request) (service.Reply, error) { return (*handler.Load())(ctx, c) }})
 			groups := func(name, admins string) string {
 				path := filepath.Join(filepath.Dir(b.state), name)
 				must(t, os.WriteFile(path, []byte("frostline-users:x:"+strconv.Itoa(int(gid))+":"+account+

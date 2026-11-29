@@ -30,30 +30,30 @@ const (
 
 // expect stops a drive here unless the screen is what the next step assumes: labels visible or gone, pixels of a colour, the screen
 // changed, or another screen. An unmet expectation is a failure (exit 16) with the screenshot and tree of what was there instead.
-func (v *Verbs) expect(ctx context.Context, c *service.Call) service.Outcome {
+func (v *Verbs) expect(ctx context.Context, c *service.Request) (service.Reply, error) {
 	r := v.begin(c, "expect")
 	args, ok := service.TypedArguments(c.Args).(*schema.ExpectArgs)
 	if !ok {
-		return r.failed(fail("usage", "invalid expect arguments"))
+		return r.failed(fail("usage", "invalid expect arguments")), nil
 	}
 	want := &service.Conditions{Visible: args.Visible, Gone: args.Gone, Pixel: args.Pixel, Timeout: args.Timeout, Step: args.Step,
 		Contains: flag(args.Contains), Change: flag(args.Change), Navigated: flag(args.Navigated)}
 	if !want.Asked() {
 		return r.failed(fail("usage", "expect what? --visible LABEL, --gone LABEL, --pixel X,Y=RRGGBB, --change or --navigated").
-			with("next", `frostline expect --visible "Done" --timeout 20 --step save`))
+			with("next", `frostline expect --visible "Done" --timeout 20 --step save`)), nil
 	}
 	e, refused, ok := v.prepare(ctx, c, r, want)
 	if !ok {
-		return refused
+		return refused, nil
 	}
 	answer, f := e.check(ctx, c.RunOwnerOnly)
 	if f != nil {
-		return r.failed(f)
+		return r.failed(f), nil
 	}
 	if err := e.obs.Check(ctx); err != nil {
-		return r.failed(readFailure(err))
+		return r.failed(readFailure(err)), nil
 	}
-	return r.finish(answer.set("ok", true), nil)
+	return r.finish(answer.set("ok", true), nil), nil
 }
 
 type expectation struct { //nolint:govet // read order

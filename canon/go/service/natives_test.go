@@ -1,0 +1,25 @@
+package service
+
+import (
+	"context"
+	"testing"
+)
+
+// liveNatives registers the verbs the scope stage acts on, each with a handler that does nothing: the scope tests ask what the
+// permission and scope stages decide, never what a handler answers. tapRoute is the tap's route (nil: no route).
+func liveNatives(tb testing.TB, tapRoute Route) *Natives {
+	tb.Helper()
+	idle := func(context.Context, *Request) (Reply, error) { return Reply{}, nil }
+	verbs := []Native{{Name: "tap", Handle: idle, Route: tapRoute, Repeat: Journaled, Gate: GrantRequired, OnLiveDevice: true}}
+	for _, name := range []string{"swipe", "key", "back", "type"} {
+		verbs = append(verbs, Native{Name: name, Handle: idle, Repeat: Journaled, Gate: GrantRequired, OnLiveDevice: true})
+	}
+	for _, name := range []string{"look", "screenshot", "ui-tree", "logs"} {
+		verbs = append(verbs, Native{Name: name, Handle: idle, Repeat: ReadOnly, Gate: LateRead, OnLiveDevice: true})
+	}
+	natives, err := NewNatives(verbs...)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	return natives
+}

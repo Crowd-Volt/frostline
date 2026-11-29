@@ -22,6 +22,7 @@ import (
 
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/legacy"
+	"frostline/adapters/sqlite"
 	"frostline/api/local"
 	"frostline/api/signedmanifest"
 	"frostline/api/wire"
@@ -29,7 +30,6 @@ import (
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/calllog"
-	lifecycleverbs "frostline/service/verbs/lifecycle"
 	observeverbs "frostline/service/verbs/observe"
 )
 
@@ -88,7 +88,7 @@ type legacyBridge struct {
 var errFlowPlanOnly = errors.New("the resident flow route requires --dry-run")
 var errArchiveInput = errors.New("archive input missing or caller archive quota is busy")
 
-func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome {
+func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Reply {
 	stdin := c.Stdin
 	if c.Verb == "flow" {
 		flags := c.Args.Flags()
@@ -261,23 +261,18 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 	switch {
 	case errors.Is(err, legacy.ErrNotCommitted):
 		// The sender or its authorization changed between admission and the CLI's start: nothing started.
-		return service.Outcome{Code: local.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage,
+		return service.Reply{Code: local.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage,
 			Effect: wire.EffectNone}}
 	case err != nil && !res.Started:
 		if ctx.Err() != nil {
-			return service.Outcome{Code: 130} // the call ended before the CLI started: settle reports it
+			return service.Reply{Code: 130} // the call ended before the CLI started: settle reports it
 		}
 		_, _ = fmt.Fprintf(c.Stderr, "frostline: could not start the command: %v\n", err)
-		return service.Outcome{Code: 22}
+		return service.Reply{Code: 22}
 	case err != nil && res.Code == 0:
 		// The CLI said success but its output did not all arrive (or did not all leave): not a success.
-		return service.Outcome{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
+		return service.Reply{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
 			Message: "the command's output was cut off: " + err.Error(), Effect: wire.EffectUnknown}}
-	}
-	if err == nil && res.Code == 0 && iodir != "" && c.Verb == "screenshot" {
-		if sendErr := sendScreenshot(c, iodir); sendErr != nil {
-			return artifactFailure(c, true, sendErr)
-		}
 	}
 	if err == nil && res.Code == 0 && recording != nil && recording.action == recordStop {
 		if sendErr := recording.send(ctx, c); sendErr != nil {
@@ -289,7 +284,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Call) service.Outcome
 			return artifactFailure(c, true, sendErr)
 		}
 	}
-	return service.Outcome{Code: res.Code, Started: res.Started}
+	return service.Reply{Code: res.Code, Started: res.Started}
 }
 
 func notifier() func(string) {
@@ -382,22 +377,22 @@ func serve(args []string) error {
 		Facts: facts, Sessions: &hostfacts.DeviceScope{Book: store, State: *state},
 		Legacy: bridge, EnvKeep: keep, Log: log, Notify: notifier(),
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: store, State: *state, UID: uid}),
-		Handlers: map[string]service.Handler{"_blob": blobHandler(blobs), "_owner": ownerHandler(store, facts), "_session": sessionHandler(store, facts, *state),
-			"_enroll": enrollHandler(store, boxMember(policies, local.SystemAccounts()), &signedmanifest.Signer{State: *state, Kit: *home})},
 		Park: func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error) {
 			return blobs.parkArtifact(ctx, p.Account, p.UID, size, src)
 		},
 		Release: func(p local.Principal, shas []string) { blobs.releaseParked(p.UID, shas) },
-		// Late-gated reads: each handler applies its read gate itself (status, logs, look and screenshot).
-		LateReadHandlers: lateReadHandlers(*home, *state, facts, bridge),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	closeTap, tapErr := configureNativeTap(ctx, &cfg, &cat, store, *home, *state, uid, model.Owner(svcName), &bridge.pages)
+	natives, closeNatives, err := coreNatives(ctx, bridge, store, &cat, facts, boxMember(policies, local.SystemAccounts()),
+		&signedmanifest.Signer{State: *state, Kit: *home}, blobs, *home, *state, model.Owner(svcName))
 	cancel()
-	if tapErr != nil {
-		return tapErr
+	if err != nil {
+		return err
 	}
-	defer func() { _ = closeTap() }()
+	defer func() { _ = closeNatives() }()
+	if cfg.Natives, err = service.NewNatives(natives...); err != nil {
+		return err
+	}
 	srv, err := service.NewServer(&cfg)
 	if err != nil {
 		return err
@@ -458,39 +453,44 @@ func (b *legacyBridge) discardRecording(ctx context.Context, d *recordDirectory)
 	return d.discard(ctx)
 }
 
-// lateReadHandlers are the native device reads whose read gate depends on the session's own records.
-func lateReadHandlers(home, state string, facts hostfacts.Host, bridge *legacyBridge) map[string]service.Handler {
-	deps := newStatusDeps(home, state, facts, bridge.owners)
-	handlers := (&observeverbs.Verbs{Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uint32(os.Getuid())}, Facts: facts, Clock: observeverbs.RealClock()}).LateHandlers() //nolint:gosec // process uid
-	handlers["status"] = statusHandler(deps)
-	for verb, handler := range observationHandlers(state, bridge, uint32(os.Getuid())) { //nolint:gosec // process uid
-		handlers[verb] = readGated(deps, verb, handler)
-	}
-	return handlers
-}
-
-func observationHandlers(state string, bridge *legacyBridge, uid uint32) map[string]service.Handler {
+// observations are the late-gated reads before their read gate: the waits, find, expect, look, screenshot, ui-tree and logs.
+func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string, uid uint32) []service.Native {
 	history, trees := &lookHistory{}, &treeHistory{}
-	handlers := (&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, bridge.owners), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(), Pages: &bridge.pages}).Handlers()
-	handlers["ui-tree"] = func(ctx context.Context, call *service.Call) service.Outcome {
-		return renderObservationFailure(call, uiTreeRead(ctx, call, state, uid, bridge.owners, trees))
+	read := func(name string, run func(context.Context, *service.Request) service.Reply) service.Native {
+		return service.Native{Name: name, Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: true,
+			Handle: func(ctx context.Context, call *service.Request) (service.Reply, error) {
+				return renderObservationFailure(call, run(ctx, call)), nil
+			}}
 	}
-	handlers["look"] = func(ctx context.Context, call *service.Call) service.Outcome {
-		return renderObservationFailure(call, lookLabels(ctx, call, state, uid, bridge.owners, history))
-	}
-	handlers["screenshot"] = func(ctx context.Context, call *service.Call) service.Outcome {
-		return renderObservationFailure(call, bridge.screenshotToCaller(ctx, call, uid))
-	}
-	return handlers
+	return append((&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, bridge.owners), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(),
+		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid}, Facts: facts}).Natives(),
+		read("look", func(ctx context.Context, c *service.Request) service.Reply { return lookLabels(ctx, c, state, uid, bridge.owners, history) }),
+		read("screenshot", func(ctx context.Context, c *service.Request) service.Reply { return bridge.screenshotToCaller(ctx, c, uid) }),
+		read("ui-tree", func(ctx context.Context, c *service.Request) service.Reply { return uiTreeRead(ctx, c, state, uid, bridge.owners, trees) }))
 }
 
-// coreHandlers registers native handlers (tests; main builds the same map around its own blob store). The manifest
-// controls caller routing. Look and screenshot are late-gated reads: see lateReadHandlers.
-func coreHandlers(state string, bridge *legacyBridge, owners interface {
-	ownerStore
-	lifecycleverbs.Store
-}, facts groupFacts) map[string]service.Handler {
-	// The blob store and resident ingestion share one archive reservation.
-	return map[string]service.Handler{"_blob": blobHandler(newBlobStore(state, &bridge.archives)),
-		"_owner": ownerHandler(owners, facts), "_session": sessionHandler(owners, facts, state)}
+// gatedObservations are the observations behind readGated; logs applies its own gate.
+func gatedObservations(bridge *legacyBridge, facts hostfacts.Host, home, state string, uid uint32) []service.Native {
+	gate := newStatusDeps(home, state, facts, bridge.owners)
+	natives := observations(bridge, facts, home, state, uid)
+	for i := range natives {
+		if natives[i].Name != "logs" {
+			natives[i].Handle = readGated(gate, natives[i].Name, natives[i].Handle)
+		}
+	}
+	return natives
+}
+
+// coreNatives is every Go verb the core serves, for the registry. The closer ends the input verbs' connections.
+func coreNatives(ctx context.Context, bridge *legacyBridge, store *sqlite.Store, catalog *schema.Catalog, facts hostfacts.Host,
+	member enrollAccount, sign manifestSigner, blobs *blobStore, home, state string, owner model.Owner) ([]service.Native, func() error, error) {
+	uid := uint32(os.Getuid()) //nolint:gosec // process uid
+	internal := func(name string, handle service.Handler) service.Native {
+		return service.Native{Name: name, Handle: handle, Repeat: service.Converges, Gate: service.GrantRequired}
+	}
+	natives := append([]service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
+		internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign))},
+		gatedObservations(bridge, facts, home, state, uid)...)
+	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)
+	return append(natives, input...), closeInput, err
 }

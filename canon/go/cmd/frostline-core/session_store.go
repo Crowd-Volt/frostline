@@ -12,7 +12,7 @@ import (
 
 // sessionHandler wires the internal verb _session (service/verbs/lifecycle) to the core's store and its admin test.
 func sessionHandler(store lifecycleverbs.Store, facts groupFacts, state string) service.Handler {
-	return (&lifecycleverbs.Session{Store: store, State: state, Gone: replaceable("/proc", service.HostBootID()), DirectAdmin: func(c *service.Call) bool { return directAdmin(c, facts) }}).Handle
+	return (&lifecycleverbs.Session{Store: store, State: state, Gone: replaceable("/proc", service.HostBootID()), DirectAdmin: func(c *service.Request) bool { return directAdmin(c, facts) }}).Handle
 }
 
 // replaceable reports whether a new session may take the slot of a stored record that is not over. Only `up` publishes a

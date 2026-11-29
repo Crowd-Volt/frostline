@@ -179,7 +179,7 @@ func TestBlobNeedReportsExactlyTheMissing(t *testing.T) {
 		t.Fatalf("need did not pin a present blob: %v %v", info.ModTime(), err)
 	}
 	// The handler answers the same indices.
-	out := blobHandler(s)(t.Context(), blobCall("need", md.String()))
+	out, _ := blobHandler(s)(t.Context(), blobCall("need", md.String()))
 	var r struct {
 		Missing []int `json:"missing"`
 	}
@@ -188,7 +188,7 @@ func TestBlobNeedReportsExactlyTheMissing(t *testing.T) {
 	}
 	// Nothing missing is an empty list, not null.
 	full := putCorpus(t, s, 2000, corpusTree())
-	if out := blobHandler(s)(t.Context(), func() *service.Call {
+	if out, _ := blobHandler(s)(t.Context(), func() *service.Request {
 		c := blobCall("need", full.String())
 		c.Principal.UID = 2000
 		return c
@@ -204,20 +204,20 @@ func TestBlobNeedReportsExactlyTheMissing(t *testing.T) {
 func TestBlobHandlerAssembles(t *testing.T) {
 	s, _ := testBlobStore(t, 1<<30)
 	md := putCorpus(t, s, 1000, corpusTree())
-	out := blobHandler(s)(t.Context(), blobCall("assemble", md.String()))
+	out, _ := blobHandler(s)(t.Context(), blobCall("assemble", md.String()))
 	if out.Err != nil || string(out.Result) != `{"sha":"`+corpusSnapshotSHA+`","size":217600}` {
 		t.Fatalf("assemble %+v %s", out, out.Result)
 	}
 	// A blob missing at assembly is a blob_missing refusal naming it.
 	tree := append(corpusTree(), corpusEntry{path: "zz.js", mode: 0o644, data: []byte("never uploaded")})
 	md2 := putBlob(t, s, 1000, manifestOf(tree))
-	out = blobHandler(s)(t.Context(), blobCall("assemble", md2.String()))
+	out, _ = blobHandler(s)(t.Context(), blobCall("assemble", md2.String()))
 	if out.Err == nil || !strings.Contains(out.Err.Message, digestOf([]byte("never uploaded")).String()) || blobKind(t, out) != wire.BlobMissing {
 		t.Fatalf("missing blob: %+v", out.Err)
 	}
 	// An invalid manifest is an input refusal.
 	bad := putBlob(t, s, 1000, []byte(`{"v":1,"entries":[{"path":"../x","dir":true}]}`))
-	if out = blobHandler(s)(t.Context(), blobCall("assemble", bad.String())); blobKind(t, out) != wire.BlobInput {
+	if out, _ = blobHandler(s)(t.Context(), blobCall("assemble", bad.String())); blobKind(t, out) != wire.BlobInput {
 		t.Fatalf("invalid manifest: %+v", out.Err)
 	}
 	for _, args := range [][]string{{"need", md.String(), "--size", "1"}, {"assemble"}, {"assemble", md.String(), "x"}} {
@@ -227,7 +227,7 @@ func TestBlobHandlerAssembles(t *testing.T) {
 	}
 }
 
-func blobKind(t *testing.T, out service.Outcome) wire.BlobRefusal {
+func blobKind(t *testing.T, out service.Reply) wire.BlobRefusal { //nolint:gocritic // a reply is a value
 	t.Helper()
 	if out.Err == nil {
 		t.Fatalf("no refusal: %s", out.Result)

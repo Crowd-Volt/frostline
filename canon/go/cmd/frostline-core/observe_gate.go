@@ -23,7 +23,7 @@ import (
 // the runs it owns. A call that names no device reads the caller's default device, so the wrapper resolves it before
 // the verb runs.
 func readGated(d statusDeps, verb string, next service.Handler) service.Handler {
-	return func(ctx context.Context, c *service.Call) service.Outcome {
+	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
 		caller := authz.Caller{Team: c.Team}
 		if c.Principal.Role == local.RoleAdmin || c.Principal.Role == local.RoleMember {
 			caller.Account = c.Principal.Account
@@ -34,7 +34,7 @@ func readGated(d statusDeps, verb string, next service.Handler) service.Handler 
 		if caller.Account == "" {
 			// Root and the service read every device, but not from a Code Mode run (see authz.ReadDenial).
 			if denial := authz.ReadDenial(caller, authz.StatusSubject{}, c.RunOwnerOnly, d.facts); denial != nil {
-				return readDenied(c, verb, denial)
+				return readDenied(c, verb, denial), nil
 			}
 			return next(ctx, c)
 		}
@@ -52,10 +52,10 @@ func readGated(d statusDeps, verb string, next service.Handler) service.Handler 
 		case errors.Is(err, os.ErrNotExist):
 		default:
 			return renderObservationFailure(c, observeError(wire.CodeDeviceFailure,
-				"the device's session record could not be read; nothing was done", 20))
+				"the device's session record could not be read; nothing was done", 20)), nil
 		}
 		if denial := authz.ReadDenial(caller, subject, c.RunOwnerOnly, d.facts); denial != nil {
-			return readDenied(c, verb, denial)
+			return readDenied(c, verb, denial), nil
 		}
 		c.Device = wire.DeviceID(device)
 		return next(ctx, c)
@@ -63,7 +63,7 @@ func readGated(d statusDeps, verb string, next service.Handler) service.Handler 
 }
 
 // readDenied answers as frostline_core's Fail('permission', ...) does, on the error stream as the server's own refusals are.
-func readDenied(c *service.Call, verb string, d *authz.Denial) service.Outcome {
+func readDenied(c *service.Request, verb string, d *authz.Denial) service.Reply {
 	data := fmt.Sprintf(`{"ok": false, "cmd": %q, "error": "permission", "message": %q}`, verb, d.Message)
 	text := "frostline: " + d.Message + "\n"
 	if c.Output == wire.OutputJSON {
@@ -72,5 +72,5 @@ func readDenied(c *service.Call, verb string, d *authz.Denial) service.Outcome {
 	if c.Stderr != nil {
 		_, _ = fmt.Fprint(c.Stderr, text)
 	}
-	return service.Outcome{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: []byte(data)}}
+	return service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: []byte(data)}}
 }

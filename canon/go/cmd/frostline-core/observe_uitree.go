@@ -62,8 +62,8 @@ var optionalTreeKeys = []string{"ax_ms", "ax_skipped", "ax_budget_hit", "ax_slow
 	"frontmost_nodes", "pruned"}
 
 // uiTreeRead serves ui-tree from the device's resident control socket.
-func uiTreeRead(ctx context.Context, c *service.Call, state string, uid uint32, owners hostfacts.StateBook,
-	history *treeHistory) service.Outcome {
+func uiTreeRead(ctx context.Context, c *service.Request, state string, uid uint32, owners hostfacts.StateBook,
+	history *treeHistory) (answered service.Reply) {
 	args, ok := service.TypedArguments(c.Args).(*schema.UiTreeArgs)
 	if !ok {
 		return observeError(wire.CodeUsage, "invalid ui-tree arguments", 2)
@@ -126,7 +126,7 @@ func uiTreeRead(ctx context.Context, c *service.Call, state string, uid uint32, 
 	if marshalErr != nil {
 		return observeError(wire.CodeDeviceFailure, "could not encode ui-tree", 20)
 	}
-	c.LogResult = body
+	defer func() { answered.Row = body }() // the call log keeps what the CLI prints, a later failure too
 	switch {
 	case c.Reply == wire.ReplyText && c.Output == wire.OutputHuman:
 		return uiTreeText(c, listed, reply)
@@ -134,23 +134,23 @@ func uiTreeRead(ctx context.Context, c *service.Call, state string, uid uint32, 
 		if len(body) > wire.MaxFrame-4096 {
 			return observeError(wire.CodeEvidenceUnavailable, "the ui-tree result exceeds the typed reply limit", 21)
 		}
-		return service.Outcome{Started: true, Result: body}
+		return service.Reply{Started: true, Result: body}
 	}
 	if _, writeErr := fmt.Fprintln(c.Stdout, string(body)); writeErr != nil {
 		return observeError(wire.CodeDeviceFailure, "could not write ui-tree", 20)
 	}
-	return service.Outcome{Started: true}
+	return service.Reply{Started: true}
 }
 
 // uiTreeText writes the readable rows (--text, or a terminal).
-func uiTreeText(c *service.Call, nodes []observe.Node, reply map[string]json.RawMessage) service.Outcome {
+func uiTreeText(c *service.Request, nodes []observe.Node, reply map[string]json.RawMessage) service.Reply {
 	var note, next string
 	_ = json.Unmarshal(reply["truncated_note"], &note)
 	_ = json.Unmarshal(reply["truncated_next"], &next)
 	if _, err := fmt.Fprintln(c.Stdout, strings.Join(observe.Rows(nodes, note, next), "\n")); err != nil {
 		return observeError(wire.CodeDeviceFailure, "could not write ui-tree", 20)
 	}
-	return service.Outcome{Started: true}
+	return service.Reply{Started: true}
 }
 
 // uiTreeReply is the reply without its nodes, and the nodes in interface points.

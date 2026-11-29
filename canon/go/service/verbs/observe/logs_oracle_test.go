@@ -232,7 +232,7 @@ func logsReply(t *testing.T, w *oracleWorld, c *oracleCase) (map[string]json.Raw
 	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
 	verbs := &Verbs{Logs: host, Facts: worldFacts{owners: w.Owners}, Clock: clock}
 	var out, errs bytes.Buffer
-	call := &service.Call{Verb: "logs", Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON,
+	call := &service.Request{Verb: "logs", Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON,
 		Commit: func() error { return nil }, RunOwnerOnly: c.OwnerOnly, Device: wire.DeviceID(c.Device)}
 	if c.Team != nil {
 		call.Team = true
@@ -244,7 +244,7 @@ func logsReply(t *testing.T, w *oracleWorld, c *oracleCase) (map[string]json.Raw
 	} else {
 		call.Principal = local.Principal{Role: local.RoleService}
 	}
-	outcome := verbs.LateHandlers()["logs"](t.Context(), call)
+	outcome, _ := verbs.handler("logs")(t.Context(), call)
 	var body map[string]json.RawMessage
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &body); err != nil {
 		t.Fatalf("answer %q (stderr %q): %v", out.String(), errs.String(), err)
@@ -379,7 +379,7 @@ func (h *refusingHost) Open(context.Context, model.GuestPath, string) (ports.Log
 	return nil, h.err
 }
 
-func servedLogs(t *testing.T, host ports.LogHost, w *oracleWorld, args string) (*service.Call, map[string]json.RawMessage) {
+func servedLogs(t *testing.T, host ports.LogHost, w *oracleWorld, args string) (service.Reply, map[string]json.RawMessage) {
 	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
@@ -391,14 +391,14 @@ func servedLogs(t *testing.T, host ports.LogHost, w *oracleWorld, args string) (
 	}
 	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
 	var out bytes.Buffer
-	call := &service.Call{Verb: "logs", Args: decoded, Stdout: &out, Stderr: io.Discard, Reply: wire.ReplyText, Output: wire.OutputJSON,
+	call := &service.Request{Verb: "logs", Args: decoded, Stdout: &out, Stderr: io.Discard, Reply: wire.ReplyText, Output: wire.OutputJSON,
 		Commit: func() error { return nil }, Principal: local.Principal{Role: local.RoleService}}
-	(&Verbs{Logs: host, Facts: worldFacts{owners: w.Owners}, Clock: clock}).LateHandlers()["logs"](t.Context(), call)
+	reply, _ := (&Verbs{Logs: host, Facts: worldFacts{owners: w.Owners}, Clock: clock}).handler("logs")(t.Context(), call)
 	var body map[string]json.RawMessage
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &body); err != nil {
 		t.Fatalf("answer %q: %v", out.String(), err)
 	}
-	return call, body
+	return reply, body
 }
 
 func TestLogsRefusesALogItCannotOpenSafely(t *testing.T) {
@@ -426,11 +426,11 @@ func TestBoundedLogsKeepTheirCursorOutOfTheCallLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := &worldHost{w: &w, alive: true, session: "solo-ready"}
-	call, got := servedLogs(t, host, &w, `{"native":true,"tail":3,"broker_window":""}`)
-	if string(got["ok"]) != "true" || !call.LogBare {
-		t.Fatalf("answer %v, bare %v", got, call.LogBare)
+	reply, got := servedLogs(t, host, &w, `{"native":true,"tail":3,"broker_window":""}`)
+	if string(got["ok"]) != "true" || !reply.RowBare {
+		t.Fatalf("answer %v, bare %v", got, reply.RowBare)
 	}
-	if call, _ = servedLogs(t, host, &w, `{"native":true,"tail":3}`); call.LogBare {
+	if reply, _ = servedLogs(t, host, &w, `{"native":true,"tail":3}`); reply.RowBare {
 		t.Fatal("an ordinary read left its arguments out of the call log")
 	}
 }

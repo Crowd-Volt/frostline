@@ -25,8 +25,8 @@ type remoteStop struct {
 	sizes []int64
 }
 
-func (r *remoteStop) call(p local.Principal) *service.Call {
-	return &service.Call{Remote: true, Principal: p, Artifact: func(a wire.Artifact, f *os.File) error {
+func (r *remoteStop) call(p local.Principal) *service.Request {
+	return &service.Request{Remote: true, Principal: p, Artifact: func(a wire.Artifact, f *os.File) error {
 		if a.Out == "" {
 			if a.Size <= wire.MaxInlineArtifact {
 				return errors.New("an inline artifact in a test that parks")

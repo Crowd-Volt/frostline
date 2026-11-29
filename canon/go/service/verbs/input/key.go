@@ -33,7 +33,7 @@ type keyCall struct { //nolint:govet // read order
 	upAll    bool
 }
 
-func parseKey(call *service.Call) (keyCall, error) {
+func parseKey(call *service.Request) (keyCall, error) {
 	args, ok := service.KeyArgs(call.Args)
 	if !ok {
 		return keyCall{}, &model.InvalidValue{Field: "key arguments"}

@@ -22,7 +22,7 @@ import (
 
 type around struct { //nolint:govet // read order
 	stdout bytes.Buffer
-	call   service.Call
+	call   service.Request
 	verbs  Verbs
 }
 
@@ -30,7 +30,7 @@ func newAround(o *fakeObserver, verb string) *around {
 	o.clock = &fakeClock{now: time.Unix(1000, 0)}
 	a := &around{verbs: Verbs{Clock: o.clock.Clock(),
 		Open: func(context.Context, model.DeviceID) (ports.Observer, error) { return o, nil }}}
-	a.call = service.Call{Verb: wire.VerbName(verb), Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &a.stdout, Stderr: &a.stdout,
+	a.call = service.Request{Verb: wire.VerbName(verb), Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &a.stdout, Stderr: &a.stdout,
 		Commit: func() error { return nil }}
 	return a
 }

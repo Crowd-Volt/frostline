@@ -95,16 +95,16 @@ func TestReadGatedMatchesTheReviewersOracle(t *testing.T) {
 		}
 		for _, verb := range []string{"look", "screenshot"} {
 			ranDevice, ran := "", false
-			next := func(_ context.Context, call *service.Call) service.Outcome {
+			next := func(_ context.Context, call *service.Request) (service.Reply, error) {
 				ran, ranDevice = true, string(call.Device)
-				return service.Outcome{Started: true}
+				return service.Reply{Started: true}, nil
 			}
 			call := statusCall(t, account, true, c.Named)
 			call.Principal.Role = role
 			call.RunOwnerOnly = c.OwnerOnly
 			var out, errOut statusOut
 			call.Stdout, call.Stderr = &out, &errOut
-			outcome := readGated(probe.deps, verb, next)(t.Context(), call)
+			outcome, _ := readGated(probe.deps, verb, next)(t.Context(), call)
 			if c.Denial == nil {
 				allowed++
 				if !ran || outcome.Err != nil {

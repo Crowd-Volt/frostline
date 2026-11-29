@@ -31,9 +31,9 @@ func (noFacts) MemberList() ([]string, error)        { return nil, nil }
 func (noFacts) UID(string) (uint32, bool, error)     { return 0, false, nil }
 func (noFacts) Owner(string) (string, bool, error)   { return "", false, nil }
 func fakeReply(verb string) service.Handler {
-	return func(_ context.Context, c *service.Call) service.Outcome {
+	return func(_ context.Context, c *service.Request) (service.Reply, error) {
 		_, _ = c.Stdout.Write([]byte(`{"ok":true,"cmd":"` + verb + `"}` + "\n"))
-		return service.Outcome{Code: 0}
+		return service.Reply{Code: 0}, nil
 	}
 }
 
@@ -46,7 +46,7 @@ func budgetTap(ctx context.Context, store *sqlite.Store) (service.Handler, error
 		return nil, journal.Stale()
 	}
 	log := journal.New(store, fake.NewClock(0))
-	return func(ctx context.Context, c *service.Call) service.Outcome {
+	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
 		id := model.RequestID(c.ID)
 		plan := model.InputPlan{
 			Session: snapshot.Session, Point: model.Point{X: 10, Y: 20, Space: model.SpaceDisplay},
@@ -68,7 +68,7 @@ func budgetTap(ctx context.Context, store *sqlite.Store) (service.Handler, error
 		})
 		if err != nil {
 			_, _ = c.Stderr.Write([]byte(err.Error()))
-			return service.Outcome{Code: 1}
+			return service.Reply{Code: 1}, nil //nolint:nilerr // the failure is the reply
 		}
 		return fakeReply("tap")(ctx, c)
 	}, nil
@@ -115,20 +115,19 @@ func main() {
 	if err != nil {
 		os.Exit(2)
 	}
-	lookHandler := fakeReply("look")
 	if *collect {
 		reportResources()
 	}
-	decoders := service.SchemaDecoders(catalog())
-	// tap and look are native verbs, so neither is a legacy route: each takes the decoder the real service gives it.
-	decoders["tap"] = service.SchemaDecoder(catalog(), "tap")
-	decoders["look"] = service.SchemaDecoder(catalog(), "look")
+	decoders := service.NativeDecoders(catalog()) // tap and look are native verbs: each takes the decoder the real service gives it
+	natives, nativesErr := service.NewNatives(
+		service.Native{Name: "tap", Handle: tapHandler, Repeat: service.Journaled, Gate: service.GrantRequired, OnLiveDevice: true},
+		service.Native{Name: "look", Handle: fakeReply("look"), Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: true})
 	srv, err := service.NewServer(&service.Config{
 		Policies: local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid())}), //nolint:gosec // a uid
 		Accounts: local.SystemAccounts(), Facts: noFacts{}, Verbs: verbs, Decoders: decoders,
-		Handlers: map[string]service.Handler{"tap": tapHandler, "look": lookHandler}, EnvKeep: keep,
+		Natives: natives, EnvKeep: keep,
 	})
-	if err != nil {
+	if err != nil || nativesErr != nil {
 		os.Exit(2)
 	}
 	l, err := net.ListenUnix("unix", &net.UnixAddr{Name: *socket, Net: "unix"})

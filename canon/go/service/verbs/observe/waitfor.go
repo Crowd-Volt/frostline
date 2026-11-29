@@ -35,28 +35,28 @@ func quote(s string) string {
 }
 
 // waitFor waits until a label is on screen (or, with --gone, until it is not) and answers with its node. Its timeout is app time.
-func (v *Verbs) waitFor(ctx context.Context, c *service.Call) service.Outcome {
+func (v *Verbs) waitFor(ctx context.Context, c *service.Request) (service.Reply, error) {
 	r := v.begin(c, "wait-for")
 	args, ok := service.TypedArguments(c.Args).(*schema.WaitForArgs)
 	if !ok {
-		return r.failed(fail("usage", "invalid wait-for arguments"))
+		return r.failed(fail("usage", "invalid wait-for arguments")), nil
 	}
 	obs, refused, ok := v.opened(ctx, c, r, "wait-for")
 	if !ok {
-		return refused
+		return refused, nil
 	}
 	w := &waiter{run: r, obs: obs, args: args, label: deref(args.Label), gone: flag(args.Gone), contains: flag(args.Contains)}
 	answer, failed := w.wait(ctx)
 	if failed != nil {
-		return r.failed(failed)
+		return r.failed(failed), nil
 	}
 	if err := obs.Check(ctx); err != nil {
-		return r.failed(readFailure(err))
+		return r.failed(readFailure(err)), nil
 	}
 	if err := c.Commit(); err != nil {
-		return service.Outcome{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: "wait-for authorization changed"}}
+		return service.Reply{}, &wire.Error{Code: wire.CodeDenied, Message: "wait-for authorization changed"}
 	}
-	return r.finish(answer, nil)
+	return r.finish(answer, nil), nil
 }
 
 type waiter struct {

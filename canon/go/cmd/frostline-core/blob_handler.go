@@ -22,19 +22,19 @@ import (
 //
 // Serve runs it as the member, so the store is always the peer's own: no argument names an owner.
 func blobHandler(store *blobStore) service.Handler {
-	return func(ctx context.Context, c *service.Call) service.Outcome {
+	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
 		req, err := parseBlobArgs(c.Args.Argv())
 		if err != nil {
-			return blobRefusal(err)
+			return blobRefusal(err), nil
 		}
 		uid := c.Principal.UID
 		switch req.action {
 		case "stat":
 			st, statErr := store.stat(ctx, uid, req.digest)
 			if statErr != nil {
-				return blobRefusal(statErr)
+				return blobRefusal(statErr), nil
 			}
-			return blobResult(st)
+			return blobResult(st), nil
 		case "put":
 			stdin := c.Stdin
 			if stdin == nil {
@@ -44,43 +44,43 @@ func blobHandler(store *blobStore) service.Handler {
 			defer func() { _ = in.Close() }()
 			st, putErr := store.put(ctx, c.Principal.Account, uid, req.digest, req.size, req.offset, in)
 			if putErr != nil {
-				return blobRefusal(putErr)
+				return blobRefusal(putErr), nil
 			}
-			return blobResult(st)
+			return blobResult(st), nil
 		case "need":
 			missing, needErr := store.need(ctx, uid, req.digest)
 			if needErr != nil {
-				return blobRefusal(needErr)
+				return blobRefusal(needErr), nil
 			}
 			body, _ := json.Marshal(struct { //nolint:errchkjson // integers always encode
 				Missing []int `json:"missing"`
 			}{missing})
-			return service.Outcome{Code: 0, Started: true, Result: body}
+			return service.Reply{Code: 0, Started: true, Result: body}, nil
 		case "assemble":
 			out, size, asmErr := store.assemble(ctx, c.Principal.Account, uid, req.digest)
 			if asmErr != nil {
-				return blobRefusal(asmErr)
+				return blobRefusal(asmErr), nil
 			}
 			body, _ := json.Marshal(struct { //nolint:errchkjson // strings and integers always encode
 				SHA  string `json:"sha"`
 				Size int64  `json:"size"`
 			}{out.String(), size})
-			return service.Outcome{Code: 0, Started: true, Result: body}
+			return service.Reply{Code: 0, Started: true, Result: body}, nil
 		default: // get
 			f, openErr := store.open(uid, req.digest)
 			if openErr != nil {
-				return blobRefusal(openErr)
+				return blobRefusal(openErr), nil
 			}
 			defer func() { _ = f.Close() }()
 			info, statErr := f.Stat()
 			if statErr != nil || c.Artifact == nil {
-				return blobRefusal(errBlobStore)
+				return blobRefusal(errBlobStore), nil
 			}
 			if sendErr := c.Artifact(wire.Artifact{Name: "blob", Kind: wire.ArtifactFile, Size: info.Size(), Mode: 0o400}, f); sendErr != nil {
-				return service.Outcome{Code: 20, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
-					Message: "the blob could not be sent", Effect: wire.EffectNone}}
+				return service.Reply{Code: 20, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
+					Message: "the blob could not be sent", Effect: wire.EffectNone}}, nil
 			}
-			return service.Outcome{Code: 0, Started: true}
+			return service.Reply{Code: 0, Started: true}, nil
 		}
 	}
 }
@@ -144,17 +144,17 @@ func parseBlobArgs(argv []string) (blobRequest, error) {
 	return req, nil
 }
 
-func blobResult(st blobState) service.Outcome {
+func blobResult(st blobState) service.Reply {
 	body, _ := json.Marshal(struct { //nolint:errchkjson // strings and integers always encode
 		State  string `json:"state"`
 		Offset int64  `json:"offset"`
 		Size   int64  `json:"size"`
 	}{st.state(), st.Offset, st.Size})
-	return service.Outcome{Code: 0, Started: true, Result: body}
+	return service.Reply{Code: 0, Started: true, Result: body}
 }
 
 // blobRefusal maps a store error to a typed refusal. Data.blob names the kind serve turns into its HTTP refusal.
-func blobRefusal(err error) service.Outcome {
+func blobRefusal(err error) service.Reply {
 	kind, code, message, effect := "", wire.CodeUsage, err.Error(), wire.EffectNone
 	var written writtenError
 	if errors.As(err, &written) {
@@ -180,7 +180,7 @@ func blobRefusal(err error) service.Outcome {
 		kind, code, message, effect = string(wire.BlobStore), wire.CodeDeviceFailure, "the blob store failed", wire.EffectUnknown
 	}
 	data, _ := json.Marshal(map[string]string{"blob": kind}) //nolint:errchkjson // a map of strings always encodes
-	return service.Outcome{Code: exitForBlob(code), Started: true,
+	return service.Reply{Code: exitForBlob(code), Started: true,
 		Err: &wire.Error{Code: code, Message: message, Effect: effect, Data: data}}
 }
 

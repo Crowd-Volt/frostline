@@ -42,8 +42,8 @@ type recordedRun struct {
 	records *fakeTapRecords
 	device  *fake.Device
 	stdout  string
-	call    *Call
-	reply   Outcome
+	call    *Request
+	reply   Reply
 }
 
 // recordedTap runs `tap 200 500 tail...` against a fake device whose screen before the input is before, with the given records.
@@ -85,15 +85,15 @@ func recordedTap(t *testing.T, records *fakeTapRecords, before *tap.Screen, tail
 		}
 		return *before, nil
 	}
-	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Call) (tap.Call, error) {
+	handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Request) (tap.Call, error) {
 		return tap.Call{Owner: snap.Owner, Device: device, Snapshot: snap, Budget: model.Budget{Deadline: 1e12}, Mode: model.ModeControl,
 			Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}, Records: records, Screen: screen, Render: ports.NoRender,
 			Recheck: func(context.Context) error { return nil }, Run: "run 1"}, nil
 	})
 	var stdout, stderr bytes.Buffer
-	run.call = &Call{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText, Output: wire.OutputJSON,
+	run.call = &Request{Args: args, Stdout: &stdout, Stderr: &stderr, Reply: wire.ReplyText, Output: wire.OutputJSON,
 		RequestID: receipt.RequestID, Device: wire.DeviceID(recorded.Argv[1])}
-	run.reply = handler(t.Context(), run.call)
+	run.reply, _ = handler(t.Context(), run.call)
 	run.stdout = stdout.String()
 	return run
 }
@@ -185,8 +185,8 @@ func TestATapOnADeviceWhoseAppExitedAnswersGoneBeforeSending(t *testing.T) {
 				t.Fatalf("reply:\n%s\nwant prefix\n%s", run.stdout, want)
 			}
 			// The call log keeps the printed reply, not a rebuilt one.
-			if !strings.HasPrefix(string(run.call.LogResult), `{"why":"app-exited"`) || string(run.call.LogResult)+"\n" != run.stdout {
-				t.Fatalf("call log reply: %q", run.call.LogResult)
+			if !strings.HasPrefix(string(run.reply.Row), `{"why":"app-exited"`) || string(run.reply.Row)+"\n" != run.stdout {
+				t.Fatalf("call log reply: %q", run.reply.Row)
 			}
 		})
 	}

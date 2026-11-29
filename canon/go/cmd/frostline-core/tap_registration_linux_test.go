@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
 	"testing"
 
@@ -18,8 +19,9 @@ func TestNativeTapRegistersItsDecoder(t *testing.T) {
 	row := catalog.Verbs["tap"]
 	row.Impl = string(service.ImplGo)
 	catalog.Verbs["tap"] = row
-	cfg := service.Config{Decoders: service.SchemaDecoders(&catalog)}
-	closeTap, err := configureNativeTap(t.Context(), &cfg, &catalog, testOwners(t), t.TempDir(), t.TempDir(), uint32(os.Getuid()), "owner", nil) //nolint:gosec // a uid
+	decoders := service.SchemaDecoders(&catalog)
+	maps.Copy(decoders, service.NativeDecoders(&catalog))
+	natives, closeTap, err := nativeInput(t.Context(), nil, &catalog, testOwners(t), t.TempDir(), t.TempDir(), uint32(os.Getuid()), "owner", nil) //nolint:gosec // a uid
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,8 +30,8 @@ func TestNativeTapRegistersItsDecoder(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	decode := cfg.Decoders["tap"]
-	if decode == nil || cfg.Handlers["tap"] == nil {
+	decode := decoders["tap"]
+	if decode == nil || handlersOf(natives)["tap"] == nil {
 		t.Fatal("native tap is missing its handler or decoder")
 	}
 	if _, err := decode(json.RawMessage(`{"x":201,"y":800,"no_wait":true}`)); err != nil {

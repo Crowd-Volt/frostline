@@ -14,9 +14,9 @@ import (
 
 type legacyStub struct{ calls int }
 
-func (l *legacyStub) Run(context.Context, *Call) Outcome {
+func (l *legacyStub) Run(context.Context, *Request) Reply {
 	l.calls++
-	return Outcome{Code: 0, Result: []byte(`{"ok":true}`)}
+	return Reply{Code: 0, Result: []byte(`{"ok":true}`)}
 }
 
 func TestTapFallsBackToPythonBeforeAnyInput(t *testing.T) {
@@ -40,15 +40,15 @@ func TestTapFallsBackToPythonBeforeAnyInput(t *testing.T) {
 			store := fake.NewStore(0)
 			clock := fake.NewClock(100)
 			legacy := &legacyStub{}
-			handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Call) (tap.Call, error) { return tap.Call{}, tc.target },
-				TapFallback(legacy, nil))
+			handler := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Request) (tap.Call, error) { return tap.Call{}, tc.target },
+				TapFallback(legacy))
 			var stdout bytes.Buffer
-			out := handler(t.Context(), &Call{Args: args, Stdout: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, Device: "d1"})
-			if legacy.calls != 1 || out.Code != 0 || stdout.Len() != 0 {
+			out, _ := handler(t.Context(), &Request{Args: args, Stdout: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, Device: "d1"})
+			if legacy.calls != 1 || out.Code != 0 || stdout.Len() != 0 || out.Fallback != tc.why {
 				t.Fatalf("legacy ran %d times, Go wrote %q, outcome %+v", legacy.calls, stdout.String(), out)
 			}
-			plain := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Call) (tap.Call, error) { return tap.Call{}, tc.target })
-			if out := plain(t.Context(), &Call{Args: args, Stdout: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, Device: "d1"}); out.Code == 0 {
+			plain := TapHandler(tap.New(journal.New(store, clock), clock), func(context.Context, *Request) (tap.Call, error) { return tap.Call{}, tc.target })
+			if out, _ := plain(t.Context(), &Request{Args: args, Stdout: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, Device: "d1"}); out.Code == 0 {
 				t.Fatalf("without a fallback the failure must stay a failure: %+v", out)
 			}
 		})

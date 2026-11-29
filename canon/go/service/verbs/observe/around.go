@@ -20,8 +20,8 @@ import (
 var _ service.Expecter = (*Verbs)(nil)
 
 // prepare opens the screen, reads the conditions and arms them. ok is false when refused is the call's whole outcome.
-func (v *Verbs) prepare(ctx context.Context, c *service.Call, r *run, want *service.Conditions) (e *expectation,
-	refused service.Outcome, ok bool) {
+func (v *Verbs) prepare(ctx context.Context, c *service.Request, r *run, want *service.Conditions) (e *expectation,
+	refused service.Reply, ok bool) {
 	obs, refused, ok := v.opened(ctx, c, r, r.verb)
 	if !ok {
 		return nil, refused, false
@@ -48,14 +48,14 @@ func (v *Verbs) prepare(ctx context.Context, c *service.Call, r *run, want *serv
 	if f = e.arm(ctx); f != nil {
 		return nil, r.failed(f), false
 	}
-	return e, service.Outcome{}, true
+	return e, service.Reply{}, true
 }
 
 // judging is one input's armed expectation.
 type judging struct{ e *expectation }
 
 // Arm implements service.Expecter.
-func (v *Verbs) Arm(ctx context.Context, c *service.Call, started time.Time, want *service.Conditions) (service.Expecting, *service.Outcome) {
+func (v *Verbs) Arm(ctx context.Context, c *service.Request, started time.Time, want *service.Conditions) (service.Expecting, *service.Reply) {
 	r := v.begin(c, string(c.Verb))
 	r.started = started
 	e, refused, ok := v.prepare(ctx, c, r, want)

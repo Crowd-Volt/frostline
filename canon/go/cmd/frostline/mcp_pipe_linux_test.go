@@ -32,6 +32,7 @@ import (
 	"frostline/cli/session"
 	"frostline/schema"
 	"frostline/service"
+	"frostline/service/authz"
 )
 
 // The test binary stands in for the box's front when these are set (testPipeFront): the core it calls, the program it
@@ -98,7 +99,7 @@ func newTestCore(t *testing.T) *testCore {
 	t.Helper()
 	core := &testCore{}
 	big := bytes.Repeat([]byte{'f'}, testOutputSize)
-	seen := func(c *service.Call) {
+	seen := func(c *service.Request) {
 		core.mu.Lock()
 		defer core.mu.Unlock()
 		core.origins = append(core.origins, string(c.Verb))
@@ -106,46 +107,46 @@ func newTestCore(t *testing.T) *testCore {
 			core.remote = append(core.remote, string(c.Verb))
 		}
 	}
-	failed := func(err error) service.Outcome {
-		return service.Outcome{Code: 1, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: err.Error()}}
+	failed := func(err error) service.Reply {
+		return service.Reply{Code: 1, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: err.Error()}}
 	}
 	handlers := map[string]service.Handler{
-		"screenshot": func(_ context.Context, c *service.Call) service.Outcome {
+		"screenshot": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			seen(c)
 			path := filepath.Join(t.TempDir(), "path.png")
 			if err := os.WriteFile(path, big, 0o600); err != nil {
-				return failed(err)
+				return failed(err), nil
 			}
 			f, err := os.Open(path) //nolint:gosec // the test's own file
 			if err != nil {
-				return failed(err)
+				return failed(err), nil
 			}
 			defer func() { _ = f.Close() }()
 			if err = c.Artifact(wire.Artifact{Name: "path", Kind: wire.ArtifactFile, Size: int64(len(big)), Mode: 0o600}, f); err != nil {
-				return failed(err)
+				return failed(err), nil
 			}
-			return service.Outcome{}
+			return service.Reply{}, nil
 		},
-		"record": func(_ context.Context, c *service.Call) service.Outcome {
+		"record": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			seen(c)
 			var archive bytes.Buffer
 			w := tar.NewWriter(&archive)
 			_ = w.WriteHeader(&tar.Header{Name: "video.mp4", Mode: 0o600, Size: int64(len(big)), Typeflag: tar.TypeReg})
 			_, _ = w.Write(big)
 			if err := w.Close(); err != nil {
-				return failed(err)
+				return failed(err), nil
 			}
 			frame := wire.Artifact{Name: "out", Kind: wire.ArtifactDir, Size: int64(archive.Len())}
 			if c.Remote { // cmd/frostline-core/record_artifact.go: the archive moves into the blob store and is announced
 				frame.Out = strings.Repeat("a", 64)
 				if err := c.Artifact(frame, nil); err != nil {
-					return failed(err)
+					return failed(err), nil
 				}
-				return service.Outcome{}
+				return service.Reply{}, nil
 			}
 			read, write, err := os.Pipe()
 			if err != nil {
-				return failed(err)
+				return failed(err), nil
 			}
 			defer func() { _ = read.Close() }()
 			go func() {
@@ -153,9 +154,9 @@ func newTestCore(t *testing.T) *testCore {
 				_, _ = write.Write(archive.Bytes())
 			}()
 			if err = c.Artifact(frame, read); err != nil {
-				return failed(err)
+				return failed(err), nil
 			}
-			return service.Outcome{}
+			return service.Reply{}, nil
 		},
 	}
 	cat, err := schema.Commands()
@@ -163,8 +164,17 @@ func newTestCore(t *testing.T) *testCore {
 		t.Fatal(err)
 	}
 	var rows []service.Verb
+	var verbs []service.Native
 	decoders := map[string]service.ArgsDecoder{}
-	for name := range handlers {
+	for name, handle := range handlers {
+		native := service.Native{Name: name, Handle: handle, Repeat: service.Converges, Gate: service.GrantRequired}
+		if authz.IsRead(name) {
+			native.Repeat = service.ReadOnly
+		}
+		if authz.LateReadGate(name) {
+			native.Gate = service.LateRead
+		}
+		verbs = append(verbs, native)
 		rows = append(rows, service.Verb{Name: name, Impl: service.ImplGo, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}})
 		decoders[name] = service.SchemaDecoder(&cat, name)
 	}
@@ -173,10 +183,14 @@ func newTestCore(t *testing.T) *testCore {
 	if err = os.WriteFile(group, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	natives, err := service.NewNatives(verbs...)
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv, err := service.NewServer(&service.Config{
 		Accounts: local.SystemAccounts(), Policies: local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid())}), //nolint:gosec // a uid
 		Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: "/etc/passwd"},
-		Verbs: service.NewManifest(rows, nil), Decoders: decoders, Handlers: handlers,
+		Verbs: service.NewManifest(rows, nil), Decoders: decoders, Natives: natives,
 		Park: func(context.Context, local.Principal, int64, *os.File) (string, error) {
 			core.mu.Lock()
 			defer core.mu.Unlock()

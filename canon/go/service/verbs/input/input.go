@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"math"
 	"slices"
@@ -69,22 +68,20 @@ func restartFirst(device string) error {
 }
 
 // Target opens a device for a call.
-type Target func(context.Context, *service.Call) (Device, error)
+type Target func(context.Context, *service.Request) (Device, error)
 
 // Request is one decoded call of an input verb.
 type Request struct {
-	Call  *service.Call
+	Call  *service.Request
 	Start time.Time
 	// check is the expectation to judge once the handler has answered.
 	check *pending
-	// Stages is where the handler's time went, in nanoseconds.
-	Stages map[string]int64
 }
 
 // Reply is what an input verb answered.
 type Reply struct { //nolint:govet // read order
 	// Early, when set, is the whole outcome (the app has exited).
-	Early *service.Outcome
+	Early *service.Reply
 	// Body is the reply object, and Text the line a human reads.
 	Body     Body
 	Text     string
@@ -107,7 +104,6 @@ type Handler interface {
 type Verbs struct { //nolint:govet // read order
 	runner *tapservice.Runner
 	target Target
-	log    *slog.Logger
 	judge  service.Expecter
 	// screens opens the reader of the app's whole screen, which `back` picks its target in and judges the step by.
 	screens ports.ObserverOpener
@@ -120,8 +116,8 @@ type Verbs struct { //nolint:govet // read order
 }
 
 // New returns the input verbs over the journaled runner. judge judges --expect-*.
-func New(runner *tapservice.Runner, target Target, screens ports.ObserverOpener, judge service.Expecter, log *slog.Logger) *Verbs {
-	return &Verbs{runner: runner, target: target, screens: screens, judge: judge, log: log, millisecond: time.Millisecond,
+func New(runner *tapservice.Runner, target Target, screens ports.ObserverOpener, judge service.Expecter) *Verbs {
+	return &Verbs{runner: runner, target: target, screens: screens, judge: judge, millisecond: time.Millisecond,
 		now: time.Now, pause: sleep}
 }
 
@@ -137,7 +133,6 @@ func sleep(ctx context.Context, d time.Duration) {
 // delivery is a plan that may have reached the device: its failure is not "nothing was sent".
 type delivery struct {
 	err     error
-	stages  map[string]int64
 	device  model.HostDurationNS
 	started bool
 }
@@ -147,22 +142,14 @@ func (d *delivery) Unwrap() error { return d.err }
 
 // Serve turns an input verb into the core's handler.
 func (v *Verbs) Serve(verb Handler) service.Handler {
-	return func(ctx context.Context, call *service.Call) service.Outcome {
-		request := Request{Call: call, Start: time.Now(), Stages: map[string]int64{}, check: &pending{}}
+	return func(ctx context.Context, call *service.Request) (service.Reply, error) {
+		request := Request{Call: call, Start: time.Now(), check: &pending{}}
 		reply, err := verb.Handle(ctx, request)
-		var unmet *service.Outcome
+		var unmet *service.Reply
 		if err == nil && reply.Early == nil {
 			unmet = v.conclude(ctx, request, &reply)
 		}
-		if v.log != nil {
-			ms := make([]any, 0, 2*len(request.Stages)+4)
-			ms = append(ms, "verb", string(call.Verb), "device", string(call.Device))
-			for _, name := range slices.Sorted(maps.Keys(request.Stages)) {
-				ms = append(ms, name+"_ms", request.Stages[name]/int64(time.Millisecond))
-			}
-			v.log.Info("input stages", ms...)
-		}
-		var out service.Outcome
+		var out service.Reply
 		var failed *noEffect
 		var sent *delivery
 		var stayed *backFailure
@@ -189,12 +176,11 @@ func (v *Verbs) Serve(verb Handler) service.Handler {
 		default:
 			out = render(call, &reply)
 		}
-		out.Stages = request.Stages
-		return out
+		return out, nil
 	}
 }
 
-func render(call *service.Call, reply *Reply) service.Outcome {
+func render(call *service.Request, reply *Reply) service.Reply {
 	raw, err := plainJSON(reply.Body)
 	if err != nil {
 		return service.InputFailure(call, time.Now(), err)
@@ -212,7 +198,7 @@ func render(call *service.Call, reply *Reply) service.Outcome {
 			}
 		}
 	}
-	return service.Outcome{Result: raw, DeviceNS: int64(reply.DeviceNS), Started: true}
+	return service.Reply{Result: raw, DeviceNS: int64(reply.DeviceNS), Started: true}
 }
 
 // refusal is a usage error, in the CLI's words.
@@ -327,10 +313,10 @@ func (o *opened) millis(value, what, name string) (int64, error) {
 }
 
 // open opens the device. ok is false when the reply is already whole.
-func (v *Verbs) open(ctx context.Context, request Request, options common) (o opened, early *service.Outcome, err error) {
+func (v *Verbs) open(ctx context.Context, request Request, options common) (o opened, early *service.Reply, err error) {
 	began := time.Now()
 	device, err := v.target(ctx, request.Call)
-	request.Stages["target"] += int64(time.Since(began))
+	request.Call.Stages.Add("target", time.Since(began))
 	if err != nil {
 		return opened{}, nil, err
 	}
@@ -370,7 +356,7 @@ func (s *sent) injector() string {
 // send injects the steps once and, for a call that waits, watches the screen settle.
 func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent, error) {
 	var out sent
-	call, stages := o.request.Call, o.request.Stages
+	call := o.request.Call
 	device := &o.device.Call
 	if len(steps) == 0 || len(steps) > gesture.MaxSteps {
 		return out, refusal("", "the gesture needs %d injector steps, and a plan takes 1..%d; split it", len(steps), gesture.MaxSteps)
@@ -397,12 +383,8 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	device.Args = model.TapArgs{Wait: wait}
 	device.Planned = &model.InputPlan{Session: device.Snapshot.Session, AppEpoch: device.Snapshot.AppEpoch,
 		Point: model.Point{Space: model.SpaceDisplay}, Gesture: digest, Route: model.RouteControl, Wait: wait}
-	mark := time.Now()
-	lap := func(name string) {
-		now := time.Now()
-		stages[name] += now.Sub(mark).Nanoseconds()
-		mark = now
-	}
+	call.Stages.Mark()
+	lap := call.Stages.Lap
 	switch {
 	case wait == model.WaitSettle:
 		before, cost, err := service.ArmSettle(ctx, device, o.options.settle)
@@ -416,12 +398,12 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	lap("arm")
 	res, err := v.runner.Run(ctx, device)
 	out.deviceNS += res.DeviceNS
-	mark = time.Now()
-	service.Stages(stages, &res.Stages)
+	call.Stages.Mark()
+	call.Stages.AddRun(&res.Stages)
 	if err != nil {
 		var typed model.CommandError
 		started := res.Receipt != nil || errors.As(err, &typed) && typed.Effect == model.EffectUnknown
-		return out, &delivery{err: err, started: started, stages: stages, device: out.deviceNS}
+		return out, &delivery{err: err, started: started, device: out.deviceNS}
 	}
 	info, _ := model.ReceiptOf(res.Receipt)
 	out.plan = info.InjectorPlan
@@ -432,8 +414,8 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 		out.deviceNS += model.HostDurationNS(time.Since(began))
 		lap("effect")
 		if late := service.LateDraw(out.watched); late > 0 {
-			stages["effect"] -= late.Nanoseconds()
-			stages["late_draw"] += late.Nanoseconds()
+			call.Stages.Add("effect", -late)
+			call.Stages.Add("late_draw", late)
 		}
 	}
 	return out, nil
@@ -488,14 +470,13 @@ func (e *noEffect) Error() string { return e.note }
 
 const exitNoEffect = 18
 
-func (e *noEffect) outcome(call *service.Call, start time.Time) service.Outcome {
+func (e *noEffect) outcome(call *service.Request, start time.Time) service.Reply {
 	e.reply["cmd"], e.reply["ok"], e.reply["error"], e.reply["message"] = string(call.Verb), false, "no-effect", e.note
 	e.reply["ms"] = tenth(float64(time.Since(start)) / float64(time.Millisecond))
 	raw, err := json.Marshal(e.reply)
 	if err != nil {
 		return service.InputFailure(call, start, err)
 	}
-	call.LogResult = raw
 	if call.Reply == wire.ReplyText {
 		_, _ = fmt.Fprintln(call.Stdout, string(raw))
 	}
@@ -510,7 +491,7 @@ func (e *noEffect) outcome(call *service.Call, start time.Time) service.Outcome 
 	if err != nil {
 		data = id
 	}
-	return service.Outcome{Code: exitNoEffect, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: e.note,
+	return service.Reply{Row: raw, Code: exitNoEffect, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: e.note,
 		Effect: wire.EffectApplied, Data: data}}
 }
 

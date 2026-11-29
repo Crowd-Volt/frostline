@@ -26,7 +26,7 @@ func (v *Verbs) Pager(catalog *schema.Catalog) service.Pager {
 
 func pagerOver(swipe service.Handler, catalog *schema.Catalog) service.Pager {
 	decode := service.SchemaDecoder(catalog, "swipe")
-	return func(ctx context.Context, c *service.Call, n int, x0, y0, x1, y1 float64, ms int64) error {
+	return func(ctx context.Context, c *service.Request, n int, x0, y0, x1, y1 float64, ms int64) error {
 		body, err := json.Marshal(map[string]any{"x1": x0, "y1": y0, "x2": x1, "y2": y1, "ms": ms, "ease": "ease-out", "no_kick": true, "no_wait": true})
 		if err != nil {
 			return fmt.Errorf("plan a page: %w", err)
@@ -39,9 +39,9 @@ func pagerOver(swipe service.Handler, catalog *schema.Catalog) service.Pager {
 		page := *c
 		page.Verb, page.Args, page.Stdout, page.Stderr = "swipe", args, &out, &errs
 		page.RequestID = pageRequest(c.RequestID, n)
-		page.Output, page.Reply, page.LogResult = wire.OutputJSON, wire.ReplyText, nil
+		page.Output, page.Reply = wire.OutputJSON, wire.ReplyText
 		page.Commit = func() error { return nil }
-		if outcome := swipe(ctx, &page); outcome.Code != 0 {
+		if outcome, err := swipe(ctx, &page); err != nil || outcome.Code != 0 {
 			return errors.New(pageFailure(out.Bytes(), errs.Bytes()))
 		}
 		return nil

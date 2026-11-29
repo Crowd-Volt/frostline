@@ -253,7 +253,9 @@ def collect() -> dict[str, Any]:
     return specs
 
 
-# Verbs frostline-core serves with its own Go handler (service.Config.Handlers); every other verb runs the Python CLI.
+# Verbs frostline-core serves with its own Go handler: the registry cmd/frostline-core
+# builds (service.Natives), which a test holds equal to this set. Every other verb runs
+# the Python CLI.
 NATIVE = frozenset(
     {
         "_blob",

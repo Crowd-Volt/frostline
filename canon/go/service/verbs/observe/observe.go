@@ -58,9 +58,15 @@ type Verbs struct {
 	Pages *service.PageSlot
 }
 
-// Handlers are the verbs' handlers by name.
-func (v *Verbs) Handlers() map[string]service.Handler {
-	return map[string]service.Handler{"wait-for": v.waitFor, "wait-stable": v.waitStable, "find": v.find, "expect": v.expect}
+// Natives are the verbs, ready to register. Each is a device read whose read gate (authz.LateReadGate) depends on the session's own
+// records: authz defers it, and the call reaches the handler on a deferral. logs applies its gate itself; the others are wrapped
+// in the gate by the caller that composes the core (cmd/frostline-core).
+func (v *Verbs) Natives() []service.Native {
+	read := func(name string, handle service.Handler, live bool) service.Native {
+		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: live}
+	}
+	return []service.Native{read("wait-for", v.waitFor, false), read("wait-stable", v.waitStable, false), read("find", v.find, false),
+		read("expect", v.expect, false), read("logs", v.serveLogs, true)}
 }
 
 // OwnsDevice reports whether the caller may act as the owner of a run in the observation verbs that take the owner's authority (refs
@@ -185,7 +191,7 @@ func (f *failure) with(key string, v any) *failure { f.extra.set(key, v); return
 
 // run is one call of one verb: the arguments' decoded form, the timings and the answer under construction.
 type run struct {
-	call    *service.Call
+	call    *service.Request
 	clock   Clock
 	echo    *object
 	started time.Time
@@ -193,7 +199,7 @@ type run struct {
 	scale   int64
 }
 
-func (v *Verbs) begin(c *service.Call, verb string) *run {
+func (v *Verbs) begin(c *service.Request, verb string) *run {
 	return &run{call: c, clock: v.Clock, verb: verb, started: v.Clock.Now(), scale: 1, echo: newObject()}
 }
 
@@ -252,7 +258,7 @@ func roundTo(v float64, places int) float64 {
 }
 
 // finish adds what the Python CLI adds to every answer (ms, the app's time on a scaled device, the durations given) and writes it.
-func (r *run) finish(reply *object, failed *failure) service.Outcome {
+func (r *run) finish(reply *object, failed *failure) service.Reply {
 	ms := float64(r.clock.Now().Sub(r.started).Microseconds()) / 1000
 	if failed == nil {
 		reply.set("cmd", r.verb)
@@ -265,22 +271,28 @@ func (r *run) finish(reply *object, failed *failure) service.Outcome {
 		reply.set("time", newObject().set("base", "app").set("scale", r.scale).set("durations", r.echo))
 	}
 	body := encode(reply)
+	out := r.answer(reply, failed, body)
+	out.Row = body // the call log keeps what the CLI prints
+	return out
+}
+
+// answer is the outcome of a finished answer: its text on stdout, or its typed result, or the failure object.
+func (r *run) answer(reply *object, failed *failure, body json.RawMessage) service.Reply {
 	c := r.call
-	c.LogResult = body
 	if failed == nil {
 		switch {
 		case c.Reply == wire.ReplyText && c.Output == wire.OutputHuman:
 			return r.human(reply)
 		case c.Reply == wire.ReplyTyped:
 			if len(body) > wire.MaxFrame-4096 {
-				return service.Outcome{Code: 21, Err: &wire.Error{Code: wire.CodeEvidenceUnavailable, Message: "the " + r.verb + " result exceeds the typed reply limit"}}
+				return service.Reply{Code: 21, Err: &wire.Error{Code: wire.CodeEvidenceUnavailable, Message: "the " + r.verb + " result exceeds the typed reply limit"}}
 			}
-			return service.Outcome{Started: true, Result: body}
+			return service.Reply{Started: true, Result: body}
 		}
 		if _, err := fmt.Fprintln(c.Stdout, string(body)); err != nil {
-			return service.Outcome{Code: 20, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: "could not write " + r.verb}}
+			return service.Reply{Code: 20, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: "could not write " + r.verb}}
 		}
-		return service.Outcome{Started: true}
+		return service.Reply{Started: true}
 	}
 	exit := exitCode(failed.kind)
 	code := wire.CodeDeviceFailure
@@ -300,7 +312,7 @@ func (r *run) finish(reply *object, failed *failure) service.Outcome {
 	}
 	var nextText string
 	_ = json.Unmarshal(failed.extra.values["next"], &nextText)
-	out := service.Outcome{Code: exit, Err: &wire.Error{Code: code, Message: failed.message, Effect: wire.EffectNone, Data: body}}
+	out := service.Reply{Code: exit, Err: &wire.Error{Code: code, Message: failed.message, Effect: wire.EffectNone, Data: body}}
 	switch {
 	case c.Reply != wire.ReplyText:
 	case c.Output == wire.OutputJSON:
@@ -338,7 +350,7 @@ func defaultNext(kind, verb string) string {
 }
 
 // failed is finish for a failure: the answer is ok false, the command, the error and its message, then the fields.
-func (r *run) failed(f *failure) service.Outcome {
+func (r *run) failed(f *failure) service.Reply {
 	if !f.extra.has("next") {
 		if next := defaultNext(f.kind, r.verb); next != "" {
 			f.extra.set("next", next)
@@ -353,9 +365,9 @@ func (r *run) failed(f *failure) service.Outcome {
 }
 
 // human is the readable line of an answer.
-func (r *run) human(reply *object) service.Outcome {
+func (r *run) human(reply *object) service.Reply {
 	if reply == nil {
-		return service.Outcome{Started: true}
+		return service.Reply{Started: true}
 	}
 	var text string
 	switch r.verb {
@@ -383,9 +395,9 @@ func (r *run) human(reply *object) service.Outcome {
 		}
 	}
 	if _, err := fmt.Fprintln(r.call.Stdout, text); err != nil {
-		return service.Outcome{Code: 20, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: "could not write " + r.verb}}
+		return service.Reply{Code: 20, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: "could not write " + r.verb}}
 	}
-	return service.Outcome{Started: true}
+	return service.Reply{Started: true}
 }
 
 func sentence(text, fallback string) string {
@@ -396,19 +408,19 @@ func sentence(text, fallback string) string {
 }
 
 // opened is a device's observer for a call that passed its checks; when it did not, ok is false and out is the answer.
-func (v *Verbs) opened(ctx context.Context, c *service.Call, r *run, verb string) (obs ports.Observer, out service.Outcome, ok bool) {
+func (v *Verbs) opened(ctx context.Context, c *service.Request, r *run, verb string) (obs ports.Observer, out service.Reply, ok bool) {
 	if err := c.Commit(); err != nil {
-		return nil, service.Outcome{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: verb + " authorization changed"}}, false
+		return nil, service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: verb + " authorization changed"}}, false
 	}
 	opened, err := v.Open(ctx, model.DeviceID(c.Device))
 	if err != nil || opened == nil {
 		return nil, r.failed(readFailure(err)), false
 	}
 	if c.RunOwnerOnly && !OwnsDevice(&c.Principal, opened.Owner()) {
-		return nil, service.Outcome{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: "the run is private to its owner"}}, false
+		return nil, service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: "the run is private to its owner"}}, false
 	}
 	r.scale = opened.TimeScale()
-	return opened, service.Outcome{}, true
+	return opened, service.Reply{}, true
 }
 
 // readFailure is the answer to a read of the screen that did not come.

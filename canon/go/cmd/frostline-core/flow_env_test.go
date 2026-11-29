@@ -59,7 +59,7 @@ print("ok")
 	args, err := service.SchemaDecoder(catalog(), "flow")([]byte(`{"file":"/caller/steps.yaml","dry_run":true}`))
 	must(t, err)
 	var output, stderr bytes.Buffer
-	c := &service.Call{Verb: "flow", Args: args, InputFile: input, FlowEnv: map[string]string{
+	c := &service.Request{Verb: "flow", Args: args, InputFile: input, FlowEnv: map[string]string{
 		"LOWER_key": "  café \"quo'te\"  ", "EMPTY": "",
 	}, Stdout: &output, Stderr: &stderr}
 	if result := b.Run(t.Context(), c); result.Code != 0 || strings.TrimSpace(output.String()) != "ok" {
@@ -126,7 +126,7 @@ func TestFlowEnvRefusesRawPathsAndInvalidSecretShapesBeforeSpawning(t *testing.T
 		{flow, map[string]string{"X": secret + "\rBAD=1"}, "flow"},
 	} {
 		var stderr bytes.Buffer
-		result := b.Run(t.Context(), &service.Call{Verb: tc.verb, Args: tc.args, InputFile: input, FlowEnv: tc.values, Stderr: &stderr, Stdout: io.Discard})
+		result := b.Run(t.Context(), &service.Request{Verb: tc.verb, Args: tc.args, InputFile: input, FlowEnv: tc.values, Stderr: &stderr, Stdout: io.Discard})
 		if result.Code == 0 || result.Started || strings.Contains(stderr.String(), secret) {
 			t.Fatalf("unsafe flow request: exit=%d started=%t", result.Code, result.Started)
 		}
@@ -145,9 +145,9 @@ func TestSocketFlowEnvPreservesTypedSecretsAndDefaultAdmission(t *testing.T) {
 	}
 	received := make(chan map[string]string, 1)
 	allowed := newBoxWith(t, false, time.Second, map[string]service.Handler{
-		"flow": func(_ context.Context, req *service.Call) service.Outcome {
+		"flow": func(_ context.Context, req *service.Request) (service.Reply, error) {
 			received <- req.FlowEnv
-			return service.Outcome{}
+			return service.Reply{}, nil
 		},
 	})
 	got = roundTrip(t, allowed.sock, c)
@@ -187,7 +187,7 @@ print("ok")
 	args, err := service.SchemaDecoder(catalog(), "up")([]byte(`{"target":"Demo","app_arg":[{"secret":"fixture.password"}]}`))
 	must(t, err)
 	var output, stderr bytes.Buffer
-	call := &service.Call{Verb: "up", Args: args, Stdout: &output, Stderr: &stderr,
+	call := &service.Request{Verb: "up", Args: args, Stdout: &output, Stderr: &stderr,
 		LaunchSecrets: map[string]string{"fixture.password": "never-log-me\nsecond line"}}
 	if result := bridge.Run(t.Context(), call); result.Code != 0 || strings.TrimSpace(output.String()) != "ok" {
 		t.Fatalf("launch did not receive private stdin: code=%d error=%s", result.Code, stderr.String())
@@ -216,9 +216,9 @@ func TestSocketLaunchSecretsAdmission(t *testing.T) {
 	t.Parallel()
 	const ref = `{"secret_env":["TOKEN=key"]}`
 	received := make(chan map[string]string, 8)
-	handlers := map[string]service.Handler{"up": func(_ context.Context, c *service.Call) service.Outcome {
+	handlers := map[string]service.Handler{"up": func(_ context.Context, c *service.Request) (service.Reply, error) {
 		received <- c.LaunchSecrets
-		return service.Outcome{}
+		return service.Reply{}, nil
 	}}
 	b := newBoxWith(t, false, time.Second, handlers)
 	for name, tc := range map[string]struct {

@@ -1,33 +1,27 @@
 package inputverbs
 
 import (
-	"slices"
-
 	"frostline/schema"
 	"frostline/service"
 )
 
-// Native lists the input verbs the installed schema has the core serve.
-func Native(catalog *schema.Catalog) []string {
-	var out []string
-	for _, name := range []string{"swipe", "key", "back", "type"} {
-		if verb, ok := catalog.Verbs[name]; ok && verb.Impl == string(service.ImplGo) {
-			out = append(out, name)
+// Natives are the input verbs the installed schema has the core serve, ready to register: each one journaled (a repeated call is
+// answered by the journal, not sent again) and run on the caller's live device. pages, when swipe is served, becomes find --scroll's swipe.
+func (v *Verbs) Natives(catalog *schema.Catalog, pages *service.PageSlot) []service.Native {
+	var out []service.Native
+	for _, verb := range []struct {
+		handler Handler
+		name    string
+	}{{v.Swipe(), "swipe"}, {v.Key(), "key"}, {v.Back(), "back"}, {v.Type(), "type"}} {
+		row, ok := catalog.Verbs[verb.name]
+		if !ok || row.Impl != string(service.ImplGo) {
+			continue
 		}
+		if verb.name == "swipe" && pages != nil {
+			pages.Set(v.Pager(catalog))
+		}
+		out = append(out, service.Native{Name: verb.name, Handle: v.Serve(verb.handler), Repeat: service.Journaled,
+			Gate: service.GrantRequired, OnLiveDevice: true})
 	}
 	return out
-}
-
-// Register adds the handlers and decoders of the named verbs to the core's configuration, whose maps exist.
-func (v *Verbs) Register(cfg *service.Config, catalog *schema.Catalog, names []string, pages *service.PageSlot) {
-	handlers := map[string]Handler{"swipe": v.Swipe(), "key": v.Key(), "back": v.Back(), "type": v.Type()}
-	if pages != nil && slices.Contains(names, "swipe") {
-		pages.Set(v.Pager(catalog))
-	}
-	for _, name := range names {
-		if handler, ok := handlers[name]; ok {
-			cfg.Handlers[name] = v.Serve(handler)
-			cfg.Decoders[name] = service.SchemaDecoder(catalog, name)
-		}
-	}
 }

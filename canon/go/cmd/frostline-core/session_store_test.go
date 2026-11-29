@@ -19,11 +19,11 @@ import (
 )
 
 // sessionCall runs one _session call through the handler as who.
-func sessionCall(t *testing.T, h service.Handler, who local.Principal, args string) (service.Outcome, map[string]json.RawMessage) {
+func sessionCall(t *testing.T, h service.Handler, who local.Principal, args string) (service.Reply, map[string]json.RawMessage) {
 	t.Helper()
 	typed, err := decoders(map[string]service.Handler{"_session": h})["_session"](json.RawMessage(args))
 	must(t, err)
-	out := h(t.Context(), &service.Call{Principal: who, Args: typed})
+	out, _ := h(t.Context(), &service.Request{Principal: who, Args: typed})
 	var res map[string]json.RawMessage
 	if out.Code == 0 {
 		must(t, json.Unmarshal(out.Result, &res))

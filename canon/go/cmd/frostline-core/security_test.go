@@ -115,11 +115,11 @@ func TestASenderThatSandboxesItselfWhileQueuedIsRefusedAtDispatch(t *testing.T) 
 	t.Parallel()
 	release := make(chan struct{})
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
-		"tap": func(_ context.Context, c *service.Call) service.Outcome {
+		"tap": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			if c.Device == "held" {
 				<-release
 			}
-			return service.Outcome{Code: 0}
+			return service.Reply{Code: 0}, nil
 		},
 	})
 	holder := dial(t, b.sock)
@@ -149,11 +149,11 @@ func TestANativeHandlerNeverRunsOnADeferral(t *testing.T) {
 	ran := false
 	var mu sync.Mutex
 	b := newBoxWith(t, true, time.Second, map[string]service.Handler{
-		"tap": func(context.Context, *service.Call) service.Outcome {
+		"tap": func(context.Context, *service.Request) (service.Reply, error) {
 			mu.Lock()
 			ran = true
 			mu.Unlock()
-			return service.Outcome{Code: 0}
+			return service.Reply{Code: 0}, nil
 		},
 	})
 	r := roundTrip(t, b.sock, call("tap", "free1", `{}`, nil)) // unowned, unreserved: live state decides
@@ -206,7 +206,7 @@ func TestTenThousandSequentialCallsDoNotGrow(t *testing.T) {
 		return
 	}
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
-		"tap": func(context.Context, *service.Call) service.Outcome { return service.Outcome{Code: 0} },
+		"tap": func(context.Context, *service.Request) (service.Reply, error) { return service.Reply{Code: 0}, nil },
 	})
 	warm := func(n int) {
 		for i := range n {
@@ -240,7 +240,7 @@ func TestStopRacesWithArrivingConnections(t *testing.T) {
 	t.Parallel()
 	for range 5 {
 		b := newBoxWith(t, false, 200*time.Millisecond, map[string]service.Handler{
-			"tap": func(context.Context, *service.Call) service.Outcome { return service.Outcome{Code: 0} },
+			"tap": func(context.Context, *service.Request) (service.Reply, error) { return service.Reply{Code: 0}, nil },
 		})
 		var wg sync.WaitGroup
 		stop := make(chan struct{})
@@ -280,9 +280,9 @@ var _ = json.RawMessage{}
 func TestCancelIsReadWhileStdinIsBackedUp(t *testing.T) {
 	t.Parallel()
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
-		"mcp": func(ctx context.Context, _ *service.Call) service.Outcome {
+		"mcp": func(ctx context.Context, _ *service.Request) (service.Reply, error) {
 			<-ctx.Done() // never reads stdin
-			return service.Outcome{Code: 130}
+			return service.Reply{Code: 130}, nil
 		},
 	})
 	w := dial(t, b.sock)
@@ -317,12 +317,12 @@ func TestTheCommitCheckReadsThePolicyOnce(t *testing.T) {
 	got := make(chan seen, 1)
 	var reads atomic.Pointer[countingPolicy] // set once the box exists, before the call is sent
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
-		"tap": func(_ context.Context, c *service.Call) service.Outcome {
+		"tap": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			n := reads.Load()
 			before := n.n.Load()
 			err := c.Commit()
 			got <- seen{err, n.n.Load() - before}
-			return service.Outcome{Code: 0}
+			return service.Reply{Code: 0}, nil
 		},
 	})
 	reads.Store(b.reads)
@@ -365,11 +365,11 @@ func TestAHandedConnectionIsRefusedBeforeItIsQueued(t *testing.T) {
 	t.Parallel()
 	release := make(chan struct{})
 	b := newBoxWith(t, false, time.Second, map[string]service.Handler{
-		"tap": func(_ context.Context, c *service.Call) service.Outcome {
+		"tap": func(_ context.Context, c *service.Request) (service.Reply, error) {
 			if c.Device == "held" {
 				<-release
 			}
-			return service.Outcome{Code: 0}
+			return service.Reply{Code: 0}, nil
 		},
 	})
 	t.Cleanup(func() { close(release) })

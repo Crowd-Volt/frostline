@@ -27,11 +27,11 @@ func TestAMembersDeviceNameIsMappedForHandlersAndTheLegacyVerb(t *testing.T) {
 		t.Run(tc.who, func(t *testing.T) {
 			var mu sync.Mutex
 			var native []string
-			handler := func(_ context.Context, c *service.Call) service.Outcome {
+			handler := func(_ context.Context, c *service.Request) (service.Reply, error) {
 				mu.Lock()
 				defer mu.Unlock()
 				native = append(native, string(c.Device))
-				return service.Outcome{Code: 0}
+				return service.Reply{Code: 0}, nil
 			}
 			for _, impl := range []string{"native", "legacy"} {
 				var handlers map[string]service.Handler

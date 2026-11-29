@@ -30,37 +30,37 @@ type searched struct {
 
 // find lists the visible nodes that carry a label, in interface points, waiting for one when --wait says so, and scrolling to one
 // when --scroll says so.
-func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
+func (v *Verbs) find(ctx context.Context, c *service.Request) (service.Reply, error) {
 	r := v.begin(c, "find")
 	args, ok := service.TypedArguments(c.Args).(*schema.FindArgs)
 	if !ok {
-		return r.failed(fail("usage", "invalid find arguments"))
+		return r.failed(fail("usage", "invalid find arguments")), nil
 	}
 	pages := min(max(deref64(args.Scroll), 0), observe.ScrollMaxPages)
 	if pages > 0 && v.Pages == nil && !flag(args.Unique) {
 		return r.failed(fail("usage", "find --scroll moves the screen, and this core has no swipe to move it with yet").
-			with("next", "frostline swipe, then frostline find LABEL"))
+			with("next", "frostline swipe, then frostline find LABEL")), nil
 	}
 	obs, refused, ok := v.opened(ctx, c, r, "find")
 	if !ok {
-		return refused
+		return refused, nil
 	}
 	label := deref(args.Label)
 	unique := flag(args.Unique)
 	wait, f := r.duration(args.Wait, 0, "--wait", true, true)
 	if f != nil {
-		return r.failed(f)
+		return r.failed(f), nil
 	}
 	deadline := r.clock.Now().Add(time.Duration(wait * float64(r.scale) * float64(time.Second)))
 	found, f := v.search(ctx, r, obs, args, deadline)
 	if f != nil {
-		return r.failed(f)
+		return r.failed(f), nil
 	}
 	var report *observe.ScrollReport
 	if len(found.hits) == 0 && !unique && args.Scroll != nil && *args.Scroll > 0 {
 		found, report, f = v.scrollFind(ctx, c, r, obs, args, pages)
 		if f != nil {
-			return r.failed(f)
+			return r.failed(f), nil
 		}
 	}
 	screen, hits, drawn, byOCR := found.screen, found.hits, found.drawn, found.byOCR
@@ -70,11 +70,11 @@ func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
 		if report != nil {
 			failed.with("scroll", report)
 		}
-		return r.failed(failed.with("next", "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10"))
+		return r.failed(failed.with("next", "frostline ui-tree --compact   (the visible labels), or wait-for LABEL --timeout 10")), nil
 	}
 	if unique && len(hits) != 1 {
 		return r.failed(fail("ambiguous", "expected one visible match").with("count", len(hits)).
-			with("candidates", candidates(screen.Nodes, hits)).with("next", "add --index N or a longer label"))
+			with("candidates", candidates(screen.Nodes, hits)).with("next", "add --index N or a longer label")), nil
 	}
 	annotated := v.annotate(ctx, obs, screen.Nodes, hits)
 	picked := make([]observe.Node, len(hits))
@@ -109,13 +109,13 @@ func (v *Verbs) find(ctx context.Context, c *service.Call) service.Outcome {
 		matches[i] = match
 	}
 	if err := obs.Check(ctx); err != nil {
-		return r.failed(readFailure(err))
+		return r.failed(readFailure(err)), nil
 	}
 	reply := newObject().set("ok", true).set("matches", matches)
 	if report != nil {
 		reply.set("scroll", report)
 	}
-	return r.finish(reply, nil)
+	return r.finish(reply, nil), nil
 }
 
 // search reads the screen until a label matches or the deadline passes, and with --drawn until a match holds ink.
@@ -178,7 +178,7 @@ func (v *Verbs) drawnHits(ctx context.Context, obs ports.Observer, nodes []obser
 
 // ocrShows says the OCR of a fresh frame shows label (Python's ocr_shows: find's rule with contains). A frame or an OCR that does
 // not answer shows nothing. FROSTLINE_OCR_FETCH=0 in the caller's environment keeps a host with no engine from fetching one.
-func (v *Verbs) ocrShows(ctx context.Context, c *service.Call, obs ports.Observer, label string) bool {
+func (v *Verbs) ocrShows(ctx context.Context, c *service.Request, obs ports.Observer, label string) bool {
 	if v.Text == nil {
 		return false
 	}

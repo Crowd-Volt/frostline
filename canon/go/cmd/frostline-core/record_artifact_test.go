@@ -101,7 +101,7 @@ func TestPackRecordingRejectsInvalidTreeEntries(t *testing.T) {
 
 func TestRecordArtifactRequiresReceiver(t *testing.T) {
 	t.Parallel()
-	if err := (&recordDirectory{}).send(t.Context(), &service.Call{}); !errors.Is(err, errRecordArtifact) {
+	if err := (&recordDirectory{}).send(t.Context(), &service.Request{}); !errors.Is(err, errRecordArtifact) {
 		t.Fatalf("accepted missing receiver: %v", err)
 	}
 }
@@ -129,7 +129,7 @@ func TestAClientThatKeepsThePipeWithoutReadingCancelsCleanly(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	held := make(chan *os.File, 1)
-	c := &service.Call{Artifact: func(_ wire.Artifact, pipe *os.File) error {
+	c := &service.Request{Artifact: func(_ wire.Artifact, pipe *os.File) error {
 		fd, dupErr := syscall.Dup(int(pipe.Fd()))
 		if dupErr != nil {
 			return dupErr

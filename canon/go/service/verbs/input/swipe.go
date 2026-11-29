@@ -37,7 +37,7 @@ type swipeCall struct { //nolint:govet // read order
 	options  common
 }
 
-func parseSwipe(call *service.Call) (swipeCall, error) {
+func parseSwipe(call *service.Request) (swipeCall, error) {
 	args, ok := service.SwipeArgs(call.Args)
 	if !ok {
 		return swipeCall{}, &model.InvalidValue{Field: "swipe arguments"}

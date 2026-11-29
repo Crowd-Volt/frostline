@@ -1,5 +1,5 @@
 // Package service is the box service: lifecycle, the per-call machine, admission, scheduling and dispatch. Handlers get
-// everything through a *Call; the package holds no mutable package-level state (only immutable tables).
+// everything through a *Request; the package holds no mutable package-level state (only immutable tables).
 package service
 
 import "fmt"

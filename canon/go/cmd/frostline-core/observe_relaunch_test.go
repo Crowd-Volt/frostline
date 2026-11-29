@@ -35,7 +35,7 @@ func TestAnAbandonedRelaunchIsNamedWithTheCommandToRun(t *testing.T) {
 		{wire.OutputHuman, []string{"x the device relaunch was abandoned", "Next:  frostline relaunch"}},
 	} {
 		var stdout, stderr bytes.Buffer
-		call := &service.Call{Verb: "look", Reply: wire.ReplyText, Output: mode.output, Stdout: &stdout, Stderr: &stderr}
+		call := &service.Request{Verb: "look", Reply: wire.ReplyText, Output: mode.output, Stdout: &stdout, Stderr: &stderr}
 		renderObservationFailure(call, out)
 		text := stdout.String() + stderr.String()
 		for _, want := range mode.want {
@@ -61,7 +61,7 @@ func TestALiveRelaunchAndAMissingSessionStaySeparate(t *testing.T) {
 		t.Fatalf("no session: %+v", plain)
 	}
 	var stdout bytes.Buffer
-	renderObservationFailure(&service.Call{Verb: "look", Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &stdout, Stderr: &bytes.Buffer{}}, plain)
+	renderObservationFailure(&service.Request{Verb: "look", Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &stdout, Stderr: &bytes.Buffer{}}, plain)
 	if strings.Contains(stdout.String(), "next") || !strings.Contains(stdout.String(), `"error":"no-session"`) {
 		t.Fatalf("no session reply: %s", stdout.String())
 	}
@@ -108,9 +108,10 @@ func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
 				t.Fatal(decodeErr)
 			}
 			var stdout, stderr bytes.Buffer
-			call := &service.Call{Verb: wire.VerbName(verb), Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON,
+			call := &service.Request{Verb: wire.VerbName(verb), Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON,
 				Stdout: &stdout, Stderr: &stderr, Commit: func() error { return nil }, Principal: local.Principal{UID: uid, Role: local.RoleService}}
-			outcome := renderObservationFailure(call, handlers[verb](t.Context(), call))
+			served, _ := handlers[verb](t.Context(), call)
+			outcome := renderObservationFailure(call, served)
 			if outcome.Err == nil || outcome.Err.Code != wire.CodeNoSession || outcome.Code != 3 {
 				t.Fatalf("%s %s: outcome %+v", tc.name, verb, outcome)
 			}

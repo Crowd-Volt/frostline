@@ -23,32 +23,32 @@ const (
 
 // waitStable waits until the screen has stopped changing: every tile unchanged for ms, or only a small region (a spinner, a caret, a
 // looping banner) still moving while the rest has been still for ms and at least a second.
-func (v *Verbs) waitStable(ctx context.Context, c *service.Call) service.Outcome {
+func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Reply, error) {
 	r := v.begin(c, "wait-stable")
 	args, ok := service.TypedArguments(c.Args).(*schema.WaitStableArgs)
 	if !ok {
-		return r.failed(fail("usage", "invalid wait-stable arguments"))
+		return r.failed(fail("usage", "invalid wait-stable arguments")), nil
 	}
 	obs, refused, ok := v.opened(ctx, c, r, "wait-stable")
 	if !ok {
-		return refused
+		return refused, nil
 	}
 	if obs.AppExited(ctx) {
-		return r.failed(appGone("the app exited while the session stayed up"))
+		return r.failed(appGone("the app exited while the session stayed up")), nil
 	}
 	ms, f := r.duration(args.Ms, 1000, "stable for", false, true)
 	if f != nil {
-		return r.failed(f)
+		return r.failed(f), nil
 	}
 	timeout, f := r.duration(args.Timeout, 15, "--timeout", true, true)
 	if f != nil {
-		return r.failed(f)
+		return r.failed(f), nil
 	}
 	var orAfter *float64
 	if args.OrAfter != nil {
 		limit, failed := r.duration(args.OrAfter, 0, "--or-after", true, true)
 		if failed != nil {
-			return r.failed(failed)
+			return r.failed(failed), nil
 		}
 		orAfter = &limit
 	}
@@ -56,7 +56,7 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Call) service.Outcome
 	regions := observe.Grid{Width: int(geometry.Width), Height: int(geometry.Height), StartRow: observe.StatusRows}
 	watch, f := watchedTiles(args, regions)
 	if f != nil {
-		return r.failed(f)
+		return r.failed(f), nil
 	}
 	whole := flag(args.Whole)
 	share := observe.LoopShare
@@ -71,13 +71,13 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Call) service.Outcome
 		loops: !whole, early: !whole && args.AllowMoving == nil, regions: regions}
 	result, err := w.sample(ctx)
 	if err != nil {
-		return r.failed(sampleFailure(err))
+		return r.failed(sampleFailure(err)), nil
 	}
 	if obs.AppExited(ctx) {
-		return r.failed(appGone("the app exited while waiting for the screen to settle"))
+		return r.failed(appGone("the app exited while waiting for the screen to settle")), nil
 	}
 	if err = obs.Check(ctx); err != nil {
-		return r.failed(readFailure(err))
+		return r.failed(readFailure(err)), nil
 	}
 	n := float64(r.scale)
 	if result.settled || result.regional {
@@ -108,7 +108,7 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Call) service.Outcome
 				out.set("note", "motion covers the watched area")
 			}
 		}
-		return r.finish(out, nil)
+		return r.finish(out, nil), nil
 	}
 	move := w.movement(ctx, result)
 	if orAfter != nil {
@@ -118,7 +118,7 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Call) service.Outcome
 			out.set("waited_wall_ms", result.wallMS)
 		}
 		out.set("note", fmt.Sprintf("still animating after %g s of app time: %s", *orAfter, move.words(watch != nil)))
-		return r.finish(out, nil)
+		return r.finish(out, nil), nil
 	}
 	next := fmt.Sprintf("frostline wait-stable %d --or-after 5   (go on after 5 s and learn what moves)", int(ms))
 	if move.animating != nil && move.pct <= 50 {
@@ -130,7 +130,7 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Call) service.Outcome
 	moved := newObject()
 	move.fill(moved)
 	copyFields(failure, moved)
-	return r.failed(failure)
+	return r.failed(failure), nil
 }
 
 func appGone(message string) *failure {

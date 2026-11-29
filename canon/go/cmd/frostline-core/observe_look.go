@@ -76,8 +76,8 @@ func (r *lookLabelReply) noteTreeCut(cut *observe.TreeCut) {
 }
 
 // lookLabels serves look from the device's resident control socket.
-func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, owners hostfacts.StateBook,
-	history *lookHistory) service.Outcome {
+func lookLabels(ctx context.Context, c *service.Request, state string, uid uint32, owners hostfacts.StateBook,
+	history *lookHistory) (answered service.Reply) {
 	args, ok := service.TypedArguments(c.Args).(*schema.LookArgs)
 	if !ok {
 		return observeError(wire.CodeUsage, "invalid look arguments", 2)
@@ -196,7 +196,7 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 	if marshalErr != nil {
 		return observeError(wire.CodeDeviceFailure, "could not encode look", 20)
 	}
-	c.LogResult = body
+	defer func() { answered.Row = body }() // the call log keeps what the CLI prints, a later failure too
 	if c.Reply == wire.ReplyText && c.Output == wire.OutputHuman {
 		var page strings.Builder
 		fmt.Fprintln(&page, "✓ Screen "+out.Verdict)
@@ -236,18 +236,18 @@ func lookLabels(ctx context.Context, c *service.Call, state string, uid uint32, 
 		if _, writeErr := fmt.Fprint(c.Stdout, page.String()); writeErr != nil {
 			return observeError(wire.CodeDeviceFailure, "could not write look", 20)
 		}
-		return service.Outcome{Started: true}
+		return service.Reply{Started: true}
 	}
 	if c.Reply == wire.ReplyTyped {
 		if len(body) > wire.MaxFrame-4096 {
 			return observeError(wire.CodeEvidenceUnavailable, "the look result exceeds the typed reply limit", 21)
 		}
-		return service.Outcome{Started: true, Result: body}
+		return service.Reply{Started: true, Result: body}
 	}
 	if _, writeErr := fmt.Fprintln(c.Stdout, string(body)); writeErr != nil {
 		return observeError(wire.CodeDeviceFailure, "could not write look", 20)
 	}
-	return service.Outcome{Started: true}
+	return service.Reply{Started: true}
 }
 
 type lookPublicRow struct {
