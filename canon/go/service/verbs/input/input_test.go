@@ -199,7 +199,7 @@ func (b *box) run(id string, argv ...string) *answer {
 	out := &answer{outcome: reply}
 	out.raw = strings.TrimSpace(stdout.String())
 	if out.raw == "" && out.outcome.Err != nil {
-		return out // a failure the front words from the wire error
+		return out // a failure the handler leaves to the pipeline, which prints its one JSON answer (service/pipeline.go answer)
 	}
 	if err := json.Unmarshal([]byte(out.raw), &out.reply); err != nil {
 		t.Fatalf("%v: reply %q, outcome %+v %+v", argv, out.raw, out.outcome, out.outcome.Err)

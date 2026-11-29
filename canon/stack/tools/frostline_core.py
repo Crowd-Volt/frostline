@@ -262,7 +262,7 @@ KEYS.update({c: u for c, u in USAGES.items() if c.isalnum()})
 KEY_ALIASES = {'arrowleft': 'left', 'arrowright': 'right', 'arrowup': 'up', 'arrowdown': 'down', 'leftarrow': 'left',
                'rightarrow': 'right', 'uparrow': 'up', 'downarrow': 'down', 'spacebar': 'space', 'meta': 'cmd',
                'super': 'cmd', 'lctrl': 'ctrl', 'lshift': 'shift', 'lalt': 'alt', 'lcmd': 'cmd', 'ret': 'return'}
-EXIT = {'ok': 0, 'error': 1, 'session': 3, 'device-failed': 20, 'tool-failed': 21, 'internal': 22, 'usage': 2, 'no-session': 3, 'busy': 4, 'full': 4, 'timeout': 5, 'gone': 6, 'not-found': 7,
+EXIT = {'ok': 0, 'error': 1, 'session': 3, 'stale-session': 3, 'device-failed': 20, 'tool-failed': 21, 'internal': 22, 'usage': 2, 'no-session': 3, 'busy': 4, 'full': 4, 'timeout': 5, 'gone': 6, 'not-found': 7,
         'launch-failed': 8, 'disk': 9, 'verify': 10, 'flow-failed': 11, 'flow-header-missing': 2, 'flow-invalid': 2, 'unsupported': 12, 'no-first-frame': 12, 'ambiguous': 13, 'selection-changed': 13, 'audit': 14,
         'metal-mismatch': 1, 'not-navigated': 15,   # lab 4 t95: back changed the screen but did not navigate
         'expectation': 16,   # lab 5 r5: a step's expected result did not happen (frostline expect, --expect-*); canon4.37.5: 16, 15 is not-navigated

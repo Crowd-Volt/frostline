@@ -306,7 +306,7 @@ func TestSocketLaunchSecretsAdmission(t *testing.T) {
 		c := call("up", "", `{"app_arg":[{"secret":"key"}]}`, nil)
 		c.LaunchSecrets = valid.LaunchSecrets
 		r := roundTrip(t, team.sock, c)
-		if r.accepted || r.exit == nil || r.exit.Code != 2 || !strings.Contains(r.errText, "use --secret-env") {
+		if r.accepted || r.exit == nil || r.exit.Code != 2 || !strings.Contains(r.out, "use --secret-env") {
 			t.Fatalf("team secret argument not refused: %+v", r)
 		}
 	}

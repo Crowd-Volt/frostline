@@ -214,6 +214,5 @@ func artifactFailure(c *service.Request, started bool, err error) service.Reply 
 	if c.Verb == "push-file" && errors.As(err, &pathErr) {
 		err = errors.New("push-file could not access private storage")
 	}
-	_, _ = fmt.Fprintf(c.Stderr, "frostline: caller I/O failed: %v\n", err)
-	return service.Reply{Code: 125, Started: started}
+	return service.CallerIOFailure(c.Stderr, started, err)
 }

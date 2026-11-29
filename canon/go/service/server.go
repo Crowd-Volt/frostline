@@ -364,17 +364,12 @@ func (w frameWriter) Write(p []byte) (int, error) {
 }
 
 func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, e *wire.Error, code int) {
-	var text string
 	if output == wire.OutputJSON {
-		b, err := json.Marshal(map[string]any{"ok": false, "cmd": verb, "error": string(e.Code), "message": e.Message})
-		if err == nil {
-			text = string(b) + "\n"
-		}
+		// a script's caller parses stdout (see deny): the object has the public class, as the pipeline's answer does
+		reply, _ := failureReply(wire.VerbName(verb), e, nextFor(e.Code))
+		_ = c.send(wire.Out{B64: append(reply, '\n')}) // best effort: the exit frame carries the same error
 	} else {
-		text = "frostline: " + e.Message + "\n"
-	}
-	if text != "" {
-		_ = c.send(wire.Err{B64: []byte(text)}) // best effort: the exit frame carries the same error
+		_ = c.send(wire.Err{B64: []byte("frostline: " + e.Message + "\n")})
 	}
 	_ = c.send(wire.Exit{Code: code, Error: e})
 }

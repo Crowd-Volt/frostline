@@ -187,6 +187,37 @@ func stubbed(registry *service.Natives, handle service.Handler) *service.Natives
 	return natives
 }
 
+// callNative sends the minimal valid call of a registered verb on the device d1 (the core's own verbs, which name none, on
+// none) and returns what the caller heard.
+func callNative(t *testing.T, sock, name string) reply {
+	t.Helper()
+	device := "d1"
+	if strings.HasPrefix(name, "_") {
+		device = ""
+	}
+	body, given := map[string]string{"tap": `{"x":10,"y":20}`, "swipe": `{"x1":200,"y1":700,"x2":200,"y2":300,"ms":300}`,
+		"key": `{"name":"return","count":1}`, "type": `{"text":"hello","check":true,"verify":true}`}[name]
+	if !given {
+		body = `{}`
+	}
+	c := call(name, device, body, nil)
+	w := dial(t, sock)
+	if name == "add" { // an app folder's tar comes in a descriptor
+		input, err := os.CreateTemp(t.TempDir(), "app-*.tar")
+		must(t, err)
+		c.Args = json.RawMessage(`{"source":"/caller/Demo.app"}`)
+		c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}
+		ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
+		must(t, err)
+		must(t, w.Send(c, ro))
+		_ = ro.Close()
+		_ = input.Close()
+	} else {
+		must(t, w.Send(c))
+	}
+	return collect(t, w)
+}
+
 // Every verb the core registers goes through the one pipeline: a call-log row (or none, for the verbs calllog does not keep), one
 // line naming who served it, and the admit, handler and record stages in the exit frame. A verb that registers cannot skip a stage.
 func TestEveryRegisteredVerbRunsThePipeline(t *testing.T) {
@@ -196,33 +227,9 @@ func TestEveryRegisteredVerbRunsThePipeline(t *testing.T) {
 		req.Stages.Add("stub", time.Millisecond)
 		return service.Reply{Started: true, Result: json.RawMessage(`{"ok":true}`)}, nil
 	}))
-	args := map[string]string{"tap": `{"x":10,"y":20}`}
 	for _, native := range registry.Verbs() {
-		device := "d1"
-		if strings.HasPrefix(native.Name, "_") {
-			device = ""
-		}
-		body := args[native.Name]
-		if body == "" {
-			body = `{}`
-		}
 		rowsBefore, linesBefore := len(runs.rows()), len(logs.lines())
-		c := call(native.Name, device, body, nil)
-		w := dial(t, sock)
-		if native.Name == "add" { // an app folder's tar comes in a descriptor
-			input, err := os.CreateTemp(t.TempDir(), "app-*.tar")
-			must(t, err)
-			c.Args = json.RawMessage(`{"source":"/caller/Demo.app"}`)
-			c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}
-			ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
-			must(t, err)
-			must(t, w.Send(c, ro))
-			_ = ro.Close()
-			_ = input.Close()
-		} else {
-			must(t, w.Send(c))
-		}
-		r := collect(t, w)
+		r := callNative(t, sock, native.Name)
 		if r.exit == nil || r.exit.Code != 0 || r.exit.Error != nil {
 			t.Errorf("%s: exit %+v, out %q, err %q", native.Name, r.exit, r.out, r.errText)
 			continue

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"time"
@@ -24,6 +25,11 @@ type Failure struct {
 
 // FailureReply is the CLI's JSON object for a failed call, and the detail it was built from.
 func FailureReply(verb wire.VerbName, failed *wire.Error) (json.RawMessage, Failure) {
+	return failureReply(verb, failed, "")
+}
+
+// failureReply is FailureReply with the next step a failure that names none gets.
+func failureReply(verb wire.VerbName, failed *wire.Error, defaultNext string) (json.RawMessage, Failure) {
 	name := string(failed.Code)
 	switch failed.Code { //nolint:exhaustive // codes with different public spellings
 	case wire.CodeStaleSession:
@@ -36,6 +42,8 @@ func FailureReply(verb wire.VerbName, failed *wire.Error) (json.RawMessage, Fail
 		name = "evidence-unavailable"
 	case wire.CodeDenied:
 		name = "permission"
+	case wire.CodeOutcomeUnknown:
+		name = "outcome-unknown"
 	}
 	var detail Failure
 	if len(failed.Data) != 0 && json.Unmarshal(failed.Data, &detail) == nil && detail.Error != "" {
@@ -51,7 +59,7 @@ func FailureReply(verb wire.VerbName, failed *wire.Error) (json.RawMessage, Fail
 		ReadState string        `json:"read_state,omitempty"`
 		Why       string        `json:"why,omitempty"`
 		OK        bool          `json:"ok"`
-	}{Command: verb, Error: name, Message: failed.Message, Next: detail.Next, ReadState: detail.ReadState, Why: detail.Why,
+	}{Command: verb, Error: name, Message: failed.Message, Next: cmp.Or(detail.Next, defaultNext), ReadState: detail.ReadState, Why: detail.Why,
 		QueuedMS: detail.QueuedMS, WaitedMS: detail.WaitedMS})
 	return reply, detail
 }
