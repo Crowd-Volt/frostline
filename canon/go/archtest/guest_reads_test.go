@@ -45,6 +45,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/cpu_burst_linux.go:setUnitAffinity",          // host: the device unit's cgroup.procs and /proc task lists
 		"adapters/hostfacts/device_clock_linux.go:openControlRun",        // host: the runner's control folder under the pinned state root, 0700, owner pinned
 		"adapters/hostfacts/device_clock_linux.go:readControlFile",       // host: a record of that folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
+		"adapters/hostfacts/frame_linux.go:Create",                       // host: a new private file of the runner's control folder, O_EXCL|O_NOFOLLOW, under the pinned folder
+		"adapters/hostfacts/frame_linux.go:Lock",                         // host: the freeze's command slot in that folder, O_NOFOLLOW, flock
+		"adapters/hostfacts/frame_linux.go:PNG",                          // host: a frame of the freeze in that folder, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded, PNG magic
 		"adapters/hostfacts/frame_step_linux.go:FrameStepHeld",           // host: the take's status records in that folder, lstat and the same bounded reads
 		"adapters/hostfacts/frame_step_linux.go:runnerAlive",             // host: the runner's time page under the pinned protected folder, O_NOFOLLOW|O_NONBLOCK, flock only
 		"adapters/hostfacts/openurl_linux.go:AdminOrigins",               // host: the administrator's root-owned probe-origins file, O_NOFOLLOW|O_NONBLOCK, folder and file root-owned and not group or world writable, regular, 16 KiB

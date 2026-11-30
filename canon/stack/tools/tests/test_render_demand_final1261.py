@@ -108,7 +108,10 @@ class RecordHoldsItsLease(Base):
         src = (TOOLS / "frostline_commands/capture.py").read_text()
         body = src[src.index("def record(") :]
         implementation = body.index("\ndef _record(")
-        body = body[: body.index("\ndef ", implementation + 1)]
+        end = body.find(
+            "\ndef ", implementation + 1
+        )  # _record may be the file's last function
+        body = body if end == -1 else body[:end]
         self.assertEqual(
             body.count(".run()"), 1
         )  # foreground, native, region crop, the worker: one place

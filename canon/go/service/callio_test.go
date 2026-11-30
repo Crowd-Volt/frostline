@@ -86,6 +86,17 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"relaunch", ImplGo, nil, nil, true},
 		{"relaunch", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "app", Kind: wire.FDInDir}}, false},
 		{"devices", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, false},
+		// the capture verbs: the take or export folder a caller names arrives as one tar, or no folder at all
+		{"motion", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}}, true},
+		{"motion", ImplGo, nil, nil, true},
+		{"motion", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInFile}}, false},
+		{"motion", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "mux", Kind: wire.FDInDir}}, false},
+		{"motion", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}}, false},
+		{"motion", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}, {Name: "dir", Kind: wire.FDInDir}}, false},
+		{"audio", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "mux", Kind: wire.FDInDir}}, true},
+		{"audio", ImplGo, nil, nil, true},
+		{"audio", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}}, false},
+		{"audio", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "mux", Kind: wire.FDInDir}}, false},
 	} {
 		err := checkLegacyInput(&Verb{Name: tc.verb, Impl: tc.impl}, tc.specs, tc.files)
 		if tc.allowed != (err == nil) {

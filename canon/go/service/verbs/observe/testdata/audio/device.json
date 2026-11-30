@@ -1,0 +1,1 @@
+{"rate": 8000, "underruns": 2, "underrun_frames": 96, "dropped_late_frames": 0, "clipped_samples": 7, "io_sessions": 1, "epoch": {"monotonic_ns": 123456789000, "realtime_ns": 1700000000000000000, "mach_absolute_time": 42}}

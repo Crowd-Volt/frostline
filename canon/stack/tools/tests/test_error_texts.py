@@ -128,15 +128,6 @@ class Others(unittest.TestCase):
         msg, x = ERR.home_not_ready(60, {}, None)
         self.assertIn('nothing was logged yet', msg)
 
-    def test_no_audio_says_which(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.assertEqual(ERR.no_audio(d, None, '0')[1]['why'], 'capture-off')
-            self.assertEqual(ERR.no_audio(d, None)[1]['why'], 'audio-server-off')
-            (Path(d) / 'audio').mkdir()
-            msg, x = ERR.no_audio(d, None)
-            self.assertEqual(x['why'], 'nothing-played')
-            self.assertIn('has not played a sound', msg)
-
     def test_copy_back_line_needs_no_sudo(self):
         msg, nxt = ERR.copy_back('record', 1, '/home/me/take', 'motion.jsonl: Permission denied', '/var/tmp/frostline-stage-1000/out-ab')
         self.assertIn('still in /var/tmp/frostline-stage-1000/out-ab', msg)

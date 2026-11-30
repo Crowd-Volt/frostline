@@ -15,57 +15,6 @@ import session_store_fake as SSF  # noqa: E402
 OTHER = {'T_OTHER_UID_USER': 'flbob'}   # the test runner stands in for every account but flbob: files it makes are not flbob's
 
 
-class OwnTree(Base):
-    """motion and audio --mux read a folder the caller names: no links, and the files are the caller's"""
-
-    def take(self, name='take', link=False, *, source: str = 'flalice'):
-        d = self.state / name
-        d.mkdir()
-        session = self.sessions[source]
-        (d / 'session.json').write_text(json.dumps({'session': session['id'], 'run': session['run'], 'frames': session['frames']}))
-        (d / 'frames.json').write_text(json.dumps({'frames': []}))
-        if link:
-            target = self.state / 'other-frames'
-            target.mkdir(exist_ok=True)
-            (target / '000000.png').write_bytes(b'\x89PNG')
-            (d / 'frames').symlink_to(target)
-        else:
-            (d / 'frames').mkdir()
-        return d
-
-    def read_verbs(self, d):
-        return {'motion-list': ['motion', 'list', str(d)],
-                'audio-mux': ['audio', '--mux', str(d), '--out', str(self.state / 'mux.mp4')]}
-
-    def test_an_owned_plain_folder_is_read_not_refused(self):
-        for verb, args in self.read_verbs(self.take()).items():
-            with self.subTest(verb=verb):
-                rc, out, text = run_cli(args, self.state, 'flalice', extra_env=OTHER)
-                self.assertNotEqual(out.get('error'), 'permission', text[-300:])
-
-    def test_a_link_inside_the_folder_is_refused_for_a_member_and_an_admin(self):
-        d = self.take('linked', link=True)
-        for who, env in (('flalice', OTHER), ('flalice', dict(OTHER, T_ADMIN='flalice'))):
-            for verb, args in self.read_verbs(d).items():
-                with self.subTest(verb=verb, admin=bool(env.get('T_ADMIN'))):
-                    rc, out, text = run_cli(args, self.state, who, extra_env=env)
-                    self.assertEqual(out.get('error'), 'permission', text[-300:])
-                    self.assertNotIn('000000', text)
-
-    def test_someone_elses_folder_is_refused_for_a_member_and_an_admin(self):
-        d = self.take(source='flbob')
-        for env in (OTHER, dict(OTHER, T_ADMIN='flbob')):
-            for verb, args in self.read_verbs(d).items():
-                with self.subTest(verb=verb, admin=bool(env.get('T_ADMIN'))):
-                    rc, out, text = run_cli(args, self.state, 'flbob', extra_env=env)
-                    self.assertEqual(out.get('error'), 'permission', text[-300:])
-
-    def test_the_service_account_reads_any_folder(self):
-        d = self.take('linked2', link=True)
-        rc, out, text = run_cli(['motion', 'list', str(d)], self.state, '', extra_env=OTHER)
-        self.assertNotEqual(out.get('error'), 'permission', text[-300:])
-
-
 class DoctorBundle(Base):
     def collected(self, out):
         return ''.join(p.read_bytes().decode('utf-8', 'replace') for p in Path(out).rglob('*') if p.is_file())
@@ -111,25 +60,6 @@ class DoctorBundle(Base):
                         self.assertNotEqual(rc, 0, text[-300:])
                         self.assertEqual(res.get('error'), 'permission' if role == 'missing' else 'not-found', text[-300:])
                         self.assertNotIn(SECRET, text + self.collected(out))
-
-
-class AudioMuxRoles(Base):
-    def test_every_role_on_a_take_that_names_alices_session(self):
-        for role in ROLES:
-            with self.subTest(role=role):
-                actor, allowed = self.role(role)
-                s = self.sessions['flalice']
-                take = self.state / ('take-' + role)
-                take.mkdir()
-                (take / 'session.json').write_text(json.dumps({'session': s['id'], 'run': s['run'], 'frames': s['frames']}))
-                (take / 'frames.json').write_text(json.dumps({'frames': []}))
-                (take / 'frames').mkdir()
-                rc, res, text = run_cli(['--device', 'flalice', 'audio', '--mux', str(take), '--out', str(self.state / ('m-%s.mp4' % role))],
-                                        self.state, actor, extra_env={'T_OTHER_UID_USER': 'nobody'})
-                if allowed:
-                    self.assertNotEqual(res.get('error'), 'permission', text[-300:])   # past the grant: the fixture has no audio to mux
-                else:
-                    self.assertEqual(res.get('error'), 'permission', text[-300:])
 
 
 class DeviceVerbRoles(Base):

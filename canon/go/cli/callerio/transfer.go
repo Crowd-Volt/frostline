@@ -90,10 +90,11 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 	}
 	for _, argument := range grammar.Arguments {
 		raw := args[argument.Name]
-		if argument.IOKind == "" || len(raw) == 0 || string(raw) == "null" {
+		kind := argument.KindIn(args)
+		if kind == "" || len(raw) == 0 || string(raw) == "null" {
 			continue
 		}
-		value, err := result.prepareValue(ctx, argument, raw, home, team)
+		value, err := result.prepareValue(ctx, kind, argument, raw, home, team)
 		if err != nil {
 			result.Close()
 			var refusal *InputRefusal
@@ -110,14 +111,14 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 	return result, nil
 }
 
-func (t *Transfer) prepareValue(ctx context.Context, argument *schema.Argument, raw json.RawMessage, home string, team bool) (json.RawMessage, error) {
+func (t *Transfer) prepareValue(ctx context.Context, kind schema.IOKind, argument *schema.Argument, raw json.RawMessage, home string, team bool) (json.RawMessage, error) {
 	if len(raw) > 0 && raw[0] == '[' {
 		var paths []string
 		if err := json.Unmarshal(raw, &paths); err != nil {
 			return nil, err
 		}
 		for i, path := range paths {
-			prepared, err := t.preparePath(ctx, argument.IOKind, argument.Name+"-"+strconv.Itoa(i), path, home, team)
+			prepared, err := t.preparePath(ctx, kind, argument.Name+"-"+strconv.Itoa(i), path, home, team)
 			if err != nil {
 				return nil, err
 			}
@@ -129,7 +130,7 @@ func (t *Transfer) prepareValue(ctx context.Context, argument *schema.Argument, 
 	if err := json.Unmarshal(raw, &path); err != nil {
 		return nil, err
 	}
-	prepared, err := t.preparePath(ctx, argument.IOKind, argument.Name, path, home, team)
+	prepared, err := t.preparePath(ctx, kind, argument.Name, path, home, team)
 	if err != nil {
 		return nil, err
 	}

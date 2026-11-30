@@ -447,7 +447,7 @@ func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string
 			}}
 	}
 	return append((&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, bridge.owners), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(),
-		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid}, Facts: facts, URL: hostfacts.OpenURLDevice(state, uid, bridge.owners), Probe: hostfacts.NewProbeFiles(), Browser: &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)}}).Natives(),
+		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid}, Facts: facts, Media: hostfacts.OpenMedia(state, uid, bridge.owners), Frame: hostfacts.OpenFrame(state, uid, bridge.owners), URL: hostfacts.OpenURLDevice(state, uid, bridge.owners), Probe: hostfacts.NewProbeFiles(), Browser: &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)}}).Natives(),
 		read("look", func(ctx context.Context, c *service.Request) service.Reply { return lookLabels(ctx, c, state, uid, bridge.owners, history) }),
 		read("screenshot", func(ctx context.Context, c *service.Request) service.Reply { return bridge.screenshotToCaller(ctx, c, uid) }),
 		read("ui-tree", func(ctx context.Context, c *service.Request) service.Reply { return uiTreeRead(ctx, c, state, uid, bridge.owners, trees) }))

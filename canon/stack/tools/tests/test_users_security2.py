@@ -108,11 +108,8 @@ class N3Outputs(StageCase):
             (['test', '--headless', str(self.stage / 'T.xctest'), '--junit', x], 125),
             (['record', x, '--seconds', '1'], 2),
             (['record', x, '--seconds', '1', '--background'], 2),
-            (['audio', '--out', x], 2),
             (['report', '--out', x], 2),
             (['flow', str(y), '--output', x, '--dry-run'], 2),
-            (['motion', 'analyze', str(rec), '--plot', x], 2),
-            (['motion', 'stop', x], 2),
             (['test', str(self.stage), '--junit', x], 2),
         ]
 
@@ -244,8 +241,7 @@ class N3Outputs(StageCase):
     def test_one_helper_for_every_output_option(self):
         src = (HERE / 'frostline_core.py').read_text()
         body = src[src.index('def _member_io(a):'):src.index('def _member_io_finish():')]
-        for needle in ("a.out = OUTS.dir(a.out or '.')", 'a.out = OUTS.dir(raw', 'a.out = OUTS.file(a.out)',
-                       'a.dir = OUTS.dir(a.dir)', 'a.plot = OUTS.file(a.plot)',
+        for needle in ("a.out = OUTS.dir(a.out or '.')", 'a.out = OUTS.dir(raw',
                        'a.output = OUTS.dir(a.output)', 'a.junit = OUTS.file(a.junit)'):
             self.assertIn(needle, body)
         ex = (HERE / 'frostline_exec.py').read_text()

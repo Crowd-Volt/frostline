@@ -30,6 +30,16 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		return wire.CheckFD(wire.FDInDir, files[0])
 	}
+	if (verb.Name == "audio" && len(files) > 0) || (verb.Name == "motion" && len(files) > 0) { // Go's: the take or export folder the caller names, as a tar
+		slot := wire.SlotName("dir")
+		if verb.Name == "audio" {
+			slot = "mux"
+		}
+		if len(files) != 1 || len(specs) != 1 || specs[0] != (wire.FDSpec{Name: slot, Kind: wire.FDInDir}) {
+			return errFileSlot
+		}
+		return wire.CheckFD(wire.FDInDir, files[0])
+	}
 	if verb.Name == "multitouch" {
 		expected = wire.FDSpec{Name: "path", Kind: wire.FDInFile}
 	}

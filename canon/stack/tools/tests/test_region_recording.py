@@ -134,20 +134,16 @@ class Regions(unittest.TestCase):
     def test_rect_tracks_a_layer_first_seen_after_the_take_starts(self) -> None:
         export = card_capture(self.raw, first_frame=3)
         rect = (12, 9, 82, 32)
-        analyze_args = F.parser().parse_args(
-            [
-                "motion",
-                "analyze",
-                str(self.raw),
-                "--element",
-                "#42",
-                "--channel",
-                "cx,cy,w,h,opacity",
-            ]
-        )
         with mock.patch.object(motion, "analyze", wraps=motion.analyze) as analyze:
             take = region.crop_take(self.raw, self.crop, rect=rect, export=export)
-            explicit = F.cmd_motion(analyze_args)
+            export_ = motion.Motion(self.raw)
+            explicit = {
+                "moves": motion.analyze(
+                    export_,
+                    motion.resolve(export_, "#42"),
+                    ["cx", "cy", "w", "h", "opacity"],
+                )
+            }
         self.assertEqual(analyze.call_count, 2)
         track = take["region"]
         self.assertEqual(track["layer"], 42)

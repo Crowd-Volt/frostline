@@ -33,7 +33,7 @@ IO_KINDS = {
     },
     "frame": {"out": "out-dir"},
     "ls-prep": {"app": "app-or-path"},
-    "motion": {"dir": "in-dir"},
+    "motion": {"dir": "in-dir", "plot": "out-file"},
     "multitouch": {"path": "in-file"},
     "prewarm": {"app": "in-dir", "shot": "out-file"},
     "push-file": {"app": "app-or-path", "source": "in-file"},
@@ -82,8 +82,15 @@ IO_KINDS = {
 }
 
 
+# An argument's kind that depends on another argument's value: `motion DIR` is a folder the readers read and the folder `stop` writes.
+IO_WHEN = {"motion": {"dir": ("action", {"stop": "out-dir"})}}
+
+
 def argument(
-    action: argparse.Action, normal: argparse.Action, path: str | None
+    action: argparse.Action,
+    normal: argparse.Action,
+    path: str | None,
+    when: tuple[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     result = {
         "name": action.dest,
@@ -105,6 +112,8 @@ def argument(
         result["advanced_help"] = action.help
     if path:
         result["io_kind"] = path
+    if when:
+        result["io_when"] = {"arg": when[0], "kinds": when[1]}
     return result
 
 
@@ -133,7 +142,12 @@ def parser_specs(
             arguments[-1]["choice_help"] = pseudo
         else:
             arguments.append(
-                argument(action, ordinary, IO_KINDS.get(name, {}).get(action.dest))
+                argument(
+                    action,
+                    ordinary,
+                    IO_KINDS.get(name, {}).get(action.dest),
+                    IO_WHEN.get(name, {}).get(action.dest),
+                )
             )
     config = {
         "prog": normal.prog,
@@ -264,18 +278,21 @@ NATIVE = frozenset(
         "_session",
         "_enroll",
         "apps",
+        "audio",
         "back",
         "devices",
         "down",
         "expect",
         "find",
         "forward",
+        "frame",
         "key",
         "logs",
         "look",
         "ps",
         "relaunch",
         "remove",
+        "motion",
         "multitouch",
         "net",
         "open-url",

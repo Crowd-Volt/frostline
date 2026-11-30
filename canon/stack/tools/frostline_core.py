@@ -87,7 +87,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'down', 'expect', 'find', 'forward', 'key', 'logs', 'look', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
+GO_SERVED = frozenset({'add', 'apps', 'audio', 'back', 'devices', 'down', 'expect', 'find', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
                        'up', 'wait-for', 'wait-stable'})
 
 
@@ -7111,26 +7111,6 @@ def _record_identity(s, out):
     return ident
 
 
-def _mux_window(FA, d, frames_dir):
-    """the audio window a mux places against the take: audio start/end in video seconds, the take's length, the overlap"""
-    m = FA.meta(d)
-    fj = json.loads((Path(frames_dir) / 'frames.json').read_text())
-    rows = fj.get('frames') if isinstance(fj.get('frames'), list) else None
-    times = [r['present_ns'] / 1e9 for r in rows] if rows and 'present_ns' in rows[0] else fj.get('mono') or []
-    if not times:
-        return None
-    t0 = times[0] if rows and 'present_ns' in rows[0] else fj.get('t0_mono', times[0])
-    if fj.get('origin_ns'):   # L4-0231: the take starts at the recording's start (frame 0 may predate it)
-        t0 = fj['origin_ns'] / 1e9
-    n, rate = FA._frames(Path(d) / 'device.wav', m)
-    a0 = m['epoch']['monotonic_ns'] / 1e9 - t0
-    a1 = a0 + n / float(rate)
-    video = fj['window_ms'] / 1000.0 if fj.get('window_ms') else times[-1] - t0
-    return {'audio_start_s': round(a0, 3), 'audio_end_s': round(a1, 3), 'video_s': round(video, 3),
-            'overlap_s': round(max(0.0, min(video, a1) - max(0.0, a0)), 3), 'epoch_monotonic_ns': m['epoch']['monotonic_ns'],
-            'basis': 'seconds from the take\'s first frame on the device CLOCK_MONOTONIC'}
-
-
 def _take_source(folder):
     """A take names a session. Only trusted run records provide source paths."""
     p = Path(folder) / 'session.json'
@@ -7156,63 +7136,6 @@ def _take_source(folder):
     if not session or session.get('id') != ident['session']:
         raise Fail('permission', 'The recording source could not be verified.')
     return ident, session
-
-
-def cmd_audio(a):
-    """Return or mux device audio from the authorized source session. A take folder named with --mux is read from a private, checked copy."""
-    if not a.mux:
-        return _cmd_audio(a)
-    original = a.mux
-    with _read_copy(original) as copy:
-        a.mux = copy
-        try:
-            return _unmask(_cmd_audio(a), copy, original)
-        except Fail as f:
-            raise Fail(f.kind, f.message.replace(copy, str(original)), **{k: _unmask(v, copy, original) for k, v in f.extra.items()})
-        finally:
-            a.mux = original
-
-
-def _cmd_audio(a):
-    import frostline_audio as FA
-    ident, src = _take_source(a.mux) if a.mux else ({}, require_read(read_session(), DEVICE))
-    if not src:
-        raise Fail('no-session', 'no frostline session')
-    d = FA.find(src.get('frames'), src.get('run'))
-    if not d:
-        msg, extra = ERR.no_audio(src.get('frames'), src.get('run'), os.environ.get('FROSTLINE_AUDIO_CAPTURE'))
-        raise Fail('not-found', msg, **extra)   # tooling lane: which of the three it is
-    out = {'ok': True, 'dir': str(d), 'session': src.get('id'),
-           'capture': 'live' if src.get('frames') and Path(d) == Path(src['frames']) / 'audio' else 'run copy (after down)'}
-    if a.mux:
-        if not a.out:
-            raise Fail('usage', '--mux needs --out FILE.mp4 (or .mkv)')
-        try:
-            win = _mux_window(FA, d, a.mux)
-        except (LookupError, KeyError, ValueError, OSError, TypeError) as error:
-            raise Fail('tool-failed', 'mux failed: %s' % error, next='frostline doctor --host   (is ffmpeg installed?), then frostline audio --window 1')
-        want = (ident or {}).get('audio_epoch_monotonic_ns')
-        if want and win and win['epoch_monotonic_ns'] != want:
-            raise Fail('mismatch', 'this audio capture is not the one the take was recorded with (capture epoch %s, take %s): '
-                       'mux while the take\'s session is up, or use the take\'s own video.mkv' % (win['epoch_monotonic_ns'], want),
-                       window=win, dir=str(d))
-        if win and win['overlap_s'] <= 0:
-            raise Fail('mismatch', 'the audio capture does not overlap the take (audio %.1f..%.1f s, video 0..%.1f s)' % (
-                win['audio_start_s'], win['audio_end_s'], win['video_s']), window=win, dir=str(d))
-        try:
-            check_read_sources()
-            out['mux'] = FA.mux(d, a.mux, a.out, fps=a.fps)
-        except (LookupError, ValueError, OSError) as error:
-            raise Fail('tool-failed', 'mux failed: %s' % error, next='frostline doctor --host   (is ffmpeg installed?), then frostline audio --window 1')
-        out['ok'] = out['mux']['ok']
-        out['window'] = win
-    elif a.out:
-        out['copy'] = FA.copy(d, a.out)
-    st = FA.stats(d, window=a.window)
-    if not a.per_window:
-        st.pop('per_window')
-    out['stats'] = st
-    return out
 
 
 def ocr_frame(s):
@@ -7874,10 +7797,6 @@ def cmd_take(a):
     return FRAME.take(_frame_cli(), a)
 
 
-def frame(a):
-    return FRAME.frame(_frame_cli(), a)
-
-
 MOTION_LAST = 'motion-last.json'
 
 
@@ -7958,113 +7877,6 @@ def motion_stop(s, out, max_mb=512, *, transient=False):
     return summ
 
 
-READ_COPY_CAP_ENTRIES = 50000
-READ_COPY_PIN_BYTES = 256 << 20   # a file this large (frames.raw) is not copied: its verified descriptor is pinned and read through /proc/<pid>/fd
-READ_COPY_MAX_BYTES = 2 << 30     # the most one private copy may hold: a member's 40 GB folder must not push a shared box under its disk floor
-
-
-@contextlib.contextmanager
-def _read_copy(path, cap=READ_COPY_CAP_ENTRIES):
-    """A recording or motion folder a caller names is read by this process, which holds the service account's permissions, and what is
-    inside it may be a link to another member's frames, or become one the moment after it was checked (the folder is the caller's: they can
-    swap a file between a check and the read). For a caller that is not the service account (admins too) the folder is therefore COPIED
-    into a private folder of the service account, and the verb reads only the copy: every entry is opened without following links, relative
-    to the descriptor of the folder above it, and checked on the open descriptor (a plain file or folder owned by the caller) before one byte
-    is taken. A file over READ_COPY_PIN_BYTES is not copied: the verified descriptor stays open and the copy holds a link to /proc/<pid>/fd/N,
-    the same open file whatever the caller does to the name. Yields the copy's path (the original path when the caller is the service
-    account or the box has one user); the copy is removed on exit."""
-    import tempfile
-
-    if not USERS.multi_user():
-        yield str(path)
-        return
-    actor, service = USERS.read_actor()
-    if service:
-        yield str(path)
-        return
-    uid = USERS.user_uid(actor) if actor else None
-    refuse = Fail('permission', 'That folder holds something that is not yours to read: every file in a recording you name must be a '
-                  'plain file or folder owned by your account (no links).', next='copy the take into your own folder, then run it again')
-    if uid is None:
-        raise refuse
-    (R / 'tmp').mkdir(parents=True, exist_ok=True)
-    import frostline_gc as _GC
-    _GC.read_copies(R / 'tmp', older_than_s=3600, remove=True)   # a copy an earlier call left behind (killed by SIGTERM or SIGKILL) goes first
-    floor = (FC.min_free_gb(CFG) if INSTALLED else 2.0) * 1e9   # the installed box's own disk floor; a checkout keeps 2 GB
-    try:
-        vfs = os.statvfs(str(R / 'tmp'))
-        room = vfs.f_bavail * vfs.f_frsize - floor   # what may still be written before the box is under its disk floor
-    except OSError:
-        room = READ_COPY_MAX_BYTES
-    limit = int(min(READ_COPY_MAX_BYTES, max(0, room)))
-    work = Path(tempfile.mkdtemp(prefix='fl-read-', dir=str(R / 'tmp')))   # mode 0700, the service account's
-    held, seen, copied = [], [0], [0]
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
-
-    def take(dirfd, name, dest, want_dir):
-        seen[0] += 1
-        if seen[0] > cap:
-            raise Fail('usage', 'that folder holds more than %d entries' % cap)
-        fd = os.open(name, flags | (os.O_DIRECTORY if want_dir else 0), dir_fd=dirfd)   # a link, a swap to a link: ELOOP
-        try:
-            info = os.fstat(fd)
-            if info.st_uid != uid or stat.S_ISLNK(info.st_mode) or stat.S_ISDIR(info.st_mode) != want_dir or \
-                    not (stat.S_ISDIR(info.st_mode) or stat.S_ISREG(info.st_mode)):
-                raise refuse
-            if want_dir:
-                dest.mkdir(mode=0o700)
-                with os.scandir(fd) as it:
-                    entries = [(e.name, e.is_dir(follow_symlinks=False)) for e in it]
-                for entry, is_dir in entries:
-                    take(fd, entry, dest / entry, is_dir)
-            elif info.st_size > READ_COPY_PIN_BYTES:
-                held.append(fd)
-                os.symlink('/proc/%d/fd/%d' % (os.getpid(), fd), dest)
-                fd = None
-            else:
-                copied[0] += info.st_size
-                if copied[0] > limit:   # refuse with the numbers: the cap, or the disk floor, whichever is lower
-                    why = ('over the %d MB one private copy may hold' % (READ_COPY_MAX_BYTES >> 20) if limit == READ_COPY_MAX_BYTES else
-                           'which would leave %.1f GB free, under the %.0f GB floor (%.1f GB room)' % (
-                               (room + floor - copied[0]) / 1e9, floor / 1e9, max(0, room) / 1e9))
-                    raise Fail('disk' if limit != READ_COPY_MAX_BYTES else 'usage',
-                               'that folder holds more than %d MB of files to read (%d MB so far at %s), %s' % (limit >> 20, copied[0] >> 20, name, why),
-                               next='name a smaller folder: copy the take you need (frames.json and the frames) into your own folder, or strip it in parts with --from/--to')
-                with open(dest, 'wb') as out:
-                    while True:
-                        block = os.read(fd, 1 << 20)
-                        if not block:
-                            break
-                        out.write(block)
-        finally:
-            if fd is not None:
-                os.close(fd)
-
-    try:
-        try:
-            rootfd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        except OSError:
-            raise refuse from None
-        try:
-            info = os.fstat(rootfd)
-            if info.st_uid != uid:
-                raise refuse
-            with os.scandir(rootfd) as it:
-                entries = [(e.name, e.is_dir(follow_symlinks=False)) for e in it]
-            for entry, is_dir in entries:
-                take(rootfd, entry, work / entry, is_dir)
-        except OSError:
-            raise refuse from None
-        finally:
-            os.close(rootfd)
-        yield str(work)
-    finally:
-        for fd in held:
-            with contextlib.suppress(OSError):
-                os.close(fd)
-        shutil.rmtree(work, ignore_errors=True)
-
-
 def _unmask(value, copy, original):
     """a result that names the private copy names the folder the caller gave instead"""
     if isinstance(value, str):
@@ -8074,12 +7886,6 @@ def _unmask(value, copy, original):
     if isinstance(value, dict):
         return {k: _unmask(v, copy, original) for k, v in value.items()}
     return value
-
-
-def cmd_motion(a):
-    from frostline_commands import capture
-
-    return capture.motion(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def record_extras(a, s, out, summ, motion_on):
@@ -16588,16 +16394,6 @@ def _member_io(a):
             else:
                 a.out = OUTS.dir(raw, skip_empty=True)
             a.raw_out = raw
-        elif cmd == 'audio':
-            a.out = OUTS.file(a.out)
-            if a.mux:
-                os.close(USERS.stage_open(CALLER, a.mux, os.O_PATH | os.O_DIRECTORY))
-        elif cmd == 'motion':
-            if a.dir and a.action == 'stop':
-                a.dir = OUTS.dir(a.dir)
-            elif a.dir:
-                os.close(USERS.stage_open(CALLER, a.dir, os.O_PATH | os.O_DIRECTORY))
-            a.plot = OUTS.file(a.plot)
         elif cmd == 'flow':
             if member_route and not USERS.in_member_area(AGENT_ROOT, CALLER, a.file):
                 os.close(USERS.stage_open(CALLER, a.file, os.O_RDONLY | os.O_NONBLOCK))
@@ -16732,7 +16528,7 @@ def _refuse(cmd, refused, **extra):
 # and they are listed. `up` is not in the list: it starts the account's own default device, or says it is busy.
 ACTS_ON_LIVE_DEVICE = frozenset((
     'net', 'status', 'look', 'tap', 'swipe', 'type', 'key', 'back', 'pinch', 'multitouch', 'tap-label', 'screenshot',
-    'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'logs', 'down', 'relaunch', 'record', 'take',
+    'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable', 'logs', 'down', 'relaunch', 'record', 'take', 'frame',
     'audio', 'motion', 'rotate', 'appearance', 'posture', 'open-url', 'expect', 'stats', 'snapshot', 'run'))
 
 
@@ -17052,8 +16848,8 @@ def main(*, headless_tree=None):
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
             fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': core_only_verb, 'multitouch': core_only_verb,
-                  'take': cmd_take, 'frame': frame,
-                  'find': core_only_verb, 'ocr': cmd_ocr, 'audio': cmd_audio,
+                  'take': cmd_take, 'frame': core_only_verb,
+                  'find': core_only_verb, 'ocr': cmd_ocr, 'audio': core_only_verb,
                   'forward': core_only_verb, '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,
                   'net': core_only_verb, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
                   '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_down-step': cmd_down_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]

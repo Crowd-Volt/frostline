@@ -248,34 +248,6 @@ class DiagnosticFallback(Base):
         self.assertNotIn(SECRET, text + self.collected(out))
 
 
-class AudioMux(Base):
-    """finding 2: the mux reads the session the take names, and that session's grant is the one checked"""
-
-    def take(self, owner_session, folder):
-        folder.mkdir(parents=True)
-        (folder / 'session.json').write_text(json.dumps({'session': owner_session['id'], 'run': owner_session['run'],
-                                                          'frames': owner_session['frames']}))
-        return folder
-
-    def test_a_take_naming_another_members_session_is_refused_with_no_audio_read(self):
-        audio = Path(self.sessions['flalice']['frames']) / 'audio'
-        audio.mkdir()
-        (audio / 'device.wav').write_bytes(b'RIFF' + SECRET.encode())
-        take = self.take(self.sessions['flalice'], self.state / 'bob-take')
-        out = self.state / 'mux.mp4'
-        rc, res, text = run_cli(['--device', 'flbob', 'audio', '--mux', str(take), '--out', str(out)], self.state, 'flbob')
-        self.assertNotEqual(rc, 0, text)
-        self.assertEqual(res.get('error'), 'permission', text)
-        self.assertFalse(out.exists())
-        self.assertNotIn(str(audio), text)
-
-    def test_a_forged_session_id_in_the_take_is_refused(self):
-        take = self.take(dict(self.sessions['flalice'], id='not-the-run-session'), self.state / 'forged')
-        rc, res, text = run_cli(['--device', 'flalice', 'audio', '--mux', str(take), '--out', str(self.state / 'x.mp4')],
-                                self.state, 'flalice')
-        self.assertEqual(res.get('error'), 'permission', text)
-
-
 class ReadRunProbe(Base):
     """the hidden `_read-run` probe the MCP continuation uses answers for exactly the roles that may read the run"""
 

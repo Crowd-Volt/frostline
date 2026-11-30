@@ -1,0 +1,155 @@
+{
+ "w1": {
+  "path": "/home/user/lanes/w2-media/canon/go/service/verbs/observe/testdata/audio/device.wav",
+  "seconds": 3.45,
+  "rate": 8000,
+  "frames": 27600,
+  "non_silent_windows": 2,
+  "windows": 4,
+  "window_s": 1.0,
+  "rms_max": 0.61908,
+  "peak_max": 1.0,
+  "underruns": 2,
+  "underrun_frames": 96,
+  "dropped_late_frames": 0,
+  "clipped_samples": 7,
+  "io_sessions": 1,
+  "epoch": {
+   "monotonic_ns": 123456789000,
+   "realtime_ns": 1700000000000000000,
+   "mach_absolute_time": 42
+  },
+  "per_window": [
+   {
+    "t": 0,
+    "rms": 0.0,
+    "peak": 0.0,
+    "rms_dbfs": null
+   },
+   {
+    "t": 1.0,
+    "rms": 0.27949,
+    "peak": 0.49997,
+    "rms_dbfs": -11.1
+   },
+   {
+    "t": 2.0,
+    "rms": 0.61908,
+    "peak": 1.0,
+    "rms_dbfs": -4.2
+   },
+   {
+    "t": 3.0,
+    "rms": 0.00067,
+    "peak": 0.00122,
+    "rms_dbfs": -63.5
+   }
+  ]
+ },
+ "w05": {
+  "path": "/home/user/lanes/w2-media/canon/go/service/verbs/observe/testdata/audio/device.wav",
+  "seconds": 3.45,
+  "rate": 8000,
+  "frames": 27600,
+  "non_silent_windows": 4,
+  "windows": 7,
+  "window_s": 0.5,
+  "rms_max": 0.61908,
+  "peak_max": 1.0,
+  "underruns": 2,
+  "underrun_frames": 96,
+  "dropped_late_frames": 0,
+  "clipped_samples": 7,
+  "io_sessions": 1,
+  "epoch": {
+   "monotonic_ns": 123456789000,
+   "realtime_ns": 1700000000000000000,
+   "mach_absolute_time": 42
+  },
+  "per_window": [
+   {
+    "t": 0,
+    "rms": 0.0,
+    "peak": 0.0,
+    "rms_dbfs": null
+   },
+   {
+    "t": 0.5,
+    "rms": 0.0,
+    "peak": 0.0,
+    "rms_dbfs": null
+   },
+   {
+    "t": 1.0,
+    "rms": 0.27949,
+    "peak": 0.49997,
+    "rms_dbfs": -11.1
+   },
+   {
+    "t": 1.5,
+    "rms": 0.27949,
+    "peak": 0.49997,
+    "rms_dbfs": -11.1
+   },
+   {
+    "t": 2.0,
+    "rms": 0.61908,
+    "peak": 1.0,
+    "rms_dbfs": -4.2
+   },
+   {
+    "t": 2.5,
+    "rms": 0.61908,
+    "peak": 1.0,
+    "rms_dbfs": -4.2
+   },
+   {
+    "t": 3.0,
+    "rms": 0.00067,
+    "peak": 0.00122,
+    "rms_dbfs": -63.5
+   }
+  ]
+ },
+ "w3": {
+  "path": "/home/user/lanes/w2-media/canon/go/service/verbs/observe/testdata/audio/device.wav",
+  "seconds": 3.45,
+  "rate": 8000,
+  "frames": 27600,
+  "non_silent_windows": 1,
+  "windows": 2,
+  "window_s": 3.0,
+  "rms_max": 0.39216,
+  "peak_max": 1.0,
+  "underruns": 2,
+  "underrun_frames": 96,
+  "dropped_late_frames": 0,
+  "clipped_samples": 7,
+  "io_sessions": 1,
+  "epoch": {
+   "monotonic_ns": 123456789000,
+   "realtime_ns": 1700000000000000000,
+   "mach_absolute_time": 42
+  },
+  "per_window": [
+   {
+    "t": 0,
+    "rms": 0.39216,
+    "peak": 1.0,
+    "rms_dbfs": -8.1
+   },
+   {
+    "t": 3.0,
+    "rms": 0.00067,
+    "peak": 0.00122,
+    "rms_dbfs": -63.5
+   }
+  ]
+ },
+ "copy": {
+  "path": "/home/user/lanes/w2-media/canon/go/service/verbs/observe/testdata/audio/copy.wav",
+  "frames": 27600,
+  "seconds": 3.45
+ },
+ "copy_header": "5249464664af010057415645666d74201000000001000200401f0000007d0000040010006461746140af0100"
+}

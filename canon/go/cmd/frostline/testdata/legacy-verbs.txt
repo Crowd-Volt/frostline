@@ -1,17 +1,14 @@
 appearance
 artifacts
-audio
 autopsy
 bench
 data
 doctor
 flow
-frame
 gc
 help
 ls-prep
 mcp
-motion
 ocr
 pinch
 posture

@@ -10,10 +10,9 @@ from unittest import mock
 import frostline_code_mode as code
 import frostline_run as run
 import frostline_run_policy as run_policy
-from frostline_commands import capture, up, up_effects
+from frostline_commands import up, up_effects
 from frostline_commands.host import Host
 from test_flow_maestro import F
-from test_motion import clamp, export, samples
 
 
 class TypedDiscovery(unittest.TestCase):
@@ -152,35 +151,8 @@ class TypedBroker(unittest.TestCase):
             broker.first_failure["remaining_resources"], result["remaining_resources"]
         )
 
-    def test_documented_motion_examples_run_through_broker_and_cli(self) -> None:
-        parser = F.parser()
-        track = samples(lambda t: clamp(t / 0.6), 0.2, 0.6, 60, 340)
-
-        def stop(_session: object, directory: str, _max_mb: int) -> dict:
-            out = Path(directory)
-            out.mkdir(exist_ok=True)
-            export(out, {"EaseInOut": track, "Badge": track})
-            return {"ok": True, "out": str(out)}
-
-        host = Host(
-            {
-                "live_session": lambda: {},
-                "motion_start": lambda *_: {"t_start": 1},
-                "motion_stop": stop,
-                "session_time_scale": lambda _: 1,
-                "_read_copy": contextlib.nullcontext,
-                "_unmask": lambda reply, *_: reply,
-                "Fail": F.Fail,
-            }
-        )
-
-        def cli(argv: list[str], _run_id: str) -> dict:
-            return capture.motion(parser.parse_args(argv[3:]), host)
-
-        self.cli.side_effect = cli
-        no_capture = self.call(self.broker("drive"), "motion.timeline", element="Badge")
-        self.assertEqual(no_capture["error"], "not-found")
-        self.cli.assert_not_called()
+    def test_documented_motion_examples_are_declared(self) -> None:
+        """every example a d.motion entry documents is in fl.d.ts and in the entry's description (the verbs run in the Go core)"""
         declarations = Path(code.__file__).with_name("fl.d.ts").read_text()
         for entry in [
             row for row in code.entries() if row["path"].startswith("d.motion.")
@@ -198,29 +170,6 @@ class TypedBroker(unittest.TestCase):
                 with self.subTest(example=example):
                     self.assertIn(example, declarations)
                     self.assertIn(example, entry["description"])
-                    # A new broker for each call mirrors separate MCP executions.
-                    reply = self.call(self.broker("drive"), path, **options)
-                    self.assertTrue(reply["ok"], reply)
-                    if path == "motion.stop":
-                        self.assertEqual(
-                            reply["capture"],
-                            options.get("output", "out/typed-1-motion"),
-                        )
-                        self.assertIn("artifact", reply)
-                        self.assertNotIn("out", reply)
-                    elif path == "motion.analyze":
-                        self.assertTrue(reply["moves"])
-                        if "plot" in options:
-                            self.assertIn("artifact", reply)
-                    elif path == "motion.timeline":
-                        self.assertTrue(reply["timeline"])
-                        if "fields" in options:
-                            self.assertEqual(set(reply["timeline"][0]), {"t", "x"})
-                    if path in ("motion.analyze", "motion.stutter", "motion.timeline"):
-                        self.assertEqual(
-                            self.cli.call_args.args[0][5],
-                            str(self.root / "out/.code/tap-motion"),
-                        )
 
     def test_running_up_uses_bundle_identity_and_keeps_the_running_variant(
         self,

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"unique"
 )
 
@@ -22,6 +23,14 @@ func NewGuestPath(p string) GuestPath {
 		return GuestPath{}
 	}
 	return GuestPath{path: unique.Make(p)}
+}
+
+// Join is the folder named by one plain name below this one: a name with a slash, a dot name or an empty one gives no folder.
+func (p GuestPath) Join(name string) GuestPath {
+	if p.IsZero() || name == "" || name == "." || name == ".." || strings.Contains(name, "/") {
+		return GuestPath{}
+	}
+	return NewGuestPath(strings.TrimRight(p.path.Value(), "/") + "/" + name)
 }
 
 // IsZero says whether the record named no folder (null, absent or empty).

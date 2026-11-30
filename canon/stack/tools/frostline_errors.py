@@ -249,22 +249,6 @@ def home_not_ready(budget, ph, cache, state=None):
                   'next_options': ['frostline down   (stop this launch)', 'frostline doctor --last   (if it never gets there)']})
 
 
-def no_audio(frames_dir, run_dir, env_value=None):
-    """which of the three it is: capture switched off, the audio server never started a capture, or nothing was played"""
-    dirs = [os.path.join(str(d), 'audio') for d in (frames_dir, run_dir) if d]
-    have_dir = any(os.path.isdir(d) for d in dirs)
-    if env_value == '0':
-        return ('no audio capture in this session: FROSTLINE_AUDIO_CAPTURE=0 is set, which turns the capture off',
-                {'why': 'capture-off', 'next': 'unset FROSTLINE_AUDIO_CAPTURE; frostline down; frostline up NAME'})
-    if have_dir:
-        return ('no audio capture in this session yet: the device\'s audio server is on, but the app has not played a sound',
-                {'why': 'nothing-played', 'next': 'make the app play something (tap what starts it), then: frostline audio'})
-    return ('no audio capture in this session: the device\'s audio server did not start one (no %s). The session was started '
-            'without audio, or with FROSTLINE_AUDIO_CAPTURE=0' % (dirs[0] if dirs else 'audio folder'),
-            {'why': 'audio-server-off', 'next': 'frostline down; frostline up NAME   (without FROSTLINE_AUDIO_CAPTURE=0), '
-                                                'then play a sound and run frostline audio'})
-
-
 def copy_back(cmd, n, target, first, stage):
     """outputs the client could not move into the caller's folder: a command that finishes the job without sudo"""
     return ('could not copy %d item(s) into %s: %s. Everything is still in %s' % (n, target, first, stage),

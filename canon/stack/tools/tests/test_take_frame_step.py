@@ -563,7 +563,6 @@ class HeldClockInput(unittest.TestCase):
         self.status("frozen", rid="frz1", where=self.app_run)
         self.status("paused", rid="take1", where=self.app_run)
         self.assertIsNone(FRAME.frame_step_hold(F, self.s))
-        self.assertIsNone(FRAME.frame_frozen(F, self.s))
         self.status("paused", rid="take2")
         self.assertEqual((FRAME.frame_step_hold(F, self.s) or {})["id"], "take2")
 
@@ -571,10 +570,6 @@ class HeldClockInput(unittest.TestCase):
         self.ctl.rmdir()
         self.status("paused", rid="take1", where=self.app_run)
         self.assertIsNone(FRAME.frame_step_hold(F, self.s))
-        (self.t / "frames" / "display.step").write_bytes(b"\0" * 72)
-        ok, why = FRAME.frame_step_available(F, self.s)
-        self.assertFalse(ok)
-        self.assertIn("control folder", why or "")
 
     def test_a_paused_or_stepping_take_holds_and_a_finished_one_does_not(self) -> None:
         self.assertIsNone(FRAME.frame_step_hold(F, self.s))

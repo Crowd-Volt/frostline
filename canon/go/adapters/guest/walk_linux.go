@@ -433,3 +433,17 @@ func (d *Directory) Born() (born time.Time, known bool, err error) {
 	ns := st.birth()
 	return time.Unix(0, int64(ns)), ns != 0, nil //nolint:gosec // a timestamp
 }
+
+// Unlink removes one plain name of the pinned folder. It removes the name, never what a link there points at.
+func (d *Directory) Unlink(ctx context.Context, name string) error {
+	if !validName(name) {
+		return ErrEscape
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("remove guest file: %w", err)
+	}
+	if err := syscall.Unlinkat(int(d.file.Fd()), name); err != nil {
+		return fmt.Errorf("remove guest file: %w", err)
+	}
+	return nil
+}

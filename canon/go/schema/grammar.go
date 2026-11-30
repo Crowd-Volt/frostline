@@ -40,8 +40,30 @@ type Argument struct {
 	Metavar      Labels
 	Const        json.RawMessage
 	IOKind       IOKind       `json:"io_kind"`
+	IOWhen       *IOWhen      `json:"io_when"`
 	ChoiceHelp   []ChoiceHelp `json:"choice_help"`
 	Required     bool
+}
+
+// IOWhen changes an argument's IOKind by the value of another argument: motion's folder is the one its readers read and the one
+// stop writes.
+type IOWhen struct {
+	Kinds map[string]IOKind
+	Arg   string
+}
+
+// KindIn is the argument's I/O kind for these arguments.
+func (a *Argument) KindIn(args RawArgs) IOKind {
+	if a.IOWhen == nil {
+		return a.IOKind
+	}
+	var value string
+	if json.Unmarshal(args[a.IOWhen.Arg], &value) == nil {
+		if kind, ok := a.IOWhen.Kinds[value]; ok {
+			return kind
+		}
+	}
+	return a.IOKind
 }
 
 // ChoiceHelp holds the label and summary for a subcommand.

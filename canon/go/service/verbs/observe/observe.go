@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"frostline/api/local"
@@ -47,13 +48,13 @@ func RealClock() Clock {
 
 // Verbs serves the waiting observation verbs for one core.
 type Verbs struct {
-	Open ports.ObserverOpener
 	// Logs and Facts are what `logs` reads: the box's records and logs, and the accounts its read gate asks about.
 	Logs  ports.LogHost
 	Facts authz.Facts
 	// Text reads the text on a frame, for find --drawn's OCR when no match has ink (nil: none).
 	Text  ports.TextReader
 	Clock Clock
+	Open  ports.ObserverOpener
 	// Pages moves the screen for find --scroll; nil: this core cannot, and --scroll is refused in words.
 	Pages *service.PageSlot
 	// URL opens a device for `open-url` and `net probe` (nil: this core serves neither). Probe is what a probe reads of the box and
@@ -61,6 +62,14 @@ type Verbs struct {
 	URL     ports.URLOpener
 	Probe   ports.ProbeFacts
 	Browser Browser
+	// Media reaches a live device's observer for motion start, stop and status (nil: this core cannot).
+	Media ports.MediaOpener
+	// Frame reaches a device's frame-step control folder for the frame verb (nil: this core cannot).
+	Frame ports.FrameOpener
+	// live and last are the capture verbs' own memory (media_motion_store.go): a started export's record, and each caller's last stop.
+	live    map[string]liveRecord
+	last    map[string]*lastStop
+	mediaMu sync.Mutex
 }
 
 // Natives are the verbs, ready to register. Each is a device read whose read gate (authz.LateReadGate) depends on the session's own
@@ -71,7 +80,7 @@ func (v *Verbs) Natives() []service.Native {
 		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: live}
 	}
 	return append([]service.Native{read("wait-for", v.waitFor, false), read("wait-stable", v.waitStable, false), read("find", v.find, false),
-		read("expect", v.expect, false), read("logs", v.serveLogs, true)}, v.NetNatives()...)
+		read("expect", v.expect, false), read("logs", v.serveLogs, true), read("audio", v.serveAudio, true), v.motionNative(), v.frameNative()}, v.NetNatives()...)
 }
 
 // OwnsDevice reports whether the caller may act as the owner of a run in the observation verbs that take the owner's authority (refs
