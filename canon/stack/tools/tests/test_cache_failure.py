@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import session_store_fake as SSF  # noqa: E402
+from frostline_commands import host_reads as HR  # noqa: E402
 from frostline_commands import status as STATUS_STEP  # noqa: E402
 from test_wait import Clock, F
 
@@ -521,7 +522,7 @@ class CacheFailure(unittest.TestCase):
     def doctor(self) -> dict:
         with (mock.patch('frostline_hostcheck.run', return_value={'ok': True, 'status': 'ok', 'checks': []}),
               mock.patch.object(F, 'HUMAN', False)):
-            return F.cmd_doctor(argparse.Namespace(run=None, host=True))
+            return HR.doctor(argparse.Namespace(run=None, host=True), F.CommandHost(vars(F)))
 
     def test_status_doctor_and_mcp_keep_failed_cache_reason(self):
         self.write_failure()
@@ -618,7 +619,7 @@ class CacheFailure(unittest.TestCase):
               mock.patch.object(F, 'native_raw_orphans', return_value={'count': 1, 'gb': 3.0})):
             for status, hint in (('warn', {}), ('fail', {'next': '   '})):
                 cache.return_value = {'check_status': status, 'note': 'shared cache receipt has no repair hint', **hint}
-                rows = F.cmd_doctor(argparse.Namespace(run=None, host=True))['checks']
+                rows = json.loads(json.dumps(HR.doctor(argparse.Namespace(run=None, host=True), F.CommandHost(vars(F)))))['checks']
                 by_name = {row['name']: row for row in rows}
                 self.assertTrue({'arch', 'kernel PROCMAP_QUERY', 'runtime', 'kit', 'host tools',
                                  'extension manifests', 'shared cache', 'native recording scratch',

@@ -505,10 +505,20 @@ def build_parser(
     if wanted("_host-step"):
         hs = sub.add_parser(
             "_host-step"
-        )  # (core-only): the device runtime's own records for the read verbs the Go core serves (status, stats, wait), one phase per process, asked by the Go verbs (service/verbs/lifecycle/hoststep.go)
+        )  # (core-only): the device runtime's own records for the verbs the Go core serves (status, stats, wait, data, snapshot, doctor), one phase per process, asked by the Go verbs (service/verbs/lifecycle/hoststep.go)
         hs.add_argument(
             "phase",
-            choices=["status", "background", "app-pid", "file", "run-done", "stats"],
+            choices=[
+                "status",
+                "background",
+                "app-pid",
+                "file",
+                "run-done",
+                "stats",
+                "data",
+                "snapshot",
+                "doctor",
+            ],
         )
         hs.add_argument("--arg", default=None)
         hs.add_argument("--seconds", type=float, default=3.0)

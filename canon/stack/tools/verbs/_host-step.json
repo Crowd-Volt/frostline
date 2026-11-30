@@ -63,7 +63,10 @@
           "app-pid",
           "file",
           "run-done",
-          "stats"
+          "stats",
+          "data",
+          "snapshot",
+          "doctor"
         ],
         "nargs": null,
         "default": null,

@@ -411,10 +411,16 @@ class H4Names(StateCase):
         bob = self.device('bob', 'bob')
         (self.state / 'appdata' / '@bob' / 'com.x').mkdir(parents=True)
         (self.state / 'appdata' / '@flalice' / 'com.y').mkdir(parents=True)
-        rc, out, _ = cli(['data', 'list'], state=self.state, members=['flalice', 'bob'])
+        import argparse
+
+        from frostline_commands import lifecycle as LC
+        from test_wait import F as FC  # noqa: I001
+        with mock.patch.object(FC, 'MULTI', True), mock.patch.object(FC, 'CALLER', 'flalice'), mock.patch.object(FC.USERS, 'is_admin', return_value=False), \
+                mock.patch.object(FC, 'APP_DATA', self.state / 'appdata'):
+            out = json.loads(json.dumps(LC.data(argparse.Namespace(action='list', all=False, target=None), FC.CommandHost(vars(FC)))))
         self.assertEqual([r['device'] for r in out.get('data', [])], ['@flalice'])
-        rc, out, _ = cli(['--device', 'bob', 'data', 'clear', '--all'], state=self.state, members=['flalice', 'bob'])
-        self.assertEqual(out.get('error'), 'permission')
+        with mock.patch.object(U, 'is_admin', return_value=False), mock.patch.object(U, 'members', return_value=['flalice', 'bob']):
+            self.assertIsNotNone(U.device_check('data', 'bob', bob, 'flalice', False, False, sub='clear'))
         self.assertTrue((self.state / 'appdata' / '@bob' / 'com.x').is_dir())
         self.assertTrue(bob.is_dir())
 

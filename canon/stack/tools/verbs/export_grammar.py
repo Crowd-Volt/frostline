@@ -20,7 +20,6 @@ IO_KINDS = {
     "add": {"source": "in-dir"},
     "artifacts save": {"dest": "out-file"},
     "audio": {"out": "out-file", "mux": "in-dir"},
-    "data": {"target": "app-or-path"},
     "flow": {
         "file": "flow-tree",
         "output": "out-dir",
@@ -39,7 +38,6 @@ IO_KINDS = {
     "report": {"out": "out-dir", "redact": "in-file"},
     "run": {"action": "in-file"},
     "screenshot": {"path": "out-file"},
-    "snapshot": {"out": "out-dir"},
     "test": {
         "target": "test-bundle",
         "junit": "out-file",
@@ -254,6 +252,8 @@ def collect() -> dict[str, Any]:
 # the Python CLI.
 NATIVE = frozenset(
     {
+        "data",
+        "doctor",
         "add",
         "_blob",
         "_owner",
@@ -283,6 +283,7 @@ NATIVE = frozenset(
         "net",
         "open-url",
         "screenshot",
+        "snapshot",
         "stats",
         "status",
         "swipe",

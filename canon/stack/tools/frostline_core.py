@@ -86,7 +86,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'devices', 'down', 'expect', 'find', 'flow', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'stats', 'status', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
+GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'data', 'devices', 'doctor', 'down', 'expect', 'find', 'flow', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'snapshot', 'stats', 'status', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
                        'up', 'version', 'wait', 'wait-for', 'wait-stable'})
 
 
@@ -6462,24 +6462,6 @@ def run_doctor(s):
             return {'rc': p.returncode, 'stderr': p.stderr[-400:]}
 
 
-def cmd_snapshot(a):
-    """thread snapshot of the session's processes (canon4.7 H09 stallsnap, started by up --doctor) into RUN/stallsnap/"""
-    s = live_session(need_ready=False)
-    run = Path(s['run'])
-    if not s.get('doctor'):
-        raise Fail('usage', 'the session was not started with --doctor (no stall snapshotter)')
-    before = set(p.name for p in (run / 'stallsnap').glob('*')) if (run / 'stallsnap').is_dir() else set()
-    (run / 'stallsnap.req').write_text(json.dumps({'trigger': 'manual', 'wall': time.time()}))
-    deadline = time.time() + a.timeout
-    while time.time() < deadline:
-        new = [p for p in (run / 'stallsnap').glob('*') if p.name not in before and (p / 'done').exists()] \
-            if (run / 'stallsnap').is_dir() else []
-        if new:
-            return {'ok': True, 'snapshot': str(new[0]), 'summary': json.loads((new[0] / 'summary.json').read_text())}
-        time.sleep(0.2)
-    raise Fail('timeout', 'no snapshot within %.0f s (see RUN/stallsnap.log)' % a.timeout)
-
-
 def _comm(p):
     try:
         return open('/proc/%s/comm' % p, 'rb').read().strip()
@@ -11013,12 +10995,6 @@ def cmd_snapshot(a):
     raise Fail('timeout', 'no snapshot within %.0f s (is stallsnap running? see RUN/stallsnap.log)' % a.timeout)
 
 
-def cmd_doctor(a):
-    from frostline_commands import host_reads
-
-    return host_reads.doctor(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
 def doctor_disk(run, s):
     """free space and inodes of every file system the run wrote to (the run record, the device's prefix tmpfs, its frames folder, the state's tmp): lab 4 found a flow
     that died with ENOSPC while the disk had 60 GB free: it was a tmpfs. One row per file system, tmpfs named as such."""
@@ -15308,12 +15284,6 @@ def cmd_evidence(a):
     return observation.evidence(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
-def cmd_data(a):
-    from frostline_commands import lifecycle
-
-    return lifecycle.data(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
 PUSH_PLACES = {   # canon4.26 goal 2 (wave 5): where `frostline push-file` puts a file in the app's home (its data container)
     'documents': 'Documents',   # the app's Documents: Files > On My iPhone > <App> when the app shares it (UIFileSharingEnabled)
     'files': 'Library/Group Containers/group.com.apple.FileProvider.LocalStorage/File Provider Storage',   # On My iPhone (root)
@@ -16631,7 +16601,7 @@ def main(*, headless_tree=None):
                   'take': cmd_take, 'frame': core_only_verb,
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': core_only_verb,
                   'forward': core_only_verb, '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,
-                  'net': core_only_verb, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest,
+                  'net': core_only_verb, 'snapshot': core_only_verb, 'selftest': cmd_selftest,
                   '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_down-step': cmd_down_step, '_host-step': cmd_host_step, '_test-step': cmd_test_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]
             out = fn(a)
         action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)

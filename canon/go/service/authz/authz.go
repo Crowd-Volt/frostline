@@ -89,7 +89,7 @@ func LateReadGate(v string) bool { return lateReadGate(v) || gatedObservation(v)
 // lateReadGate: device reads frostline_core.main checks later, against their own sources.
 func lateReadGate(v string) bool {
 	switch v {
-	case "logs", "report", "autopsy", "record", "audio", "status", "snapshot", "wait", "version", "ps", "devices", "apps":
+	case "logs", "report", "autopsy", "record", "audio", "status", "snapshot", "wait", "version", "doctor", "ps", "devices", "apps":
 		return true
 	}
 	return false

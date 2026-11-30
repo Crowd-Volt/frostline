@@ -1,7 +1,7 @@
 {
   "name": "snapshot",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
@@ -19,7 +19,6 @@
     },
     "kit": [
       "frostline.py",
-      "frostline_artifacts.py",
       "frostline_core.py",
       "frostline_guard.py",
       "frostline_human.py",
@@ -85,8 +84,7 @@
         "required": false,
         "help": "==SUPPRESS==",
         "metavar": null,
-        "const": null,
-        "io_kind": "out-dir"
+        "const": null
       },
       {
         "name": "force",

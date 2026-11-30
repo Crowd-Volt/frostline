@@ -77,12 +77,12 @@ func TestHelpThroughAContextListsWhatRunsFromTheLaptop(t *testing.T) {
 			t.Fatalf("%v: %d %s", argv, code, r.stderr)
 		}
 		words := strings.Fields(r.stdout.String())
-		for _, verb := range []string{"login", "context", "update", "forward", "rn", "mcp", "version", "up", "down", "ps", "look", "tap", "screenshot", "add"} {
+		for _, verb := range []string{"login", "context", "update", "forward", "rn", "mcp", "version", "up", "down", "ps", "look", "tap", "screenshot", "add", "doctor", "data", "snapshot"} {
 			if !slices.Contains(words, verb) {
 				t.Errorf("%v: help does not list %s:\n%s", argv, verb, r.stdout)
 			}
 		}
-		for _, verb := range []string{"serve", "team", "doctor", "setup", "gc", "_enroll"} {
+		for _, verb := range []string{"serve", "team", "setup", "gc", "_enroll"} {
 			if slices.Contains(words, verb) {
 				t.Errorf("%v: help lists %s, which a context does not carry", argv, verb)
 			}
@@ -116,6 +116,7 @@ func TestHelpForAVerbAndForWhatIsBoxOnly(t *testing.T) {
 	for want, argv := range map[string][]string{
 		"usage: frostline tap":         {"help", "tap"},
 		"usage: frostline ps":          {"help", "ps"},
+		"usage: frostline doctor":      {"help", "doctor"},
 		"frostline forward allow":      {"help", "forward"},
 		"usage: frostline login":       {"help", "login"},
 		"sudo frostline team add NAME": {"help", "team"},
@@ -126,7 +127,6 @@ func TestHelpForAVerbAndForWhatIsBoxOnly(t *testing.T) {
 	}
 	for want, argv := range map[string][]string{
 		"topic pages are text in the box's kit": {"help", "media"},
-		"is box-only":                           {"help", "doctor"},
 	} {
 		if code := r.run(t, argv...); code != 2 || !strings.Contains(strings.ToLower(r.stderr.String()), want) || !strings.Contains(r.stderr.String(), "ssh YOU@box.example frostline help "+argv[1]) {
 			t.Errorf("%v: %d %s %s", argv, code, r.stdout, r.stderr)

@@ -19,6 +19,7 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-flowapp-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
+from frostline_commands import lifecycle as LC  # noqa: E402
 
 STORE = '/var/lib/frostline/apps'
 APPS = [{'name': 'Hello', 'path': STORE + '/Hello.app', 'shared': True, 'bundle_id': 'dev.example.hello'},
@@ -104,7 +105,7 @@ class FlowAppAsMember(unittest.TestCase):
                 (['up', '--app', name], F._launch_up),
                 (['relaunch', '--app', name], lambda a: F._relaunch_stage({}, a)),
                 (['push-file', name, '-'], F.cmd_push_file),
-                (['data', 'clear', name], F.cmd_data),
+                (['data', 'clear', name], lambda a: LC.data(a, F.CommandHost(vars(F)))),
             ):
                 with self.subTest(argv=argv), mock.patch.object(F, 'MULTI', True), \
                         mock.patch.object(F, 'CALLER', 'bob'), mock.patch.object(F.USERS, 'is_admin', return_value=False), \

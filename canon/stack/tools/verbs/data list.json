@@ -5,7 +5,7 @@
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.data.r_data",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "exempt",
@@ -20,13 +20,12 @@
     "kit": [
       "frostline.py",
       "frostline_commands/host.py",
-      "frostline_commands/lifecycle.py",
+      "frostline_commands/host_reads.py",
       "frostline_commands/schema.py",
       "frostline_core.py",
       "frostline_guard.py",
       "frostline_human.py",
-      "frostline_parser.py",
-      "frostline_users.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "data",

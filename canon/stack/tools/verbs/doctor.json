@@ -1,7 +1,7 @@
 {
   "name": "doctor",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
@@ -26,14 +26,9 @@
       "frostline_commands/host_reads.py",
       "frostline_commands/schema.py",
       "frostline_core.py",
-      "frostline_doctor.py",
-      "frostline_ext.py",
       "frostline_guard.py",
-      "frostline_hostcheck.py",
       "frostline_human.py",
-      "frostline_parser.py",
-      "frostline_runs.py",
-      "frostline_users.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "doctor",

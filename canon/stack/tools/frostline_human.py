@@ -571,18 +571,6 @@ def r_selftest(ui, o, cfg):
     return lines
 
 
-def r_data(ui, o, cfg):   # canon4.25 goal 1
-    if 'cleared' in o:
-        c = o.get('cleared') or []
-        return [_ok(ui, 'Erased %s on device %s' % (r['bundle_id'], r['device'])) for r in c if r.get('cleared')] or [o.get('note') or 'Nothing to erase']
-    rows = o.get('data') or []
-    if not rows:
-        return ['No saved app data yet. An app keeps its data from one `frostline up` to the next.']
-    w = max(len(r['bundle_id']) for r in rows)
-    return ['%-10s %-*s  %7.1f MB  %s' % (r['device'], w, r['bundle_id'], (r.get('bytes') or 0) / 1e6, _dim(ui, r.get('saved_at') or '')) for r in rows] + \
-           [_dim(ui, 'Erase one: frostline data clear NAME   (or: frostline up NAME --clear-state)')]
-
-
 def r_push(ui, o, cfg):   # canon4.26: frostline push-file
     rows = o.get('pushed') or []
     lines = [_ok(ui, 'Pushed %d item%s into %s on device %s%s' % (len(rows), '' if len(rows) == 1 else 's', o.get('app'), o.get('device'),
@@ -660,7 +648,7 @@ def _device_with_label(row: dict) -> str:
     return f"{device} ({row['label']})" if row.get('label') else device
 
 
-RENDER = {'push-file': r_push, 'record': r_record, 'data': r_data, 'screenshot': r_screenshot, 'tap': r_point,
+RENDER = {'push-file': r_push, 'record': r_record, 'screenshot': r_screenshot, 'tap': r_point,
           'look': r_look, 'selftest': r_selftest, 'gc': r_gc}
 
 

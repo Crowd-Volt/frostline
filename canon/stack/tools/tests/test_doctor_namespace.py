@@ -2,16 +2,16 @@
 import argparse
 import contextlib
 import io
-import json
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from test_wait import F
 import frostline_config as FC
 import frostline_hostcheck as HC
+from frostline_commands import host_reads as HR
+from test_wait import F
 
 
 class NamespaceDoctor(unittest.TestCase):
@@ -68,9 +68,9 @@ class NamespaceDoctor(unittest.TestCase):
         session = {'run': str(run), 'state': 'failed'}
         check = {'name': 'launch namespace', 'status': 'fail', 'saw': 'namespace helper refused', 'fix': 'installer'}
         with mock.patch.object(F, 'HUMAN', False), mock.patch.object(F, 'read_session', return_value=session), \
-                mock.patch.object(HC, 'launch_namespace_check', return_value=check), contextlib.redirect_stdout(io.StringIO()) as out, \
-                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            F.cmd_doctor(argparse.Namespace(run=None, stdout=False))
-        report = json.loads(out.getvalue().splitlines()[-1])
+                mock.patch.object(HC, 'launch_namespace_check', return_value=check), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            report = HR.doctor(argparse.Namespace(run=None, stdout=False), F.CommandHost(vars(F)))
         self.assertEqual(report['host_checks'], [check])
+        self.assertEqual(report['launch_namespace'], check)
         self.assertIn('runs', report)

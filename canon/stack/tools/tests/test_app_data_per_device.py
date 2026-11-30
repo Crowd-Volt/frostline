@@ -207,11 +207,18 @@ class Concurrent(unittest.TestCase):
     def test_data_list_shows_a_members_every_device_and_nobody_elses(self):
         for key in ('@flbob', '@flbob@flbob-2', '@flbob@flbob-3', '@flalice', '@flalice@flalice-2', '@flbobby'):
             (self.state / 'appdata' / key / BUNDLE).mkdir(parents=True)
-        from test_users_security import cli
-        rc, out, _ = cli(['data', 'list'], caller='flbob', state=self.state, members=['flbob', 'flalice', 'flbobby'])
-        self.assertEqual(sorted(r['device'] for r in out['data']), ['@flbob', '@flbob@flbob-2', '@flbob@flbob-3'])
-        rc, out, _ = cli(['data', 'list'], caller='flalice', state=self.state, members=['flbob', 'flalice', 'flbobby'])
-        self.assertEqual(sorted(r['device'] for r in out['data']), ['@flalice', '@flalice@flalice-2'])
+        import argparse
+
+        from frostline_commands import lifecycle as LC
+        from test_wait import F as FC  # noqa: I001
+
+        def listed(caller: str) -> list[str]:
+            with mock.patch.object(FC, 'MULTI', True), mock.patch.object(FC, 'CALLER', caller), mock.patch.object(FC.USERS, 'is_admin', return_value=False), \
+                    mock.patch.object(FC, 'APP_DATA', self.state / 'appdata'):
+                out = json.loads(json.dumps(LC.data(argparse.Namespace(action='list', all=False, target=None), FC.CommandHost(vars(FC)))))
+            return sorted(r['device'] for r in out['data'])
+        self.assertEqual(listed('flbob'), ['@flbob', '@flbob@flbob-2', '@flbob@flbob-3'])
+        self.assertEqual(listed('flalice'), ['@flalice', '@flalice@flalice-2'])
 
 
 if __name__ == '__main__':

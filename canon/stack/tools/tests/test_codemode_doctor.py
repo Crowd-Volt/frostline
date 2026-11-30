@@ -1,15 +1,10 @@
 """`frostline doctor --host` checks code mode's sandbox on the real worker path, as a member, and names real fixes."""
 
-import contextlib
-import io
-import json
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-import frostline_client_main as client
 import frostline_config as FC
 import frostline_hostcheck as HC
 import frostline_run as RUN
@@ -146,96 +141,5 @@ class ServiceSideRow(unittest.TestCase):
         self.assertEqual((r["status"], r["ok"], len(r["checks"])), ("fail", False, 2))
 
 
-class MemberClient(unittest.TestCase):
-    def service(self, report: dict) -> subprocess.CompletedProcess:
-        return subprocess.CompletedProcess(
-            [], 0, stdout=(json.dumps(report) + "\n").encode()
-        )
-
-    def test_the_member_runs_the_check_itself_and_merges_it(self) -> None:
-        report = {
-            "ok": True,
-            "status": "warn",
-            "cmd": "doctor",
-            "mode": "host",
-            "checks": [HC.codemode_check(type("C", (), {"installed": True})())],
-        }
-        buf = io.StringIO()
-        with (
-            mock.patch.object(
-                client.subprocess, "run", return_value=self.service(report)
-            ) as service,
-            mock.patch.object(RUN, "sandbox_check", return_value=OK_ROW) as member,
-            contextlib.redirect_stdout(buf),
-        ):
-            rc = client.doctor_as_caller(["doctor", "--host"], False, True)
-        member.assert_called_once_with()
-        self.assertEqual(service.call_args.kwargs["env"]["FROSTLINE_OUTPUT"], "json")
-        out = json.loads(buf.getvalue())
-        self.assertEqual((rc, out["status"], out["checks"]), (0, "ok", [OK_ROW]))
-        failed = dict(OK_ROW, status="fail", fix="sudo loginctl enable-linger member")
-        buf = io.StringIO()
-        with (
-            mock.patch.object(
-                client.subprocess, "run", return_value=self.service(report)
-            ),
-            mock.patch.object(RUN, "sandbox_check", return_value=failed),
-            contextlib.redirect_stdout(buf),
-        ):
-            rc = client.doctor_as_caller(["doctor", "--host"], False, False)
-        self.assertEqual(rc, 1)
-        self.assertIn("sudo loginctl enable-linger member", buf.getvalue())
-
-    def test_a_launch_report_is_left_to_the_service(self) -> None:
-        report = {"ok": True, "cmd": "doctor", "runs": []}
-        with (
-            mock.patch.object(
-                client.subprocess, "run", return_value=self.service(report)
-            ),
-            mock.patch.object(RUN, "sandbox_check") as member,
-            contextlib.redirect_stdout(io.StringIO()),
-        ):
-            self.assertEqual(client.doctor_as_caller(["doctor"], False, True), 0)
-        member.assert_not_called()
-
-    def test_which_doctor_forms_check_the_host(self) -> None:
-        for rest, host in (
-            ([], True),
-            (["--host"], True),
-            (["--json"], True),
-            (["--last"], False),
-            (["--bisect"], False),
-            (["--host", "--last"], False),
-            (["/runs/r1"], False),
-        ):
-            self.assertEqual(client.doctor_checks_host(rest), host, rest)
-
-
 if __name__ == "__main__":
     unittest.main()
-
-
-class RecordedServiceUser(unittest.TestCase):
-    def test_the_service_user_variable_cannot_skip_the_member_check(self) -> None:
-        import getpass
-
-        me = getpass.getuser()
-        # FROSTLINE_SERVICE_USER=$USER makes the client's SVC this account; the doctor route asks the installed record
-        with (
-            mock.patch.object(client, "SVC", me),
-            mock.patch.object(
-                client, "_recorded_service_user", return_value="frostline"
-            ),
-            mock.patch.object(client, "doctor_as_caller", return_value=0) as member,
-            mock.patch.object(
-                client, "handover", side_effect=AssertionError("handed to the service")
-            ),
-            mock.patch.object(client.sys, "argv", ["frostline", "doctor", "--host"]),
-        ):
-            self.assertFalse(client.not_service_user())
-            with self.assertRaises(SystemExit) as done:
-                client.main()
-        self.assertEqual(done.exception.code, 0)
-        member.assert_called_once()
-        with mock.patch.object(client, "_recorded_service_user", return_value=me):
-            self.assertFalse(client.caller_is_not_the_recorded_service_user())

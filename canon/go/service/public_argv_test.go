@@ -17,13 +17,11 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 	custom := map[string][]string{
 		"appearance": {"dark"},
 		"artifacts":  {"list", "--cursor=--device=foreign"},
-		"data":       {"list"},
 		"pinch":      {"1.5"},
 		"posture":    {"portrait"},
 		"push-file":  {"demo", "/source"},
 		"record":     {"/out"},
 		"rotate":     {"left"},
-		"snapshot":   {"list"},
 		"take":       {"/out"},
 		"trust":      {"list"},
 		"watch":      {"--during", "steps.json", "--element", "Card"},
@@ -61,7 +59,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		})
 		delete(custom, name)
 	}
-	if count != 22 || len(custom) != 0 {
+	if count != 19 || len(custom) != 0 {
 		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
 	}
 }
@@ -112,7 +110,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 
 func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
 	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
-	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "audio", "autopsy", "back", "claim", "devices", "down", "expect", "find", "flow", "forward", "frame", "key", "logs", "look", "motion", "multitouch", "net", "open-url", "ps", "relaunch", "remove", "report", "screenshot", "stats", "status", "swipe", "tap", "tap-label", "test", "type", "ui-tree", "up", "version", "wait", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
+	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "audio", "autopsy", "back", "claim", "data", "devices", "doctor", "down", "expect", "find", "flow", "forward", "frame", "key", "logs", "look", "motion", "multitouch", "net", "open-url", "ps", "relaunch", "remove", "report", "screenshot", "snapshot", "stats", "status", "swipe", "tap", "tap-label", "test", "type", "ui-tree", "up", "version", "wait", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
 		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

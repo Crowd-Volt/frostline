@@ -1809,7 +1809,7 @@ class DoctorArgs:
 DOCTOR = Command[DoctorArgs, Host, Result](
     name="doctor",
     args_type=DoctorArgs,
-    handler=LazyHandler("host_reads", "doctor"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
         "frostline doctor            check this machine (no app running) or explain the last launch",
@@ -1847,14 +1847,9 @@ DOCTOR = Command[DoctorArgs, Host, Result](
                 "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
-                "frostline_doctor.py",
-                "frostline_ext.py",
                 "frostline_guard.py",
-                "frostline_hostcheck.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_runs.py",
-                "frostline_users.py",
             ],
             "policy": ["doctor", "free"],
             "skill": True,
@@ -2822,7 +2817,7 @@ class DataArgs:
 DATA = Command[DataArgs, Host, Result](
     name="data",
     args_type=DataArgs,
-    handler=LazyHandler("lifecycle", "data"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="the apps' saved data (kept across down/up, as on the simulator): list or erase",
     examples=(
@@ -2834,7 +2829,7 @@ DATA = Command[DataArgs, Host, Result](
         "data": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.data.r_data",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
@@ -2847,13 +2842,12 @@ DATA = Command[DataArgs, Host, Result](
             "kit": [
                 "frostline.py",
                 "frostline_commands/host.py",
-                "frostline_commands/lifecycle.py",
+                "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_users.py",
             ],
             "policy": ["data", "free"],
             "skill": False,
@@ -2863,7 +2857,7 @@ DATA = Command[DataArgs, Host, Result](
         "data clear": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.data.r_data",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
@@ -2876,13 +2870,12 @@ DATA = Command[DataArgs, Host, Result](
             "kit": [
                 "frostline.py",
                 "frostline_commands/host.py",
-                "frostline_commands/lifecycle.py",
+                "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_users.py",
             ],
             "policy": ["data", "free"],
             "skill": False,
@@ -2892,7 +2885,7 @@ DATA = Command[DataArgs, Host, Result](
         "data list": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.data.r_data",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
@@ -2905,13 +2898,12 @@ DATA = Command[DataArgs, Host, Result](
             "kit": [
                 "frostline.py",
                 "frostline_commands/host.py",
-                "frostline_commands/lifecycle.py",
+                "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_users.py",
             ],
             "policy": ["data", "free"],
             "skill": False,

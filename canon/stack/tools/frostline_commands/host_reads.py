@@ -3,7 +3,6 @@
 import argparse
 import json
 import os
-import sys
 from pathlib import Path
 
 import frostline_config as FC
@@ -85,6 +84,25 @@ def host_step(a: argparse.Namespace, host: Host) -> Result:
         log = os.path.join(s["app_run"], "stderr.log") if s.get("app_run") else None
         on = bool(s.get("framestats"))
         return ST.measure(s, pids, pid, a.seconds, H.frames(s), log, enabled=on)
+    if ph in ("data", "snapshot", "doctor"):  # the verb's own words, run for the caller
+        try:
+            ns = H.parser().parse_args([ph, *json.loads(a.arg or "[]")])
+        except SystemExit:
+            bad = f"frostline {ph}: those arguments are not valid"
+            raise H.Fail("usage", bad, next=f"frostline {ph} --help") from None
+        if ph != "doctor" or ns.bisect:
+            H._owner_gate(ph, H.OWNER_FORCE, sub=getattr(ns, "action", None))
+        if (
+            ph != "doctor"
+        ):  # the app is the registry's, never a path; the thread snapshot writes nowhere the caller names
+            ns._core_registry_app = ph
+            if getattr(ns, "out", None):
+                raise H.Fail("usage", f"frostline {ph} takes no --out here")
+        if ph == "doctor":
+            return doctor(ns, H)
+        from . import lifecycle
+
+        return lifecycle.data(ns, H) if ph == "data" else H.cmd_snapshot(ns)
     raise H.Fail("usage", f"_host-step has no phase {ph!r}")
 
 
@@ -310,9 +328,6 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
         HC.merge_check(r, HC.codemode_check(host.CFG))
         HC.merge_check(r, HC.service_group_check())
         HC.merge_check(r, HC.session_records_check(host.AGENT_ROOT))
-        if host.HUMAN:
-            print("\n".join(HC.render(host.UIO, r)))
-            sys.exit(0 if r["ok"] else host.EXIT["error"])
         return dict(r, cmd="doctor", mode="host")
     if USERS.multi_user():
         _, selected_run, _, s = host._run_arg(run or "last")
@@ -341,18 +356,13 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
     import frostline_hostcheck as HC
 
     namespace = HC.launch_namespace_check(host.CFG)
-    if namespace and namespace["status"] == "fail":
+    failed_ns = bool(namespace and namespace["status"] == "fail")
+    if failed_ns:
         mod.HOST_CHECKS = [namespace]  # ty: ignore[missing-attribute] - dynamically loaded doctor script
-        if host.HUMAN and not a.stdout:
-            print(
-                "{} {}\n  {}".format(
-                    host.UIO.mark("fail"), namespace["saw"], namespace["fix"]
-                )
-            )
     argv = [run, "--stdout"] if a.stdout else [run, "-o", os.path.join(run, "doctor")]
     if (
         live and s.get("run") and str(Path(s["run"]).resolve()) == run
-    ):  # DOGFOOD-3 F4: the live answer status and run show give
+    ):  # DOGFOOD-3 F4: what status and run show say
         try:
             import frostline_runs as FRU
 
@@ -368,56 +378,18 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
     sc = host._shared_cache_state()
     try:
         report = json.loads(buf.getvalue().strip().splitlines()[-1])
-        try:
-            report["disk"] = host.doctor_disk(
-                run, s
-            )  # free space and inodes per file system the run wrote to
-        except Exception:  # noqa: BLE001 - advisory
-            pass
-        if host.HUMAN and not a.stdout:
-            r = report["runs"][0]
-    except (ValueError, IndexError, KeyError):
-        print(buf.getvalue(), end="")
-        sys.exit(rc or 0)
-    if not host.HUMAN or a.stdout:
-        if sc.get("background") == "failed":
-            report["shared_cache"] = sc
-        print(json.dumps(report))
-        sys.exit(rc or 0)
+    except (ValueError, IndexError):
+        return {
+            "raw": buf.getvalue(),
+            "_exit": rc or 0,
+        }  # the Go verb prints it as the report printed it
+    report["run_dir"] = run
+    with contextlib.suppress(
+        Exception
+    ):  # advisory: free space and inodes per file system the run wrote to
+        report["disk"] = host.doctor_disk(run, s)
     if sc.get("background") == "failed":
-        print("{} {}. Next: {}".format(host.UIO.mark("warn"), sc["note"], sc["next"]))
-    fs = r.get("findings") or []
-    print(
-        "{} Launch {}: {}".format(
-            host.UIO.mark(
-                "ok" if r.get("outcome") in ("ok", "ready", "pass") else "warn"
-            ),
-            Path(run).name,
-            r.get("outcome"),
-        )
-    )
-    for line in (
-        r.get("limits_hit") or []
-    ):  # tooling lane: a bound of ours this run hit, before every other finding
-        print("  {} {}".format(host.UIO.mark("warn"), line))
-    for f in (fs if isinstance(fs, list) else [])[:5]:
-        t = (
-            f.get("title") or f.get("summary") or f.get("id")
-            if isinstance(f, dict)
-            else str(f)
-        )
-        print(f"  · {str(t)[:140]}")
-    for d in report.get("disk") or []:
-        print(
-            "  Disk    {} {}: {:.2f} GB free{}".format(
-                d.get("what"),
-                d.get("path"),
-                d["free_gb"],
-                ", {}% of inodes".format(d["inodes_free_pct"])
-                if d.get("inodes_free_pct") is not None
-                else "",
-            )
-        )
-    if r.get("report"):
-        print("  Report  {}".format(r["report"]))
-    sys.exit(rc or 0)
+        report["shared_cache"] = sc
+    if failed_ns and namespace:
+        report["launch_namespace"] = namespace
+    return dict(report, _exit=rc or 0)

@@ -387,21 +387,6 @@ class N6Flow(StageCase):
 class N7Reads(StageCase):
     """N7: report --run of another member's run, up --secrets PATH, MCP secrets_file and push-file read as the service user"""
 
-    def test_report_and_doctor_other_members_run_refused(self):
-        run = self.state / 'runs' / 'bob-run'
-        run.mkdir(parents=True)
-        U.claim(run, 'flbob')
-        (run / 'app-stdout.log').write_text('bob secret\n')
-        for args in (['doctor', str(run)],):
-            rc, out, text = self.run_cli(args)
-            # a folder that is no run at all is "not found"; every real run of another member is refused
-            self.assertEqual(out.get('error'), 'not-found', '%s: %s' % (args, text[-300:]))   # unreadable = absent, whichever way it is named
-            self.assertNotIn('private', text)
-            self.assertNotIn('bob secret', text)
-        src = (HERE / 'frostline_core.py').read_text()   # lab 4 t80 (MEASURED): a session id looked up from an unreadable cwd gave a
-        body = src[src.index('def _own_run(arg):'):src.index('def _member_io(a):')]   # traceback; the lookup is inside the try now
-        self.assertIn("else Path(CFG.runs) / str(arg)", body)   # never relative to the caller's cwd
-
     def test_secrets_and_push_file_paths_refused(self):
         f = self.state / 's.json'
         f.write_text('{"PW": "hunter2"}')

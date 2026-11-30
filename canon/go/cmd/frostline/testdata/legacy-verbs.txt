@@ -1,7 +1,5 @@
 appearance
 artifacts
-data
-doctor
 gc
 help
 ls-prep
@@ -17,7 +15,6 @@ run
 selftest
 setup
 skill
-snapshot
 take
 trust
 update

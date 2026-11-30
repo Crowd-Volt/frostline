@@ -85,5 +85,6 @@ func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, dow
 	return []service.Native{(&Claim{Reads: *reads}).Native(), up.Native(), relaunch.Native(), test.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
 		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges, Gate: service.GrantRequired}, down.Native(),
 		read("apps", (&Apps{Reads: *reads}).Handle), read("devices", (&Devices{Reads: *reads}).Handle), read("ps", (&Ps{Reads: *reads}).Handle),
-		(&Status{Reads: *reads}).Native(), (&Stats{Reads: *reads}).Native(), (&Wait{Reads: *reads}).Native(), (&Version{Kit: host.Kit}).Native()}
+		(&Status{Reads: *reads}).Native(), (&Stats{Reads: *reads}).Native(), (&Wait{Reads: *reads}).Native(), (&Version{Kit: host.Kit}).Native(), (&Data{Reads: *reads}).Native(),
+		(&Snapshot{Reads: *reads}).Native(), (&Doctor{Reads: *reads}).Native()}
 }
