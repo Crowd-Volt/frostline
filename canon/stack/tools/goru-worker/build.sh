@@ -19,7 +19,7 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
 # The upstream Go module zip omits the generated QuickJS binary.
-curl -fLsS --max-time 120 -o "$scratch/javascript.wasm" \
+curl -fLsS --retry 5 --retry-delay 5 --retry-all-errors --max-time 120 -o "$scratch/javascript.wasm" \
     'https://github.com/quickjs-ng/quickjs/releases/download/v0.11.0/qjs-wasi.wasm'
 (
     cd -- "$scratch"
@@ -49,7 +49,7 @@ cp -- go.mod go.sum ./*.go "$scratch/"
 )
 
 if [[ -n $notices ]]; then
-    curl -fLsS --max-time 120 -o "$scratch/QuickJS-LICENSE" \
+    curl -fLsS --retry 5 --retry-delay 5 --retry-all-errors --max-time 120 -o "$scratch/QuickJS-LICENSE" \
         'https://raw.githubusercontent.com/quickjs-ng/quickjs/v0.11.0/LICENSE'
     (
         cd -- "$scratch"
