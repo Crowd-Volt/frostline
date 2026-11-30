@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"frostline/cli/codemode"
+	"frostline/codemode"
 )
 
 func TestClientRequestSendsACheckFileAsText(t *testing.T) {

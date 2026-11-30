@@ -12,6 +12,7 @@ import (
 	"frostline/api/local"
 	"frostline/api/signedmanifest"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/service"
 )
 
@@ -50,11 +51,11 @@ func TestEnrollRefusalsPinned(t *testing.T) {
 	const notMember = "that account is not a member of this box"
 	const badCode = "sqlite: the invite code is not valid for this account"
 	const tooMany = "sqlite: too many unredeemed invites for this account"
-	root := local.Principal{Account: "root", Role: local.RoleRoot, UID: 0}
-	boss := local.Principal{Account: "boss", Role: local.RoleAdmin, UID: 1000}
-	alice := local.Principal{Account: "alice", Role: local.RoleMember, UID: 1001}
-	svc := local.Principal{Account: "frostline", Role: local.RoleService, UID: 999}
-	noRole := local.Principal{Account: "ghost", UID: 1002}
+	root := principal.Principal{Account: "root", Role: principal.RoleRoot, UID: 0}
+	boss := principal.Principal{Account: "boss", Role: principal.RoleAdmin, UID: 1000}
+	alice := principal.Principal{Account: "alice", Role: principal.RoleMember, UID: 1001}
+	svc := principal.Principal{Account: "frostline", Role: principal.RoleService, UID: 999}
+	noRole := principal.Principal{Account: "ghost", UID: 1002}
 	known := func(string) (uint32, error) { return 1001, nil }
 	unknown := func(string) (uint32, error) { return 0, errEnrollTarget }
 	broken := func(string) (uint32, error) { return 0, errors.New("passwd unreadable") }
@@ -68,7 +69,7 @@ func TestEnrollRefusalsPinned(t *testing.T) {
 		message string
 		code    wire.Code
 		origin  wire.Origin
-		who     local.Principal
+		who     principal.Principal
 		exit    int
 	}{
 		// enroll_handler.go:114 the arguments are not a complete action and value
@@ -167,7 +168,7 @@ func TestEnrollRefusalsPinned(t *testing.T) {
 // schema decoder: usage, never a panic.
 func TestEnrollHandlerWithoutDecodedArguments(t *testing.T) {
 	out, _ := enrollHandler(pinEnrollStore{}, func(string) (uint32, error) { return 1001, nil }, nil)(t.Context(),
-		&service.Request{Principal: local.Principal{Account: "boss", Role: local.RoleAdmin, UID: 1000}, Origin: wire.OriginCLI})
+		&service.Request{Principal: principal.Principal{Account: "boss", Role: principal.RoleAdmin, UID: 1000}, Origin: wire.OriginCLI})
 	if out.Code != 2 || out.Err == nil || out.Err.Code != wire.CodeUsage || !strings.HasPrefix(out.Err.Message, "usage: _enroll mint NAME") {
 		t.Fatalf("got %+v", out)
 	}

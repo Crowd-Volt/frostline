@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/ports/fake"
@@ -219,7 +219,7 @@ func downArgs(t *testing.T, raw string) service.Args {
 	return args
 }
 
-func (h *downHarness) call(p local.Principal, device, raw string) (service.Reply, map[string]any) {
+func (h *downHarness) call(p principal.Principal, device, raw string) (service.Reply, map[string]any) {
 	h.t.Helper()
 	var out bytes.Buffer
 	c := &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: downArgs(h.t, raw), Principal: p, Team: true, Device: wire.DeviceID(device)}
@@ -402,7 +402,7 @@ func TestADeviceThatRunsANewerSessionAfterTheWaitIsLeftAlone(t *testing.T) {
 // name, and the word of its session is kept.
 func TestTheInstallersBgcacheFormIsServed(t *testing.T) {
 	h := newDown(t, map[string]string{bgDevice: strings.Replace(liveDoc, `"d1"`, `"bgcache"`, 1)})
-	svc := local.Principal{Role: local.RoleService}
+	svc := principal.Principal{Role: principal.RoleService}
 	reply, obj := h.call(svc, bgDevice, `{"session":"s1","why":"upgrade: stop the old kit's cache build"}`)
 	if reply.Err != nil || obj["ok"] != true {
 		t.Fatalf("down: %+v %v", reply.Err, obj)

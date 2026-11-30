@@ -18,8 +18,8 @@ import (
 
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/service"
 	"frostline/service/authz"
 )
@@ -86,24 +86,24 @@ func TestOwnerHandlerRoles(t *testing.T) {
 		origin  wire.Origin
 		facts   fixedAdmins
 		allowed []string
-		who     local.Principal
+		who     principal.Principal
 		inner   bool
 	}{
-		{name: "service", who: local.Principal{Account: "frostline", Role: local.RoleService}, allowed: box},
-		{name: "root", who: local.Principal{Account: "root", Role: local.RoleRoot}, allowed: box},
-		{name: "installing admin in the group", who: local.Principal{Account: "ada", Role: local.RoleAdmin}, facts: admins,
+		{name: "service", who: principal.Principal{Account: "frostline", Role: principal.RoleService}, allowed: box},
+		{name: "root", who: principal.Principal{Account: "root", Role: principal.RoleRoot}, allowed: box},
+		{name: "installing admin in the group", who: principal.Principal{Account: "ada", Role: principal.RoleAdmin}, facts: admins,
 			allowed: []string{get, list, setSelf}},
-		{name: "second admin admitted as a member", who: local.Principal{Account: "ada", Role: local.RoleMember}, facts: admins,
+		{name: "second admin admitted as a member", who: principal.Principal{Account: "ada", Role: principal.RoleMember}, facts: admins,
 			origin: wire.OriginCLI, allowed: []string{get, list, setSelf}},
-		{name: "member", who: local.Principal{Account: "mallory", Role: local.RoleMember}, facts: admins},
-		{name: "installing admin removed from the group", who: local.Principal{Account: "mallory", Role: local.RoleAdmin}, facts: admins},
-		{name: "unreadable group file", who: local.Principal{Account: "ada", Role: local.RoleAdmin},
+		{name: "member", who: principal.Principal{Account: "mallory", Role: principal.RoleMember}, facts: admins},
+		{name: "installing admin removed from the group", who: principal.Principal{Account: "mallory", Role: principal.RoleAdmin}, facts: admins},
+		{name: "unreadable group file", who: principal.Principal{Account: "ada", Role: principal.RoleAdmin},
 			facts: fixedAdmins{in: []string{"ada"}, err: errors.New("unreadable")}},
-		{name: "no account", who: local.Principal{Role: local.RoleAdmin}, facts: fixedAdmins{in: []string{""}}},
-		{name: "no role", who: local.Principal{Account: "ada"}, facts: admins},
-		{name: "admin through MCP", who: local.Principal{Account: "ada", Role: local.RoleAdmin}, facts: admins, origin: wire.OriginMCP},
-		{name: "admin through serve", who: local.Principal{Account: "ada", Role: local.RoleAdmin}, facts: admins, origin: wire.OriginServe},
-		{name: "admin's Code Mode inner call", who: local.Principal{Account: "ada", Role: local.RoleAdmin}, facts: admins, inner: true},
+		{name: "no account", who: principal.Principal{Role: principal.RoleAdmin}, facts: fixedAdmins{in: []string{""}}},
+		{name: "no role", who: principal.Principal{Account: "ada"}, facts: admins},
+		{name: "admin through MCP", who: principal.Principal{Account: "ada", Role: principal.RoleAdmin}, facts: admins, origin: wire.OriginMCP},
+		{name: "admin through serve", who: principal.Principal{Account: "ada", Role: principal.RoleAdmin}, facts: admins, origin: wire.OriginServe},
+		{name: "admin's Code Mode inner call", who: principal.Principal{Account: "ada", Role: principal.RoleAdmin}, facts: admins, inner: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, raw := range every {
@@ -130,7 +130,7 @@ func TestOwnerHandlerRoles(t *testing.T) {
 				default:
 					refusal = errOwnerSelf
 				}
-				person := tc.who.Role != local.RoleService && tc.who.Role != local.RoleRoot // the box is refused only bad input
+				person := tc.who.Role != principal.RoleService && tc.who.Role != principal.RoleRoot // the box is refused only bad input
 				if out.Err == nil || person && out.Err.Message != refusal.Error() {
 					t.Fatalf("%s: refused with %+v, want %q", raw, out.Err, refusal)
 				}
@@ -152,7 +152,7 @@ func TestOwnerHandlerRoles(t *testing.T) {
 // A frostline-admin's set never takes a record over (REVIEW-1703 finding 1) and claims runs only: the service and root
 // alone record who owns a device. Claiming an unowned run, or one already theirs, is allowed.
 func TestOwnerAdminSetNeverTakesOver(t *testing.T) {
-	ada := local.Principal{Account: "ada", Role: local.RoleAdmin}
+	ada := principal.Principal{Account: "ada", Role: principal.RoleAdmin}
 	for _, tc := range []struct {
 		refusal error // nil = allowed
 		name    string
@@ -208,7 +208,7 @@ func TestOwnerReadsFailClosed(t *testing.T) {
 	for _, raw := range []string{`{"action":"get","kind":"run","name":"r1"}`, `{"action":"list","kind":"run"}`} {
 		args, err := decoders(map[string]service.Handler{"_owner": h})["_owner"](json.RawMessage(raw))
 		must(t, err)
-		out, _ := h(t.Context(), &service.Request{Principal: local.Principal{Account: "ada", Role: local.RoleAdmin}, Args: args})
+		out, _ := h(t.Context(), &service.Request{Principal: principal.Principal{Account: "ada", Role: principal.RoleAdmin}, Args: args})
 		if out.Code == 0 || out.Err == nil || out.Result != nil {
 			t.Fatalf("%s on a closed store: %+v", raw, out)
 		}

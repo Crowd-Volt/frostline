@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -33,7 +33,7 @@ type mediaCase struct {
 	env     map[string]string
 	device  string
 	account string
-	role    local.Role // the caller's role (default: the service user)
+	role    principal.Role // the caller's role (default: the service user)
 	input   []byte
 	owner   bool
 }
@@ -53,10 +53,10 @@ func (m *mediaCase) serve(t *testing.T, verbs *Verbs, verb, args string) (servic
 	var artifacts []sent
 	role := m.role
 	if role == "" {
-		role = local.RoleService
+		role = principal.RoleService
 	}
 	call := &service.Request{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: io.Discard, Reply: wire.ReplyText, Output: wire.OutputJSON,
-		Commit: func() error { return nil }, Principal: local.Principal{Role: role}, Env: m.env, Device: wire.DeviceID(m.device),
+		Commit: func() error { return nil }, Principal: principal.Principal{Role: role}, Env: m.env, Device: wire.DeviceID(m.device),
 		RunOwnerOnly: m.owner,
 		Artifact: func(a wire.Artifact, f *os.File) error {
 			body, rerr := io.ReadAll(f)
@@ -64,7 +64,7 @@ func (m *mediaCase) serve(t *testing.T, verbs *Verbs, verb, args string) (servic
 			return rerr
 		}}
 	if m.account != "" {
-		call.Team, call.Principal = true, local.Principal{Account: m.account, Role: local.RoleMember, UID: 1001}
+		call.Team, call.Principal = true, principal.Principal{Account: m.account, Role: principal.RoleMember, UID: 1001}
 	}
 	if m.input != nil {
 		file, ferr := os.CreateTemp(t.TempDir(), "in-*.tar")
@@ -528,8 +528,8 @@ func TestLastStopIsNotSharedAcrossDelegatedCallers(t *testing.T) {
 	if string(got["ok"]) != "true" {
 		t.Fatalf("the stopper reads their own: %v", got)
 	}
-	a := &service.Request{Principal: local.Principal{UID: 7, Account: "alice"}}
-	b := &service.Request{Principal: local.Principal{UID: 7, Account: "bob"}}
+	a := &service.Request{Principal: principal.Principal{UID: 7, Account: "alice"}}
+	b := &service.Request{Principal: principal.Principal{UID: 7, Account: "bob"}}
 	if callerKey(a) == callerKey(b) {
 		t.Error("two members behind one uid share a last stop")
 	}

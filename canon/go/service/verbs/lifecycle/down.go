@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -202,7 +202,7 @@ func (h *Down) supervisorGone(ctx context.Context, r *downRec, until time.Time) 
 
 func target(c *service.Request, device string) ports.RunAs {
 	account := c.Principal.Account
-	if c.Principal.Role == local.RoleService {
+	if c.Principal.Role == principal.RoleService {
 		account = ""
 	}
 	return ports.RunAs{Device: device, Account: account, Env: c.Env}

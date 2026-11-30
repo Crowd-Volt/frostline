@@ -13,13 +13,13 @@ import (
 	"time"
 
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/service"
 )
 
 // sessionCall runs one _session call through the handler as who.
-func sessionCall(t *testing.T, h service.Handler, who local.Principal, args string) (service.Reply, map[string]json.RawMessage) {
+func sessionCall(t *testing.T, h service.Handler, who principal.Principal, args string) (service.Reply, map[string]json.RawMessage) {
 	t.Helper()
 	typed, err := decoders(map[string]service.Handler{"_session": h})["_session"](json.RawMessage(args))
 	must(t, err)
@@ -31,7 +31,7 @@ func sessionCall(t *testing.T, h service.Handler, who local.Principal, args stri
 	return out, res
 }
 
-var serviceUser = local.Principal{Account: "frostline", Role: local.RoleService}
+var serviceUser = principal.Principal{Account: "frostline", Role: principal.RoleService}
 
 func jsonArg(t *testing.T, v any) string {
 	t.Helper()
@@ -46,10 +46,10 @@ func TestSessionHandlerRolesAndOperations(t *testing.T) {
 	h := sessionHandler(store, fixedAdmins{in: []string{"ada"}}, state)
 	args := func(m map[string]string) string { return jsonArg(t, m) }
 
-	if out, _ := sessionCall(t, h, local.Principal{Account: "mallory", Role: local.RoleMember}, args(map[string]string{"action": "list"})); out.Code == 0 {
+	if out, _ := sessionCall(t, h, principal.Principal{Account: "mallory", Role: principal.RoleMember}, args(map[string]string{"action": "list"})); out.Code == 0 {
 		t.Fatalf("a member listed sessions: %+v", out)
 	}
-	if out, _ := sessionCall(t, h, local.Principal{Account: "ada", Role: local.RoleAdmin}, args(map[string]string{"action": "list"})); out.Code != 0 {
+	if out, _ := sessionCall(t, h, principal.Principal{Account: "ada", Role: principal.RoleAdmin}, args(map[string]string{"action": "list"})); out.Code != 0 {
 		t.Fatalf("a direct admin was refused: %+v", out)
 	}
 	doc := `{"id":"s1","state":"launching","run":"` + filepath.Join(state, "runs", "s1") + `","secrets":{"file":"/x","names":["A"]}}`

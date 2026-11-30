@@ -17,6 +17,7 @@ import (
 	"frostline/api/local"
 	"frostline/api/signedmanifest"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -137,8 +138,8 @@ func enrollManifest(sign manifestSigner) service.Reply {
 	return enrollResult(m)
 }
 
-func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p local.Principal, origin wire.Origin, action, value string) service.Reply {
-	if p.Delegated || p.Role != local.RoleRoot && p.Role != local.RoleAdmin && p.Role != local.RoleMember {
+func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p principal.Principal, origin wire.Origin, action, value string) service.Reply {
+	if p.Delegated || p.Role != principal.RoleRoot && p.Role != principal.RoleAdmin && p.Role != principal.RoleMember {
 		return enrollRefusal(wire.CodeDenied, errors.New("_enroll is for the box's people, not the service"))
 	}
 	switch action {
@@ -175,8 +176,8 @@ func enrollServe(ctx context.Context, store enrollStore, member enrollAccount, s
 	}
 }
 
-func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p local.Principal, name string) service.Reply {
-	if p.Role == local.RoleMember && name != p.Account {
+func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, sign manifestSigner, p principal.Principal, name string) service.Reply {
+	if p.Role == principal.RoleMember && name != p.Account {
 		return enrollRefusal(wire.CodeDenied, errors.New("a member may invite only itself; an admin invites others"))
 	}
 	uid, err := member(name)
@@ -214,8 +215,8 @@ func enrollMint(ctx context.Context, store enrollStore, member enrollAccount, si
 
 // enrollRevoke withdraws an unused code by the id its mint printed. Only an administrator does: a member who lost a code asks
 // its admin, and a withdrawn code is one the box no longer knows (redeem says what it says for any unknown code).
-func enrollRevoke(ctx context.Context, store enrollStore, p local.Principal, id string) service.Reply {
-	if p.Role != local.RoleRoot && p.Role != local.RoleAdmin {
+func enrollRevoke(ctx context.Context, store enrollStore, p principal.Principal, id string) service.Reply {
+	if p.Role != principal.RoleRoot && p.Role != principal.RoleAdmin {
 		return enrollRefusal(wire.CodeDenied, errors.New("only an administrator withdraws an invite"))
 	}
 	if !sqlite.ValidEnrollID(id) {

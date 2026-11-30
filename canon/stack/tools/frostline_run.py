@@ -1872,7 +1872,7 @@ class TypedArgsError(ValueError):
 
 
 def catalog_search(args: object) -> dict[str, Any]:
-    """search() in a script: the Go front answers it with the ranking the MCP search tool uses (go/cli/codemode)"""
+    """search() in a script: the Go front answers it with the ranking the MCP search tool uses (go/codemode)"""
     try:
         reply = json.loads(subprocess.run([str(SEARCH_FRONT), '_search', json.dumps(args)], capture_output=True, timeout=20).stdout)
     except (OSError, subprocess.SubprocessError, ValueError):

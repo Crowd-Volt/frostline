@@ -15,7 +15,7 @@ import (
 // pythonSession runs a snippet against frostline_session.py with the store's state folder.
 func pythonSession(ctx context.Context, t *testing.T, store *Store, code string) *exec.Cmd {
 	t.Helper()
-	tools, err := filepath.Abs("../../../stack/tools")
+	tools, err := filepath.Abs("../../stack/tools")
 	if err != nil {
 		t.Fatal(err)
 	}

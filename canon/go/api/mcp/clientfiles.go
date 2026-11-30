@@ -9,7 +9,7 @@ import (
 	"io"
 	"slices"
 
-	"frostline/cli/codemode"
+	"frostline/codemode"
 )
 
 // ReadClientRequest reads the agent's next request line, holding no more than the server's own limit. A longer line is

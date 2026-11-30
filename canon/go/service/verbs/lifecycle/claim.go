@@ -6,15 +6,15 @@ import (
 	"regexp"
 	"slices"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/authz"
 )
 
-// sessionID is an agent session's id (cli/session.Valid): the session's own device is a-ID, at most 16 characters.
+// sessionID is an agent session's id (session.Valid): the session's own device is a-ID, at most 16 characters.
 var sessionID = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,13}$`) //nolint:gochecknoglobals // a compiled constant
 
 // Claim serves the verb `claim ID`: an agent's own fresh session device (a-ID) becomes its member's before its first
@@ -49,7 +49,7 @@ func (h *Claim) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 		return service.Reply{}, failure(wire.CodeDenied, fmt.Sprintf("a session claims only its own device (%s); this call is for %s", device, c.Device))
 	}
 	p := c.Principal
-	if (p.Role != local.RoleMember && p.Role != local.RoleAdmin) || p.Account == "" {
+	if (p.Role != principal.RoleMember && p.Role != principal.RoleAdmin) || p.Account == "" {
 		return service.Reply{}, failure(wire.CodeDenied, "claim is for the box's people, not the service")
 	}
 	if !c.Team {

@@ -24,7 +24,7 @@ FRONT = {
 - **Kit.** `["frostline-front"]`: the front binary the kit builds, pins and ships (`put_front` in `make_kit412.py`).
   No Python module is listed, because none runs.
 - **MCP.** The per-verb tool mapping comes from `MCP_TOOLS` (the tools the Go front serves), checked against the
-  recorded list in `canon/go/cli/codemode/testdata/mcp-tools.json`.
+  recorded list in `canon/go/codemode/testdata/mcp-tools.json`.
 - **`impl` is unchanged.** It still says whether the core dispatches the verb natively; a FRONT verb the core never
   receives keeps `legacy`.
 - **Guard and policy.** Derived as for any verb: the core still enforces ownership and admission for every call the

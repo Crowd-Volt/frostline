@@ -120,7 +120,7 @@ class McpTools(unittest.TestCase):
         """Every string literal of the Go MCP server, its tool schemas and the front's `mcp` help reaches agents: the
         same internal-word rule as the docs, and no lab app names (the kit's old check on frostline_mcp.py)."""
         go = Path(__file__).resolve().parents[3] / 'go'
-        files = sorted((go / 'api/mcp').glob('*.go')) + [go / 'cli/codemode/mcptools.go', go / 'cmd/frostline/mcp.go']
+        files = sorted((go / 'api/mcp').glob('*.go')) + [go / 'codemode/mcptools.go', go / 'cmd/frostline/mcp.go']
         literal = re.compile(r'"((?:[^"\\\n]|\\.)*)"|`([^`]*)`')
         checked = 0
         for path in files:

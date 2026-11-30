@@ -16,8 +16,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/schema"
 )
 
@@ -41,7 +41,8 @@ type recordDirectory struct {
 
 // openRecordDirectory never opens a caller-supplied path on the service host.
 // Its identity is persisted separately from any file written by the recorder.
-func openRecordDirectory(state string, principal local.Principal, device wire.DeviceID, scope recordScope, args *schema.RecordArgs) (*recordDirectory, error) {
+func openRecordDirectory(state string, principal principal.Principal, device wire.DeviceID, scope recordScope,
+	args *schema.RecordArgs) (*recordDirectory, error) {
 	if principal.Account == "" || device == "" || scope.SessionID == "" || scope.BootID == "" {
 		return nil, errRecordDirectory
 	}
@@ -126,7 +127,7 @@ func publishTake(base, staged, key string, take *os.Root) error {
 
 // beginRecording reserves a complete take plus its output tar before creating a
 // directory. Every archive upload shares the same admission mutex.
-func (b *archiveBudget) beginRecording(ctx context.Context, state string, principal local.Principal,
+func (b *archiveBudget) beginRecording(ctx context.Context, state string, principal principal.Principal,
 	device wire.DeviceID, scope recordScope, args *schema.RecordArgs) (*recordDirectory, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 )
 
 // svcUID is the service account's uid in these tests.
@@ -20,11 +20,11 @@ const svcUID = 990
 
 // member is the sender of a call a member makes as themselves; delegate is one the service account (uid svc) makes for acct.
 func member(uid uint32) sender {
-	return senderOf(local.Principal{UID: uid, Account: "u" + string(rune('a'+uid%26))})
+	return senderOf(principal.Principal{UID: uid, Account: "u" + string(rune('a'+uid%26))})
 }
 
 func delegate(acct string) sender {
-	return senderOf(local.Principal{UID: svcUID, Account: acct, Role: local.RoleMember, Delegated: true})
+	return senderOf(principal.Principal{UID: svcUID, Account: acct, Role: principal.RoleMember, Delegated: true})
 }
 
 func TestPreviousInputIsAddedAsTheLastKeyOfTheReplyObject(t *testing.T) {
@@ -123,7 +123,7 @@ func TestADelegatedCallsTailResultGoesToTheAccountItWasMadeFor(t *testing.T) {
 	if tl.take(device, delegate("bob")) != nil {
 		t.Fatal("bob took alice's previous_input through the service route")
 	}
-	if tl.take(device, senderOf(local.Principal{UID: svcUID, Account: "svc"})) != nil {
+	if tl.take(device, senderOf(principal.Principal{UID: svcUID, Account: "svc"})) != nil {
 		t.Fatal("the service's own call took the result made for alice")
 	}
 	if tl.take(device, member(1000)) != nil {
@@ -243,7 +243,7 @@ func TestAWatchHoldsItsDeviceUntilItEnds(t *testing.T) {
 			}
 			return func() { released.Add(1) }
 		}}}
-	call := &Request{Principal: local.Principal{UID: 1000, Account: "alice"}, Device: "d1"}
+	call := &Request{Principal: principal.Principal{UID: 1000, Account: "alice"}, Device: "d1"}
 	running := make(chan struct{})
 	end := s.track(call, func(context.Context) *Tail { close(running); return &Tail{} }, "d1", time.Now().Add(time.Minute))
 	if held.Load() != 1 || released.Load() != 0 || deviceHeld != "d1" {

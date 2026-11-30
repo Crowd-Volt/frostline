@@ -16,12 +16,12 @@ import (
 	"frostline/api/mcp"
 	"frostline/api/wire"
 	"frostline/cli/callerio"
-	"frostline/cli/codemode"
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
 	"frostline/cli/machine"
-	"frostline/cli/session"
+	"frostline/codemode"
 	"frostline/render"
+	"frostline/session"
 )
 
 // remoteMCP serves MCP through a context: a pipe over one call to the box's server; this end reads execute's check files.

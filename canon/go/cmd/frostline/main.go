@@ -20,7 +20,6 @@ import (
 	"frostline/api/wire"
 	"frostline/cli/argparse"
 	"frostline/cli/callerio"
-	"frostline/cli/codemode"
 	"frostline/cli/compare"
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
@@ -28,9 +27,10 @@ import (
 	"frostline/cli/remote"
 	"frostline/cli/rn"
 	"frostline/cli/serve"
-	"frostline/cli/session"
+	"frostline/codemode"
 	"frostline/render"
 	"frostline/schema"
+	"frostline/session"
 )
 
 const coreSocket = "/run/frostline/core.sock"

@@ -342,9 +342,7 @@ class Friction3Timeout(unittest.TestCase):
         self,
     ) -> None:
         self.assertEqual((RUN.DEFAULT_TIMEOUT_S, RUN.MAX_TIMEOUT_S), (300.0, 600.0))
-        tools = json.loads(
-            (CANON / "go/cli/codemode/testdata/mcp-tools.json").read_text()
-        )
+        tools = json.loads((CANON / "go/codemode/testdata/mcp-tools.json").read_text())
         execute = next(tool for tool in tools if tool["name"] == "execute")
         timeout = execute["inputSchema"]["properties"]["timeout"]
         self.assertEqual(

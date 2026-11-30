@@ -4,7 +4,7 @@ import json
 import sys
 from pathlib import Path
 
-TOOLS = Path(__file__).resolve().parents[3] / "stack" / "tools"
+TOOLS = Path(__file__).resolve().parents[2] / "stack" / "tools"
 sys.path.insert(0, str(TOOLS))
 
 import frostline_code_mode as CODE  # noqa: E402

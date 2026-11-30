@@ -29,10 +29,11 @@ import (
 	clientlocal "frostline/cli/local"
 	"frostline/cli/remote"
 	"frostline/cli/serve"
-	"frostline/cli/session"
+	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/authz"
+	"frostline/session"
 )
 
 // The test binary stands in for the box's front when these are set (testPipeFront): the core it calls, the program it
@@ -188,10 +189,10 @@ func newTestCore(t *testing.T) *testCore {
 		t.Fatal(err)
 	}
 	srv, err := service.NewServer(&service.Config{
-		Accounts: local.SystemAccounts(), Policies: local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid())}), //nolint:gosec // a uid
+		Admission: local.NewAdmission(local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid())}), local.SystemAccounts()), //nolint:gosec // a uid
 		Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: "/etc/passwd"},
 		Verbs: service.NewManifest(rows, nil), Decoders: decoders, Natives: natives,
-		Park: func(context.Context, local.Principal, int64, *os.File) (string, error) {
+		Park: func(context.Context, principal.Principal, int64, *os.File) (string, error) {
 			core.mu.Lock()
 			defer core.mu.Unlock()
 			core.parked++

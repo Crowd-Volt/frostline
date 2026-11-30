@@ -55,7 +55,7 @@ esac
 		}
 		state = host.State
 		// a team box (frostline-users lists this account) whose connected peer is the service account itself
-		cfg.Policies = local.StaticPolicy(local.Policy{SvcUID: uid, UsersGID: u32(gid)})
+		cfg.Admission = local.NewAdmission(local.StaticPolicy(local.Policy{SvcUID: uid, UsersGID: u32(gid)}), local.SystemAccounts())
 		cfg.Sessions = rowanIsUp{}
 		catalogRows, err := service.ManifestFromSchema(catalog())
 		must(t, err)

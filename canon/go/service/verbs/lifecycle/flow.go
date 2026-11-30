@@ -13,8 +13,8 @@ import (
 	"strings"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -77,7 +77,7 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	step := &ports.FlowStep{Env: c.Env, Stdout: c.Stdout, Stderr: c.Stderr, Commit: c.Commit, Output: string(c.Output), Device: string(c.Device),
 		Args: c.Args.Argv(), RunOwnerOnly: c.RunOwnerOnly, WantOutput: args.Output != nil, WantPicture: args.FailureAs != nil,
 		Tree: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) }}
-	if c.Principal.Role != local.RoleService {
+	if c.Principal.Role != principal.RoleService {
 		step.Account = c.Principal.Account
 	}
 	if c.TTY.Stdout {
@@ -101,7 +101,7 @@ func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	}()
 	switch {
 	case errors.Is(err, ports.ErrFlowNotCommitted):
-		return service.Reply{Code: local.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage, Effect: wire.EffectNone}}, nil
+		return service.Reply{Code: principal.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: principal.RefusedMessage, Effect: wire.EffectNone}}, nil
 	case err != nil && !ran.Started:
 		if ctx.Err() != nil {
 			return service.Reply{Code: 130}, nil // the call ended before the engine started: the pipeline reports it

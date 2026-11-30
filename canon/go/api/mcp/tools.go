@@ -17,7 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"frostline/cli/codemode"
+	"frostline/codemode"
 )
 
 const maxCheckPathBytes = 1024

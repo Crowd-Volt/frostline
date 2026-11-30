@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -95,7 +95,7 @@ func removeArgs(t *testing.T, raw string) service.Args {
 	return args
 }
 
-func runRemove(t *testing.T, h *Remove, p local.Principal, raw string, mode wire.OutputMode) (service.Reply, string, string) {
+func runRemove(t *testing.T, h *Remove, p principal.Principal, raw string, mode wire.OutputMode) (service.Reply, string, string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
 	reply, err := h.Handle(t.Context(), &service.Request{Stdout: &out, Stderr: &errOut, Output: mode, Args: removeArgs(t, raw), Principal: p, Team: true})
@@ -109,7 +109,7 @@ func TestRemoveTakesTheCallersOwnApp(t *testing.T) {
 	for name, c := range map[string]struct {
 		target string
 		want   string
-		who    local.Principal
+		who    principal.Principal
 	}{
 		"member by short name": {"Probe", "alice/Probe", member},
 		"member qualified":     {"alice/Probe", "alice/Probe", member},
@@ -146,7 +146,7 @@ type refusalCase struct {
 	class   string
 	message string
 	next    string
-	who     local.Principal
+	who     principal.Principal
 	exit    int
 }
 
@@ -157,7 +157,7 @@ const (
 
 // The refusals are the replies a stock 4.38.6 box gave (lab 5, 11-29): their class, exit and words.
 func TestRemoveRefusalsAreStocks(t *testing.T) {
-	notFound := func(who local.Principal, target, shown string) refusalCase {
+	notFound := func(who principal.Principal, target, shown string) refusalCase {
 		return refusalCase{who: who, args: `{"target":` + quote(target) + `}`, exit: 7, class: "not-found", message: "no added app called " + shown, next: "frostline apps"}
 	}
 	for name, c := range map[string]refusalCase{
@@ -248,7 +248,7 @@ func TestRemoveIsRefusedWhileALiveSessionRunsTheApp(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			reg := newRegistry()
-			for _, who := range []local.Principal{member, admin} {
+			for _, who := range []principal.Principal{member, admin} {
 				args := `{"target":"alice/Probe","force":true}`
 				reply, out, _ := runRemove(t, removeHandler(t, reg, c.docs), who, args, wire.OutputJSON)
 				o := decode(t, out)

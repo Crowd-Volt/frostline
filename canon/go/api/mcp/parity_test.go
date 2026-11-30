@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"testing"
 
-	"frostline/cli/codemode"
+	"frostline/codemode"
 )
 
 type cannedReply struct {
@@ -208,7 +208,7 @@ func runGo(t *testing.T, s *session, version string) ([]string, []invokeCall) {
 // goldenFile holds what frostline_mcp.serve answered for each scripted session, recorded before the Python server
 // was deleted (FROSTLINE_RECORD_MCP_GOLDEN=1 with FROSTLINE_MCP_ORACLE naming the oracle.py of a tree that still has
 // frostline_mcp.py). Temp paths read {DIR}; only the tools list, the fl.d.ts text and successful search pages are
-// masked, because they follow the catalog and cli/codemode checks them.
+// masked, because they follow the catalog and codemode checks them.
 const goldenFile = "testdata/python-sessions.json"
 
 type goldenSession struct {

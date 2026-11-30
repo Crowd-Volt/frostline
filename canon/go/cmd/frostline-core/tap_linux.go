@@ -20,9 +20,9 @@ import (
 	"frostline/adapters/guest/validated"
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
 	"frostline/domain/budget"
 	"frostline/domain/model"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -151,7 +151,7 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 	}
 	sessionOwner := session.Owner
 	role := call.Principal.Role
-	if sessionOwner != "" && sessionOwner != model.Owner(call.Principal.Account) && role != local.RoleRoot && role != local.RoleService {
+	if sessionOwner != "" && sessionOwner != model.Owner(call.Principal.Account) && role != principal.RoleRoot && role != principal.RoleService {
 		return tap.Call{}, model.Fail(model.CodeDenied, model.StagePlan, model.EffectNone, "device is private to its owner")
 	}
 	if sessionOwner == "" {

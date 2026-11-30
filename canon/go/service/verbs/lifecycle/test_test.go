@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -148,7 +148,7 @@ func (s *testStage) request(t *testing.T, raw string, got *artifacts) (*service.
 	t.Cleanup(func() { _ = input.Close() })
 	var out, errOut strings.Builder
 	c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &errOut, Args: testArgs(t, raw), InputFile: input, InputKind: wire.FDInDir,
-		Principal: local.Principal{Account: "alice", Role: local.RoleMember, UID: 1002}, Team: true, Device: "u1002-d1", Verb: "test"}
+		Principal: principal.Principal{Account: "alice", Role: principal.RoleMember, UID: 1002}, Team: true, Device: "u1002-d1", Verb: "test"}
 	if got != nil {
 		c.Artifact = got.send
 	}
@@ -447,7 +447,7 @@ func TestAPlainTestOnTheSoloBoxRunsOnTheDeviceItWasPicked(t *testing.T) {
 		return ports.StopAnswer{}, nil
 	}
 	c, _, _ := s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, newArtifacts())
-	c.Device, c.Team, c.Principal = "", false, local.Principal{Role: local.RoleService}
+	c.Device, c.Team, c.Principal = "", false, principal.Principal{Role: principal.RoleService}
 	if reply, err := s.handle.Handle(t.Context(), c); err != nil || reply.Code != 0 {
 		t.Fatalf("reply %+v, %v", reply, err)
 	}

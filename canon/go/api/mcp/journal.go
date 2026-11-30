@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"frostline/cli/codemode"
+	"frostline/codemode"
 )
 
 // Journal appends one line per tool call to the caller's journal (frostline_errors.journal_entry), when

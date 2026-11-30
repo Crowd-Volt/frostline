@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"frostline/api/wire"
+	"frostline/domain/principal"
 )
 
 // Policy is /etc/frostline/callers.json: the sudoers policy for bin/frostline written as data by install.sh from the same
@@ -228,31 +229,6 @@ func ParsePolicy(b []byte) (Policy, error) {
 	return p, nil
 }
 
-// Role is how a connected principal was admitted.
-type Role string
-
-// The roles.
-const (
-	RoleRoot    Role = "root"    // uid 0: single-user semantics
-	RoleService Role = "service" // the service user itself (bin/frostline run as the service account)
-	RoleAdmin   Role = "admin"   // the recorded installing admin (sudoers: ADMIN ALL=(svc) NOPASSWD: bin/frostline)
-	RoleMember  Role = "member"  // a member of frostline-users on a team box
-)
-
-// Principal is a connected, admitted caller. Account is the peer uid's account name; it replaces SUDO_USER. A request never
-// carries identity.
-type Principal struct {
-	Account string
-	Role    Role
-	Groups  []uint32
-	UID     uint32
-	GID     uint32
-	PID     int32
-	// Delegated marks a call the service account made for Account (wire Call.ActingFor): UID, GID, Groups and PID are the
-	// service's, Account and Role are the account's.
-	Delegated bool
-}
-
 // Refusal is a connection the §3 table refuses. Message is what the front prints; the exit status is RefusedExit.
 type Refusal struct {
 	Reason  string // for the service log
@@ -260,13 +236,6 @@ type Refusal struct {
 }
 
 func (r *Refusal) Error() string { return r.Reason }
-
-// RefusedExit is the exit status of a refused connection.
-const RefusedExit = 125
-
-// RefusedMessage is the line a refused caller sees (today sudo -n printed "sudo: a password is required" and exited 1).
-const RefusedMessage = "frostline: this account may not use Frostline on this box. An admin adds people with " +
-	"`sudo usermod -aG frostline-users NAME`; the new member then logs in again."
 
 // FileAccounts is the account database read from the passwd and group files, re-parsed only when either file changes
 // (identity, size or modification time), so a group change applies to the next call and repeated checks cost a stat.
@@ -445,14 +414,14 @@ type Accounts interface {
 //	  kernel's supplementary vector) AND in the live
 //	  account database                                 → allow, member (a removal from the group takes effect at once)
 //	anyone else                                        → refuse
-func (pol Policy) Admit(p Peer, accounts Accounts) (Principal, error) {
-	deny := func(reason string) (Principal, error) {
-		return Principal{}, &Refusal{Reason: reason, Message: RefusedMessage}
+func (pol Policy) Admit(p Peer, accounts Accounts) (principal.Principal, error) {
+	deny := func(reason string) (principal.Principal, error) {
+		return principal.Principal{}, &Refusal{Reason: reason, Message: principal.RefusedMessage}
 	}
-	var role Role
+	var role principal.Role
 	switch {
 	case p.UID == 0:
-		role = RoleRoot
+		role = principal.RoleRoot
 	case p.NoNewPrivs:
 		return deny(fmt.Sprintf("uid %d pid %d has NoNewPrivs set", p.UID, p.PID))
 	case !p.Alive:
@@ -462,11 +431,11 @@ func (pol Policy) Admit(p Peer, accounts Accounts) (Principal, error) {
 	case p.UID == pol.SvcUID && !p.SameMountNS:
 		return deny(fmt.Sprintf("service uid pid %d is in another mount namespace", p.PID))
 	case p.UID == pol.SvcUID:
-		role = RoleService
+		role = principal.RoleService
 	case pol.AdminUID != nil && p.UID == *pol.AdminUID:
-		role = RoleAdmin
+		role = principal.RoleAdmin
 	case pol.UsersGID != nil && inGroups(*pol.UsersGID, p) && liveMember(accounts, p.UID, *pol.UsersGID):
-		role = RoleMember
+		role = principal.RoleMember
 	default:
 		return deny(fmt.Sprintf("uid %d is neither the admin nor in the users group", p.UID))
 	}
@@ -479,10 +448,10 @@ func (pol Policy) Admit(p Peer, accounts Accounts) (Principal, error) {
 	}
 	// The legacy CLI treats a SUDO_USER outside its owner grammar as no caller at all (single-user authority): an account
 	// it cannot represent is refused here, before anything runs for it.
-	if (role == RoleAdmin || role == RoleMember) && !accountRE.MatchString(name) {
+	if (role == principal.RoleAdmin || role == principal.RoleMember) && !accountRE.MatchString(name) {
 		return deny(fmt.Sprintf("account %q is not a name Frostline can act for", name))
 	}
-	return Principal{UID: p.UID, GID: p.GID, Groups: p.Groups, PID: p.PID, Account: name, Role: role}, nil
+	return principal.Principal{UID: p.UID, GID: p.GID, Groups: p.Groups, PID: p.PID, Account: name, Role: role}, nil
 }
 
 // Delegate is who a call from the admitted principal p acts as, given the account its call says it is made for
@@ -493,12 +462,12 @@ func (pol Policy) Admit(p Peer, accounts Accounts) (Principal, error) {
 // admit is refused here, never answered as the service. A call that names nobody, root, or the service's own account is
 // the kit's own job and stays the service's; so does any call on a box that is not a team box (single-user authority),
 // and any statement from a principal that is not the service account (void: it can only keep its own authority).
-func (pol Policy) Delegate(p Principal, actingFor string, accounts Accounts) (Principal, error) {
-	if actingFor == "" || p.Role != RoleService || pol.UsersGID == nil || actingFor == "root" || actingFor == p.Account {
+func (pol Policy) Delegate(p principal.Principal, actingFor string, accounts Accounts) (principal.Principal, error) {
+	if actingFor == "" || p.Role != principal.RoleService || pol.UsersGID == nil || actingFor == "root" || actingFor == p.Account {
 		return p, nil
 	}
-	deny := func(reason string) (Principal, error) {
-		return Principal{}, &Refusal{Reason: reason, Message: RefusedMessage}
+	deny := func(reason string) (principal.Principal, error) {
+		return principal.Principal{}, &Refusal{Reason: reason, Message: principal.RefusedMessage}
 	}
 	if !accountRE.MatchString(actingFor) {
 		return deny(fmt.Sprintf("service pid %d made a call for %q, which is not an account name Frostline can act for", p.PID, actingFor))
@@ -507,19 +476,19 @@ func (pol Policy) Delegate(p Principal, actingFor string, accounts Accounts) (Pr
 	if err != nil {
 		return deny(fmt.Sprintf("service pid %d made a call for %q: %v", p.PID, actingFor, err))
 	}
-	role := RoleMember
+	role := principal.RoleMember
 	switch {
 	case uid == 0 || uid == p.UID:
 		return p, nil
 	case pol.AdminUID != nil && uid == *pol.AdminUID:
-		role = RoleAdmin
+		role = principal.RoleAdmin
 	case !liveMember(accounts, uid, *pol.UsersGID):
 		return deny(fmt.Sprintf("service pid %d made a call for %q (uid %d), who is neither the admin nor in the users group", p.PID, actingFor, uid))
 	}
 	if name, nerr := accounts.Name(uid); nerr != nil || name != actingFor {
 		return deny(fmt.Sprintf("service pid %d made a call for %q, which uid %d does not carry", p.PID, actingFor, uid))
 	}
-	return Principal{UID: p.UID, GID: p.GID, Groups: p.Groups, PID: p.PID, Account: actingFor, Role: role, Delegated: true}, nil
+	return principal.Principal{UID: p.UID, GID: p.GID, Groups: p.Groups, PID: p.PID, Account: actingFor, Role: role, Delegated: true}, nil
 }
 
 // accountRE is frostline_users.OWNER_RE.

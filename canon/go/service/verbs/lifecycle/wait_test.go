@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
@@ -51,10 +51,10 @@ func newWaitRig(t *testing.T, session map[string]any, sessErr error, steps map[s
 
 func (r *waitRig) run(t *testing.T, account string, team bool, device, args string) (service.Reply, map[string]any, string) {
 	t.Helper()
-	c := &service.Request{Args: decoded(t, "wait", args), Principal: local.Principal{Account: account, Role: local.RoleMember}, Team: team,
+	c := &service.Request{Args: decoded(t, "wait", args), Principal: principal.Principal{Account: account, Role: principal.RoleMember}, Team: team,
 		Device: wire.DeviceID(device), Output: wire.OutputJSON}
 	if account == "" {
-		c.Principal.Role = local.RoleService
+		c.Principal.Role = principal.RoleService
 	}
 	var out, errOut statusOut
 	c.Stdout, c.Stderr = &out, &errOut

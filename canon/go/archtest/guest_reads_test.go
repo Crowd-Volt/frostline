@@ -185,13 +185,13 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: the run's launcher stdout and the controller's unit-cgroup.json
 		"api/mcp/journal.go:toolCall",                                    // host: appends to the caller's own journal
 		"api/mcp/tools.go:readLocal",                                     // host: reads the caller's own file
-		"cli/codemode/capabilities.go:readBounded",                       // host: the installed kit's own files
-		"cli/session/keeper.go:StartKeeper",                              // host: the caller's own session lock
-		"cli/session/proc_linux.go:processStat",                          // host: a numeric /proc path of the caller's own process
-		"cli/session/store.go:Read",                                      // host: the caller's own session store
-		"cli/session/store.go:Lock",                                      // host: the caller's own session store
-		"cli/session/store.go:write",                                     // host: the caller's own session store
-		"cli/session/store.go:List",                                      // host: the caller's own session store
+		"codemode/capabilities.go:readBounded",                           // host: the installed kit's own files
+		"session/keeper.go:StartKeeper",                                  // host: the caller's own session lock
+		"session/proc_linux.go:processStat",                              // host: a numeric /proc path of the caller's own process
+		"session/store.go:Read",                                          // host: the caller's own session store
+		"session/store.go:Lock",                                          // host: the caller's own session store
+		"session/store.go:write",                                         // host: the caller's own session store
+		"session/store.go:List",                                          // host: the caller's own session store
 		"cmd/frostline/mcp.go:kitRelease",                                // host: the installed kit's own files
 		"cmd/frostline-core/blob_assemble.go:need",                       // host: the core-owned member blob store
 		"cmd/frostline-core/blob_assemble.go:pinInputs",                  // host: the core-owned member blob store

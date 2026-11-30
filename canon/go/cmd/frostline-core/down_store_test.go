@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
@@ -118,7 +118,7 @@ func downOn(t *testing.T, d *lifecycleverbs.Down) string {
 	}
 	var out bytes.Buffer
 	c := &service.Request{Stdout: &out, Output: wire.OutputJSON, Args: args, Team: true, Device: "d1",
-		Principal: local.Principal{Role: local.RoleMember, Account: "alice", UID: 1001}}
+		Principal: principal.Principal{Role: principal.RoleMember, Account: "alice", UID: 1001}}
 	if _, err := d.Handle(t.Context(), c); err != nil {
 		t.Fatal(err)
 	}

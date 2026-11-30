@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/service"
 )
 
@@ -85,11 +85,11 @@ func statusCall(t *testing.T, account string, team bool, device string) *service
 	if err != nil {
 		t.Fatal(err)
 	}
-	role := local.RoleMember
+	role := principal.RoleMember
 	if account == "" {
-		role = local.RoleService
+		role = principal.RoleService
 	}
-	return &service.Request{Args: args, Principal: local.Principal{Account: account, Role: role},
+	return &service.Request{Args: args, Principal: principal.Principal{Account: account, Role: role},
 		Team: team, Device: wire.DeviceID(device), Output: wire.OutputJSON, Reply: wire.ReplyText}
 }
 

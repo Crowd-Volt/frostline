@@ -5,6 +5,8 @@ import (
 	"os"
 	"reflect"
 	"testing"
+
+	"frostline/domain/principal"
 )
 
 // book is a box's account database for the delegation tests: names to uids, and each uid's groups.
@@ -51,7 +53,7 @@ func teamBox() (Policy, book) {
 	}
 }
 
-var theService = Principal{UID: svcUID, GID: svcUID, PID: 77, Account: "frostline", Role: RoleService}
+var theService = principal.Principal{UID: svcUID, GID: svcUID, PID: 77, Account: "frostline", Role: principal.RoleService}
 
 // A call the service account makes for an account is decided as that account's, with the service's own uid: the rules of
 // the account it serves, never the service's.
@@ -59,8 +61,8 @@ func TestAServiceCallMadeForAnAccountIsThatAccountsCall(t *testing.T) {
 	pol, accounts := teamBox()
 	for name, tc := range map[string]struct {
 		who  string
-		role Role
-	}{"a member": {"alice", RoleMember}, "the admin": {"rowan", RoleAdmin}} {
+		role principal.Role
+	}{"a member": {"alice", principal.RoleMember}, "the admin": {"rowan", principal.RoleAdmin}} {
 		got, err := pol.Delegate(theService, tc.who, accounts)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
@@ -115,11 +117,11 @@ func TestACallForAnAccountTheBoxDoesNotAdmitIsRefused(t *testing.T) {
 // Only the service account speaks for another. Anyone else's statement is void: their own authority, never another's.
 func TestOnlyTheServiceAccountMaySpeakForAnother(t *testing.T) {
 	pol, accounts := teamBox()
-	for name, peer := range map[string]Principal{
-		"a member":   {UID: aliceUID, Account: "alice", Role: RoleMember},
-		"the admin":  {UID: adminUID, Account: "rowan", Role: RoleAdmin},
-		"root":       {UID: 0, Account: "root", Role: RoleRoot},
-		"a stranger": {UID: bobUID, Account: "bob", Role: RoleMember},
+	for name, peer := range map[string]principal.Principal{
+		"a member":   {UID: aliceUID, Account: "alice", Role: principal.RoleMember},
+		"the admin":  {UID: adminUID, Account: "rowan", Role: principal.RoleAdmin},
+		"root":       {UID: 0, Account: "root", Role: principal.RoleRoot},
+		"a stranger": {UID: bobUID, Account: "bob", Role: principal.RoleMember},
 	} {
 		for _, who := range []string{"rowan", "bob", "alice", "frostline"} {
 			got, err := pol.Delegate(peer, who, accounts)

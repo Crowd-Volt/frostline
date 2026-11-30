@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"frostline/cli/codemode"
+	"frostline/codemode"
 )
 
 const journalOracle = `

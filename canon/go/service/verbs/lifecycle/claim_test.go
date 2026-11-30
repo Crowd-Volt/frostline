@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/authz"
@@ -111,7 +111,7 @@ func (claimFacts) UID(account string) (uint32, bool, error) {
 }
 func (claimFacts) Owner(string) (string, bool, error) { return "", false, nil }
 
-func runClaim(t *testing.T, book *claimBook, p *local.Principal, device wire.DeviceID, raw string) *claimed {
+func runClaim(t *testing.T, book *claimBook, p *principal.Principal, device wire.DeviceID, raw string) *claimed {
 	t.Helper()
 	var out bytes.Buffer
 	h := &Claim{Reads: claimReads(book)}
@@ -128,8 +128,8 @@ func (c *claimed) code() wire.Code {
 }
 
 var (
-	aliceP = &local.Principal{Role: local.RoleMember, Account: "alice"} //nolint:gochecknoglobals // fixed test principals
-	carolP = &local.Principal{Role: local.RoleAdmin, Account: "carol"}  //nolint:gochecknoglobals // the operator
+	aliceP = &principal.Principal{Role: principal.RoleMember, Account: "alice"} //nolint:gochecknoglobals // fixed test principals
+	carolP = &principal.Principal{Role: principal.RoleAdmin, Account: "carol"}  //nolint:gochecknoglobals // the operator
 )
 
 // An agent claims its own fresh session device: the record an `up` makes, and a repeat leaves it as it is.
@@ -149,7 +149,7 @@ func TestAMemberClaimsItsOwnSessionDevice(t *testing.T) {
 // The refusals. Each leaves the records as they were.
 func TestAClaimRefusesEveryDeviceButTheCallersOwnFreshOne(t *testing.T) {
 	for _, tc := range []struct {
-		p      *local.Principal
+		p      *principal.Principal
 		owners map[string]string
 		name   string
 		device wire.DeviceID
@@ -162,8 +162,8 @@ func TestAClaimRefusesEveryDeviceButTheCallersOwnFreshOne(t *testing.T) {
 		{aliceP, map[string]string{"a-theirs": "bob"}, "another member's session device, named", "a-theirs", `{"session":"theirs"}`, wire.CodeDenied},
 		{aliceP, map[string]string{"a-ops": "carol"}, "a device the operator owns", "", `{"session":"ops"}`, wire.CodeDenied},
 		{carolP, map[string]string{"a-theirs": "bob"}, "the operator, on a member's device", "", `{"session":"theirs"}`, wire.CodeDenied},
-		{&local.Principal{Role: local.RoleService, Account: "frostline"}, nil, "the service itself", "", `{"session":"mine"}`, wire.CodeDenied},
-		{&local.Principal{Role: local.RoleRoot}, nil, "root, who has no account to own it", "", `{"session":"mine"}`, wire.CodeDenied},
+		{&principal.Principal{Role: principal.RoleService, Account: "frostline"}, nil, "the service itself", "", `{"session":"mine"}`, wire.CodeDenied},
+		{&principal.Principal{Role: principal.RoleRoot}, nil, "root, who has no account to own it", "", `{"session":"mine"}`, wire.CodeDenied},
 		{aliceP, nil, "an id that is no session id", "", `{"session":"../x"}`, wire.CodeUsage},
 		{aliceP, nil, "an id too long for a device name", "", `{"session":"0123456789abcdef"}`, wire.CodeUsage},
 		{aliceP, nil, "no id", "", `{}`, wire.CodeUsage},
@@ -193,7 +193,7 @@ func TestAClaimRefusesEveryDeviceButTheCallersOwnFreshOne(t *testing.T) {
 // A member's agent claims for the member: the service-side CLI made the call for her, and the record is hers, not the service's.
 func TestAClaimMadeForAMemberIsTheMembers(t *testing.T) {
 	book := &claimBook{owners: map[string]string{}}
-	viaService := &local.Principal{Role: local.RoleMember, Account: "alice", UID: 990, Delegated: true}
+	viaService := &principal.Principal{Role: principal.RoleMember, Account: "alice", UID: 990, Delegated: true}
 	if got := runClaim(t, book, viaService, "", `{"session":"s1"}`); got.err != nil || book.owners["a-s1"] != "alice" {
 		t.Fatalf("%v %v", got.err, book.owners)
 	}
@@ -223,7 +223,7 @@ func TestAClaimOnASingleOwnerBoxChangesNothing(t *testing.T) {
 // member's account (root or the service), and another member's default device is reserved to them. Neither record is written.
 func TestAClaimDoesNotTakeWhatUpRefusesOnAnUnownedDevice(t *testing.T) {
 	for _, tc := range []struct {
-		p       *local.Principal
+		p       *principal.Principal
 		running map[string]bool
 		name    string
 		raw     string
@@ -233,7 +233,7 @@ func TestAClaimDoesNotTakeWhatUpRefusesOnAnUnownedDevice(t *testing.T) {
 		{aliceP, map[string]bool{"a-s1": false}, "an ended session's device", `{"session":"s1"}`, true},
 		{aliceP, map[string]bool{"a-s2": true}, "another device is running", `{"session":"s1"}`, true},
 		{aliceP, nil, "another member's default device (an account named a-bob)", `{"session":"bob"}`, false},
-		{&local.Principal{Role: local.RoleMember, Account: "a-bob"}, nil, "the member's own default device", `{"session":"bob"}`, true},
+		{&principal.Principal{Role: principal.RoleMember, Account: "a-bob"}, nil, "the member's own default device", `{"session":"bob"}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			book := &claimBook{owners: map[string]string{}, running: tc.running, proc: t.TempDir()}

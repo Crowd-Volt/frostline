@@ -26,7 +26,7 @@ sys.argv = _argv
 
 
 # The execute tool's arguments, as the Go front serves them (recorded list; ruling 34).
-EXECUTE_ARGS = set(next(t for t in json.loads((Path(__file__).resolve().parents[3] / 'go/cli/codemode/testdata/mcp-tools.json').read_text())
+EXECUTE_ARGS = set(next(t for t in json.loads((Path(__file__).resolve().parents[3] / 'go/codemode/testdata/mcp-tools.json').read_text())
                        if t['name'] == 'execute')['inputSchema']['properties'])
 
 

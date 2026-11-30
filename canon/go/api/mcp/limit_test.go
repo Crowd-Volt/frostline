@@ -8,7 +8,7 @@ import (
 	"syscall"
 	"testing"
 
-	"frostline/cli/codemode"
+	"frostline/codemode"
 )
 
 type failingInvoker struct{ err error }

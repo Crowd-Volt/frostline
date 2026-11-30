@@ -123,8 +123,8 @@ func main() {
 		service.Native{Name: "tap", Handle: tapHandler, Repeat: service.Journaled, Gate: service.GrantRequired, OnLiveDevice: true},
 		service.Native{Name: "look", Handle: fakeReply("look"), Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: true})
 	srv, err := service.NewServer(&service.Config{
-		Policies: local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid())}), //nolint:gosec // a uid
-		Accounts: local.SystemAccounts(), Facts: noFacts{}, Verbs: verbs, Decoders: decoders,
+		Admission: local.NewAdmission(local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid())}), local.SystemAccounts()), //nolint:gosec // a uid
+		Facts: noFacts{}, Verbs: verbs, Decoders: decoders,
 		Natives: natives, EnvKeep: keep,
 	})
 	if err != nil || nativesErr != nil {

@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"frostline/api/mcp"
-	"frostline/cli/codemode"
 	"frostline/cli/frontdocs"
-	"frostline/cli/session"
+	"frostline/codemode"
+	"frostline/session"
 )
 
 func mcpApp(t *testing.T, state, self string, stdin string) (*frontend, *bytes.Buffer, *bytes.Buffer) {

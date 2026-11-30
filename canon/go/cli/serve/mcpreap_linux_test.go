@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"frostline/cli/session"
+	"frostline/session"
 )
 
 // sleeper starts script under sh with mark in its environment ("" for none) and returns the shell and what it prints

@@ -97,8 +97,8 @@ func TestAServiceUserCallNamesTheMemberItServesThroughTheRealFront(t *testing.T)
 	}
 	admin, users := uint32(41003), uint32(45000)
 	srv, err := service.NewServer(&service.Config{
-		Accounts: actingBox{}, Facts: actingFacts{},
-		Policies: local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid()), AdminUID: &admin, UsersGID: &users}), //nolint:gosec // a uid
+		Facts: actingFacts{},
+		Admission: local.NewAdmission(local.StaticPolicy(local.Policy{SvcUID: uint32(os.Getuid()), AdminUID: &admin, UsersGID: &users}), actingBox{}), //nolint:gosec // a uid
 		Verbs:    service.NewManifest([]service.Verb{{Name: "down", Impl: service.ImplGo, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}}}, nil),
 		Decoders: map[string]service.ArgsDecoder{"down": service.SchemaDecoder(&cat, "down")}, Natives: natives,
 	})

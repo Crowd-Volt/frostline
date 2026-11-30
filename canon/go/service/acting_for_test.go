@@ -6,6 +6,8 @@ import (
 
 	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
+	"frostline/ports"
 )
 
 // teamAccounts is reviewFacts' box as the account database: alice and bob are members, carol the admin, frostline the service.
@@ -38,13 +40,23 @@ func (teamAccounts) GroupIDs(uid uint32) ([]uint32, error) {
 	return []uint32{uid}, nil
 }
 
-func teamPolicy() local.Policy {
-	admin, users := uint32(1003), uint32(500)
-	return local.Policy{AdminUID: &admin, UsersGID: &users, SvcUID: 990}
+// admitterOf is a policy in force as one snapshot, over the delegation tests' account book.
+func admitterOf(policy local.Policy) ports.Admitter {
+	snapshot, err := local.NewAdmission(local.StaticPolicy(policy), teamAccounts{}).Current()
+	if err != nil {
+		panic(err)
+	}
+	return snapshot
 }
 
-func serviceCall() local.Principal {
-	return local.Principal{UID: 990, Role: local.RoleService, Account: "frostline", PID: 5}
+// teamPolicy is the team box's policy in force.
+func teamPolicy() ports.Admitter {
+	admin, users := uint32(1003), uint32(500)
+	return admitterOf(local.Policy{AdminUID: &admin, UsersGID: &users, SvcUID: 990})
+}
+
+func serviceCall() principal.Principal {
+	return principal.Principal{UID: 990, Role: principal.RoleService, Account: "frostline", PID: 5}
 }
 
 // REVIEW-1799b P1: the service-side CLI relays a member's verb through the installed front, so the core met the service
@@ -52,7 +64,6 @@ func serviceCall() local.Principal {
 func TestAServiceCallMadeForAMemberIsDecidedAsTheMembersOwn(t *testing.T) {
 	t.Parallel()
 	server := reviewServer(t, map[string]string{"alice": "alice", "bob": "bob"}, &scopeSessions{})
-	server.cfg.Accounts = teamAccounts{}
 	pol := teamPolicy()
 	verb := &Verb{Name: "tap", Impl: ImplGo}
 	onBobs := &wire.Call{Verb: "tap", Device: "bob"}
@@ -83,7 +94,6 @@ func TestAServiceCallMadeForAMemberIsDecidedAsTheMembersOwn(t *testing.T) {
 func TestAServiceCallMadeForAnAccountTheBoxRefusesIsRefused(t *testing.T) {
 	t.Parallel()
 	server := reviewServer(t, nil, &scopeSessions{})
-	server.cfg.Accounts = teamAccounts{}
 	for _, who := range []string{"mallory", "alice\n", "../bob", "bob/../alice"} {
 		if _, err := server.actingAs(teamPolicy(), serviceCall(), &wire.Call{ActingFor: who}); err == nil {
 			t.Errorf("a call made for %q was served", who)
@@ -95,11 +105,10 @@ func TestAServiceCallMadeForAnAccountTheBoxRefusesIsRefused(t *testing.T) {
 func TestAMembersOwnCallCannotSpeakForAnother(t *testing.T) {
 	t.Parallel()
 	server := reviewServer(t, nil, &scopeSessions{})
-	server.cfg.Accounts = teamAccounts{}
-	alice := local.Principal{UID: 1001, Role: local.RoleMember, Account: "alice"}
+	alice := principal.Principal{UID: 1001, Role: principal.RoleMember, Account: "alice"}
 	for _, who := range []string{"carol", "bob", "frostline", "root"} {
 		got, err := server.actingAs(teamPolicy(), alice, &wire.Call{ActingFor: who})
-		if err != nil || got.Account != "alice" || got.Role != local.RoleMember || got.Delegated {
+		if err != nil || got.Account != "alice" || got.Role != principal.RoleMember || got.Delegated {
 			t.Errorf("naming %s: %+v %v", who, got, err)
 		}
 	}

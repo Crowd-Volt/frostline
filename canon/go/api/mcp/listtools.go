@@ -4,7 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 
-	"frostline/cli/codemode"
+	"frostline/codemode"
 )
 
 // ListToolsReport is `frostline mcp --list-tools`: how big each tool is, and a digest of the whole schema, for a kit release.

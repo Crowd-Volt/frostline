@@ -6,16 +6,16 @@ import (
 	"encoding/json"
 	"testing"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
 )
 
 // REVIEW-1799b P1. A call the service account makes for a member (the service-side CLI relaying her verb through the front)
 // reaches these handlers as that member: UID and PID are the service's, Account and Role hers. Their owner rules bind it.
-var aliceViaTheService = local.Principal{Role: local.RoleMember, Account: "alice", UID: 990, Delegated: true} //nolint:gochecknoglobals // a fixed test principal
+var aliceViaTheService = principal.Principal{Role: principal.RoleMember, Account: "alice", UID: 990, Delegated: true} //nolint:gochecknoglobals // a fixed test principal
 
 func TestARemoveMadeForAMemberCannotTakeAnotherMembersApp(t *testing.T) {
 	for _, target := range []string{"bob/Probe", "Probe", "/state/apps/bob/Probe.app"} {
@@ -38,7 +38,7 @@ func TestARemoveMadeForAMemberCannotTakeAnotherMembersApp(t *testing.T) {
 // cache build's own cleanup), as before. A call a person makes through the service-side CLI never arrives as it.
 func TestARemoveThatNamesNobodyIsTheKitsOwn(t *testing.T) {
 	reg := newRegistry()
-	if reply, _, _ := runRemove(t, removeHandler(t, reg, nil), local.Principal{Role: local.RoleService, Account: "frostline", UID: 990}, `{"target":"bob/Probe"}`, wire.OutputJSON); reply.Code != 0 || len(reg.removed) != 1 {
+	if reply, _, _ := runRemove(t, removeHandler(t, reg, nil), principal.Principal{Role: principal.RoleService, Account: "frostline", UID: 990}, `{"target":"bob/Probe"}`, wire.OutputJSON); reply.Code != 0 || len(reg.removed) != 1 {
 		t.Fatalf("exit %d, removed %v", reply.Code, reg.removed)
 	}
 }
@@ -58,7 +58,7 @@ func TestAppsMadeForAMemberAsksForHerOwn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []local.Principal{aliceViaTheService, {Role: local.RoleService, UID: 990}} {
+	for _, p := range []principal.Principal{aliceViaTheService, {Role: principal.RoleService, UID: 990}} {
 		var out bytes.Buffer
 		if _, err := (&Apps{reads}).Handle(context.Background(), &service.Request{Stdout: &out, Stderr: &bytes.Buffer{}, Output: wire.OutputJSON, Args: args, Principal: p, Team: true}); err != nil {
 			t.Fatal(err)

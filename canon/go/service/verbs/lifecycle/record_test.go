@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -153,7 +153,7 @@ func (h *recordHarness) call(raw string, mode wire.OutputMode) (service.Reply, s
 	h.t.Helper()
 	var out, errOut bytes.Buffer
 	c := &service.Request{Stdout: &out, Stderr: &errOut, Output: mode, Args: recordArgs(h.t, raw),
-		Principal: local.Principal{Account: "alice", UID: 1001}, Team: true, Device: "d1", Env: map[string]string{"LANG": "C.UTF-8"}, Remote: h.remote}
+		Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true, Device: "d1", Env: map[string]string{"LANG": "C.UTF-8"}, Remote: h.remote}
 	reply, err := h.record.Handle(h.t.Context(), c)
 	if err != nil {
 		h.t.Fatal(err)
@@ -298,7 +298,7 @@ func TestAStepThatCouldNotBeCommittedIsRefusedAndLeavesNothing(t *testing.T) {
 	h := newRecord(t, liveDocs())
 	h.steps.err = ports.ErrNotCommitted
 	reply, _, _ := h.recordCallNoJSON(`{"out":"` + callerPath + `","background":true}`)
-	if reply.Code != local.RefusedExit || reply.Started || h.takes.discarded != 1 {
+	if reply.Code != principal.RefusedExit || reply.Started || h.takes.discarded != 1 {
 		t.Fatalf("reply %+v discarded %d", reply, h.takes.discarded)
 	}
 }
@@ -314,7 +314,7 @@ func (h *recordHarness) recordCallNoJSON(raw string) (service.Reply, string, str
 	h.t.Helper()
 	var out, errOut bytes.Buffer
 	c := &service.Request{Stdout: &out, Stderr: &errOut, Output: wire.OutputJSON, Args: recordArgs(h.t, raw),
-		Principal: local.Principal{Account: "alice", UID: 1001}, Team: true, Device: "d1"}
+		Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true, Device: "d1"}
 	reply, err := h.record.Handle(h.t.Context(), c)
 	if err != nil {
 		h.t.Fatal(err)
@@ -379,7 +379,7 @@ func TestAnArtifactThatCouldNotBePublishedKeepsTheTake(t *testing.T) {
 	h.takes.take.sendErr = errors.New("publish refused")
 	var errOut bytes.Buffer
 	c := &service.Request{Stdout: &bytes.Buffer{}, Stderr: &errOut, Output: wire.OutputJSON, Args: recordArgs(t, `{"out":"`+callerPath+`","seconds":2}`),
-		Principal: local.Principal{Account: "alice", UID: 1001}, Team: true, Device: "d1"}
+		Principal: principal.Principal{Account: "alice", UID: 1001}, Team: true, Device: "d1"}
 	reply, err := h.record.Handle(t.Context(), c)
 	if err != nil || reply.Code != 125 || h.takes.discarded != 0 {
 		t.Fatalf("reply %+v err %v discarded %d", reply, err, h.takes.discarded)

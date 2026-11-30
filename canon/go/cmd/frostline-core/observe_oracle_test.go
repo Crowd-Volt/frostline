@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"frostline/adapters/hostfacts"
-	"frostline/api/local"
+	"frostline/domain/principal"
 	"frostline/service"
 )
 
@@ -72,14 +72,14 @@ func TestReadGatedMatchesTheReviewersOracle(t *testing.T) {
 	facts := oracleFacts{owners: fx.Owners, uids: fx.UIDs, members: fx.Members, admins: admins}
 	var allowed, denied int
 	for _, c := range fx.Cases {
-		role, account := local.RoleMember, c.Caller
+		role, account := principal.RoleMember, c.Caller
 		switch {
 		case c.Caller == "root":
-			role, account = local.RoleRoot, ""
+			role, account = principal.RoleRoot, ""
 		case c.Service:
-			role, account = local.RoleService, ""
+			role, account = principal.RoleService, ""
 		case admins[c.Caller]:
-			role = local.RoleAdmin
+			role = principal.RoleAdmin
 		}
 		probe := newGateProbe(fx.Owners, &hostfacts.StatusSession{}, nil)
 		probe.deps.facts = facts

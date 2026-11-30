@@ -21,9 +21,9 @@ import (
 	"syscall"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/authz"
@@ -97,7 +97,7 @@ func (h *Session) Native() service.Native {
 // writes RUN/session.json and RUN/boot.json after a put, merge or boot-put as projections for `run show`, report and doctor:
 // never read back as authority.
 func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
-	box := c.Principal.Role == local.RoleService || c.Principal.Role == local.RoleRoot
+	box := c.Principal.Role == principal.RoleService || c.Principal.Role == principal.RoleRoot
 	if !box && !h.DirectAdmin(c) {
 		return refusal(wire.CodeDenied, errSessionCaller), nil
 	}

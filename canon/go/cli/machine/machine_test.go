@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/cli/codemode"
 	"frostline/cli/remote"
+	"frostline/codemode"
 )
 
 func number(n string) json.Number { return json.Number(n) }

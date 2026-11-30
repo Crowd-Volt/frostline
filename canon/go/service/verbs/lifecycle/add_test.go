@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -144,7 +144,7 @@ func addArgs(t *testing.T, raw string) service.Args {
 	return args
 }
 
-func (h *addHarness) call(t *testing.T, p local.Principal, raw string, mode wire.OutputMode) (service.Reply, string, string) {
+func (h *addHarness) call(t *testing.T, p principal.Principal, raw string, mode wire.OutputMode) (service.Reply, string, string) {
 	t.Helper()
 	input, err := os.Create(t.TempDir() + "/in")
 	if err != nil {
@@ -160,8 +160,8 @@ func (h *addHarness) call(t *testing.T, p local.Principal, raw string, mode wire
 }
 
 var (
-	admin  = local.Principal{Role: local.RoleAdmin, Account: "carol", UID: 1003}  //nolint:gochecknoglobals // fixed test principals
-	member = local.Principal{Role: local.RoleMember, Account: "alice", UID: 1001} //nolint:gochecknoglobals // fixed test principals
+	admin  = principal.Principal{Role: principal.RoleAdmin, Account: "carol", UID: 1003}  //nolint:gochecknoglobals // fixed test principals
+	member = principal.Principal{Role: principal.RoleMember, Account: "alice", UID: 1001} //nolint:gochecknoglobals // fixed test principals
 )
 
 func decode(t *testing.T, s string) map[string]any {
@@ -176,7 +176,7 @@ func decode(t *testing.T, s string) map[string]any {
 // The refusals are the replies a stock 4.38.6 box gave (lab 5, 11-29): their class, exit and words.
 func TestAddRefusalsAreStocks(t *testing.T) {
 	for name, c := range map[string]struct { //nolint:govet // a test table
-		who      local.Principal
+		who      principal.Principal
 		args     string
 		existing map[string]lifecycle.InstalledApp
 		exit     int
@@ -187,7 +187,7 @@ func TestAddRefusalsAreStocks(t *testing.T) {
 		"bad alias":  {admin, `{"source":"/x/Probe.app","name":".hidden"}`, nil, 2, "usage", "app alias must be nonempty and cannot start with a dot or contain a NUL", "frostline help add"},
 		"three part": {admin, `{"source":"/x/Probe.app","name":"a/b/c"}`, nil, 2, "usage", "--name takes an app alias or MEMBER/ALIAS", "frostline help add"},
 		"foreign ns": {member, `{"source":"/x/Probe.app","name":"carol/Probe"}`, nil, 2, "permission", "member app uploads must use the caller's own registry namespace", "frostline help add"},
-		"dotted account": {local.Principal{Role: local.RoleMember, Account: "demo.app", UID: 1009}, `{"source":"/x/Probe.app","name":"Demo"}`, nil, 2, "permission",
+		"dotted account": {principal.Principal{Role: principal.RoleMember, Account: "demo.app", UID: 1009}, `{"source":"/x/Probe.app","name":"Demo"}`, nil, 2, "permission",
 			"app registry namespace account names cannot contain dots", "ask a box administrator for an account without dots"},
 		"shared": {member, `{"source":"/x/Probe.app","name":"Probe","shared":true}`, nil, 2, "permission", "member app uploads must use the caller's own registry namespace", "frostline help add"},
 		"admin onto a member's app": {admin, `{"source":"/x/Probe.app","name":"alice/Probe"}`,

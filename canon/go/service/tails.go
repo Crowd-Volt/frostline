@@ -15,8 +15,8 @@ import (
 	"sync"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 )
 
 // Tail is what a settle left for the next call on the device.
@@ -31,14 +31,14 @@ type Tail struct {
 const tailKeep = 2 * time.Minute
 
 // sender is who an input was sent for: the kernel's uid and the account the call acts for. A call the service account makes for
-// a member (local.Policy.Delegate) keeps the service's uid and carries the member's account, so the uid alone would hand one
+// a member (api/local Policy.Delegate) keeps the service's uid and carries the member's account, so the uid alone would hand one
 // member's input result to another's next call on the same device.
 type sender struct {
 	account string
 	uid     uint32
 }
 
-func senderOf(p local.Principal) sender { return sender{uid: p.UID, account: p.Account} }
+func senderOf(p principal.Principal) sender { return sender{uid: p.UID, account: p.Account} }
 
 type tail struct {
 	done   chan struct{}

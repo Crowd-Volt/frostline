@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/service"
@@ -37,7 +37,7 @@ func probeUp(t *testing.T, device, took string) *recLauncher {
 	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
 	var out strings.Builder
 	c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &strings.Builder{}, Args: upArgs(t), Team: true,
-		Device: wire.DeviceID(device), Principal: local.Principal{Account: "alice", Role: local.RoleMember, UID: 1002}}
+		Device: wire.DeviceID(device), Principal: principal.Principal{Account: "alice", Role: principal.RoleMember, UID: 1002}}
 	if _, err := h.Handle(t.Context(), c); err != nil {
 		t.Fatal(err)
 	}

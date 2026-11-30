@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/logs"
 	"frostline/domain/model"
+	"frostline/domain/principal"
 	"frostline/domain/redact"
 	"frostline/domain/status"
 	"frostline/schema"
@@ -43,7 +43,7 @@ type logsCall struct {
 // runCall is a call that reads the box's runs: the caller's account on a team box, and the device it reads.
 func (v *Verbs) runCall(c *service.Request, r *run) *logsCall {
 	l := &logsCall{Verbs: v, r: r, c: c, team: c.Team, started: v.Clock.Now()}
-	if c.Principal.Role == local.RoleAdmin || c.Principal.Role == local.RoleMember {
+	if c.Principal.Role == principal.RoleAdmin || c.Principal.Role == principal.RoleMember {
 		l.account = c.Principal.Account
 	}
 	l.device = string(c.Device)

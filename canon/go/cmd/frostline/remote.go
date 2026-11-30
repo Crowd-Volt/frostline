@@ -18,9 +18,9 @@ import (
 	"frostline/cli/lforward"
 	"frostline/cli/local"
 	"frostline/cli/remote"
-	"frostline/cli/session"
 	"frostline/render"
 	"frostline/schema"
+	"frostline/session"
 )
 
 // remoteCaller sends one call to a member's serve; remote.Caller is the production one.

@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 )
 
 // A screen verb the Python CLI serves (ocr, motion, stats, frame, appearance, ...) is admitted Shared, next to the tail's
@@ -33,7 +33,7 @@ func TestEveryDeviceVerbWaitsForTheSettleUnlessItNeverTouchesTheScreen(t *testin
 			t.Fatalf("%s: admit %v", name, aerr)
 		}
 		start := time.Now()
-		_, ranOut := s.previousFor(ctx, &Request{Principal: local.Principal{UID: 1000}}, &verb, device, Shared)
+		_, ranOut := s.previousFor(ctx, &Request{Principal: principal.Principal{UID: 1000}}, &verb, device, Shared)
 		waited := time.Since(start) >= 50*time.Millisecond
 		ticket.Release()
 		cancel()

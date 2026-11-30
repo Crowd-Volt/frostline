@@ -12,9 +12,9 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/service"
 	"frostline/service/authz"
@@ -34,7 +34,7 @@ type mediaCall struct {
 func (v *Verbs) mediaBegin(c *service.Request, verb string) *mediaCall {
 	r := v.begin(c, verb)
 	l := &logsCall{Verbs: v, r: r, c: c, team: c.Team, started: v.Clock.Now()}
-	if c.Principal.Role == local.RoleAdmin || c.Principal.Role == local.RoleMember {
+	if c.Principal.Role == principal.RoleAdmin || c.Principal.Role == principal.RoleMember {
 		l.account = c.Principal.Account
 	}
 	l.device = string(c.Device)

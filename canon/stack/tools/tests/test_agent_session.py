@@ -1,6 +1,6 @@
 """R13 piece 1: an agent session is one MCP connection (`frostline mcp` makes it and hands its calls FROSTLINE_SESSION); its device
 is a-<id>. The default device belongs to the session, never to the account (root's ruling 1, 11-20). The records are the caller's own
-files; their lifetime is the Go front's (canon/go/cli/session).
+files; their lifetime is the Go front's (canon/go/session).
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_agent_session"""
 import importlib.util
 import io

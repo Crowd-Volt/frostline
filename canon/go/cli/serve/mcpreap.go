@@ -11,7 +11,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"frostline/cli/session"
+	"frostline/session"
 )
 
 const (

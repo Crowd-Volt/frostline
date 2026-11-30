@@ -153,7 +153,7 @@ func walkBox(t *testing.T, natives *service.Natives) (sock string, runs *walkRun
 	maps.Copy(decoders, service.NativeDecoders(cat))
 	state := t.TempDir()
 	runs, logs = &walkRuns{}, &lockedBuffer{}
-	srv, err := service.NewServer(&service.Config{Policies: local.StaticPolicy(local.Policy{SvcUID: uid}), Accounts: local.SystemAccounts(),
+	srv, err := service.NewServer(&service.Config{Admission: local.NewAdmission(local.StaticPolicy(local.Policy{SvcUID: uid}), local.SystemAccounts()),
 		Facts: hostfacts.Host{State: state}, Verbs: verbs, Decoders: decoders, EnvKeep: keep, Natives: natives,
 		CallLog: calllog.New(runs), Log: slog.New(slog.NewTextHandler(logs, nil))})
 	if err != nil {

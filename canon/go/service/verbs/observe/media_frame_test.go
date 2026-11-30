@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"frostline/adapters/pyruntime" //nolint:depguard // the frame verb is tested over the real clock protocol, on an in-memory folder
-	"frostline/api/local"
 	"frostline/domain/model"
+	"frostline/domain/principal"
 	"frostline/ports"
 )
 
@@ -206,7 +206,7 @@ func TestFrameStatusSaysWhyItCannotStep(t *testing.T) {
 		text(t, got["next"]) != "frostline down; frostline up APP --variant framestep" {
 		t.Errorf("the runner's own reason: %v", got)
 	}
-	_, got, _ = f.serve(t, &mediaCase{role: local.RoleMember}, `{"action":"status"}`)
+	_, got, _ = f.serve(t, &mediaCase{role: principal.RoleMember}, `{"action":"status"}`)
 	if next := text(t, got["next"]); !strings.HasPrefix(next, "ask your box admin") || strings.Contains(next, "--variant") {
 		t.Errorf("a member cannot pass --variant: %v", got)
 	}

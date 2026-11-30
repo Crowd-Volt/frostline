@@ -152,7 +152,7 @@ class AtTheChokePoint(unittest.TestCase):
         ask.assert_called_once_with({"namespace": "frame", "limit": 2})
 
     def test_search_in_a_script_asks_the_go_front(self) -> None:
-        """one ranking: the broker passes the arguments to the front and its refusals back (go/cli/codemode tests the ranking)"""
+        """one ranking: the broker passes the arguments to the front and its refusals back (go/codemode tests the ranking)"""
         front = (
             Path(self.enterContext(tempfile.TemporaryDirectory(prefix="fl-front-")))
             / "front"

@@ -7,8 +7,8 @@ import (
 	"os"
 
 	"frostline/adapters/hostfacts"
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/service"
 	"frostline/service/authz"
 )
@@ -25,7 +25,7 @@ import (
 func readGated(d statusDeps, verb string, next service.Handler) service.Handler {
 	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
 		caller := authz.Caller{Team: c.Team}
-		if c.Principal.Role == local.RoleAdmin || c.Principal.Role == local.RoleMember {
+		if c.Principal.Role == principal.RoleAdmin || c.Principal.Role == principal.RoleMember {
 			caller.Account = c.Principal.Account
 		}
 		if !caller.Team {

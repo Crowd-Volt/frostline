@@ -7,7 +7,7 @@ import (
 	"regexp"
 	"strings"
 
-	"frostline/cli/codemode"
+	"frostline/codemode"
 )
 
 var artifactID = regexp.MustCompile(`^[0-9a-f]{32}$`) //nolint:gochecknoglobals // a compiled constant

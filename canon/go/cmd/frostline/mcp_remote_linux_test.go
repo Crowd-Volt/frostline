@@ -21,7 +21,7 @@ import (
 	"frostline/api/https"
 	"frostline/api/wire"
 	"frostline/cli/remote"
-	"frostline/cli/session"
+	"frostline/session"
 )
 
 // remoteBox serves the box's MCP pipe (a broker around front) over the real transport and returns the dial of a context to it.

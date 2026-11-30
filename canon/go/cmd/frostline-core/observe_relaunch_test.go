@@ -13,8 +13,8 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/pyruntime"
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/service"
 )
 
@@ -109,7 +109,7 @@ func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
 			}
 			var stdout, stderr bytes.Buffer
 			call := &service.Request{Verb: wire.VerbName(verb), Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON,
-				Stdout: &stdout, Stderr: &stderr, Commit: func() error { return nil }, Principal: local.Principal{UID: uid, Role: local.RoleService}}
+				Stdout: &stdout, Stderr: &stderr, Commit: func() error { return nil }, Principal: principal.Principal{UID: uid, Role: principal.RoleService}}
 			served, _ := handlers[verb](t.Context(), call)
 			outcome := renderObservationFailure(call, served)
 			if outcome.Err == nil || outcome.Err.Code != wire.CodeNoSession || outcome.Code != 3 {

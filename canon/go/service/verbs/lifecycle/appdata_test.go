@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/service"
 )
@@ -40,9 +40,9 @@ func readsWith(steps ports.HostSteps) Reads {
 	return Reads{Steps: steps, Now: time.Now}
 }
 
-func memberCall(t *testing.T, verb, args string, role local.Role, account string, out *statusOut, output wire.OutputMode) *service.Request {
+func memberCall(t *testing.T, verb, args string, role principal.Role, account string, out *statusOut, output wire.OutputMode) *service.Request {
 	t.Helper()
-	return &service.Request{Args: decoded(t, verb, args), Principal: local.Principal{Account: account, Role: role}, Stdout: out, Stderr: &statusOut{}, Output: output}
+	return &service.Request{Args: decoded(t, verb, args), Principal: principal.Principal{Account: account, Role: role}, Stdout: out, Stderr: &statusOut{}, Output: output}
 }
 
 func rawObject(t *testing.T, text string) map[string]json.RawMessage {
@@ -75,7 +75,7 @@ func TestDataRefusesWhatItWillNotErase(t *testing.T) {
 		rec := &recorder{}
 		h := &Data{Reads: readsWith(rec)}
 		var out statusOut
-		c := memberCall(t, "data", args, local.RoleMember, "alice", &out, wire.OutputJSON)
+		c := memberCall(t, "data", args, principal.RoleMember, "alice", &out, wire.OutputJSON)
 		reply, err := h.Handle(t.Context(), c)
 		if err != nil || reply.Code != 2 || reply.Err == nil || len(rec.got) != 0 {
 			t.Fatalf("%s: %+v %v, asked %d", args, reply, err, len(rec.got))
@@ -92,7 +92,7 @@ func TestDataAsksTheStepAsTheCallerWithTheirWordsAndAnswersItsRows(t *testing.T)
 		`{"ok":true,"cmd":"data","ms":3,"dir":"/s/appdata","data":[{"device":"@alice","bundle_id":"com.a.b","bytes":2500000,"saved_at":"t","store":"/s/x"}]}`)}}
 	h := &Data{Reads: readsWith(rec)}
 	var out statusOut
-	c := memberCall(t, "data", `{"action":"list"}`, local.RoleMember, "alice", &out, wire.OutputJSON)
+	c := memberCall(t, "data", `{"action":"list"}`, principal.RoleMember, "alice", &out, wire.OutputJSON)
 	c.Device = "alice-2"
 	if reply, err := h.Handle(t.Context(), c); err != nil || reply.Code != 0 {
 		t.Fatalf("%+v %v", reply, err)
@@ -108,7 +108,7 @@ func TestDataAsksTheStepAsTheCallerWithTheirWordsAndAnswersItsRows(t *testing.T)
 		t.Fatalf("%v", obj)
 	}
 	out.Reset()
-	c = memberCall(t, "data", `{"action":"list"}`, local.RoleMember, "alice", &out, wire.OutputHuman)
+	c = memberCall(t, "data", `{"action":"list"}`, principal.RoleMember, "alice", &out, wire.OutputHuman)
 	if _, err := h.Handle(t.Context(), c); err != nil {
 		t.Fatal(err)
 	}
@@ -123,7 +123,7 @@ func TestDataClearHandsAnAdminsForceToTheStepAndAnswersABusyApp(t *testing.T) {
 	rec := &recorder{fail: map[string]error{"data": &ports.StopFailure{Class: "busy", Message: "com.a.b is running on device alice; end it first (frostline down)"}}}
 	h := &Data{Reads: readsWith(rec)}
 	var out statusOut
-	c := memberCall(t, "data", `{"action":"clear","target":"Demo","force":true}`, local.RoleMember, "root", &out, wire.OutputJSON)
+	c := memberCall(t, "data", `{"action":"clear","target":"Demo","force":true}`, principal.RoleMember, "root", &out, wire.OutputJSON)
 	reply, err := h.Handle(t.Context(), c)
 	if err != nil || reply.Code != 4 || reply.Err == nil || reply.Err.Code != wire.CodeBusy {
 		t.Fatalf("%+v %v", reply, err)
@@ -149,7 +149,7 @@ func TestSnapshotRefusesNamesAndAppsThatCouldReachAPath(t *testing.T) {
 		rec := &recorder{}
 		h := &Snapshot{Reads: readsWith(rec)}
 		var out statusOut
-		c := memberCall(t, "snapshot", args, local.RoleMember, "alice", &out, wire.OutputJSON)
+		c := memberCall(t, "snapshot", args, principal.RoleMember, "alice", &out, wire.OutputJSON)
 		reply, err := h.Handle(t.Context(), c)
 		if err != nil || reply.Code != 2 || len(rec.got) != 0 {
 			t.Fatalf("%s: %+v %v, asked %d", args, reply, err, len(rec.got))
@@ -163,7 +163,7 @@ func TestSnapshotAsksTheStepAsTheCallerAndSaysWhatItDid(t *testing.T) {
 		`{"ok":true,"action":"list","snapshots":[{"name":"fresh","bundle_id":"com.a.b","bytes":1000000,"saved_at":"t"}],"count":1,"next":"frostline snapshot rm NAME   (frees one)"}`)}}
 	h := &Snapshot{Reads: readsWith(rec)}
 	var out statusOut
-	c := memberCall(t, "snapshot", `{"action":"list"}`, local.RoleMember, "alice", &out, wire.OutputHuman)
+	c := memberCall(t, "snapshot", `{"action":"list"}`, principal.RoleMember, "alice", &out, wire.OutputHuman)
 	if reply, err := h.Handle(t.Context(), c); err != nil || reply.Code != 0 {
 		t.Fatalf("%+v %v", reply, err)
 	}
@@ -172,7 +172,7 @@ func TestSnapshotAsksTheStepAsTheCallerAndSaysWhatItDid(t *testing.T) {
 	}
 	rec.answers["snapshot"] = rawObject(t, `{"ok":true,"action":"restore","snapshot":"fresh","bundle_id":"com.a.b","device":"@alice"}`)
 	out.Reset()
-	c = memberCall(t, "snapshot", `{"action":"restore","snapshot_name":"fresh"}`, local.RoleMember, "alice", &out, wire.OutputHuman)
+	c = memberCall(t, "snapshot", `{"action":"restore","snapshot_name":"fresh"}`, principal.RoleMember, "alice", &out, wire.OutputHuman)
 	if _, err := h.Handle(t.Context(), c); err != nil || !strings.Contains(out.String(), "Restored snapshot fresh into com.a.b on device @alice") {
 		t.Fatalf("%v %q", err, out.String())
 	}
@@ -189,7 +189,7 @@ func TestDoctorChecksTheMachineForTheMemberAndExitsOneWhenItFails(t *testing.T) 
 	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "fail")}}
 	h := &Doctor{Reads: readsWith(rec)}
 	var out statusOut
-	c := memberCall(t, "doctor", `{"host":true}`, local.RoleMember, "alice", &out, wire.OutputJSON)
+	c := memberCall(t, "doctor", `{"host":true}`, principal.RoleMember, "alice", &out, wire.OutputJSON)
 	c.RunOwnerOnly = true
 	reply, err := h.Handle(t.Context(), c)
 	if err != nil || reply.Code != 1 || reply.Err == nil {
@@ -202,7 +202,7 @@ func TestDoctorChecksTheMachineForTheMemberAndExitsOneWhenItFails(t *testing.T) 
 		t.Fatalf("%v", obj)
 	}
 	out.Reset()
-	c = memberCall(t, "doctor", `{"host":true}`, local.RoleMember, "alice", &out, wire.OutputHuman)
+	c = memberCall(t, "doctor", `{"host":true}`, principal.RoleMember, "alice", &out, wire.OutputHuman)
 	if _, err := h.Handle(t.Context(), c); err != nil || !strings.Contains(out.String(), "Fix the items marked") || !strings.Contains(out.String(), "do x") {
 		t.Fatalf("%v %q", err, out.String())
 	}
@@ -213,7 +213,7 @@ func TestSnapshotOfTheThreadsTakesNoOutPath(t *testing.T) {
 	rec := &recorder{}
 	h := &Snapshot{Reads: readsWith(rec)}
 	var out statusOut
-	reply, err := h.Handle(t.Context(), memberCall(t, "snapshot", `{"out":"/home/bob/x"}`, local.RoleMember, "alice", &out, wire.OutputJSON))
+	reply, err := h.Handle(t.Context(), memberCall(t, "snapshot", `{"out":"/home/bob/x"}`, principal.RoleMember, "alice", &out, wire.OutputJSON))
 	if err != nil || reply.Code != 2 || len(rec.got) != 0 || jsonOut(t, &out)["error"] != "usage" {
 		t.Fatalf("%+v %v %d %q", reply, err, len(rec.got), out.String())
 	}
@@ -224,7 +224,7 @@ func TestDoctorAsTheServiceReadsTheMachineAndExplainsARun(t *testing.T) {
 	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "warn")}}
 	h := &Doctor{Reads: readsWith(rec)}
 	var out statusOut
-	c := memberCall(t, "doctor", `{}`, local.RoleService, "", &out, wire.OutputHuman)
+	c := memberCall(t, "doctor", `{}`, principal.RoleService, "", &out, wire.OutputHuman)
 	reply, err := h.Handle(t.Context(), c)
 	if err != nil || reply.Code != 0 || len(rec.got) != 1 || !strings.Contains(out.String(), "Ready, with the warnings above.") {
 		t.Fatalf("%+v %v %d %q", reply, err, len(rec.got), out.String())
@@ -232,7 +232,7 @@ func TestDoctorAsTheServiceReadsTheMachineAndExplainsARun(t *testing.T) {
 	rec.answers["doctor"] = rawObject(t, `{"tool":"frostline-doctor","runs":[{"outcome":"crashed","findings":[{"title":"the app aborted"}],"limits_hit":["frames cap"],"report":"/r/doctor.md"}],`+
 		`"run_dir":"/runs/r1","disk":[{"what":"state tmp","path":"/s/tmp","free_gb":3.5,"inodes_free_pct":90}],"_exit":1}`)
 	out.Reset()
-	reply, err = h.Handle(t.Context(), memberCall(t, "doctor", `{"run":"r1"}`, local.RoleService, "", &out, wire.OutputHuman))
+	reply, err = h.Handle(t.Context(), memberCall(t, "doctor", `{"run":"r1"}`, principal.RoleService, "", &out, wire.OutputHuman))
 	got := out.String()
 	if err != nil || reply.Code != 1 || !strings.Contains(got, "Launch r1: crashed") || !strings.Contains(got, "· the app aborted") ||
 		!strings.Contains(got, "Disk    state tmp /s/tmp: 3.50 GB free, 90% of inodes") || !strings.Contains(got, "Report  /r/doctor.md") {

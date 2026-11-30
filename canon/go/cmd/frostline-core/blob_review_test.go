@@ -18,8 +18,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -451,7 +451,7 @@ func TestBlobMixedConcurrentBurstHoldsTheFloor(t *testing.T) {
 	// A recording in progress: a real take with its worker's lock held, as record_cleanup_test makes one.
 	scope := writeRecordSessionFixture(t, s.state)
 	out, yes := "/caller/take", true
-	take, err := openRecordDirectory(s.state, local.Principal{Account: "rec", UID: 3000}, "dev", scope,
+	take, err := openRecordDirectory(s.state, principal.Principal{Account: "rec", UID: 3000}, "dev", scope,
 		&schema.RecordArgs{Out: &out, Background: &yes})
 	if err != nil {
 		t.Fatal(err)

@@ -17,10 +17,10 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/logs"
 	"frostline/domain/model"
+	"frostline/domain/principal"
 	"frostline/domain/redact/redacttest"
 	"frostline/domain/status"
 	"frostline/ports"
@@ -237,12 +237,12 @@ func logsReply(t *testing.T, w *oracleWorld, c *oracleCase) (map[string]json.Raw
 	if c.Team != nil {
 		call.Team = true
 		account, _ := c.Team[0].(string)
-		call.Principal = local.Principal{Account: account, Role: local.RoleMember}
+		call.Principal = principal.Principal{Account: account, Role: principal.RoleMember}
 		if service, _ := c.Team[1].(bool); service {
-			call.Principal = local.Principal{Role: local.RoleService}
+			call.Principal = principal.Principal{Role: principal.RoleService}
 		}
 	} else {
-		call.Principal = local.Principal{Role: local.RoleService}
+		call.Principal = principal.Principal{Role: principal.RoleService}
 	}
 	outcome, _ := verbs.handler("logs")(t.Context(), call)
 	var body map[string]json.RawMessage
@@ -409,7 +409,7 @@ func servedLogs(t *testing.T, host ports.LogHost, w *oracleWorld, args string) (
 	clock := Clock{Now: func() time.Time { return time.Unix(0, int64(w.Now*1e9)) }}
 	var out bytes.Buffer
 	call := &service.Request{Verb: "logs", Args: decoded, Stdout: &out, Stderr: io.Discard, Reply: wire.ReplyText, Output: wire.OutputJSON,
-		Commit: func() error { return nil }, Principal: local.Principal{Role: local.RoleService}}
+		Commit: func() error { return nil }, Principal: principal.Principal{Role: principal.RoleService}}
 	reply, _ := (&Verbs{Logs: host, Facts: worldFacts{owners: w.Owners}, Clock: clock}).handler("logs")(t.Context(), call)
 	var body map[string]json.RawMessage
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &body); err != nil {

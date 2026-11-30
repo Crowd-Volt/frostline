@@ -9,6 +9,7 @@ import (
 
 	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 )
 
 type delegationAccounts struct{}
@@ -26,10 +27,10 @@ func (delegationAccounts) GroupIDs(uid uint32) ([]uint32, error) { return []uint
 func TestEnrollRefusesTheServiceAccountActingForAPerson(t *testing.T) {
 	admin, users := uint32(1000), uint32(5000)
 	pol := local.Policy{SvcUID: 999, AdminUID: &admin, UsersGID: &users}
-	svc := local.Principal{UID: 999, Account: "frostline", Role: local.RoleService, PID: 4242}
+	svc := principal.Principal{UID: 999, Account: "frostline", Role: principal.RoleService, PID: 4242}
 	for _, tc := range []struct {
 		name string
-		who  local.Principal
+		who  principal.Principal
 	}{{"the service itself", svc}, {"acting for the admin", mustDelegate(t, pol, svc, "admin")}, {"acting for a member", mustDelegate(t, pol, svc, "alice")}} {
 		for _, action := range []string{"mint", "check", "redeem", "revoke", "manifest"} {
 			t.Run(tc.name+"/"+action, func(t *testing.T) {
@@ -42,7 +43,7 @@ func TestEnrollRefusesTheServiceAccountActingForAPerson(t *testing.T) {
 	}
 }
 
-func mustDelegate(t *testing.T, pol local.Policy, svc local.Principal, name string) local.Principal {
+func mustDelegate(t *testing.T, pol local.Policy, svc principal.Principal, name string) principal.Principal {
 	t.Helper()
 	as, err := pol.Delegate(svc, name, delegationAccounts{})
 	if err != nil || !as.Delegated {

@@ -14,8 +14,8 @@ import (
 	"slices"
 	"time"
 
-	"frostline/cli/codemode"
-	agentsession "frostline/cli/session"
+	"frostline/codemode"
+	agentsession "frostline/session"
 )
 
 // Protocols are the MCP revisions this server speaks, newest first.

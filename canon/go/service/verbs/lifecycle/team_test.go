@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/domain/lifecycle"
+	"frostline/domain/principal"
 	"frostline/service"
 	"frostline/service/authz"
 )
@@ -53,12 +53,12 @@ func TestTeamBoxViews(t *testing.T) {
 	cases := []struct {
 		want      []string
 		name      string
-		principal local.Principal
+		principal principal.Principal
 	}{
-		{[]string{"alice"}, "alice", local.Principal{Role: local.RoleMember, Account: "alice"}},
-		{[]string{"bob"}, "bob", local.Principal{Role: local.RoleMember, Account: "bob"}},
-		{[]string{"carol"}, "admin", local.Principal{Role: local.RoleAdmin, Account: "carol"}},
-		{[]string{"alice", "bob", "carol", ""}, "service", local.Principal{Role: local.RoleService}},
+		{[]string{"alice"}, "alice", principal.Principal{Role: principal.RoleMember, Account: "alice"}},
+		{[]string{"bob"}, "bob", principal.Principal{Role: principal.RoleMember, Account: "bob"}},
+		{[]string{"carol"}, "admin", principal.Principal{Role: principal.RoleAdmin, Account: "carol"}},
+		{[]string{"alice", "bob", "carol", ""}, "service", principal.Principal{Role: principal.RoleService}},
 	}
 	for _, tc := range cases {
 		for _, verb := range []string{"ps", "devices"} {
@@ -129,12 +129,12 @@ func TestARowIsJudgedByItsRunsOwner(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		want      []string
-		principal local.Principal
+		principal principal.Principal
 	}{
-		{"alice", nil, local.Principal{Role: local.RoleMember, Account: "alice"}},
-		{"bob", []string{"u1002-y"}, local.Principal{Role: local.RoleMember, Account: "bob"}},
-		{"carol", []string{"carol", "u1001-x"}, local.Principal{Role: local.RoleAdmin, Account: "carol"}},
-		{"service", []string{"carol", "u1001-w", "u1001-x", "u1002-y", "u1002-z"}, local.Principal{Role: local.RoleService}},
+		{"alice", nil, principal.Principal{Role: principal.RoleMember, Account: "alice"}},
+		{"bob", []string{"u1002-y"}, principal.Principal{Role: principal.RoleMember, Account: "bob"}},
+		{"carol", []string{"carol", "u1001-x"}, principal.Principal{Role: principal.RoleAdmin, Account: "carol"}},
+		{"service", []string{"carol", "u1001-w", "u1001-x", "u1002-y", "u1002-z"}, principal.Principal{Role: principal.RoleService}},
 	} {
 		for _, verb := range []string{"ps", "devices"} {
 			var out bytes.Buffer
@@ -175,7 +175,7 @@ func TestCodeModeSeesNoLeftover(t *testing.T) {
 	for _, runOwnerOnly := range []bool{false, true} {
 		var out bytes.Buffer
 		c := call(&out)
-		c.Team, c.RunOwnerOnly, c.Principal = true, runOwnerOnly, local.Principal{Role: local.RoleService}
+		c.Team, c.RunOwnerOnly, c.Principal = true, runOwnerOnly, principal.Principal{Role: principal.RoleService}
 		if _, err := (&Ps{Reads: reads}).Handle(context.Background(), c); err != nil {
 			t.Fatal(err)
 		}

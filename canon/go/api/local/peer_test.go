@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"frostline/domain/principal"
 )
 
 // The test binary doubles as a peer process: FROSTLINE_TEST_PEER=nnp|plain|handoff connects to FROSTLINE_TEST_SOCK.
@@ -162,7 +164,7 @@ func TestServiceUIDWithNoNewPrivsIsRefused(t *testing.T) {
 	if _, err := pol.Admit(p, names); !errors.As(err, &r) {
 		t.Fatalf("a guest-like service-uid peer was admitted: %v", err)
 	}
-	if r.Message != RefusedMessage {
+	if r.Message != principal.RefusedMessage {
 		t.Fatal(r.Message)
 	}
 	// The same uid, as a member or the admin, is refused too: NoNewPrivs is refused for every uid but root.
@@ -192,22 +194,22 @@ func TestAdmissionTable(t *testing.T) {
 	cases := []struct {
 		pol  Policy
 		name string
-		role Role
+		role principal.Role
 		peer Peer
 	}{
-		{name: "root", pol: pol, peer: live(0, 0), role: RoleRoot},
-		{name: "root with NoNewPrivs", pol: pol, peer: Peer{PID: 10, Alive: true, NoNewPrivs: true}, role: RoleRoot},
-		{name: "service user", pol: pol, peer: live(999, 999), role: RoleService},
+		{name: "root", pol: pol, peer: live(0, 0), role: principal.RoleRoot},
+		{name: "root with NoNewPrivs", pol: pol, peer: Peer{PID: 10, Alive: true, NoNewPrivs: true}, role: principal.RoleRoot},
+		{name: "service user", pol: pol, peer: live(999, 999), role: principal.RoleService},
 		{name: "service user NNP", pol: pol, peer: Peer{PID: 10, UID: 999, Alive: true, NoNewPrivs: true, SameMountNS: true}, role: ""},
 		{name: "service user in a device unit", pol: pol, peer: Peer{PID: 10, UID: 999, Alive: true, SameMountNS: true, DeviceCgroup: true}, role: ""},
 		{name: "service user in another mount namespace", pol: pol, peer: Peer{PID: 10, UID: 999, Alive: true}, role: ""},
 		{name: "member removed from the group since login", pol: pol, peer: live(1003, 1003, 500), role: ""},
-		{name: "member in a device unit is still a member", pol: pol, peer: Peer{PID: 10, UID: 1001, GID: 1001, Groups: []uint32{500}, Alive: true, DeviceCgroup: true}, role: RoleMember},
+		{name: "member in a device unit is still a member", pol: pol, peer: Peer{PID: 10, UID: 1001, GID: 1001, Groups: []uint32{500}, Alive: true, DeviceCgroup: true}, role: principal.RoleMember},
 		{name: "service user exited", pol: pol, peer: Peer{PID: 10, UID: 999}, role: ""},
-		{name: "admin", pol: pol, peer: live(1000, 1000), role: RoleAdmin},
-		{name: "admin on a single-user box", pol: Policy{SvcUID: 999, AdminUID: u32(1000)}, peer: live(1000, 1000), role: RoleAdmin},
-		{name: "member by supplementary group", pol: pol, peer: live(1001, 1001, 27, 500), role: RoleMember},
-		{name: "member by primary group", pol: pol, peer: live(1002, 500), role: RoleMember},
+		{name: "admin", pol: pol, peer: live(1000, 1000), role: principal.RoleAdmin},
+		{name: "admin on a single-user box", pol: Policy{SvcUID: 999, AdminUID: u32(1000)}, peer: live(1000, 1000), role: principal.RoleAdmin},
+		{name: "member by supplementary group", pol: pol, peer: live(1001, 1001, 27, 500), role: principal.RoleMember},
+		{name: "member by primary group", pol: pol, peer: live(1002, 500), role: principal.RoleMember},
 		{name: "member by live database only (no login vector)", pol: pol, peer: live(1002, 1002), role: ""},
 		{name: "member NNP", pol: pol, peer: Peer{PID: 10, UID: 1001, Groups: []uint32{500}, Alive: true, NoNewPrivs: true}, role: ""},
 		{name: "stranger", pol: pol, peer: live(1004, 1004, 27), role: ""},
@@ -346,7 +348,7 @@ func TestNondumpableServicePeerInTheCoresNamespaceIsAdmitted(t *testing.T) {
 		t.Fatalf("%+v", p)
 	}
 	got, err := (Policy{SvcUID: p.UID}).Admit(p, names)
-	if err != nil || got.Role != RoleService {
+	if err != nil || got.Role != principal.RoleService {
 		t.Fatalf("%+v %v", got, err)
 	}
 }

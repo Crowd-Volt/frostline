@@ -15,9 +15,9 @@ import (
 	"time"
 
 	"frostline/api/https"
-	"frostline/api/local"
 	"frostline/api/wire"
 	memberserve "frostline/cli/serve"
+	"frostline/domain/principal"
 	"frostline/service"
 )
 
@@ -165,9 +165,9 @@ func TestServeParksALargeOutput(t *testing.T) {
 	}
 	native := map[string]service.Handler{"_blob": blobHandler(s), "mcp": handler}
 	released := make(chan []string, 4)
-	b := newBoxPark(t, true, time.Second, native, nil, func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error) {
+	b := newBoxPark(t, true, time.Second, native, nil, func(ctx context.Context, p principal.Principal, size int64, src *os.File) (string, error) {
 		return s.parkArtifact(ctx, p.Account, p.UID, size, src)
-	}, func(p local.Principal, shas []string) {
+	}, func(p principal.Principal, shas []string) {
 		s.releaseParked(p.UID, shas)
 		released <- shas
 	})

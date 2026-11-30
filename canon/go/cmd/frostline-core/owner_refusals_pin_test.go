@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/service"
 )
 
@@ -24,11 +24,11 @@ func TestOwnerRefusalsPinned(t *testing.T) {
 	const runsOnly = "_owner: an admin may set the owner of a run only, never of a device"
 	const taken = "_owner: owned by another account"
 	const usage = "usage: _owner get|set|clear|list KIND [NAME [OWNER]]"
-	svc := local.Principal{Account: "frostline", Role: local.RoleService}
-	root := local.Principal{Account: "root", Role: local.RoleRoot}
-	adminAda := local.Principal{Account: "ada", Role: local.RoleAdmin}
-	memberAda := local.Principal{Account: "ada", Role: local.RoleMember}
-	mallory := local.Principal{Account: "mallory", Role: local.RoleMember}
+	svc := principal.Principal{Account: "frostline", Role: principal.RoleService}
+	root := principal.Principal{Account: "root", Role: principal.RoleRoot}
+	adminAda := principal.Principal{Account: "ada", Role: principal.RoleAdmin}
+	memberAda := principal.Principal{Account: "ada", Role: principal.RoleMember}
+	mallory := principal.Principal{Account: "mallory", Role: principal.RoleMember}
 	groupAdmins := fixedAdmins{in: []string{"ada"}}
 	for _, tc := range []struct {
 		facts   fixedAdmins
@@ -37,15 +37,15 @@ func TestOwnerRefusalsPinned(t *testing.T) {
 		message string
 		code    wire.Code
 		origin  wire.Origin
-		who     local.Principal
+		who     principal.Principal
 		exit    int
 		inner   bool // a Code Mode inner call (RunOwnerOnly)
 		noArgs  bool // the call carries no decoded arguments
 	}{
 		// :250 the caller may not use _owner at all (directAdmin, :223, says no)
 		{name: "member outside the group", who: mallory, facts: groupAdmins, args: `{"action":"get","kind":"run","name":"r1"}`, exit: 2, code: wire.CodeDenied, message: caller},
-		{name: "role none", who: local.Principal{Account: "ada"}, facts: groupAdmins, args: `{"action":"list","kind":"run"}`, exit: 2, code: wire.CodeDenied, message: caller},
-		{name: "admin with no account", who: local.Principal{Role: local.RoleAdmin}, facts: fixedAdmins{in: []string{""}}, args: `{"action":"list","kind":"run"}`, exit: 2, code: wire.CodeDenied, message: caller},
+		{name: "role none", who: principal.Principal{Account: "ada"}, facts: groupAdmins, args: `{"action":"list","kind":"run"}`, exit: 2, code: wire.CodeDenied, message: caller},
+		{name: "admin with no account", who: principal.Principal{Role: principal.RoleAdmin}, facts: fixedAdmins{in: []string{""}}, args: `{"action":"list","kind":"run"}`, exit: 2, code: wire.CodeDenied, message: caller},
 		{name: "admin through MCP", who: adminAda, facts: groupAdmins, origin: wire.OriginMCP, args: `{"action":"get","kind":"run","name":"r1"}`, exit: 2, code: wire.CodeDenied, message: caller},
 		{name: "admin through serve", who: adminAda, facts: groupAdmins, origin: wire.OriginServe, args: `{"action":"get","kind":"run","name":"r1"}`, exit: 2, code: wire.CodeDenied, message: caller},
 		{name: "admin through a forced SSH key", who: adminAda, facts: groupAdmins, origin: wire.OriginSSHForced, args: `{"action":"get","kind":"run","name":"r1"}`, exit: 2, code: wire.CodeDenied, message: caller},
@@ -116,12 +116,12 @@ func TestOwnerRefusalsPinned(t *testing.T) {
 // admin's get and list). The message is the store's own, so it is checked to carry the closed-database text, and not to be
 // mistaken for a usage refusal.
 func TestOwnerStoreFailureIsADeviceFailure(t *testing.T) {
-	svc := local.Principal{Account: "frostline", Role: local.RoleService}
-	adminAda := local.Principal{Account: "ada", Role: local.RoleAdmin}
+	svc := principal.Principal{Account: "frostline", Role: principal.RoleService}
+	adminAda := principal.Principal{Account: "ada", Role: principal.RoleAdmin}
 	for _, tc := range []struct {
 		name string
 		args string
-		who  local.Principal
+		who  principal.Principal
 	}{
 		{name: "service gets", who: svc, args: `{"action":"get","kind":"run","name":"r1"}`},
 		{name: "service lists", who: svc, args: `{"action":"list","kind":"run"}`},

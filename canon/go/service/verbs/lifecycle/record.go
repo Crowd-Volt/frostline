@@ -12,9 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/logs"
+	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -351,7 +351,7 @@ func (r *recordCall) start(ctx context.Context) (service.Reply, error) {
 	case errors.Is(err, ports.ErrNotCommitted):
 		// the sender or its authorization changed between admission and the step's start: nothing started
 		_ = take.Discard(context.WithoutCancel(ctx))
-		return service.Reply{Code: local.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage, Effect: wire.EffectNone}}, nil
+		return service.Reply{Code: principal.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: principal.RefusedMessage, Effect: wire.EffectNone}}, nil
 	case err != nil && !background && r.finished(take):
 		// the take ran and ended in a failure of its own (a still screen, no first frame): its folder is kept and handed over
 		failed := failureOf(err)

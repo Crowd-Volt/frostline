@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/limits"
 	"frostline/domain/model"
+	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/schema"
@@ -109,11 +109,11 @@ func statusCall(t *testing.T, account string, team bool, device string) *service
 	if err != nil {
 		t.Fatal(err)
 	}
-	role := local.RoleMember
+	role := principal.RoleMember
 	if account == "" {
-		role = local.RoleService
+		role = principal.RoleService
 	}
-	return &service.Request{Args: args, Principal: local.Principal{Account: account, Role: role},
+	return &service.Request{Args: args, Principal: principal.Principal{Account: account, Role: role},
 		Team: team, Device: wire.DeviceID(device), Output: wire.OutputJSON, Reply: wire.ReplyText}
 }
 
@@ -340,7 +340,7 @@ func TestTheStatusHandlerRefusals(t *testing.T) {
 	}}
 	installed := func(name string) bool { return name == "en_US.ISO-8859-1" }
 	facts := statusFacts{owners: map[string]string{"alice": "alice", "bob": "bob"}, members: []string{"alice", "bob", "carol"}}
-	run := func(h *Status, account string, role local.Role, output wire.OutputMode, env map[string]string) (service.Reply, string, string) {
+	run := func(h *Status, account string, role principal.Role, output wire.OutputMode, env map[string]string) (service.Reply, string, string) {
 		c := statusCall(t, account, true, "bob")
 		c.Principal.Role, c.Output, c.Env = role, output, env
 		var out, errOut statusOut
@@ -349,25 +349,25 @@ func TestTheStatusHandlerRefusals(t *testing.T) {
 		return reply, out.String(), errOut.String()
 	}
 	h := statusHandlerOf(host, facts, fakeSteps{}, time.Now, installed)
-	o, out, errOut := run(h, "alice", local.RoleMember, wire.OutputHuman, nil)
+	o, out, errOut := run(h, "alice", principal.RoleMember, wire.OutputHuman, nil)
 	if o.Err == nil || o.Code != 2 || out != "" || errOut != "✗ Device bob is private to its owner.\n  Next:  "+statusPermissionNext+"\n" {
 		t.Fatalf("member: %+v %q %q", o, out, errOut)
 	}
-	o, out, errOut = run(h, "alice", local.RoleMember, wire.OutputJSON, nil)
+	o, out, errOut = run(h, "alice", principal.RoleMember, wire.OutputJSON, nil)
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(out), &obj); o.Err == nil || err != nil || errOut != "" || obj["error"] != "permission" ||
 		obj["next"] != statusPermissionNext || obj["ms"] == nil || obj["ok"] != false || obj["cmd"] != "status" {
 		t.Fatalf("member json: %+v %q %q", o, out, errOut)
 	}
-	if _, _, errOut = run(h, "alice", local.RoleMember, wire.OutputHuman, map[string]string{"LANG": "en_US.ISO-8859-1"}); !strings.HasPrefix(errOut, "x Device bob") {
+	if _, _, errOut = run(h, "alice", principal.RoleMember, wire.OutputHuman, map[string]string{"LANG": "en_US.ISO-8859-1"}); !strings.HasPrefix(errOut, "x Device bob") {
 		t.Fatalf("ascii: %q", errOut)
 	}
-	if _, _, errOut = run(h, "alice", local.RoleMember, wire.OutputHuman,
+	if _, _, errOut = run(h, "alice", principal.RoleMember, wire.OutputHuman,
 		map[string]string{"LANG": "en_US.ISO-8859-1", "LC_ALL": "C.UTF-8"}); !strings.HasPrefix(errOut, "✗ ") {
 		t.Fatalf("LC_ALL first: %q", errOut)
 	}
 	// an admin reads another member's run no more than a member does (authz.StatusRead): the same refusal
-	o, out, errOut = run(h, "carol", local.RoleAdmin, wire.OutputHuman, nil)
+	o, out, errOut = run(h, "carol", principal.RoleAdmin, wire.OutputHuman, nil)
 	if o.Err == nil || o.Code != 2 || out != "" || errOut != "✗ Device bob is private to its owner.\n  Next:  "+statusPermissionNext+"\n" {
 		t.Fatalf("admin: %+v %q %q", o, out, errOut)
 	}
@@ -375,11 +375,11 @@ func TestTheStatusHandlerRefusals(t *testing.T) {
 	failing := statusHandlerOf(fakeHost{session: func(context.Context, string, string) (ports.StatusSession, error) {
 		return ports.StatusSession{}, os.ErrNotExist
 	}}, failingFacts{}, fakeSteps{}, time.Now, installed)
-	o, out, errOut = run(failing, "alice", local.RoleMember, wire.OutputHuman, nil)
+	o, out, errOut = run(failing, "alice", principal.RoleMember, wire.OutputHuman, nil)
 	if o.Err == nil || out != "" || errOut != "✗ "+authz.FactErrorMessage+".\n  Next:  frostline doctor   (or ask an admin)\n" {
 		t.Fatalf("fact error: %+v %q %q", o, out, errOut)
 	}
-	o, out, _ = run(failing, "alice", local.RoleMember, wire.OutputJSON, nil)
+	o, out, _ = run(failing, "alice", principal.RoleMember, wire.OutputJSON, nil)
 	if err := json.Unmarshal([]byte(out), &obj); o.Err == nil || err != nil || obj["next"] != "frostline doctor   (or ask an admin)" {
 		t.Fatalf("fact error json: %+v %q", o, out)
 	}

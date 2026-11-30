@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"frostline/adapters/pyruntime"
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/service"
 )
 
@@ -35,7 +35,7 @@ func TestLookWithAnUntrustedControlSocketStaysAFailure(t *testing.T) {
 	args, decodeErr := service.SchemaDecoder(catalog(), "look")(json.RawMessage(`{}`))
 	must(t, decodeErr)
 	call := &service.Request{Verb: "look", Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},
-		Commit: func() error { return nil }, Principal: local.Principal{UID: uid, Role: local.RoleService}}
+		Commit: func() error { return nil }, Principal: principal.Principal{UID: uid, Role: principal.RoleService}}
 	outcome, _ := observationHandlers(state, bridge, uid)["look"](t.Context(), call)
 	if outcome.Err == nil || outcome.Err.Code != wire.CodeEvidenceUnavailable || outcome.Code != 21 {
 		t.Fatalf("outcome %+v: an untrusted socket must fail as evidence-unavailable", outcome)

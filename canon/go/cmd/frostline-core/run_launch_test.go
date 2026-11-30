@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
+	"frostline/domain/principal"
 )
 
 // A run's launch is recorded from the box's own write of its session record. An admin's direct shell writes records of their own
@@ -16,11 +16,11 @@ func TestOnlyTheBoxsWriteRecordsARunsLaunch(t *testing.T) {
 	h := sessionHandler(store, fixedAdmins{in: []string{"ada"}}, state)
 	for who, c := range map[string]struct {
 		device, run string
-		as          local.Principal
+		as          principal.Principal
 		want        bool
 	}{
 		"the box":  {"d1", "r1", serviceUser, true},
-		"an admin": {"d2", "r2", local.Principal{Account: "ada", Role: local.RoleAdmin}, false},
+		"an admin": {"d2", "r2", principal.Principal{Account: "ada", Role: principal.RoleAdmin}, false},
 	} {
 		must(t, store.SetOwner(t.Context(), sqlite.OwnerRun, c.run, "ada"))
 		must(t, store.SetOwner(t.Context(), sqlite.OwnerDevice, c.device, "ada"))

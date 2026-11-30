@@ -8,10 +8,10 @@ import (
 	"os"
 	"strings"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/limits"
 	"frostline/domain/observe"
+	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
@@ -45,7 +45,7 @@ func (h *Status) Handle(ctx context.Context, c *service.Request) (service.Reply,
 		return statusFailure(wire.CodeUsage, "status takes no arguments in the native route", 2), nil
 	}
 	caller := authz.Caller{Team: c.Team}
-	if c.Principal.Role == local.RoleAdmin || c.Principal.Role == local.RoleMember {
+	if c.Principal.Role == principal.RoleAdmin || c.Principal.Role == principal.RoleMember {
 		caller.Account = c.Principal.Account
 	}
 	gated := caller.Team && caller.Account != ""

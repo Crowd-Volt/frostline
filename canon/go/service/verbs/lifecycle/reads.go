@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/principal"
 	"frostline/domain/status"
 	"frostline/ports"
 	"frostline/service"
@@ -62,7 +62,7 @@ type who struct {
 
 func (r *Reads) who(c *service.Request) who {
 	w := who{Team: c.Team}
-	if c.Principal.Role == local.RoleAdmin || c.Principal.Role == local.RoleMember {
+	if c.Principal.Role == principal.RoleAdmin || c.Principal.Role == principal.RoleMember {
 		w.Account = c.Principal.Account
 	}
 	if w.Account != "" && w.Team {

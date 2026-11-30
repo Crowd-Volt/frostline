@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -25,7 +25,7 @@ type remoteStop struct {
 	sizes []int64
 }
 
-func (r *remoteStop) call(p local.Principal) *service.Request {
+func (r *remoteStop) call(p principal.Principal) *service.Request {
 	return &service.Request{Remote: true, Principal: p, Artifact: func(a wire.Artifact, f *os.File) error {
 		if a.Out == "" {
 			if a.Size <= wire.MaxInlineArtifact {
@@ -59,7 +59,7 @@ func TestRecordStopOverARemoteFrontIsChargedOnce(t *testing.T) {
 			inodes: archiveInodeFloor + 1_000_000}, block, nil
 	}}
 	store := newBlobStore(state, budget)
-	caller := local.Principal{Account: "alice", UID: uint32(os.Getuid())} //nolint:gosec // a uid
+	caller := principal.Principal{Account: "alice", UID: uint32(os.Getuid())} //nolint:gosec // a uid
 	path, yes := "/caller/take", true
 	scope := writeRecordSessionFixture(t, state)
 	earlier := randomBytes(t, 2<<20) // uploaded before the recording starts: an open take holds its whole reservation

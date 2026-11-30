@@ -19,11 +19,11 @@ import (
 
 	"frostline/api/mcp"
 	"frostline/api/wire"
-	"frostline/cli/codemode"
 	"frostline/cli/frontdocs"
 	"frostline/cli/mcpinstall"
 	"frostline/cli/remote"
-	"frostline/cli/session"
+	"frostline/codemode"
+	"frostline/session"
 )
 
 const (

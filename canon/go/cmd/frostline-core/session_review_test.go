@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/service"
 )
 
@@ -169,7 +169,7 @@ func TestSessionAdminReadsAllAndWritesOnlyTheirOwn(t *testing.T) {
 	state := t.TempDir()
 	store := testOwners(t)
 	h := sessionHandler(store, fixedAdmins{in: []string{"ada"}}, state)
-	ada := local.Principal{Account: "ada", Role: local.RoleAdmin}
+	ada := principal.Principal{Account: "ada", Role: principal.RoleAdmin}
 	for run, owner := range map[string]string{"run-bob": "bob", "run-bob2": "bob", "run-ada": "ada"} {
 		must(t, store.SetOwner(t.Context(), sqlite.OwnerRun, run, owner))
 	}

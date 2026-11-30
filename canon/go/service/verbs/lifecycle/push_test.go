@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -128,7 +128,7 @@ func plistFile(t *testing.T, body string) *os.File {
 
 const probePlist = `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.test.probe</string></dict></plist>`
 
-func (h *pushHarness) call(t *testing.T, p local.Principal, device, raw string, kind wire.FDKind, plist *os.File, mode wire.OutputMode) (service.Reply, string) {
+func (h *pushHarness) call(t *testing.T, p principal.Principal, device, raw string, kind wire.FDKind, plist *os.File, mode wire.OutputMode) (service.Reply, string) {
 	t.Helper()
 	input := plistFile(t, "source")
 	var out bytes.Buffer
@@ -232,7 +232,7 @@ func TestAPushToARunningAppSaysSoAndNamesNoNextStep(t *testing.T) {
 
 func TestPushRefusalsAreStocks(t *testing.T) {
 	for name, c := range map[string]struct { //nolint:govet // a test table
-		who     local.Principal
+		who     principal.Principal
 		device  string
 		args    string
 		plist   string
@@ -277,7 +277,7 @@ func TestPushRefusalsAreStocks(t *testing.T) {
 func TestAPushIsRefusedInTheDeviceChecksWords(t *testing.T) {
 	live := `{"id":"s1","device":"d3","state":"ready","prefix":"/s/dn-aaaaaa/p","t_up":1000,"bound_end":1300,"supervisor_pid":4242,"supervisor_t":1099.5}`
 	for name, c := range map[string]struct { //nolint:govet // a test table
-		who     local.Principal
+		who     principal.Principal
 		force   string
 		message string
 		next    string
@@ -301,7 +301,7 @@ func TestAPushIsRefusedInTheDeviceChecksWords(t *testing.T) {
 		docs   map[string]string
 		owners map[string]string
 		args   string
-		who    local.Principal
+		who    principal.Principal
 	}{
 		"nothing runs":  {nil, nil, `{"app":"Shared","source":"/c/f"}`, admin},
 		"owned":         {map[string]string{"d3": live}, map[string]string{"d3": "alice"}, `{"app":"Shared","source":"/c/f"}`, member},
@@ -319,7 +319,7 @@ func TestAPushIsRefusedInTheDeviceChecksWords(t *testing.T) {
 
 func TestAPushNamesItsDataKeyAsTheLaunchDoes(t *testing.T) {
 	for name, c := range map[string]struct { //nolint:govet // a test table
-		who    local.Principal
+		who    principal.Principal
 		team   bool
 		device string
 		force  bool
@@ -329,9 +329,9 @@ func TestAPushNamesItsDataKeyAsTheLaunchDoes(t *testing.T) {
 		"the default device":   {member, true, "alice", false, nil, "@alice"},
 		"another of the same":  {member, true, "alice-2", false, nil, "@alice@alice-2"},
 		"an admin acting":      {admin, true, "alice", true, map[string]string{"alice": "alice"}, "@alice"},
-		"an unnamed device":    {local.Principal{Role: local.RoleMember, UID: 1000}, false, "", false, nil, "default"},
-		"auto":                 {local.Principal{Role: local.RoleMember, UID: 1000}, false, "auto", false, nil, "default"},
-		"a named device alone": {local.Principal{Role: local.RoleMember, UID: 1000}, false, "d2", false, nil, "d2"},
+		"an unnamed device":    {principal.Principal{Role: principal.RoleMember, UID: 1000}, false, "", false, nil, "default"},
+		"auto":                 {principal.Principal{Role: principal.RoleMember, UID: 1000}, false, "auto", false, nil, "default"},
+		"a named device alone": {principal.Principal{Role: principal.RoleMember, UID: 1000}, false, "d2", false, nil, "d2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := &pushHarness{files: &fakeFiles{entries: []ports.PushEntry{{Name: "f"}}}, apps: probeApps(), owners: c.owners}
@@ -484,7 +484,7 @@ func TestACodeModePushReachesOnlyADeviceItsMemberOwns(t *testing.T) {
 		runOwner string
 		args     string
 		device   string
-		who      local.Principal
+		who      principal.Principal
 		denied   bool
 	}{
 		"own registered device, nothing running": {who: member, device: "alice", args: `{"app":"Shared","source":"/c/f"}`},

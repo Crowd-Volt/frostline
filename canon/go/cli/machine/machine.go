@@ -22,10 +22,10 @@ import (
 	"syscall"
 	"time"
 
-	"frostline/cli/codemode"
 	"frostline/cli/lforward"
 	"frostline/cli/remote"
-	agentsession "frostline/cli/session"
+	"frostline/codemode"
+	agentsession "frostline/session"
 )
 
 const (

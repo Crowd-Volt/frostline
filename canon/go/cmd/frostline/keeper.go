@@ -10,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"frostline/cli/session"
+	"frostline/session"
 )
 
 const keeperLifetime = 24 * time.Hour

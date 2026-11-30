@@ -11,6 +11,7 @@ import (
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/principal"
 	"frostline/service/authz"
 )
 
@@ -149,8 +150,8 @@ func TestCommitRefusesACodeModeCallWhoseRunChangedHands(t *testing.T) {
 	verb := &Verb{Name: "tap", Impl: ImplGo}
 	call := &wire.Call{Verb: "tap", Device: "alice", RunOwnerOnly: true}
 	group := uint32(1)
-	policy := local.Policy{UsersGID: &group}
-	member := local.Principal{Account: "alice", Role: local.RoleMember}
+	policy := admitterOf(local.Policy{UsersGID: &group})
+	member := principal.Principal{Account: "alice", Role: principal.RoleMember}
 	if err := server.reauthorize(policy, member, verb, call, noArgs{}); err != nil {
 		t.Fatalf("own run refused at commit: %v", err)
 	}

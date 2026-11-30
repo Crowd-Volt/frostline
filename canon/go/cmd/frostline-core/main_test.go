@@ -23,6 +23,7 @@ import (
 	"frostline/adapters/sqlite"
 	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/authz"
@@ -164,7 +165,7 @@ func newBoxLate(t *testing.T, team bool, drain time.Duration, native, late map[s
 // newBoxPark also sets service.Config.Park, the hook that stores a remote call's large output, and Release, which hears
 // of the parked blobs a call announced when it ends.
 func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[string]service.Handler,
-	park func(context.Context, local.Principal, int64, *os.File) (string, error), release func(local.Principal, []string),
+	park func(context.Context, principal.Principal, int64, *os.File) (string, error), release func(principal.Principal, []string),
 	edit ...func(*service.Config),
 ) *box {
 	t.Helper()
@@ -231,7 +232,7 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 	bridge.archives.probe = func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveBoxBytes * 2, inodes: archiveBoxInodes * 2}, 4096, nil
 	}
-	cfg := &service.Config{Policies: reads, Accounts: local.SystemAccounts(), Verbs: verbs,
+	cfg := &service.Config{Admission: local.NewAdmission(reads, local.SystemAccounts()), Verbs: verbs,
 		Decoders: decoders(native, late), Facts: hostfacts.Host{State: state, GroupFile: group, PasswdFile: passwd, Owners: owners},
 		Legacy: bridge, EnvKeep: keep, DrainCap: drain, Natives: registered(t, native, late), Park: park, Release: release,
 		CallLog: calllog.New(hostfacts.RunCalls{Sessions: owners, State: state, UID: uid})}

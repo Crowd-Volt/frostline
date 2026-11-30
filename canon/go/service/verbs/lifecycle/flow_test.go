@@ -11,8 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -58,7 +58,7 @@ func (h *flowHarness) call(t *testing.T, raw string, edit func(*service.Request)
 	}
 	var output bytes.Buffer
 	c := &service.Request{Args: flowArgs(t, raw), InputFile: input, InputKind: wire.FDInDir, Stdout: &output, Stderr: &output, Output: wire.OutputJSON,
-		Principal: local.Principal{Account: "mia", UID: 1001, Role: local.RoleMember}, Device: "mia-1",
+		Principal: principal.Principal{Account: "mia", UID: 1001, Role: principal.RoleMember}, Device: "mia-1",
 		Artifact: func(a wire.Artifact, f *os.File) error {
 			if f == nil {
 				t.Errorf("artifact %q has no descriptor", a.Name)
@@ -120,7 +120,7 @@ func TestFlowRunsTheEngineForTheCallerAndPassesItsExitStatus(t *testing.T) {
 func TestFlowServiceCallerRunsAsTheService(t *testing.T) {
 	h := &flowHarness{runs: &fakeFlows{ran: ports.FlowRan{Started: true}}}
 	if _, _, err := h.call(t, `{"file":"/f/x.yaml","flow_root":"/f","dry_run":true}`, func(c *service.Request) {
-		c.Principal = local.Principal{Account: "frostline", Role: local.RoleService}
+		c.Principal = principal.Principal{Account: "frostline", Role: principal.RoleService}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestFlowAnswersWhatItCouldNotDo(t *testing.T) {
 	}
 	refused := &flowHarness{runs: &fakeFlows{err: ports.ErrFlowNotCommitted}}
 	reply, _, _ = refused.call(t, `{"file":"/f/x.yaml","flow_root":"/f"}`, nil)
-	if reply.Code != local.RefusedExit || reply.Err == nil || reply.Err.Code != wire.CodeDenied || reply.Started {
+	if reply.Code != principal.RefusedExit || reply.Err == nil || reply.Err.Code != wire.CodeDenied || reply.Started {
 		t.Errorf("not committed: %+v", reply)
 	}
 	cut := &flowHarness{runs: &fakeFlows{ran: ports.FlowRan{Started: true}, err: errors.New("pipe closed")}}

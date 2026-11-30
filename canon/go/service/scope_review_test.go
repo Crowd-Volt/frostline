@@ -8,6 +8,7 @@ import (
 
 	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/service/authz"
 )
 
@@ -80,8 +81,8 @@ func TestCommitRefusesAResolvedDefaultDeviceThatChangedHands(t *testing.T) {
 	}
 	owners["alice"] = "bob"
 	group := uint32(1)
-	member := local.Principal{Account: "alice", Role: local.RoleMember}
-	if err := server.reauthorize(local.Policy{UsersGID: &group}, member, verb, call, noArgs{}); err == nil {
+	member := principal.Principal{Account: "alice", Role: principal.RoleMember}
+	if err := server.reauthorize(admitterOf(local.Policy{UsersGID: &group}), member, verb, call, noArgs{}); err == nil {
 		t.Fatal("the commit check passed after the resolved default device changed hands")
 	}
 }

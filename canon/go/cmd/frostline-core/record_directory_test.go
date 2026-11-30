@@ -14,8 +14,8 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/pyruntime"
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/schema"
 	"frostline/service"
 	lifecycleverbs "frostline/service/verbs/lifecycle"
@@ -23,7 +23,7 @@ import (
 
 func TestDeferredRecordDirectoryBindsIdentityAcrossCalls(t *testing.T) {
 	state := t.TempDir()
-	caller := local.Principal{Account: "alice", UID: 1000}
+	caller := principal.Principal{Account: "alice", UID: 1000}
 	path, yes := "/callers/laptop/take", true
 	scope := recordScope{SessionID: "session1", BootID: "boot1", Generation: 1}
 	start := &schema.RecordArgs{Out: &path, Background: &yes}
@@ -36,9 +36,9 @@ func TestDeferredRecordDirectoryBindsIdentityAcrossCalls(t *testing.T) {
 	wrongStart := &schema.RecordArgs{Out: &wrongPath, Background: &yes}
 	for _, callerDevice := range []struct {
 		device wire.DeviceID
-		caller local.Principal
+		caller principal.Principal
 	}{
-		{"d0", local.Principal{UID: caller.UID}},
+		{"d0", principal.Principal{UID: caller.UID}},
 		{"", caller},
 	} {
 		if _, openErr := openRecordDirectory(state, callerDevice.caller, callerDevice.device, scope, wrongStart); !errors.Is(openErr, errRecordDirectory) {
@@ -110,9 +110,9 @@ func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 	bridge.owners = sessionsOf(state).(*sqlite.Store) //nolint:forcetypeassert // the fixture's store
 	custody := recordTakes{&bridge}
 	original := filepath.Join(state, "caller", "recording")
-	peer := local.Principal{UID: 1000, Account: "alice"}
+	peer := principal.Principal{UID: 1000, Account: "alice"}
 	published := 0
-	call := func(caller local.Principal) *service.Request {
+	call := func(caller principal.Principal) *service.Request {
 		raw, err := json.Marshal(map[string]any{"out": original})
 		must(t, err)
 		args, err := service.SchemaDecoder(catalog(), "record")(raw)
@@ -167,7 +167,7 @@ func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 	if _, beginErr := custody.Begin(t.Context(), call(peer)); !errors.Is(beginErr, lifecycleverbs.ErrTakeExists) {
 		t.Fatalf("a second take at the same name: %v", beginErr)
 	}
-	for _, other := range []local.Principal{{UID: 1001, Account: "bob"}, {UID: 1000, Account: "recycled"}} {
+	for _, other := range []principal.Principal{{UID: 1001, Account: "bob"}, {UID: 1000, Account: "recycled"}} {
 		if _, otherErr := custody.Open(t.Context(), call(other)); !errors.Is(otherErr, lifecycleverbs.ErrTakeNone) {
 			t.Fatalf("%s opened alice's take: %v", other.Account, otherErr)
 		}
@@ -222,7 +222,7 @@ func TestADiscardedTakeFreesItsName(t *testing.T) {
 	must(t, err)
 	args, err := service.SchemaDecoder(catalog(), "record")(raw)
 	must(t, err)
-	req := &service.Request{Verb: "record", Device: "dev", Args: args, Principal: local.Principal{UID: 1000, Account: "alice"}}
+	req := &service.Request{Verb: "record", Device: "dev", Args: args, Principal: principal.Principal{UID: 1000, Account: "alice"}}
 	first, err := custody.Begin(t.Context(), req)
 	must(t, err)
 	if first == nil {
@@ -245,7 +245,7 @@ func TestDeferredRecordAndUploadShareTheFreeSpaceFloor(t *testing.T) {
 	b := archiveBudget{sessions: sessionsOf(state), probe: func(string) (archiveUsage, uint64, error) {
 		return archiveUsage{bytes: archiveDiskFloor + takeReservation(block).bytes, inodes: 1_000_000}, block, nil
 	}}
-	first := local.Principal{UID: 1000, Account: "alice"}
+	first := principal.Principal{UID: 1000, Account: "alice"}
 	path, yes := "/caller/take", true
 	args := &schema.RecordArgs{Out: &path, Background: &yes}
 	scope := writeRecordSessionFixture(t, state)
@@ -299,7 +299,7 @@ func TestTakeIdentityRefusesTamperedFilesystemMetadata(t *testing.T) {
 		t.Run(fault, func(t *testing.T) {
 			state := t.TempDir()
 			scope := writeRecordSessionFixture(t, state)
-			caller := local.Principal{Account: "alice", UID: 1000}
+			caller := principal.Principal{Account: "alice", UID: 1000}
 			path, yes := "/caller/take", true
 			d, err := openRecordDirectory(state, caller, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes})
 			must(t, err)

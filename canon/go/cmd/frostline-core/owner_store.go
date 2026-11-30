@@ -14,8 +14,8 @@ import (
 
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/domain/principal"
 	"frostline/internal/statelayout"
 	"frostline/schema"
 	"frostline/service"
@@ -222,7 +222,7 @@ var (
 // only in a directory service is refused.
 func directAdmin(c *service.Request, facts groupFacts) bool {
 	p := c.Principal
-	if p.Role != local.RoleAdmin && p.Role != local.RoleMember {
+	if p.Role != principal.RoleAdmin && p.Role != principal.RoleMember {
 		return false
 	}
 	if p.Account == "" || c.Origin.Restricted() || c.RunOwnerOnly {
@@ -246,7 +246,7 @@ func directAdmin(c *service.Request, facts groupFacts) bool {
 // admin-only) and here. A refusal or an unreadable store is an error to the caller, never "no owner".
 func ownerHandler(store ownerStore, facts groupFacts) service.Handler {
 	return func(ctx context.Context, c *service.Request) (service.Reply, error) {
-		box := c.Principal.Role == local.RoleService || c.Principal.Role == local.RoleRoot
+		box := c.Principal.Role == principal.RoleService || c.Principal.Role == principal.RoleRoot
 		if !box && !directAdmin(c, facts) {
 			return ownerRefusal(wire.CodeDenied, errOwnerCaller), nil
 		}

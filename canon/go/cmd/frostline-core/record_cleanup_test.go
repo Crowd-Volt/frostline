@@ -11,14 +11,14 @@ import (
 	"time"
 
 	"frostline/adapters/sqlite"
-	"frostline/api/local"
+	"frostline/domain/principal"
 	"frostline/schema"
 )
 
 func TestRecordingSweepLeavesPinnedWorkerUntouched(t *testing.T) {
 	state := t.TempDir()
 	scope := writeRecordSessionFixture(t, state)
-	caller := local.Principal{Account: "alice", UID: 1000}
+	caller := principal.Principal{Account: "alice", UID: 1000}
 	path, yes := "/caller/take", true
 	d, err := openRecordDirectory(state, caller, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes})
 	if err != nil || d == nil {
@@ -67,7 +67,7 @@ func TestRetiredTakeIsCountedAndRestartableWithoutIdentity(t *testing.T) {
 func TestAdmissionCannotSweepOtherAccountWithUnknownSession(t *testing.T) {
 	state := t.TempDir()
 	scope := writeRecordSessionFixture(t, state)
-	alice := local.Principal{Account: "alice", UID: 1000}
+	alice := principal.Principal{Account: "alice", UID: 1000}
 	path, yes := "/caller/take", true
 	d, err := openRecordDirectory(state, alice, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes})
 	if err != nil || d == nil {
@@ -103,7 +103,7 @@ func TestRecordingStartupReapsDeadSessionsAndOldBoots(t *testing.T) {
 			case "gone-session":
 				clearRecordSession(t, state)
 			}
-			caller := local.Principal{Account: "alice", UID: 1000}
+			caller := principal.Principal{Account: "alice", UID: 1000}
 			path, yes := "/caller/take", true
 			d, err := openRecordDirectory(state, caller, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes})
 			must(t, err)
@@ -126,7 +126,7 @@ func TestRecordingStartupReapsDeadSessionsAndOldBoots(t *testing.T) {
 func TestAdmissionSamplesFreeSpaceAfterTakeExport(t *testing.T) {
 	state := t.TempDir()
 	scope := writeRecordSessionFixture(t, state)
-	caller := local.Principal{Account: "alice", UID: 1000}
+	caller := principal.Principal{Account: "alice", UID: 1000}
 	path, yes := "/caller/take", true
 	d, err := openRecordDirectory(state, caller, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes})
 	if err != nil || d == nil {
@@ -154,7 +154,7 @@ func TestFailedRemovalLeavesRestartableRetirement(t *testing.T) {
 	}
 	state := t.TempDir()
 	scope := writeRecordSessionFixture(t, state)
-	caller := local.Principal{Account: "alice", UID: 1000}
+	caller := principal.Principal{Account: "alice", UID: 1000}
 	path, yes := "/caller/take", true
 	d, err := openRecordDirectory(state, caller, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes})
 	if err != nil || d == nil {
@@ -203,7 +203,7 @@ func TestCancelledSweepDoesNotEnterEvenAnEmptyState(t *testing.T) {
 func TestATakeOfAnEndedSessionIsKeptForADay(t *testing.T) {
 	state := t.TempDir()
 	scope := writeRecordSessionFixture(t, state)
-	caller := local.Principal{Account: "alice", UID: 1000}
+	caller := principal.Principal{Account: "alice", UID: 1000}
 	path, yes := "/caller/take", true
 	d, err := openRecordDirectory(state, caller, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes})
 	must(t, err)

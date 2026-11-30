@@ -11,10 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/domain/observe"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -193,7 +193,7 @@ func (v *Verbs) frameOpen(ctx context.Context, m *mediaCall) (*frameCall, *failu
 }
 
 func (fc *frameCall) status(ctx context.Context) (*object, *failure) {
-	off := fc.dev.Unavailable(ctx, fc.m.c.Principal.Role == local.RoleMember)
+	off := fc.dev.Unavailable(ctx, fc.m.c.Principal.Role == principal.RoleMember)
 	if off == nil && fc.dev.Alive() == ports.AliveNo {
 		return nil, failed(fc.dev.RunnerGone("frame status"))
 	}
@@ -223,7 +223,7 @@ func (fc *frameCall) status(ctx context.Context) (*object, *failure) {
 }
 
 func (fc *frameCall) freeze(ctx context.Context, a *schema.FrameArgs) (*object, *failure) {
-	if off := fc.dev.Unavailable(ctx, fc.m.c.Principal.Role == local.RoleMember); off != nil {
+	if off := fc.dev.Unavailable(ctx, fc.m.c.Principal.Role == principal.RoleMember); off != nil {
 		if off.CoreLacks {
 			return nil, fail("unsupported", off.Why).with("code", "core-lacks-d251").with("next", "frostline update")
 		}
@@ -435,7 +435,7 @@ func (fc *frameCall) stepAnswer(held doc, got doc, froze *object, n int, noSave 
 }
 
 func (fc *frameCall) resume(ctx context.Context) (*object, *failure) {
-	if off := fc.dev.Unavailable(ctx, fc.m.c.Principal.Role == local.RoleMember); off == nil && fc.dev.Alive() == ports.AliveNo {
+	if off := fc.dev.Unavailable(ctx, fc.m.c.Principal.Role == principal.RoleMember); off == nil && fc.dev.Alive() == ports.AliveNo {
 		return nil, failed(fc.dev.RunnerGone("frame resume"))
 	}
 	held := fc.frozen()
