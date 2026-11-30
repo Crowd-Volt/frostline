@@ -953,7 +953,7 @@ class Broker:
         kind}, kind frostline (the value is a FrostlineError this prelude raised for that call) or other. Not a call: it is not
         charged, not stopped by a failed run, and the last report wins."""
         args = req.get('args')
-        valid = (isinstance(args, dict) and set(args) == {'failure_id', 'kind'} and args['kind'] in ('frostline', 'other')
+        valid = (isinstance(args, dict) and set(args) == {'failure_id', 'kind'} and args['kind'] in ('frostline', 'usage', 'other')
                  and (args['failure_id'] is None or type(args['failure_id']) is int)
                  and (args['kind'] == 'frostline') == (args['failure_id'] is not None))
         if not valid or len(req) != 2:
@@ -1689,12 +1689,15 @@ class Broker:
             error = res.get('error')
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):
                 error = 'device-error'
-            running = res.get('running_app')
+            running, apps = res.get('running_app'), res.get('apps')
             schemes = res.get('url_schemes') if op == 'open_url' else None
             details = teardown_reply(res) if op == 'down' else {}
             res = {'ok': False, 'error': error, 'message': '%s failed (%s)' % (op, error), **details}
             if op == 'up' and error == 'busy' and isinstance(running, str) and re.fullmatch(r'[\w .()@+&-]{1,128}', running):
                 res.update(running_app=running, message=f'{running} is already running on this device.')
+            if op == 'up' and error == 'not-found' and isinstance(apps, list):   # name the app asked for and the added ones
+                name, known = str(args.get('app'))[:64], ', '.join(x for x in apps[:20] if isinstance(x, str) and re.fullmatch(r'[\w .()@+&-]{1,64}(/[\w .()@+&-]{1,64})?', x))   # a member's app is OWNER/NAME
+                res.update(message=f'no app called {name!r} is added. Added: {known or "none"}', next=f'frostline add APP.app --name {name}   (a build adds the app you develop)')
             if error == 'usage' and isinstance(schemes, list):
                 # the client's refusal names the missing scheme; the script reads it as a refused option otherwise
                 known = [x for x in schemes[:20] if isinstance(x, str) and re.fullmatch(r'[a-z][a-z0-9+.-]{0,31}', x)]
@@ -2524,10 +2527,9 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
         if not ok:
             result['error'] = re.sub(r'[^A-Za-z0-9_-]', '-', str(err_kind)[:40])
             result['message'] = err_msg
-            if err_kind == 'script-error' and isinstance(err_msg, str) and err_msg.startswith('TypeError: d.') and '. Accepted: ' in err_msg:
-                accepted = err_msg.partition('. Accepted: ')[2].split(' at <run>', 1)[0]
-                if any(entry['signature'] == accepted for entry in CODE.entries()):
-                    result.update(error='usage', accepted=accepted)
+            if err_kind == 'script-error' and broker.uncaught and broker.uncaught['kind'] == 'usage':   # a refused call the script did not catch
+                accepted = str(err_msg).partition('. Accepted: ')[2].split(' at <run>', 1)[0]
+                result.update(error='usage', **({'accepted': accepted} if any(entry['signature'] == accepted for entry in CODE.entries()) else {}))
             if broker.first_failure:
                 result['failed_call'] = broker.first_failure['call']
                 result.update({key: broker.first_failure[key] for key in ('image_reason', 'image_attached', 'image_error',

@@ -31,8 +31,11 @@ globalThis.Date = new Proxy(Date, {
     apply: target => new target(clockNow()).toString(),
 });
 
+const usages = new WeakSet();   // the TypeErrors this prelude raised for a refused call (a script cannot add one by hand)
+
 function usage(path, problem, accepted = DECLARATIONS[path]) {
     const error = new TypeError("d." + path + " " + problem + (accepted ? ". Accepted: " + accepted : ""));
+    usages.add(error);
     error.kind = "usage";
     error.code = "usage";
     error.accepted = accepted;
@@ -158,6 +161,7 @@ function usageFailure(path, reply) {
     if (!said) return usage(path, "refused its options");
     const accepted = DECLARATIONS[path];
     const error = new TypeError(said.includes("Accepted: ") || !accepted ? said : said + ". Accepted: " + accepted);
+    usages.add(error);
     error.kind = error.code = "usage";
     error.accepted = accepted;
     return error;
@@ -185,7 +189,7 @@ Object.defineProperties(globalThis, {
     __flUncaught: {value: error => {
         const id = failures.idOf(error);
         try {
-            bridge("uncaught", {failure_id: id === undefined ? null : id, kind: id === undefined ? "other" : "frostline"});
+            bridge("uncaught", {failure_id: id === undefined ? null : id, kind: id !== undefined ? "frostline" : usages.has(error) ? "usage" : "other"});
         } catch (_) { /* the run already ended: its own failure is the result */ }
         throw error;
     }},

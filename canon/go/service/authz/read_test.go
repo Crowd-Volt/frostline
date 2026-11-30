@@ -106,3 +106,22 @@ func TestReadDenialFailsClosedOnUnreadableFacts(t *testing.T) {
 		t.Fatal("unreadable facts must refuse the read")
 	}
 }
+
+// A device nobody has started is not a missing right: the refusal is the no-session class (exit 3) so an agent starts one,
+// while a device that is someone else's stays a permission (exit 2).
+func TestAFreeDeviceIsNoSessionAndAnotherMembersIsPermission(t *testing.T) {
+	fx := &fixture{MembersField: []string{"alice", "bob"}, UIDs: map[string]uint32{"alice": 1001, "bob": 1002}, Owners: map[string]string{"bobdev": "bob"}}
+	alice := Caller{Account: "alice", Team: true}
+	for _, c := range []struct {
+		device, class string
+		exit          int
+	}{{"a-new", "no-session", 3}, {"bobdev", "permission", 2}} {
+		d := ReadDenial(alice, StatusSubject{Device: c.device}, false, fx)
+		if d == nil || d.Class() != c.class || d.ExitCode() != c.exit {
+			t.Errorf("%s: %+v, want class %s exit %d", c.device, d, c.class, c.exit)
+		}
+	}
+	if d := notUp("a-1"); d.Class() != "no-session" || d.Next == "" {
+		t.Errorf("the verb gate's refusal: %+v", d)
+	}
+}

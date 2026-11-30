@@ -212,7 +212,7 @@ func statusDenied(c *service.Request, d *authz.Denial, marks status.Marks, ms fl
 	if d.Message == authz.FactErrorMessage && d.Next != "" {
 		next = d.Next
 	}
-	obj := map[string]any{"ok": false, "cmd": "status", "error": "permission", "message": d.Message, "next": next, "ms": ms}
+	obj := map[string]any{"ok": false, "cmd": "status", "error": d.Class(), "message": d.Message, "next": next, "ms": ms}
 	data, err := json.Marshal(obj)
 	if err != nil {
 		data = nil
@@ -225,5 +225,5 @@ func statusDenied(c *service.Request, d *authz.Denial, marks status.Marks, ms fl
 	if out != nil {
 		_, _ = fmt.Fprint(out, text)
 	}
-	return service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: data}}
+	return service.Reply{Code: d.ExitCode(), Err: &wire.Error{Code: service.DeniedCode(d), Message: d.Message, Effect: wire.EffectNone, Data: data}}
 }

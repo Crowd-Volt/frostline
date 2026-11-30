@@ -690,7 +690,7 @@ def read_session_raw():
 def require_read(session, device=None):
     device = device if device is not None else (session or {}).get('device', DEVICE)
     if denied := USERS.code_read_denial(AGENT_ROOT, device, session, DEVICE, RUN_OWNER_ONLY):
-        raise Fail('permission', denied)
+        raise Fail(USERS.denial_kind(denied), denied)
     if USERS.multi_user():
         READ_SOURCES[(device, (session or {}).get('id'), (session or {}).get('run'))] = session
     return session
@@ -699,7 +699,7 @@ def require_read(session, device=None):
 def check_read_sources():
     for (device, _, _), session in READ_SOURCES.items():
         if denied := USERS.code_read_denial(AGENT_ROOT, device, session, DEVICE, RUN_OWNER_ONLY):
-            raise Fail('permission', denied)
+            raise Fail(USERS.denial_kind(denied), denied)
 
 
 def visible_session():
@@ -16798,8 +16798,9 @@ def run_owner_refusal(device, cmd=None):
     return denial
 
 def _refuse(cmd, refused, **extra):
-    emit(dict(extra, ok=False, cmd=cmd, error='permission', message=refused[0], next=refused[1], caller=CALLER))
-    sys.exit(EXIT['permission'])
+    kind = USERS.denial_kind(refused[0])
+    emit(dict(extra, ok=False, cmd=cmd, error=kind, message=refused[0], next=refused[1], caller=CALLER))
+    sys.exit(EXIT[kind])
 
 
 # r13 (root's ruling 1, 11-20): the default device belongs to an agent session, never to the account. A call of a caller with no

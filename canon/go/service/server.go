@@ -1110,7 +1110,7 @@ func (s *Server) readClient(c *conn, stdin *stdinQueue, cancel context.CancelCau
 // deny answers an authz refusal in the CLI's words and on the CLI's streams: the JSON object frostline_core._refuse emits,
 // on stdout, or the human lines on stderr; exit 2.
 func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
-	obj := map[string]any{"ok": false, "cmd": string(w.Verb), "error": "permission", "message": d.Message, "next": d.Next,
+	obj := map[string]any{"ok": false, "cmd": string(w.Verb), "error": d.Class(), "message": d.Message, "next": d.Next,
 		"caller": account}
 	if string(w.Device) != "" {
 		obj["device"] = string(w.Device)
@@ -1128,7 +1128,15 @@ func (s *Server) deny(c *conn, w *wire.Call, account string, d *authz.Denial) {
 	} else {
 		_ = c.send(wire.Err{B64: []byte("frostline: " + sentence(d.Message) + "\n  Next:  " + d.Next + "\n")})
 	}
-	_ = c.send(wire.Exit{Code: 2, Error: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: data}})
+	_ = c.send(wire.Exit{Code: d.ExitCode(), Error: &wire.Error{Code: DeniedCode(d), Message: d.Message, Effect: wire.EffectNone, Data: data}})
+}
+
+// DeniedCode is the wire code of an authz refusal: denied, or no-session for a device nobody has started.
+func DeniedCode(d *authz.Denial) wire.Code {
+	if d.NotStarted {
+		return wire.CodeNoSession
+	}
+	return wire.CodeDenied
 }
 
 // lateRead reports whether a deferred call may run the verb's Go handler: only a registered late-gated device read, whose

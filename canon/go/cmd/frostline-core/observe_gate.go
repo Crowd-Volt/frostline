@@ -64,7 +64,7 @@ func readGated(d statusDeps, verb string, next service.Handler) service.Handler 
 
 // readDenied answers as frostline_core's Fail('permission', ...) does, on the error stream as the server's own refusals are.
 func readDenied(c *service.Request, verb string, d *authz.Denial) service.Reply {
-	data := fmt.Sprintf(`{"ok": false, "cmd": %q, "error": "permission", "message": %q}`, verb, d.Message)
+	data := fmt.Sprintf(`{"ok": false, "cmd": %q, "error": %q, "message": %q}`, verb, d.Class(), d.Message)
 	text := "frostline: " + d.Message + "\n"
 	if c.Output == wire.OutputJSON {
 		text = data + "\n"
@@ -72,5 +72,5 @@ func readDenied(c *service.Request, verb string, d *authz.Denial) service.Reply 
 	if c.Stderr != nil {
 		_, _ = fmt.Fprint(c.Stderr, text)
 	}
-	return service.Reply{Code: 2, Err: &wire.Error{Code: wire.CodeDenied, Message: d.Message, Effect: wire.EffectNone, Data: []byte(data)}}
+	return service.Reply{Code: d.ExitCode(), Err: &wire.Error{Code: service.DeniedCode(d), Message: d.Message, Effect: wire.EffectNone, Data: []byte(data)}}
 }

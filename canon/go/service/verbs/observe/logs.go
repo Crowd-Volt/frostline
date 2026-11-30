@@ -136,7 +136,8 @@ func publicLaunch(o *object, state string) {
 
 // denial is the refusal of a read the read gate does not allow, in the CLI's words.
 func denial(d *authz.Denial) *failure {
-	f := fail("permission", d.Message)
+	f := fail(d.Class(), d.Message)
+	f.gate = true
 	if d.Next != "" && d.Message == authz.FactErrorMessage {
 		f.with("next", d.Next)
 	}
@@ -144,7 +145,7 @@ func denial(d *authz.Denial) *failure {
 }
 
 // denied says a failure is the read gate's refusal.
-func (f *failure) denied() bool { return f != nil && f.kind == "permission" }
+func (f *failure) denied() bool { return f != nil && (f.gate || f.kind == "permission") }
 
 // record is a session record as the logs verb reads it: the fields it needs, and the record itself.
 type record struct {

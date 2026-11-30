@@ -181,6 +181,7 @@ type failure struct {
 	extra   *object
 	kind    string
 	message string
+	gate    bool // the read gate's refusal (permission, or no-session for a device nobody has started)
 }
 
 func fail(kind, message string) *failure {

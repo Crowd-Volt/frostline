@@ -175,8 +175,8 @@ func TestRunOwnerOnlyReachesTheCLIAndTheGate(t *testing.T) {
 	}
 	team := newBox(t, true, time.Second)
 	c.Device = "free1"
-	if r := roundTrip(t, team.sock, c); r.exit == nil || r.exit.Code != 2 || r.accepted {
-		t.Fatalf("a run reached an unowned device: %+v", r)
+	if r := roundTrip(t, team.sock, c); r.exit == nil || r.exit.Code != 3 || r.accepted || !strings.Contains(r.out, `"error":"no-session"`) {
+		t.Fatalf("a run reached an unowned device, or its refusal is not the no-session class: %+v", r)
 	}
 }
 
@@ -400,7 +400,7 @@ func TestCodeModeOriginForcesTheLiveCustodyCheck(t *testing.T) {
 	b := newBox(t, true, time.Second)
 	c := call("tap", "free1", `{}`, nil)
 	c.Origin = wire.OriginCodeMode
-	if r := roundTrip(t, b.sock, c); r.exit == nil || r.exit.Code != 2 || r.accepted {
+	if r := roundTrip(t, b.sock, c); r.exit == nil || r.exit.Code != 3 || r.accepted {
 		t.Fatalf("Code Mode origin reached an unowned device: %+v", r)
 	}
 }

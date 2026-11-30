@@ -129,6 +129,20 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
   later tap, type, swipe and key is then refused with `relaunch the device: its input log is full; nothing was sent`.
   Run `frostline relaunch`.
 
+## New in 0.1: a device nobody has started answers `no-session`, exit 3 (W2-codemode r4)
+
+- A call that needs a running app on a device nobody has started, and that you may start, now answers `no-session` with exit 3
+  (`"error": "no-session"` in `--json`, `code: no-session` in Code Mode). It answered `permission` with exit 2 before ("has no
+  app running yet"). This holds in the CLI, the Go core and Code Mode, for `look`, `status`, `logs` and the other calls
+  that read or act on the screen. A script or check that tested `exit 2` or `"error": "permission"` after a first call on a
+  fresh device should test for `no-session` (exit 3), and run `frostline up APP` first.
+- Unchanged: another member's device is still `permission` with exit 2 (`Device X is private to its owner`; in Code Mode a run
+  reaches only a device its member owns), and so is `status --solo`.
+- `up` of an app that is not added names the app and the ones that are (`no app called 'NAME' is added. Added: A, B`), and
+  `next` is the `frostline add` to run. On a shared box a member's own apps are listed as `OWNER/NAME`.
+- In Code Mode a refused call the script did not catch is `usage` (with the shape the call accepts), not `other`; a script's own
+  `TypeError` is still `script-error`.
+
 ## Remote device workflows
 
 Build in your checkout or on a build service, select your remote context, then use `frostline add PATH` and

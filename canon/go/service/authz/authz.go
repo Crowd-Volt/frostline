@@ -182,9 +182,26 @@ type Request struct {
 
 // Denial is a refusal in the CLI's own words: one JSON line {ok:false, error:"permission", message, next, ...} and exit 2.
 type Denial struct {
-	Message string
-	Next    string
-	Owner   string // the device's recorded owner, when the rule read one
+	Message    string
+	Next       string
+	Owner      string // the device's recorded owner, when the rule read one
+	NotStarted bool   // nobody has started the device and the caller may: no rights are missing, the first up is
+}
+
+// Class is the refusal's error class: permission, or no-session when the device only has no app yet.
+func (d *Denial) Class() string {
+	if d.NotStarted {
+		return "no-session"
+	}
+	return "permission"
+}
+
+// ExitCode is the CLI's exit status of that class (frostline_core.EXIT: permission 2, no-session 3).
+func (d *Denial) ExitCode() int {
+	if d.NotStarted {
+		return 3
+	}
+	return 2
 }
 
 func (d *Denial) Error() string { return d.Message }
@@ -512,7 +529,7 @@ func runOwner(c Caller, r *Request, admin bool, v *view) Verdict {
 // first up): the same refusal, saying what is wrong instead of naming an owner the device does not have.
 func notUp(device string) *Denial {
 	return &Denial{Message: fmt.Sprintf("device %s has no app running yet: start one first", device),
-		Next: "frostline up APP   (in a script: await d.up(APP))"}
+		Next: "frostline up APP   (in a script: await d.up(APP))", NotStarted: device != "solo"}
 }
 
 // Hidden is frostline_users.hidden_check: the runtime's own commands (_* except MEMBER_HIDDEN, prewarm, ls-prep) are an
@@ -734,7 +751,7 @@ func readDenial(c Caller, sub StatusSubject, runOwnerOnly bool, v *view) *Denial
 		return nil
 	}
 	if !sub.HasSession && owner == "" && mayStart(c, isAdmin(c, v), sub.Device, owner, v) {
-		return &Denial{Message: notUp(sub.Device).Message}
+		return &Denial{Message: notUp(sub.Device).Message, NotStarted: sub.Device != "solo"}
 	}
 	return &Denial{Message: fmt.Sprintf("Device %s is private to its owner.", sub.Device)}
 }

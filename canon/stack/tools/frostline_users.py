@@ -1522,6 +1522,10 @@ def app_owner(apps_dir, path):
         return None
 
 
+def denial_kind(text: str | None) -> str:   # a device nobody has started has no session: no right is missing
+    return 'no-session' if ' has no app running yet' in (text or '') and not (text or '').startswith('device solo ') else 'permission'
+
+
 def code_read_denial(root: Path, device: str | None, session: dict[str, Any] | None, selected: str, owner_only: bool) -> str | None:
     if owner_only and multi_user():
         actor = read_actor()[0]
