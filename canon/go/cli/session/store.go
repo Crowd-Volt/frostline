@@ -126,6 +126,24 @@ func Valid(value string) bool { return idPattern.MatchString(value) }
 // DeviceOf is a session's own device name.
 func DeviceOf(id ID) string { return devicePrefix + string(id) }
 
+// deviceNote is the sentence a session's MCP server adds to its instructions: the one place a front on another machine learns
+// which device the box gave the session.
+var deviceNote = regexp.MustCompile(`Agent session ([0-9A-Za-z][0-9A-Za-z-]{0,13}) uses device ([0-9A-Za-z][0-9A-Za-z-]{0,39})\. Reconnect with`)
+
+// DeviceNote says which device a session uses and how to reconnect to it.
+func DeviceNote(id ID, device string) string {
+	return fmt.Sprintf("Agent session %s uses device %s. Reconnect with frostline mcp --session %s.", id, device, id)
+}
+
+// ParseDeviceNote reads a session and its device from instructions DeviceNote is part of.
+func ParseDeviceNote(instructions string) (id ID, device string, found bool) {
+	m := deviceNote.FindStringSubmatch(instructions)
+	if m == nil {
+		return "", "", false
+	}
+	return ID(m[1]), m[2], true
+}
+
 // Store is the caller's session folder.
 type Store struct {
 	now  func() time.Time

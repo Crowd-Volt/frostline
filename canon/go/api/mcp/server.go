@@ -57,6 +57,7 @@ type Server struct {
 	Device       func() string
 	ReadFile     func(path string, limit int) ([]byte, error)
 	Report       func(agentsession.ToolReport)
+	Machine      func(ctx context.Context, tool string, arguments json.RawMessage) *codemode.Record // the tools that run on the agent's machine; nil on the box
 	Instructions string
 	Version      string
 	ClientFiles  bool
@@ -208,7 +209,11 @@ func (s *Server) request(ctx context.Context, item any) *rpcResponse {
 		}
 		return s.artifactResource(ctx, id, uri)
 	case "tools/list":
-		return response(id, map[string]any{"tools": json.RawMessage(s.Surface.MCPToolsJSON(codemode.JSONStyle{Compact: true}))}, nil)
+		tools := s.Surface.MCPToolsJSON(codemode.JSONStyle{Compact: true})
+		if s.ClientFiles {
+			tools = s.Surface.MCPToolsWithMachine(codemode.JSONStyle{Compact: true}) // behind a front that runs rn and forward
+		}
+		return response(id, map[string]any{"tools": json.RawMessage(tools)}, nil)
 	case "tools/call":
 	default:
 		return response(id, nil, &rpcError{Code: codeNoMethod, Message: "method not found"})

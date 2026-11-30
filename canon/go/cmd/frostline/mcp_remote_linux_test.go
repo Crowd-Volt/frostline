@@ -3,13 +3,17 @@
 package main
 
 import (
+	"bytes"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -20,15 +24,9 @@ import (
 	"frostline/cli/session"
 )
 
-// `frostline mcp` through a context reaches the box's MCP pipe over the real transport: the box gets the agent's lines
-// with a check file already read on this machine, and a file that is not here is answered here.
-func TestRemoteMCPIsAPipe(t *testing.T) {
-	box := t.TempDir()
-	front := filepath.Join(box, "front")
-	// The box's front stands in for its MCP server: it reports its argv, then echoes each request.
-	if err := os.WriteFile(front, []byte("#!/bin/sh\necho \"$*\" >&2\nwhile read -r line; do printf '%s\\n' \"$line\"; done\n"), 0o700); err != nil { //nolint:gosec // a test's own program
-		t.Fatal(err)
-	}
+// remoteBox serves the box's MCP pipe (a broker around front) over the real transport and returns the dial of a context to it.
+func remoteBox(t *testing.T, front, box string) func(remote.Resolved) (remoteCaller, error) {
+	t.Helper()
 	pipe := mcpBrokerPipe(t, front, box, &auditEvents{}, []string{"PATH=/usr/bin:/bin"})
 	tls := filepath.Join(box, "tls")
 	if err := os.Mkdir(tls, 0o700); err != nil {
@@ -50,9 +48,23 @@ func TestRemoteMCPIsAPipe(t *testing.T) {
 	ts.TLS = https.ServerTLS(&id.Cert)
 	ts.StartTLS()
 	t.Cleanup(ts.Close)
+	return func(remote.Resolved) (remoteCaller, error) {
+		return remote.Dial(&remote.Resolved{Context: remote.Context{URL: ts.URL, Pin: id.Pin.String()}, Token: loginToken}, https.Build{Target: "linux-arm64"}, t.TempDir())
+	}
+}
 
+// `frostline mcp` through a context reaches the box's MCP pipe over the real transport: the box gets the agent's lines
+// with a check file already read on this machine, and a file that is not here is answered here.
+func TestRemoteMCPIsAPipe(t *testing.T) {
+	box := t.TempDir()
+	front := filepath.Join(box, "front")
+	// The box's front stands in for its MCP server: it reports its argv, then echoes each request.
+	if err := os.WriteFile(front, []byte("#!/bin/sh\necho \"$*\" >&2\nwhile read -r line; do printf '%s\\n' \"$line\"; done\n"), 0o700); err != nil { //nolint:gosec // a test's own program
+		t.Fatal(err)
+	}
+	dial := remoteBox(t, front, box)
 	check := filepath.Join(t.TempDir(), "login.ts")
-	if err = os.WriteFile(check, []byte("return d.status()\n"), 0o600); err != nil {
+	if err := os.WriteFile(check, []byte("return d.status()\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	list := `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`
@@ -61,9 +73,7 @@ func TestRemoteMCPIsAPipe(t *testing.T) {
 	}
 	r := newRig(t, list+"\n"+execute("2", check)+"\n"+execute("3", check+".gone.ts")+"\n")
 	r.save(t, "box", "d1")
-	r.app.dial = func(remote.Resolved) (remoteCaller, error) {
-		return remote.Dial(&remote.Resolved{Context: remote.Context{URL: ts.URL, Pin: id.Pin.String()}, Token: loginToken}, https.Build{Target: "linux-arm64"}, t.TempDir())
-	}
+	r.app.dial = dial
 	if code := r.run(t, "mcp", "--keep", "--grace", "30"); code != 0 {
 		t.Fatalf("exit %d: %s %s", code, r.stdout, r.stderr)
 	}
@@ -145,5 +155,102 @@ func TestServedMCPStopsItsToolCallOnSIGTERM(t *testing.T) {
 	}
 	if err := syscall.Kill(pid, 0); err == nil {
 		t.Fatal("the tool call outlived the server")
+	}
+}
+
+type syncBuffer struct {
+	data bytes.Buffer
+	mu   sync.Mutex
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.data.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.data.String()
+}
+
+func waitFor(t *testing.T, out *syncBuffer, want string) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(out.String(), want); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the agent never read %q: %s", want, out.String())
+		}
+	}
+}
+
+// REVIEW-1818 B1, end to end: a context with no device, so the box gives the session its own device (a-s1) and says so in its
+// first answer. rn and forward then run on that device, never on the context's default; and when the agent's input ends,
+// the forwards and the RN session it started are ended on that device.
+func TestRemoteMCPMachineToolsRunOnTheSessionsDeviceAndEndWithIt(t *testing.T) {
+	box := t.TempDir()
+	front := filepath.Join(box, "front")
+	// The box's front stands in for its MCP server: it answers initialize with the session's device in the instructions.
+	boxScript := `#!/bin/sh
+while read -r line; do
+case "$line" in
+*'"initialize"'*) printf '{"jsonrpc":"2.0","id":1,"result":{"instructions":"Use execute.\\nAgent session s1 uses device a-s1. Reconnect with frostline mcp --session s1."}}\n';;
+*) printf '%s\n' "$line";;
+esac
+done
+`
+	if err := os.WriteFile(front, []byte(boxScript), 0o700); err != nil { //nolint:gosec // a test's own program
+		t.Fatal(err)
+	}
+	local := filepath.Join(t.TempDir(), "machine-front")
+	log := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(local, []byte("#!/bin/sh\necho \"$* [$FROSTLINE_DEVICE|$FROSTLINE_FORWARD_ADDED_BY]\" >> "+log+"\necho '{\"ok\":true}'\n"), 0o700); err != nil { //nolint:gosec // a test's own program
+		t.Fatal(err)
+	}
+	agent, input := io.Pipe()
+	r := newRig(t, "")
+	out := &syncBuffer{}
+	r.app.stdin, r.app.stdout, r.app.executable = agent, out, local
+	r.save(t, "box", "") // no device: the session has its own
+	r.app.dial = remoteBox(t, front, box)
+	done := make(chan int, 1)
+	go func() { done <- r.app.run(t.Context(), []string{"mcp"}) }()
+	call := func(id int, tool, arguments string) string {
+		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":%q,"arguments":%s}}`+"\n", id, tool, arguments)
+	}
+	send := func(line string) {
+		t.Helper()
+		if _, err := io.WriteString(input, line); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}` + "\n")
+	waitFor(t, out, "uses device a-s1")
+	send(call(2, "rn", `{"action":"up","app":"RnShell"}`))
+	send(call(3, "forward", `{"action":"start","port":8081}`))
+	send(call(4, "forward", `{"action":"allow","target":"localhost:8081"}`))
+	waitFor(t, out, `"id":4`)
+	_ = input.Close() // the agent goes away
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, out.String())
+		}
+	case <-time.After(20 * time.Second):
+		t.Fatal("the session did not end")
+	}
+	got, err := os.ReadFile(log) //nolint:gosec // the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"--context box --device a-s1 rn up RnShell --json [|]",
+		"--context box --device a-s1 forward 8081 --json [|]",
+		"--context box --device a-s1 forward allow localhost:8081 --json [|agent:s1]",
+		"--context box --device a-s1 forward rm 8081 --json [|]",
+		"--context box --device a-s1 rn down --json [|]",
+	}
+	if lines := strings.Split(strings.TrimSpace(string(got)), "\n"); !slices.Equal(lines, want) {
+		t.Fatalf("the machine front ran:\n%s\nwant:\n%s", strings.Join(lines, "\n"), strings.Join(want, "\n"))
 	}
 }

@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -13,7 +11,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"sync"
+	"syscall"
 
 	"frostline/api/mcp"
 	"frostline/api/wire"
@@ -21,6 +19,7 @@ import (
 	"frostline/cli/codemode"
 	"frostline/cli/frontdocs"
 	"frostline/cli/local"
+	"frostline/cli/machine"
 	"frostline/cli/session"
 	"frostline/render"
 )
@@ -68,13 +67,16 @@ func (app *frontend) remoteMCP(ctx context.Context, tokens []string, device wire
 	}
 	reader, writer := io.Pipe()
 	defer func() { _ = reader.Close() }() // ends the pump when the call ends first
-	output := &agentOutput{w: app.stdout}
-	defer output.flush()
+	// The machine tools act on the session's device; what the agent starts with them ends with the session.
+	runner := machine.New(app.executable, app.remoteContext, app.configDir, string(device))
+	defer func() { runner.End(context.WithoutCancel(ctx)) }()
+	output := &mcp.AgentOutput{W: app.stdout, Observe: runner.Observe}
+	defer output.Flush()
 	go func() {
-		_ = writer.CloseWithError(pumpAgent(&mcp.Server{Surface: surface}, app.stdin, writer, output.answer))
+		_ = writer.CloseWithError(mcp.PumpAgent(ctx, &mcp.Server{Surface: surface, Machine: runner.Call}, app.stdin, writer, output.Answer))
 	}()
 	interrupts := make(chan os.Signal, 2)
-	signal.Notify(interrupts, os.Interrupt)
+	signal.Notify(interrupts, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP) // an MCP client ends its server with any of them
 	defer signal.Stop(interrupts)
 	call := &wire.Call{V: wire.Version, ID: wire.CallID(rand.Text()), Verb: "mcp", Args: encoded, Device: device,
 		Reply: wire.ReplyText, Output: wire.OutputJSON, Cwd: "/", Env: map[string]string{}, FDs: []wire.FDSpec{}, Origin: wire.OriginCLI}
@@ -86,74 +88,4 @@ func (app *frontend) remoteMCP(ctx context.Context, tokens []string, device wire
 		return app.remoteFailure("mcp", false, err) // stdout carries MCP messages only: the failure goes to stderr
 	}
 	return exit.Code
-}
-
-// pumpAgent copies the agent's request lines to the box, rewriting the ones that name a file here.
-func pumpAgent(server *mcp.Server, in io.Reader, box io.Writer, answerHere func([]byte) error) error {
-	reader := bufio.NewReaderSize(in, 64<<10)
-	for {
-		line, refused, readErr := mcp.ReadClientRequest(reader)
-		if err := answerHere(refused); err != nil {
-			return err
-		}
-		if len(line) > 0 {
-			forward, answer, err := server.ClientRequest(line)
-			if err != nil {
-				return fmt.Errorf("rewrite an MCP request: %w", err)
-			}
-			if err := answerHere(answer); err != nil {
-				return err
-			}
-			if len(forward) > 0 {
-				if _, err := box.Write(forward); err != nil {
-					return fmt.Errorf("send an MCP request: %w", err)
-				}
-			}
-		}
-		if errors.Is(readErr, io.EOF) {
-			return nil
-		}
-		if readErr != nil {
-			return fmt.Errorf("read the MCP client: %w", readErr)
-		}
-	}
-}
-
-// agentOutput is the agent's stdout. The box's answers arrive in pieces and this end answers some requests itself, so only
-// whole lines are written: one end's answer never lands inside the other's.
-type agentOutput struct {
-	w       io.Writer
-	partial []byte
-	mu      sync.Mutex
-}
-
-// Write takes a piece of the box's output.
-func (o *agentOutput) Write(b []byte) (int, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	o.partial = append(o.partial, b...)
-	if end := bytes.LastIndexByte(o.partial, '\n') + 1; end > 0 {
-		if _, err := o.w.Write(o.partial[:end]); err != nil {
-			return 0, fmt.Errorf("write to the MCP client: %w", err)
-		}
-		o.partial = append(o.partial[:0], o.partial[end:]...)
-	}
-	return len(b), nil
-}
-
-// answer writes this end's own whole lines.
-func (o *agentOutput) answer(lines []byte) error {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if _, err := o.w.Write(lines); err != nil {
-		return fmt.Errorf("write to the MCP client: %w", err)
-	}
-	return nil
-}
-
-func (o *agentOutput) flush() {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	_, _ = o.w.Write(o.partial)
-	o.partial = nil
 }

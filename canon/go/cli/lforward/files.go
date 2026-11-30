@@ -59,47 +59,142 @@ func (s Store) StatePath(contextName, device, id string) string {
 	return filepath.Join(s.Dir(), safeName(contextName)+"."+safeName(device)+"."+safeName(id)+".json")
 }
 
-// Allowed is the targets this machine may carry connections to for one context. A file that is missing, damaged, or writable
-// by others allows nothing.
-func (s Store) Allowed(contextName string) []string {
-	data, err := readPrivate(s.allowPath(contextName))
-	if err != nil {
-		return nil
-	}
-	var doc struct {
-		Targets []string `json:"targets"`
-	}
-	if json.Unmarshal(data, &doc) != nil {
-		return nil
-	}
-	return doc.Targets
+// AddedByEnv is the variable a front sets for the one command an agent's MCP tool runs, so an entry that command puts on the
+// allowlist is marked as the agent's: "agent:SESSION". It records who added the entry; it is not a permission.
+const AddedByEnv = "FROSTLINE_FORWARD_ADDED_BY"
+
+// Added says who put an entry on the allowlist when it was not the person: an agent, and the session it ran in.
+type Added struct {
+	Source  string `json:"source"`
+	Session string `json:"session,omitempty"`
 }
 
-// Allow adds targets (already checked by ParseTarget) to a context's allowlist and returns the whole list.
+// SourceAgent is the Added source of an entry an agent's tool added.
+const SourceAgent = "agent"
+
+// AddedFrom reads the value of AddedByEnv: nil for a person's own command (and for any value that is not an agent's).
+func AddedFrom(value string) *Added {
+	source, session, _ := strings.Cut(value, ":")
+	if source != SourceAgent {
+		return nil
+	}
+	if !NameRE.MatchString(session) {
+		session = ""
+	}
+	return &Added{Source: SourceAgent, Session: session}
+}
+
+// allowDoc is a context's allowlist file: the targets, and who added the ones the person did not.
+type allowDoc struct {
+	Added   map[string]Added `json:"added_by,omitempty"`
+	Targets []string         `json:"targets"`
+}
+
+// readAllow reads the allowlist; Targets is never nil, so an empty list prints as [] and not null.
+func (s Store) readAllow(contextName string) allowDoc {
+	data, err := readPrivate(s.allowPath(contextName))
+	var doc allowDoc
+	if err != nil || json.Unmarshal(data, &doc) != nil {
+		return allowDoc{Targets: []string{}}
+	}
+	if doc.Targets == nil {
+		doc.Targets = []string{}
+	}
+	return doc
+}
+
+// AllowedLine is the line `forward status` adds when an agent put targets on the allowlist (empty otherwise).
+func (s Store) AllowedLine(contextName string) string {
+	if len(s.AddedBy(contextName)) == 0 {
+		return ""
+	}
+	return "Allowed targets: " + s.Describe(contextName) + "\n"
+}
+
+// Allowed is the targets this machine may carry connections to for one context. A file that is missing, damaged, or writable
+// by others allows nothing.
+func (s Store) Allowed(contextName string) []string { return s.readAllow(contextName).Targets }
+
+// AddedBy is who added the entries of a context's allowlist that a person did not (keyed by target).
+func (s Store) AddedBy(contextName string) map[string]Added {
+	doc := s.readAllow(contextName)
+	by := map[string]Added{}
+	for target, added := range doc.Added {
+		if slices.Contains(doc.Targets, target) {
+			by[target] = added
+		}
+	}
+	return by
+}
+
+// Allow adds targets (already checked by ParseTarget) to a context's allowlist as the person's own and returns the whole list.
+// A target an agent added is the person's from here on.
 func (s Store) Allow(contextName string, add ...string) ([]string, error) {
-	next := slices.Clone(s.Allowed(contextName))
-	next = append(next, add...)
-	slices.Sort(next)
-	return s.setAllowed(contextName, slices.Compact(next))
+	return s.AllowAs(contextName, nil, add...)
+}
+
+// AllowAs is Allow with the entries it newly adds marked as by's (nil: the person's). An entry already on the list keeps its
+// origin when by is set, so an agent never takes over the person's entry, and the person's own allow clears an agent's mark.
+func (s Store) AllowAs(contextName string, by *Added, add ...string) ([]string, error) {
+	doc := s.readAllow(contextName)
+	if doc.Added == nil {
+		doc.Added = map[string]Added{}
+	}
+	for _, target := range add {
+		switch {
+		case by == nil:
+			delete(doc.Added, target)
+		case !slices.Contains(doc.Targets, target):
+			doc.Added[target] = *by
+		}
+	}
+	doc.Targets = append(doc.Targets, add...)
+	slices.Sort(doc.Targets)
+	doc.Targets = slices.Compact(doc.Targets)
+	return s.writeAllow(contextName, &doc)
+}
+
+// Describe is the allowlist as a person reads it: each target, and beside the ones an agent added the session that added it.
+func (s Store) Describe(contextName string) string {
+	by := s.AddedBy(contextName)
+	targets := s.Allowed(contextName)
+	parts := make([]string, 0, len(targets))
+	for _, target := range targets {
+		if added, marked := by[target]; marked {
+			target += " (added by an agent)"
+			if added.Session != "" {
+				target = strings.TrimSuffix(target, ")") + " session " + added.Session + ")"
+			}
+		}
+		parts = append(parts, target)
+	}
+	return Clean(strings.Join(parts, ", "))
 }
 
 // Disallow removes targets from a context's allowlist and returns what is left.
 func (s Store) Disallow(contextName string, drop ...string) ([]string, error) {
-	return s.setAllowed(contextName, slices.DeleteFunc(slices.Clone(s.Allowed(contextName)), func(t string) bool { return slices.Contains(drop, t) }))
+	doc := s.readAllow(contextName)
+	doc.Targets = slices.DeleteFunc(slices.Clone(doc.Targets), func(t string) bool { return slices.Contains(drop, t) })
+	return s.writeAllow(contextName, &doc)
 }
 
-func (s Store) setAllowed(contextName string, targets []string) ([]string, error) {
-	if targets == nil {
-		targets = []string{}
+func (s Store) writeAllow(contextName string, doc *allowDoc) ([]string, error) {
+	if doc.Targets == nil {
+		doc.Targets = []string{}
 	}
-	data, err := json.MarshalIndent(map[string][]string{"targets": targets}, "", " ")
+	for target := range doc.Added {
+		if !slices.Contains(doc.Targets, target) {
+			delete(doc.Added, target)
+		}
+	}
+	data, err := json.MarshalIndent(doc, "", " ")
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrFiles, err)
 	}
 	if derr := ensurePrivateDir(s.Dir()); derr != nil {
 		return nil, derr
 	}
-	return targets, writePrivate(s.allowPath(contextName), data)
+	return doc.Targets, writePrivate(s.allowPath(contextName), data)
 }
 
 // State is what one forward's daemon records about itself, and what `forward status` reads.

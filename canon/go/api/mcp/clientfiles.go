@@ -3,8 +3,13 @@ package mcp
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"slices"
+
+	"frostline/cli/codemode"
 )
 
 // ReadClientRequest reads the agent's next request line, holding no more than the server's own limit. A longer line is
@@ -25,7 +30,7 @@ func ReadClientRequest(reader *bufio.Reader) (line, answer []byte, err error) {
 // request line and returns the lines to send on (each ends in a newline) and the lines to answer the agent with here.
 // An execute call that names a file is rewritten to the file's text, read on this machine; one whose file cannot be sent
 // is answered here and not sent. Every other line goes on byte for byte. Only s.Surface and s.ReadFile are used.
-func (s *Server) ClientRequest(line []byte) (forward, answer []byte, err error) {
+func (s *Server) ClientRequest(ctx context.Context, line []byte) (forward, answer []byte, err error) {
 	msg, whole := decodeLine(line)
 	if !whole {
 		return line, nil, nil // the box answers the parse error
@@ -34,12 +39,12 @@ func (s *Server) ClientRequest(line []byte) (forward, answer []byte, err error) 
 	if !batch {
 		items = []any{msg}
 	}
-	if !anyFileCall(items) {
+	if !anyFileCall(items) && !s.anyMachineCall(items) {
 		return line, nil, nil
 	}
 	var out, here bytes.Buffer
 	for _, item := range items {
-		if err := s.clientItem(item, &out, &here); err != nil {
+		if err := s.clientItem(ctx, item, &out, &here); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -73,7 +78,38 @@ func anyFileCall(items []any) bool {
 	return false
 }
 
-func (s *Server) clientItem(item any, out, here io.Writer) error {
+// machineCall returns the parts of a tools/call of a tool that runs here (rn, forward), when this end carries them.
+func (s *Server) machineCall(item any) (msg map[string]any, tool string, args map[string]any, ok bool) {
+	msg, _ = item.(map[string]any)
+	params, _ := msg["params"].(map[string]any)
+	tool, _ = params["name"].(string)
+	args, _ = params["arguments"].(map[string]any)
+	if args == nil {
+		args = map[string]any{}
+	}
+	return msg, tool, args, s.Machine != nil && msg["method"] == "tools/call" && slices.Contains(codemode.MachineToolNames(), tool)
+}
+
+func (s *Server) anyMachineCall(items []any) bool {
+	for _, item := range items {
+		if _, _, _, ok := s.machineCall(item); ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) clientItem(ctx context.Context, item any, out, here io.Writer) error {
+	if msg, tool, args, ok := s.machineCall(item); ok {
+		if msg["id"] == nil {
+			return nil
+		}
+		raw, err := json.Marshal(args)
+		if err != nil {
+			return fmt.Errorf("encode the arguments of %s: %w", tool, err)
+		}
+		return write(here, response(msg["id"], resultOf(s.Machine(ctx, tool, raw), nil, false).wire(), nil))
+	}
 	msg, params, args, isFile := fileCall(item)
 	if !isFile {
 		return writeLine(out, item)

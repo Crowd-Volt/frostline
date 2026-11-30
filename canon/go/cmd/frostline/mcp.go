@@ -336,8 +336,7 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 		Report:  report,
 		Surface: surface, Invoker: selfInvoker{path: app.self(), env: env}, Journal: mcp.NewJournal(app.getenv),
 		Device: currentDevice, Version: kitRelease(kit), ClientFiles: options.clientFile,
-		Instructions: mcp.Instructions + fmt.Sprintf("\nAgent session %s uses device %s. Reconnect with frostline mcp --session %s.",
-			record.ID, currentDevice(), record.ID),
+		Instructions: mcp.Instructions + "\n" + session.DeviceNote(record.ID, currentDevice()),
 	}
 	serveErr := server.Serve(ctx, app.stdin, app.stdout)
 	_ = store.MarkLeft(record.ID, os.Getpid())

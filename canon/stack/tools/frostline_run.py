@@ -1334,6 +1334,9 @@ class Broker:
         custom = spec['custom']
         if custom == 'artifacts':
             return self._artifact_call({**args, 'action': 'read' if 'id' in args else 'list'})
+        if custom == 'machine':   # what it carries is on the agent's machine: its front runs the MCP tool, never this script
+            return self._reject(path, seq, started, f'd.{path} runs on your machine, not in a script: call the MCP tool {spec["tool"]} '
+                                f'(search("{spec["tool"]}") shows its options)', error='unsupported', terminal=False)
         if custom == 'net_unavailable':
             if self.token_policy is not None:
                 AUTH.authorize_code_call(self.token_policy, self.device, ['net'])

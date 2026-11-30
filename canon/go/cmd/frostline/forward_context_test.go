@@ -71,6 +71,42 @@ func TestForwardAllowlistAndStatusRunOnThisMachine(t *testing.T) {
 	}
 }
 
+// An agent's `forward allow` is marked in the allowlist file, shown as the agent's by `forward allow` and `forward status`, and
+// the person's own CLI keeps working with it: it still starts a forward, and the person's allow makes the entry theirs.
+func TestAnAgentsForwardAllowIsMarkedAndThePersonsCLIStillUsesIt(t *testing.T) {
+	r := newRig(t, "")
+	r.save(t, "one", "d1")
+	env := r.app.getenv
+	r.app.getenv = func(k string) string {
+		if k == lforward.AddedByEnv {
+			return "agent:s1"
+		}
+		return env(k)
+	}
+	if code := r.run(t, "--context", "one", "forward", "allow", "localhost:8081", "--json"); code != 0 ||
+		!strings.Contains(r.stdout.String(), `"added_by":{"localhost:8081":{"source":"agent","session":"s1"}}`) {
+		t.Fatalf("an agent's allow: %d %s %s", code, r.stdout, r.stderr)
+	}
+	file, _ := os.ReadFile(filepath.Join(r.conf, "forward", "allow.one.targets")) //nolint:gosec // the test's own file
+	if !strings.Contains(string(file), `"source": "agent"`) || !strings.Contains(string(file), `"localhost:8081"`) {
+		t.Fatalf("the allowlist file does not say the agent added it: %s", file)
+	}
+	r.app.getenv = env // the person's own shell
+	if code := r.run(t, "--context", "one", "forward", "allow"); code != 0 || !strings.Contains(r.stdout.String(), "localhost:8081 (added by an agent session s1)") {
+		t.Fatalf("allow list: %d %s", code, r.stdout)
+	}
+	if code := r.run(t, "--context", "one", "forward", "status"); code != 0 || !strings.Contains(r.stdout.String(), "Allowed targets: localhost:8081 (added by an agent session s1)") {
+		t.Fatalf("status: %d %s", code, r.stdout)
+	}
+	r.app.executable = fakeFront(t, "exit 0\n")
+	if code := r.run(t, "--context", "one", "forward", "8081", "--json"); strings.Contains(r.stdout.String(), `"error":"permission"`) {
+		t.Fatalf("the person's CLI refused an entry an agent added: %d %s", code, r.stdout)
+	}
+	if code := r.run(t, "--context", "one", "forward", "allow", "localhost:8081", "--json"); code != 0 || !strings.Contains(r.stdout.String(), `"added_by":{}`) {
+		t.Fatalf("the person's allow kept the agent's mark: %d %s", code, r.stdout)
+	}
+}
+
 // A target that was never allowed is refused before any daemon starts.
 func TestForwardRefusesATargetThatIsNotAllowedAndStartsNothing(t *testing.T) {
 	r := newRig(t, "")

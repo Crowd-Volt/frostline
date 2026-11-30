@@ -188,6 +188,10 @@ interface FrostlineNetNamespace {
 interface FrostlineForwardNamespace {
   /** Read the selected device's forwarding health. */
   status(): FrostlineForwardStatus;
+  /** The address the device uses to reach a backend you forward; read it before you start the server, and give it to the app. */
+  address(): FrostlineResult;
+  /** Carries a development server or backend on YOUR machine to the device. It runs where your agent runs, not in a script: call the MCP tool forward({action: "allow", target: "localhost:8081"}) once, then forward({action: "start", port: 8081}). */
+  start(options: { port: number; to?: string }): FrostlineResult;
 }
 
 interface FrostlineStateNamespace {

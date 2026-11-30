@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"os"
 	"strings"
@@ -28,13 +29,13 @@ func TestClientRequestSendsACheckFileAsText(t *testing.T) {
 
 	for _, same := range []string{"not json\n", `{"jsonrpc":"2.0", "id":1,"method":"tools/list"}` + "\n", call(2, `{"script":"return 1"}`) + "\n",
 		`{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"search","arguments":{"file":"x"}}}`} {
-		forward, answer, ferr := agent.ClientRequest([]byte(same))
+		forward, answer, ferr := agent.ClientRequest(t.Context(), []byte(same))
 		if ferr != nil || string(forward) != same || len(answer) != 0 {
 			t.Errorf("%q went on as %q, answered %q (%v)", same, forward, answer, ferr)
 		}
 	}
 
-	forward, answer, err := agent.ClientRequest([]byte(call(4, `{"file":"checks/login.ts","device":"d1"}`) + "\n"))
+	forward, answer, err := agent.ClientRequest(t.Context(), []byte(call(4, `{"file":"checks/login.ts","device":"d1"}`)+"\n"))
 	if err != nil || len(answer) != 0 || !strings.HasSuffix(string(forward), "\n") {
 		t.Fatalf("forward %q answer %q: %v", forward, answer, err)
 	}
@@ -51,7 +52,7 @@ func TestClientRequestSendsACheckFileAsText(t *testing.T) {
 	}
 
 	for name, arguments := range map[string]string{"file-not-found": `{"file":"checks/gone.ts"}`, "usage": `{"file":"checks/login.ts","script":"x"}`} {
-		forward, answer, err = agent.ClientRequest([]byte(call(5, arguments)))
+		forward, answer, err = agent.ClientRequest(t.Context(), []byte(call(5, arguments)))
 		if err != nil || len(forward) != 0 || !strings.Contains(string(answer), `\"error\":\"`+name+`\"`) || !strings.Contains(string(answer), `"isError":true`) {
 			t.Errorf("%s: forward %q answer %q (%v)", arguments, forward, answer, err)
 		}
@@ -59,7 +60,7 @@ func TestClientRequestSendsACheckFileAsText(t *testing.T) {
 
 	// A batch goes on as one request a line; the call this end answers is not sent.
 	batch := "[" + call(6, `{"file":"checks/gone.ts"}`) + `,{"jsonrpc":"2.0","id":7,"method":"ping"}]`
-	forward, answer, err = agent.ClientRequest([]byte(batch))
+	forward, answer, err = agent.ClientRequest(t.Context(), []byte(batch))
 	if err != nil || strings.Count(string(forward), "\n") != 1 || !strings.Contains(string(forward), `"ping"`) || !strings.Contains(string(answer), `"id":6`) {
 		t.Fatalf("batch: forward %q answer %q (%v)", forward, answer, err)
 	}
@@ -75,5 +76,52 @@ func TestReadClientRequestBoundsALine(t *testing.T) {
 	line, answer, err = ReadClientRequest(reader)
 	if err != nil || string(line) != "{\"id\":1}\n" || len(answer) != 0 {
 		t.Fatalf("next line %q, answer %q: %v", line, answer, err)
+	}
+}
+
+// The tools that act on the agent's machine (rn, forward): the box lists them only behind a front that runs them, says so when
+// one reaches it anyway, and the front answers them itself and never sends them on.
+func TestMachineToolsAreListedBehindAFrontAndAnsweredThere(t *testing.T) {
+	surface, err := codemode.Load(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := func(s *Server) string {
+		result, _ := s.request(t.Context(), map[string]any{"id": json.Number("1"), "method": "tools/list"}).Result.(map[string]any)
+		tools, _ := result["tools"].(json.RawMessage)
+		return string(tools)
+	}
+	if got := list(&Server{Surface: surface}); strings.Contains(got, `"name":"rn"`) || strings.Contains(got, `"name":"forward"`) {
+		t.Errorf("a box without a front that runs them lists them: %s", got)
+	}
+	behind := list(&Server{Surface: surface, ClientFiles: true})
+	for _, want := range []string{`"name":"execute"`, `"name":"search"`, `"name":"rn"`, `"name":"forward"`, `"enum":["up","down","status","reload"]`, `"required":["action"]`} {
+		if !strings.Contains(behind, want) {
+			t.Errorf("behind a front, tools/list lacks %s: %s", want, behind)
+		}
+	}
+	box := (&Server{Surface: surface, ClientFiles: true}).callTool(t.Context(), "rn", map[string]any{"action": "up"})
+	if !box.isError || box.record.Text("error") != "unsupported" || !strings.Contains(box.record.Text("message"), "update frostline on your machine") {
+		t.Errorf("a machine tool that reaches the box: %s", box.text)
+	}
+
+	var ran []string
+	agent := &Server{Surface: surface, ClientFiles: true, Machine: func(_ context.Context, tool string, arguments json.RawMessage) *codemode.Record {
+		ran = append(ran, tool+" "+string(arguments))
+		record := codemode.NewObject()
+		record.SetBool("ok", true)
+		record.SetString("cmd", tool)
+		return record
+	}}
+	call := `{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"forward","arguments":{"action":"status"}}}`
+	forward, answer, ferr := agent.ClientRequest(t.Context(), []byte(call+"\n"))
+	if ferr != nil || len(forward) != 0 || !strings.Contains(string(answer), `"id":8`) || !strings.Contains(string(answer), `\"cmd\":\"forward\"`) || len(ran) != 1 || ran[0] != `forward {"action":"status"}` {
+		t.Fatalf("forward %q answer %q ran %v (%v)", forward, answer, ran, ferr)
+	}
+	// execute and search still go to the box, whatever else is in the batch.
+	batch := "[" + call + `,{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"search","arguments":{"query":"rn"}}}]`
+	forward, answer, ferr = agent.ClientRequest(t.Context(), []byte(batch))
+	if ferr != nil || strings.Count(string(forward), "\n") != 1 || !strings.Contains(string(forward), `"search"`) || strings.Contains(string(forward), `"forward"`) || !strings.Contains(string(answer), `"id":8`) {
+		t.Fatalf("batch: forward %q answer %q (%v)", forward, answer, ferr)
 	}
 }

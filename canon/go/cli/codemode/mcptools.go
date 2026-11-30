@@ -91,7 +91,7 @@ func (s *Surface) MCPToolJSON(name string, style JSONStyle) string {
 
 // MCPToolArguments lists the argument names a tool's schema accepts.
 func (s *Surface) MCPToolArguments(name string) ([]string, bool) {
-	for _, tool := range s.mcpTools() {
+	for _, tool := range append(s.mcpTools(), machineTools()...) {
 		if tool.text("name") != name {
 			continue
 		}

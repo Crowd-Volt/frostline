@@ -29,7 +29,7 @@ class TypedDiscovery(unittest.TestCase):
                 "d.frame (4)",
                 "d.motion (5)",
                 "d.net (1)",
-                "d.forward (1)",
+                "d.forward (3)",
                 "d.state (5)",
                 "d.device (6)",
                 "d.test (3)",

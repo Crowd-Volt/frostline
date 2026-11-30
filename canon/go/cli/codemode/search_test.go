@@ -70,9 +70,37 @@ func TestSearchAnswersTheWordsAnAgentUses(t *testing.T) {
 	}
 }
 
+// The DJ team's setup (Metro and backends on the agent's machine): its words find the entries that say which tool does it.
+func TestSearchFindsForwardAndRNAndTheToolsThatDoThem(t *testing.T) {
+	surface := loadSurface(t)
+	for query, want := range map[string]string{
+		"forward":      "forward",
+		"metro":        "rn",
+		"react native": "rn",
+		"expo":         "rn",
+		"backend":      "d.forward.address",
+		"rn up":        "rn",
+		"development server": "d.forward.start",
+	} {
+		got := searchPaths(t, surface, Quote(query, false))
+		if !slices.Contains(got[:min(4, len(got))], want) {
+			t.Errorf("search(%q): %s is not in the first four of %v", query, want, got)
+		}
+	}
+	page, err := surface.Search([]byte(`"forward"`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range page.Items {
+		if (item.Path == "d.forward.start" || item.Path == "forward") && !strings.Contains(item.Description, `forward({action: "allow"`) {
+			t.Errorf("the entry does not say which tool carries a forward: %q", item.Description)
+		}
+	}
+}
+
 func TestSearchStaysEmptyForWordsNoMethodHas(t *testing.T) {
 	surface := loadSurface(t)
-	for _, query := range []string{"_supervise", "d.verb", "local packager", "zzzz"} {
+	for _, query := range []string{"_supervise", "d.verb", "gamepad vibration", "zzzz"} {
 		if got := searchPaths(t, surface, Quote(query, false)); len(got) != 0 {
 			t.Errorf("search(%q) = %v, want nothing", query, got)
 		}

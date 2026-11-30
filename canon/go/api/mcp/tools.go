@@ -59,6 +59,9 @@ func (e *usageError) Error() string { return e.message }
 func usage(message string) error { return &usageError{message: message} }
 
 func (s *Server) callTool(ctx context.Context, name string, args map[string]any) toolResult {
+	if slices.Contains(codemode.MachineToolNames(), name) {
+		return s.machineTool(ctx, name, args)
+	}
 	allowed, known := s.Surface.MCPToolArguments(name)
 	if !known {
 		return toolError("usage", "use execute or search")
@@ -92,6 +95,20 @@ func (s *Server) callTool(ctx context.Context, name string, args map[string]any)
 	default:
 		return toolError("member-cli", "could not start frostline run")
 	}
+}
+
+// machineTool is a tool that acts on the machine the agent runs on (rn, forward). The front there answers it before it reaches
+// the box; a call that arrives here came through a front that does not carry it.
+func (s *Server) machineTool(ctx context.Context, name string, args map[string]any) toolResult {
+	if s.Machine == nil {
+		return toolError("unsupported", name+" runs on your machine, not on the box, and the frostline there does not carry it: "+
+			"update frostline on your machine (frostline update), or run frostline "+name+" in a terminal there")
+	}
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return toolError("usage", name+" takes an object of arguments")
+	}
+	return resultOf(s.Machine(ctx, name, raw), nil, false)
 }
 
 func (s *Server) search(args map[string]any) (toolResult, error) {

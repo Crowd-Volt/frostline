@@ -84,7 +84,7 @@ func (app *frontend) forwardThroughContext(ctx context.Context, words []string, 
 		if len(args) > 0 && restrictedOrigin(app.lookupEnv) {
 			return fail(render.ClientPermission, "forward changes require a direct shell as your Unix account", "frostline forward status", 2)
 		}
-		return app.forwardAllow(&store, rc.Name, words[1], args, jsonMode), true
+		return app.forwardAllow(&store, rc.Name, words[1], args, lforward.AddedFrom(app.getenv(lforward.AddedByEnv)), jsonMode), true
 	case "rm":
 		return app.forwardRemove(&store, rc.Name, string(device), args, jsonMode), true
 	}
@@ -145,10 +145,11 @@ func (app *frontend) forwardStatus(store *lforward.Store, contextName, device st
 		}
 		human.WriteString("\n")
 	}
-	return app.forwardPrint(jsonMode, map[string]any{"ok": true, "cmd": "forward", "forwards": rows}, human.String())
+	human.WriteString(store.AllowedLine(contextName))
+	return app.forwardPrint(jsonMode, map[string]any{"ok": true, "cmd": "forward", "forwards": rows, "allowed": store.Allowed(contextName), "added_by": store.AddedBy(contextName)}, human.String())
 }
 
-func (app *frontend) forwardAllow(store *lforward.Store, contextName, word string, args []string, jsonMode bool) int {
+func (app *frontend) forwardAllow(store *lforward.Store, contextName, word string, args []string, by *lforward.Added, jsonMode bool) int {
 	targets := make([]string, 0, len(args))
 	for _, arg := range args {
 		target, err := lforward.ParseTarget(arg)
@@ -161,7 +162,7 @@ func (app *frontend) forwardAllow(store *lforward.Store, contextName, word strin
 	if len(targets) > 0 {
 		var err error
 		if word == "allow" {
-			list, err = store.Allow(contextName, targets...)
+			list, err = store.AllowAs(contextName, by, targets...)
 		} else {
 			list, err = store.Disallow(contextName, targets...)
 		}
@@ -169,11 +170,8 @@ func (app *frontend) forwardAllow(store *lforward.Store, contextName, word strin
 			return writeFailure(app.stderr, err)
 		}
 	}
-	if list == nil {
-		list = []string{}
-	}
-	return app.forwardPrint(jsonMode, map[string]any{"ok": true, "cmd": "forward", "context": contextName, "allowed": list},
-		"Allowed targets for "+lforward.Clean(contextName)+": "+strings.Join(list, ", ")+"\n")
+	return app.forwardPrint(jsonMode, map[string]any{"ok": true, "cmd": "forward", "context": contextName, "allowed": list, "added_by": store.AddedBy(contextName)},
+		"Allowed targets for "+lforward.Clean(contextName)+": "+store.Describe(contextName)+"\n")
 }
 
 func (app *frontend) forwardRemove(store *lforward.Store, contextName, device string, args []string, jsonMode bool) int {

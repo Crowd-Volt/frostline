@@ -100,13 +100,25 @@ func (s *Surface) ranked(terms []string, namespace string) []Entry {
 		matched, score int
 		whole          bool
 	}
-	var all, some []hit
+	type candidate struct {
+		entry    Entry
+		keywords string
+	}
+	var pool []candidate
 	for _, m := range s.documented() {
-		if namespace != "" && !strings.HasPrefix(m.key, namespace+".") {
-			continue
+		if namespace == "" || strings.HasPrefix(m.key, namespace+".") {
+			pool = append(pool, candidate{entryOf(m), m.value.text("keywords")})
 		}
-		found := hit{entry: entryOf(m)}
-		doc := documentOf(&found.entry, m.value.text("keywords"))
+	}
+	if namespace == "" {
+		for _, tool := range machineSearchEntries() {
+			pool = append(pool, candidate{tool.Entry, tool.keywords})
+		}
+	}
+	var all, some []hit
+	for _, c := range pool {
+		found := hit{entry: c.entry}
+		doc := documentOf(&found.entry, c.keywords)
 		for _, term := range terms {
 			points, whole := doc.score(term)
 			if points == 0 {

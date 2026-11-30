@@ -3,6 +3,7 @@ package lforward
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -85,5 +86,47 @@ func TestOnlyOneDaemonHoldsAForwardsLock(t *testing.T) {
 	_ = first.Close()
 	if LockHeld(path) {
 		t.Fatal("a released lock reads as held")
+	}
+}
+
+// An entry an agent's tool added is marked in the file and shown as such; the person's own entries and commands are unchanged,
+// and the person's allow of an agent's entry makes it theirs.
+func TestAnAgentsAllowlistEntriesAreMarkedAndThePersonsAreNot(t *testing.T) {
+	store := Store{Root: privateRoot(t)}
+	agent := AddedFrom("agent:s1")
+	odd := AddedFrom("agent:../x")
+	if agent == nil || agent.Session != "s1" || AddedFrom("") != nil || AddedFrom("person:s1") != nil || odd == nil || odd.Session != "" {
+		t.Fatalf("AddedFrom: %+v %+v", agent, odd)
+	}
+	if _, err := store.Allow("c", "localhost:5432"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AllowAs("c", agent, "localhost:5432", "localhost:8081"); err != nil {
+		t.Fatal(err)
+	}
+	by := store.AddedBy("c")
+	if len(by) != 1 || by["localhost:8081"] != (Added{Source: "agent", Session: "s1"}) {
+		t.Fatalf("an agent marked the person's entry or missed its own: %v", by)
+	}
+	if got := store.Describe("c"); got != "localhost:5432, localhost:8081 (added by an agent session s1)" {
+		t.Fatalf("%q", got)
+	}
+	data, _ := os.ReadFile(store.allowPath("c"))
+	if !strings.Contains(string(data), `"added_by"`) || !strings.Contains(string(data), `"targets"`) {
+		t.Fatalf("the file: %s", data)
+	}
+	if list, err := store.Allow("c", "localhost:8081"); err != nil || len(list) != 2 || len(store.AddedBy("c")) != 0 {
+		t.Fatalf("the person's own allow left the agent's mark: %v %v %v", list, err, store.AddedBy("c"))
+	}
+	if _, err := store.AllowAs("c", agent, "[::1]:3000"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Disallow("c", "[::1]:3000"); err != nil || len(store.AddedBy("c")) != 0 {
+		t.Fatalf("a removed entry kept its mark: %v %v", err, store.AddedBy("c"))
+	}
+	// A file written before the marks existed still reads, with every entry the person's.
+	_ = writePrivate(store.allowPath("old"), []byte(`{"targets":["a:1"]}`))
+	if len(store.Allowed("old")) != 1 || len(store.AddedBy("old")) != 0 {
+		t.Fatalf("an older file: %v %v", store.Allowed("old"), store.AddedBy("old"))
 	}
 }
