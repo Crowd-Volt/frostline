@@ -255,7 +255,8 @@ func (s *stepBack) repainted(ctx context.Context) {
 	if len(s.tiles) == 0 {
 		return
 	}
-	now, _, err := s.obs.Tiles(ctx, false)
+	hashes, _, err := s.obs.Tiles(ctx, false)
+	now := hashes.Tiles
 	if err != nil || len(now) != len(s.tiles) {
 		return
 	}
@@ -416,7 +417,7 @@ func (h *Back) run(ctx context.Context, o *opened, limit float64) (Reply, error)
 	}
 	step := &stepBack{obs: obs, was: locator.NavOf(before.Locator), millisecond: time.Duration(o.scale()) * h.verbs.millisecond}
 	if tiles, _, tileErr := obs.Tiles(ctx, false); tileErr == nil {
-		step.tiles = tiles
+		step.tiles = tiles.Tiles
 	}
 	call.Stages.Add("back_read", time.Since(mark))
 	began := time.Now()

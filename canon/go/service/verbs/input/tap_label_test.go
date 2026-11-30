@@ -82,8 +82,8 @@ func (l *labelScreens) AwaitPresent(context.Context, uint64, time.Duration) erro
 }
 
 // Tiles is a display that never moves.
-func (l *labelScreens) Tiles(context.Context, bool) ([]uint32, observe.Grid, error) {
-	return make([]uint32, observe.TileColumns*observe.TileRows), observe.Grid{Width: 402, Height: 874, StartRow: 54}, nil
+func (l *labelScreens) Tiles(context.Context, bool) (observe.Hashes, observe.Grid, error) {
+	return observe.Hashes{Tiles: make([]uint32, observe.TileColumns*observe.TileRows)}, observe.Grid{Width: 402, Height: 874, StartRow: 54}, nil
 }
 
 func (l *labelScreens) Frame(context.Context) (ports.Pixels, error) {

@@ -188,22 +188,21 @@ func (o observer) AwaitPresent(ctx context.Context, after uint64, wait time.Dura
 	return nil
 }
 
-func (o observer) Tiles(ctx context.Context, whole bool) ([]uint32, observe.Grid, error) {
+func (o observer) Tiles(ctx context.Context, whole bool) (observe.Hashes, observe.Grid, error) {
 	capture, err := o.session.Capture(ctx, ctrl.CaptureOptions{TimeoutMS: 500})
 	if err != nil {
-		return nil, observe.Grid{}, ClassifyRead(err)
+		return observe.Hashes{}, observe.Grid{}, ClassifyRead(err)
 	}
 	geometry := o.session.Geometry()
-	read := frames.ReadTiles
 	grid := observe.Grid{Width: int(geometry.Width), Height: int(geometry.Height), StartRow: observe.StatusRows}
 	if whole {
-		read, grid.StartRow = frames.ReadWholeTiles, 0
+		grid.StartRow = 0
 	}
-	tiles, err := read(&capture.Pixels, geometry)
+	tiles, err := frames.ReadStillTiles(&capture.Pixels, geometry, whole)
 	if err != nil {
-		return nil, observe.Grid{}, fmt.Errorf("hash the frame: %w", err)
+		return observe.Hashes{}, observe.Grid{}, fmt.Errorf("hash the frame: %w", err)
 	}
-	return tiles.Hashes(), grid, nil
+	return observe.Hashes{Tiles: tiles.Hashes(), Cells: tiles.Cells()}, grid, nil
 }
 
 func (o observer) Frame(ctx context.Context) (ports.Pixels, error) {

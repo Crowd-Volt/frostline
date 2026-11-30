@@ -464,7 +464,7 @@ class TapAndDiff(unittest.TestCase):
         )
         self.assertEqual(code, 0, out)
         self.assertEqual(
-            argvs, [["wait-stable", "app:500ms", "--whole", "--or-after", "app:3.000s"]]
+            argvs, [["wait-stable", "app:500ms", "--or-after", "app:3.000s"]]
         )
 
     def test_settle_ms_is_zero_or_fifty_to_three_thousand(self) -> None:

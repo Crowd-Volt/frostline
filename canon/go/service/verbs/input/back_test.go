@@ -40,14 +40,14 @@ func (a *appScreen) Read(context.Context, bool) (ports.Screen, error) {
 		Geometry: model.Geometry{Width: 402, Height: 874, Orientation: model.Portrait}}, nil
 }
 
-func (a *appScreen) Tiles(context.Context, bool) ([]uint32, observe.Grid, error) {
+func (a *appScreen) Tiles(context.Context, bool) (observe.Hashes, observe.Grid, error) {
 	tiles := make([]uint32, 72)
 	if a.sent() > 0 {
 		for i := range a.repaint {
 			tiles[i] = 1
 		}
 	}
-	return tiles, observe.Grid{}, nil
+	return observe.Hashes{Tiles: tiles}, observe.Grid{}, nil
 }
 
 // LastChangeAge is how long ago the display last changed, when changed says it can be told.

@@ -465,7 +465,7 @@ console.log(JSON.stringify({
         )
         self.assertEqual(
             events[2],
-            ["wait-stable", "app:250ms", "--whole", "--or-after", "app:0.250s"],
+            ["wait-stable", "app:250ms", "--or-after", "app:0.250s"],
         )
         result, events = self.execute(script, end)
         self.assertEqual(result, "Target")

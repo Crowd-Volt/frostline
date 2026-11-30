@@ -39,6 +39,7 @@ type fakeObserver struct {
 	hits     map[observe.NodeID]ports.Hit
 	screens  []ports.Screen
 	frames   [][]uint32
+	cells    [][]uint32             // each frame's cells, when the test draws on the cell grid
 	records  []observe.ActivityRead // the activity records the watch reads, one per read (the last one stays)
 	pixels   []byte
 	forwards []string
@@ -90,10 +91,13 @@ func (o *fakeObserver) AwaitPresent(_ context.Context, _ uint64, wait time.Durat
 	o.clock.now = o.clock.now.Add(wait)
 	return nil
 }
-func (o *fakeObserver) Tiles(_ context.Context, _ bool) ([]uint32, observe.Grid, error) {
-	hashes := o.frames[min(o.frame, len(o.frames)-1)]
+func (o *fakeObserver) Tiles(_ context.Context, _ bool) (observe.Hashes, observe.Grid, error) {
+	frame := observe.Hashes{Tiles: o.frames[min(o.frame, len(o.frames)-1)]}
+	if o.cells != nil {
+		frame.Cells = o.cells[min(o.frame, len(o.cells)-1)]
+	}
 	o.frame++
-	return hashes, observe.Grid{Width: 402, Height: 874, StartRow: observe.StatusRows}, nil
+	return frame, observe.Grid{Width: 402, Height: 874, StartRow: observe.StatusRows}, nil
 }
 func (o *fakeObserver) Frame(context.Context) (ports.Pixels, error) {
 	if o.pixels != nil {

@@ -107,8 +107,8 @@ type Observer interface {
 	ForwardsDown(ctx context.Context) []string
 	// AwaitPresent returns when the display presented after count, or when wait has passed (a timeout is not an error).
 	AwaitPresent(ctx context.Context, after uint64, wait time.Duration) error
-	// Tiles captures one frame and returns its tile hashes (the content grid, or the whole frame).
-	Tiles(ctx context.Context, whole bool) ([]uint32, observe.Grid, error)
+	// Tiles captures one frame and returns its hashes (the content grid, or the whole frame).
+	Tiles(ctx context.Context, whole bool) (observe.Hashes, observe.Grid, error)
 	// Frame captures one frame.
 	Frame(ctx context.Context) (Pixels, error)
 	// PNG captures one frame upright, as a PNG.

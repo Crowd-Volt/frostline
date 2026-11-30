@@ -352,7 +352,7 @@ func (r *labelRun) holdStill(ctx context.Context, w *labelView, i int) stillness
 				}
 				watch = observe.NewStillWatch(grid, labelQuiet, false, target, 0, false)
 			}
-			if verdict := watch.Feed(t, hashes); verdict != nil {
+			if verdict := watch.Feed(t, hashes.Tiles); verdict != nil {
 				yes := verdict.Still
 				return stillness{waitedMS: r.wallMS(began), stable: &yes}
 			}

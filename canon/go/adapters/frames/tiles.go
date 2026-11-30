@@ -7,6 +7,7 @@ import (
 
 	"frostline/adapters/guest/validated"
 	"frostline/domain/model"
+	"frostline/domain/observe"
 )
 
 const tileColumns, tileRows, statusRows = 6, 12, 100
@@ -17,24 +18,34 @@ const scrollBarEdge = 8
 
 // Tiles caches the content tile hashes of a checked capture.
 type Tiles struct {
+	// cells are the same pixels hashed on the finer grid a wait names and measures movement on (observe.CellColumns by CellRows).
+	cells         []uint32
 	width, height int
 	hashes        [tileColumns * tileRows]uint32
 }
 
 // ReadTiles computes the same content grid and row subsampling as the legacy settle watch: no status rows, no scroll bar edge.
 func ReadTiles(capture *validated.Validated[validated.RGBA], geometry model.Geometry) (Tiles, error) {
-	return readTiles(capture, geometry, false)
+	return readTiles(capture, geometry, false, false)
 }
 
 // ReadWholeTiles hashes every pixel of the frame, the status bar and the scroll bar edge included (wait-stable --whole).
 func ReadWholeTiles(capture *validated.Validated[validated.RGBA], geometry model.Geometry) (Tiles, error) {
-	return readTiles(capture, geometry, true)
+	return readTiles(capture, geometry, true, false)
 }
 
 // Hashes are the tile hashes, row by row.
 func (t *Tiles) Hashes() []uint32 { return append([]uint32(nil), t.hashes[:]...) }
 
-func readTiles(capture *validated.Validated[validated.RGBA], geometry model.Geometry, whole bool) (Tiles, error) {
+// Cells are the cell hashes of the finer grid, row by row; nil unless the tiles were read with ReadStillTiles.
+func (t *Tiles) Cells() []uint32 { return append([]uint32(nil), t.cells...) }
+
+// ReadStillTiles is ReadTiles (whole: ReadWholeTiles) with the finer cell grid too, over the same rows and columns.
+func ReadStillTiles(capture *validated.Validated[validated.RGBA], geometry model.Geometry, whole bool) (Tiles, error) {
+	return readTiles(capture, geometry, whole, true)
+}
+
+func readTiles(capture *validated.Validated[validated.RGBA], geometry model.Geometry, whole, fine bool) (Tiles, error) {
 	pixels, ok := capture.Value()
 	size := pixels.Size()
 	if !ok || int64(size.X) != geometry.Width || int64(size.Y) != geometry.Height ||
@@ -71,7 +82,35 @@ func readTiles(capture *validated.Validated[validated.RGBA], geometry model.Geom
 			}
 		}
 	}
+	if fine {
+		tiles.cells = readCells(body, tiles.width, tiles.height, start, step, edge)
+	}
 	return tiles, nil
+}
+
+// readCells hashes the rows from start, every step-th one, without the right edge, on the cell grid. The grid's last row and column
+// take what the division leaves.
+func readCells(body []byte, width, height, start, step, edge int) []uint32 {
+	cells := make([]uint32, observe.CellColumns*observe.CellRows)
+	cw, ch := max(width/observe.CellColumns, 1), max((height-start)/observe.CellRows, 1)
+	for cy := range observe.CellRows {
+		y0 := min(start+cy*ch, height)
+		y1 := min(y0+ch, height)
+		if cy == observe.CellRows-1 {
+			y1 = height
+		}
+		for y := y0; y < y1; y += step {
+			for cx := range observe.CellColumns {
+				x0, x1 := min(cx*cw, width-edge), min((cx+1)*cw, width-edge)
+				if cx == observe.CellColumns-1 {
+					x1 = width - edge
+				}
+				index := cy*observe.CellColumns + cx
+				cells[index] = crc32.Update(cells[index], crc32.IEEETable, body[(y*width+x0)*4:(y*width+x1)*4])
+			}
+		}
+	}
+	return cells
 }
 
 // Diff reports the damaged grid cells and their bounding rectangle.

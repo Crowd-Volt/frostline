@@ -83,8 +83,23 @@ func (g Grid) Rect(tiles []int) [4]int {
 
 // StillRects are the tile-aligned rectangles of the watched area outside the movement bounds. watch is nil for every tile.
 func (g Grid) StillRects(moving [4]int, watch map[int]bool) [][4]int {
+	return g.stillOutside(g.TilesIn([4]float64{float64(moving[0]), float64(moving[1]), float64(moving[2]), float64(moving[3])}), watch)
+}
+
+// StillOutside is StillRects for motion in several places: the watched tiles none of the regions touches.
+func (g Grid) StillOutside(regions []MotionRegion, watch map[int]bool) [][4]int {
+	inside := map[int]bool{}
+	for i := range regions {
+		r := regions[i].Rect
+		for tile := range g.TilesIn([4]float64{float64(r[0]), float64(r[1]), float64(r[2]), float64(r[3])}) {
+			inside[tile] = true
+		}
+	}
+	return g.stillOutside(inside, watch)
+}
+
+func (g Grid) stillOutside(inside, watch map[int]bool) [][4]int {
 	still := map[int]bool{}
-	inside := g.TilesIn([4]float64{float64(moving[0]), float64(moving[1]), float64(moving[2]), float64(moving[3])})
 	for i := range TileColumns * TileRows {
 		if (watch == nil || watch[i]) && !inside[i] {
 			still[i] = true
@@ -144,6 +159,8 @@ type StillVerdict struct {
 	Animating *[4]int
 	// Moving and LoopMS describe the motion of a region verdict.
 	Moving *Moving
+	// Small is the places of small repeating motion spread over the screen, for a verdict that found the rest still around them.
+	Small  []MotionRegion
 	LoopMS int
 	// Still is true when the watched area (outside the moving region) is still.
 	Still bool
@@ -162,11 +179,14 @@ type StillWatch struct {
 	base         []uint32
 	motionTimes  []float64
 	gaps         []float64
+	cells        cellWatch
 	grid         Grid
 	share        float64
 	quiet        float64
 	t0           float64
 	t            float64
+	changedLast  float64
+	longestPause float64
 	Changes      int
 	loops        bool
 	earlyRegions bool
@@ -261,14 +281,100 @@ func (w *StillWatch) regional(t float64) *StillVerdict {
 	return nil
 }
 
+// watchedCells is how many cells lie in the watched tiles.
+func (w *StillWatch) watchedCells() int {
+	n := 0
+	for i := range CellColumns * CellRows {
+		if w.watchesCell(i) {
+			n++
+		}
+	}
+	return n
+}
+
+func (w *StillWatch) watchesCell(cell int) bool {
+	return w.watch == nil || w.watch[w.grid.tileOfCell(cell)]
+}
+
+// Regions names the places that were changing at the end of the wait: those that changed in the last second, or, when nothing did,
+// those that changed last. It is empty when nothing changed, or when the samples carried no cells.
+func (w *StillWatch) Regions() []MotionRegion {
+	cells := w.cells.changedSince(w.t - 1.0)
+	if len(cells) == 0 && w.Changes != 0 {
+		cells = w.cells.changedSince(w.latest() - settleQuiet)
+	}
+	return w.grid.regions(cells, func(i int) int { return w.cells.cells[i].total }, w.watchedCells())
+}
+
+// StillFor is how long, in app seconds, the watched area had not changed at the last sample.
+func (w *StillWatch) StillFor() float64 { return w.t - w.latest() }
+
+// LongestPause is the longest time, in app seconds, in which nothing in the watched area changed.
+func (w *StillWatch) LongestPause() float64 { return max(w.longestPause, w.StillFor()) }
+
+// small is the verdict for a screen that is still but for small motion repeating in places: several spinners far apart are too many
+// tiles for the loop rule and too wide a box for an early region, and cover a few percent of the screen.
+func (w *StillWatch) small(t float64) *StillVerdict {
+	if !w.loops || !w.earlyRegions {
+		return nil
+	}
+	hold := max(w.quiet, LoopHold)
+	if t-w.t0 < hold {
+		return nil
+	}
+	watched := w.watchedCells()
+	active, ok := w.cells.repeating(t, hold, watched)
+	if !ok {
+		return nil
+	}
+	// Every tile that changed in the hold must be one the cells account for: a change the cells do not see ends this.
+	covered := map[int]bool{}
+	for _, i := range active {
+		x0, y0, x1, y1 := w.grid.cellRect(i)
+		for tile := range w.grid.TilesIn([4]float64{float64(x0), float64(y0), float64(x1 - x0), float64(y1 - y0)}) {
+			covered[tile] = true
+		}
+	}
+	var tiles []int
+	for i, at := range w.changedAt {
+		if t-at < hold {
+			if !covered[i] {
+				return nil
+			}
+			tiles = append(tiles, i)
+		}
+	}
+	if len(tiles) == 0 {
+		return nil
+	}
+	slices.Sort(tiles)
+	regions := w.grid.regions(active, func(i int) int { return w.cells.cells[i].total }, watched)
+	if len(w.grid.StillOutside(regions, w.watch)) == 0 {
+		return nil
+	}
+	rect := w.grid.Rect(tiles)
+	total := len(w.last)
+	if w.watch != nil {
+		total = len(w.watch)
+	}
+	motion := Moving{Tiles: tiles, Pct: roundTo(100*float64(len(tiles))/float64(total), 1)}
+	return &StillVerdict{Still: true, Animating: &rect, Moving: &motion, Small: regions}
+}
+
 // Feed takes one sample of tile hashes at app time t. It returns nil while the watch goes on, and the verdict once the screen is
 // still or only a loop moves.
 func (w *StillWatch) Feed(t float64, tiles []uint32) *StillVerdict {
+	return w.FeedHashes(t, Hashes{Tiles: tiles})
+}
+
+// FeedHashes is Feed with the frame's cells too.
+func (w *StillWatch) FeedHashes(t float64, frame Hashes) *StillVerdict {
+	tiles := frame.Tiles
 	if tiles == nil {
 		return nil
 	}
 	if !w.started {
-		w.started, w.t0 = true, t
+		w.started, w.t0, w.changedLast = true, t, t
 	}
 	if w.last == nil {
 		w.last, w.base = tiles, tiles
@@ -281,6 +387,7 @@ func (w *StillWatch) Feed(t float64, tiles []uint32) *StillVerdict {
 		}
 	}
 	w.trackFrames(t, tiles)
+	w.cells.feed(t, frame.Cells, w.watchesCell)
 	if w.earlyRegions {
 		for len(w.motionTimes) != 0 && t-w.motionTimes[0] >= LoopHold {
 			w.motionTimes = w.motionTimes[1:]
@@ -294,6 +401,7 @@ func (w *StillWatch) Feed(t float64, tiles []uint32) *StillVerdict {
 		for _, i := range moved {
 			w.changedAt[i] = t
 		}
+		w.longestPause, w.changedLast = max(w.longestPause, t-w.changedLast), t
 	}
 	w.last = tiles
 	if !w.Changed && (len(moved) != 0 && w.watch != nil || w.watch == nil && !slices.Equal(tiles, w.base)) {
@@ -316,7 +424,7 @@ func (w *StillWatch) Feed(t float64, tiles []uint32) *StillVerdict {
 	}
 	if !w.loops || float64(len(active)) > w.share*float64(len(tiles)) {
 		w.loopSet = nil
-		return nil
+		return w.small(t)
 	}
 	region := map[int]bool{}
 	for i := range w.loopSet {
@@ -340,7 +448,7 @@ func (w *StillWatch) Feed(t float64, tiles []uint32) *StillVerdict {
 		rect := w.grid.Rect(slices.Collect(mapKeys(region)))
 		return &StillVerdict{Still: true, Animating: &rect}
 	}
-	return nil
+	return w.small(t)
 }
 
 func mapKeys(m map[int]bool) func(yield func(int) bool) {

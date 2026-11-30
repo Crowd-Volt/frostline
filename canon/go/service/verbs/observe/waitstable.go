@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -22,7 +23,7 @@ const (
 )
 
 // waitStable waits until the screen has stopped changing: every tile unchanged for ms, or only a small region (a spinner, a caret, a
-// looping banner) still moving while the rest has been still for ms and at least a second.
+// looping banner) or a few small places (spinners far apart) still moving while the rest has been still for ms and at least a second.
 func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Reply, error) {
 	r := v.begin(c, "wait-stable")
 	args, ok := service.TypedArguments(c.Args).(*schema.WaitStableArgs)
@@ -51,6 +52,12 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 			return r.failed(failed), nil
 		}
 		orAfter = &limit
+	}
+	if orAfter == nil && ms/1000 > timeout {
+		// It could only ever time out, after waiting the whole limit: say so at once.
+		return r.failed(fail("usage", fmt.Sprintf("the screen cannot hold still for %g ms within a wait of %g s, so this wait can never succeed; nothing was waited",
+			ms, timeout)).with("next", fmt.Sprintf("frostline wait-stable 1000 --timeout %g   (still for 1000 ms), or --or-after %g to wait that long and learn what moves",
+			math.Max(timeout, 2), timeout))), nil
 	}
 	geometry := obs.Geometry()
 	regions := observe.Grid{Width: int(geometry.Width), Height: int(geometry.Height), StartRow: observe.StatusRows}
@@ -100,6 +107,9 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 		if result.animating != nil {
 			move := w.movement(ctx, result)
 			move.fill(out)
+			if !result.settled {
+				move.pauses(out)
+			}
 			still := len(move.still) != 0
 			out.set("still", still)
 			if still {
@@ -114,21 +124,32 @@ func (v *Verbs) waitStable(ctx context.Context, c *service.Request) (service.Rep
 	if orAfter != nil {
 		out := newObject().set("ok", true).set("still", false).set("changes", result.changes).set("waited_ms", result.appMS)
 		move.fill(out)
+		move.pauses(out)
 		if r.scale > 1 {
 			out.set("waited_wall_ms", result.wallMS)
 		}
-		out.set("note", fmt.Sprintf("still animating after %g s of app time: %s", *orAfter, move.words(watch != nil)))
+		said := "still animating"
+		if move.animating == nil {
+			said = fmt.Sprintf("not yet still for %g ms", ms)
+		}
+		out.set("note", fmt.Sprintf("%s after %g s of app time: %s", said, *orAfter, move.words(watch != nil)))
 		return r.finish(out, nil), nil
 	}
+	said := move.words(watch != nil)
 	next := fmt.Sprintf("frostline wait-stable %d --or-after 5   (go on after 5 s and learn what moves)", int(ms))
-	if move.animating != nil && move.pct <= 50 {
-		next += fmt.Sprintf(", or --ignore %d,%d,%d,%d", move.animating[0], move.animating[1], move.animating[2], move.animating[3])
+	if ignore := move.ignore(regions, watch); ignore != "" {
+		next += ", or " + ignore + " (leave out what keeps moving)"
+	}
+	next += ", or frostline wait-for LABEL --timeout 20"
+	if move.animating == nil {
+		said = fmt.Sprintf("it had been still for only %d ms when the time ran out (longest pause %d ms)", move.stillForMS, move.longestPauseMS)
+		next = fmt.Sprintf("frostline wait-stable %d --timeout %g", int(ms), math.Ceil(timeout+ms/1000+1))
 	}
 	failure := fail("timeout", fmt.Sprintf("the screen did not settle for %d ms within %.1f s of app time (%d changes): %s", int(ms), timeout,
-		result.changes, move.words(watch != nil))).with("changes", result.changes).with("why", "stability-timeout").
-		with("next", next+", or frostline wait-for LABEL --timeout 20")
+		result.changes, said)).with("changes", result.changes).with("why", "stability-timeout").with("next", next)
 	moved := newObject()
 	move.fill(moved)
+	move.pauses(moved)
 	copyFields(failure, moved)
 	return r.failed(failure), nil
 }
@@ -187,13 +208,18 @@ func rectOf(v []int64) [4]float64 {
 
 type stillResult struct {
 	animating *[4]int
-	moving    observe.Moving
-	changes   int
-	appMS     int64
-	wallMS    int64
-	loopMS    int
-	settled   bool
-	regional  bool
+	// small is the places of a verdict about small motion spread over the screen; changing is the places still moving.
+	small          []observe.MotionRegion
+	changing       []observe.MotionRegion
+	moving         observe.Moving
+	changes        int
+	appMS          int64
+	wallMS         int64
+	stillForMS     int64
+	longestPauseMS int64
+	loopMS         int
+	settled        bool
+	regional       bool
 }
 
 type stillWait struct {
@@ -238,7 +264,7 @@ func (w *stillWait) sample(ctx context.Context) (*stillResult, error) {
 			if watch == nil {
 				watch = observe.NewStillWatch(grid, w.quiet, w.loops, w.watch, w.share, w.early)
 			}
-			if verdict := watch.Feed(t, hashes); verdict != nil {
+			if verdict := watch.FeedHashes(t, hashes); verdict != nil {
 				return w.verdict(watch, verdict, t, n), nil
 			}
 			if t >= w.limit {
@@ -262,7 +288,8 @@ func (w *stillWait) sample(ctx context.Context) (*stillResult, error) {
 
 func (w *stillWait) unsettled(watch *observe.StillWatch, grid observe.Grid, t, n float64) *stillResult {
 	moving := watch.Moving()
-	result := &stillResult{changes: watch.Changes, appMS: roundMS(t), wallMS: roundMS(t * n), moving: moving, loopMS: watch.LoopMS()}
+	result := &stillResult{changes: watch.Changes, appMS: roundMS(t), wallMS: roundMS(t * n), moving: moving, loopMS: watch.LoopMS(),
+		changing: watch.Regions(), stillForMS: roundMS(watch.StillFor()), longestPauseMS: roundMS(watch.LongestPause())}
 	if w.whole && len(moving.Tiles) != 0 {
 		rect := grid.Rect(moving.Tiles)
 		result.animating = &rect
@@ -280,6 +307,11 @@ func isReadFailure(err error) bool {
 func (w *stillWait) verdict(watch *observe.StillWatch, v *observe.StillVerdict, t, n float64) *stillResult {
 	out := &stillResult{settled: v.Still, changes: watch.Changes, appMS: roundMS(t), wallMS: roundMS(t * n), animating: v.Animating, regional: v.Regional}
 	if v.Animating != nil {
+		out.small, out.changing = v.Small, v.Small
+		if out.changing == nil {
+			out.changing = watch.Regions()
+		}
+		out.stillForMS, out.longestPauseMS = roundMS(watch.StillFor()), roundMS(watch.LongestPause())
 		out.moving = watch.Moving()
 		if v.Moving != nil {
 			out.moving = *v.Moving
@@ -293,18 +325,45 @@ func (w *stillWait) verdict(watch *observe.StillWatch, v *observe.StillVerdict, 
 }
 
 // movement is what kept a screen from settling: the moving rectangle, its share of the watched screen, the rectangles that are
-// still, and the visible labels inside it (so a caller can tell a spinner from a map from a video).
+// still, the visible labels inside it, and each place that kept changing on its own (so a caller can tell a spinner from a map from
+// a video, and wait for or leave out exactly that).
 type movement struct {
-	animating *[4]int
-	covers    *bool
-	still     [][4]int
-	labels    []string
-	pct       float64
-	loopMS    int
+	animating      *[4]int
+	covers         *bool
+	still          [][4]int
+	labels         []string
+	changing       []changing
+	pct            float64
+	stillForMS     int64
+	longestPauseMS int64
+	loopMS         int
+	places         int // how many places kept changing, the ones not listed too
 }
 
+// changing is one place that kept changing, as the answer lists it.
+//
+//nolint:govet // the answer lists the kind and the place first
+type changing struct {
+	Kind    string   `json:"kind"`
+	Rect    [4]int   `json:"rect"`
+	Changes int      `json:"changes"`
+	Labels  []string `json:"labels"`
+}
+
+const (
+	movingLabelLimit = 8
+	placeLabelLimit  = 3
+	// listedPlaces is how many places an answer lists, the largest first; the still area leaves out all of them.
+	listedPlaces = 6
+)
+
 func (w *stillWait) movement(ctx context.Context, res *stillResult) *movement {
-	m := &movement{pct: res.moving.Pct, still: [][4]int{}, loopMS: res.loopMS}
+	m := &movement{pct: res.moving.Pct, still: [][4]int{}, loopMS: res.loopMS, stillForMS: res.stillForMS,
+		longestPauseMS: res.longestPauseMS}
+	for _, region := range res.changing[:min(len(res.changing), listedPlaces)] {
+		m.changing = append(m.changing, changing{Kind: region.Kind, Rect: region.Rect, Changes: region.Changes, Labels: []string{}})
+	}
+	m.places = len(res.changing)
 	if len(res.moving.Tiles) == 0 {
 		return m
 	}
@@ -313,12 +372,21 @@ func (w *stillWait) movement(ctx context.Context, res *stillResult) *movement {
 		rect = *res.animating
 	}
 	m.animating = &rect
-	if res.settled || res.regional {
+	// moved is where the motion is: the rectangle around it, or, for small motion in several places, those places alone.
+	moved := [][4]int{rect}
+	switch {
+	case res.small != nil:
+		m.still = w.regions.StillOutside(res.small, w.watch)
+		moved = moved[:0]
+		for _, region := range res.small {
+			moved = append(moved, region.Rect)
+		}
+	case res.settled || res.regional:
 		m.still = w.regions.StillRects(rect, w.watch)
 	}
 	if body, err := w.obs.RunFile(lastActionRecord); err == nil {
 		if evidence, ok := observe.ParseActionEvidence(body); ok && len(evidence.Target) == 2 {
-			covered := inRect(evidence.Target, rect)
+			covered := slices.ContainsFunc(moved, func(r [4]int) bool { return inRect(evidence.Target, r) })
 			m.covers = &covered
 		}
 	}
@@ -331,32 +399,60 @@ func (w *stillWait) movement(ctx context.Context, res *stillResult) *movement {
 			if n.Visible == nil || !*n.Visible || name == "" {
 				continue
 			}
-			if len(n.Frame) == 4 && n.Frame[2]*n.Frame[3] > 0.5*width*height || containsString(m.labels, name) {
-				continue // a container the size of the screen names nothing; a label once
+			if len(n.Frame) == 4 && n.Frame[2]*n.Frame[3] > 0.5*width*height {
+				continue // a container the size of the screen names nothing
 			}
-			if inRect(n.Center, rect) {
+			if !slices.Contains(m.labels, name) && slices.ContainsFunc(moved, func(r [4]int) bool { return inRect(n.Center, r) }) {
 				m.labels = append(m.labels, name)
 			}
+			for j := range m.changing {
+				if p := &m.changing[j]; len(p.Labels) < placeLabelLimit && inRect(n.Center, p.Rect) && !slices.Contains(p.Labels, name) {
+					p.Labels = append(p.Labels, name)
+				}
+			}
 		}
-		m.labels = m.labels[:min(len(m.labels), 8)]
+		m.labels = m.labels[:min(len(m.labels), movingLabelLimit)]
 	}
 	return m
 }
 
-func containsString(list []string, s string) bool {
-	for _, item := range list {
-		if item == s {
-			return true
-		}
+// ignore is the --ignore options that leave out what keeps moving, when that leaves half of the watched screen or more to watch;
+// "" when it would not.
+func (m *movement) ignore(grid observe.Grid, watch map[int]bool) string {
+	if m.places == 0 || m.places > placeLabelLimit {
+		return ""
 	}
-	return false
+	out := map[int]bool{}
+	words := make([]string, 0, len(m.changing))
+	for i := range m.changing {
+		for tile := range grid.TilesIn(rectOf64(m.changing[i].Rect)) {
+			if watch == nil || watch[tile] {
+				out[tile] = true
+			}
+		}
+		words = append(words, "--ignore "+box(m.changing[i].Rect))
+	}
+	watched := observe.TileColumns * observe.TileRows
+	if watch != nil {
+		watched = len(watch)
+	}
+	if 2*len(out) > watched {
+		return ""
+	}
+	return strings.Join(words, " ")
 }
+
+func rectOf64(r [4]int) [4]float64 {
+	return [4]float64{float64(r[0]), float64(r[1]), float64(r[2]), float64(r[3])}
+}
+
+func box(r [4]int) string { return fmt.Sprintf("%d,%d,%d,%d", r[0], r[1], r[2], r[3]) }
 
 func inRect(p []float64, rect [4]int) bool {
 	return len(p) == 2 && float64(rect[0]) <= p[0] && p[0] < float64(rect[0]+rect[2]) && float64(rect[1]) <= p[1] && p[1] < float64(rect[1]+rect[3])
 }
 
-// fill adds the movement's fields to an answer, in the order the Python CLI wrote them.
+// fill adds the movement's fields to an answer, in the order the Python CLI wrote them, then the places that kept changing.
 func (m *movement) fill(out *object) {
 	out.set("moving_pct", py(m.pct)).set("still_region", m.still)
 	if m.animating != nil {
@@ -365,19 +461,27 @@ func (m *movement) fill(out *object) {
 	if m.loopMS != 0 {
 		out.set("loop_ms", m.loopMS)
 	}
+	if len(m.changing) != 0 {
+		out.set("changing", m.changing)
+	}
+}
+
+// pauses adds how long the watched screen had been unchanged at the end, and its longest pause, to an answer about a screen that did
+// not settle.
+func (m *movement) pauses(out *object) {
+	out.set("still_for_ms", m.stillForMS).set("longest_pause_ms", m.longestPauseMS)
 }
 
 // words is the movement in a sentence.
 func (m *movement) words(part bool) string {
 	if m.animating == nil {
-		return "it changed, then nothing moved in the last second"
+		return fmt.Sprintf("nothing had moved in the last second (still for %d ms, longest pause %d ms)", m.stillForMS, m.longestPauseMS)
 	}
 	area := "the screen"
 	if part {
 		area = "the watched area"
 	}
-	box := fmt.Sprintf("%d,%d,%d,%d", m.animating[0], m.animating[1], m.animating[2], m.animating[3])
-	text := fmt.Sprintf("%g %% of %s keeps moving, inside %s", m.pct, area, box)
+	text := fmt.Sprintf("%g %% of %s keeps moving, inside %s", m.pct, area, box(*m.animating))
 	if len(m.labels) != 0 {
 		shown := make([]string, 0, 4)
 		for _, label := range m.labels[:min(len(m.labels), 4)] {
@@ -387,6 +491,19 @@ func (m *movement) words(part bool) string {
 	}
 	if m.loopMS != 0 {
 		text += fmt.Sprintf(", the same frames every %d ms (a loop)", m.loopMS)
+	}
+	if len(m.changing) != 0 {
+		places := make([]string, 0, placeLabelLimit)
+		for _, p := range m.changing[:min(len(m.changing), placeLabelLimit)] {
+			places = append(places, p.Kind+" "+box(p.Rect))
+		}
+		if more := m.places - len(places); more > 0 {
+			places = append(places, fmt.Sprintf("%d more", more))
+		}
+		text += "; changing: " + strings.Join(places, "; ")
+	}
+	if m.longestPauseMS != 0 {
+		text += fmt.Sprintf("; longest pause %d ms", m.longestPauseMS)
 	}
 	return text
 }

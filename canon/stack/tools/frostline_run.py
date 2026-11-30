@@ -687,7 +687,7 @@ class Broker:
                 tmo = _num(args['timeout'], 'timeout', 0.5, 300) if args.get('timeout') is not None else 15
                 if args.get('or_after') is not None:
                     limit = _num(args['or_after'], 'or_after', 0.001, 60)
-                    return ['wait-stable', 'app:%dms' % ms, '--whole', '--or-after', 'app:%.3fs' % limit], 'still:%dms' % ms, 'wait'
+                    return ['wait-stable', 'app:%dms' % ms, '--or-after', 'app:%.3fs' % limit], 'still:%dms' % ms, 'wait'
                 return ['wait-stable', str(ms), '--timeout', str(tmo)], 'still:%dms' % ms, 'wait'
             if 'or_after' in args:
                 raise ValueError('or_after requires still')
