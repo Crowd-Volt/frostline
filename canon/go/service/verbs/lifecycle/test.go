@@ -1,0 +1,764 @@
+package lifecycleverbs
+
+import (
+	"archive/tar"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/domain/status"
+	"frostline/ports"
+	"frostline/schema"
+	"frostline/service"
+)
+
+// testDeviceMax is frostline_core.DEVICE_MAX: the devices `test` may take a name from (t1..t16).
+const testDeviceMax = 16
+
+// maxProductsBytes is the most a test's products may weigh once archived (the front's own limit of a tree).
+const maxProductsBytes = 4 << 30
+
+var testNameRE = regexp.MustCompile(`^[0-9A-Za-z.-]+$`)
+
+// Test serves `frostline test` (frostline_commands.lifecycle._cmd_test, frostline_exec.test_dispatch): it stages the caller's
+// products as a private copy, chooses the device, asks the XCTest runner of the device runtime (the `_test-step` phases) for
+// the run, reads the summary the runner wrote, hands the evidence and the JUnit file back to the caller, and answers. The
+// runner's own work (the iterations, the watch, the aggregate) is the host's.
+type Test struct {
+	// Budget is the per-account room for what a call stages (the caller's archives and their copies), as `add` holds it.
+	Budget   Budget
+	Runner   ports.TestRunner
+	Sessions DownSessions
+	Extract  ports.TreeExtractor
+	// StageRoot is the core's private folder for what it stages for a call (STATE/core-io).
+	StageRoot string
+	Reads
+}
+
+// Native is `test`, ready to register: a late write like `up` (the device check decides late), and its calls share their device
+// with the ones that stop it (the runner ends each iteration with a `down` through the front). A repeated call names the same
+// run folder, which the runner refuses unless --replace says otherwise.
+func (h *Test) Native() service.Native {
+	return service.Native{Name: "test", Handle: h.Handle, Repeat: service.Converges, Gate: service.LateWrite, Concurrent: true, OwnDevice: true}
+}
+
+// Handle answers one test call.
+func (h *Test) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
+	started := h.now()
+	switch args := service.TypedArguments(c.Args).(type) {
+	case *schema.TestArgs:
+		if args != nil {
+			return h.run(ctx, c, started, args)
+		}
+	case *schema.TestHeadlessArgs:
+		if args != nil {
+			return h.headless(ctx, c, started, args)
+		}
+	}
+	return service.Reply{}, failure(wire.CodeUsage, "test takes no arguments of that kind")
+}
+
+// stage is one call's private folder: the products copy, the directories a test reads, and what goes back to the caller.
+type stage struct {
+	release  func()            // gives back the staging room the call held, once the folder is gone
+	shown    map[string]string // the stage's folders by the caller's own names for them
+	root     string
+	products string
+	evidence string
+}
+
+func (h *Test) newStage() (*stage, error) {
+	root, err := os.MkdirTemp(h.StageRoot, "test-")
+	if err != nil {
+		return nil, fmt.Errorf("make the call's folder: %w", err)
+	}
+	s := &stage{root: root, products: filepath.Join(root, "products"), evidence: filepath.Join(root, "evidence")}
+	if err := os.Mkdir(s.evidence, 0o700); err != nil {
+		_ = os.RemoveAll(root)
+		return nil, fmt.Errorf("make the evidence folder: %w", err)
+	}
+	return s, nil
+}
+
+// view names the stage's own folders in text by the caller's folders they are copies of: the caller never sees the service's.
+func (s *stage) view(text string) string {
+	for tree, original := range s.shown {
+		text = strings.ReplaceAll(text, tree, original)
+	}
+	return text
+}
+
+func (s *stage) remove() {
+	_ = os.RemoveAll(s.root)
+	if s.release != nil {
+		s.release()
+		s.release = nil
+	}
+}
+
+func stageRefusal(why string) *ports.StopFailure {
+	return stopFailure("stage", why, map[string]any{"next": "retry through the frostline command"})
+}
+
+// products is the caller's products folder expanded into the stage, and where its original lives: base is the original
+// directory the archive was made of, tree its private copy, target the products path the caller named, in the copy.
+type products struct {
+	base, tree, target string
+}
+
+// resolveProducts finds what the archive is a copy of. The front archives the directory the caller named when it holds an
+// .xctestrun, else the directory beside the file or bundle it named (frostline_client_main.staged_paths): the archive then
+// has the named entry at its top, else the archive is the named directory itself.
+func resolveProducts(tree, named string) products {
+	entry := filepath.Join(tree, filepath.Base(named))
+	if _, err := os.Lstat(entry); err == nil && named != "/" {
+		return products{base: filepath.Dir(named), tree: tree, target: entry}
+	}
+	return products{base: named, tree: tree, target: tree}
+}
+
+// within is path below dir, as a relative path ("" and false when it is not below it).
+func within(dir, path string) (string, bool) {
+	rel, err := filepath.Rel(dir, filepath.Clean(path))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, "../") || filepath.IsAbs(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
+// xctestrunOf is the .xctestrun file of the products (frostline_commands.lifecycle._cmd_test): the one the caller named inside
+// them, or the only one beside the target.
+func (p products) xctestrunOf(named, explicit string) (string, *ports.StopFailure) {
+	if explicit != "" {
+		rel, ok := within(p.base, explicit)
+		if !ok {
+			return "", stopFailure("usage", "--xctestrun "+explicit+" must be inside the test products folder "+p.base, nil)
+		}
+		file := filepath.Join(p.tree, rel)
+		if info, err := os.Lstat(file); err != nil || !info.Mode().IsRegular() {
+			return "", stopFailure("usage", "--xctestrun "+explicit+" is not in the test products", nil)
+		}
+		return file, nil
+	}
+	dir := p.target
+	if info, err := os.Stat(p.target); err != nil || !info.IsDir() {
+		dir = filepath.Dir(p.target)
+	}
+	found := globRuns(dir)
+	if len(found) != 1 {
+		return "", stopFailure("usage", fmt.Sprintf("pass --xctestrun FILE (found %d .xctestrun files next to %s)", len(found), named), nil)
+	}
+	return found[0], nil
+}
+
+// extract expands one attached tar into dst: its descriptor is checked, then copied once and only the copy is read.
+func (h *Test) extract(ctx context.Context, src *os.File, dst string) error {
+	if err := wire.CheckFD(wire.FDInDir, src); err != nil {
+		return fmt.Errorf("the archive: %w", err)
+	}
+	return h.Extract(ctx, func(w io.Writer, limit int64) (int64, error) { return wire.Quarantine(w, src, limit) }, maxProductsBytes, dst)
+}
+
+// globRuns is the .xctestrun files of one folder (the AppleDouble ones, which the Mac leaves, are not).
+func globRuns(dir string) []string {
+	found, _ := filepath.Glob(filepath.Join(dir, "*.xctestrun"))
+	return slices.DeleteFunc(found, func(f string) bool { return strings.HasPrefix(filepath.Base(f), "._") })
+}
+
+// readSummary is the summary.json the runner published.
+func (s *stage) readSummary() (*testSummary, error) {
+	file, _, err := openPlain(filepath.Join(s.evidence, "summary.json"))
+	if err != nil {
+		return nil, fmt.Errorf("read the summary: %w", err)
+	}
+	defer func() { _ = file.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(file, maxSummaryBytes))
+	if err != nil {
+		return nil, fmt.Errorf("read the summary: %w", err)
+	}
+	var sum testSummary
+	if err := json.Unmarshal(raw, &sum); err != nil {
+		return nil, fmt.Errorf("read the summary: %w", err)
+	}
+	return &sum, nil
+}
+
+// maxSummaryBytes and maxEvidenceBytes bound what the core reads from, and hands back out of, the runner's folder.
+const (
+	maxSummaryBytes  = 16 << 20
+	maxEvidenceBytes = 256 << 20
+)
+
+var errNotPlain = errors.New("not a plain file of the call's own")
+
+// openPlain opens one file of the call's private folder: no link followed, a regular file, one name.
+func openPlain(path string) (*os.File, os.FileInfo, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // a fixed name below a private call folder
+	if err != nil {
+		return nil, nil, fmt.Errorf("open %s: %w", filepath.Base(path), err)
+	}
+	info, err := file.Stat()
+	if err != nil || info == nil {
+		_ = file.Close()
+		return nil, nil, errNotPlain
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || st == nil || !info.Mode().IsRegular() || st.Nlink != 1 {
+		_ = file.Close()
+		return nil, nil, errNotPlain
+	}
+	return file, info, nil
+}
+
+// sendJunit hands the caller the JUnit file the runner published, where --junit asked for it.
+func (s *stage) sendJunit(c *service.Request) {
+	if c.Artifact == nil {
+		return
+	}
+	file, info, err := openPlain(filepath.Join(s.evidence, "junit.xml"))
+	if err != nil {
+		return
+	}
+	defer func() { _ = file.Close() }()
+	_ = c.Artifact(wire.Artifact{Name: "junit", Kind: wire.ArtifactFile, Size: info.Size()}, file)
+}
+
+func inputFiles(c *service.Request) []*os.File {
+	files := make([]*os.File, 0, len(c.Inputs))
+	for _, in := range c.Inputs {
+		files = append(files, in.File)
+	}
+	return files
+}
+
+// extractInputs expands the call's archives: the products, then each directory --same-path names, in the order the caller
+// named them. It answers where each went.
+func (h *Test) extractInputs(ctx context.Context, c *service.Request, s *stage, named string, samePaths []string) (products, []string, *ports.StopFailure) {
+	if c.InputFile == nil {
+		return products{}, nil, stageRefusal("could not stage the test products: no folder came with the call")
+	}
+	if !filepath.IsAbs(named) || filepath.Clean(named) != named || named == "/" || strings.ContainsAny(named, "=\x00") {
+		return products{}, nil, stopFailure("usage", "the test products must be named by an absolute path without . or .. parts", nil)
+	}
+	if h.Budget.Reserve != nil { // the archives and their expanded copies are the caller's own share of the staging room
+		var total int64
+		for _, f := range append([]*os.File{c.InputFile}, inputFiles(c)...) {
+			if info, err := f.Stat(); err == nil {
+				total += info.Size()
+			}
+		}
+		hold, err := h.Budget.Reserve(ctx, c.Principal.Account, c.Principal.UID, total)
+		if err != nil {
+			return products{}, nil, stageRefusal("could not stage the test products: no room: " + err.Error())
+		}
+		s.release = func() { h.Budget.Release(hold) } // held until the folder is removed: the copies stay on disk for the whole run
+	}
+	if err := h.extract(ctx, c.InputFile, s.products); err != nil {
+		return products{}, nil, stageRefusal("could not stage the test products: " + err.Error())
+	}
+	p := resolveProducts(s.products, named)
+	s.shown = map[string]string{s.products: p.base}
+	if len(c.Inputs) != len(samePaths) {
+		return products{}, nil, stageRefusal("could not stage the directories --same-path names")
+	}
+	maps := make([]string, 0, len(samePaths))
+	for i, spec := range samePaths {
+		host, guest, hasGuest := strings.Cut(spec, "=")
+		if !hasGuest {
+			guest = host
+		}
+		dir := filepath.Join(s.root, fmt.Sprintf("same-%d", i))
+		if err := h.extract(ctx, c.Inputs[i].File, dir); err != nil {
+			return products{}, nil, stageRefusal("could not stage " + host + ": " + err.Error())
+		}
+		s.shown[dir] = host
+		maps = append(maps, dir+"="+guest)
+	}
+	return p, maps, nil
+}
+
+// words is the call's canonical command line without the words the core replaces (those that name the caller's paths and
+// the run, and the products path) and without the owner gate's --force (it stays only with --clear-state, where it is the
+// verb's own).
+func words(argv []string, drop []string, force bool, target string) []string {
+	out := make([]string, 0, len(argv))
+	for _, a := range argv {
+		flag, _, _ := strings.Cut(a, "=")
+		if slices.Contains(drop, flag) || (a == "--force" && !force) || (a == target && !strings.HasPrefix(a, "-")) {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// positional is the canonical command line's one positional (the products path), which follows the options.
+func positional(argv []string) string {
+	for _, a := range slices.Backward(argv) {
+		if !strings.HasPrefix(a, "-") {
+			return a
+		}
+	}
+	return ""
+}
+
+// pickDevice is frostline_core._test_device: with no device named and another session live, a hosted test runs on a device of
+// its own (the first free tN), as it would be refused where the solo session is busy. "" is the solo session.
+func (h *Test) pickDevice(ctx context.Context) (string, *ports.StopFailure) {
+	if h.Reads.Sessions == nil {
+		return "", nil
+	}
+	all, err := h.Reads.Sessions(ctx)
+	if err != nil {
+		return "", stopFailure("internal", "could not read the sessions: "+err.Error(), nil)
+	}
+	judge := h.Judge()
+	live := func(raw json.RawMessage) bool {
+		var rec service.SessionRecord
+		if json.Unmarshal(raw, &rec) != nil || rec.State == "ended" || rec.State == "failed" {
+			return false
+		}
+		return rec.SupervisorPID > 0 && judge.Judge(&rec) == service.Alive
+	}
+	busy := false
+	for _, raw := range all {
+		busy = busy || live(raw)
+	}
+	if !busy {
+		return "", nil
+	}
+	for n := 1; n <= testDeviceMax; n++ {
+		name := fmt.Sprintf("t%d", n)
+		if raw, ok := all[name]; ok && live(raw) {
+			continue
+		}
+		return name, nil
+	}
+	return "", stopFailure("busy", fmt.Sprintf("All %d test devices are in use by other test runs. Wait for one to finish (`frostline devices`), then try again.", testDeviceMax),
+		map[string]any{"next": "frostline devices   (which test runs are live)"})
+}
+
+func (h *Test) refuse(c *service.Request, started time.Time, f *ports.StopFailure) (service.Reply, error) {
+	return h.refuseLaunch(c, "test", started, f), nil
+}
+
+// run answers `test` and `test --list`.
+func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, args *schema.TestArgs) (service.Reply, error) {
+	list := isSet(args.List)
+	name := deref(args.Name)
+	if !list {
+		if name == "" {
+			name = "test-" + h.now().UTC().Format("20060102T150405")
+		}
+		if !testNameRE.MatchString(name) {
+			return h.refuse(c, started, stopFailure("usage", "name must match [0-9A-Za-z.-]+", nil))
+		}
+	}
+	if (isSet(args.Keychain) || isSet(args.KeepKeychain)) && !isSet(args.ClearState) {
+		return h.refuse(c, started, stopFailure("usage", "--keychain / --keep-keychain / --force go with --clear-state", nil))
+	}
+	tgt := launchTarget(c, c.Args)
+	if !list && tgt.Device == "" {
+		device, failed := h.pickDevice(ctx)
+		if failed != nil {
+			return h.refuse(c, started, failed)
+		}
+		tgt.Device = device
+	}
+	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
+		return h.refuse(c, started, failureOf(err))
+	}
+	st, err := h.newStage()
+	if err != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not stage the test products")
+	}
+	defer st.remove()
+	named := deref(args.Target)
+	p, same, failed := h.extractInputs(ctx, c, st, named, args.SamePath)
+	if failed != nil {
+		return h.refuse(c, started, failed)
+	}
+	xr, failed := p.xctestrunOf(named, deref(args.Xctestrun))
+	if failed != nil {
+		return h.refuse(c, started, failed)
+	}
+	drop := []string{"--evidence-dir", "--junit", "--xctestrun", "--same-path", "--path-alias", "--name"}
+	argv := words(c.Args.Argv(), drop, isSet(args.ClearState), positional(c.Args.Argv()))
+	argv = append(argv, "--xctestrun="+xr, "--path-alias="+p.base+"="+p.tree, "--evidence-dir="+st.evidence)
+	for _, m := range same {
+		argv = append(argv, "--same-path="+m)
+	}
+	if !list {
+		argv = append(argv, "--name="+name)
+	}
+	argv = append(argv, p.target)
+	in := &ports.TestIn{Argv: argv}
+	if list {
+		listed, listErr := h.Runner.List(ctx, tgt, in)
+		if listErr != nil {
+			return h.refuse(c, started, failureOf(listErr))
+		}
+		shown := plain(listed)
+		if bundle, ok := shown["bundle"].(string); ok {
+			shown["bundle"] = st.view(bundle)
+		}
+		return h.reply(c, "test", started, shown, func(m status.Marks) []string { return okLine(m, shown, "target", "ui", "bundle", "count") })
+	}
+	res, err := h.Runner.Run(ctx, tgt, in)
+	if err != nil {
+		f := failureOf(err)
+		h.hand(ctx, c, args.Junit, args.EvidenceDir, st)
+		return h.refuse(c, started, h.callerPaths(f, st, deref(args.EvidenceDir)))
+	}
+	return h.answer(ctx, c, started, args, st, plain(res))
+}
+
+// okLine is frostline_human.render's line for a verb with no renderer of its own: the verb's first four plain values.
+func okLine(m status.Marks, o map[string]any, order ...string) []string {
+	parts := make([]string, 0, len(order))
+	for _, k := range order {
+		if v, ok := o[k]; ok {
+			parts = append(parts, k+" "+pyStr(v))
+		}
+	}
+	return []string{m.OK + " test · " + strings.Join(parts, ", ")}
+}
+
+// pyStr is Python's str() of a decoded JSON scalar.
+func pyStr(v any) string {
+	switch x := v.(type) {
+	case bool:
+		if x {
+			return "True"
+		}
+		return "False"
+	case nil:
+		return "None"
+	case float64:
+		return strings.TrimSuffix(fmt.Sprintf("%v", x), ".0")
+	}
+	return fmt.Sprint(v)
+}
+
+// testSummary is the part of the summary.json the runner wrote that the answer reads (frostline_test.aggregate and
+// frostline_commands.lifecycle._cmd_test).
+type testSummary struct {
+	Target         string   `json:"target"`
+	Mode           string   `json:"mode"`
+	SkippedClasses []string `json:"skipped_classes"`
+	Stops          []string `json:"stops"`
+	Sessions       *struct {
+		NotStarted []string `json:"not_started"`
+	} `json:"sessions"`
+	Tests []struct {
+		Class      string   `json:"class"`
+		Name       string   `json:"name"`
+		Result     string   `json:"result"`
+		Stop       string   `json:"stop"`
+		FailedStep string   `json:"failed_step"`
+		Failures   []string `json:"failures"`
+	} `json:"tests"`
+	Seconds    float64 `json:"seconds"`
+	Run        int     `json:"run"`
+	Passed     int     `json:"passed"`
+	Failed     int     `json:"failed"`
+	Skipped    int     `json:"skipped"`
+	Crashed    int     `json:"crashed"`
+	Iterations int     `json:"iterations"`
+	Finished   bool    `json:"finished"`
+}
+
+// failureResult is frostline_test.failure_result: the first failed case and its evidence, or the runner stage when no case
+// reported a failure.
+func failureResult(s *testSummary, summaryPath, logPath string) map[string]any {
+	for _, t := range s.Tests {
+		if t.Result != "failed" && t.Result != "crashed" {
+			continue
+		}
+		cases := t.Class + "/" + t.Name
+		step := t.FailedStep
+		if step == "" {
+			step = cases
+		}
+		reason := ""
+		if len(t.Failures) > 0 {
+			reason = t.Failures[0]
+		}
+		if reason == "" {
+			if t.Result == "crashed" {
+				reason = "runner stopped (" + t.Stop + ")"
+			} else {
+				reason = "the framework reported a failure without an assertion message"
+			}
+		}
+		return map[string]any{"error": "test-failed", "message": step + ": " + reason, "failed_test": cases, "failed_step": step,
+			"failure_text": reason, "evidence": summaryPath}
+	}
+	stop := "no iteration"
+	if len(s.Stops) > 0 {
+		stop = s.Stops[len(s.Stops)-1]
+	}
+	var step, reason string
+	switch {
+	case len(s.SkippedClasses) > 0:
+		step, reason = s.SkippedClasses[0], "test class stopped outside a test case"
+	case s.Sessions != nil && len(s.Sessions.NotStarted) > 0:
+		step, reason = s.Sessions.NotStarted[0], "selected test did not start ("+stop+")"
+	case s.Run == 0:
+		step, reason = "test runner", "no tests ran ("+stop+")"
+	default:
+		step, reason = "test runner", "suite did not finish ("+stop+")"
+	}
+	return map[string]any{"error": "test-failed", "message": step + ": " + reason, "failed_step": step, "failure_text": reason, "evidence": logPath}
+}
+
+// published is the evidence files the runner left in the stage, by name.
+func (s *stage) published() map[string]bool {
+	out := map[string]bool{}
+	for _, n := range []string{"summary.json", "junit.xml", "test.log"} {
+		if info, err := os.Lstat(filepath.Join(s.evidence, n)); err == nil && info.Mode().IsRegular() {
+			out[n] = true
+		}
+	}
+	return out
+}
+
+// answer is the verb's reply once the runner has finished: the counts, where the evidence went, and a failure when the run
+// did not pass.
+func (h *Test) answer(ctx context.Context, c *service.Request, started time.Time, args *schema.TestArgs, st *stage, res map[string]any) (service.Reply, error) {
+	sum, err := st.readSummary()
+	if err != nil {
+		return h.refuse(c, started, stopFailure("internal", "the test runner left no summary", map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"}))
+	}
+	have := st.published()
+	dest := deref(args.EvidenceDir)
+	handed := h.hand(ctx, c, args.Junit, args.EvidenceDir, st)
+	ok := sum.Run > 0 && sum.Failed == 0 && sum.Crashed == 0 && sum.Finished && len(sum.SkippedClasses) == 0
+	out := map[string]any{"ok": ok, "target": sum.Target, "mode": sum.Mode, "run": sum.Run, "passed": sum.Passed, "failed": sum.Failed,
+		"skipped": sum.Skipped, "crashed": sum.Crashed, "iterations": sum.Iterations, "finished": sum.Finished, "seconds": sum.Seconds,
+		"skipped_classes": strs(sum.SkippedClasses), "device": res["device"], "same_paths": strs(viewAll(st, anyStrings(res["same_paths"])))}
+	if !ok {
+		for k, v := range failureResult(sum, filepath.Join(dest, "summary.json"), filepath.Join(dest, "test.log")) {
+			out[k] = v
+		}
+	}
+	if handed && dest != "" {
+		if have["summary.json"] {
+			out["summary"] = filepath.Join(dest, "summary.json")
+		}
+		if have["junit.xml"] || deref(args.Junit) != "" {
+			out["junit"] = deref(args.Junit)
+			if out["junit"] == "" {
+				out["junit"] = filepath.Join(dest, "junit.xml")
+			}
+		}
+		out["test_dir"] = dest
+	} else {
+		delete(out, "evidence")
+		out["evidence_error"] = "No test evidence was published to your account."
+	}
+	if ok {
+		return h.reply(c, "test", started, out, func(m status.Marks) []string { return okLine(m, out, "target", "mode", "run", "passed") })
+	}
+	return h.failed(c, started, out)
+}
+
+func viewAll(st *stage, in []string) []string {
+	out := make([]string, 0, len(in))
+	for _, x := range in {
+		out = append(out, st.view(x))
+	}
+	return out
+}
+
+func anyStrings(v any) []string {
+	items, _ := v.([]any)
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func strs(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+// failed answers a run that did not pass: the object with its error, exit 1 as every error of a kind the table names none for.
+func (h *Test) failed(c *service.Request, started time.Time, out map[string]any) (service.Reply, error) {
+	message, _ := out["message"].(string)
+	out["cmd"] = "test"
+	out["ms"] = round1(float64(h.now().Sub(started).Microseconds()) / 1000)
+	body, err := json.Marshal(out)
+	if err != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not encode test")
+	}
+	text, w := string(body)+"\n", c.Stdout
+	if c.Output != wire.OutputJSON {
+		marks := status.UnicodeMarks
+		if h.Marks != nil {
+			marks = h.Marks(c)
+		}
+		lines := failureLines(marks, message, "", "frostline doctor")
+		if ev, _ := out["evidence"].(string); ev != "" {
+			lines = append(lines, "  Evidence:  "+ev)
+		}
+		text, w = strings.Join(lines, "\n")+"\n", c.Stderr
+	}
+	if w != nil {
+		_, _ = fmt.Fprint(w, text)
+	}
+	return service.Reply{Code: 1, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: message, Effect: wire.EffectNone, Data: body}}, nil
+}
+
+// callerPaths names a refusal's evidence by the caller's own folder: the run folder it carries is the service user's.
+func (h *Test) callerPaths(f *ports.StopFailure, st *stage, dest string) *ports.StopFailure {
+	if _, ok := f.Fields["test_dir"]; !ok {
+		return f
+	}
+	have := st.published()
+	delete(f.Fields, "test_dir")
+	delete(f.Fields, "evidence")
+	if dest == "" || len(have) == 0 {
+		return f
+	}
+	f.Fields["test_dir"] = mustRaw(dest)
+	if have["test.log"] {
+		f.Fields["evidence"] = mustRaw(filepath.Join(dest, "test.log"))
+	}
+	return f
+}
+
+// hand gives the caller what the runner published: the evidence folder, and the JUnit file where --junit asked for it. It
+// reports whether the folder arrived.
+func (h *Test) hand(ctx context.Context, c *service.Request, junit, dest *string, st *stage) bool {
+	if c.Artifact == nil || deref(dest) == "" {
+		return false
+	}
+	have := st.published()
+	if len(have) == 0 {
+		return false
+	}
+	if err := sendTree(ctx, c, "evidence_dir", st.evidence); err != nil {
+		return false
+	}
+	if deref(junit) != "" && have["junit.xml"] {
+		st.sendJunit(c)
+	}
+	return true
+}
+
+var errNoTree = errors.New("the evidence folder is not a plain folder of files")
+
+// sendTree announces dir as the out-dir artifact slot: a tar of its regular files, which the front writes below the caller's
+// folder.
+func sendTree(ctx context.Context, c *service.Request, slot string, dir string) error {
+	file, err := os.CreateTemp(filepath.Dir(dir), ".out-*.tar")
+	if err != nil {
+		return fmt.Errorf("make the archive: %w", err)
+	}
+	defer func() { _ = os.Remove(file.Name()); _ = file.Close() }()
+	w := tar.NewWriter(file)
+	var written int64
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("read the folder: %w", err)
+	}
+	for _, e := range entries {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return fmt.Errorf("hand the evidence over: %w", ctxErr)
+		}
+		src, info, openErr := openPlain(filepath.Join(dir, e.Name()))
+		if openErr != nil {
+			return errNoTree
+		}
+		if headErr := w.WriteHeader(&tar.Header{Name: e.Name(), Mode: 0o600, Size: info.Size(), Typeflag: tar.TypeReg, ModTime: info.ModTime()}); headErr != nil {
+			_ = src.Close()
+			return fmt.Errorf("write the archive: %w", headErr)
+		}
+		written += info.Size()
+		if written > maxEvidenceBytes {
+			_ = src.Close()
+			return errNoTree
+		}
+		_, copyErr := io.Copy(w, src)
+		_ = src.Close()
+		if copyErr != nil {
+			return fmt.Errorf("write the archive: %w", copyErr)
+		}
+	}
+	if closeErr := w.Close(); closeErr != nil {
+		return fmt.Errorf("close the archive: %w", closeErr)
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return fmt.Errorf("measure the archive: %w", err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewind the archive: %w", err)
+	}
+	return c.Artifact(wire.Artifact{Name: wire.SlotName(slot), Kind: wire.ArtifactDir, Size: info.Size()}, file)
+}
+
+// headless answers `test --headless`: the logic bundle runs with the device's XCTest agent, the device chosen or started by
+// the runner (--up). What the runner said on stderr is the answer, and its exit is the verb's.
+func (h *Test) headless(ctx context.Context, c *service.Request, started time.Time, args *schema.TestHeadlessArgs) (service.Reply, error) {
+	tgt := launchTarget(c, c.Args)
+	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
+		return h.refuse(c, started, failureOf(err))
+	}
+	st, err := h.newStage()
+	if err != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not stage the test products")
+	}
+	defer st.remove()
+	named := deref(args.Target)
+	p, same, failed := h.extractInputs(ctx, c, st, named, args.SamePath)
+	if failed != nil {
+		return h.refuse(c, started, failed)
+	}
+	drop := []string{"--junit", "--xctestrun", "--same-path", "--path-alias", "--staged"}
+	argv := words(c.Args.Argv(), drop, false, positional(c.Args.Argv()))
+	if explicit := deref(args.Xctestrun); explicit != "" {
+		xr, bad := p.xctestrunOf(named, explicit)
+		if bad != nil {
+			return h.refuse(c, started, bad)
+		}
+		argv = append(argv, "--xctestrun="+xr)
+	}
+	argv = append(argv, "--path-alias="+p.base+"="+p.tree, "--staged="+p.tree)
+	for _, m := range same {
+		argv = append(argv, "--same-path="+m)
+	}
+	if deref(args.Junit) != "" {
+		argv = append(argv, "--junit="+filepath.Join(st.evidence, "junit.xml"))
+	}
+	argv = append(argv, p.target)
+	res, err := h.Runner.Headless(ctx, tgt, &ports.TestIn{Argv: argv})
+	if err != nil {
+		return h.refuse(c, started, failureOf(err))
+	}
+	answer := plain(res)
+	if text, _ := answer["stderr"].(string); text != "" && c.Stderr != nil {
+		_, _ = io.WriteString(c.Stderr, text)
+	}
+	if deref(args.Junit) != "" {
+		st.sendJunit(c)
+	}
+	code, _ := answer["exit"].(float64)
+	return service.Reply{Code: int(code), Started: true}, nil
+}

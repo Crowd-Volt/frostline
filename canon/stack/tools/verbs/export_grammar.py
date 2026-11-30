@@ -42,7 +42,6 @@ IO_KINDS = {
     "snapshot": {"out": "out-dir"},
     "test": {
         "target": "test-bundle",
-        "xctestrun": "in-file",
         "junit": "out-file",
         "same_path": "in-dir",
         "evidence_dir": "out-dir",
@@ -58,7 +57,6 @@ IO_KINDS = {
     "skill": {"dir": "out-dir"},
     "test --headless": {
         "target": "test-bundle",
-        "xctestrun": "in-file",
         "junit": "out-file",
         "same_path": "in-dir",
     },
@@ -286,6 +284,7 @@ NATIVE = frozenset(
         "swipe",
         "tap",
         "tap-label",
+        "test",
         "type",
         "ui-tree",
         "up",

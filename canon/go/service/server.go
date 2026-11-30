@@ -74,18 +74,27 @@ type Reply struct {
 	RowBare bool
 }
 
+// Input is one attached descriptor beyond a call's first: its slot name and kind with the file.
+type Input struct {
+	File *os.File
+	Slot wire.SlotName
+	Kind wire.FDKind
+}
+
 // Request is everything a handler gets. No handler reads package state.
 type Request struct {
 	Deadline time.Time
 	// Stages is where the handler's time went, for the finer stages it measures beside the pipeline's own (admit, handler, record).
-	Stages        *Stages
-	Args          Args
-	Stderr        io.Writer
-	Stdin         io.Reader
-	Stdout        io.Writer
-	Artifact      func(wire.Artifact, *os.File) error
-	InputFile     *os.File
-	InputApp      *os.File
+	Stages    *Stages
+	Args      Args
+	Stderr    io.Writer
+	Stdin     io.Reader
+	Stdout    io.Writer
+	Artifact  func(wire.Artifact, *os.File) error
+	InputFile *os.File
+	InputApp  *os.File
+	// Inputs are the descriptors that follow the first one, in the order the front attached them (a test's --same-path folders).
+	Inputs        []Input
 	Env           map[string]string
 	FlowEnv       map[string]string
 	LaunchSecrets map[string]string
@@ -749,6 +758,12 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bo
 		}
 	}
 	var inputApp *os.File
+	var inputs []Input
+	if verb.Name == "test" {
+		for i := 1; i < len(files); i++ {
+			inputs = append(inputs, Input{Slot: w.FDs[i].Name, Kind: w.FDs[i].Kind, File: files[i]})
+		}
+	}
 	if verb.Name == "push-file" {
 		if err := checkPushBindings(args, w.FDs); err != nil {
 			step(CeRefused)
@@ -922,7 +937,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bo
 		a.Out = out
 		return c.send(a)
 	}
-	call := &Request{Stages: &Stages{}, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
+	call := &Request{Stages: &Stages{}, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Principal: p, Origin: w.Origin, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY, Gen: ticket.Gen, Team: team}
 	var tailEnd func()

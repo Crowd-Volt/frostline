@@ -45,6 +45,7 @@ done
 HERE=$(cd "$(dirname "$0")" && pwd)
 if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per documented variant
   F="python3 -B $CANON/stack/tools/frostline.py"
+  FRONT=/usr/local/bin/frostline   # `test` is the Go core's (this tree's CLI refuses it)
   # a recording's launch runs from this tree as this user, so the tree stops it itself (the box service's `down` cannot reach it)
   lab_down() { python3 -B "$CANON/stack/tools/lab_down.py" < /dev/null; }
   grep -v "^#" "$HERE/variants.txt" | sed "s/#.*//" | while read -r v; do [ -n "$v" ] || continue
@@ -58,14 +59,14 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
   # (MEASURED lab 3 v37 on canon4.15, logic and hosted bundles alike). launch.py labels the entries xct.logic / xct.hosted.
   for x in ${RECXCT[@]+"${RECXCT[@]}"}; do
     d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
-    $F test "$d" ${tg:+--target "$tg"} --name "kitrec-xct-$(date +%s)" --variant pbrec --max-iterations 1 --minutes 10 < /dev/null | cut -c1-160
+    $FRONT test "$d" ${tg:+--target "$tg"} --name "kitrec-xct-$(date +%s)" --variant pbrec --max-iterations 1 --minutes 10 < /dev/null | cut -c1-160
     lab_down | cut -c1-200
   done
   for x in ${RECUI[@]+"${RECUI[@]}"}; do
     d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
     rc=0
     FROSTLINE_UITEST_TARGET_JOB=1 FROSTLINE_UITEST_APP_SCENE=1 FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1 \
-      $F test "$d" ${tg:+--target "$tg"} --name "kitrec-ui-$(date +%s)" --variant pbrec \
+      $FRONT test "$d" ${tg:+--target "$tg"} --name "kitrec-ui-$(date +%s)" --variant pbrec \
         --max-iterations 1 --minutes 10 --test-hang 600 --stall 700 < /dev/null | cut -c1-160 || rc=$?
     lab_down | cut -c1-200
     [ "$rc" = 0 ] || { echo "UI prebuilt recording failed (test exit $rc)"; exit "$rc"; }

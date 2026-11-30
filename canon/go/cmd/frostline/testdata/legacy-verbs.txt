@@ -22,7 +22,6 @@ snapshot
 stats
 status
 take
-test
 trust
 update
 version

@@ -13,7 +13,6 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from typing import Any
 from unittest import mock
 
 from _scratch import scratch_dir
@@ -98,11 +97,9 @@ class N3Outputs(StageCase):
         rec = self.stage / 'rec'
         rec.mkdir(exist_ok=True)
         return [
-            (['test', '--headless', str(self.stage / 'T.xctest'), '--junit', x], 125),
             (['record', x, '--seconds', '1'], 2),
             (['record', x, '--seconds', '1', '--background'], 2),
             (['flow', str(y), '--output', x, '--dry-run'], 2),
-            (['test', str(self.stage), '--junit', x], 2),
         ]
 
     def test_every_output_option_outside_the_stage_is_refused(self):
@@ -135,7 +132,7 @@ class N3Outputs(StageCase):
         run = self.state / 'runs' / 'bob-run'
         run.mkdir(parents=True)
         U.claim(run, 'flbob')
-        for args in (['test', '--headless', str(self.stage / 'T.xctest'), '--junit', str(self.stage / 'j.xml')]):
+        for args in (['record', str(self.stage / 'link'), '--seconds', '1'],):
             self.run_cli(args)
         left = list((self.state / 'frostline-agent' / 'outputs').glob('*')) if (self.state / 'frostline-agent' / 'outputs').exists() else []
         self.assertEqual(left, [])
@@ -484,91 +481,6 @@ if __name__ == '__main__':
 
 
 class CorePrivateIO(StateCase):
-    def test_static_test_bundle_binds_to_private_archive(self) -> None:
-        import io
-        import tarfile
-        from types import SimpleNamespace
-
-        with mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(self.state), 'FROSTLINE_HOME': str(self.state)}), \
-                mock.patch.object(sys, 'argv', ['frostline.py']):
-            import frostline_core as core
-
-        parent = self.state.resolve() / 'core-io'
-        parent.mkdir(mode=0o700)
-        real_read_text = Path.read_text
-
-        def read_text(path: Path, encoding: str | None = None, errors: str | None = None) -> str:
-            if path == Path('/etc/frostline/user'):
-                return 'fixture-service'
-            return real_read_text(path, encoding=encoding, errors=errors)
-
-        real_fstat = os.fstat
-
-        def other_owner(fd: int) -> os.stat_result:
-            info = list(real_fstat(fd))
-            info[4] = os.getuid() + 1
-            return os.stat_result(info)
-
-        for index, (target, archive_name, options, kind, allowed) in enumerate((
-            ('/caller/run.xctestrun', 'run.xctestrun', {}, 'file', True),
-            ('/caller/Products', 'Products', {}, 'dir', True),
-            ('/caller/run.xctestrun', 'different.xctestrun', {}, 'file', False),
-            ('/caller/run.xctestrun', '../escape.xctestrun', {}, 'file', False),
-            ('/caller/run.xctestrun', 'run.xctestrun', {'list': False}, 'file', False),
-            ('/caller/run.xctestrun', 'run.xctestrun', {'xctestrun': '/other/run.xctestrun'}, 'file', False),
-            ('Products/run.xctestrun', 'run.xctestrun', {}, 'file', False),
-            ('/', 'run.xctestrun', {}, 'file', False),
-            ('/caller/../run.xctestrun', 'run.xctestrun', {}, 'file', False),
-            ('/caller/run.xctestrun', 'run.xctestrun', {'path_alias': ['/a=/b']}, 'file', False),
-            ('/caller/run.xctestrun', 'run.xctestrun', {'same_path': ['/outside']}, 'file', False),
-            ('/caller/run.xctestrun', 'run.xctestrun', {'junit': '/outside.xml'}, 'file', False),
-            ('/caller/run.xctestrun', 'run.xctestrun', {'evidence_dir': '/outside'}, 'file', False),
-            ('/caller/run.xctestrun', 'run.xctestrun', {}, 'wrong-owner', False),
-            ('/caller/run.xctestrun', 'run.xctestrun', {}, 'link', False),
-        )):
-            with self.subTest(target=target, name=archive_name, options=options, kind=kind):
-                work = parent / f'archive-test-{index}'
-                work.mkdir(mode=0o700)
-                with tarfile.open(work / 'source.tar', 'w') as archive:
-                    data = b'fixture'
-                    header = tarfile.TarInfo(archive_name)
-                    if kind == 'dir':
-                        header.type = tarfile.DIRTYPE
-                        archive.addfile(header)
-                    elif kind == 'link':
-                        header.type = tarfile.SYMTYPE
-                        header.linkname = 'plan.xctestrun'
-                        archive.addfile(header)
-                        plan = tarfile.TarInfo(header.linkname)
-                        plan.size = len(data)
-                        archive.addfile(plan, io.BytesIO(data))
-                    else:
-                        header.size = len(data)
-                        archive.addfile(header, io.BytesIO(data))
-                fields: dict[str, Any] = dict(cmd='test', target=target, list=True, xctestrun=None, path_alias=None,
-                                              same_path=None, junit=None, evidence_dir=None)
-                fields.update(options)
-                with mock.patch.object(core, 'R', self.state), mock.patch.object(core, 'GATED', False), \
-                        mock.patch.object(core, 'OUTS', None), mock.patch.object(Path, 'read_text', read_text), \
-                        mock.patch.object(core.USERS, 'user_uid', return_value=os.getuid()), \
-                        mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work), 'FROSTLINE_HOME': str(HERE.parent),
-                                                     'FROSTLINE_STATE': str(self.state)}), mock.patch.object(core, 'emit'), \
-                        mock.patch.object(os, 'fstat', other_owner if kind == 'wrong-owner' else real_fstat):
-                    args = SimpleNamespace(**fields)
-                    if not allowed:
-                        with self.assertRaises(SystemExit):
-                            core._member_io(args)
-                        self.assertFalse((work / 'escape.xctestrun').exists())
-                        continue
-                    core._member_io(args)
-                    self.assertEqual(Path(args.target), work / 'products' / archive_name)
-                    if kind == 'dir':
-                        self.assertIsNone(args.xctestrun)
-                        self.assertTrue(Path(args.target).is_dir())
-                    else:
-                        self.assertEqual(args.xctestrun, args.target)
-                        self.assertEqual(Path(args.target).read_bytes(), b'fixture')
-
     def test_core_flow_plan_reads_only_the_private_yaml(self) -> None:
         from types import SimpleNamespace
 

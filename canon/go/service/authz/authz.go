@@ -135,12 +135,12 @@ func memberHidden(v string) bool {
 }
 
 // InternalStep reports the steps the core runs itself, as the caller, for one of its own verbs (`down` runs `_down-step`, `up` runs
-// `_up-step`, `relaunch` runs `_relaunch-step`, `add` runs `_warm-app`). No call
+// `_up-step`, `relaunch` runs `_relaunch-step`, `test` runs `_test-step`, `add` runs `_warm-app`). No call
 // from any route may name one: the service answers it as an unknown command to a member, an admin, the service and root alike,
 // and the step itself refuses to run unless the core started it. They are not in MEMBER_HIDDEN: that list is what a member may
 // type, and nobody may type these.
 func InternalStep(v string) bool {
-	return v == "_down-step" || v == "_up-step" || v == "_relaunch-step" || v == "_warm-app"
+	return v == "_down-step" || v == "_up-step" || v == "_relaunch-step" || v == "_test-step" || v == "_warm-app"
 }
 
 var (

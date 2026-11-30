@@ -78,9 +78,9 @@ func TestArchiveQuotaRefusesASecondCallBeforeStaging(t *testing.T) {
 	const uid uint32 = 1000
 	bridge.archives.book.Add(uid, archiveUsage{bytes: 1})
 	var stderr strings.Builder
-	call := &service.Request{Verb: "test", Stderr: &stderr, Stdout: io.Discard, InputFile: input}
+	call := &service.Request{Verb: "push-file", Stderr: &stderr, Stdout: io.Discard, InputFile: input, InputKind: wire.FDInDir}
 	call.Principal.UID = uid
-	call.Args, err = service.SchemaDecoders(catalog())["test"]([]byte(`{"target":"/Demo.xctestrun","list":true}`))
+	call.Args, err = service.SchemaDecoders(catalog())["push-file"]([]byte(`{"app":"Demo","source":"/caller/Tree"}`))
 	must(t, err)
 	out := bridge.Run(t.Context(), call)
 	if out.Started || out.Code != 125 || !strings.Contains(stderr.String(), "quota is busy") {
@@ -97,10 +97,9 @@ set -eu
 case "$FROSTLINE_CORE_IO_DIR" in */core-io/archive-*) ;; *) exit 10;; esac
 test "$(stat -c %a "$FROSTLINE_CORE_IO_DIR")" = 700
 test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
-test "$1" = test
-test "$2" = --target=Suite
-test "$3" = --list
-test "$4" = /Products/run.xctestrun
+test "$1" = push-file
+test "$2" = Demo
+test "$3" = /caller/Tree
 if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 `), 0o600))
 	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test wrapper
@@ -111,9 +110,9 @@ if test "${FIXTURE_KILL:-}" = 1; then kill -KILL $$; fi
 			return archiveUsage{bytes: 64 << 30, inodes: 1_000_000}, 4096, nil
 		},
 	}}
-	args, err := service.SchemaDecoders(catalog())["test"]([]byte(`{"target":"/Products/run.xctestrun","list":true,"target_name":"Suite"}`))
+	args, err := service.SchemaDecoders(catalog())["push-file"]([]byte(`{"app":"Demo","source":"/caller/Tree"}`))
 	must(t, err)
-	c := &service.Request{Verb: "test", Args: args, Principal: local.Principal{UID: 1000, Account: "alice"}, Stdout: io.Discard, Stderr: io.Discard}
+	c := &service.Request{Verb: "push-file", InputKind: wire.FDInDir, Args: args, Principal: local.Principal{UID: 1000, Account: "alice"}, Stdout: io.Discard, Stderr: io.Discard}
 	if outcome := b.Run(t.Context(), c); outcome.Code == 0 || outcome.Started {
 		t.Fatalf("missing archive spawned wrapper: %+v", outcome)
 	}
@@ -162,7 +161,7 @@ func TestPushStorageFailuresConcealPrivatePaths(t *testing.T) {
 
 func TestLocalArchivesReserveAndCleanUp(t *testing.T) {
 	t.Parallel()
-	for _, verb := range []string{"test"} {
+	for _, verb := range []string{"push-file"} {
 		t.Run(verb, func(t *testing.T) {
 			state := t.TempDir()
 			script := filepath.Join(state, "wrapper")
@@ -177,7 +176,7 @@ test "$(cat "$FROSTLINE_CORE_IO_DIR/source.tar")" = archive
 			input, err := os.Open(path) //nolint:gosec // private test fixture
 			must(t, err)
 			defer func() { _ = input.Close() }()
-			args, err := service.SchemaDecoders(catalog())[verb]([]byte(`{"target":"/caller/Demo.xctestrun","list":true}`))
+			args, err := service.SchemaDecoders(catalog())[verb]([]byte(`{"app":"Demo","source":"/caller/Tree"}`))
 			must(t, err)
 			const uid = 1000
 			b := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script}, archives: archiveBudget{

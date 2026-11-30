@@ -11,6 +11,7 @@ import shutil
 import signal
 import stat
 import sys
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -1419,20 +1420,55 @@ class TestPixels:
         self.held = False
 
 
-def run_test(a: TestArgs | argparse.Namespace, host: Host) -> Result:
+def test_step(a: argparse.Namespace, host: Host) -> Result:
+    """`_test-step PHASE` (hidden, the core's own; the Go verb is service/verbs/lifecycle/test.go): the XCTest runner behind
+    `frostline test`: check (device gate), list, run (one products copy the core staged: launches, watch, JUnit), headless."""
     import frostline_test as ft
 
-    if getattr(a, "list", False):
-        return _cmd_test(host, a, None, ft, None)
+    if a.phase == "check":
+        return {}
+    argv = json.loads(a.argv)
+    if a.phase == "headless":
+        return _headless_step(argv, host)
+    ta = host.parser().parse_args(["test", *argv])
+    if a.phase == "list":
+        return _cmd_test(host, ta, None, ft, None)
     import frostline_exec as FX
 
-    name = a.name or host.time.strftime("test-%Y%m%dT%H%M%S", host.time.gmtime())
-    if not re.fullmatch(r"[0-9A-Za-z.-]+", name):
-        raise host.Fail("usage", "name must match [0-9A-Za-z.-]+")
-    out = host.RUNS / (name + ".test")
+    out = host.RUNS / (ta.name + ".test")
     host.RUNS.mkdir(parents=True, exist_ok=True)
     with host.path_lock(out):
-        return _cmd_test(host, a, out, ft, FX)
+        return _cmd_test(host, ta, out, ft, FX)
+
+
+def _headless_step(argv: list[str], host: Host) -> Result:
+    """the logic-test route (frostline_exec.test_dispatch): its stderr and its exit are the answer"""
+    import frostline_exec as FX
+    from frostline_scrub import gather_secrets, scrub_bytes
+
+    secrets = gather_secrets(host.CFG, None)
+
+    def scrub(raw: bytes) -> bytes:
+        return scrub_bytes(raw, secrets, redact_ip_email=False)
+
+    # the worker writes to the real stderr (fd 2): catch it there, then scrub it
+    with tempfile.TemporaryFile() as text:
+        sys.stderr.flush()
+        saved = os.dup(2)
+        os.dup2(text.fileno(), 2)
+        try:
+            code = FX.test_dispatch(argv, host)  # ty: ignore[invalid-argument-type]
+        finally:
+            sys.stderr.flush()
+            os.dup2(saved, 2)
+            os.close(saved)
+        text.seek(0)
+        said = text.read(1 << 20)
+    junit = next((x.partition("=")[2] for x in argv if x.startswith("--junit=")), "")
+    # only scrubbed text leaves the core's folder
+    if os.path.isfile(junit) and not os.path.islink(junit):
+        Path(junit).write_bytes(scrub(Path(junit).read_bytes()))
+    return {"exit": code, "stderr": scrub(said).decode("utf8", "replace")}
 
 
 def _cmd_test(
@@ -1446,14 +1482,6 @@ def _cmd_test(
     one frostline session whose DisplayHost child is the test host app (hosted bundle) or the xctest agent (logic
     bundle); after a crash or hang the next iteration skips every test that already started (xcodebuild-style relaunch).
     Writes RUN/summary.json and JUnit XML."""
-    if (
-        getattr(a, "keychain", False)
-        or getattr(a, "keep_keychain", False)
-        or getattr(a, "force", False)
-    ) and not getattr(a, "clear_state", False):
-        raise host.Fail(
-            "usage", "--keychain / --keep-keychain / --force go with --clear-state"
-        )
     if (
         host.INSTALLED and not getattr(a, "list", False)
     ):  # canon4.16 (lab 3 v36): without the user's Xcode XCTest files the launcher had no additions-xct (KeyError); C155: --list needs none
@@ -1471,47 +1499,8 @@ def _cmd_test(
                 next="frostline setup --derive --xctest-platform /path/to/Xcode.app   (copied from a Mac; its "
                 "iPhoneSimulator.platform or that platform's Developer folder also work)",
             )
-    assert a.target is not None
-    src = Path(a.target).absolute()
-    xr = Path(a.xctestrun).absolute() if a.xctestrun else None
-    for want in [
-        x for x in (src, xr) if x is not None
-    ]:  # canon4.17: the CLI runs as the service user (installed kit)
-        bad = host._unreadable_below(
-            want
-        )  # lab 3 v58 (L3-0321): every file below, not only the top (a 0600 Core Data file failed the copy)
-        if bad:
-            import getpass
-
-            raise host.Fail(
-                "usage",
-                f"{want} is not readable by the {getpass.getuser()} user that runs Frostline ({bad})",
-                why="frostline runs as its service user; every file of the test products must be readable by it.",
-                next=f"chmod -R a+rX {want}   (or run it through the frostline command, which stages a copy)",
-            )
-        if not os.access(
-            want, os.R_OK
-        ):  # was a bare PermissionError (MEASURED: products in a 0750 home directory)
-            import getpass
-
-            raise host.Fail(
-                "usage",
-                f"{want} is not readable by the {getpass.getuser()} user that runs Frostline",
-                why="frostline runs as its service user; test products in your home directory are private to you.",
-                next=f"cp -r {want} /var/tmp/ && frostline test /var/tmp/{want.name}   (or chmod -R a+rX the folder)",
-            )
-    if xr is None:
-        found = sorted(
-            p
-            for p in (src if src.is_dir() else src.parent).glob("*.xctestrun")
-            if not p.name.startswith("._")
-        )  # AppleDouble
-        if len(found) != 1:
-            raise host.Fail(
-                "usage",
-                f"pass --xctestrun FILE (found {len(found):d} .xctestrun files next to {src!s})",
-            )
-        xr = found[0]
+    # the core staged the products and names the .xctestrun inside them
+    xr = Path(str(a.xctestrun)).absolute()
     if getattr(
         a, "list", False
     ):  # lab 2 C155: static listing, no device and no Apple files needed
@@ -1529,9 +1518,7 @@ def _cmd_test(
     except (ValueError, OSError, KeyError, TypeError) as e:
         raise host.Fail("usage", str(e)) from e
     receipt = json.loads((d / "receipt.json").read_text())
-    dev = (
-        host._test_device()
-    )  # lab 3 v58 (L3-0321): its own device when another session is live
+    dev = host.DEVICE  # the core chose it (a device of its own when another session is live) and asked for it by name
     assert FX is not None
     # lab 3 v58 (L3-0317): the products (at their original path when the client staged them) and every directory compiled into
     # their binaries are shown at their own path inside the device, as on the Mac simulator
@@ -1565,10 +1552,9 @@ def _cmd_test(
     assert out is not None
     name = out.stem
     ft.prepare_evidence_run(out, host.CALLER, getattr(a, "replace", False), host.Fail)
+    # the core's private folder for what goes back to the caller
     evidence_dir = getattr(a, "evidence_dir", None)
-    evidence_out = Path(evidence_dir) if evidence_dir and host.OUTS else out
-    if host.OUTS is not None and evidence_out != out:
-        host.OUTS.map[str(out)] = str(evidence_out)
+    evidence_out = Path(evidence_dir) if evidence_dir else out
     skip = out / "skip.txt"
 
     skip.write_text("".join(x + "\n" for x in cfg.get("skip_identifiers") or []))
@@ -1912,39 +1898,7 @@ def _cmd_test(
         recipe_sha256=host.hashlib.sha256(host.RECIPE.read_bytes()).hexdigest(),
     )
     (out / "summary.json").write_text(json.dumps(summary, indent=1) + "\n")
-    jpath = Path(a.junit).resolve() if a.junit else out / "junit.xml"
-    junit = ft.junit(summary, cfg["blueprint"])
-    (out / "junit.xml").write_text(junit)
-    if jpath != out / "junit.xml":
-        jpath.write_text(junit)
+    (out / "junit.xml").write_text(ft.junit(summary, cfg["blueprint"]))
     ft.publish_test_evidence(host.CFG, out, evidence_out)
-    counts = {
-        k: summary[k]
-        for k in ("run", "passed", "failed", "skipped", "crashed", "iterations")
-    }
-    sk = summary["skipped_classes"]
-    ok = (
-        summary["run"] > 0
-        and summary["failed"] == 0
-        and summary["crashed"] == 0
-        and summary["finished"]
-        and not sk
-    )
-    # 'run' is the count of tests that ran. The directory is test_dir.
-    result = {
-        "ok": ok,
-        "target": cfg["blueprint"],
-        "mode": cfg["mode"],
-        **counts,
-        "finished": summary["finished"],
-        "seconds": summary["seconds"],
-        "skipped_classes": sk,
-        "device": dev or host.DEVICE,
-        "same_paths": same,
-        "summary": str(out / "summary.json"),
-        "junit": str(jpath),
-        "test_dir": str(out),
-    }
-    if not ok:
-        result.update(ft.failure_result(summary, out))
-    return result
+    result = {"ok": True, "out": str(out), "same_paths": same}
+    return {**result, "device": dev or host.DEVICE}

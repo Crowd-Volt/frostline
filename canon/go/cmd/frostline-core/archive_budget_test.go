@@ -33,6 +33,7 @@ func TestSecondArchiveCannotCrossFloorBeforeQuarantine(t *testing.T) {
 	defer func() { _ = source.Close() }()
 	var stderr strings.Builder
 	c := archiveTestCall(t, source, io.Discard, &stderr)
+	c.InputKind = wire.FDInDir
 	c.Principal.UID = 1001
 	c.Principal.Account = "bob"
 	out := b.Run(t.Context(), c)
@@ -82,9 +83,9 @@ func TestArchiveInstalledAppsCountAgainstCaller(t *testing.T) {
 
 func archiveTestCall(t *testing.T, input *os.File, stdout, stderr io.Writer) *service.Request {
 	t.Helper()
-	args, err := service.SchemaDecoders(catalog())["test"]([]byte(`{"target":"/Sample.xctestrun","list":true}`))
+	args, err := service.SchemaDecoders(catalog())["push-file"]([]byte(`{"app":"Demo","source":"/caller/Tree"}`))
 	must(t, err)
-	return &service.Request{Verb: "test", InputFile: input, Stdout: stdout, Stderr: stderr, Args: args}
+	return &service.Request{Verb: "push-file", InputFile: input, Stdout: stdout, Stderr: stderr, Args: args}
 }
 
 func TestKilledInstallerLeavesNoCallStaging(t *testing.T) {

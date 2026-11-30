@@ -28,7 +28,7 @@ var errScreenshotArtifact = errors.New("invalid private screenshot output")
 func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiveLimit, appLimit int64) (string, error) {
 	var pattern string
 	switch c.Verb {
-	case "add", "test", "flow", "push-file":
+	case "add", "flow", "push-file":
 		if c.InputFile == nil {
 			return "", errArchiveInput
 		}
@@ -42,7 +42,7 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiv
 	}
 	var stageErr error
 	switch c.Verb {
-	case "add", "test":
+	case "add":
 		stageErr = stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit)
 	case "flow":
 		stageErr = stageInput(ctx, filepath.Join(work, "plan.yaml"), c.InputFile, wire.FDInFile, archiveLimit)
@@ -119,7 +119,7 @@ func sweepPrivateIO(state string, sessions hostfacts.SessionBook) error {
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.HasPrefix(name, "shot-") && !strings.HasPrefix(name, "gesture-") && !strings.HasPrefix(name, "archive-") && !strings.HasPrefix(name, ".take-stage-") {
+		if !strings.HasPrefix(name, "shot-") && !strings.HasPrefix(name, "gesture-") && !strings.HasPrefix(name, "archive-") && !strings.HasPrefix(name, "test-") && !strings.HasPrefix(name, ".take-stage-") {
 			continue
 		}
 		if removeErr := os.RemoveAll(filepath.Join(root, name)); removeErr != nil {

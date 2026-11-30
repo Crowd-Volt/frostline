@@ -119,6 +119,7 @@
         "_warm-app",
         "_up-step",
         "_relaunch-step",
+        "_test-step",
         "_down-step",
         "_order-check",
         "_supervise"
@@ -448,7 +449,7 @@
     "swipe": "public",
     "tap": "public",
     "tap-label": "public",
-    "test": "core",
+    "test": "public",
     "type": "public",
     "ui-tree": "public",
     "up": "public",

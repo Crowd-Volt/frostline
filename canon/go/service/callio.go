@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"frostline/api/wire"
@@ -30,6 +31,22 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		return wire.CheckFD(wire.FDInDir, files[0])
 	}
+	if verb.Name == "test" { // Go's: the products as one tar (a static list too), then a tar for each --same-path folder, in order
+		if len(files) < 1 || len(specs) != len(files) || specs[0] != (wire.FDSpec{Name: "target", Kind: wire.FDInDir}) {
+			return errFileSlot
+		}
+		for i, spec := range specs[1:] {
+			if spec.Kind != wire.FDInDir || spec.Name != wire.SlotName("same_path-"+strconv.Itoa(i)) {
+				return errFileSlot
+			}
+		}
+		for i, spec := range specs {
+			if err := wire.CheckFD(spec.Kind, files[i]); err != nil {
+				return err //nolint:wrapcheck // the descriptor's own refusal
+			}
+		}
+		return nil
+	}
 	if (verb.Name == "audio" && len(files) > 0) || (verb.Name == "motion" && len(files) > 0) { // Go's: the take or export folder the caller names, as a tar
 		slot := wire.SlotName("dir")
 		if verb.Name == "audio" {
@@ -45,8 +62,6 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 	}
 	if verb.Impl == ImplLegacy {
 		switch verb.Name {
-		case "test":
-			expected = wire.FDSpec{Name: "target", Kind: wire.FDInDir}
 		case "flow":
 			expected = wire.FDSpec{Name: "file", Kind: wire.FDInFile}
 		case "push-file":

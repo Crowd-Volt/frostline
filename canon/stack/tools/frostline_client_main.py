@@ -266,63 +266,7 @@ def flow_failure_to_caller(data, fetch, dest=None):
     return data.replace(m.group(0), str(out).encode())
 
 
-def copy_test_evidence(result: dict, stage: Path, dest: Path) -> dict:
-    """Keep only the result paths that were published for the caller."""
-    copies = {}
-    for name in ('summary.json', 'junit.xml', 'test.log'):
-        source = stage / name
-        if source.is_symlink() or not source.is_file():
-            continue
-        with source.open('rb') as src:
-            target = dest / name
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(fd, 'wb') as dst:
-                shutil.copyfileobj(src, dst)
-        copies[name] = str(target)
-    for key in ('summary', 'junit', 'evidence'):
-        path = result.pop(key, None)
-        if isinstance(path, str) and Path(path).name in copies:
-            result[key] = copies[Path(path).name]
-    if copies:
-        result['test_dir'] = str(dest)
-    else:
-        result.pop('test_dir', None)
-        result['evidence_error'] = 'No test evidence was published to your account.'
-    return result
-
-
-def test_as_caller(argv: list[str], json_out: bool, interactive: bool, quiet: bool) -> int:
-    import tempfile
-
-    try:
-        stage = private_stage('test-')
-    except OSError as error:
-        return _out_fail('test', json_out, str(error), 'frostline help test', code=125, error='stage')
-    saved = None
-    try:
-        def retain(result: dict) -> dict:
-            nonlocal saved
-            if not result.get('test_dir'):
-                return result
-            try:
-                saved = Path(tempfile.mkdtemp(prefix='frostline-test-', dir=evidence_dir()))
-                return copy_test_evidence(result, stage, saved)
-            except OSError as error:
-                for key in ('summary', 'junit', 'evidence', 'test_dir'):
-                    result.pop(key, None)
-                result['evidence_error'] = str(error)
-                return result
-
-        at = argv.index('--') if '--' in argv else len(argv)
-        args = argv[:at] + ['--evidence-dir', str(stage)] + argv[at:]
-        return expect_as_caller(args, 'test', json_out, interactive, quiet, transform=retain)
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
-        if saved and not any(saved.iterdir()):
-            saved.rmdir()
-
-
-def expect_as_caller(passthrough, cmd, json_out, interactive, quiet=False, *, transform: Callable[[dict], dict] | None = None):
+def expect_as_caller(passthrough, cmd, json_out, interactive, quiet=False):
     """run a command that states an expectation; when it is not met, the evidence is copied to the caller (fetch_evidence)"""
     import frostline_human as H
     p = subprocess.run(dispatch_argv(passthrough, interactive), stdout=subprocess.PIPE, env=env_for(True))
@@ -336,8 +280,6 @@ def expect_as_caller(passthrough, cmd, json_out, interactive, quiet=False, *, tr
         return p.returncode
     if o.get('error') == 'expectation':
         o = fetch_evidence(o, interactive)
-    if transform is not None:
-        o = transform(o)
     if json_out:
         print(json.dumps(o, ensure_ascii=False, separators=(',', ':')))
         return p.returncode
@@ -899,7 +841,7 @@ def _motion_export_only(_dirpath, names):
     return [n for n in names if n not in MOTION_EXPORT_FILES]
 
 
-def stage_copy(src, keep=False, skip_private=False, app_snapshot=False, test_input: bool = False, motion_export: bool = False):
+def stage_copy(src, keep=False, skip_private=False, app_snapshot=False, motion_export: bool = False):
     """copy SRC (a dir or a file) as you into a fresh dir under /var/tmp/frostline-stage-UID/, for you and the service user
     (L4-0228: share_tree); returns (the staged path, the stage dir to remove afterwards or None to keep). SKIP_PRIVATE (a
     flow's folder): files only you can read are left out, and your home itself (or /) is never copied whole."""
@@ -908,7 +850,7 @@ def stage_copy(src, keep=False, skip_private=False, app_snapshot=False, test_inp
     flow_snapshot = skip_private
     src = Path(src).absolute() if flow_snapshot or app_snapshot else Path(src).resolve()
     # L4-0233 (#438 second review N9): every tree on a team box; and a test input on any box, whose snapshot refuses such a file
-    skip_private = skip_private or test_input or team_member()
+    skip_private = skip_private or team_member()
     if skip_private:
         no_home(src)
     root = stage_root()
@@ -1067,24 +1009,21 @@ def doctor_as_caller(passthrough: list[str], interactive: bool, json_out: bool) 
 
 
 def staged_paths(raw, json_out, interactive):
-    """lab 3 v50: up --app, relaunch --app and test read caller paths as the service user (MEASURED by the build stream on
-    canon4.22.1: a mode-750 home fails). A path the service user cannot read is copied as you first; --junit is written
-    into a stage and copied back. Returns the command's exit status, or None when nothing needed staging."""
+    """lab 3 v50: up --app and relaunch --app read caller paths as the service user (MEASURED by the build stream on
+    canon4.22.1: a mode-750 home fails). A path the service user cannot read is copied as you first. Returns the command's exit
+    status, or None when nothing needed staging."""
     import shutil
     argv, _ = __import__('frostline_human').strip_global_flags(list(raw))
     cmd = argv[0] if argv else ''
     i = raw.index(cmd)
     head, rest = raw[:i + 1], raw[i + 1:]
-    out, stages, copy_back, changed = [], [], [], False
+    out, stages, changed = [], [], False
     respelled = False   # an installed-app path goes on in its absolute spelling; nothing is staged for it
-    value_opts = {'up': {'--app'}, 'relaunch': {'--app'}, 'test': {'--xctestrun', '--junit'}}[cmd]
+    value_opts = {'up': {'--app'}, 'relaunch': {'--app'}}[cmd]
     effective_app = max((k for k, opt, _ in _parse_rest(rest, value_opts) if opt == '--app'), default=None)
     k = 0
     target_done = False
-    see_path = caller_can_see if cmd == 'test' else caller_app_exists
-    run_file = products = None   # test: (out index, your --xctestrun) and (your products folder, its stage)
-    # test_as_caller adds --evidence-dir, and the service then reads the caller's inputs only from their snapshot: a solo box too
-    snapshot_test = cmd == 'test' and not_service_user()
+    see_path = caller_app_exists
     try:
         while k < len(rest):
             tok = rest[k]
@@ -1093,49 +1032,30 @@ def staged_paths(raw, json_out, interactive):
                 if not eq:
                     k += 1
                     val = rest[k]
-                if cmd == 'test' and opt == '--junit':
-                    jd = private_stage('x')
-                    stages.append(jd)
-                    copy_back.append((jd / 'junit.xml', Path(val).expanduser()))
-                    out += [opt, str(jd / 'junit.xml')]
-                    changed = True
-                elif opt == '--app' and k != effective_app:
+                if opt == '--app' and k != effective_app:
                     pass   # argparse uses the last --app
-                elif cmd != 'test' and (installed := installed_app_argument(val)):
+                elif installed := installed_app_argument(val):
                     out += [opt, installed]
                     respelled = True
-                elif see_path(val) and (cmd in ('up', 'relaunch') or snapshot_test or must_stage(os.path.expanduser(val))):
-                    staged, d = stage_copy(os.path.expanduser(val), keep=(cmd == 'relaunch'), app_snapshot=cmd in ('up', 'relaunch'),
-                                           test_input=snapshot_test)
+                elif see_path(val):
+                    staged, d = stage_copy(os.path.expanduser(val), keep=(cmd == 'relaunch'), app_snapshot=True)
                     if d:
                         stages.append(d)
                     out += [opt, str(staged)]
                     changed = True
-                    if opt == '--xctestrun':
-                        run_file = (len(out) - 1, Path(val).expanduser().absolute())
                 else:
                     out += [opt, val] if not eq else [tok]
             elif (cmd == 'up' and effective_app is None and not target_done and not tok.startswith('-')
                   and (installed := installed_app_argument(tok))):   # with or without a trailing slash
                 target_done = respelled = True
                 out.append(installed)
-            elif (not tok.startswith('-') and not target_done and
-                  ((cmd == 'test') or (cmd == 'up' and effective_app is None and tok.endswith('.app'))) and see_path(tok)):
+            elif (not tok.startswith('-') and not target_done and cmd == 'up' and effective_app is None and tok.endswith('.app')
+                  and see_path(tok)):
                 target_done = True
-                src = Path(tok).expanduser().absolute()
-                # L4-0228 (#438 review C3): on a shared box a test's products are always staged (exec maps only your stage)
-                if cmd != 'up' and not snapshot_test and not must_stage(src):
-                    out.append(tok)
-                else:
-                    # a test target is read with what sits next to it (the .xctestrun and its products): stage the folder
-                    base = src if (cmd == 'up' or (src.is_dir() and any(src.glob('*.xctestrun')))) else src.parent
-                    staged, d = stage_copy(base, app_snapshot=cmd == 'up', test_input=snapshot_test)
-                    stages.append(d)
-                    out.append(str(staged if base == src else staged / src.name))
-                    if cmd == 'test':   # lab 3 v58: the products keep their original path inside the device (identity map)
-                        products = (base, staged)
-                        out += ['--path-alias', '%s=%s' % (base, staged)]
-                    changed = True
+                staged, d = stage_copy(Path(tok).expanduser().absolute(), app_snapshot=True)
+                stages.append(d)
+                out.append(str(staged))
+                changed = True
             else:
                 out.append(tok)
             k += 1
@@ -1149,19 +1069,10 @@ def staged_paths(raw, json_out, interactive):
                               'message': 'could not stage a path as you: %s' % e, 'exit': 125 if isinstance(e, PermissionError) else code,
                               'next': 'frostline help %s' % cmd}))
         sys.exit(125 if isinstance(e, PermissionError) else code)
-    if run_file and products and run_file[1].is_relative_to(products[0]):
-        # an .xctestrun alone in its own stage has no __TESTROOT__: name the one staged with the products
-        out[run_file[0]] = str(products[1] / run_file[1].relative_to(products[0]))
     if not changed:
         return head + out if respelled else raw
 
     def finish():
-        for src, dst in copy_back:
-            try:
-                if src.exists():
-                    shutil.copyfile(src, dst)
-            except OSError as e:
-                sys.stderr.write('frostline %s: could not copy %s back: %s\n' % (cmd, dst, e))
         for d in stages:
             shutil.rmtree(d, ignore_errors=True)
     import atexit
@@ -2676,15 +2587,13 @@ def main():
         removed = gc_caller_app_stages()
         if removed:
             sys.stderr.write('frostline gc: removed %d abandoned app stage(s) from your account\n' % removed)
-    if argv and argv[0] in ('up', 'relaunch', 'test') and (
-            argv[0] == 'test' or not os.environ.get('FROSTLINE_RUN_ID') or any(word.startswith('--app=') for word in argv[1:])):
+    if argv and argv[0] in ('up', 'relaunch') and (
+            not os.environ.get('FROSTLINE_RUN_ID') or any(word.startswith('--app=') for word in argv[1:])):
         passthrough = staged_paths(passthrough, json_out, interactive)   # lab 3 v50: caller paths read as the caller
     try:
         passthrough = stage_member_input_args(passthrough, argv)
     except OSError as e:
         sys.exit(_out_fail(argv[0], json_out, str(e), 'frostline help %s' % argv[0], code=125, error='stage'))
-    if argv[:1] == ['test'] and not_service_user() and not CU.help_requested(argv[1:]) and '--list' not in argv[1:]:
-        sys.exit(test_as_caller(passthrough, json_out, interactive, flags['quiet']))
     if argv and argv[0] == 'push-file' and len(argv) > 2 and argv[2] != '-':   # canon4.26: SRC is read as you, streamed as a tar
         sys.exit(stream_sources(['push-file', argv[1], '-'] + argv[3:], [argv[2]], flags, interactive))
     if argv and argv[:2] == ['photos', 'add'] and len(argv) > 2 and '-' not in argv[2:]:   # canon4.26: images read as you

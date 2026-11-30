@@ -102,12 +102,6 @@ class R3Inputs(StageCase):
         self.assertIn('input needs a member-produced snapshot', result.get('message', ''))
         self.assertIn('sudo preserved your member identity', result.get('message', ''))
 
-    def test_test_target_and_xctestrun(self):
-        self.refused(['test', str(self.bob_app)])
-        ok = self.stage / 'T.xctest'
-        ok.mkdir()
-        self.refused(['test', str(ok), '--xctestrun', str(self.state / 'x.xctestrun')])
-
     def test_trust_push_file_data_clear(self):
         self.refused(['trust', 'add-root', str(self.cert)])
         self.refused_installed(['push-file', str(self.bob_app), '-'])

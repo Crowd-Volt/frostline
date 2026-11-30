@@ -136,9 +136,10 @@ class F1XctLease(Base):
     def test_cmd_test_takes_no_lease_before_a_test_device_exists(self) -> None:
         with (
             mock.patch.object(F, "pixel_lease") as lease,
-            mock.patch.object(lifecycle, "run_test", return_value="ran"),
+            mock.patch.object(F, "CORE_STEP", True),
+            mock.patch.object(lifecycle, "test_step", return_value="ran"),
         ):
-            self.assertEqual(F.cmd_test(argparse.Namespace()), "ran")
+            self.assertEqual(F.cmd_test_step(argparse.Namespace()), "ran")
         lease.assert_not_called()
 
     def pixels(
@@ -212,7 +213,7 @@ class F1XctLease(Base):
 
     def test_run_test_polls_while_it_waits_and_closes_in_a_finally(self) -> None:
         src = (TOOLS / "frostline_commands/lifecycle.py").read_text()
-        body = src[src.index("def run_test(") :]
+        body = src[src.index("def _cmd_test(") :]
         launch = body.index("host._launch_up(")
         make = body.index("pixels = TestPixels(")
         loop = body.index("app_run is None", make)

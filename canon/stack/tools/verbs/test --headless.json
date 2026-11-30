@@ -20,14 +20,13 @@
     "kit": [
       "frostline.py",
       "frostline_commands/host.py",
-      "frostline_commands/lifecycle.py",
+      "frostline_commands/host_reads.py",
       "frostline_commands/schema.py",
       "frostline_core.py",
       "frostline_exec.py",
       "frostline_guard.py",
       "frostline_human.py",
-      "frostline_parser.py",
-      "frostline_test.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "test",
@@ -104,8 +103,7 @@
         "required": false,
         "help": null,
         "metavar": null,
-        "const": null,
-        "io_kind": "in-file"
+        "const": null
       },
       {
         "name": "target_name",
@@ -303,6 +301,21 @@
         "help": "==SUPPRESS==",
         "metavar": null,
         "const": true
+      },
+      {
+        "name": "staged",
+        "flags": [
+          "--staged"
+        ],
+        "action": "store",
+        "type": "str",
+        "choices": null,
+        "nargs": null,
+        "default": null,
+        "required": false,
+        "help": "==SUPPRESS==",
+        "metavar": "DIR",
+        "const": null
       }
     ],
     "groups": [
@@ -332,7 +345,8 @@
           13,
           14,
           15,
-          16
+          16,
+          17
         ]
       }
     ],

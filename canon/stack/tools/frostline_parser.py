@@ -458,6 +458,12 @@ def build_parser(
         )  # (hidden): `relaunch` as the Go verb (service/verbs/lifecycle/relaunch.go) asks for it
         rs.add_argument("--argv", required=True)
         rs.add_argument("--app-path", default=None)
+    if wanted("_test-step"):
+        ts = sub.add_parser(
+            "_test-step"
+        )  # (core-only): the XCTest runner behind `frostline test`, one phase per process, asked by the Go verb (service/verbs/lifecycle/test.go)
+        ts.add_argument("phase", choices=["check", "list", "run", "headless"])
+        ts.add_argument("--argv", required=True)
     if wanted("_down-step"):
         ds = sub.add_parser(
             "_down-step"

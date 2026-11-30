@@ -213,46 +213,6 @@ class ClientOutputs(unittest.TestCase):
         self.assertTrue((staged / 'id_key').exists())
         self.assertFalse(staged.with_name('products.fl-input.tar').exists())
 
-    def test_a_solo_box_stages_a_snapshot_of_world_readable_test_inputs(self) -> None:
-        """No frostline-users group: `test` still carries --evidence-dir, so the service takes only a member snapshot."""
-        root = self.t / 'products'
-        root.mkdir()
-        run_file = root / 'Tests.xctestrun'
-        run_file.write_text('plist')
-        for raw, staged_input, name in ((['test', str(root)], 1, 'products'),
-                                        (['test', '--xctestrun', str(run_file)], 2, 'Tests.xctestrun')):
-            with self.subTest(raw=raw[1]), mock.patch.object(FCL, 'team_member', return_value=False), \
-                    mock.patch.object(FCL, 'not_service_user', return_value=True), \
-                    mock.patch.object(FCL, 'others_can_read_tree', return_value=True), mock.patch('atexit.register'):
-                staged = Path(FCL.staged_paths(raw, False, False)[staged_input])
-                self.assertEqual(staged.parent.parent, self.stages)
-                self.assertTrue(staged.with_name(name + '.fl-input.tar').is_file())
-        with mock.patch.object(FCL, 'not_service_user', return_value=True), mock.patch('atexit.register'):
-            for raw in (['test', str(root), '--xctestrun', str(run_file)], ['test', f'--xctestrun={run_file}', str(root)]):
-                with self.subTest(raw=raw):
-                    argv = FCL.staged_paths(raw, False, False)
-                    named = Path(argv[argv.index('--xctestrun') + 1])
-                    products = Path(argv[argv.index('--path-alias') + 1].split('=', 1)[1])
-                    self.assertEqual(named, products / 'Tests.xctestrun')
-
-    def test_a_solo_box_test_input_with_an_owner_only_file_still_gets_a_snapshot(self) -> None:
-        """One mode-600 file in the products must not leave `test` without the snapshot the service requires."""
-        import tarfile
-        root = self.t / 'products'
-        root.mkdir()
-        (root / 'Tests.xctestrun').write_text('plist')
-        (root / 'store.sqlite').write_text('secret')
-        (root / 'store.sqlite').chmod(0o600)
-        with mock.patch.object(FCL, 'team_member', return_value=False), \
-                mock.patch.object(FCL, 'not_service_user', return_value=True), mock.patch.object(FCL, 'SKIPPED', []), \
-                mock.patch('atexit.register'), redirect_stderr(io.StringIO()) as err:
-            staged = Path(FCL.staged_paths(['test', str(root)], False, False)[1])
-        with tarfile.open(staged.with_name('products.fl-input.tar')) as archive:
-            self.assertIn('products/Tests.xctestrun', archive.getnames())
-            self.assertNotIn('products/store.sqlite', archive.getnames())
-        self.assertFalse((staged / 'store.sqlite').exists())
-        self.assertIn('store.sqlite', err.getvalue())
-
     def test_a_bare_app_name_survives_an_unsearchable_cwd(self):
         with mock.patch.object(FCL, 'caller_can_see', side_effect=PermissionError(13, 'cannot search cwd')):
             self.assertFalse(FCL.caller_app_exists('RegisteredHello'))

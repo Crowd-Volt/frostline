@@ -1,0 +1,713 @@
+package lifecycleverbs
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/ports"
+	"frostline/schema"
+	"frostline/service"
+	"frostline/service/authz"
+)
+
+// runnerStub is the host's XCTest runner: it records what each phase was asked and answers what the test set.
+type runnerStub struct {
+	check, list, run, headless func(t ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error)
+	targets                    []ports.StopTarget
+	words                      [][]string
+}
+
+func (r *runnerStub) note(t ports.StopTarget, in *ports.TestIn) {
+	r.targets = append(r.targets, t)
+	r.words = append(r.words, slices.Clone(in.Argv))
+}
+
+func (r *runnerStub) Check(_ context.Context, t ports.StopTarget, in *ports.TestIn) error {
+	r.note(t, in)
+	if r.check == nil {
+		return nil
+	}
+	_, err := r.check(t, in)
+	return err
+}
+
+func (r *runnerStub) List(_ context.Context, t ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	r.note(t, in)
+	return r.list(t, in)
+}
+
+func (r *runnerStub) Run(_ context.Context, t ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	r.note(t, in)
+	return r.run(t, in)
+}
+
+func (r *runnerStub) Headless(_ context.Context, t ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	r.note(t, in)
+	return r.headless(t, in)
+}
+
+// flagValue is the value of --flag=VALUE among words ("" for none).
+func flagValue(words []string, flag string) string {
+	for _, w := range words {
+		if v, ok := strings.CutPrefix(w, flag+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+// laidOut is an Extract that writes the products of a Debug-iphonesimulator folder: the .xctestrun and one bundle.
+func laidOut(t *testing.T, dirs ...string) ports.TreeExtractor {
+	t.Helper()
+	return func(_ context.Context, copyIn func(io.Writer, int64) (int64, error), _ int64, dst string) error {
+		if _, err := copyIn(io.Discard, 1<<20); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(dst, 0o700); err != nil {
+			return err
+		}
+		for _, d := range dirs {
+			if err := os.MkdirAll(filepath.Join(dst, d), 0o700); err != nil {
+				return err
+			}
+		}
+		return os.WriteFile(filepath.Join(dst, "Demo.xctestrun"), []byte("<plist/>"), 0o600)
+	}
+}
+
+type testStage struct {
+	handle *Test
+	runner *runnerStub
+	root   string
+}
+
+func newTestStage(t *testing.T) *testStage {
+	t.Helper()
+	root := t.TempDir()
+	r := &runnerStub{}
+	h := &Test{Runner: r, Extract: laidOut(t), StageRoot: root, Sessions: emptySessions{}}
+	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
+	return &testStage{root: root, handle: h, runner: r}
+}
+
+func testArgs(t *testing.T, raw string) service.Args {
+	t.Helper()
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := service.NativeDecoders(&cat)["test"](json.RawMessage(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return args
+}
+
+// artifacts is what a call handed back to its caller.
+type artifacts struct {
+	files map[string][]byte
+	kinds map[string]wire.ArtifactKind
+}
+
+func (a *artifacts) send(art wire.Artifact, f *os.File) error {
+	body, err := io.ReadAll(f)
+	if err != nil {
+		return err
+	}
+	a.files[string(art.Name)] = body
+	a.kinds[string(art.Name)] = art.Kind
+	return nil
+}
+
+func (s *testStage) request(t *testing.T, raw string, got *artifacts) (*service.Request, *strings.Builder, *strings.Builder) {
+	t.Helper()
+	made, err := os.CreateTemp(t.TempDir(), "products-*.tar")
+	if err != nil {
+		t.Fatal(err)
+	}
+	input, err := os.Open(made.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = made.Close()
+	t.Cleanup(func() { _ = input.Close() })
+	var out, errOut strings.Builder
+	c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &errOut, Args: testArgs(t, raw), InputFile: input, InputKind: wire.FDInDir,
+		Principal: local.Principal{Account: "alice", Role: local.RoleMember, UID: 1002}, Team: true, Device: "u1002-d1", Verb: "test"}
+	if got != nil {
+		c.Artifact = got.send
+	}
+	return c, &out, &errOut
+}
+
+func newArtifacts() *artifacts {
+	return &artifacts{files: map[string][]byte{}, kinds: map[string]wire.ArtifactKind{}}
+}
+
+// summaryOf writes the summary the runner publishes beside the junit and log, from the counts and tests a case names.
+func summaryOf(t *testing.T, in *ports.TestIn, doc map[string]any) {
+	t.Helper()
+	dir := flagValue(in.Argv, "--evidence-dir")
+	body, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{"summary.json": body, "junit.xml": []byte("<testsuites/>\n"), "test.log": []byte("log\n")} {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func passing() map[string]any {
+	return map[string]any{"target": "DemoUITests", "mode": "hosted", "run": 3, "passed": 3, "failed": 0, "skipped": 0, "crashed": 0, "iterations": 1,
+		"finished": true, "seconds": 41.5, "skipped_classes": []string{}, "stops": []string{"suite"}, "tests": []map[string]any{}}
+}
+
+func messageOf(t *testing.T, out *strings.Builder) string {
+	t.Helper()
+	msg, _ := answerOf(t, out)["message"].(string)
+	return msg
+}
+
+func answerOf(t *testing.T, out *strings.Builder) map[string]any {
+	t.Helper()
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(strings.TrimSpace(out.String())), &obj); err != nil {
+		t.Fatalf("not one JSON object: %q: %v", out.String(), err)
+	}
+	return obj
+}
+
+func TestAPassingRunAnswersItsCountsAndHandsTheEvidenceOver(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+		summaryOf(t, in, passing())
+		return ports.StopAnswer{"device": json.RawMessage(`"u1002-d1"`), "same_paths": json.RawMessage(`[]`)}, nil
+	}
+	got := newArtifacts()
+	c, out, _ := s.request(t, `{"target":"/home/a/Products/Demo.xctestrun","name":"first","evidence_dir":"/home/a/ev","junit":"/home/a/junit.xml"}`, got)
+	reply, err := s.handle.Handle(t.Context(), c)
+	if err != nil || reply.Code != 0 {
+		t.Fatalf("reply %+v, %v", reply, err)
+	}
+	obj := answerOf(t, out)
+	if obj["ok"] != true || obj["run"] != 3.0 || obj["passed"] != 3.0 || obj["target"] != "DemoUITests" || obj["device"] != "u1002-d1" ||
+		obj["test_dir"] != "/home/a/ev" || obj["summary"] != "/home/a/ev/summary.json" || obj["junit"] != "/home/a/junit.xml" || obj["cmd"] != "test" {
+		t.Fatalf("answer %v", obj)
+	}
+	if got.kinds["evidence_dir"] != wire.ArtifactDir || string(got.files["junit"]) != "<testsuites/>\n" {
+		t.Fatalf("handed over %v", got.kinds)
+	}
+	tr := tar.NewReader(bytes.NewReader(got.files["evidence_dir"]))
+	var names []string
+	for {
+		head, err := tr.Next()
+		if err != nil {
+			break
+		}
+		names = append(names, head.Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"junit.xml", "summary.json", "test.log"}) {
+		t.Fatalf("evidence files %v", names)
+	}
+	words := s.runner.words[len(s.runner.words)-1]
+	for _, w := range words {
+		if strings.HasPrefix(w, "--junit") || strings.HasPrefix(w, "--force") || strings.Contains(w, "/home/a/ev") {
+			t.Errorf("a word of the caller's own paths reached the runner: %q", w)
+		}
+	}
+	tree := filepath.Join(filepath.Dir(flagValue(words, "--evidence-dir")), "products")
+	if flagValue(words, "--xctestrun") != filepath.Join(tree, "Demo.xctestrun") || flagValue(words, "--path-alias") != "/home/a/Products="+tree ||
+		flagValue(words, "--name") != "first" || words[len(words)-1] != filepath.Join(tree, "Demo.xctestrun") {
+		t.Fatalf("runner words %v", words)
+	}
+	if _, err := os.Stat(filepath.Dir(tree)); !os.IsNotExist(err) {
+		t.Fatalf("the call's private folder was left behind: %v", err)
+	}
+}
+
+func TestAFailedRunNamesTheFirstFailureAndExitsOne(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	doc := passing()
+	doc["passed"], doc["failed"] = 2, 1
+	doc["tests"] = []map[string]any{{"class": "DemoUITests", "name": "testLogin", "result": "failed", "stop": "suite",
+		"failed_step": "Tap Login", "failures": []string{"/src/DemoUITests.swift:42: XCTAssertTrue failed"}}}
+	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+		summaryOf(t, in, doc)
+		return ports.StopAnswer{}, nil
+	}
+	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, newArtifacts())
+	reply, err := s.handle.Handle(t.Context(), c)
+	if err != nil || reply.Code != 1 || reply.Err == nil {
+		t.Fatalf("reply %+v, %v", reply, err)
+	}
+	obj := answerOf(t, out)
+	if obj["ok"] != false || obj["error"] != "test-failed" || obj["failed"] != 1.0 || obj["failed_test"] != "DemoUITests/testLogin" ||
+		obj["message"] != "Tap Login: /src/DemoUITests.swift:42: XCTAssertTrue failed" || obj["evidence"] != "/ev/summary.json" {
+		t.Fatalf("answer %v", obj)
+	}
+}
+
+func TestFailureResultIsTheRunnersStageWhenNoCaseFailed(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		step string
+		why  string
+		sum  testSummary
+	}{
+		"no test ran":      {step: "test runner", why: "no tests ran (exit)", sum: testSummary{Stops: []string{"exit"}}},
+		"suite unfinished": {step: "test runner", why: "suite did not finish (bound)", sum: testSummary{Run: 2, Passed: 2, Stops: []string{"bound"}}},
+		"skipped class":    {step: "SetUpDies", why: "test class stopped outside a test case", sum: testSummary{Run: 1, SkippedClasses: []string{"SetUpDies"}}},
+		"never started": {step: "A/b", why: "selected test did not start (suite)", sum: testSummary{Run: 1, Stops: []string{"suite"}, Sessions: &struct {
+			NotStarted []string `json:"not_started"`
+		}{[]string{"A/b"}}}},
+		"no iteration":        {step: "test runner", why: "no tests ran (no iteration)", sum: testSummary{}},
+		"a crash with a stop": {step: "C/t", why: "runner stopped (test-hang)", sum: crashedTest()},
+	} {
+		got := failureResult(&tc.sum, "/ev/summary.json", "/ev/test.log")
+		if got["failed_step"] != tc.step || got["failure_text"] != tc.why || got["message"] != tc.step+": "+tc.why {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+}
+
+func TestARefusedDeviceGateStopsBeforeAnythingIsStaged(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.runner.check = func(ports.StopTarget, *ports.TestIn) (ports.StopAnswer, error) {
+		return nil, stopFailure("permission", "device u1002-d1 is not yours: test needs its owner", map[string]any{"next": "frostline test"})
+	}
+	s.handle.Extract = func(context.Context, func(io.Writer, int64) (int64, error), int64, string) error {
+		t.Error("the products were staged for a call the device gate refused")
+		return nil
+	}
+	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun"}`, nil)
+	reply, err := s.handle.Handle(t.Context(), c)
+	if err != nil || reply.Code != 2 {
+		t.Fatalf("reply %+v, %v", reply, err)
+	}
+	if obj := answerOf(t, out); obj["error"] != "permission" || obj["cmd"] != "test" {
+		t.Fatalf("answer %v", obj)
+	}
+	if len(s.runner.words) != 1 {
+		t.Fatalf("the runner was asked %d times", len(s.runner.words))
+	}
+}
+
+func TestUsageRefusalsAreAnsweredBeforeTheDeviceIsAsked(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ raw, message string }{
+		"a name with a slash":    {`{"target":"/p","name":"a/b"}`, "name must match"},
+		"keychain without clear": {`{"target":"/p","keychain":true}`, "go with --clear-state"},
+		"keep keychain":          {`{"target":"/p","keep_keychain":true}`, "go with --clear-state"},
+	} {
+		s := newTestStage(t)
+		c, out, _ := s.request(t, tc.raw, nil)
+		reply, err := s.handle.Handle(t.Context(), c)
+		if err != nil || reply.Code != 2 || len(s.runner.words) != 0 {
+			t.Errorf("%s: reply %+v, %v, asked %d", name, reply, err, len(s.runner.words))
+			continue
+		}
+		if obj := answerOf(t, out); obj["error"] != "usage" || !strings.Contains(messageOf(t, out), tc.message) {
+			t.Errorf("%s: %v", name, obj)
+		}
+	}
+}
+
+func TestThePackedProductsFindTheirXctestrunOrSayHowToName(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.handle.Extract = func(_ context.Context, _ func(io.Writer, int64) (int64, error), _ int64, dst string) error {
+		must := func(err error) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		must(os.MkdirAll(dst, 0o700))
+		must(os.WriteFile(filepath.Join(dst, "A.xctestrun"), nil, 0o600))
+		must(os.WriteFile(filepath.Join(dst, "B.xctestrun"), nil, 0o600))
+		return os.WriteFile(filepath.Join(dst, "._A.xctestrun"), nil, 0o600)
+	}
+	c, out, _ := s.request(t, `{"target":"/p"}`, nil)
+	if reply, _ := s.handle.Handle(t.Context(), c); reply.Code != 2 {
+		t.Fatalf("two .xctestrun files were not refused: %+v", reply)
+	}
+	if msg := messageOf(t, out); !strings.Contains(msg, "pass --xctestrun FILE (found 2 .xctestrun files next to /p)") {
+		t.Fatalf("message %q", msg)
+	}
+	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+		summaryOf(t, in, passing())
+		return ports.StopAnswer{}, nil
+	}
+	c, _, _ = s.request(t, `{"target":"/p","xctestrun":"/p/B.xctestrun","evidence_dir":"/ev"}`, newArtifacts())
+	if reply, _ := s.handle.Handle(t.Context(), c); reply.Code != 0 {
+		t.Fatalf("the named .xctestrun was refused: %+v", reply)
+	}
+	if got := filepath.Base(flagValue(s.runner.words[len(s.runner.words)-1], "--xctestrun")); got != "B.xctestrun" {
+		t.Fatalf("ran %s", got)
+	}
+	c, out, _ = s.request(t, `{"target":"/p","xctestrun":"/elsewhere/B.xctestrun","evidence_dir":"/ev"}`, nil)
+	if reply, _ := s.handle.Handle(t.Context(), c); reply.Code != 2 || !strings.Contains(messageOf(t, out), "must be inside the test products folder /p") {
+		t.Fatalf("an .xctestrun outside the products was not refused: %s", out.String())
+	}
+}
+
+func TestAProductsTargetBesideItsArchiveRootIsResolved(t *testing.T) {
+	t.Parallel()
+	tree := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(tree, "Demo.xctest"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveProducts(tree, "/b/Debug-iphonesimulator/Demo.xctest"); got.base != "/b/Debug-iphonesimulator" || got.target != filepath.Join(tree, "Demo.xctest") {
+		t.Fatalf("a bundle beside its archive root: %+v", got)
+	}
+	if got := resolveProducts(tree, "/b/Products"); got.base != "/b/Products" || got.target != tree {
+		t.Fatalf("the products folder itself: %+v", got)
+	}
+}
+
+// liveSessions is the stored records of the devices named, each with a supervisor the fake /proc says is running, and that /proc.
+func liveSessions(t *testing.T, names ...string) (map[string]json.RawMessage, service.Judge) {
+	t.Helper()
+	proc := t.TempDir()
+	rows := map[string]json.RawMessage{}
+	for i, name := range names {
+		pid, id := 100+i, "s-"+name
+		dir := filepath.Join(proc, strconv.Itoa(pid))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "cmdline"), []byte("python\x00frostline.py\x00_supervise\x00"+id+"\x00"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rows[name] = json.RawMessage(`{"id":"` + id + `","state":"ready","supervisor_pid":` + strconv.Itoa(pid) + `,"supervisor_t":1,"t_up":1}`)
+	}
+	return rows, service.Judge{Procfs: proc, Now: time.Unix(1000, 0)}
+}
+
+func TestAHostedRunTakesADeviceOfItsOwnOnlyWhenAnotherSessionIsLive(t *testing.T) {
+	t.Parallel()
+	every := make([]string, 0, testDeviceMax)
+	for n := 1; n <= testDeviceMax; n++ {
+		every = append(every, "t"+strconv.Itoa(n))
+	}
+	for name, tc := range map[string]struct {
+		want string
+		live []string
+		busy bool
+	}{
+		"nothing is live":           {want: "", live: nil},
+		"the solo session is live":  {want: "t1", live: []string{"@solo"}},
+		"t1 is live":                {want: "t2", live: []string{"@solo", "t1"}},
+		"a gap is taken":            {want: "t2", live: []string{"t1", "t3"}},
+		"every test device is live": {want: "", live: every, busy: true},
+	} {
+		s := newTestStage(t)
+		rows, judge := liveSessions(t, tc.live...)
+		rows["d9"] = json.RawMessage(`{"id":"gone","state":"ended"}`)
+		s.handle.Judge = func() service.Judge { return judge }
+		s.handle.Reads.Sessions = func(context.Context) (map[string]json.RawMessage, error) { return rows, nil }
+		got, failed := s.handle.pickDevice(t.Context())
+		if tc.busy != (failed != nil && failed.Class == "busy") || got != tc.want {
+			t.Errorf("%s: %q %v, want %q busy=%t", name, got, failed, tc.want, tc.busy)
+		}
+		if failed != nil && !strings.Contains(failed.Message, "All 16 test devices are in use by other test runs") {
+			t.Errorf("%s: %q", name, failed.Message)
+		}
+	}
+}
+
+func TestAPlainTestOnTheSoloBoxRunsOnTheDeviceItWasPicked(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	rows, judge := liveSessions(t, "@solo")
+	s.handle.Judge = func() service.Judge { return judge }
+	s.handle.Reads.Sessions = func(context.Context) (map[string]json.RawMessage, error) { return rows, nil }
+	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+		summaryOf(t, in, passing())
+		return ports.StopAnswer{}, nil
+	}
+	c, _, _ := s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, newArtifacts())
+	c.Device, c.Team, c.Principal = "", false, local.Principal{Role: local.RoleService}
+	if reply, err := s.handle.Handle(t.Context(), c); err != nil || reply.Code != 0 {
+		t.Fatalf("reply %+v, %v", reply, err)
+	}
+	if got := s.runner.targets[len(s.runner.targets)-1].Device; got != "t1" {
+		t.Fatalf("ran on %q", got)
+	}
+	// a member's own default device is never replaced
+	c, _, _ = s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, newArtifacts())
+	if _, err := s.handle.Handle(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.runner.targets[len(s.runner.targets)-1].Device; got != "u1002-d1" {
+		t.Fatalf("a member's device became %q", got)
+	}
+}
+
+func TestTheStepsWordsDropTheCallersPathsAndKeepTheRest(t *testing.T) {
+	t.Parallel()
+	argv := []string{"--force", "--keep-products", "--junit=/o.xml", "--evidence-dir=/ev", "--xctestrun=/x", "--same-path=/s=/g", "--path-alias=/a=/b", "--name=n",
+		"--minutes=5", "/products"}
+	drop := []string{"--evidence-dir", "--junit", "--xctestrun", "--same-path", "--path-alias", "--name"}
+	if got := words(argv, drop, false, "/products"); !slices.Equal(got, []string{"--keep-products", "--minutes=5"}) {
+		t.Fatalf("without clear-state: %v", got)
+	}
+	if got := words(argv, drop, true, "/products"); !slices.Equal(got, []string{"--force", "--keep-products", "--minutes=5"}) {
+		t.Fatalf("with clear-state: %v", got)
+	}
+	if positional([]string{"--minutes=5", "/products"}) != "/products" || positional([]string{"--list"}) != "" {
+		t.Fatal("the positional is the one word that is not an option")
+	}
+}
+
+func TestAListAnswersTheRunnersListWithoutADevice(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.runner.list = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+		if !slices.Contains(in.Argv, "--list") || flagValue(in.Argv, "--name") != "" {
+			t.Errorf("list words %v", in.Argv)
+		}
+		return ports.StopAnswer{"ok": json.RawMessage(`true`), "target": json.RawMessage(`"Demo"`), "ui": json.RawMessage(`false`),
+			"bundle": json.RawMessage(`"/b/Demo.xctest"`), "count": json.RawMessage(`4`)}, nil
+	}
+	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","list":true}`, nil)
+	c.Device = ""
+	reply, err := s.handle.Handle(t.Context(), c)
+	if err != nil || reply.Code != 0 {
+		t.Fatalf("reply %+v, %v", reply, err)
+	}
+	if obj := answerOf(t, out); obj["count"] != 4.0 || obj["target"] != "Demo" || obj["cmd"] != "test" {
+		t.Fatalf("answer %v", obj)
+	}
+	var human strings.Builder
+	c, _, _ = s.request(t, `{"target":"/p/Demo.xctestrun","list":true}`, nil)
+	c.Output, c.Stdout = wire.OutputHuman, &human
+	if _, err := s.handle.Handle(t.Context(), c); err != nil || !strings.HasSuffix(strings.TrimSpace(human.String()), "test · target Demo, ui False, bundle /b/Demo.xctest, count 4") {
+		t.Fatalf("human text %q, %v", human.String(), err)
+	}
+}
+
+func TestALaunchThatFailedHandsOverWhatWasPublishedAndNamesTheCallersCopy(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+		summaryOf(t, in, passing())
+		return nil, stopFailure("launch-failed", "the test launch stopped before the runner started: boom", map[string]any{
+			"test_dir": "/var/lib/frostline/runs/x.test", "evidence": "/var/lib/frostline/runs/x.test/test.log", "why": "launch-blocked", "next": "frostline logs --run x --launcher"})
+	}
+	got := newArtifacts()
+	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","name":"x","evidence_dir":"/home/a/ev"}`, got)
+	reply, err := s.handle.Handle(t.Context(), c)
+	if err != nil || reply.Code != 8 {
+		t.Fatalf("reply %+v, %v", reply, err)
+	}
+	obj := answerOf(t, out)
+	if obj["error"] != "launch-failed" || obj["test_dir"] != "/home/a/ev" || obj["evidence"] != "/home/a/ev/test.log" || obj["next"] != "frostline logs --run x --launcher" {
+		t.Fatalf("answer %v", obj)
+	}
+	if got.kinds["evidence_dir"] != wire.ArtifactDir {
+		t.Fatalf("the evidence was not handed over: %v", got.kinds)
+	}
+}
+
+func TestAMissingSummaryIsAnInternalFailureNotAPass(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.runner.run = func(ports.StopTarget, *ports.TestIn) (ports.StopAnswer, error) { return ports.StopAnswer{}, nil }
+	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, newArtifacts())
+	reply, err := s.handle.Handle(t.Context(), c)
+	if err != nil || reply.Code != 22 || answerOf(t, out)["error"] != "internal" {
+		t.Fatalf("reply %+v, %v, %s", reply, err, out.String())
+	}
+}
+
+func TestHeadlessPassesTheRunnersWordsAndExitThrough(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.runner.headless = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+		if err := os.WriteFile(flagValue(in.Argv, "--junit"), []byte("<testsuites/>"), 0o600); err != nil {
+			t.Error(err)
+		}
+		return ports.StopAnswer{"exit": json.RawMessage(`1`), "stderr": json.RawMessage(`"frostline exec: 1 test failed\n"`)}, nil
+	}
+	got := newArtifacts()
+	c, out, errOut := s.request(t, `{"headless":true,"target":"/p/Demo.xctest","junit":"/home/a/j.xml","only":["A/b"],"up":"settings"}`, got)
+	reply, err := s.handle.Handle(t.Context(), c)
+	if err != nil || reply.Code != 1 {
+		t.Fatalf("reply %+v, %v", reply, err)
+	}
+	if out.String() != "" || errOut.String() != "frostline exec: 1 test failed\n" || string(got.files["junit"]) != "<testsuites/>" {
+		t.Fatalf("stdout %q stderr %q junit %q", out.String(), errOut.String(), got.files["junit"])
+	}
+	words := s.runner.words[len(s.runner.words)-1]
+	if !slices.Contains(words, "--headless") || !slices.Contains(words, "--only=A/b") || !slices.Contains(words, "--up=settings") || flagValue(words, "--staged") == "" ||
+		strings.Contains(strings.Join(words, " "), "/home/a") {
+		t.Fatalf("headless words %v", words)
+	}
+	for _, w := range words {
+		if strings.HasPrefix(w, "--evidence-dir") {
+			t.Errorf("a stray %s reached the headless runner", w)
+		}
+	}
+}
+
+func TestTheStepsAreTheCoresOwnAndTestIsALateWriteThatSharesItsDevice(t *testing.T) {
+	t.Parallel()
+	if !authz.InternalStep("_test-step") || authz.InternalStep("test") {
+		t.Error("InternalStep must name the test step, and not the verb")
+	}
+	if d := authz.Hidden(authz.Caller{Account: "alice", Team: true}, "_test-step", nil); d == nil {
+		t.Error("a member may call _test-step")
+	}
+	n := (&Test{}).Native()
+	if n.Gate != service.LateWrite || !n.Concurrent || !n.OwnDevice || n.Name != "test" {
+		t.Errorf("native %+v", n)
+	}
+}
+
+func TestAnArgumentOfAnotherKindIsAUsageError(t *testing.T) {
+	t.Parallel()
+	h := &Test{}
+	_, err := h.Handle(t.Context(), &service.Request{Args: upArgs(t)})
+	var wireErr *wire.Error
+	if !errors.As(err, &wireErr) || wireErr.Code != wire.CodeUsage {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestAProductsPathThatIsNotAbsoluteAndCleanIsRefusedBeforeAnythingIsStaged(t *testing.T) {
+	t.Parallel()
+	for _, target := range []string{"/x/..", "/a/./b", "/", "/a=b"} {
+		s := newTestStage(t)
+		c, out, _ := s.request(t, `{"target":"`+target+`","evidence_dir":"/ev"}`, nil)
+		reply, err := s.handle.Handle(t.Context(), c)
+		if err != nil || reply.Code != 2 || answerOf(t, out)["error"] != "usage" {
+			t.Errorf("%s: reply %+v, %v, %s", target, reply, err, out.String())
+		}
+	}
+}
+
+func TestTheStagingRoomIsReservedPerAccountAndAnEmptyRoomRefuses(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	var held, freed []uint64
+	s.handle.Budget = Budget{
+		Reserve: func(_ context.Context, account string, uid uint32, _ int64) (uint64, error) {
+			if account != "alice" || uid != 1002 {
+				t.Errorf("reserved for %q %d", account, uid)
+			}
+			if len(held) == 1 {
+				return 0, errors.New("quota is busy")
+			}
+			held = append(held, 7)
+			return 7, nil
+		},
+		Release: func(h uint64) { freed = append(freed, h) },
+	}
+	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+		if len(freed) != 0 {
+			t.Errorf("the staging room was given back while the run still used the copies: %v", freed)
+		}
+		summaryOf(t, in, passing())
+		return ports.StopAnswer{}, nil
+	}
+	c, _, _ := s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, newArtifacts())
+	if reply, _ := s.handle.Handle(t.Context(), c); reply.Code != 0 || !slices.Equal(freed, []uint64{7}) {
+		t.Fatalf("reply %+v, freed %v", reply, freed)
+	}
+	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, nil)
+	if reply, _ := s.handle.Handle(t.Context(), c); reply.Code != 125 || !strings.Contains(messageOf(t, out), "quota is busy") {
+		t.Fatalf("a call with no room was staged: %s", out.String())
+	}
+}
+
+func TestAHeadlessCallersOwnStagedWordNeverReachesTheRunner(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.runner.headless = func(ports.StopTarget, *ports.TestIn) (ports.StopAnswer, error) {
+		return ports.StopAnswer{"exit": json.RawMessage(`0`)}, nil
+	}
+	c, _, _ := s.request(t, `{"headless":true,"target":"/p/Demo.xctest","staged":"/"}`, nil)
+	if _, err := s.handle.Handle(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	words := s.runner.words[len(s.runner.words)-1]
+	var staged []string
+	for _, w := range words {
+		if strings.HasPrefix(w, "--staged=") {
+			staged = append(staged, w)
+		}
+	}
+	if len(staged) != 1 || staged[0] == "--staged=/" {
+		t.Fatalf("staged words %v", staged)
+	}
+}
+
+func crashedTest() testSummary {
+	sum := testSummary{Run: 1, Crashed: 1, Stops: []string{"test-hang"}}
+	sum.Tests = append(sum.Tests, struct {
+		Class      string   `json:"class"`
+		Name       string   `json:"name"`
+		Result     string   `json:"result"`
+		Stop       string   `json:"stop"`
+		FailedStep string   `json:"failed_step"`
+		Failures   []string `json:"failures"`
+	}{Class: "C", Name: "t", Result: "crashed", Stop: "test-hang"})
+	return sum
+}
+
+// treeOf is the stage's products copy a runner words name (--xctestrun=TREE/FILE).
+func treeOf(t *testing.T, argv []string) string {
+	t.Helper()
+	run := flagValue(argv, "--xctestrun")
+	if run == "" {
+		t.Fatalf("no --xctestrun in %v", argv)
+	}
+	return filepath.Dir(run)
+}
+
+func TestTheAnswerNamesTheCallersFoldersNotTheServices(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.runner.list = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+		tree := treeOf(t, in.Argv)
+		return ports.StopAnswer{"ok": json.RawMessage(`true`), "bundle": mustRaw(tree + "/Demo.xctest"), "count": json.RawMessage(`1`)}, nil
+	}
+	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","list":true}`, nil)
+	if reply, err := s.handle.Handle(t.Context(), c); err != nil || reply.Code != 0 {
+		t.Fatalf("reply %+v, %v", reply, err)
+	}
+	if obj := answerOf(t, out); obj["bundle"] != "/p/Demo.xctest" {
+		t.Fatalf("the list named the service's folder: %v", obj)
+	}
+	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+		summaryOf(t, in, passing())
+		tree := treeOf(t, in.Argv)
+		return ports.StopAnswer{"device": json.RawMessage(`"u1002-d1"`), "same_paths": mustRaw([]string{tree + "=/p", tree + "=" + tree})}, nil
+	}
+	c, out, _ = s.request(t, `{"target":"/p/Demo.xctestrun","name":"n1","evidence_dir":"/ev"}`, newArtifacts())
+	if reply, err := s.handle.Handle(t.Context(), c); err != nil || reply.Code != 0 {
+		t.Fatalf("reply %+v, %v", reply, err)
+	}
+	if obj := answerOf(t, out); !slices.Equal(anyStrings(obj["same_paths"]), []string{"/p=/p", "/p=/p"}) {
+		t.Fatalf("the answer named the service's folder: %v", obj["same_paths"])
+	}
+}

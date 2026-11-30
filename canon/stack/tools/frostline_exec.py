@@ -1187,6 +1187,7 @@ def test_args(argv: list[str]) -> argparse.Namespace:
     ap.add_argument('--no-progress-retries', type=int, default=2, metavar='N',
                     help='lab 3 v62: relaunch up to N times in a row when an iteration started no new test')
     ap.add_argument('--keep-products', action='store_true', help=argparse.SUPPRESS)   # hosted runs only (no copy here)
+    ap.add_argument('--staged', metavar='DIR', help=argparse.SUPPRESS)   # the core's private copy of the products: the inputs are in it already
     return ap.parse_args(argv)
 
 
@@ -1203,7 +1204,7 @@ def test_dispatch(argv: list[str], fl: ModuleType | SimpleNamespace) -> int:
 
     try:
         a = test_args(argv)
-        if a.junit and (outs := member_outputs(fl)) is not None:
+        if a.junit and not a.staged and (outs := member_outputs(fl)) is not None:
             outs._check(a.junit, False)
         session = device_session(fl, a.up)
         controller = fl.launch_controller(session.get('run'))
@@ -1247,9 +1248,11 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
     work = None
     outs = member_outputs(fl)   # lab 4 L4-0233 (#438 second review N3): a member's --junit only inside their stage
     try:   # checked now; its scratch is made when the result is written (an early exit leaves nothing behind)
-        if outs is not None and a.junit:
+        if outs is not None and a.junit and not a.staged:   # the core's own staging is its own
             outs._check(a.junit, False)
-        if member(fl):   # L4-0240 (review #3 R3): the bundle and .xctestrun are read as the service user
+        if member(fl) and a.staged:   # the core read the caller's products as the caller and keeps them in one private copy
+            work = Path(a.staged)
+        elif member(fl):   # L4-0240 (review #3 R3): the bundle and .xctestrun are read as the service user
             snaps, work = {}, None
             for attr in ('target', 'xctestrun'):
                 x = getattr(a, attr)

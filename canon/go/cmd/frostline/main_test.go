@@ -329,7 +329,7 @@ func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"_dispatch", "--", "update"},
 		{"matrix"},
 		{"wait"}, {"wait", "--for", "file", "x"}, {"flow", "x"}, {"flow", "--devices", "2", "x"},
-		{"record", "--status", "/tmp/absent"}, {"test", "/tmp/build.xctestrun"},
+		{"record", "--status", "/tmp/absent"},
 		{"ocr", "Continue"},
 		{"push-file", "Demo", "/caller/file"}, {"push-file", "/caller/Demo.app", "/caller/directory"},
 		{"--device", "named", "snapshot", "list"},
@@ -658,7 +658,7 @@ func TestLegacyFallbackRatchet(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := strings.Fields(string(data))
-	const fallbackLimit = 30
+	const fallbackLimit = 29
 	if len(expected) != fallbackLimit || len(fallback) != fallbackLimit || !slices.Equal(expected, fallback) {
 		t.Fatalf("fallback verbs (%d) = %v, want ratchet (%d) %v", len(fallback), fallback, len(expected), expected)
 	}

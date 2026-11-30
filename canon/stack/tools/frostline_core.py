@@ -86,7 +86,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'devices', 'down', 'expect', 'find', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
+GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'devices', 'down', 'expect', 'find', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
                        'up', 'wait-for', 'wait-stable'})
 
 
@@ -1664,7 +1664,7 @@ def stall_request(s, trigger, **detail):
 
 INPUT_COMMANDS = {
     'tap', 'tap-label', 'swipe', 'pinch', 'multitouch',
-    'key', 'type', 'back', 'rotate', 'appearance', 'posture', 'open-url', 'relaunch', 'test',
+    'key', 'type', 'back', 'rotate', 'appearance', 'posture', 'open-url', 'relaunch',
 }
 
 def send_plan(s, steps, timeout=10.0, retry=True, sensitive=False):
@@ -4714,53 +4714,11 @@ def _app_run_since(t0):
     return max(cands, key=lambda p: p.stat().st_mtime) if cands else None
 
 
-def _unreadable_below(path, limit=200000):
-    """lab 3 v58: the first file or directory at or below PATH this user cannot read (or enter), else None"""
-    p = Path(path)
-    if not os.access(p, os.R_OK):
-        return None   # the caller's own check names it
-    if not p.is_dir():
-        return None
-    n = 0
-    for r, ds, fs in os.walk(p, onerror=lambda e: None):
-        for x in ds + fs:
-            q = os.path.join(r, x)
-            n += 1
-            if n > limit:
-                return None
-            if os.path.islink(q):
-                continue
-            if not os.access(q, os.R_OK) or (os.path.isdir(q) and not os.access(q, os.X_OK)):
-                return '%s is not readable' % q
-    return None
-
-
-def _test_device():
-    """lab 3 v58 (L3-0321): a hosted `frostline test` with no --device runs on a device of its own (the first free tN) when any
-    other session is live (an exec-host device, another app): it was refused ("busy: Preferences is already running")."""
-    if _DEV_ARG:
-        return None
-    if not live_sessions():
-        return None
-    for n in range(1, DEVICE_MAX + 1):
-        name = 't%d' % n
-        s = SS.read(name)
-        if s and s.get('state') not in ('ended', 'failed') and supervisor_alive(s):
-            continue
-        set_device(name)
-        os.environ['FROSTLINE_DEVICE'] = name
-        return name
-    raise Fail('busy', 'All %d test devices are in use by other test runs. Wait for one to finish (`frostline devices`), then try '
-               'again.' % DEVICE_MAX, next='frostline devices   (which test runs are live)')   # L4-0247
-
-
-def cmd_test(a):
-    # XCTest UI tests take screenshots and compare pixels inside the device: run_test holds a pixel lease on each test
-    # session's own frames once that session is launched (the lease cannot be taken here: no test device exists yet, and
-    # another live device's session is not the test's)
+def cmd_test_step(a):
     from frostline_commands import lifecycle
 
-    return lifecycle.run_test(a, CommandHost(globals(), entry_file=CLI_FILE))
+    _core_step_only('_test-step')
+    return lifecycle.test_step(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 def _test_session_plan(a, ft, xr, cfg, skip, note):
@@ -16009,7 +15967,7 @@ def _owner_gate(cmd, force, sub=None):
         USERS.claim(devdir, CALLER)   # the caller's own device is theirs from their first command on it
 
 
-OWN_FORCE = {'add', 'up', 'data', 'relaunch', 'remove', 'test', 'snapshot'}
+OWN_FORCE = {'add', 'up', 'data', 'relaunch', 'remove', '_test-step', 'snapshot'}
 OWNER_FORCE = False   # set by main(): an admin's --force on a shared box   # L4-0228: commands whose parser has its own --force (tests/test_users.py checks the parser against it)
 
 
@@ -16116,10 +16074,9 @@ def _member_io(a):
     _member_installed_apps(a)
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('test', 'flow', 'record', 'push-file')
+    bound_io = a.cmd in ('flow', 'record', 'push-file')
     if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
         prefix, name = {
-            'test': ('archive-', 'source.tar'),
             'flow': ('archive-', 'plan.yaml'),
             'record': ('take-', 'output'),
             'push-file': ('archive-', 'source.bin'),
@@ -16137,27 +16094,6 @@ def _member_io(a):
         except (OSError, ValueError):
             _refuse(a.cmd, ('invalid private caller I/O directory', 'retry through the frostline command'))
         OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs')
-        if a.cmd == 'test':
-            try:
-                import frostline_test as tests
-
-                requested = Path(a.target)
-                if (not a.list or not requested.is_absolute() or not requested.name or '..' in requested.parts
-                        or a.xctestrun or a.path_alias or a.same_path or a.junit or a.evidence_dir):
-                    raise ValueError('invalid static test bundle binding')
-                tree = work / 'products'
-                tree.mkdir(mode=0o700)
-                USERS.extract_app_archive(work / name, tree, owner=os.getuid())
-                target = tree / requested.name
-                if not tests._product_exists(tree, target):
-                    raise FileNotFoundError('test target is absent from the archive')
-                a.target = str(target)
-                if requested.suffix == '.xctestrun':
-                    a.xctestrun = str(target)
-                OUTS.map[str(target)] = str(requested)
-            except (OSError, ValueError, RuntimeError):
-                _refuse(a.cmd, ('invalid test products archive', 'retry through the frostline command'))
-            return
         if a.cmd == 'flow':
             try:
                 original = Path(a.file)
@@ -16260,10 +16196,9 @@ def _member_io(a):
             os.close(fd)
             staged_admin_flow = True
     caller_app = CALLER and not GATED and a.cmd in ('up', 'relaunch', 'push-file', 'flow') and bool(_member_inputs(a))
-    caller_test = CALLER and not GATED and a.cmd == 'test' and getattr(a, 'evidence_dir', None)
-    if not (member_route or caller_app or staged_admin_flow or caller_test):
+    if not (member_route or caller_app or staged_admin_flow):
         return
-    OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs', AGENT_ROOT, strict_acl=a.cmd in ('flow', 'test'))
+    OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs', AGENT_ROOT, strict_acl=a.cmd == 'flow')
     cmd = a.cmd
     try:
         if cmd == 'snapshot' and a.out and not a.action:
@@ -16285,9 +16220,6 @@ def _member_io(a):
                 os.close(USERS.stage_open(CALLER, a.file, os.O_RDONLY | os.O_NONBLOCK))
             if member_route or staged_admin_flow:
                 a.output = OUTS.dir(a.output)
-        elif cmd == 'test':
-            a.junit = OUTS.file(a.junit)
-            a.evidence_dir = OUTS.dir(getattr(a, 'evidence_dir', None))
         # lab 4 L4-0240 (#438 review #3 R3): input paths are read as the service user: only what the member could read
         inputs = _member_inputs(a)
         for x in inputs:
@@ -16338,8 +16270,6 @@ def _member_inputs(a):
     if cmd in ('up', 'relaunch', 'flow'):
         out += [x for x in (getattr(a, 'app', None), getattr(a, 'target', None) if cmd == 'up' else None)
                 if x not in installed and _pathish(x)]
-    elif cmd == 'test':
-        out += [x for x in (a.target, getattr(a, 'xctestrun', None)) if x]
     elif cmd == 'trust' and a.action == 'add-root' and a.target:
         out.append(a.target)
     elif cmd == 'push-file' and a.app not in installed and _pathish(a.app):
@@ -16515,7 +16445,7 @@ def main(*, headless_tree=None):
     if headless_tree is not None and (argv[:1] != ['test'] or '--headless' not in argv):
         sys.exit(EXIT['usage'])
     _member_child_env()   # L4-0240 (review #3 R4): before exec, test and every launch read them
-    if MULTI and not GATED and argv and not (CORE_STEP and argv[0] in ('_down-step', '_up-step', '_relaunch-step', '_warm-app')):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
+    if MULTI and not GATED and argv and not (CORE_STEP and argv[0] in ('_down-step', '_test-step', '_up-step', '_relaunch-step', '_warm-app')):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
         refused = USERS.setup_check(argv[0], argv[1:], CALLER) or USERS.hidden_check(argv[0], CALLER)
         if refused:
             _refuse(argv[0], refused)
@@ -16532,14 +16462,11 @@ def main(*, headless_tree=None):
     if argv[:1] == ['update']:   # lab 4 t65 (L4-0180): move to a fixed kit in one command (frostline_update.py)
         upd = Path(CLI_FILE).resolve().with_name('frostline_update.py')
         os.execv(sys.executable, [sys.executable, '-B', str(upd)] + sys.argv[2:])
-    if argv[:1] == ['test'] and '--headless' in argv:
+    if headless_tree is not None:   # the launch tree's re-entry of `test --headless` (the core's _test-step started it)
         _owner_gate(argv[0], '--force' in argv)
         import frostline_exec
         raw = sys.argv[1:]
-        args = raw[raw.index('test') + 1:]
-        if headless_tree is not None:
-            sys.exit(frostline_exec.test_main(args, sys.modules[__name__], tree=headless_tree))
-        sys.exit(frostline_exec.test_dispatch(args, sys.modules[__name__]))
+        sys.exit(frostline_exec.test_main(raw[raw.index('test') + 1:], sys.modules[__name__], tree=headless_tree))
     if argv[:1] == ['watch']:
         import frostline_client_main as client
         client.DEVICE_ARG = _DEV_ARG
@@ -16626,7 +16553,7 @@ def main(*, headless_tree=None):
         sys.exit(EXIT['usage'])
     force = MULTI and '--force' in argv   # lab 4 L4-0224: an admin's override of another caller's device or app (any command)
     if force and argv[:1] and (argv[0] not in OWN_FORCE or
-                                (argv[0] in ('up', 'relaunch', 'test') and '--clear-state' not in argv)):   # L4-0228 (#438 review L2): a command's own --force is kept
+                                (argv[0] in ('up', 'relaunch', '_test-step') and '--clear-state' not in argv)):   # L4-0228 (#438 review L2): a command's own --force is kept
         argv = [x for x in argv if x != '--force']
     try:
         a = _parse_dispatch(argv)
@@ -16668,7 +16595,7 @@ def main(*, headless_tree=None):
                 _refuse(a.cmd, (denied, 'frostline devices'))
     if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG, a.cmd)):
         _refuse(a.cmd, refused)
-    gate_cmd = {'_up-step': 'up', '_relaunch-step': 'relaunch'}.get(a.cmd, a.cmd)   # a step is gated as the verb it serves
+    gate_cmd = {'_up-step': 'up', '_relaunch-step': 'relaunch', '_test-step': 'test'}.get(a.cmd, a.cmd)   # a step is gated as the verb it serves
     if not read_command and a.dev_overlay is None and a.cmd != '_supervise' and not (gate_cmd == 'up' and _DEV_ARG == 'auto'):
         _owner_gate(gate_cmd, force, sub=getattr(a, 'action', None))
     if a.cmd == '_supervise' and not a.pool_refill:
@@ -16694,7 +16621,7 @@ def main(*, headless_tree=None):
         given = getattr(a, 'hard_timeout', None) is not None or getattr(a, 'deadline', None) is not None
         disarm = G.arm(a.cmd, limit, given, G.waits_of(a))
         await_settle(a.cmd)
-        if a.cmd in INPUT_COMMANDS and not (a.cmd == 'test' and a.list):
+        if a.cmd in INPUT_COMMANDS:
             selected = read_session()
             if selected and selected.get('state') not in ('ended', 'failed'):
                 require_read(selected, DEVICE)
@@ -16704,7 +16631,7 @@ def main(*, headless_tree=None):
             # Reject impossible starts before asking a member to stage an output.
             check_record_duration(a.seconds, CommandHost(globals()))
         _member_io(a)
-        if a.cmd in INPUT_COMMANDS - {'relaunch', 'test'}:
+        if a.cmd in INPUT_COMMANDS - {'relaunch'}:
             _raise_if_app_exited(read_session() or {})
         held = FRAME.frame_step_hold(_frame_cli(), read_session() or {}) if a.cmd in INPUT_COMMANDS else None   # lab 3 v181
         exp = Expect.from_args(a) if a.cmd in EXPECT_ACTIONS else None   # lab 5 r5: --expect-* (armed before the action)
@@ -16734,7 +16661,7 @@ def main(*, headless_tree=None):
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': core_only_verb,
                   'forward': core_only_verb, '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,
                   'net': core_only_verb, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest,
-                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_down-step': cmd_down_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]
+                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_down-step': cmd_down_step, '_test-step': cmd_test_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]
             out = fn(a)
         action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
         if action_ok:

@@ -1,4 +1,5 @@
-"""The CLI and MCP expose the first assertion and its evidence from a completed XCTest run."""
+"""The XCTest runner step (`_test-step run`): a blocked launch names its step and log; a finished run leaves its summary and
+returns only where (the Go verb builds the answer and the failure fields: service/verbs/lifecycle/test.go)."""
 
 import io
 import json
@@ -6,6 +7,7 @@ import os
 import sys
 import tempfile
 import unittest
+from argparse import Namespace
 from pathlib import Path
 from unittest import mock
 
@@ -40,8 +42,9 @@ class TestFailureResult(unittest.TestCase):
             runner.mkdir()
             (runner / "stdout.log").write_text(console)
             argv = [
-                "test",
                 str(root),
+                "--xctestrun",
+                str(xr),
                 "--name",
                 "fixture",
                 "--no-same-path",
@@ -50,7 +53,7 @@ class TestFailureResult(unittest.TestCase):
             ]
             if status_bar_time is not None:
                 argv += ["--status-bar-time", status_bar_time]
-            args = F.parser().parse_args(argv)
+            args = Namespace(phase="run", argv=json.dumps(argv))
             session = {"id": "fixture", "state": "ready"}
             cfg = {
                 "blueprint": "ParityProbe",
@@ -60,12 +63,16 @@ class TestFailureResult(unittest.TestCase):
             cmd_up = mock.Mock()
             with (
                 mock.patch.multiple(
-                    F, CANON=root, RECIPE=recipe, RUNS=root / "runs", INSTALLED=False
+                    F,
+                    CANON=root,
+                    RECIPE=recipe,
+                    RUNS=root / "runs",
+                    INSTALLED=False,
+                    CORE_STEP=True,
                 ),
                 mock.patch.object(ft, "prepare", return_value=(products, cfg)),
                 mock.patch.object(ft, "configure", return_value={}),
                 mock.patch.object(ft, "watch", return_value=stop),
-                mock.patch.object(F, "_test_device", return_value=None),
                 mock.patch.object(F, "read_session", return_value=session),
                 mock.patch.object(F, "supervisor_alive", return_value=True),
                 mock.patch.object(F, "own_app_run", return_value=runner),
@@ -78,7 +85,7 @@ class TestFailureResult(unittest.TestCase):
             ):
                 if blocked:
                     with self.assertRaises(F.Fail) as exc:
-                        F.cmd_test(args)
+                        F.cmd_test_step(args)
                     output = io.StringIO()
                     F.emit(
                         dict(
@@ -94,30 +101,23 @@ class TestFailureResult(unittest.TestCase):
                     self.assertIn(blocked, result["message"])
                     self.assertTrue(Path(result["evidence"]).is_file())
                     return result
-                result = F.cmd_test(args)
+                result = F.cmd_test_step(args)
                 self.assertEqual(
                     cmd_up.call_args.args[0].status_bar_time, status_bar_time
                 )
-            self.assertTrue(Path(result["summary"]).is_file())
-            if result.get("evidence"):
-                self.assertTrue(Path(result["evidence"]).is_file())
+            self.assertTrue((Path(result["out"]) / "summary.json").is_file())
+            self.assertTrue((Path(result["out"]) / "junit.xml").is_file())
+            self.summary = json.loads((Path(result["out"]) / "summary.json").read_text())
             return result
 
-    def test_no_case_reports_runner_stage_and_log(self):
-        result = self.run_case("", stop="stall")
-        self.assertFalse(result["ok"])
-        self.assertEqual(result["failed_step"], "test runner")
-        self.assertIn("stall", result["failure_text"])
-        self.assertIn("stall", result["message"])
-        self.assertTrue(result["evidence"].endswith("/test.log"))
-
-    def test_pass_does_not_emit_failure_fields(self):
+    def test_pass_returns_only_where_the_run_is(self):
         result = self.run_case(
             "Test Case '-[ParityProbe testSteps]' started.\n"
             "Test Case '-[ParityProbe testSteps]' passed (0.100 seconds).\n"
         )
         self.assertTrue(result["ok"])
-        self.assertNotIn("failed_step", result)
+        self.assertEqual(sorted(result), ["device", "ok", "out", "same_paths"])
+        self.assertEqual((self.summary["run"], self.summary["failed"]), (1, 0))
 
     def test_status_bar_time_reaches_test_host(self):
         result = self.run_case(

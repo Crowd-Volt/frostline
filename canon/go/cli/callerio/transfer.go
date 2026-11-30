@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -85,6 +86,11 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 			return nil, err
 		}
 		if err := refuseMissing(args); err != nil {
+			return nil, err
+		}
+	}
+	if grammar.Prog == "frostline test" {
+		if err := defaultEvidence(args, home); err != nil {
 			return nil, err
 		}
 	}
@@ -184,7 +190,7 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 			fdKind = wire.FDInFile
 		case t.bundles && (kind == schema.InDir || kind == schema.TestBundle) && !isIPA(kind, path):
 			if kind == schema.TestBundle {
-				path = filepath.Dir(path)
+				path = testBase(path)
 			}
 			bundle, openErr = PrepareBundle(ctx, path, home)
 			fdKind = wire.FDInDir
@@ -243,7 +249,7 @@ func openInput(ctx context.Context, kind schema.IOKind, path, home string, team 
 		return file, fdKind, err
 	case schema.TestBundle, schema.InDir:
 		if kind == schema.TestBundle {
-			path = filepath.Dir(path)
+			path = testBase(path)
 		}
 		if isIPA(kind, path) {
 			file, err := OpenFile(ctx, path)
@@ -324,4 +330,43 @@ func checkRecordingPath(path string) error {
 		return err
 	}
 	return dir.Close()
+}
+
+// testBase is the folder a test's products are archived from (frostline_client_main.staged_paths): the folder the caller named
+// when it holds the .xctestrun, else the folder beside the file or bundle it named.
+func testBase(path string) string {
+	if info, err := os.Stat(path); err == nil && info.IsDir() {
+		if found, _ := filepath.Glob(filepath.Join(path, "*.xctestrun")); slices.ContainsFunc(found, func(f string) bool { return !strings.HasPrefix(filepath.Base(f), "._") }) {
+			return path
+		}
+	}
+	return filepath.Dir(path)
+}
+
+// defaultEvidence gives a test run that names no --evidence-dir a new folder of the caller's own, where its summary, JUnit file
+// and log land (frostline_client_main.test_as_caller): in the current folder, else the home folder, else /tmp.
+func defaultEvidence(args schema.RawArgs, home string) error {
+	if raw := args["evidence_dir"]; len(raw) > 0 && string(raw) != "null" {
+		return nil
+	}
+	if string(args["list"]) == "true" {
+		return nil
+	}
+	cwd, _ := os.Getwd()
+	for _, dir := range []string{cwd, home, "/tmp"} {
+		if dir == "" {
+			continue
+		}
+		made, err := os.MkdirTemp(dir, "frostline-test-")
+		if err != nil {
+			continue
+		}
+		encoded, err := json.Marshal(made)
+		if err != nil {
+			return fmt.Errorf("evidence_dir: %w", err)
+		}
+		args["evidence_dir"] = encoded
+		return nil
+	}
+	return fmt.Errorf("evidence_dir: %w", errInputType)
 }

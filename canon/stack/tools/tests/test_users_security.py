@@ -449,6 +449,7 @@ class L2Functional(unittest.TestCase):
             sys.argv = argv
         sub = next(a for a in fl.parser()._actions if isinstance(a, argparse._SubParsersAction))
         own = {n for n, p in sub.choices.items() if any('--force' in a.option_strings for a in p._actions)}
+        own = {'_test-step' if n == 'test' else n for n in own}   # `test` is the Go verb's: its parser form is only read by the core's _test-step
         self.assertEqual(own, fl.OWN_FORCE)
 
 

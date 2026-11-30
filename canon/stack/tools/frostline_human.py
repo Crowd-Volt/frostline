@@ -739,8 +739,6 @@ def failure(ui, cmd, kind, message, extra=None):
             lines.append('  %s  %s' % (_dim(ui, 'Or:  '), alt))
     if extra and extra.get('log'):
         lines.append('  %s  %s' % (_dim(ui, 'Log: '), extra['log']))
-    if cmd == 'test' and extra and extra.get('evidence'):
-        lines.append('  %s  %s' % (_dim(ui, 'Evidence:'), extra['evidence']))
     if kind == 'expectation' and extra:   # lab 5 r9: the failure told you to open a screenshot it never named
         if extra.get('visible'):
             lines.append('  %s  %s' % (_dim(ui, 'On screen:'), ', '.join('"%s"' % x for x in extra['visible'][:12]) +

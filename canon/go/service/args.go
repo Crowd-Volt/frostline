@@ -81,8 +81,6 @@ func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 		}
 		decode := route.decoder
 		switch name {
-		case "test":
-			decode = testBundleListDecoder(cat.Parser(name), decode)
 		case "flow":
 			decode = flowPlanDecoder(cat.Parser(name), decode)
 		case "push-file":
@@ -108,37 +106,6 @@ func NativeDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 		}
 	}
 	return out
-}
-
-// testBundleListDecoder keeps the private archive route read-only while the
-// execution and result-output paths receive their own audit.
-func testBundleListDecoder(grammar *schema.Grammar, decode ArgsDecoder) ArgsDecoder {
-	return func(raw json.RawMessage) (Args, error) {
-		args, err := decode(raw)
-		if err != nil {
-			return nil, err
-		}
-		fields, ok := args.(schemaArgs)
-		if !ok || string(bytes.TrimSpace(fields.raw["list"])) != "true" {
-			return nil, fmt.Errorf("%w: the resident test route requires --list", ErrArgs)
-		}
-		for _, argument := range grammar.Arguments {
-			raw := fields.raw[argument.Name]
-			if len(raw) == 0 || isNull(raw) || sameJSON(raw, argument.Default) {
-				continue
-			}
-			switch argument.Name {
-			case "list", "target", "target_name", "hard_timeout":
-			default:
-				return nil, fmt.Errorf("%w: unsupported static test list argument %q", ErrArgs, argument.Name)
-			}
-		}
-		path := FileArgument(args, "target")
-		if !filepath.IsAbs(path) || filepath.Clean(path) != path || path == "/" || strings.ContainsRune(path, 0) {
-			return nil, fmt.Errorf("%w: static test listing requires an absolute test products path", ErrArgs)
-		}
-		return args, nil
-	}
 }
 
 func flowPlanDecoder(grammar *schema.Grammar, decode ArgsDecoder) ArgsDecoder {
@@ -283,7 +250,20 @@ func SchemaDecoder(cat *schema.Catalog, verb string) ArgsDecoder {
 	case v.Grammar == nil: // a verb without arguments (version, client): only {} decodes
 		return decodeEmpty
 	}
-	return func(raw json.RawMessage) (Args, error) { return decodeSchema(cat, verb, raw) }
+	return func(raw json.RawMessage) (Args, error) {
+		if verb == "test" && headlessCall(raw) { // `test --headless` has a grammar of its own
+			return decodeSchema(cat, "test --headless", raw)
+		}
+		return decodeSchema(cat, verb, raw)
+	}
+}
+
+// headlessCall is a test call that names --headless.
+func headlessCall(raw json.RawMessage) bool {
+	var call struct {
+		Headless bool `json:"headless"`
+	}
+	return json.Unmarshal(raw, &call) == nil && call.Headless
 }
 
 type schemaArgs struct {

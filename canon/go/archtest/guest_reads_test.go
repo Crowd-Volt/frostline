@@ -72,6 +72,12 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/session_import.go:supervises",                // host: /proc of an older kit's supervisor
 		"cmd/frostline-core/session_import.go:readStateFile",             // host: an older kit's session record, once, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"service/verbs/lifecycle/session.go:projectRunFile",              // host: the run's projection, written under an os.Root of the state folder
+		"service/verbs/lifecycle/test.go:globRuns",                       // host: the .xctestrun files of the core's own copy of a caller's products
+		"service/verbs/lifecycle/test.go:readSummary",                    // host: the summary the test runner published in the call's private folder
+		"service/verbs/lifecycle/test.go:openPlain",                      // host: one file of the call's private folder, O_NOFOLLOW|O_NONBLOCK, regular, one link
+		"service/verbs/lifecycle/test.go:sendJunit",                      // host: the JUnit file the test runner published in the call's private folder
+		"service/verbs/lifecycle/test.go:sendTree",                       // host: the evidence files in the call's private folder, regular files only
+		"cli/callerio/transfer.go:testBase",                              // host: the caller's own products folder, for its .xctestrun files
 		"cmd/frostline-core/owner_store.go:readLegacyOwner",              // host: an older kit's owner record, once, O_NOFOLLOW|O_NONBLOCK, regular, 4 KiB
 		"cmd/frostline-core/record_cleanup.go:discard",                   // host: the core-owned recordings folder
 		"cmd/frostline-core/record_cleanup.go:sweepRecordings",           // host: the core-owned recordings folder

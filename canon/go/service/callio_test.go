@@ -2,6 +2,7 @@ package service
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"frostline/api/wire"
@@ -85,6 +86,17 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		{"relaunch", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "app", Kind: wire.FDInDir}}, true},
 		{"relaunch", ImplGo, nil, nil, true},
 		{"relaunch", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "app", Kind: wire.FDInDir}}, false},
+		// the test products as one tar, then a tar for each --same-path folder, in order
+		{"test", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}, true},
+		{"test", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}, {Name: "same_path-0", Kind: wire.FDInDir}}, true},
+		{"test", ImplGo, []*os.File{input, input, input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}, {Name: "same_path-0", Kind: wire.FDInDir}, {Name: "same_path-1", Kind: wire.FDInDir}}, true},
+		{"test", ImplGo, nil, nil, false},
+		{"test", ImplGo, []*os.File{pipe}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}, false},
+		{"test", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInFile}}, false},
+		{"test", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}, false},
+		{"test", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}, {Name: "same_path-1", Kind: wire.FDInDir}}, false},
+		{"test", ImplGo, []*os.File{input, input}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}, {Name: "xctestrun", Kind: wire.FDInFile}}, false},
+		{"test", ImplGo, []*os.File{input, pipe}, []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}, {Name: "same_path-0", Kind: wire.FDInDir}}, false},
 		{"devices", ImplLegacy, []*os.File{input}, []wire.FDSpec{slot}, false},
 		// the capture verbs: the take or export folder a caller names arrives as one tar, or no folder at all
 		{"motion", ImplGo, []*os.File{input}, []wire.FDSpec{{Name: "dir", Kind: wire.FDInDir}}, true},
@@ -101,68 +113,6 @@ func TestLegacyInputRequiresTheGestureSlotAndARegularReadOnlyDescriptor(t *testi
 		err := checkLegacyInput(&Verb{Name: tc.verb, Impl: tc.impl}, tc.specs, tc.files)
 		if tc.allowed != (err == nil) {
 			t.Errorf("verb %s, slots %v, allowed %v: %v", tc.verb, tc.specs, tc.allowed, err)
-		}
-	}
-}
-
-func TestResidentTestBundleDecoderAllowsOnlyStaticListing(t *testing.T) {
-	decode := SchemaDecoders(catalog(t))["test"]
-	if decode == nil {
-		t.Fatal("static test listing is not registered")
-	}
-	if _, err := decode([]byte(`{"target":"/Products/run.xctestrun","list":true,"target_name":"--device=other"}`)); err != nil {
-		t.Fatal(err)
-	}
-	for _, raw := range []string{
-		`{"target":"/Products"}`,
-		`{"list":true}`,
-		`{"target":"/","list":true}`,
-		`{"target":"/Products/\u0000run.xctestrun","list":true}`,
-		`{"target":"/Products","list":true,"evidence_dir":"/outside"}`,
-		`{"target":"/Products","list":true,"minutes":5}`,
-		`{"target":"/Products","list":false}`,
-		`{"target":"/Products","list":true,"xctestrun":"/foreign/run.xctestrun"}`,
-		`{"target":"/Products","list":true,"junit":"/outside"}`,
-		`{"target":"/Products","list":true,"same_path":["/outside"]}`,
-		`{"target":"/Products","list":true,"path_alias":["/outside=/elsewhere"]}`,
-		`{"target":"Products","list":true}`,
-		`{"target":"/Products/../Secret","list":true}`,
-	} {
-		if _, err := decode([]byte(raw)); err == nil {
-			t.Errorf("accepted non-audited test invocation %s", raw)
-		}
-	}
-}
-
-func TestStaticTestAdmissionAcceptsFrontDefaultsAndRefusesNonDefaults(t *testing.T) {
-	cat := catalog(t)
-	decode := SchemaDecoders(cat)["test"]
-	base := []string{"test", "--list", "--target=Suite", "--deadline=5", "/Products/run.xctestrun"}
-	for _, test := range []struct {
-		flag    []string
-		allowed bool
-	}{
-		{nil, true},
-		{[]string{"--minutes=10"}, true},
-		{[]string{"--xctestrun=/elsewhere"}, false},
-		{[]string{"--junit=/output.xml"}, false},
-		{[]string{"--evidence-dir=/output"}, false},
-		{[]string{"--same-path=/outside"}, false},
-		{[]string{"--path-alias=/caller=/outside"}, false},
-		{[]string{"--minutes=5"}, false},
-		{[]string{"--force"}, false},
-	} {
-		argv := append(append([]string{}, base...), test.flag...)
-		parsed, err := argparse.Parse(cat, argv, argparse.Options{})
-		if err != nil {
-			t.Fatalf("%v: parse: %v", argv, err)
-		}
-		raw, err := schema.EncodeArgs(parsed.Verb, parsed.Args)
-		if err != nil {
-			t.Fatalf("%v: encode: %v", argv, err)
-		}
-		if _, err := decode(raw); (err == nil) != test.allowed {
-			t.Errorf("%v: allowed=%t error=%v", argv, test.allowed, err)
 		}
 	}
 }
@@ -311,6 +261,33 @@ func TestResidentPushFileRequiresCanonicalSourceAndApp(t *testing.T) {
 	} {
 		if _, err := decode([]byte(raw)); err == nil {
 			t.Errorf("accepted unsupported upload %s", raw)
+		}
+	}
+}
+
+func TestTestHeadlessHasItsOwnGrammarAndTheOthersDoNot(t *testing.T) {
+	cat := catalog(t)
+	decode := NativeDecoders(cat)["test"]
+	args, err := decode([]byte(`{"headless":true,"target":"/p/Demo.xctest","only":["A/b"],"up":"settings","json":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := TypedArguments(args).(*schema.TestHeadlessArgs); !ok {
+		t.Fatalf("typed %T", TypedArguments(args))
+	}
+	if got := strings.Join(args.Argv(), " "); got != "--headless --only=A/b --up=settings --json /p/Demo.xctest" {
+		t.Fatalf("argv %q", got)
+	}
+	args, err = decode([]byte(`{"target":"/p/Demo.xctestrun","minutes":5,"list":true}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := TypedArguments(args).(*schema.TestArgs); !ok {
+		t.Fatalf("typed %T", TypedArguments(args))
+	}
+	for _, raw := range []string{`{"headless":true,"target":"/p","minutes":5}`, `{"target":"/p","only":["A"]}`, `{"headless":true,"target":"/p","evidence_dir":"/e"}`} {
+		if _, err := decode([]byte(raw)); err == nil {
+			t.Errorf("accepted %s", raw)
 		}
 	}
 }

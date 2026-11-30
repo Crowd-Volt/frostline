@@ -1142,31 +1142,6 @@ def publish_test_evidence(cfg: "FC.Config", source: Path, dest: Path) -> None:
             handle.write(body)
 
 
-def failure_result(summary, out):
-    """The first failed case and its evidence, or the runner stage when no case reported a failure."""
-    first = next((t for t in summary['tests'] if t['result'] in ('failed', 'crashed')), None)
-    if first:
-        case = '%s/%s' % (first['class'], first['name'])
-        step = first.get('failed_step') or case
-        detail = next(iter(first.get('failures', ())), None)
-        reason = detail or ('runner stopped (%s)' % first['stop'] if first['result'] == 'crashed'
-                            else 'the framework reported a failure without an assertion message')
-        return dict(error='test-failed', message='%s: %s' % (step, reason), failed_test=case, failed_step=step,
-                    failure_text=reason, evidence=str(out / 'summary.json'))
-    skipped = summary['skipped_classes']
-    missing = summary.get('sessions', {}).get('not_started', [])
-    stop = summary['stops'][-1] if summary['stops'] else 'no iteration'
-    if skipped:
-        step, reason = skipped[0], 'test class stopped outside a test case'
-    elif missing:
-        step, reason = missing[0], 'selected test did not start (%s)' % stop
-    else:
-        step = 'test runner'
-        reason = 'no tests ran (%s)' % stop if not summary['run'] else 'suite did not finish (%s)' % stop
-    return dict(error='test-failed', message='%s: %s' % (step, reason), failed_step=step,
-                failure_text=reason, evidence=str(out / 'test.log'))
-
-
 def junit(summary, suite_name):
     tests = summary['tests']
     by = {}

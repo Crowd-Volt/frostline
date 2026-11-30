@@ -203,11 +203,15 @@ func callNative(t *testing.T, sock, name string) reply {
 	c := call(name, device, body, nil)
 	w := dial(t, sock)
 	switch name {
-	case "add": // an app folder's tar comes in a descriptor
+	case "add", "test": // an app folder's or the test products' tar comes in a descriptor
 		input, err := os.CreateTemp(t.TempDir(), "app-*.tar")
 		must(t, err)
 		c.Args = json.RawMessage(`{"source":"/caller/Demo.app"}`)
 		c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInDir}}
+		if name == "test" {
+			c.Args = json.RawMessage(`{"target":"/caller/Products/run.xctestrun"}`)
+			c.FDs = []wire.FDSpec{{Name: "target", Kind: wire.FDInDir}}
+		}
 		ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
 		must(t, err)
 		must(t, w.Send(c, ro))
