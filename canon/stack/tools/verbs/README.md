@@ -6,6 +6,20 @@ kit files that implement it. `generate_cli_reference.py` assembles `../verbs.jso
 turns them into the Go catalog (`canon/go/schema/catalog_gen.go`). `valtools/common/tests/test_verb_manifest.py`
 re-derives every manifest from the code and requires the files to match.
 
+## Core roles
+
+`manifest.core_role` is hand-written, and it is the only place the core's own machinery is declared:
+
+- `"step"`: a step the core runs itself for one of its verbs (`_runtime`, `_test-step`, `_warm-app`, `_host-step`,
+  `_record-capture`). No caller may name it, whoever they are: the service answers it as an unknown command and the CLI
+  refuses a process the core did not start. A new step is a new verb file with this field and nothing else to edit.
+- `"store"`: the core's own session and owner stores (`_session`, `_owner`), which get a lane of their own.
+
+Everything else the authorization rules need is already declared: `guard.device_gate` (`exempt` is the verbs that name no
+device's session), and `guard.shared_box` (`runtime/admin` is hidden from members; an underscore verb with `member` is one a
+member's client may type). `schemagen` turns them into `schema.VerbRole` (service/authz reads it) and `frostline_users.py` reads
+`verbs.json` for the same sets (`MEMBER_HIDDEN`, `INTERNAL`, `NO_DEVICE`, `CORE_STEPS`). There is no list of verb names to keep.
+
 ## Verbs the Go front handles (ruling 34)
 
 When a verb moves into the Go front (`canon/go/cmd/frostline`), its paths go in the `FRONT` table of

@@ -605,38 +605,41 @@ def _internal_manifest(
     scope: tuple[str, ...] = (),
     policy: tuple[str, str] | None = None,
     module: str = "observation",
+    core_role: str | None = None,
 ) -> dict[str, dict[str, object]]:
-    """The manifest row of a verb the core serves for the box's own tools: no MCP tool, no skill text."""
-    return {
-        name: {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": device_gate,
-                "screen": False,
-                "shared_box": shared_box,
-                "stdin": stdin,
-                "default_deadline_s": deadline,
-                "serve_scope": list(scope),
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                f"frostline_commands/{module}.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": list(policy) if policy else None,
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Internal entry point.",
-        }
+    """The manifest row of a verb the core serves for the box's own tools: no MCP tool, no skill text. core_role is the
+    verb's declared place in the core's own machinery (verbs/README.md "Core roles"): `store` for the session and owner stores."""
+    row: dict[str, object] = {
+        "parser": "frostline.parser",
+        "json": "global",
+        "human": "frostline_human.render:fallback",
+        "mcp": {},
+        "guard": {
+            "device_gate": device_gate,
+            "screen": False,
+            "shared_box": shared_box,
+            "stdin": stdin,
+            "default_deadline_s": deadline,
+            "serve_scope": list(scope),
+        },
+        "kit": [
+            "frostline.py",
+            "frostline_commands/host.py",
+            f"frostline_commands/{module}.py",
+            "frostline_commands/schema.py",
+            "frostline_core.py",
+            "frostline_guard.py",
+            "frostline_human.py",
+            "frostline_parser.py",
+        ],
+        "policy": list(policy) if policy else None,
+        "skill": False,
+        "cli_only": "This route has no dedicated tool in the current MCP surface.",
+        "not_in_skill": "Internal entry point.",
     }
+    if core_role:
+        row["core_role"] = core_role
+    return {name: row}
 
 
 @dataclass(frozen=True, slots=True)
@@ -679,7 +682,9 @@ OWNER = Command[OwnerArgs, Host, Result | None](
     args_type=OwnerArgs,
     handler=LazyHandler("observation", "owner"),
     routes=frozenset((Route.LOCAL,)),
-    manifest_verbs=_internal_manifest("_owner", shared_box="runtime/admin"),
+    manifest_verbs=_internal_manifest(
+        "_owner", shared_box="runtime/admin", core_role="store"
+    ),
 )
 
 
@@ -705,7 +710,9 @@ SESSION = Command[SessionArgs, Host, Result | None](
     args_type=SessionArgs,
     handler=LazyHandler("observation", "session"),
     routes=frozenset((Route.LOCAL,)),
-    manifest_verbs=_internal_manifest("_session", shared_box="runtime/admin"),
+    manifest_verbs=_internal_manifest(
+        "_session", shared_box="runtime/admin", core_role="store"
+    ),
 )
 
 

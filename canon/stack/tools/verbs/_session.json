@@ -28,7 +28,8 @@
     "policy": null,
     "skill": false,
     "cli_only": "This route has no dedicated tool in the current MCP surface.",
-    "not_in_skill": "Internal entry point."
+    "not_in_skill": "Internal entry point.",
+    "core_role": "store"
   },
   "grammar": {
     "prog": "frostline _session",

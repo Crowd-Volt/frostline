@@ -25,7 +25,8 @@
     "policy": null,
     "skill": false,
     "cli_only": "Runtime or local installation entry point.",
-    "not_in_skill": "Internal entry point."
+    "not_in_skill": "Internal entry point.",
+    "core_role": "step"
   },
   "grammar": {
     "prog": "frostline _runtime",

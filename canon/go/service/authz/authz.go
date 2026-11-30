@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"frostline/schema"
 )
 
 // The groups.
@@ -54,23 +56,19 @@ func ResolvedReads(v string) bool {
 // IsRead reports a verb of any read set.
 func IsRead(v string) bool { return ReadOnly(v) || DeviceReads(v) || ResolvedReads(v) }
 
-// NoDevice reports NO_DEVICE membership.
-func NoDevice(v string) bool {
-	switch v {
-	case "artifacts", "apps", "add", "remove", "help", "selftest", "version", "skill", "setup", "update", "mcp", "run",
-		"_blob", "_owner", "_session", "_enroll", "claim":
-		return true
-	}
-	return false
-}
+// NoDevice reports a verb the device owner check never applies to (frostline_users.NO_DEVICE and the read-only verbs that name
+// no device's session): its manifest declares guard.device_gate "exempt". The catalog is the list.
+func NoDevice(v string) bool { return schema.DeviceExempt(v) }
 
 // StoreVerb reports the internal verbs that read and write the core's own database (the session and ownership stores).
 // The CLI's tools call them while a call of the same account runs, so the service gives them a lane and connection slots of
 // their own: a store call is never refused because the calls it serves fill the device lane or the account's call slots.
-func StoreVerb(v string) bool { return v == "_session" || v == "_owner" }
+// The manifest declares core_role "store".
+func StoreVerb(v string) bool { return schema.StoreVerb(v) }
 
-// Internal reports INTERNAL membership.
-func Internal(v string) bool { return v == "prewarm" || v == "ls-prep" }
+// Internal reports INTERNAL membership: prewarm and ls-prep, the runtime's own commands that have no underscore. The manifest
+// declares guard.shared_box "runtime/admin" for them.
+func Internal(v string) bool { return schema.RuntimeCommand(v) }
 
 // Reserved reports a RESERVED device name.
 func Reserved(v string) bool {
@@ -125,23 +123,17 @@ func setupLook(verb, flag string) (isSetupVerb, ok bool) {
 	return false, false
 }
 
-// memberHidden: MEMBER_HIDDEN.
-func memberHidden(v string) bool {
-	switch v {
-	case "_shot", "_scrub", "_evidence", "_read-run", "_blob", "_enroll":
-		return true
-	}
-	return false
-}
+// memberHidden: MEMBER_HIDDEN, the underscore verbs a member may type. Declared by each verb's manifest (guard.shared_box
+// "member"); the Python CLI reads the same declaration.
+func memberHidden(v string) bool { return schema.MemberHidden(v) }
 
 // InternalStep reports the steps the core runs itself, as the caller, for one of its own verbs (`up`, `relaunch` and `down` run `_runtime`, `test` runs `_test-step`,
-// `add` runs `_warm-app`; status, stats and wait run `_host-step`). No call
+// `add` runs `_warm-app`; status, stats and wait run `_host-step`; `record` runs `_record-capture`). Each declares core_role
+// "step" in its manifest, and that is the whole list. No call
 // from any route may name one: the service answers it as an unknown command to a member, an admin, the service and root alike,
 // and the step itself refuses to run unless the core started it. They are not in MEMBER_HIDDEN: that list is what a member may
 // type, and nobody may type these.
-func InternalStep(v string) bool {
-	return v == "_runtime" || v == "_test-step" || v == "_warm-app" || v == "_host-step"
-}
+func InternalStep(v string) bool { return schema.CoreStep(v) }
 
 var (
 	deviceRE  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,15}$`)

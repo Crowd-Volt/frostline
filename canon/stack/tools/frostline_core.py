@@ -15141,7 +15141,8 @@ def _ls_prep_once(app, me, env):
 
 
 def _core_step_only(name, also=False):
-    """REVIEW-1787 B1: a step of the core's own verbs is nobody's to type, whoever they are (also: the runtime's own way in)"""
+    """REVIEW-1787 B1: a step of the core's own verbs (core_role "step" in the catalog) is nobody's to type, whoever they are"""
+    assert name in USERS.CORE_STEPS, name
     if not (CORE_STEP or also):
         raise Fail('usage', 'unknown command %s' % name, next='frostline help')
 
@@ -15825,7 +15826,7 @@ def main(*, headless_tree=None):
     if headless_tree is not None and (argv[:1] != ['test'] or '--headless' not in argv):
         sys.exit(EXIT['usage'])
     _member_child_env()   # L4-0240 (review #3 R4): before exec, test and every launch read them
-    if MULTI and not GATED and argv and not ((CORE_STEP or (argv[0] == '_record-capture' and os.environ.get('FROSTLINE_RECORD_WORKER') == '1')) and argv[0] in ('_runtime', '_test-step', '_warm-app', '_host-step', '_record-capture')):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
+    if MULTI and not GATED and argv and not ((CORE_STEP or (argv[0] == '_record-capture' and os.environ.get('FROSTLINE_RECORD_WORKER') == '1')) and argv[0] in USERS.CORE_STEPS):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
         refused = USERS.setup_check(argv[0], argv[1:], CALLER) or USERS.hidden_check(argv[0], CALLER)
         if refused:
             _refuse(argv[0], refused)

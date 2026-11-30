@@ -55,11 +55,23 @@ READ_ONLY = {'devices', 'wait', 'ps', 'apps', 'help', 'selftest', 'version', 'sk
 DEVICE_READS = {'status', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable',
                 'look', 'stats', 'logs', 'record', 'audio', 'snapshot', '_evidence', 'expect'}
 RESOLVED_READS = {'devices', 'ps', 'run', 'wait', 'doctor', 'report', 'autopsy', '_read-run', '_shot'}
-# commands that never act on a device (box-wide, or checked inside the command itself: add/remove check the app's owner)
-NO_DEVICE = {'artifacts', 'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp',
-             'run', '_blob', '_owner', '_session', '_enroll', 'claim'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
-# the runtime's own commands (spawned by the CLI itself; never reached directly: the gate marker is not passed by sudo)
-INTERNAL = {'prewarm', 'ls-prep'}
+def _catalog_roles() -> dict[str, tuple[str, str, str]]:
+    """What each top-level verb's manifest declares in verbs.json (the kit's catalog): (core_role, device_gate, shared_box). The
+    name sets below are functions of it, so the Go service (schema.VerbRole) and this CLI cannot disagree on who may type `_scrub`."""
+    try:
+        verbs = json.loads(Path(__file__).with_name('verbs.json').read_text(encoding='utf-8'))['verbs']
+    except (OSError, ValueError, KeyError) as error:
+        raise SystemExit('frostline: the kit has no readable verb catalog (verbs.json): %s' % error) from error
+    return {n: (r.get('core_role', ''), r['guard']['device_gate'], r['guard']['shared_box']) for n, r in verbs.items() if ' ' not in n}
+
+
+_ROLES = _catalog_roles()
+# commands that never act on a device (device_gate "exempt"; add/remove check the app's owner inside the command), the runtime's own
+# commands without an underscore (shared_box "runtime/admin": never reached directly, the gate marker is not passed by sudo), and the
+# steps the core runs itself (core_role "step": nobody types them, whoever they are)
+NO_DEVICE = frozenset(n for n, (_, gate, _) in _ROLES.items() if gate == 'exempt')   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
+INTERNAL = frozenset(n for n, (_, _, box) in _ROLES.items() if box == 'runtime/admin' and not n.startswith('_'))
+CORE_STEPS = frozenset(n for n, (role, _, _) in _ROLES.items() if role == 'step')
 GATE_ENV = 'FROSTLINE_GATED'   # set by the top-level CLI for its children; not in the sudoers env_keep, so callers cannot set it
 
 
@@ -549,7 +561,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
 # lab 4 L4-0228 (#438 review H1): the hidden commands a member may type (through the client): _shot (the client's screenshot
 # copy) and _scrub (a scoreboard run's secret scrub, limited to the caller's own runs by cmd_scrub). The rest (_supervise,
 # _cache-build, _views-gc, ...) and prewarm/ls-prep are the runtime's own: the CLI starts them with GATE_ENV set.
-MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run', '_blob', '_enroll', '_forward-agent', '_forward-ended'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; _warm-app (add's warm-up) is the core's own step now, like `_runtime`. NOT `_runtime`: it is the core's own step, not a command anyone may type (frostline_core.main refuses it without the core's FROSTLINE_CORE_STEP)
+MEMBER_HIDDEN = frozenset(n for n, (_, _, box) in _ROLES.items() if n.startswith('_') and box == 'member')   # lab 5 r9: _evidence = an unmet expectation's files, own device only; _warm-app (add's warm-up) is the core's own step now, like `_runtime`. NOT `_runtime`: it is the core's own step, not a command anyone may type (frostline_core.main refuses it without the core's FROSTLINE_CORE_STEP)
 # lab 4 L4-0228 (#438 review C2): what a member may run of setup and update (they read; everything else changes the box)
 MEMBER_SETUP_FLAGS = {'setup': {'--status', '--list', '--json', '-h', '--help'}, 'update': {'--list', '--json', '-h', '--help'}}
 
