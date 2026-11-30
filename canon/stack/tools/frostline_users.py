@@ -928,11 +928,6 @@ def extract_app_archive(source: Path, work: Path, *, owner: int | None = None,
     _extract_quarantined_archive(source, work, owner=owner, limit=4 << 30, allow_links=True, reserve=reserve)
 
 
-def extract_push_archive(source: Path, work: Path, *, owner: int, root_name: str | None) -> list[str]:
-    """Extract a caller's push tar without links, devices or sparse entries."""
-    return _extract_quarantined_archive(source, work, owner=owner, limit=64 << 20, root_name=root_name)
-
-
 def _extract_quarantined_archive(source: Path, work: Path, *, owner: int | None, limit: int,
                                  root_name: str | None = None, allow_links: bool = False,
                                  reserve: Callable[[int], None] | None = None) -> list[str]:

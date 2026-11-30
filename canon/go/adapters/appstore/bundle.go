@@ -31,8 +31,8 @@ type bundlePaths struct {
 
 var errManifestPath = errors.New("invalid app manifest path")
 
-func newBundlePaths(limit, depth int) *bundlePaths {
-	return &bundlePaths{prefixes: map[string]string{}, entries: map[string]bool{}, links: map[string]string{}, limit: limit, depth: depth}
+func newBundlePaths(depth int) *bundlePaths {
+	return &bundlePaths{prefixes: map[string]string{}, entries: map[string]bool{}, links: map[string]string{}, limit: treeCap, depth: depth}
 }
 
 func plainText(s string) bool {

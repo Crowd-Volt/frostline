@@ -80,10 +80,7 @@ func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 			continue
 		}
 		decode := route.decoder
-		switch name {
-		case "push-file":
-			decode = pushFileDecoder(decode)
-		case "record":
+		if name == "record" {
 			decode = deferredRecordDecoder(cat.Parser(name), decode)
 		}
 		out[name] = decode
@@ -100,6 +97,9 @@ func NativeDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 			continue
 		}
 		if decode := SchemaDecoder(cat, name); decode != nil {
+			if name == "push-file" {
+				decode = pushFileDecoder(decode)
+			}
 			out[name] = decode
 		}
 	}

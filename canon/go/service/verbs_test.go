@@ -25,8 +25,8 @@ func TestManifestAndAllowlistFromTheCompiledSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	dec := SchemaDecoders(cat)
-	if dec["push-file"] == nil {
-		t.Fatal("push-file must have a live schema decoder")
+	if dec["record"] == nil {
+		t.Fatal("record must have a live schema decoder")
 	}
 	for _, never := range []string{"run", "mcp", "setup", "exec", "_supervise", "_evidence", "_scrub", "_read-run", "_shot"} {
 		if dec[never] != nil {

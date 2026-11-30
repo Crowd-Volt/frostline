@@ -72,14 +72,14 @@ func (b *archiveBudget) reserve(ctx context.Context, state, account string, uid 
 	if size < 1 || size > maxArchiveBytes {
 		return 0, errArchiveInput
 	}
-	return b.reserveInput(ctx, state, account, uid, uint64(size), -1, 0, false)
+	return b.reserveInput(ctx, state, account, uid, uint64(size), -1, false)
 }
 
-func (b *archiveBudget) reservePush(ctx context.Context, state, account string, uid uint32, size int64, depth int, appSize int64, tree bool) (uint64, error) {
-	if size < 0 || size > maxPushBytes || appSize < 0 || appSize > maxPushAppBytes || depth < 0 || depth > 37 {
+func (b *archiveBudget) reservePush(ctx context.Context, state, account string, uid uint32, size int64, depth int, tree bool) (uint64, error) {
+	if size < 0 || size > maxPushBytes || depth < 0 || depth > 37 {
 		return 0, errArchiveInput
 	}
-	return b.reserveInput(ctx, state, account, uid, uint64(size), depth, uint64(appSize), tree)
+	return b.reserveInput(ctx, state, account, uid, uint64(size), depth, tree)
 }
 
 // archiveReserve is the room an input of size bytes needs: twice its size, and the tar needs one block per explicit member.
@@ -89,7 +89,7 @@ func archiveReserve(size, block uint64) archiveUsage {
 	return archiveUsage{bytes: 2*size + nodes*block, inodes: nodes}
 }
 
-func (b *archiveBudget) reserveInput(ctx context.Context, state, account string, uid uint32, size uint64, pushDepth int, appSize uint64, tree bool) (uint64, error) {
+func (b *archiveBudget) reserveInput(ctx context.Context, state, account string, uid uint32, size uint64, pushDepth int, tree bool) (uint64, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.book.Busy(uid) {
@@ -104,16 +104,13 @@ func (b *archiveBudget) reserveInput(ctx context.Context, state, account string,
 		// Quarantine plus the saved and live copies, their parents, and
 		// the saved store lock. Each file can consume one partial block.
 		nodes := uint64(2*pushDepth + 8) //nolint:gosec // push depth is bounded above
-		if appSize != 0 {
-			nodes += 2 // the private plist directory and its only file
-		}
 		copies := uint64(3)
 		if tree {
 			// The quarantine tar, extracted tree, and live and saved trees.
 			nodes += 3 * min((size/512)*32, uint64(archiveInodeLimit))
 			copies = 4
 		}
-		reserve = archiveUsage{bytes: copies*size + appSize + nodes*block, inodes: nodes}
+		reserve = archiveUsage{bytes: copies*size + nodes*block, inodes: nodes}
 	}
 	if err := b.checkSpace(ctx, state, account, uid, block, reserve); err != nil {
 		return 0, err

@@ -57,7 +57,9 @@ type Transfer struct {
 	destinations map[wire.SlotName]*destination
 	// flowRoot is the caller's folder a flow was sent from.
 	flowRoot string
-	Specs    []wire.FDSpec
+	// plist is the Info.plist of an app given by path (push-file), sent in the slot after the source.
+	plist *os.File
+	Specs []wire.FDSpec
 	// Files is one entry per Specs entry. With bundles on (a remote call), a directory input has no file: its slot is nil
 	// here and its Bundle is at the same index of Bundles.
 	Files   []*os.File
@@ -65,6 +67,8 @@ type Transfer struct {
 	// cleanups end what the call staged on this machine.
 	cleanups []func()
 	bundles  bool
+	// push is `frostline push-file`: its source and app take their own rules (push_source.go).
+	push bool
 	// add is `frostline add`: its source may also be one archive file, and a file the tree cannot send is refused, not left out.
 	add bool
 }
@@ -85,6 +89,7 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 	if grammar == nil {
 		return result, nil
 	}
+	result.push = grammar.Prog == "frostline push-file"
 	if result.add = grammar.Prog == "frostline add"; result.add {
 		if err := refuseName(args); err != nil {
 			return nil, err
@@ -124,6 +129,9 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 	if result.flowRoot != "" {
 		args["flow_root"], _ = json.Marshal(result.flowRoot)
 	}
+	if result.plist != nil {
+		result.add3(wire.FDSpec{Name: "app", Kind: wire.FDInFile}, result.plist)
+	}
 	return result, nil
 }
 
@@ -154,6 +162,11 @@ func (t *Transfer) prepareValue(ctx context.Context, kind schema.IOKind, argumen
 }
 
 func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, value, home string, team bool) (string, error) {
+	if t.push {
+		if prepared, handled, err := t.preparePush(ctx, name, value, home); handled {
+			return prepared, err
+		}
+	}
 	if value == "" || value == "-" {
 		return value, nil
 	}
@@ -297,6 +310,9 @@ func (t *Transfer) Artifact(ctx context.Context, frame wire.Artifact, source *os
 
 // Close releases the input descriptors and removes what the call staged.
 func (t *Transfer) Close() {
+	if t.plist != nil {
+		_ = t.plist.Close()
+	}
 	for _, undo := range t.cleanups {
 		undo()
 	}

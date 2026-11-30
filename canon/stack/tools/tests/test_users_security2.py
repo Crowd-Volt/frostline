@@ -387,11 +387,11 @@ class N6Flow(StageCase):
 class N7Reads(StageCase):
     """N7: report --run of another member's run, up --secrets PATH, MCP secrets_file and push-file read as the service user"""
 
-    def test_secrets_and_push_file_paths_refused(self):
+    def test_secrets_paths_refused(self):
         f = self.state / 's.json'
         f.write_text('{"PW": "hunter2"}')
         os.chmod(f, 0o600)
-        for args in (['up', 'settings', '--secrets', str(f), '--secret-env', 'X=PW'], ['push-file', 'settings', str(f)]):
+        for args in (['up', 'settings', '--secrets', str(f), '--secret-env', 'X=PW'],):
             rc, out, text = self.run_cli(args)
             self.assertEqual(out.get('error'), 'permission', '%s: %s' % (args, text[-300:]))
             self.assertNotIn('hunter2', text)

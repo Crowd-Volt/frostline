@@ -275,6 +275,7 @@ NATIVE = frozenset(
         "logs",
         "look",
         "ps",
+        "push-file",
         "relaunch",
         "remove",
         "motion",

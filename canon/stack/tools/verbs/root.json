@@ -450,7 +450,7 @@
     "net": "public",
     "open-url": "public",
     "ps": "public",
-    "push-file": "core",
+    "push-file": "public",
     "record": "core",
     "relaunch": "public",
     "remove": "public",

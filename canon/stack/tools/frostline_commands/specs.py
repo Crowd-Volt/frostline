@@ -2779,6 +2779,78 @@ REMOVE = Command[RemoveArgs, Host, Result](
 
 
 @dataclass(frozen=True, slots=True)
+class PushFileArgs:
+    app: str | None = flag(
+        None, "app", help="the app (added name, bundle id or .app path)"
+    )
+    source: str | None = flag(
+        None, "source", help="a file or folder (- = a tar on stdin)"
+    )
+    dest: str | None = flag(
+        None,
+        "dest",
+        nargs="?",
+        help="the name or relative path inside the place (end with / for a folder); default SOURCE's name",
+    )
+    to: str = flag(
+        "documents",
+        "--to",
+        choices=["documents", "files", "home"],
+        help="documents (default), files (On My iPhone) or home",
+    )
+    force: bool = flag(
+        False,
+        "--force",
+        visibility=Visibility.HIDDEN,
+        action="store_true",
+        help="multi-user box, an admin: push into another member's app data on their device",
+    )
+
+
+PUSH_FILE = Command[PushFileArgs, Host, Result](
+    name="push-file",
+    args_type=PushFileArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="put a file or folder into an app's home on this device (its Documents by default)",
+    examples=(
+        "frostline push-file KeePassium vault.kdbx                Documents/vault.kdbx (On My iPhone > KeePassium)",
+        "frostline push-file Delta game.nes --to files             On My iPhone (the document picker lists it)",
+        'frostline push-file MyApp seed.json "Library/Application Support/seed.json" --to home',
+    ),
+    manifest_verbs={
+        "push-file": {
+            "parser": "frostline.parser",
+            "json": "global",
+            "human": "frostline_human.render:fallback",
+            "mcp": {},
+            "guard": {
+                "device_gate": "owner",
+                "screen": True,
+                "shared_box": "member",
+                "stdin": False,
+                "default_deadline_s": 600,
+                "serve_scope": ["install"],
+            },
+            "kit": [
+                "frostline.py",
+                "frostline_commands/host.py",
+                "frostline_commands/host_reads.py",
+                "frostline_commands/schema.py",
+                "frostline_core.py",
+                "frostline_guard.py",
+                "frostline_human.py",
+                "frostline_parser.py",
+            ],
+            "policy": ["push-file", "free"],
+            "skill": True,
+            "cli_only": "Use code mode for typed device operations.",
+        }
+    },
+)
+
+
+@dataclass(frozen=True, slots=True)
 class DataArgs:
     action: str | None = flag(None, "action", choices=["list", "clear"])
     target: str | None = flag(
@@ -3403,6 +3475,7 @@ TEST = Command[TestArgs, Host, Result](
 LIFECYCLE_COMMANDS = (
     ADD,
     REMOVE,
+    PUSH_FILE,
     DATA,
     DOWN,
     RELAUNCH,

@@ -571,14 +571,6 @@ def r_selftest(ui, o, cfg):
     return lines
 
 
-def r_push(ui, o, cfg):   # canon4.26: frostline push-file
-    rows = o.get('pushed') or []
-    lines = [_ok(ui, 'Pushed %d item%s into %s on device %s%s' % (len(rows), '' if len(rows) == 1 else 's', o.get('app'), o.get('device'),
-                                                              ' (running: it sees them now)' if o.get('running') else ''))]
-    lines += ['  %s' % r.get('path') for r in rows]
-    if o.get('next'):
-        lines.append('  Next        %s' % o['next'])
-    return lines
 
 
 def r_record(ui, o, cfg):
@@ -648,7 +640,7 @@ def _device_with_label(row: dict) -> str:
     return f"{device} ({row['label']})" if row.get('label') else device
 
 
-RENDER = {'push-file': r_push, 'record': r_record, 'screenshot': r_screenshot, 'tap': r_point,
+RENDER = {'record': r_record, 'screenshot': r_screenshot, 'tap': r_point,
           'look': r_look, 'selftest': r_selftest, 'gc': r_gc}
 
 

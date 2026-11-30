@@ -80,7 +80,7 @@ func TestTwoAddsOfOneCallerNeverEndEachOthersHold(t *testing.T) {
 	if _, err := b.reserve(ctx, state, "alice", uid, 4096); err == nil {
 		t.Fatal("a second add of a caller was admitted while the first held")
 	}
-	if _, err := b.reservePush(ctx, state, "alice", uid, 1, 1, 0, false); err == nil {
+	if _, err := b.reservePush(ctx, state, "alice", uid, 1, 1, false); err == nil {
 		t.Fatal("a push of a caller was admitted while an add held")
 	}
 	must(t, b.resize(ctx, state, "alice", a, 3<<30))
@@ -109,7 +109,7 @@ func TestTwoAddsOfOneCallerNeverEndEachOthersHold(t *testing.T) {
 	b.release(next)
 	delete(live, next)
 	check("B ended")
-	push := take(t)(b.reservePush(ctx, state, "alice", uid, 1, 1, 0, false)) // a push's hold is not an add's to free or widen
+	push := take(t)(b.reservePush(ctx, state, "alice", uid, 1, 1, false)) // a push's hold is not an add's to free or widen
 	b.release(next)
 	if err := b.resize(ctx, state, "alice", next, 1<<20); err == nil {
 		t.Fatal("an add widened the hold of a push")

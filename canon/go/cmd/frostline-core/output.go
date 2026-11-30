@@ -18,45 +18,23 @@ import (
 const (
 	maxScreenshotBytes = 64 << 20
 	maxPushBytes       = 64 << 20
-	maxPushAppBytes    = 1 << 20
 	maxArchiveBytes    = 4 << 30
 )
 
 var errScreenshotArtifact = errors.New("invalid private screenshot output")
 
-func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiveLimit, appLimit int64) (string, error) {
-	var pattern string
-	switch c.Verb {
-	case "add", "push-file":
-		if c.InputFile == nil {
-			return "", errArchiveInput
-		}
-		pattern = "archive-"
-	default:
+func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiveLimit int64) (string, error) {
+	if c.Verb != "add" {
 		return "", nil
 	}
-	work, err := b.privateDir(pattern)
+	if c.InputFile == nil {
+		return "", errArchiveInput
+	}
+	work, err := b.privateDir("archive-")
 	if err != nil {
 		return "", err
 	}
-	var stageErr error
-	switch c.Verb {
-	case "add":
-		stageErr = stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit)
-	case "push-file":
-		if c.InputKind == wire.FDInDir {
-			stageErr = stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit)
-		} else {
-			stageErr = stageInput(ctx, filepath.Join(work, "source.bin"), c.InputFile, wire.FDInFile, archiveLimit)
-		}
-		if stageErr == nil && c.InputApp != nil {
-			app := filepath.Join(work, "app")
-			if stageErr = os.Mkdir(app, 0o700); stageErr == nil {
-				stageErr = stageInput(ctx, filepath.Join(app, "Info.plist"), c.InputApp, wire.FDInFile, appLimit)
-			}
-		}
-	}
-	if stageErr != nil {
+	if stageErr := stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit); stageErr != nil {
 		return work, stageErr
 	}
 	return work, nil
@@ -181,9 +159,5 @@ func sendScreenshot(c *service.Request, dir string) error {
 }
 
 func artifactFailure(c *service.Request, started bool, err error) service.Reply {
-	var pathErr *os.PathError
-	if c.Verb == "push-file" && errors.As(err, &pathErr) {
-		err = errors.New("push-file could not access private storage")
-	}
 	return service.CallerIOFailure(c.Stderr, started, err)
 }

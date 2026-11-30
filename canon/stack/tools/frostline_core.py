@@ -86,7 +86,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'data', 'devices', 'doctor', 'down', 'expect', 'find', 'flow', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'snapshot', 'stats', 'status', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
+GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'data', 'devices', 'doctor', 'down', 'expect', 'find', 'flow', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'push-file', 'relaunch', 'remove', 'report', 'screenshot', 'snapshot', 'stats', 'status', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
                        'up', 'version', 'wait', 'wait-for', 'wait-stable'})
 
 
@@ -4807,8 +4807,6 @@ def timeline(run_dir, exe=None):
     except OSError:
         pass
     return ev
-
-
 
 
 
@@ -13765,7 +13763,7 @@ def parser(*, command=None):
     root = build_parser(
         JsonParser if command is None else _DispatchParser,
         __doc__.split('\n\n')[0], _add_registered_parser, adv, dur_syntax,
-        _input_options, PUSH_PLACES, command=command,
+        _input_options, command=command,
     )
     if command is None:
         _ROOT_PARSER[:] = [root]
@@ -15284,451 +15282,6 @@ def cmd_evidence(a):
     return observation.evidence(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
-PUSH_PLACES = {   # canon4.26 goal 2 (wave 5): where `frostline push-file` puts a file in the app's home (its data container)
-    'documents': 'Documents',   # the app's Documents: Files > On My iPhone > <App> when the app shares it (UIFileSharingEnabled)
-    'files': 'Library/Group Containers/group.com.apple.FileProvider.LocalStorage/File Provider Storage',   # On My iPhone (root)
-    'home': '',   # the home itself: DEST names the place (e.g. Library/Application Support/x)
-}
-
-
-def _app_bundle_id(a, target):
-    if metadata := getattr(a, '_core_push_app', None):
-        from xml.parsers.expat import ExpatError
-
-        try:
-            info = H.app_info(metadata)
-        except (ExpatError, AttributeError):
-            info = None
-        if not info or not info['bundle_id']:
-            raise Fail('usage', 'cannot read the bundle id of %s' % target)
-        return target, info['bundle_id']
-    hit = H.resolve_registry_app(CFG, target) if getattr(a, '_core_push_name', None) else _resolve_caller_app(a, target)
-    if not hit:
-        raise Fail('usage', 'no added app %r' % target, next='frostline apps')
-    info = H.app_info(hit)
-    if not info or not info['bundle_id']:
-        raise Fail('usage', 'cannot read the bundle id of %s' % hit)
-    return str(hit), info['bundle_id']
-
-
-def _safe_rel(rel: str, max_depth: int = 32) -> Path:
-    p = Path(rel)
-    if (p.is_absolute() or not p.parts or len(p.parts) > max_depth or any(x in ('.', '..') for x in str(rel).split('/'))
-            or '\0' in str(rel) or p.parts[0].startswith('.frostline')):
-        raise Fail('usage', 'DEST must be a relative path inside the app\'s home without "..": %s' % rel)
-    return p
-
-
-def _push_sources(a, work):
-    """The files to push, as [(path in work or on disk, name)]: a tar on stdin (the client streams the caller's files) or paths."""
-    import tarfile
-    if archive_tree := getattr(a, '_core_push_tree', None):
-        files = [(archive_tree / name, name) for name in a._core_push_roots]
-        directories = [(path, path.name) for path in sorted(archive_tree.iterdir()) if path.is_dir()]
-        return files + directories
-    if core_name := getattr(a, '_core_push_name', None):
-        return [(Path(a.source), core_name)]
-    if a.source == '-':
-        out = []
-        with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as t:
-            for ti in t:
-                rel = Path(ti.name)
-                if rel.is_absolute() or '..' in rel.parts or not (ti.isfile() or ti.isdir()):
-                    continue   # only plain files and folders, never outside the stage (no links, devices or ../)
-                dst = work / rel
-                if ti.isdir():
-                    dst.mkdir(parents=True, exist_ok=True)
-                    continue
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                with t.extractfile(ti) as f, open(dst, 'wb') as g:
-                    shutil.copyfileobj(f, g, 1 << 20)
-                os.chmod(dst, 0o644)
-                if len(rel.parts) == 1:
-                    out.append((dst, rel.name))
-            for d in sorted(x for x in work.iterdir() if x.is_dir()):
-                out.append((d, d.name))
-        return out
-    src = Path(a.source).expanduser()
-    if not src.exists():
-        raise Fail('usage', 'no file or folder at %s' % src)
-    return [(src, src.name)]
-
-
-def _copy_into(src, dst):
-    """copy a file or a folder to dst (replacing what is there); returns (files, bytes)"""
-    if dst.is_dir() and not dst.is_symlink() and not src.is_dir():
-        raise Fail('usage', '%s is a folder in the app\'s home' % dst.name)
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    if src.is_dir():
-        if dst.exists():
-            shutil.rmtree(dst)
-        shutil.copytree(src, dst, symlinks=False)
-        n = [f.stat().st_size for f in dst.rglob('*') if f.is_file()]
-        return len(n), sum(n)
-    tmp = dst.with_name('.%s.push-%d' % (dst.name, os.getpid()))
-    shutil.copyfile(src, tmp)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, dst)
-    return 1, dst.stat().st_size
-
-
-def _publish_new_push_file(parent: int, staged: str, name: str, *, exchange: bool = False) -> None:
-    # Publish a new entry or atomically swap a complete tree into place.
-    import ctypes
-
-    libc = ctypes.CDLL(None, use_errno=True)
-    rename = libc.renameat2
-    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-    rename.restype = ctypes.c_int
-    if rename(parent, os.fsencode(staged), parent, os.fsencode(name), 2 if exchange else 1) != 0:
-        code = ctypes.get_errno()
-        raise OSError(code, os.strerror(code), name)
-
-
-def _open_push_home(base: Path, home: Path) -> int:
-    directory_flags = os.O_PATH | os.O_DIRECTORY
-    ceiling = os.open(base.resolve(strict=True), directory_flags | os.O_CLOEXEC | os.O_NOFOLLOW)
-    try:
-        return USERS.open_beneath(ceiling, home.relative_to(base), directory_flags)
-    finally:
-        os.close(ceiling)
-
-
-def _push_target_exists(parent: int, name: str, *, directory: bool = False) -> bool:
-    try:
-        target = os.lstat(name, dir_fd=parent)
-    except FileNotFoundError:
-        return False
-    expected = stat.S_ISDIR if directory else stat.S_ISREG
-    if not expected(target.st_mode):
-        want = 'directory' if directory else 'regular file'
-        raise ValueError(f'push-file destination must be a {want}')
-    return True
-
-
-def _preflight_push_destination(base: Path, home: Path, relative: Path, *, directory: bool = False) -> None:
-    home_fd = _open_push_home(base, home)
-    try:
-        try:
-            parent = USERS.open_beneath(home_fd, relative.parent, os.O_PATH | os.O_DIRECTORY)
-        except FileNotFoundError:
-            return  # its first missing parent will be created during the write
-        try:
-            _push_target_exists(parent, relative.name, directory=directory)
-        finally:
-            os.close(parent)
-    finally:
-        os.close(home_fd)
-
-
-def _reap_push_temps(parent: int) -> None:
-    # The saved store lock excludes other writers throughout this cleanup.
-    directory = os.open('.', os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=parent)
-    try:
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                if not re.fullmatch(r'\.frostline-push-[0-9a-f]{32}', entry.name):
-                    continue
-                with contextlib.suppress(OSError, ValueError):
-                    if entry.is_dir(follow_symlinks=False):
-                        _remove_push_tree(parent, entry.name)
-                    elif entry.is_file(follow_symlinks=False):
-                        os.unlink(entry.name, dir_fd=parent)
-    finally:
-        os.close(directory)
-
-
-def _open_push_parent(base: Path, home: Path, relative: Path) -> int:
-    parent = _open_push_home(base, home)
-    try:
-        for component in relative.parts[:-1]:
-            try:
-                os.mkdir(component, mode=0o700, dir_fd=parent)
-            except FileExistsError:
-                pass
-            child = USERS.open_beneath(parent, component, os.O_PATH | os.O_DIRECTORY)
-            os.close(parent)
-            parent = child
-        return parent
-    except BaseException:
-        os.close(parent)
-        raise
-
-
-def _write_push_data(src: Path, parent: int, name: str) -> int:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-    fd = USERS.open_beneath(parent, name, flags, mode=0o600)
-    try:
-        read_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-        with os.fdopen(fd, 'wb') as output, os.fdopen(os.open(src, read_flags), 'rb') as input_file:
-            source = os.fstat(input_file.fileno())
-            if (not stat.S_ISREG(source.st_mode) or source.st_uid != os.getuid()
-                    or source.st_nlink != 1 or source.st_size > 64 << 20):
-                raise ValueError('invalid quarantined push file')
-            shutil.copyfileobj(input_file, output, 1 << 20)
-            output.flush()
-            size = os.fstat(output.fileno()).st_size
-            os.fchmod(output.fileno(), 0o644)
-        return size
-    except BaseException:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(name, dir_fd=parent)
-        raise
-
-
-def _copy_pushed_file(src: Path, base: Path, home: Path, relative: Path, *, reap: bool = False) -> tuple[int, int]:
-    """Install a regular upload through pinned directories under the app home."""
-    import secrets
-
-    relative = _safe_rel(str(relative), max_depth=37)
-    parent = _open_push_parent(base, home, relative)
-    try:
-        if reap:
-            _reap_push_temps(parent)
-        temp = '.frostline-push-' + secrets.token_hex(16)
-        size = _write_push_data(src, parent, temp)
-        try:
-            if _push_target_exists(parent, relative.name):
-                os.replace(temp, relative.name, src_dir_fd=parent, dst_dir_fd=parent)
-            else:
-                _publish_new_push_file(parent, temp, relative.name)
-        finally:
-            with contextlib.suppress(FileNotFoundError):
-                os.unlink(temp, dir_fd=parent)
-        return 1, size
-    finally:
-        os.close(parent)
-
-
-def _populate_push_tree(src: Path, dest: int) -> tuple[int, int]:
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    source = os.open(src, flags)
-    try:
-        return _copy_push_entries(source, dest, 0, [USERS.INPUT_TREE_CAP])
-    finally:
-        os.close(source)
-
-
-def _copy_push_entries(source: int, dest: int, depth: int, remaining: list[int]) -> tuple[int, int]:
-    if depth > 32:
-        raise ValueError('push directory exceeds depth limit')
-    files = size = 0
-    with os.scandir(source) as entries:
-        for entry in entries:
-            remaining[0] -= 1
-            if remaining[0] < 0:
-                raise ValueError('push directory exceeds entry limit')
-            if entry.is_dir(follow_symlinks=False):
-                source_child = USERS.open_beneath(source, entry.name, os.O_RDONLY | os.O_DIRECTORY, no_xdev=True)
-                try:
-                    os.mkdir(entry.name, mode=0o700, dir_fd=dest)
-                    child = USERS.open_beneath(dest, entry.name, os.O_PATH | os.O_DIRECTORY, no_xdev=True)
-                    try:
-                        child_files, child_size = _copy_push_entries(source_child, child, depth + 1, remaining)
-                    finally:
-                        os.close(child)
-                finally:
-                    os.close(source_child)
-                files += child_files
-                size += child_size
-            elif entry.is_file(follow_symlinks=False):
-                size += _write_push_data(Path('/proc/self/fd') / str(source) / entry.name, dest, entry.name)
-                files += 1
-            else:
-                raise ValueError('push directory contains a nonregular entry')
-    return files, size
-
-
-def _remove_push_tree(parent: int, name: str, depth: int = 0, remaining: list[int] | None = None) -> None:
-    if depth > 128:
-        raise ValueError('old push destination exceeds the cleanup depth limit')
-    if remaining is None:
-        remaining = [USERS.INPUT_TREE_CAP]
-    current = USERS.open_beneath(parent, name, os.O_RDONLY | os.O_DIRECTORY, no_xdev=True)
-    try:
-        info = os.fstat(current)
-        if info.st_uid != os.getuid():
-            raise ValueError('old push directory has an unexpected owner')
-        if not info.st_mode & stat.S_IWUSR:
-            os.fchmod(current, 0o700)
-        with os.scandir(current) as entries:
-            for entry in entries:
-                remaining[0] -= 1
-                if remaining[0] < 0:
-                    raise ValueError('old push destination exceeds cleanup entry limit')
-                with contextlib.suppress(FileNotFoundError):
-                    if entry.is_dir(follow_symlinks=False):
-                        _remove_push_tree(current, entry.name, depth + 1, remaining)
-                    else:
-                        os.unlink(entry.name, dir_fd=current)
-        if not os.path.samestat(info, os.stat(name, dir_fd=parent, follow_symlinks=False)):
-            raise ValueError('old push directory changed during cleanup')
-        os.rmdir(name, dir_fd=parent)
-    finally:
-        os.close(current)
-
-
-def _copy_pushed_tree(src: Path, base: Path, home: Path, relative: Path, *, reap: bool = False) -> tuple[int, int]:
-    """Publish only a complete quarantined directory, replacing an old tree atomically."""
-    import secrets
-
-    relative = _safe_rel(str(relative), max_depth=37)
-    parent = _open_push_parent(base, home, relative)
-    temp = '.frostline-push-' + secrets.token_hex(16)
-    try:
-        if reap:
-            _reap_push_temps(parent)
-        os.mkdir(temp, mode=0o700, dir_fd=parent)
-        try:
-            staged = USERS.open_beneath(parent, temp, os.O_PATH | os.O_DIRECTORY)
-            try:
-                result = _populate_push_tree(src, staged)
-                if not os.path.samestat(os.fstat(staged), os.stat(temp, dir_fd=parent, follow_symlinks=False)):
-                    raise ValueError('staged push directory changed')
-                exists = _push_target_exists(parent, relative.name, directory=True)
-                _publish_new_push_file(parent, temp, relative.name, exchange=exists)
-            finally:
-                os.close(staged)
-        finally:
-            # Once the swap has happened, cleanup must not prevent
-            # the other home from receiving the new tree.
-            with contextlib.suppress(OSError, ValueError):
-                _remove_push_tree(parent, temp)
-        return result
-    finally:
-        os.close(parent)
-
-
-@contextlib.contextmanager
-def _private_push_store_parent(store: Path) -> Generator[int]:
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
-    parent = os.open(R.resolve(strict=True), flags)
-    try:
-        for component in store.parent.relative_to(R).parts:
-            try:
-                os.mkdir(component, mode=0o700, dir_fd=parent)
-            except FileExistsError:
-                pass
-            child = USERS.open_beneath(parent, component, flags)
-            os.close(parent)
-            parent = child
-            os.fchmod(parent, 0o700)
-        yield parent
-    finally:
-        os.close(parent)
-
-
-def _push_destination_error(error: OSError | ValueError) -> Fail:
-    detail = (os.strerror(error.errno) if error.errno is not None else 'I/O error') if isinstance(error, OSError) else str(error)
-    return Fail('usage', f'cannot write push-file destination: {detail}')
-
-
-def cmd_push_file(a):
-    """canon4.26 goal 2 (wave 5 fixtures): `frostline push-file APP SRC [DEST] [--to documents|files|home]`, the
-    `xcrun simctl` way of getting a file into an app (simctl's get_app_container + cp): SRC goes into the app's saved data on
-    this device (STATE/appdata/<device>/<bundle id>/home), which the next launch restores, and into the running app's home at
-    once when the app is up on this device. --to documents (default): the app's Documents; files: On My iPhone's root (the
-    local file provider's storage, what the document picker and Files list there); home: DEST relative to the home."""
-    import tempfile
-
-    app, bid = _app_bundle_id(a, a.app)
-    store = app_data_store(bid)
-    if store is None:
-        raise Fail('usage', 'bundle id %r cannot name a data store' % bid)
-    place = PUSH_PLACES[a.to]
-    bound = getattr(a, '_core_push_name', None) is not None
-    if a.to == 'home' and not a.dest:
-        raise Fail('usage', '--to home needs DEST (a path relative to the app\'s home)')
-    # lab 4 L4-0233 (#438 second review N5): a fresh mkdtemp, never a pid name in the shared R/tmp
-    work = None
-    if not bound:
-        (R / 'tmp').mkdir(parents=True, exist_ok=True)
-        work = Path(tempfile.mkdtemp(prefix='push-', dir=str(R / 'tmp')))
-    try:
-        srcs = _push_sources(a, work)
-        if not srcs:
-            raise Fail('usage', 'nothing to push (plain files and folders only)')
-        if a.dest and len(srcs) > 1 and not a.dest.endswith('/'):
-            raise Fail('usage', 'several sources: DEST must be a folder (end it with /)')
-        s = read_session()
-        live = s and s.get('state') not in ('ended', 'failed') and supervisor_alive(s) and (s.get('app_data') or {}).get('store') == str(store) \
-            and s.get('prefix')
-        homes = [('saved', store / 'home')] + ([('running', Path(s['prefix']) / 'Users/runner')] if live else [])
-        targets = []
-        for src, name in srcs:
-            rel = Path(place) / _safe_rel(a.dest) if a.dest else Path(place) / name
-            if a.dest and (a.dest.endswith('/') or len(srcs) > 1):
-                rel = rel / name
-            rel = _safe_rel(str(rel), max_depth=37)
-            directory = bound and getattr(a, '_core_push_tree', None) is not None and src.is_dir()
-            targets.append((src, name, rel, directory))
-        out = []
-        with contextlib.ExitStack() as store_stack:
-            if bound:
-                import appdata
-
-                try:
-                    if live:
-                        prefix = Path(s['prefix'])
-                        for _, _, rel, directory in targets:
-                            _preflight_push_destination(prefix.parent, prefix / 'Users/runner', rel, directory=directory)
-                    parent = store_stack.enter_context(_private_push_store_parent(store))
-                    store_stack.enter_context(appdata.store_lock(store, parent_fd=parent))
-                    saved_home = store / 'home'
-                    for _, _, rel, directory in targets:
-                        with contextlib.suppress(FileNotFoundError):
-                            _preflight_push_destination(R, saved_home, rel, directory=directory)
-                except (OSError, ValueError) as error:
-                    raise _push_destination_error(error) from None
-            for src, name, rel, directory in targets:
-                row = {'name': name, 'path': str(rel)}
-                for kind, home in homes:
-                    import appdata
-
-                    try:
-                        with contextlib.ExitStack() as stack:
-                            if kind == 'saved' and not bound:
-                                stack.enter_context(appdata.store_lock(store))
-                            if kind == 'saved':
-                                if bound:
-                                    try:
-                                        info = home.lstat()
-                                    except FileNotFoundError:
-                                        store.mkdir(exist_ok=True, mode=0o700)
-                                        if not stat.S_ISDIR(store.lstat().st_mode):
-                                            raise ValueError('saved app store must be a directory')
-                                        home.mkdir(mode=0o700)
-                                    else:
-                                        if not stat.S_ISDIR(info.st_mode):
-                                            raise ValueError('saved app home must be a directory')
-                                elif not home.exists():
-                                    store.mkdir(parents=True, exist_ok=True, mode=0o700)
-                                    home.mkdir(mode=0o700)
-                            if bound:
-                                base = R if kind == 'saved' else Path(s['prefix']).parent
-                                if directory:
-                                    n, b = _copy_pushed_tree(src, base, home, rel, reap=True)
-                                else:
-                                    n, b = _copy_pushed_file(src, base, home, rel, reap=True)
-                            else:
-                                n, b = _copy_into(src, home / rel)
-                    except (OSError, ValueError) as error:
-                        if not bound:
-                            raise
-                        raise _push_destination_error(error) from None
-                    row.update(files=n, bytes=b)
-                    row[kind] = True
-                out.append(row)
-        return {'ok': True, 'app': Path(app).name, 'bundle_id': bid, 'device': app_data_device(), 'to': a.to, 'pushed': out,
-                'running': bool(live), 'next': None if live else 'frostline up %s (it finds the files in its home)' % shlex_quote(Path(app).stem)}
-    finally:
-        if work is not None:
-            shutil.rmtree(work, ignore_errors=True)
-
-
-def shlex_quote(x):
-    import shlex
-    return shlex.quote(x)
 
 
 def cmd_trust(a):
@@ -15913,7 +15466,7 @@ def _owner_gate(cmd, force, sub=None):
         USERS.claim(devdir, CALLER)   # the caller's own device is theirs from their first command on it
 
 
-OWN_FORCE = {'add', 'up', 'data', 'relaunch', 'remove', '_test-step', 'snapshot'}
+OWN_FORCE = {'add', 'up', 'data', 'push-file', 'relaunch', 'remove', '_test-step', 'snapshot'}
 OWNER_FORCE = False   # set by main(): an admin's --force on a shared box   # L4-0228: commands whose parser has its own --force (tests/test_users.py checks the parser against it)
 
 
@@ -15999,7 +15552,7 @@ def _member_installed_apps(a: argparse.Namespace) -> None:
     """select the installed apps a member names by path (see _installed_app), before any input check. The selected paths are
     recorded in a._installed_apps: they are resolved, so no later step reads one as a name or as a path of the caller's"""
     a._installed_apps = ()
-    if not MULTI or USERS.is_admin(CALLER) or a.cmd not in ('up', 'relaunch', 'flow', 'push-file'):
+    if not MULTI or USERS.is_admin(CALLER) or a.cmd not in ('up', 'relaunch', 'flow'):
         return
     for attr in ('app', 'target') if a.cmd == 'up' else ('app',):
         selected = _installed_app(getattr(a, attr, None))
@@ -16020,7 +15573,7 @@ def _member_io(a):
     _member_installed_apps(a)
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('flow', 'record', 'push-file')
+    bound_io = a.cmd in ('flow', 'record')
     core_io = os.environ.pop('FROSTLINE_CORE_IO_DIR', '') if bound_io else ''
     if a.cmd == 'flow' and not core_io:   # the flow engine is a step of the core's `flow`: it takes the caller's files from the core's run folder
         _refuse('flow', ('flow runs through the installed frostline command', 'frostline flow FILE.yaml'))
@@ -16028,7 +15581,6 @@ def _member_io(a):
         prefix, name = {
             'flow': ('archive-', 'plan.yaml'),
             'record': ('take-', 'output'),
-            'push-file': ('archive-', 'source.bin'),
         }[a.cmd]
         try:
             service = Path('/etc/frostline/user').read_text().strip()
@@ -16097,58 +15649,12 @@ def _member_io(a):
             except (OSError, ValueError):
                 _refuse(a.cmd, ('invalid private recording directory', 'retry through the frostline command'))
             return
-        if a.cmd == 'push-file':
-            requested = Path(a.source)
-            tar_source = work / 'source.tar'
-            is_archive = os.path.lexists(tar_source)
-            stdin_tar = a.source == '-'
-            try:
-                if ((not stdin_tar and (not requested.is_absolute() or not requested.name or '..' in requested.parts)) or '\x00' in a.source
-                        or not a.app or '\\' in a.app or '\x00' in a.app):
-                    raise ValueError('invalid source or app')
-                app = Path(a.app)
-                metadata = work / 'app'
-                if app.is_absolute():
-                    if app.suffix != '.app' or app.as_posix() != a.app or '..' in app.parts:
-                        raise ValueError('invalid app path')
-                    directory = metadata.lstat()
-                    if not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid():
-                        raise ValueError('invalid app metadata directory')
-                    plist = (metadata / 'Info.plist').lstat()
-                    if (not stat.S_ISREG(plist.st_mode) or plist.st_uid != os.getuid()
-                            or plist.st_nlink != 1 or not 0 < plist.st_size <= H.APP_PLIST_BYTES):
-                        raise ValueError('invalid app metadata custody')
-                    a._core_push_app = metadata
-                elif (len(a.app.split('/')) > 2 or any(not part or part.startswith(('.', '~')) for part in a.app.split('/'))
-                        or os.path.lexists(metadata)):
-                    raise ValueError('invalid registered app binding')
-                if stdin_tar and not is_archive or is_archive and os.path.lexists(work / name):
-                    raise ValueError('invalid private source binding')
-                if a.dest:
-                    _safe_rel(a.dest)
-                elif a.to == 'home':
-                    raise ValueError('--to home requires a destination')
-                if is_archive:
-                    tree = work / 'tree'
-                    tree.mkdir(mode=0o700)
-                    a._core_push_roots = USERS.extract_push_archive(
-                        tar_source, tree, owner=os.getuid(), root_name=None if stdin_tar else requested.name)
-                    if not stdin_tar and not (tree / requested.name).is_dir():
-                        raise ValueError('directory archive must contain the requested folder')
-                    a._core_push_tree = tree
-            except (OSError, ValueError, Fail, RuntimeError):
-                _refuse(a.cmd, ('invalid private push-file binding', 'retry through the frostline command'))
-            a._core_push_name = requested.name
-            a.source = str(tar_source if is_archive else work / name)
-            OUTS.map[a.source] = str(requested)
-            OUTS.map[str(work)] = str(requested)
-            return
         private = str(work / name)
         OUTS.map[private] = a.path
         a.path = private
         return
     member_route = MULTI and not GATED and not USERS.is_admin(CALLER)
-    caller_app = CALLER and not GATED and a.cmd in ('up', 'relaunch', 'push-file') and bool(_member_inputs(a))
+    caller_app = CALLER and not GATED and a.cmd in ('up', 'relaunch') and bool(_member_inputs(a))
     if not (member_route or caller_app):
         return
     OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs', AGENT_ROOT)
@@ -16190,9 +15696,6 @@ def _member_io(a):
         if cmd in ('up', 'relaunch') and getattr(a, 'secrets', None) not in (None, '-'):
             raise USERS.StageError(13, 'on a shared box --secrets comes on stdin (--secrets -): the frostline command reads your '
                                        'file as you and hands it over', a.secrets)
-        if cmd == 'push-file' and a.source != '-':
-            raise USERS.StageError(13, 'on a shared box push-file reads its source as you: run it through the frostline command '
-                                       '(it streams the file on stdin)', a.source)
     except USERS.StageError as e:
         OUTS.discard()
         OUTS = None
@@ -16220,8 +15723,6 @@ def _member_inputs(a):
                 if x not in installed and _pathish(x)]
     elif cmd == 'trust' and a.action == 'add-root' and a.target:
         out.append(a.target)
-    elif cmd == 'push-file' and a.app not in installed and _pathish(a.app):
-        out.append(a.app)
     elif cmd == 'data' and a.action == 'clear' and _pathish(a.target):
         out.append(a.target)
     return out
@@ -16597,7 +16098,7 @@ def main(*, headless_tree=None):
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
-            fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': core_only_verb, 'multitouch': core_only_verb,
+            fn = {'prewarm': cmd_prewarm, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': core_only_verb, 'multitouch': core_only_verb,
                   'take': cmd_take, 'frame': core_only_verb,
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': core_only_verb,
                   'forward': core_only_verb, '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,

@@ -887,29 +887,20 @@ def stage_copy(src, keep=False, skip_private=False, app_snapshot=False, motion_e
 def stage_member_input_args(raw, argv):
     """Stage the path-valued inputs of commands that do not use staged_paths(): always on a shared box; on a single-user
     box when the service user cannot read them (lab 4 t100: `trust add-root ~/.cache/.../ca.pem` failed with EACCES and
-    `push-file /run/<0700>/X.app FILE` and `data clear /run/<0700>/X.app` answered permission, so the scoreboard's
-    conduwuit and labfiles flows could not start an app). An added app's name is never staged."""
+    `data clear /run/<0700>/X.app` answered permission, so the scoreboard's conduwuit and labfiles flows could not start an app). An added app's name is never staged."""
     if not argv:
         return raw
     index = None
     if argv[:2] == ['trust', 'add-root'] or argv[:2] == ['data', 'clear']:
         index = 2
-    elif argv[0] == 'push-file':
-        index = 1
     if index is None or len(argv) <= index:
         return raw
     value = argv[index]
-    if argv[0] == 'push-file' and (installed := installed_app_argument(value)):
-        result = list(raw)
-        result[result.index(value, result.index(argv[0]) + 1)] = installed
-        argv[index] = installed
-        return result
     if argv[0] != 'trust' and not caller_app_exists(value):
         return raw  # an added app name, not an input path
-    app_snapshot = argv[0] == 'push-file'
-    if not app_snapshot and not team_member() and not must_stage(Path(value).expanduser()):
+    if not team_member() and not must_stage(Path(value).expanduser()):
         return raw  # single-user box: the service user reads it in place
-    staged, directory = stage_copy(Path(value).expanduser(), app_snapshot=app_snapshot)
+    staged, directory = stage_copy(Path(value).expanduser())
     import atexit
     import shutil
     atexit.register(shutil.rmtree, directory, True)
@@ -1019,7 +1010,7 @@ def staged_paths(raw, json_out, interactive):
 
 
 def stream_sources(argv2, sources, flags, interactive):
-    """canon4.26 (push-file, photos add): read SOURCES as you and stream them to the service user as one tar on stdin, as `add`
+    """canon4.26 (photos add): read SOURCES as you and stream them to the service user as one tar on stdin, as `add`
     does (the service user cannot read a mode-750 home). Returns the exit status; the command's output is passed through."""
     for src in sources:
         if not caller_can_see(src):
@@ -2335,8 +2326,6 @@ def main():
         passthrough = stage_member_input_args(passthrough, argv)
     except OSError as e:
         sys.exit(_out_fail(argv[0], json_out, str(e), 'frostline help %s' % argv[0], code=125, error='stage'))
-    if argv and argv[0] == 'push-file' and len(argv) > 2 and argv[2] != '-':   # canon4.26: SRC is read as you, streamed as a tar
-        sys.exit(stream_sources(['push-file', argv[1], '-'] + argv[3:], [argv[2]], flags, interactive))
     if argv and argv[:2] == ['photos', 'add'] and len(argv) > 2 and '-' not in argv[2:]:   # canon4.26: images read as you
         imgs = [x for x in argv[2:] if not x.startswith('-')]
         sys.exit(stream_sources(['photos', 'add', '-'] + [x for x in argv[2:] if x.startswith('-')], imgs, flags, interactive))

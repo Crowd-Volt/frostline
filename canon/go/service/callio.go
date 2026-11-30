@@ -69,11 +69,11 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		return wire.CheckFD(wire.FDInDir, files[0])
 	}
+	if verb.Name == "push-file" { // Go's: the file, or the tar of the folder or of stdin, and the app's Info.plist when the app is given by path
+		return checkPushSlots(specs, files)
+	}
 	if verb.Name == "multitouch" {
 		expected = wire.FDSpec{Name: "path", Kind: wire.FDInFile}
-	}
-	if verb.Impl == ImplLegacy && verb.Name == "push-file" {
-		return checkPushSlots(specs, files)
 	}
 	if expected.Name == "" {
 		if len(files) != 0 {
@@ -108,7 +108,7 @@ func checkPushBindings(args Args, specs []wire.FDSpec) error {
 	if FileArgument(args, "source") == "-" && specs[0].Kind != wire.FDInDir {
 		return errFileSlot
 	}
-	if filepath.IsAbs(FileArgument(args, "app")) != (len(specs) == 2) {
+	if len(specs) == 2 && !filepath.IsAbs(FileArgument(args, "app")) { // the Info.plist of an app is for an app given by its path
 		return errFileSlot
 	}
 	return nil

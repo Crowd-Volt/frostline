@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"syscall"
 	"time"
 
@@ -92,9 +91,9 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 	if len(c.LaunchSecrets) > 0 { // `up` is the only verb that takes them and it is served natively (service/verbs/lifecycle/up.go)
 		return artifactFailure(c, false, errLaunchSecretStdin)
 	}
-	var archiveLimit, appLimit int64
+	var archiveLimit int64
 	clean, hold := true, uint64(0) // hold is the archive budget's handle for this call
-	if c.Verb == "add" || c.Verb == "push-file" {
+	if c.Verb == "add" {
 		if c.InputFile == nil {
 			return artifactFailure(c, false, errArchiveInput)
 		}
@@ -103,36 +102,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 			return artifactFailure(c, false, err)
 		}
 		archiveLimit = st.Size()
-		if c.Verb == "push-file" {
-			if c.InputApp != nil {
-				if checkErr := wire.CheckFD(wire.FDInFile, c.InputApp); checkErr != nil {
-					return artifactFailure(c, false, checkErr)
-				}
-				metadata, metadataErr := c.InputApp.Stat()
-				if metadataErr != nil {
-					return artifactFailure(c, false, metadataErr)
-				}
-				appLimit = metadata.Size()
-				if appLimit < 1 {
-					return artifactFailure(c, false, errArchiveInput)
-				}
-			}
-			dest := service.FileArgument(c.Args, "dest")
-			depth := len(strings.FieldsFunc(dest, func(r rune) bool { return r == '/' }))
-			switch service.FileArgument(c.Args, "to") {
-			case "home":
-			case "files":
-				depth += 4
-			default:
-				depth++ // Documents
-			}
-			if dest == "" || strings.HasSuffix(dest, "/") {
-				depth++ // caller's basename is appended
-			}
-			hold, err = b.archives.reservePush(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit, depth, appLimit, c.InputKind == wire.FDInDir)
-		} else {
-			hold, err = b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit)
-		}
+		hold, err = b.archives.reserve(ctx, b.r.State, c.Principal.Account, c.Principal.UID, archiveLimit)
 		if err != nil {
 			return artifactFailure(c, false, err)
 		}
@@ -142,7 +112,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 			}
 		}()
 	}
-	iodir, err := b.privateIO(ctx, c, archiveLimit, appLimit)
+	iodir, err := b.privateIO(ctx, c, archiveLimit)
 	if iodir != "" {
 		defer func() { clean = os.RemoveAll(iodir) == nil }()
 	}
@@ -447,7 +417,7 @@ func coreNatives(ctx context.Context, bridge *legacyBridge, store *sqlite.Store,
 	}
 	natives := append(append([]service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
 		internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign)), (&observeverbs.Forward{Host: hostfacts.NewForwards(state, bridge.owners), Clock: observeverbs.RealClock()}).Native()}, //nolint:contextcheck // the scope stage answers a never-started device without a call context
-		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}, legacy.Launcher{CLI: bridge.r}, lifecycleverbs.TestHost{Runner: legacy.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, StageRoot: filepath.Join(state, "core-io")}, &bridge.pages, &lifecycleverbs.RuntimeReads{Steps: legacy.HostSteps{CLI: bridge.r}, Status: newStatusDeps(home, state, facts, store), Kit: hostfacts.KitFiles{Home: home}})...)
+		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}, legacy.Launcher{CLI: bridge.r}, lifecycleverbs.TestHost{Runner: legacy.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, StageRoot: filepath.Join(state, "core-io")}, appstore.NewPusher(state, bridge.privateDir), lifecycleverbs.PushBudget{Reserve: func(ctx context.Context, account string, uid uint32, size int64, depth int, tree bool) (uint64, error) { return bridge.archives.reservePush(ctx, state, account, uid, size, depth, tree) }, Release: bridge.archives.release}, &bridge.pages, &lifecycleverbs.RuntimeReads{Steps: legacy.HostSteps{CLI: bridge.r}, Status: newStatusDeps(home, state, facts, store), Kit: hostfacts.KitFiles{Home: home}})...)
 	natives = append(natives, (&lifecycleverbs.Flow{Runs: legacy.Flows{CLI: bridge.r, Private: bridge.privateDir}, Budget: lifecycleverbs.Budget{
 		Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) {
 			return bridge.archives.reserve(ctx, state, account, uid, size)

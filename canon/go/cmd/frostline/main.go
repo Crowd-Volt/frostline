@@ -364,7 +364,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	if app.remote != nil {
 		transfer, err = callerio.PrepareRemote(ctx, grammar, parsed.Args, home)
 	} else {
-		transfer, err = callerio.Prepare(ctx, grammar, parsed.Args, home, app.isTeam())
+		transfer, err = callerio.Prepare(callerio.WithStdin(ctx, app.stdin), grammar, parsed.Args, home, app.isTeam())
 	}
 	if err != nil {
 		return writeCommandError(app.stdout, app.stderr, verb, parsed.JSON, render.ClientUsage, err.Error(), "frostline help "+verb, 2)

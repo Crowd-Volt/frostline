@@ -73,7 +73,7 @@ class InputSnapshot(unittest.TestCase):
             self.assertEqual(C.stage_member_input_args(argv, list(argv)), ['trust', 'add-root', '/stage/cert'])
 
     def test_single_user_stages_inputs_the_service_user_cannot_read(self):
-        """lab 4 t100: trust add-root of a CA in ~/.cache (0700) and push-file with an app path under a 0700 folder"""
+        """lab 4 t100: trust add-root of a CA in ~/.cache (0700) and data clear with an app path under a 0700 folder"""
         import frostline_client as C
         stage = (Path('/stage/x'), Path('/stage'))
         with mock.patch.object(C, 'team_member', return_value=False), mock.patch.object(C, 'caller_can_see', return_value=True), \
@@ -81,13 +81,11 @@ class InputSnapshot(unittest.TestCase):
             with mock.patch.object(C, 'must_stage', return_value=True):
                 argv = ['trust', 'add-root', '/home/me/.cache/ca.pem']
                 self.assertEqual(C.stage_member_input_args(argv, list(argv)), ['trust', 'add-root', '/stage/x'])
-                argv = ['push-file', '/run/lab/Delta.app', '/home/me/f.nes', '--to', 'files']
-                self.assertEqual(C.stage_member_input_args(argv, list(argv))[:2], ['push-file', '/stage/x'])
                 argv = ['data', 'clear', '/run/lab/Delta.app']
                 self.assertEqual(C.stage_member_input_args(argv, list(argv)), ['data', 'clear', '/stage/x'])
             with mock.patch.object(C, 'must_stage', return_value=False):   # the service user reads it in place
                 argv = ['trust', 'add-root', '/var/tmp/ca.pem']
                 self.assertEqual(C.stage_member_input_args(argv, list(argv)), argv)
         with mock.patch.object(C, 'team_member', return_value=False), mock.patch.object(C, 'caller_can_see', return_value=False):
-            argv = ['push-file', 'Wikipedia', '/home/me/f.txt']   # an added app's name
+            argv = ['data', 'clear', 'Wikipedia']   # an added app's name
             self.assertEqual(C.stage_member_input_args(argv, list(argv)), argv)

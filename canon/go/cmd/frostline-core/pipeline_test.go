@@ -227,6 +227,16 @@ func callNative(t *testing.T, sock, name string) reply {
 		must(t, w.Send(c, ro))
 		_ = ro.Close()
 		_ = input.Close()
+	case "push-file": // a file comes in a descriptor
+		input, err := os.CreateTemp(t.TempDir(), "push-*.bin")
+		must(t, err)
+		c.Args = json.RawMessage(`{"app":"Demo","source":"/caller/f"}`)
+		c.FDs = []wire.FDSpec{{Name: "source", Kind: wire.FDInFile}}
+		ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
+		must(t, err)
+		must(t, w.Send(c, ro))
+		_ = ro.Close()
+		_ = input.Close()
 	case "multitouch": // a gesture file comes in a descriptor
 		input, err := os.CreateTemp(t.TempDir(), "gesture-*.json")
 		must(t, err)

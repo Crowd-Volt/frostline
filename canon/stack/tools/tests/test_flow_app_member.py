@@ -104,7 +104,6 @@ class FlowAppAsMember(unittest.TestCase):
                 (['up', name], F._launch_up),   # the lab route's own launch (the runtime's launches run it); the core's `up` never reads the service's disk
                 (['up', '--app', name], F._launch_up),
                 (['relaunch', '--app', name], lambda a: F._relaunch_stage({}, a)),
-                (['push-file', name, '-'], F.cmd_push_file),
                 (['data', 'clear', name], lambda a: LC.data(a, F.CommandHost(vars(F)))),
             ):
                 with self.subTest(argv=argv), mock.patch.object(F, 'MULTI', True), \

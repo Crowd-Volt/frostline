@@ -54,7 +54,7 @@ func extractTree(r io.ReaderAt, size int64, dst string) error {
 	section := io.NewSectionReader(r, 0, size)
 	counter := &countingReader{r: section}
 	archive := tar.NewReader(counter)
-	paths := newBundlePaths(treeCap, treeDepth)
+	paths := newBundlePaths(treeDepth)
 	links := map[string]string{}
 	var total, written int64
 	count := 0
@@ -298,7 +298,7 @@ func unzip(f io.ReaderAt, size int64, work string, space *room) error {
 			return usage(msg, unsafePathWhy(msg), "")
 		}
 	}
-	paths := newBundlePaths(lifecycle.AppArchiveEntries, lifecycle.AppArchiveDepth)
+	paths := newBundlePaths(lifecycle.AppArchiveDepth)
 	writes := make([]zipEntry, 0, len(z.File))
 	for _, entry := range z.File {
 		if skipName(entry.Name) || strings.Contains("/"+entry.Name, "/__MACOSX/") {
@@ -401,7 +401,7 @@ func untar(src io.Reader, work, shown string, space *room) error {
 		stream = bzip2.NewReader(buffered)
 	}
 	archive := tar.NewReader(stream)
-	paths := newBundlePaths(lifecycle.AppArchiveEntries, lifecycle.AppArchiveDepth)
+	paths := newBundlePaths(lifecycle.AppArchiveDepth)
 	links := map[string]string{}
 	files := map[string]bool{}
 	var total, metadata int64

@@ -2,7 +2,7 @@
 
 import argparse
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from typing import TypedDict, cast
 
 import frostline_cliux as CU
@@ -45,7 +45,6 @@ def build_parser(
     advanced_help: Callable[[str], str],
     duration: Callable[[str], float | str],
     add_input_options: Callable[[dict[str, argparse.ArgumentParser]], None],
-    push_places: Iterable[str],
     *,
     command: str | None = None,
 ) -> argparse.ArgumentParser:
@@ -133,29 +132,7 @@ def build_parser(
     registered("APPS")
     registered("REMOVE")
     registered("DATA")
-    if wanted("push-file"):
-        pf = sub.add_parser(
-            "push-file",
-            help="put a file or folder into an app's home on this device (its Documents by default)",
-            **ex(
-                "frostline push-file KeePassium vault.kdbx                Documents/vault.kdbx (On My iPhone > KeePassium)",
-                "frostline push-file Delta game.nes --to files             On My iPhone (the document picker lists it)",
-                'frostline push-file MyApp seed.json "Library/Application Support/seed.json" --to home',
-            ),
-        )
-        pf.add_argument("app", help="the app (added name, bundle id or .app path)")
-        pf.add_argument("source", help="a file or folder (- = a tar on stdin)")
-        pf.add_argument(
-            "dest",
-            nargs="?",
-            help="the name or relative path inside the place (end with / for a folder); default SOURCE's name",
-        )
-        pf.add_argument(
-            "--to",
-            choices=sorted(push_places),
-            default="documents",
-            help="documents (default), files (On My iPhone) or home",
-        )
+    registered("PUSH_FILE")
     if wanted("trust"):
         tr = sub.add_parser(
             "trust",
