@@ -154,6 +154,9 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
     if method not in _STOP | _BOOT or verb != a.serves:
         raise host.Fail("usage", f"the runtime has no request {method!r} of {a.serves}")
     if verb == "down":
+        # the solo session is an admin's. `down --all`'s two phases name no device either, and bound themselves by the caller
+        if host.SOLO and method not in ("stop.all-begin", "stop.all-end"):
+            host._owner_gate("down", False)
         if set(spec) - set(_STOP_FIELDS.split()):
             raise host.Fail("usage", f"{method} is not asked with those fields")
         stop = dict.fromkeys(

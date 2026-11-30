@@ -94,6 +94,10 @@ type Native struct {
 	// NothingRunning, when set, is the answer to a member's call on their default device when nothing was ever started there: the
 	// device has no owner yet, so the call has no grant, and "no app is running" is what it needs to hear (the input verbs).
 	NothingRunning func(*Request) Reply
+	// EveryDevice reports a call that, when it names no device, means every device of the caller (`down --all`): the scope stage
+	// picks no device for it, authz grants it without one (a Code Mode run is still refused), and the handler alone decides which
+	// devices it touches, so it must scope them to the caller.
+	EveryDevice func(Args) bool
 	// Name is the verb, as the manifest names it.
 	Name string
 	// Repeat is what the same call sent twice does.

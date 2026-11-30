@@ -97,6 +97,38 @@ class Stops(unittest.TestCase):
                     )
                     self.assertEqual(getattr(got, key), shown, (method, key))
 
+    # A stop that names no device is asked with --solo, the admins' whole-box session. `down --all` asks its two phases that
+    # way for every caller, and the gate refused a member's, so no member's `down --all` ran on a team box.
+    def test_a_solo_stop_passes_the_owner_gate_except_for_down_alls_two_phases(
+        self,
+    ) -> None:
+        for method, (_phase, spec) in self.SPECS.items():
+            for solo in (True, False):
+                with (
+                    self.subTest(method=method, solo=solo),
+                    mock.patch.object(lifecycle, "down_step", return_value={}),
+                ):
+                    gate = ask("down", method, spec, SOLO=solo)[1]._owner_gate
+                    gated = solo and method not in ("stop.all-begin", "stop.all-end")
+                    self.assertEqual(
+                        gate.call_args_list,
+                        [mock.call("down", False)] if gated else [],
+                    )
+
+    def test_a_refused_solo_stop_does_nothing(self) -> None:
+        with (
+            mock.patch.object(lifecycle, "down_step") as step,
+            self.assertRaises(SystemExit),
+        ):
+            ask(
+                "down",
+                "stop.ask",
+                self.SPECS["stop.ask"][1],
+                SOLO=True,
+                _owner_gate=mock.MagicMock(side_effect=SystemExit(2)),
+            )
+        step.assert_not_called()
+
     def test_begin_answers_the_epoch_and_the_overlay(self) -> None:
         with mock.patch.object(
             lifecycle,

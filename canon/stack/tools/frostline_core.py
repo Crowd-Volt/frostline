@@ -15974,7 +15974,8 @@ def main(*, headless_tree=None):
     if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG, a.cmd)):
         _refuse(a.cmd, refused)
     gate_cmd = {'_runtime': getattr(a, 'serves', None), '_test-step': 'test', '_record-capture': 'record'}.get(a.cmd, a.cmd)   # a step is gated as the verb it serves
-    if not read_command and a.dev_overlay is None and a.cmd != '_supervise' and not (gate_cmd == 'up' and _DEV_ARG == 'auto'):
+    solo_stop = SOLO and not _DEV_ARG and a.cmd == '_runtime' and gate_cmd == 'down'   # its request names the phase: lifecycle.serve gates it
+    if not read_command and a.dev_overlay is None and a.cmd != '_supervise' and not solo_stop and not (gate_cmd == 'up' and _DEV_ARG == 'auto'):
         _owner_gate(gate_cmd, force, sub=getattr(a, 'action', None))
     if a.cmd == '_supervise' and not a.pool_refill:
         sys.exit(cmd_supervise(a.sid, step=a.step, resume_fd=a.resume_fd, resume_sha256=a.resume_sha256, overlay_source=a.overlay_source))

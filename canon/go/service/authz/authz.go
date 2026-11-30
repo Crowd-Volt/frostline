@@ -178,6 +178,8 @@ type Request struct {
 	Force        bool     // --force
 	Read         bool     // the verb is a read (ReadOnly, DeviceReads, ResolvedReads)
 	RunOwnerOnly bool     // a Code Mode inner call: only a device the member owns
+	// EveryDevice: the call names no device and means every device of the caller (`down --all`); its handler scopes them.
+	EveryDevice bool
 }
 
 // Denial is a refusal in the CLI's own words: one JSON line {ok:false, error:"permission", message, next, ...} and exit 2.
@@ -605,8 +607,8 @@ func setupCheck(r *Request, admin bool) *Denial {
 
 // deviceCheck is frostline_users.device_check for every case decidable without a device's live session state.
 func deviceCheck(c Caller, r *Request, admin bool, v *view) Verdict {
-	if ReadOnly(r.Verb) || NoDevice(r.Verb) || (r.Verb == "data" && r.Sub == "list") {
-		return Allowed{ok: true}
+	if ReadOnly(r.Verb) || NoDevice(r.Verb) || (r.Verb == "data" && r.Sub == "list") || (r.EveryDevice && r.Device == "") {
+		return Allowed{ok: true} // no one device to check
 	}
 	if r.Device == "" || r.Device == "auto" {
 		return LegacyOnly{ok: true} // the solo session, or a device the verb resolves from the caller's sessions

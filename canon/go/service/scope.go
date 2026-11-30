@@ -56,11 +56,12 @@ func (s *Server) timeScale(device string) model.TimeScale {
 // call then keeps its deferral, so nothing is allowed on a guess). A refusal ends the call: two or more
 // devices are up, or the records could not be read for a read, which never falls back to the default device.
 //
-// A Code Mode or MCP call that names no device is not resolved: Decide refuses it, as before.
-func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call) (device string, refusal *wire.Error) {
+// A Code Mode or MCP call that names no device is not resolved: Decide refuses it, as before. A call that means every device
+// of the caller (Native.EveryDevice) is not resolved either: however many are up, it does not guess one.
+func (s *Server) defaultScope(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, args Args) (device string, refusal *wire.Error) {
 	native, ok := s.cfg.Natives.Lookup(verb.Name)
 	if !ok || verb.Impl != ImplGo || (!native.OnLiveDevice && !native.OwnDevice) || !caller.Team || caller.Account == "" || w.Device != "" ||
-		w.RunOwnerOnly {
+		w.RunOwnerOnly || everyDevice(&native, args) {
 		return "", nil
 	}
 	if !native.OnLiveDevice { // the launch verbs: the caller's own default device, whatever they have up
@@ -120,7 +121,7 @@ func (s *Server) nothingRunning(ctx context.Context, caller authz.Caller, verb *
 func (s *Server) permit(caller authz.Caller, verb *Verb, w *wire.Call, args Args) (authz.Allowed, authz.LegacyOnly, *authz.Denial, *wire.Error) {
 	ctx, cancel := context.WithTimeout(context.Background(), scopeReadLimit)
 	defer cancel()
-	device, refusal := s.defaultScope(ctx, caller, verb, w)
+	device, refusal := s.defaultScope(ctx, caller, verb, w, args)
 	if refusal != nil {
 		return authz.Allowed{}, authz.LegacyOnly{}, nil, refusal
 	}
@@ -159,6 +160,11 @@ func (s *Server) routed(ctx context.Context, caller authz.Caller, verb *Verb, w 
 	return grant, deferred, nil, nil
 }
 
+// everyDevice reports a call its verb says means every device of the caller.
+func everyDevice(native *Native, args Args) bool {
+	return native.EveryDevice != nil && native.EveryDevice(args)
+}
+
 // severalDevices is the Python CLI's refusal for a call that names no device while two or more are up.
 func severalDevices(verb string, live []string) *wire.Error {
 	message := fmt.Sprintf("you have %d devices up (%s) and this call names none: no call lands on a device by guessing",
@@ -188,6 +194,9 @@ func unreadDevices(verb string) *wire.Error {
 func (s *Server) decide(ctx context.Context, caller authz.Caller, verb *Verb, w *wire.Call, args Args) authz.Verdict {
 	request := &authz.Request{Verb: verb.Name, Sub: args.Sub(), Device: string(w.Device), Force: args.Force(),
 		Flags: args.Flags(), Read: isRead(verb.Name), RunOwnerOnly: w.RunOwnerOnly}
+	if native, ok := s.cfg.Natives.Lookup(verb.Name); ok && w.Device == "" {
+		request.EveryDevice = everyDevice(&native, args)
+	}
 	verdict := authz.Decide(caller, request, s.cfg.Facts)
 	if _, deferred := verdict.(authz.LegacyOnly); !deferred || s.cfg.Sessions == nil || verb.Impl != ImplGo ||
 		!w.RunOwnerOnly || !s.actsOnLiveDevice(verb.Name) || authz.LateReadGate(verb.Name) || caller.Account == "" ||

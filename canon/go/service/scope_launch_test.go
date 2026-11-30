@@ -52,7 +52,7 @@ func TestScopeMeansTheCallersDefaultDeviceForALaunch(t *testing.T) {
 			t.Parallel()
 			server := &Server{cfg: Config{Facts: scopeFacts{map[string]string{}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 				Sessions: &scopeSessions{live: map[string][]string{"alice": tc.live}}, Natives: natives}}
-			device, refusal := server.defaultScope(t.Context(), tc.caller, &Verb{Name: tc.verb, Impl: ImplGo}, &wire.Call{Device: wire.DeviceID(tc.device)})
+			device, refusal := server.defaultScope(t.Context(), tc.caller, &Verb{Name: tc.verb, Impl: ImplGo}, &wire.Call{Device: wire.DeviceID(tc.device)}, noArgs{})
 			if (refusal != nil) != tc.wantRefusal {
 				t.Fatalf("refusal %v, want %v", refusal, tc.wantRefusal)
 			}
