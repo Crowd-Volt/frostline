@@ -259,6 +259,7 @@ NATIVE = frozenset(
         "_owner",
         "_session",
         "_enroll",
+        "claim",
         "apps",
         "audio",
         "autopsy",

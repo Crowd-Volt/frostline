@@ -108,6 +108,11 @@ func (s *Store) ClaimOwner(ctx context.Context, kind OwnerKind, name, owner stri
 	return n > 0, nil
 }
 
+// ClaimDeviceOwner is ClaimOwner for a device (hostfacts.LifecycleBook): owned is true when owner holds the device afterwards.
+func (s *Store) ClaimDeviceOwner(ctx context.Context, device, owner string) (owned bool, err error) {
+	return s.ClaimOwner(ctx, OwnerDevice, device, owner)
+}
+
 // ClearOwner forgets kind/name's owner (a run that was removed).
 func (s *Store) ClearOwner(ctx context.Context, kind OwnerKind, name string) error {
 	if err := ValidOwnerRecord(kind, name, ""); err != nil {

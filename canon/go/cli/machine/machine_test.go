@@ -118,7 +118,7 @@ func TestCallRunsThisFrontWithTheContextAndANormalisedEnvironment(t *testing.T) 
 // A front that records its words and the allowlist mark, and keeps what a real one keeps: the forwards (a daemon's pid and start
 // time each) and the RN session (its keeper's pid), so the tests can see whose is whose. It answers as the real front does:
 // `forward PORT` the new forward, `forward status` the live ones, `rn up` the keeper's pid, `rn status` the live keeper's, and
-// ok to the rest. A file `slow-up` makes `rn up` take a second and end early (as an interrupted front does) on SIGTERM; a file
+// ok to the rest. `claim ID` answers ok, or a refusal while a file `refuse-claim` exists. A file `slow-up` makes `rn up` take a second and end early (as an interrupted front does) on SIGTERM; a file
 // `deaf-up` makes it take a second and ignore SIGTERM.
 func recordingFront(t *testing.T) (front, log string) {
 	t.Helper()
@@ -147,6 +147,9 @@ case "$1 $2" in
 "rn status")
   if [ -e $S/keeper ]; then echo "{\"ok\":true,\"keeper_pid\":$(cat $S/keeper)}"; else echo '{"ok":false,"error":"rn","message":"no RN session"}'; exit 1; fi;;
 "rn down") rm -f $S/keeper; echo '{"ok":true}';;
+claim\ *)
+  if [ -e $S/refuse-claim ]; then echo '{"ok":false,"error":"permission","message":"device a-s1 belongs to another account, so it cannot be claimed"}'; exit 1; fi
+  echo "{\"ok\":true,\"device\":\"a-$2\",\"owner\":\"alice\"}";;
 forward\ [0-9]*) next; echo "$n $n.5" > $S/fwd-$2; echo "{\"ok\":true,\"forward\":{\"id\":\"$2\",\"pid\":$n,\"since\":$n.5}}";;
 *) echo '{"ok":true}';;
 esac
@@ -220,13 +223,13 @@ func TestAnAnonymousSessionLearnsItsDeviceFromTheBox(t *testing.T) {
 	if got := session.Call(t.Context(), codemode.ToolRN, upCall()); !got.IsTrue("ok") {
 		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
 	}
-	if got := lines(t, log); len(got) != 1 || got[0] != "--context box --device a-s1 rn up RnShell --json [|]" {
+	if got := lines(t, log); len(got) != 2 || got[0] != "--context box --device a-s1 claim s1 --json [|]" || got[1] != "--context box --device a-s1 rn up RnShell --json [|]" {
 		t.Fatalf("the front ran %q", got)
 	}
 	// Once named, a later line cannot rename it.
 	session.Observe([]byte(`{"jsonrpc":"2.0","id":9,"result":{"instructions":"Agent session s2 uses device rowan-2. Reconnect with frostline mcp --session s2."}}`))
 	session.Call(t.Context(), codemode.ToolRN, raw(map[string]any{"action": "status"}))
-	if got := lines(t, log); got[1] != "--context box --device a-s1 rn status --json [|]" {
+	if got := lines(t, log); got[2] != "--context box --device a-s1 rn status --json [|]" {
 		t.Fatalf("%q", got)
 	}
 }
@@ -403,30 +406,70 @@ func TestACallThatStartedNothingLeavesNothingToEnd(t *testing.T) {
 	}
 }
 
-// The first rn up on a device nobody has started: the box's refusal gets the exact next step (a device is the member's only
-// after its first up), not the box's "ask the box admin".
-func TestAFreshSessionDeviceIsToldHowToStartItsFirstRN(t *testing.T) {
-	front := filepath.Join(t.TempDir(), "front")
-	body := "#!/bin/sh\necho '{\"ok\":false,\"error\":\"rn\",\"device_started\":false,\"message\":\"the device forward closed before startup: permission: start forwards on a device assigned to your member account\",\"next\":\"frostline forward ls; ask the box admin\"}'\nexit 1\n"
-	if err := os.WriteFile(front, []byte(body), 0o700); err != nil { //nolint:gosec // a test script
+// The first rn up (or forward start) on the session's own fresh device claims it first, once: the box arms a forward only for a
+// device's owner, and a session's device is owned after its first up, which an agent's first rn up cannot wait for.
+func TestTheFirstRNOnTheSessionsOwnDeviceClaimsItFirst(t *testing.T) {
+	front, log := recordingFront(t)
+	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "")
+	session.Learn("s1", "a-s1")
+	if got := session.Call(t.Context(), codemode.ToolRN, upCall()); !got.IsTrue("ok") {
+		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
+	}
+	session.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "start", "port": number("18992")}))
+	session.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "status"}))
+	want := []string{
+		"--context box --device a-s1 claim s1 --json [|]",
+		"--context box --device a-s1 rn up RnShell --json [|]",
+		"--context box --device a-s1 forward 18992 --json [|]",
+		"--context box --device a-s1 forward status --json [|]",
+	}
+	if got := lines(t, log); !slices.Equal(got, want) {
+		t.Fatalf("the front ran %q, want %q", got, want)
+	}
+}
+
+// Only the session's own device is claimed: a device the session was given, another session's device named in a call, and calls
+// that arm nothing (status, allow, rm) never run `claim`.
+func TestOnlyTheSessionsOwnDeviceIsClaimed(t *testing.T) {
+	front, log := recordingFront(t)
+	given := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "rowan-2")
+	given.Learn("s1", "a-s1") // the box named a-s1, but the session was given rowan-2, which stays
+	given.Call(t.Context(), codemode.ToolRN, upCall())
+	own := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "")
+	own.Learn("s1", "a-s1")
+	own.Call(t.Context(), codemode.ToolRN, raw(map[string]any{"action": "up", "app": "RnShell", "device": "a-s2"}))
+	own.Call(t.Context(), codemode.ToolRN, raw(map[string]any{"action": "up", "app": "RnShell", "device": "a-s1x"}))
+	own.Call(t.Context(), codemode.ToolRN, raw(map[string]any{"action": "status"}))
+	own.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "rm", "port": number("1")}))
+	for _, line := range lines(t, log) {
+		if strings.Contains(line, "claim") {
+			t.Fatalf("a claim was asked for: %q", lines(t, log))
+		}
+	}
+}
+
+// The box refuses a claim (another account owns the device): that is the call's answer, and nothing is armed. A refusal does not
+// stick: the next call asks again.
+func TestARefusedClaimIsTheAnswerAndArmsNothing(t *testing.T) {
+	front, log := recordingFront(t)
+	refuse := filepath.Join(filepath.Dir(front), "refuse-claim")
+	if err := os.WriteFile(refuse, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct{ device, app, next string }{
-		{"a-s1", "RnShell", `d.up("RnShell"); d.down();`},
-		{"a-s1", "", `d.up("YOUR_APP"); d.down();`},
-		{"rowan-2", "RnShell", "ask the box admin"},
-	} {
-		session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, c.device)
-		args := map[string]any{"action": "up"}
-		if c.app != "" {
-			args["app"] = c.app
-		}
-		got := session.Call(t.Context(), codemode.ToolRN, raw(args))
-		if got.IsTrue("ok") || !strings.Contains(got.Text("next"), c.next) {
-			t.Errorf("%s %s: next is %q, want it to name %q", c.device, c.app, got.Text("next"), c.next)
-		}
-		if c.device == "a-s1" && (strings.Contains(got.Text("next"), "ask the box admin") || !strings.Contains(got.Text("next"), "call rn up again")) {
-			t.Errorf("the session device's next step is not the exact one: %q", got.Text("next"))
-		}
+	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "")
+	session.Learn("s1", "a-s1")
+	got := session.Call(t.Context(), codemode.ToolRN, upCall())
+	if got.IsTrue("ok") || got.Text("error") != "permission" || !strings.Contains(got.Text("message"), "another account") || got.Text("next") == "" {
+		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
+	}
+	if err := os.Remove(refuse); err != nil {
+		t.Fatal(err)
+	}
+	if again := session.Call(t.Context(), codemode.ToolRN, upCall()); !again.IsTrue("ok") {
+		t.Fatalf("%s", again.JSON(codemode.JSONStyle{Compact: true}))
+	}
+	want := []string{"--context box --device a-s1 claim s1 --json [|]", "--context box --device a-s1 claim s1 --json [|]", "--context box --device a-s1 rn up RnShell --json [|]"}
+	if all := lines(t, log); !slices.Equal(all, want) {
+		t.Fatalf("the front ran %q, want %q", all, want)
 	}
 }

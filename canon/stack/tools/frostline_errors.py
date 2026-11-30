@@ -9,6 +9,7 @@ import pwd
 import stat
 import sys
 import time
+from collections.abc import Iterable
 
 
 def _clock(t):
@@ -363,10 +364,25 @@ def _cannot_read(path, access=os.access, stat_fn=os.stat):
     return None if access(path, os.R_OK) else 'denied'
 
 
-def caller_readable(text, access=os.access, stat_fn=os.stat, root=None):
+def typed_paths(argv: Iterable[object] | None) -> set[str]:
+    """the absolute paths of the caller's own command line (an argument, or a word in one such as a --step text): theirs to read about"""
+    import shlex
+    out = set()
+    for arg in argv or ():
+        if not isinstance(arg, str) or len(arg) > 4096:
+            continue
+        try:
+            words = shlex.split(arg)
+        except ValueError:
+            words = arg.split()
+        out.update(w for w in [arg, *words] if w.startswith('/') and '\n' not in w)
+    return out
+
+
+def caller_readable(text, access=os.access, stat_fn=os.stat, root=None, typed: Iterable[str] = ()):
     """-> (text without pointers to files this account cannot read, [those paths]). "see PATH" goes; a path elsewhere in
     the sentence becomes "a log only the administrator can read". A missing file is only removed after "see". root
-    (uid 0) reads everything: unchanged."""
+    (uid 0) reads everything: unchanged. TYPED are the paths of the caller's own command line (typed_paths): never hidden."""
     global _PATH_IN_TEXT
     import re
     if not text or not isinstance(text, str) or (os.geteuid() == 0 if root is None else root):
@@ -378,6 +394,8 @@ def caller_readable(text, access=os.access, stat_fn=os.stat, root=None):
     def swap(m):
         path = m.group('path').rstrip('.:')
         tail = m.group('path')[len(path):]
+        if path in typed:
+            return m.group(0)
         why = _cannot_read(path, access, stat_fn)
         if why is None or (why == 'missing' and not m.group('see')):
             return m.group(0)

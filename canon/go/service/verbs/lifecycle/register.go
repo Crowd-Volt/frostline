@@ -16,6 +16,7 @@ func ReadsOf(host ports.LifecycleHost, facts authz.Facts, serviceUID uint32) *Re
 		Sessions:    host.Sessions,
 		Owners:      host.DeviceOwners,
 		RunOwners:   host.RunOwners,
+		ClaimDevice: host.ClaimDevice,
 		Profiles:    host.Profiles,
 		Types:       host.DeviceTypes,
 		Apps:        host.Apps,
@@ -71,7 +72,7 @@ func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, dow
 	lend.Lend("up", up.Handle)
 	lend.Lend("down", down.Handle)
 	test := &Test{Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, StageRoot: tests.StageRoot, Reads: *reads}
-	return []service.Native{up.Native(), relaunch.Native(), test.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
+	return []service.Native{(&Claim{Reads: *reads}).Native(), up.Native(), relaunch.Native(), test.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
 		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges, Gate: service.GrantRequired}, down.Native(),
 		read("apps", (&Apps{Reads: *reads}).Handle), read("devices", (&Devices{Reads: *reads}).Handle), read("ps", (&Ps{Reads: *reads}).Handle)}
 }

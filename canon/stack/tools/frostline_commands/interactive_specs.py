@@ -597,6 +597,50 @@ SHOT = Command[ShotArgs, Host, Result | None](
 )
 
 
+def _internal_manifest(
+    name: str,
+    *,
+    device_gate: str = "exempt",
+    shared_box: str = "member",
+    stdin: bool = False,
+    deadline: int = 300,
+    scope: tuple[str, ...] = (),
+    policy: tuple[str, str] | None = None,
+    module: str = "observation",
+) -> dict[str, dict[str, object]]:
+    """The manifest row of a verb the core serves for the box's own tools: no MCP tool, no skill text."""
+    return {
+        name: {
+            "parser": "frostline.parser",
+            "json": "global",
+            "human": "frostline_human.render:fallback",
+            "mcp": {},
+            "guard": {
+                "device_gate": device_gate,
+                "screen": False,
+                "shared_box": shared_box,
+                "stdin": stdin,
+                "default_deadline_s": deadline,
+                "serve_scope": list(scope),
+            },
+            "kit": [
+                "frostline.py",
+                "frostline_commands/host.py",
+                f"frostline_commands/{module}.py",
+                "frostline_commands/schema.py",
+                "frostline_core.py",
+                "frostline_guard.py",
+                "frostline_human.py",
+                "frostline_parser.py",
+            ],
+            "policy": list(policy) if policy else None,
+            "skill": False,
+            "cli_only": "This route has no dedicated tool in the current MCP surface.",
+            "not_in_skill": "Internal entry point.",
+        }
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class BlobArgs:
     action: str | None = flag(
@@ -614,36 +658,7 @@ BLOB = Command[BlobArgs, Host, Result | None](
     args_type=BlobArgs,
     handler=LazyHandler("observation", "blob"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs={
-        "_blob": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": True,
-                "default_deadline_s": 300,
-                "serve_scope": [],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": None,
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Internal entry point.",
-        }
-    },
+    manifest_verbs=_internal_manifest("_blob", stdin=True),
 )
 
 
@@ -666,36 +681,7 @@ OWNER = Command[OwnerArgs, Host, Result | None](
     args_type=OwnerArgs,
     handler=LazyHandler("observation", "owner"),
     routes=frozenset((Route.LOCAL,)),
-    manifest_verbs={
-        "_owner": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "runtime/admin",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": [],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": None,
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Internal entry point.",
-        }
-    },
+    manifest_verbs=_internal_manifest("_owner", shared_box="runtime/admin"),
 )
 
 
@@ -721,36 +707,7 @@ SESSION = Command[SessionArgs, Host, Result | None](
     args_type=SessionArgs,
     handler=LazyHandler("observation", "session"),
     routes=frozenset((Route.LOCAL,)),
-    manifest_verbs={
-        "_session": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "runtime/admin",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": [],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": None,
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Internal entry point.",
-        }
-    },
+    manifest_verbs=_internal_manifest("_session", shared_box="runtime/admin"),
 )
 
 
@@ -772,36 +729,32 @@ ENROLL = Command[EnrollArgs, Host, Result | None](
     args_type=EnrollArgs,
     handler=LazyHandler("observation", "enroll"),
     routes=frozenset((Route.LOCAL, Route.MEMBER)),
-    manifest_verbs={
-        "_enroll": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "exempt",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": [],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": None,
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Internal entry point.",
-        }
-    },
+    manifest_verbs=_internal_manifest("_enroll"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimArgs:
+    session: str | None = flag(
+        None, "session", help="your agent session's id: its own device is a-ID"
+    )  # frostline-core's handler checks it
+
+
+# An agent claims its own fresh session device (a-ID) before its first `up`, so the box arms its forwards for it. Served natively by
+# frostline-core (service/verbs/lifecycle claim.go); the Python CLI never executes it.
+CLAIM = Command[ClaimArgs, Host, Result | None](
+    name="claim",
+    examples=("frostline claim 9f48225f",),
+    args_type=ClaimArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER)),
+    manifest_verbs=_internal_manifest(
+        "claim",
+        deadline=30,
+        scope=("drive",),
+        policy=("claim", "help"),
+        module="host_reads",
+    ),
 )
 
 
@@ -815,36 +768,7 @@ EVIDENCE = Command[EvidenceArgs, Host, Result | None](
     args_type=EvidenceArgs,
     handler=LazyHandler("observation", "evidence"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
-    manifest_verbs={
-        "_evidence": {
-            "parser": "frostline.parser",
-            "json": "global",
-            "human": "frostline_human.render:fallback",
-            "mcp": {},
-            "guard": {
-                "device_gate": "owner",
-                "screen": False,
-                "shared_box": "member",
-                "stdin": False,
-                "default_deadline_s": 300,
-                "serve_scope": [],
-            },
-            "kit": [
-                "frostline.py",
-                "frostline_commands/host.py",
-                "frostline_commands/observation.py",
-                "frostline_commands/schema.py",
-                "frostline_core.py",
-                "frostline_guard.py",
-                "frostline_human.py",
-                "frostline_parser.py",
-            ],
-            "policy": None,
-            "skill": False,
-            "cli_only": "This route has no dedicated tool in the current MCP surface.",
-            "not_in_skill": "Internal entry point.",
-        }
-    },
+    manifest_verbs=_internal_manifest("_evidence", device_gate="owner"),
 )
 
 

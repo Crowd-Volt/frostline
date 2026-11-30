@@ -76,6 +76,26 @@ class UpResult(unittest.TestCase):
         self.assertEqual(ERR.caller_readable(TRACE, root=True), (TRACE, []))
 
 
+    def test_a_path_the_caller_typed_is_never_hidden_from_them(self) -> None:
+        """4.38.8 smoke: `take /home/m/take-ok` and `--step "screenshot /home/m/x.png"` were answered "cannot write into a log only
+        the administrator can read": the service user cannot stat a member's home, so their own path was swapped out. A path in the
+        caller's own command line is theirs to read about; a daemon's log still is not."""
+        def stat_fn(p: str) -> os.stat_result:
+            raise PermissionError(13, 'Permission denied', p)
+        argv = ['take', '/home/t4388l/take-ok', '--step', 'screenshot /home/t4388l/x.png', '--frame-step=60']
+        typed = ERR.typed_paths(argv)
+        self.assertEqual(sorted(typed), ['/home/t4388l/take-ok', '/home/t4388l/x.png'])
+        for msg in ('cannot write into /home/t4388l/take-ok',
+                    '--step screenshot /home/t4388l/x.png: a step takes no file path (the service user\'s front would write it)'):
+            self.assertEqual(ERR.caller_readable(msg, stat_fn=stat_fn, root=False, typed=typed), (msg, []))
+            self.assertIn('a log only the administrator can read', ERR.caller_readable(msg, stat_fn=stat_fn, root=False)[0])
+        both = 'cannot write into /home/t4388l/take-ok; see ' + DENIED
+        out, hidden = ERR.caller_readable(both, stat_fn=stat_fn, root=False, typed=typed)
+        self.assertEqual((out, hidden), ('cannot write into /home/t4388l/take-ok', [DENIED]))
+        for odd in ('take "unbalanced', '', '--step', 'x' * 5000):   # an argument that does not parse as words is still read
+            ERR.typed_paths(['take', odd])
+
+
 class KeptLogs(unittest.TestCase):
     def test_the_failed_helpers_log_is_listed_kept_and_readable_as_a_service(self):
         with tempfile.TemporaryDirectory() as d:

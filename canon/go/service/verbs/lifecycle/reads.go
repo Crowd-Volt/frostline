@@ -22,11 +22,14 @@ import (
 // Reads are the host facts the read verbs of the family (apps, devices, ps) answer from. The core wires them (adapters/
 // hostfacts and the state store); tests replace them.
 type Reads struct {
-	Facts       authz.Facts
-	BgFrozen    func() *lifecycle.BgPause
-	Procs       func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
-	Owners      func(ctx context.Context) (map[string]string, error)
-	RunOwners   func(ctx context.Context) (map[string]string, error)
+	Facts     authz.Facts
+	BgFrozen  func() *lifecycle.BgPause
+	Procs     func(ctx context.Context, scope lifecycle.ProcScope) ([]lifecycle.DeviceProc, error)
+	Owners    func(ctx context.Context) (map[string]string, error)
+	RunOwners func(ctx context.Context) (map[string]string, error)
+	// ClaimDevice records account as the owner of device when nothing owns it, in one statement, and answers whether account
+	// owns it afterwards (never replacing another account's record).
+	ClaimDevice func(ctx context.Context, device, account string) (owned bool, err error)
 	Profiles    func() ([]status.Profile, error)
 	Types       func() ([]lifecycle.DeviceType, error)
 	Apps        func(caller string) ([]lifecycle.App, error)

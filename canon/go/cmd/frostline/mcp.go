@@ -3,8 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -123,7 +121,7 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 		_, _ = fmt.Fprintln(app.stdout, mcpinstall.ConnectLine(app.getenv))
 		return 0, true
 	case len(words) > 0 && words[0] == "call":
-		return app.mcpCall(ctx, words[1:], device), true
+		return app.mcpCall(ctx, words[1:], device, nil), true
 	}
 	options, problem := parseMCP(words)
 	if problem != "" {
@@ -135,7 +133,7 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 		return writeFailure(app.stderr, err), true
 	}
 	if options.listTools {
-		_, _ = fmt.Fprintln(app.stdout, listToolsReport(surface, kitRelease(kit)))
+		_, _ = fmt.Fprintln(app.stdout, mcp.ListToolsReport(surface, kitRelease(kit)))
 		return 0, true
 	}
 	return app.serveMCP(ctx, surface, options, device, kit), true
@@ -144,6 +142,9 @@ func (app *frontend) routeMCP(ctx context.Context, tokens []string, device wire.
 // contextMCP is `frostline mcp` through a context: `install` writes this machine's agent configs and sends the box nothing;
 // everything else is a pipe to the box's server. named is --device as the caller typed it.
 func (app *frontend) contextMCP(ctx context.Context, tokens []string, rc *remote.Resolved, device, named wire.DeviceID, jsonMode bool) int {
+	if len(tokens) >= 2 && tokens[1] == "call" && !helpRequested(tokens[2:]) {
+		return app.mcpCall(ctx, tokens[2:], device, rc) // one tool call, through the same context's pipe to the box's server
+	}
 	if len(tokens) < 2 || tokens[1] != "install" || helpRequested(tokens[2:]) {
 		return app.remoteMCP(ctx, tokens, device, jsonMode)
 	}
@@ -156,28 +157,6 @@ func (app *frontend) contextMCP(ctx context.Context, tokens []string, rc *remote
 	}
 	here := mcpinstall.Machine{Out: app.stdout, Getenv: app.getenv, Executable: app.self(), Context: rc.Name, ContextDir: dir, Device: string(named), JSON: jsonMode}
 	return app.answered("mcp install", jsonMode, here.Install(tokens[2:]))
-}
-
-func listToolsReport(surface *codemode.Surface, version string) string {
-	report := codemode.NewObject()
-	report.SetBool("ok", true)
-	report.SetString("cmd", "mcp --list-tools")
-	sizes := codemode.NewObject()
-	total := 0
-	names := surface.MCPToolNames()
-	for _, name := range names {
-		size := len(surface.MCPToolJSON(name, codemode.JSONStyle{Compact: true}))
-		sizes.SetInt(name, int64(size))
-		total += size
-	}
-	digest := sha256.Sum256([]byte(surface.MCPToolsJSON(codemode.JSONStyle{Compact: true, ASCII: true, SortKeys: true})))
-	report.SetInt("count", int64(len(names)))
-	report.SetInt("bytes", int64(total))
-	report.SetInt("instructions_bytes", int64(len(mcp.Instructions)))
-	report.SetString("schema_sha256", hex.EncodeToString(digest[:]))
-	report.SetString("server", version)
-	report.SetRecord("tools", sizes)
-	return report.JSON(codemode.JSONStyle{Compact: true})
 }
 
 // selfInvoker runs the front itself as the caller for one execute or artifact read.
@@ -346,8 +325,9 @@ func (app *frontend) serveMCP(ctx context.Context, surface *codemode.Surface, op
 	return 0
 }
 
-// mcpCall is frostline_mcp_member.one_shot: one tools/call through the same stdio route as an agent client.
-func (app *frontend) mcpCall(ctx context.Context, args []string, device wire.DeviceID) int {
+// mcpCall is frostline_mcp_member.one_shot: one tools/call through the same stdio route as an agent client. Through a context
+// (via) the server it asks is this front's own `mcp` in that context, so the call runs on the box's server as the context's token.
+func (app *frontend) mcpCall(ctx context.Context, args []string, device wire.DeviceID, via *remote.Resolved) int {
 	fail := func(kind, message string, code int) int {
 		record := codemode.NewObject()
 		record.SetBool("ok", false)
@@ -377,14 +357,27 @@ func (app *frontend) mcpCall(ctx context.Context, args []string, device wire.Dev
 	request.SetRecord("params", params)
 	ctx, cancel := context.WithTimeout(ctx, mcpOneShotTimeout)
 	defer cancel()
-	command := exec.CommandContext(ctx, app.self(), "mcp") // #nosec G204 -- the front starts its own MCP server
+	serverArgv, serverEnv := []string{"mcp"}, os.Environ()
+	if via == nil {
+		if device != "" {
+			serverEnv = replaceEnvAll(serverEnv, map[string]string{"FROSTLINE_DEVICE": string(device)})
+		}
+	} else {
+		dir, dirErr := app.configDir()
+		if dirErr != nil {
+			return fail("mcp", "could not find this context's configuration: "+dirErr.Error(), 1)
+		}
+		serverArgv = []string{"--context", via.Name}
+		if device != "" {
+			serverArgv = append(serverArgv, "--device", string(device))
+		}
+		serverArgv = append(serverArgv, "mcp")
+		serverEnv = append(slices.DeleteFunc(serverEnv, func(entry string) bool { return strings.HasPrefix(entry, "FROSTLINE_") }), "FROSTLINE_CONFIG="+dir)
+	}
+	command := exec.CommandContext(ctx, app.self(), serverArgv...) // #nosec G204 -- the front starts its own MCP server
 	boundChild(command)
 	command.Stderr = app.stderr
-	values := map[string]string{}
-	if device != "" {
-		values["FROSTLINE_DEVICE"] = string(device)
-	}
-	command.Env = replaceEnvAll(os.Environ(), values)
+	command.Env = serverEnv
 	command.Stdin = strings.NewReader(request.JSON(codemode.JSONStyle{Compact: true}) + "\n")
 	var stdout bytes.Buffer
 	command.Stdout = &stdout

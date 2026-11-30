@@ -57,7 +57,7 @@ DEVICE_READS = {'status', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'w
 RESOLVED_READS = {'devices', 'ps', 'run', 'wait', 'doctor', 'report', 'autopsy', '_read-run', '_shot'}
 # commands that never act on a device (box-wide, or checked inside the command itself: add/remove check the app's owner)
 NO_DEVICE = {'artifacts', 'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp',
-             'run', '_blob', '_owner', '_session', '_enroll'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
+             'run', '_blob', '_owner', '_session', '_enroll', 'claim'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)
 # the runtime's own commands (spawned by the CLI itself; never reached directly: the gate marker is not passed by sudo)
 INTERNAL = {'prewarm', 'ls-prep'}
 GATE_ENV = 'FROSTLINE_GATED'   # set by the top-level CLI for its children; not in the sudoers env_keep, so callers cannot set it

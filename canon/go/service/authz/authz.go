@@ -58,7 +58,7 @@ func IsRead(v string) bool { return ReadOnly(v) || DeviceReads(v) || ResolvedRea
 func NoDevice(v string) bool {
 	switch v {
 	case "artifacts", "apps", "add", "remove", "help", "selftest", "version", "skill", "setup", "update", "mcp", "run",
-		"_blob", "_owner", "_session", "_enroll":
+		"_blob", "_owner", "_session", "_enroll", "claim":
 		return true
 	}
 	return false
@@ -431,6 +431,13 @@ func reservedBy(device string, v *view) []string {
 		}
 	}
 	return out
+}
+
+// ReservedBy is frostline_users.reserved_by: the members whose default or tool device is device (none for most names).
+func ReservedBy(device string, f Facts) ([]string, error) {
+	v := &view{f: f}
+	holders := reservedBy(device, v)
+	return holders, v.err
 }
 
 // DeviceNameError is frostline_users.device_name_error: "" when the name is acceptable.

@@ -114,7 +114,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 
 func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
 	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
-	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "audio", "autopsy", "back", "devices", "down", "expect", "find", "forward", "frame", "key", "logs", "look", "motion", "multitouch", "net", "open-url", "ps", "relaunch", "remove", "report", "screenshot", "swipe", "tap", "tap-label", "test", "type", "ui-tree", "up", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
+	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "audio", "autopsy", "back", "claim", "devices", "down", "expect", "find", "forward", "frame", "key", "logs", "look", "motion", "multitouch", "net", "open-url", "ps", "relaunch", "remove", "report", "screenshot", "swipe", "tap", "tap-label", "test", "type", "ui-tree", "up", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
 		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

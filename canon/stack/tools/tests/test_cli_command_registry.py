@@ -105,7 +105,7 @@ assert built == ["screenshot"], built
 from frostline_commands.registry import COMMANDS
 parser = frostline_core.parser()
 subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
-positionals = {"_shot": ["capture.png"], "_blob": ["stat", "0" * 64], "_owner": ["list", "device"], "_session": ["list"], "_enroll": ["mint", "x"], "_evidence": ["capture.png"], "rotate": ["portrait"], "double-tap": ["1"], "pinch": ["1"], "hold": ["1"], "tap-label": ["Settings"], "wait": ["--for", "device-gone"], "wait-for": ["Ready"], "add": ["Missing.app"], "remove": ["Missing"], "data": ["list"], "test": ["Missing"], "record": ["capture"], "motion": ["status"], "do": ["-"], "_read-run": ["last"], "flow": ["flow.yaml"]}
+positionals = {"_shot": ["capture.png"], "_blob": ["stat", "0" * 64], "_owner": ["list", "device"], "_session": ["list"], "_enroll": ["mint", "x"], "claim": ["s1"], "_evidence": ["capture.png"], "rotate": ["portrait"], "double-tap": ["1"], "pinch": ["1"], "hold": ["1"], "tap-label": ["Settings"], "wait": ["--for", "device-gone"], "wait-for": ["Ready"], "add": ["Missing.app"], "remove": ["Missing"], "data": ["list"], "test": ["Missing"], "record": ["capture"], "motion": ["status"], "do": ["-"], "_read-run": ["last"], "flow": ["flow.yaml"]}
 print(json.dumps({
     command.name: {
         "options": [action.dest for action in subparsers.choices[command.name]._actions],

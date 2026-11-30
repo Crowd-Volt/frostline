@@ -86,7 +86,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'devices', 'down', 'expect', 'find', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
+GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'devices', 'down', 'expect', 'find', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
                        'up', 'wait-for', 'wait-stable'})
 
 
@@ -16714,10 +16714,11 @@ def main(*, headless_tree=None):
         extra = dict(f.extra)
         if not extra.get('next') and default_next(f.kind, a.cmd):   # lab 4 L4-0197: every error says what to do next
             extra['next'] = default_next(f.kind, a.cmd)
-        message, hidden = ERR.caller_readable(f.message)   # DJ trace audit: never point at a file the caller cannot open
+        typed = ERR.typed_paths(sys.argv[1:])   # 4.38.8 smoke: the caller's own paths are never swapped out of their answer
+        message, hidden = ERR.caller_readable(f.message, typed=typed)   # DJ trace audit: never point at a file the caller cannot open
         for key in ('next', 'reason', 'failure_text'):
             if isinstance(extra.get(key), str):
-                extra[key], more = ERR.caller_readable(extra[key])
+                extra[key], more = ERR.caller_readable(extra[key], typed=typed)
                 hidden += more
         if hidden:
             extra['admin_only'] = sorted(set(hidden))

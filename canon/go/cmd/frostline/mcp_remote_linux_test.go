@@ -97,11 +97,48 @@ func TestRemoteMCPIsAPipe(t *testing.T) {
 		t.Fatal("the pipe ran something locally")
 	}
 
-	for _, args := range [][]string{{"mcp", "call", "search"}, {"mcp", "--list-tools"}, {"mcp", "--grace", "soon"}} {
+	for _, args := range [][]string{{"mcp", "--list-tools"}, {"mcp", "--grace", "soon"}} {
 		if code := r.run(t, args...); code != 2 {
 			t.Errorf("%v: exit %d %s", args, code, r.stderr)
 		}
 	}
+}
+
+// `frostline mcp call TOOL JSON` (in `mcp --help`) works through a context: one tools/call, asked of this front's own `mcp` in that
+// context, which is the pipe to the box's server. The stand-in front writes down how it was started and answers the request.
+func TestMCPCallThroughAContextAsksThatContextsServer(t *testing.T) {
+	dir := t.TempDir()
+	self, log := filepath.Join(dir, "front"), filepath.Join(dir, "log")
+	script := "#!/bin/sh\necho \"$* [config=$FROSTLINE_CONFIG|device=$FROSTLINE_DEVICE|session=$FROSTLINE_SESSION|ctx=$FROSTLINE_CONTEXT]\" >> " + log + "\n" +
+		"read -r line\ncase \"$line\" in *'\"name\":\"look\"'*) ;; *) echo \"bad request: $line\" >&2; exit 3;; esac\n" +
+		"echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"seen\"}],\"isError\":false}}'\n"
+	if err := os.WriteFile(self, []byte(script), 0o700); err != nil { //nolint:gosec // a test's own program
+		t.Fatal(err)
+	}
+	t.Setenv("FROSTLINE_SESSION", "leaked") // the box names a context's session: a local one never reaches it
+	r := newRig(t, "")
+	r.app.executable = self
+	r.app.getenv = os.Getenv
+	r.save(t, "box", "d1")
+	if code := r.run(t, "mcp", "call", "look", `{"labels":3}`); code != 0 || !strings.Contains(r.stdout.String(), `"text":"seen"`) {
+		t.Fatalf("exit %d: %s %s", code, r.stdout, r.stderr)
+	}
+	got := lines(t, log)
+	if len(got) != 1 || !strings.HasPrefix(got[0], "--context box --device d1 mcp [config="+r.conf+"|device=|session=|ctx=]") {
+		t.Fatalf("the context's server was started as %q", got)
+	}
+	if code := r.run(t, "mcp", "call", "look", "{broken"); code != 2 || !strings.Contains(r.stdout.String(), "usage") {
+		t.Fatalf("broken JSON through a context: exit %d: %s %s", code, r.stdout, r.stderr)
+	}
+}
+
+func lines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // the test's own file
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
 }
 
 // serve ends a cut session by closing its input and sending SIGTERM. The MCP server under serve then stops its running
@@ -256,6 +293,7 @@ esac
 		t.Fatal(err)
 	}
 	want := []string{
+		"--context box --device a-s1 claim s1 --json [|]",
 		"--context box --device a-s1 rn up RnShell --json [|]",
 		"--context box --device a-s1 forward 8081 --json [|]",
 		"--context box --device a-s1 forward allow localhost:8081 --json [|agent:s1]",

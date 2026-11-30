@@ -255,6 +255,25 @@ func TestBlobIsAMemberVerbWithAPositiveGrant(t *testing.T) {
 	}
 }
 
+// claim (an agent claims its own session device, served by a Go handler) is a member's own verb: a positive grant, with or
+// without the device it names (the handler decides whose it is), and it is nobody's device gate to pass or fail.
+func TestClaimIsAMemberVerbWithAPositiveGrant(t *testing.T) {
+	fx := load(t)
+	for _, caller := range []Caller{{Account: "alice", Team: true}, {Account: "bob", Team: true}} {
+		if d := Hidden(caller, "claim", fx); d != nil {
+			t.Fatalf("claim hidden from %s: %+v", caller.Account, d)
+		}
+		for _, device := range []string{"", "a-s1"} {
+			if a, ok := Decide(caller, &Request{Verb: "claim", Device: device}, fx).(Allowed); !ok || !a.Valid() {
+				t.Fatalf("claim on %q for %s: %#v", device, caller.Account, Decide(caller, &Request{Verb: "claim", Device: device}, fx))
+			}
+		}
+	}
+	if !NoDevice("claim") {
+		t.Fatal("claim is gated by a device's owner, which a fresh session device has none of")
+	}
+}
+
 // look and screenshot: Decide settles what the device records settle (another member's device is refused, the caller's own is
 // allowed) and defers the rest to the handler's ReadDenial: no device named, and the caller's own unowned default device.
 // The handler is registered as a late read handler, so the server runs it on a deferral (review of #1447, B1).

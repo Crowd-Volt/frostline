@@ -275,6 +275,8 @@ VERBS = {
         },
     ),
     "remove": ("install", ["A"], {}),
+    # an agent session claims its own fresh device (a-ID) so its first forward is armed for it: needs a session id, takes no option
+    "claim": ("drive", ["W"], {}),
     "push-file": ("install", ["A", "PI", "T"], {"--to": "W"}),
     "data": (
         "install",

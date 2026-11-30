@@ -48,6 +48,7 @@ var (
 type Runner struct {
 	life       context.Context // ends when the session does: a call still running is asked to stop
 	started    map[string]*started
+	claimed    map[string]bool // the session devices the box has recorded as the person's
 	stop       context.CancelFunc
 	Executable string // this front
 	Context    string // the context the MCP session runs in
@@ -158,13 +159,49 @@ func (r *Runner) Call(ctx context.Context, name string, raw json.RawMessage) *co
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	defer context.AfterFunc(life, cancel)() //nolint:contextcheck // the session's own lifetime, not the call's: its end asks a call still running to stop
+	if refused := r.claimOwn(ctx, name, args, device, session); refused != nil {
+		return refused
+	}
 	var environ []string
 	if name == codemode.ToolForward && args["action"] == "allow" {
 		environ = []string{lforward.AddedByEnv + "=" + lforward.SourceAgent + ":" + session} // the entry is the agent's, and says so
 	}
 	record := r.run(ctx, device, argv, environ)
 	r.settle(name, args, device, record)
-	return explain(name, args, device, record)
+	return record
+}
+
+// claimOwn makes the session's own fresh device the person's before the first thing the box arms only for an owner: a forward (an
+// `rn up` starts one) on a device nobody has started. A session's device (a-ID) is owned after its first `up`; this is the box's
+// `claim`, which records the same ownership without starting the device. It is asked for exactly the session's own device, once;
+// a device the session was given by name (--device, or a context's) is the person's already and is never claimed here. The box
+// refuses a device another account owns, and that refusal is the answer to the call.
+func (r *Runner) claimOwn(ctx context.Context, name string, args map[string]any, device, session string) *codemode.Record {
+	action, _ := args["action"].(string)
+	arms := name == codemode.ToolRN && action == "up" || name == codemode.ToolForward && action == "start"
+	if session == "" || device != agentsession.DeviceOf(agentsession.ID(session)) || !arms {
+		return nil
+	}
+	r.mu.Lock()
+	done := r.claimed[device]
+	r.mu.Unlock()
+	if done {
+		return nil
+	}
+	answer := r.run(ctx, device, []string{"claim", session, "--json"}, nil)
+	if !answer.IsTrue("ok") {
+		if answer.Text("next") == "" {
+			answer.SetString("next", "frostline devices   (a session's device is yours when nobody else has claimed it)")
+		}
+		return answer
+	}
+	r.mu.Lock()
+	if r.claimed == nil {
+		r.claimed = map[string]bool{}
+	}
+	r.claimed[device] = true
+	r.mu.Unlock()
+	return nil
 }
 
 // lifeLocked is the context that ends with the session (mu held).
@@ -271,22 +308,6 @@ func (r *Runner) settle(name string, args map[string]any, device string, record 
 			own.forwards = slices.DeleteFunc(own.forwards, func(f ownForward) bool { return f.port == portText })
 		}
 	}
-}
-
-// explain gives the first rn up on a session's device that nobody has started the exact next step: the box arms the forwards of
-// a device only for its owner, and a session's device (a-ID) is owned after its first up, so it is started once and ended, then
-// rn up has the device to itself.
-func explain(name string, args map[string]any, device string, record *codemode.Record) *codemode.Record {
-	if name != codemode.ToolRN || args["action"] != "up" || record.IsTrue("ok") || !agentsession.IsSessionDevice(device) ||
-		!strings.Contains(record.Text("message"), "start forwards on a device assigned to your member account") {
-		return record
-	}
-	app, _ := args["app"].(string)
-	if app == "" {
-		app = "YOUR_APP"
-	}
-	record.SetString("next", fmt.Sprintf("device %s has never been started, so it is not yours yet: run execute with `d.up(%q); d.down();` once, then call rn up again", device, app))
-	return record
 }
 
 // End stops what the agent started and has not ended. A call still running is asked to stop first and waited for, so what it

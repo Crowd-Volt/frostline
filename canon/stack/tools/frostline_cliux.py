@@ -546,6 +546,7 @@ def fill_examples(p):
 
 # one line for the verbs whose parser has no summary (help --json and help --all show every verb with one)
 SUMMARIES = {
+    'claim': 'make your agent session\'s own device (a-ID) yours before its first up',
     'snapshot': 'capture live threads, or save, restore, list and remove named app-data snapshots', 'down': 'stop the app and its device',
     'status': 'is something running, since when, how long it has left, shared-cache state',
     'screenshot': 'save the screen as PNG (PATH, or - for PNG on stdout)', 'tap': 'tap a point, or visible text with --text',

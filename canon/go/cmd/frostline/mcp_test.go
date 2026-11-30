@@ -44,7 +44,7 @@ func TestListToolsReportMatchesPython(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := listToolsReport(surface, "4.37.99")
+	got := mcp.ListToolsReport(surface, "4.37.99")
 	var report struct {
 		Tools        map[string]int `json:"tools"`
 		Schema       string         `json:"schema_sha256"`

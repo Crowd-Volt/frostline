@@ -1116,6 +1116,10 @@ OUTPUT_OPTS = {'snapshot': {'--timeout', '--out'},
                'motion': {'--element', '--channel', '--plot', '--every', '--fields', '--top', '--target-fps', '--layers',
                           '--frames', '--mb', '--max-mb'},
                'audio': {'--out', '--mux', '--fps', '--window'},
+               # 4.38.8 smoke: take writes a new directory, which the service user cannot make in a member's home
+               'take': {'--step', '--flow', '--until-still', '--max-s', '--tail', '--assert', '--tiles', '--motion', '--fps', '--scale',
+                        '--quality', '--max-mb', '--frame-step', '--frames', '--pause-at', '--save', '--quiet-ms', '--quiet-core',
+                        '--deadline', '--timeout'},
                }
 STAGE_MARK = '.frostline-stage'
 STILL_EXIT = 17   # frostline.py EXIT['still']
@@ -1508,7 +1512,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
             return None   # the CLI's own usage error
         idx, val = pos[0]
         target = Path(val).expanduser().absolute()
-        nxt = 'frostline record /tmp/take ...'
+        nxt = 'frostline take /tmp/take1 --step "tap 200 320"' if cmd == 'take' else 'frostline record /tmp/take ...'
     try:
         destination = OutputDirectory(target)
         resources.callback(destination.close)
@@ -1518,6 +1522,13 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
         what = 'is not a folder you can create' if isinstance(e, (PermissionError, FileNotFoundError)) else (e.strerror or 'is not usable')
         return _out_fail(cmd, json_out, 'cannot use %s as the output folder on the Frostline machine (%s). Paths are on the machine that runs '
                          'frostline, not on yours: pick a folder there (for example /tmp/take), or keep a recording in code mode and read it through frostline artifacts' % (target, what), nxt)
+    if cmd == 'take':   # the CLI sees only the empty stage, so the new-directory rule is checked here
+        try:
+            used = any(name != STAGE_MARK for name in os.listdir(target))
+        except OSError as e:
+            return _out_fail(cmd, json_out, 'cannot read %s as you (%s)' % (target, e.strerror or e), nxt)
+        if used:
+            return _out_fail(cmd, json_out, '%s is not empty: take writes a new directory' % target, nxt, error='usage')
     stage = None
     prep = resources.enter_context(ExitStack())
     if stop:

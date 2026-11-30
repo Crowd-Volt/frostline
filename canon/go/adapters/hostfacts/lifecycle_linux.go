@@ -16,6 +16,7 @@ import (
 type LifecycleBook interface {
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
 	DeviceOwners(ctx context.Context) (map[string]string, error)
+	ClaimDeviceOwner(ctx context.Context, device, owner string) (bool, error)
 	RunOwners(ctx context.Context) (map[string]string, error)
 }
 
@@ -51,6 +52,15 @@ func (l *Lifecycle) DeviceOwners(ctx context.Context) (map[string]string, error)
 		return nil, fmt.Errorf("lifecycle: device owners: %w", err)
 	}
 	return owners, nil
+}
+
+// ClaimDevice implements ports.LifecycleHost.
+func (l *Lifecycle) ClaimDevice(ctx context.Context, device, account string) (bool, error) {
+	owned, err := l.Book.ClaimDeviceOwner(ctx, device, account)
+	if err != nil {
+		return false, fmt.Errorf("lifecycle: claim device: %w", err)
+	}
+	return owned, nil
 }
 
 // RunOwners implements ports.LifecycleHost.

@@ -22,7 +22,7 @@ from typing import TypedDict
 # Keep in sync with frostline.py's top-level parser. Early verbs, aliases and the
 # separate serve entry point are reserved by the client too.
 PARSER_VERBS = frozenset("""
-    add appearance apps artifacts audio autopsy back data devices
+    add appearance apps artifacts audio autopsy back claim data devices
     doctor down expect find flow forward frame gc help key
     logs look ls-prep motion multitouch net ocr open-url pinch posture prewarm ps push-file
     record relaunch remove report rotate run screenshot
