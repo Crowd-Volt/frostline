@@ -18,7 +18,7 @@ from typing import Any, Literal, overload
 
 CORE_UNSUPPORTED = "the pinned core does not declare live-time-page (D251)"
 
-# live frame step: on a box set to auto, run.py starts every device it can with the frame-step pieces (idle until a take),
+# live frame step: unless the box says off, run.py starts every device it can with the frame-step pieces (idle until a take),
 # so stepping needs no relaunch. When a device starts without them it says why in CONTROL/frostline-frame-step.off.json
 # (run.py frame_step_off); CONTROL/frostline-frame-step.on.json says the runner set them up, so a device with that and no
 # FRAMES/display.step is one whose DisplayHost did not.
@@ -1595,8 +1595,8 @@ def add_parsers(
             metavar="HZ",
             help="deterministic frames: the device clock stands still at each frame time "
             "(1/HZ apart) until the device is idle, one frame is rendered and saved, then the clock moves on. The steps run while "
-            "the take is paused at --pause-at. Needs a device with frame stepping (off by default: `frostline frame status` says "
-            "whether this one has it, and if not why); `frostline up APP --status-bar-time 9:41` pins the display clock across takes.",
+            "the take is paused at --pause-at. Works on any running device (`frostline frame status` says "
+            "why not, where it cannot); `frostline up APP --status-bar-time 9:41` pins the display clock across takes.",
         )
         tk.add_argument(
             "--frames",

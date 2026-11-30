@@ -15,6 +15,7 @@ import os
 import platform
 import re
 import resource
+import shutil
 import stat
 import struct
 import tempfile
@@ -25,7 +26,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
 RUN = (REPO / 'runtime/demoapp-launch/run.py').read_text()
-NS = {'fcntl': fcntl, 'stat': stat, 'os': os, 're': re, 'json': json, 'struct': struct, 'time': time, 'Path': Path, 'descendants': lambda pid: [],
+NS = {'fcntl': fcntl, 'shutil': shutil, 'stat': stat, 'os': os, 're': re, 'json': json, 'struct': struct, 'time': time, 'Path': Path, 'descendants': lambda pid: [],
       'threading': threading, 'ctypes': ctypes, 'platform': platform, 'resource': resource, 'stat': stat, 'hashlib': hashlib, 'io': io}
 for name in ('TimePage', 'FrameStep'):
     m = re.search(r'^class %s\b.*\n(?:(?:    .*|)\n)+' % name, RUN, re.M)

@@ -155,6 +155,10 @@ Three rules:
 **Durations are app time.** On a device started with `up --time-scale N` the app's clock runs N times slower, so
 animations render every frame. On the box, `frostline help time` has the rules.
 
+**Freeze and step.** Any running device can be frozen without a restart: `frostline frame freeze`, `frostline frame
+step 10 --out /tmp/frames` (every frame as a PNG), `frostline frame resume`; scripts use `d.frame`. To capture an
+animation as it runs, `record`, `d.watch` and `d.motion` need no freezing.
+
 **Clean state.** `frostline up MyApp --clear-state` (or `relaunch --clear-state`) erases the app's saved data and
 keychain items first; `--keep-keychain` keeps the keychain. Saved data otherwise survives `down` and `up`.
 

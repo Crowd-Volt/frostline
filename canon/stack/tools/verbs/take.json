@@ -315,7 +315,7 @@
         "nargs": null,
         "default": null,
         "required": false,
-        "help": "deterministic frames: the device clock stands still at each frame time (1/HZ apart) until the device is idle, one frame is rendered and saved, then the clock moves on. The steps run while the take is paused at --pause-at. Needs a device with frame stepping (off by default: `frostline frame status` says whether this one has it, and if not why); `frostline up APP --status-bar-time 9:41` pins the display clock across takes.",
+        "help": "deterministic frames: the device clock stands still at each frame time (1/HZ apart) until the device is idle, one frame is rendered and saved, then the clock moves on. The steps run while the take is paused at --pause-at. Works on any running device (`frostline frame status` says why not, where it cannot); `frostline up APP --status-bar-time 9:41` pins the display clock across takes.",
         "metavar": "HZ",
         "const": null
       },

@@ -10,6 +10,7 @@ import os
 import platform
 import re
 import resource
+import shutil
 import stat
 import struct
 import tempfile
@@ -29,7 +30,7 @@ def child_env_switch(name, default=None):
     return os.environ.get(name, os.environ.get('FROSTLINE_CHILD_ENV_' + name, default))
 
 
-NS = {'fcntl': fcntl, 'os': os, 're': re, 'json': json, 'struct': struct, 'time': time, 'Path': Path, 'descendants': lambda pid: [],
+NS = {'fcntl': fcntl, 'shutil': shutil, 'shutil': shutil, 'os': os, 're': re, 'json': json, 'struct': struct, 'time': time, 'Path': Path, 'descendants': lambda pid: [],
       'threading': threading, 'ctypes': ctypes, 'platform': platform, 'resource': resource, 'stat': stat, 'hashlib': hashlib, 'io': io,
       'fl_switch': child_env_switch}
 for name in ('TimePage', 'FrameStep'):

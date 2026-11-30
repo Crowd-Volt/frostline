@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/domain/observe"
@@ -30,6 +31,7 @@ import (
 
 const (
 	frameRelaunch        = "frostline down; frostline up APP"
+	frameForceRelaunch   = "frostline down; frostline up APP --variant framestep"
 	frameCoreUnsupported = "the pinned core does not declare live-time-page (D251)"
 	frameOffName         = "frostline-frame-step.off.json"
 	frameOnName          = "frostline-frame-step.on.json"
@@ -43,11 +45,15 @@ const (
 	frameFreezeNote      = "every device clock stands still at b0_ns; nothing renders until `frostline frame step [N]`. Each step moves device time by one frame (1/hz) and asks for one render. Input sent now (tap, swipe, key) goes out at the next step. The device resumes by itself after %ds without a command."
 )
 
-// frameOffNext is what to do about a reason the runner gives for starting a device without frame stepping.
-func frameOffNext(code string) string {
+// frameOffNext is what to do about a reason the runner gives for starting a device without frame stepping. member says the
+// caller is a team member, who cannot pass --variant and cannot change the box setting.
+func frameOffNext(code string, member bool) string {
 	switch code {
 	case "box-off":
-		return "ask your box admin to turn frame stepping on, then frostline down; frostline up APP"
+		if member {
+			return "ask your box admin to turn frame stepping on, then frostline down; frostline up APP"
+		}
+		return frameForceRelaunch
 	case "xct":
 		return "frostline up APP (frame stepping does not run inside frostline test)"
 	case "no-guard":
@@ -260,7 +266,7 @@ func (fc *frameCall) unavailable(ctx context.Context) (why, next string, off boo
 func (fc *frameCall) stepOff() (why, next string) {
 	if d := fc.readDoc(frameOffName, frameDocLimit); d != nil {
 		if reason := d.str("why"); reason != "" {
-			next = frameOffNext(d.str("code"))
+			next = frameOffNext(d.str("code"), fc.m.c.Principal.Role == local.RoleMember)
 			return "this device started without frame stepping: " + firstRunes(reason, 300), next
 		}
 	}

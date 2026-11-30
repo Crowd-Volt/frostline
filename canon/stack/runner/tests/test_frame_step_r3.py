@@ -175,10 +175,10 @@ class Finding1Provenance(Freeze):
 class Finding2RunnerDeath(unittest.TestCase):
     """a runner killed while the clock is held and DisplayHost parked: the warden (on the page's owner lock) gives both back"""
     RUNNER = r'''
-import ctypes, fcntl, hashlib, io, json, os, platform, re, resource, stat, struct, sys, threading, time
+import ctypes, fcntl, hashlib, io, json, os, platform, re, resource, shutil, stat, struct, sys, threading, time
 from pathlib import Path
 RUN = open(sys.argv[1]).read()
-NS = {'fcntl': fcntl, 'stat': stat, 'os': os, 're': re, 'json': json, 'struct': struct, 'time': time, 'Path': Path,
+NS = {'fcntl': fcntl, 'shutil': shutil, 'stat': stat, 'os': os, 're': re, 'json': json, 'struct': struct, 'time': time, 'Path': Path,
       'descendants': lambda pid: [], 'threading': threading, 'ctypes': ctypes, 'platform': platform, 'resource': resource,
       'hashlib': hashlib, 'io': io}
 for name in ('TimePage', 'FrameStep'):

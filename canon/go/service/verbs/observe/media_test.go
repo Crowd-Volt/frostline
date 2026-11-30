@@ -33,6 +33,7 @@ type mediaCase struct {
 	env     map[string]string
 	device  string
 	account string
+	role    local.Role // the caller's role (default: the service user)
 	input   []byte
 	owner   bool
 }
@@ -50,8 +51,12 @@ func (m *mediaCase) serve(t *testing.T, verbs *Verbs, verb, args string) (servic
 	}
 	var out bytes.Buffer
 	var artifacts []sent
+	role := m.role
+	if role == "" {
+		role = local.RoleService
+	}
 	call := &service.Request{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: io.Discard, Reply: wire.ReplyText, Output: wire.OutputJSON,
-		Commit: func() error { return nil }, Principal: local.Principal{Role: local.RoleService}, Env: m.env, Device: wire.DeviceID(m.device),
+		Commit: func() error { return nil }, Principal: local.Principal{Role: role}, Env: m.env, Device: wire.DeviceID(m.device),
 		RunOwnerOnly: m.owner,
 		Artifact: func(a wire.Artifact, f *os.File) error {
 			body, rerr := io.ReadAll(f)

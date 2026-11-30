@@ -71,9 +71,12 @@ What does not work, and what behaves differently from what you may expect. The q
   say `ended` with the reason `server-died`.
 - `up` as root or as the `frostline` service user on a team box takes the box's single session, which blocks members'
   launches until it ends. Run `up` from your own account.
-- **Frame stepping** (`frame`, `d.frame`, `take --frame-step`) is off by default and answers `unsupported`. A box admin
-  turns it on for every launch with `auto` in `/etc/frostline/frame-step`; one launch asks with `--variant framestep`.
-  While a frame step holds the clock, inputs are refused.
+- **Frame stepping** (`frame`, `d.frame`, `take --frame-step`) works on every running device: no relaunch. A device
+  started with `--variant noframestep` or `--time-scale`, a `frostline test` run, or a box whose admin wrote `off` in
+  `/etc/frostline/frame-step` answers `unsupported` with why and the next step. While the clock is frozen, `tap X Y`,
+  `swipe` and `key` go out at the next step; commands that read the screen to act are refused. The box's own copies of
+  stepped frames are temporary: pass `--out DIR` to keep them. `record`, `d.watch` and `d.motion` capture animations
+  without freezing (real time; frames can drop).
 - **Profiles.** `up --profile warm` (default) starts the keyboard service after the first screen; `lean` leaves it until
   first use. In both, the document picker and share services start on first use, so a picker or share sheet in an app's
   first seconds can miss a tight timeout. `--variant pwpicker+pwsharingd` starts them early.

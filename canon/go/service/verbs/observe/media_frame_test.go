@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/api/local"
 	"frostline/domain/model"
 	"frostline/ports"
 )
@@ -197,8 +198,13 @@ func TestFrameStatusSaysWhyItCannotStep(t *testing.T) {
 	}
 	f.put("frostline-frame-step.off.json", `{"why":"the box setting is off","code":"box-off"}`)
 	_, got, _ = f.serve(t, &mediaCase{}, `{"action":"status"}`)
-	if !strings.HasPrefix(text(t, got["why"]), "this device started without frame stepping: the box setting") || !strings.HasPrefix(text(t, got["next"]), "ask your box admin") {
+	if !strings.HasPrefix(text(t, got["why"]), "this device started without frame stepping: the box setting") ||
+		text(t, got["next"]) != "frostline down; frostline up APP --variant framestep" {
 		t.Errorf("the runner's own reason: %v", got)
+	}
+	_, got, _ = f.serve(t, &mediaCase{role: local.RoleMember}, `{"action":"status"}`)
+	if next := text(t, got["next"]); !strings.HasPrefix(next, "ask your box admin") || strings.Contains(next, "--variant") {
+		t.Errorf("a member cannot pass --variant: %v", got)
 	}
 	f.files["frostline-time-page.unsupported"] = []byte("x")
 	_, got, _ = f.serve(t, &mediaCase{}, `{"action":"status"}`)

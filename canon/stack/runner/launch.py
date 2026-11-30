@@ -391,12 +391,12 @@ def main():
     # scale is timescale.<N>, 1 when absent)
     # lab 3 v180 Wave 2A: framestep = DisplayHost can render deterministic frame-step takes (run.py --frame-step-ready);
     # a take holds the clocks on the live time page, so it implies timescalelive
-    # live frame step, OFF by default: when the box's admin set /etc/frostline/frame-step to auto (frame_step_box_setting), every
-    # other launch passes --frame-step-auto, and run.py starts the device with the same pieces whenever it can
-    # (frame_step_auto_refusal), so `frame freeze` and `take --frame-step` need no relaunch; else --frame-step-box-off, and the
-    # device is a plain one that says why. Per launch, framestep stays the strict form (the launch fails instead of starting
-    # without them; it also takes a starting scale 2..64) and noframestep = neither, whatever the box says.
-    # Off by default because a device with the live time page keeps its Python runner (no idle parking, runner_park_ready).
+    # live frame step, ON by default (founder 11-30: freeze any device without restarting it): every other launch passes
+    # --frame-step-auto, and run.py starts the device with the same pieces whenever it can (frame_step_auto_refusal), so
+    # `frame freeze` and `take --frame-step` need no relaunch. A box whose admin wrote off in /etc/frostline/frame-step
+    # (frame_step_box_setting) passes --frame-step-box-off, and the device is a plain one that says why. Per launch, framestep
+    # stays the strict form (the launch fails instead of starting without them; it also takes a starting scale 2..64) and
+    # noframestep = neither, whatever the box says.
     frame_step = 'framestep' in tokens
     frame_step_wanted = not frame_step and 'noframestep' not in tokens
     frame_step_auto = frame_step_wanted and frame_step_box_setting() == 'auto'
@@ -1960,14 +1960,16 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     print(json.dumps({'controller': str(ctl), 'unit': unit, 'installed': True, 'cpus': cpus, 'core_sha256': core_sha}), flush=True)
 
 
-FRAME_STEP_SETTING = Path('/etc/frostline/frame-step')   # the box's setting: auto | off (absent = off)
+FRAME_STEP_SETTING = Path('/etc/frostline/frame-step')   # the box's setting: auto | off (absent = auto)
 
 
 def frame_step_box_setting(path=None, owner_uid=0):
-    """'auto' only when FRAME_STEP_SETTING is a regular file of root's that nobody else can write and says auto; everything
-    else, a missing or unreadable file included, is 'off'."""
+    """'auto' when there is no FRAME_STEP_SETTING (the default), or it is a regular file of root's that nobody else can write and
+    says auto. Anything else there is 'off': a file that cannot be read or trusted never overrides what its admin may have meant."""
     try:
         fd = os.open(path or FRAME_STEP_SETTING, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return 'auto'
     except OSError:
         return 'off'
     try:
