@@ -134,7 +134,7 @@ func (b *archiveBudget) beginRecording(ctx context.Context, state string, princi
 	if err != nil {
 		return nil, err
 	}
-	if err := b.checkSpace(ctx, state, principal.Account, principal.UID, block, takeReservation(block)); err != nil {
+	if err := b.checkSpace(ctx, state, principal.Account, principal.UID, block, takeReservation(block), false); err != nil {
 		return nil, err
 	}
 	return openRecordDirectory(state, principal, device, scope, args)

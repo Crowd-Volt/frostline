@@ -72,7 +72,7 @@ func flagValue(words []string, flag string) string {
 // laidOut is an Extract that writes the products of a Debug-iphonesimulator folder: the .xctestrun and one bundle.
 func laidOut(t *testing.T, dirs ...string) ports.TreeExtractor {
 	t.Helper()
-	return func(_ context.Context, copyIn func(io.Writer, int64) (int64, error), _ int64, dst string) error {
+	return func(_ context.Context, copyIn func(io.Writer, int64) (int64, error), _ int64, dst string, _ func(int) error) error {
 		if _, err := copyIn(io.Discard, 1<<20); err != nil {
 			return err
 		}
@@ -89,18 +89,20 @@ func laidOut(t *testing.T, dirs ...string) ports.TreeExtractor {
 }
 
 type testStage struct {
-	handle *Test
-	runner *runnerStub
-	root   string
+	handle   *Test
+	runner   *runnerStub
+	root     string
+	headless string
 }
 
 func newTestStage(t *testing.T) *testStage {
 	t.Helper()
 	root := t.TempDir()
 	r := &runnerStub{}
-	h := &Test{Runner: r, Extract: laidOut(t), StageRoot: root, Sessions: emptySessions{}}
+	headless := filepath.Join(t.TempDir(), "headless-io")
+	h := &Test{Runner: r, Extract: laidOut(t), StageRoot: root, HeadlessRoot: headless, Sessions: emptySessions{}}
 	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
-	return &testStage{root: root, handle: h, runner: r}
+	return &testStage{root: root, headless: headless, handle: h, runner: r}
 }
 
 func testArgs(t *testing.T, raw string) service.Args {
@@ -294,7 +296,7 @@ func TestARefusedDeviceGateStopsBeforeAnythingIsStaged(t *testing.T) {
 	s.runner.check = func(ports.RunAs, *ports.TestIn) (ports.StopAnswer, error) {
 		return nil, stopFailure("permission", "device u1002-d1 is not yours: test needs its owner", map[string]any{"next": "frostline test"})
 	}
-	s.handle.Extract = func(context.Context, func(io.Writer, int64) (int64, error), int64, string) error {
+	s.handle.Extract = func(context.Context, func(io.Writer, int64) (int64, error), int64, string, func(int) error) error {
 		t.Error("the products were staged for a call the device gate refused")
 		return nil
 	}
@@ -334,7 +336,7 @@ func TestUsageRefusalsAreAnsweredBeforeTheDeviceIsAsked(t *testing.T) {
 func TestThePackedProductsFindTheirXctestrunOrSayHowToName(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	s.handle.Extract = func(_ context.Context, _ func(io.Writer, int64) (int64, error), _ int64, dst string) error {
+	s.handle.Extract = func(_ context.Context, _ func(io.Writer, int64) (int64, error), _ int64, dst string, _ func(int) error) error {
 		must := func(err error) {
 			if err != nil {
 				t.Fatal(err)
@@ -546,7 +548,8 @@ func TestHeadlessPassesTheRunnersWordsAndExitThrough(t *testing.T) {
 		if err := os.WriteFile(flagValue(in.Argv, "--junit"), []byte("<testsuites/>"), 0o600); err != nil {
 			t.Error(err)
 		}
-		return ports.StopAnswer{"exit": json.RawMessage(`1`), "stderr": json.RawMessage(`"frostline exec: 1 test failed\n"`)}, nil
+		saidInStage(t, s, in, "Test Case 'A.b' failed\n", "frostline exec: 1 test failed\n")
+		return ports.StopAnswer{"exit": json.RawMessage(`1`)}, nil
 	}
 	got := newArtifacts()
 	c, out, errOut := s.request(t, `{"headless":true,"target":"/p/Demo.xctest","junit":"/home/a/j.xml","only":["A/b"],"up":"settings"}`, got)
@@ -554,7 +557,7 @@ func TestHeadlessPassesTheRunnersWordsAndExitThrough(t *testing.T) {
 	if err != nil || reply.Code != 1 {
 		t.Fatalf("reply %+v, %v", reply, err)
 	}
-	if out.String() != "" || errOut.String() != "frostline exec: 1 test failed\n" || string(got.files["junit"]) != "<testsuites/>" {
+	if out.String() != "Test Case 'A.b' failed\n" || errOut.String() != "frostline exec: 1 test failed\n" || string(got.files["junit"]) != "<testsuites/>" {
 		t.Fatalf("stdout %q stderr %q junit %q", out.String(), errOut.String(), got.files["junit"])
 	}
 	words := s.runner.words[len(s.runner.words)-1]
@@ -642,7 +645,8 @@ func TestTheStagingRoomIsReservedPerAccountAndAnEmptyRoomRefuses(t *testing.T) {
 func TestAHeadlessCallersOwnStagedWordNeverReachesTheRunner(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	s.runner.headless = func(ports.RunAs, *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.headless = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+		saidInStage(t, s, in, "", "")
 		return ports.StopAnswer{"exit": json.RawMessage(`0`)}, nil
 	}
 	c, _, _ := s.request(t, `{"headless":true,"target":"/p/Demo.xctest","staged":"/"}`, nil)
@@ -658,6 +662,118 @@ func TestAHeadlessCallersOwnStagedWordNeverReachesTheRunner(t *testing.T) {
 	}
 	if len(staged) != 1 || staged[0] == "--staged=/" {
 		t.Fatalf("staged words %v", staged)
+	}
+}
+
+// saidInStage is the runner leaving what a headless run printed where it was told to, after checking that everything the
+// guarded worker reads or writes lies below the stage root the device's tree can see, and nothing below the hidden one.
+func saidInStage(t *testing.T, s *testStage, in *ports.TestIn, stdout, stderr string) {
+	t.Helper()
+	dir := flagValue(in.Argv, "--said-dir")
+	paths := []string{dir, flagValue(in.Argv, "--staged"), in.Argv[len(in.Argv)-1]}
+	if junit := flagValue(in.Argv, "--junit"); junit != "" {
+		paths = append(paths, junit)
+	}
+	for _, p := range paths {
+		if !strings.HasPrefix(p, s.headless+"/") || strings.Contains(strings.Join(in.Argv, " "), s.root+"/") {
+			t.Errorf("a headless path outside the visible stage root: %q in %v", p, in.Argv)
+		}
+	}
+	for name, text := range map[string]string{"headless.stdout": stdout, "headless.stderr": stderr} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAHeadlessRunThatLeftNoOutputIsAnInternalFailureNotAPass(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.runner.headless = func(ports.RunAs, *ports.TestIn) (ports.StopAnswer, error) {
+		return ports.StopAnswer{"exit": json.RawMessage(`0`)}, nil
+	}
+	c, out, _ := s.request(t, `{"headless":true,"target":"/p/Demo.xctest"}`, nil)
+	reply, err := s.handle.Handle(t.Context(), c)
+	if err != nil || reply.Code != 22 || answerOf(t, out)["error"] != "internal" {
+		t.Fatalf("reply %+v, %v, %s", reply, err, out.String())
+	}
+}
+
+// Every archive's own entries count against the room, as they add up: many --same-path trees are held by their sum, and the
+// one that no longer fits is refused with what is using the room and the command that frees it, before it is written.
+func TestEverySamePathTreeIsHeldByItsOwnEntriesAndARefusalSaysHowToFreeRoom(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	var asked []int
+	var wrote []string
+	s.handle.Budget = Budget{
+		Reserve: func(context.Context, string, uint32, int64) (uint64, error) { return 7, nil },
+		Fit: func(_ context.Context, account string, hold uint64, _ int64, entries int) error {
+			if account != "alice" || hold != 7 {
+				t.Errorf("fit for %q %d", account, hold)
+			}
+			asked = append(asked, entries)
+			if entries > 100_000 {
+				return &ports.RoomError{What: "your account would hold more than its files and folders", Next: "frostline remove NAME"}
+			}
+			return nil
+		},
+		Release: func(uint64) {},
+	}
+	products := laidOut(t)
+	s.handle.Extract = func(ctx context.Context, copyIn func(io.Writer, int64) (int64, error), limit int64, dst string, admit func(int) error) error {
+		if err := admit(40_000); err != nil {
+			return err
+		}
+		wrote = append(wrote, filepath.Base(dst))
+		return products(ctx, copyIn, limit, dst, nil)
+	}
+	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","same_path":["/a","/b","/c"],"evidence_dir":"/ev"}`, nil)
+	for range 3 {
+		c.Inputs = append(c.Inputs, service.Input{File: c.InputFile})
+	}
+	reply, err := s.handle.Handle(t.Context(), c)
+	if err != nil || reply.Code != 125 {
+		t.Fatalf("reply %+v, %v, %s", reply, err, out.String())
+	}
+	one := 40_000 + archiveEntries
+	if !slices.Equal(asked, []int{callEntries + one, callEntries + 2*one, callEntries + 3*one}) || !slices.Equal(wrote, []string{"products", "same-0"}) {
+		t.Fatalf("asked %v, wrote %v", asked, wrote)
+	}
+	obj := answerOf(t, out)
+	if obj["next"] != "frostline remove NAME" || !strings.Contains(messageOf(t, out), "could not stage /b: no room: your account would hold more than its files and folders") {
+		t.Fatalf("answer %v", obj)
+	}
+}
+
+// The summary of a headless run is the runner's last stderr line. `--json` is also the command's own output flag, so the
+// runner never saw it (since #1828): the output mode asks for it. What the run prints names the caller's folders, not the
+// service's copies.
+func TestAHeadlessRunInJSONModeAsksForTheSummaryAndNamesTheCallersPaths(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []wire.OutputMode{wire.OutputJSON, wire.OutputHuman} {
+		s := newTestStage(t)
+		s.handle.Extract = laidOut(t, "Demo.xctest") // the front sends the folder beside the bundle it was given
+		s.runner.headless = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+			said := `{"mode":"headless","bundle":"` + flagValue(in.Argv, "--staged") + `/Demo.xctest","junit":"` + flagValue(in.Argv, "--junit") + `"}` + "\n"
+			saidInStage(t, s, in, "", said)
+			if err := os.WriteFile(flagValue(in.Argv, "--junit"), []byte("<testsuites/>"), 0o600); err != nil {
+				t.Error(err)
+			}
+			return ports.StopAnswer{"exit": json.RawMessage(`0`)}, nil
+		}
+		c, _, errOut := s.request(t, `{"headless":true,"target":"/p/Demo.xctest","junit":"/home/a/j.xml"}`, newArtifacts())
+		c.Output = mode
+		if reply, err := s.handle.Handle(t.Context(), c); err != nil || reply.Code != 0 {
+			t.Fatalf("reply %+v, %v", reply, err)
+		}
+		words := s.runner.words[len(s.runner.words)-1]
+		if got := slices.Contains(words, "--json"); got != (mode == wire.OutputJSON) || words[len(words)-1] != flagValue(words, "--staged")+"/Demo.xctest" {
+			t.Errorf("%s: words %v", mode, words)
+		}
+		if errOut.String() != `{"mode":"headless","bundle":"/p/Demo.xctest","junit":"/home/a/j.xml"}`+"\n" {
+			t.Errorf("%s: the caller read %q", mode, errOut.String())
+		}
 	}
 }
 

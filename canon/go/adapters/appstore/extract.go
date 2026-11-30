@@ -115,6 +115,29 @@ func extractTree(r io.ReaderAt, size int64, dst string) error {
 	return finishArchive(rest, paths, links, dst)
 }
 
+// countTree is how many files, folders and links extractTree makes of the archive: every path it names and every folder those
+// paths imply, each once. It reads the headers only, under extractTree's own caps on entries, depth and names.
+func countTree(r io.ReaderAt, size int64) (int, error) {
+	archive := tar.NewReader(io.NewSectionReader(r, 0, size))
+	paths := newBundlePaths(treeDepth)
+	for count := 1; ; count++ {
+		head, err := archive.Next()
+		if errors.Is(err, io.EOF) {
+			return len(paths.prefixes), nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("read the archive: %w", err)
+		}
+		if count > treeCap {
+			return 0, errors.New("unsafe or excessive snapshot entry")
+		}
+		name := strings.TrimSuffix(head.Name, "/")
+		if _, err := paths.add(name, head.Typeflag == tar.TypeDir, head.Linkname, head.Typeflag == tar.TypeSymlink); err != nil {
+			return 0, err
+		}
+	}
+}
+
 func hasSparseRecord(records map[string]string) bool {
 	for k := range records {
 		if strings.HasPrefix(k, "GNU.sparse.") {
@@ -255,9 +278,13 @@ func (r *room) take(bytes int64) error {
 	ask := max(r.used-r.got, r.used/4+roomStep)
 	if err := r.grow(ask); err != nil {
 		if errors.Is(err, ports.ErrNoRoom) {
-			return usage(fmt.Sprintf("%s unpacks to more than this box has room for (%d bytes unpacked before it stopped)", r.shown, r.used-bytes),
-				"An archive counts at its unpacked size against your share of the box's archive space and its free-disk floor, not at the size of the file.",
-				"unpack it yourself and add the .app folder: frostline add path/to/MyApp.app")
+			why := "An archive counts at its unpacked size against your share of the box's archive space and its free-disk floor, not at the size of the file."
+			next := "unpack it yourself and add the .app folder: frostline add path/to/MyApp.app"
+			var full *ports.RoomError
+			if errors.As(err, &full) {
+				why, next = why+" "+full.What+".", full.Next+"   (or "+next+")"
+			}
+			return usage(fmt.Sprintf("%s unpacks to more than this box has room for (%d bytes unpacked before it stopped)", r.shown, r.used-bytes), why, next)
 		}
 		return fmt.Errorf("make room to unpack the archive: %w", err)
 	}

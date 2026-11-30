@@ -37,7 +37,7 @@ var hostRecordFields = map[string]string{ //nolint:gochecknoglobals // a fixed t
 var ruling36Unwrap = map[string]int{} //nolint:gochecknoglobals // a fixed table
 
 // ruling36Open are the allowlist entries root knows still read guest data in the core; each is to move into the device.
-var ruling36Open = []string{"cmd/frostline-core/archive_budget.go:accountAppDataUsage"} //nolint:gochecknoglobals // a fixed table
+var ruling36Open = []string{"adapters/hostfacts/saved_data_linux.go:AccountAppDataUsage"} //nolint:gochecknoglobals // a fixed table
 
 // Ruling 38: observe.URLSchemes, the parse of an installed bundle's Info.plist for its URL schemes, stays in the core as
 // a bounded exception to ruling 36 rule 1. Its input comes through adapters/guest (readAppPlist), at most 1 MiB, and a

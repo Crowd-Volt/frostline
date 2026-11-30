@@ -602,36 +602,6 @@
           "const": "settings"
         },
         {
-          "name": "json",
-          "flags": [
-            "--json"
-          ],
-          "action": "storetrue",
-          "type": "str",
-          "choices": null,
-          "nargs": 0,
-          "default": false,
-          "required": false,
-          "help": "one JSON summary line on stderr after the tool ends",
-          "metavar": null,
-          "const": true
-        },
-        {
-          "name": "report",
-          "flags": [
-            "--report"
-          ],
-          "action": "store",
-          "type": "str",
-          "choices": null,
-          "nargs": null,
-          "default": null,
-          "required": false,
-          "help": "write the JSON summary to this file",
-          "metavar": null,
-          "const": null
-        },
-        {
           "name": "diag",
           "flags": [
             "--diag"
@@ -645,21 +615,6 @@
           "help": "keep Darling's own diagnostics in this file (default: kept only when the tool fails)",
           "metavar": null,
           "const": null
-        },
-        {
-          "name": "tls_guard",
-          "flags": [
-            "--tls-guard"
-          ],
-          "action": "storetrue",
-          "type": "str",
-          "choices": null,
-          "nargs": 0,
-          "default": false,
-          "required": false,
-          "help": "insert the launch TLS guard (as apps get; prints one stderr line)",
-          "metavar": null,
-          "const": true
         },
         {
           "name": "no_subst",
@@ -677,59 +632,14 @@
           "const": true
         },
         {
-          "name": "umask",
-          "flags": [
-            "--umask"
-          ],
-          "action": "store",
-          "type": "<lambda>",
-          "choices": null,
-          "nargs": null,
-          "default": null,
-          "required": false,
-          "help": "the tool's umask (octal; the installed client passes 000 so the caller can remove what the tool writes)",
-          "metavar": null,
-          "const": null
-        },
-        {
-          "name": "check",
-          "flags": [
-            "--check"
-          ],
-          "action": "storetrue",
-          "type": "str",
-          "choices": null,
-          "nargs": 0,
-          "default": false,
-          "required": false,
-          "help": "exit 0 if a device is up and ready for exec, else 125; runs nothing",
-          "metavar": null,
-          "const": true
-        },
-        {
-          "name": "cleanup",
-          "flags": [
-            "--cleanup"
-          ],
-          "action": "store",
-          "type": "str",
-          "choices": null,
-          "nargs": null,
-          "default": null,
-          "required": false,
-          "help": "==SUPPRESS==",
-          "metavar": "DIR",
-          "const": null
-        },
-        {
           "name": "program",
           "flags": [],
           "action": "store",
           "type": "str",
           "choices": null,
-          "nargs": "?",
+          "nargs": null,
           "default": null,
-          "required": false,
+          "required": true,
           "help": null,
           "metavar": null,
           "const": null
@@ -753,8 +663,8 @@
           "title": "positional arguments",
           "description": null,
           "members": [
-            16,
-            17
+            10,
+            11
           ]
         },
         {
@@ -770,13 +680,7 @@
             6,
             7,
             8,
-            9,
-            10,
-            11,
-            12,
-            13,
-            14,
-            15
+            9
           ]
         }
       ],

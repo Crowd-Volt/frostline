@@ -27,5 +27,7 @@ type TestRunner interface {
 
 // TreeExtractor expands the tar a caller's folder arrived as into a private folder of the core's: regular files, folders and
 // links only, every path inside the tree, bounded in entries, depth and bytes. spool writes the caller's descriptor once into the
-// private file it is handed (wire.Quarantine), and that copy alone is read.
-type TreeExtractor func(ctx context.Context, spool func(dst io.Writer, limit int64) (int64, error), limit int64, dst string) error
+// private file it is handed (wire.Quarantine), and that copy alone is read. Before anything is written out of it, admit is told
+// how many files, folders and links it makes (the folders its paths only imply included): an error of admit's refuses the tree.
+type TreeExtractor func(ctx context.Context, spool func(dst io.Writer, limit int64) (int64, error), limit int64, dst string,
+	admit func(entries int) error) error

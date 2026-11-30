@@ -18,7 +18,7 @@ import time
 import unittest
 from pathlib import Path
 from types import FrameType, SimpleNamespace
-from typing import NoReturn
+from typing import Any, NoReturn
 from unittest import mock
 
 import frostline_exec
@@ -43,6 +43,7 @@ class TreeLaunch(unittest.TestCase):
                     Path, "read_text", return_value=f"NoNewPrivs:\t{nnp}\n"
                 ),
                 mock.patch.object(sys, "argv", []),
+                mock.patch.object(tree, "take_handoff", return_value={"id": "s-1"}),
                 mock.patch.dict(
                     sys.modules, {"frostline_core": mock.Mock()}
                 ) as modules,
@@ -54,7 +55,9 @@ class TreeLaunch(unittest.TestCase):
                     with self.assertRaises(SystemExit) as exited:
                         tree.main(args)
                     self.assertEqual(exited.exception.code, 17)
-                    cli.assert_called_once_with(headless_tree=("s-1", "/ctl"))
+                    cli.assert_called_once_with(
+                        headless_tree=("s-1", "/ctl", {"id": "s-1"})
+                    )
                 else:
                     self.assertEqual(tree.main(args), 125)
                     stderr.write.assert_any_call(
@@ -85,7 +88,8 @@ class TreeLaunch(unittest.TestCase):
                 mock.patch.object(sys, "stderr", stream),
             ):
                 self.assertEqual(
-                    tree.headless("/state", Path("/ctl"), "s-1", [], None), (0, "")
+                    tree.headless("/state", Path("/ctl"), {"id": "s-1"}, [], None),
+                    (0, ""),
                 )
                 self.assertEqual(sent.call_args.args[1]["env"], expected)
 
@@ -117,7 +121,7 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
      mock.patch.object(core, 'emit'), \
      mock.patch.object(frostline_exec, 'test_main', return_value=0):
     try:
-        core.main(headless_tree=('s-1', '/ctl'))
+        core.main(headless_tree=('s-1', '/ctl', {'id': 's-1'}))
     except SystemExit as error:
         assert error.code == core.EXIT['usage'], error.code
     else:
@@ -141,6 +145,89 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
                     )
                     self.assertEqual(proc.returncode, 0, proc.stderr)
 
+    def test_the_handed_record_is_sealed_and_only_for_the_session_asked(self) -> None:
+        script = (
+            "import json, os, sys, frostline_tree as tree\n"
+            "try:\n"
+            "    got = tree.take_handoff(sys.argv[1])\n"
+            "except ValueError as error:\n"
+            "    got = 'refused: %s' % error\n"
+            "print(json.dumps([got, os.readlink('/proc/self/fd/0')]))\n"
+        )
+
+        def take(stdin: int, session: str) -> list[Any]:
+            proc = subprocess.run(
+                [sys.executable, "-B", "-c", script, session],
+                stdin=stdin,
+                env=dict(os.environ, PYTHONPATH=str(tree.TOOLS)),
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=True,
+            )
+            return json.loads(proc.stdout)
+
+        record = {"id": "s-1", "state": "ready"}
+        with tree.handoff(record) as fd:
+            with self.assertRaises(PermissionError):
+                os.write(fd, b"x")
+            self.assertEqual(take(fd, "s-1"), [record, "/dev/null"])
+            self.assertIn("another session", take(fd, "s-2")[0])
+        # a plain file, a pipe and nothing at all are not the host side's sealed record
+        with tempfile.TemporaryFile() as plain:
+            plain.write(json.dumps(record).encode())
+            plain.seek(0)
+            self.assertIn("no session record", take(plain.fileno(), "s-1")[0])
+        read, write = os.pipe()
+        os.close(write)
+        try:
+            self.assertIn("no session record", take(read, "s-1")[0])
+        finally:
+            os.close(read)
+        with open(os.devnull, "rb") as null:
+            self.assertIn("no session record", take(null.fileno(), "s-1")[0])
+
+    def test_the_guarded_run_never_asks_the_session_store(self) -> None:
+        """The tree hides the core's socket, so every question to the store fails there (`test --headless` could not run on
+        any kit from #1746 until the record was handed over): the run goes on the handed record alone."""
+
+        def store(*_: object) -> NoReturn:
+            raise AssertionError("the guarded worker asked the session store")
+
+        asked = []
+
+        def control_dir(app_run: str) -> NoReturn:
+            asked.append(app_run)
+            raise ValueError("far enough")
+
+        fl = SimpleNamespace(
+            read_session=store,
+            live_sessions=store,
+            supervisor_alive=lambda _: True,
+            launch_controller=lambda _: Path("/ctl"),
+            control_dir=control_dir,
+            Fail=ValueError,
+            DEVICE="d1",
+            R="/state",
+        )
+        record = {
+            "id": "s-1",
+            "state": "ready",
+            "run": "/run",
+            "app_run": "/app-run",
+            "prefix": "/p",
+        }
+        a = frostline_exec.parse(["--", "/bin/true"])
+        a._test_tree, a._session = ("s-1", "/ctl"), record
+        with self.assertRaisesRegex(frostline_exec.ExecError, "launch record"):
+            frostline_exec.run(a, fl, {}, time.time())
+        self.assertEqual(asked, ["/app-run"])
+        for gone in ({"state": "failed"}, {"id": "s-2"}):
+            a._session = dict(record, **gone)
+            with self.assertRaises(frostline_exec.ExecError):
+                frostline_exec.run(a, fl, {}, time.time())
+        self.assertEqual(asked, ["/app-run"])
+
     def test_headless_dispatch_pins_host_selected_session_and_device(self) -> None:
         with (
             mock.patch.object(
@@ -161,7 +248,11 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             )
         select.assert_called_once_with(fl, "settings")
         launch.assert_called_once_with(
-            "/state", Path("/ctl"), "s-1", ["Logic.xctest", "--up"], "device-1"
+            "/state",
+            Path("/ctl"),
+            {"id": "s-1", "run": "run"},
+            ["Logic.xctest", "--up"],
+            "device-1",
         )
 
     def test_in_tree_reentry_refuses_wrong_session_or_controller(self) -> None:
@@ -427,14 +518,12 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
         with (
             first,
             second,
-            tempfile.TemporaryFile() as stdin,
             tempfile.TemporaryFile() as stdout,
             tempfile.TemporaryFile() as stderr,
             mock.patch.object(tree, "no_new_privs"),
             mock.patch.object(tree, "endpoint") as endpoint,
             mock.patch.object(tree.subprocess, "Popen", side_effect=launch),
             mock.patch.object(tree.os, "getcwd", return_value="/caller/private"),
-            mock.patch.object(tree.sys, "stdin", stdin),
             mock.patch.object(tree.sys, "stdout", stdout),
             mock.patch.object(tree.sys, "stderr", stderr),
             mock.patch.dict(
@@ -442,8 +531,6 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             ),
         ):
             first.settimeout(2)
-            stdin.write(b"stdio\n")
-            stdin.seek(0)
             endpoint.return_value.__enter__.return_value = first
             handler = threading.Thread(
                 target=tree.handle_test, args=(second, Path("/ctl")), daemon=True
@@ -451,7 +538,7 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             handler.start()
             try:
                 result = tree.headless(
-                    "/state", Path("/ctl"), "s-1", ["Logic.xctest"], None
+                    "/state", Path("/ctl"), {"id": "s-1"}, ["Logic.xctest"], None
                 )
             finally:
                 first.close()
@@ -462,7 +549,8 @@ with mock.patch.object(core, 'kit_version', return_value={}), \
             stdout.seek(0)
             stderr.seek(0)
             self.assertEqual(stdout.read(), b"/:human:")
-            self.assertEqual(stderr.read(), b"stdio")
+            # what the handler hands its worker as standard input is the record, not the caller's input
+            self.assertEqual(stderr.read(), b'{"id": "s-1"}')
 
     def test_mount_uses_existing_sudo_helper_and_only_host_callsite(self) -> None:
         launch = (tree.TOOLS.parent / "runner/launch.py").read_text()
@@ -651,6 +739,8 @@ import sys
 
 def main(*, headless_tree):
     assert headless_tree[0] == 'fixture-session'
+    assert headless_tree[2] == {'id': 'fixture-session', 'prefix': '/fixture'}
+    assert os.readlink('/proc/self/fd/0') == '/dev/null'
     assert sys.argv[1:] == ['test', '--headless', 'Logic.xctest']
     cmd = ('import os; from pathlib import Path; '
            'assert "NoNewPrivs:\\t1" in Path("/proc/self/status").read_text().splitlines(); '
@@ -688,7 +778,10 @@ def main(*, headless_tree):
             assert wait_file(state / "closed") == "closed"
             return
         try:
-            with tempfile.TemporaryFile() as output, open(os.devnull, "rb") as null:
+            with (
+                tempfile.TemporaryFile() as output,
+                tree.handoff({"id": "fixture-session", "prefix": "/fixture"}) as handed,
+            ):
                 with tree.endpoint(state, state) as conn:
                     conn.settimeout(5)
                     tree.packet(
@@ -699,7 +792,7 @@ def main(*, headless_tree):
                             "env": {},
                             "cwd": str(state),
                         },
-                        [null.fileno(), output.fileno(), output.fileno()],
+                        [handed, output.fileno(), output.fileno()],
                     )
                     with tree.receive(conn) as (result, _):
                         output.seek(0)

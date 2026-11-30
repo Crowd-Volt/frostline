@@ -227,6 +227,10 @@ func (h *Push) input(ctx context.Context, c *service.Request, source, dest, to s
 	}
 	hold, err := h.Budget.Reserve(ctx, c.Principal.Account, c.Principal.UID, st.Size(), min(depth, 37), in.Tree)
 	if err != nil {
+		var full *ports.RoomError
+		if errors.As(err, &full) { // a push is the call saved app data counts against: it says what holds the room and how to free it
+			stage = &ports.AppError{Class: "stage", What: "could not stage push-file: no room: " + full.What, Next: full.Next}
+		}
 		return ports.PushInput{}, 0, stage
 	}
 	return in, hold, nil

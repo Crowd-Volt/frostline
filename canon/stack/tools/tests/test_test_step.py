@@ -5,6 +5,7 @@ Run: cd canon/stack/tools && python3 -m unittest tests.test_test_step"""
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -105,28 +106,117 @@ class MembersNeverRunItDirectly(unittest.TestCase):
         self.assertIsNone(USERS.hidden_check("_test-step", None))
 
 
-class TheHeadlessStepCatchesTheWorkersOwnStderr(unittest.TestCase):
-    """the worker is handed the process's real stderr (fd 2): the step takes it there, scrubs it and answers with it"""
+class TheHeadlessStageIsVisibleToTheGuardedTree(unittest.TestCase):
+    """the guarded worker and the test it starts read the staged products and write the JUnit file there: a stage under
+    one of the namespace guard's hidden folders (STATE/core-io, where `test` stages) is empty in the tree"""
 
-    def test_what_the_worker_writes_to_fd_2_is_the_answer_and_scrubbed(self) -> None:
+    def test_the_cores_headless_stage_is_not_hidden(self) -> None:
+        import frostline_nsguard as guard
+
+        main = TOOLS.parents[1] / "go" / "cmd" / "frostline-core" / "main.go"
+        if not main.is_file():
+            self.skipTest("an installed kit carries no Go source")
+        named = re.findall(
+            r'HeadlessRoot: filepath\.Join\(state, "([^"]+)"\)', main.read_text()
+        )
+        self.assertEqual(len(named), 1, named)
+        hidden = {
+            parts[0]
+            for _, base, parts, _ in guard.hide_list(1000, "/home/x", "/state")
+            if base == "/state"
+        }
+        self.assertIn("core-io", hidden)
+        self.assertNotIn(named[0], hidden)
+
+
+class TheHeadlessStepCatchesWhatTheWorkerPrints(unittest.TestCase):
+    """the worker is handed the process's real stdout and stderr: the step takes both there, scrubs them and leaves them as
+    files in the core's folder, so nothing the test prints shares the step's answer line"""
+
+    def test_what_the_worker_writes_is_scrubbed_into_the_cores_folder(self) -> None:
         import frostline_exec
         import frostline_scrub
 
         def dispatch(argv: list[str], host: object) -> int:
+            self.assertEqual(argv, ["--headless", "/x.xctest"])
+            os.write(
+                1, b"Test Case hunter2 passed\n" * 90000
+            )  # more than the 1 MiB a step's stdout is kept to
             os.write(2, b"worker says hunter2\n")
-            self.assertTrue(sys.stderr.fileno() == 2)
             return 3
 
         scrub = lambda raw, secrets, **_: raw.replace(b"hunter2", b"[secret]")  # noqa: E731
         with (
+            tempfile.TemporaryDirectory() as said,
             mock.patch.object(frostline_exec, "test_dispatch", dispatch),
             mock.patch.object(
                 frostline_scrub, "gather_secrets", return_value=["hunter2"]
             ),
             mock.patch.object(frostline_scrub, "scrub_bytes", scrub),
         ):
-            got = lifecycle._headless_step(["--headless", "/x.xctest"], mock.Mock())
-        self.assertEqual(got, {"exit": 3, "stderr": "worker says [secret]\n"})
+            got = lifecycle._headless_step(
+                ["--headless", f"--said-dir={said}", "/x.xctest"], mock.Mock()
+            )
+            self.assertEqual(got, {"exit": 3})
+            self.assertEqual(
+                Path(said, "headless.stderr").read_text(), "worker says [secret]\n"
+            )
+            out = Path(said, "headless.stdout").read_text()
+            self.assertEqual(out, "Test Case [secret] passed\n" * 90000)
+
+
+class OnlyTheEndOfAVerboseRunIsHeld(unittest.TestCase):
+    """a test that prints without end fills nothing: the step holds each stream's end, scrubbed with a margin before the
+    cut, so a secret lying across it does not come back in part"""
+
+    def test_the_end_is_kept_and_a_secret_across_the_cut_is_gone(self) -> None:
+        import frostline_exec
+        import frostline_scrub
+
+        def dispatch(argv: list[str], host: object) -> int:
+            os.write(1, b"x" * 5000 + b"hunter2" + b"y" * 996)
+            return 0
+
+        scrub = lambda raw, secrets, **_: raw.replace(b"hunter2", b"[secret]")  # noqa: E731
+        with (
+            tempfile.TemporaryDirectory() as said,
+            mock.patch.object(lifecycle, "HEADLESS_SAID_BYTES", 1000),
+            mock.patch.object(frostline_exec, "test_dispatch", dispatch),
+            mock.patch.object(frostline_scrub, "gather_secrets", return_value=[]),
+            mock.patch.object(frostline_scrub, "scrub_bytes", scrub),
+        ):
+            lifecycle._headless_step(
+                ["--headless", f"--said-dir={said}", "/x.xctest"], mock.Mock()
+            )
+            out = Path(said, "headless.stdout").read_bytes()
+        self.assertEqual(out, b"ret]" + b"y" * 996)
+
+    def test_a_scrub_that_shortens_the_text_never_brings_the_cut_back(self) -> None:
+        """the window starts inside a secret and the scrub removes most of it: the part before the cut still goes"""
+        import frostline_exec
+        import frostline_scrub
+
+        window = 1000 + (1 << 16)
+
+        def dispatch(argv: list[str], host: object) -> int:
+            os.write(1, b"a" * 100 + b"hunter2" + b"Z" * (window - 504) + b"y" * 500)
+            return 0
+
+        def scrub(raw: bytes, secrets: object, **_: object) -> bytes:
+            return raw.replace(b"hunter2", b"[secret]").replace(b"Z", b"")
+
+        with (
+            tempfile.TemporaryDirectory() as said,
+            mock.patch.object(lifecycle, "HEADLESS_SAID_BYTES", 1000),
+            mock.patch.object(frostline_exec, "test_dispatch", dispatch),
+            mock.patch.object(frostline_scrub, "gather_secrets", return_value=[]),
+            mock.patch.object(frostline_scrub, "scrub_bytes", scrub),
+        ):
+            lifecycle._headless_step(
+                ["--headless", f"--said-dir={said}", "/x.xctest"], mock.Mock()
+            )
+            out = Path(said, "headless.stdout").read_bytes()
+        self.assertNotIn(b"ter2", out)
 
 
 if __name__ == "__main__":

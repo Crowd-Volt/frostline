@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"frostline/api/wire"
+	"frostline/domain/room"
 	"frostline/service"
 )
 
@@ -146,6 +147,13 @@ func TestBlobHandlerRefusalsPinned(t *testing.T) {
 	mismatch := blobWant{exit: 2, code: wire.CodeUsage, message: "blob does not match its sha256", kind: wire.BlobMismatch, effect: wire.EffectNone}
 	storeFailed := blobWant{exit: 20, code: wire.CodeDeviceFailure, message: "the blob store failed", kind: wire.BlobStore, effect: wire.EffectUnknown}
 	spaceOut := blobWant{exit: 2, code: wire.CodeDenied, message: "archive would exceed caller or box storage limits", kind: wire.BlobSpace, effect: wire.EffectNone}
+	// the archive budget's own refusal says which limit and how to free it, after the sentence clients already know
+	shortOfDisk := func(free string) blobWant {
+		w := spaceOut
+		w.message += ": the box is short of disk: " + free + " is free, this call and the others in progress need their room and 10.0 GiB must stay " +
+			"free after them. Next: " + room.AdminDiskNext
+		return w
+	}
 	manifestFault := func(detail string) blobWant {
 		return blobWant{exit: 2, code: wire.CodeUsage, message: "invalid blob request: invalid bundle manifest: " + detail, kind: wire.BlobInput, effect: wire.EffectNone}
 	}
@@ -241,7 +249,7 @@ func TestBlobHandlerRefusalsPinned(t *testing.T) {
 		{name: "put: empty blob with a body", args: []string{"put", empty, "--size", "0", "--offset", "0"}, stdin: "x", want: input},
 		{name: "put: empty blob under another digest", args: []string{"put", goodSHA, "--size", "0", "--offset", "0"}, want: mismatch},
 		// :357 the archive ledger has no room for the partial
-		{name: "put: no room in the archive", args: []string{"put", goodSHA, "--size", "10", "--offset", "0"}, stdin: "hello blob", free: 1, want: spaceOut},
+		{name: "put: no room in the archive", args: []string{"put", goodSHA, "--size", "10", "--offset", "0"}, stdin: "hello blob", free: 1, want: shortOfDisk("10.0 GiB")},
 		// :604 the member's entry cap, after eviction
 		{name: "put: member entry cap", args: []string{"put", goodSHA, "--size", "10", "--offset", "0"}, stdin: "hello blob",
 			setup: func(t *testing.T, s *blobStore, _ *archiveBudget) {
@@ -349,7 +357,7 @@ func TestBlobHandlerRefusalsPinned(t *testing.T) {
 				b.probe = func(string) (archiveUsage, uint64, error) {
 					return archiveUsage{bytes: archiveDiskFloor, inodes: archiveInodeFloor + 100000}, 4096, nil
 				}
-			}, want: spaceOut},
+			}, want: shortOfDisk("10.0 GiB")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			free := tc.free

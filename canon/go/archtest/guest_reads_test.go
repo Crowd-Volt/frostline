@@ -128,7 +128,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/callerio/add_source.go:SourceSig",                           // host: the caller's own build, stat and bounded reads
 		"internal/apptree/rows.go:Rows",                                  // host: the app tree the caller names, or the copy the registry keeps
 		"cmd/frostline-core/archive_budget.go:installedUsage",            // host: the core-owned installed-apps store
-		"cmd/frostline-core/archive_budget.go:accountAppDataUsage",       // ruling 36 open: walks app data the guest writes, in the core (to move into the device)
+		"adapters/hostfacts/saved_data_linux.go:AccountAppDataUsage",     // ruling 36 open: walks app data the guest writes, in the core (to move into the device)
 		"cmd/frostline-core/blob_store.go:findPart",                      // host: the core-owned member blob store
 		"cmd/frostline-core/blob_store.go:lockAt",                        // host: the core-owned member blob store
 		"cmd/frostline-core/blob_store.go:admit",                         // host: the core-owned member blob store
@@ -168,6 +168,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/status_kit_linux.go:ReadProfiles",            // host: lists the kit's device profiles
 		"adapters/hostfacts/status_linux.go:readStatusRecord",            // host: host session and owner records, owner and mode checked
 		"adapters/hostfacts/run_records_linux.go:WriteRunFile",           // host: stages last-action.json in the pinned host run folder, O_EXCL|O_NOFOLLOW, then renames it
+		"adapters/hostfacts/saved_data_linux.go:SavedStores",             // host: names the stores of the service's saved app data for a refusal
+		"adapters/hostfacts/saved_data_linux.go:savedBytes",              // host: a store's meta.json, O_NOFOLLOW|O_NONBLOCK, bounded
+		"adapters/hostfacts/saved_data_linux.go:SweepStages",             // host: the core's own staging folder
 		"adapters/hostfacts/run_records_linux.go:ReadAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
 		"adapters/hostfacts/run_records_linux.go:belowSession",           // host: /proc stat and cgroup of that process, and the run's launch.stdout through readRunRecord
 		"adapters/hostfacts/runlogs_linux.go:open",                       // host: the run's launcher stdout and the controller's unit-cgroup.json

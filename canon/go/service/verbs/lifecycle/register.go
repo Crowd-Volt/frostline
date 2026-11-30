@@ -51,6 +51,9 @@ type TestHost struct {
 	Runner    ports.TestRunner
 	Extract   ports.TreeExtractor
 	StageRoot string
+	// HeadlessRoot is where `test --headless` stages: the device runs those products where they are, so unlike StageRoot it
+	// must not be a folder the namespace guard hides from the device's tree.
+	HeadlessRoot string
 }
 
 // RuntimeReads is what the read verbs that ask the device runtime take beyond the stored records: its steps, the host facts status
@@ -83,7 +86,7 @@ func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, dow
 	record.Reads, record.Sessions = *reads, down.Sessions
 	lend.Lend("up", up.Handle)
 	lend.Lend("down", down.Handle)
-	test := &Test{Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, StageRoot: tests.StageRoot, Reads: *reads}
+	test := &Test{Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, StageRoot: tests.StageRoot, HeadlessRoot: tests.HeadlessRoot, Reads: *reads}
 	return []service.Native{(&Claim{Reads: *reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), pushFile.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
 		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges, Gate: service.GrantRequired}, down.Native(),
 		read("apps", (&Apps{Reads: *reads}).Handle), read("devices", (&Devices{Reads: *reads}).Handle), read("ps", (&Ps{Reads: *reads}).Handle),

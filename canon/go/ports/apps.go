@@ -6,6 +6,7 @@ import (
 	"io"
 
 	"frostline/domain/lifecycle"
+	"frostline/domain/room"
 )
 
 // AppError is a refusal of the app the caller gave. Class "usage" is the caller's to fix (What, Why and Next in the CLI's
@@ -19,7 +20,10 @@ func (e *AppError) Error() string { return e.What }
 
 // ErrNoRoom is what AppStage.Grow answers when the box has no room for what an archive expands to: the caller's share of
 // the archive space or the disk floor. Any other error is a failure of the service.
-var ErrNoRoom = errors.New("no room to unpack the archive")
+var ErrNoRoom = room.ErrNoRoom
+
+// RoomError is the archive budget's refusal, which is an ErrNoRoom: what is using the room and the command that frees it.
+type RoomError = room.Refusal
 
 // AppStage says what the caller sent: a tar of the app folder (Tree, named Root by the caller) or one archive file (.zip,
 // .tar, .tar.gz, .tgz). Shown is the name the caller gave it, for messages.

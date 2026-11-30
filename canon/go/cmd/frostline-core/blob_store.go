@@ -354,7 +354,7 @@ func (s *blobStore) admit(ctx context.Context, account string, uid uint32, dir s
 	if evictErr := s.evict(ctx, dir, bytesOf(size), nil); evictErr != nil {
 		return evictErr
 	}
-	if spaceErr := b.checkSpace(ctx, s.state, account, uid, block, archiveUsage{bytes: bytesOf(size) + block, inodes: 1}); spaceErr != nil {
+	if spaceErr := b.checkSpace(ctx, s.state, account, uid, block, archiveUsage{bytes: bytesOf(size) + block, inodes: 1}, false); spaceErr != nil {
 		return spaceErr
 	}
 	name := partName(d, size)

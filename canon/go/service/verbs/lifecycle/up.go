@@ -555,7 +555,8 @@ func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.R
 	}
 	held, err := h.reserve(ctx, c)
 	if err != nil {
-		return "", stage("could not stage app: invalid app input archive")
+		refused := stageRoomRefusal(err)
+		return "", stopFailure(refused.Class, refused.What, map[string]any{"next": refused.Next})
 	}
 	defer held.release()
 	staged, err := h.Store.Stage(ctx, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) },

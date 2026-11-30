@@ -4,18 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
-	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"frostline/adapters/hostfacts"
+	"frostline/domain/room"
 	"frostline/internal/holdbook"
 )
 
@@ -35,6 +30,8 @@ type archiveUsage struct {
 	bytes  uint64
 	inodes uint64
 }
+
+func (a archiveUsage) room() room.Usage { return room.Usage{Bytes: a.bytes, Inodes: a.inodes} }
 
 func (a archiveUsage) plus(b archiveUsage) archiveUsage {
 	return archiveUsage{bytes: a.bytes + b.bytes, inodes: a.inodes + b.inodes}
@@ -112,7 +109,8 @@ func (b *archiveBudget) reserveInput(ctx context.Context, state, account string,
 		}
 		reserve = archiveUsage{bytes: copies*size + nodes*block, inodes: nodes}
 	}
-	if err := b.checkSpace(ctx, state, account, uid, block, reserve); err != nil {
+	// Only a push writes into an app's saved data, so only a push is held against what the account has saved.
+	if err := b.checkSpace(ctx, state, account, uid, block, reserve, pushDepth >= 0); err != nil {
 		return 0, err
 	}
 	b.held = b.held.plus(reserve)
@@ -122,6 +120,12 @@ func (b *archiveBudget) reserveInput(ctx context.Context, state, account string,
 // resize makes a live archive hold the room an input of size bytes needs, in one step under the lock: the hold's own room is
 // left out while the wider one is judged, and a refusal leaves the hold exactly as it was. A handle that is not live is refused.
 func (b *archiveBudget) resize(ctx context.Context, state, account string, handle uint64, size int64) error {
+	return b.fit(ctx, state, account, handle, size, -1)
+}
+
+// fit is resize for archives that have been read, making entries files, folders and links (-1: not counted, guessed). The
+// guess stops at one archive's cap, so several trees are held by their own count.
+func (b *archiveBudget) fit(ctx context.Context, state, account string, handle uint64, size int64, entries int) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	old, live := b.book.Get(handle)
@@ -133,9 +137,13 @@ func (b *archiveBudget) resize(ctx context.Context, state, account string, handl
 		return err
 	}
 	next := archiveReserve(uint64(size), block)
+	if entries >= 0 {
+		t := room.TreeReserve(uint64(size), uint64(entries), block)
+		next = archiveUsage{bytes: t.Bytes, inodes: t.Inodes}
+	}
 	b.held = b.held.minus(old)
 	b.book.Put(handle, archiveUsage{})
-	if err = b.checkSpace(ctx, state, account, holdbook.UID(handle), block, next); err != nil {
+	if err = b.checkSpace(ctx, state, account, holdbook.UID(handle), block, next, false); err != nil {
 		next = old
 	}
 	b.held = b.held.plus(next)
@@ -150,21 +158,33 @@ func (b *archiveBudget) volume(state string) (archiveUsage, uint64, error) {
 	return archiveVolume(state)
 }
 
-// checkSpace is called under the admission mutex shared by uploads and takes.
+// checkSpace is called under the admission mutex shared by uploads and takes. savedData adds the account's saved app data,
+// for the call that writes into it (push-file): apps save without asking this budget, so counting it against every call only
+// locked a long-used account out of `add` and `test` while bounding nothing. The free-space floor below counts it always.
 func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, uid uint32,
-	block uint64, reserve archiveUsage) error {
+	block uint64, reserve archiveUsage, savedData bool) error {
 	uidBytes, boxBytes := b.byteLimits()
-	owner, total, err := installedUsage(ctx, filepath.Join(state, "apps"), account, block, boxBytes)
+	limits := &room.Limits{Floor: room.Usage{Bytes: archiveDiskFloor, Inodes: archiveInodeFloor},
+		UID: room.Usage{Bytes: uidBytes, Inodes: archiveUIDInodes}, Box: room.Usage{Bytes: boxBytes, Inodes: archiveBoxInodes}}
+	saved := func() []room.SavedStore { return hostfacts.SavedStores(filepath.Join(state, "appdata"), account) }
+	apps, total, err := installedUsage(ctx, filepath.Join(state, "apps"), account, block, boxBytes)
+	if errors.Is(err, errArchiveSpace) {
+		return room.AppsOver(limits, err)
+	}
 	if err != nil {
 		return err
 	}
-	dataOwner, err := accountAppDataUsage(ctx, filepath.Join(state, "appdata"), account, block, uidBytes)
-	if err != nil {
-		return err
+	var data hostfacts.TreeUsage
+	if savedData {
+		data, err = hostfacts.AccountAppDataUsage(ctx, filepath.Join(state, "appdata"), account, block,
+			hostfacts.TreeUsage{Bytes: uidBytes, Inodes: archiveUIDInodes}, errArchiveSpace)
+		if errors.Is(err, errArchiveSpace) {
+			return room.SavedOver(limits, saved(), err)
+		}
+		if err != nil {
+			return err
+		}
 	}
-	// Periodic saves do not reserve archive quota. Another account's
-	// saved data contributes only to the sampled free-space floor.
-	owner = owner.plus(dataOwner)
 	if sweepErr := sweepRecordings(ctx, state, b.sessions); sweepErr != nil {
 		return sweepErr
 	}
@@ -188,9 +208,11 @@ func (b *archiveBudget) checkSpace(ctx context.Context, state, account string, u
 	if err != nil {
 		return err
 	}
-	if !archiveFits(free, owner.plus(takes.owner).plus(blobs.owner).plus(b.book.Of(uid)), total.plus(takes.complete).plus(blobs.complete),
-		b.held.plus(takes.active).plus(blobs.active), reserve, uidBytes, boxBytes) {
-		return errArchiveSpace
+	use := &room.Use{Free: free.room(), Installed: total.plus(takes.complete).plus(blobs.complete).room(),
+		Peak: b.held.plus(takes.active).plus(blobs.active).room(), Apps: apps.room(), Saved: room.Usage(data),
+		Takes: takes.owner.room(), Uploads: blobs.owner.room(), Held: b.book.Of(uid).room(), Incoming: reserve.room()}
+	if refused := room.Judge(use, limits, saved, errArchiveSpace); refused != nil {
+		return refused
 	}
 	return nil
 }
@@ -210,15 +232,6 @@ func archiveVolume(state string) (archiveUsage, uint64, error) {
 	return archiveUsage{bytes: disk.Bavail * block, inodes: disk.Ffree}, max(block, 4096), nil
 }
 
-func archiveFits(free, owner, installed, held, incoming archiveUsage, uidBytes, boxBytes uint64) bool {
-	peak := held.plus(incoming)
-	owner = owner.plus(incoming)
-	box := installed.plus(peak)
-	return peak.bytes+archiveDiskFloor <= free.bytes && peak.inodes+archiveInodeFloor <= free.inodes &&
-		owner.bytes <= uidBytes && owner.inodes <= archiveUIDInodes &&
-		box.bytes <= boxBytes && box.inodes <= archiveBoxInodes
-}
-
 // release ends the hold the handle names, and no other.
 func (b *archiveBudget) release(handle uint64) {
 	b.mu.Lock()
@@ -235,50 +248,4 @@ func usageOf(u hostfacts.TreeUsage) archiveUsage {
 func installedUsage(ctx context.Context, root, account string, block, boxBytes uint64) (owner, total archiveUsage, err error) {
 	o, t, err := hostfacts.WalkUsage(ctx, root, account, block, hostfacts.TreeUsage{Bytes: boxBytes, Inodes: archiveBoxInodes}, errArchiveSpace, filepath.WalkDir)
 	return usageOf(o), usageOf(t), err
-}
-
-func accountAppDataUsage(ctx context.Context, root, account string, block, uidBytes uint64) (archiveUsage, error) {
-	walk := func(root string, visit fs.WalkDirFunc) error {
-		fd, err := unix.Open(root, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		dir := os.NewFile(uintptr(fd), root) //nolint:gosec // a successful open returns a nonnegative descriptor
-		defer func() { _ = dir.Close() }()
-		for {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			entries, err := dir.ReadDir(256)
-			if err != nil && !errors.Is(err, io.EOF) {
-				return err
-			}
-			for _, entry := range entries {
-				name := entry.Name()
-				if !ownsAppDataKey(account, name) {
-					continue
-				}
-				if walkErr := filepath.WalkDir(filepath.Join(root, name), visit); walkErr != nil {
-					return walkErr
-				}
-			}
-			if errors.Is(err, io.EOF) {
-				return nil
-			}
-		}
-	}
-	_, usage, err := hostfacts.WalkUsage(ctx, root, "", block, hostfacts.TreeUsage{Bytes: uidBytes, Inodes: archiveUIDInodes}, errArchiveSpace, walk)
-	return usageOf(usage), err
-}
-
-func ownsAppDataKey(account, name string) bool {
-	if account == "" {
-		// Solo-device data uses an unqualified device key.
-		return !strings.HasPrefix(name, "@")
-	}
-	owner := "@" + account
-	return name == owner || strings.HasPrefix(name, owner+"@")
 }

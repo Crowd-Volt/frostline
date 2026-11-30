@@ -140,7 +140,7 @@ func TestPushChargesAppDataOnlyToItsOwnerAndChecksFreeSpace(t *testing.T) {
 		b.release(hold)
 	}
 	must(t, os.Truncate(path, testUIDBytes-8*4096))
-	if _, err := accountAppDataUsage(t.Context(), filepath.Join(state, "appdata"), "alice", 4096, testUIDBytes); err != nil {
+	if _, err := hostfacts.AccountAppDataUsage(t.Context(), filepath.Join(state, "appdata"), "alice", 4096, hostfacts.TreeUsage{Bytes: testUIDBytes, Inodes: archiveUIDInodes}, errArchiveSpace); err != nil {
 		t.Fatalf("precondition: saved data exceeds its own cap: %v", err)
 	}
 	if _, err := b.reservePush(t.Context(), state, "alice", 1000, 3*4096, 1, false); !errors.Is(err, errArchiveSpace) {
@@ -214,7 +214,7 @@ func TestAccountAppDataUsageStopsAtCallerCap(t *testing.T) {
 	path := filepath.Join(dir, "large")
 	must(t, os.WriteFile(path, nil, 0o600))
 	must(t, os.Truncate(path, testUIDBytes))
-	if _, err := accountAppDataUsage(t.Context(), root, "alice", 4096, testUIDBytes); !errors.Is(err, errArchiveSpace) {
+	if _, err := hostfacts.AccountAppDataUsage(t.Context(), root, "alice", 4096, hostfacts.TreeUsage{Bytes: testUIDBytes, Inodes: archiveUIDInodes}, errArchiveSpace); !errors.Is(err, errArchiveSpace) {
 		t.Fatalf("account's saved data walk was not bounded: %v", err)
 	}
 }

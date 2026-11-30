@@ -12,7 +12,8 @@ import shutil
 import signal
 import stat
 import sys
-import tempfile
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
@@ -1532,8 +1533,20 @@ def test_step(a: argparse.Namespace, host: Host) -> Result:
         return _cmd_test(host, ta, out, ft, FX)
 
 
+# the most of each stream of a headless run the caller gets back: its end
+HEADLESS_SAID_BYTES = 16 << 20
+
+
+def _keep_end(pipe: int, end: bytearray, most: int) -> None:
+    with os.fdopen(pipe, "rb", buffering=0) as stream:
+        while chunk := stream.read(1 << 16):
+            end += chunk
+            del end[:-most]
+
+
 def _headless_step(argv: list[str], host: Host) -> Result:
-    """the logic-test route (frostline_exec.test_dispatch): its stderr and its exit are the answer"""
+    """the logic-test route (frostline_exec.test_dispatch): what the worker printed and its exit are the answer. The two
+    streams go back as files in the core's folder (--said-dir=): the step's own stdout carries only its answer line."""
     import frostline_exec as FX
     from frostline_scrub import gather_secrets, scrub_bytes
 
@@ -1542,24 +1555,45 @@ def _headless_step(argv: list[str], host: Host) -> Result:
     def scrub(raw: bytes) -> bytes:
         return scrub_bytes(raw, secrets, redact_ip_email=False)
 
-    # the worker writes to the real stderr (fd 2): catch it there, then scrub it
-    with tempfile.TemporaryFile() as text:
-        sys.stderr.flush()
-        saved = os.dup(2)
-        os.dup2(text.fileno(), 2)
-        try:
-            code = FX.test_dispatch(argv, host)  # ty: ignore[invalid-argument-type]
-        finally:
-            sys.stderr.flush()
-            os.dup2(saved, 2)
-            os.close(saved)
-        text.seek(0)
-        said = text.read(1 << 20)
+    said_dir = next(
+        (x.partition("=")[2] for x in argv if x.startswith("--said-dir=")), ""
+    )
+    if not said_dir:
+        raise host.Fail("usage", "the headless step needs --said-dir")
+    argv = [x for x in argv if not x.startswith("--said-dir=")]
+    # fds 1 and 2 become pipes of which only the end is held, with a margin so that a secret across the cut is still whole
+    margin = 1 << 16
+    most, streams = HEADLESS_SAID_BYTES + margin, []
+    try:
+        for fd, stream in ((1, sys.stdout), (2, sys.stderr)):
+            stream.flush()
+            (read, write), end = os.pipe(), bytearray()
+            args = (read, end, most)
+            reader = threading.Thread(target=_keep_end, args=args, daemon=True)
+            reader.start()
+            streams.append((fd, stream, os.dup(fd), reader, end))
+            os.dup2(write, fd)
+            os.close(write)
+        code = FX.test_dispatch(argv, host)  # ty: ignore[invalid-argument-type]
+    finally:
+        for fd, stream, kept, _, _ in streams:
+            stream.flush()
+            os.dup2(kept, fd)
+            os.close(kept)
+    deadline = time.monotonic() + 10
+    for (_, _, _, reader, end), name in zip(streams, ("stdout", "stderr"), strict=True):
+        reader.join(max(0.0, deadline - time.monotonic()))
+        text = bytes(end)
+        # a full window may start inside a secret: cut the margin from the scrubbed text (trimming by size can keep it)
+        cut = margin if len(text) >= most else 0
+        Path(said_dir, "headless." + name).write_bytes(
+            scrub(text)[cut:][-HEADLESS_SAID_BYTES:]
+        )
     junit = next((x.partition("=")[2] for x in argv if x.startswith("--junit=")), "")
     # only scrubbed text leaves the core's folder
     if os.path.isfile(junit) and not os.path.islink(junit):
         Path(junit).write_bytes(scrub(Path(junit).read_bytes()))
-    return {"exit": code, "stderr": scrub(said).decode("utf8", "replace")}
+    return {"exit": code}
 
 
 def _cmd_test(

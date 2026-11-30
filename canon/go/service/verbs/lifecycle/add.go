@@ -39,7 +39,20 @@ type Warmer func(ctx context.Context, c *service.Request, in WarmApp) (map[strin
 type Budget struct {
 	Reserve func(ctx context.Context, account string, uid uint32, size int64) (hold uint64, err error)
 	Resize  func(ctx context.Context, account string, hold uint64, size int64) error
+	// Fit changes the hold to the room archives of size bytes need once they are known to make entries files, folders and
+	// links: bytes for the archives and what is written out of them, and one inode for each entry (a refusal leaves the hold).
+	Fit     func(ctx context.Context, account string, hold uint64, size int64, entries int) error
 	Release func(hold uint64)
+}
+
+// stageRoomRefusal is the refusal of an add whose room was not granted: what is using it and how to free it when the budget
+// says so.
+func stageRoomRefusal(err error) *ports.AppError {
+	var full *ports.RoomError
+	if errors.As(err, &full) {
+		return &ports.AppError{Class: "stage", What: "could not stage app: no room: " + full.What, Next: full.Next}
+	}
+	return &ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive", Next: "retry through the frostline command"}
 }
 
 // Add serves `frostline add` (frostline_commands.lifecycle.add): the caller's app, checked and copied into the registry. It
@@ -125,7 +138,7 @@ func (h *Add) Handle(ctx context.Context, c *service.Request) (service.Reply, er
 	}
 	hold, err := h.reserve(ctx, c)
 	if err != nil {
-		return h.refuse(c, started, &ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive", Next: "retry through the frostline command"})
+		return h.refuse(c, started, stageRoomRefusal(err))
 	}
 	defer hold.release()
 	staged, err := h.Store.Stage(ctx, ports.AppStage{Copy: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) }, Grow: hold.grow, Root: filepath.Base(src), Shown: filepath.Base(src), Tree: c.InputKind == wire.FDInDir})

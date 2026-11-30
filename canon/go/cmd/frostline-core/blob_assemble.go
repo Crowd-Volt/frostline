@@ -291,7 +291,7 @@ func (s *blobStore) admitAssembly(ctx context.Context, account string, uid uint3
 	if evictErr := s.evict(ctx, dir, bytesOf(size), inputs); evictErr != nil { // never this assembly's own inputs
 		return nil, "", evictErr
 	}
-	if spaceErr := b.checkSpace(ctx, s.state, account, uid, block, archiveUsage{bytes: bytesOf(size) + block, inodes: 1}); spaceErr != nil {
+	if spaceErr := b.checkSpace(ctx, s.state, account, uid, block, archiveUsage{bytes: bytesOf(size) + block, inodes: 1}, false); spaceErr != nil {
 		return nil, "", spaceErr
 	}
 	var nonce [16]byte

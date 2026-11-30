@@ -5,6 +5,7 @@ The runner receives its view-mount channel on stdin, before starting guests.
 import array
 import contextlib
 import ctypes
+import fcntl
 import hashlib
 import json
 import os
@@ -29,6 +30,8 @@ LIMIT = 128 * 1024
 MAX_JSON_DEPTH = 8
 PR_SET_DUMPABLE = 4
 PR_SET_NO_NEW_PRIVS = 38
+HANDOFF_LIMIT = 1 << 20
+HANDOFF_SEALS = fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW | fcntl.F_SEAL_WRITE
 TOOLS = Path(__file__).resolve().parent
 TEST_ENV = (
     "SUDO_USER",
@@ -443,10 +446,49 @@ def handle_test(conn: socket.socket, controller: Path) -> None:
             packet(conn, [125, str(error)])
 
 
+@contextlib.contextmanager
+def handoff(record: dict[str, Any]) -> Generator[int, None, None]:
+    """The session record the guarded worker runs on, as a sealed memory file. The worker's tree hides the core's socket,
+    so it cannot ask the session store; this host side, which can, hands the record over as the worker's standard input."""
+    data = json.dumps(record).encode()
+    if len(data) > HANDOFF_LIMIT:
+        raise ValueError("the session record is too large to hand over")
+    fd = os.memfd_create("frostline-headless-session", os.MFD_ALLOW_SEALING)
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view) :]
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, HANDOFF_SEALS)
+        os.lseek(fd, 0, os.SEEK_SET)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def take_handoff(session: str) -> dict[str, Any]:
+    """The worker's side of handoff: only the host side's sealed memory file is read from standard input, only for the
+    session the worker was asked to join; standard input then becomes /dev/null (the test tool inherits it)."""
+    try:
+        info = os.fstat(0)
+        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= HANDOFF_LIMIT:
+            raise ValueError("the headless worker was handed no session record")
+        if fcntl.fcntl(0, fcntl.F_GET_SEALS) & HANDOFF_SEALS != HANDOFF_SEALS:
+            raise ValueError("the handed session record is not sealed")
+        record = json.loads(os.pread(0, info.st_size, 0))
+    except (OSError, RecursionError) as error:
+        raise ValueError("the headless worker was handed no session record") from error
+    finally:
+        with open(os.devnull, "rb") as null:
+            os.dup2(null.fileno(), 0)
+    if not isinstance(record, dict) or record.get("id") != session:
+        raise ValueError("the handed session record is for another session")
+    return record
+
+
 def headless(
     state: str | Path,
     controller: Path,
-    session: str,
+    record: dict[str, Any],
     args: list[str],
     device: str | None,
 ) -> tuple[int, str]:
@@ -460,16 +502,16 @@ def headless(
         env["FROSTLINE_OUTPUT"] = output_mode
     if device:
         env["FROSTLINE_DEVICE"] = device
-    with endpoint(state, controller) as conn:
+    with endpoint(state, controller) as conn, handoff(record) as handed:
         packet(
             conn,
             {
-                "session": session,
+                "session": record["id"],
                 "argv": ["test", "--headless", *args],
                 "env": env,
                 "cwd": os.getcwd(),
             },
-            [sys.stdin.fileno(), sys.stdout.fileno(), sys.stderr.fileno()],
+            [handed, sys.stdout.fileno(), sys.stderr.fileno()],
         )
 
         def forward(signum: int, _frame: FrameType | None) -> None:
@@ -523,10 +565,11 @@ def main(args: list[str]) -> int:
             ):
                 raise ValueError("headless XCTest requires its guarded launch worker")
             session, controller, *argv = rest
+            record = take_handoff(session)
             sys.argv = [str(TOOLS / "frostline.py"), *argv]
             from frostline_core import main as cli
 
-            cli(headless_tree=(session, controller))
+            cli(headless_tree=(session, controller, record))
         raise ValueError("unknown launch operation")
     except (ValueError, OSError, EOFError) as error:
         print(f"frostline launch: {error}", file=sys.stderr)

@@ -105,24 +105,15 @@ def parse(argv):
     ap.add_argument('--cwd', help='working directory: a mapped guest path (default: the first map, else a scratch dir)')
     ap.add_argument('--up', nargs='?', const='settings', metavar='APP',
                     help='no device up: start one with this app first (default Settings) and leave it up')
-    ap.add_argument('--json', action='store_true', help='one JSON summary line on stderr after the tool ends')
-    ap.add_argument('--report', help='write the JSON summary to this file')
     ap.add_argument('--diag', help="keep Darling's own diagnostics in this file (default: kept only when the tool fails)")
-    ap.add_argument('--tls-guard', action='store_true', help='insert the launch TLS guard (as apps get; prints one stderr line)')
     ap.add_argument('--no-subst', action='store_true', help='leave {MAP} / {MAPn} in PROGRAM, ARGS, --cwd and --env as they are')
-    ap.add_argument('--umask', type=lambda v: int(v, 8), help='the tool\'s umask (octal; the installed client passes 000 so the '
-                    'caller can remove what the tool writes)')
-    ap.add_argument('--check', action='store_true', help='exit 0 if a device is up and ready for exec, else 125; runs nothing')
-    ap.add_argument('--cleanup', metavar='DIR', help=argparse.SUPPRESS)   # the installed client's staging dir (frostline_client.py)
-    ap.add_argument('program', nargs='?')
+    ap.add_argument('program')
     ap.add_argument('args', nargs=argparse.REMAINDER)
     if argv[:1] == ['--']:
         argv = argv[1:]
     a = ap.parse_args(argv)
     if a.args[:1] == ['--']:
         a.args = a.args[1:]
-    if not a.program and not a.check and not a.cleanup:
-        ap.error('PROGRAM is required (or --check)')
     return a
 
 
@@ -180,6 +171,12 @@ def device_session(fl, up_app):
         s = fl.read_session()
         if s is not None:
             s = dict(s, exec_up_s=round(time.time() - t0, 2))
+    return ready_session(s, fl)
+
+
+def ready_session(s, fl):
+    """S, a session record, when its device is up and ready; else the refusal. The liveness check reads only /proc, so the
+    guarded headless worker, which cannot reach the session store, runs it on the record it was handed."""
     if not s or not fl.supervisor_alive(s):
         raise ExecError(EXIT_EXEC, 'no device is up%s: run `frostline up APP` (any app, e.g. settings) first, or pass --up'
                         % (' (device %s)' % fl.DEVICE if fl.DEVICE else ''))
@@ -749,11 +746,6 @@ def member_environment(a, fl):
             raise ExecError(EXIT_EXEC, '--env %s is reserved on shared boxes' % name)
 
 
-def member_outputs(fl):
-    """lab 4 L4-0233 (#438 second review N3): the one helper for a member's output paths (frostline_users.Outputs)"""
-    return fl.USERS.Outputs(fl.CALLER, Path(fl.AGENT_ROOT) / 'outputs') if member(fl) else None
-
-
 def snapshot_map_fd(a, host):
     """L4-0258: only test_main's exact private snapshot roots get a writable fd."""
     roots = getattr(a, '_snapshot_maps', None)
@@ -830,7 +822,8 @@ def in_runtime(host_prog, roots):
 
 
 def run(a, fl, rep, t_start, capture=None, watchdog=None):
-    s = device_session(fl, a.up)
+    handed = getattr(a, '_session', None)
+    s = device_session(fl, a.up) if handed is None else ready_session(handed, fl)
     if getattr(a, '_test_tree', None) is not None:
         check_test_tree(fl, s, a._test_tree)
     prefix = s['prefix']
@@ -851,8 +844,6 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
     cache = env0.get('LINUX_CHILD_DYLD_CACHE_DIR')
     if cache and cache.startswith(SYSTEM_ROOT + '/'):   # as launcher.c gives the app child
         env.update(DYLD_SHARED_CACHE_DIR=cache, DYLD_SHARED_REGION='private')
-    if a.tls_guard and env0.get('LINUX_CHILD_TLS_GUARD'):
-        env['DYLD_INSERT_LIBRARIES'] = env0['LINUX_CHILD_TLS_GUARD']
     donor = donor_pid(s, mldr)
     if donor:
         env['DARLING_BOOTSTRAP_DONOR_PID'] = str(donor)   # L3-0272
@@ -951,8 +942,6 @@ def run(a, fl, rep, t_start, capture=None, watchdog=None):
             libc.prctl(36, 1, 0, 0, 0)   # PR_SET_CHILD_SUBREAPER: the tool's orphans come back here to be killed by PID
 
             def confine():
-                if a.umask is not None:
-                    os.umask(a.umask)
                 member_paths(a, fl)   # L4-0228: again just before Landlock opens the folders (a member owns their stage)
                 if member_fds:
                     restrict_fds(outputs, member_fds)
@@ -1200,27 +1189,21 @@ def check_test_tree(fl: ModuleType | SimpleNamespace, session: Mapping[str, str]
 def test_dispatch(argv: list[str], fl: ModuleType | SimpleNamespace) -> int:
     """Select or start the device on the host, then re-enter the fixed headless command in its launch tree."""
     from frostline_tree import headless
-    from frostline_users import StageError
 
     try:
         a = test_args(argv)
-        if a.junit and not a.staged and (outs := member_outputs(fl)) is not None:
-            outs._check(a.junit, False)
         session = device_session(fl, a.up)
         controller = fl.launch_controller(session.get('run'))
         if controller is None:
             raise ExecError(EXIT_EXEC, 'headless XCTest needs an installed launch controller')
         args = list(argv)
         args.remove('--headless')
-        code, message = headless(fl.R, controller, session['id'], args, fl.DEVICE)
+        code, message = headless(fl.R, controller, session, args, fl.DEVICE)
         if message:
             say(message)
         return code
     except SystemExit as error:
         return 0 if not error.code else EXIT_EXEC
-    except StageError as error:
-        say(f'{error.strerror}: {error.filename}')
-        return EXIT_EXEC
     except (OSError, ValueError, EOFError) as error:
         say(f'could not reach the headless XCTest worker: {error}')
         return EXIT_EXEC
@@ -1229,8 +1212,10 @@ def test_dispatch(argv: list[str], fl: ModuleType | SimpleNamespace) -> int:
         return error.code
 
 
-def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[str, str] | None = None) -> int:
-    """Run a logic-test bundle with the device's XCTest agent."""
+def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[str, str] | None = None,
+              session: dict | None = None) -> int:
+    """Run a logic-test bundle with the device's XCTest agent. In a launch TREE, SESSION is the device's record the host side
+    handed over (frostline_tree.take_handoff): the tree cannot reach the session store."""
     import tempfile
 
     import frostline_test as FT
@@ -1238,44 +1223,19 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
     try:
         a = test_args(argv)
         if tree is not None:
-            check_test_tree(fl, device_session(fl, None), tree)
+            if session is None:
+                raise ExecError(EXIT_EXEC, 'the headless XCTest worker was handed no session record')
+            check_test_tree(fl, ready_session(session, fl), tree)
             a.up = None
     except SystemExit as error:
         return 0 if not error.code else EXIT_EXEC
     except ExecError as error:
         say(str(error))
         return error.code
-    work = None
-    outs = member_outputs(fl)   # lab 4 L4-0233 (#438 second review N3): a member's --junit only inside their stage
-    try:   # checked now; its scratch is made when the result is written (an early exit leaves nothing behind)
-        if outs is not None and a.junit and not a.staged:   # the core's own staging is its own
-            outs._check(a.junit, False)
-        if member(fl) and a.staged:   # the core read the caller's products as the caller and keeps them in one private copy
-            work = Path(a.staged)
-        elif member(fl):   # L4-0240 (review #3 R3): the bundle and .xctestrun are read as the service user
-            snaps, work = {}, None
-            for attr in ('target', 'xctestrun'):
-                x = getattr(a, attr)
-                if x:
-                    fl.USERS.member_may_read(fl.CALLER, x)
-                    # lab 4 L4-0251 (review #6, #459 b): headless tests ran from the member's live tree after the check above, so a
-                    # link added in between was followed. Like exec's PROGRAM and the other commands' inputs (frostline.py), run
-                    # only from the private snapshot of the member-made archive the client wrote with the member's credentials.
-                    if work is None:
-                        import atexit
-                        import shutil
-                        work = outs._scratch()
-                        atexit.register(shutil.rmtree, str(work), True)   # every return path below, early ones included
-                    setattr(a, attr, str(fl.USERS.snapshot_input(fl.CALLER, x, work, snaps)))
-            if snaps:   # the client's ORIG=STAGED aliases name the staged folder: point them at its snapshot
-                a.path_alias = [left + '=' + str(snaps.get(right, right))
-                                for left, right in (x.split('=', 1) for x in a.path_alias if '=' in x)]
-    except fl.USERS.StageError as e:
-        say('%s: %s' % (e.strerror, e.filename))
+    if not a.staged:   # only the core starts this route, with its own copy of the products and its own folder for --junit
+        say('headless XCTest runs only on the copy of the products the core staged')
         return EXIT_EXEC
-    except (OSError, ValueError) as e:   # L4-0251: a snapshot that cannot be made refuses the run
-        say('input snapshot failed: %s' % e)
-        return EXIT_EXEC
+    work = Path(a.staged)
     src = Path(a.target).expanduser().absolute()
     xr = Path(a.xctestrun).absolute() if a.xctestrun else (src if src.suffix == '.xctestrun' else None)
     if xr is None and src.is_dir() and src.suffix != '.xctest':
@@ -1315,10 +1275,11 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
         bundle, root, name = src, src.parent, src.stem
         env['DYLD_FRAMEWORK_PATH'] = '__TESTROOT__:__PLATFORMS__/iPhoneSimulator.platform/Developer/Library/Frameworks'
         env['DYLD_LIBRARY_PATH'] = '__TESTROOT__:__PLATFORMS__/iPhoneSimulator.platform/Developer/usr/lib'
+    # the folder the run maps (writable for the test) is the bundle's own: never outside the copy made for this run
+    if not all(p.resolve().is_relative_to(work.resolve()) for p in (bundle, root)):
+        say('TestBundlePath must stay inside the private input snapshot')
+        return EXIT_EXEC
     if member(fl):
-        if work is None or not bundle.resolve().is_relative_to(work.resolve()):
-            say('TestBundlePath must stay inside the private input snapshot')
-            return EXIT_EXEC
         for key, value in env.items():
             if not key.startswith('DYLD_'):
                 continue
@@ -1396,8 +1357,9 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
             xargv += ['--env', '%s=%s' % (k, v)]
         xa = parse(xargv + ['--', str(plat / 'Developer/Library/Xcode/Agents/xctest')] + args)
         xa._test_tree = tree
+        xa._session = session
         xa._internal_program = str(plat / 'Developer/Library/Xcode/Agents/xctest')
-        xa._snapshot_maps = {str(root)} if work is not None else set()
+        xa._snapshot_maps = {str(root)}
         xa._internal_env = {k: v for k, v in env.items() if k.startswith('DYLD_')}
         irep = {}
         hang = {}
@@ -1442,12 +1404,8 @@ def test_main(argv: list[str], fl: ModuleType | SimpleNamespace, *, tree: tuple[
             break
     summary = FT.aggregate(iterations)
     finished = bool(iterations) and iterations[-1]['stop'] == 'suite'
-    junit_path = Path(outs.file(a.junit) if outs is not None and a.junit else (a.junit or out / 'junit.xml'))
+    junit_path = Path(a.junit or out / 'junit.xml')
     junit_path.write_text(FT.junit(summary, name))
-    if outs is not None:
-        for x in outs.finish():
-            say('could not move an output into your stage: %s' % x)
-        junit_path = Path(a.junit) if a.junit else junit_path
     counts = {k: summary.get(k) for k in ('run', 'passed', 'failed', 'skipped', 'crashed')}
     rep.update(exit=rc, wall_s=round(time.time() - t_start, 3), junit=str(junit_path), logs=str(out), finished=finished,
                iterations=len(iterations), stops=[x['stop'] for x in iterations],

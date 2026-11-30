@@ -42,6 +42,9 @@ type Test struct {
 	Extract  ports.TreeExtractor
 	// StageRoot is the core's private folder for what it stages for a call (STATE/core-io).
 	StageRoot string
+	// HeadlessRoot is where a headless run stages: the guarded worker and the device read the products there and the worker
+	// writes the JUnit file and its output there, so the namespace guard must not hide it (it hides StageRoot).
+	HeadlessRoot string
 	Reads
 }
 
@@ -77,8 +80,14 @@ type stage struct {
 	evidence string
 }
 
-func (h *Test) newStage() (*stage, error) {
-	root, err := os.MkdirTemp(h.StageRoot, "test-")
+func (h *Test) newStage(in string) (*stage, error) {
+	if in == "" {
+		return nil, errors.New("no folder is configured for the call's staging")
+	}
+	if err := os.MkdirAll(in, 0o700); err != nil {
+		return nil, fmt.Errorf("make the staging root: %w", err)
+	}
+	root, err := os.MkdirTemp(in, "test-")
 	if err != nil {
 		return nil, fmt.Errorf("make the call's folder: %w", err)
 	}
@@ -108,6 +117,15 @@ func (s *stage) remove() {
 
 func stageRefusal(why string) *ports.StopFailure {
 	return stopFailure("stage", why, map[string]any{"next": "retry through the frostline command"})
+}
+
+// stagingFailure is why an archive could not be staged: when the budget refused, what is using the room and how to free it.
+func stagingFailure(what string, err error) *ports.StopFailure {
+	var full *ports.RoomError
+	if errors.As(err, &full) {
+		return stopFailure("stage", what+": no room: "+full.What, map[string]any{"next": full.Next})
+	}
+	return stageRefusal(what + ": " + err.Error())
 }
 
 // products is the caller's products folder expanded into the stage, and where its original lives: base is the original
@@ -162,11 +180,11 @@ func (p products) xctestrunOf(named, explicit string) (string, *ports.StopFailur
 }
 
 // extract expands one attached tar into dst: its descriptor is checked, then copied once and only the copy is read.
-func (h *Test) extract(ctx context.Context, src *os.File, dst string) error {
+func (h *Test) extract(ctx context.Context, src *os.File, dst string, admit func(entries int) error) error {
 	if err := wire.CheckFD(wire.FDInDir, src); err != nil {
 		return fmt.Errorf("the archive: %w", err)
 	}
-	return h.Extract(ctx, func(w io.Writer, limit int64) (int64, error) { return wire.Quarantine(w, src, limit) }, maxProductsBytes, dst)
+	return h.Extract(ctx, func(w io.Writer, limit int64) (int64, error) { return wire.Quarantine(w, src, limit) }, maxProductsBytes, dst, admit)
 }
 
 // globRuns is the .xctestrun files of one folder (the AppleDouble ones, which the Mac leaves, are not).
@@ -249,21 +267,12 @@ func (h *Test) extractInputs(ctx context.Context, c *service.Request, s *stage, 
 	if !filepath.IsAbs(named) || filepath.Clean(named) != named || named == "/" || strings.ContainsAny(named, "=\x00") {
 		return products{}, nil, stopFailure("usage", "the test products must be named by an absolute path without . or .. parts", nil)
 	}
-	if h.Budget.Reserve != nil { // the archives and their expanded copies are the caller's own share of the staging room
-		var total int64
-		for _, f := range append([]*os.File{c.InputFile}, inputFiles(c)...) {
-			if info, err := f.Stat(); err == nil {
-				total += info.Size()
-			}
-		}
-		hold, err := h.Budget.Reserve(ctx, c.Principal.Account, c.Principal.UID, total)
-		if err != nil {
-			return products{}, nil, stageRefusal("could not stage the test products: no room: " + err.Error())
-		}
-		s.release = func() { h.Budget.Release(hold) } // held until the folder is removed: the copies stay on disk for the whole run
+	admit, failed := h.reserveInputs(ctx, c, s)
+	if failed != nil {
+		return products{}, nil, failed
 	}
-	if err := h.extract(ctx, c.InputFile, s.products); err != nil {
-		return products{}, nil, stageRefusal("could not stage the test products: " + err.Error())
+	if err := h.extract(ctx, c.InputFile, s.products, admit); err != nil {
+		return products{}, nil, stagingFailure("could not stage the test products", err)
 	}
 	p := resolveProducts(s.products, named)
 	s.shown = map[string]string{s.products: p.base}
@@ -277,13 +286,55 @@ func (h *Test) extractInputs(ctx context.Context, c *service.Request, s *stage, 
 			guest = host
 		}
 		dir := filepath.Join(s.root, fmt.Sprintf("same-%d", i))
-		if err := h.extract(ctx, c.Inputs[i].File, dir); err != nil {
-			return products{}, nil, stageRefusal("could not stage " + host + ": " + err.Error())
+		if err := h.extract(ctx, c.Inputs[i].File, dir, admit); err != nil {
+			return products{}, nil, stagingFailure("could not stage "+host, err)
 		}
 		s.shown[dir] = host
 		maps = append(maps, dir+"="+guest)
 	}
 	return p, maps, nil
+}
+
+// callEntries is the files and folders a stage takes of its own besides what its archives make, and archiveEntries what each
+// archive takes besides: the folder it is written out into and the core's private copy of it.
+const (
+	callEntries    = 8
+	archiveEntries = 2
+)
+
+// reserveInputs takes the caller's share of the staging room for the call's archives, held until the stage is removed (the
+// copies stay on disk for the whole run). It answers what each archive's extraction asks before it writes: the hold then
+// covers every file, folder and link of all the archives so far, so many --same-path trees cannot take more inodes between
+// them than the caller and the box have room for.
+func (h *Test) reserveInputs(ctx context.Context, c *service.Request, s *stage) (func(int) error, *ports.StopFailure) {
+	if h.Budget.Reserve == nil {
+		return nil, nil
+	}
+	var total int64
+	for _, f := range append([]*os.File{c.InputFile}, inputFiles(c)...) {
+		info, err := f.Stat()
+		if err != nil {
+			return nil, stageRefusal("could not stage the test products: " + err.Error())
+		}
+		total += info.Size()
+	}
+	hold, err := h.Budget.Reserve(ctx, c.Principal.Account, c.Principal.UID, total)
+	if err != nil {
+		failed := stagingFailure("could not stage the test products", err)
+		if !errors.Is(err, ports.ErrNoRoom) {
+			failed = stageRefusal("could not stage the test products: no room: " + err.Error())
+		}
+		return nil, failed
+	}
+	s.release = func() { h.Budget.Release(hold) }
+	if h.Budget.Fit == nil {
+		return nil, nil
+	}
+	entries := callEntries
+	return func(n int) error {
+		entries += n + archiveEntries
+		return h.Budget.Fit(ctx, c.Principal.Account, hold, total, entries)
+	}, nil
 }
 
 // words is the call's canonical command line without the words the core replaces (those that name the caller's paths and
@@ -377,7 +428,7 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
 		return h.refuse(c, started, failureOf(err))
 	}
-	st, err := h.newStage()
+	st, err := h.newStage(h.StageRoot)
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not stage the test products")
 	}
@@ -721,7 +772,7 @@ func (h *Test) headless(ctx context.Context, c *service.Request, started time.Ti
 	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
 		return h.refuse(c, started, failureOf(err))
 	}
-	st, err := h.newStage()
+	st, err := h.newStage(h.HeadlessRoot)
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not stage the test products")
 	}
@@ -731,7 +782,7 @@ func (h *Test) headless(ctx context.Context, c *service.Request, started time.Ti
 	if failed != nil {
 		return h.refuse(c, started, failed)
 	}
-	drop := []string{"--junit", "--xctestrun", "--same-path", "--path-alias", "--staged"}
+	drop := []string{"--junit", "--xctestrun", "--same-path", "--path-alias", "--staged", "--said-dir"}
 	argv := words(c.Args.Argv(), drop, false, positional(c.Args.Argv()))
 	if explicit := deref(args.Xctestrun); explicit != "" {
 		xr, bad := p.xctestrunOf(named, explicit)
@@ -740,12 +791,19 @@ func (h *Test) headless(ctx context.Context, c *service.Request, started time.Ti
 		}
 		argv = append(argv, "--xctestrun="+xr)
 	}
-	argv = append(argv, "--path-alias="+p.base+"="+p.tree, "--staged="+p.tree)
+	argv = append(argv, "--path-alias="+p.base+"="+p.tree, "--staged="+p.tree, "--said-dir="+st.evidence)
 	for _, m := range same {
 		argv = append(argv, "--same-path="+m)
 	}
-	if deref(args.Junit) != "" {
-		argv = append(argv, "--junit="+filepath.Join(st.evidence, "junit.xml"))
+	if junit := deref(args.Junit); junit != "" {
+		staged := filepath.Join(st.evidence, "junit.xml")
+		st.shown[staged] = junit
+		argv = append(argv, "--junit="+staged)
+	}
+	// --json is also the command's own output flag, which the front takes: the runner's summary line (its last on stderr) is
+	// asked for by the output mode
+	if c.Output == wire.OutputJSON && !slices.Contains(argv, "--json") {
+		argv = append(argv, "--json")
 	}
 	argv = append(argv, p.target)
 	res, err := h.Runner.Headless(ctx, tgt, &ports.TestIn{Argv: argv})
@@ -753,12 +811,45 @@ func (h *Test) headless(ctx context.Context, c *service.Request, started time.Ti
 		return h.refuse(c, started, failureOf(err))
 	}
 	answer := plain(res)
-	if text, _ := answer["stderr"].(string); text != "" && c.Stderr != nil {
-		_, _ = io.WriteString(c.Stderr, text)
+	if err := st.say("headless.stdout", c.Stdout); err != nil {
+		return h.refuse(c, started, lostOutput(err))
+	}
+	if err := st.say("headless.stderr", c.Stderr); err != nil {
+		return h.refuse(c, started, lostOutput(err))
 	}
 	if deref(args.Junit) != "" {
 		st.sendJunit(c)
 	}
-	code, _ := answer["exit"].(float64)
+	code, ok := answer["exit"].(float64)
+	if !ok {
+		return h.refuse(c, started, stopFailure("internal", "the headless runner answered no exit status", map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"}))
+	}
 	return service.Reply{Code: int(code), Started: true}, nil
+}
+
+func lostOutput(err error) *ports.StopFailure {
+	return stopFailure("internal", "the headless run's output could not be handed back: "+err.Error(), map[string]any{"next": "frostline report --out /tmp   (a bundle to attach)"})
+}
+
+// maxSaidBytes bounds one stream of a headless run: the runner already keeps only the end of each.
+const maxSaidBytes = 64 << 20
+
+// say copies one stream the headless run printed (the runner's file in the stage) to the caller's.
+func (s *stage) say(name string, to io.Writer) error {
+	file, _, err := openPlain(filepath.Join(s.evidence, name))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	if to == nil {
+		return nil
+	}
+	text, err := io.ReadAll(io.LimitReader(file, maxSaidBytes))
+	if err != nil {
+		return fmt.Errorf("read %s: %w", name, err)
+	}
+	if _, err := io.WriteString(to, s.view(string(text))); err != nil {
+		return fmt.Errorf("copy %s: %w", name, err)
+	}
+	return nil
 }

@@ -101,7 +101,7 @@ func sweepPrivateIO(state string, sessions hostfacts.SessionBook) error {
 			return fmt.Errorf("remove stale caller I/O: %w", removeErr)
 		}
 	}
-	return sweepRecordings(context.Background(), state, sessions)
+	return errors.Join(hostfacts.SweepStages(filepath.Join(state, "headless-io"), "test-"), sweepRecordings(context.Background(), state, sessions))
 }
 
 func stageInput(ctx context.Context, path string, input *os.File, kind wire.FDKind, limit int64) error {

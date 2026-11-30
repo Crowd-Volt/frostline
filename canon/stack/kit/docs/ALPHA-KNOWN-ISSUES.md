@@ -91,8 +91,9 @@ What does not work, and what behaves differently from what you may expect. The q
 
 - **Team members are trusted.** Team mode gives each member their own devices and apps, and a device's reads are for its
   owner. It is not a security boundary against a member's own code: every member's apps and tools run as one service
-  user, so that code can read shared state (other members' device records, saved app data, logs) and stop their device
-  processes. Add only people you would give admin access.
+  user, so that code can read shared state (other members' device records, saved app data, logs, and the test bundle and
+  results of a `test --headless` while it runs, which the device must be able to read) and stop their device processes.
+  Add only people you would give admin access.
 - **The launch guard is not a hardened sandbox.** Run only apps and people you trust.
 - **Root helpers.** The service user can run five narrow helpers as root (see SECURITY.md). They check their arguments,
   and member code is not known to reach root through them. They have had internal review, not an external audit.

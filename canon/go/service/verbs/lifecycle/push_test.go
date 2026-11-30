@@ -375,6 +375,8 @@ func TestAPushThatCannotBeStagedOrPublishedFreesItsRoom(t *testing.T) {
 		"the input is refused":  {&ports.AppError{Class: "stage", What: "could not stage app: invalid app input archive"}, nil, nil, 125, "stage", "could not stage app: invalid app input archive"},
 		"the destination fails": {nil, &ports.AppError{Class: "usage", What: "cannot write push-file destination: Not a directory"}, nil, 2, "usage", "cannot write push-file destination: Not a directory"},
 		"no room":               {nil, nil, errors.New("no room"), 125, "stage", "could not stage push-file: invalid input"},
+		"the budget says what holds the room": {nil, nil, &ports.RoomError{What: "your saved app data alone takes your share", Next: "frostline data clear com.example.big --device t3"},
+			125, "stage", "could not stage push-file: no room: your saved app data alone takes your share"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := &pushHarness{files: &fakeFiles{entries: []ports.PushEntry{{Name: "f"}}, stageErr: c.stage, publishErr: c.publish}, apps: probeApps(), budget: c.budget}

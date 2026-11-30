@@ -15811,7 +15811,7 @@ def main(*, headless_tree=None):
         if ctypes.CDLL(None, use_errno=True).prctl(pr_set_dumpable, 0, 0, 0, 0) != 0:
             raise SystemExit('frostline: could not disable legacy process dumpability')
     argv = ['--help' if x == '--help-all' else x for x in ARGV]
-    global CORE_STEP
+    global CORE_STEP, GATED
     CORE_STEP = os.environ.pop('FROSTLINE_CORE_STEP', '') == '1'   # only the core sets it, on the steps it runs itself (adapters/pyruntime Capture)
     G.detach_stdin(argv)   # tooling lane: stdin is /dev/null unless this command reads it (no `< /dev/null` needed)
     # lab 4 L4-0228 (#438 review C3): the device name is checked before anything uses it (exec and test --headless run
@@ -15837,9 +15837,13 @@ def main(*, headless_tree=None):
         os.execv(sys.executable, [sys.executable, '-B', str(upd)] + sys.argv[2:])
     if headless_tree is not None:   # the launch tree's re-entry of `test --headless` (the core's _test-step started it)
         _owner_gate(argv[0], '--force' in argv)
+        # this re-entry is the caller's own command, not a helper of one: the member rules of the run hold in it
+        GATED = False
         import frostline_exec
         raw = sys.argv[1:]
-        sys.exit(frostline_exec.test_main(raw[raw.index('test') + 1:], sys.modules[__name__], tree=headless_tree))
+        sid, controller, record = headless_tree
+        sys.exit(frostline_exec.test_main(raw[raw.index('test') + 1:], sys.modules[__name__], tree=(sid, controller),
+                                          session=record))
     if argv[:1] == ['watch']:
         import frostline_client_main as client
         client.DEVICE_ARG = _DEV_ARG
