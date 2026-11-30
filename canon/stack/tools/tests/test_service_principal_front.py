@@ -304,10 +304,6 @@ AUDITED = {
     ): CALLER,  # the stop of a session the command started; kit jobs run it under their own environment
     (
         "frostline_core.py",
-        "_down_own_session",
-    ): CALLER,  # open-url's stop of her foreground session
-    (
-        "frostline_core.py",
         "_capture_child",
     ): CALLER,  # take, frame and record steps: verbs the screen's own (take_steps)
     ("frostline_core.py", "cmd_prewarm"): CALLER,  # the installer's prewarm: an admin's

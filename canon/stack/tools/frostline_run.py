@@ -780,13 +780,7 @@ class Broker:
             return ['open-url', *wait, url], '', 'action'
 
         if op == 'net_probe':
-            from frostline_net_probe import backend_endpoint
-
-            url = _url(args, 300)
-            try:
-                backend_endpoint(url)
-            except ValueError:
-                raise ValueError('net_probe needs an HTTP(S) URL without credentials') from None
+            url = _url(args, 300)   # what the URL may be (HTTP(S), no credentials, which hosts) is the core's to judge: frostline net probe
             if 'timeout' in args:
                 _num(args['timeout'], 'timeout', 0.1, 12)
             return ['net', 'probe', url], '', 'read'

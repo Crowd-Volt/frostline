@@ -181,12 +181,6 @@
     "digest": "448806e891da821978ed4ef80464a57bf9c78650a932882897732c067e8ef1e0"
    }
   },
-  "canon/stack/tools/frostline_net_probe.py": {
-   "offset": {
-    "count": 1,
-    "digest": "87213ed401b4a9fb3c2224b6de325908435affb93abdad06b88f332d6249e0cd"
-   }
-  },
   "canon/stack/tools/frostline_nsguard.py": {
    "offset": {
     "count": 1,

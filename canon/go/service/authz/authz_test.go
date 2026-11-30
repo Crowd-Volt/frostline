@@ -337,3 +337,22 @@ func TestPsDevicesAndAppsAreLateGatedReads(t *testing.T) {
 		}
 	}
 }
+
+// open-url and net probe act on a device the caller owns: another member's device is refused, a member's --force does not lift it,
+// and an admin's --force is the only way across (as for tap).
+func TestOpenURLAndNetProbeActOnTheCallersOwnDeviceOnly(t *testing.T) {
+	fx := load(t)
+	bob, carol := Caller{Account: "bob", Team: true}, Caller{Account: "carol", Team: true}
+	for _, verb := range []string{"open-url", "net"} {
+		d, ok := Decide(bob, &Request{Verb: verb, Device: "alice"}, fx).(Denied)
+		if !ok || d.Denial.Owner != "alice" {
+			t.Errorf("bob ran %s on alice's device", verb)
+		}
+		if _, ok := Decide(bob, &Request{Verb: verb, Device: "alice", Force: true}, fx).(Denied); !ok {
+			t.Errorf("a member's --force passed for %s", verb)
+		}
+		if a, ok := Decide(carol, &Request{Verb: verb, Device: "alice", Force: true}, fx).(Allowed); !ok || !a.Valid() {
+			t.Errorf("an admin's --force refused for %s", verb)
+		}
+	}
+}

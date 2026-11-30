@@ -713,22 +713,12 @@ def _device_with_label(row: dict) -> str:
     return f"{device} ({row['label']})" if row.get('label') else device
 
 
-def r_net(ui: object, o: dict, cfg: object) -> list[str]:
-    lines = [f"  {o.get('method')} {o.get('origin')} · HTTP {o.get('http_status') or 'unavailable'}"]
-    lines.extend(f"  {stage.upper()}  {(o.get(stage) or {}).get('state', 'unknown')}"
-                 for stage in ('dns', 'tcp', 'tls'))
-    lines.append('  Response check  ' + ('passed' if o['ok'] else 'failed'))
-    if o.get('error_code') is not None:
-        lines.append(f"  Network error  {o['error_domain']} {o['error_code']}")
-    return lines
-
-
 def r_autopsy(ui: object, o: dict, cfg: object) -> list[str]:
     import frostline_autopsy as AU
     return AU.render_human(o)
 
 
-RENDER = {'net': r_net, 'push-file': r_push, 'record': r_record, 'data': r_data, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 
+RENDER = {'push-file': r_push, 'record': r_record, 'data': r_data, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 
           'look': r_look, 'selftest': r_selftest,
           'report': r_report, 'autopsy': r_autopsy, 'gc': r_gc}
 
@@ -757,8 +747,6 @@ def failure(ui, cmd, kind, message, extra=None):
     if extra and extra.get('why'):
         why = extra['why']
     lines = ['%s %s' % (ui.mark('fail'), ui.c('1', _sentence(message)))]
-    if cmd == 'net' and extra and extra.get('response_check'):
-        lines.extend(r_net(ui, dict(extra, ok=False), None))
     if why and why.rstrip('.') not in message:
         lines.append('  ' + why)
     if nxt:

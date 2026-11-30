@@ -1,0 +1,68 @@
+package ports
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"frostline/domain/model"
+)
+
+// URLSession is what the session record says of the app a link is opened in.
+type URLSession struct {
+	ID string
+	// Name is the app's name for a sentence ("the app" when the record has none), Run its run's record.
+	Name, Run string
+	BundleID  string
+	// Variant is the launch's variant, "+"-joined ("webkit" for Safari's own web view).
+	Variant string
+	// Schemes are the custom URL schemes the installed app registers, lower case.
+	Schemes []string
+}
+
+// Presented is the display's last presentation: how many frames it has presented and when.
+type Presented struct {
+	// AtNS is the display record's own time of the last presentation, in the device's monotonic nanoseconds.
+	AtNS  int64
+	Count uint64
+}
+
+// URLDevice is one device as `open-url` and `net probe` use it, opened for one call: the app's observer for the commands it
+// takes, the display for the frame that follows, the session's record for what the app is.
+type URLDevice interface {
+	// Owner is the session run's owner.
+	Owner() model.Owner
+	// TimeScale is how many times longer than the app's own time a host second lasts (1: real time).
+	TimeScale() int64
+	// Session is the record of the app that is up.
+	Session() URLSession
+	// Ask sends one text command to the app's observer and returns its answer; forget removes the command and its answer once
+	// read. A command that goes unanswered is a *ReadError.
+	Ask(ctx context.Context, verb, argument string, wait time.Duration, forget bool) (json.RawMessage, error)
+	// Presented is the display's last presentation, false when there is no record yet.
+	Presented(ctx context.Context) (Presented, bool)
+	// AwaitPresent returns when the display presented after count, or when wait has passed (a timeout is not an error).
+	AwaitPresent(ctx context.Context, after uint64, wait time.Duration) error
+	// PNG captures one frame upright, as a PNG.
+	PNG(ctx context.Context) ([]byte, error)
+	// ObservedOrigin says the app's JS console log, as the observer wrote it, holds an http-origin record of this origin
+	// (scheme://host[:port]).
+	ObservedOrigin(ctx context.Context, origin string) bool
+	// AppExited says the app of the session has exited.
+	AppExited(ctx context.Context) bool
+	// Check says the session is still the one the device was opened on.
+	Check(ctx context.Context) error
+	Close()
+}
+
+// URLOpener opens the device of a call (empty: the caller's default).
+type URLOpener func(ctx context.Context, device model.DeviceID) (URLDevice, error)
+
+// ProbeFacts are the host's two files a `net probe` is judged by.
+type ProbeFacts interface {
+	// AdminOrigins is the origins the box administrator listed in /etc/frostline/probe-origins; none when the file is missing or
+	// is not a root-owned file in a root-owned folder that nobody else can write.
+	AdminOrigins(ctx context.Context) map[string]struct{}
+	// OwnTailnet is this box's own tailnet addresses. An error means they cannot be read, and then no probe runs.
+	OwnTailnet(ctx context.Context) ([]string, error)
+}

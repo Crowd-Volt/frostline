@@ -245,40 +245,15 @@ class Hostile(HostileBase):
 
     # ---- network -----------------------------------------------------------------------------------------------------
     def test_net_probe_refuses_bad_urls_before_the_cli(self) -> None:
+        # which scheme, credentials and host a probe takes is the core's rule (internal/netprobe); the broker only keeps
+        # whitespace and size out of what it hands the CLI
         for url in (
-            "file:///etc/passwd",
-            "http://user:pw@example.com/",
-            "gopher://x/",
             "http://exa mple.com/",
             "http://" + "a" * 300 + ".com/",
         ):
             with self.subTest(url=url):
                 self.sent.clear()
                 self.refused(self.call("net.probe", url=url))
-
-    def test_net_probe_classifies_metadata_and_local(self) -> None:
-        from frostline_net_probe import address_class
-
-        for host in (
-            "169.254.169.254",
-            "metadata.google.internal",
-            "168.63.129.16",
-            "fd00:ec2::254",
-            "0.0.0.0",
-            "::ffff:169.254.169.254",
-            "64:ff9b::a9fe:a9fe",
-        ):
-            self.assertEqual(address_class(host), "blocked", host)
-        for host in (
-            "localhost",
-            "127.0.0.1",
-            "10.0.0.1",
-            "192.168.1.1",
-            "100.64.0.1",
-            "::1",
-            "fe80::1",
-        ):
-            self.assertEqual(address_class(host), "restricted", host)
 
     # ---- budgets -----------------------------------------------------------------------------------------------------
     def test_call_budget_ends_the_run(self) -> None:

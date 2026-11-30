@@ -56,6 +56,11 @@ type Verbs struct {
 	Clock Clock
 	// Pages moves the screen for find --scroll; nil: this core cannot, and --scroll is refused in words.
 	Pages *service.PageSlot
+	// URL opens a device for `open-url` and `net probe` (nil: this core serves neither). Probe is what a probe reads of the box and
+	// Browser what open-url asks of the lifecycle verbs when a web link needs Safari.
+	URL     ports.URLOpener
+	Probe   ports.ProbeFacts
+	Browser Browser
 }
 
 // Natives are the verbs, ready to register. Each is a device read whose read gate (authz.LateReadGate) depends on the session's own
@@ -65,8 +70,8 @@ func (v *Verbs) Natives() []service.Native {
 	read := func(name string, handle service.Handler, live bool) service.Native {
 		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: live}
 	}
-	return []service.Native{read("wait-for", v.waitFor, false), read("wait-stable", v.waitStable, false), read("find", v.find, false),
-		read("expect", v.expect, false), read("logs", v.serveLogs, true)}
+	return append([]service.Native{read("wait-for", v.waitFor, false), read("wait-stable", v.waitStable, false), read("find", v.find, false),
+		read("expect", v.expect, false), read("logs", v.serveLogs, true)}, v.NetNatives()...)
 }
 
 // OwnsDevice reports whether the caller may act as the owner of a run in the observation verbs that take the owner's authority (refs
@@ -102,13 +107,25 @@ func exitCode(kind string) int {
 		return 6
 	case "not-found":
 		return 7
+	case "unsupported", "no-first-frame":
+		return 12
+	case "launch-failed":
+		return 8
+	case "disk":
+		return 9
+	case "verify":
+		return 10
+	case "full":
+		return 4
+	case "internal":
+		return 22
 	case "ambiguous":
 		return 13
 	case "expectation":
 		return 16
 	case "device-failed":
 		return 20
-	case "evidence-unavailable":
+	case "evidence-unavailable", "tool-failed":
 		return 21
 	}
 	return 1
@@ -181,7 +198,9 @@ type failure struct {
 	extra   *object
 	kind    string
 	message string
-	gate    bool // the read gate's refusal (permission, or no-session for a device nobody has started)
+	// after is what a human reads below the sentence: the lines of a probe that did not pass.
+	after []string
+	gate  bool // the read gate's refusal (permission, or no-session for a device nobody has started)
 }
 
 func fail(kind, message string) *failure {
@@ -239,7 +258,7 @@ func (r *run) duration(value *schema.NumberOrText, fallback float64, what string
 		app = ms / float64(r.scale)
 	}
 	r.echo.set(strings.ReplaceAll(strings.ReplaceAll(strings.TrimLeft(what, "-"), " ", "_"), "-", "_"), newObject().
-		set("app_ms", observe.PyFloat(roundTo(app, 3))).set("wall_ms", observe.PyFloat(roundTo(app*float64(r.scale), 3))).set("given", given))
+		set("app_ms", observe.PyFloat(roundMillis(app))).set("wall_ms", observe.PyFloat(roundMillis(app*float64(r.scale)))).set("given", given))
 	if seconds {
 		return app / 1000, nil
 	}
@@ -253,10 +272,8 @@ func pyNumber(v float64, integer bool) string {
 	return strconv.FormatFloat(v, 'f', 1, 64)
 }
 
-func roundTo(v float64, places int) float64 {
-	scale := math.Pow(10, float64(places))
-	return math.RoundToEven(v*scale) / scale
-}
+// roundMillis is v to three places, as Python's round(v, 3).
+func roundMillis(v float64) float64 { return math.RoundToEven(v*1000) / 1000 }
 
 // finish adds what the Python CLI adds to every answer (ms, the app's time on a scaled device, the durations given) and writes it.
 func (r *run) finish(reply *object, failed *failure) service.Reply {
@@ -302,6 +319,8 @@ func (r *run) answer(reply *object, failed *failure, body json.RawMessage) servi
 		code = wire.CodeDeadline
 	case "usage":
 		code = wire.CodeUsage
+	case "busy", "full":
+		code = wire.CodeBusy
 	case "no-session":
 		code = wire.CodeNoSession
 	case "stale-session":
@@ -320,6 +339,9 @@ func (r *run) answer(reply *object, failed *failure, body json.RawMessage) servi
 		_, _ = fmt.Fprintln(c.Stdout, string(body))
 	default:
 		_, _ = fmt.Fprintf(c.Stderr, "x %s\n", failed.message)
+		for _, line := range failed.after {
+			_, _ = fmt.Fprintln(c.Stderr, line)
+		}
 		if nextText != "" {
 			_, _ = fmt.Fprintf(c.Stderr, "  Next:  %s\n", nextText)
 		}
@@ -385,6 +407,10 @@ func (r *run) human(reply *object) service.Reply {
 		text = findLines(reply)
 	case "logs":
 		text = logsHuman(reply)
+	case "net":
+		text = strings.Join(netLines(reply), "\n")
+	case "open-url":
+		text = openURLLine(reply)
 	default:
 		text = "✓ " + r.verb
 		var label string

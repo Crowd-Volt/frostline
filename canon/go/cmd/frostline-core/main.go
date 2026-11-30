@@ -447,7 +447,7 @@ func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string
 			}}
 	}
 	return append((&observeverbs.Verbs{Open: hostfacts.OpenObserver(state, uid, bridge.owners), Text: hostfacts.NewOCR(state), Clock: observeverbs.RealClock(),
-		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid}, Facts: facts}).Natives(),
+		Pages: &bridge.pages, Logs: &hostfacts.LogReads{Book: bridge.owners, State: state, Kit: home, UID: uid}, Facts: facts, URL: hostfacts.OpenURLDevice(state, uid, bridge.owners), Probe: hostfacts.NewProbeFiles(), Browser: &observeverbs.Safari{Pages: &bridge.pages, Has: hostfacts.SafariProvided(state)}}).Natives(),
 		read("look", func(ctx context.Context, c *service.Request) service.Reply { return lookLabels(ctx, c, state, uid, bridge.owners, history) }),
 		read("screenshot", func(ctx context.Context, c *service.Request) service.Reply { return bridge.screenshotToCaller(ctx, c, uid) }),
 		read("ui-tree", func(ctx context.Context, c *service.Request) service.Reply { return uiTreeRead(ctx, c, state, uid, bridge.owners, trees) }))
@@ -458,7 +458,7 @@ func gatedObservations(bridge *legacyBridge, facts hostfacts.Host, home, state s
 	gate := newStatusDeps(home, state, facts, bridge.owners)
 	natives := observations(bridge, facts, home, state, uid)
 	for i := range natives {
-		if natives[i].Name != "logs" {
+		if name := natives[i].Name; name != "logs" && name != "open-url" && name != "net" {
 			natives[i].Handle = readGated(gate, natives[i].Name, natives[i].Handle)
 		}
 	}
@@ -473,7 +473,7 @@ func coreNatives(ctx context.Context, bridge *legacyBridge, store *sqlite.Store,
 	}
 	natives := append(append([]service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
 		internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign))},
-		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}, legacy.Launcher{CLI: bridge.r})...)
+		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}, legacy.Launcher{CLI: bridge.r}, &bridge.pages)...)
 	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)
 	return append(natives, input...), closeInput, err
 }

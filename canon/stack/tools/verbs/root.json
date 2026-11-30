@@ -435,6 +435,8 @@
     "logs": "public",
     "look": "public",
     "multitouch": "public",
+    "net": "public",
+    "open-url": "public",
     "ps": "public",
     "push-file": "core",
     "record": "core",

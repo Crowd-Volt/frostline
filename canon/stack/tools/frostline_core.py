@@ -80,7 +80,6 @@ from frostline_commands.host import Host as CommandHost  # noqa: E402
 from frostline_commands.defaults import EXPECT_TIMEOUT_S, KICK_MS, KICK_PT, LOOP_SHARE, TEAM_CACHE_WARM_TIMEOUT_S  # noqa: E402
 
 if TYPE_CHECKING:
-    import frostline_net_probe as NP
     LegacySession = collections.abc.Mapping[str, object]
 
 CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
@@ -88,7 +87,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'down', 'expect', 'find', 'key', 'logs', 'look', 'multitouch', 'ps', 'relaunch', 'remove', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
+GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'down', 'expect', 'find', 'key', 'logs', 'look', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
                        'up', 'wait-for', 'wait-stable'})
 
 
@@ -6815,16 +6814,6 @@ def status_limits(s=None):
     return out
 
 
-def _probe() -> "NP.Probe":
-    import frostline_net_probe as NP
-
-    return NP.Probe(live_session, text_cmd, Fail, DEVICE)
-
-
-def net(a: argparse.Namespace) -> "NP.Record":
-    return _probe().run(a)
-
-
 # ------------------------------------------------------------------------------------------------ agent commands
 
 def native_frame(s, scale=0, timeout=30.0):
@@ -7123,56 +7112,6 @@ url_routes = URL.url_routes
 
 def deliver_url(s: URL.Record, url: str) -> str:
     return URL.deliver(s, url, text_cmd, Fail)
-
-
-def _open_url_session(url: str) -> URL.Record:
-    s = live_session()
-    if not URL.web_url(url):
-        return s
-    safari = (s.get('app') or {}).get('bundle_id') == H.SAFARI_BUNDLE
-    if safari and 'webkit' in (s.get('variant') or '').split('+'):
-        return s
-    if not safari and URL.link_scheme(url) in registered_url_schemes(s):
-        return s
-    if H.resolve_registry_app(CFG, 'safari') is None:
-        raise Fail('unsupported', 'The installed iOS runtime does not provide Safari.', delivered=False)
-    browser_args = parser().parse_args(['up', 'safari', '--variant', 'webkit', '--no-recipe'])
-    sid = s['id']
-    ended = _down_own_session(sid)
-    if not ended.get('ok') or ended.get('not_current') or ended.get('superseded_by'):
-        raise Fail('busy', 'The foreground app changed while opening the URL.', delivered=False)
-    started = _launch_up(browser_args)
-    if not started.get('ok'):
-        raise Fail(started.get('error') or 'launch-failed',
-                   started.get('message') or 'Safari did not start.', delivered=False)
-    current = live_session()
-    if current.get('id') != started.get('session') or (current.get('app') or {}).get('bundle_id') != H.SAFARI_BUNDLE:
-        raise Fail('busy', 'The foreground app changed while opening the URL.', delivered=False)
-    return current
-
-
-def _down_own_session(sid):
-    """the stop of the foreground session SID, by session (the Go core's `down`, through the front): its answer, or the refusal it gave"""
-    env = dict(os.environ)
-    env.pop('FROSTLINE_DEVICE', None)
-    me = [sys.executable, '-B', str(Path(CLI_FILE).resolve())] + (['--device', DEVICE] if DEVICE else [])
-    p = subprocess.run(via_front(me, ['down', '--json', '--session', sid, '--timeout', '25', '--wait', '--no-refill',
-                                      '--why', 'opening a URL in Safari']),
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True, env=env, timeout=120)
-    try:
-        return json.loads(p.stdout.strip().splitlines()[-1])
-    except (ValueError, IndexError):
-        return {'ok': False, 'error': 'internal', 'message': (p.stderr or p.stdout)[-300:]}
-
-
-def open_url(a: argparse.Namespace) -> URL.Record:
-    return URL.run(a, lambda: _open_url_session(a.url), flow_frame, deliver_url,
-                   scene_orientation, interface_frame, png_bytes,
-                   lambda s: app_pid(s) is not None,
-                   lambda s: Fail('gone', ERR.app_gone(s, DEVICE)[0], **ERR.app_gone(s, DEVICE)[1]),
-                   lambda s: dur(getattr(a, 'wait', None) or 4, '--wait', 's', 0.1, 20, session_time_scale(s)) * session_time_scale(s))
-
-
 
 
 def _record_identity(s, out):
@@ -17127,11 +17066,11 @@ def main(*, headless_tree=None):
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
         else:
-            fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': open_url, 'multitouch': core_only_verb,
+            fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': core_only_verb, 'multitouch': core_only_verb,
                   'take': cmd_take, 'frame': frame,
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': cmd_audio,
                   'forward': cmd_forward, '_scrub': cmd_scrub,
-                  'net': net, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
+                  'net': core_only_verb, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
                   '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_down-step': cmd_down_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]
             out = fn(a)
         action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)

@@ -50,7 +50,7 @@ func ReadsOf(host ports.LifecycleHost, facts authz.Facts, serviceUID uint32) *Re
 // same lock; removing what is gone answers not-found as the first time did, so a repeat is safe too. down stops a caller's device or devices.
 // up starts an app on a device and waits for it (a second up of the same app answers busy or already, so a repeat is safe), and relaunch
 // restarts the app of the live session; both decide their device check late and share their device with the calls that stop them.
-func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, down *Down, launcher ports.DeviceLauncher) []service.Native {
+func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, down *Down, launcher ports.DeviceLauncher, lend *service.PageSlot) []service.Native {
 	add := &Add{Reads: *reads, Store: store, Warm: warm, Budget: budget}
 	remove := &Remove{Reads: *reads, Store: store}
 	read := func(name string, handle service.Handler) service.Native {
@@ -59,6 +59,8 @@ func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, dow
 	down.Reads = *reads
 	up := &Up{Launcher: launcher, Sessions: down.Sessions, Add: add, Reads: *reads}
 	relaunch := &Relaunch{Launcher: launcher, Add: add, Reads: *reads}
+	lend.Lend("up", up.Handle)
+	lend.Lend("down", down.Handle)
 	return []service.Native{up.Native(), relaunch.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
 		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges, Gate: service.GrantRequired}, down.Native(),
 		read("apps", (&Apps{Reads: *reads}).Handle), read("devices", (&Devices{Reads: *reads}).Handle), read("ps", (&Ps{Reads: *reads}).Handle)}

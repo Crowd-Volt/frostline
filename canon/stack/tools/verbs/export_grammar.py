@@ -276,6 +276,8 @@ NATIVE = frozenset(
         "relaunch",
         "remove",
         "multitouch",
+        "net",
+        "open-url",
         "screenshot",
         "swipe",
         "tap",

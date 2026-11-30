@@ -1,0 +1,566 @@
+package observeverbs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"strings"
+	"testing"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/domain/model"
+	"frostline/internal/netprobe"
+	"frostline/ports"
+	"frostline/schema"
+	"frostline/service"
+)
+
+func shot(t *testing.T) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	if err := png.Encode(&out, image.NewRGBA(image.Rect(0, 0, 402, 874))); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// fakeDevice is one device of `open-url` and `net probe`: what it was asked, what it answers and how the display moves.
+type fakeDevice struct {
+	clock     *fakeClock // the clock a wait for a presentation moves
+	askErr    error
+	answers   map[string]string
+	observed  map[string]bool
+	session   ports.URLSession
+	asked     []string
+	presented []ports.Presented // one per read; the last stays
+	png       []byte
+	reads     int
+	closed    int
+	scale     int64
+	exited    bool
+
+	nothingSeen bool
+}
+
+func (d *fakeDevice) Owner() model.Owner { return "" }
+func (d *fakeDevice) TimeScale() int64   { return max(d.scale, 1) }
+func (d *fakeDevice) Session() ports.URLSession {
+	return d.session
+}
+func (d *fakeDevice) Ask(_ context.Context, verb, argument string, _ time.Duration, _ bool) (json.RawMessage, error) {
+	d.asked = append(d.asked, verb+" "+argument)
+	if d.askErr != nil {
+		return nil, d.askErr
+	}
+	return json.RawMessage(d.answers[verb]), nil
+}
+func (d *fakeDevice) Presented(context.Context) (ports.Presented, bool) {
+	if d.nothingSeen || len(d.presented) == 0 {
+		return ports.Presented{}, false
+	}
+	at := min(d.reads, len(d.presented)-1)
+	d.reads++
+	return d.presented[at], true
+}
+func (d *fakeDevice) AwaitPresent(_ context.Context, _ uint64, wait time.Duration) error {
+	if d.clock != nil {
+		d.clock.now = d.clock.now.Add(wait)
+	}
+	return nil
+}
+func (d *fakeDevice) PNG(context.Context) ([]byte, error)                  { return d.png, nil }
+func (d *fakeDevice) ObservedOrigin(_ context.Context, origin string) bool { return d.observed[origin] }
+func (d *fakeDevice) AppExited(context.Context) bool                       { return d.exited }
+func (d *fakeDevice) Check(context.Context) error                          { return nil }
+func (d *fakeDevice) Close()                                               { d.closed++ }
+
+type fakeFacts struct {
+	err   error
+	admin map[string]struct{}
+	own   []string
+}
+
+func (f *fakeFacts) AdminOrigins(context.Context) map[string]struct{} { return f.admin }
+func (f *fakeFacts) OwnTailnet(context.Context) ([]string, error)     { return f.own, f.err }
+
+type fakeBrowser struct {
+	refusal  *BrowserRefusal
+	next     string
+	switched []string
+
+	provided, known bool
+}
+
+func (b *fakeBrowser) Provided(context.Context) (bool, bool) { return b.provided, b.known }
+func (b *fakeBrowser) Switch(_ context.Context, _ *service.Request, sid string) (string, *BrowserRefusal) {
+	b.switched = append(b.switched, sid)
+	return b.next, b.refusal
+}
+
+// netRig is what the two verbs run against: the device the first open gets, the device a switch to Safari leaves up, the host's files.
+type netRig struct {
+	first, second *fakeDevice
+	facts         *fakeFacts
+	browser       *fakeBrowser
+	clock         *fakeClock
+	opened        int
+}
+
+func newRig(first *fakeDevice) *netRig {
+	rig := &netRig{first: first, facts: &fakeFacts{}, browser: &fakeBrowser{provided: true, known: true}, clock: &fakeClock{now: time.Unix(1000, 0)}}
+	if first != nil {
+		first.clock = rig.clock
+	}
+	return rig
+}
+
+func (r *netRig) serve(t *testing.T, verb, args string) answer {
+	t.Helper()
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := service.SchemaDecoder(&cat, verb)([]byte(args))
+	if err != nil {
+		t.Fatalf("decode %s %s: %v", verb, args, err)
+	}
+	var out, errs bytes.Buffer
+	call := &service.Request{Verb: wire.VerbName(verb), Args: decoded, Stdout: &out, Stderr: &errs, Reply: wire.ReplyText, Output: wire.OutputJSON,
+		Commit: func() error { return nil }, Device: "d1"}
+	verbs := &Verbs{Clock: r.clock.Clock(), Probe: r.facts, Browser: r.browser,
+		URL: func(context.Context, model.DeviceID) (ports.URLDevice, error) {
+			r.opened++
+			if r.opened > 1 && r.second != nil {
+				r.second.clock = r.clock
+				return r.second, nil
+			}
+			return r.first, nil
+		}}
+	var handle service.Handler
+	for _, native := range verbs.NetNatives() {
+		if native.Name == verb {
+			handle = native.Handle
+		}
+	}
+	outcome, _ := handle(t.Context(), call)
+	got := answer{stdout: out.String(), code: outcome.Code}
+	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &got.body); err != nil {
+		t.Fatalf("%s %s answered %q (stderr %q): %v", verb, args, out.String(), errs.String(), err)
+	}
+	return got
+}
+
+func probeDevice() *fakeDevice {
+	return &fakeDevice{observed: map[string]bool{"https://api.example.test": true},
+		answers: map[string]string{"net-probe-origin-v1": `{"status":"done","dns":{"state":"ok","ms":1},"tcp":{"state":"ok","ms":4},"tls":{"state":"ok","ms":9},"http_status":200,"matched":true,"body_bytes":16}`}}
+}
+
+func TestNetProbeSendsOneReadOnlyRequestAndAnswersWithItsStages(t *testing.T) {
+	t.Parallel()
+	device := probeDevice()
+	rig := newRig(device)
+	got := rig.serve(t, "net", `{"action":"probe","url":"https://api.example.test/health?token=fake","contains":"healthy"}`)
+	if !got.flag("ok") || got.code != 0 || got.str("origin") != "https://api.example.test" || got.str("trust") != "device-default" || got.str("cmd") != "net" {
+		t.Fatalf("answer %s", got.stdout)
+	}
+	if len(device.asked) != 1 || !strings.HasPrefix(device.asked[0], "net-probe-origin-v1 ") {
+		t.Fatalf("asked %v", device.asked)
+	}
+	var payload map[string]any
+	_ = json.Unmarshal([]byte(strings.TrimPrefix(device.asked[0], "net-probe-origin-v1 ")), &payload)
+	if payload["url"] != "https://api.example.test/health?token=fake" || payload["method"] != "GET" || payload["contains"] != "healthy" ||
+		payload["allow_restricted"] != false || fmt.Sprint(payload["deny"]) != "[]" {
+		t.Fatalf("payload %v", payload)
+	}
+	if strings.Contains(got.stdout, "token=fake") || strings.Contains(got.stdout, "healthy") {
+		t.Fatalf("the answer repeats the URL's query or the text asked for: %s", got.stdout)
+	}
+	if !strings.Contains(got.stdout, `"tls":{"state":"ok","ms":9}`) || !strings.Contains(got.stdout, `"response_check":{"ok":true,"http_2xx":true,"contains_matched":true}`) {
+		t.Fatalf("stages: %s", got.stdout)
+	}
+}
+
+func TestNetProbeRefusesBeforeAnythingIsSent(t *testing.T) {
+	t.Parallel()
+	tailnet := "http://100.101.102.103:8443"
+	for name, c := range map[string]struct {
+		prep func(*netRig)
+		args string
+		want string
+	}{
+		"credentials":        {nil, `{"action":"probe","url":"https://u:p@api.example.test"}`, "without credentials"},
+		"another scheme":     {nil, `{"action":"probe","url":"file:///tmp/foo"}`, "HTTP(S) URL"},
+		"head and a body":    {nil, `{"action":"probe","url":"https://api.example.test","method":"HEAD","contains":"body"}`, "--contains needs a GET"},
+		"empty contains":     {nil, `{"action":"probe","url":"https://api.example.test","contains":""}`, "--contains needs a GET"},
+		"metadata":           {nil, `{"action":"probe","url":"http://169.254.169.254/latest"}`, "Cloud metadata"},
+		"tailscale services": {nil, `{"action":"probe","url":"http://100.100.100.100/"}`, "Cloud metadata"},
+		"loopback":           {nil, `{"action":"probe","url":"http://127.0.0.1:18081/health"}`, "administrator"},
+		"a tailnet machine":  {nil, `{"action":"probe","url":"` + tailnet + `"}`, "administrator"},
+		"a different tailnet line": {func(r *netRig) { r.facts.admin = map[string]struct{}{"http://100.101.102.104:8443": {}} },
+			`{"action":"probe","url":"` + tailnet + `"}`, "administrator"},
+		"never observed":      {func(r *netRig) { r.first.observed = nil }, `{"action":"probe","url":"https://api.example.test"}`, "observed on this device"},
+		"the other scheme":    {nil, `{"action":"probe","url":"http://api.example.test/"}`, "observed on this device"},
+		"the other port":      {nil, `{"action":"probe","url":"https://api.example.test:8443/"}`, "observed on this device"},
+		"the box's own":       {func(r *netRig) { r.facts.own = []string{"100.101.102.103"} }, `{"action":"probe","url":"` + tailnet + `"}`, "never reaches this box's own"},
+		"own, as one number":  {func(r *netRig) { r.facts.own = []string{"100.101.102.103"} }, `{"action":"probe","url":"http://1684366951:8443"}`, "never reaches this box's own"},
+		"own, as mapped form": {func(r *netRig) { r.facts.own = []string{"100.101.102.103"} }, `{"action":"probe","url":"http://[::ffff:100.101.102.103]/"}`, "never reaches this box's own"},
+	} {
+		device := probeDevice()
+		device.observed[tailnet] = true
+		device.observed["http://127.0.0.1:18081"] = true
+		device.observed["http://100.101.102.103:8443"] = true
+		device.observed["http://[::ffff:6465:6667]"] = true
+		device.observed["http://1684366951:8443"] = true
+		rig := newRig(device)
+		if c.prep != nil {
+			c.prep(rig)
+		}
+		got := rig.serve(t, "net", c.args)
+		if got.flag("ok") || got.code == 0 || !strings.Contains(got.str("message"), c.want) || len(device.asked) != 0 {
+			t.Errorf("%s: answer %s (asked %v), want a refusal naming %q", name, got.stdout, device.asked, c.want)
+		}
+	}
+}
+
+// REVIEW-1794 N1: the box's own addresses that cannot be read refuse the probe; they never shorten the list the device refuses.
+func TestNetProbeFailsClosedWhenTheBoxsOwnAddressesCannotBeRead(t *testing.T) {
+	t.Parallel()
+	device := probeDevice()
+	rig := newRig(device)
+	rig.facts.err = netprobe.ErrOwnAddresses
+	got := rig.serve(t, "net", `{"action":"probe","url":"https://api.example.test"}`)
+	if got.flag("ok") || got.str("error") != "tool-failed" || got.code != 21 || len(device.asked) != 0 {
+		t.Fatalf("answer %s (asked %v)", got.stdout, device.asked)
+	}
+}
+
+func TestNetProbeReachesATailnetMachineOnlyOnTheAdministratorsLine(t *testing.T) {
+	t.Parallel()
+	origin := "http://100.101.102.103:8443"
+	device := probeDevice()
+	device.observed[origin] = true
+	rig := newRig(device)
+	refused := rig.serve(t, "net", `{"action":"probe","url":"`+origin+`/health"}`)
+	if refused.flag("ok") || !strings.Contains(refused.str("next"), "add the line "+origin+" to /etc/frostline/probe-origins") || len(device.asked) != 0 {
+		t.Fatalf("without the line: %s", refused.stdout)
+	}
+	rig.facts.admin = map[string]struct{}{origin: {}}
+	rig.facts.own = []string{"100.99.98.97"}
+	got := rig.serve(t, "net", `{"action":"probe","url":"`+origin+`/health"}`)
+	if !got.flag("ok") || len(device.asked) != 1 || !strings.Contains(device.asked[0], `"allow_restricted":true`) || !strings.Contains(device.asked[0], `"deny":["100.99.98.97"]`) {
+		t.Fatalf("with the line: %s asked %v", got.stdout, device.asked)
+	}
+	rig.facts.own = []string{"100.101.102.103"}
+	device.asked = nil
+	own := rig.serve(t, "net", `{"action":"probe","url":"`+origin+`/health"}`)
+	if own.flag("ok") || len(device.asked) != 0 {
+		t.Fatalf("the box's own address, even listed: %s", own.stdout)
+	}
+}
+
+func TestNetProbeMapsTheDevicesAnswers(t *testing.T) {
+	t.Parallel()
+	for status, c := range map[string]struct{ kind, word string }{
+		`{"status":"refused"}`: {"usage", "refused"}, `{"status":"invalid"}`: {"usage", "could not use"}, `{"status":"busy"}`: {"busy", "already running"},
+		`{"status":"unknown verb"}`: {"unsupported", "did not complete"}, `not json`: {"unsupported", "did not complete"},
+	} {
+		device := probeDevice()
+		device.answers["net-probe-origin-v1"] = status
+		got := newRig(device).serve(t, "net", `{"action":"probe","url":"https://api.example.test"}`)
+		if got.str("error") != c.kind || !strings.Contains(got.str("message"), c.word) {
+			t.Errorf("%s: %s", status, got.stdout)
+		}
+	}
+	// a refused address names the administrator's line, and a refusal is a usage problem, never an unsupported kit
+	device := probeDevice()
+	device.answers["net-probe-origin-v1"] = `{"status":"refused"}`
+	got := newRig(device).serve(t, "net", `{"action":"probe","url":"https://api.example.test"}`)
+	if !strings.Contains(got.str("next"), "add the line https://api.example.test to /etc/frostline/probe-origins") || !strings.Contains(got.str("next"), "100.100.100.0/24") {
+		t.Fatalf("next: %s", got.stdout)
+	}
+}
+
+func TestNetProbeCountsAMatchTheDeviceWritesAsOne(t *testing.T) {
+	t.Parallel()
+	for matched, ok := range map[string]bool{`1`: true, `true`: true, `0`: false, `false`: false, `null`: false, `"1"`: false} {
+		device := probeDevice()
+		device.answers["net-probe-origin-v1"] = `{"status":"done","http_status":200,"matched":` + matched + `}`
+		got := newRig(device).serve(t, "net", `{"action":"probe","url":"https://api.example.test","contains":"healthy"}`)
+		if got.flag("ok") != ok || (!ok && got.code != 21) || !strings.Contains(got.stdout, `"contains_matched":`+map[bool]string{true: "true", false: "false"}[ok]) {
+			t.Errorf("matched %s: %s (exit %d)", matched, got.stdout, got.code)
+		}
+	}
+}
+
+func TestNetProbeKeepsATlsFailureAsEvidenceAndNeverTheRedirectTarget(t *testing.T) {
+	t.Parallel()
+	device := probeDevice()
+	device.answers["net-probe-origin-v1"] = `{"status":"done","tls":{"state":"failed"},"error_code":-1203,"error_domain":"NSURLErrorDomain"}`
+	got := newRig(device).serve(t, "net", `{"action":"probe","url":"https://api.example.test","method":"HEAD"}`)
+	if got.flag("ok") || got.code != 21 || got.str("error") != "tool-failed" || !strings.Contains(got.stdout, `"tls":{"state":"failed"}`) ||
+		!strings.Contains(got.stdout, `"http_status":null`) || !strings.Contains(got.stdout, `"error_code":-1203`) {
+		t.Fatalf("answer %s", got.stdout)
+	}
+	device.answers["net-probe-origin-v1"] = `{"status":"done","http_status":302,"location":"http://169.254.169.254/"}`
+	got = newRig(device).serve(t, "net", `{"action":"probe","url":"https://api.example.test"}`)
+	if strings.Contains(got.stdout, "169.254") || !strings.Contains(got.stdout, `"http_status":302`) {
+		t.Fatalf("a redirect: %s", got.stdout)
+	}
+}
+
+func TestNetProbeWithNoSessionIsNoSession(t *testing.T) {
+	t.Parallel()
+	rig := newRig(nil)
+	verbs := &Verbs{Clock: rig.clock.Clock(), URL: func(context.Context, model.DeviceID) (ports.URLDevice, error) {
+		return nil, &ports.ReadError{Kind: ports.ReadNoSession}
+	}}
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := service.SchemaDecoder(&cat, "net")([]byte(`{"action":"probe","url":"not a url"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	natives := verbs.NetNatives()
+	if len(natives) < 2 {
+		t.Fatal("the net verbs are not registered")
+	}
+	var out bytes.Buffer
+	call := &service.Request{Verb: "net", Args: decoded, Stdout: &out, Stderr: &out, Reply: wire.ReplyText, Output: wire.OutputJSON, Commit: func() error { return nil }}
+	outcome, _ := natives[1].Handle(t.Context(), call)
+	if outcome.Code != 3 || !strings.Contains(out.String(), `"error":"no-session"`) {
+		t.Fatalf("a call with no device is no-session before its URL is judged: %d %s", outcome.Code, out.String())
+	}
+}
+
+// ---- open-url ----
+
+func appDevice() *fakeDevice {
+	return &fakeDevice{session: ports.URLSession{ID: "s1", BundleID: "org.example.toy", Schemes: []string{"demo", "toy"}, Name: "Toy"},
+		answers:   map[string]string{"open-url": `{"status":"ok","delivered":true}`},
+		presented: []ports.Presented{{Count: 5, AtNS: 100}, {Count: 7, AtNS: 900}}, png: nil}
+}
+
+func TestOpenURLDeliversToTheAppAndAnswersWithTheFrameThatFollowed(t *testing.T) {
+	t.Parallel()
+	device := appDevice()
+	device.png = shot(t)
+	got := newRig(device).serve(t, "open-url", `{"url":"toy://fixture/list"}`)
+	if !got.flag("ok") || !got.flag("delivered") || got.str("scheme") != "toy" || got.code != 0 {
+		t.Fatalf("answer %s", got.stdout)
+	}
+	var frame struct {
+		PNG string `json:"png_b64"`
+	}
+	_ = json.Unmarshal(got.body["frame"], &frame)
+	if device.asked[0] != "open-url toy://fixture/list" || !strings.Contains(string(got.body["frame"]), `"present_count":7`) ||
+		!strings.Contains(string(got.body["frame"]), `"skipped":1`) || !strings.Contains(string(got.body["frame"]), `"w":402,"h":874`) || frame.PNG != "" {
+		t.Fatalf("frame %s asked %v", got.body["frame"], device.asked)
+	}
+	device = appDevice()
+	device.png = shot(t)
+	inline := newRig(device).serve(t, "open-url", `{"url":"toy://fixture/list","inline_png":true}`)
+	_ = json.Unmarshal(inline.body["frame"], &frame)
+	if frame.PNG == "" {
+		t.Fatalf("no inline png: %s", inline.stdout)
+	}
+	device = appDevice()
+	device.png = append(shot(t), make([]byte, inlinePNGLimit+1)...) // a png that decodes its header and is over the limit
+	big := newRig(device).serve(t, "open-url", `{"url":"toy://x","inline_png":true}`)
+	if !strings.Contains(string(big.body["frame"]), `"png_omitted":"size-limit"`) {
+		t.Fatalf("an oversized png: %s", big.stdout)
+	}
+}
+
+func TestOpenURLRefusesWhatTheAppDoesNotTakeBeforeSendingAnything(t *testing.T) {
+	t.Parallel()
+	for url, want := range map[string]string{"other://x": "does not register", "nothing": "scheme and no literal whitespace", "toy:": "scheme and no literal whitespace",
+		"toy://has space": "scheme and no literal whitespace"} {
+		device := appDevice()
+		got := newRig(device).serve(t, "open-url", `{"url":`+string(mustJSON(url))+`}`)
+		if got.flag("ok") || got.code != 2 || !strings.Contains(got.str("message"), want) || string(got.body["delivered"]) != "false" || len(device.asked) != 0 {
+			t.Errorf("%q: %s (asked %v)", url, got.stdout, device.asked)
+		}
+	}
+	device := appDevice()
+	got := newRig(device).serve(t, "open-url", `{"url":"other://x"}`)
+	if !strings.Contains(string(got.body["url_schemes"]), `["demo","toy"]`) {
+		t.Fatalf("the refusal says what the app registers: %s", got.stdout)
+	}
+}
+
+func mustJSON(v any) json.RawMessage { out, _ := json.Marshal(v); return out }
+
+func TestOpenURLADeclinedOrUnacknowledgedURLIsNotADelivery(t *testing.T) {
+	t.Parallel()
+	for answer, c := range map[string]struct{ message, delivered, next string }{
+		`{"status":"ok","delivered":false}`: {"UIKit declined the URL.", "false", "frostline status"},
+		`{"status":"ok"}`:                   {"did not acknowledge", "null", "typed URL delivery"},
+		`{"status":"error"}`:                {"did not acknowledge", "null", "typed URL delivery"},
+	} {
+		device := appDevice()
+		device.answers["open-url"] = answer
+		got := newRig(device).serve(t, "open-url", `{"url":"toy://x"}`)
+		if got.flag("ok") || got.str("error") != "unsupported" || got.code != 12 || !strings.Contains(got.str("message"), c.message) ||
+			string(got.body["delivered"]) != c.delivered || !strings.Contains(got.str("next"), c.next) {
+			t.Errorf("%s: %s", answer, got.stdout)
+		}
+	}
+	device := appDevice()
+	device.askErr = &ports.ReadError{Kind: ports.ReadStalled, State: "no-pickup", WaitedMS: 12000}
+	got := newRig(device).serve(t, "open-url", `{"url":"toy://x"}`)
+	if got.str("error") != "timeout" || string(got.body["delivered"]) != "null" {
+		t.Fatalf("an observer that does not answer leaves delivery unknown: %s", got.stdout)
+	}
+}
+
+func TestOpenURLAnAcceptedURLWithNoFrameIsASuccessUnlessTheAppDied(t *testing.T) {
+	t.Parallel()
+	device := appDevice()
+	device.presented = []ports.Presented{{Count: 5, AtNS: 100}}
+	rig := newRig(device)
+	got := rig.serve(t, "open-url", `{"url":"toy://x","wait":"0.5"}`)
+	if !got.flag("ok") || string(got.body["frame"]) != "null" || !strings.Contains(got.str("next"), "frostline expect --visible LABEL") {
+		t.Fatalf("no new frame: %s", got.stdout)
+	}
+	if waited := rig.clock.now.Sub(time.Unix(1000, 0)); waited < 500*time.Millisecond {
+		t.Fatalf("waited %s, want the 0.5 s asked for", waited)
+	}
+	device.exited = true
+	dead := newRig(device).serve(t, "open-url", `{"url":"toy://x","wait":"0.2"}`)
+	if dead.flag("ok") || dead.str("error") != "gone" || dead.code != 6 || !strings.Contains(dead.str("message"), "Toy is not running") {
+		t.Fatalf("an app that died on the link: %s", dead.stdout)
+	}
+}
+
+func TestOpenURLChecksWaitBeforeItOpensAnything(t *testing.T) {
+	t.Parallel()
+	for _, wait := range []string{"0.05", "21", "1m", "abc"} {
+		device := appDevice()
+		got := newRig(device).serve(t, "open-url", `{"url":"toy://x","wait":"`+wait+`"}`)
+		if got.flag("ok") || got.code != 2 || len(device.asked) != 0 {
+			t.Errorf("--wait %s: %s", wait, got.stdout)
+		}
+	}
+	scaled := appDevice()
+	scaled.scale = 16
+	got := newRig(scaled).serve(t, "open-url", `{"url":"toy://x","wait":"wall:1s"}`)
+	if got.flag("ok") || !strings.Contains(got.str("message"), "time scale 16") {
+		t.Fatalf("a wait below the range in app time: %s", got.stdout)
+	}
+}
+
+func TestOpenURLAWebLinkStaysInASafariWebKitAndReloadsWithoutWaiting(t *testing.T) {
+	t.Parallel()
+	device := appDevice()
+	device.session = ports.URLSession{ID: "s1", BundleID: safariBundle, Variant: "webkit", Schemes: []string{}}
+	device.presented = []ports.Presented{{Count: 5, AtNS: 100}}
+	device.png = shot(t)
+	rig := newRig(device)
+	got := rig.serve(t, "open-url", `{"url":"https://example.test/page"}`)
+	if !got.flag("ok") || got.str("scheme") != "https" || len(rig.browser.switched) != 0 || !strings.Contains(string(got.body["frame"]), `"present_count":5`) {
+		t.Fatalf("answer %s (switched %v)", got.stdout, rig.browser.switched)
+	}
+	if waited := rig.clock.now.Sub(time.Unix(1000, 0)); waited != 0 {
+		t.Fatalf("a web reload waited %s", waited)
+	}
+}
+
+func TestOpenURLAWebLinkMovesToSafariWhenTheAppTakesNone(t *testing.T) {
+	t.Parallel()
+	toy := appDevice()
+	safari := &fakeDevice{session: ports.URLSession{ID: "s2", BundleID: safariBundle, Variant: "webkit", Schemes: []string{}},
+		answers: map[string]string{"open-url": `{"status":"ok","delivered":true}`}, presented: []ports.Presented{{Count: 1, AtNS: 5}, {Count: 3, AtNS: 9}}, png: shot(t)}
+	rig := newRig(toy)
+	rig.second, rig.browser.next = safari, "s2"
+	got := rig.serve(t, "open-url", `{"url":"https://example.test/page"}`)
+	if !got.flag("ok") || len(rig.browser.switched) != 1 || rig.browser.switched[0] != "s1" || len(toy.asked) != 0 || len(safari.asked) != 1 || toy.closed == 0 {
+		t.Fatalf("answer %s (switched %v, toy %v, safari %v)", got.stdout, rig.browser.switched, toy.asked, safari.asked)
+	}
+	// an app that registers the scheme keeps the link
+	toy2 := appDevice()
+	toy2.session.Schemes = []string{"https", "toy"}
+	rig2 := newRig(toy2)
+	if got = rig2.serve(t, "open-url", `{"url":"https://example.test/page"}`); !got.flag("ok") || len(rig2.browser.switched) != 0 || len(toy2.asked) != 1 {
+		t.Fatalf("an app that takes https: %s", got.stdout)
+	}
+}
+
+func TestOpenURLASafariThatCannotBeStartedLeavesTheAppAlone(t *testing.T) {
+	t.Parallel()
+	toy := appDevice()
+	rig := newRig(toy)
+	rig.browser.provided = false
+	got := rig.serve(t, "open-url", `{"url":"https://example.test/"}`)
+	if got.flag("ok") || got.str("error") != "unsupported" || !strings.Contains(got.str("message"), "does not provide Safari") || string(got.body["delivered"]) != "false" || len(rig.browser.switched) != 0 {
+		t.Fatalf("no Safari in the runtime: %s", got.stdout)
+	}
+	rig = newRig(toy)
+	rig.browser.refusal = &BrowserRefusal{Stopped: true}
+	if got = rig.serve(t, "open-url", `{"url":"https://example.test/"}`); got.str("error") != "busy" || got.code != 4 || !strings.Contains(got.str("message"), "foreground app changed") {
+		t.Fatalf("a racing foreground switch: %s", got.stdout)
+	}
+	rig = newRig(toy)
+	rig.browser.refusal = &BrowserRefusal{Class: "launch-failed", Message: "Safari did not boot"}
+	if got = rig.serve(t, "open-url", `{"url":"https://example.test/"}`); got.str("error") != "launch-failed" || got.str("message") != "Safari did not boot" || string(got.body["delivered"]) != "false" {
+		t.Fatalf("a Safari that did not start: %s", got.stdout)
+	}
+	rig = newRig(toy)
+	rig.second, rig.browser.next = &fakeDevice{session: ports.URLSession{ID: "someone-else", BundleID: "org.example.other"}}, "s2"
+	if got = rig.serve(t, "open-url", `{"url":"https://example.test/"}`); got.str("error") != "busy" {
+		t.Fatalf("another session up after the start: %s", got.stdout)
+	}
+}
+
+var _ = errors.New
+
+// REVIEW net/open-url B1: a JSON caller reaches the core without the client's argparse, so the core holds --method to GET and HEAD.
+func TestNetProbeSendsOnlyGetOrHead(t *testing.T) {
+	t.Parallel()
+	for _, method := range []string{"POST", "DELETE", "get", "GET\\r\\nX-Evil: 1", ""} {
+		device := probeDevice()
+		got := newRig(device).serve(t, "net", `{"action":"probe","url":"https://api.example.test/x","method":`+string(mustJSON(method))+`}`)
+		if got.flag("ok") || got.code != 2 || !strings.Contains(got.str("message"), "invalid choice") || len(device.asked) != 0 {
+			t.Errorf("method %q: %s (asked %v)", method, got.stdout, device.asked)
+		}
+	}
+	device := probeDevice()
+	if got := newRig(device).serve(t, "net", `{"action":"probe","url":"https://api.example.test/x","method":"HEAD"}`); !got.flag("ok") || got.str("method") != "HEAD" {
+		t.Fatalf("HEAD: %s", got.stdout)
+	}
+}
+
+// REVIEW open-url I1: a failed Safari start exits with the class's own code, as the Python launch did.
+func TestExitCodesOfAFailedStartAreThePythonOnes(t *testing.T) {
+	t.Parallel()
+	for kind, want := range map[string]int{"launch-failed": 8, "disk": 9, "verify": 10, "full": 4, "busy": 4, "no-first-frame": 12, "unsupported": 12, "internal": 22, "tool-failed": 21,
+		"usage": 2, "gone": 6, "timeout": 5, "mystery": 1} {
+		if got := exitCode(kind); got != want {
+			t.Errorf("exit of %s = %d, want %d", kind, got, want)
+		}
+	}
+	toy := appDevice()
+	rig := newRig(toy)
+	rig.browser.refusal = &BrowserRefusal{Class: "launch-failed", Message: "Safari did not boot"}
+	if got := rig.serve(t, "open-url", `{"url":"https://example.test/"}`); got.code != 8 {
+		t.Fatalf("a Safari that did not start exits %d: %s", got.code, got.stdout)
+	}
+}
+
+// REVIEW open-url N2: only a link Python's web_url accepts takes the app down for Safari.
+func TestOnlyAWellFormedWebLinkIsAWebLink(t *testing.T) {
+	t.Parallel()
+	for url, web := range map[string]bool{"https://example.test/": true, "http://u:p@example.test:8080/x": true, "https://[::1]:8443/": true, "http://[2001:db8::1]/": true,
+		"http://[zzz]/": false, "http://]a[/": false, "http://[1.2.3.4]/": false, "http://a]b/": false, "http:///x": false, "http://host:0/": false, "http://host:65536/": false,
+		"http://host:+80/": false, "https:example.test": false, "toy://x": false, "http://[::1/": false, "http://[::1]x/": false} {
+		if got := isWebURL(url); got != web {
+			t.Errorf("isWebURL(%q) = %v, want %v", url, got, web)
+		}
+	}
+}

@@ -1,13 +1,10 @@
-"""Deliver URLs to the selected app or its system browser."""
+"""The URL helpers of the Python runtime: what an installed app registers, and the flow step that opens a URL. `frostline
+open-url` itself is the Go core's."""
 
-import argparse
-import base64
 import re
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import urlsplit
 
 import frostline_project as P
 
@@ -28,17 +25,6 @@ def link_scheme(url: str) -> str | None:
     ):
         return scheme.lower()
     return None
-
-
-def web_url(url: str) -> bool:
-    if link_scheme(url) not in {"http", "https"}:
-        return False
-    try:
-        parsed = urlsplit(url)
-        port = parsed.port
-        return bool(parsed.hostname) and (port is None or port > 0)
-    except ValueError:
-        return False
 
 
 def registered_url_schemes(s: Record) -> list[str]:
@@ -129,77 +115,3 @@ def deliver(
             else "frostline status",
         )
     return scheme
-
-
-def run(
-    a: argparse.Namespace,
-    live_session: Callable[[], Record],
-    flow_frame: Callable[[Record], tuple[bytes | None, Record]],
-    deliver_url: Callable[[Record, str], str],
-    scene_orientation: Callable[[Record], int],
-    interface_frame: Callable[[bytes, int], tuple[bytes, int, int]],
-    png_bytes: Callable[..., bytes],
-    app_alive: Callable[[Record], bool],
-    app_gone: Callable[[Record], Exception],
-    frame_wait: Callable[[Record], float],
-) -> Record:
-    s = live_session()
-    wait_s = frame_wait(s)  # before delivery: a bad --wait opens nothing
-    _, before = flow_frame(s)
-    previous_count = before.get("count", 0)
-    scheme = deliver_url(s, a.url)
-    web = web_url(a.url)
-    deadline = time.monotonic() + wait_s
-    while time.monotonic() < deadline:
-        raw, meta = flow_frame(s)
-        count = meta.get("count", 0)
-        if (
-            raw is not None
-            and meta.get("source") == before.get("source")
-            # Reloading the same page can leave the acknowledged display unchanged.
-            and (count > previous_count or (web and count == previous_count > 0))
-        ):
-            pixels, w, h = interface_frame(raw, scene_orientation(s))
-            frame: Record = {
-                "present_count": count,
-                "present_ns": meta.get("present_ns"),
-                "skipped": max(0, count - previous_count - 1),
-                "w": w,
-                "h": h,
-            }
-            if a.inline_png:
-                png = png_bytes(pixels, w=w, h=h)
-                if len(png) <= 512 * 1024:
-                    frame["png_b64"] = base64.b64encode(png).decode("ascii")
-                else:
-                    frame["png_omitted"] = "size-limit"
-            return {"ok": True, "delivered": True, "scheme": scheme, "frame": frame}
-        if not before.get("source"):
-            break
-        time.sleep(0.01)
-    # UIKit accepted the URL, so it opened. No new frame in time (a download first, an app busy loading) is not a failure,
-    # but an app that died on the link is (REVIEW-1795 B1: the acknowledgement comes before the app handles the URL).
-    if not app_alive(s):
-        raise app_gone(s)
-    return {
-        "ok": True,
-        "delivered": True,
-        "scheme": scheme,
-        "frame": None,
-        "next": "frostline expect --visible LABEL   (opened; no new frame yet, so check the destination)",
-    }
-
-
-def add_parser(sub: argparse._SubParsersAction, ex: Callable[..., Record]) -> None:
-    link = sub.add_parser(
-        "open-url",
-        help="open a URL on the selected device and capture a fresh presentation",
-        **ex("frostline open-url 'myapp://fixture/list'"),
-    )
-    link.add_argument("url")
-    link.add_argument(
-        "--wait", metavar="S", help="wait up to S s (0.1-20; default 4) for a new frame"
-    )
-    link.add_argument(
-        "--inline-png", action="store_true", help="include the PNG in the JSON result"
-    )

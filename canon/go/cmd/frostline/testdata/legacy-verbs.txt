@@ -13,9 +13,7 @@ help
 ls-prep
 mcp
 motion
-net
 ocr
-open-url
 pinch
 posture
 prewarm

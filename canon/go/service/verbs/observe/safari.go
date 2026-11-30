@@ -1,0 +1,89 @@
+package observeverbs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+
+	"frostline/api/wire"
+	"frostline/schema"
+	"frostline/service"
+)
+
+// Safari is the Browser of a core that serves `down` and `up`: it runs them, as the caller, for the one stop and the one start
+// a web link may need. They are lent to the Pages slot when the lifecycle verbs are built.
+type Safari struct {
+	Pages *service.PageSlot
+	// Has says whether the runtime the devices boot holds Safari (hostfacts.SafariProvided).
+	Has func(context.Context) (provided, known bool)
+}
+
+var _ Browser = (*Safari)(nil)
+
+// Provided says the runtime holds Safari; a box that cannot say is one whose start of Safari will.
+func (s *Safari) Provided(ctx context.Context) (provided, known bool) {
+	if s.Has == nil {
+		return false, false
+	}
+	return s.Has(ctx)
+}
+
+// run is one of the lent verbs, called as the caller's own call with other arguments, and its answer's JSON object.
+func (s *Safari) run(ctx context.Context, c *service.Request, verb, arguments string) (map[string]any, bool) {
+	handler := s.Pages.Borrow(verb)
+	cat, err := schema.Commands()
+	if handler == nil || err != nil {
+		return nil, false
+	}
+	decode := service.SchemaDecoder(&cat, verb)
+	if decode == nil {
+		return nil, false
+	}
+	args, err := decode(json.RawMessage(arguments))
+	if err != nil {
+		return nil, false
+	}
+	var out bytes.Buffer
+	sub := *c
+	sub.Verb, sub.Args = wire.VerbName(verb), args
+	sub.Stdout, sub.Stderr, sub.Stdin = &out, io.Discard, bytes.NewReader(nil)
+	sub.Output, sub.Reply, sub.TTY = wire.OutputJSON, wire.ReplyText, wire.TTY{}
+	sub.Track, sub.Previous, sub.InputFile, sub.InputApp, sub.LaunchSecrets = nil, nil, nil, nil, nil
+	reply, err := handler(ctx, &sub)
+	if err != nil {
+		return nil, false
+	}
+	var answer map[string]any
+	line := bytes.TrimSpace(out.Bytes())
+	if at := bytes.LastIndexByte(line, '\n'); at >= 0 {
+		line = line[at+1:]
+	}
+	if json.Unmarshal(line, &answer) != nil {
+		if len(reply.Result) == 0 || json.Unmarshal(reply.Result, &answer) != nil {
+			return nil, false
+		}
+	}
+	return answer, true
+}
+
+// Switch stops the session sid and starts Safari with the webkit variant on the call's device (`down --session sid --timeout 25
+// --wait --no-refill`, then `up safari --variant webkit --no-recipe`).
+func (s *Safari) Switch(ctx context.Context, c *service.Request, sid string) (string, *BrowserRefusal) {
+	stop, _ := json.Marshal(map[string]any{"session": sid, "timeout": 25, "wait": true, "no_refill": true, "why": "opening a URL in Safari"})
+	ended, ok := s.run(ctx, c, "down", string(stop))
+	if !ok || ended["ok"] != true || ended["not_current"] != nil && ended["not_current"] != false || ended["superseded_by"] != nil && ended["superseded_by"] != "" {
+		return "", &BrowserRefusal{Stopped: true}
+	}
+	started, ok := s.run(ctx, c, "up", `{"target":"safari","variant":"webkit","no_recipe":true}`)
+	if !ok {
+		return "", &BrowserRefusal{Class: "launch-failed", Message: "Safari did not start."}
+	}
+	if started["ok"] != true {
+		class, _ := started["error"].(string)
+		message, _ := started["message"].(string)
+		return "", &BrowserRefusal{Class: class, Message: message}
+	}
+	session, _ := started["session"].(string)
+	return session, nil
+}
