@@ -18,6 +18,7 @@ import (
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/domain/model"
+	"frostline/domain/principal"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -95,7 +96,7 @@ func threeAccounts(t *testing.T) *downHarness {
 
 // downCall sends one `down` through a served core on which the test's own process is account (a member, or the operator who is
 // in frostline-admin), and returns the exit, the printed object and the host effects.
-func downCall(t *testing.T, h *downHarness, account string, role local.Role, device, raw string, codeMode bool) (wire.Exit, map[string]any) {
+func downCall(t *testing.T, h *downHarness, account string, role principal.Role, device, raw string, codeMode bool) (wire.Exit, map[string]any) {
 	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
@@ -124,10 +125,10 @@ func downCall(t *testing.T, h *downHarness, account string, role local.Role, dev
 	}
 	uid, group := uint32(os.Getuid()), teamGroup //nolint:gosec // a uid
 	policy := local.Policy{SvcUID: uid + 1, UsersGID: &group}
-	if role == local.RoleAdmin {
+	if role == principal.RoleAdmin {
 		policy.AdminUID = &uid
 	}
-	srv, err := service.NewServer(&service.Config{Policies: local.StaticPolicy(policy), Accounts: oneAccount{account, uid}, Facts: boxFacts{},
+	srv, err := service.NewServer(&service.Config{Admission: local.NewAdmission(local.StaticPolicy(policy), oneAccount{account, uid}), Facts: boxFacts{},
 		Sessions: liveDevices{h}, Verbs: verbs, Decoders: service.NativeDecoders(&cat), EnvKeep: keep, Natives: natives,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
@@ -203,15 +204,15 @@ func stillUp(h *downHarness) []string {
 func TestDownAllWithSeveralDevicesUpStopsTheCallersThroughThePipeline(t *testing.T) {
 	for _, tc := range []struct {
 		name, account string
-		role          local.Role
+		role          principal.Role
 		left          []string
 		count         float64
 	}{
-		{name: "a member with three devices stops those three only", account: "alice", role: local.RoleMember, count: 3,
+		{name: "a member with three devices stops those three only", account: "alice", role: principal.RoleMember, count: 3,
 			left: []string{"bob-1", "bob-2", "carol-1", "carol-2", "carol-3"}},
-		{name: "a member with two", account: "bob", role: local.RoleMember, count: 2,
+		{name: "a member with two", account: "bob", role: principal.RoleMember, count: 2,
 			left: []string{"alice-1", "alice-2", "alice-3", "carol-1", "carol-2", "carol-3"}},
-		{name: "the operator stops every device of the box", account: "carol", role: local.RoleAdmin, count: 8},
+		{name: "the operator stops every device of the box", account: "carol", role: principal.RoleAdmin, count: 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := threeAccounts(t)
@@ -230,7 +231,7 @@ func TestDownAllWithSeveralDevicesUpStopsTheCallersThroughThePipeline(t *testing
 func TestDownAllWithNothingEverStartedSaysNothingWasUp(t *testing.T) {
 	h := newDown(t, map[string]string{})
 	h.stopper.allEnded = ports.AllEnded{Settled: true}
-	exit, obj := downCall(t, h, "alice", local.RoleMember, "", `{"all":true}`, false)
+	exit, obj := downCall(t, h, "alice", principal.RoleMember, "", `{"all":true}`, false)
 	if exit.Code != 0 || obj["ok"] != true || obj["count"] != float64(0) || obj["note"] != "nothing of yours was up" {
 		t.Fatalf("down --all: exit %+v %v", exit, obj)
 	}
@@ -241,15 +242,15 @@ func TestDownAllWithNothingEverStartedSaysNothingWasUp(t *testing.T) {
 func TestDownStillGuessesNoDeviceAndStopsNobodyElses(t *testing.T) {
 	for _, tc := range []struct {
 		name, account, device, raw, want string
-		role                             local.Role
+		role                             principal.Role
 		codeMode                         bool
 	}{
-		{name: "plain down", account: "alice", role: local.RoleMember, raw: `{}`, want: "you have 3 devices up (alice-1, alice-2, alice-3)"},
-		{name: "down --session", account: "alice", role: local.RoleMember, raw: `{"session":"s-alice-2"}`, want: "you have 3 devices up"},
-		{name: "the operator's plain down", account: "carol", role: local.RoleAdmin, raw: `{}`, want: "you have 3 devices up (carol-1, carol-2, carol-3)"},
-		{name: "a member names another's device", account: "alice", role: local.RoleMember, device: "bob-1", raw: `{}`, want: "is not yours"},
-		{name: "a member's --all names another's device", account: "alice", role: local.RoleMember, device: "bob-1", raw: `{"all":true}`, want: "is not yours"},
-		{name: "a code-mode down --all with no device", account: "alice", role: local.RoleMember, raw: `{"all":true}`, codeMode: true,
+		{name: "plain down", account: "alice", role: principal.RoleMember, raw: `{}`, want: "you have 3 devices up (alice-1, alice-2, alice-3)"},
+		{name: "down --session", account: "alice", role: principal.RoleMember, raw: `{"session":"s-alice-2"}`, want: "you have 3 devices up"},
+		{name: "the operator's plain down", account: "carol", role: principal.RoleAdmin, raw: `{}`, want: "you have 3 devices up (carol-1, carol-2, carol-3)"},
+		{name: "a member names another's device", account: "alice", role: principal.RoleMember, device: "bob-1", raw: `{}`, want: "is not yours"},
+		{name: "a member's --all names another's device", account: "alice", role: principal.RoleMember, device: "bob-1", raw: `{"all":true}`, want: "is not yours"},
+		{name: "a code-mode down --all with no device", account: "alice", role: principal.RoleMember, raw: `{"all":true}`, codeMode: true,
 			want: "a code-mode run reaches only a device its member owns"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -273,7 +274,7 @@ func TestDownStillGuessesNoDeviceAndStopsNobodyElses(t *testing.T) {
 func TestDownOfANamedDeviceAmongSeveralStopsThatOne(t *testing.T) {
 	for _, raw := range []string{`{}`, `{"session":"s-alice-2"}`} {
 		h := threeAccounts(t)
-		exit, obj := downCall(t, h, "alice", local.RoleMember, "alice-2", raw, false)
+		exit, obj := downCall(t, h, "alice", principal.RoleMember, "alice-2", raw, false)
 		if exit.Code != 0 || obj["ok"] != true {
 			t.Fatalf("down %s: exit %+v %v", raw, exit, obj)
 		}
