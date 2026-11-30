@@ -204,7 +204,19 @@ done
 	}
 	local := filepath.Join(t.TempDir(), "machine-front")
 	log := filepath.Join(t.TempDir(), "log")
-	if err := os.WriteFile(local, []byte("#!/bin/sh\necho \"$* [$FROSTLINE_DEVICE|$FROSTLINE_FORWARD_ADDED_BY]\" >> "+log+"\necho '{\"ok\":true}'\n"), 0o700); err != nil { //nolint:gosec // a test's own program
+	// The machine's front answers as the real one does: the forward's daemon and the RN session's keeper are named, and status
+	// reports them, so the end of the session finds them still the agent's.
+	machineFront := `#!/bin/sh
+echo "$* [$FROSTLINE_DEVICE|$FROSTLINE_FORWARD_ADDED_BY]" >> ` + log + `
+case "$*" in
+*"forward 8081"*) echo '{"ok":true,"forward":{"id":"8081","pid":4242,"since":1.5}}';;
+*"forward status"*) echo '{"ok":true,"forwards":[{"id":"8081","pid":4242,"since":1.5}]}';;
+*"rn up"*) echo '{"ok":true,"keeper_pid":777}';;
+*"rn status"*) echo '{"ok":true,"keeper_pid":777}';;
+*) echo '{"ok":true}';;
+esac
+`
+	if err := os.WriteFile(local, []byte(machineFront), 0o700); err != nil { //nolint:gosec // a test's own program
 		t.Fatal(err)
 	}
 	agent, input := io.Pipe()
@@ -247,7 +259,9 @@ done
 		"--context box --device a-s1 rn up RnShell --json [|]",
 		"--context box --device a-s1 forward 8081 --json [|]",
 		"--context box --device a-s1 forward allow localhost:8081 --json [|agent:s1]",
+		"--context box --device a-s1 forward status --json [|]",
 		"--context box --device a-s1 forward rm 8081 --json [|]",
+		"--context box --device a-s1 rn status --json [|]",
 		"--context box --device a-s1 rn down --json [|]",
 	}
 	if lines := strings.Split(strings.TrimSpace(string(got)), "\n"); !slices.Equal(lines, want) {

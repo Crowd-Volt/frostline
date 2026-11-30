@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"frostline/cli/codemode"
@@ -42,23 +43,33 @@ var (
 
 // Runner runs the machine tools for one MCP session in one context. The tools act on the session's own device: the one the
 // session was given (--device, or the context's), or the one the box names in its first answer, never the context's default
-// device, which is the person's own. What the agent starts here (forwards, an RN session) it ends when the session ends.
+// device, which is the person's own. What the agent starts here (forwards, an RN session) it ends when the session ends, and
+// only what is still the agent's own: a forward or RN session the person put in its place is left (see End).
 type Runner struct {
+	life       context.Context // ends when the session does: a call still running is asked to stop
 	started    map[string]*started
+	stop       context.CancelFunc
 	Executable string // this front
 	Context    string // the context the MCP session runs in
 	ConfigDir  string // its configuration folder
 	device     string
 	session    string
 	Environ    []string // the caller's environment (nil: os.Environ)
+	calls      sync.WaitGroup
 	mu         sync.Mutex
+	ending     bool
 }
 
-// started is what the agent began on one device and has not ended.
+// started is what the agent began on one device and has not ended. Each is known by what the front answered when it began,
+// so the end of the session can tell the agent's own from one the person started in its place.
 type started struct {
-	forwards []string // forward ports
-	rn       bool
+	rn       string // the pid of the keeper of the agent's RN session ("" none)
+	forwards []ownForward
+	left     bool // an `rn up` cut short by the end of the session may have left the device up
 }
+
+// ownForward is a forward the agent started: its port, the daemon's pid and the time it started (as the front printed them).
+type ownForward struct{ port, pid, since string }
 
 // New is the runner of a session in a context: this front's own executable (the running one when executable is empty), its
 // context and configuration folder. device is the session's device when the session was given one ("" until Learn).
@@ -127,24 +138,41 @@ func (r *Runner) Call(ctx context.Context, name string, raw json.RawMessage) *co
 		return failure("usage", refusal.Message, refusal.Next)
 	}
 	r.mu.Lock()
+	if r.ending {
+		r.mu.Unlock()
+		return failure("cli", "this session has ended; "+name+" ran nothing", "")
+	}
 	session := r.session
 	if device == "" {
 		device = r.device
 	}
-	r.mu.Unlock()
 	if device == "" {
+		r.mu.Unlock()
 		return failure("usage", name+" acts on this session's device, which the box has not named yet; it names it in its first answer",
 			"call "+name+" again after the session has started, or pass device (frostline devices lists yours)")
 	}
+	r.calls.Add(1)
+	life := r.lifeLocked()
+	r.mu.Unlock()
+	defer r.calls.Done()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(life, cancel)() //nolint:contextcheck // the session's own lifetime, not the call's: its end asks a call still running to stop
 	var environ []string
 	if name == codemode.ToolForward && args["action"] == "allow" {
 		environ = []string{lforward.AddedByEnv + "=" + lforward.SourceAgent + ":" + session} // the entry is the agent's, and says so
 	}
 	record := r.run(ctx, device, argv, environ)
-	if record.IsTrue("ok") {
-		r.track(name, args, device)
+	r.settle(name, args, device, record)
+	return explain(name, args, device, record)
+}
+
+// lifeLocked is the context that ends with the session (mu held).
+func (r *Runner) lifeLocked() context.Context {
+	if r.life == nil {
+		r.life, r.stop = context.WithCancel(context.Background())
 	}
-	return record
+	return r.life
 }
 
 // run runs this front with the context and device words first and none of the caller's FROSTLINE_* variables.
@@ -153,6 +181,7 @@ func (r *Runner) run(ctx context.Context, device string, argv, extraEnv []string
 	defer cancel()
 	front := []string{"--context", r.Context, "--device", device}
 	cmd := exec.CommandContext(ctx, r.Executable, append(front, argv...)...) // #nosec G204 -- this front, with words Argv checked
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) } // as a person's Ctrl-C: rn up ends what it started
 	environ := r.Environ
 	if environ == nil {
 		environ = os.Environ()
@@ -165,6 +194,9 @@ func (r *Runner) run(ctx context.Context, device string, argv, extraEnv []string
 	if errors.Is(runErr, exec.ErrWaitDelay) {
 		runErr = nil // the command ended; a daemon it started still holds the pipe, and its output is not the answer
 	}
+	if runErr != nil && ctx.Err() != nil && cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		runErr = nil // it was asked to stop and finished anyway: what it answered is true
+	}
 	lines := bytes.Split(bytes.TrimSpace(out.Bytes()), []byte("\n"))
 	record, parseErr := codemode.ParseRecord(lines[len(lines)-1])
 	if parseErr == nil && record.IsObject() {
@@ -173,8 +205,11 @@ func (r *Runner) run(ctx context.Context, device string, argv, extraEnv []string
 		}
 		return record
 	}
-	if ctx.Err() != nil {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return failure("timeout", argv[0]+" did not finish in "+callTimeout.String(), "frostline "+strings.Join(argv, " ")+"   (run it yourself to watch it)")
+	}
+	if ctx.Err() != nil {
+		return failure("cli", "the session ended before "+argv[0]+" finished", "")
 	}
 	text := strings.TrimSpace(errText.String())
 	if text == "" {
@@ -183,49 +218,125 @@ func (r *Runner) run(ctx context.Context, device string, argv, extraEnv []string
 	return failure("cli", clip(text, 400), "frostline help "+argv[0])
 }
 
-// track remembers what an answered call began or ended on a device: the agent's forwards and its RN session.
-func (r *Runner) track(name string, args map[string]any, device string) {
+// settle remembers what an answered call began or ended on a device: the agent's forwards and its RN session, each by the
+// identity the front answered with (a forward's daemon pid and start time, an RN session's keeper pid). A call whose answer does
+// not carry its identity cannot be proven the agent's later, so it is not kept. An `rn up` that was still running when the
+// session ended and did not say that it started nothing may have left the device up.
+func (r *Runner) settle(name string, args map[string]any, device string, record *codemode.Record) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.started == nil {
-		r.started = map[string]*started{}
-	}
-	mine := r.started[device]
-	if mine == nil {
-		mine = &started{}
-		r.started[device] = mine
-	}
 	action, _ := args["action"].(string)
+	mine := func() *started { // what the agent has on this device, made when there is a first thing
+		if r.started == nil {
+			r.started = map[string]*started{}
+		}
+		if r.started[device] == nil {
+			r.started[device] = &started{}
+		}
+		return r.started[device]
+	}
+	if !record.IsTrue("ok") {
+		if name == codemode.ToolRN && action == "up" && r.life != nil && r.life.Err() != nil && (!record.Has("device_started") || record.IsTrue("device_started")) {
+			mine().left = true
+		}
+		return
+	}
+	portText := ""
+	if n, refusal := port(args["port"], "port"); refusal == nil {
+		portText = strconv.Itoa(n)
+	}
 	switch {
 	case name == codemode.ToolRN && action == "up":
-		mine.rn = true
+		if pid, found := record.Number("keeper_pid"); found {
+			own := mine()
+			own.rn, own.left = pid, false
+		}
 	case name == codemode.ToolRN && action == "down":
-		mine.rn = false
+		if own := r.started[device]; own != nil {
+			own.rn, own.left = "", false
+		}
 	case name == codemode.ToolForward && action == "start":
-		n, _ := port(args["port"], "port")
-		mine.forwards = append(slices.DeleteFunc(mine.forwards, func(p string) bool { return p == strconv.Itoa(n) }), strconv.Itoa(n))
+		forward := record.Get("forward")
+		pid, havePID := forward.Number("pid")
+		since, haveSince := forward.Number("since")
+		if own := r.started[device]; own != nil {
+			own.forwards = slices.DeleteFunc(own.forwards, func(f ownForward) bool { return f.port == portText })
+		}
+		if havePID && haveSince {
+			own := mine()
+			own.forwards = append(own.forwards, ownForward{port: portText, pid: pid, since: since})
+		}
 	case name == codemode.ToolForward && action == "rm":
-		n, _ := port(args["port"], "port")
-		mine.forwards = slices.DeleteFunc(mine.forwards, func(p string) bool { return p == strconv.Itoa(n) })
+		if own := r.started[device]; own != nil {
+			own.forwards = slices.DeleteFunc(own.forwards, func(f ownForward) bool { return f.port == portText })
+		}
 	}
 }
 
-// End stops what the agent started and has not ended: its forwards, and its RN session (which only the device going down ends,
-// as `rn down` does). It is the end of the session, so a failure here is not reported to anyone; the person's own forwards
-// and the allowlist stay.
+// explain gives the first rn up on a session's device that nobody has started the exact next step: the box arms the forwards of
+// a device only for its owner, and a session's device (a-ID) is owned after its first up, so it is started once and ended, then
+// rn up has the device to itself.
+func explain(name string, args map[string]any, device string, record *codemode.Record) *codemode.Record {
+	if name != codemode.ToolRN || args["action"] != "up" || record.IsTrue("ok") || !agentsession.IsSessionDevice(device) ||
+		!strings.Contains(record.Text("message"), "start forwards on a device assigned to your member account") {
+		return record
+	}
+	app, _ := args["app"].(string)
+	if app == "" {
+		app = "YOUR_APP"
+	}
+	record.SetString("next", fmt.Sprintf("device %s has never been started, so it is not yours yet: run execute with `d.up(%q); d.down();` once, then call rn up again", device, app))
+	return record
+}
+
+// End stops what the agent started and has not ended. A call still running is asked to stop first and waited for, so what it
+// was starting is found and ended too; a call that comes after is refused. Then each forward and RN session is ended only if the
+// front still reports it as the one the agent started (the daemon's pid and start time, the keeper's pid): a forward or RN
+// session the person put in its place on the same device is the person's. The RN session is ended with `rn down` (the only way
+// to stop its keeper, which holds until the device goes down). It is the end of the session, so a failure here is not reported
+// to anyone; the person's own forwards and the allowlist stay.
 func (r *Runner) End(ctx context.Context) {
+	r.mu.Lock()
+	r.ending = true
+	r.lifeLocked()
+	r.mu.Unlock()
+	r.stop()
+	r.calls.Wait()
 	r.mu.Lock()
 	left := r.started
 	r.started = nil
 	r.mu.Unlock()
 	for device, mine := range left {
-		for _, p := range mine.forwards {
-			r.run(ctx, device, []string{"forward", "rm", p, "--json"}, nil)
-		}
-		if mine.rn {
-			r.run(ctx, device, []string{"rn", "down", "--json"}, nil)
+		r.endOn(ctx, device, mine)
+	}
+}
+
+func (r *Runner) endOn(ctx context.Context, device string, mine *started) {
+	if len(mine.forwards) > 0 {
+		live := r.run(ctx, device, []string{"forward", "status", "--json"}, nil).Pop("forwards")
+		for _, own := range mine.forwards {
+			if slices.ContainsFunc(live, own.is) {
+				r.run(ctx, device, []string{"forward", "rm", own.port, "--json"}, nil)
+			}
 		}
 	}
+	down := mine.left
+	if mine.rn != "" {
+		status := r.run(ctx, device, []string{"rn", "status", "--json"}, nil)
+		if pid, found := status.Number("keeper_pid"); found && status.IsTrue("ok") && pid == mine.rn {
+			down = true
+		}
+	}
+	if down {
+		r.run(ctx, device, []string{"rn", "down", "--json"}, nil)
+	}
+}
+
+// is says whether a row of `forward status` is this forward: the same port, daemon and start time.
+func (f ownForward) is(row *codemode.Record) bool {
+	pid, _ := row.Number("pid")
+	since, _ := row.Number("since")
+	return row.Text("id") == f.port && pid == f.pid && since == f.since
 }
 
 func failure(kind, message, next string) *codemode.Record {

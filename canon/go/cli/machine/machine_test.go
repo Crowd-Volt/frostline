@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"frostline/cli/codemode"
 	"frostline/cli/remote"
@@ -113,16 +115,54 @@ func TestCallRunsThisFrontWithTheContextAndANormalisedEnvironment(t *testing.T) 
 	}
 }
 
-// A front that records its words and the allowlist mark, and answers ok.
+// A front that records its words and the allowlist mark, and keeps what a real one keeps: the forwards (a daemon's pid and start
+// time each) and the RN session (its keeper's pid), so the tests can see whose is whose. It answers as the real front does:
+// `forward PORT` the new forward, `forward status` the live ones, `rn up` the keeper's pid, `rn status` the live keeper's, and
+// ok to the rest. A file `slow-up` makes `rn up` take a second and end early (as an interrupted front does) on SIGTERM; a file
+// `deaf-up` makes it take a second and ignore SIGTERM.
 func recordingFront(t *testing.T) (front, log string) {
 	t.Helper()
 	dir := t.TempDir()
 	front, log = filepath.Join(dir, "front"), filepath.Join(dir, "log")
-	body := "#!/bin/sh\necho \"$* [$FROSTLINE_DEVICE|$FROSTLINE_FORWARD_ADDED_BY]\" >> " + log + "\necho '{\"ok\":true}'\n"
+	body := `#!/bin/sh
+S=` + dir + `
+echo "$* [$FROSTLINE_DEVICE|$FROSTLINE_FORWARD_ADDED_BY]" >> $S/log
+shift 4
+next() { n=$(cat $S/counter 2>/dev/null || echo 100); n=$((n+1)); echo $n > $S/counter; }
+case "$1 $2" in
+"forward status")
+  rows=""
+  for f in $S/fwd-*; do
+    [ -e "$f" ] || continue
+    read pid since < $f
+    rows="$rows{\"id\":\"${f##*/fwd-}\",\"pid\":$pid,\"since\":$since},"
+  done
+  echo "{\"ok\":true,\"forwards\":[${rows%,}]}";;
+"forward rm") rm -f $S/fwd-$3; echo '{"ok":true}';;
+"rn up")
+  if [ -e $S/slow-up ]; then trap 'echo "{\"ok\":false,\"error\":\"rn\",\"message\":\"interrupted while the RN session started\"}"; exit 130' TERM; sleep 1 & wait $!; fi
+  if [ -e $S/deaf-up ]; then trap '' TERM; sleep 1; fi
+  next; echo $n > $S/keeper
+  echo "{\"ok\":true,\"keeper_pid\":$n,\"run\":\"/state/run-$n\"}";;
+"rn status")
+  if [ -e $S/keeper ]; then echo "{\"ok\":true,\"keeper_pid\":$(cat $S/keeper)}"; else echo '{"ok":false,"error":"rn","message":"no RN session"}'; exit 1; fi;;
+"rn down") rm -f $S/keeper; echo '{"ok":true}';;
+forward\ [0-9]*) next; echo "$n $n.5" > $S/fwd-$2; echo "{\"ok\":true,\"forward\":{\"id\":\"$2\",\"pid\":$n,\"since\":$n.5}}";;
+*) echo '{"ok":true}';;
+esac
+`
 	if err := os.WriteFile(front, []byte(body), 0o700); err != nil { //nolint:gosec // a test script
 		t.Fatal(err)
 	}
 	return front, log
+}
+
+// person runs the front as the person at the keyboard would, on the same state the agent's calls changed.
+func person(t *testing.T, front string, words ...string) {
+	t.Helper()
+	if out, err := exec.CommandContext(t.Context(), front, append([]string{"--context", "box", "--device", "a-s1"}, words...)...).CombinedOutput(); err != nil { //nolint:gosec // the test's own script
+		t.Fatalf("%v: %v %s", words, err, out)
+	}
 }
 
 func lines(t *testing.T, path string) []string {
@@ -193,6 +233,7 @@ func TestAnAnonymousSessionLearnsItsDeviceFromTheBox(t *testing.T) {
 
 // What the agent starts ends with the session: its forwards and its RN session, on the device it started them on, and nothing
 // else (the person's own forwards and the allowlist stay). A forward or RN session the agent ended itself is not ended twice.
+// Each is ended only after the front says it is still the one the agent started (REVIEW-1822b N2).
 func TestWhatTheAgentStartedEndsWithTheSession(t *testing.T) {
 	front, log := recordingFront(t)
 	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
@@ -213,8 +254,11 @@ func TestWhatTheAgentStartedEndsWithTheSession(t *testing.T) {
 	session.End(t.Context())
 	got := lines(t, log)[before:]
 	want := []string{
+		"--context box --device a-s1 forward status --json [|]",
 		"--context box --device a-s1 forward rm 9090 --json [|]",
+		"--context box --device a-s1 rn status --json [|]",
 		"--context box --device a-s1 rn down --json [|]",
+		"--context box --device other forward status --json [|]",
 		"--context box --device other forward rm 7070 --json [|]",
 	}
 	slices.Sort(got)
@@ -226,6 +270,7 @@ func TestWhatTheAgentStartedEndsWithTheSession(t *testing.T) {
 	if again := lines(t, log); len(again) != before+len(want) {
 		t.Fatalf("a second end ran more: %q", again[before+len(want):])
 	}
+	session = New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
 	call(codemode.ToolRN, map[string]any{"action": "up", "app": "RnShell"})
 	call(codemode.ToolRN, map[string]any{"action": "down"})
 	n := len(lines(t, log))
@@ -255,5 +300,133 @@ func TestAnAgentsAllowIsMarkedAsTheAgents(t *testing.T) {
 	got := lines(t, log)
 	if got[0] != "--context box --device a-s1 forward allow localhost:8081 --json [|agent:s1]" || got[1] != "--context box --device a-s1 forward status --json [|]" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// REVIEW-1822b N2: a forward or an RN session the person put in the place of the agent's, on the same device and port, is the
+// person's: the end of the agent's session leaves it, and still ends the agent's own next to it.
+func TestTheEndLeavesWhatThePersonPutInThePlaceOfTheAgents(t *testing.T) {
+	front, log := recordingFront(t)
+	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
+	call := func(tool string, args map[string]any) {
+		t.Helper()
+		if got := session.Call(t.Context(), tool, raw(args)); !got.IsTrue("ok") {
+			t.Fatalf("%s %v: %s", tool, args, got.JSON(codemode.JSONStyle{Compact: true}))
+		}
+	}
+	call(codemode.ToolForward, map[string]any{"action": "start", "port": number("9090")})
+	call(codemode.ToolForward, map[string]any{"action": "start", "port": number("9091")})
+	call(codemode.ToolRN, map[string]any{"action": "up", "app": "RnShell"})
+	// The person ends the agent's 9090 and RN session and starts their own in the same places.
+	person(t, front, "forward", "rm", "9090")
+	person(t, front, "forward", "9090", "--json")
+	person(t, front, "rn", "down")
+	person(t, front, "rn", "up", "Theirs", "--json")
+	before := len(lines(t, log))
+	session.End(t.Context())
+	var ran []string
+	for _, line := range lines(t, log)[before:] {
+		ran = append(ran, strings.TrimSuffix(strings.TrimPrefix(line, "--context box --device a-s1 "), " --json [|]"))
+	}
+	if want := []string{"forward status", "forward rm 9091", "rn status"}; !slices.Equal(ran, want) {
+		t.Fatalf("the end ran %q, want %q: the person's forward on 9090 and their RN session stay", ran, want)
+	}
+	if data, err := os.ReadFile(filepath.Join(filepath.Dir(front), "keeper")); err != nil || len(data) == 0 {
+		t.Fatalf("the person's RN session was taken down: %v", err)
+	}
+}
+
+// REVIEW-1822b N1: a session that ends while an `rn up` is still running does not leave that RN session behind. The call is
+// asked to stop (SIGTERM, as a person's Ctrl-C), End waits for it, and whatever it started is ended.
+func TestTheEndWaitsForACallStillRunning(t *testing.T) {
+	for _, c := range []struct{ name, mark, finishes string }{
+		{"a call that stops when asked", "slow-up", "interrupted"},
+		{"a call that ignores the request and finishes", "deaf-up", "ok"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			front, log := recordingFront(t)
+			dir := filepath.Dir(front)
+			if err := os.WriteFile(filepath.Join(dir, c.mark), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
+			answered := make(chan *codemode.Record, 1)
+			go func() { answered <- session.Call(t.Context(), codemode.ToolRN, upCall()) }()
+			deadline := time.Now().Add(5 * time.Second)
+			for len(lines(t, log)) < 1 || lines(t, log)[0] == "" {
+				if time.Now().After(deadline) {
+					t.Fatal("rn up never started")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			time.Sleep(200 * time.Millisecond) // it is inside its second now
+			session.End(t.Context())
+			select {
+			case got := <-answered:
+				if c.finishes == "ok" != got.IsTrue("ok") {
+					t.Fatalf("the call answered %s", got.JSON(codemode.JSONStyle{Compact: true}))
+				}
+			default:
+				t.Fatal("End returned before the call it was waiting for")
+			}
+			ran := strings.Join(lines(t, log), "\n")
+			if !strings.Contains(ran, "rn down") {
+				t.Fatalf("the RN session the call was starting was left: %s", ran)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "keeper")); err == nil {
+				t.Fatalf("the keeper of the call's RN session still holds the device after the session ended")
+			}
+			n := len(lines(t, log))
+			if again := session.Call(t.Context(), codemode.ToolForward, raw(map[string]any{"action": "status"})); again.IsTrue("ok") || len(lines(t, log)) != n {
+				t.Fatalf("a call after the end ran: %s", again.JSON(codemode.JSONStyle{Compact: true}))
+			}
+		})
+	}
+}
+
+// A call refused by the front for a reason that does not need a device down (the device is up already, so nothing was started)
+// leaves nothing to end.
+func TestACallThatStartedNothingLeavesNothingToEnd(t *testing.T) {
+	front := filepath.Join(t.TempDir(), "front")
+	log := front + ".log"
+	body := "#!/bin/sh\necho \"$*\" >> " + log + "\necho '{\"ok\":false,\"error\":\"rn\",\"device_started\":false,\"message\":\"the selected device is already up\"}'\nexit 1\n"
+	if err := os.WriteFile(front, []byte(body), 0o700); err != nil { //nolint:gosec // a test script
+		t.Fatal(err)
+	}
+	session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, "a-s1")
+	if got := session.Call(t.Context(), codemode.ToolRN, upCall()); got.IsTrue("ok") {
+		t.Fatalf("%s", got.JSON(codemode.JSONStyle{Compact: true}))
+	}
+	session.End(t.Context())
+	if got := lines(t, log); len(got) != 1 {
+		t.Fatalf("the end ran more after a call that started nothing: %q", got)
+	}
+}
+
+// The first rn up on a device nobody has started: the box's refusal gets the exact next step (a device is the member's only
+// after its first up), not the box's "ask the box admin".
+func TestAFreshSessionDeviceIsToldHowToStartItsFirstRN(t *testing.T) {
+	front := filepath.Join(t.TempDir(), "front")
+	body := "#!/bin/sh\necho '{\"ok\":false,\"error\":\"rn\",\"device_started\":false,\"message\":\"the device forward closed before startup: permission: start forwards on a device assigned to your member account\",\"next\":\"frostline forward ls; ask the box admin\"}'\nexit 1\n"
+	if err := os.WriteFile(front, []byte(body), 0o700); err != nil { //nolint:gosec // a test script
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ device, app, next string }{
+		{"a-s1", "RnShell", `d.up("RnShell"); d.down();`},
+		{"a-s1", "", `d.up("YOUR_APP"); d.down();`},
+		{"rowan-2", "RnShell", "ask the box admin"},
+	} {
+		session := New(front, &remote.Resolved{Context: remote.Context{Name: "box"}}, func() (string, error) { return t.TempDir(), nil }, c.device)
+		args := map[string]any{"action": "up"}
+		if c.app != "" {
+			args["app"] = c.app
+		}
+		got := session.Call(t.Context(), codemode.ToolRN, raw(args))
+		if got.IsTrue("ok") || !strings.Contains(got.Text("next"), c.next) {
+			t.Errorf("%s %s: next is %q, want it to name %q", c.device, c.app, got.Text("next"), c.next)
+		}
+		if c.device == "a-s1" && (strings.Contains(got.Text("next"), "ask the box admin") || !strings.Contains(got.Text("next"), "call rn up again")) {
+			t.Errorf("the session device's next step is not the exact one: %q", got.Text("next"))
+		}
 	}
 }

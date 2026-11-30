@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -125,6 +126,9 @@ func Valid(value string) bool { return idPattern.MatchString(value) }
 
 // DeviceOf is a session's own device name.
 func DeviceOf(id ID) string { return devicePrefix + string(id) }
+
+// IsSessionDevice says whether a device name is an agent session's own device (a-ID).
+func IsSessionDevice(device string) bool { return strings.HasPrefix(device, devicePrefix) }
 
 // deviceNote is the sentence a session's MCP server adds to its instructions: the one place a front on another machine learns
 // which device the box gave the session.
