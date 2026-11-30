@@ -1184,6 +1184,23 @@ class Wiring(unittest.TestCase):
         self.assertEqual(sorted(args[3]), ["/l/a", "/l/b", "/r/a", "/r/b"])
         self.assertEqual(sorted(args[4]), ["/l/a", "/r/a"])
 
+    def test_the_saved_data_pass_is_given_the_appdata_folder_and_only_the_live_devices(
+        self,
+    ) -> None:
+        files = {
+            "a-live": {"state": "ready", "run": "/r/a", "app_run": "/l/a"},
+            "a-gone": {"state": "ended", "run": "/r/b", "app_run": "/l/b"},
+        }
+        with (
+            mock.patch.object(GC, "auto", return_value={}) as auto,
+            mock.patch.object(F, "stored_sessions", return_value=files),
+            mock.patch.object(F, "supervisor_alive", return_value=True),
+        ):
+            F.auto_gc()
+        _, kw = auto.call_args
+        self.assertEqual(kw["appdata_root"], F.APP_DATA)
+        self.assertEqual(kw["live_devices"], {"a-live"})
+
 
 if __name__ == "__main__":
     unittest.main()

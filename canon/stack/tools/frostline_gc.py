@@ -24,7 +24,7 @@ import os
 import shutil
 import stat
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from pathlib import Path
 
 ALWAYS_PINNED = ('20261031T113315Z-9c74',)   # demoapp-launch/r/20261031T113315Z-9c74: no lab may delete it
@@ -42,6 +42,7 @@ AUTO_EVERY_S = 600.0
 WORK_MIN_ATTEMPTS = 3   # records tried per pass before the budget can stop it, removed or refused
 AUTO_MORE_EVERY_S = 60.0   # after a pass that stopped at its time budget with records left
 AUTO_STAMP = 'gc-auto.json'
+SESSION_DEVICE_PREFIX = 'a-'   # frostline_session.DEVICE_PREFIX
 
 
 def pins(state_dir, env=None):
@@ -624,6 +625,40 @@ def _cap_items(runs_dir: str | os.PathLike, launch_list: list, protected: set, p
     return items
 
 
+def reclaim_session_data(appdata_root: str | os.PathLike, live_devices: Collection[str], older_than_h: float, now: float, t_end: float, clock: Callable[[], float] = time.time) -> dict:
+    """Saved app data of ended agent sessions (STATE/appdata/KEY, the device being the last @-part of KEY, named a-ID): a session's
+    device is never named again, and its data counts against the account's 20 GiB archive share (canary 11-30: 632 stores, 31 GiB,
+    `test` refused with "no room"). One bounded pass, oldest first, at least WORK_MIN_ATTEMPTS whatever the budget: a store no live
+    session holds and nothing has written for OLDER_THAN_H hours (never under 15 minutes) goes, each bundle under its own save lock.
+    Never raises. -> {removed, refused, deferred}"""
+    import appdata
+    items = []
+    with contextlib.suppress(OSError):
+        for e in os.scandir(appdata_root):
+            if e.name.startswith('.') or not e.is_dir(follow_symlinks=False):
+                continue
+            device = e.name.rsplit('@', 1)[-1]
+            if device.startswith(SESSION_DEVICE_PREFIX) and device not in live_devices:
+                with contextlib.suppress(OSError):   # the newest write in the folder, in each bundle's store and what sits in it
+                    t = max(last_change(Path(x)) for x in [e.path, *(b.path for b in os.scandir(e.path) if b.is_dir(follow_symlinks=False))])
+                    if now - t >= 3600 * max(older_than_h, MIN_AGE_H):
+                        items.append((t, e.path))
+    removed, refused = [], []
+    for n, (_, path) in enumerate(sorted(items)):
+        if n >= WORK_MIN_ATTEMPTS and clock() >= t_end:
+            break
+        try:
+            for x in Path(path).iterdir():
+                if not x.name.startswith('.') and x.is_dir() and not x.is_symlink():
+                    appdata.remove_store(x)
+            appdata._remove_fork_stage(path)   # what is left: the stores' lock files
+            removed.append(os.path.basename(path))
+        except Exception as e:   # noqa: BLE001 - one store that will not go does not stop the rest
+            refused.append({'name': os.path.basename(path), 'error': repr(e)[:120]})
+    return {'removed': removed[:50], 'removed_count': len(removed), 'refused': refused[:10], 'refused_count': len(refused),
+            'deferred': len(items) - len(removed) - len(refused)}
+
+
 def auto_settings(env: Mapping[str, str] | None = None) -> dict:
     """the automatic bounds: FROSTLINE_RUNS_MAX_GB (4), FROSTLINE_RUNS_MAX_AGE_H (24); 0 turns one off; FROSTLINE_GC_AUTO=0 all of it"""
     source: Mapping[str, str] = os.environ if env is None else env
@@ -640,7 +675,7 @@ def auto_settings(env: Mapping[str, str] | None = None) -> dict:
 
 def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: str | os.PathLike | list, protected: list, live: list,
          pin_names: set, env: Mapping[str, str] | None = None, now: float | None = None, force: bool = False, budget_s: float = 20.0,
-         clock: Callable[[], float] = time.time) -> dict:
+         clock: Callable[[], float] = time.time, appdata_root: str | os.PathLike | None = None, live_devices: Collection[str] = ()) -> dict:
     """one bounded retention pass over run and launch records: leftover view spills of ended runners, records past the age bound,
     then the oldest records past the size bound. At most once in every_s (the stamp STATE/gc-auto.json), one pass at a time (a lock),
     and never raises: a record it cannot remove is reported and left. BUDGET_S bounds measuring and deleting together: what it did not
@@ -698,6 +733,8 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
             if cfg['older_than_h'] > 0:   # the age bound needs no measuring: it goes first
                 deferred += work(plan(runs_dir, launch_list, protected, pin_names, cfg['older_than_h'], cfg['keep'], now,
                                       sizes=False)['remove'])
+            sdata = reclaim_session_data(appdata_root, live_devices, cfg['older_than_h'], now, t_end, clock) if appdata_root and cfg['older_than_h'] > 0 else {}
+            deferred += sdata.get('deferred', 0)
             cap_status: dict = {}
             if cfg['max_bytes'] > 0 and not deferred and clock() < t_end:
                 deferred += work(_cap_items(runs_dir, launch_list, protected, pin_names, cfg['max_bytes'], cfg['keep'], now,
@@ -712,9 +749,11 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
                 out['stderr_deferred'] = True
                 if out['stderr_trimmed']:
                     more = True
+            if sdata.get('removed_count') or sdata.get('refused_count'):
+                out['session_data'] = sdata
             if deferred:
                 out['deferred_count'] = deferred
-                more = more or bool(done or out['spills'])   # a pass that removed nothing (every removal refused) does not ask for another in a minute
+                more = more or bool(done or out['spills'] or sdata.get('removed_count'))   # a pass that removed nothing (every removal refused) does not ask for another in a minute
             out.update(removed=[{k: x[k] for k in ('kind', 'name', 'bytes', 'by') if k in x} for x in done][:50], removed_count=len(done),
                        refused=refused[:10], refused_count=len(refused),
                        freed_bytes=sum(x['bytes'] or 0 for x in done) + sum(x['bytes'] for x in out['spills'])
