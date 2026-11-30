@@ -48,7 +48,12 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
   # `test` is the Go core's, and the installed core runs it as the box service (its user manager is stopped while the build records,
   # canary 11-30 r12: "systemd-run --user failed"). A recording runs from this tree as this user, so it runs the core's own XCTest
   # step the way the core does (FROSTLINE_CORE_STEP=1): same arguments, same recording environment, same launch route as `up` above.
-  rec_test() { FROSTLINE_CORE_STEP=1 $F _test-step run --argv "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$@")"; }
+  rec_test() {   # rec_test PRODUCTS-DIR ARG...: the step takes the one .xctestrun the core would have found (the Go verb resolves it)
+    local d=$1 f; local -a xr=(); shift
+    for f in "$d"/*.xctestrun; do [ -e "$f" ] || continue; case ${f##*/} in ._*) ;; *) xr+=("--xctestrun=$f") ;; esac; done
+    [ "${#xr[@]}" = 1 ] || { echo "recording: $d must hold exactly one .xctestrun"; return 2; }
+    FROSTLINE_CORE_STEP=1 $F _test-step run --argv "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "$d" "${xr[@]}" "$@")"
+  }
   # a recording's launch runs from this tree as this user, so the tree stops it itself (the box service's `down` cannot reach it)
   lab_down() { python3 -B "$CANON/stack/tools/lab_down.py" < /dev/null; }
   grep -v "^#" "$HERE/variants.txt" | sed "s/#.*//" | while read -r v; do [ -n "$v" ] || continue
