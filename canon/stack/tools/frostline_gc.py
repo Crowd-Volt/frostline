@@ -42,7 +42,7 @@ AUTO_EVERY_S = 600.0
 WORK_MIN_ATTEMPTS = 3   # records tried per pass before the budget can stop it, removed or refused
 AUTO_MORE_EVERY_S = 60.0   # after a pass that stopped at its time budget with records left
 AUTO_STAMP = 'gc-auto.json'
-SESSION_DEVICE_PREFIX = 'a-'   # frostline_session.DEVICE_PREFIX
+SESSION_DEVICE_PREFIX, SESSION_DATA_IDLE_H = 'a-', 3.0   # frostline_session.DEVICE_PREFIX; hours an ended session's 114 MB of data may sit unwritten (24 h kept the canary lab at its 20 GiB share)
 
 
 def pins(state_dir, env=None):
@@ -733,7 +733,7 @@ def auto(state_dir: str | os.PathLike, runs_dir: str | os.PathLike, launch_r: st
             if cfg['older_than_h'] > 0:   # the age bound needs no measuring: it goes first
                 deferred += work(plan(runs_dir, launch_list, protected, pin_names, cfg['older_than_h'], cfg['keep'], now,
                                       sizes=False)['remove'])
-            sdata = reclaim_session_data(appdata_root, live_devices, cfg['older_than_h'], now, t_end, clock) if appdata_root and cfg['older_than_h'] > 0 else {}
+            sdata = reclaim_session_data(appdata_root, live_devices, SESSION_DATA_IDLE_H, now, t_end, clock) if appdata_root else {}
             deferred += sdata.get('deferred', 0)
             cap_status: dict = {}
             if cfg['max_bytes'] > 0 and not deferred and clock() < t_end:

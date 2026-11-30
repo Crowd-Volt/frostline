@@ -115,7 +115,7 @@ class SessionData(unittest.TestCase):
         self.assertNotIn("session_data", out)
 
     def test_a_young_store_a_live_session_and_a_recently_written_one_stay(self) -> None:
-        young = self.store("@rowan@a-young", 2)
+        young = self.store("@rowan@a-young", 1)
         live = self.store("@rowan@a-live", 300)
         busy = self.store("@rowan@a-busy", 300)
         t = self.now - 600  # a periodic save wrote a file ten minutes ago
@@ -123,14 +123,14 @@ class SessionData(unittest.TestCase):
         self.auto(live=frozenset({"a-live"}))
         self.assertTrue(young.exists() and live.exists() and busy.exists())
 
-    def test_the_age_bound_is_the_records_bound_and_zero_turns_it_off(self) -> None:
-        mid = self.store("@rowan@a-mid", 30)
+    def test_the_idle_bound_is_three_hours_whatever_the_records_bound_says(
+        self,
+    ) -> None:
+        young = self.store("@rowan@a-young", 2.5)
+        old = self.store("@rowan@a-old", 3.5)
         self.auto(env={"FROSTLINE_RUNS_MAX_AGE_H": "48"})
-        self.assertTrue(mid.exists())
-        self.auto(env={"FROSTLINE_RUNS_MAX_AGE_H": "0"})
-        self.assertTrue(mid.exists(), "age 0 is off, as for the records")
-        self.auto(env={"FROSTLINE_RUNS_MAX_AGE_H": "24"})
-        self.assertFalse(mid.exists())
+        self.assertTrue(young.exists())
+        self.assertFalse(old.exists())
 
     def test_a_link_in_a_stores_place_is_not_followed(self) -> None:
         target = self.root / "elsewhere"
