@@ -16,52 +16,10 @@ from pathlib import Path
 from unittest.mock import patch
 from test_flow_maestro import F
 from test_client_outputs import FCL as C
+from _recording import completed
 
 
 class CopyBoundary(unittest.TestCase):
-    def test_receipt_publication_acl_failure_retains_evidence(self):
-        import frostline_record as R
-        with tempfile.TemporaryDirectory() as td, ExitStack() as stack:
-            stage = Path(td)
-            receipt = stage / 'recorder-identity.json'; receipt.write_text('{"evidence":true}')
-            receipt.chmod(0o600)
-            for obj, key, value in ((F, 'MULTI', True), (F, 'GATED', False), (F, 'CALLER', 'synthetic'),
-                                    (F, 'OUTS', None)):
-                stack.enter_context(patch.object(obj, key, value))
-            stack.enter_context(patch.object(F.USERS, 'is_admin', return_value=True))
-            stack.enter_context(patch.object(F.USERS, 'user_uid', return_value=os.getuid()))
-            stack.enter_context(patch.object(F.USERS, 'stage_roots', return_value=[stage]))
-            stack.enter_context(patch.object(R, 'stop', return_value={'kept': 1}))
-            stack.enter_context(patch.object(F.USERS.os, 'setxattr', side_effect=OSError('ACL unavailable')))
-            chmod = stack.enter_context(patch.object(F.USERS.os, 'fchmod', side_effect=AssertionError('mode fallback')))
-            with self.assertRaises(F.Fail) as raised:
-                F.cmd_record(F.parser().parse_args(['record', '--stop', str(stage)]))
-            self.assertEqual(raised.exception.kind, 'publication')
-            self.assertEqual(raised.exception.extra['recovery'][0]['path'], str(stage))
-            self.assertEqual(receipt.read_text(), '{"evidence":true}')
-            self.assertEqual(receipt.stat().st_mode & 0o777, 0o600)
-            chmod.assert_not_called()
-
-    def test_receipt_publication_requires_direct_authenticated_admin_stage(self):
-        with tempfile.TemporaryDirectory() as td, ExitStack() as stack:
-            stage = Path(td); (stage / 'recorder-identity.json').write_text('{}')
-            for obj, key, value in ((F, 'MULTI', True), (F, 'GATED', False), (F, 'CALLER', 'synthetic'),
-                                    (F, 'OUTS', None)):
-                stack.enter_context(patch.object(obj, key, value))
-            admin = stack.enter_context(patch.object(F.USERS, 'is_admin', return_value=True))
-            opening = stack.enter_context(patch.object(F.USERS, 'stage_open',
-                side_effect=F.USERS.StageError(13, 'outside caller stage', str(stage))))
-            prepare = stack.enter_context(patch.object(F.USERS.Outputs, '_prepare'))
-            for key, value in (('MULTI', False), ('GATED', True), ('CALLER', None), ('OUTS', object())):
-                with patch.object(F, key, value):
-                    F._record_publish_receipt(stage)
-            admin.return_value = False
-            F._record_publish_receipt(stage)
-            opening.assert_not_called()
-            admin.return_value = True
-            F._record_publish_receipt(stage)
-            opening.assert_called_once()
-            prepare.assert_not_called()
 
     @unittest.skipIf(os.geteuid() == 0, 'permission denial requires an unprivileged reader')
     def test_unreadable_nested_output_is_failure_and_retained(self):
@@ -205,8 +163,7 @@ class CrossUidPublication(unittest.TestCase):
                     str(stage / 'recorder-identity.json')], user=caller, group=caller, extra_groups=[],
                     cwd='/tmp', timeout=5)
                 self.assertEqual(writable.returncode, 1)
-                self.assertEqual(R._receipt(stage)['session']['session'], 'original')
-                self.assertTrue(R._completed(stage))
+                self.assertTrue(completed(stage))
                 dest = t / 'caller'; dest.mkdir(mode=0o700); os.chown(dest, caller, caller)
                 code = ('import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); '
                         'import frostline_client as C; errors=C.copy_back(Path(sys.argv[2]),Path(sys.argv[3])); '

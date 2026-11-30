@@ -245,16 +245,12 @@ class RecordArgs:
         action="store_true",
         help="also export every frame's layer values to DIR/motion (frostline motion)",
     )
-    raw_out: str | None = None
-    core_record_work: str | None = None
-    core_record_session: str | None = None
-    core_record_instance: str | None = None
 
 
 RECORD = Command[RecordArgs, Host, Result](
     name="record",
     args_type=RecordArgs,
-    handler=LazyHandler("capture", "record"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
         "frostline record /tmp/take --seconds 10   (every presented frame + its present time)",
@@ -266,7 +262,7 @@ RECORD = Command[RecordArgs, Host, Result](
         "record": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.record.r_record",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
@@ -278,19 +274,13 @@ RECORD = Command[RecordArgs, Host, Result](
             },
             "kit": [
                 "frostline.py",
-                "frostline_audio.py",
-                "frostline_commands/capture.py",
                 "frostline_commands/host.py",
+                "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
-                "frostline_motion.py",
                 "frostline_parser.py",
-                "frostline_record.py",
-                "frostline_region_record.py",
-                "frostline_sessions.py",
-                "frostline_users.py",
             ],
             "policy": ["record", "free"],
             "skill": True,

@@ -76,6 +76,8 @@ func launchExit(class string) (exit int, code wire.Code) {
 		return 10, wire.CodeDeviceFailure
 	case "unsupported", "no-first-frame":
 		return 12, wire.CodeDeviceFailure
+	case "still":
+		return 17, wire.CodeDeviceFailure
 	case "stage":
 		return 125, wire.CodeUsage
 	case "device-failed":
@@ -102,6 +104,13 @@ var launchNext = map[string]string{ //nolint:gochecknoglobals // a fixed table
 	"disk":           "free disk space (frostline doctor lists what Frostline keeps), then retry",
 	"session":        "frostline status   (the session changed), then start the recording again",
 	"cleanup-failed": "ask the administrator to check cleanup helper permissions and retry down",
+	// the classes a take answers with beyond a launch's (frostline_core.NEXT_BY_KIND)
+	"capture-start":  "frostline record --status DIR",
+	"session-ended":  "frostline up NAME --minutes N   (a take records one session: start it with more --minutes; frostline status shows the time left)",
+	"no-first-frame": "frostline status, then frostline screenshot PATH to check the device display",
+	"still":          "frostline record DIR --start-on-motion --background, then the action, then frostline record --stop DIR   (--min-frames 1 keeps a take of a still screen)",
+	"ownership":      "record into a new output directory (the existing take is kept as it is)",
+	"publication":    "keep the recording named in the message and ask the administrator to check the outputs directory",
 }
 
 // refuseLaunch is frostline_core's Fail for `up` or `relaunch` (cmd): the JSON object on stdout (the human line on stderr),

@@ -29,7 +29,7 @@ const recordTarName = "artifact.tar"
 // member's blob store. A repeated stop announces that blob again instead of building a second archive.
 const recordParkedName = "parked"
 
-func (d *recordDirectory) send(ctx context.Context, c *service.Request) error {
+func (d *recordDirectory) Send(ctx context.Context, c *service.Request) error {
 	if c.Artifact == nil {
 		return errRecordArtifact
 	}
@@ -221,7 +221,7 @@ func packRecording(ctx context.Context, root *os.Root, dst io.Writer) error {
 			return errRecordArtifact
 		}
 		if entry.IsDir() {
-			info, err := entry.Info()
+			info, err := root.Lstat(name) // through the root: an entry's Info names the path the folder was opened by
 			if err != nil {
 				return fmt.Errorf("inspect recording directory: %w", err)
 			}

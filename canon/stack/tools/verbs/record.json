@@ -1,11 +1,11 @@
 {
   "name": "record",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.record.r_record",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "owner",
@@ -19,19 +19,13 @@
     },
     "kit": [
       "frostline.py",
-      "frostline_audio.py",
-      "frostline_commands/capture.py",
       "frostline_commands/host.py",
+      "frostline_commands/host_reads.py",
       "frostline_commands/schema.py",
       "frostline_core.py",
       "frostline_guard.py",
       "frostline_human.py",
-      "frostline_motion.py",
-      "frostline_parser.py",
-      "frostline_record.py",
-      "frostline_region_record.py",
-      "frostline_sessions.py",
-      "frostline_users.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "record",

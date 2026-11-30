@@ -41,25 +41,13 @@ class Client(unittest.TestCase):
 
 
 class OutputsWithDevice(unittest.TestCase):
-    """build stream (team box): record, report and audio take the caller-output route with the device on either side."""
+    """build stream (team box): report and audio take the caller-output route with the device on either side."""
     def run_main(self, args, **patches):
         with mock.patch.object(sys, 'argv', ['frostline'] + args), mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('FROSTLINE_DEVICE', None)
             with self.assertRaises(SystemExit):
                 FCL.main()
             return os.environ.get('FROSTLINE_DEVICE')
-
-    def test_record_with_device_first_takes_the_caller_route(self):
-        seen = {}
-
-        def fake_out(raw, cmd, json_out, interactive):
-            seen['raw'], seen['cmd'] = raw, cmd
-            return 0
-        with mock.patch.object(FCL, 'outputs_as_caller', fake_out):
-            dev = self.run_main(['--device', 'alice', 'record', '/tmp/take', '--seconds', '2'])
-        self.assertEqual(seen.get('cmd'), 'record')
-        self.assertNotIn('--device', seen['raw'])
-        self.assertEqual(dev, 'alice')
 
 
 class BusyNext(unittest.TestCase):

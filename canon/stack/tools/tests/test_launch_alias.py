@@ -57,22 +57,5 @@ class LaunchAlias(unittest.TestCase):
         self.assertIsNone(fl.launch_alias(Path(scratch_dir(self.addCleanup))))
 
 
-class RecordVideoMessage(unittest.TestCase):
-    def test_human_lines_name_the_fix(self):
-        import frostline_human as H
-        import frostline_ui as U
-        ui = U.UI(json_out=False)
-        lines = H.render(ui, 'record', {'ok': True, 'kept': 365, 'fps': 41.0, 'out': '/home/u/take', 'video': None,
-                                        'video_wanted': True, 'why': 'ffmpeg is not installed, so there is no video.mkv',
-                                        'next': fl.FFMPEG_INSTALL})
-        text = '\n'.join(lines)
-        self.assertIn('365 frames', text)
-        self.assertIn('ffmpeg is not installed', text)
-        self.assertIn('sudo apt install ffmpeg', text)
-        ok = '\n'.join(H.render(ui, 'record', {'ok': True, 'kept': 3, 'out': '/t', 'video': '/t/video.mkv', 'video_wanted': True}))
-        self.assertIn('/t/video.mkv', ok)
-        self.assertNotIn('ffmpeg', ok)
-
-
 if __name__ == '__main__':
     unittest.main()

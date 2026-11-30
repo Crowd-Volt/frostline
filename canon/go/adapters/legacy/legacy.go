@@ -19,6 +19,8 @@ import (
 	"syscall"
 	"time"
 	"unsafe"
+
+	"frostline/ports"
 )
 
 // KillGrace is how long a cancelled call has after SIGINT before its process group gets SIGKILL.
@@ -228,7 +230,7 @@ func waitExited(pid int) error {
 }
 
 // ErrNotCommitted is a call whose last admission or authorization check failed: nothing started.
-var ErrNotCommitted = errors.New("the call's last check failed; nothing was started")
+var ErrNotCommitted = ports.ErrNotCommitted
 
 func exitCode(ps *os.ProcessState, err error) int {
 	if ps == nil {

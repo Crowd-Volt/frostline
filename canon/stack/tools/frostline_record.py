@@ -38,7 +38,6 @@ import mmap
 import os
 import queue
 import shutil
-import signal
 import stat
 import struct
 import subprocess
@@ -344,7 +343,7 @@ def _existing_parent(path: Path) -> Path:
     return p
 
 
-def take_disk_use(output: Path, scratch: Path | None = None, stage: Path | None = None) -> dict[Path, int]:
+def take_disk_use(output: Path, scratch: Path | None = None) -> dict[Path, int]:
     """Peak copies of the take, by filesystem, across capture and publication."""
     use = {output: 1}
     if scratch is not None:
@@ -352,9 +351,6 @@ def take_disk_use(output: Path, scratch: Path | None = None, stage: Path | None 
             use[output] = 2
         else:
             use[scratch] = 1
-    if stage is not None:
-        # The member's client copies out before removing the stage. Budget for a local destination on that filesystem.
-        use[stage] = 2
     return use
 
 
@@ -1085,10 +1081,6 @@ def encode(out, scale_to, native, audio_dir=None, redact=lambda value: value, vi
     return res
 
 
-class OwnershipError(RuntimeError):
-    """No signal or publication is authorized; retain all recovery evidence."""
-
-
 def process_identity(pid):
     base = Path('/proc') / str(pid)
     # comm may contain spaces and closing parentheses; field 22 follows the last ).
@@ -1165,211 +1157,6 @@ def complete_identity(out):
     value = {name: hashlib.sha256((out / name).read_bytes()).hexdigest()
              for name in ('summary.json', 'recorder-identity.json')}
     (out / 'recording-complete.json').write_text(json.dumps(value))
-
-
-def _completed(out):
-    # A pre-encode summary is partial. Require the final commit marker.
-    try:
-        value = json.loads((out / 'recording-complete.json').read_text())
-        return all(value[name] == hashlib.sha256((out / name).read_bytes()).hexdigest()
-                   for name in ('summary.json', 'recorder-identity.json'))
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
-
-
-def _receipt(out):
-    import stat
-    fd = os.open(out / 'recorder-identity.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    with os.fdopen(fd) as f:
-        st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
-            raise OwnershipError('untrusted recording receipt')
-        r = json.load(f)
-    st = out.stat()
-    if not isinstance(r, dict) or not isinstance(r.get('session'), dict):
-        raise OwnershipError('invalid recording receipt schema')
-    if (r['version'] != 1 or r['output'] != str(out.resolve()) or
-            r['directory'] != [st.st_dev, st.st_ino] or r['owner'] != os.geteuid() or
-            r['session'] != json.loads((out / 'session.json').read_text()) or
-            not r['session'].get('run') or not r['session'].get('session') or
-            type(r['pid']) is not int or r['pid'] <= 0):
-        raise OwnershipError('recording receipt binding mismatch or incomplete session identity')
-    return r
-
-
-def _owned_pidfd(r):
-    """Pin before inspecting proc. Never fall back to numeric kill.
-
-    If the pinned process exits during proc reads, readiness rejects it, even
-    if proc has already been reused. Once validated, pidfd_send_signal cannot
-    target a later occupant of the numeric PID.
-    """
-    import select
-    fd = os.pidfd_open(r['pid'])
-    try:
-        actual = process_identity(r['pid'])
-        if any(actual[k] != r[k] for k in actual) or any(u != r['owner'] for u in actual['uids']):
-            raise OwnershipError('recorder process identity changed')
-        if select.select([fd], [], [], 0)[0]:
-            raise ProcessLookupError('recorder exited')
-        return fd
-    except BaseException:
-        os.close(fd)
-        raise
-
-
-def ended(out):
-    """The summary of a take that has already ended (its completion marker commits summary.json), else None."""
-    out = Path(out)
-    try:
-        if not _completed(out):
-            return None
-        return json.loads((out / 'summary.json').read_text())
-    except (OSError, ValueError):
-        return None
-
-
-def stop(out, wait=30.0):
-    """Request recorder shutdown. Uncertain ownership never signals.
-    lab 5 r11: a take that has already ended answers with its summary (already_ended), also when its directory has since
-    been handed to the caller and the stop marker can no longer be written there (was: Permission denied on DIR/stop)."""
-    out = Path(out).resolve()
-    if (out / 'summary.json').is_file() and not (out / 'recorder-identity.json').exists() and not _starting(out):
-        raise OwnershipError(f'take has no recorder-identity.json; retained at {out}')
-    was_done = ended(out)
-    try:
-        (out / 'stop').write_text('')
-    except OSError:
-        if was_done is None:
-            raise
-        return dict(was_done, already_ended=True)
-    end = time.monotonic() + wait
-    gone_at = None
-    while True:
-        try:
-            r = _receipt(out)
-        except (OSError, ValueError, KeyError, TypeError, OwnershipError):
-            r = None
-        try:
-            pid = int((out / 'recorder.pid').read_text())
-            alive = Path('/proc/%d' % pid).exists()
-        except (OSError, ValueError):
-            alive = _starting(out)
-        if r:
-            try:
-                actual = process_identity(r['pid'])
-                alive = all(actual[k] == r[k] for k in actual)
-                # A zombie has finished all writes, though its parent has not reaped it.
-                alive = alive and (Path('/proc') / str(r['pid']) / 'stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
-            except (OSError, KeyError):
-                alive = False
-        if (out / 'summary.json').exists() and not alive and _completed(out):
-            summary = json.loads((out / 'summary.json').read_text())
-            return dict(summary, already_ended=True) if was_done is not None else summary
-        if not alive and not (out / 'summary.json').exists():
-            # the recorder process is gone and wrote no summary (it was killed, or it died with its device): answer with
-            # what is on disk instead of waiting out the stop and failing without a reason
-            gone_at = gone_at or time.monotonic()
-            if time.monotonic() - gone_at >= 3.0:
-                return recovered_summary(out)
-        else:
-            gone_at = None
-        if time.monotonic() >= end:
-            break
-        time.sleep(0.1)
-    try:
-        r = _receipt(out)
-        fd = _owned_pidfd(r)
-        try:
-            signal.pidfd_send_signal(fd, signal.SIGTERM)
-        finally:
-            os.close(fd)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, OwnershipError) as e:
-        raise OwnershipError('stop timed out after %g s%s; signal refused; retain recording at %s (%s)' % (wait, _last_state(out), out, e)) from e
-    raise OwnershipError('stop timed out after %g s%s; SIGTERM sent through verified pidfd; retain recording at %s and retry after exit'
-                         % (wait, _last_state(out), out))
-
-
-START_GRACE_S = 10.0   # a recorder spawned this recently may not have published its identity yet
-
-
-def _starting(out):
-    """goru re-review finding 5: the service spawned a recorder (DIR/recorder.json is its log) that has not yet published
-    recorder.pid or its identity. A stop that lands in that window waits for it (it ends at its first loop on DIR/stop)
-    instead of reporting a dead recorder while one is about to run."""
-    try:
-        return not (out / 'recorder-identity.json').exists() and time.time() - (out / 'recorder.json').stat().st_mtime < START_GRACE_S
-    except OSError:
-        return False
-
-
-def _last_state(out):
-    """ (state, frames, host s) from the take's live.json, for a message that says what the recorder was doing"""
-    try:
-        live = json.loads((Path(out) / 'live.json').read_text())
-        return ' (the recorder said %s, %s frames written, %s host s)' % (live.get('state'), live.get('frames_written'), live.get('host_s'))
-    except (OSError, ValueError):
-        return ''
-
-
-def find_video(out):
-    """the video a take already encoded: {path, bytes, frames (ffprobe, when it is installed)} or None"""
-    for ext in ('mkv', 'mp4'):
-        path = Path(out) / ('video.' + ext)
-        try:
-            size = path.stat().st_size
-        except OSError:
-            continue
-        if size < 1024:
-            continue
-        frames = None
-        probe = shutil.which('ffprobe')
-        if probe:
-            try:
-                p = subprocess.run([probe, '-v', 'error', '-select_streams', 'v:0', '-count_packets', '-show_entries', 'stream=nb_read_packets',
-                                    '-of', 'csv=p=0', str(path)], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
-                frames = int(p.stdout.strip().split(',')[0]) if p.returncode == 0 and p.stdout.strip() else None
-            except (OSError, ValueError, subprocess.TimeoutExpired):
-                frames = None
-        return {'path': str(path), 'bytes': size, 'frames': frames}
-    return None
-
-
-def recovered_summary(out):
-    """what a take whose recorder died without a summary still holds: the frames already on disk, said plainly"""
-    out = Path(out)
-    try:
-        n = len(list((out / 'frames').glob('*.png')))
-    except OSError:
-        n = 0
-    try:
-        raw = (out / 'frames.raw').stat().st_size
-    except OSError:
-        raw = 0
-    summary = {'frames': n, 'kept': n, 'ended_by': 'recorder-gone', 'recovered': True,
-               'note': ('the recorder process ended without writing its summary (killed, or it died with its device); '
-                        '%d frames are on disk in %s/frames and no video was encoded' % (n, out)) if n else
-                       ('the recorder process ended without writing its summary and left no frames: nothing was captured '
-                        '(a native take keeps its frames in the device scratch folder until the take ends, so they are gone)')}
-    if raw:
-        summary['raw_bytes'] = raw
-    video = find_video(out)
-    if video:   # the consumer encodes while the take runs: what it had written is a playable file (ffmpeg finalises on a closed pipe)
-        summary['video'] = video['path']
-        summary['video_bytes'] = video['bytes']
-        if video.get('frames') is not None:
-            summary['video_frames'] = video['frames']
-        vf = video.get('frames')
-        summary['note'] = ('the recorder process ended without writing its summary (killed, or it died with its device); the video it had encoded '
-                           'holds %s frames: %s (%d bytes)%s' % ('%d' % vf if vf is not None else 'some', video['path'], video['bytes'],
-                                                                 '' if not n else '; %d PNG frames are also in %s/frames' % (n, out)))
-        summary['kept'] = summary['frames'] = max(summary['kept'], video.get('frames') or 0)
-        summary['video_recovered'] = True
-    try:
-        summary['last_state'] = json.loads((out / 'live.json').read_text())
-    except (OSError, ValueError):
-        pass
-    return summary
 
 
 # ------------------------------------------------------------------------------- native scale (lab 2 t130/t131, `--native`)

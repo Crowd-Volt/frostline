@@ -119,49 +119,6 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 	if err != nil {
 		return artifactFailure(c, false, err)
 	}
-	var recording *recordDirectory
-	commit := c.Commit
-	if c.Verb == "record" {
-		args := service.RecordArguments(c.Args)
-		_, action, keyErr := recordKey(c.Principal.UID, args)
-		if keyErr != nil {
-			return artifactFailure(c, false, keyErr)
-		}
-		scope, scopeErr := readRecordScope(ctx, b.owners, c.Device, c.Gen, action == recordBackground)
-		if scopeErr != nil {
-			return artifactFailure(c, false, scopeErr)
-		}
-		root, rootErr := privateRoot(b.r.State)
-		if rootErr != nil {
-			return artifactFailure(c, false, rootErr)
-		}
-		if checkErr := b.checkPrivateNamespaces(root); checkErr != nil {
-			return artifactFailure(c, false, checkErr)
-		}
-		if action == recordBackground {
-			recording, err = b.archives.beginRecording(ctx, b.r.State, c.Principal, c.Device, scope, args)
-		} else {
-			recording, err = openRecordDirectory(b.r.State, c.Principal, c.Device, scope, args)
-		}
-		if err != nil {
-			return artifactFailure(c, false, err)
-		}
-		defer recording.Close()
-		recording.blobs = b.blobs
-		iodir = recording.path
-		commit = func() error {
-			if c.Commit != nil {
-				if commitErr := c.Commit(); commitErr != nil {
-					return commitErr
-				}
-			}
-			latest, scopeErr := readRecordScope(ctx, b.owners, c.Device, c.Gen, action == recordBackground)
-			if scopeErr != nil || latest != scope {
-				return errRecordSession
-			}
-			return nil
-		}
-	}
 	argv := []string{}
 	if c.RunOwnerOnly {
 		argv = append(argv, "--run-owner-only") // the CLI's own Code Mode custody recheck
@@ -180,12 +137,7 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 		cols = c.TTY.Cols
 	}
 	res, err := b.r.Run(ctx, &legacy.Request{Stdin: stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
-		Account: account, IODir: iodir, Output: string(c.Output), Cols: cols, Commit: commit})
-	if recording != nil && recording.action != recordStatus && (err != nil || res.Code != 0) {
-		if cleanupErr := b.discardRecording(context.WithoutCancel(ctx), recording); cleanupErr != nil {
-			_, _ = fmt.Fprintf(c.Stderr, "frostline: retain incomplete recording reservation: %v\n", cleanupErr)
-		}
-	}
+		Account: account, IODir: iodir, Output: string(c.Output), Cols: cols, Commit: c.Commit})
 	switch {
 	case errors.Is(err, legacy.ErrNotCommitted):
 		// The sender or its authorization changed between admission and the CLI's start: nothing started.
@@ -201,16 +153,6 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 		// The CLI said success but its output did not all arrive (or did not all leave): not a success.
 		return service.Reply{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
 			Message: "the command's output was cut off: " + err.Error(), Effect: wire.EffectUnknown}}
-	}
-	if err == nil && res.Code == 0 && recording != nil && recording.action == recordStop {
-		if sendErr := recording.send(ctx, c); sendErr != nil {
-			if exported, exportedErr := finishedRecording(recording.path); exportedErr == nil && !exported {
-				if cleanupErr := b.discardRecording(context.WithoutCancel(ctx), recording); cleanupErr != nil {
-					_, _ = fmt.Fprintf(c.Stderr, "frostline: retain incomplete recording reservation: %v\n", cleanupErr)
-				}
-			}
-			return artifactFailure(c, true, sendErr)
-		}
 	}
 	return service.Reply{Code: res.Code, Started: res.Started}
 }
@@ -375,10 +317,58 @@ func serve(args []string) error {
 	}
 }
 
-func (b *legacyBridge) discardRecording(ctx context.Context, d *recordDirectory) error {
-	b.archives.mu.Lock()
-	defer b.archives.mu.Unlock()
-	return d.discard(ctx)
+// recordTakes is the record verb's custody of recordings (lifecycleverbs.Takes) in the core's private tree; recordTake is one of them.
+type recordTakes struct{ b *legacyBridge }
+type recordTake struct {
+	*recordDirectory
+	b     *legacyBridge
+	check func() error
+}
+
+func (t recordTake) Path() string   { return t.path }
+func (t recordTake) Check() error   { return t.check() }
+func (t recordTake) Exported() bool { exported, _ := finishedRecording(t.path); return exported }
+func (t recordTake) Discard(ctx context.Context) error {
+	t.b.archives.mu.Lock()
+	defer t.b.archives.mu.Unlock()
+	return t.discard(ctx)
+}
+
+func (t recordTakes) Begin(ctx context.Context, c *service.Request) (lifecycleverbs.Take, error) { return t.take(ctx, c, true) }
+func (t recordTakes) Open(ctx context.Context, c *service.Request) (lifecycleverbs.Take, error)  { return t.take(ctx, c, false) }
+
+func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (lifecycleverbs.Take, error) {
+	args, yes := *service.RecordArguments(c.Args), true
+	args.Background, args.Stop, args.Status = nil, nil, nil
+	args.Background, args.Stop = map[bool]*bool{true: &yes}[fresh], map[bool]*bool{false: &yes}[fresh]
+	scope, err := readRecordScope(ctx, t.b.owners, c.Device, c.Gen, fresh)
+	if err != nil {
+		return nil, lifecycleverbs.ErrTakeSession
+	}
+	if root, rootErr := privateRoot(t.b.r.State); rootErr != nil || t.b.checkPrivateNamespaces(root) != nil {
+		return nil, errRecordDirectory
+	}
+	var d *recordDirectory
+	if fresh {
+		d, err = t.b.archives.beginRecording(ctx, t.b.r.State, c.Principal, c.Device, scope, &args)
+	} else {
+		d, err = openRecordDirectory(t.b.r.State, c.Principal, c.Device, scope, &args)
+	}
+	switch {
+	case errors.Is(err, errArchiveSpace):
+		return nil, lifecycleverbs.ErrTakeSpace
+	case errors.Is(err, errRecordDirectory):
+		return nil, map[bool]error{true: lifecycleverbs.ErrTakeExists, false: lifecycleverbs.ErrTakeNone}[fresh]
+	case err != nil:
+		return nil, err
+	}
+	d.blobs = t.b.blobs
+	return recordTake{recordDirectory: d, b: t.b, check: func() error {
+		if latest, scopeErr := readRecordScope(ctx, t.b.owners, c.Device, c.Gen, fresh); scopeErr != nil || latest != scope {
+			return errRecordSession
+		}
+		return nil
+	}}, nil
 }
 
 // observations are the late-gated reads before their read gate: the waits, find, expect, look, screenshot, ui-tree and logs.
@@ -417,11 +407,17 @@ func coreNatives(ctx context.Context, bridge *legacyBridge, store *sqlite.Store,
 	}
 	natives := append(append([]service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
 		internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign)), (&observeverbs.Forward{Host: hostfacts.NewForwards(state, bridge.owners), Clock: observeverbs.RealClock()}).Native()}, //nolint:contextcheck // the scope stage answers a never-started device without a call context
-		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}, legacy.Launcher{CLI: bridge.r}, lifecycleverbs.TestHost{Runner: legacy.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, StageRoot: filepath.Join(state, "core-io")}, appstore.NewPusher(state, bridge.privateDir), lifecycleverbs.PushBudget{Reserve: func(ctx context.Context, account string, uid uint32, size int64, depth int, tree bool) (uint64, error) { return bridge.archives.reservePush(ctx, state, account, uid, size, depth, tree) }, Release: bridge.archives.release}, &bridge.pages, &lifecycleverbs.RuntimeReads{Steps: legacy.HostSteps{CLI: bridge.r}, Status: newStatusDeps(home, state, facts, store), Kit: hostfacts.KitFiles{Home: home}})...)
+		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}, legacy.Launcher{CLI: bridge.r}, lifecycleverbs.TestHost{Runner: legacy.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, StageRoot: filepath.Join(state, "core-io")}, appstore.NewPusher(state, bridge.privateDir), lifecycleverbs.PushBudget{Reserve: func(ctx context.Context, account string, uid uint32, size int64, depth int, tree bool) (uint64, error) { return bridge.archives.reservePush(ctx, state, account, uid, size, depth, tree) }, Release: bridge.archives.release}, &bridge.pages, &lifecycleverbs.RuntimeReads{Steps: legacy.HostSteps{CLI: bridge.r}, Status: newStatusDeps(home, state, facts, store), Kit: hostfacts.KitFiles{Home: home}}, &lifecycleverbs.Record{Steps: legacy.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}})...)
 	natives = append(natives, (&lifecycleverbs.Flow{Runs: legacy.Flows{CLI: bridge.r, Private: bridge.privateDir}, Budget: lifecycleverbs.Budget{
 		Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) {
 			return bridge.archives.reserve(ctx, state, account, uid, size)
 		}, Release: bridge.archives.release}}).Native())
+	gate := newStatusDeps(home, state, facts, bridge.owners)
+	for i := range natives {
+		if natives[i].Name == "record" {
+			natives[i].Handle = readGated(gate, "record", natives[i].Handle)
+		}
+	}
 	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)
 	return append(natives, input...), closeInput, err
 }

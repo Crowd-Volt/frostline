@@ -98,57 +98,6 @@ class EndsWhenTheSessionDoes(unittest.TestCase):
             self.assertNotIn("session_ended", summ)
 
 
-class StopAnswersFromWhatExists(unittest.TestCase):
-    def make(self, d, frames):
-        out = Path(d) / "take"
-        (out / "frames").mkdir(parents=True)
-        for i in range(frames):
-            (out / "frames" / ("%06d.png" % i)).write_bytes(b"\x89PNG")
-        (out / "recorder.pid").write_text("2147483000")  # no such process
-        (out / "live.json").write_text(
-            json.dumps(
-                {"state": "recording", "frames_written": frames, "host_s": 534.0}
-            )
-        )
-        return out
-
-    def test_a_dead_recorder_without_a_summary_returns_the_frames_on_disk(self):
-        with tempfile.TemporaryDirectory() as d:
-            out = self.make(d, 3)
-            t0 = time.monotonic()
-            summ = REC.stop(out, wait=30)
-            self.assertLess(
-                time.monotonic() - t0, 10
-            )  # not the whole wait, and no OwnershipError
-            self.assertEqual(
-                (summ["frames"], summ["kept"], summ["ended_by"], summ["recovered"]),
-                (3, 3, "recorder-gone", True),
-            )
-            self.assertIn("3 frames are on disk", summ["note"])
-            self.assertEqual(summ["last_state"]["state"], "recording")
-
-    def test_no_frames_says_nothing_was_captured_and_why_they_are_gone(self):
-        with tempfile.TemporaryDirectory() as d:
-            summ = REC.stop(self.make(d, 0), wait=30)
-            self.assertEqual((summ["kept"], summ["ended_by"]), (0, "recorder-gone"))
-            self.assertIn("nothing was captured", summ["note"])
-            self.assertIn("are gone", summ["note"])
-
-    def test_a_live_recorder_that_never_answers_fails_with_what_it_was_doing(self):
-        with tempfile.TemporaryDirectory() as d:
-            out = self.make(d, 1)
-            (out / "recorder.pid").write_text(
-                str(os.getpid())
-            )  # alive, and never writes a summary
-            with self.assertRaises(REC.OwnershipError) as e:
-                REC.stop(out, wait=0.3)
-            self.assertIn("stop timed out after 0.3 s", str(e.exception))
-            self.assertIn(
-                "the recorder said recording, 1 frames written, 534.0 host s",
-                str(e.exception),
-            )
-
-
 class Cli(unittest.TestCase):
     def setUp(self):
         import frostline_core as F
@@ -348,42 +297,6 @@ class Cli(unittest.TestCase):
         check, F = self.authority(require_read=deny)
         with self.assertRaises(SSF.U.OwnerStoreError):  # a refusal is an answer
             check()
-
-    def test_status_says_session_ended_while_the_worker_still_claims_to_record(self):
-        F = self.F
-        with tempfile.TemporaryDirectory() as d:
-            out = Path(d)
-            (out / "live.json").write_text(
-                json.dumps({"state": "recording", "frames_written": 1, "presented": 0})
-            )
-            (out / "session.json").write_text(json.dumps({"session": "a", "run": "/x"}))
-            (out / "recorder.pid").write_text(str(os.getpid()))
-            p1, p2 = self.sessions(
-                [{"id": "a", "state": "ended", "reason": "app bound reached"}], False
-            )
-            a = F.parser().parse_args(["record", str(out), "--status"])
-            with p1, p2:
-                r = F.cmd_record(a)
-            self.assertEqual((r["ok"], r["state"]), (True, "session-ended"))
-            self.assertEqual(
-                r["session_ended"]["reason"], "its --minutes limit ran out"
-            )
-            self.assertIn("record --stop", r["note"])
-
-    def test_status_says_recorder_gone_when_the_process_is_gone(self):
-        F = self.F
-        with tempfile.TemporaryDirectory() as d:
-            out = Path(d)
-            (out / "live.json").write_text(
-                json.dumps({"state": "recording", "frames_written": 1})
-            )
-            (out / "recorder.pid").write_text("2147483000")
-            p1, p2 = self.sessions([{"id": "a", "state": "ready"}], True)
-            with p1, p2:
-                r = F.cmd_record(
-                    F.parser().parse_args(["record", str(out), "--status"])
-                )
-            self.assertEqual(r["state"], "recorder-gone")
 
     def test_the_clients_failure_carries_the_services_reason(self):
         import importlib.util

@@ -3,13 +3,18 @@ package callerio
 import (
 	"archive/tar"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"frostline/api/wire"
+	"frostline/schema"
 )
 
 func recordingTestPipe(t *testing.T, source io.Reader) *os.File {
@@ -107,5 +112,41 @@ func TestRecordingPipeReadObservesCancellation(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("recording pipe read blocked after cancellation")
+	}
+}
+
+// A remote call's recording arrives as a file the front downloaded (a local one as a pipe the box passed): both are published, and
+// only the pipe is demanded of the box.
+func TestARemoteRecordingFromADownloadedFileIsPublished(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(root, "take")
+	args := schema.RawArgs{"out": json.RawMessage(strconv.Quote(out))}
+	remote, err := PrepareRemote(t.Context(), catalog.Parser("record"), args, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer remote.Close()
+	file, size := outputArchive(t, tar.Header{Name: "data", Size: 4096})
+	frame := wire.Artifact{Name: "out", Kind: wire.ArtifactDir, Size: size}
+	if publishErr := remote.Artifact(t.Context(), frame, file); publishErr != nil {
+		t.Fatalf("a downloaded recording was not published: %v", publishErr)
+	}
+	if info, statErr := os.Stat(filepath.Join(out, "data")); statErr != nil || info.Size() != 4096 {
+		t.Fatalf("published %v %v", info, statErr)
+	}
+	local, err := Prepare(t.Context(), catalog.Parser("record"), schema.RawArgs{"out": json.RawMessage(strconv.Quote(filepath.Join(root, "local")))}, root, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer local.Close()
+	if publishErr := local.Artifact(t.Context(), frame, file); !errors.Is(publishErr, errRecordingPipe) {
+		t.Fatalf("a local recording from a regular file: %v", publishErr)
 	}
 }

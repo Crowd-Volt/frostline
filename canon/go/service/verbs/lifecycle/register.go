@@ -69,7 +69,7 @@ type RuntimeReads struct {
 // push-file puts a caller's files in an app's home: one rename or swap per source, so a repeat leaves the same files. up starts an app on a device and waits for it (a second up of the same app answers busy or already, so a repeat is safe), and relaunch
 // restarts the app of the live session; both decide their device check late and share their device with the calls that stop them.
 // test stages the caller's products and runs them on a device through the host's XCTest runner; it too decides its device check late.
-func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, down *Down, launcher ports.DeviceLauncher, tests TestHost, files ports.AppFiles, push PushBudget, lend *service.PageSlot, host *RuntimeReads) []service.Native {
+func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, down *Down, launcher ports.DeviceLauncher, tests TestHost, files ports.AppFiles, push PushBudget, lend *service.PageSlot, host *RuntimeReads, record *Record) []service.Native {
 	reads.Steps, reads.StatusHost = host.Steps, host.Status
 	add := &Add{Reads: *reads, Store: store, Warm: warm, Budget: budget}
 	remove := &Remove{Reads: *reads, Store: store}
@@ -80,10 +80,11 @@ func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, dow
 	down.Reads = *reads
 	up := &Up{Launcher: launcher, Sessions: down.Sessions, Add: add, Reads: *reads}
 	relaunch := &Relaunch{Launcher: launcher, Add: add, Reads: *reads}
+	record.Reads, record.Sessions = *reads, down.Sessions
 	lend.Lend("up", up.Handle)
 	lend.Lend("down", down.Handle)
 	test := &Test{Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, StageRoot: tests.StageRoot, Reads: *reads}
-	return []service.Native{(&Claim{Reads: *reads}).Native(), up.Native(), relaunch.Native(), test.Native(), pushFile.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
+	return []service.Native{(&Claim{Reads: *reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), pushFile.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
 		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges, Gate: service.GrantRequired}, down.Native(),
 		read("apps", (&Apps{Reads: *reads}).Handle), read("devices", (&Devices{Reads: *reads}).Handle), read("ps", (&Ps{Reads: *reads}).Handle),
 		(&Status{Reads: *reads}).Native(), (&Stats{Reads: *reads}).Native(), (&Wait{Reads: *reads}).Native(), (&Version{Kit: host.Kit}).Native(), (&Data{Reads: *reads}).Native(),

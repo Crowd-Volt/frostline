@@ -2,7 +2,6 @@
 never falls back to another member's run; a run the caller cannot read answers as one that does not
 exist; and every read route is tested for the owner, another member, an account that does not resolve, and (where it differs) an admin. Real CLI as a member over a state tree (see test_read_route_matrix).
 Run: python3 -m unittest canon/stack/tools/tests/test_read_route_roles.py"""
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -33,28 +32,6 @@ class DeviceVerbRoles(Base):
                         self.assertEqual(res.get('error'), 'permission', text[-300:])
                         self.assertNotIn('com.example.private', text)
                         self.assertNotIn(SECRET, text)
-
-
-class RecordTakeRoles(Base):
-    def test_status_and_stop_on_a_take_that_names_alices_session(self):
-        """a member's take is theirs: `record --status/--stop DIR` needs a take of the caller's own (the client's stage marker), so every
-        member role, the owner of the session too, is refused a folder it did not record into; only the service account reads any"""
-        s = self.sessions['flalice']
-        for verb in ('--status', '--stop'):
-            for role in ('unshared', 'missing', 'service'):
-                with self.subTest(verb=verb, role=role):
-                    actor, _ = self.role(role)
-                    allowed = role == 'service'
-                    take = self.state / ('t-%s-%s' % (verb.strip('-'), role))
-                    take.mkdir()
-                    (take / 'session.json').write_text(json.dumps({'session': s['id'], 'run': s['run'], 'frames': s['frames']}))
-                    (take / 'live.json').write_text(json.dumps({'state': 'recording', 'frames_written': 3}))
-                    rc, res, text = run_cli(['--device', 'flalice', 'record', str(take), verb], self.state, actor)
-                    if allowed:
-                        self.assertNotEqual(res.get('error'), 'permission', text[-300:])
-                    else:
-                        self.assertEqual(res.get('error'), 'permission', text[-300:])
-                        self.assertNotIn('frames_written', text)
 
 
 if __name__ == '__main__':

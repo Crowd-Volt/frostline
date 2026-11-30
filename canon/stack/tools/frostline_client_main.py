@@ -12,8 +12,8 @@ the installing admin, for exactly /opt/frostline/bin/frostline as the service us
   frostline up --app P / relaunch --app P / test TARGET [--xctestrun F] [--junit OUT]
                             (lab 3 v50) a path the service user cannot read (a mode-750 home) is copied, as you, to
                             /var/tmp/frostline-stage-UID/ first; --junit is written there and copied back to you
-  frostline report / record (L4-0189) written into a private stage by the CLI, then copied into your directory by you, so
-                            the bundle and the frames are your files (a directory you cannot write is refused up front)
+  frostline report (L4-0189) written into a private stage by the CLI, then copied into your directory by you, so
+                            the bundle is your file (a directory you cannot write is refused up front)
   frostline exec ...        (lab 3 v50) the --map dirs, a host PROGRAM, --report and --diag are staged under
                             /var/tmp/frostline-exec-UID/ (the service user cannot read a mode-750 home), the tool runs
                             with umask 000, and what it wrote comes back into your directories as your own files
@@ -1038,9 +1038,6 @@ def stream_sources(argv2, sources, flags, interactive):
 
 
 OUTPUT_OPTS = {'snapshot': {'--timeout', '--out'},
-               'record': {'--seconds', '--region', '--scale', '--max-mb', '--slowmo', '--strip-every', '--strip-count',
-                          '--motion-timeout', '--min-frames', '--owner', '--element', '--rect', '--fps', '--quality', '--every',
-                          '--video-format', '--trim-idle'},
                'motion': {'--element', '--channel', '--plot', '--every', '--fields', '--top', '--target-fps', '--layers',
                           '--frames', '--mb', '--max-mb'},
                'audio': {'--out', '--mux', '--fps', '--window'},
@@ -1049,9 +1046,6 @@ OUTPUT_OPTS = {'snapshot': {'--timeout', '--out'},
                         '--quality', '--max-mb', '--frame-step', '--frames', '--pause-at', '--save', '--quiet-ms', '--quiet-core',
                         '--deadline', '--timeout'},
                }
-STAGE_MARK = '.frostline-stage'
-STILL_EXIT = 17   # frostline.py EXIT['still']
-UNSUPPORTED_EXIT = 12   # frostline.py EXIT['unsupported'] and EXIT['no-first-frame']
 
 
 def _parse_rest(rest, value_opts):
@@ -1103,61 +1097,6 @@ def _out_fail(cmd, json_out, msg, nxt, code=2, error='permission', recovery=None
     if json_out:
         print(json.dumps({'ok': False, 'cmd': cmd, 'error': error, 'message': msg, 'next': nxt, 'exit': code, **({'recovery': recovery} if recovery else {})}))
     return code
-
-
-def _read_record_file(target: Path, name: str) -> bytes:
-    fd = os.open(target / name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, 'rb') as f:
-        return f.read(4 << 20)
-
-
-def _read_completed_record(target: Path) -> dict | None:
-    """Read the terminal verdict only if the marker commits this summary and identity."""
-    import hashlib
-    try:
-        summary_raw = _read_record_file(target, 'summary.json')
-        marker = json.loads(_read_record_file(target, 'recording-complete.json'))
-        if not all(marker[n] == hashlib.sha256(summary_raw if n == 'summary.json' else _read_record_file(target, n)).hexdigest()
-                   for n in ('summary.json', 'recorder-identity.json')):
-            return None
-        summary = json.loads(summary_raw)
-        return summary if isinstance(summary, dict) else None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-
-
-def _record_already_ended(target, status, json_out):
-    """`record --stop DIR` / `--status DIR` returns the result of an already published take."""
-    target = Path(target)
-    nxt = 'frostline record DIR --background ..., then frostline record --stop DIR'
-    summary = _read_completed_record(target)
-    if summary is None:
-        return _out_fail('record', json_out, 'no recording at %s (no running take of yours, no finished one)' % target, nxt,
-                         error='not-found')
-    if status:
-        try:
-            live = json.loads(_read_record_file(target, 'live.json'))
-        except (OSError, ValueError):
-            live = {'state': 'done'}
-        out = dict(live, ok=True, cmd='record', out=str(target), already_ended=True)
-        print(json.dumps(out) if json_out else 'frostline record: %s  %s' % (out.get('state'), target))
-        return 0
-    failure = summary.get('failure') or {}
-    ok = not failure and not summary.get('error') and summary.get('encode_status') != 'failed' and summary.get('kept', 0) > 0
-    out = dict(summary, ok=ok, cmd='record', out=str(target), already_ended=True,
-               note='this recording had already ended; this is its result (nothing was stopped)')
-    if failure:
-        out.update(error=failure.get('kind'), message=failure.get('message'))
-        if failure.get('next'):
-            out['next'] = failure['next']
-    if json_out:
-        print(json.dumps(out))
-    else:
-        (sys.stdout if ok else sys.stderr).write('frostline record: already ended  %s frames kept  %s%s\n' % (
-            summary.get('kept', 0), target, '' if ok else '\n  %s' % (failure.get('message') or summary.get('error') or 'the take failed')))
-    if failure.get('kind') == 'no-first-frame':
-        return UNSUPPORTED_EXIT
-    return 0 if ok else STILL_EXIT if failure.get('kind') == 'still' else 1
 
 
 def _copy_nofollow(src, dst):
@@ -1284,8 +1223,6 @@ def copy_back(stage, target, destination=None):
         validate()
         for name in os.listdir(src):
             validate()
-            if not rel.parts and name == STAGE_MARK:
-                continue
             child = rel / name
             try:
                 fd = os.open(name, flags, dir_fd=src)
@@ -1357,14 +1294,6 @@ def copy_back(stage, target, destination=None):
     return problems
 
 
-def _unlink_at(destination, name):
-    try:
-        destination.validate()
-        os.unlink(name, dir_fd=destination.fd)
-    except OSError:
-        pass
-
-
 def cleanup_output_stage(stage, identity, *, empty_only=False):
     """Remove only the stage inode created/opened for this invocation."""
     fd = None
@@ -1401,12 +1330,11 @@ def outputs_as_caller(raw, cmd, json_out, interactive):
 
 
 def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
-    """lab 4 L4-0189 (dogfood 4.34 #1/#2/#3): `report` and `record` write files. The CLI runs as the service user, which cannot
-    write your home (a bare PermissionError(13)) and whose files you cannot remove from a sticky /tmp (MEASURED dogfood VM on
-    4.34). So the output goes to a private stage under /var/tmp/frostline-stage-UID/ (the CLI writes it with umask 000), and
+    """lab 4 L4-0189 (dogfood 4.34 #1/#2/#3): `report`, `snapshot` and `motion stop` write files. The CLI runs as the service user,
+    which cannot write your home (a bare PermissionError(13)) and whose files you cannot remove from a sticky /tmp (MEASURED dogfood
+    VM on 4.34). So the output goes to a private stage under /var/tmp/frostline-stage-UID/ (the CLI writes it with umask 000), and
     this client, as you, copies it into the directory you named and removes the stage: the files are yours. A directory you
-    cannot write is refused up front with the path and a next step. `record --background` keeps its stage until
-    `record --stop DIR` (DIR/.frostline-stage says where it is). Returns the exit status, or None to hand the command over as is."""
+    cannot write is refused up front with the path and a next step. Returns the exit status, or None to hand the command over as is."""
     import signal
     from contextlib import ExitStack
     i = raw.index(cmd)
@@ -1416,9 +1344,6 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     toks = _parse_rest(rest, OUTPUT_OPTS[cmd])
     opts = {o: (k, v) for k, o, v in toks if o}
     pos = [(k, v) for k, o, v in toks if o is None]
-    status = cmd == 'record' and '--status' in rest   # lab 5 r6: read a staged take's live.json; copy and remove nothing
-    stop = cmd == 'record' and ('--stop' in rest or status)   # both name a take this client staged
-    background = cmd == 'record' and '--background' in rest
     if cmd == 'audio':
         return audio_as_caller(head, rest, opts, json_out, interactive)
     if cmd == 'snapshot' and '--out' not in opts:
@@ -1440,7 +1365,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
             return None   # the CLI's own usage error
         idx, val = pos[0]
         target = Path(val).expanduser().absolute()
-        nxt = 'frostline take /tmp/take1 --step "tap 200 320"' if cmd == 'take' else 'frostline record /tmp/take ...'
+        nxt = 'frostline take /tmp/take1 --step "tap 200 320"'
     try:
         destination = OutputDirectory(target)
         resources.callback(destination.close)
@@ -1452,67 +1377,29 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
                          'frostline, not on yours: pick a folder there (for example /tmp/take), or keep a recording in code mode and read it through frostline artifacts' % (target, what), nxt)
     if cmd == 'take':   # the CLI sees only the empty stage, so the new-directory rule is checked here
         try:
-            used = any(name != STAGE_MARK for name in os.listdir(target))
+            used = bool(os.listdir(target))
         except OSError as e:
             return _out_fail(cmd, json_out, 'cannot read %s as you (%s)' % (target, e.strerror or e), nxt)
         if used:
             return _out_fail(cmd, json_out, '%s is not empty: take writes a new directory' % target, nxt, error='usage')
     stage = None
     prep = resources.enter_context(ExitStack())
-    if stop:
-        mark = target / STAGE_MARK
-        try:
-            destination.validate()
-            marker = os.open(STAGE_MARK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=destination.fd)
-            with os.fdopen(marker) as f:
-                stage = Path(f.read(4096).strip())
-            destination.validate()
-        except OSError:
-            # lab 5 r11: no stage marker. The take was already stopped and copied here (or DIR never was a recording). The
-            # service user cannot write DIR/stop in your directory, so the hand-over answered "ownership ... Permission
-            # denied: DIR/stop" (lab 4 on sealed 4.37.5). Answer from the directory itself, as you.
-            return _record_already_ended(target, status, json_out)
-        if not str(stage).startswith(str(stage_root()) + '/') or not stage.is_dir():
-            return _out_fail(cmd, json_out, '%s does not name a recording stage of yours' % mark, 'frostline record --stop DIR')
-    else:
-        probe = target if target.exists() else target.parent
-        if not os.access(probe, os.W_OK | os.X_OK):
-            return _out_fail(cmd, json_out, 'cannot write into %s as you (permission denied)' % probe, nxt)
-        try:
-            stage = private_stage()
-            prep.callback(shutil.rmtree, stage, ignore_errors=True)
-        except OSError as e:
-            return _out_fail(cmd, json_out, 'cannot make a staging dir under /var/tmp: %s' % e, nxt, code=125, error='stage')
-        if background:
-            # goru re-review finding 5: the marker is published BEFORE the service can spawn the detached recorder, so
-            # `record --stop DIR` reaches the take whatever happens to this process or the start reply (was: published only
-            # after a clean reply, and an interrupted start left a recorder that no stop could address)
-            try:
-                destination.validate()
-                marker = os.open(STAGE_MARK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=destination.fd)
-                with os.fdopen(marker, 'w') as f:
-                    f.write(str(stage) + '\n')
-                    f.flush()
-                    os.fsync(f.fileno())
-                prep.callback(_unlink_at, destination, STAGE_MARK)
-                destination.validate()
-            except OSError as e:
-                return _out_fail(cmd, json_out, 'cannot publish the recording marker %s before the start (%s)' % (
-                                 target / STAGE_MARK, e.strerror or e), 'frostline record NEW_DIR --background ...', code=125,
-                                 error='publication')
+    probe = target if target.exists() else target.parent
+    if not os.access(probe, os.W_OK | os.X_OK):
+        return _out_fail(cmd, json_out, 'cannot write into %s as you (permission denied)' % probe, nxt)
+    try:
+        stage = private_stage()
+        prep.callback(shutil.rmtree, stage, ignore_errors=True)
+    except OSError as e:
+        return _out_fail(cmd, json_out, 'cannot make a staging dir under /var/tmp: %s' % e, nxt, code=125, error='stage')
     stage_stat = stage.lstat()
     stage_identity = (stage_stat.st_dev, stage_stat.st_ino)
     new_rest = _set_value(rest, idx, '--out' if cmd == 'snapshot' else None, str(stage)) if idx is not None else \
         rest + ['--out', str(stage)]
     in_stage = None
-    if status:
-        done = subprocess.run(dispatch_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
-        sys.stdout.buffer.write(translate_output(done.stdout, stage, target))
-        sys.stdout.flush()
-        return done.returncode
     child = subprocess.Popen(dispatch_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
     prep.pop_all()  # from here, an unfinished output is a recovery artifact
-    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):   # the child ends the recording; this process copies back after
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):   # the child ends; this process copies back after
         signal.signal(sig, lambda n, _f: child.send_signal(n))
     data = child.stdout.read()
     rc = child.wait()
@@ -1525,25 +1412,6 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
     rep = (json.dumps(str(target))[1:-1] if json_out else str(target)).encode()
     data = translate_output(data, stage, target)
     (stage / '.redact.json').unlink(missing_ok=True)
-    if cmd == 'record' and not stop and rc == 2 and not cleanup_output_stage(stage, stage_identity, empty_only=True):
-        # A usage refusal before the recorder started has no output to recover.
-        if background:
-            _unlink_at(destination, STAGE_MARK)
-        sys.stdout.buffer.write(data)
-        sys.stdout.flush()
-        return rc
-    if background:
-        # the marker is already published; any other answer than a clean start leaves the take's state unknown (a detached
-        # recorder may run): keep stage and marker so `record --stop DIR` ends it, and copy nothing while it may still write
-        if rc == 0:
-            sys.stdout.buffer.write(data)
-            sys.stdout.flush()
-            return rc
-        return _out_fail(cmd, json_out, 'the recording start did not answer cleanly (%s); a recorder may be running: its stage '
-                         'is kept at %s' % (service_reason(data, rc), stage), 'frostline record --stop %s' % target,
-                         code=rc if rc > 0 else 125, error='uncertain-start',
-                         recovery=recovery_records(data) + [{'path': str(stage), 'role': 'client-stage', 'target': str(target),
-                                   'state': 'start-uncertain; stop with record --stop', 'authorization': 'caller'}])
     problems = copy_back(stage, target, destination)
     sys.stdout.buffer.write(data)
     sys.stdout.flush()
@@ -1555,14 +1423,7 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
                          ERR.copy_back(cmd, len(problems), target, problems[0], stage)[1], code=rc or 125, error='publication',
                          recovery=recovery_records(data) + [{'path': str(stage), 'role': 'client-stage', 'target': str(target),
                                     'state': 'copy-failed; target may be partial', 'authorization': 'caller'}])
-    # lab 5 r6: exit 17 (`still`: the screen never changed) is the take's verdict, not a service failure: the take is whole,
-    # it was copied, and the stage goes like any finished take's
-    complete = rc == 0 or (cmd == 'record' and rc == STILL_EXIT)
-    if cmd == 'record' and rc == UNSUPPORTED_EXIT:
-        # A terminal capture refusal can publish its failure receipt successfully.
-        summary = _read_completed_record(stage)
-        failure = summary.get('failure') if summary is not None else None
-        complete = isinstance(failure, dict) and failure.get('kind') == 'no-first-frame'
+    complete = rc == 0
     cleanup = input_cleanup + (cleanup_output_stage(stage, stage_identity) if complete else [])
     if not complete:
         return _out_fail(cmd, json_out, 'the service failed (%s), so nothing was published; what it wrote is kept at %s%s' % (
@@ -1575,12 +1436,6 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
         return _out_fail(cmd, json_out, '; '.join(cleanup), 'inspect the retained stage', code=125, error='cleanup',
                          recovery=recovery_records(data) + [{'path': str(stage), 'role': 'client-cleanup',
                                      'authorization': 'caller', 'state': 'cleanup-failed; inspect remaining contents'}])
-    if stop:
-        destination.validate()
-        try:
-            os.unlink(STAGE_MARK, dir_fd=destination.fd)
-        except FileNotFoundError:
-            pass
     return rc
 
 
@@ -1849,7 +1704,6 @@ def _json_usage_parser(verb: str, description: str | None = None) -> argparse.Ar
 
 
 def watch_as_caller(argv, interactive):
-    import argparse
     from contextlib import redirect_stdout
     from io import StringIO
 
@@ -2139,6 +1993,7 @@ def flow_text_as_caller(text: str, source_name: str | None, device: str | None, 
     written as you into a fresh folder of yours and run by `frostline flow` as one call, with the run's deadline. The result
     keeps the run envelope (cmd run, kind flow, source) and names your file, never the copy."""
     import tempfile
+
     import frostline_run as RUN
     import frostline_run_policy as SERVE
     name = source_name if source_name and source_name.endswith(('.yaml', '.yml')) else 'check.yaml'

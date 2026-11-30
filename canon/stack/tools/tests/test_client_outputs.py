@@ -3,19 +3,18 @@ files. The CLI (as the service user) writes into a private stage; the client cop
 and removes the stage. A directory the caller cannot write is refused up front, naming it, with a next step.
 The sudo hand-over is replaced by a stand-in CLI (no sudo, no service user); the ownership itself follows from the copy being
 made by this process. Run: python3 -m unittest canon/stack/tools/tests/test_client_outputs.py"""
-from _scratch import scratch_dir
-import hashlib
 import importlib.util
 import io
 import json
 import os
 import sys
-import tempfile
 import textwrap
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
+
+from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('frostline_client_t', HERE / 'frostline_client_main.py')
@@ -42,19 +41,6 @@ FAKE = textwrap.dedent('''
         (d / 'frames' / '000000.png').write_bytes(b'png')
         (d / 'take.json').write_text('{}')
         print(json.dumps({'ok': True, 'cmd': 'take', 'out': str(d), 'frames': 1}))
-    elif a[0] == 'record':
-        d = Path([x for x in a[1:] if not x.startswith('-')][0])
-        if '--stop' in a:
-            (d / 'summary.json').write_text('{}')
-            print(json.dumps({'ok': True, 'cmd': 'record', 'out': str(d), 'kept': 3}))
-        else:
-            (d / 'frames').mkdir(exist_ok=True)
-            (d / 'frames' / '000000.png').write_bytes(b'png')
-            if '--background' in a:
-                print(json.dumps({'ok': True, 'cmd': 'record', 'pid': 1, 'out': str(d), 'stop': 'frostline record --stop %s' % d}))
-            else:
-                (d / 'summary.json').write_text('{}')
-                print(json.dumps({'ok': True, 'cmd': 'record', 'out': str(d), 'kept': 1}))
 ''')
 
 
@@ -84,78 +70,7 @@ class ClientOutputs(unittest.TestCase):
             rc = FCL.outputs_as_caller(raw, cmd, True, False)
         return rc, buf.getvalue().decode() + out.getvalue(), err.getvalue()
 
-    def test_a_completed_native_failure_publishes_its_summary_and_keeps_its_error(self) -> None:
-        target = self.t / 'caller-take'
-        target.mkdir()
-        stage = self.stages / 'native'
-        stage.mkdir()
-        (target / FCL.STAGE_MARK).write_text(str(stage))
-        failure = {'kind': 'no-first-frame', 'message': 'DisplayHost did not answer the native screenshot',
-                   'next': 'frostline status'}
-        summary = {'frames': 0, 'kept': 0, 'failure': failure}
-        (stage / 'summary.json').write_text(json.dumps(summary))
-        (stage / 'recorder-identity.json').write_text('{}')
-        complete = {name: hashlib.sha256((stage / name).read_bytes()).hexdigest()
-                    for name in ('summary.json', 'recorder-identity.json')}
-        receipt = stage / 'recording-complete.json'
-        stop = ['record', '--stop', str(target)]
 
-        receipt.write_text(json.dumps({**complete, 'summary.json': 'wrong digest'}))
-        result = {'ok': False, 'error': 'no-first-frame', 'message': failure['message']}
-        self.fake.write_text(f'print({json.dumps(json.dumps(result))})\nraise SystemExit(12)\n')
-        rc, stdout, _ = self.run_client(stop, 'record')
-        self.assertEqual((rc, json.loads(stdout.splitlines()[-1])['error']), (12, 'publication'))
-        self.assertTrue(stage.exists())
-
-        other = dict(summary, failure=dict(failure, kind='unsupported'))
-        (stage / 'summary.json').write_text(json.dumps(other))
-        receipt.write_text(json.dumps({**complete, 'summary.json': hashlib.sha256((stage / 'summary.json').read_bytes()).hexdigest()}))
-        rc, stdout, _ = self.run_client(stop, 'record')
-        self.assertEqual((rc, json.loads(stdout.splitlines()[-1])['error']), (12, 'publication'))
-        self.assertTrue(stage.exists())
-        (stage / 'summary.json').write_text(json.dumps(summary))
-
-        receipt.write_text(json.dumps(complete))
-        self.fake.write_text(f'print({json.dumps(json.dumps(result))})\nraise SystemExit(1)\n')
-        rc, stdout, _ = self.run_client(stop, 'record')
-        self.assertEqual((rc, json.loads(stdout.splitlines()[-1])['error']), (1, 'publication'))
-        self.assertTrue(stage.exists())
-
-        self.fake.write_text(f'print({json.dumps(json.dumps(result))})\nraise SystemExit(12)\n')
-        rc, stdout, _ = self.run_client(stop, 'record')
-        self.assertEqual((rc, json.loads(stdout.splitlines()[-1])['error']), (12, 'no-first-frame'))
-        self.assertEqual(json.loads((target / 'summary.json').read_text()), summary)
-        self.assertFalse((target / FCL.STAGE_MARK).exists())
-        self.assertFalse(stage.exists())
-        rc, stdout, _ = self.run_client(stop, 'record')
-        reply = json.loads(stdout.splitlines()[-1])
-        self.assertEqual((rc, reply['error'], reply['next']), (12, 'no-first-frame', failure['next']))
-
-    def test_foreground_display_failure_publishes_receipt_and_retains_kind(self) -> None:
-        target = self.t / 'take'
-        self.fake.write_text(textwrap.dedent("""
-            import hashlib, json, sys
-            from pathlib import Path
-            stage = Path(sys.argv[2])
-            failure = {'kind': 'no-first-frame', 'message': 'display.rgba is missing', 'next': 'frostline status'}
-            files = {'summary.json': {'frames': 0, 'kept': 0, 'failure': failure}, 'recorder-identity.json': {}}
-            for name, value in files.items():
-                (stage / name).write_text(json.dumps(value))
-            receipt = {name: hashlib.sha256((stage / name).read_bytes()).hexdigest() for name in files}
-            (stage / 'recording-complete.json').write_text(json.dumps(receipt))
-            print(json.dumps({'ok': False, 'error': failure['kind'], 'next': failure['next']}))
-            raise SystemExit(12)
-        """))
-        rc, stdout, stderr = self.run_client(['record', str(target)], 'record')
-        self.assertEqual(rc, 12)
-        result, = stdout.splitlines()
-        self.assertEqual(json.loads(result)['error'], 'no-first-frame')
-        self.assertEqual(stderr, '')
-        self.assertEqual(json.loads((target / 'summary.json').read_text())['failure']['kind'], 'no-first-frame')
-        self.assertEqual(list(self.stages.iterdir()), [])
-        rc, stdout, _ = self.run_client(['record', '--stop', str(target)], 'record')
-        self.assertEqual(rc, 12)
-        self.assertEqual(json.loads(stdout)['error'], 'no-first-frame')
 
     def test_maestro_readable_files_stage_under_restrictive_umask(self):
         root = self.t / 'flows'
@@ -206,31 +121,7 @@ class ClientOutputs(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 FCL.caller_app_exists('./Hello.app')
 
-    @unittest.skipIf(os.geteuid() == 0, 'root can write anywhere')
-    def test_a_folder_of_the_agents_machine_says_paths_are_on_the_box(self):
-        """S1 (eval run 1, t18/t22): /Users/me/take does not exist here and cannot be made; the refusal names the box, not an exception"""
-        dest = self.t / 'ro2'
-        dest.mkdir(mode=0o555)
-        for target in (dest / 'sub' / 'take', Path('/Users/someone/take')):
-            rc, out, err = self.run_client(['record', str(target), '--seconds', '1'], 'record')
-            self.assertEqual(rc, 2)
-            o = json.loads(out.strip().splitlines()[-1])
-            self.assertEqual(o['error'], 'permission')
-            self.assertIn('on the Frostline machine', o['message'])
-            self.assertIn('Paths are on the machine that runs frostline', o['message'])
-            self.assertIn('frostline artifacts', o['message'])
-            self.assertNotIn('Errno', o['message'])
-            self.assertNotIn('Permission denied', o['message'])
-            self.assertFalse(self.seen.exists())
 
-    def test_record_foreground(self):
-        dest = self.t / 'take1'
-        rc, out, _ = self.run_client(['record', str(dest), '--seconds', '1'], 'record')
-        self.assertEqual(rc, 0)
-        self.assertEqual((dest / 'frames' / '000000.png').read_bytes(), b'png')
-        self.assertEqual(os.stat(dest / 'frames').st_uid, os.getuid())
-        self.assertEqual(json.loads(out.strip().splitlines()[-1])['out'], str(dest))
-        self.assertEqual(list(self.stages.iterdir()), [])
 
     def test_take_lands_in_a_directory_the_service_user_cannot_write(self) -> None:
         """4.38.8 smoke: `take /home/MEMBER/take-ok` said "cannot write into a log only the administrator can read": the CLI runs as
@@ -271,31 +162,8 @@ class ClientOutputs(unittest.TestCase):
         self.assertIn('frostline take /tmp/take1', o['next'])
         self.assertFalse(self.seen.exists())
 
-    def test_early_record_refusal_keeps_its_single_result_and_discards_the_empty_stage(self):
-        self.fake.write_text("import json, sys\nprint(json.dumps(dict(ok=False, error='usage', fits_seconds=0.1)))\nsys.exit(2)\n")
-        dest = self.t / 'refused-record'
-        rc, out, _ = self.run_client(['record', str(dest), '--background'], 'record')
-        self.assertEqual(rc, 2)
-        self.assertEqual(json.loads(out), {'ok': False, 'error': 'usage', 'fits_seconds': 0.1})
-        self.assertEqual(list(self.stages.iterdir()), [])
-        self.assertEqual(list(dest.iterdir()), [])
 
-    def test_record_background_then_stop(self):
-        dest = self.t / 'take2'
-        rc, out, _ = self.run_client(['record', str(dest), '--background'], 'record')
-        self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(out.strip().splitlines()[-1])['stop'], 'frostline record --stop %s' % dest)
-        stage = Path((dest / FCL.STAGE_MARK).read_text().strip())
-        self.assertTrue(stage.is_dir())
-        rc, out, _ = self.run_client(['record', '--stop', str(dest)], 'record')
-        self.assertEqual(rc, 0)
-        self.assertTrue((dest / 'summary.json').is_file())
-        self.assertTrue((dest / 'frames' / '000000.png').is_file())
-        self.assertFalse((dest / FCL.STAGE_MARK).exists())
-        self.assertFalse(stage.exists())
 
-    def test_help_is_handed_over(self):
-        self.assertIsNone(FCL.outputs_as_caller(['record', '--help'], 'record', True, False))
 
 
 if __name__ == '__main__':

@@ -149,7 +149,7 @@ func sweepTake(ctx context.Context, state string, sessions hostfacts.SessionBook
 		return nil // unreadable or invalid session metadata is not proof of death
 	}
 	if sessionErr != nil || currentBoot != saved.BootID || session.Boot != currentBoot || session.ID != saved.SessionID ||
-		session.State == "ended" || session.State == "failed" {
+		(session.State == "ended" || session.State == "failed") && !hostfacts.EndedTakeKept(take) {
 		return d.discard(ctx)
 	}
 	if _, cancelErr := take.Lstat("cancelled"); cancelErr == nil {

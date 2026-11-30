@@ -101,7 +101,7 @@ func TestPackRecordingRejectsInvalidTreeEntries(t *testing.T) {
 
 func TestRecordArtifactRequiresReceiver(t *testing.T) {
 	t.Parallel()
-	if err := (&recordDirectory{}).send(t.Context(), &service.Request{}); !errors.Is(err, errRecordArtifact) {
+	if err := (&recordDirectory{}).Send(t.Context(), &service.Request{}); !errors.Is(err, errRecordArtifact) {
 		t.Fatalf("accepted missing receiver: %v", err)
 	}
 }
@@ -157,5 +157,37 @@ func TestAClientThatKeepsThePipeWithoutReadingCancelsCleanly(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("cancelled writer remained blocked by a retained reader")
+	}
+}
+
+// A take begins under a staging name and is renamed into place: its folders pack through the root, not by a path the root was opened
+// with (the lab's first foreground take failed "lstat .take-stage-*/output/./frames" at the hand-over).
+func TestPackRecordingOfAFolderThatWasRenamedAfterItWasOpened(t *testing.T) {
+	base := t.TempDir()
+	stage := filepath.Join(base, ".take-stage-1")
+	must(t, os.MkdirAll(filepath.Join(stage, "output", "frames"), 0o700))
+	must(t, os.WriteFile(filepath.Join(stage, "output", "frames", "000001.png"), []byte("x"), 0o600))
+	outer, err := os.OpenRoot(stage)
+	must(t, err)
+	t.Cleanup(func() { _ = outer.Close() })
+	output, err := outer.OpenRoot("output")
+	must(t, err)
+	t.Cleanup(func() { _ = output.Close() })
+	must(t, os.Rename(stage, filepath.Join(base, "take-1")))
+	var archive bytes.Buffer
+	if packErr := packRecording(t.Context(), output, &archive); packErr != nil {
+		t.Fatalf("a renamed folder did not pack: %v", packErr)
+	}
+	names := map[string]bool{}
+	reader := tar.NewReader(&archive)
+	for {
+		header, nextErr := reader.Next()
+		if nextErr != nil {
+			break
+		}
+		names[header.Name] = true
+	}
+	if !names["frames"] || !names["frames/000001.png"] {
+		t.Fatalf("packed %v", names)
 	}
 }

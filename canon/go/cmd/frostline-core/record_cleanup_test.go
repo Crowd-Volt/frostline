@@ -2,11 +2,13 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
+	"time"
 
 	"frostline/adapters/sqlite"
 	"frostline/api/local"
@@ -193,5 +195,34 @@ func TestCancelledSweepDoesNotEnterEvenAnEmptyState(t *testing.T) {
 	cancel()
 	if err := sweepRecordings(ctx, t.TempDir(), nil); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled sweep returned %v", err)
+	}
+}
+
+// A take whose own session is over (its --minutes ran out, down) is still its owner's to stop and collect: another caller's sweep
+// keeps it for a day, then retires it.
+func TestATakeOfAnEndedSessionIsKeptForADay(t *testing.T) {
+	state := t.TempDir()
+	scope := writeRecordSessionFixture(t, state)
+	caller := local.Principal{Account: "alice", UID: 1000}
+	path, yes := "/caller/take", true
+	d, err := openRecordDirectory(state, caller, "dev", scope, &schema.RecordArgs{Out: &path, Background: &yes})
+	must(t, err)
+	if d == nil {
+		t.Fatal("no take")
+	}
+	private := d.path
+	d.Close()
+	metadata, err := json.Marshal(recordSession{ID: scope.SessionID, State: "ended", Boot: scope.BootID})
+	must(t, err)
+	seedSession(t, sessionsOf(state).(*sqlite.Store), "dev", metadata) //nolint:forcetypeassert // the fixture's store
+	must(t, sweepRecordings(t.Context(), state, sessionsOf(state)))
+	if _, statErr := os.Stat(private); statErr != nil {
+		t.Fatalf("a fresh take of an ended session was retired: %v", statErr)
+	}
+	old := time.Now().Add(-25 * time.Hour)
+	must(t, os.Chtimes(filepath.Join(private, "output"), old, old))
+	must(t, sweepRecordings(t.Context(), state, sessionsOf(state)))
+	if _, statErr := os.Stat(private); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("a day-old take of an ended session survived: %v", statErr)
 	}
 }

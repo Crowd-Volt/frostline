@@ -94,8 +94,6 @@ class N3Outputs(StageCase):
         rec = self.stage / 'rec'
         rec.mkdir(exist_ok=True)
         return [
-            (['record', x, '--seconds', '1'], 2),
-            (['record', x, '--seconds', '1', '--background'], 2),
         ]
 
     def test_every_output_option_outside_the_stage_is_refused(self):
@@ -115,14 +113,6 @@ class N3Outputs(StageCase):
             self.assertEqual(rc, code, '%s: %s' % (args, text[-400:]))
         self.untouched()
 
-    def test_a_link_where_a_folder_goes_is_refused_up_front(self):
-        """lab 4 t80 (MEASURED): record/report --out STAGE/link ran, and only the move refused; now the check refuses first"""
-        (self.stage / 'link').symlink_to(self.victim.parent)
-        for args in (['record', str(self.stage / 'link'), '--seconds', '1'],):
-            rc, out, text = self.run_cli(args)
-            self.assertEqual(out.get('error'), 'permission', '%s: %s' % (args, text[-300:]))
-        self.untouched()
-
     def test_refused_commands_leave_no_scratch(self):
         """lab 4 t80 (MEASURED): refusals after an output was registered left empty scratch folders in outputs/"""
         run = self.state / 'runs' / 'bob-run'
@@ -132,30 +122,6 @@ class N3Outputs(StageCase):
             self.run_cli(args)
         left = list((self.state / 'frostline-agent' / 'outputs').glob('*')) if (self.state / 'frostline-agent' / 'outputs').exists() else []
         self.assertEqual(left, [])
-
-    def test_refused_background_record_can_retry_the_same_member_path(self) -> None:
-        take = self.stage / 'take'
-        command = ['record', str(take), '--background', '--seconds', '1']
-        scratch = self.state / 'frostline-agent' / 'outputs'
-        rc, out, text = self.run_cli([*command, '--min-frames', '0'])
-        self.assertEqual(rc, 2, text)
-        self.assertIn('--min-frames', out['message'])
-        self.assertEqual(list(scratch.iterdir()), [])
-        self.assertFalse(take.exists())
-        _, out, text = self.run_cli(command)
-        self.assertEqual(out.get('error'), 'no-session', text)
-        self.assertEqual(list(scratch.iterdir()), [])
-        self.assertFalse(take.exists())
-
-    def test_refused_foreground_record_does_not_publish_empty_output(self) -> None:
-        take = self.stage / 'take'
-        scratch = self.state / 'frostline-agent' / 'outputs'
-        for extra, error in ((['--min-frames', '0'], 'usage'), ([], 'no-session')):
-            with self.subTest(error=error):
-                _, out, text = self.run_cli(['record', str(take), '--seconds', '1', *extra])
-                self.assertEqual(out.get('error'), error, text)
-                self.assertEqual(list(scratch.iterdir()), [])
-                self.assertFalse(take.exists())
 
     def test_discarding_a_foreground_output_keeps_other_scratch(self) -> None:
         with (mock.patch.object(U, 'stage_roots', return_value=[self.stage]),
@@ -547,16 +513,16 @@ class CorePrivateIO(StateCase):
                 mock.patch.object(core, 'OUTS', None), mock.patch.object(Path, 'read_text', return_value='fixture-service'), \
                 mock.patch.object(core.USERS, 'user_uid', return_value=os.getuid()):
             with mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}):
-                args = SimpleNamespace(cmd='record', out=str(original))
-                core._member_io(args)
+                args = SimpleNamespace(cmd='_record-capture', out=str(original))
+                core._record_io(args, [str(original)])
                 self.assertEqual(Path(args.out), output)
-                self.assertEqual(args.raw_out, str(original))
+                self.assertEqual((args.core_record_work, args.core_record_session, args.core_record_instance), (str(work), 'session', 'instance-a'))
                 self.assertFalse(original.exists())
             output.rmdir()
             output.symlink_to(self.state, target_is_directory=True)
             with mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}), \
                     mock.patch.object(core, 'emit'), self.assertRaises(SystemExit):
-                core._member_io(SimpleNamespace(cmd='record', out=str(original)))
+                core._record_io(SimpleNamespace(cmd='_record-capture', out=str(original)), [str(original)])
 
     def test_deferred_record_binding_reaches_background_parent_and_worker(self) -> None:
         from types import SimpleNamespace
@@ -565,7 +531,7 @@ class CorePrivateIO(StateCase):
                 mock.patch.object(sys, 'argv', ['frostline.py']):
             import frostline_core as core
         import frostline_record as records
-        from frostline_commands import capture, specs
+        from frostline_commands import capture
 
         parent = self.state.resolve() / 'core-io'
         work = parent / 'take-1000-bound'
@@ -610,8 +576,8 @@ class CorePrivateIO(StateCase):
                 mock.patch.object(capture.os, 'statvfs', return_value=SimpleNamespace(f_bavail=100_000_000, f_frsize=4096)):
             with mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}):
                 args = core.parser().parse_args(argv[1:])
-                core._member_io(args)
-                result = capture.record(specs.RECORD.bind(args), host)
+                core._record_io(args, [requested])
+                result = capture.record(args, host)
                 self.assertTrue(result['ok'])
             worker_env = popen.call_args.kwargs['env']
             self.assertEqual(worker_env['FROSTLINE_CORE_IO_DIR'], str(work))
@@ -620,20 +586,24 @@ class CorePrivateIO(StateCase):
             worker_argv = popen.call_args.args[0][3:]
             with mock.patch.dict(os.environ, worker_env), \
                     mock.patch.object(records, 'size_take', side_effect=RuntimeError('worker cap applied')) as worker_size:
-                child = core.parser().parse_args(worker_argv)
-                core._member_io(child)
+                words = json.loads(worker_argv[worker_argv.index('--argv') + 1])
+                child = core._parse_dispatch(['record', *words])
+                child.background = child.stop = child.status = False
+                # the worker is a child of the step and carries the gate its parent set (FROSTLINE_GATED): it still binds
+                with mock.patch.object(core, 'GATED', True):
+                    core._record_io(child, words)
+                    self.assertEqual(Path(child.out), output)
+                    with mock.patch.dict(os.environ, {'FROSTLINE_RECORD_WORKER': '0', 'FROSTLINE_CORE_IO_DIR': str(work)}), \
+                            mock.patch.object(core, 'emit'), self.assertRaises(SystemExit):
+                        core._record_io(core._parse_dispatch(['record', *words]), words)   # a gated caller that is no worker is refused
+                os.environ['FROSTLINE_CORE_IO_DIR'] = str(work)
+                core._record_io(child, words)
                 with self.assertRaisesRegex(RuntimeError, 'worker cap applied'):
-                    capture.record(specs.RECORD.bind(child), host)
+                    capture.record(child, host)
                 self.assertEqual(worker_size.call_args.kwargs['cap_mb'], records.CORE_MAX_MB)
                 for key in ('FROSTLINE_RECORD_INSTANCE', 'FROSTLINE_RECORD_SESSION'):
                     worker_size.reset_mock()
                     with self.subTest(old_parent_key=key), mock.patch.dict(os.environ, {key: 'old'}), \
                             self.assertRaises(ValueError):
-                        capture.record(specs.RECORD.bind(child), host)
+                        capture.record(child, host)
                     worker_size.assert_not_called()
-                child.max_mb = records.CORE_MAX_MB + 1
-                worker_size.reset_mock()
-                with self.assertRaises(ValueError):
-                    capture.record(specs.RECORD.bind(child), host)
-                worker_size.assert_not_called()
-                self.assertIn("--max-mb must be between", host.Fail.call_args.args[1])

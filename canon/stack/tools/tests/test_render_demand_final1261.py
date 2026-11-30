@@ -69,9 +69,11 @@ class RecordHoldsItsLease(Base):
         out = Path(tempfile.mkdtemp(prefix="fl-rec-")) / "take"
         self.addCleanup(shutil.rmtree, out.parent, True)
         env = {"FROSTLINE_RECORD_WORKER": "1"} if worker else {}
-        code: int | None = None
+        # the capture step, as `_record-capture run` calls it once the Go verb has judged the words
+        args = F._parse_dispatch(["record", str(out), *words])
+        args.background = args.stop = args.status = False
+        code: int | None = 0
         with (
-            mock.patch.object(F, "ARGV", ["record", str(out), *words]),
             mock.patch.object(F, "_owner_gate", lambda *a, **k: None),
             mock.patch.object(REC, "Recorder", FakeRecorder),
             mock.patch.object(F, "read_session", lambda *a, **k: session),
@@ -80,10 +82,14 @@ class RecordHoldsItsLease(Base):
             open(os.devnull, "w") as devnull,
             contextlib.redirect_stdout(devnull),
         ):
+            from frostline_commands import capture
+
             try:
-                F.main()
+                capture.record(args, F.CommandHost(vars(F), entry_file=F.CLI_FILE))
             except SystemExit as e:
                 code = e.code if isinstance(e.code, int) else None
+            except KeyError:  # the fake recorder's summary has no clock: the take's lease was held and let go by then
+                code = None
         return code
 
     def test_a_foreground_recording_through_main_is_leased_and_lets_go(self) -> None:
@@ -98,11 +104,6 @@ class RecordHoldsItsLease(Base):
         # `record DIR --background ...` (and diffsmoke's record_start) re-runs this command in a worker, without --background
         self.record("--seconds", "1", "--region", "0,100,200,200", worker=True)
         self.assertIs(FakeRecorder.seen.get("leased"), True)
-
-    def test_status_takes_no_lease_and_builds_no_recorder(self) -> None:
-        self.record("--status")
-        self.assertNotIn("leased", FakeRecorder.seen)
-        self.assertFalse(D.leased(self.fr))
 
     def test_every_recording_path_converges_on_one_leased_run(self) -> None:
         src = (TOOLS / "frostline_commands/capture.py").read_text()

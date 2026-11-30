@@ -573,39 +573,6 @@ def r_selftest(ui, o, cfg):
 
 
 
-def r_record(ui, o, cfg):
-    """lab 4 L4-0189 (dogfood 4.34 #5): say where the frames went and, with --video, whether a video was made and why not"""
-    if o.get('stop') and o.get('pid'):   # --background
-        return [_ok(ui, 'Recording in the background  %s' % _dim(ui, '(pid %s)' % o['pid'])), '  Stop  %s' % o['stop']]
-    if 'frames_written' in o and 'kept' not in o:
-        lines = [_ok(ui, 'Recording %s · %d frames' % (o.get('state', 'unknown'), o['frames_written']))]
-        if o.get('frame_progress'):
-            lines.append('  No new frame for %.1f app s while the tree changed' % o['frame_progress']['app_s'])
-        return lines
-    lines = [_ok(ui, 'Recorded %s frames%s  %s' % (o.get('kept', '?'), (' at %s fps' % o['fps']) if o.get('fps') else '',
-                                                   _dim(ui, '(%s)' % o.get('out', ''))))]
-    if o.get('frame_gap'):
-        lines.append('  No new frame for %.1f app s while the tree changed' % o['frame_gap']['app_s'])
-    if o.get('pace_line') and (o.get('pace') or {}).get('full') is False:   # lab 5 r9 (DOGFOOD-2 N5): why so few frames
-        lines.append('  Pace   %s' % o['pace_line'])
-    budget = o.get('frame_budget') or {}
-    if budget.get('throttled_ms'):
-        rate = budget.get('recorded_fps_wall')
-        detail = '' if rate is None else ' (%.2f recorded fps)' % rate
-        lines.append('%s Frame sampling throttled for %.2f s%s' % (ui.mark('warn'), budget['throttled_ms'] / 1000, detail))
-    delivery = o.get('frame_delivery') or {}
-    if delivery.get('longest_gap_ms', 0) >= 1000:
-        lines.append('  Longest interval without a recorded frame %.2f %s s' % (
-            delivery['longest_gap_ms'] / 1000, delivery['time_base']))
-    if o.get('video'):
-        lines.append('  Video  %s' % o['video'])
-    elif o.get('video_wanted'):
-        lines.append('%s No video: %s' % (ui.mark('warn'), o.get('why') or 'the encoder failed'))
-        if o.get('next'):
-            lines.append('  %s  %s' % (_dim(ui, 'Next:'), o['next']))
-    return lines
-
-
 def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
     gb = lambda b: '%.2f GB' % ((b or 0) / 1e9) if (b or 0) >= 1e7 else '%.1f MB' % ((b or 0) / 1e6)
     cands = o.get('candidates') or []
@@ -640,7 +607,7 @@ def _device_with_label(row: dict) -> str:
     return f"{device} ({row['label']})" if row.get('label') else device
 
 
-RENDER = {'record': r_record, 'screenshot': r_screenshot, 'tap': r_point,
+RENDER = {'screenshot': r_screenshot, 'tap': r_point,
           'look': r_look, 'selftest': r_selftest, 'gc': r_gc}
 
 

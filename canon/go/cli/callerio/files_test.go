@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"frostline/api/wire"
@@ -217,5 +218,55 @@ func TestPrepareLocalAppLaunchAndRegistryName(t *testing.T) {
 				t.Fatalf("staged app archive header = %v, err = %v", header, readErr)
 			}
 		})
+	}
+}
+
+// A recording is written on the box and handed over when it ends: a folder the caller could not publish it into is refused
+// before the take starts, in words that say paths are on the machine that runs frostline (S1, eval run 1).
+func TestARecordingFolderThatCannotBeMadeIsRefusedBeforeTheTake(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "ro"), 0o555); err != nil { //nolint:gosec // a read-only folder is the case under test
+		t.Fatal(err)
+	}
+	catalog, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	grammar := catalog.Parser("record")
+	call := func(out string, extra ...string) error {
+		raw := map[string]any{"out": out}
+		for _, name := range extra {
+			raw[name] = true
+		}
+		args := schema.RawArgs{}
+		for k, v := range raw {
+			b, _ := json.Marshal(v)
+			args[k] = b
+		}
+		transfer, prepErr := callerio.Prepare(t.Context(), grammar, args, "", false)
+		if transfer != nil {
+			transfer.Close()
+		}
+		return prepErr
+	}
+	if err := call(filepath.Join(root, "new", "take")); err != nil {
+		t.Fatalf("a folder under one the caller can write: %v", err)
+	}
+	if err := call(root); err != nil {
+		t.Fatalf("an existing folder: %v", err)
+	}
+	if err := call(filepath.Join(root, "file")); err != nil {
+		t.Fatalf("a name under a writable folder: %v", err)
+	}
+	if os.Geteuid() != 0 {
+		for _, out := range []string{filepath.Join(root, "ro", "sub", "take"), "/Users/nobody/Desktop/take"} {
+			err := call(out)
+			if err == nil || !strings.Contains(err.Error(), "Paths are on the machine that runs frostline") || strings.Contains(err.Error(), "Errno") {
+				t.Fatalf("%s: %v", out, err)
+			}
+		}
+	}
+	if err := call("/Users/nobody/Desktop/take", "status"); err != nil {
+		t.Fatalf("a status reads nothing there: %v", err)
 	}
 }

@@ -27,21 +27,6 @@ def watch_window_seconds(
     return min(seconds, 0.98 * max_mb / (frame_mb * 1000.0 / interval_ms))
 
 
-def check_record_duration(duration: str | float, host: Host) -> None:
-    """Refuse take durations that cannot fit even at normal playback speed."""
-    import frostline_record as REC
-
-    requested = host.dur(duration, "--seconds", "s", n=1)
-    if requested <= 0:
-        raise host.Fail("usage", "--seconds must be more than 0")
-    if requested > REC.MAX_SECONDS:
-        raise host.Fail(
-            "usage",
-            f"--seconds {duration} exceeds the {REC.MAX_SECONDS:d} host seconds a take may last",
-            host_cap_s=REC.MAX_SECONDS,
-        )
-
-
 def _complete_failed_take(
     out: Path,
     host: Host,
@@ -54,7 +39,6 @@ def _complete_failed_take(
     summary = {"frames": 0, "kept": 0, "failure": failure, **details}
     (out / "summary.json").write_text(json.dumps(redact(summary), indent=1))
     REC.complete_identity(out)
-    host._record_publish_receipt(out)
 
 
 def record(
@@ -64,26 +48,25 @@ def record(
     session: dict | None = None,
     redact: Callable[[dict], dict] = lambda value: value,
 ) -> Result:
-    """lab 4 L4-0152: every presented frame kept once with its present time (frostline_record.py). --stop DIR ends a
-    --background recording and prints its summary."""
+    """One take's capture (frostline_record.py): in this process, or detached by `_record-capture start`. The verb is the Go core's."""
     if isinstance(a, RecordArgs):
         a = argparse.Namespace(**asdict(a))
     import frostline_record as REC
 
     work = getattr(a, "core_record_work", None)
-    core_worker = work and os.environ.get("FROSTLINE_RECORD_WORKER")
-    if core_worker and (
-        not a.core_record_instance
-        or a.core_record_instance != os.environ.get("FROSTLINE_RECORD_INSTANCE")
-        or not a.core_record_session
-        or a.core_record_session != os.environ.get("FROSTLINE_RECORD_SESSION")
-    ):
-        raise host.Fail("permission", "The deferred recording instance changed.")
-    lease = (
-        REC.core_worker_lease(work, a.core_record_instance, a.core_record_session)
-        if core_worker
-        else contextlib.nullcontext()
-    )
+    lease = contextlib.nullcontext()
+    # the take's worker, or a take run inside the call: it holds the take's lease while it writes
+    if work and not a.background:
+        worker = os.environ.get("FROSTLINE_RECORD_WORKER")
+        if worker and (
+            not a.core_record_instance
+            or a.core_record_instance != os.environ.get("FROSTLINE_RECORD_INSTANCE")
+            or not a.core_record_session
+            or a.core_record_session != os.environ.get("FROSTLINE_RECORD_SESSION")
+        ):
+            raise host.Fail("permission", "The deferred recording instance changed.")
+        bound = (work, a.core_record_instance, a.core_record_session)
+        lease = REC.core_worker_lease(*bound)
     try:
         with lease:
             return _record(a, host, session, redact)
@@ -138,8 +121,6 @@ def _record(
         not core_session or (host.read_session_raw() or {}).get("id") != core_session
     ):
         raise host.Fail("permission", "The recording source session changed.")
-    if host.USERS.multi_user() and (getattr(a, "status", False) or a.stop):
-        host._take_source(a.out)
     try:  # a switch whose recorder was killed keeps the device writing raw frames: whoever looks first removes it
         _s0 = host.read_session()
         if (
@@ -153,104 +134,6 @@ def _record(
             REC.reap_switch(host.frames(_s0), own_pid=os.getpid())
     except Exception:  # noqa: BLE001 - advisory
         pass
-    if getattr(
-        a, "status", False
-    ):  # lab 5 r6: what a running (or finished) take is doing, without stopping it
-        try:
-            live = json.loads((Path(a.out) / "live.json").read_text())
-        except (OSError, ValueError):
-            raise host.Fail(
-                "not-found",
-                f"no recording status at {a.out} (live.json): not a recording directory, or the take has not "
-                "started",
-                next="frostline record DIR --background ..., then frostline record --status DIR",
-            ) from None
-        live = dict(live)
-        if live.get("state") in (
-            "recording",
-            "waiting-for-motion",
-        ):  # the worker says so while it can; this says it when it cannot
-            ident = {}
-            try:
-                ident = json.loads((Path(a.out) / "session.json").read_text())
-            except (OSError, ValueError):
-                pass
-            gone = (
-                host.session_end_info(ident.get("session"))
-                if isinstance(ident, dict)
-                else None
-            )
-            alive = host._recorder_alive(a.out)
-            if gone:
-                live.update(
-                    state="session-ended",
-                    session_ended=gone,
-                    note="the device session is over ({}): the take ends with the "
-                    "frames it has; frostline record --stop {} returns them".format(
-                        gone["reason"], a.out
-                    ),
-                )
-            elif alive is False:
-                live.update(
-                    state="recorder-gone",
-                    note="the recorder process is no longer running and wrote no summary: frostline "
-                    f"record --stop {a.out} returns what is on disk",
-                )
-        return dict(live, ok=True, out=str(Path(a.out).resolve()))
-    if a.stop:
-        try:
-            summ = REC.stop(a.out, wait=60)
-        except (REC.OwnershipError, OSError, ValueError, TypeError) as e:
-            if host.OUTS is not None:
-                host.OUTS.forget(a.out)
-            raise host.Fail(
-                "ownership",
-                str(e),
-                recovery=[
-                    {
-                        "path": str(a.out),
-                        "role": "recording",
-                        "state": "retained; stop incomplete",
-                        "authorization": "service-administrator",
-                    }
-                ],
-            ) from e
-        host._record_publish_receipt(a.out)
-        if summ.get(
-            "already_ended"
-        ):  # lab 5 r11: nothing was stopped; the answer is the ended take's own result
-            summ["note"] = (
-                "this recording had already ended; this is its result (nothing was stopped)"
-            )
-        if summ.get(
-            "failure"
-        ):  # lab 5 r6: the worker's verdict (a still take) is this command's result too
-            return dict(
-                summ,
-                ok=False,
-                error=summ["failure"]["kind"],
-                message=summ["failure"]["message"],
-                next=summ["failure"].get("next")
-                or host.NEXT_BY_KIND.get(summ["failure"]["kind"]),
-                out=str(Path(a.out).resolve()),
-            )
-        if summ.get("recovered") and not summ.get(
-            "kept"
-        ):  # a recorder that died without frames: say so, never a bare failure
-            return dict(
-                summ,
-                ok=False,
-                error="recorder-gone",
-                message=summ["note"],
-                out=str(Path(a.out).resolve()),
-            )
-        return dict(
-            summ,
-            ok=not summ.get("error")
-            and summ.get("encode_status") != "failed"
-            and summ.get("kept", 0) > 0,
-            out=str(Path(a.out).resolve()),
-        )
     import frostline_region_record as REGION
 
     element = getattr(a, "element", None)
@@ -264,37 +147,16 @@ def _record(
                 rect = REGION.point_rect(rect)
         except REGION.RegionError as error:
             raise host.Fail(error.code, str(error)) from error
-        if a.raw or a.region or (element is not None and rect is not None):
-            raise host.Fail(
-                "usage", "choose one crop target, with PNG frames and without --region"
-            )
-    region = None
-    if a.region:
-        try:
-            region = [int(float(v)) for v in a.region.split(",")]
-            assert len(region) == 4
-        except (ValueError, AssertionError):
-            raise host.Fail("usage", "--region x,y,w,h (points)") from None
-    # Either time unit requested above the wall ceiling is impossible, even
-    # before resolving the device. App seconds can only add more wall time.
+    # The words' own checks (the host cap on --seconds, the options that exclude each other, --scale, --min-frames and the
+    # bounds) are the Go verb's: this step is asked only for a take it has judged.
+    region = [int(float(v)) for v in a.region.split(",")] if a.region else None
     default_duration = a.seconds is None
     duration = 10.0 if default_duration else a.seconds
-    check_record_duration(duration, host)
-    if a.scale not in ("native", "1", "2", "3"):
-        raise host.Fail("usage", "--scale native|1|2|3")
     video_format = getattr(a, "video_format", None)
     trim_idle = getattr(a, "trim_idle", None)
     if trim_idle is not None:
         trim_idle = host.dur(
             trim_idle, "--trim-idle", "s", n=host.session_time_scale(session)
-        )
-        if trim_idle < 0.001:
-            raise host.Fail(
-                "usage", "--trim-idle caps frame holds at a duration of at least 1 ms"
-            )
-    if a.raw and (video_format or trim_idle is not None):
-        raise host.Fail(
-            "usage", "--video-format and --trim-idle encode PNG frames. Drop --raw."
         )
     a.video = a.video or bool(video_format or trim_idle is not None)
     video_format = video_format or "mkv"
@@ -305,16 +167,6 @@ def _record(
         getattr(a, "start_on_motion", False),
         getattr(a, "motion_timeout", REC.MOTION_TIMEOUT),
     )
-    if min_frames < 1:
-        raise host.Fail(
-            "usage",
-            "--min-frames is 1 or more (1 keeps a take of a still screen; the default 2 fails it)",
-        )
-    if not (0 < motion_timeout <= REC.MAX_MOTION_TIMEOUT):
-        raise host.Fail(
-            "usage",
-            f"--motion-timeout must be in (0, {REC.MAX_MOTION_TIMEOUT:d}] app seconds",
-        )
     owner_gone = None
     if getattr(
         a, "owner", None
@@ -337,11 +189,6 @@ def _record(
 
     authorize = _take_authority(host, s, core_work)
 
-    if a.raw and a.video:
-        raise host.Fail(
-            "usage",
-            "--raw writes unencoded frames and --video encodes PNGs: drop --raw (PNG is the default; a 3x raw frame is 12.6 MB)",
-        )
     interval_ms = host.record_interval_ms(a)
     native_rate = host.native_pacing_rate(s) if getattr(a, "native", False) else None
     out = Path(a.out).resolve()
@@ -361,18 +208,11 @@ def _record(
         raise host.Fail(
             "ownership", "recording evidence already exists; use a new output directory"
         )
-    raw_out = getattr(a, "raw_out", None)
-    stage = Path(raw_out) if raw_out and raw_out != a.out and not core_work else None
     scratch = host.R / "tmp" if native_rate or crop else None
     try:
-        disk_use = REC.take_disk_use(out, scratch, stage)
+        disk_use = REC.take_disk_use(out, scratch)
     except OSError as e:
         raise host.Fail("permission", f"cannot check recording space: {e}") from e
-    if core_work and a.max_mb is not None and not 1 <= a.max_mb <= REC.CORE_MAX_MB:
-        raise host.Fail(
-            "usage",
-            f"--max-mb must be between 1 and {REC.CORE_MAX_MB:d} for core recordings",
-        )
     REC.size_take(
         a,
         interval_ms,
@@ -435,9 +275,8 @@ def _record(
                 f"less than {budget} + 2 GB free under {path} ({free / 1e3:.1f} GB free, {needed / 1e3:.1f} GB needed)",
                 next=next_hint,
             )
-    host._stage_umask(out)
     if (
-        a.video and not a.raw and not a.stop and not REC.ffmpeg()
+        a.video and not a.raw and not REC.ffmpeg()
     ):  # lab 4 L4-0189 (dogfood 4.34 #5): say so before recording
         print(
             f"frostline record: --video needs ffmpeg, which is not installed: {host.FFMPEG_INSTALL} (recording the frames only)",
@@ -459,18 +298,16 @@ def _record(
     if (
         a.background
     ):  # the same command in its own session; --stop DIR (or DIR/stop) ends it
-        raw = getattr(
-            a, "raw_out", None
-        )  # L4-0233: a member's recorder writes the service user's scratch, not the stage
-        argv = [sys.executable, "-B", str(Path(host.entry_file).resolve())] + [
-            str(out) if raw and x == raw else x
-            for x in sys.argv[1:]
-            if x != "--background"
-        ]
+        # the worker is this step again, in its own session, with the words the take was judged on and the sizes it was given
+        words: list[str] = list(getattr(a, "core_record_words", ()))
         if default_duration:
-            argv += ["--seconds", str(a.seconds)]
+            words += ["--seconds", str(a.seconds)]
         if getattr(a, "max_mb_auto", None):
-            argv += ["--max-mb", str(a.max_mb)]
+            words += ["--max-mb", str(a.max_mb)]
+        step = sys.argv.index("_record-capture") if "_record-capture" in sys.argv else 1
+        entry = sys.argv[1:step]  # the global flags the step was given
+        cli = [sys.executable, "-B", str(Path(host.entry_file).resolve())]
+        argv = [*cli, *entry, "_record-capture", "run", "--argv", json.dumps(words)]
         worker_env = dict(
             os.environ,
             FROSTLINE_RECORD_WORKER="1",
@@ -481,24 +318,15 @@ def _record(
             worker_env["FROSTLINE_RECORD_INSTANCE"] = a.core_record_instance
         with open(out / "recorder.json", "wb") as record_log:
             # the worker's progress lines would land in recorder.json (its stdout): it reports through DIR/live.json only
-            keep_scratch = True
-            try:
-                p = subprocess.Popen(
-                    argv,
-                    stdin=subprocess.DEVNULL,
-                    stdout=record_log,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                    close_fds=True,
-                    env=worker_env,
-                )
-            except (OSError, ValueError):
-                keep_scratch = False
-                raise
-            finally:
-                # An interrupted launch may already have a detached child.
-                if keep_scratch and stage is not None and host.OUTS is not None:
-                    host.OUTS.forget(a.out)
+            p = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=record_log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                close_fds=True,
+                env=worker_env,
+            )
         # The worker publishes its own PID with the rest of the take identity.
         # A parent-created PID file would collide with repeat-start refusal.
         deadline = time.time() + 5
@@ -828,7 +656,6 @@ def _record(
             "this kit has no present record (FRAMES/display.present): times are when each frame was first seen, presented frames uncounted"
         )
     REC.complete_identity(out)
-    host._record_publish_receipt(out)
     if failure:
         return dict(
             summ,

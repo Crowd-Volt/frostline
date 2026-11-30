@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"frostline/api/wire"
 	"frostline/schema"
@@ -126,6 +127,12 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 	if result.add {
 		signSource(args)
 	}
+	if grammar.Prog == "frostline record" && !bundles && !recordFlag(args, "status") {
+		if err := checkRecordFolder(result.destinations["out"]); err != nil {
+			result.Close()
+			return nil, err
+		}
+	}
 	if result.flowRoot != "" {
 		args["flow_root"], _ = json.Marshal(result.flowRoot)
 	}
@@ -133,6 +140,38 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 		result.add3(wire.FDSpec{Name: "app", Kind: wire.FDInFile}, result.plist)
 	}
 	return result, nil
+}
+
+func recordFlag(args schema.RawArgs, name string) bool { return string(args[name]) == "true" }
+
+// checkRecordFolder refuses, before the take starts, a folder the caller could not publish it into: the take is written on the
+// box and handed over when it ends, so a folder of the agent's own machine (/Users/me/take) would else cost a whole take (S1,
+// eval run 1: say that paths are on the machine that runs frostline).
+func checkRecordFolder(target *destination) error {
+	if target == nil {
+		return nil
+	}
+	probe := target.path
+	for {
+		info, err := os.Stat(probe)
+		if err == nil {
+			if info.IsDir() && syscall.Access(probe, 2|1) == nil {
+				return nil
+			}
+			what := "is not a folder you can create"
+			if !info.IsDir() {
+				what = "is not a folder"
+			}
+			return fmt.Errorf("cannot use %s as the output folder on the Frostline machine (%s). Paths are on the machine that runs frostline, not on yours: "+
+				"pick a folder there (for example /tmp/take), or keep a recording in code mode and read it through frostline artifacts", target.path, what)
+		}
+		parent := filepath.Dir(probe)
+		if !errors.Is(err, os.ErrNotExist) || parent == probe {
+			return fmt.Errorf("cannot use %s as the output folder on the Frostline machine (%s). Paths are on the machine that runs frostline, not on yours: "+
+				"pick a folder there (for example /tmp/take), or keep a recording in code mode and read it through frostline artifacts", target.path, "is not usable")
+		}
+		probe = parent
+	}
 }
 
 func (t *Transfer) prepareValue(ctx context.Context, kind schema.IOKind, argument *schema.Argument, raw json.RawMessage, home string, team bool) (json.RawMessage, error) {
@@ -303,6 +342,9 @@ func (t *Transfer) Artifact(ctx context.Context, frame wire.Artifact, source *os
 		return WriteFile(ctx, target.path, source, frame.Size, os.FileMode(frame.Mode))
 	}
 	if target.recording {
+		if t.bundles { // a remote call's archive is the file this front downloaded, not a descriptor the box passed
+			return writeDir(ctx, target.path, source, frame.Size, false)
+		}
 		return writeRecording(ctx, target.path, source, frame.Size)
 	}
 	return WriteDir(ctx, target.path, source, frame.Size)

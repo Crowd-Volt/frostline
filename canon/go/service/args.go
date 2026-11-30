@@ -79,11 +79,7 @@ func SchemaDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 		if !route.audited {
 			continue
 		}
-		decode := route.decoder
-		if name == "record" {
-			decode = deferredRecordDecoder(cat.Parser(name), decode)
-		}
-		out[name] = decode
+		out[name] = route.decoder
 	}
 	return out
 }
@@ -104,54 +100,6 @@ func NativeDecoders(cat *schema.Catalog) map[string]ArgsDecoder {
 		}
 	}
 	return out
-}
-
-// deferredRecordDecoder exposes only the bounded deferred recorder. Options
-// that start secondary encoders or acquire external leases require their own audit.
-func deferredRecordDecoder(grammar *schema.Grammar, decode ArgsDecoder) ArgsDecoder {
-	return func(raw json.RawMessage) (Args, error) {
-		args, err := decode(raw)
-		if err != nil {
-			return nil, err
-		}
-		decoded, ok := args.(schemaArgs)
-		if !ok {
-			return nil, ErrArgs
-		}
-		record, ok := decoded.typed.(*schema.RecordArgs)
-		if !ok {
-			return nil, ErrArgs
-		}
-		actions := 0
-		for _, flag := range []*bool{record.Background, record.Stop, record.Status} {
-			if flag != nil && *flag {
-				actions++
-			}
-		}
-		if actions != 1 {
-			return nil, fmt.Errorf("%w: choose exactly one of --background, --stop or --status", ErrArgs)
-		}
-		background := record.Background != nil && *record.Background
-		if record.MaxMb != nil && (*record.MaxMb < 1 || *record.MaxMb > 3840) {
-			return nil, fmt.Errorf("%w: --max-mb must be between 1 and 3840 for a deferred take", ErrArgs)
-		}
-		for _, argument := range grammar.Arguments {
-			raw := decoded.raw[argument.Name]
-			if len(raw) == 0 || isNull(raw) || sameJSON(raw, argument.Default) {
-				continue
-			}
-			switch argument.Name {
-			case "background", "stop", "status", "out", "hard_timeout":
-				continue
-			case "seconds", "fps", "every", "max_mb", "min_frames", "no_audio", "raw", "scale":
-				if background {
-					continue
-				}
-			}
-			return nil, fmt.Errorf("%w: unsupported deferred recording argument %q", ErrArgs, argument.Name)
-		}
-		return args, nil
-	}
 }
 
 func pushFileDecoder(decode ArgsDecoder) ArgsDecoder {
@@ -263,14 +211,14 @@ func TypedArguments(args Args) schema.Arguments {
 	return a.typed
 }
 
-// RecordArguments returns generated arguments for the recording bridge.
+// RecordArguments returns generated arguments for the recording bridge (empty ones for a call that carries none of the kind).
 func RecordArguments(args Args) *schema.RecordArgs {
-	a, ok := args.(schemaArgs)
-	if !ok {
-		return nil
+	if a, ok := args.(schemaArgs); ok {
+		if record, isRecord := a.typed.(*schema.RecordArgs); isRecord && record != nil {
+			return record
+		}
 	}
-	record, _ := a.typed.(*schema.RecordArgs)
-	return record
+	return &schema.RecordArgs{}
 }
 
 // FileArgument returns a typed path value from decoded schema arguments.

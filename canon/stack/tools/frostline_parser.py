@@ -439,6 +439,12 @@ def build_parser(
         )  # (hidden): `relaunch` as the Go verb (service/verbs/lifecycle/relaunch.go) asks for it
         rs.add_argument("--argv", required=True)
         rs.add_argument("--app-path", default=None)
+    if wanted("_record-capture"):
+        rc = sub.add_parser(
+            "_record-capture"
+        )  # (core-only): the capture of `record`, one phase per process, asked by the Go verb (service/verbs/lifecycle/record.go) once it has judged the words
+        rc.add_argument("phase", choices=["start", "run"])
+        rc.add_argument("--argv", required=True)
     if wanted("_test-step"):
         ts = sub.add_parser(
             "_test-step"

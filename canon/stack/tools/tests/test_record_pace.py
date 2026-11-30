@@ -1,21 +1,19 @@
 """lab 5 r9 (DOGFOOD-2 N5): a take says how many frames it holds against the frames a 60 fps motion of that length would
 show, the longest hold, and what to try. A slow-motion take of a transition kept 4 frames (0, 90, 98, 131 ms) and its
 summary said "composed None fps and None new fps": nothing an agent could act on."""
-from _scratch import scratch_dir
 import os
 import sys
-import tempfile
 import unittest
 from pathlib import Path
+
+from _scratch import scratch_dir
 
 sys.dont_write_bytecode = True
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault('FROSTLINE_HOME', str(TOOLS.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-pace-'))
-import frostline_human as H   # noqa: E402
-import frostline_record as R   # noqa: E402
-import frostline_ui as U   # noqa: E402
+import frostline_record as R  # noqa: E402
 
 
 class Pace(unittest.TestCase):
@@ -57,16 +55,6 @@ class Pace(unittest.TestCase):
         self.assertEqual(R.motion_pace([])['line'], 'nothing moved while recording')
         self.assertIn('changed once', R.motion_pace([12.0])['line'])
         self.assertIsNone(R.motion_pace([12.0])['full'])
-
-    def test_plain_output_shows_the_line_only_when_frames_are_short(self):
-        ui = U.UI(json_out=False)
-        short = R.motion_pace([0, 90, 98, 131], ts_n=8)
-        lines = H.render(ui, 'record', {'ok': True, 'kept': 4, 'out': '/tmp/x', 'pace': short, 'pace_line': short['line']})
-        self.assertTrue(any(x.strip().startswith('Pace') and '--time-scale 16' in x for x in lines))
-        full = R.motion_pace([i * 1000.0 / 60 for i in range(31)])
-        lines = H.render(ui, 'record', {'ok': True, 'kept': 31, 'out': '/tmp/x', 'pace': full, 'pace_line': full['line']})
-        self.assertFalse(any('Pace' in x for x in lines))
-
 
 if __name__ == '__main__':
     unittest.main()

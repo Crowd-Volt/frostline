@@ -86,7 +86,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'data', 'devices', 'doctor', 'down', 'expect', 'find', 'flow', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'push-file', 'relaunch', 'remove', 'report', 'screenshot', 'snapshot', 'stats', 'status', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
+GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'data', 'devices', 'doctor', 'down', 'expect', 'find', 'flow', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'record', 'push-file', 'relaunch', 'remove', 'report', 'screenshot', 'snapshot', 'stats', 'status', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
                        'up', 'version', 'wait', 'wait-for', 'wait-stable'})
 
 
@@ -2660,6 +2660,7 @@ def cmd_selftest(a):
 
 
 READAHEAD_TOOL = Path(CLI_FILE).resolve().parent / 'readahead.py'
+READAHEAD_RECORD = 'record'   # the readahead tool's own verb, not frostline's
 
 
 def readahead_dir():
@@ -5142,7 +5143,7 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
         ra = readahead_dir() if overlay_source is None else None   # lab 4 L4-0051: stock pages touched up to first UI
         if ra is not None and s.get('prefix'):
             app_key = readahead_key((s.get('app') or {}).get('source'))
-            subprocess.Popen([sys.executable, '-B', '-I', str(READAHEAD_TOOL), 'record', str(ra / (app_key + '.marshal')), s['prefix']],
+            subprocess.Popen([sys.executable, '-B', '-I', str(READAHEAD_TOOL), READAHEAD_RECORD, str(ra / (app_key + '.marshal')), s['prefix']],
                              stdout=open(run / 'readahead-record.json', 'wb'), stderr=subprocess.STDOUT,
                              stdin=subprocess.DEVNULL, start_new_session=True)
         return supervise_tail(s, proc, stop_file, update, run, None)
@@ -7349,33 +7350,6 @@ def _launch_time_scale(s: "LegacySession") -> "tuple[int, int | None] | None":
     return (n, epoch)
 
 
-def _record_publish_receipt(out):
-    """Completed admin takes write directly to a caller stage, outside Outputs.
-
-    mkstemp deliberately keeps the worker receipt private during capture. Only
-    after completion, use the same identity-checked ACL preparation as Outputs
-    to let the authenticated caller copy it. Never widen modes as a fallback.
-    """
-    if not MULTI or GATED or not CALLER or not USERS.is_admin(CALLER) or OUTS is not None:
-        return
-    out = Path(out)
-    if not os.path.lexists(out / 'recorder-identity.json'):
-        return   # Legacy recordings have no private worker receipt.
-    try:
-        fd = USERS.stage_open(CALLER, out, os.O_RDONLY | os.O_DIRECTORY)
-    except USERS.StageError:
-        return   # Direct admin paths outside authenticated client stages.
-    try:
-        USERS.Outputs(CALLER, AGENT_ROOT / 'outputs', strict_acl=True)._prepare(
-            fd, 'recorder-identity.json', read_only=True)
-    except OSError as e:
-        raise Fail('publication', 'recording receipt publication failed; retain %s (%s)' % (out, e),
-                   recovery=[{'path': str(out), 'role': 'recording', 'state': 'retained; publication incomplete',
-                              'authorization': 'service-administrator'}]) from e
-    finally:
-        os.close(fd)
-
-
 SESSION_END_WORDS = {'app bound reached': 'its --minutes limit ran out', 'bound': 'its --minutes limit ran out',
                      'down': 'it was taken down (frostline down)', 'app exited': 'the app exited and took the session with it'}
 
@@ -7520,19 +7494,6 @@ def record_fit(a, s, n, frames_dir, interval_ms, now=None, stream=None):
                           'full after %.1f app s and the take ends there with the frames kept. Cap it with --fps 15 (%d MB for %g s), or '
                           'raise --max-mb' % (frame_mb, round(frame_mb * 60), a.max_mb, a.max_mb / (frame_mb * 60), round(secs * 15 * frame_mb), secs))
     return fit
-
-
-def _recorder_alive(out):
-    """True/False for the take's recorder process from DIR/recorder.pid; None when that is not known"""
-    try:
-        pid = int((Path(out) / 'recorder.pid').read_text())
-    except (OSError, ValueError):
-        return None
-    try:
-        state = Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()[0]
-    except (OSError, IndexError):
-        return False
-    return state != 'Z'
 
 
 def session_end_info(session_id, home=None):
@@ -15256,6 +15217,61 @@ def cmd_relaunch_step(a):
     return lifecycle.relaunch_step(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
+def _record_io(a, words):
+    """the take's private folder, from the identity the core wrote in it (FROSTLINE_CORE_IO_DIR: the core's own): its session and
+    instance bind the recorder and its worker to this take, a.out is the folder the recorder writes; the worker keeps its parent's gate"""
+    core_io = os.environ.pop('FROSTLINE_CORE_IO_DIR', '')
+    try:
+        service = Path('/etc/frostline/user').read_text().strip()
+        work = Path(core_io)
+        parent = (R / 'core-io').resolve(strict=True)
+        st = work.lstat()
+        if ((GATED and os.environ.get('FROSTLINE_RECORD_WORKER') != '1') or os.getuid() != USERS.user_uid(service) or os.geteuid() != os.getuid()
+                or not work.name.startswith('take-') or work.parent != parent
+                or not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid()
+                or stat.S_IMODE(st.st_mode) != 0o700):
+            raise ValueError('invalid private caller I/O directory')
+        output = work / 'output'
+        info = output.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+            raise ValueError('invalid private recording directory')
+        identity_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        with os.fdopen(os.open(work / 'identity.json', identity_flags), 'rb') as handle:
+            st = os.fstat(handle.fileno())
+            identity_bytes = handle.read(4097) if stat.S_ISREG(st.st_mode) else b''
+        identity = json.loads(identity_bytes)
+        if (st.st_uid != os.getuid() or st.st_nlink != 1 or stat.S_IMODE(st.st_mode) != 0o600
+                or len(identity_bytes) > 4096 or not isinstance(identity, dict)
+                or identity.get('boot_id') != _boot_id()
+                or not isinstance(identity.get('instance'), str) or not identity['instance']
+                or not isinstance(identity.get('session_id'), str) or not identity['session_id']):
+            raise ValueError('invalid private recording identity')
+    except (OSError, ValueError):
+        _refuse('record', ('invalid private recording directory', 'retry through the frostline command'))
+    a.core_record_session, a.core_record_instance = identity['session_id'], identity['instance']
+    a.core_record_work, a.core_record_words = str(work), words
+    a.out = str(output)
+
+
+def cmd_record_capture(a):
+    """`_record-capture start|run` (core-only: the take's capture, which the Go verb asks for after it has judged the words):
+    start launches the recorder detached and answers once it writes, run is a take to its end in this process (it is also the
+    detached recorder itself). The take's private folder is the core's; the verb, its checks, --stop and --status are Go's."""
+    from frostline_commands import capture
+
+    _core_step_only('_record-capture', a.phase == 'run' and os.environ.get('FROSTLINE_RECORD_WORKER') == '1')
+    try:
+        words = json.loads(a.argv)
+        if not isinstance(words, list) or not all(isinstance(w, str) for w in words) or {'--background', '--stop', '--status'} & set(words):
+            raise ValueError(a.argv)
+        args = _parse_dispatch(['record', *words])
+    except (ValueError, SystemExit):
+        raise Fail('usage', 'the capture step is asked with the words of one take', next='frostline record --help')
+    args.background, args.stop, args.status = a.phase == 'start', False, False
+    _record_io(args, words)
+    return capture.record(args, CommandHost(globals(), entry_file=CLI_FILE))
+
+
 def cmd_warm_app(a):
     from frostline_commands import lifecycle
 
@@ -15573,14 +15589,13 @@ def _member_io(a):
     _member_installed_apps(a)
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
-    bound_io = a.cmd in ('flow', 'record')
+    bound_io = a.cmd in ('flow',)
     core_io = os.environ.pop('FROSTLINE_CORE_IO_DIR', '') if bound_io else ''
     if a.cmd == 'flow' and not core_io:   # the flow engine is a step of the core's `flow`: it takes the caller's files from the core's run folder
         _refuse('flow', ('flow runs through the installed frostline command', 'frostline flow FILE.yaml'))
     if bound_io and core_io:
         prefix, name = {
             'flow': ('archive-', 'plan.yaml'),
-            'record': ('take-', 'output'),
         }[a.cmd]
         try:
             service = Path('/etc/frostline/user').read_text().strip()
@@ -15623,31 +15638,6 @@ def _member_io(a):
             except (OSError, ValueError):
                 _refuse(a.cmd, ('invalid flow input', 'retry through the frostline command'))
             return
-        if a.cmd == 'record':
-            try:
-                output = work / name
-                info = output.lstat()
-                if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
-                        or stat.S_IMODE(info.st_mode) != 0o700):
-                    raise ValueError('invalid private recording directory')
-                identity_flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
-                with os.fdopen(os.open(work / 'identity.json', identity_flags), 'rb') as handle:
-                    st = os.fstat(handle.fileno())
-                    identity_bytes = handle.read(4097) if stat.S_ISREG(st.st_mode) else b''
-                identity = json.loads(identity_bytes)
-                if (st.st_uid != os.getuid() or st.st_nlink != 1 or stat.S_IMODE(st.st_mode) != 0o600
-                        or len(identity_bytes) > 4096 or not isinstance(identity, dict)
-                        or identity.get('boot_id') != _boot_id()
-                        or not isinstance(identity.get('instance'), str) or not identity['instance']
-                        or not isinstance(identity.get('session_id'), str) or not identity['session_id']):
-                    raise ValueError('invalid private recording identity')
-                a.core_record_session = identity['session_id']
-                a.core_record_instance = identity['instance']
-                a.raw_out, a.out = a.out, str(output)
-                OUTS.map[a.out] = a.raw_out
-                a.core_record_work = str(work)
-            except (OSError, ValueError):
-                _refuse(a.cmd, ('invalid private recording directory', 'retry through the frostline command'))
             return
         private = str(work / name)
         OUTS.map[private] = a.path
@@ -15662,18 +15652,6 @@ def _member_io(a):
     try:
         if cmd == 'snapshot' and a.out and not a.action:
             a.out = OUTS.dir(a.out)
-        elif cmd == 'record':
-            raw = a.out
-            if getattr(a, 'status', False):   # lab 5 r6: read the running take's live.json where it is; move nothing
-                a.out = OUTS.dir(raw, key=True, existing=True)
-                OUTS.forget(a.out)
-            elif a.stop:
-                a.out = OUTS.dir(raw, key=True, existing=True)
-            elif a.background:
-                a.out = OUTS.dir(raw, key=True)
-            else:
-                a.out = OUTS.dir(raw, skip_empty=True)
-            a.raw_out = raw
         # lab 4 L4-0240 (#438 review #3 R3): input paths are read as the service user: only what the member could read
         inputs = _member_inputs(a)
         for x in inputs:
@@ -15894,7 +15872,7 @@ def main(*, headless_tree=None):
     if headless_tree is not None and (argv[:1] != ['test'] or '--headless' not in argv):
         sys.exit(EXIT['usage'])
     _member_child_env()   # L4-0240 (review #3 R4): before exec, test and every launch read them
-    if MULTI and not GATED and argv and not (CORE_STEP and argv[0] in ('_down-step', '_test-step', '_up-step', '_relaunch-step', '_warm-app', '_host-step')):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
+    if MULTI and not GATED and argv and not ((CORE_STEP or (argv[0] == '_record-capture' and os.environ.get('FROSTLINE_RECORD_WORKER') == '1')) and argv[0] in ('_down-step', '_test-step', '_up-step', '_relaunch-step', '_warm-app', '_host-step', '_record-capture')):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
         refused = USERS.setup_check(argv[0], argv[1:], CALLER) or USERS.hidden_check(argv[0], CALLER)
         if refused:
             _refuse(argv[0], refused)
@@ -16024,20 +16002,21 @@ def main(*, headless_tree=None):
     if not _app_data_snapshot:
         _sessionless_device(a.cmd)
     global READ_GATE, OUTS
-    READ_GATE = (a.cmd in USERS.DEVICE_READS and not _app_data_snapshot) or (a.cmd == 'control' and a.action == 'status') or a.cmd == '_host-step'
-    read_command = READ_GATE or a.cmd in USERS.RESOLVED_READS
+    read_verb = 'record' if a.cmd == '_record-capture' else a.cmd   # the capture step is read as the verb it serves (a device read)
+    READ_GATE = (read_verb in USERS.DEVICE_READS and not _app_data_snapshot) or (a.cmd == 'control' and a.action == 'status') or a.cmd == '_host-step'
+    read_command = READ_GATE or read_verb in USERS.RESOLVED_READS
     if a.cmd == 'doctor' and a.bisect:
         read_command = False
     READ_SOURCES.clear()
     if read_command:
         if USERS.multi_user() and USERS.read_actor()[0] is None:
             _refuse(a.cmd, ('Frostline could not resolve the account requesting this read.', 'frostline devices'))
-        if READ_GATE and a.cmd not in ('logs', 'record', 'audio', 'status', 'snapshot', '_host-step'):
+        if READ_GATE and read_verb not in ('logs', 'record', 'audio', 'status', 'snapshot', '_host-step'):
             if denied := USERS.read_denial(AGENT_ROOT, DEVICE, read_session()):
                 _refuse(a.cmd, (denied, 'frostline devices'))
     if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG, a.cmd)):
         _refuse(a.cmd, refused)
-    gate_cmd = {'_up-step': 'up', '_relaunch-step': 'relaunch', '_test-step': 'test'}.get(a.cmd, a.cmd)   # a step is gated as the verb it serves
+    gate_cmd = {'_up-step': 'up', '_relaunch-step': 'relaunch', '_test-step': 'test', '_record-capture': 'record'}.get(a.cmd, a.cmd)   # a step is gated as the verb it serves
     if not read_command and a.dev_overlay is None and a.cmd != '_supervise' and not (gate_cmd == 'up' and _DEV_ARG == 'auto'):
         _owner_gate(gate_cmd, force, sub=getattr(a, 'action', None))
     if a.cmd == '_supervise' and not a.pool_refill:
@@ -16067,11 +16046,6 @@ def main(*, headless_tree=None):
             selected = read_session()
             if selected and selected.get('state') not in ('ended', 'failed'):
                 require_read(selected, DEVICE)
-        if a.cmd == 'record' and a.background and a.seconds is not None and not (a.stop or a.status):
-            from frostline_commands.capture import check_record_duration
-
-            # Reject impossible starts before asking a member to stage an output.
-            check_record_duration(a.seconds, CommandHost(globals()))
         _member_io(a)
         if a.cmd in INPUT_COMMANDS - {'relaunch'}:
             _raise_if_app_exited(read_session() or {})
@@ -16103,7 +16077,7 @@ def main(*, headless_tree=None):
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': core_only_verb,
                   'forward': core_only_verb, '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,
                   'net': core_only_verb, 'snapshot': core_only_verb, 'selftest': cmd_selftest,
-                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_down-step': cmd_down_step, '_host-step': cmd_host_step, '_test-step': cmd_test_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]
+                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_record-capture': cmd_record_capture, '_down-step': cmd_down_step, '_host-step': cmd_host_step, '_test-step': cmd_test_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]
             out = fn(a)
         action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
         if action_ok:

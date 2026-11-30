@@ -1,0 +1,671 @@
+package lifecycleverbs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/domain/logs"
+	"frostline/domain/status"
+	"frostline/ports"
+	"frostline/schema"
+	"frostline/service"
+)
+
+// Take is one recording in the core's custody: the private folder its recorder writes, bound to the caller, the device and the
+// session it was started on. The custody is the core's (cmd/frostline-core): this verb asks for it and never opens a path a
+// caller named.
+type Take interface {
+	// Path is the take's private folder, which the capture step is told (FROSTLINE_CORE_IO_DIR); the recorder writes the folder
+	// named output in it.
+	Path() string
+	// Check says the take's session is still the device's: it is asked right before a step starts.
+	Check() error
+	// Send hands the finished folder to the caller as the call's artifact; the folder is then kept as handed over.
+	Send(ctx context.Context, c *service.Request) error
+	// Exported says the folder has been handed to the caller.
+	Exported() bool
+	// Discard removes the take unless a recorder still holds it.
+	Discard(ctx context.Context) error
+	Close()
+}
+
+// Takes is the core's custody of recordings. Begin makes a new take for the call's output name, Open finds the one a stop or a
+// status names (the caller's own, on this device and session).
+type Takes interface {
+	Begin(ctx context.Context, c *service.Request) (Take, error)
+	Open(ctx context.Context, c *service.Request) (Take, error)
+}
+
+// The refusals the custody gives (the verb says each in the CLI's words).
+var (
+	ErrTakeNone    = errors.New("no such recording")
+	ErrTakeExists  = errors.New("the recording's folder is taken")
+	ErrTakeSpace   = errors.New("no room for the recording")
+	ErrTakeSession = errors.New("the recording's source session is not the device's now")
+)
+
+// Record serves `frostline record` (frostline_commands.capture.record): it checks the words, keeps the take's custody, asks the
+// capture step for the take, ends it on --stop and answers what a running or finished take says. The capture itself, the device
+// runtime (the present record, the frame writers, the encoder), is the host's step until the runtime is Go.
+type Record struct {
+	Steps    ports.RecordSteps
+	Folders  ports.RecordFolders
+	Takes    Takes
+	Sessions DownSessions
+	Reads
+	StopWait time.Duration
+}
+
+// Native is `record`, ready to register: authz counts it among the device reads (a member records a device they may read), so
+// it is a late read, applying the read gate itself.
+func (h *Record) Native() service.Native {
+	return service.Native{Name: "record", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: true}
+}
+
+type recordAction int
+
+const (
+	recordForeground recordAction = iota
+	recordBackground
+	recordStopTake
+	recordStatusTake
+)
+
+// Handle answers one record call.
+func (h *Record) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
+	started := h.now()
+	args, ok := typedArgs[schema.RecordArgs](c.Args)
+	if !ok {
+		return service.Reply{}, failure(wire.CodeUsage, "record takes no arguments of that kind")
+	}
+	action := recordForeground
+	chosen := 0
+	for _, choice := range []struct {
+		set    *bool
+		action recordAction
+	}{{args.Background, recordBackground}, {args.Stop, recordStopTake}, {args.Status, recordStatusTake}} {
+		if isSet(choice.set) {
+			action, chosen = choice.action, chosen+1
+		}
+	}
+	if chosen > 1 {
+		return h.refuseLaunch(c, "record", started, usageFailure("choose one of --background, --stop or --status", "", nil)), nil
+	}
+	if args.Out == nil || *args.Out == "" {
+		return h.refuseLaunch(c, "record", started, usageFailure("record needs the folder the take is written in", "", nil)), nil
+	}
+	if c.Remote {
+		if f := checkRemote(args); f != nil {
+			return h.refuseLaunch(c, "record", started, f), nil
+		}
+	}
+	call := &recordCall{Record: h, c: c, args: args, started: started, action: action, echo: echoSet{}, scale: 1}
+	switch action {
+	case recordStopTake:
+		return call.stop(ctx)
+	case recordStatusTake:
+		return call.status(ctx)
+	case recordForeground, recordBackground:
+	}
+	return call.start(ctx)
+}
+
+// recordCall is one call of record: the words, the clock, and what the answer will say of time.
+type recordCall struct {
+	started time.Time
+	*Record
+	c       *service.Request
+	args    *schema.RecordArgs
+	echo    echoSet
+	session map[string]any
+	raw     json.RawMessage
+	action  recordAction
+	scale   float64
+}
+
+func (r *recordCall) out() string { return *r.args.Out }
+
+// device is the session key the call's device names.
+func (r *recordCall) key() string {
+	if r.c.Device == "" || r.c.Device == "solo" {
+		return soloKey
+	}
+	return string(r.c.Device)
+}
+
+// load reads the device's session record and its time scale.
+func (r *recordCall) load(ctx context.Context) error {
+	raw, found, err := r.Sessions.Get(ctx, r.key())
+	if err != nil {
+		return fmt.Errorf("read the device's session record: %w", err)
+	}
+	r.session, r.raw = nil, nil
+	if found {
+		if json.Unmarshal(raw, &r.session) != nil || r.session == nil {
+			return errors.New("the device's session record is malformed")
+		}
+		r.raw = raw
+		if n, ok := r.session["time_scale"].(float64); ok && n >= 1 {
+			r.scale = n
+		}
+	}
+	return nil
+}
+
+// target is who the capture step runs as: the caller, with the call's environment and an admin's --force.
+func (r *recordCall) target() ports.StopTarget {
+	t := launchTarget(r.c, r.c.Args)
+	t.Device = string(r.c.Device)
+	return t
+}
+
+// words are the call's words as the capture step parses them: the action is the step's own (start or run), never a flag.
+func (r *recordCall) words() []string {
+	argv := slices.Clone(r.c.Args.Argv())
+	return slices.DeleteFunc(argv, func(a string) bool { return a == "--background" || a == "--stop" || a == "--status" || a == "--force" })
+}
+
+// refuse answers a refusal of the call in the CLI's words (the class's exit, JSON on stdout or the human lines on stderr).
+func (r *recordCall) refuse(f *ports.StopFailure) service.Reply {
+	if len(r.echo) != 0 && f.Fields["time"] == nil {
+		f.Fields["time"] = mustRaw(r.timeBlock())
+	}
+	return r.refuseLaunch(r.c, "record", r.started, f)
+}
+
+func (r *recordCall) timeBlock() map[string]any {
+	return map[string]any{"base": "app", "scale": r.scale, "durations": r.echo}
+}
+
+// noSession is the refusal of a take on a device with no running app: the words of the session's end (logs.NoSession).
+func (r *recordCall) noSession() service.Reply {
+	state, alive := "", false
+	if r.session != nil {
+		state, _ = r.session["state"].(string)
+		var rec service.SessionRecord
+		if json.Unmarshal(r.raw, &rec) == nil {
+			alive = rec.SupervisorPID > 0 && r.Judge().Judge(&rec) == service.Alive
+		}
+		if !alive && !terminal(state) {
+			state = "failed" // an orphaned record reads failed, as the CLI shows it
+		}
+	}
+	device := string(r.c.Device)
+	if device == "solo" {
+		device = ""
+	}
+	message, fields := logs.NoSession(r.raw, state, alive, device)
+	f := &ports.StopFailure{Class: "no-session", Message: message, Fields: map[string]json.RawMessage{}}
+	for _, field := range fields {
+		f.Fields[field.Key] = field.Value
+	}
+	if state == "" {
+		f.Fields["state"] = mustRaw(nil)
+	}
+	return r.refuse(f)
+}
+
+// custodyFailure is a take the custody would not give, as the CLI says it.
+func (r *recordCall) custodyFailure(err error) service.Reply {
+	switch {
+	case errors.Is(err, ErrTakeNone):
+		return r.refuseNoTake()
+	case errors.Is(err, ErrTakeExists):
+		return r.refuse(stopFailure("ownership", "recording evidence already exists; use a new output directory", nil))
+	case errors.Is(err, ErrTakeSpace):
+		return r.refuse(stopFailure("disk", "there is no room for another recording of yours on this box",
+			map[string]any{"next": "frostline gc --dry-run, or a smaller --max-mb, or another directory"}))
+	case errors.Is(err, ErrTakeSession):
+		return r.refuse(stopFailure("session", "the recording's source session changed or is not running", nil))
+	}
+	// the custody's own words name the box's private folders: the caller is told what to do, not where
+	return r.refuse(stopFailure("publication", "the recording could not be prepared on the box", nil))
+}
+
+// refuseNoTake is a stop or a status of a folder no take of the caller's is in (the answer of the CLI client before the core served
+// it: not-found, exit 2, no "why").
+func (r *recordCall) refuseNoTake() service.Reply {
+	message := "no recording at " + r.out() + " (no running take of yours, no finished one)"
+	next := "frostline record DIR --background ..., then frostline record --stop DIR"
+	obj := map[string]any{"ok": false, "cmd": "record", "error": "not-found", "message": message, "next": next, "exit": 2}
+	body, _ := json.Marshal(obj)
+	out, text := r.c.Stdout, string(body)+"\n"
+	if r.c.Output != wire.OutputJSON {
+		marks := status.UnicodeMarks
+		if r.Marks != nil {
+			marks = r.Marks(r.c)
+		}
+		out, text = r.c.Stderr, strings.Join(failureLines(marks, message, "", next), "\n")+"\n"
+	}
+	if out != nil {
+		_, _ = fmt.Fprint(out, text)
+	}
+	return service.Reply{Code: 2, Started: true, Err: &wire.Error{Code: wire.CodeUsage, Message: message, Effect: wire.EffectNone, Data: body}}
+}
+
+// unmask puts the caller's name for the folder where the step wrote the take's private one, in every text of the answer.
+func unmask(v any, private, public string) any {
+	switch x := v.(type) {
+	case string:
+		return strings.ReplaceAll(x, private, public)
+	case map[string]any:
+		for k, item := range x {
+			x[k] = unmask(item, private, public)
+		}
+		return x
+	case []any:
+		for i, item := range x {
+			x[i] = unmask(item, private, public)
+		}
+		return x
+	}
+	return v
+}
+
+// answer writes the answer of a take that ended or started: the object the step or the stop made, with the time of the call.
+func (r *recordCall) answer(res map[string]any) (service.Reply, error) {
+	res["out"] = r.out()
+	if _, has := res["time"]; !has && len(r.echo) != 0 {
+		res["time"] = r.timeBlock()
+	}
+	delete(res, "app_ms")
+	delete(res, "time_scale")
+	if r.scale > 1 {
+		ms := round1(float64(r.now().Sub(r.started).Microseconds()) / 1000)
+		res["app_ms"], res["time_scale"] = round1(ms/r.scale), int64(r.scale)
+	}
+	delete(res, "ms")
+	return r.answerLaunch(r.c, "record", r.started, res, recordLines)
+}
+
+// plainNumbers is a step's answer as the object the verb works on, numbers kept as written.
+func plainNumbers(a ports.StopAnswer) map[string]any {
+	out := make(map[string]any, len(a))
+	for k, v := range a {
+		dec := json.NewDecoder(bytes.NewReader(v))
+		dec.UseNumber()
+		var value any
+		if dec.Decode(&value) == nil {
+			out[k] = value
+		}
+	}
+	return out
+}
+
+// number is a JSON number of an answer as a float (0 for anything else).
+func number(v any) float64 {
+	switch x := v.(type) {
+	case json.Number:
+		f, _ := x.Float64()
+		return f
+	case float64:
+		return x
+	case int:
+		return float64(x)
+	case int64:
+		return float64(x)
+	}
+	return 0
+}
+
+// start serves a take that starts: --background asks the step to start the recorder and returns once it writes; without it the
+// take runs to its end in this call and its folder is then the call's artifact.
+func (r *recordCall) start(ctx context.Context) (service.Reply, error) {
+	if err := r.load(ctx); err != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, err.Error())
+	}
+	if f := checkRecord(r.args, r.scale, r.echo); f != nil {
+		return r.refuse(f), nil
+	}
+	if r.session == nil || str(r.session, "state") != "ready" || !r.alive() {
+		return r.noSession(), nil
+	}
+	if f := checkRecordSession(r.args, r.scale, r.echo); f != nil {
+		return r.refuse(f), nil
+	}
+	take, err := r.Takes.Begin(ctx, r.c)
+	if err != nil {
+		return r.custodyFailure(err), nil
+	}
+	defer take.Close()
+	in := &ports.RecordIn{Argv: r.words(), Work: take.Path(), Commit: commitWith(r.c.Commit, take), RunOwnerOnly: r.c.RunOwnerOnly}
+	background := r.action == recordBackground
+	var answered ports.StopAnswer
+	if background {
+		answered, err = r.Steps.Start(ctx, r.target(), in)
+	} else {
+		in.Stderr = maskWriter(r.c.Stderr, [2]string{output(take), r.out()}, [2]string{take.Path(), "the recording"})
+		answered, err = r.Steps.Run(ctx, r.target(), in)
+	}
+	switch {
+	case errors.Is(err, ports.ErrNotCommitted):
+		// the sender or its authorization changed between admission and the step's start: nothing started
+		_ = take.Discard(context.WithoutCancel(ctx))
+		return service.Reply{Code: local.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage, Effect: wire.EffectNone}}, nil
+	case err != nil && !background && r.finished(take):
+		// the take ran and ended in a failure of its own (a still screen, no first frame): its folder is kept and handed over
+		failed := failureOf(err)
+		if sent := r.deliver(ctx, take); sent != nil {
+			return *sent, nil
+		}
+		return r.refuse(r.unmasked(failed, take)), nil
+	case err != nil:
+		_ = take.Discard(context.WithoutCancel(ctx)) // nothing a caller could stop or collect
+		return r.refuse(r.unmasked(failureOf(err), take)), nil
+	}
+	res := plainNumbers(answered)
+	unmask(res, output(take), r.out())
+	if background && res["ok"] == false {
+		_ = take.Discard(context.WithoutCancel(ctx)) // the recorder did not start: nothing a caller could stop, and its space is free
+	}
+	if !background {
+		if sent := r.deliver(ctx, take); sent != nil {
+			return *sent, nil
+		}
+	}
+	return r.answer(res)
+}
+
+// alive says the device's session record has a running supervisor.
+func (r *recordCall) alive() bool {
+	var rec service.SessionRecord
+	return json.Unmarshal(r.raw, &rec) == nil && rec.SupervisorPID > 0 && r.Judge().Judge(&rec) == service.Alive
+}
+
+// finished says the take's folder holds a take that ended, whatever its verdict.
+func (r *recordCall) finished(take Take) bool { return r.Folders.Complete(output(take)) }
+
+// unmasked is a step's refusal with the caller's name for the take's folder in its words.
+func (r *recordCall) unmasked(f *ports.StopFailure, take Take) *ports.StopFailure {
+	private := output(take)
+	f.Message = strings.ReplaceAll(f.Message, private, r.out())
+	for k, v := range f.Fields {
+		f.Fields[k] = bytes.ReplaceAll(v, []byte(private), []byte(r.out()))
+	}
+	f.Fields["out"] = mustRaw(r.out())
+	return f
+}
+
+// deliver hands a finished take to the caller as the call's artifact and lets the custody go of it: the files are the caller's
+// now, and the name can be recorded into again. nil when it was delivered; else the reply that says it was not (the take stays).
+func (r *recordCall) deliver(ctx context.Context, take Take) *service.Reply {
+	if err := take.Send(ctx, r.c); err != nil {
+		// the cause may name the take's private folder (a temp file of its archive): the caller reads it without
+		reply := service.CallerIOFailure(r.c.Stderr, true, errors.New(strings.ReplaceAll(strings.ReplaceAll(err.Error(), output(take), r.out()), take.Path(), "the recording")))
+		return &reply
+	}
+	if r.action == recordForeground {
+		_ = take.Discard(context.WithoutCancel(ctx))
+	}
+	return nil
+}
+
+// openedReply is the reply a failed open made (a bare failure when it made none).
+func openedReply(failed *service.Reply) service.Reply {
+	if failed == nil {
+		return service.Reply{Code: service.ExitFor(wire.CodeDeviceFailure), Err: &wire.Error{Code: wire.CodeDeviceFailure, Message: "the recording could not be opened", Effect: wire.EffectNone}}
+	}
+	return *failed
+}
+
+// open finds the take a stop or a status names.
+func (r *recordCall) open(ctx context.Context) (Take, *service.Reply) {
+	take, err := r.Takes.Open(ctx, r.c)
+	if err != nil {
+		reply := r.custodyFailure(err)
+		return nil, &reply
+	}
+	return take, nil
+}
+
+// status is what a running or finished take is doing (DIR/live.json), without stopping it.
+func (r *recordCall) status(ctx context.Context) (service.Reply, error) {
+	take, failed := r.open(ctx)
+	if take == nil || failed != nil {
+		return openedReply(failed), nil
+	}
+	defer take.Close()
+	liveDoc, session, err := r.Folders.Live(output(take))
+	if err != nil {
+		return r.refuse(stopFailure("not-found", "no recording status at "+r.out()+" (live.json): not a recording directory, or the take has not started",
+			map[string]any{"next": "frostline record DIR --background ..., then frostline record --status DIR"})), nil
+	}
+	live := plainNumbers(liveDoc)
+	if state, _ := live["state"].(string); state == "recording" || state == "waiting-for-motion" {
+		// the worker says so while it can; this says it when it cannot
+		if gone := r.sessionEnded(ctx, session); gone != nil {
+			live["state"], live["session_ended"] = "session-ended", gone
+			live["note"] = fmt.Sprintf("the device session is over (%s): the take ends with the frames it has; frostline record --stop %s returns them", gone["reason"], r.out())
+		} else if alive, known := r.Folders.Alive(output(take)); known && !alive {
+			live["state"] = "recorder-gone"
+			live["note"] = "the recorder process is no longer running and wrote no summary: frostline record --stop " + r.out() + " returns what is on disk"
+		}
+	}
+	live["ok"] = true
+	if take.Exported() {
+		live["already_ended"] = true
+	}
+	return r.answer(live)
+}
+
+// sessionWords is frostline_core.SESSION_END_WORDS: why a session ended, in the words a person reads.
+func sessionWords(why string) string {
+	switch why {
+	case "app bound reached", "bound":
+		return "its --minutes limit ran out"
+	case "down":
+		return "it was taken down (frostline down)"
+	case "app exited":
+		return "the app exited and took the session with it"
+	}
+	return why
+}
+
+// sessionEnded is frostline_core.session_end_info: nil while the take's session is up; else why it is over (its --minutes limit,
+// down, a crash, the supervisor gone), or that the record now holds another session or none. A store that cannot answer says
+// nothing: no answer is not "gone".
+func (r *recordCall) sessionEnded(ctx context.Context, session string) map[string]any {
+	if session == "" {
+		return nil
+	}
+	raw, found, err := r.Sessions.Get(ctx, r.key())
+	if err != nil {
+		return nil
+	}
+	var cur map[string]any
+	if found {
+		_ = json.Unmarshal(raw, &cur)
+	}
+	if cur == nil || str(cur, "id") != session {
+		return map[string]any{"state": "gone", "reason": "the device's session record is gone: it was taken down and started again, or removed", "ended_unix": nil}
+	}
+	var rec service.SessionRecord
+	supervised := json.Unmarshal(raw, &rec) == nil && rec.SupervisorPID > 0 && r.Judge().Judge(&rec) == service.Alive
+	state := str(cur, "state")
+	if terminal(state) || !supervised {
+		why := str(cur, "reason")
+		why = sessionWords(why)
+		if why == "" {
+			why = "its supervisor stopped"
+		}
+		if !terminal(state) {
+			state = "orphaned"
+		}
+		var ended any
+		if n, ok := cur["ended"].(float64); ok {
+			ended = n
+		}
+		return map[string]any{"state": state, "reason": why, "ended_unix": ended}
+	}
+	return nil
+}
+
+// stop ends a take and answers its summary (frostline_commands.capture._record's --stop): the recorder is asked to end, the
+// finished folder is handed to the caller, and a take that had ended says so.
+func (r *recordCall) stop(ctx context.Context) (service.Reply, error) {
+	take, failed := r.open(ctx)
+	if take == nil || failed != nil {
+		return openedReply(failed), nil
+	}
+	defer take.Close()
+	wait := r.StopWait
+	if wait == 0 {
+		wait = 60 * time.Second
+	}
+	doc, already, err := r.Folders.Stop(ctx, output(take), wait)
+	if err != nil {
+		var own *ports.OwnershipError
+		if errors.As(err, &own) {
+			return r.refuse(stopFailure("ownership", strings.ReplaceAll(own.Message, output(take), r.out()), map[string]any{"recovery": []map[string]string{{
+				"path": r.out(), "role": "recording", "state": "retained; stop incomplete", "authorization": "service-administrator"}}})), nil
+		}
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the recording could not be ended: "+strings.ReplaceAll(err.Error(), output(take), r.out()))
+	}
+	summary := plainNumbers(doc)
+	if already {
+		summary["note"] = "this recording had already ended; this is its result (nothing was stopped)"
+	}
+	if sent := r.deliver(ctx, take); sent != nil {
+		return *sent, nil
+	}
+	unmask(summary, output(take), r.out())
+	return r.answer(r.verdict(summary))
+}
+
+// verdict is the answer a stopped take's summary makes: the worker's own failure (a still take) is this command's result too,
+// a recorder that died without frames says so, and anything else is ok when it kept frames.
+func (r *recordCall) verdict(summary map[string]any) map[string]any {
+	if failed, ok := summary["failure"].(map[string]any); ok {
+		kind := str(failed, "kind")
+		next := str(failed, "next")
+		if next == "" {
+			next = launchNext[kind]
+		}
+		summary["ok"], summary["error"], summary["message"] = false, kind, str(failed, "message")
+		if next != "" {
+			summary["next"] = next
+		}
+		return summary
+	}
+	if summary["recovered"] == true && number(summary["kept"]) == 0 {
+		summary["ok"], summary["error"], summary["message"] = false, "recorder-gone", summary["note"]
+		return summary
+	}
+	summary["ok"] = summary["error"] == nil && summary["encode_status"] != "failed" && number(summary["kept"]) > 0
+	return summary
+}
+
+// recordLines is frostline_human.r_record (no colour): where the frames went and, with --video, whether a video was made.
+func recordLines(m status.Marks, o map[string]any) []string {
+	if _, has := o["stop"]; has && o["pid"] != nil { // --background
+		return []string{fmt.Sprintf("%s Recording in the background  (pid %v)", m.OK, o["pid"]), fmt.Sprintf("  Stop  %v", o["stop"])}
+	}
+	if _, has := o["frames_written"]; has && o["kept"] == nil {
+		state := "unknown"
+		if s, ok := o["state"].(string); ok {
+			state = s
+		}
+		lines := []string{fmt.Sprintf("%s Recording %s · %d frames", m.OK, state, int64(number(o["frames_written"])))}
+		if p, ok := o["frame_progress"].(map[string]any); ok {
+			lines = append(lines, fmt.Sprintf("  No new frame for %.1f app s while the tree changed", number(p["app_s"])))
+		}
+		return lines
+	}
+	kept := "?"
+	if v, ok := o["kept"]; ok && v != nil {
+		kept = fmt.Sprint(v)
+	}
+	fps := ""
+	if f := number(o["fps"]); f != 0 {
+		fps = fmt.Sprintf(" at %v fps", o["fps"])
+	}
+	lines := []string{fmt.Sprintf("%s Recorded %s frames%s  (%v)", m.OK, kept, fps, strOr(o["out"], ""))}
+	if gap, ok := o["frame_gap"].(map[string]any); ok && len(gap) > 0 {
+		lines = append(lines, fmt.Sprintf("  No new frame for %.1f app s while the tree changed", number(gap["app_s"])))
+	}
+	if line, ok := o["pace_line"].(string); ok && line != "" {
+		if pace, isMap := o["pace"].(map[string]any); isMap && pace["full"] == false {
+			lines = append(lines, "  Pace   "+line)
+		}
+	}
+	if budget, ok := o["frame_budget"].(map[string]any); ok && number(budget["throttled_ms"]) != 0 {
+		detail := ""
+		if rate, has := budget["recorded_fps_wall"]; has && rate != nil {
+			detail = fmt.Sprintf(" (%.2f recorded fps)", number(rate))
+		}
+		lines = append(lines, fmt.Sprintf("%s Frame sampling throttled for %.2f s%s", m.Warn, number(budget["throttled_ms"])/1000, detail))
+	}
+	if delivery, ok := o["frame_delivery"].(map[string]any); ok && number(delivery["longest_gap_ms"]) >= 1000 {
+		lines = append(lines, fmt.Sprintf("  Longest interval without a recorded frame %.2f %v s", number(delivery["longest_gap_ms"])/1000, delivery["time_base"]))
+	}
+	switch video, _ := o["video"].(string); {
+	case video != "":
+		lines = append(lines, "  Video  "+video)
+	case o["video_wanted"] == true || (o["video_wanted"] != nil && o["video_wanted"] != false):
+		why := "the encoder failed"
+		if w, ok := o["why"].(string); ok && w != "" {
+			why = w
+		}
+		lines = append(lines, fmt.Sprintf("%s No video: %s", m.Warn, why))
+		if next, ok := o["next"].(string); ok && next != "" {
+			lines = append(lines, "  Next:  "+next)
+		}
+	}
+	return lines
+}
+
+func strOr(v any, fallback string) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fallback
+}
+
+// output is the folder in a take the recorder writes.
+func output(take Take) string { return filepath.Join(take.Path(), "output") }
+
+// commitWith is the last check before a step starts: the call's own, then that the take's session is still the device's.
+func commitWith(prior func() error, take Take) func() error {
+	return func() error {
+		if prior != nil {
+			if err := prior(); err != nil {
+				return err
+			}
+		}
+		return take.Check()
+	}
+}
+
+// maskWriter is w with the take's private folders named as the caller reads them (the step's progress lines and warnings).
+func maskWriter(w io.Writer, pairs ...[2]string) io.Writer {
+	if w == nil {
+		return nil
+	}
+	return &masker{w: w, pairs: pairs}
+}
+
+type masker struct {
+	w     io.Writer
+	pairs [][2]string
+}
+
+func (m *masker) Write(p []byte) (int, error) {
+	masked := p
+	for _, pair := range m.pairs {
+		masked = bytes.ReplaceAll(masked, []byte(pair[0]), []byte(pair[1]))
+	}
+	if _, err := m.w.Write(masked); err != nil {
+		return 0, fmt.Errorf("write progress: %w", err)
+	}
+	return len(p), nil
+}

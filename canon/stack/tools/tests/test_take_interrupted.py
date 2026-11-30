@@ -10,16 +10,12 @@ every exit path, also when the start is interrupted and when the broker itself d
 Real processes stand in for the service CLI and the recorder; no sudo, no device.
 Run: python3 -m unittest canon/stack/tools/tests/test_take_interrupted.py"""
 import importlib.util
-import io
-import json
 import os
-import signal
 import subprocess
 import sys
 import textwrap
 import time
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -83,78 +79,6 @@ def _alive(pid):
         return Path('/proc/%d/stat' % pid).read_text().rsplit(')', 1)[1].split()[0] not in ('Z', 'X')
     except OSError:
         return False
-
-
-class InterruptedTeamStart(unittest.TestCase):
-    def setUp(self):
-        self.t = Path(scratch_dir(self.addCleanup))
-        self.fake = self.t / 'fake_cli.py'
-        self.fake.write_text(FAKE)
-        self.stages = self.t / 'stages'
-        self.stages.mkdir(mode=0o711)
-        self.dest = self.t / 'take'
-        env = {'FAKE_CALLS': str(self.t / 'calls.jsonl'), 'FAKE_DEST': str(self.dest),
-               'FAKE_MARK_AT_SPAWN': str(self.t / 'mark-at-spawn'), 'FAKE_RECORDER': str(self.t / 'recorder.pid')}
-        for p in (mock.patch.dict(os.environ, env),
-                  mock.patch.object(FCL, 'dispatch_argv', lambda args, interactive: [sys.executable, '-B', str(self.fake)] + list(args)),
-                  mock.patch.object(FCL, 'stage_root', lambda: self.stages)):
-            p.start()
-            self.addCleanup(p.stop)
-        self.addCleanup(self._kill_recorder)
-
-    def _kill_recorder(self):
-        try:
-            os.kill(int((self.t / 'recorder.pid').read_text()), signal.SIGKILL)
-        except (OSError, ValueError):
-            pass
-
-    def run_client(self, raw):
-        out, err = io.StringIO(), io.StringIO()
-        out.buffer = io.BytesIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            rc = FCL.outputs_as_caller(raw, 'record', True, False)
-        return rc, out.buffer.getvalue().decode() + out.getvalue()
-
-    def calls(self):
-        return [json.loads(x) for x in (self.t / 'calls.jsonl').read_text().splitlines()]
-
-    def test_an_interrupted_start_is_still_stopped_through_its_marker(self):
-        rc, out = self.run_client(['record', str(self.dest), '--background', '--seconds', '30'])
-        self.assertNotEqual(rc, 0)
-        self.assertEqual(json.loads(out.strip().splitlines()[-1])['error'], 'uncertain-start', out)
-        self.assertEqual((self.t / 'mark-at-spawn').read_text(), 'yes')   # registered before the service could spawn
-        recorder = int((self.t / 'recorder.pid').read_text())
-        self.assertTrue(_alive(recorder))   # the detached recorder outlived the interrupted start
-        stage = Path((self.dest / FCL.STAGE_MARK).read_text().strip())
-        self.assertTrue(stage.is_dir())
-        self.assertFalse((self.dest / 'recorder.pid').exists())   # nothing copied while it may still write
-        rc, out = self.run_client(['record', '--stop', str(self.dest)])
-        self.assertEqual(rc, 0, out)
-        stops = [c for c in self.calls() if '--stop' in c]
-        self.assertEqual(len(stops), 1)   # was: not-found and zero service calls
-        self.assertIn(str(stage), stops[0])
-        deadline = time.time() + 5
-        while _alive(recorder) and time.time() < deadline:
-            time.sleep(0.05)
-        self.assertFalse(_alive(recorder))
-        self.assertFalse((self.dest / FCL.STAGE_MARK).exists())
-        self.assertTrue((self.dest / 'summary.json').is_file())
-
-    def test_a_refused_start_leaves_no_marker(self):
-        self.fake.write_text("import json, sys\nprint(json.dumps(dict(ok=False, error='usage')))\nsys.exit(2)\n")
-        rc, _ = self.run_client(['record', str(self.dest), '--background'])
-        self.assertEqual(rc, 2)
-        self.assertEqual(list(self.dest.iterdir()), [])
-        self.assertEqual(list(self.stages.iterdir()), [])
-
-    def test_a_stage_already_marked_is_refused_before_any_start(self):
-        self.dest.mkdir()
-        (self.dest / FCL.STAGE_MARK).write_text('/elsewhere\n')
-        rc, out = self.run_client(['record', str(self.dest), '--background'])
-        self.assertEqual(rc, 125)
-        self.assertEqual(json.loads(out.strip().splitlines()[-1])['error'], 'publication')
-        self.assertFalse((self.t / 'calls.jsonl').exists())   # no service call
-        self.assertEqual(list(self.stages.iterdir()), [])
 
 
 class OwnerLease(unittest.TestCase):
@@ -236,22 +160,6 @@ class OwnerLease(unittest.TestCase):
         self.assertEqual(FL._take_ended(lambda: None, lambda: {'state': 'owner-gone'})()['state'], 'owner-gone')
         sess = lambda: {'state': 'ended'}
         self.assertIs(FL._take_ended(sess, None), sess)
-
-
-class StopWhileStarting(unittest.TestCase):
-    def test_a_stop_before_the_recorder_publishes_waits_for_it(self):
-        d = Path(scratch_dir(self.addCleanup))
-        (d / 'recorder.json').write_bytes(b'')   # the service spawned it; it has not published its pid or identity yet
-        self.assertTrue(REC._starting(d))
-        old = time.time() - REC.START_GRACE_S - 5
-        os.utime(d / 'recorder.json', (old, old))
-        self.assertFalse(REC._starting(d))   # a recorder that never came up is not waited for forever
-        t0 = time.monotonic()
-        self.assertTrue(REC.stop(d, wait=10)['recovered'])
-        self.assertLess(time.monotonic() - t0, 6)
-        os.utime(d / 'recorder.json')
-        (d / 'recorder-identity.json').write_text('{}')
-        self.assertFalse(REC._starting(d))
 
 
 if __name__ == '__main__':

@@ -8,7 +8,6 @@ ocr
 pinch
 posture
 prewarm
-record
 rotate
 run
 selftest

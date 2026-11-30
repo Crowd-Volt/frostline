@@ -6,10 +6,8 @@ import json
 import math
 import os
 import struct
-import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -29,8 +27,8 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
 import frostline_record as REC  # noqa: E402
+from _recording import completed  # noqa: E402
 from test_record import FakeCompositor  # noqa: E402
-from test_record_live import FakeDisplayHost, H, W, shot  # noqa: E402
 
 
 def args(*argv):
@@ -78,78 +76,10 @@ class Fit(unittest.TestCase):
         self.assertEqual(recorder.seconds, 1200)
         self.assertGreaterEqual(recorder.max_frames, 1200 * 60)
 
-    def test_cli_refuses_an_over_cap_background_take_at_invocation(self) -> None:
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            out = root / 'take'
-            result = subprocess.run(
-                [sys.executable, '-B', str(HERE / 'frostline.py'), '--json',
-                 'record', str(out), '--background', '--seconds', 'wall:1201s'],
-                env=dict(os.environ, FROSTLINE_STATE=str(root / 'state')),
-                cwd=root, capture_output=True, text=True, timeout=10,
-            )
-            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-            error = json.loads(result.stdout)
-            self.assertEqual(error['error'], 'usage')
-            self.assertIn('1200 host seconds', error['message'])
-            self.assertFalse(out.exists())
-
     def test_auto_budget_uses_the_two_gb_reserve(self) -> None:
         budget, _ = self.auto_budget_preflight(3500, '--seconds', '10', '--fps', '30')
         self.assertGreater(budget, 420)
         self.assertLessEqual(budget, 3500 - 2048)
-
-    def test_staged_background_output_is_kept_only_if_a_worker_may_own_it(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            stage = root / 'stage'
-            stage.mkdir()
-            output = stage / 'take'
-            session = {'id': 'take-session', 'frames': str(frames_dir(1))}
-            with (mock.patch.object(F.USERS, 'stage_roots', return_value=[stage]),
-                  mock.patch.object(F.USERS, 'user_uid', return_value=os.getuid()),
-                  mock.patch.object(F.USERS, 'is_admin', return_value=False),
-                  mock.patch.multiple(F, MULTI=True, GATED=False, CALLER='member', AGENT_ROOT=root / 'agent', OUTS=None),
-                  mock.patch.object(F, 'require_read', return_value=session),
-                  mock.patch.object(REC, '_free_mb', return_value=REC.DEFAULT_MAX_MB * 4)):
-                cases = ((True, None), (False, None), (False, OSError), (False, KeyboardInterrupt))
-                for refuse, launch_error in cases:
-                    with self.subTest(refuse=refuse, launch_error=launch_error):
-                        argv = ['record', str(output), '--background', '--seconds', '1', '--max-mb', '1024']
-                        if refuse:
-                            argv += ['--min-frames', '0']
-                        a = F.parser().parse_args(argv)
-                        F._member_io(a)
-                        scratch = Path(a.out)
-                        self.assertNotEqual(scratch, output)
-
-                        def launch(*_args: object, error: type[BaseException] | None = launch_error,
-                                   work: Path = scratch, **_kwargs: object) -> mock.Mock:
-                            if error:
-                                raise error('fixture')
-                            (work / 'live.json').write_text('{}')
-                            return mock.Mock(pid=42, **{'poll.return_value': None})
-
-                        with (mock.patch.object(sys, 'argv', ['frostline', *argv]),
-                              mock.patch.object(F.subprocess, 'Popen', side_effect=launch) as spawn):
-                            if refuse:
-                                with self.assertRaisesRegex(F.Fail, '--min-frames'):
-                                    F.cmd_record(a, session=session)
-                                spawn.assert_not_called()
-                            elif launch_error:
-                                with self.assertRaises(launch_error):
-                                    F.cmd_record(a, session=session)
-                            else:
-                                result = F.cmd_record(a, session=session)
-                                self.assertTrue(result['ok'])
-                                self.assertEqual(result['pid'], 42)
-                        self.assertEqual(F._member_io_finish(), [])
-                        self.assertFalse(output.exists())
-                        self.assertEqual(scratch.exists(), not refuse and launch_error is not OSError)
-                        if scratch.exists():
-                            (scratch / 'recorder.json').unlink()
-                            (scratch / 'live.json').unlink(missing_ok=True)
-                            scratch.rmdir()
 
     def test_existing_take_is_refused_before_checking_free_space(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -238,26 +168,6 @@ class Fit(unittest.TestCase):
                                     else:
                                         self.assertIn(str(out), refused.exception.message)
 
-    def test_member_stage_budgets_the_copy_even_with_separate_service_scratch(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            out, stage = root / 'service-output', root / 'member-stage'
-            stage.mkdir()
-            a = F.parser().parse_args(['record', str(out), '--raw', '--seconds', '1200', '--fps', '30', '--scale', '1'])
-            a.raw_out = str(stage)
-            session = {'id': 'take-session', 'frames': str(frames_dir(1))}
-
-            def statvfs(path: str) -> SimpleNamespace:
-                return SimpleNamespace(f_bavail=80_000 if Path(path) == stage else 120_000, f_frsize=1_000_000)
-
-            with (mock.patch.object(F, 'require_read', return_value=session),
-                  mock.patch.object(F.os, 'statvfs', side_effect=statvfs),
-                  mock.patch.object(F, 'slowmo_check', side_effect=AssertionError('preflight should already refuse')),
-                  self.assertRaises(F.Fail) as refused):
-                F.cmd_record(a, session=session)
-            self.assertIn('this take cannot fit --max-mb', refused.exception.message)
-            self.assertLessEqual(a.max_mb * 2 + REC.DISK_RESERVE_MB, 80_000)
-
     def test_auto_native_budget_uses_device_pacing_even_with_fps(self) -> None:
         budget, _ = self.auto_budget_preflight(100_000, '--native', '--seconds', '30', '--fps', '10')
         self.assertGreater(budget, 22_680)
@@ -271,6 +181,7 @@ class Fit(unittest.TestCase):
         out = Path(scratch_dir(self.addCleanup)) / 'take'
         argv = ['frostline', 'record', str(out), '--native', '--raw', '--background']
         a = F.parser().parse_args(argv[1:])
+        a.core_record_words = ['--native', '--raw']
         session = {'id': 'take-session', 'frames': str(frames_dir(1))}
 
         class WorkerStarted(Exception):
@@ -285,8 +196,10 @@ class Fit(unittest.TestCase):
               self.assertRaises(WorkerStarted)):
             F.cmd_record(a, session=session)
         worker = popen.call_args.args[0]
-        self.assertIn('--max-mb', worker)
-        self.assertEqual(worker[worker.index('--max-mb') + 1], str(a.max_mb))
+        self.assertEqual(worker[worker.index('_record-capture'):worker.index('--argv')], ['_record-capture', 'run'])
+        words = json.loads(worker[worker.index('--argv') + 1])
+        self.assertIn('--max-mb', words)
+        self.assertEqual(words[words.index('--max-mb') + 1], str(a.max_mb))
 
     def test_what_a_frame_costs(self):
         d = frames_dir(1)
@@ -450,14 +363,11 @@ class Fit(unittest.TestCase):
                     F.cmd_record(parsed, session=session)
                 render.assert_called_once_with(session, scale=0, timeout=2.0)
                 self.assertEqual(worker.exception.kind, 'no-first-frame')
-                self.assertTrue(REC._completed(out))
-                stop = F.parser().parse_args(['record', '--stop', str(out)])
-                with (mock.patch.object(REC, 'process_identity', side_effect=ProcessLookupError),
-                      mock.patch.dict(F.NEXT_BY_KIND, {'no-first-frame': 'different fallback hint'})):
-                    result = F.cmd_record(stop)
-                self.assertEqual((result['ok'], result['error'], result['kept']), (False, 'no-first-frame', 0))
-                self.assertIn(reason, result['message'])
-                self.assertEqual(result['next'], worker.exception.extra['next'])
+                self.assertTrue(completed(out))
+                summary = json.loads((out / 'summary.json').read_text())
+                self.assertEqual((summary['kept'], summary['failure']['kind']), (0, 'no-first-frame'))
+                self.assertIn(reason, summary['failure']['message'])
+                self.assertEqual(summary['failure']['next'], worker.exception.extra['next'])
 
     def test_native_encoder_failure_retains_partial_frames_without_completing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -487,7 +397,7 @@ class Fit(unittest.TestCase):
             self.assertEqual(error.exception.message, reason)
             self.assertEqual(partial.read_bytes(), b'partial frame')
             self.assertFalse((out / 'summary.json').exists())
-            self.assertFalse(REC._completed(out))
+            self.assertFalse(completed(out))
 
     def test_foreground_missing_framebuffer_returns_a_completed_failure(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -506,17 +416,9 @@ class Fit(unittest.TestCase):
                 F.cmd_record(parsed, session=session)
             self.assertEqual(error.exception.kind, 'no-first-frame')
             self.assertIn('display.rgba is missing', error.exception.message)
-            self.assertTrue(REC._completed(out))
-            self.assertEqual(REC.ended(out)['failure']['kind'], 'no-first-frame')
+            self.assertTrue(completed(out))
+            self.assertEqual(json.loads((out / 'summary.json').read_text())['failure']['kind'], 'no-first-frame')
             self.assertFalse((out / 'frames').exists())
-
-    def test_raw_with_video_is_refused_before_the_take(self):
-        a = args('--raw', '--video', '--seconds', '5')
-        with self.assertRaises(F.Fail) as c:
-            F.cmd_record(a, session={'id': 's', 'frames': str(frames_dir())})
-        self.assertIn('drop --raw', c.exception.message)
-        self.assertIn('12.6 MB', c.exception.message)
-
 
 class Cap(unittest.TestCase):
     def test_the_composed_recorder_keeps_one_frame_per_interval_of_app_time(self):

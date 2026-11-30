@@ -77,7 +77,7 @@ func TestRecordStopOverARemoteFrontIsChargedOnce(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(state, "apps", "alice", "pack.bin"), app, 0o600))
 
 	stop := &remoteStop{store: store}
-	if err = rec.send(t.Context(), stop.call(caller)); err != nil {
+	if err = rec.Send(t.Context(), stop.call(caller)); err != nil {
 		t.Fatalf("a remote stop near the floor: %v", err)
 	}
 	if len(stop.outs) != 1 || stop.sizes[0] != archive {
@@ -110,7 +110,7 @@ func TestRecordStopOverARemoteFrontIsChargedOnce(t *testing.T) {
 		t.Fatalf("ledger: blobs %d (want about %d), take %d (want at most %d), apps %d", blobs.owner.bytes, wantBlobs, takes.owner.bytes, wantTake, apps.bytes)
 	}
 	// A repeated stop announces the same blob and builds no second archive.
-	if err = rec.send(t.Context(), stop.call(caller)); err != nil {
+	if err = rec.Send(t.Context(), stop.call(caller)); err != nil {
 		t.Fatalf("a repeated stop: %v", err)
 	}
 	if len(stop.outs) != 2 || stop.outs[1] != stop.outs[0] {

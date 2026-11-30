@@ -1,18 +1,17 @@
 """Real stop decisions, bounded owned workers, no native runtime or unrelated signals."""
-import io
 import json
 import os
-from pathlib import Path
-import signal
 import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import contextmanager, redirect_stdout, redirect_stderr
+from contextlib import contextmanager
+from pathlib import Path
 from unittest.mock import patch
-from test_flow_maestro import F
-from test_client_outputs import FCL as C
+
 import frostline_record as R
+from _recording import completed  # noqa: E402
+from test_flow_maestro import F
 
 
 class Identity(unittest.TestCase):
@@ -53,101 +52,9 @@ while time.monotonic()<end:
                 p.terminate()
             p.wait(timeout=5)
 
-    def test_normal_original_with_replacement_active(self):
-        with tempfile.TemporaryDirectory() as d:
-            a, b = Path(d)/'a', Path(d)/'b'; a.mkdir(); b.mkdir()
-            with self.worker(a, True) as original, self.worker(b) as replacement:
-                identity = R.process_identity(replacement.pid)
-                with patch.object(F, 'live_session', side_effect=AssertionError('must not consult replacement')):
-                    result = F.cmd_record(type('Args', (), {'stop': True, 'out': str(a)})())
-                self.assertTrue(result['ok'])
-                self.assertEqual(result['session'], 'original')
-                original.wait(timeout=5)
-                self.assertEqual(identity, R.process_identity(replacement.pid))
-
-    def test_timeout_valid_uses_pidfd(self):
-        with tempfile.TemporaryDirectory() as d:
-            out=Path(d)
-            with self.worker(out) as p, patch.object(R.os, 'kill', side_effect=AssertionError('numeric kill')):
-                with self.assertRaisesRegex(R.OwnershipError, 'verified pidfd'):
-                    R.stop(out, wait=0)
-                self.assertEqual(p.wait(timeout=5), -signal.SIGTERM)
-                self.assertTrue((out/'recorder-identity.json').exists())
-
-    def test_timeout_refuses_stale_missing_corrupt_legacy_owner_stage(self):
-        for kind in ('start', 'owner', 'uid', 'missing', 'corrupt', 'stage', 'session', 'unsupported'):
-            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as d:
-                out=Path(d)
-                with self.worker(out) as p:
-                    receipt=out/'recorder-identity.json'; r=json.loads(receipt.read_text())
-                    if kind=='start': r['start_ticks']=str(int(r['start_ticks'])+1)
-                    if kind=='owner': r['owner']+=1
-                    if kind=='uid': r['uids']=[999999]*4
-                    if kind=='stage': r['directory'][1]+=1
-                    if kind=='session': r['session']['session']='replacement'
-                    receipt.write_text(json.dumps(r))
-                    if kind=='missing': receipt.unlink()
-                    if kind=='corrupt': receipt.write_text('{')
-                    (out/'partial').write_bytes(b'evidence')
-                    with patch.object(R.os, 'kill', side_effect=AssertionError('numeric kill')):
-                        if kind=='unsupported':
-                            with patch.object(R.os, 'pidfd_open', side_effect=OSError('unsupported')):
-                                with self.assertRaisesRegex(R.OwnershipError, 'refused'): R.stop(out, wait=0)
-                        else:
-                            with self.assertRaisesRegex(R.OwnershipError, 'refused'): R.stop(out, wait=0)
-                    self.assertIsNone(p.poll())
-                    self.assertEqual((out/'partial').read_bytes(), b'evidence')
-
-    def test_exited_partial_refused_complete_retrieved(self):
-        with tempfile.TemporaryDirectory() as d:
-            out=Path(d)
-            with self.worker(out) as p:
-                p.terminate(); p.wait(timeout=5)
-            (out/'summary.json').write_text('{"kept": 1}')
-            with self.assertRaises(R.OwnershipError): R.stop(out, wait=0)
-            R.complete_identity(out)
-            self.assertEqual(R.stop(out, wait=0), {'kept':1, 'already_ended':True})   # lab 5 r11: it ended before the stop
-            (out/'recorder-identity.json').unlink()
-            with self.assertRaises(R.OwnershipError):
-                R.stop(out, wait=0)
-
-    def test_completed_summary_without_identity_refuses_immediately(self) -> None:
-        import time
-        with tempfile.TemporaryDirectory() as d:
-            out = Path(d)
-            (out / 'summary.json').write_text('{"kept": 1}')
-            (out / 'session.json').write_text('{"session": "s1"}')
-            start = time.monotonic()
-            with self.assertRaisesRegex(R.OwnershipError, 'no recorder-identity.json'):
-                R.stop(out, wait=5)
-            self.assertLess(time.monotonic() - start, 1)
-
-    def test_exit_between_pidfd_open_and_validation_never_signals(self):
-        with tempfile.TemporaryDirectory() as d:
-            out = Path(d)
-            with self.worker(out) as p:
-                receipt = R._receipt(out)
-                read = R.process_identity
-                open_fd = R.os.pidfd_open
-                held = []
-                def pin_then_exit(pid):
-                    fd = open_fd(pid)
-                    held.append(read(pid))
-                    p.terminate()
-                    p.wait(timeout=5)
-                    return fd
-                # Even a matching proc observation cannot override a dead pinned process.
-                with patch.object(R.os, 'pidfd_open', side_effect=pin_then_exit), \
-                     patch.object(R, 'process_identity', side_effect=lambda pid: held[0] if held else read(pid)), \
-                     patch.object(R.signal, 'pidfd_send_signal') as send:
-                    with self.assertRaisesRegex(R.OwnershipError, 'refused'):
-                        R.stop(out, wait=0)
-                    send.assert_not_called()
-                self.assertEqual(receipt['pid'], p.pid)
-
     def test_capture_and_encoding_publication_failures(self):
-        from types import SimpleNamespace
         import struct
+        from types import SimpleNamespace
         for failure in ('identity', 'encode', 'complete', None):
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as d:
                 root = Path(d); frames = root/'frames'; frames.mkdir(); out = root/'take'
@@ -180,7 +87,7 @@ while time.monotonic()<end:
                     self.assertEqual(before, {p.name: p.read_bytes() for p in out.iterdir() if p.is_file()})
                 else:
                     self.assertTrue((out/'summary.json').exists())
-                    self.assertEqual(R._completed(out), failure is None)
+                    self.assertEqual(completed(out), failure is None)
                     self.assertEqual(json.loads((out/'recorder-identity.json').read_text())['session']['session'], 'actual')
 
     def test_foreground_refuses_partial_and_legacy_evidence(self):
@@ -197,8 +104,8 @@ while time.monotonic()<end:
                 self.assertEqual({p.name for p in out.iterdir()}, {name})
 
     def test_background_worker_publishes_own_identity(self):
-        from types import SimpleNamespace
         import struct
+        from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as d:
             root = Path(d); frames = root/'fb'; frames.mkdir(); out = root/'take'
             (frames/'display.rgba').write_bytes(bytes(40*30*4))
@@ -206,7 +113,7 @@ while time.monotonic()<end:
             struct.pack_into('<IIQQQddIIII', present, 0, R.MAGIC, 1, 0, 1, 0, 0., 0., 40, 30, 1, 0)
             (frames/'display.present').write_bytes(present)
             args = SimpleNamespace(stop=False, region=None, seconds=5, scale='native', out=str(out), max_mb=1,
-                background=True, raw=False, video=False, no_audio=True, motion=False, slowmo=None, strip=False)
+                background=True, raw=False, video=False, no_audio=True, motion=False, slowmo=None, strip=False, core_record_words=[])
             state = {'id':'original', 'run':str(root/'run'), 'frames':str(frames)}
             code = '''import sys,json,time
 from types import SimpleNamespace
@@ -232,7 +139,7 @@ F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.a
                     result = F.cmd_record(args, session=state)
                 self.assertTrue(result['ok'], result)
                 self.assertEqual(int((out/'recorder.pid').read_text()), children[0].pid)
-                self.assertEqual(R._receipt(out)['pid'], children[0].pid)
+                self.assertEqual(json.loads((out/'recorder-identity.json').read_text())['pid'], children[0].pid)
                 # A frames directory is created before capture. This case tests
                 # normal capture, so wait for an actual frame before stopping.
                 import time
@@ -245,7 +152,8 @@ F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.a
                 # its own test child, unlike the orphaned production worker.
                 (out/'stop').touch()
                 self.assertEqual(children[0].wait(timeout=8), 0)
-                self.assertGreater(R.stop(out, wait=0)['kept'], 0)
+                self.assertTrue(completed(out))
+                self.assertGreater(json.loads((out/'summary.json').read_text())['kept'], 0)
             finally:
                 for child in children:
                     if child.poll() is None:
@@ -253,8 +161,8 @@ F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.a
                     child.wait(timeout=5)
 
     def test_stop_before_capture_is_preserved_and_prevents_frames(self):
-        from types import SimpleNamespace
         import struct
+        from types import SimpleNamespace
         for timing in ('before-start', 'during-identity'):
             with self.subTest(timing=timing), tempfile.TemporaryDirectory() as d:
                 root = Path(d); frames = root/'fb'; frames.mkdir(); out = root/'take'; out.mkdir()
@@ -277,88 +185,12 @@ F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.a
                 self.assertFalse(result['ok'])
                 self.assertEqual(marker.read_text(), 'requested before capture')
                 self.assertEqual(json.loads((out/'frames.json').read_text())['frames'], [])
-                self.assertTrue(R._completed(out))
-
-    def test_exited_empty_take_public_stop_remains_unsuccessful(self):
-        from types import SimpleNamespace
-        import struct
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d); frames = root/'fb'; frames.mkdir(); out = root/'take'; out.mkdir()
-            (frames/'display.rgba').write_bytes(bytes(40*30*4))
-            present = bytearray(4096)
-            struct.pack_into('<IIQQQddIIII', present, 0, R.MAGIC, 1, 0, 1, 0, 0., 0., 40, 30, 1, 0)
-            (frames/'display.present').write_bytes(present)
-            (out/'stop').touch()
-            args = dict(stop=False, region=None, seconds=.2, scale='native', out=str(out), max_mb=1,
-                background=False, raw=False, video=False, no_audio=True, motion=False, slowmo=None, strip=False)
-            state = dict(id='original', run=str(root/'run'), frames=str(frames))
-            code = '''import sys,json
-from types import SimpleNamespace
-sys.path.insert(0,sys.argv[1])
-import frostline_core as F
-print(json.dumps(F.cmd_record(SimpleNamespace(**json.loads(sys.argv[2])),session=json.loads(sys.argv[3]))))
-'''
-            child = subprocess.run([sys.executable, '-B', '-c', code, str(Path(R.__file__).parent),
-                json.dumps(args), json.dumps(state)], capture_output=True, text=True, timeout=5)
-            self.assertEqual(child.returncode, 0, child.stderr)
-            self.assertFalse(json.loads(child.stdout)['ok'])
-            self.assertTrue(R._completed(out))
-            before = {p.name: p.read_bytes() for p in out.iterdir() if p.is_file() and p.name!='stop'}
-            with patch.object(F, 'live_session', side_effect=AssertionError('must use original take')):
-                result = F.cmd_record(SimpleNamespace(stop=True, out=str(out)))
-            self.assertFalse(result['ok'])
-            self.assertEqual(result['kept'], 0)
-            self.assertEqual(before, {p.name: p.read_bytes() for p in out.iterdir() if p.is_file() and p.name!='stop'})
-
-    def test_service_refusal_forgets_publication_without_deleting_scratch(self):
-        import frostline_users as U
-        import pwd
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d); scratch = root/'scratch'; scratch.mkdir()
-            outputs = U.Outputs(pwd.getpwuid(os.getuid()).pw_name, root/'outputs')
-            outputs.items.append(('dir', str(root/'stage'), scratch, False))
-            with self.worker(scratch) as p:
-                (scratch/'recorder-identity.json').write_text('{')
-                stop = R.stop
-                with patch.object(F, 'OUTS', outputs), patch.object(R, 'stop', side_effect=lambda out, wait: stop(out, wait=0)):
-                    with self.assertRaises(F.Fail):
-                        F.cmd_record(type('Args', (), {'stop':True, 'out':str(scratch)})())
-                self.assertEqual(outputs.finish(), [])
-                self.assertTrue(scratch.exists())
-                self.assertIsNone(p.poll())
+                self.assertTrue(completed(out))
 
     def test_session_schema(self):
         import frostline_audio as A
         with tempfile.TemporaryDirectory() as d, patch.object(A, 'find', return_value=None):
             for state, expected in (({'id':'actual','session':'old'},'actual'), ({'session':'legacy'},'legacy'), ({},None)):
                 self.assertEqual(F._record_identity(state,d)['session'], expected)
-
-    def test_public_old_output_refusal_retains_stage(self):
-        with tempfile.TemporaryDirectory() as d:
-            root=Path(d); stage=root/'stage'; stage.mkdir(); target=root/'target'; target.mkdir()
-            (target/C.STAGE_MARK).write_text(str(stage))
-            with self.worker(stage) as p:
-                r=json.loads((stage/'recorder-identity.json').read_text()); r['start_ticks']='0'
-                (stage/'recorder-identity.json').write_text(json.dumps(r))
-                script=root/'service.py'
-                script.write_text('''import sys,json
-sys.path[:0]=[sys.argv[1]]
-import frostline_core as F, frostline_record as R
-real=R.stop
-R.stop=lambda out,wait: real(out,wait=0)
-try:
- result=F.cmd_record(type('Args',(),{'stop':True,'out':sys.argv[-1]})())
- print(json.dumps(result))
-except F.Fail as e:
- print(json.dumps({'ok':False,'error':str(e)})); sys.exit(1)
-''')
-                output=io.StringIO(); output.buffer=io.BytesIO()
-                with patch.object(C,'stage_root',return_value=root), patch.object(C,'dispatch_argv',side_effect=lambda args,_: [sys.executable,str(script),str(Path(R.__file__).parent)]+args), redirect_stdout(output), redirect_stderr(io.StringIO()):
-                    rc=C.outputs_as_caller(['record','--stop',str(target)],'record',True,False)
-                self.assertNotEqual(rc,0)
-                self.assertIsNone(p.poll())
-                self.assertTrue(stage.exists())
-                self.assertTrue((target/C.STAGE_MARK).exists())
-                self.assertIn('refused',output.buffer.getvalue().decode())
 
 if __name__=='__main__': unittest.main()

@@ -123,18 +123,5 @@ class Orphans(unittest.TestCase):
         self.assertGreater(o['bytes'], 0)
 
 
-class StopReturnsTheVideo(unittest.TestCase):
-    def test_a_killed_take_with_an_encoded_video_returns_it(self):
-        out = Path(scratch_dir(self.addCleanup, prefix='fl-orph-stop-'))
-        (out / 'video.mkv').write_bytes(b'\x1aE\xdf\xa3' + b'\0' * 5000)
-        s = REC.recovered_summary(out)
-        self.assertEqual((s['video'], s['video_bytes'], s['video_recovered']), (str(out / 'video.mkv'), 5004, True))
-        self.assertNotIn('no video was encoded', s['note'])
-        self.assertIn('video it had encoded', s['note'])
-        none = REC.recovered_summary(Path(scratch_dir(self.addCleanup, prefix='fl-orph-none-')))
-        self.assertNotIn('video', none)
-        self.assertEqual(none['kept'], 0)
-
-
 if __name__ == '__main__':
     unittest.main()

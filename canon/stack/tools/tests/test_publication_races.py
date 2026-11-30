@@ -85,11 +85,11 @@ class PublicationRaces(unittest.TestCase):
                     name.write_text('replacement')
                 out = io.StringIO()
                 out.buffer = io.BytesIO()
-                raw = ['flow', str(flow), '--output', str(target)] if yaml else ['record', str(target)]
+                raw = ['flow', str(flow), '--output', str(target)] if yaml else ['snapshot', '--out', str(target)]
                 with patch.object(C, 'private_stage', return_value=stage), patch.object(C, 'must_stage', return_value=False), \
                      patch.object(C, 'dispatch_argv', return_value=['synthetic']), patch.object(C.subprocess, 'Popen', return_value=Child()), \
                      patch.object(C.shutil, 'copyfileobj', side_effect=copy), redirect_stdout(out), redirect_stderr(io.StringIO()):
-                    rc = C.yaml_flow_as_caller(raw, raw, True, False) if yaml else C.outputs_as_caller(raw, 'record', True, False)
+                    rc = C.yaml_flow_as_caller(raw, raw, True, False) if yaml else C.outputs_as_caller(raw, 'snapshot', True, False)
                 self.assertEqual(rc, 125)
                 self.assertEqual((stage / 'movie').read_text(), 'sole evidence')
                 self.assertFalse((target / 'movie').exists())
@@ -334,12 +334,12 @@ class PublicationRaces(unittest.TestCase):
                                 pass
                         flow = t / 'flow.yaml'
                         flow.write_text('---')
-                        raw = ['flow', str(flow), '--output', str(t / 'out')] if yaml else ['record', str(t / 'out')]
+                        raw = ['flow', str(flow), '--output', str(t / 'out')] if yaml else ['snapshot', '--out', str(t / 'out')]
                         out = io.StringIO()
                         out.buffer = io.BytesIO()
                         err = io.StringIO()
                         with patch.object(C, 'private_stage', return_value=stage), patch.object(C, 'must_stage', return_value=False), patch.object(C, 'dispatch_argv', return_value=['synthetic']), patch.object(C.subprocess, 'Popen', return_value=Child()), redirect_stdout(out), redirect_stderr(err):
-                            rc = C.yaml_flow_as_caller(raw, raw, json_out, False) if yaml else C.outputs_as_caller(raw, 'record', json_out, False)
+                            rc = C.yaml_flow_as_caller(raw, raw, json_out, False) if yaml else C.outputs_as_caller(raw, 'snapshot', json_out, False)
                         self.assertNotEqual(rc, 0)
                         lines = out.buffer.getvalue().decode() + out.getvalue()
                         final = json.loads(lines.splitlines()[-1])

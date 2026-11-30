@@ -18,6 +18,7 @@ import (
 	"frostline/api/wire"
 	"frostline/schema"
 	"frostline/service"
+	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
 
 func TestDeferredRecordDirectoryBindsIdentityAcrossCalls(t *testing.T) {
@@ -96,48 +97,34 @@ func TestDeferredRecordDirectoryBindsIdentityAcrossCalls(t *testing.T) {
 	}
 }
 
-func TestLegacyDeferredRecordPublishesOnlyOnSuccessfulStop(t *testing.T) {
+// The custody the record verb asks for (lifecycleverbs.Takes): a take is the caller's own, bound to the device and the session it
+// was started on, and its folder is handed over by a pipe and kept as handed over.
+func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 	state := t.TempDir()
-	script := filepath.Join(state, "wrapper")
-	must(t, writeExec(script, []byte(`#!/bin/sh
-set -eu
-case " $* " in
-  *" --background "*) printf '{}' > "$FROSTLINE_CORE_IO_DIR/output/summary.json";;
-  *" --status "*) test -s "$FROSTLINE_CORE_IO_DIR/output/summary.json";;
-  *" --stop "*) test ! -e "$(dirname "$0")/stop-fails"; test -s "$FROSTLINE_CORE_IO_DIR/output/summary.json";;
-  *) exit 2;;
-esac
-`), 0o600))
-	must(t, os.Chmod(script, 0o700)) //nolint:gosec // private test wrapper
-	bridge := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state, Wrapper: script},
+	bridge := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state},
 		archives: archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
 			return archiveUsage{bytes: 128 << 30, inodes: 1_000_000}, 4096, nil
 		}}}
-	decode := service.SchemaDecoder(catalog(), "record")
-	peer := local.Principal{UID: 1000, Account: "alice"}
 	writeRecordSessionFixture(t, state)
 	bridge.archives.sessions = sessionsOf(state)
 	bridge.owners = sessionsOf(state).(*sqlite.Store) //nolint:forcetypeassert // the fixture's store
+	custody := recordTakes{&bridge}
 	original := filepath.Join(state, "caller", "recording")
+	peer := local.Principal{UID: 1000, Account: "alice"}
 	published := 0
-	var commit func() error
-	call := func(caller local.Principal, action string) service.Reply {
-		t.Helper()
-		raw, err := json.Marshal(map[string]any{"out": original, action: true})
+	call := func(caller local.Principal) *service.Request {
+		raw, err := json.Marshal(map[string]any{"out": original})
 		must(t, err)
-		args, err := decode(raw)
+		args, err := service.SchemaDecoder(catalog(), "record")(raw)
 		must(t, err)
-		return bridge.Run(t.Context(), &service.Request{
-			Verb: "record", Device: "dev", Args: args, Principal: caller, Stdout: io.Discard, Stderr: io.Discard, Commit: commit,
+		return &service.Request{Verb: "record", Device: "dev", Args: args, Principal: caller, Stdout: io.Discard, Stderr: io.Discard,
 			Artifact: func(frame wire.Artifact, file *os.File) error {
 				published++
 				if frame.Name != "out" || frame.Kind != wire.ArtifactDir || frame.Size <= 0 {
 					t.Fatalf("bad recording artifact %+v", frame)
 				}
-				info, statErr := file.Stat()
-				must(t, statErr)
-				if info.Mode()&os.ModeNamedPipe == 0 {
-					t.Fatal("artifact exposed a backing inode instead of a pipe")
+				if info, statErr := file.Stat(); statErr != nil || info.Mode()&os.ModeNamedPipe == 0 {
+					t.Fatalf("artifact exposed a backing inode instead of a pipe: %v", statErr)
 				}
 				reader := tar.NewReader(file)
 				h, err := reader.Next()
@@ -148,55 +135,107 @@ esac
 					t.Fatalf("bad recording artifact entry: %+v %q", h, data)
 				}
 				return nil
-			},
-		})
+			}}
 	}
+	// a peer that no mount namespace vouches for gets no take
 	procPeer := filepath.Join(bridge.procRoot, "123", "task", "123")
 	must(t, os.MkdirAll(filepath.Join(procPeer, "ns"), 0o700))
 	must(t, os.Symlink("mnt:[2]", filepath.Join(procPeer, "ns", "mnt")))
 	uid := os.Geteuid()
 	must(t, os.WriteFile(filepath.Join(procPeer, "status"), []byte(fmt.Sprintf("Uid: %d %d %d %d\n", uid, uid, uid, uid)), 0o600))
 	must(t, os.WriteFile(filepath.Join(procPeer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
-	if result := call(peer, "background"); result.Code == 0 || result.Started {
-		t.Fatalf("unmasked namespace admitted a recording: %+v", result)
+	if got, err := custody.Begin(t.Context(), call(peer)); err == nil {
+		got.Close()
+		t.Fatal("unmasked namespace admitted a recording")
 	}
 	must(t, os.RemoveAll(procPeer))
-	commit = func() error { return errors.New("sender revoked") }
-	if result := call(peer, "background"); result.Code == 0 || result.Started {
-		t.Fatalf("failed commit launched recorder: %+v", result)
+	// nothing is started for a name that has no take, and nobody else's take is opened
+	if _, openErr := custody.Open(t.Context(), call(peer)); !errors.Is(openErr, lifecycleverbs.ErrTakeNone) {
+		t.Fatalf("a stop of no take: %v", openErr)
 	}
-	commit = nil
-	for _, action := range []string{"background", "status"} {
-		if result := call(peer, action); result.Code != 0 || published != 0 {
-			t.Fatalf("%s: exit %+v, artifacts %d", action, result, published)
+	started, err := custody.Begin(t.Context(), call(peer))
+	must(t, err)
+	if started == nil {
+		t.Fatal("no take")
+	}
+	if filepath.Dir(started.Path()) != filepath.Join(state, "core-io") || started.Path() == original {
+		t.Fatalf("the take is in the core's private tree, never at the caller's path: %s", started.Path())
+	}
+	if started.Check() != nil {
+		t.Fatalf("a take whose session is the device's: %v", started.Check())
+	}
+	if _, beginErr := custody.Begin(t.Context(), call(peer)); !errors.Is(beginErr, lifecycleverbs.ErrTakeExists) {
+		t.Fatalf("a second take at the same name: %v", beginErr)
+	}
+	for _, other := range []local.Principal{{UID: 1001, Account: "bob"}, {UID: 1000, Account: "recycled"}} {
+		if _, otherErr := custody.Open(t.Context(), call(other)); !errors.Is(otherErr, lifecycleverbs.ErrTakeNone) {
+			t.Fatalf("%s opened alice's take: %v", other.Account, otherErr)
 		}
 	}
-	if result := call(local.Principal{UID: 1001, Account: "bob"}, "stop"); result.Code == 0 || result.Started {
-		t.Fatalf("foreign stop dispatched: %+v", result)
+	// the recorder's output, handed over by pipe, once and again (a repeated stop), and kept
+	must(t, os.WriteFile(filepath.Join(started.Path(), "output", "summary.json"), []byte("{}"), 0o600))
+	started.Close()
+	reopened, err := custody.Open(t.Context(), call(peer))
+	must(t, err)
+	if reopened == nil {
+		t.Fatal("no take")
 	}
-	if result := call(peer, "stop"); result.Code != 0 || published != 1 {
-		t.Fatalf("stop: exit %+v, artifacts %d", result, published)
+	if reopened.Exported() {
+		t.Fatal("nothing was handed over yet")
+	}
+	for i := 1; i <= 2; i++ {
+		must(t, reopened.Send(t.Context(), call(peer)))
+		if published != i || !reopened.Exported() {
+			t.Fatalf("send %d: artifacts %d exported %t", i, published, reopened.Exported())
+		}
 	}
 	charges, usageErr := recordingUsage(t.Context(), state, peer.UID, 4096)
 	must(t, usageErr)
 	if charges.active.bytes != 0 || charges.owner.bytes == 0 || charges.owner.bytes >= takeReservation(4096).bytes {
 		t.Fatalf("terminal take must be charged by actual retained disk usage: %+v", charges)
 	}
-	if result := call(peer, "stop"); result.Code != 0 || published != 2 {
-		t.Fatalf("replayed stop: exit %+v, artifacts %d", result, published)
-	}
-	must(t, os.WriteFile(filepath.Join(state, "stop-fails"), nil, 0o600))
-	if result := call(peer, "stop"); result.Code != 1 || !result.Started || published != 2 {
-		t.Fatalf("failed stop: exit %+v, artifacts %d", result, published)
-	}
-	entries, entriesErr := os.ReadDir(filepath.Join(state, "core-io"))
-	must(t, entriesErr)
-	if len(entries) != 0 {
-		t.Fatalf("failed stop retained an unpinned take: %v", entries)
+	// when the session is no longer the one the take recorded, its last check says so
+	reopened.Close()
+	clearRecordSession(t, state)
+	bridge.owners = sessionsOf(state).(*sqlite.Store) //nolint:forcetypeassert // the fixture's store
+	if _, err := custody.Open(t.Context(), call(peer)); !errors.Is(err, lifecycleverbs.ErrTakeSession) {
+		t.Fatalf("a take of a session that is gone: %v", err)
 	}
 	if _, err := os.Lstat(original); !os.IsNotExist(err) {
 		t.Fatalf("checked caller-local path: %v", err)
 	}
+}
+
+// A take handed over is let go by its verb once it need not be stopped again, and its name can be recorded into again.
+func TestADiscardedTakeFreesItsName(t *testing.T) {
+	state := t.TempDir()
+	bridge := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state},
+		archives: archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
+			return archiveUsage{bytes: 128 << 30, inodes: 1_000_000}, 4096, nil
+		}}}
+	writeRecordSessionFixture(t, state)
+	bridge.archives.sessions = sessionsOf(state)
+	bridge.owners = sessionsOf(state).(*sqlite.Store) //nolint:forcetypeassert // the fixture's store
+	custody := recordTakes{&bridge}
+	path := "/caller/again"
+	raw, err := json.Marshal(map[string]any{"out": path})
+	must(t, err)
+	args, err := service.SchemaDecoder(catalog(), "record")(raw)
+	must(t, err)
+	req := &service.Request{Verb: "record", Device: "dev", Args: args, Principal: local.Principal{UID: 1000, Account: "alice"}}
+	first, err := custody.Begin(t.Context(), req)
+	must(t, err)
+	if first == nil {
+		t.Fatal("no take")
+	}
+	must(t, first.Discard(t.Context()))
+	first.Close()
+	again, err := custody.Begin(t.Context(), req)
+	must(t, err)
+	if again == nil {
+		t.Fatal("no take")
+	}
+	again.Close()
 }
 
 func TestDeferredRecordAndUploadShareTheFreeSpaceFloor(t *testing.T) {

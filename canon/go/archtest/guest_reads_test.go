@@ -231,6 +231,12 @@ func hostReadHelper(file, function string) bool {
 		"cli/remote/context.go:OpenStore",                                // host: the caller's own private contexts directory
 		"cli/remote/context.go:List",                                     // host: the caller's own private contexts directory
 		"cmd/treecensus/main.go:run",                                     // host: an offline tool reading the recorded tree files the operator names, never a live guest path
+		"adapters/hostfacts/recording_linux.go:Live",                     // host: the core's private take folder, an os.Root of it, O_NOFOLLOW|O_NONBLOCK, regular, owner pinned, bounded
+		"adapters/hostfacts/recording_linux.go:Alive",                    // host: the same folder, and /proc/PID/stat of its recorder
+		"adapters/hostfacts/recording_linux.go:Complete",                 // host: the same folder
+		"adapters/hostfacts/recording_linux.go:stop",                     // host: the same folder (stop marker, receipt), and /proc of its recorder
+		"adapters/hostfacts/recording_linux.go:procStat",                 // host: /proc/PID/stat of the take's recorder
+		"adapters/hostfacts/recording_linux.go:processIdentity",          // host: /proc/PID/status, /proc/sys/kernel/random/boot_id: the recorder's identity
 		"adapters/hostfacts/forward_down_linux.go:ForwardsDown",          // host: the device's forward folder, written by the host's forward agent
 		"adapters/hostfacts/forward_down_linux.go:readForwardRecord",     // host: one record of that folder, a small regular file
 		"adapters/hostfacts/forward_down_linux.go:processStart",          // host: /proc/PID/stat of a forward agent
