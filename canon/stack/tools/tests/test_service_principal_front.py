@@ -114,7 +114,6 @@ class TakeStepsAreTheScreensOwn(unittest.TestCase):
             "_supervise",
             "ls-prep",
             "prewarm",
-            "bench",
             "mcp",
             "serve",
             "token ls",
@@ -311,11 +310,6 @@ AUDITED = {
         "frostline_core.py",
         "_bg_keyboard",
     ): KIT,  # the first-keyboard profile: drops SUDO_USER and FROSTLINE_CALLER itself
-    ("frostline_core.py", "main"): CALLER,  # bench (an admin's census)
-    (
-        "frostline_report.py",
-        "<live ui-tree>",
-    ): CALLER,  # a report's live tree: the caller's own session
 }
 FRONT_NAMES = {"KIT_FRONT", "SEARCH_FRONT", "via_front", "core_call"}
 
@@ -340,12 +334,7 @@ def sites_in(node: ast.AST, rel: Path, fn: str = "<module>") -> set[tuple[str, s
             and "libexec/frostline-client/frostline-linux-arm64" in child.value
             and name != "<module>"
         ):
-            found.add(
-                (
-                    str(rel),
-                    "<live ui-tree>" if rel.name == "frostline_report.py" else name,
-                )
-            )
+            found.add((str(rel), name))
         found |= sites_in(child, rel, name)
     return found
 

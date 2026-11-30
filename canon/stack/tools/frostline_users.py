@@ -54,7 +54,7 @@ APP_ALIAS_BYTES = 255 - len('.source.json.') - 10
 READ_ONLY = {'devices', 'wait', 'ps', 'apps', 'help', 'selftest', 'version', 'skill', '_shot'}
 DEVICE_READS = {'status', 'screenshot', 'ui-tree', 'ocr', 'find', 'wait-for', 'wait-stable',
                 'look', 'stats', 'logs', 'record', 'audio', 'snapshot', '_evidence', 'expect'}
-RESOLVED_READS = {'devices', 'ps', 'run', 'wait', 'doctor', 'report', '_read-run', '_shot'}
+RESOLVED_READS = {'devices', 'ps', 'run', 'wait', 'doctor', 'report', 'autopsy', '_read-run', '_shot'}
 # commands that never act on a device (box-wide, or checked inside the command itself: add/remove check the app's owner)
 NO_DEVICE = {'artifacts', 'apps', 'add', 'remove', 'help', 'selftest', 'version', 'skill', 'setup', 'update', 'mcp',
              'run', '_blob', '_owner', '_session', '_enroll'}   # tooling lane: `run show/list` checks the run's own owner (frostline.py _run_arg)

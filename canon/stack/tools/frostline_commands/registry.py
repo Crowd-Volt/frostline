@@ -11,6 +11,8 @@ COMMANDS = (
     *specs.INPUT_COMMANDS,
     *specs.CONDITIONS_COMMANDS,
     *specs.LOGS_COMMANDS,
+    *specs.REPORT_COMMANDS,
+    *specs.AUTOPSY_COMMANDS,
     *specs.LIFECYCLE_COMMANDS,
     *specs.CAPTURE_COMMANDS,
     *specs.FLOWS_COMMANDS,

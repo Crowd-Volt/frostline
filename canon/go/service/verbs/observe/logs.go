@@ -40,15 +40,9 @@ type logsCall struct {
 	bare bool
 }
 
-// logs serves `frostline logs`: the running device's JS console and app logs, and the logs of a run (--run, --service, --launcher)
-// whether or not its device is up.
-func (v *Verbs) serveLogs(ctx context.Context, c *service.Request) (service.Reply, error) {
-	r := v.begin(c, "logs")
-	args, ok := service.TypedArguments(c.Args).(*schema.LogsArgs)
-	if !ok {
-		return r.failed(fail("usage", "invalid logs arguments")), nil
-	}
-	l := &logsCall{Verbs: v, r: r, c: c, args: args, team: c.Team, started: v.Clock.Now()}
+// runCall is a call that reads the box's runs: the caller's account on a team box, and the device it reads.
+func (v *Verbs) runCall(c *service.Request, r *run) *logsCall {
+	l := &logsCall{Verbs: v, r: r, c: c, team: c.Team, started: v.Clock.Now()}
 	if c.Principal.Role == local.RoleAdmin || c.Principal.Role == local.RoleMember {
 		l.account = c.Principal.Account
 	}
@@ -59,6 +53,19 @@ func (v *Verbs) serveLogs(ctx context.Context, c *service.Request) (service.Repl
 			l.device = authz.DefaultDevice(l.account, v.Facts)
 		}
 	}
+	return l
+}
+
+// logs serves `frostline logs`: the running device's JS console and app logs, and the logs of a run (--run, --service, --launcher)
+// whether or not its device is up.
+func (v *Verbs) serveLogs(ctx context.Context, c *service.Request) (service.Reply, error) {
+	r := v.begin(c, "logs")
+	args, ok := service.TypedArguments(c.Args).(*schema.LogsArgs)
+	if !ok {
+		return r.failed(fail("usage", "invalid logs arguments")), nil
+	}
+	l := v.runCall(c, r)
+	l.args = args
 	if f := logsLimits(args); f != nil {
 		return r.failed(f), nil
 	}

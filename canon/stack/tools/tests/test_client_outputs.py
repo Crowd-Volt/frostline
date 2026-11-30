@@ -23,7 +23,7 @@ FCL = importlib.util.module_from_spec(spec)
 sys.dont_write_bytecode = True
 spec.loader.exec_module(FCL)
 
-# a stand-in for `sudo -u frostline frostline ...`: report writes a bundle into --out; record writes frames/ into DIR
+# a stand-in for `sudo -u frostline frostline ...`: record writes frames/ into DIR
 FAKE = textwrap.dedent('''
     import json, os, sys, time
     from pathlib import Path
@@ -36,11 +36,6 @@ FAKE = textwrap.dedent('''
         assert not (flow.parent.parent / 'private.env').exists()
         assert not (flow.parent.parent / 'app-source.ts').exists()
         print(json.dumps({'ok': True}))
-    elif a[0] == 'report':
-        out = Path(a[a.index('--out') + 1])
-        b = out / 'frostline-report-x.tar.gz'
-        b.write_bytes(b'bundle')
-        print(json.dumps({'ok': True, 'cmd': 'report', 'path': str(b)}))
     elif a[0] == 'record':
         d = Path([x for x in a[1:] if not x.startswith('-')][0])
         if '--stop' in a:
@@ -321,45 +316,6 @@ class ClientOutputs(unittest.TestCase):
         self.assertEqual((dest / 'partial.txt').read_text(), 'evidence')
         self.assertEqual(list(self.stages.glob('*/Example.app')), [])
 
-    def test_report_into_a_directory_lands_as_the_callers_file(self):
-        dest = self.t / 'home'
-        dest.mkdir()
-        rc, out, _ = self.run_client(['report', '--out', str(dest)], 'report')
-        self.assertEqual(rc, 0)
-        given = json.loads(self.seen.read_text())
-        self.assertTrue(given[given.index('--out') + 1].startswith(str(self.stages)))   # the CLI never wrote DEST itself
-        b = dest / 'frostline-report-x.tar.gz'
-        self.assertEqual(b.read_bytes(), b'bundle')
-        self.assertEqual(os.stat(b).st_uid, os.getuid())
-        self.assertEqual(json.loads(out.strip().splitlines()[-1])['path'], str(b))
-        self.assertEqual(list(self.stages.iterdir()), [])   # the stage is gone
-
-    def test_report_default_is_the_current_directory(self):
-        dest = self.t / 'cwd'
-        dest.mkdir()
-        old = os.getcwd()
-        os.chdir(dest)
-        try:
-            rc, _, _ = self.run_client(['report'], 'report')
-        finally:
-            os.chdir(old)
-        self.assertEqual(rc, 0)
-        self.assertTrue((dest / 'frostline-report-x.tar.gz').is_file())
-
-    @unittest.skipIf(os.geteuid() == 0, 'root can write anywhere')
-    def test_unwritable_directory_is_refused_with_the_path(self):
-        dest = self.t / 'ro'
-        dest.mkdir(mode=0o555)
-        rc, out, err = self.run_client(['report', '--out', str(dest)], 'report')
-        self.assertEqual(rc, 2)
-        o = json.loads(out.strip().splitlines()[-1])
-        self.assertEqual(o['error'], 'permission')
-        self.assertIn(str(dest), o['message'])
-        self.assertEqual(o['next'], 'frostline report --out /tmp')
-        self.assertIn('--out /tmp', err)
-        self.assertFalse(self.seen.exists())   # never handed over
-        self.assertEqual(list(self.stages.iterdir()), [])
-
     @unittest.skipIf(os.geteuid() == 0, 'root can write anywhere')
     def test_a_folder_of_the_agents_machine_says_paths_are_on_the_box(self):
         """S1 (eval run 1, t18/t22): /Users/me/take does not exist here and cannot be made; the refusal names the box, not an exception"""
@@ -410,7 +366,7 @@ class ClientOutputs(unittest.TestCase):
         self.assertFalse(stage.exists())
 
     def test_help_is_handed_over(self):
-        self.assertIsNone(FCL.outputs_as_caller(['report', '--help'], 'report', True, False))
+        self.assertIsNone(FCL.outputs_as_caller(['record', '--help'], 'record', True, False))
 
 
 if __name__ == '__main__':

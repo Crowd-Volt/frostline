@@ -14,6 +14,7 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/adapters/sqlite"
 	"frostline/domain/model"
+	"frostline/domain/report"
 	"frostline/service"
 	"frostline/service/tap"
 	inputverbs "frostline/service/verbs/input"
@@ -93,8 +94,7 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 		t.Fatalf("oracle: %v\n%s", err, stderr.String())
 	}
 	var read struct {
-		Report string `json:"report"`
-		Calls  struct {
+		Calls struct {
 			Last []struct {
 				Verb  string `json:"verb"`
 				Error string `json:"error"`
@@ -115,9 +115,12 @@ func TestAGoVerbCallIsInTheRunTranscriptThatReportReads(t *testing.T) {
 	if !slices.Equal(verbs, []string{"look", "screenshot", "ui-tree"}) || read.Calls.Last[0].Error != "no-session" || !read.Calls.Last[1].OK {
 		t.Fatalf("run show lists %+v", read.Calls.Last)
 	}
-	rows := transcriptRows(t, read.Report)
+	kept, err := os.ReadFile(filepath.Join(run, "agent-calls.jsonl")) //nolint:gosec // the test's own run folder
+	must(t, err)
+	carried := report.CallsForReport(string(kept)) // what the report puts in its bundle
+	rows := transcriptRows(t, carried)
 	if len(rows) != 3 {
-		t.Fatalf("report carries %q", read.Report)
+		t.Fatalf("report carries %q", carried)
 	}
 	for _, row := range rows {
 		if row.T <= 0 || row.Result["cmd"] != row.Argv[0] || row.Result["ok"] == nil {

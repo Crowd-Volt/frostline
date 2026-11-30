@@ -131,7 +131,6 @@ class RecordHoldsItsLease(Base):
     TOOLS_READERS = {
         "frostline_core.py": "frame_bytes / flow_frame ask DisplayHost for a frame (fresh_frame) before they read",
         "frostline_record.py": "the recorder: its caller holds the lease (CAPTURE.record)",
-        "frostline_report.py": "collect_live_frame asks for a fresh frame",
         "monitor.py": "asks for a frame until the first UI frame is found",
         "frostline_ocr.py": "names the file in its docstring; the frame comes from frame_bytes",
         "frostline_autopsy.py": "a finished run's files on disk, nothing live",

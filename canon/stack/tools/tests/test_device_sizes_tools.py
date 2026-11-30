@@ -26,7 +26,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-ds-tools-'))
 import frostline_core as F  # noqa: E402
 import frostline_devices as DEV  # noqa: E402
 import frostline_lookdiff as LD  # noqa: E402
-import frostline_report as FR  # noqa: E402
 
 FIVE = {
     'iphone-16': (393, 852),
@@ -283,17 +282,6 @@ class CrossToolContracts(unittest.TestCase):
         env = mock.patch.dict(os.environ, {'FROSTLINE_DEMAND': '0'})
         env.start()
         self.addCleanup(env.stop)
-
-    def test_report_collect_live_frame_accepts_393x852(self):
-        with tempfile.TemporaryDirectory() as td:
-            fr = Path(td) / 'frames'
-            shots = Path(td) / 'shots'
-            fr.mkdir()
-            shots.mkdir()
-            (fr / 'display.rgba').write_bytes(make_rgba(393, 852, (9, 9, 9, 255)))
-            s = {'state': 'booting', 'frames': str(fr), 'variant': 'devicetype.iphone-16'}
-            self.assertEqual(FR.collect_live_frame(s, shots), 1)
-            self.assertTrue((shots / 'live-booting.png').is_file())
 
     def test_lookdiff_masks_scale_to_screen_size(self):
         m = dict(LD.parse_masks(['status-bar', 'home-indicator'], size=(393, 852)))

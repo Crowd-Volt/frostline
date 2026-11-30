@@ -3,7 +3,6 @@ import json
 import os
 import subprocess
 import sys
-import tempfile
 import textwrap
 import time
 import unittest
@@ -16,7 +15,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault('FROSTLINE_HOME', str(Path(__file__).resolve().parents[2]))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='exec-stuck-'))
 import frostline_core as F
-import frostline_exec as X
 
 HOLDER = textwrap.dedent('''
     import fcntl, os, subprocess, sys, time
@@ -77,24 +75,6 @@ class StuckExec(unittest.TestCase):
         (self.state / 'exec-slots' / '0.lock').write_text('')
         with patch.object(F, 'STATE', self.state):
             self.assertEqual(F.stop_execs(), [])
-
-
-class DefaultTimeout(unittest.TestCase):
-    def test_default_env_and_zero(self):
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop('FROSTLINE_EXEC_TIMEOUT', None)
-            self.assertEqual(X.default_timeout(), X.DEFAULT_TIMEOUT_S)
-        with patch.dict(os.environ, FROSTLINE_EXEC_TIMEOUT='0'):
-            self.assertEqual(X.default_timeout(), 0)
-        with patch.dict(os.environ, FROSTLINE_EXEC_TIMEOUT='90'):
-            self.assertEqual(X.default_timeout(), 90)
-        with patch.dict(os.environ, FROSTLINE_EXEC_TIMEOUT='soon'):
-            with self.assertRaises(X.ExecError):
-                X.default_timeout()
-
-    def test_flag_wins_and_unset_means_default(self):
-        self.assertIsNone(X.parse(['/bin/true']).timeout)
-        self.assertEqual(X.parse(['--timeout', '0', '/bin/true']).timeout, 0)
 
 
 if __name__ == '__main__':

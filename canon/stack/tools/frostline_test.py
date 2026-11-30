@@ -1116,7 +1116,7 @@ def prepare_evidence_run(out: Path, caller: str | None, replace: bool, fail: Cal
 
 def publish_test_evidence(cfg: "FC.Config", source: Path, dest: Path) -> None:
     """Copy the completed invocation's allowlisted files into its private output stage."""
-    from frostline_report import gather_secrets, scrub_bytes
+    from frostline_scrub import gather_secrets, scrub_bytes
 
     if dest == source:
         return

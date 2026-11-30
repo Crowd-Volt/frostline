@@ -170,51 +170,6 @@ def build_parser(
             nargs="?",
             help="add-root: a certificate file; remove-root: 8+ hex digits of its sha256",
         )
-    if wanted("bench"):
-        bn = sub.add_parser(
-            "bench",
-            help="time what an agent cycle pays on this box (launch, start-up, ui-tree, screenshot, tap) and compare with the "
-            "performance budgets: exit 0 = within budget (tools/frostline_bench.py)",
-            **ex(
-                "frostline bench --quick",
-                "frostline bench --json",
-                "frostline bench --app Hello --as Hello",
-            ),
-        )
-        bn.add_argument(
-            "--app",
-            default="settings",
-            help="an added app by name, or settings (default)",
-        )
-        bn.add_argument(
-            "--as",
-            dest="as_name",
-            choices=("Hello", "Settings", "T3Code"),
-            help="judge the app with this sample app's budgets",
-        )
-        bn.add_argument(
-            "--reps",
-            type=int,
-            default=5,
-            help="launches (default 5, the number the budgets are written for)",
-        )
-        bn.add_argument("--quick", action="store_true", help="one launch: a first look")
-        bn.add_argument(
-            "--scale",
-            type=int,
-            choices=(1, 3),
-            help="the screen scale to launch at (default: the kit's rule for the app)",
-        )
-        bn.add_argument(
-            "--budgets",
-            metavar="FILE",
-            help='budgets from a file ({"rules": [{mode, app, scale, metrics}]}, the release gate\'s format) instead of the built-in budgets',
-        )
-        bn.add_argument(
-            "--allow-busy",
-            action="store_true",
-            help="measure although other devices are up",
-        )
     if wanted("help"):
         hp = sub.add_parser("help", help="all commands")
         hp.add_argument(
@@ -422,54 +377,8 @@ def build_parser(
     add_input_options(sub.choices)
     registered("EXPECT")
     registered("DOCTOR")
-    if wanted("report"):
-        rp = sub.add_parser(
-            "report",
-            help="one scrubbed, audited .tar.gz bug bundle for the last session (never uploads)",
-            **ex(
-                "frostline report",
-                "frostline report --run DIR",
-                "frostline report --run SID --out /tmp --max-mb 25",
-            ),
-        )
-        rp.add_argument(
-            "--run", help="a run directory or session id (default: the last session)"
-        )
-        rp.add_argument(
-            "--out", help="write the bundle into this directory (default: .)"
-        )
-        rp.add_argument(
-            "--max-mb",
-            type=float,
-            default=25.0,
-            help="bundle size cap in MB (default 25)",
-        )
-        rp.add_argument(
-            "--shots",
-            type=int,
-            default=6,
-            help="how many screenshots to include (default 6)",
-        )
-        rp.add_argument(
-            "--redact", help="optional JSON file of extra secret values to redact"
-        )
-        rp.add_argument(
-            "--usage",
-            action="store_true",
-            help="instead of a bundle: sum the call journal (FROSTLINE_JOURNAL) per verb: calls, wall ms, result bytes, images, errors by class; --run TAG (or --tag) picks one FROSTLINE_EVAL_RUN",
-        )
-        rp.add_argument(
-            "--journal",
-            help="with --usage: the journal file (default: $FROSTLINE_JOURNAL)",
-        )
-        rp.add_argument(
-            "--tag", help="with --usage: only the calls of this FROSTLINE_EVAL_RUN tag"
-        )
-
-    if wanted("autopsy"):
-        from frostline_autopsy import add_parser as add_autopsy_parser
-
-        add_autopsy_parser(sub, legacy_examples)
+    registered("REPORT")
+    registered("AUTOPSY")
     registered("SHOT")
     registered("BLOB")
     registered("OWNER")

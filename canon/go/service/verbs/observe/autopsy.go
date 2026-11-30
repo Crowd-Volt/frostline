@@ -1,0 +1,117 @@
+package observeverbs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"frostline/api/wire"
+	"frostline/ports"
+	"frostline/schema"
+	"frostline/service"
+)
+
+// serveAutopsy serves `frostline autopsy`: what killed a retained run, read-only. The core resolves the run and checks the caller's
+// right to read it (the logs verb's way to a run: the same grants, the same "last"); the kit's analysis then reads the run's folder
+// and answers one bounded, redacted object.
+func (v *Verbs) serveAutopsy(ctx context.Context, c *service.Request) (service.Reply, error) {
+	r := v.begin(c, "autopsy")
+	args, ok := service.TypedArguments(c.Args).(*schema.AutopsyArgs)
+	if !ok {
+		return r.failed(fail("usage", "invalid autopsy arguments")), nil
+	}
+	if v.Autopsy == nil {
+		return r.failed(fail("device-failed", "this box has no autopsy tool")), nil
+	}
+	l := v.runCall(c, r)
+	reply, human, f := l.autopsy(ctx, v.Autopsy, deref(args.Run))
+	if f != nil {
+		return r.failed(f), nil
+	}
+	if human != nil {
+		r.lines = human
+	}
+	return r.finish(reply, nil), nil
+}
+
+func (l *logsCall) autopsy(ctx context.Context, engine ports.AutopsyEngine, name string) (*object, []string, *failure) {
+	run, _, f := l.runArg(ctx, name)
+	if f != nil {
+		return nil, nil, f.with("next", "frostline run list")
+	}
+	current, _, f := l.currentSession(ctx)
+	if f != nil {
+		return nil, nil, f
+	}
+	state := l.Logs.StateDir()
+	req := &ports.AutopsyRequest{RunDir: path.Join(l.runsDir(), run), State: state, Runs: l.runsDir(), Device: l.device, Secrets: l.Logs.Secrets(),
+		Human: l.c.Reply == wire.ReplyText && l.c.Output == wire.OutputHuman}
+	if current != nil && path.Base(current.Run) == run {
+		// only the device's own run is its session's: another run, the caller's newest under "last" when the device's is not theirs,
+		// is read without that session's evidence or forwards
+		req.Active = current.raw
+		if name == "" {
+			req.ForwardDir = l.forwardDir(state)
+		}
+	}
+	if err := l.c.Commit(); err != nil {
+		return nil, nil, fail("permission", "autopsy authorization changed")
+	}
+	got, err := engine.Analyze(ctx, req)
+	if err != nil {
+		return nil, nil, fail("device-failed", "the autopsy could not be read: "+firstLine(err.Error())).with("next", "frostline doctor")
+	}
+	switch got.Error {
+	case "":
+	case "permission", "not-found":
+		return nil, nil, fail(got.Error, got.Message).with("next", "frostline run list")
+	default:
+		return nil, nil, fail("device-failed", "the autopsy tool refused: "+got.Error).with("next", "frostline doctor")
+	}
+	reply, err := orderedObject(got.Result)
+	if err != nil {
+		return nil, nil, fail("device-failed", "the autopsy tool answered something unreadable").with("next", "frostline doctor")
+	}
+	return reply, got.Human, nil
+}
+
+// forwardDir is the folder of the device's live forwards: the solo session's is beside its session record, a named device's under
+// devices.
+func (l *logsCall) forwardDir(state string) string {
+	agent := filepath.Join(state, "frostline-agent")
+	if l.device == "solo" {
+		return filepath.Join(agent, "forward")
+	}
+	return filepath.Join(agent, "devices", l.device, "forward")
+}
+
+func firstLine(s string) string {
+	line, _, _ := strings.Cut(strings.TrimSpace(s), "\n")
+	return line
+}
+
+// orderedObject reads a JSON object, keeping its keys in the order they were written.
+func orderedObject(raw []byte) (*object, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
+		return nil, errors.New("not an object")
+	}
+	out := newObject()
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return nil, err //nolint:wrapcheck // the decoder's own message
+		}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return nil, err //nolint:wrapcheck // the decoder's own message
+		}
+		name, _ := key.(string)
+		out.set(name, value)
+	}
+	return out, nil
+}

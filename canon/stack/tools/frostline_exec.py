@@ -1,26 +1,21 @@
 #!/usr/bin/env python3
-"""frostline exec: run a simulator-runtime Mach-O to completion on an up device, headless (lab 3 v48, L3-0273).
-
-    frostline exec [--device D] [--map HOST[:/GUEST]]... [--env K=V]... [--timeout S] [--cwd GUEST] [--up [APP]]
-                   [--json] [--report FILE] [--diag FILE] [--tls-guard] [--no-subst] [--umask OCTAL] -- PROGRAM [ARGS...]
-    frostline exec --check [--device D] [--json]      0 = a device is up and ready for exec, 125 = not (one line why)
+"""The headless tool runner behind `frostline test --headless`: one simulator-runtime Mach-O run to completion on an up device
+(lab 3 v48, L3-0273). `frostline exec` itself is no verb any more: the box refuses it (cliux.RUN_LOCALLY), and nothing here
+parses a command line of its own.
 
 The tool is one more Darwin process on the device's darlingserver: no DisplayHost, no install, no LaunchServices. It
 gets the device's bootstrap port (darlingserver port donor, L3-0272: the device's DisplayHost), so it can look up the
 same services an app can. Darling's own diagnostics go to a file (L3-0271), never to the tool's stdout or stderr.
 
-stdin, stdout and stderr are the tool's, unchanged. Exit status: the tool's; 128+N if it died of signal N (one line on
-stderr says so); 124 after --timeout (the tool and its descendants are killed by exact PID); 125 = exec could not run it
-(no device, bad --map, ...; one line on stderr); 126 = PROGRAM is not an arm64 Mach-O; 127 = PROGRAM not found.
+Exit status of a run: the tool's; 128+N if it died of signal N; 124 after the timeout (the tool and its descendants are
+killed by exact PID); 125 = it could not run (no device, bad map, ...); 126 = PROGRAM is not an arm64 Mach-O; 127 = PROGRAM
+not found.
 
---map HOST:/GUEST shows the host directory HOST at /GUEST inside the device (a link in the device prefix, removed when
-the last exec using it ends). GUEST is one top-level name (/work). Two concurrent execs may share a GUEST only for the
-same HOST. --map HOST (no guest, lab 3 v50) lets exec name it: /fl-<16 hex of sha256(the resolved host path)>, so the
-same host directory always gets the same guest name and different ones never collide; parallel jobs need no /work1..N.
-The tool learns its maps from FROSTLINE_MAP (the first) and FROSTLINE_MAP0..N (in --map order), and {MAP} / {MAP0}..
-{MAPn} in PROGRAM, ARGS, --cwd and --env values are replaced by the same guest paths (--no-subst turns that off).
-The tool may write only the mapped directories, the device prefix and the state's tmp/ (Landlock, the launch's own
-write boundary). Files it writes are owned by the invoking user.
+A map HOST:/GUEST shows the host directory HOST at /GUEST inside the device (a link in the device prefix, removed when the
+last user ends). GUEST is one top-level name (/work). Two concurrent runs may share a GUEST only for the same HOST. A map
+HOST (no guest) gets /fl-<16 hex of sha256(the resolved host path)>. {MAP} / {MAP0}..{MAPn} in PROGRAM, ARGS, the
+working directory and environment values are replaced by the same guest paths. The tool may write only the mapped
+directories, the device prefix and the state's tmp/ (Landlock, the launch's own write boundary).
 """
 import argparse
 import contextlib
@@ -68,15 +63,6 @@ def say(msg):
 # lab 4 t86: a tool that never returns held its device for 72 min and blocked `down` (a CI runner, 4.36: the mldr main
 # thread sat in recvmsg). Every exec now ends by default; long builds pass --timeout or FROSTLINE_EXEC_TIMEOUT, 0 = none.
 DEFAULT_TIMEOUT_S = 1800
-
-
-def default_timeout():
-    v = os.environ.get('FROSTLINE_EXEC_TIMEOUT', '')
-    try:
-        t = float(v) if v.strip() else float(DEFAULT_TIMEOUT_S)
-    except ValueError:
-        raise ExecError(EXIT_EXEC, 'FROSTLINE_EXEC_TIMEOUT=%r is not a number of seconds' % v)
-    return max(t, 0.0)
 
 
 _SLOT_RECORD = {}
@@ -766,271 +752,6 @@ def member_environment(a, fl):
 def member_outputs(fl):
     """lab 4 L4-0233 (#438 second review N3): the one helper for a member's output paths (frostline_users.Outputs)"""
     return fl.USERS.Outputs(fl.CALLER, Path(fl.AGENT_ROOT) / 'outputs') if member(fl) else None
-
-
-def main(argv, fl):
-    t_start = time.time()
-    rep = {'ok': False, 'cmd': 'exec'}
-    try:
-        a = parse(argv)
-        if getattr(a, 'timeout', 0) is None:
-            a.timeout = default_timeout()
-        validate_program_path(a.program)
-        member_environment(a, fl)
-    except ExecError as e:
-        say(str(e))
-        return e.code
-    except SystemExit as e:
-        return 0 if not e.code else EXIT_EXEC
-    rc = EXIT_EXEC
-    outs = member_outputs(fl)
-    a.diag_member = None
-    a._program_snapshot_outputs = outs
-    if outs is not None and not a.cleanup:
-        try:   # N1/N3: --report and --diag only inside the caller's stage; the diag file itself stays in the exec's scratch
-            a.report = outs.file(a.report)
-            if a.diag:
-                outs._check(a.diag, False)
-                a.diag_member, a.diag = a.diag, None
-            runtime_names = ('/usr/', '/System/', '/bin/', '/sbin/', '/Library/', '/private/', '/Applications/', '/Developer/')
-            if (a.program and os.path.isabs(a.program) and os.path.lexists(a.program)
-                    and not a.program.startswith(runtime_names)):
-                fl.USERS.member_may_read(fl.CALLER, a.program)
-                nsguard(a, fl)   # F1: after the refusals, before the input snapshot
-                work = outs._scratch()
-                outs.items.append(('temp', None, work / 'cleanup', False))
-                a.program = str(fl.USERS.snapshot_input(fl.CALLER, a.program, work))
-                a._snapshot_program = a.program
-        except Exception as e:
-            say('input snapshot failed: %s' % e)
-            outs.discard()
-            return EXIT_EXEC
-    nsguard(a, fl)
-    try:
-        if a.cleanup:
-            rc = cleanup(a.cleanup, fl)
-        elif a.check:
-            rc = check(a, fl, rep)
-        else:
-            rc = run(a, fl, rep, t_start)
-    except ExecError as e:
-        say(str(e))
-        rep.update(error=str(e))
-        rc = e.code
-    except Exception as e:   # never a traceback: one line and 125 (v50)
-        msg = 'internal error: %s: %s' % (type(e).__name__, e)
-        say(msg)
-        rep.update(error=msg)
-        rc = EXIT_EXEC
-    rep.update(exit=rc, wall_s=round(time.time() - t_start, 3))
-    if outs is not None and a.diag_member and rep.get('diag'):
-        try:
-            outs.file(a.diag_member, copy_from=rep['diag'])
-            rep['diag'] = a.diag_member
-        except OSError as e:
-            say('--diag: %s' % e)
-    if a.report:
-        try:
-            Path(a.report).write_text((outs.public if outs else str)(json.dumps(rep, indent=1)) + '\n')
-        except OSError as e:
-            say('--report: %s' % e)
-    if outs is not None:
-        for x in outs.finish():
-            say('could not move an output into your stage: %s' % x)
-        scratch = rep.get('_scratch')
-        if scratch and a.diag_member:
-            import shutil
-            shutil.rmtree(scratch, ignore_errors=True)
-    if rep.get('_scratch'):
-        try:
-            os.rmdir(rep['_scratch'])   # an exec that stopped before the tool ran leaves an empty scratch
-        except OSError:
-            pass
-    rep.pop('_scratch', None)
-    if a.json:
-        sys.stderr.write((outs.public if outs else str)(json.dumps(rep, separators=(',', ':'))) + '\n')
-    return rc
-
-
-NSGUARD_ENV_DIR = 'frostline-nsguard'   # under /run/user/<uid>; frostline_nsguard.py reads env files only from there
-NSGUARD_ENV_STALE_S = 120
-
-
-def nsguard_env_dir():
-    """lab 3 v143 (REVIEW-7 N1): /run/user/<uid>/frostline-nsguard, 0700, ours, not a link. Not STATE/tmp: that is a launch
-    guest output root and the guard limits writes only, so a concurrent guarded guest (same uid) could read an exec's
-    environment there. Every guarded tree (launch `tree`, exec `run`) hides /run/user/<uid> from its first moment (the
-    directory exists before any launch: the launch unit runs under that user manager), so no guarded guest sees this one."""
-    base = '/run/user/%d' % os.getuid()
-    try:
-        st = os.lstat(base)
-    except OSError as e:
-        sys.exit('frostline: %s: %s; exec needs the service user\'s runtime directory (its user manager runs the device). '
-                 'Is a device up (frostline up)?' % (base, e.strerror))
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid():
-        sys.exit('frostline: %s is not a directory owned by uid %d; refusing to write exec\'s environment there' % (base, os.getuid()))
-    d = os.path.join(base, NSGUARD_ENV_DIR)
-    try:
-        os.mkdir(d, 0o700)
-    except FileExistsError:
-        pass
-    except OSError as e:
-        sys.exit('frostline: cannot create %s: %s' % (d, e.strerror))
-    st = os.lstat(d)
-    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or stat.S_IMODE(st.st_mode) != 0o700:
-        sys.exit('frostline: %s must be a 0700 directory owned by uid %d (it is mode %o, uid %d); remove it and run again'
-                 % (d, os.getuid(), stat.S_IMODE(st.st_mode), st.st_uid))
-    return d
-
-
-def nsguard_sweep(d, now=None):
-    """REVIEW-7 N1: remove env files an earlier exec left (the helper deletes each one the moment it opens it; one is left
-    only when sudo or the helper never ran). A file goes when its process is gone or it is older than 120 s."""
-    now = time.time() if now is None else now
-    gone = []
-    for name in os.listdir(d):
-        m = re.fullmatch(r'nsguard-env-(\d+)-[0-9a-f]{8}\.json', name)
-        if not m:
-            continue
-        p = os.path.join(d, name)
-        try:
-            alive = True
-            try:
-                os.kill(int(m.group(1)), 0)
-            except ProcessLookupError:
-                alive = False
-            except PermissionError:
-                pass
-            if not alive or now - os.lstat(p).st_mtime > NSGUARD_ENV_STALE_S:
-                os.unlink(p)
-                gone.append(name)
-        except OSError:
-            pass
-    return gone
-
-
-def nsguard_reexec():
-    """lab 3 v142 (F1): `frostline exec` re-runs the CLI once through stack/tools/frostline_nsguard.py
-    (sudo, install.sh's entry), so the payload's tree cannot reach the service user's unguarded listeners. No silent
-    fallback (REVIEW-7 N2): a missing helper or a sudoers entry that does not allow it stops exec here, before anything is
-    written, like `up` does. The environment goes through a 0600 file in nsguard_env_dir() (the helper deletes it as soon
-    as it opens it), not argv."""
-    if os.environ.get('FROSTLINE_NSGUARD') == '1':
-        return
-    # the resolved kit (REVIEW-1430 F2): the sudo rules name kit directories, never the PREFIX link
-    helper = Path(os.path.realpath(os.environ.get('FROSTLINE_HOME') or Path(__file__).resolve().parents[2])) / 'stack/tools/frostline_nsguard.py'
-    if not helper.is_file():
-        sys.exit('frostline: %s is missing, so exec cannot run its payload in the guarded namespace; run the kit\'s '
-                 'install.sh again (or `frostline doctor`)' % helper)
-    head = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-B', str(helper), 'run', '--env-file']
-    try:
-        probe = subprocess.run(['/usr/bin/sudo', '-n', '-l'] + head[2:6] + ['--', '/usr/bin/env', 'true'], capture_output=True,
-                               text=True, timeout=20)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        sys.exit('frostline: cannot ask sudo about the namespace helper (%s); run the kit\'s install.sh again' % e)
-    if probe.returncode != 0:
-        sys.exit('frostline: sudo does not allow the namespace helper (%s); run the kit\'s install.sh again (it adds the '
-                 'sudoers entry for stack/tools/frostline_nsguard.py)' % (probe.stderr or probe.stdout).strip()[-200:])
-    d = nsguard_env_dir()
-    nsguard_sweep(d)
-    try:
-        envf = os.path.join(d, 'nsguard-env-%d-%s.json' % (os.getpid(), os.urandom(4).hex()))
-        fd = os.open(envf, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        with os.fdopen(fd, 'w') as f:
-            json.dump(dict(os.environ), f)
-    except OSError as e:
-        sys.exit('frostline: cannot write the namespace helper env file in %s: %s' % (d, e.strerror))
-    argv = head + [envf, '--', '/usr/bin/python3', '-B', os.path.abspath(sys.argv[0])] + sys.argv[1:]
-    try:
-        os.execv(argv[0], argv)
-    except OSError as e:
-        try:
-            os.unlink(envf)
-        except OSError:
-            pass
-        sys.exit('frostline: cannot start the namespace helper (%s); run the kit\'s install.sh again' % e.strerror)
-
-
-def nsguard(a, fl):
-    """lab 3 v142 (F1): before the tool runs, this CLI re-runs itself once through stack/tools/frostline_nsguard.py (sudo,
-    install.sh's entry), so the tool's tree cannot reach the service user's unguarded listeners (user manager, session bus,
-    agents, system bus, dispatcher). --check and --cleanup run nothing and stay here."""
-    if getattr(a, 'cleanup', None) or getattr(a, 'check', False):
-        return
-    # canon4.37.7.1: --up starts its device HERE, before the re-run. Inside the helper sudo is refused (no_new_privs), and a
-    # device's launch tree is itself started through sudo (the same helper): MEASURED on the installed main lab, `exec --up
-    # settings` failed with sudo's "no new privileges" line. The re-run finds the device this call started (device_session:
-    # the ready session, or tool_device for a device of its own) and starts none.
-    if os.environ.get('FROSTLINE_NSGUARD') != '1' and getattr(a, 'up', None):
-        try:
-            device_session(fl, a.up)
-        except ExecError as e:
-            say(str(e))
-            sys.exit(e.code)
-    nsguard_reexec()
-
-
-def check(a, fl, rep):
-    """--check: the device is up, ready, and its launch record names an mldr (what exec needs); runs nothing"""
-    s = device_session(fl, a.up)
-    launch_record(s, fl)
-    rep.update(device=fl.DEVICE or 'default', session=s.get('id'), app=(s.get('app') or {}).get('display'), ready=True,
-               prefix=s.get('prefix'))
-    if not a.json:
-        sys.stdout.write('ready: device %s, session %s\n' % (fl.DEVICE or 'default', s.get('id')))
-    rep['ok'] = True
-    return 0
-
-
-STAGE_RE = re.compile(r'^/var/tmp/frostline-exec-\d+/[A-Za-z0-9._-]+$')
-
-
-def cleanup(d, fl=None):
-    """the installed client's staging dir: remove what the service user created there (the client removes the rest).
-    lab 4 L4-0233 (#438 second review N8): only the caller's own stage (/var/tmp/frostline-exec-<their uid>/NAME, the account
-    sudo names), opened without following a link and walked by directory fd (fwalk, unlinkat), so a folder swapped for a
-    link during the walk is removed as a link, never followed"""
-    import stat as st_
-    m = STAGE_RE.match(os.path.normpath(os.path.abspath(d)))
-    if not m:
-        raise ExecError(EXIT_EXEC, '--cleanup only takes a staging dir of the frostline command (/var/tmp/frostline-exec-UID/NAME)')
-    users = getattr(fl, 'USERS', None) if fl is not None else None
-    caller = users.caller() if users is not None else None
-    want = users.user_uid(caller) if caller else None
-    uid_in_path = int(re.match(r'^/var/tmp/frostline-exec-(\d+)/', m.group(0)).group(1))
-    if caller is not None and uid_in_path != want:
-        raise ExecError(EXIT_EXEC, '--cleanup takes your own staging dir only (/var/tmp/frostline-exec-%s/NAME)' % want)
-    parent, leaf = os.path.split(m.group(0))
-    try:
-        pfd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-    except OSError:
-        return 0
-    try:
-        if os.fstat(pfd).st_uid != uid_in_path:
-            raise ExecError(EXIT_EXEC, '--cleanup: %s is not the stage root of uid %d' % (parent, uid_in_path))
-        try:
-            top = os.open(leaf, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=pfd)
-        except OSError:
-            return 0
-        try:
-            me = os.getuid()
-            for _root, dirs, files, dfd in os.fwalk('.', topdown=False, dir_fd=top, follow_symlinks=False):
-                for n in files + dirs:
-                    try:
-                        st = os.stat(n, dir_fd=dfd, follow_symlinks=False)
-                        if st.st_uid != me:
-                            continue
-                        if st_.S_ISDIR(st.st_mode):
-                            os.rmdir(n, dir_fd=dfd)
-                        else:
-                            os.unlink(n, dir_fd=dfd)
-                    except OSError:
-                        pass
-        finally:
-            os.close(top)
-    finally:
-        os.close(pfd)
-    return 0
 
 
 def snapshot_map_fd(a, host):
@@ -1766,9 +1487,3 @@ def hang_watch(FT, proc, cap, test_hang, state):
     t = threading.Thread(target=loop, daemon=True)
     t.start()
     return t
-
-
-if __name__ == '__main__':
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import frostline_core as frostline   # noqa: E402  (the CLI module: session, state and device helpers)
-    sys.exit(main(sys.argv[1:], frostline))

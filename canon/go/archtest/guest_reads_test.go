@@ -25,6 +25,7 @@ func hostReadHelper(file, function string) bool {
 		"api/local/policy.go:loadPolicy",                                 // host: the root-owned policy file
 		"api/local/policy.go:check",                                      // host: the root-owned policy file
 		"api/local/policy.go:load",                                       // host: the root-owned policy file
+		"adapters/hostfacts/report_linux.go:Stage",                       // host: a private temp file of the service, unlinked at once, handed back read-only
 		"adapters/hostfacts/control_linux.go:Dial",                       // host: the resident worker's host control socket
 		"adapters/hostfacts/control_linux.go:openControlDirectory",       // host: pins host state folders component by component, no links
 		"adapters/hostfacts/control_linux.go:nativeSupervisor",           // host: /proc of the host supervisor

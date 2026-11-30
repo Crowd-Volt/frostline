@@ -18,7 +18,6 @@ Python 3 stdlib only. Strictly bounded output size and mandatory secret redactio
 
 from __future__ import annotations
 
-import argparse
 import bisect
 import collections
 import datetime
@@ -30,15 +29,13 @@ import re
 import stat
 import sys
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-try:
-    import frostline_report as _FR
-except Exception:  # noqa: BLE001 - fallback when imported standalone
-    _FR = None
+import frostline_scrub as _FR  # noqa: E402
+
 try:
     import frostline_runs as _FRU
 except Exception:  # noqa: BLE001 - fallback when imported standalone
@@ -324,29 +321,6 @@ BINARY_EXTS = frozenset(
     )
 )
 
-# Fallback redaction regexes if frostline_report is unavailable.
-_FALLBACK_REDACT = (
-    re.compile(rb"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
-    re.compile(rb"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-    re.compile(rb"\bAIza[0-9A-Za-z_-]{35}\b"),
-    re.compile(rb"\bsk-[A-Za-z0-9_-]{20,}\b"),
-    re.compile(rb"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
-    re.compile(rb"\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}(?:\.[A-Za-z0-9_-]{5,})?\b"),
-    re.compile(rb"(?i)authorization\s*:\s*(?:bearer\s+)?[A-Za-z0-9._~+/=-]{8,}"),
-    re.compile(rb"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}"),
-    re.compile(
-        rb"-----BEGIN(?:[A-Z0-9 _-]+)?PRIVATE KEY-----.*?-----END(?:[A-Z0-9 _-]+)?PRIVATE KEY-----",
-        re.S,
-    ),
-    re.compile(rb"(?i)\bcookie2?\s*:\s*[^\r\n]{1,4096}"),
-    re.compile(rb"(?<=://)[^\s/@:]{1,128}:[^\s/@]{1,256}(?=@)"),
-    re.compile(rb"Fl-[A-Za-z0-9_-]{12,}"),
-)
-_FALLBACK_ASSIGN = re.compile(
-    rb"(?i)(\b(?:api[_-]?key|apikey|client[_-]?secret|secret[_-]?key|access[_-]?key|access[_-]?token|"
-    rb'refresh[_-]?token|auth[_-]?token|password|passwd|pwd|token|secret)\b["\']?\s*[:=]\s*)'
-    rb'("[^"]{1,128}"|\'[^\']{1,128}\'|[^\s"\'&,;}\]]{1,128})'
-)
 # ----------------------------------------------------------------------------------------------------
 # Regexes for log/trace parsing
 # ----------------------------------------------------------------------------------------------------
@@ -523,24 +497,7 @@ def scrub_bytes(data: bytes, secrets: Iterable[str | bytes] = ()) -> bytes:
         b"-----BEGIN" in data and b"PRIVATE KEY-----" in data
     ) or b"frostline-text-cmd " in data:
         return b"<redacted>"
-    if _FR is not None:
-        return _FR.scrub_bytes(data, secrets=secrets, redact_ip_email=False)
-    vals = sorted(
-        {
-            v.encode("utf-8", "replace") if isinstance(v, str) else bytes(v)
-            for v in secrets
-            if v
-        },
-        key=len,
-        reverse=True,
-    )
-    out = data
-    for v in vals:
-        out = out.replace(v, b"<redacted>")
-    out = _FALLBACK_ASSIGN.sub(lambda m: m.group(1) + b"<redacted>", out)
-    for rx in _FALLBACK_REDACT:
-        out = rx.sub(b"<redacted>", out)
-    return out
+    return _FR.scrub_bytes(data, secrets=secrets, redact_ip_email=False)
 
 
 def scrub_str(
@@ -3814,157 +3771,71 @@ def _autopsy_extra_roots(s: Record, state: Path) -> dict[str, str]:
     return out
 
 
-def cli(
-    a: argparse.Namespace,
-    active: Record | None,
-    runs: Path,
-    state: Path,
-    config: Record,
-    device: str | None,
-    member: str | None,
-    fail: Callable[..., Exception],
-) -> Record:
-    import frostline_report as FR
-    import frostline_runs as FRU
-    import frostline_users as USERS
+def engine(req: Record) -> Record:
+    """The Go core's autopsy step: `run_dir` is the run the core already resolved and checked the caller's right to read.
 
-    run_arg = getattr(a, "run", None)
+    `active` is the device's session record as stored, `state` the box's state folder, `device` the device label and `secrets`
+    the known secret values to redact. Only the device's own active session can name sibling folders (app_run, frames) as
+    evidence; a run's saved session.json never can. The answer is the analysis plus, for a run named by nobody (the device's
+    own), the forwards that went down.
+    """
+    run_dir = Path(req["run_dir"])
+    state = Path(req["state"])
+    runs = Path(req["runs"])
+    active = req.get("active")
     if not isinstance(active, dict) or not isinstance(active.get("run"), str):
         active = {}
-
-    if run_arg and run_arg != "last" and not member and Path(run_arg).is_dir():
-        run_dir = Path(run_arg)
-    else:
-        if (
-            not run_arg
-            and member
-            and active
-            and Path(active["run"]).is_dir()
-            and USERS.read_owner(active["run"]) != member
-        ):
-            raise fail(
-                "permission",
-                "The run on this device belongs to another member.",
-                next="frostline run list",
-            )
-        run_dir, why = FRU.resolve(
-            run_arg, runs, active, owner=member, read_owner=USERS.read_owner
-        )
-        if run_dir is None:
-            raise fail("not-found", why, next="frostline run list")
     if run_dir.is_symlink():
-        raise fail(
-            "permission",
-            "Refused a symlinked run directory.",
-            next="frostline run list",
-        )
-    try:
-        in_state_runs = run_dir.resolve().parent == runs.resolve()
-        if member and (not in_state_runs or USERS.read_owner(run_dir) != member):
-            raise fail(
-                "permission",
-                "This run belongs to another member.",
-                next="frostline run list",
-            )
-        # Only the controller's exact active session can name external evidence.
-        verified = (
-            active if in_state_runs and active.get("run") == str(run_dir) else None
-        )
-        saved = (
-            SafeRoot(run_dir).read_json("session.json")
-            if in_state_runs and not verified
-            else None
-        )
-        s = verified or (saved if isinstance(saved, dict) else None)
-        extra = _autopsy_extra_roots(verified, state) if verified else {}
-        secrets = FR.gather_secrets(config, run_dir)
-        return analyze_run(
-            run_dir,
-            device=device,
-            session=s,
-            extra_roots=extra,
-            secrets=secrets,
-            controller_state=state.resolve() if in_state_runs else None,
-        )
-    except PermissionError as e:
-        raise fail("permission", str(e), next="frostline run list") from None
-    except FileNotFoundError as e:
-        raise fail("not-found", str(e), next="frostline run list") from None
+        raise PermissionError("Refused a symlinked run directory.")
+    in_state_runs = run_dir.resolve().parent == runs.resolve()
+    verified = active if in_state_runs and active.get("run") == str(run_dir) else None
+    saved = (
+        SafeRoot(run_dir).read_json("session.json")
+        if in_state_runs and not verified
+        else None
+    )
+    session = verified or (saved if isinstance(saved, dict) else None)
+    extra = _autopsy_extra_roots(verified, state) if verified else {}
+    result = analyze_run(
+        run_dir,
+        device=req.get("device"),
+        session=session,
+        extra_roots=extra,
+        secrets={str(v) for v in req.get("secrets") or [] if v},
+        controller_state=state.resolve() if in_state_runs else None,
+    )
+    if req.get("forward_dir") and (
+        indicators := _forward_down(req["forward_dir"], active.get("id"))
+    ):
+        result["forward_down"] = indicators
+    return result
 
 
-def add_parser(sub: argparse._SubParsersAction, ex: Callable[..., Record]) -> None:
-    au = sub.add_parser(
-        "autopsy",
-        help="fast structured JSON forensics bundle for a crashed, hung or failed run",
-        **ex(
-            "frostline autopsy --json",
-            "frostline autopsy --run last --json",
-            "frostline --device d2 autopsy --json",
-        ),
-    )
-    au.add_argument(
-        "--run",
-        help='a run directory path, session id or "last" (default: the selected device\'s current or last run)',
-    )
+def _forward_down(forward_dir: str, session: str | None) -> list[str]:
+    import frostline_forward as FWD
+
+    return FWD.failure_indicators(forward_dir, session)
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(
-        prog="frostline-autopsy", description=__doc__.split("\n\n")[0]
-    )
-    ap.add_argument("run", nargs="?", help="path to a Frostline run directory")
-    ap.add_argument("--run", dest="run_opt", help="path to a Frostline run directory")
-    ap.add_argument("--device", help="device label to include in the report")
-    ap.add_argument(
-        "--json", action="store_true", help="print structured JSON (default)"
-    )
-    a = ap.parse_args(argv)
-    target = a.run_opt or a.run
-    if not target:
-        print(
-            json.dumps(
-                {
-                    "ok": False,
-                    "cmd": "autopsy",
-                    "error": "usage",
-                    "message": "run directory path required",
-                    "next": "frostline autopsy --run PATH --json",
-                }
-            )
-        )
-        return 2
+    """Read one request as JSON on stdin; write {"result": ..., "human": [...]} or {"error", "message"} on stdout."""
     try:
-        res = analyze_run(target, device=a.device)
+        req = json.load(sys.stdin)
+        result = engine(req)
     except PermissionError as e:
-        print(
-            json.dumps(
-                {
-                    "ok": False,
-                    "cmd": "autopsy",
-                    "error": "permission",
-                    "message": str(e),
-                    "next": "frostline run list",
-                }
-            )
-        )
-        return 2
+        print(json.dumps({"error": "permission", "message": str(e)}))
+        return 0
     except FileNotFoundError as e:
-        print(
-            json.dumps(
-                {
-                    "ok": False,
-                    "cmd": "autopsy",
-                    "error": "not-found",
-                    "message": str(e),
-                    "next": "frostline run list",
-                }
-            )
+        print(json.dumps({"error": "not-found", "message": str(e)}))
+        return 0
+    human = render_human(result) if req.get("human") else None
+    print(
+        json.dumps(
+            {"result": result, "human": human},
+            ensure_ascii=False,
+            separators=(",", ":"),
         )
-        return 7
-    if a.json or not sys.stdout.isatty():
-        print(json.dumps(res, ensure_ascii=False, separators=(",", ":")))
-    else:
-        print("\n".join(render_human(res)))
+    )
     return 0
 
 

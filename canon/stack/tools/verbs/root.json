@@ -52,7 +52,6 @@
         "data",
         "push-file",
         "trust",
-        "bench",
         "help",
         "_read-run",
         "up",
@@ -165,11 +164,6 @@
           "name": "trust",
           "help": "root certificates every later launch of the selected device trusts",
           "metavar": "trust"
-        },
-        {
-          "name": "bench",
-          "help": "time what an agent cycle pays on this box (launch, start-up, ui-tree, screenshot, tap) and compare with the performance budgets: exit 0 = within budget (tools/frostline_bench.py)",
-          "metavar": "bench"
         },
         {
           "name": "help",
@@ -428,6 +422,7 @@
     "add": "public",
     "apps": "public",
     "audio": "public",
+    "autopsy": "public",
     "back": "public",
     "devices": "public",
     "down": "public",
@@ -448,6 +443,7 @@
     "record": "core",
     "relaunch": "public",
     "remove": "public",
+    "report": "public",
     "screenshot": "public",
     "swipe": "public",
     "tap": "public",
@@ -464,7 +460,7 @@
   "uncatalogued": {
     "exec": {
       "prog": "frostline exec",
-      "description": "frostline exec: run a simulator-runtime Mach-O to completion on an up device, headless (lab 3 v48, L3-0273).",
+      "description": "The headless tool runner behind `frostline test --headless`: one simulator-runtime Mach-O run to completion on an up device\n(lab 3 v48, L3-0273). `frostline exec` itself is no verb any more: the box refuses it (cliux.RUN_LOCALLY), and nothing here\nparses a command line of its own.",
       "epilog": null,
       "usage": null,
       "formatter": "HelpFormatter",
@@ -515,8 +511,7 @@
           "required": false,
           "help": "lab 3 v58: show host directory HOST at its own absolute path inside the device (an identity map, read-only); HOST=GUEST shows HOST at the absolute path GUEST (a staged copy at its original path)",
           "metavar": "HOST[=GUEST]",
-          "const": null,
-          "io_kind": "in-dir"
+          "const": null
         },
         {
           "name": "same_path_rw",
@@ -591,8 +586,7 @@
           "required": false,
           "help": "no device up: start one with this app first (default Settings) and leave it up",
           "metavar": "APP",
-          "const": "settings",
-          "io_kind": "app-or-path"
+          "const": "settings"
         },
         {
           "name": "json",
@@ -622,8 +616,7 @@
           "required": false,
           "help": "write the JSON summary to this file",
           "metavar": null,
-          "const": null,
-          "io_kind": "out-file"
+          "const": null
         },
         {
           "name": "diag",
@@ -638,8 +631,7 @@
           "required": false,
           "help": "keep Darling's own diagnostics in this file (default: kept only when the tool fails)",
           "metavar": null,
-          "const": null,
-          "io_kind": "out-file"
+          "const": null
         },
         {
           "name": "tls_guard",
@@ -714,8 +706,7 @@
           "required": false,
           "help": "==SUPPRESS==",
           "metavar": "DIR",
-          "const": null,
-          "io_kind": "in-dir"
+          "const": null
         },
         {
           "name": "program",
@@ -728,8 +719,7 @@
           "required": false,
           "help": null,
           "metavar": null,
-          "const": null,
-          "io_kind": "in-file"
+          "const": null
         },
         {
           "name": "args",

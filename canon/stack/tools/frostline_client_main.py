@@ -1036,7 +1036,7 @@ def caller_is_not_the_recorded_service_user() -> bool:
 
 def doctor_checks_host(rest: list[str]) -> bool:
     """`doctor` options that check this machine (the service also does so when nothing ran yet: then it says mode host)"""
-    if any(tok in ('--bundle', '--bisect', '--last') for tok in rest):
+    if any(tok in ('--bisect', '--last') for tok in rest):
         return False
     return '--host' in rest or not any(not tok.startswith('-') for tok in rest)
 
@@ -1199,8 +1199,6 @@ def stream_sources(argv2, sources, flags, interactive):
 
 
 OUTPUT_OPTS = {'snapshot': {'--timeout', '--out'},
-               'report': {'--run', '--out', '--max-mb', '--shots', '--redact'},
-               'doctor': {'--out', '--redact', '--deadline', '--max-launches'},   # only `doctor --bundle` writes a file (below)
                'record': {'--seconds', '--region', '--scale', '--max-mb', '--slowmo', '--strip-every', '--strip-count',
                           '--motion-timeout', '--min-frames', '--owner', '--element', '--rect', '--fps', '--quality', '--every',
                           '--video-format', '--trim-idle'},
@@ -1582,10 +1580,10 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
         return audio_as_caller(head, rest, opts, json_out, interactive)
     if cmd == 'snapshot' and '--out' not in opts:
         return None
-    if cmd in ('report', 'doctor', 'snapshot'):
+    if cmd == 'snapshot':
         idx, val = opts.get('--out', (None, '.'))
         target = Path(val).expanduser().absolute()
-        nxt = 'frostline artifacts list' if cmd == 'snapshot' else 'frostline report --out /tmp'
+        nxt = 'frostline artifacts list'
     elif cmd == 'motion':   # lab 4 L4-0196: only `motion stop DIR` writes (the other actions read)
         if len(pos) >= 2 and pos[0][1] in ('timeline', 'analyze', 'stutter', 'list'):
             return motion_read_as_caller(head, rest, pos, opts, json_out, interactive)   # L4-0225
@@ -1628,8 +1626,6 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
             return _out_fail(cmd, json_out, '%s does not name a recording stage of yours' % mark, 'frostline record --stop DIR')
     else:
         probe = target if target.exists() else target.parent
-        if cmd in ('report', 'doctor') and not target.is_dir():
-            return _out_fail(cmd, json_out, 'no directory at %s' % target, nxt, error='usage')
         if not os.access(probe, os.W_OK | os.X_OK):
             return _out_fail(cmd, json_out, 'cannot write into %s as you (permission denied)' % probe, nxt)
         try:
@@ -1656,19 +1652,9 @@ def _outputs_as_caller(raw, cmd, json_out, interactive, resources):
                                  error='publication')
     stage_stat = stage.lstat()
     stage_identity = (stage_stat.st_dev, stage_stat.st_ino)
-    new_rest = _set_value(rest, idx, '--out' if cmd in ('report', 'doctor', 'snapshot') else None, str(stage)) if idx is not None else \
+    new_rest = _set_value(rest, idx, '--out' if cmd == 'snapshot' else None, str(stage)) if idx is not None else \
         rest + ['--out', str(stage)]
     in_stage = None
-    if cmd in ('report', 'doctor') and '--redact' in opts:   # read as you, like every other input path
-        k, rv = opts['--redact']
-        rp = Path(rv).expanduser()
-        if caller_can_see(rp):
-            try:
-                shutil.copyfile(rp, stage / '.redact.json')
-                share(stage / '.redact.json', False)
-                new_rest = _set_value(new_rest, k, '--redact', str(stage / '.redact.json'))
-            except OSError as e:
-                return _out_fail(cmd, json_out, 'cannot read %s as you (%s)' % (rp, e.strerror or e), 'frostline report', code=125)
     if status:
         done = subprocess.run(dispatch_argv(head + new_rest, interactive), stdout=subprocess.PIPE, env=env_for(json_out))
         sys.stdout.buffer.write(translate_output(done.stdout, stage, target))
@@ -2627,20 +2613,6 @@ def main():
     if argv and argv[0] in CU.ALIASES:   # tooling lane (audit row 14): `frostline list` = `frostline apps`
         k = passthrough.index(argv[0])
         passthrough[k] = argv[0] = CU.ALIASES[argv[0]]
-    if argv[:1] == ['report'] and any(len(x) >= 4 and '--usage'.startswith(x) for x in argv[1:]) and not CU.help_requested(argv[1:]):   # --usage, or an abbreviation the parser would take   # the call journal, summed: read as the caller (a 0600 file)
-        import frostline_errors as ERR
-        opts = {}
-        for k, flag in enumerate(argv):
-            if flag in ('--journal', '--tag', '--run') and k + 1 < len(argv):
-                opts[flag] = argv[k + 1]
-        path = opts.get('--journal') or ERR.journal_path()
-        path = os.path.expanduser(path) if path else path
-        if not path:
-            sys.exit(_out_fail('report', json_out, 'no journal: set FROSTLINE_JOURNAL (an absolute path) in the environment of the calls, or pass --journal PATH',
-                               'frostline report --usage --journal ~/frostline-journal.jsonl', error='usage'))
-        res = ERR.usage_report(path, opts.get('--tag') or opts.get('--run'))   # with --usage, --run names an eval run tag (FROSTLINE_EVAL_RUN)
-        print(json.dumps(dict(res, cmd='report')))
-        sys.exit(0 if res.get('ok') else 7)
     if cmd == 'watch':
         sys.exit(watch_as_caller(argv[1:], interactive))
     if cmd == 'artifacts':
@@ -2695,10 +2667,6 @@ def main():
         if H.scoreboard_file(argv):
             sys.exit(_out_fail('flow', json_out, CU.RUN_LOCALLY, 'frostline flow PATH.yaml', error='removed'))
         sys.exit(yaml_flow_as_caller(passthrough, argv, json_out, interactive))
-    if argv and argv[0] == 'bench' and not CU.help_requested(argv[1:]):
-        # tooling lane: the bench runs as you and times the `frostline` command you use, sudo hand-over included
-        import frostline_bench
-        sys.exit(frostline_bench.main(argv[1:], [os.environ.get('FROSTLINE_CLI') or shutil.which('frostline') or BIN], json_out=json_out))
     if argv and argv[0] == 'skill':   # the agent cheat sheet: read from the kit and installed as you, not the service user
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=json_out))
@@ -2725,7 +2693,7 @@ def main():
     if argv[:1] == ['doctor'] and caller_is_not_the_recorded_service_user() and doctor_checks_host(argv[1:]) \
             and not CU.help_requested(argv[1:]):
         sys.exit(doctor_as_caller(passthrough, interactive, json_out))
-    if argv and argv[0] in OUTPUT_OPTS and (argv[0] != 'doctor' or '--bundle' in argv):   # lab 4 L4-0189: report/record outputs are written as yours
+    if argv and argv[0] in OUTPUT_OPTS:   # lab 4 L4-0189: report/record outputs are written as yours
         rc = outputs_as_caller(passthrough, argv[0], json_out, interactive)
         if rc is not None:
             sys.exit(rc)

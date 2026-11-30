@@ -572,37 +572,6 @@ def json_dumps(obj):
     return json.dumps(obj, separators=(',', ':'), ensure_ascii=False)
 
 
-def usage_report(path, run=None):
-    """`frostline report --usage`: the journal summed per verb, for one eval run tag (or all)"""
-    import json
-    rows = []
-    path = os.path.expanduser(str(path))
-    try:
-        with open(path, encoding='utf-8') as f:
-            for line in f:
-                try:
-                    r = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(r, dict) and (run is None or r.get('run') == run):
-                    rows.append(r)
-    except OSError as e:
-        return {'ok': False, 'error': 'not-found', 'message': 'cannot read the journal %s: %s' % (path, e.strerror or e)}
-    verbs, errors = {}, {}
-    for r in rows:
-        v = verbs.setdefault(r.get('verb'), {'calls': 0, 'wall_ms': 0.0, 'result_bytes': 0, 'images': 0, 'errors': 0})
-        v['calls'] += 1
-        v['wall_ms'] = round(v['wall_ms'] + (r.get('wall_ms') or 0), 1)
-        v['result_bytes'] += r.get('result_bytes') or 0
-        v['images'] += r.get('images') or 0
-        if r.get('error_class'):
-            v['errors'] += 1
-            errors[r['error_class']] = errors.get(r['error_class'], 0) + 1
-    return {'ok': True, 'journal': path, 'run': run, 'calls': len(rows), 'wall_ms': round(sum(r.get('wall_ms') or 0 for r in rows), 1),
-            'result_bytes': sum(r.get('result_bytes') or 0 for r in rows), 'images': sum(r.get('images') or 0 for r in rows),
-            'errors': errors, 'no_next_on_error': sum(1 for r in rows if r.get('error_class') and not r.get('next')), 'verbs': verbs}
-
-
 # ------------------------------------------------------------------------------------------------------ flow files
 class FlowSpecError(Exception):
     """a flow that cannot run as written (frostline.FlowSpecError)"""

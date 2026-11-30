@@ -1,8 +1,8 @@
-"""REVIEW-1770b's differential fuzz: lines that hold several secrets each, with what Python's frostline_report.scrub_bytes makes of
+"""REVIEW-1770b's differential fuzz: lines that hold several secrets each, with what Python's frostline_scrub.scrub_bytes makes of
 them. parity/redact_floor_test.go runs it: python3 -B -I redact_mixed_gen.py TOOLS OUT SEED N."""
 import base64, json, random, sys
 sys.path.insert(0, sys.argv[1])
-import frostline_report as FR
+import frostline_scrub as FR
 random.seed(int(sys.argv[3]))
 names = ['token','Token','TOKEN','password','passwd','pwd','secret','api_key','apiKey','api-key','apikey','client_secret','secret_key',
  'access_key','access_token','refresh_token','auth_token','AWS_SECRET_ACCESS_KEY','x-token','mytoken','userPassword','pass','pin',

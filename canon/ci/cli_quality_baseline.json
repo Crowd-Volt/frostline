@@ -42,14 +42,6 @@
     "ty:missing-union-attribute": 4,
     "ty:unsupported-operator": 1
   },
-  "canon/stack/tools/frostline_bench.py": {
-    "ruff:ANN001": 45,
-    "ruff:ANN201": 11,
-    "ruff:ANN202": 3,
-    "ruff:ANN204": 1,
-    "ruff:UP031": 31,
-    "ruff:unformatted": 1
-  },
   "canon/stack/tools/frostline_cgroup.py": {
     "ruff:ANN001": 36,
     "ruff:ANN201": 11,
@@ -484,18 +476,6 @@
     "ty:missing-union-attribute": 13,
     "ty:unsupported-operator": 13
   },
-  "canon/stack/tools/frostline_report.py": {
-    "ruff:ANN001": 72,
-    "ruff:ANN201": 22,
-    "ruff:ANN202": 14,
-    "ruff:F841": 1,
-    "ruff:I001": 2,
-    "ruff:UP031": 14,
-    "ruff:UP034": 1,
-    "ruff:unformatted": 1,
-    "ty:import-not-found": 1,
-    "ty:missing-argument": 1
-  },
   "canon/stack/tools/frostline_resident.py": {
     "ruff:ANN001": 22,
     "ruff:ANN002": 1,
@@ -917,16 +897,6 @@
     "ruff:F401": 1,
     "ruff:unformatted": 1
   },
-  "canon/stack/tools/tests/test_ax_scroll_find.py": {
-    "ruff:ANN001": 21,
-    "ruff:ANN003": 2,
-    "ruff:ANN201": 19,
-    "ruff:ANN202": 1,
-    "ruff:ANN204": 1,
-    "ruff:B023": 1,
-    "ruff:UP031": 1,
-    "ruff:unformatted": 1
-  },
   "canon/stack/tools/tests/test_back_fast.py": {
     "ruff:ANN001": 9,
     "ruff:ANN201": 12,
@@ -943,14 +913,6 @@
     "ruff:unformatted": 1,
     "ty:not-subscriptable": 3,
     "ty:unsupported-operator": 2
-  },
-  "canon/stack/tools/tests/test_bench.py": {
-    "ruff:ANN001": 9,
-    "ruff:ANN003": 3,
-    "ruff:ANN201": 23,
-    "ruff:ANN202": 1,
-    "ruff:ANN204": 1,
-    "ruff:unformatted": 1
   },
   "canon/stack/tools/tests/test_bg_build_cpus.py": {
     "ruff:ANN001": 3,
@@ -1205,16 +1167,6 @@
     "ruff:I001": 1,
     "ruff:unformatted": 1
   },
-  "canon/stack/tools/tests/test_doctor_bundle.py": {
-    "ruff:ANN001": 5,
-    "ruff:ANN201": 8,
-    "ruff:ANN202": 1,
-    "ruff:I001": 1,
-    "ruff:unformatted": 1,
-    "ty:invalid-argument-type": 1,
-    "ty:missing-attribute": 2,
-    "ty:missing-union-attribute": 3
-  },
   "canon/stack/tools/tests/test_doctor_namespace.py": {
     "ruff:ANN201": 3,
     "ruff:I001": 1,
@@ -1262,22 +1214,6 @@
     "ruff:unformatted": 1,
     "ty:missing-attribute": 3,
     "ty:missing-union-attribute": 8
-  },
-  "canon/stack/tools/tests/test_down_by_session.py": {
-    "ruff:ANN001": 31,
-    "ruff:ANN003": 9,
-    "ruff:ANN201": 40,
-    "ruff:ANN202": 10,
-    "ruff:ANN204": 1,
-    "ruff:B008": 1,
-    "ruff:UP031": 3,
-    "ruff:unformatted": 1
-  },
-  "canon/stack/tools/tests/test_down_inspection.py": {
-    "ruff:ANN001": 4,
-    "ruff:ANN201": 6,
-    "ruff:unformatted": 1,
-    "ty:invalid-argument-type": 1
   },
   "canon/stack/tools/tests/test_dyld_prune_rollback.py": {
     "ruff:ANN001": 1,
@@ -1813,11 +1749,6 @@
     "ruff:UP031": 4,
     "ruff:unformatted": 1
   },
-  "canon/stack/tools/tests/test_js_logs.py": {
-    "ruff:ANN201": 5,
-    "ruff:UP031": 1,
-    "ruff:unformatted": 1
-  },
   "canon/stack/tools/tests/test_keys_hold.py": {
     "ruff:ANN201": 7,
     "ruff:F401": 1,
@@ -2012,9 +1943,6 @@
     "ruff:I001": 1,
     "ruff:unformatted": 1
   },
-  "canon/stack/tools/tests/test_multitouch_stage_t93.py": {
-    "ruff:unformatted": 1
-  },
   "canon/stack/tools/tests/test_native_orphans.py": {
     "ruff:ANN001": 4,
     "ruff:ANN201": 11,
@@ -2029,14 +1957,6 @@
     "ruff:unformatted": 1,
     "ty:invalid-argument-type": 1,
     "ty:missing-union-attribute": 2
-  },
-  "canon/stack/tools/tests/test_nsguard_exec.py": {
-    "ruff:ANN001": 4,
-    "ruff:ANN201": 12,
-    "ruff:ANN202": 1,
-    "ruff:I001": 1,
-    "ruff:UP031": 3,
-    "ruff:unformatted": 1
   },
   "canon/stack/tools/tests/test_procmap_query_check.py": {
     "ruff:ANN001": 9,
@@ -2303,16 +2223,6 @@
     "ruff:F401": 1,
     "ruff:I001": 1,
     "ruff:unformatted": 1
-  },
-  "canon/stack/tools/tests/test_report.py": {
-    "ruff:ANN001": 1,
-    "ruff:ANN201": 19,
-    "ruff:ANN202": 1,
-    "ruff:I001": 1,
-    "ruff:UP031": 5,
-    "ruff:unformatted": 1,
-    "ty:invalid-argument-type": 1,
-    "ty:missing-union-attribute": 3
   },
   "canon/stack/tools/tests/test_resident_worker.py": {
     "ruff:ANN001": 19,
@@ -2686,10 +2596,6 @@
     "ty:missing-attribute": 1,
     "ty:missing-union-attribute": 4
   },
-  "canon/stack/tools/tests/test_tap_label_coverage.py": {
-    "ruff:ANN201": 3,
-    "ruff:unformatted": 1
-  },
   "canon/stack/tools/tests/test_tap_occlusion.py": {
     "ruff:ANN001": 8,
     "ruff:ANN201": 14,
@@ -2776,14 +2682,6 @@
     "ruff:I001": 1,
     "ruff:unformatted": 1
   },
-  "canon/stack/tools/tests/test_type_into.py": {
-    "ruff:ANN001": 27,
-    "ruff:ANN002": 1,
-    "ruff:ANN003": 4,
-    "ruff:ANN201": 33,
-    "ruff:ANN204": 1,
-    "ruff:unformatted": 1
-  },
   "canon/stack/tools/tests/test_type_retype_pacing_r14.py": {
     "ruff:ANN001": 5,
     "ruff:ANN201": 7,
@@ -2858,12 +2756,6 @@
     "ruff:unformatted": 1,
     "ty:invalid-argument-type": 1,
     "ty:missing-union-attribute": 2
-  },
-  "canon/stack/tools/tests/test_users_exec_env_review9.py": {
-    "ruff:ANN001": 1,
-    "ruff:ANN201": 5,
-    "ruff:I001": 1,
-    "ruff:unformatted": 1
   },
   "canon/stack/tools/tests/test_users_headless_snapshot.py": {
     "ruff:ANN001": 7,
@@ -2967,17 +2859,6 @@
     "ruff:UP031": 1,
     "ruff:unformatted": 1
   },
-  "canon/stack/tools/tests/test_wait_for_failfast.py": {
-    "ruff:ANN001": 11,
-    "ruff:ANN003": 2,
-    "ruff:ANN201": 27,
-    "ruff:ANN202": 1,
-    "ruff:ANN204": 1,
-    "ruff:B023": 1,
-    "ruff:unformatted": 1,
-    "ty:invalid-argument-type": 1,
-    "ty:missing-union-attribute": 2
-  },
   "canon/stack/tools/tests/test_wait_quiet.py": {
     "ruff:ANN001": 3,
     "ruff:ANN002": 1,
@@ -3014,11 +2895,6 @@
     "ty:invalid-argument-type": 1,
     "ty:missing-attribute": 8,
     "ty:missing-union-attribute": 2
-  },
-  "canon/stack/tools/tests/test_xctest_paths.py": {
-    "ruff:ANN201": 3,
-    "ruff:F401": 1,
-    "ruff:unformatted": 1
   },
   "canon/stack/tools/tests/test_xctest_platform_forms.py": {
     "ruff:ANN201": 5,

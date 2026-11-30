@@ -12,7 +12,7 @@ os.environ.setdefault("FROSTLINE_HOME", str(Path(__file__).resolve().parents[2])
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="test-evidence-"))
 
 import frostline_client_main as client  # noqa: E402
-import frostline_report as report  # noqa: E402
+import frostline_scrub as report  # noqa: E402
 import frostline_test as ft  # noqa: E402
 import frostline_users as users  # noqa: E402
 from owner_store_fake import owner_store  # noqa: E402

@@ -89,13 +89,6 @@ class N1Diag(StageCase):
             self.assertFalse(target.exists())
         self.untouched()
 
-    def test_diag_folder_never_in_a_members_write_set(self):
-        src = (HERE / 'frostline_exec.py').read_text()
-        self.assertIn("({str(diag.parent)} if a.diag and who is None else set())", src)
-        self.assertIn('a.diag_member, a.diag = a.diag, None', src)   # a member's diag file is written in the exec's scratch
-
-
-
 class N3Outputs(StageCase):
     """N3: every output option wrote as the unconfined service user wherever the member said (a device file, machine.json)"""
 
@@ -108,7 +101,6 @@ class N3Outputs(StageCase):
             (['test', '--headless', str(self.stage / 'T.xctest'), '--junit', x], 125),
             (['record', x, '--seconds', '1'], 2),
             (['record', x, '--seconds', '1', '--background'], 2),
-            (['report', '--out', x], 2),
             (['flow', str(y), '--output', x, '--dry-run'], 2),
             (['test', str(self.stage), '--junit', x], 2),
         ]
@@ -133,7 +125,7 @@ class N3Outputs(StageCase):
     def test_a_link_where_a_folder_goes_is_refused_up_front(self):
         """lab 4 t80 (MEASURED): record/report --out STAGE/link ran, and only the move refused; now the check refuses first"""
         (self.stage / 'link').symlink_to(self.victim.parent)
-        for args in (['record', str(self.stage / 'link'), '--seconds', '1'], ['report', '--out', str(self.stage / 'link')]):
+        for args in (['record', str(self.stage / 'link'), '--seconds', '1'],):
             rc, out, text = self.run_cli(args)
             self.assertEqual(out.get('error'), 'permission', '%s: %s' % (args, text[-300:]))
         self.untouched()
@@ -143,8 +135,7 @@ class N3Outputs(StageCase):
         run = self.state / 'runs' / 'bob-run'
         run.mkdir(parents=True)
         U.claim(run, 'flbob')
-        for args in (['report', '--run', 'bob-run', '--out', str(self.stage)],
-                     ['test', '--headless', str(self.stage / 'T.xctest'), '--junit', str(self.stage / 'j.xml')]):
+        for args in (['test', '--headless', str(self.stage / 'T.xctest'), '--junit', str(self.stage / 'j.xml')]):
             self.run_cli(args)
         left = list((self.state / 'frostline-agent' / 'outputs').glob('*')) if (self.state / 'frostline-agent' / 'outputs').exists() else []
         self.assertEqual(left, [])
@@ -199,14 +190,6 @@ class N3Outputs(StageCase):
         self.assertTrue(result.ok, result.detail)
         self.assertFalse((self.state / 'over-limit').exists())
 
-    def test_own_run_by_session_id(self):
-        """lab 4 t80 (MEASURED): a member's own session id was refused (looked up relative to their cwd)"""
-        mine = self.state / 'runs' / 'alice-run'
-        mine.mkdir(parents=True)
-        U.claim(mine, 'flalice')
-        rc, out, text = self.run_cli(['report', '--run', 'alice-run', '--out', str(self.stage)])
-        self.assertNotEqual(out.get('error'), 'permission', text[-300:])
-
     def test_admin_exec_force_is_the_clis(self):
         rc, out, text = cli(['--device', 'flbob', 'exec', '--force', '--check'], caller='carol', state=self.state)
         self.assertNotIn('unrecognized arguments', text)
@@ -237,17 +220,6 @@ class N3Outputs(StageCase):
         self.assertEqual(leaf.read_text(), '{"ok": true}')
         self.assertTrue((self.stage / 'take' / 'frames' / '0.png').is_file())
         self.assertEqual(os.stat(self.stage / 'take' / 'hard').st_ino != os.stat(self.victim).st_ino, True)
-
-    def test_one_helper_for_every_output_option(self):
-        src = (HERE / 'frostline_core.py').read_text()
-        body = src[src.index('def _member_io(a):'):src.index('def _member_io_finish():')]
-        for needle in ("a.out = OUTS.dir(a.out or '.')", 'a.out = OUTS.dir(raw',
-                       'a.output = OUTS.dir(a.output)', 'a.junit = OUTS.file(a.junit)'):
-            self.assertIn(needle, body)
-        ex = (HERE / 'frostline_exec.py').read_text()
-        self.assertIn('a.report = outs.file(a.report)', ex)
-        self.assertIn('outs.file(a.junit)', ex)
-
 
 class N4StageRace(unittest.TestCase):
     """N4: a folder in the member's stage swapped for a link between the check and Landlock's open (race_poc.py: 10.6%)"""
@@ -424,8 +396,7 @@ class N7Reads(StageCase):
         run.mkdir(parents=True)
         U.claim(run, 'flbob')
         (run / 'app-stdout.log').write_text('bob secret\n')
-        for args in (['report', '--run', str(run), '--out', str(self.stage)], ['report', '--run', 'bob-run', '--out', str(self.stage)],
-                     ['report', '--run', '/etc', '--out', str(self.stage)], ['doctor', str(run)]):
+        for args in (['doctor', str(run)],):
             rc, out, text = self.run_cli(args)
             # a folder that is no run at all is "not found"; every real run of another member is refused
             self.assertEqual(out.get('error'), 'not-found', '%s: %s' % (args, text[-300:]))   # unreadable = absent, whichever way it is named
@@ -463,26 +434,6 @@ class N8Cleanup(StateCase):
         if self.made:
             shutil.rmtree(self.root, ignore_errors=True)
         StateCase.tearDown(self)
-
-    def test_other_uid_refused(self):
-        import frostline_exec as E
-        fl = mock.Mock(USERS=mock.Mock(caller=lambda: 'flalice', user_uid=lambda u: self.uid + 1))
-        with self.assertRaises(E.ExecError):
-            E.cleanup(str(self.st), fl)
-
-    def test_walk_never_follows_a_link(self):
-        import frostline_exec as E
-        keep = self.state / 'bobdir'
-        keep.mkdir()
-        (keep / 'device-state.json').write_text('{"x": 1}')
-        (self.st / 'a').symlink_to(keep)
-        (self.st / 'mine').write_text('x')
-        fl = mock.Mock(USERS=mock.Mock(caller=lambda: 'flalice', user_uid=lambda u: self.uid))
-        E.cleanup(str(self.st), fl)
-        self.assertTrue((keep / 'device-state.json').exists())
-        self.assertFalse((self.st / 'mine').exists())
-        self.assertFalse(os.path.lexists(self.st / 'a'))   # the link itself goes
-
 
 class N9N11ClientStaging(unittest.TestCase):
     """N9: exec/test staging copied owner-only files and the home; N11: no ACLs fell back to 0777 on a team box"""

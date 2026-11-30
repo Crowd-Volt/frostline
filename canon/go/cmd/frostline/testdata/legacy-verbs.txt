@@ -1,7 +1,5 @@
 appearance
 artifacts
-autopsy
-bench
 data
 doctor
 flow
@@ -15,7 +13,6 @@ posture
 prewarm
 push-file
 record
-report
 rotate
 run
 selftest

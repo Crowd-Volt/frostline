@@ -1,65 +1,18 @@
-"""#897 second review (root, 11-19): the folders a caller names are read as the service account and may hold links; `doctor --bundle` is
-written as the caller and never falls back to another member's run; a run the caller cannot read answers as one that does not
+"""#897 second review (root, 11-19): the folders a caller names are read as the service account and may hold links; a read
+never falls back to another member's run; a run the caller cannot read answers as one that does not
 exist; and every read route is tested for the owner, another member, an account that does not resolve, and (where it differs) an admin. Real CLI as a member over a state tree (see test_read_route_matrix).
 Run: python3 -m unittest canon/stack/tools/tests/test_read_route_roles.py"""
 import json
-import os
 import sys
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_read_route_matrix import Base, ROLES, SECRET, run_cli   # noqa: E402
-import session_store_fake as SSF  # noqa: E402
+from test_read_route_matrix import ROLES, SECRET, Base, run_cli  # noqa: E402
 
 OTHER = {'T_OTHER_UID_USER': 'flbob'}   # the test runner stands in for every account but flbob: files it makes are not flbob's
 
 
-class DoctorBundle(Base):
-    def collected(self, out):
-        return ''.join(p.read_bytes().decode('utf-8', 'replace') for p in Path(out).rglob('*') if p.is_file())
-
-    def test_the_bundle_is_written_as_the_caller_not_where_the_service_can_write(self):
-        out = self.state / 'bundle-out'
-        out.mkdir()
-        rc, res, text = run_cli(['doctor', '--bundle', '--out', '/tmp'], self.state, 'flalice', extra_env={'T_STAGE': json.dumps([str(self.state)])})
-        self.assertEqual(res.get('error'), 'permission', text[-300:])   # a path outside the member's stage is refused, like report
-        self.assertIn('stage', res.get('message', ''))
-        client_src = (Path(__file__).resolve().parents[1] / 'frostline_client_main.py').read_text()
-        self.assertIn("'doctor': {'--out'", client_src)
-        self.assertIn("(argv[0] != 'doctor' or '--bundle' in argv)", client_src)   # only the bundle is staged
-
-    def test_the_implicit_last_run_is_the_callers_own_never_another_members(self):
-        import shutil
-        shutil.rmtree(self.state / 'runs' / 'sess-flbob')   # bob has no run of his own
-        SSF.drop(self.agent / 'devices' / 'flbob')
-        out = self.state / 'o1'
-        out.mkdir()
-        rc, res, text = run_cli(['doctor', '--bundle', '--out', str(out)], self.state, 'flbob')
-        self.assertNotIn(SECRET, text + self.collected(out))
-        self.assertNotIn('sess-flalice', self.collected(out))
-        out2 = self.state / 'o2'
-        out2.mkdir()
-        rc, res, text = run_cli(['report', '--out', str(out2)], self.state, 'flbob')   # report: the same rule
-        self.assertNotIn(SECRET, text + self.collected(out2))
-        self.assertNotIn('sess-flalice', self.collected(out2))
-
-    def test_every_role_on_report_and_doctor_bundle(self):
-        for route in ('report', 'doctor'):
-            for role in ROLES:
-                with self.subTest(route=route, role=role):
-                    actor, allowed = self.role(role)
-                    out = self.state / ('out-%s-%s' % (route, role))
-                    out.mkdir()
-                    args = ['report', '--run', 'sess-flalice', '--out', str(out)] if route == 'report' else \
-                        ['doctor', 'sess-flalice', '--bundle', '--out', str(out)]
-                    rc, res, text = run_cli(args, self.state, actor)
-                    if allowed:
-                        self.assertEqual(rc, 0, text[-300:])
-                    else:
-                        self.assertNotEqual(rc, 0, text[-300:])
-                        self.assertEqual(res.get('error'), 'permission' if role == 'missing' else 'not-found', text[-300:])
-                        self.assertNotIn(SECRET, text + self.collected(out))
 
 
 class DeviceVerbRoles(Base):
@@ -113,8 +66,9 @@ class RootActingForAMember(Base):
     """a gap the second read named: root acting for a member (sudo). look's gate is the Go core's (observe_gate_test.go)."""
 
     def test_root_acting_for_a_member_is_that_member_and_root_alone_is_the_service(self):
-        import frostline_users as U
         from unittest import mock
+
+        import frostline_users as U
         with mock.patch.object(U.pwd, 'getpwuid', return_value=mock.Mock(pw_name='root')), mock.patch.object(U.pwd, 'getpwnam', return_value=mock.Mock()):
             self.assertEqual(U.read_actor({'SUDO_USER': 'flalice'}, 0), ('flalice', False))
             self.assertEqual(U.read_actor({}, 0), ('root', True))

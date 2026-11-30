@@ -1,11 +1,11 @@
 {
   "name": "report",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.report.r_report",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "owner",
@@ -22,13 +22,13 @@
     },
     "kit": [
       "frostline.py",
+      "frostline_commands/host.py",
+      "frostline_commands/observation.py",
+      "frostline_commands/schema.py",
       "frostline_core.py",
-      "frostline_errors.py",
       "frostline_guard.py",
       "frostline_human.py",
-      "frostline_parser.py",
-      "frostline_report.py",
-      "frostline_users.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "report",
@@ -75,8 +75,7 @@
         "required": false,
         "help": "a run directory or session id (default: the last session)",
         "metavar": null,
-        "const": null,
-        "io_kind": "in-dir"
+        "const": null
       },
       {
         "name": "out",
@@ -87,7 +86,7 @@
         "type": "str",
         "choices": null,
         "nargs": null,
-        "default": null,
+        "default": ".",
         "required": false,
         "help": "write the bundle into this directory (default: .)",
         "metavar": null,
@@ -141,52 +140,6 @@
         "io_kind": "in-file"
       },
       {
-        "name": "usage",
-        "flags": [
-          "--usage"
-        ],
-        "action": "storetrue",
-        "type": "str",
-        "choices": null,
-        "nargs": 0,
-        "default": false,
-        "required": false,
-        "help": "instead of a bundle: sum the call journal (FROSTLINE_JOURNAL) per verb: calls, wall ms, result bytes, images, errors by class; --run TAG (or --tag) picks one FROSTLINE_EVAL_RUN",
-        "metavar": null,
-        "const": true
-      },
-      {
-        "name": "journal",
-        "flags": [
-          "--journal"
-        ],
-        "action": "store",
-        "type": "str",
-        "choices": null,
-        "nargs": null,
-        "default": null,
-        "required": false,
-        "help": "with --usage: the journal file (default: $FROSTLINE_JOURNAL)",
-        "metavar": null,
-        "const": null,
-        "io_kind": "in-file"
-      },
-      {
-        "name": "tag",
-        "flags": [
-          "--tag"
-        ],
-        "action": "store",
-        "type": "str",
-        "choices": null,
-        "nargs": null,
-        "default": null,
-        "required": false,
-        "help": "with --usage: only the calls of this FROSTLINE_EVAL_RUN tag",
-        "metavar": null,
-        "const": null
-      },
-      {
         "name": "hard_timeout",
         "flags": [
           "--deadline",
@@ -219,10 +172,7 @@
           3,
           4,
           5,
-          6,
-          7,
-          8,
-          9
+          6
         ]
       }
     ],

@@ -91,7 +91,10 @@ class SandboxCheckRow(unittest.TestCase):
                 ),
                 "sudo ./install.sh --yes --kit KIT.tar",
             ),
-            (outcome(error="script-error", message="odd"), "frostline doctor --bundle"),
+            (
+                outcome(error="script-error", message="odd"),
+                "frostline report --out /tmp",
+            ),
         ]
         for out, command in cases:
             row = self.check(out)
@@ -201,9 +204,7 @@ class MemberClient(unittest.TestCase):
             (["--host"], True),
             (["--json"], True),
             (["--last"], False),
-            (["--bundle"], False),
             (["--bisect"], False),
-            (["--host", "--bundle"], False),
             (["--host", "--last"], False),
             (["/runs/r1"], False),
         ):

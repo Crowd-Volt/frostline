@@ -48,11 +48,6 @@ class R2RedactCopy(unittest.TestCase):
         o.discard()
         self.assertEqual(list(self.root.iterdir()), [])
 
-    def test_cli_uses_it(self):
-        src = (HERE / 'frostline_core.py').read_text()
-        self.assertIn("a.redact = str(OUTS.temp('redact.json', body))", src)
-        self.assertNotIn("OUTS._scratch() / 'redact.json'", src)
-
 
 class R3Inputs(StageCase):
     """R3: a member's input paths outside their stage were read as the service user (Bob's build copied into Alice's apps)"""

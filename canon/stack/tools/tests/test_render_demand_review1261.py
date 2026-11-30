@@ -589,17 +589,6 @@ class F4NoStalePixels(Base):
         self.assertIsNone(raw)
         self.assertEqual(meta["quality"], "render-unanswered")
 
-    def test_report_frame_of_an_unanswered_request_is_named_stale(self) -> None:
-        import frostline_report as FR
-
-        (self.fr / "display.rgba").write_bytes(bytes(FR.FRAME_BYTES))
-        shots = Path(tempfile.mkdtemp(prefix="fl-rev-s-"))
-        self.addCleanup(shutil.rmtree, shots, True)
-        s = {"state": "launching", "frames": str(self.fr)}
-        with mock.patch.object(D, "FRESH_TIMEOUT_S", 0.1):
-            self.assertEqual(FR.collect_live_frame(s, shots), 1)
-        self.assertTrue((shots / "live-launching-stale.png").is_file())
-
 
 # ------------------------------------------------------------------------------------------------------------ finding 5
 

@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TypeVar
 
 import frostline_maestro as MAE
-import frostline_report as FR
+import frostline_scrub as FR
 
 from .host import Host
 from .schema import Result

@@ -12,7 +12,6 @@ import tempfile
 import textwrap
 import time
 import unittest
-import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
@@ -190,62 +189,6 @@ class RouteMatrix(Base):
                     self.assertNotIn('sess-flalice', names, text)
 
 
-class DiagnosticFallback(Base):
-    """finding 1: report and doctor --bundle never fall back to another member's run"""
-
-    def setUp(self):
-        super().setUp()
-        for d in (self.agent / 'devices' / 'flbob',):
-            SSF.drop(d)   # bob has no session of his own; alice's run is the newest on the box
-        for p in ((self.state / 'runs' / 'sess-flbob'),):
-            for f in p.iterdir():
-                f.unlink()
-            p.rmdir()
-            self.owners.rows.pop(('device', 'flbob'))   # bob's device is unowned now
-
-    def collected(self, out_dir):
-        text = ''
-        for p in Path(out_dir).rglob('*'):
-            if p.is_file():
-                if p.suffix == '.zip':
-                    with zipfile.ZipFile(p) as z:
-                        text += ''.join(z.read(n).decode('utf-8', 'replace') for n in z.namelist())
-                else:
-                    text += p.read_bytes().decode('utf-8', 'replace')
-        return text
-
-    def test_report_for_a_member_with_no_run_refuses_and_collects_nothing_of_anothers(self):
-        out = self.state / 'out-report'
-        out.mkdir()
-        rc, res, text = run_cli(['report', '--out', str(out)], self.state, 'flbob')
-        self.assertNotEqual(rc, 0, text)
-        self.assertNotIn(SECRET, text + self.collected(out))
-        self.assertNotIn('sess-flalice', self.collected(out))
-
-    def test_report_names_a_run_only_when_readable(self):
-        for role, allowed in (('unshared', False), ('owner', True)):
-            with self.subTest(role=role):
-                actor, _ = self.role(role)
-                out = self.state / ('out-%s' % role)
-                out.mkdir()
-                rc, res, text = run_cli(['report', '--run', 'sess-flalice', '--out', str(out)], self.state, actor)
-                self.assertEqual(rc == 0, allowed, text[-400:])
-                if not allowed:
-                    self.assertEqual(res.get('error'), 'not-found', text)   # the same answer as for a run that is not there
-                    self.assertNotIn('private', text)
-                    self.assertNotIn(SECRET, text + self.collected(out))
-
-    def test_doctor_bundle_is_host_only_when_the_caller_has_no_permitted_run(self):
-        out = self.state / 'out-doctor'
-        out.mkdir()
-        rc, res, text = run_cli(['doctor', '--bundle', '--out', str(out)], self.state, 'flbob')
-        blob = text + self.collected(out)
-        self.assertNotIn(SECRET, blob)
-        self.assertNotIn('sess-flalice', blob)
-        rc, res, text = run_cli(['doctor', '--bundle', 'sess-flalice', '--out', str(out)], self.state, 'flbob')
-        self.assertNotEqual(rc, 0, text)
-        self.assertEqual(res.get('error'), 'not-found', text)
-        self.assertNotIn(SECRET, text + self.collected(out))
 
 
 class ReadRunProbe(Base):

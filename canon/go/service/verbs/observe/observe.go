@@ -51,6 +51,10 @@ type Verbs struct {
 	// Logs and Facts are what `logs` reads: the box's records and logs, and the accounts its read gate asks about.
 	Logs  ports.LogHost
 	Facts authz.Facts
+	// Report is what `report` reads beyond the logs: the kit and host facts, and the doctor's findings.
+	Report ports.ReportHost
+	// Autopsy reads a retained run and says what killed it (nil: this box has no autopsy tool).
+	Autopsy ports.AutopsyEngine
 	// Text reads the text on a frame, for find --drawn's OCR when no match has ink (nil: none).
 	Text  ports.TextReader
 	Clock Clock
@@ -80,7 +84,7 @@ func (v *Verbs) Natives() []service.Native {
 		return service.Native{Name: name, Handle: handle, Repeat: service.ReadOnly, Gate: service.LateRead, OnLiveDevice: live}
 	}
 	return append([]service.Native{read("wait-for", v.waitFor, false), read("wait-stable", v.waitStable, false), read("find", v.find, false),
-		read("expect", v.expect, false), read("logs", v.serveLogs, true), read("audio", v.serveAudio, true), v.motionNative(), v.frameNative()}, v.NetNatives()...)
+		read("expect", v.expect, false), read("logs", v.serveLogs, true), read("audio", v.serveAudio, true), read("report", v.serveReport, false), read("autopsy", v.serveAutopsy, false), v.motionNative(), v.frameNative()}, v.NetNatives()...)
 }
 
 // OwnsDevice reports whether the caller may act as the owner of a run in the observation verbs that take the owner's authority (refs
@@ -130,6 +134,8 @@ func exitCode(kind string) int {
 		return 22
 	case "ambiguous":
 		return 13
+	case "audit":
+		return 14
 	case "expectation":
 		return 16
 	case "device-failed":
@@ -225,6 +231,7 @@ type run struct {
 	echo    *object
 	started time.Time
 	verb    string
+	lines   []string // the readable answer of a verb whose text is written elsewhere (autopsy's)
 	scale   int64
 }
 
@@ -422,6 +429,10 @@ func (r *run) human(reply *object) service.Reply {
 		text = strings.Join(netLines(reply), "\n")
 	case "open-url":
 		text = openURLLine(reply)
+	case "report":
+		text = reportHuman(reply)
+	case "autopsy":
+		text = strings.Join(r.lines, "\n")
 	default:
 		text = "✓ " + r.verb
 		var label string

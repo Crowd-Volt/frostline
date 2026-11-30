@@ -811,10 +811,6 @@ class Callers(unittest.TestCase):
                 "frostline_setup.py",
                 "str(Path(os.path.realpath(home)) / 'stack/tools/frostline_mount.py')",
             ),
-            (
-                "frostline_exec.py",
-                "Path(os.path.realpath(os.environ.get('FROSTLINE_HOME')",
-            ),
             ("frostline_views.py", "INSTALLED_HELPER = os.path.realpath("),
         ):
             self.assertIn(needle, (TOOLS / name).read_text(), name)

@@ -45,7 +45,7 @@ func DeviceReads(v string) bool {
 // ResolvedReads reports RESOLVED_READS membership.
 func ResolvedReads(v string) bool {
 	switch v {
-	case "devices", "ps", "run", "wait", "doctor", "report", "_read-run", "_shot":
+	case "devices", "ps", "run", "wait", "doctor", "report", "autopsy", "_read-run", "_shot":
 		return true
 	}
 	return false
@@ -89,7 +89,7 @@ func LateReadGate(v string) bool { return lateReadGate(v) || gatedObservation(v)
 // lateReadGate: device reads frostline_core.main checks later, against their own sources.
 func lateReadGate(v string) bool {
 	switch v {
-	case "logs", "record", "audio", "status", "snapshot", "ps", "devices", "apps":
+	case "logs", "report", "autopsy", "record", "audio", "status", "snapshot", "ps", "devices", "apps":
 		return true
 	}
 	return false

@@ -20,7 +20,7 @@ INSTALL = (STACK / 'kit/install.sh').read_text()
 
 # The docs a user reads (the kit's own copies and the repository's). Internal audits and verdict notes are not here.
 USER_DOCS = ['canon/docs/ALPHA-QUICKSTART.md', 'canon/docs/ALPHA-KNOWN-ISSUES.md',
-             'canon/docs/ALPHA-UPDATE.md', 'canon/docs/EXEC.md', 'canon/docs/TIME-SCALE.md',
+             'canon/docs/ALPHA-UPDATE.md', 'canon/docs/TIME-SCALE.md',
              'canon/docs/TESTING.md', 'canon/docs/SETUP.md', 'canon/docs/agent/*.md', 'canon/stack/kit/docs/*.md']
 
 # Documented names that stay out of env_keep, each with its reason. A new user-documented FROSTLINE_ name must be kept or

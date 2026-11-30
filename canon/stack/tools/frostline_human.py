@@ -533,17 +533,6 @@ def r_screenshot(ui, o, cfg):
     return [_ok(ui, 'Saved %s  %s' % (o.get('path'), _dim(ui, '(%dx%d)' % (o.get('w', 0), o.get('h', 0)))))]
 
 
-def r_report(ui, o, cfg):
-    lines = [_ok(ui, 'Report  %s' % o.get('session'))]
-    lines.append('  Bundle  %s' % o.get('path'))
-    lines.append('  Size    %.1f MB · %d screenshot%s' % (o.get('size_mb', 0), o.get('screenshots', 0),
-                                                       '' if o.get('screenshots', 0) == 1 else 's'))
-    tree = (o.get('ui_tree') or {}).get('source', 'unavailable')
-    lines.append('  Audit   0 secret values · %d crash report(s) · ui-tree %s' % (o.get('ips', 0), tree))
-    lines.append('  Send    the .tar.gz yourself (report never uploads)')
-    return lines
-
-
 def r_point(ui, o, cfg):
     return [_ok(ui, '%s %s' % (o.get('cmd'), ' '.join(str(int(o[k])) for k in ('x', 'y') if k in o)))]
 
@@ -713,14 +702,8 @@ def _device_with_label(row: dict) -> str:
     return f"{device} ({row['label']})" if row.get('label') else device
 
 
-def r_autopsy(ui: object, o: dict, cfg: object) -> list[str]:
-    import frostline_autopsy as AU
-    return AU.render_human(o)
-
-
-RENDER = {'push-file': r_push, 'record': r_record, 'data': r_data, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point, 
-          'look': r_look, 'selftest': r_selftest,
-          'report': r_report, 'autopsy': r_autopsy, 'gc': r_gc}
+RENDER = {'push-file': r_push, 'record': r_record, 'data': r_data, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point,
+          'look': r_look, 'selftest': r_selftest, 'gc': r_gc}
 
 
 # ---------------------------------------------------------------------------------------------------- failures

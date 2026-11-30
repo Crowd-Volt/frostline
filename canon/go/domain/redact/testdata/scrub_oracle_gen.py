@@ -3,7 +3,7 @@ Records Python's frostline_report.scrub_bytes, js_redact and collapse_pem over g
 Run from canon/stack/tools: OUT=.../scrub_oracle.json python3 .../scrub_oracle_gen.py"""
 import base64, json, os, random, sys
 sys.path.insert(0, '.')
-import frostline_report as FR
+import frostline_scrub as FR
 import frostline_runs as FRU
 
 random.seed(23)

@@ -2,7 +2,6 @@
 N6 a flow says it left its device up and the busy error names `frostline down`; N7 --deadline is the command's wall limit;
 N10 report packs the caller's last run, not one of the kit's own launches; run-1 21 a slow launch says where it is.
 Run: python3 -m unittest canon/stack/tools/tests/test_dogfood2_tooling.py"""
-import inspect
 import json
 import os
 import sys
@@ -94,11 +93,6 @@ class ReportPacksTheCallersRun(unittest.TestCase):
             self.assertEqual(got.name, 'agent-20261118T042745-x-amelia')
             got, _ = FRU.resolve('last', runs, {'run': str(runs / 'agent-20261118T042745-x-amelia')})
             self.assertEqual(got.name, 'agent-20261118T042745-x-amelia')
-
-    def test_report_without_run_asks_for_the_callers_last(self):
-        body = inspect.getsource(F.cmd_report)
-        self.assertIn("_, run, _, _ = _run_arg(a.run or 'last')", body)   # the run is resolved and authorized first
-        self.assertLess(body.index("_run_arg(a.run or 'last')"), body.index('FR.run(a, run_dir=run)'))
 
 
 class ASlowLaunchSaysWhereItIs(unittest.TestCase):

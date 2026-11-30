@@ -99,29 +99,6 @@ class SnapshotBounds(unittest.TestCase):
                     self.assertIn('/stage/App.app', result)
                     staged.assert_called_once()
 
-    def test_exec_consumes_program_snapshot(self):
-        import frostline_exec as E
-        with tempfile.TemporaryDirectory() as d:
-            program = Path(d) / 'program'
-            program.write_text('original')
-            a = types.SimpleNamespace(cleanup=None, program=str(program), report=None, diag=None, check=True, json=False)
-            outs = U.Outputs(ME, Path(d) / 'outputs')
-            users = mock.Mock(StageError=U.StageError)
-            private = Path(d) / 'private'
-            private.write_text('member bytes')
-            users.snapshot_input.return_value = private
-            fl = types.SimpleNamespace(USERS=users, CALLER=ME)
-            def check(a, fl, rep):
-                program.unlink()
-                program.symlink_to('/decoy/late')
-                self.assertEqual(Path(a.program).read_text(), 'member bytes')
-                return 0
-            with mock.patch.object(E, 'parse', return_value=a), mock.patch.object(E, 'member_outputs', return_value=outs), \
-                    mock.patch.object(E, 'check', side_effect=check):
-                self.assertEqual(E.main([], fl), 0)
-            users.snapshot_input.assert_called_once()
-
-
 class CoreArchive(unittest.TestCase):
     def extract(self, data: bytes, destination: Path) -> None:
         destination.mkdir()

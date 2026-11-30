@@ -22,7 +22,6 @@ _spec.loader.exec_module(DC)
 _argv = sys.argv
 sys.argv = ['frostline']
 import frostline_cliux as CU   # noqa: E402
-import frostline_report as FR  # noqa: E402
 sys.argv = _argv
 
 
@@ -62,27 +61,6 @@ class FirstHour(unittest.TestCase):
         skill = (DC.AGENT_DOCS / 'SKILL.md').read_text()
         self.assertIn('frostline help first-hour', skill)
         self.assertIn('code-mode examples', skill)
-
-
-class ReportHidesTypedText(unittest.TestCase):   # canon's audit of #695, F4
-    def test_app_arg_values_and_typed_text_do_not_leave_in_a_bundle(self):
-        rows = [{'t': 1, 'argv': ['up', 'Hello', '--app-arg', 'pin-4711', '--app-arg=other-9', '--minutes', '10'], 'result': {'ok': True}},
-                {'t': 2, 'argv': ['type', 'my password text'], 'result': {'ok': True}},
-                {'t': 3, 'argv': ['type', '--via', 'hid', 'second text'], 'result': {'ok': True}},
-                {'t': 4, 'argv': ['tap-label', 'Sign in'], 'result': {'ok': True}}]
-        text = FR.calls_for_report('\n'.join(json.dumps(r) for r in rows) + '\nnot json\n')
-        for gone in ('pin-4711', 'other-9', 'my password text', 'second text'):
-            self.assertNotIn(gone, text)
-        got = [json.loads(l) for l in text.splitlines()[:4]]
-        self.assertEqual(got[0]['argv'], ['up', 'Hello', '--app-arg', '<hidden>', '--app-arg=<hidden>', '--minutes', '10'])
-        self.assertEqual(got[1]['argv'], ['type', '<16 chars>'])
-        self.assertEqual(got[2]['argv'], ['type', '--via', 'hid', '<11 chars>'])
-        self.assertEqual(got[3]['argv'], ['tap-label', 'Sign in'])
-        self.assertEqual(text.splitlines()[4], 'not json')
-
-    def test_the_bundle_copy_goes_through_it(self):
-        src = (TOOLS_DIR / 'frostline_report.py').read_text()
-        self.assertIn("(runw / name).write_text(calls_for_report(", src)
 
 
 if __name__ == '__main__':

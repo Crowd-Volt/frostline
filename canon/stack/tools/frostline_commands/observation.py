@@ -56,10 +56,10 @@ def stats(a: StatsArgs | argparse.Namespace, host: Host) -> Result:
 
 
 def core_only(a: argparse.Namespace, host: Host) -> Result:
-    """look, screenshot, ui-tree, wait-for, wait-stable and expect are served by the Go core; this CLI only declares their arguments."""
+    """look, screenshot, ui-tree, wait-for, wait-stable, expect, logs and report are served by the Go core; this CLI only declares their arguments."""
     raise host.Fail(
         "usage",
-        "look, screenshot, ui-tree, wait-for, wait-stable and expect run through the Go core",
+        "look, screenshot, ui-tree, wait-for, wait-stable, expect, logs and report run through the Go core",
         next="use the installed frostline command",
     )
 

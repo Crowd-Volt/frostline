@@ -28,7 +28,6 @@
   frostline mcp                                            MCP server on stdio (the Go front; docs/agent/SKILL.md)
   frostline doctor [RUN] [--stdout]                        compatibility report of a run (tools/frostline_doctor.py)
   frostline devices                                        every device's session and CPU budget (lab 4 L4-0097/L4-0100)
-  frostline bench [--quick] [--app NAME] [--budgets FILE]  time launch, start-up, ui-tree, screenshot and tap; pass or fail against the budgets
 
 lab 4 L4-0097, concurrent devices: --device NAME (anywhere on the command line) or FROSTLINE_DEVICE=NAME runs any command
 against one of several independent devices on this host (own session, state, input and launch lock under
@@ -87,7 +86,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'audio', 'back', 'devices', 'down', 'expect', 'find', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
+GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'devices', 'down', 'expect', 'find', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
                        'up', 'wait-for', 'wait-stable'})
 
 
@@ -730,7 +729,7 @@ def app_pid(s):
 
 def app_exit_scrubber(s):
     def scrub(raw):
-        import frostline_report as FR
+        import frostline_scrub as FR
         secrets = FR.gather_secrets(CFG, s.get('run'))
         return FR.scrub_bytes(raw, secrets, redact_ip_email=False)
 
@@ -4959,7 +4958,7 @@ def _finish_unready_launch(s, sid, run, proc, stop_file, started, update):
         kind, reason, state = 'launch-prefix-timeout', f'launch-prefix still running (pid {proc.pid}, age {age:.1f} s): {detail}', 'launch-pending'
     else:
         kind, reason, state = 'launch-prefix-exit', f'run.sh exited before the launch prefix: {detail}', 'stopping'
-    log_next = f'frostline doctor {sid} --bundle --out .'
+    log_next = f'frostline report --run {sid} --out .'
     if state == 'launch-pending':
         log_next += ', then frostline down to stop the device'
     s['reason'] = reason
@@ -6379,7 +6378,7 @@ def _why_text(why):
         return None
     text = ' '.join(str(why).split())[:160]
     with contextlib.suppress(Exception):
-        import frostline_report as FR
+        import frostline_scrub as FR
         text = FR.scrub_text(text)[:160]
     return text or None
 
@@ -6896,7 +6895,7 @@ def _last_diagnostic_line(path, cap):
     line = next((line for line in reversed(lines) if re.search(rb'(?:^|: )(?:error|blocked|refused):', line, re.I)),
                 lines[-1])   # scrub whole, cut after (canon's audit of #695, F1)
     try:
-        import frostline_report as FR
+        import frostline_scrub as FR
         line = FR.scrub_bytes(line, (), redact_ip_email=False)
     except Exception:   # noqa: BLE001 - no scrubber, no line
         return None
@@ -11146,75 +11145,10 @@ def _doctor_bisect(a):
                 launches=len(res['tried']))
 
 
-def _doctor_bundle(a):
-    """lab 4 t86: `frostline doctor --bundle`, what a first-run user attaches to an issue. The host check and the last
-    launch's doctor report go into the same bundle `frostline report` builds (kit and host facts, scrubbed run records and
-    logs, ui-tree with secure fields hashed), which is audited before it is written: a leftover secret refuses the bundle.
-    Works on a machine that never launched an app (host facts and the check only)."""
-    import importlib.util
-    import frostline_hostcheck as HC
-    import frostline_report as FR
-    out = Path(a.out or '.').resolve()
-    _stage_umask(out)
-    if not os.access(out, os.W_OK | os.X_OK):
-        raise Fail('permission', 'cannot write the bundle into %s (permission denied)' % out, next='frostline doctor --bundle --out /tmp')
-    extra = {}
-    try:
-        extra['host-check.json'] = json.dumps(HC.run(CFG), indent=1, default=str)
-    except Exception as e:   # noqa: BLE001 - a broken check is itself worth sending
-        extra['host-check.json'] = json.dumps({'error': repr(e)[:300]})
-    import frostline_config as FC
-    if USERS.multi_user():
-        try:
-            _, run, _, _ = _run_arg(a.run or 'last')
-        except Fail as failure:
-            if a.run or failure.kind != 'not-found':
-                raise
-            run = None  # a host-only bundle never resolves another default
-    else:
-        s = None if a.run else read_session()
-        run = Path(s['run']) if s and s.get('run') and os.path.isdir(s['run']) else FR.find_run(a.run, FC.resolve(export=False))
-    if run is not None:
-        spec = importlib.util.spec_from_file_location('fl_doctor', str(Path(CLI_FILE).resolve().with_name('frostline_doctor.py')))
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        import contextlib, io
-        buf = io.StringIO()
-        try:
-            with contextlib.redirect_stdout(buf):
-                mod.main([str(run), '--stdout'])
-        except (Exception, SystemExit) as e:   # noqa: BLE001
-            buf.write('\n' + json.dumps({'doctor_error': repr(e)[:300]}))
-        extra['doctor-run.json'] = buf.getvalue()
-    ns = argparse.Namespace(run=str(run) if run else None, out=str(out), max_mb=25.0, shots=6, redact=getattr(a, 'redact', None),
-                            allow_no_run=True, extra=extra)
-    try:
-        res = FR.run(ns, run_dir=run)
-    except PermissionError as e:
-        raise Fail('permission', 'cannot write %s (permission denied)' % (e.filename or out), next='frostline doctor --bundle --out /tmp')
-    if not res.get('ok'):
-        raise Fail(res.get('error', 'error'), res.get('message', 'bundle failed'))
-    res.pop('_coll', None)
-    res.update(cmd='doctor', mode='bundle', run=str(run) if run else None,
-               next='attach %s to the bug report (it is never uploaded)' % res.get('path'))
-    if HUMAN:
-        print('\n'.join(res.get('summary') or []))
-        sys.exit(0)
-    return res
-
-
 def forward_failure_indicators(session: str | None = None) -> list[str]:
     import frostline_forward as FWD
 
     return FWD.failure_indicators(_forward_dir(), session)
-
-
-def autopsy(a: argparse.Namespace) -> dict:
-    import frostline_autopsy as AU
-    result = AU.cli(a, read_session_raw(), RUNS, R, CFG, DEVICE, CALLER if MULTI and not GATED and not USERS.is_admin(CALLER) else None, Fail)
-    if not getattr(a, 'run', None) and (indicators := forward_failure_indicators((read_session() or {}).get('id'))):
-        result['forward_down'] = indicators
-    return result
 
 
 # ------------------------------------------------------------------------------------------------ Maestro-compatible flows
@@ -13825,47 +13759,6 @@ def cmd_scrub(a):
             'refused': refused, 'unreadable': unreadable}
 
 
-def cmd_report(a):
-    """L4-0179: one scrubbed, audited .tar.gz bug bundle for the last session (or --run DIR/SID). Never uploads."""
-    if getattr(a, 'usage', False) or getattr(a, 'journal', None) or getattr(a, 'tag', None):
-        # `report --usage` sums the CALLER's journal (a 0600 file of theirs): the installed client answers it as the caller. This process holds the
-        # service account's permissions on a shared box, and must never read a path a member names, nor build a bug bundle when asked for usage.
-        if USERS.multi_user():
-            raise Fail('usage', 'report --usage is answered by the frostline command on your own account (it reads your own journal); '
-                       'this call reached the service account, which never reads a path you name', next='frostline report --usage --journal PATH')
-        import frostline_errors as ERR
-        path = a.journal or ERR.journal_path()
-        if not path:
-            raise Fail('usage', 'no journal: set FROSTLINE_JOURNAL (an absolute path) or pass --journal PATH', next='frostline report --usage --journal ~/frostline-journal.jsonl')
-        res = ERR.usage_report(path, a.tag or a.run)
-        if not res.get('ok'):
-            raise Fail(res['error'], res['message'])
-        return res
-    import frostline_report as FR
-    out = Path(a.out or '.').resolve()
-    _stage_umask(out)
-    if not os.access(out, os.W_OK | os.X_OK):   # lab 4 L4-0189 (dogfood 4.34 #2): a bare PermissionError(13) before
-        raise Fail('permission', 'cannot write the report into %s (permission denied)' % out, path=str(out),
-                   next='frostline report --out /tmp')
-    if USERS.multi_user() or not a.run:
-        _, run, _, _ = _run_arg(a.run or 'last')
-    else:
-        run = FR.find_run(a.run, CFG)
-    try:
-        res = FR.run(a, run_dir=run)
-    except FileNotFoundError as e:
-        raise Fail('no-session', str(e))
-    except PermissionError as e:
-        raise Fail('permission', 'cannot write %s (permission denied)' % (e.filename or out), path=str(e.filename or out),
-                   next='frostline report --out /tmp')
-    except Exception as e:   # noqa: BLE001 - a failed collection still reports cleanly
-        raise Fail('internal', 'report failed: %s: %s' % (type(e).__name__, str(e)[:240]), next='frostline doctor --host, then frostline report --out /tmp again')
-    if not res.get('ok'):
-        raise Fail(res.get('error', 'error'), res.get('message', 'report failed'), path=res.get('path'))
-    res.pop('_coll', None)
-    return res
-
-
 # ------------------------------------------------------------------------------------------------ main
 
 budget_args = CU.budget_args
@@ -16366,22 +16259,15 @@ def _member_io(a):
         else:
             os.close(fd)
             staged_admin_flow = True
-    caller_report = (a.cmd == 'report' or (a.cmd == 'doctor' and getattr(a, 'bundle', False))) and CALLER and not GATED
     caller_app = CALLER and not GATED and a.cmd in ('up', 'relaunch', 'push-file', 'flow') and bool(_member_inputs(a))
     caller_test = CALLER and not GATED and a.cmd == 'test' and getattr(a, 'evidence_dir', None)
-    if not (member_route or caller_report or caller_app or staged_admin_flow or caller_test):
+    if not (member_route or caller_app or staged_admin_flow or caller_test):
         return
-    OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs', None if caller_report else AGENT_ROOT,
-                         strict_acl=a.cmd in ('flow', 'report', 'test'))
+    OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs', AGENT_ROOT, strict_acl=a.cmd in ('flow', 'test'))
     cmd = a.cmd
     try:
         if cmd == 'snapshot' and a.out and not a.action:
             a.out = OUTS.dir(a.out)
-        elif cmd == 'report' or (cmd == 'doctor' and getattr(a, 'bundle', False)):   # the bundle is written as the caller, like report
-            a.out = OUTS.dir(a.out or '.')
-            if a.redact:
-                body = USERS.read_stage_file(CALLER, a.redact)
-                a.redact = str(OUTS.temp('redact.json', body))   # L4-0240 (review #3 R2): removed when the command ends
         elif cmd == 'record':
             raw = a.out
             if getattr(a, 'status', False):   # lab 5 r6: read the running take's live.json where it is; move nothing
@@ -16666,10 +16552,6 @@ def main(*, headless_tree=None):
         emit({'ok': False, 'cmd': 'mcp', 'error': 'usage', 'message': 'run frostline mcp from your own account',
               'next': 'frostline mcp'})
         sys.exit(EXIT['usage'])
-    if argv[:1] == ['bench'] and not CU.help_requested(argv[1:]):   # tooling lane: the performance census's user-space part (frostline_bench.py)
-        import frostline_bench
-        bench_cli = [KIT_FRONT] if INSTALLED else [sys.executable, '-B', str(Path(CLI_FILE).resolve())]
-        sys.exit(frostline_bench.main(argv[1:], bench_cli, json_out=not HUMAN))
     if argv[:1] == ['skill']:   # the agent cheat sheet shipped in the kit (docs/agent/SKILL.md)
         import frostline_skill
         sys.exit(frostline_skill.run(argv[1:], json_out=not HUMAN))
@@ -16851,7 +16733,7 @@ def main(*, headless_tree=None):
                   'take': cmd_take, 'frame': core_only_verb,
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': core_only_verb,
                   'forward': core_only_verb, '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,
-                  'net': core_only_verb, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
+                  'net': core_only_verb, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest,
                   '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_down-step': cmd_down_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]
             out = fn(a)
         action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)

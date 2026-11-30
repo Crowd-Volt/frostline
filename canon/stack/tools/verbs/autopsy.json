@@ -1,11 +1,11 @@
 {
   "name": "autopsy",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.RENDER.autopsy.r_autopsy",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "owner",
@@ -24,12 +24,13 @@
     },
     "kit": [
       "frostline.py",
-      "frostline_autopsy.py",
+      "frostline_commands/host.py",
+      "frostline_commands/observation.py",
+      "frostline_commands/schema.py",
       "frostline_core.py",
       "frostline_guard.py",
       "frostline_human.py",
-      "frostline_parser.py",
-      "frostline_users.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "autopsy",
@@ -74,10 +75,9 @@
         "nargs": null,
         "default": null,
         "required": false,
-        "help": "a run directory path, session id or \"last\" (default: the selected device's current or last run)",
+        "help": "a run name (frostline run list), the path of a run folder in the runs folder, or \"last\" (default: the selected device's current or last run)",
         "metavar": null,
-        "const": null,
-        "io_kind": "in-dir"
+        "const": null
       },
       {
         "name": "hard_timeout",

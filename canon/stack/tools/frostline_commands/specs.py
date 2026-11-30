@@ -1091,7 +1091,7 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_report.py",
+                "frostline_scrub.py",
             ],
             "policy": ["run", "free"],
             "skill": True,
@@ -1129,10 +1129,10 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_mcpimg.py",
                 "frostline_parser.py",
                 "frostline_region_record.py",
-                "frostline_report.py",
                 "frostline_run.py",
                 "frostline_run_policy.py",
                 "frostline_run_verbs.py",
+                "frostline_scrub.py",
                 "frostline_users.py",
                 "prelude.js",
             ],
@@ -1165,9 +1165,9 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_report.py",
                 "frostline_run.py",
                 "frostline_run_policy.py",
+                "frostline_scrub.py",
                 "frostline_users.py",
             ],
             "policy": ["run", "free"],
@@ -1208,10 +1208,10 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_mcpimg.py",
                 "frostline_parser.py",
                 "frostline_region_record.py",
-                "frostline_report.py",
                 "frostline_run.py",
                 "frostline_run_policy.py",
                 "frostline_run_verbs.py",
+                "frostline_scrub.py",
                 "frostline_users.py",
                 "prelude.js",
             ],
@@ -1242,7 +1242,7 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_report.py",
+                "frostline_scrub.py",
             ],
             "policy": ["run", "free"],
             "skill": False,
@@ -1272,7 +1272,7 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_report.py",
+                "frostline_scrub.py",
             ],
             "policy": ["run", "free"],
             "skill": False,
@@ -1760,20 +1760,6 @@ class DoctorArgs:
         "--max-launches",
         help="with --bisect: stop after this many launches (default 8)",
         convert=int,
-    )
-    bundle: bool = flag(
-        False,
-        "--bundle",
-        action="store_true",
-        help="write one redacted, audited .tar.gz to attach to a bug report: versions, kit sha, this check, the last launch's doctor report and logs (secure text and tokens removed; never uploads)",
-    )
-    out: str | None = flag(
-        None, "--out", help="with --bundle: the folder to write it in (default: .)"
-    )
-    redact: str | None = flag(
-        None,
-        "--redact",
-        help="with --bundle: a JSON file of extra secret values to remove",
     )
     stdout: bool = flag(False, "--stdout", action="store_true")
 
@@ -3516,6 +3502,134 @@ LOGS = Command[LogsArgs, Host, Result](
 
 
 LOGS_COMMANDS = (LOGS,)
+
+
+# Autopsy
+
+
+@dataclass(frozen=True, slots=True)
+class AutopsyArgs:
+    run: str | None = flag(
+        None,
+        "--run",
+        help='a run name (frostline run list), the path of a run folder in the runs folder, or "last" (default: the selected device\'s current or last run)',
+    )
+
+
+AUTOPSY = Command[AutopsyArgs, Host, Result](
+    name="autopsy",
+    args_type=AutopsyArgs,
+    handler=LazyHandler("observation", "core_only"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="fast structured JSON forensics bundle for a crashed, hung or failed run",
+    examples=(
+        "frostline autopsy --json",
+        "frostline autopsy --run last --json",
+        "frostline --device d2 autopsy --json",
+    ),
+    manifest_verbs={
+        "autopsy": {
+            "parser": "frostline.parser",
+            "json": "global",
+            "human": "frostline_human.render:fallback",
+            "mcp": {},
+            "guard": {
+                "device_gate": "owner",
+                "screen": True,
+                "shared_box": "member",
+                "stdin": False,
+                "default_deadline_s": 30,
+                "serve_scope": ["drive"],
+                "serve_pinned": {"flags": ["--run"]},
+            },
+            "kit": [
+                "frostline.py",
+                "frostline_commands/host.py",
+                "frostline_commands/observation.py",
+                "frostline_commands/schema.py",
+                "frostline_core.py",
+                "frostline_guard.py",
+                "frostline_human.py",
+                "frostline_parser.py",
+            ],
+            "policy": ["autopsy", "free"],
+            "skill": True,
+            "cli_only": "The CLI reads a retained run and returns forensic evidence.",
+        }
+    },
+)
+
+
+AUTOPSY_COMMANDS = (AUTOPSY,)
+
+
+# Report
+
+
+@dataclass(frozen=True, slots=True)
+class ReportArgs:
+    run: str | None = flag(
+        None, "--run", help="a run directory or session id (default: the last session)"
+    )
+    out: str = flag(
+        ".", "--out", help="write the bundle into this directory (default: .)"
+    )
+    max_mb: float = flag(
+        25.0, "--max-mb", convert=float, help="bundle size cap in MB (default 25)"
+    )
+    shots: int = flag(
+        6, "--shots", convert=int, help="how many screenshots to include (default 6)"
+    )
+    redact: str | None = flag(
+        None, "--redact", help="optional JSON file of extra secret values to redact"
+    )
+
+
+REPORT = Command[ReportArgs, Host, Result](
+    name="report",
+    args_type=ReportArgs,
+    handler=LazyHandler("observation", "core_only"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="one scrubbed, audited .tar.gz bug bundle for the last session (never uploads)",
+    examples=(
+        "frostline report",
+        "frostline report --run DIR",
+        "frostline report --run SID --out /tmp --max-mb 25",
+    ),
+    manifest_verbs={
+        "report": {
+            "parser": "frostline.parser",
+            "json": "global",
+            "human": "frostline_human.render:fallback",
+            "mcp": {},
+            "guard": {
+                "device_gate": "owner",
+                "screen": True,
+                "shared_box": "member",
+                "stdin": False,
+                "default_deadline_s": 600,
+                "serve_scope": ["drive"],
+                "serve_pinned": {"refuse": True},
+            },
+            "kit": [
+                "frostline.py",
+                "frostline_commands/host.py",
+                "frostline_commands/observation.py",
+                "frostline_commands/schema.py",
+                "frostline_core.py",
+                "frostline_guard.py",
+                "frostline_human.py",
+                "frostline_parser.py",
+            ],
+            "policy": ["report", "free"],
+            "skill": True,
+            "cli_only": "Use code mode for typed device operations.",
+        }
+    },
+)
+
+
+REPORT_COMMANDS = (REPORT,)
 
 
 # Observation

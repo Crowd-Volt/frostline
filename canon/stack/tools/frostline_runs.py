@@ -9,7 +9,7 @@ Why: in 7 days agents found the newest run directory by hand 651 times, parsed r
 1,997 times and read run records with sudo 1,039 times. The CLI already runs as the service user, so it reads the record
 and prints it: the caller needs no sudo and no path.
 
-Everything printed from a log goes through the report's scrubber (frostline_report.scrub_bytes): known secret values,
+Everything printed from a log goes through the report's scrubber (frostline_scrub.scrub_bytes): known secret values,
 token shapes, key=value secrets and the text of secure fields (frostline-text-cmd after=...) are replaced before a line
 leaves this process. Nothing here writes into a run record."""
 import json

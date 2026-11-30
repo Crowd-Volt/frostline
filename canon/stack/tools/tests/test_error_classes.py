@@ -1,5 +1,5 @@
 """direction rules 2, 5 and 8 + the eval lane's asks: one list of error classes with a build test, the
-call journal (FROSTLINE_JOURNAL, FROSTLINE_EVAL_RUN), `report --usage`, and `status` limits. Run: python3 -m unittest canon/stack/tools/tests/test_error_classes.py"""
+call journal (FROSTLINE_JOURNAL, FROSTLINE_EVAL_RUN), and `status` limits. Run: python3 -m unittest canon/stack/tools/tests/test_error_classes.py"""
 import glob
 import importlib
 import json
@@ -106,17 +106,6 @@ class Journal(unittest.TestCase):
         self.assertTrue(ERR.journal_write({'verb': 'x'}, env=self.env))
         self.assertEqual(oct(self.path.stat().st_mode & 0o777), '0o600')
 
-    def test_usage_report_sums_per_verb_and_per_run(self):
-        for verb, ok, run in (('look', True, 'a'), ('look', True, 'a'), ('tap', False, 'a'), ('look', True, 'b')):
-            rec = {'ok': ok} if ok else {'ok': False, 'error': 'timeout'}
-            ERR.journal_write(ERR.journal_entry(verb, 'mcp', 1.0, time.time(), 10.0, rec, result_bytes=100, env={ERR.EVAL_RUN_ENV: run}), env=self.env)
-        r = ERR.usage_report(str(self.path), 'a')
-        self.assertEqual((r['calls'], r['result_bytes'], r['errors'], r['no_next_on_error']), (3, 300, {'timeout': 1}, 1))
-        self.assertEqual(r['verbs']['look']['calls'], 2)
-        self.assertEqual(ERR.usage_report(str(self.path))['calls'], 4)
-        self.assertEqual(ERR.usage_report(str(self.t / 'missing'))['error'], 'not-found')
-
-
 
 class MemberProxy(unittest.TestCase):
     """on the installed route the server runs as the service user (no FROSTLINE_JOURNAL in its environment): the member's own process writes the line"""
@@ -129,118 +118,6 @@ class MemberProxy(unittest.TestCase):
 
 
 
-
-
-class ReportUsageRuns(unittest.TestCase):
-    """root's review of #957: `report --usage` sat in the wrong function and never ran (it built a bug bundle); and CLI calls outside MCP were not journaled on
-    the installed route. The verb is run here, through the client as a member's command is."""
-
-    def setUp(self):
-        self.t = Path(scratch_dir(self.addCleanup, prefix='fl-usage-'))
-        self.journal = self.t / 'mine.jsonl'
-        for verb, run in (('look', 'a'), ('look', 'a'), ('tap', 'b')):
-            ERR.journal_write(ERR.journal_entry(verb, 'mcp', 1.0, time.time(), 12.0, {'ok': verb == 'look'} if verb == 'look' else {'ok': False, 'error': 'timeout'},
-                                                result_bytes=50, env={ERR.EVAL_RUN_ENV: run}), env={ERR.JOURNAL_ENV: str(self.journal)})
-        self.env = dict(os.environ, FROSTLINE_HOME=str(HERE.parent), FROSTLINE_STATE=str(self.t), FROSTLINE_OUTPUT='json', FROSTLINE_NO_PYCACHE='1')
-        for k in ('FROSTLINE_JOURNAL', 'FROSTLINE_JOURNAL_VIA', 'FROSTLINE_EVAL_RUN'):
-            self.env.pop(k, None)
-
-    def client(self, *argv, env=None):
-        import subprocess
-        p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline_client.py')] + list(argv), capture_output=True, text=True, env=env or self.env,
-                           stdin=subprocess.DEVNULL, timeout=60)
-        last = {}
-        for line in reversed(p.stdout.strip().splitlines()):
-            try:
-                last = json.loads(line)
-                break
-            except ValueError:
-                continue
-        return p.returncode, last, p.stdout + p.stderr
-
-    def test_the_verb_runs_through_the_client_and_sums_the_journal(self):
-        rc, res, text = self.client('report', '--usage', '--journal', str(self.journal), '--run', 'a', '--json')
-        self.assertEqual(rc, 0, text)
-        self.assertEqual((res['calls'], res['verbs']['look']['calls'], res['run']), (2, 2, 'a'))
-        self.assertNotIn('bundle', text)   # it did not build a bug bundle
-        rc, res, text = self.client('report', '--usa', '--journal', str(self.journal), '--json')   # an abbreviation the parser would take
-        self.assertEqual((rc, res.get('calls')), (0, 3), text)
-
-    def test_no_journal_is_a_plain_usage_error_and_a_missing_one_is_not_found(self):
-        rc, res, text = self.client('report', '--usage', '--json')
-        self.assertEqual((rc, res.get('error')), (2, 'usage'), text)
-        rc, res, text = self.client('report', '--usage', '--journal', str(self.t / 'nothing.jsonl'), '--json')
-        self.assertEqual((rc, res.get('error')), (7, 'not-found'), text)
-
-    def test_the_service_side_never_reads_a_path_a_member_names(self):
-        import argparse
-
-        import frostline_core as F
-        with mock.patch.object(F.USERS, 'multi_user', return_value=True):
-            with self.assertRaises(F.Fail) as e:
-                F.cmd_report(argparse.Namespace(usage=True, journal=str(self.journal), tag=None, run=None, out=None))
-        self.assertEqual(e.exception.kind, 'usage')
-        self.assertIn('your own account', e.exception.message)
-        self.assertNotIn(str(self.journal), json.dumps(e.exception.extra))
-
-    def test_a_cli_call_outside_mcp_is_journaled_by_the_client_on_the_members_side(self):
-        mine = self.t / 'cli.jsonl'
-        env = dict(self.env, FROSTLINE_JOURNAL=str(mine), FROSTLINE_EVAL_RUN='run-cli')
-        rc, _res, text = self.client('report', '--usage', '--journal', str(self.journal), '--json', env=env)
-        self.assertEqual(rc, 0, text)
-        rows = [json.loads(l) for l in mine.read_text().splitlines()]
-        self.assertEqual([(r['verb'], r['caller'], r['exit'], r['error_class'], r['run']) for r in rows], [('report', 'cli', 0, None, 'run-cli')])
-        # an MCP server's own CLI children do not write a second line
-        mine2 = self.t / 'cli2.jsonl'
-        rc, _res, _t = self.client('report', '--usage', '--journal', str(self.journal), '--json', env=dict(self.env, FROSTLINE_JOURNAL=str(mine2), FROSTLINE_JOURNAL_VIA='mcp'))
-        self.assertFalse(mine2.exists())
-
-    def test_delegated_status_and_apps_are_journaled_once_by_the_client(self):
-        import runpy
-        mine = self.t / 'delegated.jsonl'
-        for verb, code in (('status', 0), ('apps', 0), ('list', 7)):
-            with self.subTest(verb=verb), mock.patch.dict(os.environ, dict(self.env,
-                    FROSTLINE_JOURNAL=str(mine), FROSTLINE_EVAL_RUN='delegated-check'), clear=True), \
-                    mock.patch.object(sys, 'argv', ['frostline', '--json', verb]), \
-                    mock.patch('frostline_guard.detach_stdin'), \
-                    mock.patch('frostline_project.summary', return_value=None), \
-                    mock.patch('subprocess.call', return_value=code) as service, \
-                    mock.patch('subprocess.run', return_value=mock.Mock(returncode=code, stdout=b'{"ok": true}\n')) as service_run, \
-                    mock.patch('os.execve', side_effect=AssertionError('client must stay to journal')):
-                with self.assertRaises(SystemExit) as completed:
-                    runpy.run_path(str(HERE / 'frostline_client_main.py'), run_name='__main__')
-                self.assertEqual(completed.exception.code, code)
-                # canon4.37.9.1 join: every `status` goes through run_with_project (#966: the default device line), which runs the service with subprocess.run
-                called = service_run if verb == 'status' else service
-                self.assertNotIn('FROSTLINE_JOURNAL', called.call_args.kwargs['env'])
-        rows = [json.loads(line) for line in mine.read_text().splitlines()]
-        self.assertEqual([(row['verb'], row['exit'], row['error_class']) for row in rows],
-                         [('status', 0, None), ('apps', 0, None), ('apps', 7, 'not-found')])
-
-    def test_box_status_skips_project_discovery_and_writes_one_caller_journal_row(self):
-        import io
-        import runpy
-        import subprocess
-        mine = self.t / 'project-status.jsonl'
-        answer = subprocess.CompletedProcess([], 0, stdout=b'{"ok":true}\n')
-        with mock.patch.dict(os.environ, dict(self.env, FROSTLINE_JOURNAL=str(mine)), clear=True), \
-                mock.patch.object(sys, 'argv', ['frostline', '--json', 'status']), \
-                mock.patch('frostline_guard.detach_stdin'), mock.patch('frostline_project.summary') as discovery, \
-                mock.patch('subprocess.run', return_value=answer) as service, mock.patch('sys.stdout', new_callable=io.StringIO) as view:
-            with self.assertRaises(SystemExit) as completed:
-                runpy.run_path(str(HERE / 'frostline_client_main.py'), run_name='__main__')
-            self.assertEqual(completed.exception.code, 0)
-            self.assertNotIn('recipes', json.loads(view.getvalue()))
-            discovery.assert_not_called()
-            env = service.call_args.kwargs['env']
-            self.assertNotIn('FROSTLINE_JOURNAL', env)
-            self.assertEqual(env['FROSTLINE_JOURNAL_VIA'], 'client')
-        self.assertEqual([json.loads(line)['verb'] for line in mine.read_text().splitlines()], ['status'])
-
-    def test_the_exit_code_is_the_class_of_a_cli_line(self):
-        self.assertEqual((ERR.CLASS_BY_EXIT[7], ERR.CLASS_BY_EXIT[9], ERR.CLASS_BY_EXIT[125]), ('not-found', 'disk', 'publication'))
-        for cls in ERR.CLASS_BY_EXIT.values():
-            self.assertIn(cls, ERR.ERROR_CLASSES)
 
 
 class NestedCliCalls(unittest.TestCase):

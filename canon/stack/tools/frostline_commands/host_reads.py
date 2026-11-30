@@ -183,8 +183,6 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
     writes RUN/doctor/doctor.{json,md} unless --stdout. Read-only on the run's files."""
     import importlib.util
 
-    if getattr(a, "bundle", False):
-        return host._doctor_bundle(a)
     if getattr(a, "bisect", False):
         return host._doctor_bisect(a)
     run = a.run

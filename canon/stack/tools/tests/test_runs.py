@@ -21,8 +21,8 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-runs-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
-import frostline_report as FR  # noqa: E402
 import frostline_runs as FRU  # noqa: E402
+import frostline_scrub as FR  # noqa: E402
 from _names import STATE_RUN_DIR
 
 SECRET = 'Fl-' + 'abcdefABCDEF' + '0123456789'   # joined at run time
@@ -103,7 +103,7 @@ class Scrub(unittest.TestCase):
     """canon's audit of #695: the two places run show printed text as written"""
 
     def setUp(self):
-        import frostline_report as FR
+        import frostline_scrub as FR
         self.scrub = lambda b: FR.scrub_bytes(b, ('hunter2-value',), redact_ip_email=False)
 
     def test_app_arg_values_are_never_shown(self):

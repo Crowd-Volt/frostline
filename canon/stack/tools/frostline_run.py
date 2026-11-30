@@ -2585,7 +2585,7 @@ def sandbox_check(goru_bin: str | None = None, timeout: float = 20.0) -> dict[st
     elif 'frostline-goru' in message:
         fix = 'sudo ./install.sh --yes --kit KIT.tar   (reinstalls the pinned worker)'
     else:
-        fix = 'frostline doctor --bundle   (attach the bundle to an issue)'
+        fix = 'frostline report --out /tmp   (attach the bundle to an issue)'
     return dict(row, status='fail', saw=saw, fix=fix)
 
 

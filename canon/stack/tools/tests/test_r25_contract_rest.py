@@ -1,26 +1,21 @@
 """tooling lane round 25 (eval contract suite T5 to T9):
   T5 `dev --minutes 2440` is refused as usage before any stage runs; the class `dev-partial` is on the list with its own exit status (23).
   T6 a gesture of the wrong shape is a usage error that shows the shape, never `internal`.
-  T7 `bench`: usage errors are the typed JSON answer; --deadline is accepted and bounds the run.
+
   T8 `stage` has an exit status in `help --json` (125); a staging input that is not there is usage, two staged calls at once are busy.
   T9 `help --help` exits 0.
 Run: python3 -m unittest canon/stack/tools/tests/test_r25_contract_rest.py"""
-import contextlib
 import importlib.util
-import io
-import json
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.dont_write_bytecode = True
-import frostline_bench as B  # noqa: E402
 import frostline_client as FCL  # noqa: E402
 
 _kit = tempfile.TemporaryDirectory()
@@ -31,34 +26,6 @@ _spec = importlib.util.spec_from_file_location('frostline_r25rest', TOOLS / 'fro
 F = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(F)
 sys.argv = _argv
-
-
-class Bench(unittest.TestCase):
-    def call(self, argv):
-        out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            rc = B.main(argv, ['frostline'], json_out=True)
-        return rc, out.getvalue(), err.getvalue()
-
-    def test_usage_errors_are_typed_json(self):
-        for argv in (['--no-such-option-fl'], ['--as', 'no-such-choice-fl'], ['--reps', '99']):
-            rc, out, _ = self.call(argv)
-            row = json.loads(out)
-            self.assertEqual((rc, row['ok'], row['error'], row['cmd']), (2, False, 'usage', 'bench'), argv)
-            self.assertIn('frostline help bench', row['next'])
-
-    def test_deadline_is_accepted(self):
-        with mock.patch.object(B.Bench, 'run', return_value={'ok': True}):
-            rc, out, _ = self.call(['--quick', '--deadline', '8'])
-        self.assertEqual((rc, json.loads(out)), (0, {'ok': True}))
-
-    def test_deadline_bounds_the_run(self):
-        import time
-        with mock.patch.object(B.Bench, 'run', side_effect=lambda *a, **k: time.sleep(5)):
-            rc, out, _ = self.call(['--quick', '--deadline', '0.2'])
-        row = json.loads(out)
-        self.assertEqual((rc, row['error']), (5, 'timeout'))
-        self.assertIn('0.2', row['message'])
 
 
 class Stage(unittest.TestCase):
