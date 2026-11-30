@@ -41,8 +41,7 @@ Invariant of `tree` mode (REVIEW-7 N3): it sets no no-new-privileges and keeps t
 launch tree (the runner, the DNS front, the opt-in flmslc clang that compiles app shader source) can run the service user's
 sudoers entries: exactly SUDO_HELPERS below, the same rights it has outside the namespace. None of them can undo the hiding:
 frostline_mount.py mounts and unmounts only prefix/view mount points of its own, killrun.py and stallsnap.py act on processes,
-sigtrace.sh traces one, frostline_mount.py net-lock adds reject-only nft rules for a cgroup the caller owns (lane
-net-replay r2); this helper builds a new namespace and never unmounts. umount2() of a hiding mount is EPERM (the caller
+sigtrace.sh traces one; this helper builds a new namespace and never unmounts. umount2() of a hiding mount is EPERM (the caller
 is not root here) and the caller ends as its own uid. So code that breaks out of an unguarded in-tree process stays the
 service uid inside this namespace, with no user manager and no bus (MEASURED REVIEW-7). Keep it so: a new sudo helper, or a
 new unguarded program in the launch tree that parses untrusted input, must be checked against this before it is added;

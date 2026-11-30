@@ -81,6 +81,31 @@ class Refused(Exception):
         self.kind = kind
 
 
+CG_ROOT = '/sys/fs/cgroup'
+
+
+def check_cgroup(cgroup: str, uid: int, root: str = CG_ROOT) -> tuple[str, int]:
+    """(relative path, level) of a cgroup the caller owns; refused otherwise. Walked from the cgroup root with O_NOFOLLOW."""
+    if (not isinstance(cgroup, str) or not cgroup.startswith('/') or len(cgroup) > 1024
+            or not re.fullmatch(r'(/[A-Za-z0-9@_.:\\-]{1,255})+', cgroup) or any(p in ('.', '..') for p in cgroup.split('/'))):
+        raise Refused('forward-firewall', 'cgroup must be an absolute cgroup path (letters, digits, @ _ . : \\ -)')
+    parts = cgroup.strip('/').split('/')
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        for p in parts:
+            nfd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        st = os.fstat(fd)
+    except OSError as e:
+        raise Refused('forward-firewall', f'no cgroup {cgroup} ({e.strerror})') from None
+    finally:
+        os.close(fd)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+        raise Refused('forward-firewall', f'cgroup {cgroup} is not yours')
+    return '/'.join(parts), len(parts)
+
+
 def request(uid, argv, svc, team, *, state: Path | None = None):
     parser = argparse.ArgumentParser(prog='frostline forward agent')
     parser.add_argument('--device')
@@ -830,9 +855,6 @@ def supervise(state, svc, caller, args, uid, fw=None, launch=None, note=None):
                 if not unit.endswith('.service'):
                     unit += '.service'
                 try:
-                    from frostline_netlock import Refused as CgroupRefused
-                    from frostline_netlock import check_cgroup
-
                     check_localhost_unit(state, args.device, caller, unit, svc.pw_uid)
                     cgroup = FWD.unit_cgroup(unit, svc.pw_uid)
                     if cgroup is None:
@@ -845,7 +867,7 @@ def supervise(state, svc, caller, args, uid, fw=None, launch=None, note=None):
                         raise Refused('forward-firewall', 'the forwarding lease is no longer active')
                     local_attached = fw.attach_localhost(tag, rel, group_id, addr, args.port, high)
                     answer = {}
-                except (Refused, CgroupRefused, OSError) as exc:
+                except (Refused, OSError) as exc:
                     answer = {'kind': getattr(exc, 'kind', 'forward-firewall'), 'message': str(exc)}
                 parent.sendall(json.dumps(answer).encode() + b'\n')
         finally:

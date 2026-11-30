@@ -453,7 +453,7 @@ CASSETTE_SUFFIXES = ('.cassette.json', '.cassette.jsonl', '.misses.jsonl', '.rep
 
 def is_replay_cassette(path, data):
     """True when a file path or JSON/JSONL payload is an http_replay cassette, miss log, or key, or a frostline net tape
-    (frostline_net.py: response bodies are stored verbatim)."""
+    (the removed frostline_net.py stored response bodies verbatim; an old tape is still refused)."""
     base = Path(path).name.lower()
     if base.endswith(CASSETTE_SUFFIXES) or (base.startswith('.cassette-') and base.endswith('.tmp')):
         return True
@@ -491,23 +491,6 @@ def is_replay_cassette(path, data):
     return False
 
 
-ALLOWED_NET_TAPES = set()   # --allow-net-tape PATH: a tape the user chose to publish (still only when it scanned clean)
-
-
-def net_tape_allowed(path, data):
-    """True for a path named with --allow-net-tape whose content is a frostline net tape v2 that its own record-time scan
-    marked committable and that has no legacy inline replay key. Replay key sidecars always stay private."""
-    if path not in ALLOWED_NET_TAPES:
-        return False
-    try:
-        doc = json.loads(data.decode('utf-8'))
-    except (ValueError, UnicodeDecodeError):
-        return False
-    return isinstance(doc, dict) and doc.get('format') == 'frostline-net-tape' and doc.get('version') == 2 and \
-        isinstance(doc.get('redaction'), dict) and 'salt_b64' not in doc['redaction'] and \
-        isinstance(doc.get('scan'), dict) and doc['scan'].get('committable') is True and not doc['scan'].get('findings')
-
-
 def own_scan(files, emails):
     rules = [(n, re.compile(rx)) for n, rx in OWN_RULES]
     exact, domains = emails
@@ -515,7 +498,7 @@ def own_scan(files, emails):
     for p, data in sorted(files.items()):
         if data is None:
             continue
-        if is_replay_cassette(p, data) and not net_tape_allowed(p, data):
+        if is_replay_cassette(p, data):
             out.append({'path': p, 'line': 1, 'rule': 'http-replay-cassette',
                         'sha256': hashlib.sha256(data).hexdigest()})
         for name, rx in rules:
@@ -1096,12 +1079,9 @@ def main(argv=None):
                     '(report mode: `report`); refused when it looks like a commit id, has a /, or matches a scrub word')
     ap.add_argument('--report-file', help='JSON report path (default: OUT.report.json, beside OUT)')
     ap.add_argument('--skip-pr-check', action='store_true')
-    ap.add_argument('--allow-net-tape', action='append', metavar='PATH',
-                    help='publish this frostline net tape (repo path; repeatable) when its record-time scan says committable')
     ap.add_argument('--suite', action='append', help='run only this pr_check suite in the export (repeatable; for iterating)')
     ap.add_argument('--install-scanners', metavar='DIR', help='download the pinned gitleaks and trufflehog into DIR (no sudo); this is the ONLY thing in this tool that uses the network')
     a = ap.parse_args(argv)
-    ALLOWED_NET_TAPES.update(a.allow_net_tape or [])
     try:
         if a.install_scanners:
             install_scanners(a.install_scanners)

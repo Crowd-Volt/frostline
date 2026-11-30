@@ -553,11 +553,6 @@ def main(argv):
     uid, gid = int(os.environ.get('SUDO_UID', '-1')), int(os.environ.get('SUDO_GID', '-1'))
     if uid <= 0:
         refuse('no unprivileged SUDO_UID')
-    if argv[:1] == ['net-lock']:
-        # lane net-replay r2 (ruling C): reject-only nft rules for the caller's own device cgroup while it replays
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from frostline_netlock import main as net_lock
-        return net_lock(argv[1:], uid)
     if argv[:1] == ['forward-run']:
         # -I omits the script directory. Only import the sibling from this installed kit.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
