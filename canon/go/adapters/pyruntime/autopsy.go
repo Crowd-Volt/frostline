@@ -1,4 +1,4 @@
-package hostfacts
+package pyruntime
 
 import (
 	"bytes"
@@ -70,7 +70,7 @@ func (t *AutopsyTool) Analyze(ctx context.Context, req *ports.AutopsyRequest) (p
 	cmd := exec.CommandContext(ctx, python, "-B", filepath.Join(t.Kit, "stack", "tools", "frostline_autopsy.py")) //nolint:gosec // the kit's own tool
 	var out, errOut bytes.Buffer
 	cmd.Stdin = bytes.NewReader(body)
-	cmd.Stdout, cmd.Stderr = &limited{w: &out, left: autopsyLimit}, &limited{w: &errOut, left: 2048}
+	cmd.Stdout, cmd.Stderr = &capped{w: &out, left: autopsyLimit}, &capped{w: &errOut, left: 2048}
 	if err := cmd.Run(); err != nil {
 		return ports.AutopsyAnswer{}, fmt.Errorf("autopsy tool: %w: %s", err, bytes.TrimSpace(errOut.Bytes()))
 	}

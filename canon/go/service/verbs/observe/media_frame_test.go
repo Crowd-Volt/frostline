@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/adapters/pyruntime" //nolint:depguard // the frame verb is tested over the real clock protocol, on an in-memory folder
 	"frostline/api/local"
 	"frostline/domain/model"
 	"frostline/ports"
@@ -37,8 +38,11 @@ func newFakeFrame() *fakeFrame {
 		displayStep: true}
 }
 
-func (f *fakeFrame) opener() ports.FrameOpener {
-	return func(context.Context, model.DeviceID) (ports.Frame, error) { return f, nil }
+// opener is the clock of the fake folder: the real protocol (adapters/pyruntime) over an in-memory control folder.
+func (f *fakeFrame) opener() ports.ClockOpener {
+	return func(_ context.Context, _ model.DeviceID, w ports.Waiter) (ports.ClockControl, error) {
+		return pyruntime.NewClock(f, w), nil
+	}
 }
 
 func (f *fakeFrame) put(name, body string) {
@@ -114,13 +118,13 @@ func (f *fakeFrame) Hold() (json.RawMessage, bool) {
 	if best == "" {
 		return nil, false
 	}
-	doc := parseDoc(f.files[best])
-	switch doc.str("state") {
+	doc := ports.ParseClockDoc(f.files[best])
+	switch doc.Str("state") {
 	case "warmup", "stepping", "paused", "frozen":
 	default:
 		return nil, false
 	}
-	if _, over := f.files["frostline-time-scale-"+doc.str("id")+".json"]; over || f.alive == ports.AliveNo {
+	if _, over := f.files["frostline-time-scale-"+doc.Str("id")+".json"]; over || f.alive == ports.AliveNo {
 		return nil, false
 	}
 	return f.files[best], true
@@ -132,20 +136,20 @@ func (f *fakeFrame) cooperative(dropped bool) {
 		for name, body := range f.files {
 			switch {
 			case strings.HasPrefix(name, "frostline-time-scale-") && strings.HasSuffix(name, ".req"):
-				id := parseDoc(body).str("id")
+				id := ports.ParseClockDoc(body).Str("id")
 				f.put("frostline-frame-step-"+id+".status", fmt.Sprintf(`{"id":%q,"state":"frozen","interactive":true,"step":-1,"b0_ns":1000}`, id))
 				delete(f.files, name)
 			case strings.HasPrefix(name, "frostline-frame-step-") && strings.HasSuffix(name, ".cmd"):
 				id := strings.TrimSuffix(strings.TrimPrefix(name, "frostline-frame-step-"), ".cmd")
-				cmd := parseDoc(body)
+				cmd := ports.ParseClockDoc(body)
 				delete(f.files, name)
-				seq := cmd.str("seq")
-				if cmd.str("op") == "resume" {
+				seq := cmd.Str("seq")
+				if cmd.Str("op") == "resume" {
 					f.put("frostline-time-scale-"+id+".json", `{"ok":true,"steps":7,"missed":1,"inexact_steps":2,"frame_exact":false,"released":true,"n_after":1,"clock":"live","wall_s":0.5}`)
 					continue
 				}
 				var n int
-				_ = json.Unmarshal(cmd.get("n"), &n)
+				_ = json.Unmarshal(cmd.Get("n"), &n)
 				frames, rows := []string{}, []string{}
 				for k := 0; k < n; k++ {
 					frames = append(frames, fmt.Sprintf(`{"png":"/dev/x","saved":true,"index":%d,"wall_ms":%d,"hash":"h%d"}`, k, 10+k, k))
@@ -298,7 +302,7 @@ func TestFrameFreezeRefusals(t *testing.T) {
 	refused.runner = func(f *fakeFrame) {
 		for name, body := range f.files {
 			if strings.HasSuffix(name, ".req") {
-				f.put("frostline-time-scale-"+parseDoc(body).str("id")+".json", `{"ok":false,"code":"core-lacks-d251","error":"no live time page"}`)
+				f.put("frostline-time-scale-"+ports.ParseClockDoc(body).Str("id")+".json", `{"ok":false,"code":"core-lacks-d251","error":"no live time page"}`)
 			}
 		}
 	}
@@ -440,7 +444,7 @@ func TestFrameStepThatTheRunnerRefusesOrEnds(t *testing.T) {
 			for name, body := range f.files {
 				if strings.HasSuffix(name, ".cmd") {
 					delete(f.files, name)
-					f.put("frostline-frame-step-frz2.step-"+parseDoc(body).str("seq")+".json", c.answer)
+					f.put("frostline-frame-step-frz2.step-"+ports.ParseClockDoc(body).Str("seq")+".json", c.answer)
 				}
 			}
 		}

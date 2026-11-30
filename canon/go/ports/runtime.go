@@ -162,3 +162,18 @@ type Observed struct {
 	Transient map[string]int
 	Running   bool
 }
+
+// WarmSpec is what `add` leaves to the launch machinery once an app is filed: its path and name, its bundle id, and whether its
+// first (warm-up) launch is asked for (not with --no-warm).
+type WarmSpec struct {
+	Path     string
+	Name     string
+	BundleID string
+	Warm     bool
+}
+
+// AppWarmer is the runtime's warm-up of a filed app: one warm-up launch and the LaunchServices prep, answered as the "warm" and
+// "ls_prep" documents.
+type AppWarmer interface {
+	WarmApp(ctx context.Context, as RunAs, spec *WarmSpec) (Report, error)
+}

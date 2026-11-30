@@ -203,7 +203,7 @@ func readDisplay(ctx context.Context, dir *guest.Directory, width, height int64)
 // readyClock is how the tap-ready wait maps the record's time: nil (observe the screen instead) unless the device runs at the
 // host's rate. After a freeze that is the host clock less the time the device was held.
 func (e *tapEvidence) readyClock() func(model.MonotonicNS) (model.MonotonicNS, bool) {
-	clock := hostfacts.ReadDeviceClock(&e.session, e.native.uid)
+	clock := hostfacts.DeviceClock(&e.session, e.native.uid)
 	if e.session.TimeScale != 1 || clock.Rate() != 1 {
 		return nil
 	}

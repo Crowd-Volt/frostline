@@ -69,7 +69,7 @@ type Verbs struct {
 	// Media reaches a live device's observer for motion start, stop and status (nil: this core cannot).
 	Media ports.MediaOpener
 	// Frame reaches a device's frame-step control folder for the frame verb (nil: this core cannot).
-	Frame ports.FrameOpener
+	Frame ports.ClockOpener
 	// live and last are the capture verbs' own memory (media_motion_store.go): a started export's record, and each caller's last stop.
 	live    map[string]liveRecord
 	last    map[string]*lastStop

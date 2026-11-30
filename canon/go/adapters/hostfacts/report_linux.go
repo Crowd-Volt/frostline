@@ -1,23 +1,18 @@
 package hostfacts
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
+	"frostline/adapters/pyruntime"
 	"frostline/ports"
 )
 
@@ -32,10 +27,7 @@ type ReportFacts struct {
 var _ ports.ReportHost = (*ReportFacts)(nil)
 
 const (
-	setupTimeout  = 120 * time.Second
-	doctorTimeout = 300 * time.Second
 	factFileLimit = 1 << 20
-	doctorLimit   = 8 << 20
 )
 
 // Facts reads the kit and host facts; what cannot be read is left out.
@@ -141,79 +133,16 @@ func (h *ReportFacts) host() []byte {
 
 // setup is the kit's `setup --status --json`, or why it gave none.
 func (h *ReportFacts) setup(ctx context.Context) []byte {
-	tool := filepath.Join(h.Kit, "stack", "tools", "frostline_setup.py")
-	if _, err := os.Stat(tool); err != nil {
-		return encodeFacts(map[string]string{"error": "no frostline_setup.py"})
-	}
-	ctx, cancel := context.WithTimeout(ctx, setupTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, h.python(), "-B", tool, "--status", "--json") //nolint:gosec // the kit's own tool
-	cmd.Env = append(os.Environ(), "OS_ACTIVITY_MODE=disable")
-	var out, errOut bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &limited{w: &out, left: factFileLimit}, &limited{w: &errOut, left: 4096}
-	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			tail := errOut.String()
-			return encodeFacts(map[string]string{"error": "setup --status exited " + strconv.Itoa(exit.ExitCode()), "stderr": tail[max(0, len(tail)-1000):]})
-		}
-		return encodeFacts(map[string]string{"error": err.Error()})
-	}
-	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
-	last := lines[len(lines)-1]
-	var doc json.RawMessage
-	if strings.TrimSpace(last) == "" || json.Unmarshal([]byte(last), &doc) != nil {
-		return encodeFacts(map[string]string{})
-	}
-	return doc
+	return pyruntime.Tools{Kit: h.Kit, Python: h.Python}.SetupStatus(ctx)
 }
 
 // Doctor runs the kit's doctor over a run folder and returns the doctor.json it wrote.
 func (h *ReportFacts) Doctor(ctx context.Context, run string) []byte {
-	tool := filepath.Join(h.Kit, "stack", "tools", "frostline_doctor.py")
 	runDir := filepath.Join(h.State, "runs", run)
-	if _, err := os.Stat(tool); err != nil || filepath.Base(runDir) != run || run == "" {
+	if filepath.Base(runDir) != run || run == "" {
 		return nil
 	}
-	work, err := os.MkdirTemp("", "frostline-doctor-")
-	if err != nil {
-		return nil
-	}
-	defer func() { _ = os.RemoveAll(work) }()
-	ctx, cancel := context.WithTimeout(ctx, doctorTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, h.python(), "-B", tool, runDir, "-o", work) //nolint:gosec // the kit's own tool over a run folder of the box
-	cmd.Env = append(os.Environ(), "OS_ACTIVITY_MODE=disable")
-	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
-	_ = cmd.Run()
-	raw, err := readBounded(filepath.Join(work, "doctor.json"), doctorLimit)
-	if err != nil {
-		return nil
-	}
-	return raw
-}
-
-func (h *ReportFacts) python() string {
-	if h.Python != "" {
-		return h.Python
-	}
-	return "/usr/bin/python3"
-}
-
-// limited keeps the first left bytes written to it and drops the rest.
-type limited struct {
-	w    *bytes.Buffer
-	left int
-}
-
-func (l *limited) Write(p []byte) (int, error) {
-	n := len(p)
-	if l.left > 0 {
-		keep := p[:min(len(p), l.left)]
-		l.w.Write(keep)
-		l.left -= len(keep)
-	}
-	return n, nil
+	return pyruntime.Tools{Kit: h.Kit, Python: h.Python}.Doctor(ctx, runDir)
 }
 
 // Stage keeps data in a private file that is already unlinked, and returns a read-only descriptor of it.

@@ -56,6 +56,11 @@ func TestArchitecture(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			// The frame verb is tested over the real clock protocol on an in-memory control folder (media_frame_test.go): the one place a
+			// service test may use an adapter.
+			if dir == "service/verbs/observe" && path == "service/verbs/observe/media_frame_test.go" && importPath == "frostline/adapters/pyruntime" {
+				continue
+			}
 			if !allowedImport(dir, importPath, stdlib[importPath]) {
 				t.Errorf("%s: %s cannot import %s", files.Position(spec.Pos()), dir, importPath)
 			}

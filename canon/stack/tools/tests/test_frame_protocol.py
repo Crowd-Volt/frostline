@@ -1,4 +1,4 @@
-"""The frame verb is served by the Go core (service/verbs/observe/media_frame.go, with its own tests). What stays Python is what
+"""The frame verb is served by the Go core (adapters/pyruntime/clock.go, with its own tests). What stays Python is what
 `take` and the recorder read of the same runner: the device clock's segment after a freeze, and the protocol names the Go side
 speaks. The names are checked against run.py and against the Go handler so the two cannot drift.
 Run: python3 canon/ci/pr_check.py --suite canon/stack/tools --only test_frame_protocol"""
@@ -22,9 +22,7 @@ import frostline_core as F  # noqa: E402
 import frostline_frame as FRAME  # noqa: E402
 
 RUN_PY = (HERE.parents[2] / "runtime/demoapp-launch/run.py").read_text()
-GO_FRAME = (
-    HERE.parents[2] / "canon/go/service/verbs/observe/media_frame.go"
-).read_text()
+GO_FRAME = (HERE.parents[2] / "canon/go/adapters/pyruntime/clock.go").read_text()
 RUN_NAME = "20261122T220000Z-f5e1"
 
 

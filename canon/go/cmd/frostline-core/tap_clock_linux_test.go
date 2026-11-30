@@ -118,7 +118,7 @@ func TestDeviceClockReadsWhatPythonReads(t *testing.T) {
 		"a time that is no time":   {segment(1, 100_000*ms, -5), 1, 0, false},
 	} {
 		e := clockState(t, test.record, test.scale)
-		got, mapped := hostfacts.ReadDeviceClock(&e.session, e.native.uid).HostTime(at)
+		got, mapped := hostfacts.DeviceClock(&e.session, e.native.uid).HostTime(at)
 		if got != test.want || mapped != (test.want != 0) {
 			t.Fatalf("%s: %d, %v; want %d", name, got, mapped, test.want)
 		}
@@ -166,7 +166,7 @@ func TestDeviceClockRefusesARecordItCannotTrust(t *testing.T) {
 	} {
 		e := clockState(t, good, 1)
 		spoil(t, filepath.Join(e.session.Endpoint.Root, "control", clockRun))
-		if _, mapped := hostfacts.ReadDeviceClock(&e.session, e.native.uid).HostTime(5_000 * ms); mapped || e.readyClock() != nil {
+		if _, mapped := hostfacts.DeviceClock(&e.session, e.native.uid).HostTime(5_000 * ms); mapped || e.readyClock() != nil {
 			t.Fatalf("%s: the record was trusted", name)
 		}
 	}

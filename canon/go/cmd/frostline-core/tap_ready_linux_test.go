@@ -14,6 +14,7 @@ import (
 	"frostline/adapters/guest/validated"
 	"frostline/adapters/hostfacts"
 	"frostline/domain/model"
+	"frostline/ports"
 	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service/tap"
@@ -42,7 +43,7 @@ func look(at model.MonotonicNS, count int64, damage *model.Rect, pending bool) r
 }
 
 // hostTimes is the mapping of a device whose clock is the host's.
-var hostTimes = hostfacts.HostClock().HostTime
+var hostTimes = ports.HostClock().HostTime
 
 func wait(t *testing.T, clock *fake.Clock, scaled bool, s *script) (quietResult, time.Duration) {
 	t.Helper()

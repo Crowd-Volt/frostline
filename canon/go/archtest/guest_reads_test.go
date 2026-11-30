@@ -148,10 +148,19 @@ func hostReadHelper(file, function string) bool {
 		"cli/compare/flow.go:copyTree",                                   // host: the caller's own flow tree
 		"cli/compare/flow.go:publishModes",                               // host: the staged copy of that tree, made by this compare
 		"cli/compare/steps.go:ReadPass",                                  // host: the observations this compare's own flow calls wrote
-		"adapters/pyruntime/flow.go:extractFlowTree",                        // host: the call's own private run folder, unpacked below an os.Root
-		"adapters/pyruntime/flow.go:openFlowPicture",                        // host: the run folder's failure picture, O_NOFOLLOW, regular, owned by the service
-		"adapters/pyruntime/flow.go:packFlowOutput",                         // host: the run folder's output folder, below an os.Root, plain files only
-		"adapters/pyruntime/flow.go:unpackFlowTree",                         // host: the call's own archive in its private run folder, O_EXCL|O_NOFOLLOW
+		"adapters/pyruntime/hold_linux.go:runnerAlive",                   // host: the runner's time page, opened below a pinned control folder, never followed
+		"adapters/pyruntime/hold_linux.go:readDeviceClockRecord",         // host: the control folder's own record, below a pinned folder
+		"adapters/pyruntime/folder_linux.go:openControlRun",              // host: the control folder, pinned below the state folder, a link never followed
+		"adapters/pyruntime/folder_linux.go:pinDir",                      // host: the control folder, pinned below the state folder, a link never followed
+		"adapters/pyruntime/folder_linux.go:readControlFile",             // host: the control folder, pinned below the state folder, a link never followed
+		"adapters/pyruntime/folder_linux.go:Lock",                        // host: the control folder, pinned below the state folder, a link never followed
+		"adapters/pyruntime/folder_linux.go:Create",                      // host: the control folder, pinned below the state folder, a link never followed
+		"adapters/pyruntime/folder_linux.go:PNG",                         // host: the control folder, pinned below the state folder, a link never followed
+		"adapters/pyruntime/tools.go:readBounded",                        // host: the doctor's own output, in a folder this call made, never through a link
+		"adapters/pyruntime/flow.go:extractFlowTree",                     // host: the call's own private run folder, unpacked below an os.Root
+		"adapters/pyruntime/flow.go:openFlowPicture",                     // host: the run folder's failure picture, O_NOFOLLOW, regular, owned by the service
+		"adapters/pyruntime/flow.go:packFlowOutput",                      // host: the run folder's output folder, below an os.Root, plain files only
+		"adapters/pyruntime/flow.go:unpackFlowTree",                      // host: the call's own archive in its private run folder, O_EXCL|O_NOFOLLOW
 		"cli/callerio/flow_tree.go:copyFlowTree",                         // host: the caller's own flow folder, below an os.Root, no link followed
 		"cli/callerio/flow_tree.go:publishFlowModes",                     // host: the staged copy of the flow folder, made by this call
 		"cli/callerio/input.go:OpenFile",                                 // host: opens the caller's own input file

@@ -17,6 +17,7 @@ import (
 	"frostline/adapters/ctrl"
 	"frostline/adapters/frames"
 	"frostline/adapters/guest/validated"
+	"frostline/adapters/pyruntime"
 	"frostline/domain/model"
 	"frostline/domain/observe"
 	"frostline/ports"
@@ -141,7 +142,7 @@ func (o observer) activity(ctx context.Context) (frames.Activity, bool) {
 // LastChangeAge maps the record's time onto the host's clock as the tap's quiet wait does: a device that runs at another rate has no
 // cheap comparison, and a time in the future is no age.
 func (o observer) LastChangeAge(ctx context.Context) (time.Duration, bool) {
-	clock := ReadDeviceClock(&o.session.session, o.session.uid)
+	clock := pyruntime.ClockReads{}.Map(o.session.session.Control(o.session.uid))
 	if o.session.session.TimeScale != 1 || clock.Rate() != 1 {
 		return 0, false
 	}

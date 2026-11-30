@@ -101,7 +101,7 @@ func (n *nativeTap) lastInput(device model.DeviceID) (model.MonotonicNS, bool) {
 }
 
 func (n *nativeTap) target(ctx context.Context, call *service.Request) (tap.Call, error) {
-	return n.open(ctx, call, func(hostfacts.FrameStep) error {
+	return n.open(ctx, call, func(ports.Hold) error {
 		// A take or a freeze holds the device clock: the app cannot answer a tree read until it steps on, so the Python tap
 		// queues the plan for the next step at once (lab 3 v181) instead of waiting out the 10 s read.
 		return &inputverbs.TapFallbackError{Why: "frame-step", Err: errors.New("a frame-step take holds the device clock")}
@@ -111,7 +111,7 @@ func (n *nativeTap) target(ctx context.Context, call *service.Request) (tap.Call
 // inputTarget is the target of `swipe` and `key`: the same admitted call, with a held clock queued into rather than refused.
 func (n *nativeTap) inputTarget(ctx context.Context, call *service.Request) (inputverbs.Device, error) {
 	var held *inputverbs.HeldClock
-	admitted, err := n.open(ctx, call, func(step hostfacts.FrameStep) error {
+	admitted, err := n.open(ctx, call, func(step ports.Hold) error {
 		held = &inputverbs.HeldClock{ID: step.ID, State: step.State, Step: step.Step}
 		return nil
 	})
@@ -140,7 +140,7 @@ func (r *runRecords) KeepHeldKeys(_ context.Context, record []byte) error {
 	return hostfacts.WriteRunFile(&r.session, hostfacts.HeldKeysRecord, record)
 }
 
-func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func(hostfacts.FrameStep) error) (tap.Call, error) {
+func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func(ports.Hold) error) (tap.Call, error) {
 	device := model.DeviceID(call.Device)
 	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
 	if errors.Is(err, hostfacts.ErrNoControlSession) {
@@ -157,7 +157,7 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 	if sessionOwner == "" {
 		sessionOwner = n.owner
 	}
-	if step, held := hostfacts.FrameStepHeld(&session, n.uid); held {
+	if step, held := hostfacts.HeldClock(&session, n.uid); held {
 		if refused := onHeld(step); refused != nil {
 			return tap.Call{}, refused
 		}
@@ -341,7 +341,7 @@ func (e *tapEvidence) Observe(ctx context.Context, scope ports.EvidenceRequest, 
 // drawnAt is a present record's device time on the host clock, to compare with the input's receipt. A time that cannot be
 // mapped is zero: not proven to be after the input, so the accessibility tree has to corroborate it.
 func (e *tapEvidence) drawnAt(at model.MonotonicNS) model.MonotonicNS {
-	drawn, mapped := hostfacts.ReadDeviceClock(&e.session, e.native.uid).HostTime(at)
+	drawn, mapped := hostfacts.DeviceClock(&e.session, e.native.uid).HostTime(at)
 	if !mapped {
 		return 0
 	}
