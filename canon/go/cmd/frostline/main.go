@@ -332,7 +332,7 @@ func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, pars
 	device := target.device
 	cwd, err := os.Getwd()
 	if err != nil {
-		return writeFailure(app.stderr, err)
+		cwd = "/" // unsearchable (a service-side child run in a member's home): no relative caller path is meant then
 	}
 	verb, _, _ := strings.Cut(parsed.Verb, " ")
 	grammar := catalog.Parser(parsed.Verb)
