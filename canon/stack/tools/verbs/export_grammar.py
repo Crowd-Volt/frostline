@@ -283,6 +283,8 @@ NATIVE = frozenset(
         "net",
         "open-url",
         "screenshot",
+        "stats",
+        "status",
         "swipe",
         "tap",
         "tap-label",
@@ -290,6 +292,8 @@ NATIVE = frozenset(
         "type",
         "ui-tree",
         "up",
+        "version",
+        "wait",
         "wait-for",
         "wait-stable",
     }

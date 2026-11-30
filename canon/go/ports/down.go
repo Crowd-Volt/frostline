@@ -16,6 +16,8 @@ type StopTarget struct {
 	Device  string // "" is the solo device
 	Account string
 	Force   bool // an admin's --all stops every device of the box, others' too: the step is told it may (the owner gate)
+	// RunOwnerOnly is a Code Mode call's mark: the CLI rechecks that the run it reads is the caller's own.
+	RunOwnerOnly bool
 }
 
 // StopWords are the words of one `down` the host steps judge by.

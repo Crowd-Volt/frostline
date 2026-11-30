@@ -138,12 +138,6 @@ class Measure(Box):
         self.assertIsNone(o['display']['screen_changes_per_s'])
         self.assertIsNone(o['display']['compositor_frames_per_s'])
 
-    def test_render(self):
-        text = '\n'.join(ST.render(self.measure()))
-        self.assertIn('app frames     not measured', text)
-        self.assertIn("(not the app's frame rate)", text)
-        self.assertIn('main thread 60.0 %', text)
-
 
 class Wiring(unittest.TestCase):
     def test_parser_and_mcp(self):

@@ -17,7 +17,7 @@ sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 import frostline_runs as R  # noqa: E402
-from frostline_commands.specs import STATUS as STATUS_SPEC  # noqa: E402
+from frostline_commands import status as STATUS_STEP  # noqa: E402
 
 
 class UpApp(unittest.TestCase):
@@ -210,7 +210,8 @@ class AppGone(unittest.TestCase):
                                  (os.getpid(), ServerDeath.DEATH, ('ended', 'server-died'))):
             d, s = self.session(pid, death=death)
             with mock_session(F, s):
-                st = STATUS_SPEC.handler(STATUS_SPEC.args_type(), F.CommandHost(vars(F)))
+                # the Go core builds the base answer from the session record; the step overrides what the runtime knows is gone
+                st = {'state': s['state'], 'reason': None, **STATUS_STEP.extras(F.CommandHost(vars(F)))}
                 self.assertEqual((st['state'], st['reason']), want, st)
                 self.assertEqual(st['app_alive'], pid == os.getpid())
                 show = R.show(d, s, 'last', None, 'lab', 'frostline', alive=True)

@@ -325,10 +325,10 @@ func listenTestSocket(ctx context.Context, path string) (net.Listener, error) {
 
 func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 	for _, args := range [][]string{
-		{"status"}, {"setup", "--status"},
+		{"setup", "--status"},
 		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"_dispatch", "--", "update"},
 		{"matrix"},
-		{"wait"}, {"wait", "--for", "file", "x"}, {"flow", "--devices", "2", "x"},
+		{"flow", "--devices", "2", "x"},
 		{"record", "--status", "/tmp/absent"},
 		{"ocr", "Continue"},
 		{"push-file", "Demo", "/caller/file"}, {"push-file", "/caller/Demo.app", "/caller/directory"},
@@ -662,7 +662,7 @@ func TestLegacyFallbackRatchet(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := strings.Fields(string(data))
-	const fallbackLimit = 28
+	const fallbackLimit = 24
 	if len(expected) != fallbackLimit || len(fallback) != fallbackLimit || !slices.Equal(expected, fallback) {
 		t.Fatalf("fallback verbs (%d) = %v, want ratchet (%d) %v", len(fallback), fallback, len(expected), expected)
 	}
@@ -833,13 +833,13 @@ func TestForwardAgentExecutesNoninteractiveSudo(t *testing.T) {
 func TestServiceUserHandoverPinsKit(t *testing.T) {
 	t.Setenv("FROSTLINE_HOME", "/untrusted")
 	app := frontend{isService: func() bool { return true }, exec: func(path string, args, env []string) int {
-		if path != "/kit/bin/frostline" || !slices.Equal(args, []string{"stats"}) ||
+		if path != "/kit/bin/frostline" || !slices.Equal(args, []string{"ocr"}) ||
 			!slices.Contains(env, "FROSTLINE_HOME=/kit") || slices.Contains(env, "FROSTLINE_HOME=/untrusted") {
 			t.Fatalf("unexpected service handover to %q, args %q", path, args)
 		}
 		return 29
 	}}
-	if code, handled := app.routeCaller(context.Background(), "/kit", []string{"stats"}, []string{"stats"}, "", false); !handled || code != 29 {
+	if code, handled := app.routeCaller(context.Background(), "/kit", []string{"ocr"}, []string{"ocr"}, "", false); !handled || code != 29 {
 		t.Fatalf("handover result %d, handled %t", code, handled)
 	}
 }
@@ -1106,6 +1106,32 @@ func TestOlderClientLookIsToldToInstallTheLaptopClient(t *testing.T) {
 	for _, line := range []string{"look out.png --json", "look /tmp/other/screen.png --json", "look /tmp/frostline-look.x/other.png --json"} {
 		if _, got := reply(t, line); strings.Contains(got.Message, "older than the box") || !strings.Contains(got.Message, "look no longer saves a file") {
 			t.Fatalf("%s: %+v", line, got)
+		}
+	}
+}
+
+// The service user's front is a take's step: it never looks at a file itself (it would see every path of the box), so a wait for
+// a file reaches the core, which confines a member to their own devices.
+func TestAWaitForAFileIsLookedAtByThePersonNeverByTheServiceUser(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "there")
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, service := range []bool{false, true} {
+		var out bytes.Buffer
+		app := frontend{stdout: &out, stderr: io.Discard, getenv: func(string) string { return "" }, isService: func() bool { return service },
+			lookupEnv: func(string) (string, bool) { return "", false }}
+		code, handled := app.routeCaller(t.Context(), "/kit", []string{"wait", "--for", "file", path, "--json"}, []string{"wait", "--for", "file", path, "--json"}, "", true)
+		if service {
+			if strings.Contains(out.String(), `"for":"file"`) {
+				t.Fatalf("the service user's front looked at the file: %d %t %s", code, handled, out.String())
+			}
+			continue
+		}
+		if code != 0 || !handled || !strings.Contains(out.String(), `"ok":true`) {
+			t.Fatalf("the person's front did not look at their file: %d %t %s", code, handled, out.String())
 		}
 	}
 }

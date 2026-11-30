@@ -19,7 +19,7 @@ class DeviceVerbRoles(Base):
     """the live-device reads, at dispatch: the grant decides before any device is asked"""
     VERBS = {'screenshot': ['screenshot', '-'], 'look': ['look'], 'ui-tree': ['ui-tree'], 'ocr': ['ocr'], 'find': ['find', 'x'],
              'wait-for': ['wait-for', 'x', '--timeout', '1'], 'wait-stable': ['wait-stable', '--timeout', '1'],
-             'stats': ['stats'], 'expect': ['expect', '--visible', 'x', '--timeout', '1'], 'snapshot': ['snapshot', '--timeout', '1'], 'status': ['status'],
+             'stats': ['stats'], 'expect': ['expect', '--visible', 'x', '--timeout', '1'], 'snapshot': ['snapshot', '--timeout', '1'],
              'evidence': ['_evidence', '000001-x.png']}
 
     def test_every_verb_by_role(self):

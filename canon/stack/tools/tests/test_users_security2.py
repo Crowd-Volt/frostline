@@ -6,7 +6,6 @@ import argparse
 import ctypes
 import json
 import os
-import runpy
 import shutil
 import sys
 import tempfile
@@ -171,18 +170,6 @@ class N3Outputs(StageCase):
             self.assertTrue(live.is_dir())
             active.discard()
 
-    def test_member_over_cap_probe_does_not_require_a_staged_path(self) -> None:
-        registry = runpy.run_path(str(HERE.parents[1] / 'valtools/common/user_check_registry.py'))
-
-        def raw(*argv: str, **_options: object) -> tuple[int, str, str]:
-            rc, reply, _ = self.run_cli(list(argv))
-            return rc, json.dumps(reply), ''
-
-        ctx = registry['CheckContext']('frostline', self.env, str(self.state), 'canon 4.37.19', lambda _: None)
-        with mock.patch.object(ctx, 'raw', side_effect=raw):
-            result = registry['chk_status_no_device_limits'](ctx)
-        self.assertTrue(result.ok, result.detail)
-        self.assertFalse((self.state / 'over-limit').exists())
 
     def test_admin_exec_force_is_the_clis(self):
         rc, out, text = cli(['--device', 'flbob', 'exec', '--force', '--check'], caller='carol', state=self.state)

@@ -418,7 +418,7 @@ class StatsArgs:
 STATS = Command[StatsArgs, Host, Result](
     name="stats",
     args_type=StatsArgs,
-    handler=LazyHandler("observation", "stats"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="is it smooth, is it leaking: one measured window with the app's frame rate (apps that draw with Metal), what the screen showed (labelled: not the app's rate), and memory and CPU of every process of the device",
     examples=(
@@ -450,14 +450,12 @@ STATS = Command[StatsArgs, Host, Result](
             "kit": [
                 "frostline.py",
                 "frostline_commands/host.py",
-                "frostline_commands/observation.py",
+                "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_sessions.py",
-                "frostline_stats.py",
             ],
             "policy": ["stats", "free"],
             "skill": False,

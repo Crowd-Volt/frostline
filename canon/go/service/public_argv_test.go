@@ -26,7 +26,6 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		"snapshot":   {"list"},
 		"take":       {"/out"},
 		"trust":      {"list"},
-		"wait":       {"--for", "ready"},
 		"watch":      {"--during", "steps.json", "--element", "Card"},
 	}
 	registered := SchemaDecoders(cat)
@@ -62,7 +61,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		})
 		delete(custom, name)
 	}
-	if count != 26 || len(custom) != 0 {
+	if count != 22 || len(custom) != 0 {
 		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
 	}
 }
@@ -98,7 +97,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 			t.Errorf("registered %s without a generated status", name)
 		}
 	}
-	if !slices.Equal(coreOnly, []string{"push-file", "record", "version", "wait"}) {
+	if !slices.Equal(coreOnly, []string{"push-file", "record"}) {
 		t.Fatalf("core-only dispatch set %v", coreOnly)
 	}
 	if !slices.Equal(got, want) {
@@ -113,7 +112,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 
 func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
 	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
-	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "audio", "autopsy", "back", "claim", "devices", "down", "expect", "find", "flow", "forward", "frame", "key", "logs", "look", "motion", "multitouch", "net", "open-url", "ps", "relaunch", "remove", "report", "screenshot", "swipe", "tap", "tap-label", "test", "type", "ui-tree", "up", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
+	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "audio", "autopsy", "back", "claim", "devices", "down", "expect", "find", "flow", "forward", "frame", "key", "logs", "look", "motion", "multitouch", "net", "open-url", "ps", "relaunch", "remove", "report", "screenshot", "stats", "status", "swipe", "tap", "tap-label", "test", "type", "ui-tree", "up", "version", "wait", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
 		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

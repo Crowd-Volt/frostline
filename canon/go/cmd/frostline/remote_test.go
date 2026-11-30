@@ -517,7 +517,7 @@ func TestContextSelection(t *testing.T) {
 func TestARemoteContextRefusesWhatDoesNotRunThroughIt(t *testing.T) {
 	r := newRig(t, "")
 	r.save(t, "one", "")
-	for _, argv := range [][]string{{"serve"}, {"status"}, {"nonsense"}} {
+	for _, argv := range [][]string{{"serve"}, {"setup"}, {"nonsense"}} {
 		if code := r.run(t, append(argv, "--json")...); code != 2 || !strings.Contains(r.stdout.String(), "is box-only") || !strings.Contains(r.stdout.String(), "ssh YOU@box.example frostline "+argv[0]) {
 			t.Errorf("%v: status %d, stdout %s", argv, code, r.stdout)
 		}

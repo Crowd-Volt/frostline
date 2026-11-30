@@ -315,7 +315,6 @@ EXTRA_VERBS = {
     'update': 'move to a fixed kit in one command, or roll back   (frostline update --help)',
     'mcp': 'the tools over MCP stdio   (frostline mcp --connect prints the command that adds them to your agents)',
     'skill': 'the agent cheat sheet (docs/agent/SKILL.md); --install for Claude Code',
-    'version': 'the kit version and source offer (also --version)',
 }
 
 # tooling lane r3: an example for every verb. A verb whose parser carries its own examples keeps them; the rest get these

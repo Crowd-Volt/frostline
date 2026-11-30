@@ -21,6 +21,7 @@ import (
 	"frostline/adapters/guest"
 	"frostline/domain/limits"
 	"frostline/domain/model"
+	"frostline/ports"
 )
 
 // The bounds of frostline_runs.limit_log_files, and the core's own (REVIEW-1595 B1-B5, r3 S2 S3).
@@ -54,15 +55,8 @@ func defaultLimitBounds() limitBounds {
 
 var errOutsideState = errors.New("path outside the state folder")
 
-// RunLimitsResult is a run's limit rows, and whether the read was partial (more folder entries, subfolders or logs than
-// one call looks at, more new log bytes than it reads, or the call's deadline): the next call goes on from there.
-// Partial is about the run's own logs; GuestPartial about the guest's (REVIEW-1595 N11: a chatty guest does not make
-// the host's answer look incomplete).
-type RunLimitsResult struct {
-	Rows         []limits.Row
-	Partial      bool
-	GuestPartial bool
-}
+// RunLimitsResult is a run's limit rows (ports.RunLimitsResult).
+type RunLimitsResult = ports.RunLimitsResult
 
 // LimitCache keeps, per run, how far each of its logs has been read and the limit rows found so far: the in-memory
 // equivalent of frostline_runs' limit-hits.json offsets, so a status call reads only what was written since the last

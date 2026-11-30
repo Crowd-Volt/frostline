@@ -16,6 +16,7 @@ from .specs import DEVICES as DEVICES
 from .specs import DOCTOR as DOCTOR
 from .specs import GC as GC
 from .specs import PS as PS
+from .specs import VERSION as VERSION
 from .specs import AppsArgs as AppsArgs
 from .specs import DevicesArgs as DevicesArgs
 from .specs import DoctorArgs as DoctorArgs
@@ -29,6 +30,62 @@ def served_by_core(_a: object, host: Host) -> Result:
         "usage",
         "this command is served by the box service (frostline-core), not by the frostline CLI.",
     )
+
+
+def host_step(a: argparse.Namespace, host: Host) -> Result:
+    """`_host-step PHASE` (core-only): the device runtime's own records, read as the caller, for the read verbs the Go core serves
+    (status, stats, wait). The Go verb decides what is asked and shown; a refusal is the step's own."""
+    import frostline_sessions as S
+    import frostline_stats as ST
+    import frostline_wait as FW
+
+    from . import status
+
+    ph, H = a.phase, host
+    if ph == "status":
+        return status.extras(H)
+    if ph == "background":
+        sc = H._shared_cache_state()
+        r = dict(
+            background=H._background_state(), shared_cache=sc, ready=H._cache_ready(sc)
+        )
+        return dict(r, devices_up=len(S.live(include_internal=False)))
+    if ph == "app-pid":
+        s = H.require_read(H.read_session(), H.DEVICE)
+        alive = bool(s) and H.supervisor_alive(s)
+        return {"app_pid": H.app_pid(s) if s and s.get("frames") and alive else None}
+    if ph == "file":
+        real = os.path.realpath(os.path.expanduser(a.arg))  # judged = looked at
+        if (refusal := H.file_wait_refusal(real)) is not None:
+            return {"stop": {"message": refusal, "why": "denied"}}
+        try:
+            done, seen = FW.check_file(real)
+        except FW.Stop as stop:
+            return {"stop": dict(stop.extra, message=stop.message)}
+        return {"done": done, "seen": seen}
+    if ph == "run-done":
+        _, d, _, s = H._run_arg(a.arg)
+        if not s:
+            why = f"run {d.name} has no session record, so its end cannot be seen"
+            return {"stop": {"message": why, "why": "no-session-record"}, "run": d.name}
+        st = s.get("state")
+        if not (H.supervisor_alive(s) or st in ("ended", "failed")):
+            st = "orphaned"
+        seen = {"run": d.name, "state": st, "cause": s.get("reason")}
+        return {"done": st in ("ended", "failed", "orphaned"), "seen": seen}
+    if ph == "stats":
+        s = H.live_session(need_ready=False)
+        px, pid = str(s.get("prefix") or ""), H.app_pid(s)
+        pids = sorted(r["pid"] for r in S.scan() if px and r.get("prefix") == px)
+        if pid and pid not in pids:
+            pids.append(pid)
+        if not pids:
+            none = "no process of this device is running"
+            raise H.Fail("gone", none, next="frostline status")
+        log = os.path.join(s["app_run"], "stderr.log") if s.get("app_run") else None
+        on = bool(s.get("framestats"))
+        return ST.measure(s, pids, pid, a.seconds, H.frames(s), log, enabled=on)
+    raise H.Fail("usage", f"_host-step has no phase {ph!r}")
 
 
 def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:

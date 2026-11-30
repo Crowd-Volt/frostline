@@ -86,8 +86,8 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'devices', 'down', 'expect', 'find', 'flow', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
-                       'up', 'wait-for', 'wait-stable'})
+GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'devices', 'down', 'expect', 'find', 'flow', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'stats', 'status', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
+                       'up', 'version', 'wait', 'wait-for', 'wait-stable'})
 
 
 def via_front(me, args):
@@ -6739,12 +6739,6 @@ def _cache_ready(sc):
     return bool(sc.get('admitted_key'))
 
 WAIT_GRACE_S = 8.0   # how long `wait --for first-ui|ready` lets an `up` started beside it publish its session
-
-
-def cmd_wait(a):
-    from frostline_commands import conditions
-
-    return conditions.wait(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
 # render cost of a native frame, ms (typical for an 8-core arm64 box: lab 3 v152 measured 56-57 at 3x and 27 at 2x; tooling measured 41-43 at 3x on
@@ -15267,6 +15261,13 @@ def cmd_relaunch(a):
     return lifecycle.relaunch(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
+def cmd_host_step(a):
+    from frostline_commands import host_reads
+
+    _core_step_only('_host-step')
+    return host_reads.host_step(a, CommandHost(globals(), entry_file=CLI_FILE))
+
+
 def cmd_up_step(a):
     from frostline_commands import lifecycle
 
@@ -15861,19 +15862,6 @@ def public_source_offer(so):
     return so
 
 
-def version_lines(v):
-    lines = ['frostline %s (kit %s, recipe %s, format %s)' % (v.get('release') or v.get('version') or '?', v.get('kit_content') or '-',
-                                                             v.get('recipe') or '-', v.get('format') or '?')]
-    so = v.get('source_offer') or {}
-    if so:
-        lines.append('Source: this kit runs a modified Darling (GPL-3.0, with APSL-2.0 parts). Its complete corresponding source:')
-        lines.append('  %s' % so.get('where'))
-        lines.append('  %s, sha256 %s (Darling %s + series %s)' % (so.get('tarball'), (so.get('sha256') or '?')[:16],
-                                                                   (so.get('darling_base') or '?')[:12], so.get('series')))
-        lines.append('  Licences: LICENSE and THIRD-PARTY-NOTICES in this kit.')
-    return lines
-
-
 def _member_cap_check(dev: str | None) -> None:
     """a member's devices up at once are capped (frostline_users.member_device_cap), so one member's agents leave room on a
     shared box: a further device is refused, naming the member's devices that are up. The count includes launches written
@@ -16435,17 +16423,10 @@ def main(*, headless_tree=None):
     if headless_tree is not None and (argv[:1] != ['test'] or '--headless' not in argv):
         sys.exit(EXIT['usage'])
     _member_child_env()   # L4-0240 (review #3 R4): before exec, test and every launch read them
-    if MULTI and not GATED and argv and not (CORE_STEP and argv[0] in ('_down-step', '_test-step', '_up-step', '_relaunch-step', '_warm-app')):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
+    if MULTI and not GATED and argv and not (CORE_STEP and argv[0] in ('_down-step', '_test-step', '_up-step', '_relaunch-step', '_warm-app', '_host-step')):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
         refused = USERS.setup_check(argv[0], argv[1:], CALLER) or USERS.hidden_check(argv[0], CALLER)
         if refused:
             _refuse(argv[0], refused)
-    if argv[:1] in (['--version'], ['version']):   # canon4.34: the kit, and the GPL source offer for its Darling fork
-        v = kit_version()
-        if HUMAN:
-            print('\n'.join(version_lines(v)))
-        else:
-            emit(v)
-        sys.exit(0)
     if argv[:1] == ['setup']:   # canon4.8: frostline setup (stack/tools/frostline_setup.py; setup --help)
         setup = Path(CLI_FILE).resolve().with_name('frostline_setup.py')
         os.execv(sys.executable, [sys.executable, '-B', str(setup)] + sys.argv[2:])
@@ -16572,7 +16553,7 @@ def main(*, headless_tree=None):
     if not _app_data_snapshot:
         _sessionless_device(a.cmd)
     global READ_GATE, OUTS
-    READ_GATE = (a.cmd in USERS.DEVICE_READS and not _app_data_snapshot) or (a.cmd == 'control' and a.action == 'status')
+    READ_GATE = (a.cmd in USERS.DEVICE_READS and not _app_data_snapshot) or (a.cmd == 'control' and a.action == 'status') or a.cmd == '_host-step'
     read_command = READ_GATE or a.cmd in USERS.RESOLVED_READS
     if a.cmd == 'doctor' and a.bisect:
         read_command = False
@@ -16580,7 +16561,7 @@ def main(*, headless_tree=None):
     if read_command:
         if USERS.multi_user() and USERS.read_actor()[0] is None:
             _refuse(a.cmd, ('Frostline could not resolve the account requesting this read.', 'frostline devices'))
-        if READ_GATE and a.cmd not in ('logs', 'record', 'audio', 'status', 'snapshot'):
+        if READ_GATE and a.cmd not in ('logs', 'record', 'audio', 'status', 'snapshot', '_host-step'):
             if denied := USERS.read_denial(AGENT_ROOT, DEVICE, read_session()):
                 _refuse(a.cmd, (denied, 'frostline devices'))
     if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG, a.cmd)):
@@ -16651,7 +16632,7 @@ def main(*, headless_tree=None):
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': core_only_verb,
                   'forward': core_only_verb, '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,
                   'net': core_only_verb, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest,
-                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_down-step': cmd_down_step, '_test-step': cmd_test_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]
+                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_down-step': cmd_down_step, '_host-step': cmd_host_step, '_test-step': cmd_test_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]
             out = fn(a)
         action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
         if action_ok:

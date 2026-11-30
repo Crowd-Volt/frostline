@@ -5,96 +5,16 @@ import json
 import time
 from pathlib import Path
 
-import frostline_labels as LBL
-
 from .host import Host
 from .schema import Result
 from .specs import StatusArgs as StatusArgs
 
 
-def run(a: StatusArgs, host: Host) -> Result:
-    session = host.read_session()
-    if session is None and host.MULTI and not host.SOLO:
-        actor, service = host.USERS.read_actor()
-        owner = host.USERS.device_owner(host.AGENT_ROOT, host.DEVICE)
-        if actor is not None and not service and owner is None:
-            if any(member != actor for member in host.USERS.reserved_by(host.DEVICE)):
-                raise host.Fail(
-                    "permission", f"Device {host.DEVICE} is private to its owner."
-                )
-            if host.RUN_OWNER_ONLY or host.DEVICE != host.USERS.default_device(actor):
-                # An unclaimed device has no session data to deliver.
-                return {"ok": True, "state": "none", "limits": host.status_limits(None)}
-    s = host.require_read(session, host.DEVICE)
-    if not s:
-        bg = host._background_state()
-        sc = host._shared_cache_state()
-        res = {
-            "ok": True,
-            "session": None,
-            "state": "none",
-            "config": host.cmd_status_config(),
-            "shared_cache": dict(sc, ready=host._cache_ready(sc)),
-            "background": bg,
-            "shutdown_resources": {
-                "runtime_stopped": None,
-                "private_mounts": "unknown",
-                "retained_shared_caches": [],
-                "errors": ["no-session"],
-                "cleanup_verified": False,
-            },
-        }
-        try:  # raw frames a killed native take left behind (advisory: it never fails a status)
-            o = host.native_raw_orphans()
-            if o["count"]:
-                res["orphaned_raw"] = {
-                    "count": o["count"],
-                    "gb": o["gb"],
-                    "next": "frostline gc --yes",
-                }
-        except Exception:  # noqa: BLE001
-            pass
-        try:  # advisory data: it never fails a status
-            res["limits"] = host.status_limits(None)
-        except Exception:  # noqa: BLE001
-            pass
-        return res
-    alive = host.supervisor_alive(s)
-    out = {
-        "ok": True,
-        "session": s["id"],
-        "state": s.get("state")
-        if alive or s.get("state") in ("ended", "failed")
-        else "orphaned",
-        "run": s["run"],
-        "variant": s.get("variant"),
-        "profile": "lean" if "lean" in (s.get("variant") or "").split("+") else "warm",
-        "supervisor_alive": alive,
-        "reason": s.get("reason"),
-        "ready_by": s.get("ready_by"),
-        "config": host.cmd_status_config(),
-        "device": host.DEVICE,
-        "label": LBL.shown(s, alive=alive),
-    }
-    if s.get("ready_hold"):
-        out["ready_hold"] = s["ready_hold"]
-    if s.get("ready_reason") and (
-        s.get("ready_hold") or s.get("ready_wait_ms") is not None
-    ):
-        out["ready_reason"] = s.get("ready_reason")
-    if s.get("ready_wait_ms") is not None:
-        out["ready_wait_ms"] = s["ready_wait_ms"]
-    if hasattr(host, "session_device_type"):
-        dt = host.session_device_type(s)
-        dw, dh = dt["points"]
-        out["device_type"] = dt
-        out["screen"] = {
-            "points": [dw, dh],
-            "scale": dt["scale"],
-            "pixels": [dw * dt["scale"], dh * dt["scale"]],
-        }
-    if s.get("dev_overlay"):
-        out["dev_overlay"] = s["dev_overlay"]
+def extras(host: Host) -> Result:
+    """What `frostline status` reports from the device runtime's own records (`_host-step status`; the Go handler builds the rest and
+    merges this over it): the guest's frames, the forwards, the shared cache, the background job, the launch's processes and mounts."""
+    s = host.require_read(host.read_session(), host.DEVICE)
+    out: dict = {"config": host.cmd_status_config()}
     try:  # raw frames a killed native take left behind (advisory: it never fails a status)
         o = host.native_raw_orphans()
         if o["count"]:
@@ -105,16 +25,18 @@ def run(a: StatusArgs, host: Host) -> Result:
             }
     except Exception:  # noqa: BLE001
         pass
-    try:  # advisory data: it never fails a status
-        out["limits"] = host.status_limits(s)
-    except Exception:  # noqa: BLE001
-        pass
+    if not s:
+        sc = host._shared_cache_state()
+        out["shared_cache"] = dict(sc, ready=host._cache_ready(sc))
+        out["background"] = host._background_state()
+        return out
+    alive = host.supervisor_alive(s)
     try:  # DOGFOOD-3 F4 / lab 3 v141: a session whose app or darlingserver is gone is not ready, whatever its state file says
         import frostline_runs as _RUNS
 
         gone = (
             _RUNS.app_gone(s, alive, host.app_exit_scrubber(s))
-            if out["state"] != "orphaned"
+            if alive or s.get("state") in ("ended", "failed")
             else None
         )
         if gone and gone["why"] == "server-died":
@@ -180,49 +102,18 @@ def run(a: StatusArgs, host: Host) -> Result:
             out["frame_rate"] = host.frame_rate_status(
                 s, host.frames(s) if pid and alive else None
             )
-    if s.get("ready_at"):
-        out["uptime_s"] = round(time.time() - s["ready_at"], 1)
-        out.update(host.remaining_fields(s))
-        if s.get("exec_host"):  # canon4.25 goal 6
-            left = host.exec_idle_left(s)
-            out["exec_host"] = dict(
-                s["exec_host"],
-                busy=left is None,
-                idle_left_s=None if left is None else round(max(0, left), 1),
-            )
-        out["up_s"] = round(s["ready_at"] - s["t_up"], 1)
-    out["shutdown_resources"] = host.shutdown_resources(s)
-    out["boot"] = s.get("boot")
-    out["context"] = s.get("context")
-    try:  # tooling lane (CENSUS-fixed-limits): a bound of ours this run hit, live
-        import frostline_runs as FRU
-
-        lim = FRU.run_limits(
-            s["run"],
-            s.get("app_run"),
-            s.get("frames"),
-            cache=str(host.STATE / "limit-hits.json"),
+    if s.get("ready_at") and s.get("exec_host"):  # canon4.25 goal 6
+        left = host.exec_idle_left(s)
+        out["exec_host"] = dict(
+            s["exec_host"],
+            busy=left is None,
+            idle_left_s=None if left is None else round(max(0, left), 1),
         )
-        hits = [e for e in lim if e["hit"]]
-        out["limits_hit"] = len(hits)
-        if lim:
-            out = dict(
-                {
-                    "ok": True,
-                    "limits": lim,
-                    "limits_note": "; ".join(FRU.limit_text(e) for e in hits)[:1200]
-                    or None,
-                },
-                **out,
-            )
-    except Exception:  # noqa: BLE001 - status never fails over a log it could not read
-        pass
+    out["shutdown_resources"] = host.shutdown_resources(s)
     if (
         alive and not s.get("ready_at") and s.get("state") not in ("ended", "failed")
     ):  # DOGFOOD-2 (run-1 21): a launch on its way
         out["progress"] = host.up_progress(s, Path(s["run"]))
-    if s.get("secrets"):  # canon4.26 goal 2: names only
-        out["secrets"] = {k: v for k, v in s["secrets"].items() if k != "file"}
     try:
         rb = json.loads(host.RECIPE.read_text()).get("runtime_base")
         out["runtime_base"] = rb and {
@@ -234,25 +125,7 @@ def run(a: StatusArgs, host: Host) -> Result:
         ).split("+")
     except (OSError, ValueError):
         pass
-    app = (
-        s.get("app") or {}
-    )  # lab 4 L4-0140 (build stream rung 2, ask 6): which app this session runs (it follows relaunch --app)
-    out["app"] = (
-        {
-            k: app.get(k)
-            for k in (
-                "display",
-                "source",
-                "dir",
-                "bundle_id",
-                "receipt_sha256",
-                "executable",
-            )
-        }
-        if app
-        else None
-    )
-    if app:
+    if s.get("app"):
         out.update(host.url_routes(s))
     out["dev"] = host._device_host(s) if s.get("prefix") else None
     try:

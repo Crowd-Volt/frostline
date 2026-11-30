@@ -58,7 +58,6 @@ PARSED = frozenset(
 
 HANDLER = {
     "tap": {"frostline_commands.tap", "frostline_look", "frostline_runs"},
-    "version": set(),
 }
 
 
@@ -77,7 +76,7 @@ class DispatchBudget(unittest.TestCase):
                         environment(state),
                         flags=("-I", "-S"),
                     )
-                    declarations = PARSED if command != "version" else frozenset()
+                    declarations = PARSED
                     unexpected = modules - COMMON - declarations - HANDLER[command]
                     self.assertFalse(
                         unexpected,

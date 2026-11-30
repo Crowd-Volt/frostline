@@ -1111,7 +1111,7 @@ wait() {
     builtin wait "$@"
 }
 sudo() {
-    if [ "$*" = "-n -u frostline -H env -u SUDO_USER FROSTLINE_HOME=$KITS/$KIT_ID FROSTLINE_STATE=$STATE $KITS/$KIT_ID/bin/frostline wait --for cache-ready --timeout 1 --json" ]; then
+    if [ "$*" = "-n -u frostline -H env -u SUDO_USER FROSTLINE_HOME=$KITS/$KIT_ID FROSTLINE_STATE=$STATE /usr/local/bin/frostline wait --for cache-ready --timeout 1 --json" ]; then
         test -f "$PREFIX.admitted"
         return $?
     fi

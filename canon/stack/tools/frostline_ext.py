@@ -27,7 +27,7 @@ PARSER_VERBS = frozenset("""
     logs look ls-prep motion multitouch net ocr open-url pinch posture prewarm ps push-file
     record relaunch remove report rotate run screenshot
     selftest snapshot stats status swipe take tap tap-label test
-    trust type ui-tree up wait wait-for wait-stable watch
+    trust type ui-tree up version wait wait-for wait-stable watch
 """.split())
 # removed verbs stay reserved: each still answers with the command that does its job now
 REMOVED_VERBS = frozenset('capture do double-tap explore hold locate session strip use wait-home'.split())

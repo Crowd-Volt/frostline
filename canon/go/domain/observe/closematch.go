@@ -163,3 +163,8 @@ func (m *sequenceMatcher) matchingBlocks(a []rune) [][3]int {
 	})
 	return blocks
 }
+
+// CloseMatches is difflib.get_close_matches, for the words a wrong condition or name is compared with.
+func CloseMatches(word string, possibilities []string, n int, cutoff float64) []string {
+	return closeMatches(word, possibilities, n, cutoff)
+}

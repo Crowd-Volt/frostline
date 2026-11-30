@@ -268,8 +268,8 @@ func TestEveryRegisteredVerbRunsThePipeline(t *testing.T) {
 		}
 		rows := runs.rows()[rowsBefore:]
 		wantRows := 1
-		if strings.HasPrefix(native.Name, "_") {
-			wantRows = 0 // the core's own verbs are not call records (calllog)
+		if strings.HasPrefix(native.Name, "_") || native.Name == "status" {
+			wantRows = 0 // the core's own verbs and status are not call records (calllog)
 		}
 		if len(rows) != wantRows || wantRows == 1 && !strings.Contains(rows[0], `"argv":["`+native.Name) {
 			t.Errorf("%s: call-log rows %q, want %d", native.Name, rows, wantRows)

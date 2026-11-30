@@ -6,9 +6,7 @@ import io
 import json
 import os
 import sys
-import tempfile
 import unittest
-from argparse import Namespace
 from pathlib import Path
 from unittest import mock
 
@@ -22,12 +20,10 @@ sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_client_main as client  # noqa: E402
 import frostline_core as F  # noqa: E402
-import frostline_record as REC  # noqa: E402
 import frostline_run as RUN  # noqa: E402
 import frostline_run_policy as AUTH  # noqa: E402
 import frostline_users as member  # noqa: E402
 import frostline_users as users  # noqa: E402
-from frostline_commands.specs import STATUS as STATUS_SPEC  # noqa: E402
 
 
 class OnePolicyDecision(unittest.TestCase):
@@ -96,10 +92,10 @@ class OwnerOnlyDispatch(unittest.TestCase):
     def test_inner_calls_of_a_run_carry_the_owner_only_mark(self):
         with mock.patch.dict(os.environ, {'FROSTLINE_RUN_ID': 'r-0123456789ab'}):
             self.assertEqual(client.dispatch_argv(['look'], False)[:3], [client.FRONT, '_dispatch', '--'])
-            self.assertIn('--run-owner-only', client.dispatch_argv(['status', 'up'], False))
+            self.assertIn('--run-owner-only', client.dispatch_argv(['ocr', 'up'], False))
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop('FROSTLINE_RUN_ID', None)
-            self.assertNotIn('--run-owner-only', client.dispatch_argv(['status', 'up'], False))
+            self.assertNotIn('--run-owner-only', client.dispatch_argv(['ocr', 'up'], False))
 
     def test_a_shared_or_reassigned_device_is_refused_at_dispatch(self) -> None:
         for owner, refused in (('bob', False), ('alice', True), (None, True)):
@@ -131,78 +127,6 @@ class OwnerOnlyDispatch(unittest.TestCase):
             self.assertEqual(changed.exception.kind, 'permission')
 
 
-class IdleInspect(unittest.TestCase):
-    def test_single_user_idle_keeps_host_status(self) -> None:
-        with (mock.patch.multiple(F, MULTI=False, RUN_OWNER_ONLY=False),
-              mock.patch.object(F, 'read_session', return_value=None),
-              mock.patch.object(F.USERS, 'multi_user', return_value=False)):
-            result = STATUS_SPEC.handler(STATUS_SPEC.bind(Namespace()), F.CommandHost(vars(F)))
-        self.assertIn('config', result)
-
-    def test_member_cli_distinguishes_unclaimed_own_and_foreign_devices(self) -> None:
-        from test_users_security import cli, cli_owner_store
-
-        self.enterContext(cli_owner_store())
-        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix='fl-idle-inspect-')))
-        devices = root / 'frostline-agent' / 'devices'
-        devices.mkdir(parents=True)
-        device = 'a-fc1234567801'
-        target = devices / device
-        detailed = {'config', 'shared_cache', 'background', 'shutdown_resources'}
-
-        def status(device: str, prefix: tuple[str, ...] = ()) -> tuple[int, dict, str]:
-            return cli([*prefix, '--device', device, 'status'], caller='flbob', state=root,
-                       members=('flalice', 'flbob'))
-
-        rc, reply, output = status('flbob')
-        self.assertEqual(rc, 0, output)
-        self.assertTrue(detailed <= reply.keys())
-        self.assertEqual(reply['limits']['take']['max_host_s'], REC.MAX_SECONDS)
-        rc, reply, output = status('flalice')
-        self.assertNotEqual(rc, 0, output)
-        self.assertEqual(reply.get('error'), 'permission')
-
-        rc, reply, output = status('unnamed', ('--run-owner-only',))
-        self.assertNotEqual(rc, 0, output)
-        self.assertEqual(reply.get('error'), 'permission')
-
-        for prefix in ((), ('--run-owner-only',)):
-            with self.subTest(prefix=prefix, owner=None):
-                rc, reply, output = status(device, prefix)
-                self.assertEqual(rc, 0, output)
-                self.assertEqual(reply['state'], 'none')
-                self.assertEqual(reply['limits']['take']['max_host_s'], REC.MAX_SECONDS)
-                self.assertGreater(reply['limits']['take']['frame_mb']['presented'], 0)
-                self.assertTrue((detailed | {'device', 'session'}).isdisjoint(reply))
-                self.assertFalse(target.exists())
-
-        F.USERS.claim(target, 'flbob')
-        for prefix in ((), ('--run-owner-only',)):
-            with self.subTest(prefix=prefix, owner='caller'):
-                rc, reply, output = status(device, prefix)
-                self.assertEqual(rc, 0, output)
-                self.assertEqual(reply['state'], 'none')
-                self.assertTrue(detailed <= reply.keys())
-                self.assertEqual(reply['limits']['take']['max_host_s'], REC.MAX_SECONDS)
-
-        F.USERS.claim(target, 'flalice')
-        for has_session in (False, True):
-            if has_session:
-                target.mkdir(exist_ok=True)
-                run = root / 'runs' / 'alice-run'
-                (root / 'runs').mkdir(exist_ok=True)
-                F.USERS.claim(run, 'flalice')
-                (target / 'session.json').write_text(
-                    json.dumps({'id': 'private', 'state': 'ended', 'run': str(run)})
-                )
-            for prefix in ((), ('--run-owner-only',)):
-                with self.subTest(prefix=prefix, owner='foreign', has_session=has_session):
-                    rc, reply, output = status(device, prefix)
-                    self.assertNotEqual(rc, 0, output)
-                    self.assertEqual(reply.get('error'), 'permission', output)
-                    self.assertTrue({'device', 'session', 'limits'}.isdisjoint(reply))
-
-
 if __name__ == '__main__':
     unittest.main()
 
@@ -217,7 +141,7 @@ class FrontCommandSelection(unittest.TestCase):
         self.assertEqual(client.code_mode_command(tap), [client.FRONT, '_dispatch', '--', *tap])
         typing = ['--json', 'type', '--into=Name', '--', 'a']   # no Python verb: it always goes through the core
         self.assertEqual(client.code_mode_command(typing), [client.FRONT, '_dispatch', '--', *typing])
-        typed = ['--json', 'status', 'hello']  # a verb the core does not serve still runs in the service's CLI
+        typed = ['--json', 'ocr', 'hello']  # a verb the core does not serve still runs in the service's CLI
         with mock.patch.dict(os.environ, {'FROSTLINE_RUN_ID': 'r-0123456789ab'}):
             command = client.dispatch_argv(typed, False)
         self.assertEqual(command[0], client.SUDO)

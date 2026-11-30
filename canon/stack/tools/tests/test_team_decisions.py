@@ -85,11 +85,6 @@ class Team(TeamBase):
         self.assertEqual(out.get('devices'), ['flbob'])
         rc, out, _ = cli(['up', 'settings', '--solo', '--force'], caller='carol', state=self.state)
         self.assertNotEqual(out.get('error'), 'permission')   # past the gate (this test state has no kit to launch)
-        rc, out, _ = cli(['status', '--solo'], caller='carol', state=self.state)
-        self.assertEqual(out.get('error'), 'permission')
-        rc, out, _ = cli(['status', '--solo'], caller=None, state=self.state)
-        self.assertNotEqual(out.get('error'), 'permission')
-        self.assertIsNone(out.get('device'))
 
     def test_c_plain_up_moves_off_tool_devices(self):
         body = (HERE / 'frostline_commands/up_effects.py').read_text()
@@ -138,7 +133,7 @@ class P4Solo(TeamBase):
             self.assertNotIn('solo session', text, args)   # not taken as the CLI's --solo (members are refused that)
 
     def test_the_clis_solo_is_still_taken(self):
-        for args in (['--solo', 'status'], ['status', '--solo'], ['up', 'settings', '--solo']):
+        for args in (['--solo', 'appearance', 'dark'], ['appearance', 'dark', '--solo'], ['up', 'settings', '--solo']):
             rc, out, text = cli(args, caller='flalice', state=self.state)
             self.assertEqual(out.get('error'), 'permission', args)
             self.assertIn('solo', out.get('message', ''), args)

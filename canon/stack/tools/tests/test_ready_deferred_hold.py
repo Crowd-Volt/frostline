@@ -19,7 +19,7 @@ os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 os.environ.setdefault("FROSTLINE_STATE", scratch_dir(prefix="fl-ready-hold-"))
 import frostline_core as core  # noqa: E402
 import frostline_markers as markers  # noqa: E402
-from frostline_commands import lifecycle, status, up_effects  # noqa: E402
+from frostline_commands import lifecycle, up_effects  # noqa: E402
 
 
 class DeferredReady(unittest.TestCase):
@@ -595,10 +595,9 @@ class PresentedDeferredContent(unittest.TestCase):
             Namespace(no_wait=False), host, carry, running=True, transient={}
         )
         host.read_session.side_effect = None
-        inspected = status.run(status.StatusArgs(), host)
-        for receipt in (result, inspected):
-            self.assertEqual(receipt["ready_wait_ms"], 3000)
-            self.assertEqual(receipt["ready_reason"], self.watch.reason)
+        # status reads the same record in the Go core (service/verbs/lifecycle status_golden_test)
+        self.assertEqual(result["ready_wait_ms"], 3000)
+        self.assertEqual(result["ready_reason"], self.watch.reason)
 
     def test_wait_home_does_not_confirm_a_late_watch_of_the_original_frame(
         self,

@@ -18,11 +18,7 @@ selftest
 setup
 skill
 snapshot
-stats
-status
 take
 trust
 update
-version
-wait
 watch

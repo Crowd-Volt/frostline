@@ -11,11 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import frostline_human as H
 import frostline_labels as LBL
 import frostline_users as USERS
 from frostline_commands import up_effects
-from frostline_ui import UI
 
 
 class Labels(unittest.TestCase):
@@ -197,16 +195,6 @@ class LaunchLabels(unittest.TestCase):
 
     def test_orphaned_sessions_hide_the_label(self) -> None:
         self.assertIsNone(LBL.shown({"state": "ready", "label": "rt1"}, alive=False))
-
-    def test_human_status_shows_the_label_beside_the_device(self) -> None:
-        row = {
-            "device": "alice",
-            "session": "abc",
-            "state": "ready",
-            "label": "DJ lane",
-        }
-        ui = UI()
-        self.assertIn("alice (DJ lane)", "\n".join(H.r_status(ui, row, None)))
 
 
 if __name__ == "__main__":

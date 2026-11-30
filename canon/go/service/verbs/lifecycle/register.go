@@ -5,6 +5,7 @@ import (
 
 	"frostline/domain/status"
 	"frostline/ports"
+	"frostline/render"
 	"frostline/service"
 	"frostline/service/authz"
 )
@@ -52,6 +53,14 @@ type TestHost struct {
 	StageRoot string
 }
 
+// RuntimeReads is what the read verbs that ask the device runtime take beyond the stored records: its steps, the host facts status
+// reads, and the kit's files.
+type RuntimeReads struct {
+	Steps  ports.HostSteps
+	Status ports.StatusHost
+	Kit    render.KitFiles
+}
+
 // Natives are the verbs of the family for the core's registry. ps, devices and apps answer from the stored session records
 // and the host's own facts, change nothing, and are late reads (each row is gated by the handler against its session's
 // owner). add files a caller's app in the registry: it needs a grant, and an add of the same name converges on one registry
@@ -60,7 +69,8 @@ type TestHost struct {
 // up starts an app on a device and waits for it (a second up of the same app answers busy or already, so a repeat is safe), and relaunch
 // restarts the app of the live session; both decide their device check late and share their device with the calls that stop them.
 // test stages the caller's products and runs them on a device through the host's XCTest runner; it too decides its device check late.
-func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, down *Down, launcher ports.DeviceLauncher, tests TestHost, lend *service.PageSlot) []service.Native {
+func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, down *Down, launcher ports.DeviceLauncher, tests TestHost, lend *service.PageSlot, host *RuntimeReads) []service.Native {
+	reads.Steps, reads.StatusHost = host.Steps, host.Status
 	add := &Add{Reads: *reads, Store: store, Warm: warm, Budget: budget}
 	remove := &Remove{Reads: *reads, Store: store}
 	read := func(name string, handle service.Handler) service.Native {
@@ -74,5 +84,6 @@ func Natives(reads *Reads, store ports.AppStore, warm Warmer, budget Budget, dow
 	test := &Test{Budget: budget, Runner: tests.Runner, Sessions: down.Sessions, Extract: tests.Extract, StageRoot: tests.StageRoot, Reads: *reads}
 	return []service.Native{(&Claim{Reads: *reads}).Native(), up.Native(), relaunch.Native(), test.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
 		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges, Gate: service.GrantRequired}, down.Native(),
-		read("apps", (&Apps{Reads: *reads}).Handle), read("devices", (&Devices{Reads: *reads}).Handle), read("ps", (&Ps{Reads: *reads}).Handle)}
+		read("apps", (&Apps{Reads: *reads}).Handle), read("devices", (&Devices{Reads: *reads}).Handle), read("ps", (&Ps{Reads: *reads}).Handle),
+		(&Status{Reads: *reads}).Native(), (&Stats{Reads: *reads}).Native(), (&Wait{Reads: *reads}).Native(), (&Version{Kit: host.Kit}).Native()}
 }

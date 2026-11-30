@@ -22,7 +22,6 @@ from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import frostline_cliux as CU
-import frostline_ui as U
 import frostline_users as USERS
 from frostline_config import Config
 
@@ -116,7 +115,7 @@ def connect_host():
         return v
     try:
         import subprocess
-        r = subprocess.run(['tailscale', 'status', '--json', '--peers=false'], capture_output=True, timeout=1.5)
+        r = subprocess.run(list(TAILSCALE_SELF), capture_output=True, timeout=1.5)
         name = (json.loads(r.stdout or b'{}').get('Self') or {}).get('DNSName') or ''
         if r.returncode == 0 and name.strip('.'):
             return name.strip('.').split('.')[0]   # the MagicDNS short name every tailnet machine resolves
@@ -454,14 +453,11 @@ def _dim(ui, text):
     return ui.c('2', text)
 
 
+TAILSCALE_SELF = ('tailscale', 'status', '--json', '--peers=false')   # tailscale's own `status`, not frostline's
+
+
 def render(ui, cmd, o, cfg=None):
     """Human lines for a successful result object (None: print nothing)."""
-    if cmd == 'wait' and o.get('for') == 'cache-ready':
-        lines = [_ok(ui, 'Shared cache is admitted after %g s' % o['waited_s'])]
-        seen = o.get('seen') or {}
-        if seen.get('background_running') or seen.get('background_queued'):
-            lines.append('  Background  %s' % seen['background'])
-        return lines
     if cmd == 'run' and o.get('app_exit'):
         return [_ok(ui, 'Run %s · %s' % (o['run'], o['state'])), *_app_exit_lines(o['app_exit'])]
     f = RENDER.get(cmd)
@@ -470,7 +466,7 @@ def render(ui, cmd, o, cfg=None):
     else:
         keys = [k for k in o if k not in ('ok', 'cmd', 'ms')]
         lines = [_ok(ui, cmd + (' · ' + ', '.join('%s %s' % (k, o[k]) for k in keys[:4] if not isinstance(o[k], (dict, list))) if keys else ''))]
-    if cmd in ('status', 'look') and o.get('url_schemes'):
+    if cmd == 'look' and o.get('url_schemes'):
         lines = [*(lines or []), '  URL schemes  ' + ', '.join(o['url_schemes'])]
         lines.extend('  Fixture  ' + url for url in o.get('fixture_routes', []))
     effect = o.get('effect') or {}
@@ -489,44 +485,6 @@ def _app_exit_lines(event):
     lines = ['  App exit observed %s%s' % (event['observed_at'], detail)]
     lines.extend('  ' + line for line in event.get('log_tail') or [])
     return lines
-
-
-def r_status(ui, o, cfg):
-    lines = _status_lines(ui, o)
-    if o.get('label'):
-        lines.append("  Device  " + _device_with_label(o))
-    budget = o.get('frame_budget') or {}
-    if budget.get('active') or budget.get('throttled_ms'):
-        duration = budget['throttled_ms'] / 1000
-        if budget['active']:
-            lines.append('%s Frame sampling throttled (%.2f s total)' % (ui.mark('warn'), duration))
-        else:
-            lines.append('  Frame sampling was throttled for %.2f s' % duration)
-    cache = o.get('shared_cache') or {}
-    if cache.get('background') == 'failed' and not cache.get('ready'):
-        lines.extend(['  ' + cache['note'], '  Next  ' + cache['next']])
-    return lines
-
-
-def _status_lines(ui, o):
-    st = o.get('state')
-    if st in ('none', None) or not o.get('session'):
-        return ['No app is running.  Start one: frostline up NAME   (frostline apps lists them)']
-    if st == 'ready':
-        rem = o.get('remaining_s')
-        dt = o.get('device_type') or {}
-        dt_part = ''
-        if dt.get('name') and dt.get('points'):
-            dt_part = ', %s %dx%d' % (dt['name'], dt['points'][0], dt['points'][1])
-        return [_ok(ui, 'Running  %s' % _dim(ui, '(session %s%s, up %s%s%s)' % (
-            o['session'], dt_part, U.human_time(o.get('uptime_s') or 0), (', %s left' % U.human_time(rem)) if rem else '',
-            ', lean profile' if o.get('profile') == 'lean' else '')))]
-    if o.get('app_gone') or o.get('server_died'):   # DOGFOOD-3 F4
-        return ['%s The app is gone: %s  %s' % (ui.mark('warn'), o.get('app_gone') or o.get('server_died'), _dim(ui, '(session %s)' % o['session'])),
-                *_app_exit_lines(o.get('app_exit')), '  Next  %s' % o.get('next')]
-    if st in ('ended', 'failed'):
-        return ['No app is running.  Last session %s %s%s.' % (o['session'], st, (': ' + o['reason']) if o.get('reason') else '')]
-    return ['%s %s  %s' % (ui.mark('dot'), st.capitalize(), _dim(ui, '(session %s)' % o['session']))]
 
 
 def r_screenshot(ui, o, cfg):
@@ -702,7 +660,7 @@ def _device_with_label(row: dict) -> str:
     return f"{device} ({row['label']})" if row.get('label') else device
 
 
-RENDER = {'push-file': r_push, 'record': r_record, 'data': r_data, 'status': r_status, 'screenshot': r_screenshot, 'tap': r_point,
+RENDER = {'push-file': r_push, 'record': r_record, 'data': r_data, 'screenshot': r_screenshot, 'tap': r_point,
           'look': r_look, 'selftest': r_selftest, 'gc': r_gc}
 
 

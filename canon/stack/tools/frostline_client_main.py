@@ -2358,31 +2358,6 @@ def main():
         helper = str(Path(__file__).resolve().with_name('frostline_mount.py'))
         device = ['--device', DEVICE_ARG] if DEVICE_ARG else []
         os.execv(SUDO, [SUDO, '-n', '/usr/bin/python3', '-I', '-B', helper, 'forward-run', *device, *argv[2:]])
-    if argv and argv[0] == 'wait' and '--for' in argv:
-        # tooling lane (audit row 3): `wait --for file PATH` looks at the path as you (the service user cannot see your home)
-        import frostline_wait as FW
-        k = argv.index('--for')
-        words = [x for x in argv[k + 1:k + 3] if not x.startswith('-')]
-        try:
-            cond, arg = FW.parse(words)
-        except FW.Usage:
-            cond, arg = None, None   # the CLI answers the usage error
-        if cond == 'file':
-            tmo = FW.DEFAULT_TIMEOUT_S
-            for i, x in enumerate(argv):
-                if x == '--timeout' and i + 1 < len(argv) or x.startswith('--timeout='):
-                    try:
-                        tmo = float(argv[i + 1] if x == '--timeout' else x.split('=', 1)[1])
-                    except ValueError:
-                        pass
-            out = dict(FW.wait('file', arg, lambda c, a: FW.check_file(a), tmo), cmd='wait')
-            if json_out:
-                print(json.dumps(out))
-            elif out['ok']:
-                print('+ %s is there (%d bytes) after %.1f s' % (arg, out['seen'].get('bytes', 0), out['waited_s']))
-            else:
-                sys.stderr.write('x %s\n  Next:  %s\n' % (out['message'], out.get('next', '')))
-            sys.exit(0 if out['ok'] else 5 if out.get('error') == 'timeout' else 1)
     if argv and argv[0] == 'run' and argv[1:2] not in (['show'], ['list']) and not CU.help_requested(argv[1:]):
         sys.exit(run_as_caller(argv, json_out, interactive))
     if argv and argv[0] == 'skill':   # the agent cheat sheet: read from the kit and installed as you, not the service user

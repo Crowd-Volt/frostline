@@ -69,6 +69,9 @@ func (s Stopper) run(ctx context.Context, t ports.StopTarget, phase string, flag
 // (REVIEW-1799 B1); it never means the whole box because the caller named nothing.
 func stepArgv(t ports.StopTarget, step, phase string, flags []string, solo bool) []string {
 	var argv []string
+	if t.RunOwnerOnly {
+		argv = append(argv, "--run-owner-only")
+	}
 	switch {
 	case t.Device != "":
 		argv = append(argv, "--device", t.Device)

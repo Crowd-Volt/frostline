@@ -30,7 +30,6 @@ func newGateProbe(owners map[string]string, sess *hostfacts.StatusSession, sessE
 			return *sess, sessErr
 		},
 		facts: statusFacts{owners: owners, members: []string{"alice", "bob"}},
-		now:   time.Now,
 	}
 	return p
 }

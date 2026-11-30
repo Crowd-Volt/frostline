@@ -6,7 +6,6 @@ import time
 
 COMMANDS = {
     "tap": (("tap", "1", "1"), "frostline_commands.tap", "run"),
-    "version": (("version",), "frostline_core", "kit_version"),
 }
 PROGRAM = """
 import os

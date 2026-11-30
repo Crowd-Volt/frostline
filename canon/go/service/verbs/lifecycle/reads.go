@@ -15,6 +15,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
 	"frostline/domain/status"
+	"frostline/ports"
 	"frostline/service"
 	"frostline/service/authz"
 )
@@ -39,10 +40,13 @@ type Reads struct {
 	LaunchAlias func() (internal, public string)
 	Forwards    func(device string) []lifecycle.Forward
 	Sessions    func(ctx context.Context) (map[string]json.RawMessage, error)
-	Marks       func(c *service.Request) status.Marks
-	AgentRoot   string
-	AppsDir     string
-	ServiceUID  uint32
+	// Steps and StatusHost are the device runtime's records and the host's status facts (status, stats and wait).
+	Steps      ports.HostSteps
+	StatusHost ports.StatusHost
+	Marks      func(c *service.Request) status.Marks
+	AgentRoot  string
+	AppsDir    string
+	ServiceUID uint32
 }
 
 // bgDevice is the runtime's own background device.

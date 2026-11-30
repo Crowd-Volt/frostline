@@ -2,6 +2,7 @@ package hostfacts
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -150,4 +151,15 @@ func KitRelease(home string) *string {
 		}
 	}
 	return nil
+}
+
+// KitFiles reads the installed kit's own files (render.KitFiles): `version` answers from them.
+type KitFiles struct{ Home string }
+
+// ReadKitFile reads one file of the kit by its path under it, bounded, no link followed.
+func (k KitFiles) ReadKitFile(ctx context.Context, rel string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("read kit file %s: %w", rel, err)
+	}
+	return readBounded(filepath.Join(k.Home, filepath.Clean("/"+rel)), kitFileLimit)
 }

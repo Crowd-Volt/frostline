@@ -175,12 +175,12 @@ class ClientDevice(unittest.TestCase):
         self.assertEqual(a[-4:], ['--device', 'd2', 'screenshot', '-'])
         self.assertEqual(FCL.dispatch_argv(['screenshot', '-'], False, 'alice')[-4:], ['--device', 'alice', 'screenshot', '-'])
         with mock.patch.object(FCL, 'DEVICE_ARG', None):
-            self.assertNotIn('--device', FCL.dispatch_argv(['status'], False))
+            self.assertNotIn('--device', FCL.dispatch_argv(['ocr', 'x'], False))
     def test_unadmitted_command_keeps_legacy_sudo(self) -> None:
         with mock.patch.object(FCL, 'DEVICE_ARG', None), mock.patch.dict(os.environ, {}, clear=True):
-            for args in (['status'], ['doctor'], ['stats'], ['setup', '--status']):
+            for args in (['ocr', 'x'], ['prewarm'], ['take', 'x'], ['setup', '--status']):
                 self.assertEqual(FCL.dispatch_argv(args, False), [FCL.SUDO, '-n', '-u', FCL.SVC, '-H', FCL.BIN, *args])
-            self.assertEqual(FCL.dispatch_argv(['status'], True), [FCL.SUDO, '-u', FCL.SVC, '-H', FCL.BIN, 'status'])
+            self.assertEqual(FCL.dispatch_argv(['ocr', 'x'], True), [FCL.SUDO, '-u', FCL.SVC, '-H', FCL.BIN, 'ocr', 'x'])
 
 
 

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 import session_store_fake as SSF  # noqa: E402
-from frostline_commands.specs import STATUS as STATUS_SPEC  # noqa: E402
+from frostline_commands import status as STATUS_STEP  # noqa: E402
 from test_wait import Clock, F
 
 
@@ -170,21 +170,6 @@ class CacheFailure(unittest.TestCase):
                 self.assertFalse(F._bg_busy())
                 with mock.patch.object(F, '_admitted_shared_cache', return_value=None):
                     self.assertEqual(F._shared_cache_state()['background'], 'failed')
-
-    def test_wait_for_cache_ready_keeps_waiting_while_a_warm_up_is_watched_then_reports_its_failure(self) -> None:
-        seen = []
-
-        def during() -> None:
-            with self.assertRaises(F.Fail) as err:
-                self.wait(0.01)
-            seen.append((err.exception.kind, F._background_state().get('running')))
-
-        self.adoption(alive=[True, True, True, False], during=during)
-        self.assertEqual(seen, [('timeout', True)])   # a build is running: not `no-build`
-        with self.assertRaises(F.Fail) as err:
-            self.wait(60)
-        self.assertEqual(err.exception.extra['why'], 'cache-failed')
-        self.assertIn('ended without admitting the shared cache', err.exception.message)
 
     def test_a_core_restart_is_not_the_end_of_the_warm_up_a_worker_watches(self) -> None:
         # REVIEW-1746 S3: an unreachable core read as an empty record, so the adopted warm-up "ended" and the build failed
@@ -374,7 +359,7 @@ class CacheFailure(unittest.TestCase):
         with (mock.patch.object(F, '_admitted_shared_cache', return_value='a' * 64),
               mock.patch.object(F, 'stored_sessions', return_value={'member-device': {'device': 'member-device', 'app_run': str(self.root)}}),
               mock.patch.object(F, 'own_app_run', return_value=self.root)):
-            status = STATUS_SPEC.handler(STATUS_SPEC.args_type(), F.CommandHost(vars(F)))['shared_cache']
+            status = STATUS_STEP.extras(F.CommandHost(vars(F)))['shared_cache']
             assert isinstance(status, dict)
             self.assertTrue(status['ready'])
             self.assertEqual(status['last_launch'], 'admitted')
@@ -515,7 +500,7 @@ class CacheFailure(unittest.TestCase):
         self.assertEqual(result['exit_status'], 0)
         self.assertIn(str(base) + '.tools', result['message'])
         self.assertEqual(result['next'], F.CACHE_TOOLS_REPAIR)
-        cache = STATUS_SPEC.handler(STATUS_SPEC.args_type(), F.CommandHost(vars(F)))['shared_cache']
+        cache = STATUS_STEP.extras(F.CommandHost(vars(F)))['shared_cache']
         assert isinstance(cache, dict)
         self.assertEqual(cache['next'], F.CACHE_TOOLS_REPAIR)
 
@@ -540,12 +525,11 @@ class CacheFailure(unittest.TestCase):
 
     def test_status_doctor_and_mcp_keep_failed_cache_reason(self):
         self.write_failure()
-        status = STATUS_SPEC.handler(STATUS_SPEC.args_type(), F.CommandHost(vars(F)))
+        status = STATUS_STEP.extras(F.CommandHost(vars(F)))
         assert isinstance(status["shared_cache"], dict)
         note = 'cache: failed (builder inputs missing), launches are uncached'
         self.assertEqual(status['shared_cache']['note'], note)
         self.assertFalse(status['shared_cache']['ready'])
-        self.assertIn(note, '\n'.join(F.H.r_status(None, status, None)))
         doctor = self.doctor()
         self.assertFalse(doctor['ok'])
         self.assertEqual(doctor['status'], 'fail')
@@ -651,32 +635,6 @@ class CacheFailure(unittest.TestCase):
                             self.assertTrue(row['fix'].strip())
                 self.assertEqual(by_name['shared cache']['status'], status)
                 self.assertIn('frostline status', by_name['shared cache']['fix'] or '')
-
-    def wait(self, seconds):
-        a = F.parser().parse_args(['wait', '--for', 'cache-ready', '--timeout', str(seconds)])
-        return F.cmd_wait(a)
-
-    def test_wait_fails_without_build_and_reports_failure_even_during_order_work(self):
-        with self.assertRaises(F.Fail) as err:
-            self.wait(60)
-        self.assertEqual(err.exception.extra['why'], 'no-build')
-        for holder in ({'kind': 'reorder', 'pid': 43}, {'kind': 'build', 'pid': 42}):
-            self.write_failure()
-            F.BG_HOLDER.write_text(json.dumps(holder))
-            with mock.patch.object(F, '_bg_busy', return_value=True), self.assertRaises(F.Fail) as err:
-                self.wait(60)
-            self.assertEqual(err.exception.extra['why'], 'cache-failed')
-            self.assertIn('builder inputs missing', err.exception.message)
-            self.assertLess(err.exception.extra['waited_s'], 1)
-
-    def test_queued_build_has_a_bounded_wait(self):
-        self.write_failure()
-        F.BG_WANT.write_text('{}')
-        with self.assertRaises(F.Fail) as err:
-            self.wait(0.01)
-        self.assertEqual(err.exception.kind, 'timeout')
-        self.assertIn('within 0.01 s', err.exception.message)
-
 
     def test_launch_and_ui_test_advice_goes_to_stderr(self):
         self.write_failure()

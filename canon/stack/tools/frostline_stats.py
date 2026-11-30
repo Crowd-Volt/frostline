@@ -236,29 +236,3 @@ def measure(session, pids, app_pid, seconds, frames_dir, log_path, enabled=False
     if app is None:
         out['app_note'] = 'the app\'s process was not found (it exited, or the device has no app yet)'
     return out
-
-
-def render(o):
-    """readable lines for a terminal"""
-    af, d = o['app_fps'], o['display']
-    lines = ['%g s window%s' % (o['seconds'], '' if o.get('time_scale', 1) == 1 else ', time scale %d (rates per wall second)' % o['time_scale'])]
-    if af.get('fps') is not None:
-        lines.append('app frames     %.1f a second  (Metal layer, %d frames; interval p50 %.1f ms, worst p90 %.1f ms)'
-                     % (af['fps'], af['frames'], af.get('interval_ms_p50') or 0, af.get('interval_ms_p90_worst') or 0))
-    else:
-        lines.append('app frames     not measured: %s' % af['why'])
-        lines.append('               %s' % af['how'])
-    lines.append('screen         %s changed frames a second shown, %s rendered by the compositor  (not the app\'s frame rate)'
-                 % (d['screen_changes_per_s'], d['compositor_frames_per_s']))
-    a = o.get('app')
-    if a:
-        lines.append('app process    %s  cpu %.1f %%, main thread %s %%, memory %.1f MB'
-                     % (a['name'], a['cpu_pct'], a['main_thread_cpu_pct'], a['rss_mb']))
-        for t in a['busiest_threads'][:3]:
-            lines.append('                 thread %-24s %5.1f %%' % (t['name'][:24], t['cpu_pct']))
-    lines.append('device         %d processes, %.1f MB, cpu %.1f %%' % (len(o['processes']), o['total_rss_mb'], o['total_cpu_pct']))
-    for r in o['processes'][:8]:
-        lines.append('  %-28s %8.1f MB (peak %.1f, %+.1f)  cpu %5.1f %%' % (r['name'][:28], r['rss_mb'], r['rss_peak_mb'], r['rss_change_mb'], r['cpu_pct']))
-    if len(o['processes']) > 8:
-        lines.append('  ... %d more (--json for all)' % (len(o['processes']) - 8))
-    return lines

@@ -639,7 +639,7 @@ class WaitArgs:
 WAIT = Command[WaitArgs, Host, Result](
     name="wait",
     args_type=WaitArgs,
-    handler=LazyHandler("conditions", "wait"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     summary="block until something is true: first-ui, ready, device-gone, cache-ready, background-idle, quiet, run-done NAME, file PATH",
     examples=(
@@ -654,7 +654,7 @@ WAIT = Command[WaitArgs, Host, Result](
         "wait": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.render:cache-ready/fallback",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
@@ -670,17 +670,13 @@ WAIT = Command[WaitArgs, Host, Result](
             },
             "kit": [
                 "frostline.py",
-                "frostline_cliux.py",
-                "frostline_commands/conditions.py",
                 "frostline_commands/host.py",
+                "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
                 "frostline_core.py",
-                "frostline_errors.py",
                 "frostline_guard.py",
                 "frostline_human.py",
                 "frostline_parser.py",
-                "frostline_sessions.py",
-                "frostline_wait.py",
             ],
             "policy": ["wait", "free"],
             "skill": False,
@@ -1570,6 +1566,53 @@ PS = Command[PsArgs, Host, Result](
 
 
 @dataclass(frozen=True, slots=True)
+class VersionArgs:
+    """This command has no command-specific options."""
+
+
+_VR = {"cli": ["version"], "scope": ["drive", "install"], "pos": [], "flags": {}}
+VERSION = Command[VersionArgs, Host, Result](
+    name="version",
+    args_type=VersionArgs,
+    handler=LazyHandler("host_reads", "served_by_core"),
+    routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
+    summary="the kit's release, its pins, and where the source of its GPL-licensed parts is",
+    examples=("frostline version --json",),
+    manifest_routes={"version": _VR},
+    manifest_verbs={
+        "version": {
+            "parser": "frostline.parser",
+            "json": "global",
+            "human": "frostline_human.render:fallback",
+            "mcp": {},
+            "guard": {
+                "device_gate": "exempt",
+                "screen": False,
+                "shared_box": "member",
+                "stdin": False,
+                "default_deadline_s": 300,
+                "serve_scope": ["drive", "install"],
+            },
+            "kit": [
+                "frostline.py",
+                "frostline_commands/host.py",
+                "frostline_commands/host_reads.py",
+                "frostline_commands/schema.py",
+                "frostline_core.py",
+                "frostline_guard.py",
+                "frostline_human.py",
+                "frostline_parser.py",
+            ],
+            "policy": ["version", "free"],
+            "skill": False,
+            "not_in_skill": "Reference surface outside the agent quickstart.",
+            "cli_only": "This route has no dedicated tool in the current MCP surface.",
+        }
+    },
+)
+
+
+@dataclass(frozen=True, slots=True)
 class DevicesArgs:
     action: str | None = flag(
         None,
@@ -1821,7 +1864,7 @@ DOCTOR = Command[DoctorArgs, Host, Result](
 )
 
 
-HOST_READS_COMMANDS = (APPS, PS, DEVICES, GC, DOCTOR)
+HOST_READS_COMMANDS = (APPS, PS, VERSION, DEVICES, GC, DOCTOR)
 
 
 # Input
@@ -3657,7 +3700,7 @@ class StatusArgs:
 STATUS = Command[StatusArgs, Host, Result](
     name="status",
     args_type=StatusArgs,
-    handler=LazyHandler("status", "run"),
+    handler=LazyHandler("host_reads", "served_by_core"),
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     manifest_routes={
         "status": {"cli": ["status"], "scope": "drive", "pos": [], "flags": {}}
@@ -3666,7 +3709,7 @@ STATUS = Command[StatusArgs, Host, Result](
         "status": {
             "parser": "frostline.parser",
             "json": "global",
-            "human": "frostline_human.RENDER.status.r_status",
+            "human": "frostline_human.render:fallback",
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
@@ -3679,16 +3722,12 @@ STATUS = Command[StatusArgs, Host, Result](
             "kit": [
                 "frostline.py",
                 "frostline_commands/host.py",
+                "frostline_commands/host_reads.py",
                 "frostline_commands/schema.py",
-                "frostline_commands/status.py",
                 "frostline_core.py",
-                "frostline_forward.py",
                 "frostline_guard.py",
                 "frostline_human.py",
-                "frostline_labels.py",
                 "frostline_parser.py",
-                "frostline_record.py",
-                "frostline_runs.py",
             ],
             "policy": ["status", "free"],
             "skill": True,

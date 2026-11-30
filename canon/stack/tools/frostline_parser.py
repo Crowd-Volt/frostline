@@ -255,6 +255,7 @@ def build_parser(
         )
     registered("DOWN")
     registered("PS")
+    registered("VERSION")
     registered("STATUS")
     registered("DEVICES")
     registered("SCREENSHOT")
@@ -501,6 +502,16 @@ def build_parser(
         ds.add_argument("--meant", default="[]")
         ds.add_argument("--started", type=float, default=0.0)
         ds.add_argument("--finish-by", type=float, default=0.0)
+    if wanted("_host-step"):
+        hs = sub.add_parser(
+            "_host-step"
+        )  # (core-only): the device runtime's own records for the read verbs the Go core serves (status, stats, wait), one phase per process, asked by the Go verbs (service/verbs/lifecycle/hoststep.go)
+        hs.add_argument(
+            "phase",
+            choices=["status", "background", "app-pid", "file", "run-done", "stats"],
+        )
+        hs.add_argument("--arg", default=None)
+        hs.add_argument("--seconds", type=float, default=3.0)
     if wanted("_order-check"):
         oc = sub.add_parser(
             "_order-check"

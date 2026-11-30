@@ -50,9 +50,8 @@ class StatusReadOnly(unittest.TestCase):
             mock.patch.object(frostline_forward, "_pid_start", return_value=None),
             mock.patch.object(frostline_forward, "repair_names") as repair,
             mock.patch.object(frostline_runs, "app_gone", return_value=None),
-            mock.patch.object(frostline_runs, "run_limits", return_value=[]) as limits,
         ):
-            result = status.run(status.StatusArgs(), host)
+            result = status.extras(host)
         self.assertTrue(forward.exists())
         self.assertEqual(result["forwards"], [])
         ended = result.get("forwards_ended")
@@ -60,10 +59,6 @@ class StatusReadOnly(unittest.TestCase):
         assert isinstance(ended, list)
         self.assertEqual(ended[0]["id"], "dead")
         repair.assert_not_called()
-        # Limits keep main's status-owned cache: the parked supervisor has no tick that could own it (REVIEW-1568-r2 F3).
-        self.assertEqual(
-            limits.call_args.kwargs, {"cache": str(run / "limit-hits.json")}
-        )
         self.assertNotIn("forwards_note", result)
 
     def test_status_does_not_create_a_transcript_or_background_lock(self) -> None:

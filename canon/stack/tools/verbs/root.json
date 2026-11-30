@@ -63,6 +63,7 @@
         "snapshot",
         "down",
         "ps",
+        "version",
         "status",
         "devices",
         "screenshot",
@@ -122,6 +123,7 @@
         "_relaunch-step",
         "_test-step",
         "_down-step",
+        "_host-step",
         "_order-check",
         "_supervise"
       ],
@@ -216,6 +218,11 @@
           "name": "ps",
           "help": "what is up on this box: devices, whose, how old, time left, and processes left over from ended sessions",
           "metavar": "ps"
+        },
+        {
+          "name": "version",
+          "help": "the kit's release, its pins, and where the source of its GPL-licensed parts is",
+          "metavar": "version"
         },
         {
           "name": "devices",
@@ -417,8 +424,7 @@
     "setup",
     "update",
     "mcp",
-    "skill",
-    "version"
+    "skill"
   ],
   "core_routes": {
     "add": "public",
@@ -448,6 +454,8 @@
     "remove": "public",
     "report": "public",
     "screenshot": "public",
+    "stats": "public",
+    "status": "public",
     "swipe": "public",
     "tap": "public",
     "tap-label": "public",
@@ -455,8 +463,8 @@
     "type": "public",
     "ui-tree": "public",
     "up": "public",
-    "version": "core",
-    "wait": "core",
+    "version": "public",
+    "wait": "public",
     "wait-for": "public",
     "wait-stable": "public"
   },

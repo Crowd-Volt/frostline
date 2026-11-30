@@ -1,11 +1,11 @@
 {
   "name": "wait",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
-    "human": "frostline_human.render:cache-ready/fallback",
+    "human": "frostline_human.render:fallback",
     "mcp": {},
     "guard": {
       "device_gate": "exempt",
@@ -31,17 +31,13 @@
     },
     "kit": [
       "frostline.py",
-      "frostline_cliux.py",
-      "frostline_commands/conditions.py",
       "frostline_commands/host.py",
+      "frostline_commands/host_reads.py",
       "frostline_commands/schema.py",
       "frostline_core.py",
-      "frostline_errors.py",
       "frostline_guard.py",
       "frostline_human.py",
-      "frostline_parser.py",
-      "frostline_sessions.py",
-      "frostline_wait.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "wait",

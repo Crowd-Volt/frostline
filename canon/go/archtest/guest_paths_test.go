@@ -27,6 +27,7 @@ var hostRecordFields = map[string]string{ //nolint:gochecknoglobals // a fixed t
 	"adapters/hostfacts/control_session_linux.go:Run":    "host: the run folder the host records",
 	"adapters/hostfacts/control_session_linux.go:Launch": "a LaunchName: only the launch's checked base name is kept, never the path",
 	"adapters/hostfacts/status_linux.go:Run":             "host: the run folder the host records",
+	"adapters/hostfacts/status_kit_linux.go:Home":        "host: the installed kit's own folder, the root of the files `version` reads",
 	"domain/status/status.go:Run":                        "host: the run folder the host records, and status's answer for it",
 	"domain/status/status.go:Dir":                        "an app record's folder, printed in status's answer, never opened",
 }

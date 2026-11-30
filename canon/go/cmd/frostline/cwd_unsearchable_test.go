@@ -135,7 +135,7 @@ func inTheLegacyCallerStartsInASearchableDirectory(t *testing.T) {
 	front := frontend{stdout: io.Discard, stderr: io.Discard, getenv: func(string) string { return "" },
 		isTeam: func() bool { return false }, lookupEnv: func(string) (string, bool) { return "", false },
 		legacy: func(string, []string) int { cwd, cwdErr = os.Getwd(); return 0 }}
-	if code := front.run(t.Context(), []string{"wait", "--for", "file", "x"}); code != 0 || cwdErr != nil || cwd != "/" {
+	if code := front.run(t.Context(), []string{"ocr", "Continue"}); code != 0 || cwdErr != nil || cwd != "/" {
 		t.Fatalf("code %d, working directory %q, %v", code, cwd, cwdErr)
 	}
 }

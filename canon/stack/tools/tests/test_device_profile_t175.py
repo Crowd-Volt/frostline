@@ -17,7 +17,6 @@ os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-profile-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
 import frostline_core as F  # noqa: E402
-import frostline_human as H  # noqa: E402
 
 
 def variant(profile=None, variant='', env=None):
@@ -74,16 +73,6 @@ class Status(unittest.TestCase):
         for s, want in (({}, 'warm'), ({'variant': ''}, 'warm'), ({'variant': 'axlazy'}, 'warm'), ({'variant': 'axlazy+lean'}, 'lean'),
                         ({'variant': 'leanish'}, 'warm')):
             self.assertEqual(eval(self.EXPR, {'s': s}), want, s)   # noqa: S307  (the shipped expression, nothing else)
-
-    def test_human_status_names_lean_only(self):
-        ui = mock.Mock()
-        ui.mark.side_effect = lambda k: ''
-        ui.c.side_effect = lambda code, text: text
-        base = {'state': 'ready', 'session': 'x', 'uptime_s': 5, 'remaining_s': 60}
-        warm = ' '.join(H._status_lines(ui, dict(base, profile='warm')))
-        lean = ' '.join(H._status_lines(ui, dict(base, profile='lean')))
-        self.assertNotIn('lean', warm)
-        self.assertIn('lean profile', lean)
 
 
 class OrderRecord(unittest.TestCase):

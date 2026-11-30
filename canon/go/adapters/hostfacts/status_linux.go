@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"frostline/internal/strictjson"
+	"frostline/ports"
 )
 
 const statusSessionLimit = 1 << 20
@@ -17,21 +18,10 @@ const statusSessionLimit = 1 << 20
 var errStatusSession = errors.New("untrusted host status session record")
 
 // ErrStatusOwner means the named caller does not own the selected run.
-var ErrStatusOwner = errors.New("device status is private to its owner")
+var ErrStatusOwner = ports.ErrStatusOwner
 
-// StatusSession is the host-owned portion of a legacy session. The run owner
-// is read from the matching run's owner record, never a field in session.json.
-type StatusSession struct {
-	ID      string `json:"id"`
-	Run     string `json:"run"`
-	Device  string `json:"device"`
-	State   string `json:"state"`
-	BootID  string `json:"boot_id"`
-	Variant string `json:"variant"`
-	Owner   string `json:"-"`
-	Raw     []byte `json:"-"` // the record as read, for the status domain's own decoding
-	PID     int    `json:"supervisor_pid"`
-}
+// StatusSession is the host-owned portion of a legacy session.
+type StatusSession = ports.StatusSession
 
 // StatusReads is where a status read finds its records: the state folder, the ownership store and the session store.
 type StatusReads struct {

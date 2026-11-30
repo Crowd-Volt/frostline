@@ -106,3 +106,14 @@ func TestMarksForCoercedLocales(t *testing.T) {
 func controlOrBidi(r rune) bool {
 	return unicode.IsControl(r) || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069
 }
+
+func TestHumanStatusNamesTheLeanProfileOnly(t *testing.T) {
+	t.Parallel()
+	line := func(profile string) string {
+		answer := `{"state":"ready","session":"x","uptime_s":5,"remaining_s":60,"profile":"` + profile + `"}`
+		return strings.Join(HumanLines(UnicodeMarks, []byte(answer)), " ")
+	}
+	if strings.Contains(line("warm"), "lean") || !strings.Contains(line("lean"), "lean profile") {
+		t.Fatalf("warm: %q lean: %q", line("warm"), line("lean"))
+	}
+}
