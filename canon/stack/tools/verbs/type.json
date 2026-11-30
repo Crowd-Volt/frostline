@@ -546,7 +546,7 @@
         ]
       },
       {
-        "title": "waiting (on by default: return when the screen has changed and is still again)",
+        "title": "waiting (an input returns once delivered; the next call on the device waits for the screen to settle)",
         "description": null,
         "members": [
           20,

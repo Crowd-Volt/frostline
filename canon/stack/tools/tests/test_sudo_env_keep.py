@@ -19,8 +19,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 INSTALL = (STACK / 'kit/install.sh').read_text()
 
 # The docs a user reads (the kit's own copies and the repository's). Internal audits and verdict notes are not here.
-USER_DOCS = ['canon/docs/AGENT-INTERFACE.md', 'canon/docs/ALPHA-QUICKSTART.md', 'canon/docs/ALPHA-KNOWN-ISSUES.md',
-             'canon/docs/ALPHA-UPDATE.md', 'canon/docs/EXEC.md', 'canon/docs/QUICKSTART.md', 'canon/docs/TIME-SCALE.md',
+USER_DOCS = ['canon/docs/ALPHA-QUICKSTART.md', 'canon/docs/ALPHA-KNOWN-ISSUES.md',
+             'canon/docs/ALPHA-UPDATE.md', 'canon/docs/EXEC.md', 'canon/docs/TIME-SCALE.md',
              'canon/docs/TESTING.md', 'canon/docs/SETUP.md', 'canon/docs/agent/*.md', 'canon/stack/kit/docs/*.md']
 
 # Documented names that stay out of env_keep, each with its reason. A new user-documented FROSTLINE_ name must be kept or
@@ -82,7 +82,7 @@ def documented():
 
 class SudoEnvKeep(unittest.TestCase):
     def test_every_user_documented_setting_is_kept_or_says_why_not(self):
-        if not (REPO / 'canon/docs/AGENT-INTERFACE.md').exists():
+        if not (REPO / 'canon/docs/ALPHA-QUICKSTART.md').exists():
             self.skipTest('kit layout: the repository docs are not here')
         keep = kept()
         missing = {n: d for n, d in documented().items() if not is_kept(n, keep) and n not in NOT_KEPT}

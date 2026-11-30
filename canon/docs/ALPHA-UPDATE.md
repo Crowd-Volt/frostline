@@ -32,27 +32,20 @@ if your sudo does.
    `/etc/frostline/update-warm-seconds`. Use a root-owned regular file that only root can write.
    This applies to the installer, `frostline update`, and the team rollout. An explicit
    `--warm-timeout SECONDS` takes precedence for that update.
-4. Prints the old and new kit (release, e.g. `canon 4.37.9.1`, and kit hash) and the time taken.
+4. Prints the old and new kit (release and kit hash) and the time taken.
 
 `--rollback` swaps the active and previous kit, then re-runs setup. On a team box it completes without waiting for a
 shared-cache build. A second `--rollback` goes forward again.
 On versioned installs, the rollback target is `/opt/frostline-kits/prev`.
 
 `frostline update` itself lives outside the kit (`/usr/local/lib/frostline/frostline_update.py`, put there by the
-installer), so it works whichever kit is active. A box installed with a kit older than the alpha RC has no `update`
-command yet: run the new kit's installer once (`sudo bash ./install-canon4.37.9.1.sh --yes --kit KIT.tar`), or its updater directly
-(`tar -xf KIT.tar ./stack/tools/frostline_update.py && python3 stack/tools/frostline_update.py update --from KIT.tar --sha256 HEX`).
-
-## Lab trees (a user-owned kit, e.g. `~/c432`)
-
-Kits are unpacked next to the active kit (`~/.c432.kits/`), never over it; `current`, `prev` and `prev2` are symlinks;
-only `derive` runs when the kit's recipe changed. Run the active kit with `<kits>/current/bin/frostline` (`update --list`
-prints it).
+installer), so it works whichever kit is active. On a laptop that has logged in to a box, `frostline update` does
+something else: it replaces the laptop's program with the build that the box serves.
 
 ## Disk
 
 Each kit has its own runtime views (about 0.5 GB each). Setup and `update` keep the active kit's views, the last two
-kits' and the one the next view build reuses, and remove the rest (`frostline _views-gc --dry-run` shows what would go).
+kits' and the one the next view build reuses, and remove the rest.
 
 ## Rules
 

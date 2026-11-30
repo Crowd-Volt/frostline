@@ -238,7 +238,13 @@ class CLI:
             return self._guarded(lambda: m.parse(toks[1:]))
         if cmd == 'forward':
             # The laptop transport creates and removes listeners; the box parser
-            # owns address and listing. Check the documented numeric laptop form.
+            # owns address and listing. Check the documented laptop forms
+            # (go/cmd/frostline/forward_context.go forwardUsage).
+            if toks[1:] == ['status']:
+                return None
+            if toks[1:2] in (['allow'], ['disallow']) and toks[2:] \
+                    and all(re.fullmatch(r'[A-Za-z0-9._\[\]:-]+:[0-9]{1,5}', t) for t in toks[2:]):
+                return None
             port = toks[2:] if toks[1:2] == ['rm'] else toks[1:]
             if len(port) == 1 and re.fullmatch(r'[0-9]{1,5}', port[0]):
                 return None if 1 <= int(port[0]) <= 65535 else 'forward needs a port from 1 to 65535'

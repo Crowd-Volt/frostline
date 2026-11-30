@@ -12,7 +12,7 @@ This project runs its iOS simulator builds with `frostline`. Before driving it, 
 frostline doctor --host --json            # install check; fix what `next` says
 frostline add MyApp.app                   # once per build
 frostline up MyApp --minutes 60 --json    # launch; returns at "state": "ready"
-frostline look --json                     # the screen in one call: picture, labels, did it change (ui-tree: text only)
+frostline look --json                     # the screen in one call: labels, roles, frames, verdict (--image: picture)
 frostline tap-label "Sign in" --wait 5 --expect-visible "Welcome"   # act and check in one call (exit 16 if it did not happen)
 frostline type "hello"                    # type into the focused field; secrets: type --secret < FILE
 frostline wait-for "Loading" --gone --timeout 20   # wait on a condition
@@ -35,4 +35,5 @@ For a React Native or Expo development build, run `frostline rn up MyApp --port 
 - Never put secrets in argv or in your output; use `--secret` / `--secrets FILE`.
 - Write recordings and reports under `/tmp` (`record /tmp/take`, `report --out /tmp`).
 - Bugs: `frostline doctor`, then `frostline report --out /tmp`, and give the user the bundle path.
+- On a laptop login, `doctor`, `status`, `run show`, `stats` and `report` are box-only: use MCP `execute` or ssh.
 - Known failures and limits: `/opt/frostline/docs/ALPHA-KNOWN-ISSUES.md`.

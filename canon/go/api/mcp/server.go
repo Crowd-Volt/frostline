@@ -28,7 +28,8 @@ const Instructions = "Use execute to drive your device with JavaScript or TypeSc
 	"search returns each operation with its TypeScript declaration; frostline://run/fl.d.ts has them all. " +
 	"Read frostline://artifacts for retained files from this caller’s runs. " +
 	"Read the result before issuing another call. d.look({image: true}) attaches PNG images. " +
-	"A scope refusal returns ok: false and error: scope. The script can handle it and continue."
+	"A call that fails or is refused throws a FrostlineError with a code, such as not-found, expectation or scope. " +
+	"The script can catch it and continue."
 
 const (
 	typesURI      = "frostline://run/fl.d.ts"

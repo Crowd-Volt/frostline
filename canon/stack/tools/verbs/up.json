@@ -733,7 +733,7 @@
         "nargs": 0,
         "default": false,
         "required": false,
-        "help": "a device kept for `frostline exec` (build tools): Settings unless you name an app, no session bound (24 h cap); it ends after --idle without an exec call",
+        "help": "==SUPPRESS==",
         "metavar": null,
         "const": true
       },
@@ -748,7 +748,7 @@
         "nargs": null,
         "default": null,
         "required": false,
-        "help": "with --exec-host: end the device after this long without an exec call (default 30m; e.g. 2h)",
+        "help": "==SUPPRESS==",
         "metavar": null,
         "const": null
       },

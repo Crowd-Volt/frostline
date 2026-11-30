@@ -1,6 +1,6 @@
 # Frostline
 
-Frostline is an experimental compatibility layer for running ARM64 iOS **simulator** applications on ARM64 Linux, using a modified Darling kernel-interface layer and externally supplied Apple Simulator frameworks. It runs apps directly in Linux processes (similar to Wine) rather than booting an iOS VM, renders in software (no GPU required), and provides a CLI and MCP server for driving apps, reading accessibility trees, and recording video.
+Frostline is an experimental compatibility layer for running ARM64 iOS **simulator** applications on ARM64 Linux, using a modified Darling kernel-interface layer and externally supplied Apple Simulator frameworks. It runs apps directly in Linux processes (similar to Wine) rather than booting an iOS VM, and renders in software (no GPU required). One command, `frostline`, drives apps, reads accessibility trees and records video, from a shell on the box, from a laptop, or through its MCP server for agents.
 
 > Frostline is an independent project. It is not affiliated with, endorsed by, or sponsored by Apple Inc. Apple, iOS, iPhone, Mac, and Xcode are trademarks of Apple Inc.
 
@@ -19,19 +19,39 @@ During setup, your machine downloads Apple's iOS 26.5 simulator runtime (~8.5 GB
 
 See [INSTALL.md](INSTALL.md) for the full requirements table, tested-on matrix, timings, and troubleshooting.
 
-## Quick Start
+## Quick start
 
-Download `install-RELEASE.sh`, `frostline-kit-RELEASE.tar`, and `SHA256SUMS` from the release page, verify checksums, then run:
+**You have a box** (somebody ran the installer with `--team` and added you). From a macOS or Linux laptop, in about five
+minutes:
+
+1. The admin runs `sudo frostline team add NAME` on the box. It prints a one-time invite and one install line.
+2. Paste the line on your laptop, as yourself. It installs `frostline` and logs in.
+3. `frostline mcp install --device NAME` adds Frostline to Claude Code, Codex and Cursor. Restart the agent.
+4. `frostline add MyApp.app`, `frostline up MyApp`, `frostline look`, `frostline tap-label "Sign in"` (a label your app
+   shows). Without a build: `frostline up settings`.
+
+The full path, agent setup and limits: [canon/docs/ALPHA-QUICKSTART.md](canon/docs/ALPHA-QUICKSTART.md).
+
+**You are setting up a box.** Download `install-RELEASE.sh`, `frostline-kit-RELEASE.tar` and `SHA256SUMS` from the
+release page, then:
 
 ```sh
-sha256sum -c SHA256SUMS && sudo bash ./install-RELEASE.sh --yes --keep-prev
+sha256sum -c SHA256SUMS && sudo bash ./install-RELEASE.sh --yes --keep-prev    # add --team for laptops
 frostline doctor --host
 frostline up settings
 frostline ui-tree
 frostline down --all --wait
 ```
 
-Full setup and driving guide: [INSTALL.md](INSTALL.md) and [canon/docs/ALPHA-QUICKSTART.md](canon/docs/ALPHA-QUICKSTART.md). Current capabilities and limitations: [canon/docs/ALPHA-KNOWN-ISSUES.md](canon/docs/ALPHA-KNOWN-ISSUES.md).
+Details: [INSTALL.md](INSTALL.md).
+
+## Status and limits
+
+This is a 0.1 preview. Compatibility, speed and density figures:
+
+<!-- 0.1 numbers: parity lane -->
+
+What does not work yet: [canon/docs/ALPHA-KNOWN-ISSUES.md](canon/docs/ALPHA-KNOWN-ISSUES.md).
 
 ## Security
 

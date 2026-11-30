@@ -10487,7 +10487,7 @@ def add_settle_args(p, default, go=False, settle=False):
     from frostline_look import ONLY_ROLES
     def own(text):
         return argparse.SUPPRESS if go else text
-    g = p.add_argument_group('waiting (%s: return when the screen has changed and is still again)' % ('on by default' if default else 'on when using a ref or --only'))
+    g = p.add_argument_group('waiting (an input returns once delivered; the next call on the device waits for the screen to settle)' if settle else 'waiting (%s: return when the screen has changed and is still again)' % ('on by default' if default else 'on when using a ref or --only'))
     g.add_argument('--only', choices=tuple(ONLY_ROLES), help=own('return compact screen rows of the selected roles and what changed'))
     g.add_argument('--no-wait', action='store_true', help='return as soon as the input is delivered and never watch the screen settle (no effect, no settle_ms, nothing in the next call)')
     settle and g.add_argument('--settle', action='store_true', help=('wait in this call for the screen to settle and answer with its effect. Without it the call answers after delivery and the settle goes on in the background: the next look, input or wait on the device waits for it and carries the effect as previous_input'))

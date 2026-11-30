@@ -36,14 +36,12 @@ canon/darling/normalize_headers.py
 canon/darling/series/
 canon/darling/tests/
 canon/darling/tpidrro-pins/
-canon/docs/AGENT-INTERFACE.md
 canon/docs/ALPHA-KNOWN-ISSUES.md
 canon/docs/ALPHA-QUICKSTART.md
 canon/docs/ALPHA-UPDATE.md
 canon/docs/EXEC.md
 canon/docs/FOOTPRINT.md
 canon/docs/INSTALL-CONTRACT.md
-canon/docs/QUICKSTART.md
 canon/docs/SETUP.md
 canon/docs/SLIM-PROFILE.md
 canon/docs/TESTING.md
@@ -60,7 +58,6 @@ canon/stack/kit/build.sh
 canon/stack/kit/docs/ALPHA-KNOWN-ISSUES.md
 canon/stack/kit/docs/ALPHA-QUICKSTART.md
 canon/stack/kit/docs/ALPHA-UPDATE.md
-canon/stack/kit/docs/EXEC.md
 canon/stack/kit/install.sh
 canon/stack/kit/make_kit412.py
 canon/stack/kit/variants.txt

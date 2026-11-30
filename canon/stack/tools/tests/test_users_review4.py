@@ -93,9 +93,8 @@ class DocsSoftened(unittest.TestCase):
         for f in ('docs/ALPHA-KNOWN-ISSUES.md', 'stack/kit/docs/ALPHA-KNOWN-ISSUES.md'):
             s = (HERE.parents[1] / f).read_text()
             self.assertNotIn('cannot use them to', s)
-            self.assertIn('root helpers were hardened in 4.35.2', s.replace('\n  ', ' '))
             self.assertIn('member code is not known to reach root through them', s.replace('\n  ', ' '))
-            self.assertIn('Update to 4.35.2', s)
+            self.assertIn('not an external audit', s.replace('\n  ', ' '))
 
 
 if __name__ == '__main__':

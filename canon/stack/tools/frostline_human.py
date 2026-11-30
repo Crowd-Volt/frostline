@@ -832,7 +832,7 @@ HELP = [
                    ('up NAME', 'launch an app and wait for its first screen'),
                    ('down · down --all --wait', 'stop it; stop every device of yours and check nothing is left'),
                    ('ps', 'what is up: devices, apps, time left, leftovers')]),
-    ('Look and touch', [('look', 'the screen in one call: picture, labels, did it change'),
+    ('Look and touch', [('look', 'the screen in one call: labels, roles, frames, verdict (--image adds the picture)'),
                         ('screenshot [PATH]', 'save the screen as PNG'),
                         ('ui-tree', 'what is on screen: labels, buttons, positions'),
                         ('tap X Y · tap-label TEXT', 'tap a point or a labelled element'),

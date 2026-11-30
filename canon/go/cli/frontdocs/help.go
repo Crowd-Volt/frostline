@@ -70,14 +70,15 @@ examples:
   frostline mcp call execute '{"device":"sim-2","script":"console.log(d.status())"}'
   frostline mcp install --client claude --device NAME
   claude mcp add frostline -- ssh USER@BOX frostline mcp
-The tools mirror the CLI verbs (up, tap, screenshot, ui_tree, ...); the ` + "`help`" + ` tool lists every verb and option.
+The tools are execute (a script against your device) and search (its operations and types), not one tool per CLI verb.
+A server started on a laptop login adds rn and forward, which run on the laptop.
 `
 
 // TeamGuide is `frostline help team`: how a teammate or their agent gets onto a box. The front answers it on the box and on a
 // laptop, where there is no kit to read.
 const TeamGuide = `Teammate setup
 
-An agent: MCP over ssh acts as you, on your own device, with every tool:
+An agent: MCP over ssh acts as you, on your own device:
 
   claude mcp add frostline -- ssh you@BOX frostline mcp
 
@@ -103,11 +104,9 @@ team.
 
 Known limits (0.1 preview) through a laptop context, not over ssh:
 
-  - MCP execute, search and the screenshot work for your own devices; a box on an older kit refuses them,
-    so use the ssh line. Code Mode is on by default. An admin can turn it off with --no-code-mode at
-    install, or: echo off | sudo tee /etc/frostline/run
-  - frostline forward --device lap1 (an alias) and the front's self-update need a box on this release or
-    newer. An older kit's update would not follow a context.
+  - MCP execute and search work for your own devices. Code Mode is on by default. An admin can turn it
+    off with --no-code-mode at install, or: echo off | sudo tee /etc/frostline/run
+  - status, doctor, report, stats and run are box-only: use ssh, or d.status() and d.logs() in execute.
   - The invite's token drives MCP for your own devices. For one device only, make a pinned token on the box
     (frostline token create --name N --scope drive --device D) and log in with it under its own name:
     frostline login URL --pin PIN --core-key FP --name BOX-agent --token-file FILE

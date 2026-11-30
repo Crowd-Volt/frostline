@@ -3862,12 +3862,12 @@ class UpArgs:
         False,
         "--exec-host",
         action="store_true",
-        help="a device kept for `frostline exec` (build tools): Settings unless you name an app, no session bound (24 h cap); it ends after --idle without an exec call",
+        help=argparse.SUPPRESS,
     )
     idle: str | None = flag(
         None,
         "--idle",
-        help="with --exec-host: end the device after this long without an exec call (default 30m; e.g. 2h)",
+        help=argparse.SUPPRESS,
     )
     ephemeral: bool = flag(
         False,

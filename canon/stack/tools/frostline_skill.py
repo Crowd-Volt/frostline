@@ -40,7 +40,7 @@ _6. Record, and slow time down for animations_
 
 ```sh
 frostline record /tmp/take --seconds 5 --video                # every presented frame, its time, video.mkv
-frostline record /tmp/take3x --native --seconds 5 --video     # at the app's own scale (3x by default), 4.37.5
+frostline record /tmp/take3x --native --seconds 5 --video     # at the app's own scale (3x by default)
 frostline down; frostline up MyApp --time-scale 8 --json      # device clocks at 1/8; set at up only
 frostline record /tmp/anim1 --seconds 2 --background --slowmo 8   # refuses (with next) unless the session runs at 8
 frostline tap-label "Open" --no-settle                        # trigger the animation
@@ -48,10 +48,10 @@ frostline record --stop /tmp/anim1                            # frames/, strip.p
 ```
 
 - Drawing is on the CPU, so frames can drop at real speed; `--time-scale N` (2..1000, 3..8 typical) lets every frame render.
-- `--slowmo N` captures strip + motion and requires matching `--time-scale N`. The installed CLI writes recordings where you have access. In execute, use `d.watch({target, during})` for region motion. Use `fl.artifacts.list()` and `fl.artifacts.read(id, {range: {offset: 0, length: 65536}})` across runs. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true` (4.37.6). To share MP4, add `--video-format mp4`. Add `--trim-idle 1.5` to cap individual still holds in the encoded video at 1.5 app seconds. The take keeps its original frame timings.
+- `--slowmo N` captures strip + motion and requires matching `--time-scale N`. The installed CLI writes recordings where you have access. In execute, use `d.watch({target, during})` for region motion. Use `fl.artifacts.list()` and `fl.artifacts.read(id, {range: {offset: 0, length: 65536}})` across runs. `frostline record /tmp/take2 --seconds 5 --start-on-motion --background` starts the clock at the first new frame; `frostline record --status /tmp/take2` says state, frames written and last present age; a take in which the screen never changed is the error `still` (exit 17, the take is kept, `--min-frames 1` allows it); `record --stop DIR` on a take that has already ended prints its result again with `already_ended: true`. To share MP4, add `--video-format mp4`. Add `--trim-idle 1.5` to cap individual still holds in the encoded video at 1.5 app seconds. The take keeps its original frame timings.
 - `frostline record /tmp/take --seconds 5 --strip` also writes a contact sheet (`--strip-every`, `--strip-count`). A `--native` take's summary has `pace` and `pace_line`: frames presented against a 60 fps motion, the longest hold, and the `--time-scale` to try.
 - Audio: `frostline audio --window 1 --json` (stats); `audio --mux DIR --out take.mp4`. No sound = nothing captured.
-- Frame rate, memory and CPU: `frostline stats --seconds 5` (4.37.6). The app's own frame rate is there for an app that draws with Metal (games, Flutter), in every launch, with no flag; the `display` numbers are what the screen showed, not the app's rate.
+- Frame rate, memory and CPU: `frostline stats --seconds 5`. The app's own frame rate is there for an app that draws with Metal (games, Flutter), in every launch, with no flag; the `display` numbers are what the screen showed, not the app's rate.
 
 ## guide: motion
 
@@ -83,7 +83,7 @@ frostline test --headless path/to/MyAppTests.xctest --only MyTests/testLogin   #
 
 - Running tests needs Xcode's XCTest files **once per machine**, copied from a Mac with Xcode 26.6 or later: `frostline setup --derive --xctest-platform DIR`, where DIR is a copy of `Xcode.app`. Without them, only `--list`.
 - Test products come from a Mac (`xcodebuild build-for-testing`) or a Linux build; you need the `.xctestrun`.
-- UI tests: first test ~2 min, later runs ~35 s. A UI session stops at 60 min, so split long suites: `--max-tests-per-session N|auto`. XCUITest sees and answers system alerts (4.37.5).
+- UI tests: first test ~2 min, later runs ~35 s. A UI session stops at 60 min, so split long suites: `--max-tests-per-session N|auto`. XCUITest sees and answers system alerts.
 - `--clear-state` works on `up`, `relaunch` and `test`; it also removes the app's keychain items (`--keep-keychain` keeps them).
 - Maestro: `frostline flow app.yaml --env-file secrets.env --app-id BUNDLE_ID` supports runFlow, retry, `${VAR}`, stopApp, copyTextFrom and assertTrue. Waits inside a flow are conditions (`extendedWaitUntil`, `assertVisible`), not sleeps. Env files are mode 600; values are redacted.
   Frostline flows can require a label to appear before it disappears with `extendedWaitUntil: {notVisible: Loading, appearWithin: 2000, timeout: 10000}`. Durations are in app milliseconds.
@@ -101,16 +101,15 @@ frostline --version
 
 ## guide: mcp
 
-_12. MCP (an agent on a laptop, the device on the Linux machine)_
+_12. MCP (an agent on your machine, the device on the box)_
 
-- On a laptop that has logged in, run `frostline mcp install --device NAME` (`frostline mcp --connect` on the box prints it). It adds the MCP server to Claude Code (with this skill), Codex and Cursor. Every tool takes `device`; each tool's
-  description ends with one working example. The tools mirror the verbs: `up`, `ui_tree`, `tap_label`, `wait_for`, `expect`
-  (4.37.5), `record`, `logs`, `doctor`, `report`, `down`, and `help` (the whole CLI as JSON, or `verb: "time"`).
-  Start with `first_hour` (4.37.6): the first-hour path as tool calls.
-  4.37.6: `look`, `wait`, `stats`, `ps`, `down_all`, `run_show`, `run_list`, `gc_plan`, and `logs` with `run` / `service`; input tools take `strict` / `no_wait` and return `effect`, `wait_stable` takes `or_after`, `expect` takes `pixel`, `record` takes `start_on_motion`, `up` takes `timezone`.
-- Same rules as the CLI: wait with `wait` / `wait_for` / `find` + `wait`, check with `expect` and `look`, read `ok` / `error` / `next`.
-- Paths in arguments are paths on the Linux machine, not on yours. Secrets: `up secrets_file=` an absolute 0600 JSON path
-  there + `secret_env: ["VAR=NAME"]`. Never put a secret value in a tool argument (clients log them).
+- On a laptop that has logged in, run `frostline mcp install --device NAME` (`frostline mcp --connect` on the box prints that line). It adds the server to Claude Code (with the agent skill), Codex and Cursor, whichever are there; `--dry-run` only shows the change. Restart the agent afterwards.
+- Without a laptop login, over ssh: `claude mcp add frostline -- ssh USER@BOX frostline mcp`.
+- The tools are `execute` (a JavaScript or TypeScript script against your device) and `search` (its operations and their types; the resource `frostline://run/fl.d.ts` has them all). There is no tool per CLI verb. A server started on a laptop login adds tools that run on the laptop, such as `forward`; its tool list names them.
+- A call that fails throws a `FrostlineError` (`code`, `message`, `next`); catch what you can act on. Wait with `d.wait`, check with `d.expect` and `d.look`.
+- `execute({file: PATH})` runs a check file. With a laptop login the path is on the laptop; over ssh the server and the path are on the box.
+- One connection is one agent session. Calls that name no device go to `--device NAME`, or to the session's own device, which goes down 120 s after a disconnect (`--grace S`, `--keep`). Reconnect with `--session ID` within the grace.
+- Never put a secret value in a script: agents log tool arguments.
 
 ## guide: shared
 
@@ -148,7 +147,7 @@ frostline apps --json               # apps you can `up` by name
 frostline selftest --json           # deeper check; read nested *.usable fields, not only top-level ok
 ```
 
-- Runtime missing: the admin runs the kit installer (`sudo bash ./install-canon4.NN.sh --yes`); you cannot fix it from the CLI.
+- Runtime missing: the admin runs the kit installer (`sudo bash ./install-RELEASE.sh --yes`); you cannot fix it from the CLI.
 - `selftest` with `msl_source_compilation.usable: false`: apps that compile Metal shaders at run time draw blank. Fix is `sudo apt install clang-19 llvm-19 llvm-19-dev` (ask the user; it needs sudo).
 - `record --video` needs `ffmpeg` on PATH (`sudo apt install ffmpeg`). Without it `summary.video` is null.
 
@@ -170,7 +169,7 @@ frostline report --out /tmp --json            # scrubbed .tar.gz bug bundle; pri
 - `error: disk` (exit 9, free space is under the floor `doctor --host` shows): `frostline gc --dry-run`, then `frostline gc --yes` (`touch RUN/PINNED` keeps a run).
 - `doctor` lists the app's own errors first; known runtime noise comes last.
 - `report` writes the bundle where you are (or `--out DIR`) as your file. It never uploads; give the path to the user.
-- A command that hangs: every verb takes `--deadline S` (wall seconds) and fails with `timeout` (exit 5) instead. On verbs that wait for a condition (`wait-for`, `expect`, `wait`, `wait-stable`) `--timeout` is that condition's limit; on the others it is the same option as `--deadline`. To bound an `--expect-*` check use `--expect-timeout`, a label wait `--wait` (4.37.6; `--timeout` alone since 4.37.5).
+- A command that hangs: every verb takes `--deadline S` (wall seconds) and fails with `timeout` (exit 5) instead. On verbs that wait for a condition (`wait-for`, `expect`, `wait`, `wait-stable`) `--timeout` is that condition's limit; on the others it is the same option as `--deadline`. To bound an `--expect-*` check use `--expect-timeout`, a label wait `--wait`.
 ## guide: media
 
 _Photos, videos, contacts and other fixtures for an app_

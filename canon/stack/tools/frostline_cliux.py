@@ -398,7 +398,7 @@ FIRST_HOUR = [{'goal': 'check the machine',
 # on the box prints the install line, which logs in), so every step below runs from there with laptop paths (no ssh, no scp in your hands).
 FIRST_HOUR_LAPTOP = {'goal': 'from a laptop: log in once with the invite your admin made (no ssh, no repo checkout)',
                      'cli': 'frostline login INVITE',
-                     'then': 'every step below runs on the laptop; add and up take a local .app (uploaded, resumable)'}
+                     'then': 'add and up take a local .app (uploaded). doctor, stats and run show are box-only: run those over ssh'}
 FIRST_HOUR_RULES = [
     'Wait on a condition (wait-for, find --wait, tap-label --wait, wait-stable, wait --for ...), never on a clock and never '
     'in a loop around ui-tree, status or a process list.',
@@ -449,7 +449,7 @@ LOOP = [
      'note': 'the local client sends the flow and its dependencies to the selected device'},
     {'goal': 'act and check in the same call, no wait and no second look',
      'cli': 'frostline tap-label "Open" --expect-visible "Details"',
-     'note': 'an input waits until the screen has changed and is still again; exit 16 says what is on screen instead'},
+     'note': 'with --expect-* the call waits and checks; exit 16 says what is on screen instead. Without it an input returns once delivered'},
     {'goal': 'validate the flow from your repository', 'cli': 'frostline flow open-dev.yaml --dry-run',
      'note': 'check it against the supported steps before driving the device'},
     {'goal': 'connect your running backend', 'cli': 'frostline forward 8081',
