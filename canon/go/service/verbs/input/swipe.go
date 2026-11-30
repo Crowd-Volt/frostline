@@ -46,7 +46,7 @@ func parseSwipe(call *service.Request) (swipeCall, error) {
 		return swipeCall{}, err
 	}
 	out := swipeCall{args: args, refs: args.Between, options: common{settle: args.SettleTimeout, hard: args.HardTimeout,
-		noWait: set(args.NoWait), strict: set(args.Strict),
+		noWait: set(args.NoWait), strict: set(args.Strict), inCall: set(args.Settle),
 		expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectPixel, args.ExpectChange, args.ExpectNavigated,
 			args.ExpectContains, args.ExpectTimeout, args.Step)}}
 	if err := out.options.check(); err != nil {
@@ -273,6 +273,7 @@ func (h *Swipe) Handle(ctx context.Context, request Request) (Reply, error) {
 	if err != nil {
 		return Reply{}, asRefusal(err)
 	}
+	o.refine = func(_ context.Context, watched *Watched) { noMovement(watched, kicked) }
 	out, err := h.verbs.send(ctx, o, steps)
 	if err != nil {
 		return Reply{}, err
@@ -330,6 +331,7 @@ func (h *Swipe) drag(ctx context.Context, o *opened, parsed *swipeCall, from, to
 	if err != nil {
 		return Reply{}, asRefusal(err)
 	}
+	o.refine = func(_ context.Context, watched *Watched) { noMovement(watched, false) }
 	out, err := h.verbs.send(ctx, o, steps)
 	if err != nil {
 		return Reply{}, err

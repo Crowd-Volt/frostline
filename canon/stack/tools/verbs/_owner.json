@@ -9,6 +9,7 @@
     "mcp": {},
     "guard": {
       "device_gate": "exempt",
+      "screen": false,
       "shared_box": "runtime/admin",
       "stdin": false,
       "default_deadline_s": 300,

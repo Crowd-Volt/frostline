@@ -269,6 +269,7 @@ RECORD = Command[RecordArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
@@ -379,6 +380,7 @@ MOTION = Command[MotionArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -407,6 +409,7 @@ MOTION = Command[MotionArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -435,6 +438,7 @@ MOTION = Command[MotionArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -463,6 +467,7 @@ MOTION = Command[MotionArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -491,6 +496,7 @@ MOTION = Command[MotionArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -519,6 +525,7 @@ MOTION = Command[MotionArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -547,6 +554,7 @@ MOTION = Command[MotionArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -575,6 +583,7 @@ MOTION = Command[MotionArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -656,6 +665,7 @@ WAIT = Command[WaitArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -767,6 +777,7 @@ WAIT_FOR = Command[WaitForArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -871,6 +882,7 @@ WAIT_STABLE = Command[WaitStableArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -962,6 +974,7 @@ EXPECT = Command[ExpectArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -1070,6 +1083,7 @@ RUN = Command[RunArgs, Host, Result](
             "mcp": {"execute": "core"},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
@@ -1097,6 +1111,7 @@ RUN = Command[RunArgs, Host, Result](
             "mcp": {"execute": "core"},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
@@ -1126,7 +1141,6 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_report.py",
                 "frostline_run.py",
                 "frostline_run_policy.py",
-                "frostline_run_session.py",
                 "frostline_run_verbs.py",
                 "frostline_users.py",
                 "prelude.js",
@@ -1142,6 +1156,7 @@ RUN = Command[RunArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
@@ -1162,7 +1177,6 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_report.py",
                 "frostline_run.py",
                 "frostline_run_policy.py",
-                "frostline_run_session.py",
                 "frostline_users.py",
             ],
             "policy": ["run", "free"],
@@ -1177,6 +1191,7 @@ RUN = Command[RunArgs, Host, Result](
             "mcp": {"execute": "core"},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
@@ -1206,7 +1221,6 @@ RUN = Command[RunArgs, Host, Result](
                 "frostline_report.py",
                 "frostline_run.py",
                 "frostline_run_policy.py",
-                "frostline_run_session.py",
                 "frostline_run_verbs.py",
                 "frostline_users.py",
                 "prelude.js",
@@ -1222,6 +1236,7 @@ RUN = Command[RunArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
@@ -1251,6 +1266,7 @@ RUN = Command[RunArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
@@ -1298,6 +1314,7 @@ READ_RUN = Command[ReadRunArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -1434,6 +1451,7 @@ FLOW = Command[FlowArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
@@ -1487,6 +1505,7 @@ APPS = Command[AppsArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 30,
@@ -1535,6 +1554,7 @@ PS = Command[PsArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -1599,6 +1619,7 @@ DEVICES = Command[DevicesArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 30,
@@ -1695,6 +1716,7 @@ GC = Command[GcArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -1794,6 +1816,7 @@ DOCTOR = Command[DoctorArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -1887,6 +1910,7 @@ ROTATE = Command[RotateArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
@@ -1975,6 +1999,7 @@ PINCH = Command[PinchArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
@@ -2112,6 +2137,7 @@ SWIPE = Command[SwipeArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
@@ -2254,6 +2280,7 @@ TYPE = Command[TypeArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "stdin_when": {"secret": True},
@@ -2363,6 +2390,7 @@ KEY = Command[KeyArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
@@ -2500,6 +2528,7 @@ TAP_LABEL = Command[TapLabelArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
@@ -2567,6 +2596,7 @@ BACK = Command[BackArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -2652,6 +2682,7 @@ ADD = Command[AddArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
@@ -2709,6 +2740,7 @@ REMOVE = Command[RemoveArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
@@ -2788,6 +2820,7 @@ DATA = Command[DataArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
@@ -2816,6 +2849,7 @@ DATA = Command[DataArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
@@ -2844,6 +2878,7 @@ DATA = Command[DataArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 120,
@@ -2929,6 +2964,7 @@ DOWN = Command[DownArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -3039,6 +3075,7 @@ RELAUNCH = Command[RelaunchArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -3299,6 +3336,7 @@ TEST = Command[TestArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
@@ -3328,6 +3366,7 @@ TEST = Command[TestArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
@@ -3459,6 +3498,7 @@ LOGS = Command[LogsArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
@@ -3529,6 +3569,7 @@ STATUS = Command[StatusArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 30,
@@ -3955,6 +3996,7 @@ UP = Command[UpArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,

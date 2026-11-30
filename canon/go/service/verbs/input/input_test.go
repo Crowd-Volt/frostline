@@ -88,6 +88,10 @@ type box struct { //nolint:govet // read order
 	resolve      *model.Point
 	resolveErr   error
 	screenReads  int
+	// track makes the call one the server can follow up: the settle an input does not wait for is handed over (service.Request.Track)
+	// and kept in tails, to be run by the test.
+	track bool
+	tails []func(context.Context) *service.Tail
 }
 
 func newBox(t *testing.T) *box {
@@ -231,7 +235,7 @@ func (b *box) run(id string, argv ...string) *answer {
 	}
 	reply, _ := served(t.Context(), &service.Request{Verb: wire.VerbName(argv[0]), Args: args, InputFile: b.gesture,
 		Stdout: &stdout, Stderr: &stdout, Reply: wire.ReplyText, Output: wire.OutputJSON, RequestID: model.RequestID(id), Stdin: stdin,
-		Env: map[string]string{}, Commit: func() error { return nil }})
+		Env: map[string]string{}, Commit: func() error { return nil }, Track: b.tracker()})
 	out := &answer{outcome: reply}
 	out.raw = strings.TrimSpace(stdout.String())
 	if out.raw == "" && out.outcome.Err != nil {
@@ -408,4 +412,12 @@ func TestATimelineAndAHeldDragReplyAsPythonDoes(t *testing.T) {
 	b := newBox(t)
 	has(t, b.run("t", "key", "--timeline", "up@0-3000,left@1000-1800", "--no-wait"), `"ok":true,"timeline":[{"key":"up","from_ms":0,"to_ms":3000},{"key":"left","from_ms":1000,"to_ms":1800}],"total_ms":3000`)
 	has(t, b.run("d", "swipe", "105", "165", "186", "110", "500", "--hold", "300ms", "--after", "1s", "--no-wait"), `"ok":true,"from":[105.0,165.0],"to":[186.0,110.0],"hold_ms":300,"after_ms":1000,"duration_ms":1800.0,"frames":`)
+}
+
+// tracker is the call's Track: nil unless the test asked for a call the server can follow up.
+func (b *box) tracker() func(func(context.Context) *service.Tail) {
+	if !b.track {
+		return nil
+	}
+	return func(run func(context.Context) *service.Tail) { b.tails = append(b.tails, run) }
 }

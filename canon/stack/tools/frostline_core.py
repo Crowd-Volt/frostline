@@ -10479,20 +10479,18 @@ def surprise_config(value):
         raise argparse.ArgumentTypeError('invalid surprise configuration') from error
 
 
-# `swipe`, `key`, `back`, `type`, `tap-label` and `multitouch` are Go, and refuse these (the refusal names the command to run instead): the parser still reads
-# them, so that the refusal is what a caller gets, and neither --help nor help --json lists them.
+# These are Go and refuse what only the Python verb did (the refusal names the command to run instead): the parser still reads it, so that the refusal is what a caller gets; --help does not list it.
 GO_INPUTS = ('swipe', 'key', 'back', 'type', 'tap-label', 'multitouch')
 
 
-def add_settle_args(p, default, go=False):
+def add_settle_args(p, default, go=False, settle=False):
     from frostline_look import ONLY_ROLES
-
     def own(text):
         return argparse.SUPPRESS if go else text
-    mode = 'on by default' if default else 'on when using a ref or --only'
-    g = p.add_argument_group('waiting (%s: return when the screen has changed and is still again)' % mode)
+    g = p.add_argument_group('waiting (%s: return when the screen has changed and is still again)' % ('on by default' if default else 'on when using a ref or --only'))
     g.add_argument('--only', choices=tuple(ONLY_ROLES), help=own('return compact screen rows of the selected roles and what changed'))
-    g.add_argument('--no-wait', action='store_true', help='return as soon as the input is delivered (no effect, no settle_ms)')
+    g.add_argument('--no-wait', action='store_true', help='return as soon as the input is delivered and never watch the screen settle (no effect, no settle_ms, nothing in the next call)')
+    settle and g.add_argument('--settle', action='store_true', help=('wait in this call for the screen to settle and answer with its effect. Without it the call answers after delivery and the settle goes on in the background: the next look, input or wait on the device waits for it and carries the effect as previous_input'))
     g.add_argument('--settle-timeout', type=dur_syntax, default=None,
                    help='app seconds to wait for the screen to be still (default %g); wall:S = host seconds' % SETTLE_MAX_S)
     g.add_argument('--surprise-key', help=own('acknowledge repeated results using this project baseline key'))
@@ -14219,7 +14217,7 @@ def _input_options(choices: dict[str, argparse.ArgumentParser]) -> None:
             add_expect_args(choices[name])
     for name in ROW_ACTIONS:
         if name in choices:
-            add_settle_args(choices[name], default=name in SETTLE_ACTIONS, go=name in GO_INPUTS)
+            add_settle_args(choices[name], default=name in SETTLE_ACTIONS, go=name in GO_INPUTS, settle=name in SETTLE_ACTIONS and name != 'back')
 
 
 def parser(*, command=None):
@@ -16838,11 +16836,56 @@ def _sessionless_device(cmd):
         set_device(live[0])
 
 
-class RunSessionExpired(BaseException):
-    pass
+SETTLE_HOLD = 'settling.'   # the name a settle watch's lock file starts with (adapters/hostfacts settle_hold_linux.go)
+SETTLE_GRACE_S = 2.0   # how long past its own end a watch's lock is waited for: a core that hangs never holds a verb for good
 
 
-def main(*, session_limit=None, headless_tree=None):
+@_cache
+def _screen_verbs():
+    """{verb: whether it reads or changes the screen}, from the manifest (guard.screen): the same key the Go core reads"""
+    try:
+        verbs = json.loads(Path(__file__).with_name('verbs.json').read_text())['verbs']
+    except (OSError, ValueError, KeyError):
+        return {}
+    return {name: (row.get('guard') or {}).get('screen') for name, row in verbs.items() if isinstance(row, dict)}
+
+
+def await_settle(cmd, folder=None):
+    """A verb that reads or changes the screen waits for the settle the Go core is still watching after an input that returned
+    at delivery (`frostline tap`, `swipe`, ...): nobody reads or taps a moving screen. The watch holds a lock on a file in the
+    device's folder while it runs (adapters/hostfacts settle_hold_linux.go), so this is a stat and a flock when nothing runs. The
+    manifest says which verbs wait (guard.screen); one it does not name waits. Verbs the core's server admits wait there too, and
+    find no lock here."""
+    if CORE_STEP or _screen_verbs().get(cmd) is False:
+        return
+    try:
+        held = [p for p in (folder or STATE).iterdir() if p.name.startswith(SETTLE_HOLD)]
+    except OSError:
+        return
+    for path in held:
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            continue   # the watch ended
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    pass
+                try:
+                    ends = int(os.pread(fd, 32, 0).split()[0]) / 1000
+                except (ValueError, IndexError, OSError):
+                    ends = time.time()   # the file is only just made: its end is not written yet
+                if time.time() > ends + SETTLE_GRACE_S:
+                    break
+                time.sleep(0.02)
+        finally:
+            os.close(fd)
+
+
+def main(*, headless_tree=None):
     if os.environ.get('FROSTLINE_CORE_NONDUMPABLE') == '1':
         # Exec resets dumpability. Restore it before starting any legacy work.
         import ctypes
@@ -16865,10 +16908,6 @@ def main(*, session_limit=None, headless_tree=None):
     if headless_tree is not None and (argv[:1] != ['test'] or '--headless' not in argv):
         sys.exit(EXIT['usage'])
     _member_child_env()   # L4-0240 (review #3 R4): before exec, test and every launch read them
-    if argv[:1] == ['run-session']:
-        from frostline_run_session import serve
-
-        sys.exit(serve(sys.modules[__name__], argv[1:]))
     if MULTI and not GATED and argv and not (CORE_STEP and argv[0] in ('_down-step', '_up-step', '_relaunch-step', '_warm-app')):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
         refused = USERS.setup_check(argv[0], argv[1:], CALLER) or USERS.hidden_check(argv[0], CALLER)
         if refused:
@@ -17050,10 +17089,8 @@ def main(*, session_limit=None, headless_tree=None):
     try:
         limit = G.limit_s(a, session_time_scale())
         given = getattr(a, 'hard_timeout', None) is not None or getattr(a, 'deadline', None) is not None
-        capped_for_run = session_limit is not None and (limit is None or session_limit < limit)
-        if capped_for_run:
-            limit = session_limit
         disarm = G.arm(a.cmd, limit, given, G.waits_of(a))
+        await_settle(a.cmd)
         if a.cmd in INPUT_COMMANDS and not (a.cmd == 'test' and a.list):
             selected = read_session()
             if selected and selected.get('state') not in ('ended', 'failed'):
@@ -17130,8 +17167,6 @@ def main(*, session_limit=None, headless_tree=None):
             sys.exit(0 if out.get('ok', True) else EXIT.get(kind, EXIT['error']))
         sys.exit(0)
     except G.Expired as e:   # tooling lane: the verb's --timeout (or its default) passed
-        if capped_for_run:
-            raise RunSessionExpired from e
         _member_io_finish()
         emit({'ok': False, 'cmd': a.cmd, 'error': 'timeout', 'message': e.message(), 'timeout_s': round(e.limit, 2),
               'timeout_from': '--timeout' if e.given else 'default', 'next': e.next()})

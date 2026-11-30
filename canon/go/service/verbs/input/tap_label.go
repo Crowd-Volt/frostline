@@ -90,7 +90,7 @@ func parseTapLabel(call *service.Request) (labelCall, error) {
 	}
 	out := labelCall{args: args, index: args.Index, contains: set(args.Contains), unique: set(args.Unique), drawn: set(args.Drawn),
 		noSettle: set(args.NoSettle), allowCovered: set(args.AllowOccluded) && !set(args.Unique), allowOccluded: set(args.AllowOccluded), strictHit: set(args.StrictHit), hold: 80, scrollDir: "down",
-		options: common{settle: args.SettleTimeout, hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict),
+		options: common{settle: args.SettleTimeout, hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict), inCall: set(args.Settle),
 			expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectPixel, args.ExpectChange, args.ExpectNavigated,
 				args.ExpectContains, args.ExpectTimeout, args.Step)}}
 	if args.Label != nil {

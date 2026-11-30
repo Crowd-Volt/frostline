@@ -79,6 +79,7 @@ SCREENSHOT = Command[ScreenshotArgs, Host, Result | None](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
@@ -205,6 +206,7 @@ LOOK = Command[LookArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -370,6 +372,7 @@ TAP = Command[TapArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
@@ -438,6 +441,7 @@ STATS = Command[StatsArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -525,6 +529,7 @@ UI_TREE = Command[UiTreeArgs, Host, Result](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 60,
@@ -566,6 +571,7 @@ SHOT = Command[ShotArgs, Host, Result | None](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": True,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -616,6 +622,7 @@ BLOB = Command[BlobArgs, Host, Result | None](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": True,
                 "default_deadline_s": 300,
@@ -667,6 +674,7 @@ OWNER = Command[OwnerArgs, Host, Result | None](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "runtime/admin",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -721,6 +729,7 @@ SESSION = Command[SessionArgs, Host, Result | None](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "runtime/admin",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -771,6 +780,7 @@ ENROLL = Command[EnrollArgs, Host, Result | None](
             "mcp": {},
             "guard": {
                 "device_gate": "exempt",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,
@@ -813,6 +823,7 @@ EVIDENCE = Command[EvidenceArgs, Host, Result | None](
             "mcp": {},
             "guard": {
                 "device_gate": "owner",
+                "screen": False,
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": 300,

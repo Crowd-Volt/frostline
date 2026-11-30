@@ -9,6 +9,7 @@
     "mcp": {},
     "guard": {
       "device_gate": "exempt",
+      "screen": false,
       "shared_box": "member",
       "stdin": true,
       "default_deadline_s": 300,
@@ -31,7 +32,6 @@
       "frostline_report.py",
       "frostline_run.py",
       "frostline_run_policy.py",
-      "frostline_run_session.py",
       "frostline_users.py"
     ],
     "policy": [

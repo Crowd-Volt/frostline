@@ -21,9 +21,11 @@ table on the box.
 
 A fixed sleep is wrong twice under a time scale: too short on a slow step, N times too long everywhere else.
 
-- Input verbs (`tap`, `swipe`, `type`, `key`, `back`) return when the screen has changed and is still again, and
-  say what happened in `effect` (`screen_changed`, `tree_changed`). `--strict` turns "nothing changed" into exit 18
-  (`no-effect`). `--no-wait` returns as soon as the input is delivered.
+- Input verbs (`tap`, `swipe`, `type`, `key`) return as soon as the input is delivered; the screen settles in the
+  background and the next call on the device waits for it and carries what happened as `previous_input`. With `--settle`,
+  `--expect-*` or `--strict` (and always for `back`) the call waits until the screen has changed and is still again and
+  says what happened in `effect` (`screen_changed`, `tree_changed`). `--strict` turns "nothing changed" into exit 18
+  (`no-effect`). `--no-wait` returns as soon as the input is delivered and never watches.
 - `frostline expect --visible LABEL | --gone LABEL | --pixel COND | --change | --navigated` stops a drive at the step
   that did not happen: exit 16 (`expectation`) with a screenshot and the tree. The same checks ride on an action:
   `frostline tap 64 230 --expect-visible "Factory Town" --step fly`.

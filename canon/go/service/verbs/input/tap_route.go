@@ -35,7 +35,7 @@ const (
 //   - Count, Gap: double tap and long press.
 func tapFields() map[string]tapSide {
 	return map[string]tapSide{
-		"Contains": tapGo, "Hold": tapGo, "Nth": tapGo, "SettleTimeout": tapGo, "Text": tapGo, "X": tapGo, "Y": tapGo,
+		"Contains": tapGo, "Hold": tapGo, "Nth": tapGo, "Settle": tapGo, "SettleTimeout": tapGo, "Text": tapGo, "X": tapGo, "Y": tapGo,
 		"ExpectChange": tapPython, "ExpectContains": tapPython, "ExpectNavigated": tapPython, "ExpectTimeout": tapPython,
 		"ExpectGone": tapPython, "ExpectPixel": tapPython, "ExpectVisible": tapPython, "Strict": tapPython,
 		"SurpriseKey": tapPython, "SurpriseConfig": tapPython, "KeepTarget": tapPython,

@@ -30,7 +30,8 @@ Three rules that replace most helper scripts:
   `--for file PATH` (4.37.6). No loop around `ui-tree`, `status` or `pgrep`.
 - **Check, do not guess from a screenshot.** Put `--expect-visible`, `--expect-gone`, `--expect-change` or
   `--expect-navigated` on the action, or run `frostline expect` after it. A step that did not happen stops there (exit 16)
-  and says what is on screen instead.
+  and says what is on screen instead. An input without a check returns after delivery; the next call on the device waits
+  for the screen to settle and carries the effect as `previous_input` (`--settle` waits in the call).
 - **Ask the CLI, do not scrape files.** `frostline status` (state, time left, the background job and when it is due),
   `frostline ps` (what is up and what is left over), `frostline run show` (what a run was and how it ended),
   `frostline logs --run last` (a finished run's logs), `frostline doctor` (why a launch failed), `frostline gc --dry-run`

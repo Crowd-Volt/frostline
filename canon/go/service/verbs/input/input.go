@@ -246,6 +246,16 @@ type common struct {
 	expect *service.Conditions
 	noWait bool
 	strict bool
+	// inCall is --settle (or a verb that judges the screen itself, as `back` does): the call waits for the screen to settle and
+	// answers with the effect. Without it the call answers after delivery and the settle goes on in the background.
+	inCall bool
+}
+
+// deferred says the call answers after delivery and leaves the screen's settle to the server: nothing asked to see the effect
+// in this call (--settle, --expect-*, --strict, a verb that judges the screen), the call is not --no-wait, and the server can
+// carry the settle (service.Request.Track).
+func (c common) deferred(call *service.Request) bool {
+	return !c.noWait && !c.inCall && !c.strict && c.expect == nil && call.Track != nil
 }
 
 // refused is what only the old Python verb did, each with the command that does it after the input. There is no second
@@ -267,7 +277,7 @@ func supported(verb string, flags []string, own ...string) error {
 	for _, flag := range flags {
 		flag, _, _ = strings.Cut(flag, "=")
 		if !strings.HasPrefix(flag, "--") || flag == "--" || slices.Contains(own, flag) || slices.Contains(expectFlags(), flag) ||
-			slices.Contains([]string{"--no-wait", "--settle-timeout", "--strict", "--deadline", "--timeout"}, flag) {
+			slices.Contains([]string{"--no-wait", "--settle", "--settle-timeout", "--strict", "--deadline", "--timeout"}, flag) {
 			continue
 		}
 		next := refused(verb, flag)
@@ -294,6 +304,9 @@ type opened struct { //nolint:govet // read order
 	device  Device
 	times   map[string]service.Duration
 	before  *tapservice.Screen
+	// refine finishes what a settle watched after the call's reply, where the verb's own call would have (swipe's note on
+	// a swipe that moved nothing, type's record of the typed text on the settled screen).
+	refine func(context.Context, *Watched)
 }
 
 func (o *opened) scale() int64 { return max(1, int64(o.device.Call.Snapshot.TimeScale)) }
@@ -374,17 +387,23 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	}
 	backend, digest := o.device.Send(body, await, nil)
 	// A held clock: the take runs the plan at its next step, so there is no screen to wait for or to read.
+	later := o.options.deferred(call) && o.device.Held == nil
 	wait := model.WaitSettle
-	if o.options.noWait || o.device.Held != nil {
+	if o.options.noWait || o.device.Held != nil || later {
 		wait = model.WaitImmediate
 	}
 	release := func() {}
-	if wait == model.WaitSettle && device.Hold != nil {
+	if (wait == model.WaitSettle || later) && device.Hold != nil {
 		end := device.Hold()
 		var once sync.Once
 		release = func() { once.Do(end) }
 	}
-	defer release()
+	handed := false
+	defer func() {
+		if !handed {
+			release()
+		}
+	}()
 	device.Device, device.RequestID = backend, call.RequestID
 	device.Args = model.TapArgs{Wait: wait}
 	device.Planned = &model.InputPlan{Session: device.Snapshot.Session, AppEpoch: device.Snapshot.AppEpoch,
@@ -392,7 +411,7 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	call.Stages.Mark()
 	lap := call.Stages.Lap
 	switch {
-	case wait == model.WaitSettle:
+	case wait == model.WaitSettle || later:
 		before, cost, err := armSettle(ctx, device, o.options.settle)
 		if err != nil {
 			return out, err
@@ -414,6 +433,11 @@ func (v *Verbs) send(ctx context.Context, o *opened, steps []gesture.Step) (sent
 	info, _ := model.ReceiptOf(res.Receipt)
 	out.plan = info.InjectorPlan
 	_, out.queued = res.Receipt.(model.QueuedReceipt)
+	if later {
+		if out.watched = v.settleLater(o, res.Receipt, release); out.watched != nil {
+			handed = true
+		}
+	}
 	if res.Settlement != 0 {
 		began := time.Now()
 		out.watched = watchEffect(ctx, v.runner, device, &res, o.before, call.Env["FROSTLINE_STAGES"] == "1")

@@ -58,7 +58,7 @@ func (h *Press) Handle(ctx context.Context, request Request) (Reply, error) {
 	if err := supported("tap", request.Call.Args.Flags(), "--hold", "--text", "--contains", "--nth", "--count", "--gap"); err != nil {
 		return Reply{}, err
 	}
-	options := common{settle: args.SettleTimeout, hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict),
+	options := common{settle: args.SettleTimeout, hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict), inCall: set(args.Settle),
 		expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectPixel, args.ExpectChange, args.ExpectNavigated,
 			args.ExpectContains, args.ExpectTimeout, args.Step)}
 	if err := options.check(); err != nil {

@@ -15,7 +15,7 @@ under them, and nothing caps the members' slices together. `frostline team remov
 
 Where a call was started from is read from /proc/self/cgroup only, never from the environment: bin/frostline stays when
 it already runs under this user's served slices, and the relay puts the id of the Code Mode run whose scope it runs in
-into the name of the service it starts (unit_name, started_in_run). Only this user can make a unit in its own manager.
+into the name of the service it starts (unit_name). Only this user can make a unit in its own manager.
 """
 
 import json
@@ -57,8 +57,8 @@ def slice_name(member_uid: str) -> str:
 
 
 def unit_name(cgroup: str, token: str) -> str:
-    """The service a call moves to. A call made from a Code Mode run's scope carries the run's id in the name, so that
-    started_in_run can still tell once the call runs here. cgroup is the relay's own /proc/self/cgroup."""
+    """The service a call moves to. A call made from a Code Mode run's scope carries the run's id in the name, so the unit can
+    be traced to its run. cgroup is the relay's own /proc/self/cgroup."""
     for part in cgroup.strip().split("/"):
         if found := _RUN_SCOPE.match(part):
             return f"frostline-served-{found[1]}-{token}.service"
@@ -70,22 +70,6 @@ def _served_root(uid: int) -> str:
         f"/user.slice/user-{uid}.slice/user@{uid}.service"
         "/frostline.slice/frostline-served.slice/"
     )
-
-
-def started_in_run(cgroup: str, run_id: str, uid: int) -> bool:
-    """Whether a process with this /proc/self/cgroup, running as the service user uid, was started from run_id's scope:
-    it is in the scope itself, or in the served service the relay named for it. The second form is accepted only under
-    uid's own manager: a unit with these names in a member's manager does not count."""
-    path = cgroup.strip().removeprefix("0::")
-    if f"frostline-run-{run_id}.scope" in path.split("/"):
-        return True
-    if not path.startswith(_served_root(uid)):
-        return False
-    match path.removeprefix(_served_root(uid)).split("/"):
-        case [_, unit]:
-            named = rf"frostline-served-{re.escape(run_id)}-[0-9a-f]+\.service"
-            return re.fullmatch(named, unit) is not None
-    return False
 
 
 def command(
@@ -193,10 +177,8 @@ def limit_message(before: dict[str, int], after: dict[str, int]) -> str | None:
 
 def _report(message: str, argv: list[str], error: str, then: str) -> None:
     sys.stderr.write(f"frostline: {message}\n")
-    # A tool call reads the last line of stdout as its answer. run-session's stdout is a framed protocol.
-    if "run-session" not in argv and (
-        "--json" in argv or os.environ.get("FROSTLINE_OUTPUT") == "json"
-    ):
+    # A tool call reads the last line of stdout as its answer.
+    if "--json" in argv or os.environ.get("FROSTLINE_OUTPUT") == "json":
         record = {"ok": False, "error": error, "message": message, "next": then}
         sys.stdout.write("\n" + json.dumps(record) + "\n")
     sys.stdout.flush()

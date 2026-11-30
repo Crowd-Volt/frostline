@@ -339,6 +339,7 @@ SETTLE_ACTIONS = (
 )
 for _v in SETTLE_ACTIONS:
     VERBS[_v][2].update({"--no-wait": "F", "--settle-timeout": "W", "--strict": "F"})
+    VERBS[_v][2].update({"--settle": "F"} if _v != "back" else {})
 VERBS["swipe"][2].update({"--curve": "W", "--no-kick": "F"})
 VERBS["wait-stable"][2].update({"--whole": "F"})
 VERBS["ui-tree"][2].update({"--text": "F"})  # #712

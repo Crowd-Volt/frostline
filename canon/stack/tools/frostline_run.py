@@ -391,9 +391,9 @@ ARG_KEYS = {
     'artifacts': 'action id cursor limit range',
     'watch': 'action target frames scale expectedEnd',
     'record': 'target path seconds scale video',
-    'tap': 'ref label text x y contains index wait hold_ms',
-    'type': 'target text submit replace via',
-    'swipe': 'x1 y1 x2 y2 ms', 'key': 'name count hold', 'back': 'timeout',
+    'tap': 'ref label text x y contains index wait hold_ms settle',
+    'type': 'target text submit replace via settle',
+    'swipe': 'x1 y1 x2 y2 ms settle', 'key': 'name count hold settle', 'back': 'timeout',
     'wait': 'label gone contains still ms timeout or_after',
     'rows': 'only diff', 'tree': 'all compact', 'look': 'image labels only zoom diff allLabels raw',
     'screenshot': 'path native scale',
@@ -405,7 +405,7 @@ ARG_KEYS = {
     'appearance': 'style', 'inspect': '',
 }
 GUEST_OPS = ('device', 'watch', 'tree', 'rows', 'artifacts', 'search', 'uncaught', 'clock')
-BOOL_KEYS = {'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native', 'raw'}
+BOOL_KEYS = {'settle', 'contains', 'replace', 'gone', 'still', 'diff', 'all', 'compact', 'image', 'video', 'since_last', 'native', 'raw'}
 
 
 APPEARANCES = ('light', 'dark')
@@ -472,11 +472,10 @@ class Broker:
     """Typed allowlist broker running in the calling member's process. Every inner call executes through EXEC_CLI
     (which runs the installed frostline client as the member) and records a trace entry and a journal row."""
 
-    def __init__(self, exec_cli, *, run_id, device=None, max_calls=MAX_CALLS, journal=True, cleanup_cli=None, deadline=None, capture_images=False, token_policy=None, session_cli=None, timeout=None, devices: Callable[[], Any] | None = None):
+    def __init__(self, exec_cli, *, run_id, device=None, max_calls=MAX_CALLS, journal=True, cleanup_cli=None, deadline=None, capture_images=False, token_policy=None, timeout=None, devices: Callable[[], Any] | None = None):
         AUTH.require_identity(token_policy)   # a delegated authority without its name and id never gets a broker (a Refused)
         self.exec_cli = exec_cli
         self._devices = devices   # () -> the `devices --all` rows read at admission, or None: how d.on(NAME) learns who owns a name
-        self.session_cli = session_cli or exec_cli
         self.cleanup_cli = cleanup_cli or exec_cli   # the teardown has its own time budget, past the run's deadline
         self.run_id = run_id
         self._device = device   # the run's device: d.*
@@ -556,7 +555,7 @@ class Broker:
         with open('/proc/self/stat') as f:
             return '%d:%s' % (os.getpid(), f.read().rsplit(')', 1)[1].split()[19])
 
-    def _run_cli(self, argv, max_seconds: float | None = None, input_data=None, *, hot=False):
+    def _run_cli(self, argv, max_seconds: float | None = None, input_data=None):
         if argv[:1] == ['look']:
             argv = [*argv, '--broker-frame']
         pre = ['--device', self.device] if self.device else []
@@ -565,8 +564,7 @@ class Broker:
             kwargs['max_seconds'] = max_seconds
         if input_data is not None:
             kwargs['input_data'] = input_data
-        dispatch = self.session_cli if hot else self.exec_cli
-        result = dispatch(['--json'] + pre + argv, self.run_id, **kwargs)
+        result = self.exec_cli(['--json'] + pre + argv, self.run_id, **kwargs)
         self._learn_scale(argv[:1], result)
         return result
 
@@ -862,9 +860,15 @@ class Broker:
         explicit = bool(args.get('image') or args.get('zoom') is not None or args.get('diff'))
         room = self._image_room()
         inline = result.pop('png_b64', None)
+        after_action = self.after_action
+        previous = result.get('previous_input')
+        # An input the server left to settle in the background has no effect in its own reply: the look that follows says whether
+        # the screen moved (previous_input), which is what an action's "unchanged" verdict needs.
+        if after_action and isinstance(previous, dict) and (previous.get('effect') or {}).get('screen_changed') is False:
+            after_action = 'unchanged'
         png = perceive(result, current, self.last_presented, diff=args.get('diff', False),
                        auto=self.capture_images and not explicit, allow_image=room and self.capture_images,
-                       after_action=self.after_action)
+                       after_action=after_action)
         self.last_presented, self.after_action = current, False
         if self.capture_images and not room and result.get('image_reason'):
             return 'execute may attach at most three images'
@@ -1141,7 +1145,7 @@ class Broker:
             raise ValueError('motion workspace cannot use symlinks')
         return workspace / f'.motion-last-{key}'
 
-    def _generic_call(self, args, seq, started, *, hot=False):
+    def _generic_call(self, args, seq, started):
         from frostline_run_verbs import (
             artifact_path,
             generic_outputs,
@@ -1230,7 +1234,7 @@ class Broker:
         with reservation:
             for target in targets:
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            reply = self._run_cli(argv, input_data=input_data, hot=hot)
+            reply = self._run_cli(argv, input_data=input_data)
             if not isinstance(reply, dict):
                 return self._reject(name, seq, started, 'the verb returned no result object', error='protocol-error')
             if result_size(reply) > MAX_CALL_REPLY_BYTES:
@@ -1560,7 +1564,7 @@ class Broker:
                     raise ValueError('screenshot scale is 1, 2 or 3')
                 if 'scale' in flags:
                     flags['scale'] = str(flags['scale'])
-                return self._generic_call({'name': 'screenshot', 'args': {'pos': [args.get('path')], 'flags': flags}}, seq, t0, hot=True)
+                return self._generic_call({'name': 'screenshot', 'args': {'pos': [args.get('path')], 'flags': flags}}, seq, t0)
             if op == 'search':
                 return {'ok': True, **catalog_search(args)}
             if op == 'device':
@@ -1595,6 +1599,7 @@ class Broker:
             if self.scoped and self.token_policy is not None and op == 'take':
                 AUTH.authorize_code_call(self.token_policy, self.device, ['record'])
             argv, target, kind = self._translate(op, args)
+            argv = [argv[0], '--settle', *argv[1:]] if args.get('settle') else argv   # d.tap(..., {settle: true}): wait in the call
             if repeat == 2 and op == 'tap' and ('ref' in args or 'x' in args):
                 argv, repeat = [*argv, '--count', '2'], 1
             action_argv = _with_expect(argv, expect_flags)
@@ -1638,7 +1643,7 @@ class Broker:
         res: dict[str, Any] = {}
         for index in range(repeat):
             final = index == repeat - 1
-            res = self._run_cli(_with_expect(argv, expect_flags) if final else argv, max_seconds=max_seconds, hot=True)
+            res = self._run_cli(_with_expect(argv, expect_flags) if final else argv, max_seconds=max_seconds)
             if not isinstance(res, dict) or not res.get('ok') or result_size(res) > MAX_CALL_REPLY_BYTES:
                 break
         from_verb = isinstance(res, dict) and 'cmd' in res and result_size(res) <= MAX_CALL_REPLY_BYTES
@@ -1689,6 +1694,8 @@ class Broker:
             self.after_action = ('unchanged' if (res.get('effect') or {}).get('screen_changed') is False else bool(res.get('ok')))
         ok = bool(res.get('ok'))
         settled = res.get('settled')
+        if kind == 'action' and settled is False and 'effect' not in res:
+            settled = None   # the settle goes on in the background: its effect is the next call's previous_input, not an unsettled screen
         trace_target = '' if kind in ('take-start', 'take-stop') else target
         entry = {'verb': op, 'target': trace_target, 'ms': dt_ms, 'settled': settled, 'ok': ok}
         self.trace.append(entry)
@@ -2265,7 +2272,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                out_tokens=DEFAULT_OUT_TOKENS, max_calls=MAX_CALLS, cpu_s=RLIMIT_CPU_S,
                policy_file=RUN_POLICY_FILE, journal=True, wait=0.0, devices_up=1, on_start=None,
                lang='js', goru_bin=None, cleanup_cli=None, policy=None, capture_images=False, token_policy=None,
-               service_session=None, session_cli=None, devices=None):
+               devices=None):
     """Execute JavaScript or TypeScript against the typed, device-pinned broker."""
     lang = 'js' if lang is None else lang
     if lang not in ('js', 'ts'):
@@ -2354,7 +2361,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                            next='run from a login with an active systemd user manager and delegated cgroup controllers')
         broker = Broker(exec_cli, run_id=run_id, device=device, max_calls=max_calls, journal=journal,
                         cleanup_cli=cleanup_cli, deadline=deadline, capture_images=capture_images, token_policy=token_policy,
-                        session_cli=session_cli, timeout=timeout, devices=devices)
+                        timeout=timeout, devices=devices)
         parent_sock, child_sock = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
             remaining_ms = int((deadline - time.monotonic()) * 1000)
@@ -2364,18 +2371,8 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
             with _verified_goru(goru_bin) as fd:
                 command = worker_argv(run_id, fd, remaining_ms, cpu_s, out_cap)
                 pass_fds = (fd,)
-                if service_session is not None:
-                    try:
-                        command = service_session.launch(run_id, command, command.index('--') + 1)
-                        pass_fds += service_session.child_fds
-                    except OSError:
-                        service_session.reason = 'session pipes could not open'
-                try:
-                    proc = subprocess.Popen(command, stdin=child_sock, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                            pass_fds=pass_fds, start_new_session=True, umask=0o077, cwd='/')
-                finally:
-                    if service_session is not None:
-                        service_session.close_children()
+                proc = subprocess.Popen(command, stdin=child_sock, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                        pass_fds=pass_fds, start_new_session=True, umask=0o077, cwd='/')
                 scoped_worker = True
         except OSError as error:
             parent_sock.close()
@@ -2503,8 +2500,6 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
             'wall_ms': wall_ms,
             **preflight,
         }
-        if service_session is not None and service_session.reason:
-            result['session'] = f'fallback ({service_session.reason})'
         if leftover:
             result['leftover'] = len(leftover)
         if not ok:
@@ -2552,9 +2547,7 @@ def run_script(script, exec_cli, *, multi_user=False, device=None, timeout=DEFAU
                 os.killpg(proc.pid, signal.SIGKILL)
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 proc.wait(timeout=5)
-        if service_session is not None:
-            service_session.close()
-        if scoped_worker and (service_session is not None or proc.returncode not in (0, 1) or bridge_failure):
+        if scoped_worker and (proc.returncode not in (0, 1) or bridge_failure):
             kill_scope(run_id)
         teardown()
         for sig, previous in saved_handlers.items():
@@ -2644,8 +2637,6 @@ def format_run_human(out):
         for t in trace:
             st = 'settled' if t.get('settled') else ('ok' if t.get('ok') else 'FAIL')
             lines.append(display_safe('  %-8s %-30s %6.1fms  %s' % (t['verb'], (t.get('target') or '')[:30], t.get('ms', 0), st)))
-    if out.get('session'):
-        lines.append('session: ' + display_safe(out['session']))
     if out.get('truncated'):
         lines.append('Output truncated within the run budget.')
     if not out.get('ok'):

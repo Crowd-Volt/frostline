@@ -188,11 +188,10 @@ ESCAPE_SCRIPT = 'let x = 0; for (let i = 0; i < 2e6; i++) { x += i & 7 } console
 # frostline run's own path, in a process of its own (so a stand-in can deny user namespaces to all of it).
 ESCAPE_RUNNER = r"""
 import json, sys
-import frostline_run as run, frostline_run_session as session
+import frostline_run as run
 worker, script, cpu = sys.argv[1], sys.argv[2], int(sys.argv[3])
 out = run.run_script(script, lambda argv, run_id: {'ok': True}, device='fake', journal=False, timeout=30, cpu_s=cpu,
-                     out_tokens=run.MAX_OUT_TOKENS, goru_bin=worker,
-                     service_session=session.Client(lambda run_id: ['/usr/bin/true']))
+                     out_tokens=run.MAX_OUT_TOKENS, goru_bin=worker)
 print(json.dumps(out))
 """
 

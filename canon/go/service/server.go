@@ -90,20 +90,26 @@ type Request struct {
 	FlowEnv       map[string]string
 	LaunchSecrets map[string]string
 	Commit        func() error
-	InputKind     wire.FDKind
-	Device        wire.DeviceID
-	Origin        wire.Origin
-	Verb          wire.VerbName
-	Output        wire.OutputMode
-	Reply         wire.ReplyMode
-	ID            wire.CallID
-	RequestID     model.RequestID
-	Principal     local.Principal
-	TTY           wire.TTY
-	Gen           uint64
-	Remote        bool
-	RunOwnerOnly  bool
-	Team          bool
+	// Track hands the server the rest of an input's settle: the call answers now, and run goes on while the call still holds its
+	// device's turn. What it returns is carried by the next call on the device that looks at the screen (tails.go). Nil in a
+	// call the server did not make (tests): the settle then ends inside the call.
+	Track func(run func(ctx context.Context) *Tail)
+	// Previous is what the device's last input did, taken for this call to carry; nil when there is none.
+	Previous     *Tail
+	InputKind    wire.FDKind
+	Device       wire.DeviceID
+	Origin       wire.Origin
+	Verb         wire.VerbName
+	Output       wire.OutputMode
+	Reply        wire.ReplyMode
+	ID           wire.CallID
+	RequestID    model.RequestID
+	Principal    local.Principal
+	TTY          wire.TTY
+	Gen          uint64
+	Remote       bool
+	RunOwnerOnly bool
+	Team         bool
 }
 
 // LegacyRunner runs a verb through the Python CLI (adapters/legacy, wired by cmd/frostline-core).
@@ -129,6 +135,10 @@ type Config struct {
 	// Park stores a remote call's artifact over wire.MaxInlineArtifact in the caller's own blob store and returns the sha256
 	// the artifact frame announces. Without it such an artifact is sent with its descriptor, which a remote front refuses.
 	Park func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error)
+	// SettleHold marks a device as settling for as long as an input's watch runs after its reply, until the time given at the latest,
+	// and returns what ends the mark. The legacy CLI serves verbs the server never admits; it reads the mark to wait for the same
+	// settle (adapters/hostfacts settle_hold_linux.go). Nil: no mark.
+	SettleHold func(device string, until time.Time) (release func())
 	// Release is told, when a call ends, which parked blobs it announced (by Park or by a handler that parked its own). The
 	// store holds each of them against eviction while the call runs and keeps them pinned for the pin window after this.
 	Release  func(p local.Principal, shas []string)
@@ -168,6 +178,7 @@ type Server struct {
 	storesUID  map[uint32]int // store calls
 	admitting  semaphore
 	sched      *Scheduler
+	tails      *tails
 	stopped    chan struct{}
 	inflight   map[wire.CallID]*running
 	acceptDone chan struct{}
@@ -214,8 +225,8 @@ func NewServer(config *Config) (*Server, error) {
 		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	return &Server{cfg: cfg, sched: NewScheduler(QueueBound), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
-		acceptDone: make(chan struct{}),
-		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, storesUID: map[uint32]int{}, state: Starting}, nil
+		acceptDone: make(chan struct{}), tails: newTails(),
+		inflight: map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, storesUID: map[uint32]int{}, state: Starting}, nil
 }
 
 // Scheduler exposes the device scheduler (tests).
@@ -650,7 +661,9 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bo
 			ExitFor(wire.CodeBusy))
 		return
 	}
-	defer releaseCall()
+	var slotOnce sync.Once
+	freeCall := func() { slotOnce.Do(releaseCall) } // the call's slot is given back when its reply is sent: a settle watch does not hold it
+	defer freeCall()
 	// A declared origin can only narrow a call. Privileged forwarding stays
 	// on the direct sudo path, and Code Mode always gets the live custody check.
 	if w.Origin.Restricted() && verb.Name == "forward" && !servedForwardRead(w) {
@@ -841,6 +854,9 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bo
 		_ = wc.Unix().CloseRead() // the reader, which never blocks on the handler, returns from Recv
 		<-readerDone
 	}()
+	if stopsSettle(verb.Name, args.Sub()) {
+		s.tails.cancel(device) // a settle watch on a device that stops or starts over means nothing, and must not hold its turn
+	}
 	ticket, berr := s.sched.Admit(ctx, device, p.UID, class)
 	if berr != nil {
 		step(CeRefused)
@@ -909,6 +925,9 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bo
 	call := &Request{Stages: &Stages{}, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, RunOwnerOnly: w.RunOwnerOnly, Stdin: callStdin, InputFile: input, InputApp: inputApp, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Principal: p, Origin: w.Origin, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
 		TTY: w.TTY, Gen: ticket.Gen, Team: team}
+	var tailEnd func()
+	call.Track = func(run func(ctx context.Context) *Tail) { tailEnd = s.track(call, run, device, deadline) }
+	carrier, ranOut := s.previousFor(ctx, call, &verb, device, class)
 	mut := !isRead(verb.Name)
 	s.mu.Lock()
 	s.inflight[id] = &running{cancel: cancel, call: call, mut: mut}
@@ -934,12 +953,17 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bo
 	}
 	if err := ctx.Err(); err != nil {
 		step(CeCancelled)
-		s.refuse(c, string(w.Verb), w.Output, &wire.Error{Code: wire.CodeDeadline, Message: "the call ended before it ran; nothing was sent",
-			Effect: wire.EffectNone}, ExitFor(wire.CodeDeadline))
+		failed := &wire.Error{Code: wire.CodeDeadline, Message: "the call ended before it ran; nothing was sent", Effect: wire.EffectNone}
+		if ranOut {
+			failed.Message = "the call ran out of time waiting for the previous input's screen to settle; nothing was sent"
+			failed.Data = json.RawMessage(`{"next":"repeat once the screen stops moving (that input's --settle-timeout bounds how long the watch runs), or frostline down"}`)
+		}
+		s.refuse(c, string(w.Verb), w.Output, failed, ExitFor(wire.CodeDeadline))
 		return
 	}
 	step(CeStarted)
 	out, stages := s.dispatch(ctx, &verb, call, mut, started)
+	s.carryPrevious(carrier, call, &out, device)
 	switch {
 	case out.Err != nil && out.Err.Code == wire.CodeOutcomeUnknown:
 		step(CeLost)
@@ -955,6 +979,10 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bo
 	_ = c.send(wire.Exit{Code: out.Code, Result: out.Result, Error: out.Err,
 		Timing: wire.Timing{DispatchNS: time.Since(started).Nanoseconds() - out.DeviceNS, DeviceNS: out.DeviceNS,
 			StagesNS: stages}})
+	if tailEnd != nil {
+		freeCall()
+		tailEnd() // the settle goes on after the reply, under the device's turn this call still holds
+	}
 }
 
 const (

@@ -9,6 +9,7 @@
     "mcp": {},
     "guard": {
       "device_gate": "owner",
+      "screen": true,
       "shared_box": "member",
       "stdin": false,
       "stdin_when": {
@@ -378,7 +379,22 @@
         "nargs": 0,
         "default": false,
         "required": false,
-        "help": "return as soon as the input is delivered (no effect, no settle_ms)",
+        "help": "return as soon as the input is delivered and never watch the screen settle (no effect, no settle_ms, nothing in the next call)",
+        "metavar": null,
+        "const": true
+      },
+      {
+        "name": "settle",
+        "flags": [
+          "--settle"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "wait in this call for the screen to settle and answer with its effect. Without it the call answers after delivery and the settle goes on in the background: the next look, input or wait on the device waits for it and carries the effect as previous_input",
         "metavar": null,
         "const": true
       },
@@ -512,7 +528,7 @@
           9,
           10,
           11,
-          28
+          29
         ]
       },
       {
@@ -540,7 +556,8 @@
           24,
           25,
           26,
-          27
+          27,
+          28
         ]
       }
     ],

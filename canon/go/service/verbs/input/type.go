@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -112,7 +113,7 @@ func parseType(call *service.Request) (typeCall, error) {
 	}
 	out := typeCall{index: args.Index, wait: 5, secret: set(args.Secret), replace: set(args.Replace),
 		verify: args.Verify == nil || *args.Verify, check: args.Check == nil || *args.Check,
-		options: common{settle: args.SettleTimeout, hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict),
+		options: common{settle: args.SettleTimeout, hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict), inCall: set(args.Settle),
 			expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectPixel, args.ExpectChange, args.ExpectNavigated,
 				args.ExpectContains, args.ExpectTimeout, args.Step)}}
 	if err := out.options.check(); err != nil {
@@ -349,10 +350,20 @@ func (t *typed) run(ctx context.Context) (Reply, error) {
 	call := t.o.request.Call
 	device := &t.o.device.Call
 	waiting := !t.o.options.noWait
+	later := waiting && t.o.options.deferred(call) && t.o.device.Held == nil
 	call.Stages.Mark()
 	lap := call.Stages.Lap
+	release := func() {}
+	handed := false // the settle watch took the hold over
 	if waiting && device.Hold != nil {
-		defer device.Hold()()
+		end := device.Hold()
+		var once sync.Once
+		release = func() { once.Do(end) }
+		defer func() {
+			if !handed {
+				release()
+			}
+		}()
 	}
 	// The whole screen before the input: --into picks the field in it, and the record of the typed text compares with it.
 	before, beforeErr := t.screen(ctx)
@@ -411,7 +422,17 @@ func (t *typed) run(ctx context.Context) (Reply, error) {
 		lap("submit")
 	}
 	var watched *Watched
-	if waiting && t.last != nil {
+	kept := body.ok() // the run's record of the typed text is written once the screen has settled when the settle is left to the server
+	if later && t.last != nil {
+		record := func(ctx context.Context, _ *Watched) {
+			if kept {
+				t.keep(ctx, before, into)
+			}
+		}
+		if watched = t.v.handOver(call, device, &model.TapArgs{}, t.last, t.o.before, release, record); watched != nil {
+			handed = true
+		}
+	} else if waiting && t.last != nil {
 		settled, err := t.v.runner.SettleAfter(ctx, device, t.last)
 		if err != nil {
 			return Reply{}, &delivery{err: err, started: true, device: t.deviceNS}
@@ -424,7 +445,7 @@ func (t *typed) run(ctx context.Context) (Reply, error) {
 			call.Stages.Add("late_draw", late)
 		}
 	}
-	if body.ok() {
+	if kept && !handed {
 		t.keep(ctx, before, into)
 		lap("record")
 	}

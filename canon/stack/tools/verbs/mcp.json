@@ -11,6 +11,7 @@
     },
     "guard": {
       "device_gate": "exempt",
+      "screen": false,
       "shared_box": "member",
       "stdin": true,
       "default_deadline_s": 300,

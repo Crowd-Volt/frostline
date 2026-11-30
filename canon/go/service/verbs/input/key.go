@@ -42,7 +42,7 @@ func parseKey(call *service.Request) (keyCall, error) {
 		return keyCall{}, err
 	}
 	out := keyCall{args: args, count: 1, down: set(args.Down), up: set(args.Up), options: common{settle: args.SettleTimeout,
-		hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict),
+		hard: args.HardTimeout, noWait: set(args.NoWait), strict: set(args.Strict), inCall: set(args.Settle),
 		expect: conditionsOf(args.ExpectVisible, args.ExpectGone, args.ExpectPixel, args.ExpectChange, args.ExpectNavigated,
 			args.ExpectContains, args.ExpectTimeout, args.Step)}}
 	if err := out.options.check(); err != nil {

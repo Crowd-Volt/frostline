@@ -25,3 +25,8 @@ func DeviceRoot(state, device string) string {
 func StandbyClaimLock(state, device string) string {
 	return filepath.Join(DeviceRoot(state, device), "standby-claim.lock")
 }
+
+// SettleHoldPrefix starts the name of the file a device's settle watch holds a lock on while it runs (adapters/hostfacts
+// settle_hold_linux.go; the Python CLI reads the same prefix in frostline_core.await_settle). One file per watch, in the device's folder,
+// each holding the wall time its watch ends by.
+const SettleHoldPrefix = "settling."

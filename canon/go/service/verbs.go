@@ -25,8 +25,11 @@ type Guard struct {
 	StdinWhen        schema.StdinWhen `json:"stdin_when"`
 	DefaultDeadlineS *float64         `json:"default_deadline_s"`
 	DeviceGate       string           `json:"device_gate"`
-	SharedBox        string           `json:"shared_box"`
-	Stdin            bool             `json:"stdin"`
+	// Screen says the verb reads or changes the device's screen or its app: a call of it waits for a settle still running on its
+	// device. The manifest names it for every verb; a verb without it waits.
+	Screen    *bool  `json:"screen"`
+	SharedBox string `json:"shared_box"`
+	Stdin     bool   `json:"stdin"`
 }
 
 // Verb is one top-level verb.

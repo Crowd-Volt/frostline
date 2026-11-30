@@ -18,6 +18,41 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
   touches, and pass-through windows where they answer nothing. Frostline's status bar band (a tap in it scrolls to top, as on a
   device) covers what is under it. A tap's tree reads skip the hit pass over every visible node (about 0.26 ms a node); the hit test is asked only about the nodes under the point the tap aims at, and a covering status bar is named "the status bar" in `covered_by` and `occluded_tap`.
 
+## New in 0.1: the input verbs settle in the background (W2-input r1, r2)
+
+- `tap`, `tap-label`, `type`, `swipe` and `key` now return as soon as the input is delivered, with `settled: false` and a
+  `settle_note`, and no `effect`. The core keeps watching the screen settle while it holds the device's turn. The next call on
+  that device that reads or acts on the screen waits for the settle first (the same limit `--settle-timeout` set, 5 app
+  seconds by default). Every device verb waits, Go or Python (`look`, `ocr`, `motion`, `frame`, `stats`, `appearance`,
+  `posture`, `snapshot`, `data`, `push-file`, `flow`, `record`, another input, ...), except the ones that never read or change the
+  screen: `ps`, `status`, `devices`, `apps`, `logs`, `version`, `help`, `doctor`, `net`, `trust`, `forward`, the app and trust
+  stores, and the core's own steps. The verb's manifest says which (`guard.screen`); one that does not say waits. The core's
+  server holds the wait for the verbs it admits; the Python CLI serves the others directly, and for them the watch holds a lock
+  on a file in the device's folder (the solo session's folder for a call that names no device; `settling.*`) that they wait on,
+  up to the watch's own end plus two seconds. `down`, `up` and `relaunch` end the watch; `snapshot restore` and `data clear` wait
+  for it.
+- The Go verbs that print one reply object (`tap`, `tap-label`, `swipe`, `key`, `back`, `type`, `multitouch`, `look`, `ui-tree`,
+  `screenshot`, `find`, `expect`, `wait-for`, `wait-stable`) carry the input's effect as `previous_input` (`cmd`, `id`,
+  `settled`, `settle_ms`, `effect`: `screen_changed`, `tree_changed`, `navigated`, `target_hittable`, `covered`). In a terminal it
+  is one line before the output (`  ↳ previous tap: navigated; settled in 740 ms`). It is carried once, only to the caller that
+  sent the input: the same uid and, for a call the service account makes for a member (`sudo -u frostline frostline ...`, Code
+  Mode, MCP), the same member. A Python verb waits but does not carry it; the next Go reply does.
+- A call that runs out of its own time while it waits says so (`the call ran out of time waiting for the previous input's
+  screen to settle; nothing was sent`) and sends nothing.
+- A tail ends the caller's call slot with the reply, so a script that drives several devices is not counted against its
+  `MaxPerUID` calls while the watches run. It still holds that device's turn, and one of the caller's six places in its queue.
+- `type` writes the run's record of the typed text (what a following `wait-for` reads) from the settled screen, not the one at delivery.
+- Why: an agent spends seconds between calls, so the settle (about 0.7 to 4 s) overlaps with that time. Nobody reads or taps
+  a moving screen, because the next call waits. Code Mode's own `d.tap({x, y})` and `d.tap(ref)` take the same way as any other
+  tap; there is no separate fast route into the device for them any more.
+- The wait stays in the call when the call asks to see the result: `--settle` (Code Mode `settle: true`), `--expect-*`,
+  `--strict`, and `back`, which judges the screen it lands on and never leaves its settle to a later call. `--no-wait`
+  still means "never watch": no `effect`, no `previous_input`, and the next call does not wait, so a read right after it can
+  show a moving screen. `multitouch` never waited and still does not. A call whose service cannot follow it up settles in
+  the call, as before.
+- A script that read `effect` or `settled` from a tap, swipe, key or type reply must pass `settle: true` (`--settle`), or
+  read `previous_input` in the next reply. A tap that no later call reads never says whether it did anything.
+
 ## New in 0.1: `swipe`, `key`, `back`, `type`, `tap-label` and `multitouch` are answered by the Go core
 
 - Replies keep their fields (`ok`, `from`/`to`/`duration_ms`/`ease`/`kick` or `key`/`count`/`held`, `plan`,
@@ -771,8 +806,9 @@ else changes (same runtime core, same compiled parts).
     launch triggers the cleanup over every member's records, as the service user. The administrator can change the bounds for the
     service user with `FROSTLINE_RUNS_MAX_AGE_H` and `FROSTLINE_RUNS_MAX_GB` (0 = off), or turn it off with `FROSTLINE_GC_AUTO=0`.
   - Every command takes `--deadline S` and ends with `timeout` (exit 5) instead of hanging.
-- **Input commands wait until the screen changed and is still again, and say what happened.** `tap`, `swipe`, `type`
-  and the others return `effect` (`screen_changed`, `tree_changed`); `--strict` makes "nothing changed" an error
+- **Input commands watch until the screen changed and is still again, and say what happened.** `tap`, `swipe`, `type`
+  and the others return `effect` (`screen_changed`, `tree_changed`) with `--settle`, `--expect-*` or `--strict`, and in
+  `previous_input` of the next call otherwise (0.1); `--strict` makes "nothing changed" an error
   (`no-effect`, exit 18) and `--no-wait` returns at once. `type` with no focused field and no change fails. A swipe's
   own duration is unchanged; the command returns up to a second later than on 4.37.5 because it waits for the screen.
 - **An unmet `expect` hands you its evidence.** The screenshot and tree file are readable by your own account (they

@@ -392,7 +392,7 @@ class Friction3Timeout(unittest.TestCase):
         self.assertIn("f'script ran past its {timeout_advice(timeout)}'", source)
         client = (TOOLS / "frostline_client_main.py").read_text()
         self.assertEqual(
-            len(re.findall(r"RUN\.timeout_advice\(run_seconds\)", client)), 3
+            len(re.findall(r"RUN\.timeout_advice\(run_seconds\)", client)), 2
         )
 
 

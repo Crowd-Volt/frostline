@@ -9,6 +9,7 @@
     "mcp": {},
     "guard": {
       "device_gate": "owner",
+      "screen": true,
       "shared_box": "member",
       "stdin": false,
       "default_deadline_s": 300,

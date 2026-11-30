@@ -127,18 +127,29 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 				return writeTapFailure(call, start, err), nil
 			}
 		}
+		// The settle the call does not wait for: it answers after delivery and the server runs the watch (tails.go).
+		watching := input.Wait == model.WaitSettle
+		later := watching && call.Track != nil && !set(args.Settle)
+		if later {
+			input.Wait = model.WaitImmediate
+		}
 		release := func() {}
-		if input.Wait == model.WaitSettle && device.Hold != nil {
+		handed := false // the settle watch took the hold over
+		if watching && device.Hold != nil {
 			end := device.Hold() // after the target is resolved, and only for a verb that waits for the screen
 			var once sync.Once
 			release = func() { once.Do(end) }
-			defer release()
+			defer func() {
+				if !handed {
+					release()
+				}
+			}()
 		}
 		device.Args = input
 		device.RequestID = call.RequestID
 		var baselineNS model.HostDurationNS
 		var before *tapservice.Screen
-		if input.Wait == model.WaitSettle {
+		if watching {
 			probeStart := time.Now()
 			before = readScreen(ctx, &device)
 			baselineNS += model.HostDurationNS(time.Since(probeStart))
@@ -150,7 +161,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 				}
 			}
 		}
-		if input.Wait == model.WaitSettle {
+		if watching {
 			if settleErr := configureSettle(&device, args.SettleTimeout); settleErr != nil {
 				return tapFailure(call.RequestID, settleErr), nil
 			}
@@ -177,6 +188,10 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 		}
 		tapKeepAction(ctx, &device, &input, before) // last-action.json, which wait-for --new reads
 		var watched *Watched
+		if later && res.Receipt != nil {
+			watched = settleTapLater(runner, call, &device, &input, res.Receipt, before, release)
+			handed = watched != nil
+		}
 		if res.Settlement != 0 {
 			probeStart := time.Now()
 			watched = watchedEffect(ctx, runner, &device, &input, &res, before, call.Env["FROSTLINE_STAGES"] == "1")
@@ -188,7 +203,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 			}
 		}
 		var timing *Times
-		if input.Wait == model.WaitSettle {
+		if watching && !later {
 			timing = settleTime(args.SettleTimeout, int64(device.Snapshot.TimeScale))
 		}
 		out := writeTapReply(call, &input, device.Geometry.Orientation, &res, start, watched, device.Ready, timing)

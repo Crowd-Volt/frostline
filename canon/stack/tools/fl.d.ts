@@ -7,6 +7,7 @@
 // Time. Durations are app time, as in the CLI: on a --time-scale N device the app's clock runs at 1/N of the host's. The sandbox has no host clock, so Date.now() and new Date() read the broker's: they start at the run's start and advance by themselves in app time (host time divided by the time scale), so a loop that never calls the device still sees time pass; each reading is a round trip to the broker, not a device call. Every reply has run_elapsed_ms (app ms since the run started, never decreasing) and call_ms (app ms of this call); wait, settle_ms and timeout options are app time too. Only the run's --timeout is host time. To wait for anything, use d.wait. There are no timers: each d.* call blocks until the device answers, so a script runs top to bottom; setTimeout and setInterval throw with the d.wait call to use instead.
 // Arguments. A method takes one options object with the names below. Where exactly one option is required and it is a string, you can pass it first instead: d.key("return"), d.device.openUrl("app://x"), d.net.probe(url, {timeout: 5}). d.tap takes its target first (or x, y), d.wait a label or a predicate, and d.swipe also takes x1, y1, x2, y2, ms.
 // Limits. A script stops after 300 s of host time by default: pass --timeout N to frostline run, or timeout to execute, up to 600 s. A run that runs out of time fails with error timeout, and its message gives the timeout it had. A run makes at most 2000 calls.
+// Settling. d.tap, d.type, d.swipe and d.key return as soon as the input is delivered (settled: false), and the screen settles in the background; the next d.look, d.tap, d.wait or other call on that device waits for it, and its reply carries the previous input's effect as previous_input (cmd, settled, settle_ms, effect.navigated, effect.screen_changed, effect.covered). So the screen is never read or tapped while it moves, and the settle overlaps with your own time between calls. Pass settle: true to wait in the call and get effect in its reply, or expect to check the screen in the call. A tap that is not followed by a read in the same script never says whether it did anything: read the next call's previous_input, or pass settle: true.
 // Typing. d.type types key by key by default: about 13 s a call, ASCII only, and exact for masked and formatted fields such as phone numbers. via: "text" sets the text in about 0.9 s and is exact for emoji and accents; use it for long or non-ASCII text and keep the default for masked fields.
 // Images. d.look({ image: true }) and d.watch attach an image only when the caller can receive one (MCP execute). Otherwise the reply says image_attached: false and image_reason: "no-image-channel", and d.watch still returns its measurements.
 type Appearance = "light" | "dark";
@@ -32,7 +33,8 @@ interface FrostlineJsLog { message: string; kind?: string; level?: string }
 type FrostlineLogs = FrostlineResult & { truncated: boolean } & ({ source: "js"; lines: FrostlineJsLog[] } | { source: "native" | "app-stdout"; lines: string[] });
 interface FrostlineProbePhase { state: string; ms?: number }
 interface FrostlineAutopsy extends FrostlineResult { verdict: { kind: string; severity: string; summary: string }; redacted: true; truncated: boolean }
-interface FrostlineResult { ok: true; run_elapsed_ms: number; call_ms: number; [key: string]: unknown }
+interface FrostlinePreviousInput { cmd: string; id?: string; settled?: boolean; settle_ms?: number; settle_note?: string; effect?: { screen_changed?: boolean; tree_changed?: boolean | null; navigated?: boolean | null; target_hittable?: boolean | null; covered?: boolean | null; target?: string; note?: string } }
+interface FrostlineResult { ok: true; run_elapsed_ms: number; call_ms: number; previous_input?: FrostlinePreviousInput; [key: string]: unknown }
 interface FrostlineErrorReply { ok: false; error?: string; message?: string; [key: string]: unknown }
 interface FrostlineRect { x: number; y: number; w: number; h: number }
 interface FrostlineLook extends FrostlineResult { verdict: "ok" | "blank" | "unchanged"; labels?: { label: string; role: string; id?: string; frame?: [number, number, number, number]; x: number; y: number }[]; labels_total?: number; labels_note?: string; nodes_hidden?: { [reason: string]: number }; rows?: FrostlineRow[]; rows_total?: number; blank_pct?: number; changed_vs_last?: boolean | null; diff?: { comparable: boolean; bounds?: FrostlineRect; sentence: string }; image_attached?: boolean; image_reason?: string; image_error?: string; image_bounds?: FrostlineRect; image_scale?: number }
@@ -94,19 +96,19 @@ interface FrostlineDevice {
   /** Track a region and its motion while the synchronous callback acts. */
   watch(options: { target: RegionTarget; during: () => void; frames?: number; scale?: 1 | "native"; expectedEnd?: Rect }): FrostlineWatch;
   /** Tap a label, accessibility ID, fresh ref, visible text or screen point. */
-  tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; expect?: Conditions }): FrostlineAction;
-  tap(target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number }): FrostlineAction;
+  tap(target: TapTarget, options?: { count?: number; holdMs?: number; contains?: boolean; index?: number; wait?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
+  tap(target: TapTarget & { hold_ms?: number; contains?: boolean; index?: number; wait?: number; settle?: boolean }): FrostlineAction;
   tap(x: number, y: number): FrostlineAction;
   /** Enter text in a field or the current focus. */
-  type(text: string, options?: { into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; expect?: Conditions }): FrostlineAction;
-  type(options: { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; expect?: Conditions }): FrostlineAction;
-  type(text: string, options: { target?: string; replace?: boolean; submit?: boolean | string; via?: "hid" | "text"; expect?: Conditions }): FrostlineAction;
+  type(text: string, options?: { into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions }): FrostlineAction;
+  type(options: { text: string; into?: string; clear?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions }): FrostlineAction;
+  type(text: string, options: { target?: string; replace?: boolean; submit?: boolean | string; via?: "hid" | "text"; settle?: boolean; expect?: Conditions }): FrostlineAction;
   /** Swipe between points in interface coordinates. */
-  swipe(options: { x1: number; y1: number; x2: number; y2: number; ms?: number }): FrostlineAction;
+  swipe(options: { x1: number; y1: number; x2: number; y2: number; ms?: number; settle?: boolean }): FrostlineAction;
   swipe(x1: number, y1: number, x2: number, y2: number, ms?: number): FrostlineAction;
   /** Press or hold a key or chord. */
-  key(options: { name: string; count?: number; holdMs?: number; expect?: Conditions }): FrostlineAction;
-  key(name: string, options?: { count?: number; holdMs?: number; expect?: Conditions }): FrostlineAction;
+  key(options: { name: string; count?: number; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
+  key(name: string, options?: { count?: number; holdMs?: number; settle?: boolean; expect?: Conditions }): FrostlineAction;
   /** Pinch, drag after a hold, or play a caller-owned multi-touch plan. */
   gesture(options: { kind: "pinch"; center: Point; scale: number; durationMs?: number; distance?: number; angle?: number; expect?: Conditions } | { kind: "drag"; fromPoint: Point; to: Point; holdMs?: number; moveMs?: number; afterMs?: number; expect?: Conditions } | { kind: "multitouch"; plan: string }): FrostlineAction;
   /** To wait for anything, use d.wait. A label: d.wait("Home") or d.wait({label, gone, contains, timeout}). A still screen: d.wait({still: true, ms}) returns when the screen has held still for ms (default 1000); a small region that keeps moving (a spinner, a caret) does not stop it, and then the reply says what moves (animating, moving_labels, still_region), so check those before you act, or pass orAfter to go on and learn what moves. A condition you compute: d.wait(() => cond, {timeout, every}) calls the synchronous predicate every `every` app seconds (default 0.5, at least 0.25) for at most `timeout` (default 15); a wait that could poll more than half of the calls left in the run is refused up front, and near the run deadline the last pause is cut short and the predicate gets one final look; its reply's value is the first truthy result, and at the timeout it throws FrostlineError code timeout whose last is the predicate's last value (return what you test, such as the labels you read, or null, rather than false, so the error shows it). A fixed pause in app time: d.wait({ms: N}), last resort; prefer a label or a predicate. A pause that would end after the run's timeout is refused at once (code timeout). */

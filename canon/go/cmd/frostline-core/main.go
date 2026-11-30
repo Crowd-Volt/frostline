@@ -364,7 +364,7 @@ func serve(args []string) error {
 		Park: func(ctx context.Context, p local.Principal, size int64, src *os.File) (string, error) {
 			return blobs.parkArtifact(ctx, p.Account, p.UID, size, src)
 		},
-		Release: func(p local.Principal, shas []string) { blobs.releaseParked(p.UID, shas) },
+		Release: func(p local.Principal, shas []string) { blobs.releaseParked(p.UID, shas) }, SettleHold: hostfacts.SettleHolder(*state),
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	natives, closeNatives, err := coreNatives(ctx, bridge, store, &cat, facts, boxMember(policies, local.SystemAccounts()),

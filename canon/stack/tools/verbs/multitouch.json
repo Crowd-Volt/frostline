@@ -9,6 +9,7 @@
     "mcp": {},
     "guard": {
       "device_gate": "owner",
+      "screen": true,
       "shared_box": "member",
       "stdin": false,
       "default_deadline_s": 60,
@@ -119,7 +120,7 @@
         "nargs": 0,
         "default": false,
         "required": false,
-        "help": "return as soon as the input is delivered (no effect, no settle_ms)",
+        "help": "return as soon as the input is delivered and never watch the screen settle (no effect, no settle_ms, nothing in the next call)",
         "metavar": null,
         "const": true
       },
