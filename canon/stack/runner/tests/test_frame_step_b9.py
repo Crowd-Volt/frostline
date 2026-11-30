@@ -68,6 +68,39 @@ class LaunchUnit(B.Base):
         self.assertEqual([g.split()[0] for g in got], ['11', '12'])
         self.assertTrue(all('executable unreadable' in g for g in got), got)
 
+    def test_non_dumpable_launch_helpers_are_not_device_processes(self):
+        """lab 6 (4.38.8, 11-30): since #1449 tree.py host, the resident launch-worker and dnssd-hold are not dumpable, so their
+        executable is unreadable to the runner (same user, no EACCES cure): every freeze was refused (not-mapped, 3 processes).
+        An ANCESTOR of the runner and a process the runner recorded itself (launch_helper) are admitted; both by /proc/PID/stat."""
+        me, page = os.geteuid(), self.mapped_line()
+        runner = os.getpid()
+        pids = [self.proc(7001, None, None, uids=(me,) * 4, ppid=1),                 # tree.py host: an ancestor, non-dumpable
+                self.proc(7002, None, None, uids=(me,) * 4, ppid=7001),              # resident launch-worker: an ancestor
+                self.proc(runner, '/usr/bin/python3.12', page, uids=(me,) * 4, ppid=7002),
+                self.proc(7100, None, None, uids=(me,) * 4, ppid=runner),            # dnssd-hold: started and recorded by the runner
+                self.proc(7101, '/opt/frostline/core/artifacts/mldr', page, uids=(me,) * 4, ppid=runner)]
+        self.addCleanup(TimePage.LAUNCH_HELPERS.clear)
+        TimePage.launch_helper(7100, proc=self.root / 'proc')
+        self.assertEqual(self.page.unmapped(proc=self.root / 'proc', pids=pids), [])   # before: three 'executable unreadable'
+        self.assertEqual(self.page.mapped, 1)
+
+    def test_a_recorded_helpers_pid_reused_by_another_process_is_refused_and_named(self):
+        me = os.geteuid()
+        self.addCleanup(TimePage.LAUNCH_HELPERS.clear)
+        pids = [self.proc(7100, None, None, uids=(me,) * 4, ppid=1)]
+        TimePage.launch_helper(7100, proc=self.root / 'proc')
+        stat = self.root / 'proc/7100/stat'
+        stat.write_text(stat.read_text().replace('(x)', '(mystery)').rstrip().removesuffix(' 0') + ' 99999\n')   # another start time (field 22)
+        got = self.page.unmapped(proc=self.root / 'proc', pids=pids)
+        self.assertEqual(len(got), 1, got)
+        self.assertIn('7100 (executable unreadable', got[0])
+        self.assertIn('helper: mystery', got[0])   # the refusal names the process
+        self.assertIn('not this launch', got[0])
+        self.page.mapped, self.page.core_supports_live_time = 1, True
+        why, code = self.page.unmapped_refusal(got)
+        self.assertEqual(code, 'not-mapped')
+        self.assertIn('frostline doctor --last', why)   # the refusal names the process and what to do next
+
     def test_a_process_still_starting_is_waited_for_and_admitted(self):
         pids = self.b9_unit()
         maps = self.root / 'proc/4612/maps'
