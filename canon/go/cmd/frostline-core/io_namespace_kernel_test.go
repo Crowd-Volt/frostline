@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,6 +91,99 @@ func TestPinnedThreadExitDuringInspectionIsIgnored(t *testing.T) {
 		must(t, os.Remove(status))
 		return errUnmaskedCoreIO
 	}))
+}
+
+// TestDyingServiceProcessesAreNotUnmasked checks a service process that is
+// being killed with the real kernel. A task that has run exit_task_namespaces
+// but is not yet a zombie answers EINVAL to mountinfo while its State line
+// still reads R, D or X; the canary's screenshot PATH hit that window (rc 125,
+// "private caller I/O"). The children share this process's mount namespace,
+// so every live answer is "protected" and a dying one must be too.
+func TestDyingServiceProcessesAreNotUnmasked(t *testing.T) {
+	if ready := os.Getenv("FROSTLINE_TEST_DYING_CHILD"); ready != "" {
+		runDyingChild(ready)
+		return
+	}
+	if testing.Short() {
+		t.Skip("kills several processes with large memory")
+	}
+	hostNS, err := os.Readlink("/proc/self/ns/mnt")
+	must(t, err)
+	userNS, err := os.Readlink("/proc/self/ns/user")
+	must(t, err)
+	core := coreIOMountView{mountNS: hostNS, userNS: userNS}
+	uid := strconv.Itoa(os.Geteuid())
+	target := filepath.Join(t.TempDir(), "core-io")
+	windows := 0
+	for round := 0; round < 8; round++ {
+		children := make([]*exec.Cmd, 0, 4)
+		ready := t.TempDir()
+		for index := range 4 {
+			cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestDyingServiceProcessesAreNotUnmasked$") //nolint:gosec // re-executes this test binary
+			cmd.Env = append(os.Environ(), "FROSTLINE_TEST_DYING_CHILD="+filepath.Join(ready, strconv.Itoa(index)))
+			must(t, cmd.Start())
+			children = append(children, cmd)
+		}
+		for index := range children {
+			waitForFile(t, filepath.Join(ready, strconv.Itoa(index)))
+		}
+		for _, cmd := range children {
+			must(t, cmd.Process.Kill())
+		}
+		deadline := time.Now().Add(300 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			for _, cmd := range children {
+				group := fmt.Sprintf("/proc/%d/task", cmd.Process.Pid)
+				tasks, listErr := os.ReadDir(group)
+				if listErr != nil {
+					continue
+				}
+				for _, task := range tasks {
+					dir := filepath.Join(group, task.Name())
+					if _, mountErr := os.ReadFile(filepath.Join(dir, "mountinfo")); errors.Is(mountErr, syscall.EINVAL) { //nolint:gosec // procfs entry of this test's child
+						windows++
+					}
+					if checkErr := checkCoreIOProcess(dir, target, uid, &core); checkErr != nil {
+						t.Fatalf("dying process %d task %s refused: %v", cmd.Process.Pid, task.Name(), checkErr)
+					}
+				}
+			}
+		}
+		for _, cmd := range children {
+			_ = cmd.Wait()
+		}
+	}
+	t.Logf("%d mountinfo reads answered EINVAL", windows)
+}
+
+func waitForFile(t *testing.T, path string) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(path); err == nil {
+			return
+		}
+	}
+	t.Fatalf("child did not start: %s", path)
+}
+
+// runDyingChild is a service process with enough memory and threads that its
+// exit takes a while: touched pages, and one locked OS thread per goroutine.
+func runDyingChild(ready string) {
+	memory := make([]byte, 192<<20)
+	for i := 0; i < len(memory); i += 4096 {
+		memory[i] = 1
+	}
+	for range 12 {
+		go func() {
+			runtime.LockOSThread()
+			select {}
+		}()
+	}
+	if err := os.WriteFile(ready, nil, 0o600); err != nil {
+		os.Exit(1)
+	}
+	time.Sleep(time.Minute)
+	runtime.KeepAlive(memory)
 }
 
 func TestKernelMaskedResidentNamespaceAdmission(t *testing.T) {

@@ -151,8 +151,8 @@ func inspectCoreIOProcess(dir, target, uid string, core *coreIOMountView) error 
 		return nil
 	}
 	mounts, err := os.ReadFile(filepath.Join(dir, "mountinfo")) //nolint:gosec // fixed procfs entry in a numeric process directory
-	if processGone(err) {
-		return nil // exited, including zombies which no longer hold a mount namespace
+	if processGone(err) || errors.Is(err, unix.EINVAL) {
+		return nil // exited: a zombie holds no mount namespace, and a task in its exit path (still R, D or X) answers EINVAL
 	}
 	if err != nil {
 		return fmt.Errorf("%w: read process mount table: %w", errUnmaskedCoreIO, err)
