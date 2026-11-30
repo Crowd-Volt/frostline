@@ -12,7 +12,7 @@ func TestTheKitAllowlistLoadsAndKeepsTheNeverListOut(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, ok := range []string{"FROSTLINE_OUTPUT", "NO_COLOR", "FROSTLINE_CHILD_ENV_X", "FROSTLINE_UITEST_A"} {
+	for _, ok := range []string{"FROSTLINE_OUTPUT", "FROSTLINE_DYLD_CACHE", "NO_COLOR", "FROSTLINE_CHILD_ENV_X", "FROSTLINE_UITEST_A"} {
 		if !k.Allowed(ok) {
 			t.Errorf("%s refused", ok)
 		}
