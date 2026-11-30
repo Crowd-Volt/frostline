@@ -159,6 +159,12 @@ class Recipes(unittest.TestCase):
         self.assertEqual(foreign, [])   # every file here is ours, not that account's, and not root's
         self.assertIsNone(P.find_root(self.repo, uid=os.getuid() + 12345))
 
+    def test_a_folder_that_cannot_be_searched_is_no_project(self) -> None:
+        # canary 11-30: the service user's working folder is a member's home; os.getcwd raises EACCES there
+        with mock.patch.object(P.os, 'getcwd', side_effect=PermissionError(13, 'denied')):
+            self.assertIsNone(P.find_root())
+            self.assertIsNone(P.summary(home=self.home))
+
     def test_a_linked_recipe_folder_is_not_followed(self):
         real = self.root / 'elsewhere'
         recipe(real, 'x.yaml', '# x\n')

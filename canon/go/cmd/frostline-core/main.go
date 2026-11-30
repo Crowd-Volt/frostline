@@ -340,7 +340,7 @@ func serve(args []string) error {
 	}
 	svcHome, _ := os.UserHomeDir()
 	runner := &legacy.Runner{Wrapper: *wrapper, Home: *home, State: *state, SvcName: svcName, SvcHome: svcHome,
-		RuntimeDir: "/run/user/" + strconv.Itoa(os.Getuid())}
+		RuntimeDir: "/run/user/" + strconv.Itoa(os.Getuid()), Knobs: legacy.Knobs(os.Environ())}
 	uid := uint32(os.Getuid()) //nolint:gosec // a uid
 	openCtx, openCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	store, err := openStateStore(openCtx, *state, *home, uid)

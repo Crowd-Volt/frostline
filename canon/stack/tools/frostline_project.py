@@ -73,7 +73,10 @@ def find_root(start=None, uid=None):
     """the nearest folder at or above `start` that has a `.frostline` folder of its own (or root's): None when there is none.
     A `.frostline` another account made (a shared /tmp) is not a project of yours."""
     uid = os.getuid() if uid is None else uid
-    here = Path(start or os.getcwd()).absolute()
+    try:
+        here = Path(start or os.getcwd()).absolute()
+    except OSError:   # the current folder cannot be searched (another account's home) or is gone: it is no project
+        return None
     for level, folder in enumerate([here] + list(here.parents)):
         if level > MAX_LEVELS:
             break

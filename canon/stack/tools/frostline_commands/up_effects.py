@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import frostline_labels as LBL
+import frostline_stats as ST
 
 from . import up_plan as plan
 from .host import Host
@@ -203,6 +204,11 @@ def running_app_reply(a: argparse.Namespace, host: Host) -> Result | None:
 
 
 def launch(a: argparse.Namespace, host: Host) -> Launched | Result:
+    # The Metal layer logs its present-to-present statistics every N frames, in every launch: `frostline stats` reads them as the
+    # app's frame rate, with no relaunch (measured: no cost in first UI, CPU or memory, w2-observe r14). It reaches the app as every
+    # FROSTLINE_CHILD_ENV_* variable does; a caller's own value of the variable (0 = off) is kept. Set before the standby claim
+    # compares this launch's FROSTLINE_* environment with the standby's, which the same default made (canary 11-30).
+    os.environ.setdefault(ST.FRAMESTATS_ENV, str(ST.FRAMESTATS_WINDOW))
     label = getattr(a, "label", None)
     if label is not None:
         _check_label(label, host)
@@ -779,12 +785,6 @@ def stage_launch(
         s["frame_rate_mode"] = a.frame_rate
     if device_type_info:
         s["device_type"] = device_type_info
-    # The Metal layer logs its present-to-present statistics every N frames, in every launch: `frostline stats` reads them as the
-    # app's frame rate, with no relaunch (measured: no cost in first UI, CPU or memory, w2-observe r14). It reaches the app as every
-    # FROSTLINE_CHILD_ENV_* variable does; a caller's own value of the variable (0 = off) is kept.
-    import frostline_stats as ST
-
-    os.environ.setdefault(ST.FRAMESTATS_ENV, str(ST.FRAMESTATS_WINDOW))
     s["framestats"] = (
         int(os.environ[ST.FRAMESTATS_ENV])
         if os.environ[ST.FRAMESTATS_ENV].isdigit()

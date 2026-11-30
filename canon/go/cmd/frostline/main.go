@@ -78,6 +78,7 @@ func main() {
 }
 
 func (app *frontend) run(ctx context.Context, argv []string) int {
+	_ = callerio.SettleWorkingDirectory()
 	if len(argv) == 2 && argv[0] == session.KeeperCommand {
 		return runKeeper(ctx, app.getenv, app.stdout, app.self(), argv[1])
 	}
@@ -330,10 +331,8 @@ type callTarget struct {
 
 func (app *frontend) callCore(ctx context.Context, catalog *schema.Catalog, parsed argparse.Result, target callTarget, tty wire.TTY, origin wire.Origin, dispatchOnly bool) int {
 	device := target.device
-	cwd, err := os.Getwd()
-	if err != nil {
-		cwd = "/" // unsearchable (a service-side child run in a member's home): no relative caller path is meant then
-	}
+	cwd := callerio.SettleWorkingDirectory()
+	var err error
 	verb, _, _ := strings.Cut(parsed.Verb, " ")
 	grammar := catalog.Parser(parsed.Verb)
 	home, _ := os.UserHomeDir()

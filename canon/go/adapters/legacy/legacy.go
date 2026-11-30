@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -31,12 +33,29 @@ const CoreStepEnv = "FROSTLINE_CORE_STEP"
 
 // Runner runs the wrapper.
 type Runner struct {
-	Wrapper    string // $PREFIX/bin/frostline (the service-side Python CLI)
-	Home       string // FROSTLINE_HOME, the kit
-	State      string // FROSTLINE_STATE
-	SvcName    string // the service account
-	SvcHome    string // its home (sudo -H)
-	RuntimeDir string // /run/user/<svc uid>, the service user's systemd --user manager
+	Knobs      map[string]string // the box limits its administrator set in the core's own environment: Knobs(os.Environ())
+	Wrapper    string            // $PREFIX/bin/frostline (the service-side Python CLI)
+	Home       string            // FROSTLINE_HOME, the kit
+	State      string            // FROSTLINE_STATE
+	SvcName    string            // the service account
+	SvcHome    string            // its home (sudo -H)
+	RuntimeDir string            // /run/user/<svc uid>, the service user's systemd --user manager
+}
+
+// Knobs picks the box limits out of an environment (os.Environ form): the variables the CLI reads from its environment and a
+// caller may never send (service.never). The box's administrator sets them on the core's unit, and the core's steps carry them.
+// Without this, an up's step, which runs in sudo's reset environment, read none of them (canary 11-30: typing at 8 devices ran
+// against the default of 5 per 8 CPUs).
+func Knobs(environ []string) map[string]string {
+	names := []string{"FROSTLINE_MAX_DEVICES", "FROSTLINE_MIN_FREE_GB", "FROSTLINE_CPUS"}
+	out := map[string]string{}
+	for _, entry := range environ {
+		name, value, _ := strings.Cut(entry, "=")
+		if slices.Contains(names, name) && value != "" {
+			out[name] = value
+		}
+	}
+	return out
 }
 
 // Request is one call as the adapter sees it.
@@ -81,6 +100,7 @@ func (r *Runner) Environ(req *Request) []string {
 			env[k] = v
 		}
 	}
+	maps.Copy(env, r.Knobs)
 	env["FROSTLINE_OUTPUT"] = req.Output
 	env["FROSTLINE_CORE_NONDUMPABLE"] = "1"
 	if req.Step {
