@@ -472,7 +472,7 @@ func coreNatives(ctx context.Context, bridge *legacyBridge, store *sqlite.Store,
 		return service.Native{Name: name, Handle: handle, Repeat: service.Converges, Gate: service.GrantRequired}
 	}
 	natives := append(append([]service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
-		internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign))},
+		internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign)), (&observeverbs.Forward{Host: hostfacts.NewForwards(state, bridge.owners), Clock: observeverbs.RealClock()}).Native()}, //nolint:contextcheck // the scope stage answers a never-started device without a call context
 		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}, legacy.Launcher{CLI: bridge.r}, &bridge.pages)...)
 	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)
 	return append(natives, input...), closeInput, err

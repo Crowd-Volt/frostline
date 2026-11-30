@@ -269,6 +269,7 @@ NATIVE = frozenset(
         "down",
         "expect",
         "find",
+        "forward",
         "key",
         "logs",
         "look",

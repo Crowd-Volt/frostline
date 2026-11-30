@@ -113,6 +113,9 @@ type Native struct {
 	// NothingRunningNamed extends NothingRunning to a device the call names, not only the default one: a stop of a device that was
 	// never started says there is no session there (as stock `down` did), for a member's own namespace and an admin's alike.
 	NothingRunningNamed bool
+	// StartScoped limits NothingRunning to a device the caller may start (their own names and namespace), as stock `forward` and
+	// `up` did for a device nobody owns yet: a member's answer about a never-started device they could not start is a refusal.
+	StartScoped bool
 }
 
 // ErrNative is a registration the pipeline refuses to build.

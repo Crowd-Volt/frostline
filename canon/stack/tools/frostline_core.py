@@ -87,7 +87,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'down', 'expect', 'find', 'key', 'logs', 'look', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
+GO_SERVED = frozenset({'add', 'apps', 'back', 'devices', 'down', 'expect', 'find', 'forward', 'key', 'logs', 'look', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'screenshot', 'swipe', 'tap', 'tap-label', 'type', 'ui-tree',
                        'up', 'wait-for', 'wait-stable'})
 
 
@@ -6921,32 +6921,27 @@ def _forward_session():
     return {'id': s['id'], 'unit': unit, 'prefix': s.get('prefix')}
 
 
-def cmd_forward(a):
-    """lab 5 r16: the box end of `frostline forward` (frostline_forward.py). `ls` lists this device's forwards; `agent` is
-    started by the laptop client over its own channel and speaks frames on stdin/stdout until the laptop or the device goes"""
+def cmd_forward_ended(a):
+    """`_forward-ended --id ID --why TEXT`: the root forward supervisor's note, as the service user, that the agent died: the record
+    says why (status / forward ls show it) and the device's DNS socket is put back now, not at the next status (review 10 N5)"""
     import frostline_forward as FWD
-    if a.action == 'ls':
-        ended = []
-        out = {'ok': True, 'device': DEVICE, 'forwards': FWD.listing(_forward_dir(), stopped=ended, session=(_forward_session() or {}).get('id')),
-               'next': FWD.client_hint('forwards are added by the client on the machine that holds the target', DEVICE)}
-        if ended:
-            out['ended'] = ended
-        return out
-    if a.action == 'ended':
-        # lab 5 r22 (review 10): the root forward supervisor, as the service user, after the agent died: the record says why
-        # (status / forward ls show it) and the device's DNS socket is put back now, not at the next status (N5)
-        if not a.id or not a.why:
-            raise Fail('usage', 'forward ended --id ID --why TEXT is run by the forward supervisor')
-        bad = FWD.mark_ended(_forward_dir(), a.id, a.why)
-        s = read_session() or {}
-        repaired = FWD.repair_names(s['prefix'], _forward_dir()) if s.get('prefix') else None
-        return {'ok': bad is None, 'id': a.id, 'refused': bad, 'dns': repaired}
-    if a.action == 'address':
-        return {'ok': True, 'device': DEVICE, 'address': FWD.device_address(str(AGENT_ROOT), DEVICE),
-                'note': 'this device reaches its forwards at this address; nothing listens there until a forward is added'}
-    if a.port is None or not a.id:
-        raise Fail('usage', 'forward agent --id ID --port N [--name HOST] is started by the remote client',
-                   next=FWD.client_hint('run the client on the machine that holds the target', DEVICE))
+    if not a.id or not a.why:
+        raise Fail('usage', '_forward-ended --id ID --why TEXT is run by the forward supervisor')
+    bad = FWD.mark_ended(_forward_dir(), a.id, a.why)
+    s = read_session() or {}
+    repaired = FWD.repair_names(s['prefix'], _forward_dir()) if s.get('prefix') else None
+    return {'ok': bad is None, 'id': a.id, 'refused': bad, 'dns': repaired}
+
+
+def cmd_forward_agent(a):
+    """`_forward-agent`: the box end of `frostline forward` (frostline_forward.py), the runtime step the forward supervisor starts as the
+    service user with the listener and the lease it holds. It speaks frames on stdin/stdout until the laptop or the device goes.
+    `forward ls` and `forward address` are the Go core's; the client's `forward agent` call reaches the supervisor through the front"""
+    import frostline_forward as FWD
+    lease = os.environ.pop('FROSTLINE_FORWARD_FDS', '').split()
+    if len(lease) != 2:
+        raise Fail('permission', '_forward-agent is started by the privileged listener supervisor',
+                   next=FWD.client_hint('start the forward from your laptop via the installed frostline command', DEVICE))
     owner_ok = None
     if MULTI:
         # review 8 H2: on a team box every device runs as one service user, and an unguarded process of that user can move
@@ -6966,16 +6961,6 @@ def cmd_forward(a):
         me, devdir = CALLER, STATE
         owner_ok = lambda: USERS.read_owner(devdir) == me   # noqa: E731  (review 8 H1: asked again for every new session)
     localhost = getattr(a, 'localhost', False)
-    lease = os.environ.pop('FROSTLINE_FORWARD_FDS', '').split()
-    if INSTALLED and len(lease) != 2:
-        if not USERS.multi_user() and CALLER is None:
-            helper = str(Path(CLI_FILE).resolve().with_name('frostline_mount.py'))
-            device = ['--device', DEVICE] if DEVICE else []
-            name = ['--name', a.name] if a.name else []
-            os.execv('/usr/bin/sudo', ['sudo', '-n', '/usr/bin/python3', '-I', '-B', helper,
-                                      'forward-run', *device, '--id', a.id, '--port', str(a.port), *name, *(['--localhost'] if localhost else [])])
-        raise Fail('permission', 'an installed forward needs the privileged listener supervisor',
-                   next='start the forward from your laptop via the installed frostline command')
     sys.stdout.flush()
     rc = FWD.agent({'id': a.id, 'port': a.port, 'name': a.name, 'localhost': localhost}, _forward_session, _forward_dir(), str(AGENT_ROOT), DEVICE,
                    owner_ok=owner_ok, lease=tuple(map(int, lease)) if lease else None)
@@ -17069,7 +17054,7 @@ def main(*, headless_tree=None):
             fn = {'prewarm': cmd_prewarm, 'push-file': cmd_push_file, 'trust': cmd_trust, 'appearance': cmd_appearance, 'posture': posture, 'open-url': core_only_verb, 'multitouch': core_only_verb,
                   'take': cmd_take, 'frame': frame,
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': cmd_audio,
-                  'forward': cmd_forward, '_scrub': cmd_scrub,
+                  'forward': core_only_verb, '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,
                   'net': core_only_verb, 'snapshot': cmd_snapshot, 'selftest': cmd_selftest, 'report': cmd_report, 'autopsy': autopsy,
                   '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_down-step': cmd_down_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]
             out = fn(a)

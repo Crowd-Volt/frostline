@@ -666,7 +666,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bo
 	defer freeCall()
 	// A declared origin can only narrow a call. Privileged forwarding stays
 	// on the direct sudo path, and Code Mode always gets the live custody check.
-	if w.Origin.Restricted() && verb.Name == "forward" && !servedForwardRead(w) {
+	if w.Origin.Restricted() && verb.Name == "forward" && !forwardLook(w) {
 		step(CeRefused)
 		s.deny(c, w, p.Account, &authz.Denial{Message: "forward changes require a direct shell as your Unix account",
 			Next: "frostline forward ls"})
@@ -800,7 +800,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bo
 	// except for a registered late-gated read handler, which applies the read gate itself.
 	if verb.Impl == ImplGo && !grant.Valid() && !s.lateRead(verb.Name, deferred.Valid()) && !s.lateWrite(verb.Name, deferred.Valid()) {
 		step(CeRefused)
-		if printed, out, ok := s.nothingRunning(context.Background(), caller, &verb, w, deferred); ok {
+		if printed, out, ok := s.nothingRunning(context.Background(), caller, &verb, w, args, deferred); ok {
 			if len(printed) > 0 {
 				_ = c.send(wire.Out{B64: printed})
 			}
@@ -1173,14 +1173,12 @@ func sentence(m string) string {
 
 func isRead(verb string) bool { return authz.IsRead(verb) }
 
-// servedForwardRead reports a call serve made for a token's forward scope that only looks: `forward ls|address`. They change
-// nothing and the legacy CLI answers them as the member like any read, so the one origin that carries a remote member's token may
-// make them. `ended` is not one: it marks a live forward ended and puts a name's DNS socket back (REVIEW-1704 S1); `forward agent` (the box end of a tunnel) never comes through the core from any restricted origin: serve answers it
-// itself (cli/serve ForwardPipe).
-func servedForwardRead(w *wire.Call) bool {
-	if w.Origin != wire.OriginServe {
-		return false
-	}
+// forwardLook reports a call that only looks at a device's forwards, whatever its origin: `forward ls|address`. They change
+// nothing and the legacy CLI answered them as the member like any read, for serve's token scope, an agent's Code Mode and MCP
+// tools, and the forced command of an older client alike. `ended` is not one of them: it marks a live forward ended and puts a
+// name's DNS socket back (REVIEW-1704 S1) and is the supervisor's own step now; `forward agent` (the box end of a tunnel) never
+// comes through the core from any restricted origin: serve answers it itself (cli/serve ForwardPipe).
+func forwardLook(w *wire.Call) bool {
 	var fields map[string]json.RawMessage // the exact key: a struct would read "Action" as "action" too
 	var action string
 	if json.Unmarshal(w.Args, &fields) != nil || json.Unmarshal(fields["action"], &action) != nil {

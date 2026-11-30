@@ -2533,6 +2533,7 @@ def flow_text_as_caller(text: str, source_name: str | None, device: str | None, 
 
 
 RESTRICTED_FORWARD_COMMANDS = frozenset(('forward', action) for action in ('add', 'allow', 'disallow', 'rm', 'agent'))
+RESTRICTED_FORWARD_STEPS = frozenset(('_forward-agent', '_forward-ended'))   # the supervisor's own steps
 
 
 def restricted_origin() -> str | None:
@@ -2656,7 +2657,7 @@ def main():
     if argv and argv[0] not in ('exec', 'mcp') and CU.help_requested(argv[1:]):
         # --help wins over positionals: `frostline add --help` was staged as a path ("no file or folder at --help")
         handover(passthrough, interactive, env_for(json_out))
-    if tuple(argv[:2]) in RESTRICTED_FORWARD_COMMANDS and origin:
+    if (tuple(argv[:2]) in RESTRICTED_FORWARD_COMMANDS or argv[:1] and argv[0] in RESTRICTED_FORWARD_STEPS) and origin:
         sys.exit(_out_fail(cmd, json_out, 'forward changes require a direct shell as your Unix account',
                            'frostline forward ls', error='permission'))
     if argv[:2] == ['forward', 'agent']:

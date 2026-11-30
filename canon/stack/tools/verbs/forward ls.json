@@ -11,7 +11,7 @@
       "device_gate": "owner",
       "screen": false,
       "shared_box": "member",
-      "stdin": true,
+      "stdin": false,
       "default_deadline_s": null,
       "serve_scope": [
         "forward"
@@ -20,13 +20,9 @@
     "kit": [
       "frostline.py",
       "frostline_core.py",
-      "frostline_forward.py",
       "frostline_guard.py",
       "frostline_human.py",
-      "frostline_mount.py",
-      "frostline_nsguard.py",
-      "frostline_parser.py",
-      "frostline_users.py"
+      "frostline_parser.py"
     ],
     "policy": [
       "forward",

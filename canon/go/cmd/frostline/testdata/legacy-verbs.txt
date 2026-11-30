@@ -6,7 +6,6 @@ bench
 data
 doctor
 flow
-forward
 frame
 gc
 help

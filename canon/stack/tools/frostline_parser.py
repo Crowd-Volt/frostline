@@ -314,14 +314,27 @@ def build_parser(
         )
         fwp.add_argument(
             "action",
-            choices=["ls", "address", "agent", "ended"],
+            choices=["ls", "address", "agent"],
             help="ls: this device's live forwards; address: the loopback address this device reaches them at; agent: the box end, started by the laptop client (frames on stdin/stdout)",
         )
         fwp.add_argument("--id", help=argparse.SUPPRESS)
         fwp.add_argument("--port", type=int, help=argparse.SUPPRESS)
         fwp.add_argument("--name", help=argparse.SUPPRESS)
-        fwp.add_argument("--why", help=argparse.SUPPRESS)
         fwp.add_argument("--localhost", action="store_true", help=argparse.SUPPRESS)
+    if wanted("_forward-agent"):
+        fa = sub.add_parser(
+            "_forward-agent"
+        )  # (hidden): the box end of a forward, started by the forward supervisor as the service user (frostline_forward_lease)
+        fa.add_argument("--id", required=True)
+        fa.add_argument("--port", type=int, required=True)
+        fa.add_argument("--name")
+        fa.add_argument("--localhost", action="store_true")
+    if wanted("_forward-ended"):
+        fe = sub.add_parser(
+            "_forward-ended"
+        )  # (hidden): the forward supervisor's note that an agent ended: its record says why and the device's DNS socket is put back
+        fe.add_argument("--id", required=True)
+        fe.add_argument("--why", required=True)
     registered("STATS")
     if wanted("open-url"):
         link = sub.add_parser(

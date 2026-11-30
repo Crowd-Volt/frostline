@@ -42,7 +42,7 @@ func TestAnInputWithNothingUpSaysNoAppIsRunning(t *testing.T) {
 			if grant.Valid() || denial != nil && tc.want || refusal != nil {
 				t.Fatalf("permit: %v %v %v %v", grant.Valid(), deferred.Valid(), denial, refusal)
 			}
-			printed, out, ok := server.nothingRunning(t.Context(), caller, verb, w, deferred)
+			printed, out, ok := server.nothingRunning(t.Context(), caller, verb, w, noArgs{}, deferred)
 			if ok != tc.want {
 				t.Fatalf("answered %v, want %v (device %q): %s", ok, tc.want, w.Device, printed)
 			}
@@ -101,12 +101,54 @@ func TestADownOfANamedDeviceNeverStartedIsAnsweredAsNothingRunning(t *testing.T)
 			if refusal != nil {
 				t.Fatalf("refused: %v", refusal)
 			}
-			printed, out, ok := server.nothingRunning(t.Context(), caller, verb, w, deferred)
+			printed, out, ok := server.nothingRunning(t.Context(), caller, verb, w, noArgs{}, deferred)
 			if ok != tc.want {
 				t.Fatalf("answered %v, want %v: %s", ok, tc.want, printed)
 			}
 			if ok && (out.Code != 3 || !strings.Contains(string(printed), `"no-session"`)) {
 				t.Fatalf("outcome %+v %s", out, printed)
+			}
+		})
+	}
+}
+
+// `forward` on a device nobody owns yet is answered for a device its caller may start (their own names and namespace u<uid>-NAME,
+// where a client arms forwards before `up`), and refused for any other, as stock `forward` did (frostline_users.device_check).
+func TestAForwardOfADeviceNeverStartedIsAnsweredOnlyForADeviceTheCallerMayStart(t *testing.T) {
+	t.Parallel()
+	answer := func(call *Request) Reply {
+		_, _ = call.Stdout.Write([]byte(`{"ok":true,"cmd":"forward","device":"` + string(call.Device) + `"}` + "\n"))
+		return Reply{}
+	}
+	idleHandler := func(context.Context, *Request) (Reply, error) { return Reply{}, nil }
+	natives, err := NewNatives(Native{Name: "forward", Handle: idleHandler, Repeat: Converges, Gate: GrantRequired, OwnDevice: true,
+		NothingRunning: answer, NothingRunningNamed: true, StartScoped: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, device string
+		want         bool
+	}{
+		{name: "the default device", device: "alice", want: true},
+		{name: "a name in their own namespace", device: "u1001-web", want: true},
+		{name: "another member's namespace", device: "u1002-web"},
+		{name: "a plain name outside every namespace", device: "web-dev"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := &Server{cfg: Config{Facts: scopeFacts{map[string]string{}}, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+				Sessions: &scopeSessions{live: map[string][]string{}}, Natives: natives}}
+			verb := &Verb{Name: "forward", Impl: ImplGo}
+			w := &wire.Call{Verb: "forward", Device: wire.DeviceID(tc.device), Reply: wire.ReplyText, Output: wire.OutputJSON}
+			caller := authz.Caller{Team: true, Account: "alice"}
+			_, deferred, _, refusal := server.permit(caller, verb, w, noArgs{})
+			if refusal != nil {
+				t.Fatalf("refused: %v", refusal)
+			}
+			printed, _, ok := server.nothingRunning(t.Context(), caller, verb, w, noArgs{}, deferred)
+			if ok != tc.want || (ok && !strings.Contains(string(printed), `"device":"`+tc.device+`"`)) {
+				t.Fatalf("answered %v, want %v: %s", ok, tc.want, printed)
 			}
 		})
 	}

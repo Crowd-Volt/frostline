@@ -407,6 +407,8 @@ func (r *run) human(reply *object) service.Reply {
 		text = findLines(reply)
 	case "logs":
 		text = logsHuman(reply)
+	case "forward":
+		text = forwardHuman(reply)
 	case "net":
 		text = strings.Join(netLines(reply), "\n")
 	case "open-url":

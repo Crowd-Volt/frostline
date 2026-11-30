@@ -356,3 +356,20 @@ func TestOpenURLAndNetProbeActOnTheCallersOwnDeviceOnly(t *testing.T) {
 		}
 	}
 }
+
+// forward acts on a device the caller owns, whatever its action: another member's device is refused (a member's --force too), and the
+// supervisor-owned forward of an admin's --force is the only way across.
+func TestForwardActsOnTheCallersOwnDeviceOnly(t *testing.T) {
+	fx := load(t)
+	bob, carol := Caller{Account: "bob", Team: true}, Caller{Account: "carol", Team: true}
+	d, ok := Decide(bob, &Request{Verb: "forward", Device: "alice"}, fx).(Denied)
+	if !ok || d.Denial.Owner != "alice" {
+		t.Errorf("bob listed alice's forwards")
+	}
+	if _, ok := Decide(bob, &Request{Verb: "forward", Device: "alice", Force: true}, fx).(Denied); !ok {
+		t.Error("a member's --force passed for forward")
+	}
+	if a, ok := Decide(carol, &Request{Verb: "forward", Device: "alice", Force: true}, fx).(Allowed); !ok || !a.Valid() {
+		t.Error("an admin's --force refused for forward")
+	}
+}

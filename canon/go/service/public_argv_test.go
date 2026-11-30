@@ -19,7 +19,6 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		"artifacts":  {"list", "--cursor=--device=foreign"},
 		"data":       {"list"},
 		"flow":       {"/flow"},
-		"forward":    {"ls"},
 		"frame":      {"status"},
 		"motion":     {"list"},
 		"pinch":      {"1.5"},
@@ -39,12 +38,6 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 	for name, route := range publicLegacyRoutes(cat) {
 		count++
 		t.Run(name, func(t *testing.T) {
-			if name == "forward" { // registered without being audited: only its two reads decode (forwardReadDecoder)
-				if registered[name] == nil || route.audited {
-					t.Fatalf("forward must be registered through its read decoder and stay out of the audited set")
-				}
-				return
-			}
 			if route.audited != (registered[name] != nil) {
 				t.Fatalf("audit state does not match dispatch registration")
 			}
@@ -73,7 +66,7 @@ func TestEveryPublicLegacyRouteEncodesItsArguments(t *testing.T) {
 		})
 		delete(custom, name)
 	}
-	if count != 35 || len(custom) != 0 {
+	if count != 34 || len(custom) != 0 {
 		t.Fatalf("%d public routes, orphan fixtures: %v", count, custom)
 	}
 }
@@ -99,9 +92,6 @@ func TestExactAuditedLegacySet(t *testing.T) {
 	registered := slices.Sorted(maps.Keys(SchemaDecoders(catalog(t))))
 	var got, coreOnly []string
 	for _, name := range registered {
-		if name == "forward" {
-			continue // decoded by forwardReadDecoder, checked in forward_served_decoder_test.go; not an audited legacy route
-		}
 		status, _ := schema.CoreRoute(name)
 		switch status {
 		case schema.RoutePublic:
@@ -127,7 +117,7 @@ func TestExactAuditedLegacySet(t *testing.T) {
 
 func TestNativeVerbsDecodeThroughTheGeneratedGrammar(t *testing.T) {
 	got := slices.Sorted(maps.Keys(NativeDecoders(catalog(t))))
-	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "back", "devices", "down", "expect", "find", "key", "logs", "look", "multitouch", "net", "open-url", "ps", "relaunch", "remove", "screenshot", "swipe", "tap", "tap-label", "type", "ui-tree", "up", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
+	if want := []string{"_blob", "_enroll", "_owner", "_session", "add", "apps", "back", "devices", "down", "expect", "find", "forward", "key", "logs", "look", "multitouch", "net", "open-url", "ps", "relaunch", "remove", "screenshot", "swipe", "tap", "tap-label", "type", "ui-tree", "up", "wait-for", "wait-stable"}; !slices.Equal(got, want) {
 		t.Fatalf("native decoders %v, want %v", got, want)
 	}
 }

@@ -528,7 +528,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
             what = 'device %s (the default device of %s)' % (device, ', '.join(holders))
         elif live:
             what = 'device %s (started before multi-user mode, so it belongs to the admins)' % device
-        elif cmd in ('up', 'forward', 'push-file') and not may_start(user, device, devdir):
+        elif cmd in ('up', 'forward', '_forward-agent', '_forward-ended', 'push-file') and not may_start(user, device, devdir):
             # forward (review 8 H1): a forward set up on a name its user has not started yet would serve THAT user's app
             # from the next `up` on; so a forward goes only where the caller may start a session
             # lab 4 DOGFOOD-1 #3 (S1): a member's agent took the shared d1 through --device auto and left it running; members
@@ -556,7 +556,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
 # lab 4 L4-0228 (#438 review H1): the hidden commands a member may type (through the client): _shot (the client's screenshot
 # copy) and _scrub (a scoreboard run's secret scrub, limited to the caller's own runs by cmd_scrub). The rest (_supervise,
 # _cache-build, _views-gc, ...) and prewarm/ls-prep are the runtime's own: the CLI starts them with GATE_ENV set.
-MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run', '_blob', '_enroll'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; _warm-app (add's warm-up) is the core's own step now, like `_down-step`. NOT `_down-step`: it is the core's own step, not a command anyone may type (frostline_core.main refuses it without the core's FROSTLINE_CORE_STEP)
+MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run', '_blob', '_enroll', '_forward-agent', '_forward-ended'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; _warm-app (add's warm-up) is the core's own step now, like `_down-step`. NOT `_down-step`: it is the core's own step, not a command anyone may type (frostline_core.main refuses it without the core's FROSTLINE_CORE_STEP)
 # lab 4 L4-0228 (#438 review C2): what a member may run of setup and update (they read; everything else changes the box)
 MEMBER_SETUP_FLAGS = {'setup': {'--status', '--list', '--json', '-h', '--help'}, 'update': {'--list', '--json', '-h', '--help'}}
 

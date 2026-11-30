@@ -372,6 +372,14 @@ func mayStart(c Caller, admin bool, device, owner string, v *view) bool {
 	return (ok && td == device) || owner == c.Account || sessionRE.MatchString(device)
 }
 
+// MayStartDevice is frostline_users.may_start without its live part: whether the caller may start a session on a device nobody
+// owns yet (an admin any, a member their own names, tool device and namespace). A box whose records cannot be read says no.
+func MayStartDevice(c Caller, device string, f Facts) bool {
+	v := &view{f: f}
+	ok := mayStart(c, isAdmin(c, v), device, "", v)
+	return ok && v.err == nil
+}
+
 func memberSpace(uid uint32) string { return fmt.Sprintf("u%d-", uid) }
 
 // MemberDevice is frostline_users.member_device: the device a member's name means. Their own names stay (the default

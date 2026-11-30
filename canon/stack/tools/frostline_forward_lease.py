@@ -765,12 +765,12 @@ def supervise(state, svc, caller, args, uid, fw=None, launch=None, note=None):
         # THE BOUNDARY (REVIEW-1708 S2): stdin is inherited, never read here. It is the member's remote stream (the laptop's frames,
         # relayed by serve and the forward broker), and the unit the broker runs in does not contain uid 0 (PID 1 and root-owned
         # files are reachable). Only the svc agent below parses those bytes; root must never read, peek at or wait on fd 0.
-        return subprocess.Popen([sys.executable, '-B', str(cli), *device, 'forward', 'agent', '--id', args.id, '--port', str(args.port), *name, *(['--localhost'] if localhost else [])],
+        return subprocess.Popen([sys.executable, '-B', str(cli), *device, '_forward-agent', '--id', args.id, '--port', str(args.port), *name, *(['--localhost'] if localhost else [])],
                                 env=dict(env, **fds_env), pass_fds=pass_fds, start_new_session=True, preexec_fn=_pdeathsig, **as_svc)
 
     def default_note(text):
         try:   # status says the forward ended and why; the device's DNS socket is put back (review 10 N5)
-            subprocess.run([sys.executable, '-B', str(cli), *device, 'forward', 'ended', '--id', args.id, '--why', text],
+            subprocess.run([sys.executable, '-B', str(cli), *device, '_forward-ended', '--id', args.id, '--why', text],
                            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, **as_svc)
         except (OSError, subprocess.TimeoutExpired):
             pass

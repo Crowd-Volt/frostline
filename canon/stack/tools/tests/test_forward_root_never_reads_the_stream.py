@@ -72,7 +72,7 @@ class RootNeverReadsTheStream(unittest.TestCase):
                 for kw in node.keywords:
                     if kw.arg == "stdin":
                         stdin_args.append((node.lineno, ast.unparse(kw.value)))
-        self.assertTrue(stdin_args, "the `forward ended` note lost its stdin=DEVNULL")
+        self.assertTrue(stdin_args, "the `_forward-ended` note lost its stdin=DEVNULL")
         for line, value in stdin_args:
             self.assertEqual(
                 value,
