@@ -65,7 +65,7 @@ d.type("2125550142", {via: "text"});
 d.key("return");
 const code = d.wait(() => d.look().labels?.find((l) => /code/i.test(l.label)) ?? null, {timeout: 20});
 console.log("code screen after", Date.now() - t0, "ms");
-d.expect({visible: code.value.label, gone: "Phone number"});
+d.expect({visible: code.value.label, gone: "Phone number", timeout: 15});
 ```
 
 A teammate, a laptop without ssh, and what a laptop context does not carry yet: `frostline help team`.

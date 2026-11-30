@@ -60,7 +60,8 @@ interface FrostlineArtifacts {
 interface FrostlineTeardownResource { kind: "runtime-processes" | "private-mounts" | "supervisor" | "exec" | "device"; pid?: number; count?: number; device?: string | null }
 interface FrostlineTeardown extends FrostlineLifecycle { teardown: "complete" | "already-stopped"; remaining_resources: FrostlineTeardownResource[] }
 interface FrostlineLifecycle extends FrostlineResult { already?: boolean; state?: string; session?: string; device?: string; ready_by?: string; ready_wait_ms?: number; ready_reason?: string | null; generation?: number; relaunch_s?: number; cleanup_verified?: boolean; runtime_stopped?: boolean; app_alive?: boolean; remaining_s?: number }
-interface FrostlineAction extends FrostlineResult { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean } }
+interface FrostlineExpectTimeout { met?: boolean; step?: number; waited_app_ms?: number; timeout_s?: number; timeout_default?: true; slow?: { waited_s: number; timeout_s: number }; [key: string]: unknown }
+interface FrostlineAction extends FrostlineResult, FrostlineExpectTimeout { label?: string; x?: number; y?: number; settled?: boolean; effect?: { screen_changed?: boolean }; expect?: FrostlineExpectTimeout }
 interface FrostlineExpectationScreen { labels: string[]; diff: { added: string[]; removed: string[]; changed: string[] } | null }
 interface FrostlineError extends Error { name: "FrostlineError"; code: string; call: string; reply: FrostlineErrorReply; first_unmet?: string; screen?: FrostlineExpectationScreen; rows?: FrostlineRow[]; teardown?: "partial" | "unverified"; remaining_resources?: FrostlineTeardownResource[]; artifact?: FrostlineArtifact; image_reason?: string; url_schemes?: string[]; next?: string; last?: unknown }
 interface FrostlineWait extends FrostlineResult { run_elapsed_ms: number; waited_ms?: number; value?: unknown; polls?: number }
@@ -116,7 +117,7 @@ interface FrostlineDevice {
   wait(label: string, options?: { gone?: boolean; contains?: boolean; timeout?: number }): FrostlineWait;
   wait(predicate: () => unknown, options?: { timeout?: number; every?: number }): FrostlineWait;
   wait(options: { still: true; ms?: number; or_after?: number; timeout?: number }): FrostlineWait;
-  /** Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineError (code expectation) with first_unmet and the last visible screen labels. */
+  /** Assert visibility, disappearance, change or navigation. An unmet assertion throws FrostlineError (code expectation) with first_unmet and the last visible screen labels. It waits 10 s of app time by default (timeout sets it; a saved check should): the met answer says timeout_s, and slow when it passed after more than half of it. */
   expect(options: { visible?: string | string[]; gone?: string | string[]; change?: boolean; navigated?: boolean; contains?: boolean; timeout?: number }): FrostlineAction;
   /** Read a bounded, redacted window of device logs. */
   logs(options?: { source?: "js" | "native" | "app-stdout"; tail?: number; grep?: string; sinceLast?: boolean }): FrostlineLogs;

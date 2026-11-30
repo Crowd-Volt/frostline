@@ -38,6 +38,7 @@ MAX_SCRIPT_BYTES = 64 * 1024
 MAX_REQ_BYTES = 64 * 1024
 MAX_REPLY_BYTES = 4 * 1024 * 1024
 MAX_CALLS = 2000
+EXPECT_TIMEOUT_S = 10.0   # how long an expectation waits when the script names no timeout (app seconds)
 DEFAULT_TIMEOUT_S = 300.0
 MAX_TIMEOUT_S = 600.0
 DEFAULT_OUT_TOKENS = 3000
@@ -1145,6 +1146,15 @@ class Broker:
             raise ValueError('motion workspace cannot use symlinks')
         return workspace / f'.motion-last-{key}'
 
+    @staticmethod
+    def _expect_timeout(met: object, given: object) -> None:
+        """a met expectation says which timeout it had (the default is not in the script) and, past half of it, that it was slow"""
+        if isinstance(met, dict) and 'met' in met:
+            used = float(str(given).removesuffix('s')) if given else EXPECT_TIMEOUT_S
+            met.update(timeout_s=used, **({} if given else {'timeout_default': True}))
+            if (waited := met.get('waited_app_ms')) and waited / 1000 > used / 2:
+                met['slow'] = {'waited_s': round(waited / 1000, 1), 'timeout_s': used}
+
     def _generic_call(self, args, seq, started):
         from frostline_run_verbs import (
             artifact_path,
@@ -1235,6 +1245,8 @@ class Broker:
             for target in targets:
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             reply = self._run_cli(argv, input_data=input_data)
+            if name == 'expect':
+                self._expect_timeout(reply, flags.get('timeout'))
             if not isinstance(reply, dict):
                 return self._reject(name, seq, started, 'the verb returned no result object', error='protocol-error')
             if result_size(reply) > MAX_CALL_REPLY_BYTES:
@@ -1651,6 +1663,8 @@ class Broker:
             res = self._run_cli(_with_expect(argv, expect_flags) if final else argv, max_seconds=max_seconds)
             if not isinstance(res, dict) or not res.get('ok') or result_size(res) > MAX_CALL_REPLY_BYTES:
                 break
+        if expect_flags and isinstance(res, dict):
+            self._expect_timeout(res.get('expect'), expect_flags.get('expect-timeout'))
         from_verb = isinstance(res, dict) and 'cmd' in res and result_size(res) <= MAX_CALL_REPLY_BYTES
         verb_ok = from_verb and bool(res.get('ok'))
         dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
