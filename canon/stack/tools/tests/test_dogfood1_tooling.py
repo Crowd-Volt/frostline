@@ -1,15 +1,10 @@
 """tooling lane, DOGFOOD-1 items 10, 22, 23: a flow file directly in the home folder, ui-tree --text, and a flow failure that
 says what was on screen and where a picture the caller can open is.
 Run: python3 -m unittest canon/stack/tools/tests/test_dogfood1_tooling.py"""
-import io
-import json
 import os
 import sys
-import tempfile
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest import mock
 
 from _scratch import scratch_dir
 
@@ -19,7 +14,6 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-df1-'))
 sys.argv = ['frostline']
 sys.dont_write_bytecode = True
-import frostline_client as FCL  # noqa: E402
 import frostline_core as F  # noqa: E402
 
 # the service CLI, faked: records its argv; FAKE_MODE fail = a step failed (exit 11) after writing the failure picture where
@@ -48,120 +42,6 @@ print(json.dumps({'ok': True, 'cmd': 'flow', 'file': str(flow)}))
 '''
 
 
-class Client(unittest.TestCase):
-    def setUp(self):
-        self.t = Path(scratch_dir(self.addCleanup))
-        self.home = self.t / 'home'
-        self.home.mkdir()
-        self.fake = self.t / 'fake_cli.py'
-        self.fake.write_text(FAKE)
-        self.seen = self.t / 'seen.json'
-        self.stages = self.t / 'stages'
-        self.stages.mkdir(mode=0o711)
-        self.shot = self.home / 'flow-failure-000000.png'
-        os.environ['FAKE_SEEN'] = str(self.seen)
-        os.environ.pop('FAKE_MODE', None)
-        self.p = [mock.patch.object(FCL, 'dispatch_argv', lambda args, interactive: [sys.executable, '-B', str(self.fake)] + list(args)),
-                  mock.patch.object(FCL, 'stage_root', lambda: self.stages),
-                  mock.patch.object(FCL, 'must_stage', return_value=True),
-                  mock.patch.object(FCL, 'team_member', return_value=False),
-                  mock.patch.object(FCL, 'local_png', lambda stem: self.shot),
-                  mock.patch.object(FCL.Path, 'home', classmethod(lambda cls: self.home))]
-        for x in self.p:
-            x.start()
-        self.flow = self.home / 'about.yaml'
-        self.flow.write_text('appId: example.app\n---\n- assertVisible: About\n')
-
-    def tearDown(self):
-        for x in self.p:
-            x.stop()
-        os.environ.pop('FAKE_MODE', None)
-
-    def run_flow(self, *more):
-        raw = ['flow', str(self.flow)] + list(more)
-        out, err = io.StringIO(), io.StringIO()
-        out.buffer = io.BytesIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            rc = FCL.yaml_flow_as_caller(raw, raw, True, False)
-        text = out.buffer.getvalue().decode() + out.getvalue()
-        return rc, [json.loads(l) for l in text.splitlines() if l.startswith('{')], err.getvalue()
-
-    def test_a_flow_file_directly_in_the_home_folder_runs(self):   # item 10: it was refused ("will not copy your home")
-        (self.home / 'notes.txt').write_text('not part of the flow')
-        rc, rows, err = self.run_flow()
-        self.assertEqual(rc, 0, err)
-        sent = json.loads(self.seen.read_text())
-        self.assertEqual(Path(sent[1]).name, 'about.yaml')
-        self.assertNotEqual(Path(sent[1]), self.flow)                  # the service read a copy ...
-        self.assertTrue(str(sent[1]).startswith(str(self.stages)))
-        self.assertEqual(rows[-1]['file'], str(self.flow))             # ... and the result names the caller's file
-        self.assertIn('took only about.yaml', err)
-        self.assertEqual(list(self.stages.iterdir()), [])              # nothing of the home was left in a stage
-
-    def test_only_the_one_file_is_copied(self):
-        (self.home / 'notes.txt').write_text('not part of the flow')
-        # the member snapshot beside the copy (about.yaml.fl-input.tar) is the same file, archived for the service
-        self.fake.write_text(FAKE + "\nassert sorted(p.name for p in flow.parent.iterdir() if not p.name.endswith('.fl-input.tar')) == ['about.yaml'], list(flow.parent.iterdir())\n")
-        self.assertEqual(self.run_flow()[0], 0)
-
-    def test_a_flow_only_its_owner_can_read_says_what_to_run(self):
-        self.flow.chmod(0o600)
-        rc, rows, err = self.run_flow()
-        self.assertNotEqual(rc, 0)
-        self.assertEqual(rows[-1]['error'], 'stage')
-        self.assertIn('chmod 644 %s' % self.flow, rows[-1]['next'])
-        self.assertFalse(self.seen.exists())
-
-    def test_a_flow_in_its_own_folder_is_staged_as_before(self):
-        d = self.home / 'flows'
-        d.mkdir()
-        self.flow = d / 'about.yaml'
-        self.flow.write_text('appId: example.app\n---\n- runFlow: sub.yaml\n')
-        (d / 'sub.yaml').write_text('appId: example.app\n---\n- launchApp\n')
-        self.fake.write_text(FAKE + "\nassert (flow.parent / 'sub.yaml').is_file()\n")
-        rc, rows, err = self.run_flow()
-        self.assertEqual(rc, 0, err)
-        self.assertNotIn('took only', err)
-
-    def test_failure_picture_is_handed_to_the_caller(self):   # item 23, no --output
-        os.environ['FAKE_MODE'] = 'fail'
-        rc, rows, err = self.run_flow()
-        self.assertEqual(rc, 11)
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0]['screenshot'], str(self.shot))
-        self.assertEqual(self.shot.read_bytes(), b'\x89PNG fake')
-        self.assertEqual(os.stat(self.shot).st_uid, os.getuid())
-        self.assertEqual(list(self.stages.iterdir()), [])
-
-    def test_failed_flow_with_output_is_one_error_and_no_stage_left(self):   # it added "service failed; output stage retained"
-        os.environ['FAKE_MODE'] = 'fail'
-        out = self.t / 'out'
-        out.mkdir()
-        rc, rows, err = self.run_flow('--output', str(out))
-        self.assertEqual(rc, 11)
-        self.assertEqual([r['error'] for r in rows], ['flow-failed'])
-        self.assertEqual(rows[0]['screenshot'], str(out / 'failure.png'))
-        self.assertEqual(sorted(p.name for p in out.iterdir()), ['failure.png', 'report.json'])
-        self.assertEqual(list(self.stages.iterdir()), [])
-        self.assertNotIn('--failure-copy', json.loads(self.seen.read_text()))
-
-    def test_another_failure_still_keeps_the_output_stage(self):   # exit codes other than a failed step: unchanged
-        os.environ['FAKE_MODE'] = 'fail'
-        self.fake.write_text(FAKE.replace('sys.exit(11)', 'sys.exit(7)'))
-        out = self.t / 'out'
-        out.mkdir()
-        rc, rows, err = self.run_flow('--output', str(out))
-        self.assertEqual(rc, 7)
-        self.assertEqual(rows[-1]['error'], 'publication')
-        self.assertEqual(len(list(self.stages.iterdir())), 1)
-
-    def test_team_member_and_dry_run_ask_for_no_copy(self):
-        self.assertEqual(self.run_flow('--dry-run')[0], 0)
-        self.assertNotIn('--failure-copy', json.loads(self.seen.read_text()))
-        with mock.patch.object(FCL, 'team_member', return_value=True), mock.patch.object(FCL, 'snapshot_archive', lambda p: None):
-            self.run_flow()
-        self.assertNotIn('--failure-copy', json.loads(self.seen.read_text()))
-
 
 class Service(unittest.TestCase):
     def test_failure_tail(self):
@@ -177,8 +57,8 @@ class Service(unittest.TestCase):
 
     def test_flow_and_ui_tree_options(self):
         p = F.parser()
-        a = p.parse_args(['flow', 'x.yaml', '--failure-copy', '/s', '--failure-as', '/home/u/f.png'])
-        self.assertEqual((a.failure_copy, a.failure_as), ('/s', '/home/u/f.png'))
+        a = p.parse_args(['flow', 'x.yaml', '--flow-root', '/home/u', '--failure-as', '/home/u/f.png'])
+        self.assertEqual((a.flow_root, a.failure_as), ('/home/u', '/home/u/f.png'))
         self.assertTrue(p.parse_args(['ui-tree', '--text']).text)
         self.assertFalse(p.parse_args(['ui-tree']).text)
 

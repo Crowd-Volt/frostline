@@ -1,0 +1,177 @@
+package lifecycleverbs
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/ports"
+	"frostline/schema"
+	"frostline/service"
+)
+
+const (
+	// flowMaxTar is the most one flow's folder may be as a tar: the files within 64 MiB and their headers.
+	flowMaxTar = 80 << 20
+	// flowWallTime is the most one flow may run: the engine stops after that, whatever its own --deadline says.
+	flowWallTime = time.Hour
+)
+
+// Flow serves `frostline flow` (frostline_core.cmd_flow): a Maestro flow, run on the caller's device by the Python flow engine,
+// which is a hidden step behind this verb. Go answers the call: it reads the arguments, holds the caller's files (the flow and the
+// folder it brings along) and environment values in a private run folder the engine reads, and hands back the folder the caller
+// asked for and the failure picture. The engine's own answer (its report, the step that failed) goes out as it prints it, and its
+// exit status is the call's: 0 passed, 11 a step failed, 2 usage.
+type Flow struct {
+	Runs   ports.FlowRuns
+	Budget Budget
+}
+
+// Native is `flow`, ready to register. A flow acts on the caller's own device (the engine takes its default as the CLI always
+// did) and checks the device itself, as the caller, before it acts: it takes the late write gate. Running the same flow again runs
+// its steps again, as it always did; the engine and the device's own state decide what a second run finds. It shares its device
+// with the calls that look at it and stop it, as every legacy verb did.
+func (h *Flow) Native() service.Native {
+	return service.Native{Name: "flow", Handle: h.Handle, Repeat: service.Converges, Gate: service.LateWrite, OwnDevice: true, Concurrent: true}
+}
+
+func flowUsage(message string) error { return failure(wire.CodeUsage, message) }
+
+// Handle answers one flow call.
+func (h *Flow) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
+	args, ok := typedArgs[schema.FlowArgs](c.Args)
+	if !ok || args.File == nil {
+		return service.Reply{}, flowUsage("flow takes a flow file")
+	}
+	if problem := flowProblem(args); problem != "" {
+		return service.Reply{}, flowUsage(problem)
+	}
+	if len(args.Env) > 0 || len(args.EnvFile) > 0 {
+		return service.Reply{}, flowUsage("flow environment values must use the typed secret field: a value on a command line or a path to read as the service never reaches the engine")
+	}
+	if c.InputFile == nil || c.InputKind != wire.FDInDir {
+		return service.Reply{}, failure(wire.CodeUsage, "flow needs its folder: run it through the frostline command")
+	}
+	if c.InputApp != nil {
+		return service.Reply{}, flowUsage("flow --app takes the name of an added app: add " + deref0(args.App) + " first (frostline add PATH), then frostline flow FILE --app NAME")
+	}
+	st, err := c.InputFile.Stat()
+	if err != nil || st.Size() < 1 || st.Size() > flowMaxTar {
+		return service.Reply{}, failure(wire.CodeUsage, "the flow's folder is empty or over 64 MiB")
+	}
+	hold, err := h.Budget.Reserve(ctx, c.Principal.Account, c.Principal.UID, st.Size())
+	if err != nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "there is no room to hold the flow's folder: try again when your other transfers end")
+	}
+	defer h.Budget.Release(hold)
+	step := &ports.FlowStep{Env: c.Env, Stdout: c.Stdout, Stderr: c.Stderr, Commit: c.Commit, Output: string(c.Output), Device: string(c.Device),
+		Args: c.Args.Argv(), RunOwnerOnly: c.RunOwnerOnly, WantOutput: args.Output != nil, WantPicture: args.FailureAs != nil,
+		Tree: func(dst io.Writer, limit int64) (int64, error) { return wire.Quarantine(dst, c.InputFile, limit) }}
+	if c.Principal.Role != local.RoleService {
+		step.Account = c.Principal.Account
+	}
+	if c.TTY.Stdout {
+		step.Cols = c.TTY.Cols
+	}
+	if len(c.FlowEnv) > 0 {
+		if step.Stdin, err = flowEnvStdin(c.FlowEnv); err != nil {
+			return service.Reply{}, failure(wire.CodeUsage, err.Error())
+		}
+		step.Args = append([]string{"--env-file=-"}, step.Args...)
+	}
+	runCtx, stop := context.WithTimeout(ctx, flowWallTime)
+	defer stop()
+	ran, err := h.Runs.Run(runCtx, step)
+	defer func() {
+		for _, file := range []*os.File{ran.Output, ran.Picture} {
+			if file != nil {
+				_ = file.Close()
+			}
+		}
+	}()
+	switch {
+	case errors.Is(err, ports.ErrFlowNotCommitted):
+		return service.Reply{Code: local.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage, Effect: wire.EffectNone}}, nil
+	case err != nil && !ran.Started:
+		if ctx.Err() != nil {
+			return service.Reply{Code: 130}, nil // the call ended before the engine started: the pipeline reports it
+		}
+		_, _ = fmt.Fprintf(c.Stderr, "frostline: could not start the command: %v\n", err)
+		return service.Reply{Code: 22}, nil
+	case err != nil && ran.Code == 0:
+		// The engine said success but its output did not all arrive, or what it left could not be taken: not a success.
+		return service.Reply{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
+			Message: "the command's output was cut off: " + err.Error(), Effect: wire.EffectUnknown}}, nil
+	}
+	if err != nil { // the flow ended, but what it left for the caller could not be taken: its own exit status stands, and this says why
+		_, _ = fmt.Fprintf(c.Stderr, "frostline: the flow's output could not be handed over: %v\n", err)
+	}
+	if ctx.Err() == nil && c.Artifact != nil {
+		if sendErr := sendFlowArtifacts(c, ran); sendErr != nil {
+			return service.Reply{Code: 22, Started: true, Err: &wire.Error{Code: wire.CodeDeviceFailure,
+				Message: "the flow ran but its output could not be handed over: " + sendErr.Error(), Effect: wire.EffectUnknown}}, nil
+		}
+	}
+	return service.Reply{Code: ran.Code, Started: ran.Started}, nil
+}
+
+// flowProblem is what is wrong with a flow call's arguments, in the words the caller reads, or "".
+func flowProblem(args *schema.FlowArgs) string {
+	file, root := deref0(args.File), deref0(args.FlowRoot)
+	switch ext := strings.ToLower(path.Ext(file)); {
+	case ext != ".yaml" && ext != ".yml":
+		return "flow takes a .yaml or .yml file (a .json flow runs on your machine)"
+	case !flowPath(file) || !flowPath(root) || path.Dir(file) == file:
+		return "the flow's path must be absolute"
+	case file != root && !strings.HasPrefix(file, strings.TrimSuffix(root, "/")+"/"):
+		return "the flow is not inside the folder it was sent with"
+	case deref0(args.Secrets) != "":
+		return "--secrets is for .json flows, which run on your machine; a YAML flow takes --env-file"
+	}
+	return ""
+}
+
+// flowPath is an absolute, clean path with no NUL.
+func flowPath(p string) bool {
+	return filepath.IsAbs(p) && path.Clean(p) == p && !strings.ContainsRune(p, 0) && !slices.Contains(strings.Split(p, "/"), "..")
+}
+
+// sendFlowArtifacts hands the caller the folder they named and, when no folder was named, the picture of the screen at the step that
+// failed. The destination names are the arguments' own, so the front writes each as the caller.
+func sendFlowArtifacts(c *service.Request, ran ports.FlowRan) error {
+	if ran.Output != nil {
+		if err := c.Artifact(wire.Artifact{Name: "output", Kind: wire.ArtifactDir, Size: ran.OutputSize}, ran.Output); err != nil {
+			return err
+		}
+	}
+	if ran.Picture != nil {
+		return c.Artifact(wire.Artifact{Name: "failure_as", Kind: wire.ArtifactFile, Size: ran.PictureSize, Mode: 0}, ran.Picture)
+	}
+	return nil
+}
+
+// flowEnvStdin formats wire-validated values for the engine's env-file parser. That parser removes a matching pair of quotes
+// without interpreting escapes.
+func flowEnvStdin(values map[string]string) (*strings.Reader, error) {
+	if err := wire.ValidateFlowEnv(values); err != nil {
+		return nil, fmt.Errorf("flow environment: %w", err)
+	}
+	var body strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		body.WriteString(name)
+		body.WriteString("=\"")
+		body.WriteString(values[name])
+		body.WriteString("\"\n")
+	}
+	return strings.NewReader(body.String()), nil
+}

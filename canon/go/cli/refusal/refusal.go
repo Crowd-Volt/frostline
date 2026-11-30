@@ -5,6 +5,7 @@ package refusal
 import (
 	"os"
 	"os/user"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -103,6 +104,10 @@ func Removed(argv []string) string {
 		case flags["--recipe"]:
 			return "Use `frostline compare --flow FILE`."
 		}
+	case "flow":
+		if file := flowFile(argv[1:]); strings.EqualFold(filepath.Ext(file), ".json") {
+			return runLocally // a scoreboard flow runs on your machine
+		}
 	case "wait":
 		condition := flagValue(argv[1:], "--for")
 		if condition == "job" || strings.HasPrefix(condition, "job:") {
@@ -174,6 +179,28 @@ func flagValue(argv []string, flag string) string {
 		}
 		if i+1 < len(argv) {
 			return argv[i+1]
+		}
+	}
+	return ""
+}
+
+// flowValueOptions are the flow options that take the word after them as their value.
+var flowValueOptions = []string{"--app", "--secrets", "--output", "--variant", "--status-bar-time", "--env", "-e", "--env-file", "--app-id",
+	"--deadline", "--timeout", "--failure-as", "--flow-root"}
+
+// flowFile is the first word of a flow's arguments that is no option or option value, or "".
+func flowFile(args []string) string {
+	skip := false
+	for _, word := range args {
+		switch {
+		case skip:
+			skip = false
+		case word == "--":
+			return ""
+		case slices.Contains(flowValueOptions, word):
+			skip = true
+		case !strings.HasPrefix(word, "-"):
+			return word
 		}
 	}
 	return ""

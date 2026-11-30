@@ -40,3 +40,21 @@ func TestCommandKinds(t *testing.T) {
 		t.Fatalf("a plain look was refused: %q %q %q", kind, text, next)
 	}
 }
+
+// A scoreboard flow (.json) runs on the person's own machine; a YAML flow, whatever options come before it, is a flow of the box.
+func TestAJSONFlowRunsLocally(t *testing.T) {
+	for _, argv := range [][]string{
+		{"flow", "board.json"}, {"flow", "--app", "X", "board.JSON"}, {"flow", "-e", "A=b", "--output", "out", "dir/x.json", "--live"},
+	} {
+		if kind, text, _ := Command(argv); kind != render.ClientRemoved || !strings.Contains(text, "frostline forward PORT") {
+			t.Errorf("%q: %q %q", argv, kind, text)
+		}
+	}
+	for _, argv := range [][]string{
+		{"flow", "x.yaml"}, {"flow", "--app", "x.json", "x.yaml"}, {"flow", "-e", "A=x.json", "x.yml"}, {"flow", "--", "x.json"}, {"flow"},
+	} {
+		if _, text, _ := Command(argv); text != "" {
+			t.Errorf("%q was refused: %q", argv, text)
+		}
+	}
+}

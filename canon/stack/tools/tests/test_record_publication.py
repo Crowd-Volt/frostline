@@ -3,8 +3,6 @@
 Run the cross-UID case with existing root permissions only. It uses unallocated
 numeric UIDs solely in bounded reader subprocesses, never real accounts.
 """
-import io
-import json
 import os
 import pwd
 import subprocess
@@ -13,7 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
-from contextlib import ExitStack, redirect_stdout, redirect_stderr
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 from test_flow_maestro import F
@@ -76,31 +74,6 @@ class CopyBoundary(unittest.TestCase):
             finally:
                 r.chmod(0o700)
             self.assertEqual((r / 'video.mkv').read_bytes(), b'synthetic')
-
-    @unittest.skipIf(os.geteuid() == 0, 'permission denial requires an unprivileged reader')
-    def test_flow_public_result_fails_and_keeps_incomplete_output(self):
-        with tempfile.TemporaryDirectory() as td:
-            t = Path(td); stage = t / 'stage'; stage.mkdir(); flow = t / 'flow.yaml'; flow.write_text('---')
-            fake = t / 'cli.py'
-            fake.write_text("import sys, json; from pathlib import Path; "
-                            "p=Path(sys.argv[sys.argv.index('--output')+1])/'recording'; p.mkdir(); "
-                            "(p/'video.mkv').write_bytes(b'synthetic'); p.chmod(0); "
-                            "print(json.dumps({'ok':True}))")
-            out, err = io.StringIO(), io.StringIO(); out.buffer = io.BytesIO()
-            raw = ['flow', str(flow), '--output', str(t / 'out')]
-            try:
-                with patch.object(C, 'private_stage', return_value=stage), \
-                     patch.object(C, 'must_stage', return_value=False), \
-                     patch.object(C, 'dispatch_argv', side_effect=lambda a, _: [sys.executable, str(fake)] + a), \
-                     redirect_stdout(out), redirect_stderr(err):
-                    rc = C.yaml_flow_as_caller(raw, raw, True, False)
-                self.assertEqual(rc, 125)
-                self.assertFalse(json.loads(out.getvalue().splitlines()[-1])['ok'])
-                self.assertIn(str(stage), err.getvalue())
-                self.assertTrue(stage.exists())
-            finally:
-                (stage / 'recording').chmod(0o700)
-            self.assertEqual((stage / 'recording/video.mkv').read_bytes(), b'synthetic')
 
     def test_links_and_destination_directory_replacement_fail_closed(self):
         with tempfile.TemporaryDirectory() as td:

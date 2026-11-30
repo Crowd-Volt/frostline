@@ -17,7 +17,6 @@ os.environ.setdefault('FROSTLINE_HOME', str(HERE.parent))
 os.environ.setdefault('FROSTLINE_STATE', scratch_dir(prefix='fl-d3-'))
 sys.argv = ['frostline']
 import frostline_errors as ERR  # noqa: E402
-import session_store_fake as SSF  # noqa: E402
 
 
 def cli(argv, state, step: bool = False):
@@ -54,33 +53,14 @@ class Flow(unittest.TestCase):
         self.assertIn('launchApp', ERR.flow_no_app_next('f.yaml', None, 'dev.x.app'))
         self.assertIn('dev.x.app', ERR.flow_no_app_next('f.yaml', None, 'dev.x.app'))
 
-    def test_the_flow_command_names_its_own_app_not_the_last_one(self):
-        with tempfile.TemporaryDirectory() as d:
-            agent = Path(d, 'frostline-agent')
-            agent.mkdir()
-            # the session an earlier `up Preferences` left behind (F10: the hint was `frostline up Preferences`)
-            os.environ['FL_FAKE_SESSIONS'] = str(Path(d) / 'fake-sessions.json')
-            self.addCleanup(os.environ.pop, 'FL_FAKE_SESSIONS', None)
-            SSF.STORE.put('@solo', {'id': 'old', 'state': 'ended', 'reason': 'down', 'run': d, 't_up': 1.0,
-                                    'app': {'display': 'Preferences', 'source': '/x/Preferences.app'}})
-            f = Path(d, 'hello.yaml')
-            f.write_text('- tapOn: "Tapped 0×"\n')
-            rc, o = cli(['flow', str(f)], d)
-            self.assertEqual((rc, o['error']), (11, 'flow-failed'), o)
-            self.assertIn('no app is running', o['message'])
-            self.assertIn('launchApp', o['next'])
-            self.assertIn('frostline flow %s' % f, o['next'])
-            self.assertNotIn('up Preferences', o['next'])
+    def test_the_hint_names_the_flows_own_app_not_the_last_one(self):
+        n = ERR.flow_no_app_next('/home/u/hello.yaml', 'Hello')
+        self.assertIn('frostline flow /home/u/hello.yaml --app Hello', n)
+        self.assertNotIn('up Preferences', n)
 
     def test_an_unsupported_key_does_not_send_you_to_update(self):
-        with tempfile.TemporaryDirectory() as d:
-            f = Path(d, 'bad.yaml')
-            f.write_text('- launchApp\n- assertVisible:\n    text: Hello\n    timeout: 5000\n')
-            rc, o = cli(['flow', str(f)], d)
-            self.assertEqual((rc, o['error']), (12, 'unsupported'), o)
-            self.assertNotIn('frostline update', o['next'])           # F19: said on the newest kit
-            self.assertIn('frostline flow --help', o['next'])
-            self.assertIn('supported', o['message'])
+        self.assertNotIn('frostline update', ERR.FLOW_UNSUPPORTED_NEXT)           # F19: said on the newest kit
+        self.assertIn('frostline flow --help', ERR.FLOW_UNSUPPORTED_NEXT)
 
 
 class Points(unittest.TestCase):
@@ -132,32 +112,6 @@ class McpInCallChecks(unittest.TestCase):
     """the MCP input tools take the CLI's in-call checks (expect_change, expect_navigated, ...)"""
 
 
-
-class FlowFailurePicture(unittest.TestCase):
-    """F11: a member's failed flow named /var/lib/frostline/runs/.../failure.png, which the member cannot open"""
-
-    def test_the_callers_copy_is_named(self):
-        import frostline_client as C
-        Points.setUpClass()
-        name = '142420-flow-failure.png'
-        self.assertTrue(Points.F.EVIDENCE_NAME.fullmatch(name))          # what `_evidence` agrees to serve
-        path = '/var/lib/frostline/runs/agent-1/expect/' + name
-        data = json.dumps({'ok': False, 'error': 'flow-failed', 'screenshot': path, 'next': 'look at %s; frostline find TEXT' % path}).encode()
-        asked = []
-        with tempfile.TemporaryDirectory() as d:
-            out = Path(d, 'mine.png')
-            got = C.flow_failure_to_caller(data, lambda n: asked.append(n) or b'\x89PNG...', dest=out)
-            o = json.loads(got)
-            self.assertEqual(asked, [name])
-            self.assertEqual(o['screenshot'], str(out))
-            self.assertIn('look at %s;' % out, o['next'])
-            self.assertEqual(out.read_bytes(), b'\x89PNG...')
-            import contextlib
-            import io
-            with contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertEqual(C.flow_failure_to_caller(data, lambda n: None, dest=out), data)   # not fetched: unchanged, and said
-            self.assertIn('could not be copied', err.getvalue())
-        self.assertEqual(C.flow_failure_to_caller(b'{"ok": true}', lambda n: 1 / 0), b'{"ok": true}')
 
 
 if __name__ == '__main__':

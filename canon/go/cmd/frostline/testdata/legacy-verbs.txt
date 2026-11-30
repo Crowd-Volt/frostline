@@ -2,7 +2,6 @@ appearance
 artifacts
 data
 doctor
-flow
 gc
 help
 ls-prep

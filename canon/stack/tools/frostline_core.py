@@ -86,7 +86,7 @@ CLI_FILE = str(Path(__file__).resolve().with_name('frostline.py'))
 KIT_FRONT = str(Path(__file__).resolve().parents[2] / 'libexec/frostline-client/frostline-linux-arm64')
 # The verbs the Go core serves itself (verbs/*.json impl "go"; tests/test_go_served_callers.py holds this equal to them). This CLI only
 # declares their arguments and refuses them, so a caller in this tree reaches them through the installed front.
-GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'devices', 'down', 'expect', 'find', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
+GO_SERVED = frozenset({'add', 'apps', 'audio', 'autopsy', 'back', 'claim', 'devices', 'down', 'expect', 'find', 'flow', 'forward', 'frame', 'key', 'logs', 'look', 'motion', 'multitouch', 'net', 'open-url', 'ps', 'relaunch', 'remove', 'report', 'screenshot', 'swipe', 'tap', 'tap-label', 'test', 'type', 'ui-tree',
                        'up', 'wait-for', 'wait-stable'})
 
 
@@ -11148,7 +11148,8 @@ COMMAND_KEYS = {
     'twoFingerRotate': {'center', 'degrees', 'radius', 'duration', 'label', 'optional'},   # a Frostline extension (lab 5 r8)
 }
 NO_ARG_OK = {'launchApp', 'back', 'scroll', 'waitForAnimationToEnd', 'stopApp', 'stopRecording'}
-FLOW_CORE_INPUT: Path | None = None
+FLOW_CORE_TREE: Path | None = None   # the folder the core extracted a flow's files into (a call through the core)
+FLOW_BOUNDED = False   # a dry-run plan: read with the bounded YAML loader and its limits
 FLOW_MAX_DEPTH = 32       # runFlow / retry nesting (a cycle is refused before this)
 FLOW_MAX_STEPS = 20000    # lab 4 L4-0253: steps one flow run may execute, nested ones included (a runFlow loop ends here)
 FLOW_WHEN_S = 1.0         # runFlow when visible / notVisible: looked up for this long, as Maestro's condition check
@@ -11165,7 +11166,7 @@ class StepFailed(Exception):
 
 
 def _selector(cmd, value, where, depth: int = 0):
-    if FLOW_CORE_INPUT is not None and depth >= FLOW_MAX_DEPTH:
+    if FLOW_BOUNDED and depth >= FLOW_MAX_DEPTH:
         raise FlowSpecError("resident flow plan exceeds selector nesting limit")
     if isinstance(value, (str, int, float)) and not isinstance(value, bool):
         return {'text': str(value)}
@@ -11208,8 +11209,12 @@ def _member_quiet():
 
 
 def _flow_display_path(path: Path) -> Path:
-    if path == FLOW_CORE_INPUT and OUTS is not None:
-        return Path(OUTS.map.get(str(path), str(path)))
+    """a file of the extracted flow folder is named by the caller's own path, never the service's scratch"""
+    if FLOW_CORE_TREE is not None and OUTS is not None and str(FLOW_CORE_TREE) in OUTS.map:
+        try:
+            return Path(OUTS.map[str(FLOW_CORE_TREE)]) / path.relative_to(FLOW_CORE_TREE)
+        except ValueError:
+            pass
     return path
 
 
@@ -11285,17 +11290,15 @@ def _flow_yaml_documents(text: str, path: Path, *, bounded: bool) -> list[object
 
 
 def _flow_docs(path):
-    bounded = FLOW_CORE_INPUT is not None
+    bounded = FLOW_BOUNDED
     try:
-        if bounded:
-            if path != FLOW_CORE_INPUT:
-                raise FlowSpecError('resident flow planning reads only its supplied YAML')
+        if FLOW_CORE_TREE is not None:
+            if not path.is_relative_to(FLOW_CORE_TREE):
+                raise FlowSpecError('a flow reads only the files of its own folder')
             data, _ = _flow_read_file(path, (4 << 20) + 1, nofollow=True)
             if len(data) > 4 << 20:
-                raise FlowSpecError('resident flow plan exceeds 4 MiB')
+                raise FlowSpecError('a flow file exceeds 4 MiB')
             text = data.decode('utf-8', 'replace')
-        elif _member_quiet() and not USERS.in_member_area(AGENT_ROOT, CALLER, path):   # a member's flow (and subflows): their stage
-            text = USERS.read_stage_file(CALLER, path, limit=4 << 20).decode('utf-8', 'replace')
         else:
             text = Path(path).read_text()
     except OSError as e:   # S2: a path the caller cannot see is not a missing permission to them: say where paths are
@@ -11334,7 +11337,7 @@ def _flow_load(path, app_id=None, selected=None):
     if selected is not None:
         session_id = selected['bundle_id']
     want = header.get('appId')
-    if FLOW_CORE_INPUT is not None and any(
+    if FLOW_BOUNDED and any(
             header.get(key) is not None and not isinstance(header[key], str) for key in ('name', 'appId')):
         raise FlowSpecError('resident flow plan name and appId must be strings')
     if (not isinstance(want, str) or not want) and (selected is not None or session_id is not None):
@@ -11364,9 +11367,9 @@ def _flow_load(path, app_id=None, selected=None):
 
 
 def _flow_file(base, rel, stack, cache, stats, where, inherited_app_id=None):
-    if FLOW_CORE_INPUT is not None:
-        raise FlowSpecError('resident flow planning does not resolve external subflows')
     p = (base.parent / str(rel)).resolve()
+    if FLOW_CORE_TREE is not None and not p.is_relative_to(FLOW_CORE_TREE):
+        raise FlowSpecError('%s: runFlow file %s is outside the flow\'s folder' % (where, rel))
     if p in stack:
         raise FlowSpecError('%s: runFlow cycle: %s' % (where, ' -> '.join(x.name for x in stack + [p])))
     if len(stack) >= FLOW_MAX_DEPTH:
@@ -11386,7 +11389,7 @@ def _flow_file(base, rel, stack, cache, stats, where, inherited_app_id=None):
 
 
 def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
-    if FLOW_CORE_INPUT is not None and inline_depth >= FLOW_MAX_DEPTH:
+    if FLOW_BOUNDED and inline_depth >= FLOW_MAX_DEPTH:
         raise FlowSpecError('resident flow plan exceeds inline command nesting limit')
     steps = []
     for n, item in enumerate(raw, 1):
@@ -11401,7 +11404,7 @@ def flow_parse(raw, path, stack, cache, stats, header, inline_depth: int = 0):
             raise FlowSpecError('%s: Maestro command %r is not supported by frostline flow (supported: %s)'
                                 % (where, cmd, ', '.join(sorted(COMMAND_KEYS))))
         stats['commands'][cmd] += 1
-        if FLOW_CORE_INPUT is not None and stats['commands'].total() > FLOW_MAX_STEPS:
+        if FLOW_BOUNDED and stats['commands'].total() > FLOW_MAX_STEPS:
             raise FlowSpecError('resident flow plan exceeds command limit')
         if arg is None and cmd not in NO_ARG_OK:
             raise FlowSpecError('%s: %s needs an argument' % (where, cmd))
@@ -13521,7 +13524,7 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
             failed['error'] += ' (' + ', '.join(indicators) + ')'
             failure['forward_down'] = indicators
         # DOGFOOD-1 #23: what was on screen when the step failed (the labels `find` would list) and a picture the caller can
-        # open: in --output when given, else also copied where the installed client asked (--failure-copy: its own stage)
+        # open: in --output when given, else the file the caller named (--failure-as: the core hands it over)
         s1 = None
         try:
             s1 = live_session(need_ready=False)
@@ -13531,25 +13534,10 @@ def _cmd_flow_loaded(a, cli_env, red, *, inline=None):
                 if not save_evidence(out_dir / 'failure.png', png, failure, 'the failure screenshot'):
                     raise Fail('flow-failed', failure['evidence_error'])   # no picture: the labels below are still tried
                 failure['screenshot'] = str(out_dir / 'failure.png')
-                fc = getattr(a, 'failure_copy', None)
-                if fc and not a.output and (not MULTI or USERS.is_admin(CALLER)) and Path(fc).is_dir():
+                if a.failure_as:   # the core hands this file to the caller, who has no way into the run record
                     try:
-                        (Path(fc) / 'failure.png').write_bytes(png)
-                        # the client hands the copy over as --failure-as (a path of the caller's): name that one
-                        failure['screenshot'] = getattr(a, 'failure_as', None) or str(Path(fc) / 'failure.png')
-                    except OSError:
-                        pass
-                if MULTI and not USERS.is_admin(CALLER) and not a.output:
-                    # DOGFOOD-3 F11: a member's flow has no --failure-copy (the service never writes into a member's
-                    # folder), so the result named a file in the run record, which the member cannot open. Keep a copy
-                    # where `_evidence` serves the caller's own session (as an unmet `expect` does); the client fetches
-                    # it and names its own copy (frostline_client.flow_failure_to_caller)
-                    try:
-                        ev = Path(s1['run']) / 'expect'
-                        ev.mkdir(exist_ok=True)
-                        shot = ev / ('%s-flow-failure.png' % time.strftime('%H%M%S', time.gmtime()))
-                        shot.write_bytes(png)
-                        failure['screenshot'] = str(shot)
+                        Path(a.failure_as).write_bytes(png)
+                        failure['screenshot'] = a.failure_as
                     except OSError:
                         pass
                 failed['screenshot'] = failure['screenshot']   # lab 5 r7: the failed row names its evidence too
@@ -16068,14 +16056,17 @@ def _member_io(a):
     service user's own, then moved into the stage by fd (USERS.Outputs); input files are read through a stage fd; runs must be
     the caller's own; secrets and push-file sources come on stdin (the client reads them as you). Admins, the service user and
     single-user boxes are unchanged. Verified admin flow stages use the same private publication boundary."""
-    global FLOW_CORE_INPUT, OUTS
+    global FLOW_CORE_TREE, FLOW_BOUNDED, OUTS
     a._member_app_snapshot = None   # provenance from this invocation, never parsed from argv
     a._core_registry_app = None
     _member_installed_apps(a)
     # The core creates a private directory per call. The caller's path
     # survives only in messages. All dispatch and read gates still run.
     bound_io = a.cmd in ('flow', 'record', 'push-file')
-    if bound_io and (core_io := os.environ.pop('FROSTLINE_CORE_IO_DIR', '')):
+    core_io = os.environ.pop('FROSTLINE_CORE_IO_DIR', '') if bound_io else ''
+    if a.cmd == 'flow' and not core_io:   # the flow engine is a step of the core's `flow`: it takes the caller's files from the core's run folder
+        _refuse('flow', ('flow runs through the installed frostline command', 'frostline flow FILE.yaml'))
+    if bound_io and core_io:
         prefix, name = {
             'flow': ('archive-', 'plan.yaml'),
             'record': ('take-', 'output'),
@@ -16096,16 +16087,31 @@ def _member_io(a):
         OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs')
         if a.cmd == 'flow':
             try:
-                original = Path(a.file)
-                if (not a.dry_run or not original.is_absolute() or '..' in original.parts or '\x00' in a.file
+                original, root = Path(a.file), Path(a.flow_root or '')
+                if ('\x00' in a.file or not original.is_absolute() or '..' in original.parts
                         or original.suffix.lower() not in ('.yaml', '.yml')
-                        or a.output or a.app or a.secrets or a.env or (a.env_file and a.env_file != ['-'])):
-                    raise ValueError('invalid static flow plan binding')
-                FLOW_CORE_INPUT = work / name
-                a.file = str(FLOW_CORE_INPUT)
-                OUTS.map[a.file] = str(original)
+                        or not root.is_absolute() or '..' in root.parts or not original.is_relative_to(root)
+                        or a.secrets or (a.env_file and a.env_file != ['-'])):
+                    raise ValueError('invalid flow binding')
+                tree = work / 'flow'
+                info = tree.lstat()
+                if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
+                    raise ValueError('invalid private flow folder')
+                FLOW_CORE_TREE = tree
+                FLOW_BOUNDED = True   # a caller's bytes are read with the bounded loader: no anchors or aliases, nodes and nesting limited
+                OUTS.map[str(tree)] = str(root)
+                a.file = str(tree / original.relative_to(root))
+                a._core_registry_app = 'flow'   # --app is an added app's name: the registry answers, no path of the caller's is read
+                if a.output:
+                    folder = work / 'output'
+                    folder.mkdir(mode=0o700)
+                    OUTS.map[str(folder)] = a.output
+                    a.output = str(folder)
+                if a.failure_as:
+                    OUTS.map[str(work / 'failure.png')] = a.failure_as
+                    a.failure_as = str(work / 'failure.png')
             except (OSError, ValueError):
-                _refuse(a.cmd, ('invalid flow plan archive', 'retry through the frostline command'))
+                _refuse(a.cmd, ('invalid flow input', 'retry through the frostline command'))
             return
         if a.cmd == 'record':
             try:
@@ -16184,21 +16190,10 @@ def _member_io(a):
         a.path = private
         return
     member_route = MULTI and not GATED and not USERS.is_admin(CALLER)
-    staged_admin_flow = False
-    if MULTI and not GATED and CALLER and not member_route and a.cmd == 'flow' and a.output:
-        # A matching path string alone grants nothing. Authenticate the admin's
-        # client output stage before routing it through private publication.
-        try:
-            fd = USERS.stage_open(CALLER, a.output, os.O_RDONLY | os.O_DIRECTORY)
-        except USERS.StageError:
-            pass
-        else:
-            os.close(fd)
-            staged_admin_flow = True
-    caller_app = CALLER and not GATED and a.cmd in ('up', 'relaunch', 'push-file', 'flow') and bool(_member_inputs(a))
-    if not (member_route or caller_app or staged_admin_flow):
+    caller_app = CALLER and not GATED and a.cmd in ('up', 'relaunch', 'push-file') and bool(_member_inputs(a))
+    if not (member_route or caller_app):
         return
-    OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs', AGENT_ROOT, strict_acl=a.cmd == 'flow')
+    OUTS = USERS.Outputs(CALLER, AGENT_ROOT / 'outputs', AGENT_ROOT)
     cmd = a.cmd
     try:
         if cmd == 'snapshot' and a.out and not a.action:
@@ -16215,11 +16210,6 @@ def _member_io(a):
             else:
                 a.out = OUTS.dir(raw, skip_empty=True)
             a.raw_out = raw
-        elif cmd == 'flow':
-            if member_route and not USERS.in_member_area(AGENT_ROOT, CALLER, a.file):
-                os.close(USERS.stage_open(CALLER, a.file, os.O_RDONLY | os.O_NONBLOCK))
-            if member_route or staged_admin_flow:
-                a.output = OUTS.dir(a.output)
         # lab 4 L4-0240 (#438 review #3 R3): input paths are read as the service user: only what the member could read
         inputs = _member_inputs(a)
         for x in inputs:
@@ -16267,7 +16257,7 @@ def _member_inputs(a):
         return []
     cmd, out = a.cmd, []
     installed = getattr(a, '_installed_apps', ())   # selected apps, not files of yours, whatever your current folder holds
-    if cmd in ('up', 'relaunch', 'flow'):
+    if cmd in ('up', 'relaunch'):
         out += [x for x in (getattr(a, 'app', None), getattr(a, 'target', None) if cmd == 'up' else None)
                 if x not in installed and _pathish(x)]
     elif cmd == 'trust' and a.action == 'add-root' and a.target:

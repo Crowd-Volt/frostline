@@ -774,6 +774,9 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bo
 			inputApp = files[1]
 		}
 	}
+	if verb.Name == "flow" && len(files) == 2 {
+		inputApp = files[1]
+	}
 	if verb.Name == "up" {
 		if team && !authz.IsAdmin(caller, s.cfg.Facts) && hasLaunchSecretArgs(args) {
 			step(CeRefused)
@@ -1001,8 +1004,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer local.Principal, team bo
 }
 
 const (
-	maxLegacyWallTime   = 600 * time.Second
-	maxFlowPlanWallTime = 30 * time.Second
+	maxLegacyWallTime = 600 * time.Second
 	// maxAwaitedWallTime is the most an --expect-* wait adds on a slowed device: a call holds its device's turn and an
 	// admission slot while it waits.
 	maxAwaitedWallTime = time.Hour
@@ -1030,12 +1032,8 @@ func callDeadline(start time.Time, requestedMS int64, verb *Verb) time.Time {
 		length = time.Duration(*verb.Guard.DefaultDeadlineS * float64(time.Second))
 	}
 	if verb.Impl == ImplLegacy {
-		maximum := maxLegacyWallTime
-		if verb.Name == "flow" {
-			maximum = maxFlowPlanWallTime
-		}
-		if length <= 0 || length > maximum {
-			length = maximum
+		if length <= 0 || length > maxLegacyWallTime {
+			length = maxLegacyWallTime
 		}
 	}
 	if length <= 0 {

@@ -133,7 +133,7 @@ class Help(unittest.TestCase):
 
     def test_client_hands_help_over_before_staging(self):
         src = (HERE / 'frostline_client_main.py').read_text()
-        self.assertLess(src.index('CU.help_requested(argv[1:])'), src.index("if argv and argv[0] == 'flow'"))
+        self.assertLess(src.index('CU.help_requested(argv[1:])'), src.index("if argv and argv[0] == 'run' and argv[1:2] not in"))
         with tempfile.TemporaryDirectory() as d:   # a fake sudo that prints its argv: the client must reach it, not "no file"
             fake = Path(d) / 'frostline'
             fake.write_text('#!/bin/sh\necho "$@"\n')

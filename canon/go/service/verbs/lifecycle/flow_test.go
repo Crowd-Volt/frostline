@@ -1,0 +1,230 @@
+package lifecycleverbs
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"frostline/api/local"
+	"frostline/api/wire"
+	"frostline/ports"
+	"frostline/schema"
+	"frostline/service"
+)
+
+// fakeFlows records the step it was asked to run and answers as told.
+type fakeFlows struct {
+	err   error
+	got   *ports.FlowStep
+	stdin string
+	tree  string
+	ran   ports.FlowRan
+}
+
+func (f *fakeFlows) Run(_ context.Context, s *ports.FlowStep) (ports.FlowRan, error) {
+	f.got = s
+	if s.Stdin != nil {
+		body, _ := io.ReadAll(s.Stdin)
+		f.stdin = string(body)
+	}
+	var tree bytes.Buffer
+	_, _ = s.Tree(&tree, 1<<20)
+	f.tree = tree.String()
+	return f.ran, f.err
+}
+
+type flowHarness struct {
+	reserveEr error
+	runs      *fakeFlows
+	released  []uint64
+	reserved  []int64
+	artifacts []wire.Artifact
+}
+
+func (h *flowHarness) call(t *testing.T, raw string, edit func(*service.Request)) (reply service.Reply, out string, err error) {
+	t.Helper()
+	input, createErr := os.CreateTemp(t.TempDir(), "flow-*.tar")
+	if createErr != nil {
+		t.Fatal(createErr)
+	}
+	if _, err = input.WriteString("tar bytes"); err != nil {
+		t.Fatal(err)
+	}
+	var output bytes.Buffer
+	c := &service.Request{Args: flowArgs(t, raw), InputFile: input, InputKind: wire.FDInDir, Stdout: &output, Stderr: &output, Output: wire.OutputJSON,
+		Principal: local.Principal{Account: "mia", UID: 1001, Role: local.RoleMember}, Device: "mia-1",
+		Artifact: func(a wire.Artifact, f *os.File) error {
+			if f == nil {
+				t.Errorf("artifact %q has no descriptor", a.Name)
+			}
+			h.artifacts = append(h.artifacts, a)
+			return nil
+		}}
+	if edit != nil {
+		edit(c)
+	}
+	flow := &Flow{Runs: h.runs, Budget: Budget{
+		Reserve: func(_ context.Context, _ string, _ uint32, size int64) (uint64, error) {
+			h.reserved = append(h.reserved, size)
+			return uint64(len(h.reserved)), h.reserveEr
+		},
+		Release: func(hold uint64) { h.released = append(h.released, hold) }}}
+	reply, err = flow.Handle(t.Context(), c)
+	return reply, output.String(), err
+}
+
+func flowArgs(t *testing.T, raw string) service.Args {
+	t.Helper()
+	return addArgs0(t, "flow", raw)
+}
+
+func TestFlowRunsTheEngineForTheCallerAndPassesItsExitStatus(t *testing.T) {
+	h := &flowHarness{runs: &fakeFlows{ran: ports.FlowRan{Code: 11, Started: true}}}
+	reply, _, err := h.call(t, `{"file":"/home/mia/f/login.yaml","flow_root":"/home/mia/f","strict":true}`, func(c *service.Request) {
+		c.FlowEnv = map[string]string{"PASS": "p\"w", "A": "1"}
+		c.RunOwnerOnly = true
+		c.TTY = wire.TTY{Stdout: true, Cols: 90}
+	})
+	if err != nil || reply.Code != 11 || !reply.Started {
+		t.Fatalf("reply %+v err %v", reply, err)
+	}
+	got := h.runs.got
+	if got.Account != "mia" || got.Device != "mia-1" || !got.RunOwnerOnly || got.Cols != 90 || got.Output != "json" || got.WantOutput || got.WantPicture {
+		t.Errorf("step %+v", got)
+	}
+	if slices.Index(got.Args, "--env-file=-") != 0 || !slices.Contains(got.Args, "/home/mia/f/login.yaml") || !slices.Contains(got.Args, "--strict") {
+		t.Errorf("args %q", got.Args)
+	}
+	if want := "A=\"1\"\nPASS=\"p\"w\"\n"; h.runs.stdin != want {
+		t.Errorf("environment on stdin %q, want %q", h.runs.stdin, want)
+	}
+	for _, word := range got.Args {
+		if strings.Contains(word, "p\"w") {
+			t.Errorf("a secret value reached the engine's command line: %q", got.Args)
+		}
+	}
+	if h.runs.tree != "tar bytes" {
+		t.Errorf("the engine was not given the caller's folder: %q", h.runs.tree)
+	}
+	if len(h.reserved) != 1 || len(h.released) != 1 || h.released[0] != 1 {
+		t.Errorf("room reserved %v, released %v", h.reserved, h.released)
+	}
+}
+
+func TestFlowServiceCallerRunsAsTheService(t *testing.T) {
+	h := &flowHarness{runs: &fakeFlows{ran: ports.FlowRan{Started: true}}}
+	if _, _, err := h.call(t, `{"file":"/f/x.yaml","flow_root":"/f","dry_run":true}`, func(c *service.Request) {
+		c.Principal = local.Principal{Account: "frostline", Role: local.RoleService}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if h.runs.got.Account != "" {
+		t.Errorf("the service's own call ran as %q", h.runs.got.Account)
+	}
+}
+
+func TestFlowHandsBackTheOutputFolderAndThePicture(t *testing.T) {
+	out, pic := tempFile(t, "tar"), tempFile(t, "png")
+	h := &flowHarness{runs: &fakeFlows{ran: ports.FlowRan{Code: 11, Started: true, Output: out, OutputSize: 3, Picture: pic, PictureSize: 3}}}
+	reply, _, err := h.call(t, `{"file":"/f/x.yaml","flow_root":"/f","output":"/f/out","failure_as":"/f/flow-failure.png"}`, nil)
+	if err != nil || reply.Code != 11 {
+		t.Fatalf("reply %+v err %v", reply, err)
+	}
+	if !h.runs.got.WantOutput || !h.runs.got.WantPicture {
+		t.Errorf("step %+v", h.runs.got)
+	}
+	want := []wire.Artifact{{Name: "output", Kind: wire.ArtifactDir, Size: 3}, {Name: "failure_as", Kind: wire.ArtifactFile, Size: 3}}
+	if !slices.Equal(h.artifacts, want) {
+		t.Errorf("artifacts %+v, want %+v", h.artifacts, want)
+	}
+}
+
+func TestFlowAnswersWhatItCouldNotDo(t *testing.T) {
+	notStarted := &flowHarness{runs: &fakeFlows{err: errors.New("no room")}}
+	reply, out, err := notStarted.call(t, `{"file":"/f/x.yaml","flow_root":"/f"}`, nil)
+	if err != nil || reply.Code != 22 || reply.Started || !strings.Contains(out, "could not start the command") {
+		t.Errorf("not started: %+v %v %q", reply, err, out)
+	}
+	refused := &flowHarness{runs: &fakeFlows{err: ports.ErrFlowNotCommitted}}
+	reply, _, _ = refused.call(t, `{"file":"/f/x.yaml","flow_root":"/f"}`, nil)
+	if reply.Code != local.RefusedExit || reply.Err == nil || reply.Err.Code != wire.CodeDenied || reply.Started {
+		t.Errorf("not committed: %+v", reply)
+	}
+	cut := &flowHarness{runs: &fakeFlows{ran: ports.FlowRan{Started: true}, err: errors.New("pipe closed")}}
+	reply, _, _ = cut.call(t, `{"file":"/f/x.yaml","flow_root":"/f"}`, nil)
+	if reply.Code != 22 || !reply.Started || reply.Err == nil || reply.Err.Effect != wire.EffectUnknown {
+		t.Errorf("cut off: %+v", reply)
+	}
+	noRoom := &flowHarness{runs: &fakeFlows{}, reserveEr: errors.New("busy")}
+	if _, _, err = noRoom.call(t, `{"file":"/f/x.yaml","flow_root":"/f"}`, nil); err == nil || noRoom.runs.got != nil {
+		t.Errorf("a call with no room ran: %v", err)
+	}
+}
+
+func TestFlowRefusesWhatItWillNotRun(t *testing.T) {
+	for name, tc := range map[string]struct {
+		raw  string
+		edit func(*service.Request)
+		want string
+	}{
+		"a json flow":        {raw: `{"file":"/f/x.json","flow_root":"/f"}`, want: ".yaml or .yml"},
+		"a relative path":    {raw: `{"file":"x.yaml","flow_root":"/f"}`, want: "absolute"},
+		"an unclean path":    {raw: `{"file":"/f/../x.yaml","flow_root":"/f"}`, want: "absolute"},
+		"no root":            {raw: `{"file":"/f/x.yaml"}`, want: "absolute"},
+		"a file outside":     {raw: `{"file":"/other/x.yaml","flow_root":"/f"}`, want: "not inside"},
+		"a sibling prefix":   {raw: `{"file":"/foo/x.yaml","flow_root":"/f"}`, want: "not inside"},
+		"secrets":            {raw: `{"file":"/f/x.yaml","flow_root":"/f","secrets":"/s.json"}`, want: "--secrets"},
+		"raw env":            {raw: `{"file":"/f/x.yaml","flow_root":"/f","env":["TOKEN=abc"]}`, want: "typed secret field"},
+		"a path to read":     {raw: `{"file":"/f/x.yaml","flow_root":"/f","env_file":["/home/mia/.env"]}`, want: "typed secret field"},
+		"an app folder":      {raw: `{"file":"/f/x.yaml","flow_root":"/f","app":"/home/mia/X.app"}`, edit: func(c *service.Request) { c.InputApp = tempFile(t, "app") }, want: "added app"},
+		"a file, not folder": {raw: `{"file":"/f/x.yaml","flow_root":"/f"}`, edit: func(c *service.Request) { c.InputKind = wire.FDInFile }, want: "its folder"},
+		"no folder":          {raw: `{"file":"/f/x.yaml","flow_root":"/f"}`, edit: func(c *service.Request) { c.InputFile = nil }, want: "its folder"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := &flowHarness{runs: &fakeFlows{}}
+			_, _, err := h.call(t, tc.raw, tc.edit)
+			var refused *wire.Error
+			if !errors.As(err, &refused) || refused.Code != wire.CodeUsage || !strings.Contains(refused.Message, tc.want) {
+				t.Fatalf("error %v, want a usage refusal naming %q", err, tc.want)
+			}
+			if h.runs.got != nil || len(h.reserved) != 0 {
+				t.Errorf("the engine ran or room was held for a refused call")
+			}
+		})
+	}
+}
+
+func tempFile(t *testing.T, content string) *os.File {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "x-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.WriteString(content); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = file.Close() })
+	return file
+}
+
+func addArgs0(t *testing.T, verb, raw string) service.Args {
+	t.Helper()
+	cat, err := schema.Commands()
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := service.NativeDecoders(&cat)[verb](json.RawMessage(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return args
+}

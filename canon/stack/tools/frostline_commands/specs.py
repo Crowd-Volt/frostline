@@ -1349,9 +1349,7 @@ class FlowArgs:
         help="check the file against the supported subset only",
     )
     failure_as: str | None = flag(None, "--failure-as", visibility=Visibility.HIDDEN)
-    failure_copy: str | None = flag(
-        None, "--failure-copy", visibility=Visibility.HIDDEN
-    )
+    flow_root: str | None = flag(None, "--flow-root", visibility=Visibility.HIDDEN)
     observe: bool = flag(
         False, "--observe", visibility=Visibility.HIDDEN, action="store_true"
     )

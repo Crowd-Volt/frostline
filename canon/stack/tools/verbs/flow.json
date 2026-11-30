@@ -1,7 +1,7 @@
 {
   "name": "flow",
   "aliases": [],
-  "impl": "legacy",
+  "impl": "go",
   "manifest": {
     "parser": "frostline.parser",
     "json": "global",
@@ -72,7 +72,7 @@
         "help": "a scoreboard flow (.json steps; run by the scoreboard next to it, see docs/agent/SKILL.md) or a Maestro subset flow (.yaml)",
         "metavar": null,
         "const": null,
-        "io_kind": "in-file"
+        "io_kind": "flow-tree"
       },
       {
         "name": "output",
@@ -118,12 +118,13 @@
         "required": false,
         "help": "==SUPPRESS==",
         "metavar": null,
-        "const": null
+        "const": null,
+        "io_kind": "out-file"
       },
       {
-        "name": "failure_copy",
+        "name": "flow_root",
         "flags": [
-          "--failure-copy"
+          "--flow-root"
         ],
         "action": "store",
         "type": "str",
@@ -224,8 +225,7 @@
         "required": false,
         "help": ".json: JSON {\"FIXTURE.KEY\": value} for the flow's secret steps (\"-\" = stdin); never printed",
         "metavar": null,
-        "const": null,
-        "io_kind": "env-file"
+        "const": null
       },
       {
         "name": "no_fixtures",

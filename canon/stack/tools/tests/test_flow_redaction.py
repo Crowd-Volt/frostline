@@ -1,4 +1,5 @@
 import argparse
+from contextlib import AbstractContextManager
 import json
 import subprocess
 import sys
@@ -8,6 +9,12 @@ from pathlib import Path
 from unittest import mock
 from tests.test_flow_maestro import F, M
 import session_store_fake as SSF  # noqa: E402
+
+
+
+def tree(path: Path) -> AbstractContextManager[object]:
+    """the folder the core extracted a flow into, and a dry-run plan's bounded reading of it"""
+    return mock.patch.multiple(F, FLOW_CORE_TREE=Path(path).parent, FLOW_BOUNDED=True)
 
 
 class FlowRedaction(unittest.TestCase):
@@ -47,7 +54,7 @@ class FlowRedaction(unittest.TestCase):
             args = argparse.Namespace(file=str(path), app_id=None, app=None, dry_run=True,
                                       env=[], env_file=['-'])
             for expression in ('A' * 25 + '${' + secret, '${@' + secret + '}'):
-                with self.subTest(expression=expression), mock.patch.object(F, 'FLOW_CORE_INPUT', path), \
+                with self.subTest(expression=expression), tree(path), \
                         mock.patch.object(F, 'flow_env_file', return_value={'TOKEN': secret}), \
                         mock.patch.object(F, 'read_session', return_value=None):
                     path.write_text('- tapOn: ' + json.dumps(expression))
@@ -143,51 +150,55 @@ else:
 
     def test_plan_diagnostics_use_the_callers_filename(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            plan_path = Path(directory) / 'plan.yaml'
+            plan_path = Path(directory) / 'visual-coverage.yaml'
             args = argparse.Namespace(file=str(plan_path), app_id=None, app=None, dry_run=True, env=[], env_file=[])
-            caller_path = '/caller/visual-coverage.yaml'
-            outputs = mock.Mock(map={str(plan_path): caller_path})
+            outputs = mock.Mock(map={str(plan_path.parent): '/caller'})
             for contents in ('- [', 'not a flow', '- unknownCommand'):
-                with self.subTest(contents=contents), mock.patch.object(F, 'FLOW_CORE_INPUT', plan_path), \
+                with self.subTest(contents=contents), tree(plan_path), \
                         mock.patch.object(F, 'OUTS', outputs), mock.patch.object(F, 'read_session', return_value=None), \
                         self.assertRaises(F.Fail) as failed:
                     plan_path.write_text(contents)
                     F.cmd_flow(args)
                 self.assertIn('visual-coverage.yaml', failed.exception.message)
-                self.assertNotIn('plan.yaml', failed.exception.message)
+                self.assertNotIn(directory, failed.exception.message)
 
-    def test_plan_refuses_external_or_executable_steps(self) -> None:
+    def test_plan_refuses_dynamic_or_executable_steps(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'plan.yaml'
-            outside = path.with_name('sub.yaml')
-            outside.write_text('- assertTrue: true')
-            outside.with_name('link.yaml').symlink_to(outside)
             args = argparse.Namespace(file=str(path), app_id=None, app=None, dry_run=True,
                                       env=[], env_file=[])
             for body in (
-                '- runFlow: sub.yaml',
-                '- runFlow: ../sub.yaml',
-                '- runFlow: link.yaml',
-                '- retry: {file: sub.yaml}',
-                'onFlowStart: [{runFlow: sub.yaml}]\n---\n- assertTrue: true',
-                'onFlowComplete: [{runFlow: sub.yaml}]\n---\n- assertTrue: true',
                 '- runFlow: "${FILE}"',
                 '- runScript: sub.js',
                 '- evalScript: "${CODE}"',
                 'name: 7\n---\n- assertTrue: true',
                 'appId: false\n---\n- assertTrue: true',
             ):
-                with self.subTest(body=body), mock.patch.object(F, 'FLOW_CORE_INPUT', path), \
-                        mock.patch.object(F, 'read_session', return_value=None):
+                with self.subTest(body=body), tree(path), mock.patch.object(F, 'read_session', return_value=None):
                     path.write_text(body)
                     with self.assertRaises(F.Fail) as caught:
                         F.cmd_flow(args)
                     self.assertEqual(caught.exception.kind, 'unsupported')
-                    if 'sub.yaml' in body or 'link.yaml' in body:
-                        self.assertIn('does not resolve external subflows', caught.exception.message)
+
+    def test_a_flow_reads_only_the_files_of_its_own_folder(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / 'flow'
+            folder.mkdir()
+            path = folder / 'plan.yaml'
+            (folder / 'sub.yaml').write_text('- back')
+            (Path(directory) / 'outside.yaml').write_text('- back')
+            args = argparse.Namespace(file=str(path), app_id=None, app=None, dry_run=True, env=[], env_file=[])
+            with tree(path), mock.patch.object(F, 'read_session', return_value=None):
+                path.write_text('- runFlow: sub.yaml')
+                self.assertEqual(F.cmd_flow(args)['files'], 2)
+                path.write_text('- runFlow: ../outside.yaml')
+                with self.assertRaises(F.Fail) as caught:
+                    F.cmd_flow(args)
+                self.assertEqual(caught.exception.kind, 'unsupported')
+                self.assertIn("outside the flow's folder", caught.exception.message)
 
     def test_parser_limits_inline_and_selector_depth_and_total_commands(self) -> None:
-        with mock.patch.object(F, 'FLOW_CORE_INPUT', Path('/fixture.yml')), \
+        with mock.patch.object(F, 'FLOW_BOUNDED', True), \
                 mock.patch.object(F, 'FLOW_MAX_DEPTH', 2), mock.patch.object(F, 'FLOW_MAX_STEPS', 3):
             from collections import Counter
 
@@ -235,7 +246,7 @@ else:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'plan.yaml'
             path.write_text('- &sample assertTrue')
-            with mock.patch.object(F, 'FLOW_CORE_INPUT', path), self.assertRaises(F.Fail) as caught:
+            with tree(path), self.assertRaises(F.Fail) as caught:
                 F.cmd_flow(argparse.Namespace(file=str(path), app=None, app_id=None, dry_run=True))
             self.assertEqual(caught.exception.kind, 'flow-invalid')
             self.assertIn('anchors', caught.exception.message)
@@ -249,5 +260,5 @@ else:
             def short_read(fd: int, size: int) -> bytes:
                 return read(fd, min(size, 5))
 
-            with mock.patch.object(F, 'FLOW_CORE_INPUT', path), mock.patch.object(F.os, 'read', short_read):
+            with tree(path), mock.patch.object(F.os, 'read', short_read):
                 self.assertEqual(F._flow_docs(path), ({}, [{'assertTrue': True}]))

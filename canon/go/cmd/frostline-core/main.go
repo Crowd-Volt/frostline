@@ -13,7 +13,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -85,36 +84,17 @@ type legacyBridge struct {
 	archives archiveBudget
 }
 
-var errFlowPlanOnly = errors.New("the resident flow route requires --dry-run")
+var errLaunchSecretStdin = errors.New("launch secrets are only taken by up")
 var errArchiveInput = errors.New("archive input missing or caller archive quota is busy")
 
 func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Reply {
 	stdin := c.Stdin
-	if c.Verb == "flow" {
-		flags := c.Args.Flags()
-		if !slices.Contains(flags, "--dry-run") {
-			return artifactFailure(c, false, errFlowPlanOnly)
-		}
-		if slices.Contains(flags, "--env-file") || slices.Contains(flags, "--env") {
-			return artifactFailure(c, false, errFlowEnv)
-		}
-	}
-	if len(c.FlowEnv) > 0 {
-		if c.Verb != "flow" || stdin != nil {
-			return artifactFailure(c, false, errFlowEnv)
-		}
-		input, inputErr := flowEnvStdin(c.FlowEnv)
-		if inputErr != nil {
-			return artifactFailure(c, false, inputErr)
-		}
-		stdin = input
-	}
 	if len(c.LaunchSecrets) > 0 { // `up` is the only verb that takes them and it is served natively (service/verbs/lifecycle/up.go)
 		return artifactFailure(c, false, errLaunchSecretStdin)
 	}
 	var archiveLimit, appLimit int64
 	clean, hold := true, uint64(0) // hold is the archive budget's handle for this call
-	if c.Verb == "add" || c.Verb == "flow" || c.Verb == "push-file" {
+	if c.Verb == "add" || c.Verb == "push-file" {
 		if c.InputFile == nil {
 			return artifactFailure(c, false, errArchiveInput)
 		}
@@ -123,9 +103,6 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 			return artifactFailure(c, false, err)
 		}
 		archiveLimit = st.Size()
-		if c.Verb == "flow" && archiveLimit > maxFlowPlanBytes {
-			return artifactFailure(c, false, errArchiveInput)
-		}
 		if c.Verb == "push-file" {
 			if c.InputApp != nil {
 				if checkErr := wire.CheckFD(wire.FDInFile, c.InputApp); checkErr != nil {
@@ -223,9 +200,6 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 		argv = append(argv, "--device", string(c.Device))
 	}
 	argv = append(argv, string(c.Verb))
-	if len(c.FlowEnv) > 0 {
-		argv = append(argv, "--env-file=-")
-	}
 	argv = append(argv, c.Args.Argv()...)
 	account := c.Principal.Account
 	if c.Principal.Role == local.RoleService {
@@ -474,6 +448,10 @@ func coreNatives(ctx context.Context, bridge *legacyBridge, store *sqlite.Store,
 	natives := append(append([]service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
 		internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign)), (&observeverbs.Forward{Host: hostfacts.NewForwards(state, bridge.owners), Clock: observeverbs.RealClock()}).Native()}, //nolint:contextcheck // the scope stage answers a never-started device without a call context
 		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}, legacy.Launcher{CLI: bridge.r}, lifecycleverbs.TestHost{Runner: legacy.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, StageRoot: filepath.Join(state, "core-io")}, &bridge.pages)...)
+	natives = append(natives, (&lifecycleverbs.Flow{Runs: legacy.Flows{CLI: bridge.r, Private: bridge.privateDir}, Budget: lifecycleverbs.Budget{
+		Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) {
+			return bridge.archives.reserve(ctx, state, account, uid, size)
+		}, Release: bridge.archives.release}}).Native())
 	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)
 	return append(natives, input...), closeInput, err
 }

@@ -328,7 +328,7 @@ func TestUnadmittedVerbsKeepLegacyArguments(t *testing.T) {
 		{"status"}, {"setup", "--status"},
 		{}, {"--help"}, {"-h"}, {"help"}, {"help", "--json"}, {"help", "status"}, {"_dispatch", "--", "update"},
 		{"matrix"},
-		{"wait"}, {"wait", "--for", "file", "x"}, {"flow", "x"}, {"flow", "--devices", "2", "x"},
+		{"wait"}, {"wait", "--for", "file", "x"}, {"flow", "--devices", "2", "x"},
 		{"record", "--status", "/tmp/absent"},
 		{"ocr", "Continue"},
 		{"push-file", "Demo", "/caller/file"}, {"push-file", "/caller/Demo.app", "/caller/directory"},
@@ -469,7 +469,11 @@ func TestFlowEnvDoesNotEnterLegacyArgvOrCallJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	const secret = "explicit-secret-fixture"
-	args := []string{"flow", "-", "--env-file", envFile, "-e", "TOKEN=older",
+	flowFile := filepath.Join(dir, "flow.yaml")
+	if writeErr := os.WriteFile(flowFile, []byte("appId: x\n---\n- back\n"), 0o600); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	args := []string{"flow", flowFile, "--env-file", envFile, "-e", "TOKEN=older",
 		"--env=TOKEN=" + secret}
 	code, _ := fakeDispatchWithInput(t, nil, args, nil, true, func(conn *wire.Conn, call *wire.Call) error {
 		var request schema.RawArgs
@@ -478,7 +482,7 @@ func TestFlowEnvDoesNotEnterLegacyArgvOrCallJournal(t *testing.T) {
 		}
 		_, hasFileArg := request["env_file"]
 		_, hasEnvArg := request["env"]
-		if call.Verb != "flow" || hasFileArg || hasEnvArg || len(call.FDs) != 0 ||
+		if call.Verb != "flow" || hasFileArg || hasEnvArg || len(call.FDs) != 1 ||
 			call.FlowEnv["TOKEN"] != secret || call.FlowEnv["FILE_ONLY"] != "yes" {
 			return errors.New("expected both sources in typed flow env with no env arguments")
 		}
@@ -658,7 +662,7 @@ func TestLegacyFallbackRatchet(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := strings.Fields(string(data))
-	const fallbackLimit = 29
+	const fallbackLimit = 28
 	if len(expected) != fallbackLimit || len(fallback) != fallbackLimit || !slices.Equal(expected, fallback) {
 		t.Fatalf("fallback verbs (%d) = %v, want ratchet (%d) %v", len(fallback), fallback, len(expected), expected)
 	}

@@ -64,7 +64,7 @@ class PublicationRaces(unittest.TestCase):
 
     def test_successful_copy_temporary_substitution_retains_source(self):
         from contextlib import redirect_stdout, redirect_stderr
-        for yaml in (False, True):
+        for yaml in (False,):   # the flow client is the Go front's now
             with self.subTest(yaml=yaml), tempfile.TemporaryDirectory() as td:
                 t = Path(td)
                 stage, target = t / 'stage', t / 'out'
@@ -189,37 +189,6 @@ class PublicationRaces(unittest.TestCase):
                     for p in outside.rglob('canary'):
                         self.assertEqual(p.read_text(), 'unrelated')
 
-    def test_public_client_pins_before_service(self):
-        from contextlib import redirect_stdout, redirect_stderr
-        with tempfile.TemporaryDirectory() as td:
-            t = Path(td)
-            target, stage = t / 'parent/out', t / 'stage'
-            target.mkdir(parents=True)
-            stage.mkdir()
-            (stage / 'movie').write_text('evidence')
-            flow = t / 'flow.yaml'
-            flow.write_text('---')
-            outside = t / 'outside'
-            (outside / 'out').mkdir(parents=True)
-            (outside / 'out/movie').write_text('unrelated')
-            class Child:
-                stdout = io.BytesIO(b'{"ok":true}\n')
-                def wait(self):
-                    target.parent.rename(t / 'old')
-                    target.parent.symlink_to(outside, target_is_directory=True)
-                    return 0
-                def send_signal(self, n):
-                    pass
-            out = io.StringIO()
-            out.buffer = io.BytesIO()
-            raw = ['flow', str(flow), '--output', str(target)]
-            with patch.object(C, 'private_stage', return_value=stage), patch.object(C, 'must_stage', return_value=False), patch.object(C, 'dispatch_argv', return_value=['synthetic']), patch.object(C.subprocess, 'Popen', return_value=Child()), redirect_stdout(out), redirect_stderr(io.StringIO()):
-                rc = C.yaml_flow_as_caller(raw, raw, True, False)
-            self.assertEqual(rc, 125)
-            self.assertFalse(json.loads(out.getvalue().splitlines()[-1])['ok'])
-            self.assertEqual((stage / 'movie').read_text(), 'evidence')
-            self.assertEqual((outside / 'out/movie').read_text(), 'unrelated')
-
     def test_recovery_survives_service_and_client(self):
         with tempfile.TemporaryDirectory() as td:
             t = Path(td)
@@ -343,7 +312,7 @@ class PublicationRaces(unittest.TestCase):
 
     def test_final_raw_and_yaml_client_recovery(self):
         from contextlib import redirect_stdout, redirect_stderr
-        for yaml in (False, True):
+        for yaml in (False,):   # the flow client is the Go front's now
             for json_out in (False, True):
                 for copy_failure in (False, True):
                     with self.subTest(yaml=yaml, json_out=json_out, copy_failure=copy_failure), tempfile.TemporaryDirectory() as td:

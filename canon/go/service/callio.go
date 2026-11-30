@@ -22,6 +22,18 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 		}
 		return wire.CheckFD(specs[0].Kind, files[0])
 	}
+	if verb.Name == "flow" { // Go's: the flow's folder as a tar, and an app folder when --app names a path (the verb refuses it in words)
+		if len(files) < 1 || len(files) > 2 || len(specs) != len(files) || specs[0] != (wire.FDSpec{Name: "file", Kind: wire.FDInDir}) ||
+			len(specs) == 2 && specs[1] != (wire.FDSpec{Name: "app", Kind: wire.FDInDir}) {
+			return errFileSlot
+		}
+		for _, file := range files {
+			if err := wire.CheckFD(wire.FDInDir, file); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	if verb.Name == "up" || verb.Name == "relaunch" { // Go's: the caller's app folder as a tar (the verb installs it), or no folder
 		if len(specs) == 0 && len(files) == 0 {
 			return nil
@@ -60,13 +72,8 @@ func checkLegacyInput(verb *Verb, specs []wire.FDSpec, files []*os.File) error {
 	if verb.Name == "multitouch" {
 		expected = wire.FDSpec{Name: "path", Kind: wire.FDInFile}
 	}
-	if verb.Impl == ImplLegacy {
-		switch verb.Name {
-		case "flow":
-			expected = wire.FDSpec{Name: "file", Kind: wire.FDInFile}
-		case "push-file":
-			return checkPushSlots(specs, files)
-		}
+	if verb.Impl == ImplLegacy && verb.Name == "push-file" {
+		return checkPushSlots(specs, files)
 	}
 	if expected.Name == "" {
 		if len(files) != 0 {

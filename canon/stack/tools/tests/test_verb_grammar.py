@@ -57,6 +57,7 @@ class VerbGrammar(unittest.TestCase):
                             "env-file",
                             "app-or-path",
                             "test-bundle",
+                            "flow-tree",
                             "deferred-out-dir",
                         },
                     )

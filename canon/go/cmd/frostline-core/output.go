@@ -17,7 +17,6 @@ import (
 
 const (
 	maxScreenshotBytes = 64 << 20
-	maxFlowPlanBytes   = 4 << 20
 	maxPushBytes       = 64 << 20
 	maxPushAppBytes    = 1 << 20
 	maxArchiveBytes    = 4 << 30
@@ -28,7 +27,7 @@ var errScreenshotArtifact = errors.New("invalid private screenshot output")
 func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiveLimit, appLimit int64) (string, error) {
 	var pattern string
 	switch c.Verb {
-	case "add", "flow", "push-file":
+	case "add", "push-file":
 		if c.InputFile == nil {
 			return "", errArchiveInput
 		}
@@ -44,8 +43,6 @@ func (b *legacyBridge) privateIO(ctx context.Context, c *service.Request, archiv
 	switch c.Verb {
 	case "add":
 		stageErr = stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit)
-	case "flow":
-		stageErr = stageInput(ctx, filepath.Join(work, "plan.yaml"), c.InputFile, wire.FDInFile, archiveLimit)
 	case "push-file":
 		if c.InputKind == wire.FDInDir {
 			stageErr = stageInput(ctx, filepath.Join(work, "source.tar"), c.InputFile, wire.FDInDir, archiveLimit)

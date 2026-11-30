@@ -431,7 +431,7 @@
     "down": "public",
     "expect": "public",
     "find": "public",
-    "flow": "core",
+    "flow": "public",
     "forward": "public",
     "frame": "public",
     "key": "public",

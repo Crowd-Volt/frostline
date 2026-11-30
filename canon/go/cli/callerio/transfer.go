@@ -55,12 +55,16 @@ type destination struct {
 // Transfer binds path arguments and owns all files opened for a single call.
 type Transfer struct {
 	destinations map[wire.SlotName]*destination
-	Specs        []wire.FDSpec
+	// flowRoot is the caller's folder a flow was sent from.
+	flowRoot string
+	Specs    []wire.FDSpec
 	// Files is one entry per Specs entry. With bundles on (a remote call), a directory input has no file: its slot is nil
 	// here and its Bundle is at the same index of Bundles.
 	Files   []*os.File
 	Bundles []*Bundle
-	bundles bool
+	// cleanups end what the call staged on this machine.
+	cleanups []func()
+	bundles  bool
 	// add is `frostline add`: its source may also be one archive file, and a file the tree cannot send is refused, not left out.
 	add bool
 }
@@ -94,6 +98,9 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 			return nil, err
 		}
 	}
+	if grammar.Prog == "frostline flow" {
+		flowDefaults(args, home)
+	}
 	for _, argument := range grammar.Arguments {
 		raw := args[argument.Name]
 		kind := argument.KindIn(args)
@@ -113,6 +120,9 @@ func prepare(ctx context.Context, grammar *schema.Grammar, args schema.RawArgs, 
 	}
 	if result.add {
 		signSource(args)
+	}
+	if result.flowRoot != "" {
+		args["flow_root"], _ = json.Marshal(result.flowRoot)
 	}
 	return result, nil
 }
@@ -151,6 +161,9 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 	if err != nil {
 		return "", err
 	}
+	if kind == schema.FlowTree {
+		return t.prepareFlowTree(ctx, name, path, suffix, home, team)
+	}
 	if kind == schema.AppOrPath {
 		info, statErr := os.Stat(path)
 		if errors.Is(statErr, os.ErrNotExist) || errors.Is(statErr, os.ErrPermission) && installedAppPath(path) {
@@ -172,7 +185,7 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 	case schema.OutFile:
 		parent, resolveErr := resolveDestination(filepath.Dir(path))
 		path, err = filepath.Join(parent, filepath.Base(path)), resolveErr
-	case schema.InFile, schema.InDir, schema.EnvFile, schema.TestBundle, schema.AppOrPath:
+	case schema.InFile, schema.InDir, schema.EnvFile, schema.TestBundle, schema.AppOrPath, schema.FlowTree:
 	}
 	if err != nil {
 		return "", err
@@ -217,7 +230,7 @@ func (t *Transfer) preparePath(ctx context.Context, kind schema.IOKind, name, va
 		t.destinations[wire.SlotName(name)] = &destination{path: path, kind: wire.ArtifactFile}
 	case schema.OutDir, schema.DeferredOutDir:
 		t.destinations[wire.SlotName(name)] = &destination{path: path, kind: wire.ArtifactDir, recording: kind == schema.DeferredOutDir}
-	case schema.AppOrPath:
+	case schema.AppOrPath, schema.FlowTree:
 		// Resolved above.
 	}
 	return path + suffix, nil
@@ -257,7 +270,7 @@ func openInput(ctx context.Context, kind schema.IOKind, path, home string, team 
 		}
 		file, err := Snapshot(ctx, path, home, team)
 		return file, wire.FDInDir, err
-	case schema.AppOrPath, schema.OutFile, schema.OutDir, schema.DeferredOutDir:
+	case schema.AppOrPath, schema.OutFile, schema.OutDir, schema.DeferredOutDir, schema.FlowTree:
 		return nil, "", errInputType
 	}
 	return nil, "", errInputType
@@ -282,8 +295,11 @@ func (t *Transfer) Artifact(ctx context.Context, frame wire.Artifact, source *os
 	return WriteDir(ctx, target.path, source, frame.Size)
 }
 
-// Close releases the input descriptors.
+// Close releases the input descriptors and removes what the call staged.
 func (t *Transfer) Close() {
+	for _, undo := range t.cleanups {
+		undo()
+	}
 	for _, file := range t.Files {
 		if file != nil {
 			_ = file.Close()

@@ -92,14 +92,11 @@ class N3Outputs(StageCase):
     """N3: every output option wrote as the unconfined service user wherever the member said (a device file, machine.json)"""
 
     def table(self, x):
-        y = self.stage / 'f.yaml'
-        y.write_text('appId: x\n---\n- launchApp\n')
         rec = self.stage / 'rec'
         rec.mkdir(exist_ok=True)
         return [
             (['record', x, '--seconds', '1'], 2),
             (['record', x, '--seconds', '1', '--background'], 2),
-            (['flow', str(y), '--output', x, '--dry-run'], 2),
         ]
 
     def test_every_output_option_outside_the_stage_is_refused(self):
@@ -350,39 +347,54 @@ class N5Tmp(StateCase):
 
 
 class N6Flow(StageCase):
-    """N6: flow YAML errors quoted the offending line of any file the service user could read"""
+    """N6: flow YAML errors quoted the offending line of any file the service user could read. A flow now reads only the folder
+    the core extracted for the call; a member's errors name places, never contents."""
 
-    def test_flow_file_outside_stage_refused(self):
+    def run_plan(self, path: Path, tree: Path | None = None, app_id: str | None = None) -> str:
+        from types import SimpleNamespace
+
+        with mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(self.state), 'FROSTLINE_HOME': str(self.state)}), \
+                mock.patch.object(sys, 'argv', ['frostline.py']):
+            import frostline_core as core
+        args = SimpleNamespace(file=str(path), app=None, app_id=app_id, dry_run=True, env=[], env_file=[])
+        with mock.patch.multiple(core, FLOW_CORE_TREE=(tree or path.parent).resolve(), FLOW_BOUNDED=False, MULTI=True, GATED=False, CALLER='flalice',
+                                 read_session=mock.Mock(return_value=None)), \
+                mock.patch.object(core.USERS, 'is_admin', return_value=False):
+            try:
+                core.cmd_flow(args)
+            except core.Fail as failure:
+                return failure.message
+        return ''
+
+    def test_flow_file_outside_the_folder_refused(self) -> None:
         secret = self.state / 'conf.yaml'
         secret.write_text('password: [hunter2\n')
-        rc, out, text = self.run_cli(['flow', str(secret), '--dry-run'])
-        self.assertEqual(out.get('error'), 'permission')
-        self.assertNotIn('hunter2', text)
+        message = self.run_plan(secret, tree=self.stage)
+        self.assertIn('own folder', message)
+        self.assertNotIn('hunter2', message)
 
-    def test_yaml_error_reports_place_only(self):
+    def test_yaml_error_reports_place_only(self) -> None:
         y = self.stage / 'bad.yaml'
         y.write_text('appId: x\nbad: [hunter2\n')
-        rc, out, text = self.run_cli(['flow', str(y), '--dry-run'])
-        self.assertNotIn('hunter2', text)
-        self.assertRegex(out.get('message', ''), r'line \d+, column \d+')
+        message = self.run_plan(y)
+        self.assertNotIn('hunter2', message)
+        self.assertRegex(message, r'line \d+, column \d+')
 
-    def test_header_keys_and_values_not_echoed(self):
+    def test_header_keys_and_values_not_echoed(self) -> None:
         y = self.stage / 'hdr.yaml'
         y.write_text('appId: com.secret.hunter2\napiKeyHunter3: x\n---\n- launchApp\n')
-        rc, out, text = self.run_cli(['flow', str(y), '--dry-run'])
-        self.assertNotIn('hunter3', text.lower())
+        self.assertNotIn('hunter3', self.run_plan(y).lower())
         y.write_text('appId: com.secret.hunter2\n---\n- launchApp\n')
-        rc, out, text = self.run_cli(['flow', str(y), '--dry-run'])
-        self.assertNotIn('hunter2', text)
+        self.assertNotIn('hunter2', self.run_plan(y))
 
-    def test_subflow_outside_stage_refused(self):
+    def test_subflow_outside_the_folder_refused(self) -> None:
         secret = self.state / 'other.yaml'
         secret.write_text('- assertVisible: "hunter2"\n')
         y = self.stage / 'main.yaml'
         y.write_text('appId: x\n---\n- runFlow: %s\n' % os.path.relpath(secret, self.stage))
-        rc, out, text = self.run_cli(['flow', str(y), '--dry-run'])
-        self.assertNotIn('hunter2', text)
-        self.assertNotEqual(rc, 0)
+        message = self.run_plan(y, app_id='x')
+        self.assertNotIn('hunter2', message)
+        self.assertIn("outside the flow's folder", message)
 
 
 class N7Reads(StageCase):
@@ -481,7 +493,7 @@ if __name__ == '__main__':
 
 
 class CorePrivateIO(StateCase):
-    def test_core_flow_plan_reads_only_the_private_yaml(self) -> None:
+    def test_core_flow_reads_only_its_private_folder(self) -> None:
         from types import SimpleNamespace
 
         with mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(self.state), 'FROSTLINE_HOME': str(self.state)}), \
@@ -492,32 +504,48 @@ class CorePrivateIO(StateCase):
         parent.mkdir(mode=0o700)
         work = parent / 'archive-plan-test'
         work.mkdir(mode=0o700)
-        plan = work / 'plan.yaml'
+        tree = work / 'flow'
+        tree.mkdir(mode=0o700)
+        (tree / 'sub').mkdir(mode=0o700)
+        plan = tree / 'sub' / 'plan.yaml'
         plan.write_text('appId: com.example.app\n---\n- assertTrue: true\n')
         outside = self.state / 'original.yaml'
         outside.write_text('appId: com.example.other\n---\n- assertTrue: false\n')
         with mock.patch.object(core, 'R', self.state), mock.patch.object(core, 'GATED', False), \
-                mock.patch.object(core, 'OUTS', None), mock.patch.object(core, 'FLOW_CORE_INPUT', None), \
+                mock.patch.object(core, 'OUTS', None), mock.patch.object(core, 'FLOW_CORE_TREE', None), \
+                mock.patch.object(core, 'FLOW_BOUNDED', False), \
                 mock.patch.object(Path, 'read_text', return_value='fixture-service'), \
                 mock.patch.object(core.USERS, 'user_uid', return_value=os.getuid()), \
                 mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}):
-            fields = dict(cmd='flow', file=str(outside), dry_run=True, output=None,
-                          app=None, secrets=None, env=None, env_file=['-'])
-            for invalid in (dict(dry_run=False), dict(file='relative.yaml'), dict(file='/x/../plan.yaml'),
-                            dict(file='/plan.json'), dict(file='/plan\x00.yml'), dict(output='/write'), dict(app='/host.app'),
-                            dict(secrets='/read'), dict(env=['S=secret']), dict(env_file=['/read'])):
+            fields = dict(cmd='flow', file='/home/mia/flows/sub/plan.yaml', flow_root='/home/mia/flows', dry_run=True, output=None,
+                          failure_as=None, app=None, secrets=None, env=None, env_file=['-'])
+            for invalid in (dict(file='relative.yaml'), dict(file='/home/mia/flows/../plan.yaml'), dict(file='/home/mia/flows/plan.json'),
+                            dict(file='/home/mia/flows/plan\x00.yml'), dict(flow_root=None), dict(flow_root='relative'),
+                            dict(flow_root='/home/mia/other'), dict(flow_root='/home/mia/flows/../..'), dict(secrets='/read'),
+                            dict(env_file=['/read'])):
                 with self.subTest(invalid=invalid), self.assertRaises(SystemExit), \
                         mock.patch.object(core, 'emit'), mock.patch.dict(os.environ, {'FROSTLINE_CORE_IO_DIR': str(work)}):
                     core._member_io(SimpleNamespace(**(fields | invalid)))
-            args = SimpleNamespace(**fields)
+            with self.assertRaises(SystemExit), mock.patch.object(core, 'emit'), mock.patch.dict(os.environ, {}, clear=False) as env:
+                env.pop('FROSTLINE_CORE_IO_DIR', None)
+                core._member_io(SimpleNamespace(**fields))   # no run folder of the core's: the engine is not a command a caller types
+            args = SimpleNamespace(**fields | dict(output='/home/mia/out', failure_as='/home/mia/flow-failure-1.png'))
             core._member_io(args)
             self.assertEqual(Path(args.file), plan)
+            self.assertEqual((args.output, args.failure_as), (str(work / 'output'), str(work / 'failure.png')))
+            self.assertTrue((work / 'output').is_dir())
+            outs = core.OUTS
+            assert outs is not None
+            self.assertEqual(outs.map[str(tree)], '/home/mia/flows')
+            self.assertEqual(outs.map[str(work / 'output')], '/home/mia/out')
+            self.assertEqual(core._flow_display_path(plan), Path('/home/mia/flows/sub/plan.yaml'))
             header, _ = core._flow_docs(plan)
             self.assertEqual(header['appId'], 'com.example.app')
             with self.assertRaises(core.FlowSpecError):
                 core._flow_docs(outside)
             with self.assertRaises(core.FlowSpecError):
                 core._flow_file(plan, str(outside), [], {}, {}, 'fixture')
+            self.assertEqual(core._flow_file(plan, '../sub/plan.yaml', [], {}, {'files': 0, 'commands': __import__('collections').Counter()}, 'fixture')[0], plan)
             plan.write_bytes(b'- assertTrue: true\n#' + b'x' * (4 << 20) + b'\n')
             with self.assertRaisesRegex(core.FlowSpecError, '4 MiB'):
                 core._flow_docs(plan)

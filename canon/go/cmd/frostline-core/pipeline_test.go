@@ -217,6 +217,16 @@ func callNative(t *testing.T, sock, name string) reply {
 		must(t, w.Send(c, ro))
 		_ = ro.Close()
 		_ = input.Close()
+	case "flow": // the flow's folder comes in a descriptor
+		input, err := os.CreateTemp(t.TempDir(), "flow-*.tar")
+		must(t, err)
+		c.Args = json.RawMessage(`{"file":"/caller/flow.yaml","flow_root":"/caller"}`)
+		c.FDs = []wire.FDSpec{{Name: "file", Kind: wire.FDInDir}}
+		ro, err := os.Open(input.Name()) //nolint:gosec // a fixture of this test
+		must(t, err)
+		must(t, w.Send(c, ro))
+		_ = ro.Close()
+		_ = input.Close()
 	case "multitouch": // a gesture file comes in a descriptor
 		input, err := os.CreateTemp(t.TempDir(), "gesture-*.json")
 		must(t, err)

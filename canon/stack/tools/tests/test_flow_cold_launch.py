@@ -252,40 +252,6 @@ class PublicSelection(unittest.TestCase):
         self.assertFalse(any(row['status'] in ('retried', 'warned') for row in rows))
         self.assertFalse(any(row['n'].startswith('complete.') for row in rows))
 
-    def test_member_admitted_snapshot_is_not_reauthorized_as_caller_input(self):
-        import shutil
-        import tarfile
-        # A member's own build, outside the app store: a path under CFG.state/apps is an installed app and maps to its name.
-        app = self.root / 'build' / self.app.name
-        shutil.copytree(self.app, app)
-        archive = self.root / 'input.tar'
-        with tarfile.open(archive, 'w') as tar:
-            tar.add(app, arcname=app.name)
-        args = F.parser().parse_args(['flow', str(self.flow), '--app', str(app)])
-        with patch.object(F, 'MULTI', True), patch.object(F, 'GATED', False), \
-             patch.object(F, 'CALLER', 'nobody'), patch.object(F, 'OUTS', None), \
-             patch.object(F, 'AGENT_ROOT', self.root), \
-             patch.object(F.USERS, 'is_admin', return_value=False), \
-             patch.object(F.USERS, 'in_member_area', return_value=True):
-            # Only caller admission and archive opening are doubled. Extraction is real,
-            # then cmd_flow sees the actual service-private permissions as another UID.
-            with patch.object(F.USERS, 'user_uid', return_value=os.getuid()), \
-                 patch.object(F.USERS, 'stage_open', side_effect=lambda user, path, flags: os.open(archive, flags)), \
-                 patch.object(F.USERS, 'member_may_read') as admission:
-                F._member_io(args)
-                admission.assert_called_once_with('nobody', str(app))
-            private = Path(args.app)
-            self.assertNotEqual(private, app)
-            self.assertEqual(private.parent.stat().st_mode & 0o777, 0o700)
-            self.assertTrue(F.cmd_flow(args)['ok'])
-            self.assertEqual(self.up.call_args.args[0].app, str(private))
-            # A different private input on the same namespace does not inherit admission.
-            args.app = str(app)
-            with patch.object(F.USERS, 'member_may_read', side_effect=PermissionError('denied')) as check:
-                with self.assertRaises(F.Fail):
-                    F.cmd_flow(args)
-                check.assert_called_once_with('nobody', str(app))
-
     def test_missing_header_and_conflicting_alias_refuse(self):
         with self.assertRaises(F.Fail):
             self.run_flow('--app', 'Example', '--app-id', 'other')
@@ -295,8 +261,6 @@ class PublicSelection(unittest.TestCase):
         self.up.assert_not_called()
 
     def test_member_path_check_and_configured_default(self):
-        args = F.parser().parse_args(['flow', str(self.flow), '--app', str(self.app)])
-        self.assertEqual(F._member_inputs(args), [str(self.app)])
         with patch.object(F, 'MULTI', True), patch.object(F.USERS, 'is_admin', return_value=False), \
              patch.object(F.USERS, 'member_may_read', side_effect=PermissionError('denied')) as check:
             # canon4.37.8.4: a registry result is admitted, as for `up NAME`; any other resolved path needs the caller's own read access.

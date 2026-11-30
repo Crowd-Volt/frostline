@@ -23,6 +23,7 @@ const (
 	EnvFile        IOKind = "env-file"
 	AppOrPath      IOKind = "app-or-path"
 	TestBundle     IOKind = "test-bundle"
+	FlowTree       IOKind = "flow-tree" // a flow file: the folder it brings along goes with it
 	DeferredOutDir IOKind = "deferred-out-dir"
 )
 

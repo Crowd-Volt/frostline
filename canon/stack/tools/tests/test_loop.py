@@ -69,8 +69,9 @@ class LoopText(unittest.TestCase):
         d = scratch_dir(prefix='fl-loop-ex-')
         path = Path(d) / 'open-dev.yaml'
         path.write_text('\n'.join(CU.LOOP_FLOW) + '\n')
-        p = subprocess.run([sys.executable, '-B', str(TOOLS_DIR / 'frostline.py'), 'flow', str(path), '--dry-run', '--app-id', 'com.example.MyApp', '--json'],
-                           capture_output=True, text=True, timeout=60,
+        code = (f'import sys, json; sys.path.insert(0, {str(TOOLS_DIR)!r}); sys.argv = ["frostline"]; import frostline_core as C; '
+                f'header, steps = C.flow_load({str(path)!r}, "com.example.MyApp"); print(json.dumps({{"ok": True, "steps": len(steps)}}))')
+        p = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=60,
                            env=dict(os.environ, FROSTLINE_HOME=str(TOOLS_DIR.parent), FROSTLINE_STATE=d, FL_FAKE_SESSIONS=str(Path(d) / 'fake-sessions.json'),
                                     PYTHONPATH=str(Path(__file__).resolve().parent / 'fake_core')))
         self.assertEqual(p.returncode, 0, p.stdout[-400:] + p.stderr[-400:])

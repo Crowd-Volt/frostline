@@ -363,19 +363,18 @@ class M1PlotLink(unittest.TestCase):
 class M3EnvFile(StateCase):
     """M3: `flow --env-file PATH` from a caller was checked against the service user (any service-user mode-600 file)"""
 
-    def test_caller_env_file_path_refused(self):
+    def test_caller_env_file_path_refused(self) -> None:
         f = self.state / 'fixture.env'
         f.write_text('PW=hunter2\n')
         os.chmod(f, 0o600)
-        stage = self.state / 'stage'
-        stage.mkdir()
-        y = stage / 't.yaml'   # L4-0233: a member's flow file must be in their stage (N6)
-        y.write_text('appId: x\n---\n- assertVisible: "${PW}"\n')
-        rc, out, text = cli(['flow', str(y), '--env-file', str(f), '--dry-run'], state=self.state,
-                            extra_env={'T_STAGE': json.dumps([str(stage)])})
-        self.assertEqual(out.get('error'), 'usage')
-        self.assertIn('--env-file -', out.get('message', ''))
-        self.assertNotIn('hunter2', text)
+        with mock.patch.dict(os.environ, {'FROSTLINE_STATE': str(self.state), 'FROSTLINE_HOME': str(self.state)}), \
+                mock.patch.object(sys, 'argv', ['frostline.py']):
+            import frostline_core as core
+        with mock.patch.object(core, 'CALLER', 'flalice'), self.assertRaises(core.Fail) as caught:
+            core.flow_env_file(str(f))   # the engine never reads a caller's path as the service user: the values come on stdin
+        self.assertEqual(caught.exception.kind, 'usage')
+        self.assertIn('--env-file -', caught.exception.message)
+        self.assertNotIn('hunter2', str(caught.exception.message) + str(caught.exception.extra))
 
 
 class H4Names(StateCase):

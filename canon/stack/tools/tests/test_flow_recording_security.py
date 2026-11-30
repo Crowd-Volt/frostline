@@ -1,13 +1,10 @@
 import json
-import os
 import tempfile
 import time
 import unittest
-from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 from test_flow_maestro import F, M
-import frostline_record as REC
 
 class Frames:
     def __init__(self, source, out, seconds, **kwargs):
@@ -22,44 +19,6 @@ class Frames:
         return dict(kept=1, frames=1, scale=1, clock='present')
 
 class RecordingSecurity(unittest.TestCase):
-    def test_member_child_output_and_session_lifecycle(self):
-        with tempfile.TemporaryDirectory() as td, ExitStack() as stack:
-            t = Path(td); stage = t / 'stage'; stage.mkdir(); agent = t / 'agent'; agent.mkdir()
-            flow = stage / 'f.yaml'; flow.write_text('---\n- assertTrue: true\n')
-            session = {'id': 'owned-session', 'session': 'owned-session', 'frames': str(t / 'source'), 'run': str(t / 'run')}
-            for obj, attr, val in ((F, 'MULTI', True), (F, 'GATED', False), (F, 'CALLER', 'member'), (F, 'AGENT_ROOT', agent),
-                                   (F, 'DEVICE', 'owned-device'), (F, 'OUTS', None)):
-                stack.enter_context(patch.object(obj, attr, val))
-            stack.enter_context(patch.object(F.USERS, 'is_admin', return_value=False))
-            stack.enter_context(patch.object(F.USERS, 'user_uid', return_value=os.getuid()))
-            stack.enter_context(patch.object(F.USERS, 'stage_roots', return_value=[stage]))
-            stack.enter_context(patch.object(F.USERS, 'grant'))
-            stack.enter_context(patch.object(F, '_member_inputs', return_value=[]))
-            stack.enter_context(patch.object(F, 'read_session', return_value=session))
-            stack.enter_context(patch.object(F, 'live_session', return_value=session))
-            stack.enter_context(patch.object(F, 'frames', return_value=t / 'source'))
-            stack.enter_context(patch.object(F, 'slowmo_check'))
-            stack.enter_context(patch.object(REC, 'Recorder', Frames))
-            stack.enter_context(patch.object(REC, 'ffmpeg', return_value=None))
-            stack.enter_context(patch.object(REC, 'encode', return_value={'video': None}))
-            args = F.parser().parse_args(['flow', str(flow), '--output', str(stage / 'output')])
-            F._member_io(args)
-            out = Path(args.output)
-            self.assertTrue(out.is_relative_to(agent / 'outputs'))
-            state = {'session': session}
-            F.flow_step(None, {'cmd': 'startRecording', 'arg': 'clip'}, out, state)
-            try:
-                result = F.flow_step(None, {'cmd': 'stopRecording', 'arg': None}, out, state)
-                self.assertEqual(result['frames'], 1)
-                ident = json.loads((out / 'recording-clip' / 'session.json').read_text())
-                self.assertEqual(ident['session'], 'owned-session')
-                self.assertEqual(F.DEVICE, 'owned-device')
-                self.assertEqual(F.OUTS.finish(), [])
-                self.assertTrue((stage / 'output' / 'recording-clip' / 'frames' / 'synthetic.txt').exists())
-                self.assertFalse(out.exists())
-            finally:
-                if state.get('recording'): state.pop('recording').stop()
-
     def test_child_error_redacts_full_unicode_and_boundary_values(self):
         for secret in ("SYNTHETIC'\\key\t尾-1234567890",):
             for escaped in (False, True):
