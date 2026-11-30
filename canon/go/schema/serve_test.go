@@ -45,7 +45,7 @@ func TestEveryVerbDeclaresAServeScope(t *testing.T) {
 	}
 	want := map[string][]string{
 		"tap": {"drive"}, "look": {"drive"}, "up": {"drive"}, "add": {"install"}, "push-file": {"install"},
-		"apps": {"drive", "install"}, "forward": {"forward"}, "flow": {"admin"}, "run": {"admin"}, "_blob": {}, "gc": {"admin"},
+		"apps": {"drive", "install"}, "forward": {"forward"}, "flow": {"drive"}, "autopsy": {"drive"}, "net": {"drive"}, "run": {"admin"}, "_blob": {}, "gc": {"admin"},
 	}
 	for verb, w := range want {
 		if got := scopes[verb]; !slices.Equal(got, w) {

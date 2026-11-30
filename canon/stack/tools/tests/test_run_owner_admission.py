@@ -24,6 +24,7 @@ import frostline_client_main as client  # noqa: E402
 import frostline_core as F  # noqa: E402
 import frostline_record as REC  # noqa: E402
 import frostline_run as RUN  # noqa: E402
+import frostline_run_policy as AUTH  # noqa: E402
 import frostline_users as member  # noqa: E402
 import frostline_users as users  # noqa: E402
 from frostline_commands.specs import STATUS as STATUS_SPEC  # noqa: E402
@@ -65,21 +66,22 @@ class OnePolicyDecision(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())['error'], 'permission')
         run.assert_not_called()
 
-    def test_static_scope_warns_without_preventing_startup(self) -> None:
-        token = {'scopes': ['read'], 'devices': ['phone'], 'name': 'ci', 'hash': 'c' * 64}
-        for call in ('state.save', 'device.rotate', 'device.appearance', 'net.probe'):
+    def test_a_scope_refusal_is_a_failed_call_never_a_note_on_an_ok_run(self) -> None:
+        """A run's result never carries a `preflight` permission note: the refusal comes at the call, as ok:false with the exact
+        reason and the one command that would let it through."""
+        token = {'scopes': ['drive'], 'devices': ['phone'], 'name': 'ci', 'hash': 'c' * 64}
+        for call in ('state.save', 'device.trustAddRoot', 'test.xctest'):
             with self.subTest(call=call), mock.patch.object(RUN.os, 'access', return_value=True), \
-                    mock.patch.object(RUN, 'acquire_run_locks', return_value=(None, ('device', None))) as locks:
-                result = RUN.run_script(
-                    'console.log("d.tap({})"); /* d.down() */ d.' + call + '({});',
-                    mock.Mock(), device='phone', journal=False,
-                    policy=(True, 'enabled', 'explicit-on'), token_policy=token,
-                )
-            self.assertEqual(result['error'], 'busy')
-            self.assertEqual(result['preflight']['kind'], 'scope')
-            self.assertEqual(result['preflight']['call'], 'd.' + call)
-            self.assertIn('permission', result['preflight']['message'])
-            locks.assert_called_once()
+                    mock.patch.object(RUN, 'acquire_run_locks', return_value=(None, ('device', None))):
+                result = RUN.run_script('d.' + call + '({});', mock.Mock(), device='phone', journal=False,
+                                        policy=(True, 'enabled', 'explicit-on'), token_policy=token)
+            self.assertNotIn('preflight', result)
+        for verb in ('flow', 'net', 'autopsy'):
+            AUTH.authorize_code_call(token, 'phone', [verb])   # the member's own device: the CLI's flow, net probe, autopsy
+        with self.assertRaises(AUTH.Refused) as refused:
+            AUTH.authorize_code_call(token, 'phone', ['trust'])
+        self.assertIn('requires admin permission. This token holds drive.', refused.exception.message)
+        self.assertIn('frostline serve token create --name NAME --scope drive,admin', refused.exception.next or '')
 
     def test_run_script_uses_the_callers_decision(self):
         cli = mock.Mock()

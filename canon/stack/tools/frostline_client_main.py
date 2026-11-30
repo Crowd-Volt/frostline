@@ -2476,7 +2476,7 @@ def check_file_fail(record: dict, json_out: bool) -> int:
 
 
 def flow_text_as_caller(text: str, source_name: str | None, device: str | None, token_policy: dict | None, run_seconds: float,
-                        out_tokens: int | None, json_out: bool, fail: Callable[[str, str], int]) -> int:
+                        out_tokens: int | None, json_out: bool, fail: Callable[..., int]) -> int:
     """`run` of a Maestro flow check (a .yaml file, or `--lang flow` text from MCP execute or the laptop client): the text is
     written as you into a fresh folder of yours and run by `frostline flow` as one call, with the run's deadline. The result
     keeps the run envelope (cmd run, kind flow, source) and names your file, never the copy."""
@@ -2492,7 +2492,7 @@ def flow_text_as_caller(text: str, source_name: str | None, device: str | None, 
         try:
             SERVE.authorize_code_call(token_policy, device, ['flow', name])
         except SERVE.Refused as error:
-            return fail('scope', error.message)
+            return fail('scope', error.message, error.next or 'frostline help run')
     if not 0 < run_seconds <= RUN.MAX_TIMEOUT_S:
         return fail('usage', 'timeout must be between 0.5 and %g s' % RUN.MAX_TIMEOUT_S)
     folder = Path(tempfile.mkdtemp(prefix='frostline-check-'))

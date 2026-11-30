@@ -162,7 +162,7 @@ class Hostile(HostileBase):
 
     def test_admin_only_verbs_and_options_are_refused(self) -> None:
         cases = [
-            ("test.flow", {"file": "out/f.yaml"}),
+            ("device.trustAddRoot", {"certificate": "out/c.pem"}),
             ("test.xctest", {"project": "out/p"}),
             ("up", {"app": "Demo", "from": "x"}),
             ("state.pushFile", {"app": "Demo", "source": "out/a"}),
@@ -332,7 +332,7 @@ class HostileInstall(Hostile):
 
     def test_admin_only_verbs_and_options_are_refused(self) -> None:
         for path, options in (
-            ("test.flow", {"file": "out/f.yaml"}),
+            ("device.trustAddRoot", {"certificate": "out/c.pem"}),
             ("up", {"app": "Demo"}),
         ):
             with self.subTest(path=path):

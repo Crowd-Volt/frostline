@@ -313,6 +313,14 @@ VERBS = {
             "--step": "W",
         },
     ),
+    # a member's own device, as the CLI's `flow`, `net probe` and `autopsy` are (Code Mode d.test.flow, d.net.probe, d.autopsy)
+    "flow": ("drive", ["PI"], {"--output": "PO", "--strict": "F"}),
+    "net": (
+        "drive",
+        ["W", "T"],
+        {"--method": "W", "--contains": "T", "--timeout": "N"},
+    ),
+    "autopsy": ("drive", [], {"--run": "RUN"}),
     "run": (
         "drive",
         ["W", "RUN"],
@@ -355,9 +363,28 @@ RUNNAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
 
 class Refused(Exception):
-    def __init__(self, status: int, error: str, message: str) -> None:
+    def __init__(
+        self, status: int, error: str, message: str, next_step: str | None = None
+    ) -> None:
         super().__init__(message)
         self.status, self.error, self.message = status, error, message
+        self.next = next_step
+
+
+def scope_refusal(rec: dict[str, Any], what: str, allowed: tuple[str, ...]) -> Refused:
+    """The refusal of a call the token's scopes do not cover: what is needed, what the token holds, and the one command
+    that would let it through (a member mints their own tokens on their serve; a token cannot raise itself)."""
+    held = sorted(scopes_of(rec))
+    return Refused(
+        403,
+        "scope",
+        "{} requires {} permission. This token holds {}.".format(
+            what, " or ".join(allowed), ", ".join(held) or "no scopes"
+        ),
+        "mint a token with the {} scope yourself on the box, outside this token: frostline serve token create --name NAME --scope {}".format(
+            allowed[0], ",".join(held + [allowed[0]])
+        ),
+    )
 
 
 def scopes_of(rec: dict[str, Any]) -> set[str]:
@@ -440,9 +467,7 @@ def require_verb_scope(
     required = spec[0] if spec else "admin"
     allowed = required if isinstance(required, tuple) else (required,)
     if not is_admin(rec) and not scopes_of(rec).intersection(allowed):
-        raise Refused(
-            403, "scope", "{} requires {} permission".format(verb, " or ".join(allowed))
-        )
+        raise scope_refusal(rec, verb, allowed)
     return spec
 
 

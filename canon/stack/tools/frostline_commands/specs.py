@@ -1455,7 +1455,7 @@ FLOW = Command[FlowArgs, Host, Result](
                 "shared_box": "member",
                 "stdin": False,
                 "default_deadline_s": None,
-                "serve_scope": ["admin"],
+                "serve_scope": ["drive"],
             },
             "kit": [
                 "frostline.py",

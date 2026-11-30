@@ -368,11 +368,7 @@ def checked_route(
         scope = route["scope"]
         required = (scope,) if isinstance(scope, str) else scope
         if not auth.scopes_of(rec).intersection(required):
-            raise auth.Refused(
-                403,
-                "scope",
-                "{} requires {} permission".format(name, " or ".join(required)),
-            )
+            raise auth.scope_refusal(rec, name, tuple(required))
     return route
 
 

@@ -14,8 +14,13 @@
       "stdin": false,
       "default_deadline_s": 30,
       "serve_scope": [
-        "admin"
-      ]
+        "drive"
+      ],
+      "serve_pinned": {
+        "flags": [
+          "--run"
+        ]
+      }
     },
     "kit": [
       "frostline.py",

@@ -42,7 +42,8 @@ func TestPolicyScopePerVerb(t *testing.T) {
 		{"tap", ScopeDrive, true}, {"tap", ScopeInstall, false}, {"tap", ScopeForward, false}, {"tap", ScopeAdmin, true},
 		{"add", ScopeDrive, false}, {"add", ScopeInstall, true}, {"apps", ScopeDrive, true}, {"apps", ScopeInstall, true},
 		{"apps", ScopeForward, false}, {"forward", ScopeForward, true}, {"forward", ScopeDrive, false}, {"forward", ScopeAdmin, true},
-		{"flow", ScopeDrive, false}, {"flow", ScopeInstall, false}, {"flow", ScopeAdmin, true},
+		{"flow", ScopeDrive, true}, {"flow", ScopeInstall, false}, {"flow", ScopeAdmin, true},
+		{"autopsy", ScopeDrive, true}, {"net", ScopeDrive, true}, {"net", ScopeInstall, false}, {"gc", ScopeDrive, false}, {"gc", ScopeAdmin, true},
 		{"_blob", ScopeAdmin, true}, {"_blob", ScopeDrive, true}, {"_blob", ScopeInstall, true}, {"_blob", ScopeForward, false}, {"_supervise", ScopeAdmin, false},
 		{"no-such-verb", ScopeAdmin, false}, {"", ScopeAdmin, false},
 	} {
@@ -240,6 +241,7 @@ func TestPolicyDevicePinnedTokenCannotReachPastItsDevice(t *testing.T) {
 		{[]string{"relaunch"}, false}, {[]string{"relaunch", "--state-from", "bob-1"}, true},
 		{[]string{"up", "MyApp"}, false}, {[]string{"up", "MyApp", "--from", "bob-1"}, true}, {[]string{"up", "MyApp", "--take-over-data", "s1"}, true},
 		{[]string{"tap", "1", "2"}, false},
+		{[]string{"autopsy"}, false}, {[]string{"autopsy", "--run", "r1"}, true},
 	} {
 		err := p.Admit(context.Background(), pinned, realArgs(t, c.argv...))
 		if (err != nil) != c.deny || (err != nil && !errors.Is(err, https.ErrScope)) {
@@ -288,7 +290,7 @@ func TestPinnedRulesNameFlagsTheGrammarHas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, verb := range []string{"devices", "ps", "down", "stop", "logs", "report", "relaunch", "up"} {
+	for _, verb := range []string{"devices", "ps", "down", "stop", "logs", "report", "relaunch", "up", "autopsy"} {
 		if _, ok := rules[verb]; !ok {
 			t.Errorf("%s has no serve_pinned rule", verb)
 		}

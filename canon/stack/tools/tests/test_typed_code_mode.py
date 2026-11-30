@@ -90,6 +90,41 @@ class TypedBroker(unittest.TestCase):
         self.assertFalse(self.call(self.broker("install"), "forward.status")["ok"])
         self.cli.assert_not_called()
 
+    def test_a_member_drives_flow_net_probe_autopsy_and_state_list_on_their_own_device(
+        self,
+    ) -> None:
+        """The CLI's flow, net probe, autopsy and snapshot list are for the drive scope; Code Mode matches them, and a token
+        without it is refused with what it needs, what it holds and the command that would work."""
+        self.cli.return_value = {"ok": True, "redacted": True}
+        for path, options in (
+            ("autopsy", {}),
+            ("net.probe", {"url": "https://example.test"}),
+            ("state.list", {}),
+            ("forward.status", {}),
+        ):
+            with self.subTest(path=path):
+                self.cli.reset_mock()
+                reply = self.call(self.broker("drive"), path, **options)
+                self.assertTrue(reply["ok"], reply)
+                self.cli.assert_called_once()
+                self.cli.reset_mock()
+                denied = self.call(self.broker("install"), path, **options)
+                self.assertEqual(denied["error"], "scope", denied)
+                self.assertIn(
+                    "requires drive permission. This token holds install.",
+                    denied["message"],
+                )
+                self.assertIn("--scope install,drive", denied["next"])
+                self.assertNotIn("box admin", denied["next"])
+                self.cli.assert_not_called()
+
+    def test_a_scope_refusal_comes_before_a_bad_argument(self) -> None:
+        """flow without drive and with an absolute path says the scope, not "flow takes a staged Maestro YAML file"."""
+        denied = self.call(self.broker("install"), "test.flow", file="/tmp/x.yaml")
+        self.assertEqual(denied["error"], "scope", denied)
+        self.assertIn("flow requires drive permission", denied["message"])
+        self.cli.assert_not_called()
+
     def test_down_reports_partial_cleanup_through_the_broker(self) -> None:
         self.cli.return_value = {
             "ok": False,
@@ -313,7 +348,7 @@ class TypedBroker(unittest.TestCase):
             ),
             (
                 "net.probe",
-                "admin",
+                "drive",
                 {"url": "https://example.test"},
                 ["net", "probe", "https://example.test"],
             ),
@@ -324,7 +359,7 @@ class TypedBroker(unittest.TestCase):
                 ["snapshot", "save", "--limit-mib=8", "one", "Demo"],
             ),
             ("state.restore", "admin", {"name": "one"}, ["snapshot", "restore", "one"]),
-            ("state.list", "admin", {}, ["snapshot", "list"]),
+            ("state.list", "drive", {}, ["snapshot", "list"]),
             ("state.rm", "admin", {"name": "one"}, ["snapshot", "rm", "one"]),
             (
                 "state.pushFile",
@@ -361,7 +396,7 @@ class TypedBroker(unittest.TestCase):
             ),
             (
                 "test.flow",
-                "admin",
+                "drive",
                 {"file": "input/check.yaml"},
                 [
                     "flow",
@@ -404,11 +439,12 @@ class TypedBroker(unittest.TestCase):
         for path in ("net.record", "net.replay", "net.status"):
             args = {} if path.endswith(".status") else {"name": "fixture"}
             self.assertEqual(
-                self.call(self.broker("drive"), path, **args)["error"], "scope"
+                self.call(self.broker("install"), path, **args)["error"], "scope"
             )
-            self.assertEqual(
-                self.call(self.broker("admin"), path, **args)["error"], "unsupported"
-            )
+            for scope in ("drive", "admin"):
+                self.assertEqual(
+                    self.call(self.broker(scope), path, **args)["error"], "unsupported"
+                )
         with mock.patch.object(run_policy, "area", return_value=self.root):
             self.assertEqual(
                 self.call(self.broker("drive"), "test.artifacts")["artifacts"], []

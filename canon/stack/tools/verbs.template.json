@@ -163,11 +163,11 @@
     "routes": {
       "state-save": {"cli": ["snapshot", "save"], "scope": "admin", "pos": ["W", "APP"], "flags": {"--limit-mib": "N:2048", "--force": "F"}, "min_pos": 2, "writes": true},
       "state-restore": {"cli": ["snapshot", "restore"], "scope": "admin", "pos": ["W"], "flags": {"--limit-mib": "N:2048"}, "min_pos": 1, "writes": true},
-      "state-list": {"cli": ["snapshot", "list"], "scope": "admin", "pos": [], "flags": {}},
+      "state-list": {"cli": ["snapshot", "list"], "scope": "drive", "pos": [], "flags": {}},
       "state-rm": {"cli": ["snapshot", "rm"], "scope": "admin", "pos": ["W"], "flags": {}, "min_pos": 1},
       "posture": {"cli": ["posture"], "scope": "drive", "pos": ["W"], "flags": {"--wait": "N:600"}, "min_pos": 1},
       "trust-add-root": {"cli": ["trust", "add-root"], "scope": "admin", "pos": ["PI"], "flags": {}, "min_pos": 1, "writes": true},
-      "flow": {"cli": ["flow"], "scope": "admin", "pos": ["PI"], "flags": {"--output": "PO", "--strict": "F"}, "min_pos": 1, "writes": true},
+      "flow": {"cli": ["flow"], "scope": "drive", "pos": ["PI"], "flags": {"--output": "PO", "--strict": "F"}, "min_pos": 1, "writes": true},
       "add": {"cli": ["add"], "scope": "install", "pos": ["PI"], "flags": {"--name": "W", "--no-warm": "F", "--replace": "F"}, "writes": true, "required_flags": ["--name"], "min_pos": 1, "pos_first": true},
       "appearance": {"cli": ["appearance"], "scope": "drive", "pos": ["W"], "flags": {"--wait": "N:600"}, "min_pos": 1},
       "apps": "@@route:apps@@",
