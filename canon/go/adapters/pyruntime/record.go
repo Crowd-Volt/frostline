@@ -1,4 +1,4 @@
-package legacy
+package pyruntime
 
 import (
 	"context"
@@ -21,7 +21,7 @@ type Recorder struct{ CLI stepRunner }
 
 var _ ports.RecordSteps = Recorder{}
 
-func (r Recorder) run(ctx context.Context, t ports.StopTarget, phase string, in *ports.RecordIn) (ports.StopAnswer, error) {
+func (r Recorder) run(ctx context.Context, t ports.RunAs, phase string, in *ports.RecordIn) (ports.StopAnswer, error) {
 	words, err := json.Marshal(nonNil(in.Argv))
 	if err != nil {
 		return nil, fmt.Errorf("the record %s step: %w", phase, err)
@@ -44,11 +44,11 @@ func (r Recorder) run(ctx context.Context, t ports.StopTarget, phase string, in 
 }
 
 // Start implements ports.RecordSteps.
-func (r Recorder) Start(ctx context.Context, t ports.StopTarget, in *ports.RecordIn) (ports.StopAnswer, error) {
+func (r Recorder) Start(ctx context.Context, t ports.RunAs, in *ports.RecordIn) (ports.StopAnswer, error) {
 	return r.run(ctx, t, "start", in)
 }
 
 // Run implements ports.RecordSteps.
-func (r Recorder) Run(ctx context.Context, t ports.StopTarget, in *ports.RecordIn) (ports.StopAnswer, error) {
+func (r Recorder) Run(ctx context.Context, t ports.RunAs, in *ports.RecordIn) (ports.StopAnswer, error) {
 	return r.run(ctx, t, "run", in)
 }

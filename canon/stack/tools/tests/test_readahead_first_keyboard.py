@@ -435,10 +435,10 @@ class CapturePass(unittest.TestCase):
         seen: list[dict[str, str]] = []
 
         def launch(
-            argv: list[str], env: dict[str, str], timeout: int
+            argv: list[str], env: dict[str, str], timeout: int, stdin: str | None = None
         ) -> tuple[str, str, int, None]:
             seen.append(env)
-            if "_up-step" in argv:
+            if "_runtime" in argv:
                 return (
                     '{"ok": false, "error": "permission", "message": "refused"}\n',
                     "",
@@ -511,10 +511,10 @@ class CapturePass(unittest.TestCase):
         }
 
         def launch(
-            argv: list[str], env: dict[str, str], timeout: int
+            argv: list[str], env: dict[str, str], timeout: int, stdin: str | None = None
         ) -> tuple[str, str, int, None]:
             argvs.append(argv)
-            if "_up-step" in argv:
+            if "_runtime" in argv:
                 return '{"ok": true}\n', "", 0, None
             if "ui-tree" in argv:
                 return json.dumps({"nodes": [field]}) + "\n", "", 0, None

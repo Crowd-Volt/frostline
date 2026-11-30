@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"frostline/adapters/guest"
-	"frostline/adapters/legacy"
+	"frostline/adapters/pyruntime"
 	"frostline/api/wire"
 	"frostline/service"
 )
@@ -29,7 +29,7 @@ func TestPublishCheckedScreenshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bridge := legacyBridge{r: &legacy.Runner{State: t.TempDir()}, procRoot: hostProcFixture(t)}
+	bridge := legacyBridge{r: &pyruntime.Runner{State: t.TempDir()}, procRoot: hostProcFixture(t)}
 	var stdout, artifact bytes.Buffer
 	call := &service.Request{Stdout: &stdout, Artifact: func(meta wire.Artifact, fd *os.File) error {
 		if meta.Name != "path" || meta.Kind != wire.ArtifactFile {

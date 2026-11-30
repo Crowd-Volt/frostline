@@ -30,7 +30,7 @@ type DownSessions interface {
 // Down serves `frostline down` (frostline_commands.lifecycle.down): it decides which session is meant, orders the stop, waits
 // for the supervisor and records the end; the host's effects (pool, execs, processes, mounts) are the Stopper's steps.
 type Down struct {
-	Stopper  ports.DeviceStopper
+	Stopper  ports.Stopper
 	Sessions DownSessions
 	// Claim takes the device's standby-claim lock, the one `up --warm` holds (ports.ErrClaimBusy when a claim holds it for longer
 	// than within). The solo device is "".
@@ -52,8 +52,8 @@ type downOpts struct {
 	force    bool // set for the children of an admin's --all: they act on other accounts' devices (stock's children skipped the owner gate)
 }
 
-func (o downOpts) words(ask lifecycle.DownAsk) ports.StopWords {
-	return ports.StopWords{Session: ask.Session, StartedBefore: ask.StartedBefore, Unclaimed: ask.Unclaimed, Why: o.why,
+func (o downOpts) words(ask lifecycle.DownAsk) ports.StopSpec {
+	return ports.StopSpec{Session: ask.Session, StartedBefore: ask.StartedBefore, Unclaimed: ask.Unclaimed, Why: o.why,
 		Timeout: o.timeout, NoRefill: o.noRefill, Wait: o.wait}
 }
 
@@ -69,7 +69,7 @@ func stopFailure(class, message string, fields map[string]any) *ports.StopFailur
 }
 
 // plain is a step's answer as the object the verb works on.
-func plain(a ports.StopAnswer) map[string]any {
+func plain(a map[string]json.RawMessage) map[string]any {
 	out := make(map[string]any, len(a))
 	for k, v := range a {
 		var value any
@@ -200,12 +200,12 @@ func (h *Down) supervisorGone(ctx context.Context, r *downRec, until time.Time) 
 	return h.Judge().Judge(&r.rec) != service.Alive
 }
 
-func target(c *service.Request, device string) ports.StopTarget {
+func target(c *service.Request, device string) ports.RunAs {
 	account := c.Principal.Account
 	if c.Principal.Role == local.RoleService {
 		account = ""
 	}
-	return ports.StopTarget{Device: device, Account: account, Env: c.Env}
+	return ports.RunAs{Device: device, Account: account, Env: c.Env}
 }
 
 // Handle answers one down call.
@@ -240,7 +240,7 @@ func (h *Down) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 // wait for the supervisor, the end of the record, the rest of the teardown, and the background build's hold at the end.
 func (h *Down) one(ctx context.Context, c *service.Request, device string, ask lifecycle.DownAsk, o downOpts, started time.Time) (map[string]any, error) {
 	tgt, words, key := target(c, device), o.words(ask), device
-	tgt.Force = o.force
+	tgt.Force, tgt.Solo = o.force, true
 	if key == "" {
 		key = soloKey
 	}
@@ -318,10 +318,10 @@ func (h *Down) one(ctx context.Context, c *service.Request, device string, ask l
 	if err != nil {
 		return nil, err
 	}
-	res := plain(answered)
+	res := plain(answered.Report)
 	// the record is ended after the teardown, by the core: a session whose supervisor did not finish it is ended here, but only
 	// while the record is still this session's
-	if !terminal(before) && res["state"] == "ended" {
+	if !terminal(before) && answered.State == "ended" {
 		// the store applies a merge only to the record whose id the document carries (MergeSession), so the id is in it
 		doc, merr := json.Marshal(map[string]any{"id": cur.id, "state": "ended", "ended": unixSeconds(h.now())})
 		if merr == nil {
@@ -347,7 +347,7 @@ func mustRaw(v any) json.RawMessage {
 
 // ask is the part of `down` that decides and asks (_down_ask): the answer when it is done here (not the session meant, or
 // already ended), else the stop asked of the session.
-func (h *Down) ask(ctx context.Context, tgt ports.StopTarget, key, device string, ask lifecycle.DownAsk, words ports.StopWords, cur *downRec) (map[string]any, ports.StopAsk, error) {
+func (h *Down) ask(ctx context.Context, tgt ports.RunAs, key, device string, ask lifecycle.DownAsk, words ports.StopSpec, cur *downRec) (map[string]any, ports.StopAsk, error) {
 	if miss := lifecycle.DownMismatch(ask, device, cur.session()); miss != "" {
 		if err := h.Stopper.Refuse(ctx, tgt, words, miss); err != nil {
 			return nil, ports.StopAsk{}, err
@@ -360,7 +360,7 @@ func (h *Down) ask(ctx context.Context, tgt ports.StopTarget, key, device string
 	}
 	if terminal(cur.state) && !h.alive(cur) {
 		res, err := h.Stopper.Reap(ctx, tgt, words, cur.id)
-		return plain(res), ports.StopAsk{}, err
+		return plain(res.Report), ports.StopAsk{}, err
 	}
 	asked, err := h.Stopper.Ask(ctx, tgt, words, cur.id)
 	if err != nil {
@@ -386,6 +386,7 @@ func (h *Down) all(ctx context.Context, c *service.Request, started time.Time, o
 	w := h.who(c)
 	member := w.Team && w.Account != "" && !w.Admin
 	tgt := target(c, "")
+	tgt.Solo = true
 	withdrawn, err := h.Stopper.AllBegin(ctx, tgt) // before the snapshot, so no refill starts after it
 	if err != nil {
 		return h.refuse(c, started, failureOf(err)), nil
@@ -472,7 +473,7 @@ func (h *Down) rows(ctx context.Context, w who) ([]lifecycle.DownRow, error) {
 	return rows, nil
 }
 
-func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time, o downOpts, tgt ports.StopTarget,
+func (h *Down) allEnd(ctx context.Context, c *service.Request, started time.Time, o downOpts, tgt ports.RunAs,
 	mine []lifecycle.DownRow, stopped []map[string]any, withdrawn json.RawMessage) (service.Reply, error) {
 	prefixes := map[string]bool{}
 	for _, r := range mine {

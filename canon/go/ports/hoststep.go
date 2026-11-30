@@ -15,7 +15,7 @@ import (
 // job, the run's processes). Each call is one step and answers the JSON object it printed; a step that refuses answers
 // *StopFailure with the refusal as the CLI made it.
 type HostSteps interface {
-	Step(ctx context.Context, t StopTarget, phase string, flags ...string) (map[string]json.RawMessage, error)
+	Step(ctx context.Context, t RunAs, phase string, flags ...string) (map[string]json.RawMessage, error)
 }
 
 // ErrStatusOwner means the named caller does not own the selected run.

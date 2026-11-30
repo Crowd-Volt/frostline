@@ -423,22 +423,11 @@ def build_parser(
         wa.add_argument("--name", required=True)
         wa.add_argument("--bundle-id", default=None)
         wa.add_argument("--no-warm", action="store_true")
-    if wanted("_up-step"):
-        us = sub.add_parser(
-            "_up-step"
-        )  # (hidden): the host phases of `up`, one per process, asked by the Go verb (service/verbs/lifecycle/up.go)
-        us.add_argument("phase", choices=["check", "launch", "finish", "run"])
-        us.add_argument("--argv", required=True)
-        us.add_argument("--app-path", default=None)
-        us.add_argument("--carry", default=None)
-        us.add_argument("--running", action="store_true")
-        us.add_argument("--transient", default="{}")
-    if wanted("_relaunch-step"):
-        rs = sub.add_parser(
-            "_relaunch-step"
-        )  # (hidden): `relaunch` as the Go verb (service/verbs/lifecycle/relaunch.go) asks for it
-        rs.add_argument("--argv", required=True)
-        rs.add_argument("--app-path", default=None)
+    if wanted("_runtime"):
+        rt = sub.add_parser(
+            "_runtime"
+        )  # (core-only): the Go core's one way into the runtime (ports.Runtime): one typed request on standard input, one answer. See frostline_commands/lifecycle.py `serve`
+        rt.add_argument("serves", choices=["up", "relaunch", "down"])
     if wanted("_record-capture"):
         rc = sub.add_parser(
             "_record-capture"
@@ -451,40 +440,6 @@ def build_parser(
         )  # (core-only): the XCTest runner behind `frostline test`, one phase per process, asked by the Go verb (service/verbs/lifecycle/test.go)
         ts.add_argument("phase", choices=["check", "list", "run", "headless"])
         ts.add_argument("--argv", required=True)
-    if wanted("_down-step"):
-        ds = sub.add_parser(
-            "_down-step"
-        )  # (core-only): the host effects of `down`, one phase per process, asked by the Go verb (service/verbs/lifecycle/down.go). It takes no session record and no scope: the step reads the record from the store and takes who may be stopped from the caller it runs as (REVIEW-1787 B1)
-        ds.add_argument(
-            "phase",
-            choices=[
-                "begin",
-                "refuse",
-                "ask",
-                "reap",
-                "finish",
-                "end",
-                "all-begin",
-                "all-end",
-            ],
-        )
-        ds.add_argument("--sid", default=None)
-        ds.add_argument("--session", default=None)
-        ds.add_argument("--started-before", type=float, default=None)
-        ds.add_argument("--only-unclaimed", dest="unclaimed", action="store_true")
-        ds.add_argument("--timeout", type=float, default=240)
-        ds.add_argument("--no-refill", action="store_true")
-        ds.add_argument("--wait", action="store_true")
-        ds.add_argument("--why", default=None)
-        ds.add_argument("--message", default=None)
-        ds.add_argument("--execs", default=None)
-        ds.add_argument("--audio", default=None)
-        ds.add_argument("--alive-at-down", action="store_true")
-        ds.add_argument("--pool-epoch", type=int, default=None)
-        ds.add_argument("--prefixes", default="[]")
-        ds.add_argument("--meant", default="[]")
-        ds.add_argument("--started", type=float, default=0.0)
-        ds.add_argument("--finish-by", type=float, default=0.0)
     if wanted("_host-step"):
         hs = sub.add_parser(
             "_host-step"

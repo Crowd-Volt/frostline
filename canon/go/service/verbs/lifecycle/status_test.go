@@ -73,7 +73,7 @@ func (f fakeHost) Kit() *string { return nil }
 // fakeSteps answers the device runtime's steps from a table.
 type fakeSteps map[string]map[string]json.RawMessage
 
-func (f fakeSteps) Step(_ context.Context, _ ports.StopTarget, phase string, _ ...string) (map[string]json.RawMessage, error) {
+func (f fakeSteps) Step(_ context.Context, _ ports.RunAs, phase string, _ ...string) (map[string]json.RawMessage, error) {
 	if r, ok := f[phase]; ok {
 		return r, nil
 	}
@@ -509,16 +509,16 @@ func TestAStepsOwnNameIsNeverTheNextStepAUserIsTold(t *testing.T) {
 	}
 }
 
-type targetSteps struct{ got *ports.StopTarget }
+type targetSteps struct{ got *ports.RunAs }
 
-func (s targetSteps) Step(_ context.Context, t ports.StopTarget, _ string, _ ...string) (map[string]json.RawMessage, error) {
+func (s targetSteps) Step(_ context.Context, t ports.RunAs, _ string, _ ...string) (map[string]json.RawMessage, error) {
 	*s.got = t
 	return map[string]json.RawMessage{}, nil
 }
 
 func TestACodeModeCallCarriesItsMarkIntoTheStep(t *testing.T) {
 	t.Parallel()
-	var got ports.StopTarget
+	var got ports.RunAs
 	r := &Reads{Steps: targetSteps{&got}, Now: time.Now}
 	c := &service.Request{RunOwnerOnly: true, Device: "d1"}
 	if _, err := r.step(t.Context(), c, "run-done"); err != nil || !got.RunOwnerOnly || got.Device != "d1" {

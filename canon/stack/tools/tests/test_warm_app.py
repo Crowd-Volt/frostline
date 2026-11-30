@@ -56,7 +56,7 @@ def _host(
                     "session": "sid1",
                 }
             )
-            if "_up-step" in argv
+            if "_runtime" in argv
             else ""
         )
         return SimpleNamespace(stdout=out, stderr="", returncode=0)
@@ -109,9 +109,11 @@ class WarmApp(unittest.TestCase):
         self.assertEqual(Path(warm["screenshot"]).name, "alice-X-first.png")
         argvs = [argv for argv, _ in runs]
         self.assertEqual(
-            argvs[0][3:6], ["_up-step", "run", "--argv"]
-        )  # the runtime's own launch: the host step of `up`
-        self.assertEqual(json.loads(argvs[0][6])[:2], ["--app", "/s/apps/alice/X.app"])
+            argvs[0][3:], ["_runtime", "up"]
+        )  # the runtime's own launch: `boot.run` of `up`
+        request = json.loads(runs[0][1]["input"])
+        self.assertEqual(request["method"], "boot.run")
+        self.assertEqual(request["spec"]["words"][:2], ["--app", "/s/apps/alice/X.app"])
         self.assertIn("screenshot", argvs[1])
         self.assertEqual(argvs[2][3:], ["down", "--session", "sid1"])
         for _, kw in runs:
@@ -146,7 +148,9 @@ class WarmApp(unittest.TestCase):
                 ),
                 host,
             )
-        self.assertIn("noautoservices", json.loads(runs[0][0][6]))
+        self.assertIn(
+            "noautoservices", json.loads(runs[0][1]["input"])["spec"]["words"]
+        )
         warm = cast("dict[str, Any]", got["warm"])
         self.assertIn("services", warm)
         self.assertNotIn("order", warm)

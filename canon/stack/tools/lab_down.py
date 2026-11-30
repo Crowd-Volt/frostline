@@ -49,16 +49,15 @@ def stop(host: Host, session: str | None, timeout: float = TIMEOUT_S) -> dict[st
     started = host.time.time()
     deadline = started + timeout
 
-    def step(phase: str, *words: str) -> Any:  # noqa: ANN401 - each phase has its own answer
-        argv = [
-            "_down-step",
-            phase,
-            f"--sid={sid}",
-            f"--why={WHY}",
-            "--no-refill",
-            "--wait",
-        ]
-        return lifecycle.down_step(host.parser().parse_args(argv + list(words)), host)
+    def step(phase: str, **words: Any) -> Any:  # noqa: ANN401 - each phase has its own answer
+        asking = dict(
+            sid=sid, why=WHY, no_refill=True, wait=True, session=None, started_before=None, unclaimed=False, timeout=240,
+            message=None, execs=None, audio=None, alive_at_down=False, pool_epoch=None, prefixes="[]", meant="[]", started=0.0,
+            finish_by=0.0,
+        )  # fmt: skip
+        return lifecycle.down_step(
+            argparse.Namespace(**{**asking, "phase": phase, **words}), host
+        )
 
     if s.get("state") in ("ended", "failed") and not host.supervisor_alive(s):
         return step("reap")
@@ -80,13 +79,15 @@ def stop(host: Host, session: str | None, timeout: float = TIMEOUT_S) -> dict[st
                 "supervisor_pid": s.get("supervisor_pid"),
             }
         host.time.sleep(0.25)
-    words = [f"--started={started!r}", f"--finish-by={deadline!r}"]
-    for flag, key in (("--execs", "execs_stopped"), ("--audio", "audio")):
+    words: dict[str, Any] = {
+        "started": started,
+        "finish_by": deadline,
+        "alive_at_down": bool(asked.get("alive_at_down")),
+    }
+    for name, key in (("execs", "execs_stopped"), ("audio", "audio")):
         if asked.get(key):
-            words.append(f"{flag}={json.dumps(asked[key], default=str)}")
-    if asked.get("alive_at_down"):
-        words.append("--alive-at-down")
-    return step("finish", *words)
+            words[name] = json.dumps(asked[key], default=str)
+    return step("finish", **words)
 
 
 def main(argv: list[str] | None = None) -> int:

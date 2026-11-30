@@ -148,10 +148,10 @@ func hostReadHelper(file, function string) bool {
 		"cli/compare/flow.go:copyTree",                                   // host: the caller's own flow tree
 		"cli/compare/flow.go:publishModes",                               // host: the staged copy of that tree, made by this compare
 		"cli/compare/steps.go:ReadPass",                                  // host: the observations this compare's own flow calls wrote
-		"adapters/legacy/flow.go:extractFlowTree",                        // host: the call's own private run folder, unpacked below an os.Root
-		"adapters/legacy/flow.go:openFlowPicture",                        // host: the run folder's failure picture, O_NOFOLLOW, regular, owned by the service
-		"adapters/legacy/flow.go:packFlowOutput",                         // host: the run folder's output folder, below an os.Root, plain files only
-		"adapters/legacy/flow.go:unpackFlowTree",                         // host: the call's own archive in its private run folder, O_EXCL|O_NOFOLLOW
+		"adapters/pyruntime/flow.go:extractFlowTree",                        // host: the call's own private run folder, unpacked below an os.Root
+		"adapters/pyruntime/flow.go:openFlowPicture",                        // host: the run folder's failure picture, O_NOFOLLOW, regular, owned by the service
+		"adapters/pyruntime/flow.go:packFlowOutput",                         // host: the run folder's output folder, below an os.Root, plain files only
+		"adapters/pyruntime/flow.go:unpackFlowTree",                         // host: the call's own archive in its private run folder, O_EXCL|O_NOFOLLOW
 		"cli/callerio/flow_tree.go:copyFlowTree",                         // host: the caller's own flow folder, below an os.Root, no link followed
 		"cli/callerio/flow_tree.go:publishFlowModes",                     // host: the staged copy of the flow folder, made by this call
 		"cli/callerio/input.go:OpenFile",                                 // host: opens the caller's own input file

@@ -1,8 +1,9 @@
-// Package legacy runs a verb through the Python CLI, one process per call, as the service user, exactly as sudo ran it
+// Package pyruntime is the one adapter to the Python runtime: ports.Runtime over one typed request per call, and the process
+// runner every call of the core into Python goes through. The runner runs a verb through the Python CLI, one process per call, as the service user, exactly as sudo ran it
 // before: the kit's service-side wrapper ($PREFIX/bin/frostline) with sudo's environment shape. It holds no policy: decode
 // and authorization already ran in the service. It only builds the environment the Python CLI's own checks rely on
 // (SUDO_USER is the authenticated peer, never the caller's value) and streams the process's I/O.
-package legacy
+package pyruntime
 
 import (
 	"context"
@@ -73,7 +74,7 @@ type Request struct {
 	Argv    []string
 	Cols    int
 	// Step marks a step the core runs itself for one of its own verbs (Runner.Capture): the CLI runs the core-only steps
-	// (`_down-step`) only when it carries FROSTLINE_CORE_STEP.
+	// (`_runtime`) only when it carries FROSTLINE_CORE_STEP.
 	Step bool
 }
 

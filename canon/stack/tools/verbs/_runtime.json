@@ -1,5 +1,5 @@
 {
-  "name": "_relaunch-step",
+  "name": "_runtime",
   "aliases": [],
   "impl": "legacy",
   "manifest": {
@@ -11,7 +11,7 @@
       "device_gate": "owner",
       "screen": false,
       "shared_box": "runtime/admin",
-      "stdin": false,
+      "stdin": true,
       "default_deadline_s": null,
       "serve_scope": []
     },
@@ -28,7 +28,7 @@
     "not_in_skill": "Internal entry point."
   },
   "grammar": {
-    "prog": "frostline _relaunch-step",
+    "prog": "frostline _runtime",
     "description": null,
     "epilog": null,
     "usage": null,
@@ -53,31 +53,18 @@
         "const": null
       },
       {
-        "name": "argv",
-        "flags": [
-          "--argv"
-        ],
+        "name": "serves",
+        "flags": [],
         "action": "store",
         "type": "str",
-        "choices": null,
+        "choices": [
+          "up",
+          "relaunch",
+          "down"
+        ],
         "nargs": null,
         "default": null,
         "required": true,
-        "help": null,
-        "metavar": null,
-        "const": null
-      },
-      {
-        "name": "app_path",
-        "flags": [
-          "--app-path"
-        ],
-        "action": "store",
-        "type": "str",
-        "choices": null,
-        "nargs": null,
-        "default": null,
-        "required": false,
         "help": null,
         "metavar": null,
         "const": null
@@ -87,15 +74,15 @@
       {
         "title": "positional arguments",
         "description": null,
-        "members": []
+        "members": [
+          1
+        ]
       },
       {
         "title": "options",
         "description": null,
         "members": [
-          0,
-          1,
-          2
+          0
         ]
       }
     ],

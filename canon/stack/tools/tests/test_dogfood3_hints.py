@@ -19,11 +19,12 @@ sys.argv = ['frostline']
 import frostline_errors as ERR  # noqa: E402
 
 
-def cli(argv, state, step: bool = False):
+def cli(argv, state, step: bool = False, request: dict | None = None):
     env = dict({k: v for k, v in os.environ.items() if not k.startswith('FROSTLINE_')}, FROSTLINE_HOME=str(HERE.parent.parent),
                FROSTLINE_STATE=state, FROSTLINE_OUTPUT='json', FL_FAKE_SESSIONS=str(Path(state) / 'fake-sessions.json'),
                PYTHONPATH=str(Path(__file__).resolve().parent / 'fake_core'), **({'FROSTLINE_CORE_STEP': '1'} if step else {}))   # step: as the core starts its own
-    p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py')] + argv, env=env, capture_output=True, timeout=120, cwd='/')
+    p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py')] + argv, env=env, capture_output=True, timeout=120, cwd='/',
+                       input=json.dumps(request).encode() if request else b'')
     return p.returncode, json.loads(p.stdout.decode().strip().splitlines()[-1])
 
 
@@ -40,7 +41,7 @@ class UpNotFound(unittest.TestCase):
 
     def test_the_command(self):
         with tempfile.TemporaryDirectory() as d:
-            rc, o = cli(['_up-step', 'launch', '--argv', json.dumps(['MyCounter'])], d, step=True)   # the launch step of the core's `up`
+            rc, o = cli(['_runtime', 'up'], d, step=True, request={'v': 1, 'method': 'boot.launch', 'spec': {'words': ['--', 'MyCounter']}})   # the launch of the core's `up`
             self.assertEqual((rc, o['error']), (7, 'not-found'))
             self.assertIn('MyCounter', o['next'])
 

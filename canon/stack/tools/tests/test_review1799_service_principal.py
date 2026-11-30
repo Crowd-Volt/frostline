@@ -3,7 +3,7 @@ Run: cd canon/stack/tools && python3 -m unittest tests.test_review1799_service_p
 
 `exec --up APP` (frostline_exec.device_session) and a flow's launchApp/openLink relaunch (frostline_core.cmd_relaunch) now run the
 installed front from inside the service-side CLI. The front runs as the service uid, so the core admits it as RoleService
-(api/local/policy.go Admit), Account "", and the step gets no SUDO_USER (adapters/legacy Environ): CALLER is None in the step.
+(api/local/policy.go Admit), Account "", and the step gets no SUDO_USER (adapters/pyruntime Environ): CALLER is None in the step.
 Stock ran the same `up` as a child that kept SUDO_USER (CALLER = the member). This shows what CALLER None changes for the
 launch the member asked for: which app a name resolves to, and which saved-data store the session uses."""
 

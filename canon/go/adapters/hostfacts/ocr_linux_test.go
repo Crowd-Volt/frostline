@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"frostline/adapters/legacy"
+	"frostline/adapters/pyruntime"
 	"frostline/domain/observe"
 	"frostline/ports"
 )
@@ -291,8 +291,8 @@ func realTesseract(t *testing.T) *OCR {
 			return &OCR{home: home, path: t.TempDir(), timeout: time.Minute, run: runTool}
 		}
 	}
-	if _, ok := lookTool(legacy.SecurePath, "tesseract"); ok {
-		return &OCR{home: filepath.Join(t.TempDir(), "ocr"), path: legacy.SecurePath, timeout: time.Minute, run: runTool}
+	if _, ok := lookTool(pyruntime.SecurePath, "tesseract"); ok {
+		return &OCR{home: filepath.Join(t.TempDir(), "ocr"), path: pyruntime.SecurePath, timeout: time.Minute, run: runTool}
 	}
 	t.Skip("no tesseract on PATH and FROSTLINE_OCR_TEST_HOME names no fetched copy (the kit fetches one into STATE/ocr on first use)")
 	return nil

@@ -1,5 +1,5 @@
 """lab 5 r19: `up --minutes 3` through the core ran 10 minutes. Which options the caller gave decides what the app's recipe
-replays; the launch step read the words from its own process (`_up-step launch --argv ...`), so nothing was ever given and the
+replays; the launch step read the words from its own process (`_runtime up`, `boot.launch`), so nothing was ever given and the
 last launch's 10 minutes won. The step reads the words it was handed.
 
 Run: cd canon/stack/tools && python3 -m unittest tests.test_up_step_words"""
@@ -24,9 +24,7 @@ RECIPE = {"minutes": 10, "variant": "noautoservices"}
 
 
 def launch_args(*words: str) -> argparse.Namespace:
-    step = F.parser().parse_args(
-        ["_up-step", "launch", "--argv", json.dumps(list(words))]
-    )
+    step = argparse.Namespace(argv=json.dumps(list(words)), app_path=None)
     return lifecycle._launch_args(
         F.CommandHost(vars(F), entry_file=F.CLI_FILE), "up", step
     )
@@ -62,14 +60,12 @@ class TypedWords(unittest.TestCase):
 
 
 class MembersOwnLaunch(unittest.TestCase):
-    """lab 5 r19: a member's `add` warm-up (`_up-step run --argv [--app her installed path]`) was refused as a path she cannot read:
+    """lab 5 r19: a member's `add` warm-up (`_runtime up`, `boot.run`, with `--app her installed path`) was refused as a path she cannot read:
     the runtime's own launch skipped the step that knows her installed apps."""
 
     def test_her_installed_path_is_a_registry_app_in_the_runtime_launch(self) -> None:
         mine = str(F.H.apps_dir(F.CFG) / "alice" / "Demo.app")
-        step = F.parser().parse_args(
-            ["_up-step", "run", "--argv", json.dumps(["--app", mine])]
-        )
+        step = argparse.Namespace(argv=json.dumps(["--app", mine]), app_path=None)
         with (
             mock.patch.object(F, "MULTI", True),
             mock.patch.object(F, "CALLER", "alice"),

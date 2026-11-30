@@ -1,4 +1,4 @@
-package legacy
+package pyruntime
 
 import (
 	"bytes"
@@ -207,7 +207,7 @@ func TestCaptureReturnsWhatTheStepPrintedAsTheCaller(t *testing.T) {
 // REVIEW-1787 B1: only the core's own steps carry the marker the CLI's core-only steps ask for; a caller's cannot.
 func TestOnlyTheCoresOwnStepCarriesTheStepMarker(t *testing.T) {
 	r := wrapper(t, `echo "{\"step\":\"${FROSTLINE_CORE_STEP:-none}\"}"`)
-	out, err := r.Capture(context.Background(), []string{"_down-step", "begin"}, map[string]string{CoreStepEnv: "forged"}, "alice")
+	out, err := r.Capture(context.Background(), []string{"_runtime", "begin"}, map[string]string{CoreStepEnv: "forged"}, "alice")
 	if err != nil || string(out) != "{\"step\":\"1\"}\n" {
 		t.Fatalf("a step of the core: %q %v", out, err)
 	}

@@ -163,7 +163,7 @@ func (r *recordCall) load(ctx context.Context) error {
 }
 
 // target is who the capture step runs as: the caller, with the call's environment and an admin's --force.
-func (r *recordCall) target() ports.StopTarget {
+func (r *recordCall) target() ports.RunAs {
 	t := launchTarget(r.c, r.c.Args)
 	t.Device = string(r.c.Device)
 	return t

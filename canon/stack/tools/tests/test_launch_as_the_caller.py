@@ -33,7 +33,7 @@ class ExecUpStartsTheDeviceAsTheCaller(unittest.TestCase):
 
     def run_up(
         self, device: str | None = None
-    ) -> list[tuple[list[str], dict[str, str]]]:
+    ) -> list[tuple[list[str], dict[str, str], dict]]:
         """device_session of an `exec --up Payroll` on a fake CLI module: the child it runs, and its environment"""
         ran = []
         fl = types.SimpleNamespace(
@@ -49,13 +49,13 @@ class ExecUpStartsTheDeviceAsTheCaller(unittest.TestCase):
             ),
             supervisor_alive=lambda s: bool(s),
             set_device=lambda d: None,
-            _up_run=self.core._up_run,
+            _run_up=self.core._run_up,
         )
 
         def run(argv: list[str], **kw: object) -> mock.Mock:
             env = kw.get("env")
             assert isinstance(env, dict)
-            ran.append((argv, env))
+            ran.append((argv, env, json.loads(str(kw["input"]))))
             return mock.Mock(
                 returncode=0,
                 stdout=json.dumps({"ok": True, "device": "u1002-d1"}) + "\n",
@@ -74,19 +74,19 @@ class ExecUpStartsTheDeviceAsTheCaller(unittest.TestCase):
     def test_the_launch_is_a_child_of_this_process_not_a_call_through_the_front(
         self,
     ) -> None:
-        ((argv, env),) = self.run_up()
+        ((argv, env, request),) = self.run_up()
         self.assertNotIn(
             "frostline-linux-arm64",
             " ".join(argv),
             "the installed front would reach the core as the service user",
         )
         self.assertEqual(argv[argv.index("--device") + 1], "auto")
-        step = argv.index("_up-step")
-        self.assertEqual(argv[step + 1], "run")
-        words = json.loads(argv[step + 3])
+        self.assertEqual(argv[-2:], ["_runtime", "up"])
+        self.assertEqual((request["method"], request["v"]), ("boot.run", 1))
+        words = request["spec"]["words"]
         self.assertEqual(words, ["Payroll", "--exec-host"])
-        # the step parses them as the `up` they stand for (the device proof found `--json` here refused: it is the CLI's own flag,
-        # taken away before the parser, and inside --argv nothing takes it away)
+        # the runtime parses them as the `up` they stand for (the device proof found `--json` here refused: it is the CLI's own flag,
+        # taken away before the parser, and inside the words nothing takes it away)
         self.assertEqual(
             self.core.parser().parse_args(["up", *words]).target, "Payroll"
         )
@@ -96,15 +96,15 @@ class ExecUpStartsTheDeviceAsTheCaller(unittest.TestCase):
         self.assertEqual(
             env.get(USERS.GATE_ENV),
             "alice",
-            "the gate variable opens `_up-step run`, as the runtime's own launches",
+            "the gate variable opens `boot.run`, as the runtime's own launches",
         )
 
     def test_on_a_named_device_it_is_that_device(self) -> None:
-        ((argv, _),) = self.run_up(device="a")
+        ((argv, _, request),) = self.run_up(device="a")
         self.assertNotIn(
             "--device", argv
         )  # the device is the CLI's own (FROSTLINE_DEVICE): no tool device is started
-        self.assertNotIn("--exec-host", json.loads(argv[argv.index("_up-step") + 3]))
+        self.assertNotIn("--exec-host", request["spec"]["words"])
 
 
 class ARelaunchOfAFlowIsInThisProcess(unittest.TestCase):
@@ -144,14 +144,7 @@ class ExecUpAsAMember(unittest.TestCase):
 
     def child(self) -> ModuleType:
         core, patches, state = load(
-            [
-                "--device",
-                "auto",
-                "_up-step",
-                "run",
-                "--argv",
-                '["Payroll","--json","--exec-host"]',
-            ],
+            ["--device", "auto", "_runtime", "up"],
             "alice",
             False,
             gated=True,

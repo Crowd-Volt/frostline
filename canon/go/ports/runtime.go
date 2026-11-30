@@ -1,0 +1,164 @@
+package ports
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+)
+
+// Runtime is the one door from Go to the simulator runtime (ENGINE-DESIGN, ports.Runtime): what only the device runtime can do,
+// its boot, its teardown and its reads. Everything else the core does is Go. One adapter (adapters/pyruntime) implements it by
+// asking the Python runtime for one typed request at a time; ports/fake.Runtime plays it without a lab. The method sets are
+// phases because the verbs decide between them (the wait for a supervisor, the stored session, the record of who stopped it): a
+// phase is one typed request and one typed answer, never a command line and never a map.
+type Runtime interface {
+	Booter
+	Stopper
+}
+
+// RunAs is who a runtime call runs as and on which device: the caller's account ("" for the service), the device ("" is the solo
+// one), the environment the caller's call carried, and the gates the runtime applies itself.
+type RunAs struct {
+	Env     map[string]string
+	Device  string // "" is the caller's own default device, or the solo device when Solo says so
+	Account string
+	Force   bool // an admin's --all stops every device of the box, others' too: the runtime is told it may (the owner gate)
+	// Solo names the box's solo session when Device is "": a stop's scope decides it (`down`); a launch never asks for it.
+	Solo bool
+	// RunOwnerOnly is a Code Mode call's mark: the runtime rechecks that the run it reads is the caller's own.
+	RunOwnerOnly bool
+}
+
+// Report is a document the runtime composes of what it did (the phases of a launch, the leftovers of a teardown) and the verb
+// forwards to the caller as the answer. The verb reads only the fields its own decisions need, through the typed values that carry
+// it; the rest is the runtime's to name.
+type Report map[string]json.RawMessage
+
+// Booter is the runtime's part of `up` and `relaunch`: the device's locks and capacity, the app's staging, the supervisor's start,
+// the runner's request. The verb installs an uploaded app, waits for the launch and answers.
+type Booter interface {
+	// Admit is the device check the CLI makes before any command (the caller's own device, a slot another may claim): nothing has
+	// changed when it refuses.
+	Admit(ctx context.Context, as RunAs, spec *BootSpec) error
+	// Boot configures, reserves and stages the launch and starts its supervisor.
+	Boot(ctx context.Context, as RunAs, spec *BootSpec) (Launch, error)
+	// Settle is the answer of a launch that was waited for: whether its supervisor still ran when the wait ended and the reads that
+	// wait ignored. It answers `up`, or fails with the launch's failure.
+	Settle(ctx context.Context, as RunAs, spec *BootSpec, launch *Launch, seen Observed) (Report, error)
+	// Relaunch restarts the app of the live session: the runner's request, the wait for the new generation, the record settled.
+	Relaunch(ctx context.Context, as RunAs, spec *RelaunchSpec) (Report, error)
+}
+
+// BootArg is one launch argument: verbatim text, or the name of a launch secret whose value the runtime reads (BootSpec.Secrets).
+type BootArg struct {
+	Text   *string
+	Secret *string
+}
+
+// MarshalJSON writes the text as a string and a secret as {"secret": NAME}.
+func (a BootArg) MarshalJSON() ([]byte, error) {
+	switch {
+	case a.Text != nil && a.Secret == nil:
+		return json.Marshal(a.Text)
+	case a.Secret != nil && a.Text == nil:
+		return json.Marshal(map[string]string{"secret": *a.Secret})
+	}
+	return nil, errors.New("a launch argument is text or one secret name")
+}
+
+// BootSpec is one `up`: the app and the launch's options, as typed values. A nil option is the runtime's default.
+type BootSpec struct {
+	AppArg       []BootArg `json:"app_arg,omitempty"`
+	FixtureRoute []string  `json:"fixture_route,omitempty"`
+	// AppPath is the registry app a member's uploaded folder was installed as (the verb filed it under the caller's name).
+	AppPath           string   `json:"app_path,omitempty"`
+	App               *string  `json:"app,omitempty"`
+	Appearance        *string  `json:"appearance,omitempty"`
+	AutoAllowAlerts   *bool    `json:"auto_allow_alerts,omitempty"`
+	Autocorrect       *string  `json:"autocorrect,omitempty"`
+	ClearState        *bool    `json:"clear_state,omitempty"`
+	Cpus              *string  `json:"cpus,omitempty"`
+	Deadline          *float64 `json:"deadline,omitempty"`
+	Dev               *bool    `json:"dev,omitempty"`
+	DeviceType        *string  `json:"device_type,omitempty"`
+	Doctor            *bool    `json:"doctor,omitempty"`
+	Ephemeral         *bool    `json:"ephemeral,omitempty"`
+	ExecHost          *bool    `json:"exec_host,omitempty"`
+	Force             *bool    `json:"force,omitempty"` // the keychain words' own --force (with ClearState); never the owner gate (RunAs.Force)
+	FrameRate         *string  `json:"frame_rate,omitempty"`
+	FromDevice        *string  `json:"from_device,omitempty"`
+	FromLimitMib      *int64   `json:"from_limit_mib,omitempty"`
+	Idle              *string  `json:"idle,omitempty"`
+	KeepKeychain      *bool    `json:"keep_keychain,omitempty"`
+	Keychain          *bool    `json:"keychain,omitempty"`
+	Label             *string  `json:"label,omitempty"`
+	Language          *string  `json:"language,omitempty"`
+	Locale            *string  `json:"locale,omitempty"`
+	Location          *string  `json:"location,omitempty"`
+	Minutes           *int64   `json:"minutes,omitempty"`
+	Name              *string  `json:"name,omitempty"`
+	NoRecipe          *bool    `json:"no_recipe,omitempty"`
+	NoWait            *bool    `json:"no_wait,omitempty"`
+	NoWarm            *bool    `json:"no_warm,omitempty"`
+	NonBlinkingCursor *string  `json:"non_blinking_cursor,omitempty"`
+	Posture           *string  `json:"posture,omitempty"`
+	Prediction        *string  `json:"prediction,omitempty"`
+	Profile           *string  `json:"profile,omitempty"`
+	ReduceMotion      *string  `json:"reduce_motion,omitempty"`
+	Scale             *int64   `json:"scale,omitempty"`
+	Sigtrace          *bool    `json:"sigtrace,omitempty"`
+	Slots             *int64   `json:"slots,omitempty"`
+	Standby           *bool    `json:"standby,omitempty"`
+	StandbyIdle       *string  `json:"standby_idle,omitempty"`
+	StatusBar941      *bool    `json:"status_bar_941,omitempty"`
+	StatusBarTime     *string  `json:"status_bar_time,omitempty"`
+	TakeOverData      *string  `json:"take_over_data,omitempty"`
+	Target            *string  `json:"target,omitempty"`
+	TimeScale         *int64   `json:"time_scale,omitempty"`
+	Timeout           *float64 `json:"timeout,omitempty"`
+	Timezone          *string  `json:"timezone,omitempty"`
+	UITimeout         *float64 `json:"ui_timeout,omitempty"`
+	Variant           *string  `json:"variant,omitempty"`
+	// Secrets are the launch secrets by name, handed to the runtime once for the launch's --secret-env and --secret-arg. They are
+	// never a command line and never logged.
+	Secrets   map[string]string `json:"secrets,omitempty"`
+	SecretEnv []string          `json:"secret_env,omitempty"`
+}
+
+// RelaunchSpec is one `relaunch`.
+type RelaunchSpec struct {
+	App          *string  `json:"app,omitempty"`
+	AppOnly      *bool    `json:"app_only,omitempty"`
+	ClearState   *bool    `json:"clear_state,omitempty"`
+	Deadline     *float64 `json:"deadline,omitempty"`
+	Force        *bool    `json:"force,omitempty"`
+	KeepAllState *bool    `json:"keep_all_state,omitempty"`
+	KeepKeychain *bool    `json:"keep_keychain,omitempty"`
+	Keychain     *bool    `json:"keychain,omitempty"`
+	StateFrom    *string  `json:"state_from,omitempty"`
+	Timeout      *float64 `json:"timeout,omitempty"`
+	Until        *string  `json:"until,omitempty"`
+	AppPath      string   `json:"app_path,omitempty"`
+	Reset        []string `json:"reset,omitempty"`
+}
+
+// Launch is a started launch, or the whole answer of one that ended there (a standby claimed, the app already running, a launch
+// asked not to wait). Token is the runtime's own continuation of the launch: Settle hands it back and nothing in Go reads it.
+type Launch struct {
+	// Done is the whole answer when the launch ended at Boot; nil when Settle is still to come.
+	Done    Report
+	Session string
+	// Device is the device the launch took ("" for the solo one); `--device auto` is resolved here.
+	Device  string
+	Token   json.RawMessage
+	WaitS   float64
+	PID     int
+	Standby bool
+}
+
+// Observed is what the verb's wait saw of a launch: whether its supervisor still ran when the wait ended, and the reads the wait
+// ignored (name -> count).
+type Observed struct {
+	Transient map[string]int
+	Running   bool
+}

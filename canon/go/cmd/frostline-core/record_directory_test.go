@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"frostline/adapters/hostfacts"
-	"frostline/adapters/legacy"
+	"frostline/adapters/pyruntime"
 	"frostline/adapters/sqlite"
 	"frostline/api/local"
 	"frostline/api/wire"
@@ -101,7 +101,7 @@ func TestDeferredRecordDirectoryBindsIdentityAcrossCalls(t *testing.T) {
 // was started on, and its folder is handed over by a pipe and kept as handed over.
 func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 	state := t.TempDir()
-	bridge := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state},
+	bridge := legacyBridge{procRoot: hostProcFixture(t), r: &pyruntime.Runner{State: state},
 		archives: archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
 			return archiveUsage{bytes: 128 << 30, inodes: 1_000_000}, 4096, nil
 		}}}
@@ -209,7 +209,7 @@ func TestTheRecordVerbsCustodyOfATake(t *testing.T) {
 // A take handed over is let go by its verb once it need not be stopped again, and its name can be recorded into again.
 func TestADiscardedTakeFreesItsName(t *testing.T) {
 	state := t.TempDir()
-	bridge := legacyBridge{procRoot: hostProcFixture(t), r: &legacy.Runner{State: state},
+	bridge := legacyBridge{procRoot: hostProcFixture(t), r: &pyruntime.Runner{State: state},
 		archives: archiveBudget{probe: func(string) (archiveUsage, uint64, error) {
 			return archiveUsage{bytes: 128 << 30, inodes: 1_000_000}, 4096, nil
 		}}}

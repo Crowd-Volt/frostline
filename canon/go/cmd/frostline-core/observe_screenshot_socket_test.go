@@ -13,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"frostline/adapters/legacy"
+	"frostline/adapters/pyruntime"
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/service"
@@ -85,7 +85,7 @@ func TestLookAndScreenshotRefuseAnotherSessionsResident(t *testing.T) {
 			}()
 		}
 	}()
-	bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &legacy.Runner{State: state, Wrapper: "/bin/false"}}
+	bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/false"}}
 	for _, verb := range []string{"look", "screenshot"} {
 		t.Run(verb, func(t *testing.T) {
 			args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))
@@ -128,7 +128,7 @@ func TestLookAndScreenshotWithoutAControlSocketSayRelaunch(t *testing.T) {
 				t.Fatalf("the dead socket is not left behind: %v", statErr)
 			}
 		}
-		bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &legacy.Runner{State: state, Wrapper: "/bin/false"}}
+		bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/false"}}
 		for _, verb := range []string{"look", "screenshot"} {
 			t.Run(shape+" "+verb, func(t *testing.T) {
 				args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))

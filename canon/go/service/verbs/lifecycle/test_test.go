@@ -25,17 +25,17 @@ import (
 
 // runnerStub is the host's XCTest runner: it records what each phase was asked and answers what the test set.
 type runnerStub struct {
-	check, list, run, headless func(t ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error)
-	targets                    []ports.StopTarget
+	check, list, run, headless func(t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error)
+	targets                    []ports.RunAs
 	words                      [][]string
 }
 
-func (r *runnerStub) note(t ports.StopTarget, in *ports.TestIn) {
+func (r *runnerStub) note(t ports.RunAs, in *ports.TestIn) {
 	r.targets = append(r.targets, t)
 	r.words = append(r.words, slices.Clone(in.Argv))
 }
 
-func (r *runnerStub) Check(_ context.Context, t ports.StopTarget, in *ports.TestIn) error {
+func (r *runnerStub) Check(_ context.Context, t ports.RunAs, in *ports.TestIn) error {
 	r.note(t, in)
 	if r.check == nil {
 		return nil
@@ -44,17 +44,17 @@ func (r *runnerStub) Check(_ context.Context, t ports.StopTarget, in *ports.Test
 	return err
 }
 
-func (r *runnerStub) List(_ context.Context, t ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+func (r *runnerStub) List(_ context.Context, t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 	r.note(t, in)
 	return r.list(t, in)
 }
 
-func (r *runnerStub) Run(_ context.Context, t ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+func (r *runnerStub) Run(_ context.Context, t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 	r.note(t, in)
 	return r.run(t, in)
 }
 
-func (r *runnerStub) Headless(_ context.Context, t ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+func (r *runnerStub) Headless(_ context.Context, t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 	r.note(t, in)
 	return r.headless(t, in)
 }
@@ -195,7 +195,7 @@ func answerOf(t *testing.T, out *strings.Builder) map[string]any {
 func TestAPassingRunAnswersItsCountsAndHandsTheEvidenceOver(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		summaryOf(t, in, passing())
 		return ports.StopAnswer{"device": json.RawMessage(`"u1002-d1"`), "same_paths": json.RawMessage(`[]`)}, nil
 	}
@@ -249,7 +249,7 @@ func TestAFailedRunNamesTheFirstFailureAndExitsOne(t *testing.T) {
 	doc["passed"], doc["failed"] = 2, 1
 	doc["tests"] = []map[string]any{{"class": "DemoUITests", "name": "testLogin", "result": "failed", "stop": "suite",
 		"failed_step": "Tap Login", "failures": []string{"/src/DemoUITests.swift:42: XCTAssertTrue failed"}}}
-	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		summaryOf(t, in, doc)
 		return ports.StopAnswer{}, nil
 	}
@@ -291,7 +291,7 @@ func TestFailureResultIsTheRunnersStageWhenNoCaseFailed(t *testing.T) {
 func TestARefusedDeviceGateStopsBeforeAnythingIsStaged(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	s.runner.check = func(ports.StopTarget, *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.check = func(ports.RunAs, *ports.TestIn) (ports.StopAnswer, error) {
 		return nil, stopFailure("permission", "device u1002-d1 is not yours: test needs its owner", map[string]any{"next": "frostline test"})
 	}
 	s.handle.Extract = func(context.Context, func(io.Writer, int64) (int64, error), int64, string) error {
@@ -352,7 +352,7 @@ func TestThePackedProductsFindTheirXctestrunOrSayHowToName(t *testing.T) {
 	if msg := messageOf(t, out); !strings.Contains(msg, "pass --xctestrun FILE (found 2 .xctestrun files next to /p)") {
 		t.Fatalf("message %q", msg)
 	}
-	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		summaryOf(t, in, passing())
 		return ports.StopAnswer{}, nil
 	}
@@ -440,7 +440,7 @@ func TestAPlainTestOnTheSoloBoxRunsOnTheDeviceItWasPicked(t *testing.T) {
 	rows, judge := liveSessions(t, "@solo")
 	s.handle.Judge = func() service.Judge { return judge }
 	s.handle.Reads.Sessions = func(context.Context) (map[string]json.RawMessage, error) { return rows, nil }
-	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		summaryOf(t, in, passing())
 		return ports.StopAnswer{}, nil
 	}
@@ -481,7 +481,7 @@ func TestTheStepsWordsDropTheCallersPathsAndKeepTheRest(t *testing.T) {
 func TestAListAnswersTheRunnersListWithoutADevice(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	s.runner.list = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.list = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		if !slices.Contains(in.Argv, "--list") || flagValue(in.Argv, "--name") != "" {
 			t.Errorf("list words %v", in.Argv)
 		}
@@ -508,7 +508,7 @@ func TestAListAnswersTheRunnersListWithoutADevice(t *testing.T) {
 func TestALaunchThatFailedHandsOverWhatWasPublishedAndNamesTheCallersCopy(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		summaryOf(t, in, passing())
 		return nil, stopFailure("launch-failed", "the test launch stopped before the runner started: boom", map[string]any{
 			"test_dir": "/var/lib/frostline/runs/x.test", "evidence": "/var/lib/frostline/runs/x.test/test.log", "why": "launch-blocked", "next": "frostline logs --run x --launcher"})
@@ -531,7 +531,7 @@ func TestALaunchThatFailedHandsOverWhatWasPublishedAndNamesTheCallersCopy(t *tes
 func TestAMissingSummaryIsAnInternalFailureNotAPass(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	s.runner.run = func(ports.StopTarget, *ports.TestIn) (ports.StopAnswer, error) { return ports.StopAnswer{}, nil }
+	s.runner.run = func(ports.RunAs, *ports.TestIn) (ports.StopAnswer, error) { return ports.StopAnswer{}, nil }
 	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","evidence_dir":"/ev"}`, newArtifacts())
 	reply, err := s.handle.Handle(t.Context(), c)
 	if err != nil || reply.Code != 22 || answerOf(t, out)["error"] != "internal" {
@@ -542,7 +542,7 @@ func TestAMissingSummaryIsAnInternalFailureNotAPass(t *testing.T) {
 func TestHeadlessPassesTheRunnersWordsAndExitThrough(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	s.runner.headless = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.headless = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		if err := os.WriteFile(flagValue(in.Argv, "--junit"), []byte("<testsuites/>"), 0o600); err != nil {
 			t.Error(err)
 		}
@@ -622,7 +622,7 @@ func TestTheStagingRoomIsReservedPerAccountAndAnEmptyRoomRefuses(t *testing.T) {
 		},
 		Release: func(h uint64) { freed = append(freed, h) },
 	}
-	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		if len(freed) != 0 {
 			t.Errorf("the staging room was given back while the run still used the copies: %v", freed)
 		}
@@ -642,7 +642,7 @@ func TestTheStagingRoomIsReservedPerAccountAndAnEmptyRoomRefuses(t *testing.T) {
 func TestAHeadlessCallersOwnStagedWordNeverReachesTheRunner(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	s.runner.headless = func(ports.StopTarget, *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.headless = func(ports.RunAs, *ports.TestIn) (ports.StopAnswer, error) {
 		return ports.StopAnswer{"exit": json.RawMessage(`0`)}, nil
 	}
 	c, _, _ := s.request(t, `{"headless":true,"target":"/p/Demo.xctest","staged":"/"}`, nil)
@@ -687,7 +687,7 @@ func treeOf(t *testing.T, argv []string) string {
 func TestTheAnswerNamesTheCallersFoldersNotTheServices(t *testing.T) {
 	t.Parallel()
 	s := newTestStage(t)
-	s.runner.list = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.list = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		tree := treeOf(t, in.Argv)
 		return ports.StopAnswer{"ok": json.RawMessage(`true`), "bundle": mustRaw(tree + "/Demo.xctest"), "count": json.RawMessage(`1`)}, nil
 	}
@@ -698,7 +698,7 @@ func TestTheAnswerNamesTheCallersFoldersNotTheServices(t *testing.T) {
 	if obj := answerOf(t, out); obj["bundle"] != "/p/Demo.xctest" {
 		t.Fatalf("the list named the service's folder: %v", obj)
 	}
-	s.runner.run = func(_ ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 		summaryOf(t, in, passing())
 		tree := treeOf(t, in.Argv)
 		return ports.StopAnswer{"device": json.RawMessage(`"u1002-d1"`), "same_paths": mustRaw([]string{tree + "=/p", tree + "=" + tree})}, nil

@@ -1,4 +1,4 @@
-package legacy
+package pyruntime
 
 import (
 	"slices"

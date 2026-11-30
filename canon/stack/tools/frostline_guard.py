@@ -12,7 +12,7 @@ import signal
 import time
 
 # verbs with their own argv (or an interactive prompt) keep stdin: the MCP server, exec's tool, the installer flows
-STDIN_VERBS = {'_blob', 'watch', 'mcp', 'run', 'exec', 'setup', 'update', '_scrub', '_forward-agent'}
+STDIN_VERBS = {'_blob', '_runtime', 'watch', 'mcp', 'run', 'exec', 'setup', 'update', '_scrub', '_forward-agent'}
 
 
 def needs_stdin(argv):
@@ -56,7 +56,7 @@ DEFAULT_S = {
     'audio': 120, 'claim': 30, 'doctor': 300, 'autopsy': 30, 'selftest': 300, 'report': 600, 'remove': 120, 'data': 120, 'trust': 120,
     'tap': 60, 'tap-label': 60, 'swipe': 60, 'pinch': 60, 'multitouch': 60, 'key': 60,
     'type': 120, 'rotate': 60, 'motion': 300, 'push-file': 600,
-    'add': None, 'test': None, 'flow': None, 'record': None, 'ls-prep': None, 'forward': None, '_forward-agent': None, '_forward-ended': None, '_warm-app': None, '_down-step': None, '_host-step': None, '_test-step': None, '_record-capture': None, '_up-step': None, '_relaunch-step': None,
+    'add': None, 'test': None, 'flow': None, 'record': None, 'ls-prep': None, 'forward': None, '_forward-agent': None, '_forward-ended': None, '_warm-app': None, '_runtime': None, '_host-step': None, '_test-step': None, '_record-capture': None,
 }
 GENERIC_S = 300
 _DUR = re.compile(r'\s*(?:app:|wall:)?\s*([0-9]*\.?[0-9]+)\s*(ms|s)?\s*')

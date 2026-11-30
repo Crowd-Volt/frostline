@@ -18,6 +18,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/status"
 	"frostline/ports"
+	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service"
 )
@@ -31,7 +32,7 @@ type downHarness struct {
 	stopper  *fakeStopper
 	proc     string
 	log      []string
-	words    []ports.StopWords
+	words    []ports.StopSpec
 	asked    []string
 	claimed  []string // the device each claim was for
 	sent     []string // the documents merged into a record, as sent
@@ -136,18 +137,18 @@ func (h *downHarness) down() *Down {
 type fakeStopper struct {
 	h          *downHarness
 	err        map[string]error
-	reap       ports.StopAnswer
-	finish     ports.StopAnswer
+	reap       ports.Teardown
+	finish     ports.Teardown
 	begin      ports.StopBegin
 	withdraw   json.RawMessage
 	finished   []ports.StopFinish
 	finishSIDs []string
-	targets    []ports.StopTarget
+	targets    []ports.RunAs
 	ask        ports.StopAsk
 	allEnded   ports.AllEnded
 }
 
-func (f *fakeStopper) step(name string, t ports.StopTarget, w *ports.StopWords) error {
+func (f *fakeStopper) step(name string, t ports.RunAs, w *ports.StopSpec) error {
 	f.h.log = append(f.h.log, name)
 	f.targets = append(f.targets, t)
 	if w != nil {
@@ -156,14 +157,14 @@ func (f *fakeStopper) step(name string, t ports.StopTarget, w *ports.StopWords) 
 	return f.err[name]
 }
 
-func (f *fakeStopper) Begin(_ context.Context, t ports.StopTarget, w ports.StopWords) (ports.StopBegin, error) {
+func (f *fakeStopper) Begin(_ context.Context, t ports.RunAs, w ports.StopSpec) (ports.StopBegin, error) {
 	return f.begin, f.step("begin", t, &w)
 }
-func (f *fakeStopper) Refuse(_ context.Context, t ports.StopTarget, w ports.StopWords, message string) error {
+func (f *fakeStopper) Refuse(_ context.Context, t ports.RunAs, w ports.StopSpec, message string) error {
 	f.h.asked = append(f.h.asked, message)
 	return f.step("refuse", t, &w)
 }
-func (f *fakeStopper) Ask(_ context.Context, t ports.StopTarget, w ports.StopWords, sid string) (ports.StopAsk, error) {
+func (f *fakeStopper) Ask(_ context.Context, t ports.RunAs, w ports.StopSpec, sid string) (ports.StopAsk, error) {
 	f.h.asked = append(f.h.asked, sid)
 	ask := f.ask
 	if ask.By == nil && !ask.Changed {
@@ -171,41 +172,38 @@ func (f *fakeStopper) Ask(_ context.Context, t ports.StopTarget, w ports.StopWor
 	}
 	return ask, f.step("ask", t, &w)
 }
-func (f *fakeStopper) Reap(_ context.Context, t ports.StopTarget, w ports.StopWords, _ string) (ports.StopAnswer, error) {
+func (f *fakeStopper) Reap(_ context.Context, t ports.RunAs, w ports.StopSpec, _ string) (ports.Teardown, error) {
 	return f.reap, f.step("reap", t, &w)
 }
-func (f *fakeStopper) Finish(_ context.Context, t ports.StopTarget, w ports.StopWords, sid string, in *ports.StopFinish) (ports.StopAnswer, error) {
+func (f *fakeStopper) Finish(_ context.Context, t ports.RunAs, w ports.StopSpec, sid string, in *ports.StopFinish) (ports.Teardown, error) {
 	f.finished = append(f.finished, *in)
 	f.finishSIDs = append(f.finishSIDs, sid)
 	return copyAnswer(f.finish), f.step("finish", t, &w)
 }
-func (f *fakeStopper) End(_ context.Context, t ports.StopTarget) error { return f.step("end", t, nil) }
-func (f *fakeStopper) AllBegin(_ context.Context, t ports.StopTarget) (json.RawMessage, error) {
+func (f *fakeStopper) End(_ context.Context, t ports.RunAs) error { return f.step("end", t, nil) }
+func (f *fakeStopper) AllBegin(_ context.Context, t ports.RunAs) (json.RawMessage, error) {
 	return f.withdraw, f.step("all-begin", t, nil)
 }
-func (f *fakeStopper) AllEnd(_ context.Context, t ports.StopTarget, _ ports.AllEnd) (ports.AllEnded, error) {
+func (f *fakeStopper) AllEnd(_ context.Context, t ports.RunAs, _ ports.AllEnd) (ports.AllEnded, error) {
 	return f.allEnded, f.step("all-end", t, nil)
 }
 
-func copyAnswer(a ports.StopAnswer) ports.StopAnswer {
-	out := ans(map[string]any{})
-	for k, v := range a {
+func copyAnswer(a ports.Teardown) ports.Teardown {
+	out := ports.Report{}
+	for k, v := range a.Report {
 		out[k] = v
 	}
-	return out
+	a.Report = out
+	return a
 }
 
-// ans is a step's answer as the stopper returns it: JSON values.
-func ans(m map[string]any) ports.StopAnswer {
-	out := ports.StopAnswer{}
-	for k, v := range m {
-		b, err := json.Marshal(v)
-		if err != nil {
-			panic(err)
-		}
-		out[k] = b
+// ans is a stop's teardown as the runtime reports it: JSON values.
+func ans(m map[string]any) ports.Teardown {
+	doc, err := json.Marshal(m)
+	if err != nil {
+		panic(err)
 	}
-	return out
+	return fake.TeardownOf(string(doc))
 }
 
 func downArgs(t *testing.T, raw string) service.Args {

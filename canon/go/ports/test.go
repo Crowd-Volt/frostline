@@ -16,13 +16,13 @@ type TestIn struct {
 // answers *StopFailure.
 type TestRunner interface {
 	// Check is the device gate the CLI makes before any command: nothing has changed when it refuses.
-	Check(ctx context.Context, t StopTarget, in *TestIn) error
+	Check(ctx context.Context, t RunAs, in *TestIn) error
 	// List is the static test list of one products copy: no device.
-	List(ctx context.Context, t StopTarget, in *TestIn) (StopAnswer, error)
+	List(ctx context.Context, t RunAs, in *TestIn) (StopAnswer, error)
 	// Run is the iterations of one products copy on the device: the run folder, the launches, the watch, the aggregate.
-	Run(ctx context.Context, t StopTarget, in *TestIn) (StopAnswer, error)
+	Run(ctx context.Context, t RunAs, in *TestIn) (StopAnswer, error)
 	// Headless is the logic-test route: what it said on stderr and its exit status.
-	Headless(ctx context.Context, t StopTarget, in *TestIn) (StopAnswer, error)
+	Headless(ctx context.Context, t RunAs, in *TestIn) (StopAnswer, error)
 }
 
 // TreeExtractor expands the tar a caller's folder arrived as into a private folder of the core's: regular files, folders and

@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"testing"
 
-	"frostline/adapters/legacy"
+	"frostline/adapters/pyruntime"
 )
 
 func TestCoreIOBackstopChecksSameUIDMountNamespaces(t *testing.T) {
@@ -183,7 +183,7 @@ func TestUnmaskedNamespaceRefusesStagingBeforeCreatingWork(t *testing.T) {
 	uid := os.Geteuid()
 	must(t, os.WriteFile(filepath.Join(peer, "status"), []byte(fmt.Sprintf("Uid:\t%d\t%d\t%d\t%d\n", uid, uid, uid, uid)), 0o600))
 	must(t, os.WriteFile(filepath.Join(peer, "mountinfo"), []byte("26 1 0:19 / / rw - overlay overlay rw\n"), 0o600))
-	b := &legacyBridge{procRoot: proc, r: &legacy.Runner{State: state}}
+	b := &legacyBridge{procRoot: proc, r: &pyruntime.Runner{State: state}}
 	if work, err := b.privateDir("shot-"); work != "" || !errors.Is(err, errUnmaskedCoreIO) {
 		t.Fatalf("allocated work %q with unmasked namespace: %v", work, err)
 	}

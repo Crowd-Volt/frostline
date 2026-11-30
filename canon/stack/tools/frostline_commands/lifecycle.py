@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import fcntl
 import functools
+import io
 import json
 import os
 import re
@@ -15,7 +16,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
-from typing import Any, Never
+from typing import Any, Never, TextIO, cast
 
 from . import up_effects
 from .host import Host
@@ -84,8 +85,8 @@ def _launch_args(
 
 
 def up_step(a: argparse.Namespace, host: Host) -> Result:
-    """`_up-step PHASE` (hidden, the core's own): check (the device gate), launch (configure, reserve, stage, start the supervisor),
-    finish (the answer of a launch the Go verb waited for) and run (the runtime's own launches, waiting)."""
+    """the host phases of `up`, as `serve` asks for them: check (the device gate), launch (configure, reserve, stage, start the
+    supervisor), finish (the answer of a launch the Go verb waited for) and run (the runtime's own launches, waiting)."""
     # the shared-cache build, prewarm, the LaunchServices prep and add's warm-up name their own app path
     if a.phase == "run":
         return up_effects.execute(_launch_args(host, "up", a, registry=False), host)
@@ -109,8 +110,103 @@ def up_step(a: argparse.Namespace, host: Host) -> Result:
 
 
 def relaunch_step(a: argparse.Namespace, host: Host) -> Result:
-    """`_relaunch-step` (hidden, the core's own): the runner's request and the wait for the new generation, as the caller"""
+    """`relaunch` as `serve` asks for it: the runner's request and the wait for the new generation, as the caller"""
     return relaunch(_launch_args(host, "relaunch", a), host)
+
+
+# The runtime protocol (ports.Runtime, adapters/pyruntime): `frostline _runtime up|relaunch|down` answers one request on stdin,
+# {"v": 1, "method": "boot.launch", "spec": {...}}: a stop's typed words, or a launch's `words` (its `up`), `app_path`, `secrets`.
+PROTOCOL = 1
+_UP_STEP = ("_runtime", "up")
+_STOP = {
+    f"stop.{p}": p
+    for p in ("begin", "refuse", "ask", "reap", "finish", "end", "all-begin", "all-end")
+}  # method: phase of `down_step`
+_STOP_FIELDS = "session started_before why timeout unclaimed no_refill wait message sid started finish_by execs audio alive_at_down pool_epoch prefixes meant"
+_BOOT = {
+    "boot.admit": "check",
+    "boot.launch": "launch",
+    "boot.settle": "finish",
+    "boot.run": "run",
+    "boot.relaunch": None,
+}
+
+
+def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
+    """`_runtime up|relaunch|down`: the one request on `stdin`; core-only, but `boot.run` is also the runtime's own launch."""
+    refusal = host.Fail("usage", "unknown command _runtime", next="frostline help")
+    if not (host.CORE_STEP or host.GATED):  # before anything is read
+        raise refusal
+    try:
+        request = json.loads(stdin.read(4 << 20))
+        method, spec = request["method"], dict(request["spec"])
+        assert set(request) == {"v", "method", "spec"} and request["v"] == PROTOCOL  # noqa: S101
+    except (ValueError, KeyError, TypeError, AssertionError):
+        raise host.Fail(
+            "usage", f"the runtime serves version {PROTOCOL} of its protocol"
+        ) from None
+    if not (host.CORE_STEP or method == "boot.run"):
+        raise refusal
+    verb = (
+        "down" if method in _STOP else "relaunch" if method == "boot.relaunch" else "up"
+    )
+    if method not in _STOP | _BOOT or verb != a.serves:
+        raise host.Fail("usage", f"the runtime has no request {method!r} of {a.serves}")
+    if verb == "down":
+        if set(spec) - set(_STOP_FIELDS.split()):
+            raise host.Fail("usage", f"{method} is not asked with those fields")
+        stop = dict.fromkeys(
+            "sid session started_before why message execs audio pool_epoch".split()
+        )
+        stop |= dict.fromkeys("unclaimed no_refill wait alive_at_down".split(), False)
+        stop |= dict(timeout=240, started=0.0, finish_by=0.0, prefixes="[]", meant="[]")
+        stop |= {**spec, "phase": _STOP[method]}
+        for key in ("execs", "audio", "prefixes", "meant"):  # JSON text
+            if spec.get(key) is not None:
+                stop[key] = json.dumps(spec[key])
+        out = down_step(argparse.Namespace(**stop), host)
+        if method != "stop.begin":
+            return out
+        started = cast("dict[str, Any]", out.get("session") or {})
+        return {
+            "pool_epoch": out.get("pool_epoch"),
+            "overlay": bool(started.get("dev_overlay")),
+        }
+    carried = {}
+    if method == "boot.settle":  # the launch's own spec, beside what the settle adds
+        carried, spec = spec, spec.get("spec") or {}
+    words: Any = spec.get("words")
+    secrets: Any = spec.get("secrets") or {}
+    path = spec.get("app_path")
+    texts = [
+        *(words if isinstance(words, list) else [None]),
+        *secrets.values(),
+        path or "",
+    ]
+    if not all(isinstance(v, str) for v in texts) or set(spec) - {
+        "words",
+        "app_path",
+        "secrets",
+    }:
+        raise host.Fail("usage", f"{method} is not asked with those values")
+    if secrets:  # the launch reads its secrets once, as it reads `--secrets -`: from this request, not from a pipe a caller could fill
+        words, sys.stdin = ["--secrets=-", *words], io.StringIO(json.dumps(secrets))
+    ns = argparse.Namespace(
+        phase=_BOOT[method], argv=json.dumps(words), app_path=path or None
+    )
+    ns.carry, ns.running = (
+        json.dumps(carried.get("token")),
+        bool(carried.get("running")),
+    )
+    ns.transient = json.dumps(carried.get("transient") or {})
+    out = relaunch_step(ns, host) if verb == "relaunch" else up_step(ns, host)
+    if method != "boot.launch":
+        return out
+    launched = cast("dict[str, Any] | None", out.get("launched"))
+    if launched is None:
+        return {"done": out["reply"]}
+    keep = {k: launched[k] for k in ("session", "pid", "wait_s", "standby")}
+    return {"launch": {**keep, "device": launched.get("device"), "token": launched}}
 
 
 def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
@@ -141,26 +237,28 @@ def _warm_launch(a: argparse.Namespace, host: Host) -> Result:
         and host._app_needs_services(a.app, a.bundle_id)
         and not host._ls_any_kept()
     )
+    words = [
+        "--app",
+        a.app,
+        "--ui-timeout",
+        "150",
+        "--timeout",
+        "400",
+        "--minutes",
+        "10",
+    ]
     p = host.subprocess.run(
-        cli
-        + [
-            "_up-step",
-            "run",
-            "--argv",
-            json.dumps(
-                [
-                    "--app",
-                    a.app,
-                    "--ui-timeout",
-                    "150",
-                    "--timeout",
-                    "400",
-                    "--minutes",
-                    "10",
-                ]
-                + (["--variant", "noautoservices"] if ls_cold else [])
-            ),
-        ],
+        [*cli, *_UP_STEP],
+        input=json.dumps(
+            {
+                "v": PROTOCOL,
+                "method": "boot.run",
+                "spec": {
+                    "words": words
+                    + (["--variant", "noautoservices"] if ls_cold else [])
+                },
+            }
+        ),
         capture_output=True,
         text=True,
         env=env if shared else dict(env, FROSTLINE_READAHEAD_TRACE="1"),
@@ -362,18 +460,11 @@ def _down_args(a: argparse.Namespace) -> argparse.Namespace:
 
 
 def down_step(a: argparse.Namespace, host: Host) -> Result:
-    """`_down-step PHASE` (core-only: frostline_core refuses it unless the core started it): the host effects of `down` that the Go
-    verb (service/verbs/lifecycle/down.go) asks for one at a time, each in its own process as the caller. Go decides (which session
-    is meant, what is already ended, the wait for the supervisor, the record's `stop_by` and `ended`); these phases do what only the
-    host can, on the record the store holds for --sid and for the caller they run as (never a record or a scope they are handed):
-      begin   the pool's cancel under its lock, the background build's thaw -> {session, pool_epoch}
-      refuse  the stop request a mismatch refused (--message) is noted in the session's run folder
-      ask     the stop is asked of session --sid: execs, the audio copy, the standby's teardown, the stop file
-              -> {session, by, execs_stopped, alive_at_down, audio} (a changed record answers {changed, current})
-      reap    an ended session with no supervisor: execs, processes, mounts -> the answer of `down`
-      finish  everything after the supervisor is gone -> the answer of `down` (a newer session on the device: this one's run copy)
-      end     the background build's hold (after a down that did not end in `dev_overlay`)
-      all-begin / all-end   `down --all`: the pool's refills withdrawn; then the leftover check and the shared roots"""
+    """the host effects of `down` that the Go verb (service/verbs/lifecycle/down.go) asks for one at a time through `serve`, as
+    the caller: begin (the pool's cancel, the background build's thaw), refuse (a refused stop is noted), ask (execs, audio, the
+    standby's teardown, the stop file), reap (an ended session with no supervisor), finish (everything after the supervisor is
+    gone), end (the background build's hold), all-begin / all-end (`down --all`). Go decides; these do what only the host can,
+    on the record the store holds for --sid and for the caller they run as (never a record or a scope they are handed)."""
     phase = a.phase
     if phase == "begin":
         s, epoch = host._pool_down_cancel(_down_args(a))
@@ -478,7 +569,7 @@ def down_step(a: argparse.Namespace, host: Host) -> Result:
         ):
             out["doctor"] = host.run_doctor(s)
         return _teardown_result(out)
-    raise host.Fail("usage", f"_down-step has no phase {phase!r}")
+    raise host.Fail("usage", f"the runtime has no stop phase {phase!r}")
 
 
 def _stopped_record(host: Host, sid: str | None) -> dict[str, Any] | None:

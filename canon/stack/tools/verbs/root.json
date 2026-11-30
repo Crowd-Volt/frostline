@@ -119,11 +119,9 @@
         "_views-gc",
         "_cache-kick",
         "_warm-app",
-        "_up-step",
-        "_relaunch-step",
+        "_runtime",
         "_record-capture",
         "_test-step",
-        "_down-step",
         "_host-step",
         "_order-check",
         "_supervise"

@@ -3,7 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
-	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +12,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/status"
 	"frostline/ports"
+	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/authz"
@@ -40,22 +41,19 @@ func TestPollVerdictIsUpPollVerdict(t *testing.T) {
 	}
 }
 
-type fakeArgs struct{ argv []string }
-
-func (a fakeArgs) Argv() []string   { return a.argv }
-func (fakeArgs) Force() bool        { return true }
-func (fakeArgs) Sub() string        { return "" }
-func (fakeArgs) Flags() []string    { return nil }
-func (fakeArgs) Argument() struct{} { return struct{}{} }
-
 func TestForceIsTheOwnerGatesUnlessClearStateTakesIt(t *testing.T) {
 	t.Parallel()
-	a := fakeArgs{argv: []string{"--force", "--minutes", "5", "Demo"}}
-	if got := strings.Join(stepArgv(a, false, false), " "); got != "--minutes 5 Demo" {
-		t.Fatalf("owner force left in the verb's own words: %q", got)
+	yes, demo := true, "Demo"
+	owner := &schema.UpArgs{Force: &yes, Target: &demo}
+	if spec := bootSpec(owner, nil); spec.Force != nil {
+		t.Fatalf("the owner gate's --force reached the launch's own words: %v", *spec.Force)
 	}
-	if got := strings.Join(stepArgv(a, true, true), " "); got != "--secrets=- --force --minutes 5 Demo" {
-		t.Fatalf("the keychain's own --force or the secrets marker lost: %q", got)
+	keychain := &schema.UpArgs{Force: &yes, ClearState: &yes, Target: &demo}
+	if spec := bootSpec(keychain, nil); spec.Force == nil || !*spec.Force {
+		t.Fatal("the keychain's own --force was lost")
+	}
+	if spec := relaunchSpec(&schema.RelaunchArgs{Force: &yes}); spec.Force != nil {
+		t.Fatal("a relaunch's owner gate reached its words")
 	}
 }
 
@@ -66,7 +64,7 @@ func TestEveryLaunchClassHasAnExitAndOnlyTheStepsAreInternal(t *testing.T) {
 			t.Errorf("%s exits %d, want %d", class, got, want)
 		}
 	}
-	for _, v := range []string{"_up-step", "_relaunch-step"} {
+	for _, v := range []string{"_runtime"} {
 		if !authz.InternalStep(v) {
 			t.Errorf("%s is reachable by a caller", v)
 		}
@@ -88,30 +86,28 @@ func TestUpAndRelaunchAreLateWriteNativesThatShareTheirDevice(t *testing.T) {
 	}
 }
 
+// launcherStub is a runtime whose launch answers what the test says (the rest of ports.Runtime is the fake's).
 type launcherStub struct {
+	*fake.Runtime
 	err       error
-	finish    ports.StopAnswer
+	finish    ports.Report
 	transient map[string]int
-	started   ports.LaunchStarted
+	started   ports.Launch
 	running   bool
 }
 
-func (*launcherStub) Check(context.Context, ports.StopTarget, *ports.LaunchIn) error { return nil }
-func (l *launcherStub) Launch(context.Context, ports.StopTarget, *ports.LaunchIn) (ports.LaunchStarted, error) {
+func (l *launcherStub) Boot(context.Context, ports.RunAs, *ports.BootSpec) (ports.Launch, error) {
 	return l.started, l.err
 }
-func (l *launcherStub) Finish(_ context.Context, _ ports.StopTarget, _ *ports.LaunchIn, _ json.RawMessage, running bool, transient map[string]int) (ports.StopAnswer, error) {
-	l.running, l.transient = running, transient
+func (l *launcherStub) Settle(_ context.Context, _ ports.RunAs, _ *ports.BootSpec, _ *ports.Launch, seen ports.Observed) (ports.Report, error) {
+	l.running, l.transient = seen.Running, seen.Transient
 	return l.finish, nil
-}
-func (*launcherStub) Relaunch(context.Context, ports.StopTarget, *ports.LaunchIn) (ports.StopAnswer, error) {
-	return nil, nil //nolint:nilnil // unused here
 }
 
 func TestARefusedLaunchAnswersOneJSONObjectWithItsClassExit(t *testing.T) {
 	t.Parallel()
 	var out, errOut strings.Builder
-	h := &Up{Launcher: &launcherStub{err: stopFailure("busy", "Demo is already running on this device.", nil)}}
+	h := &Up{Runtime: &launcherStub{Runtime: &fake.Runtime{}, err: stopFailure("busy", "Demo is already running on this device.", nil)}}
 	c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &errOut, Args: upArgs(t)}
 	reply, err := h.Handle(t.Context(), c)
 	if err != nil || reply.Code != 4 {
@@ -126,8 +122,8 @@ func TestARefusedLaunchAnswersOneJSONObjectWithItsClassExit(t *testing.T) {
 func TestAnEarlyReplyIsTheAnswerAndNothingWaits(t *testing.T) {
 	t.Parallel()
 	var out strings.Builder
-	reply := ports.StopAnswer{"ok": json.RawMessage(`true`), "already": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`)}
-	h := &Up{Launcher: &launcherStub{started: ports.LaunchStarted{Reply: reply}}}
+	reply := ports.Report{"ok": json.RawMessage(`true`), "already": json.RawMessage(`true`), "state": json.RawMessage(`"ready"`)}
+	h := &Up{Runtime: &launcherStub{Runtime: &fake.Runtime{}, started: ports.Launch{Done: reply}}}
 	c := &service.Request{Output: wire.OutputJSON, Stdout: &out, Stderr: &strings.Builder{}, Args: upArgs(t)}
 	if r, err := h.Handle(t.Context(), c); err != nil || r.Code != 0 || !strings.Contains(out.String(), `"already":true`) {
 		t.Fatalf("%+v %v %q", r, err, out.String())
@@ -154,7 +150,7 @@ func TestTheWaitEndsAtItsDeadlineWhenNothingChanges(t *testing.T) {
 	h.Now = time.Now
 	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc", Now: time.Now()} }
 	started := time.Now()
-	running, _ := h.wait(t.Context(), "d", ports.LaunchStarted{Session: "s", WaitS: 0.3}, nil)
+	running, _ := h.wait(t.Context(), "d", &ports.Launch{Session: "s", WaitS: 0.3}, nil)
 	if running || time.Since(started) > 5*time.Second {
 		t.Fatalf("running %t after %s", running, time.Since(started))
 	}
@@ -177,35 +173,13 @@ func upArgs(t *testing.T) service.Args {
 	return args
 }
 
-func TestSecretsInputRevalidatesTheValues(t *testing.T) {
+func TestLaunchSecretsRevalidatesTheValues(t *testing.T) {
 	t.Parallel()
-	if _, err := secretsInput(map[string]string{"key": "invalid\x00value"}); err == nil {
-		t.Fatal("the private stdin encoder accepts a NUL value")
+	if _, err := launchSecrets(map[string]string{"key": "invalid\x00value"}); err == nil {
+		t.Fatal("the launch accepts a NUL value")
 	}
-	if in, err := secretsInput(nil); in != nil || err != nil {
-		t.Fatalf("no secrets must be no input: %v %v", in, err)
-	}
-}
-
-// The payload is as large as the values the budget measured: HTML characters are not escaped six bytes each (REVIEW-1561-r1
-// nit 4), and the Python reader still gets the same object back.
-func TestSecretsInputMatchesTheMeasuredBudget(t *testing.T) {
-	t.Parallel()
-	value := strings.Repeat("<>&", 1000)
-	in, err := secretsInput(map[string]string{"key": value})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(body) > len(value)+len(`{"key":""}`)+1 || strings.Contains(string(body), "\\u003c") {
-		t.Fatalf("%d bytes for a %d-byte value", len(body), len(value))
-	}
-	var back map[string]string
-	if err := json.Unmarshal(body, &back); err != nil || back["key"] != value {
-		t.Fatalf("round trip: %v", err)
+	if in, err := launchSecrets(nil); in != nil || err != nil {
+		t.Fatalf("no secrets must be none: %v %v", in, err)
 	}
 }
 
@@ -260,5 +234,34 @@ func TestProgressDrawsOneLineOnATerminalAndSpeaksRarelyOffOne(t *testing.T) {
 	none.done()
 	if newLaunchProgress(nil, true, "Demo", t0) != nil {
 		t.Fatal("no stderr, no progress")
+	}
+}
+
+// bootSpec copies the catalog's arguments by hand: a flag the catalog gains must reach the runtime, so the two field sets are held
+// equal here (what the spec adds is the launch's own: AppPath and Secrets; what it leaves is the secrets path, which is a Secrets map).
+func TestTheRuntimesSpecsCarryEveryArgumentOfTheCatalog(t *testing.T) {
+	t.Parallel()
+	tags := func(v any, skip ...string) map[string]bool {
+		out := map[string]bool{}
+		rt := reflect.TypeOf(v)
+		for i := range rt.NumField() {
+			if name, _, _ := strings.Cut(rt.Field(i).Tag.Get("json"), ","); name != "" && !slices.Contains(skip, name) {
+				out[name] = true
+			}
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		catalog, spec any
+		catalogSkip   []string
+		specSkip      []string
+	}{
+		{schema.UpArgs{}, ports.BootSpec{}, []string{"secrets"}, []string{"app_path", "secrets"}},
+		{schema.RelaunchArgs{}, ports.RelaunchSpec{}, nil, []string{"app_path"}},
+	} {
+		want, got := tags(tc.catalog, tc.catalogSkip...), tags(tc.spec, tc.specSkip...)
+		if !reflect.DeepEqual(want, got) {
+			t.Errorf("%T and %T differ: catalog %v, spec %v", tc.catalog, tc.spec, want, got)
+		}
 	}
 }

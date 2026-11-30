@@ -76,13 +76,6 @@ def device_name_error(name, *, allow_auto=True):
     return None
 
 
-def member_name_error(name):
-    if len(name) > MEMBER_NAME_LIMIT:
-        return 'member name allows at most %d characters (got %d)' % (MEMBER_NAME_LIMIT, len(name))
-    if not re.fullmatch(OWNER_RE, name):
-        return 'member name must match %s' % OWNER_RE
-    return None
-
 
 def _group(name):
     try:
@@ -556,7 +549,7 @@ def device_check(cmd, device, devdir, user, live, force, sub=None):
 # lab 4 L4-0228 (#438 review H1): the hidden commands a member may type (through the client): _shot (the client's screenshot
 # copy) and _scrub (a scoreboard run's secret scrub, limited to the caller's own runs by cmd_scrub). The rest (_supervise,
 # _cache-build, _views-gc, ...) and prewarm/ls-prep are the runtime's own: the CLI starts them with GATE_ENV set.
-MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run', '_blob', '_enroll', '_forward-agent', '_forward-ended'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; _warm-app (add's warm-up) is the core's own step now, like `_down-step`. NOT `_down-step`: it is the core's own step, not a command anyone may type (frostline_core.main refuses it without the core's FROSTLINE_CORE_STEP)
+MEMBER_HIDDEN = {'_shot', '_scrub', '_evidence', '_read-run', '_blob', '_enroll', '_forward-agent', '_forward-ended'}   # lab 5 r9: _evidence = an unmet expectation's files, own device only; _warm-app (add's warm-up) is the core's own step now, like `_runtime`. NOT `_runtime`: it is the core's own step, not a command anyone may type (frostline_core.main refuses it without the core's FROSTLINE_CORE_STEP)
 # lab 4 L4-0228 (#438 review C2): what a member may run of setup and update (they read; everything else changes the box)
 MEMBER_SETUP_FLAGS = {'setup': {'--status', '--list', '--json', '-h', '--help'}, 'update': {'--list', '--json', '-h', '--help'}}
 
@@ -986,30 +979,6 @@ def snapshot_input(user, path, scratch, cache=None):
     finally:
         os.close(fd)
 
-
-def read_stage_file(user, path, limit=1 << 20, private=False):
-    """the bytes of a member's input file, read through a stage fd (regular file only; at most LIMIT bytes). PRIVATE (a secrets
-    file): it must be the member's own file, and nobody but them (and the service user, through the stage ACL) may read it."""
-    import stat as st_
-    fd = stage_open(user, path, os.O_RDONLY | os.O_NONBLOCK)
-    try:
-        st = os.fstat(fd)
-        if not st_.S_ISREG(st.st_mode):
-            raise StageError(13, 'not a regular file', str(path))
-        if private and (st.st_uid != user_uid(user) or st.st_mode & 0o007):
-            raise StageError(13, 'a secrets file must be your own (owner %s) and not readable by others (mode %o)'
-                             % (user, st.st_mode & 0o777), str(path))
-        if st.st_size > limit:
-            raise StageError(27, 'larger than %d bytes' % limit, str(path))
-        out = b''
-        while len(out) <= limit:
-            b = os.read(fd, 1 << 16)
-            if not b:
-                break
-            out += b
-        return out[:limit]
-    finally:
-        os.close(fd)
 
 
 def _acl(entries):

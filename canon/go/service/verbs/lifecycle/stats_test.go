@@ -30,7 +30,7 @@ func decoded(t *testing.T, verb, args string) service.Args {
 
 type stepFunc func(phase string, flags []string) (map[string]json.RawMessage, error)
 
-func (f stepFunc) Step(_ context.Context, _ ports.StopTarget, phase string, flags ...string) (map[string]json.RawMessage, error) {
+func (f stepFunc) Step(_ context.Context, _ ports.RunAs, phase string, flags ...string) (map[string]json.RawMessage, error) {
 	return f(phase, flags)
 }
 

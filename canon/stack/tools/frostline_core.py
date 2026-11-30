@@ -6711,9 +6711,6 @@ def _background_state():
     return bg
 
 
-def _cache_build_running(bg):
-    return bg.get('build_running', bg.get('running') and (bg.get('job') or '').startswith('shared-cache'))
-
 
 def _cache_ready(sc):
     if sc.get('state') == 'lab route':
@@ -7043,32 +7040,6 @@ def _record_identity(s, out):
     (Path(out) / 'session.json').write_text(json.dumps(ident, indent=1))
     return ident
 
-
-def _take_source(folder):
-    """A take names a session. Only trusted run records provide source paths."""
-    p = Path(folder) / 'session.json'
-    try:
-        with os.fdopen(os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as handle:
-            ident = json.loads(handle.read(32769))
-    except FileNotFoundError:
-        raise Fail('permission', 'The recording has no verifiable source session.') from None
-    except (OSError, ValueError):
-        raise Fail('permission', 'The recording source could not be verified.') from None
-    if not isinstance(ident, dict) or not isinstance(ident.get('session'), str) or not ident['session']:
-        raise Fail('permission', 'The recording source could not be verified.')
-    if not USERS.multi_user():
-        return ident, dict(ident, id=ident['session'])
-    if not isinstance(ident.get('run'), str) or not ident['run']:
-        raise Fail('permission', 'The recording source could not be verified.')
-    try:
-        _, _, _, session = _run_arg(ident['run'])
-    except Fail as failure:
-        if failure.kind != 'not-found':
-            raise
-        session = None
-    if not session or session.get('id') != ident['session']:
-        raise Fail('permission', 'The recording source could not be verified.')
-    return ident, session
 
 
 def ocr_frame(s):
@@ -11016,10 +10987,9 @@ def _doctor_bisect(a):
         subprocess.run(down_own(cli, live['id'], 'doctor --bisect: the failed session that was kept'), capture_output=True, env=env)
 
     def launch(p):
-        args = cli + _up_run(*([p['app']] if p['app'] == 'settings' else ['--app', p['app']]),
-                             '--minutes', p['minutes'], '--ui-timeout', '150', '--timeout', '240',
-                             *(['--variant', '+'.join(p['tokens'])] if p['tokens'] else []))
-        q = subprocess.run(args, capture_output=True, text=True, env=env)
+        q = _run_up(cli, *([p['app']] if p['app'] == 'settings' else ['--app', p['app']]),
+                    '--minutes', p['minutes'], '--ui-timeout', '150', '--timeout', '240',
+                    *(['--variant', '+'.join(p['tokens'])] if p['tokens'] else []), capture_output=True, env=env)
         try:
             r = json.loads(q.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -13788,11 +13758,11 @@ def cmd_prewarm(a):
             # canon4.12 r7: only an installed layout can admit the cache (lab route: tmpfs view, generation always refused)
             gen = INSTALLED and os.environ.get('FROSTLINE_DYLD_CACHE', 'on') != 'off' and getattr(a, 'cache', 'now') == 'now'
             wait = a.timeout + (900 if gen else 0)
-            p = subprocess.run(me + _up_run('--ephemeral', '--name', name, '--app', str(path), '--minutes', '23' if gen else '10',
-                                     '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *budget),
-                               capture_output=True, text=True, env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0',
-                                                                        **({} if shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
-                               timeout=wait + 120)
+            p = _run_up(me, '--ephemeral', '--name', name, '--app', str(path), '--minutes', '23' if gen else '10',
+                        '--ui-timeout', str(wait), '--timeout', str(wait), *(['--variant', a.variant] if a.variant else []), *budget,
+                        capture_output=True, env=dict(env, FROSTLINE_DYLD_CACHE_GENERATE='1' if gen else '0',
+                                                      **({} if shared() else {'FROSTLINE_READAHEAD_TRACE': '1'})),   # L4-0081/L4-0100
+                        timeout=wait + 120)
             try:
                 up = json.loads(p.stdout.strip().splitlines()[-1])
             except (ValueError, IndexError):
@@ -14105,9 +14075,9 @@ def cmd_cache_kick(a):
     return {'ok': True, 'shared_cache': _cache_spawn(a.app, _bg_record().get('variant') or '', why='setup (already set up)')}
 
 
-def _bg_launch(argv, env, timeout):
+def _bg_launch(argv, env, timeout, stdin=None):
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, errors='replace', env=env, timeout=timeout)
+        p = subprocess.run(argv, input=stdin, capture_output=True, text=True, errors='replace', env=env, timeout=timeout)
         return p.stdout, p.stderr, p.returncode, None
     except subprocess.TimeoutExpired as e:
         return ((e.stdout or b'').decode('utf-8', 'replace'), (e.stderr or b'').decode('utf-8', 'replace'),
@@ -14265,9 +14235,9 @@ def cmd_cache_build(a):
             name = adopted
             stdout, stderr, up_exit, error, up, still_live = adopt(adopted)
         else:
-            stdout, stderr, up_exit, error = _bg_launch(me + _up_run(
+            stdout, stderr, up_exit, error = _bg_launch([*me, *_UP_STEP], env, 1700, stdin=_up_request(
                 '--ephemeral', '--name', name, '--app', a.app, '--minutes', '23', '--ui-timeout', '1500',
-                '--timeout', '1500', '--cpus', cpu_text(_bg_build_cpus()), *(['--variant', a.variant] if a.variant else [])), env, 1700)
+                '--timeout', '1500', '--cpus', cpu_text(_bg_build_cpus()), *(['--variant', a.variant] if a.variant else [])))
             try:
                 up = json.loads(stdout.strip().splitlines()[-1])
                 if not isinstance(up, dict):
@@ -14655,8 +14625,8 @@ def _bg_keyboard(me: list[str], env: dict[str, str]) -> dict[str, Any] | None:
     drop = ('FROSTLINE_DYLD_CACHE_GENERATE', 'FROSTLINE_READAHEAD_TRACE', 'SUDO_USER', 'FROSTLINE_CALLER')
     env = {k: v for k, v in env.items() if k not in drop}
     name = 'kbd-' + time.strftime('%Y%m%dT%H%M%S', time.gmtime())
-    out, _, rc, err = _bg_launch(me + _up_run('--ephemeral', '--name', name, '--app', str(app), '--minutes', '10', '--timeout', '400',
-                                       '--ui-timeout', '400', '--cpus', _bg_cpus()), env, 520)
+    out, _, rc, err = _bg_launch([*me, *_UP_STEP], env, 520, stdin=_up_request(
+        '--ephemeral', '--name', name, '--app', str(app), '--minutes', '10', '--timeout', '400', '--ui-timeout', '400', '--cpus', _bg_cpus()))
     try:
         try:
             up = json.loads(out.strip().splitlines()[-1])
@@ -14902,10 +14872,10 @@ def _prewarm_order(me, env, path, a, budget=(), extra_seeds=()):
     def once(tag):
         t1 = time.time()
         oname = 'prewarm-order%s-%s-%d' % (tag, hashlib.sha256(str(path).encode()).hexdigest()[:8], int(t1))
-        p = subprocess.run(me + _up_run('--ephemeral', '--name', oname,
-                                 '--app', str(path), '--timeout', str(a.timeout), '--ui-timeout', str(a.timeout), '--minutes', '10',
-                                 *(['--variant', a.variant] if a.variant else []), *budget),
-                           capture_output=True, text=True, timeout=a.timeout + 120, env=dict(env, FROSTLINE_READAHEAD_TRACE='1'))
+        p = _run_up(me, '--ephemeral', '--name', oname,
+                    '--app', str(path), '--timeout', str(a.timeout), '--ui-timeout', str(a.timeout), '--minutes', '10',
+                    *(['--variant', a.variant] if a.variant else []), *budget,
+                    capture_output=True, timeout=a.timeout + 120, env=dict(env, FROSTLINE_READAHEAD_TRACE='1'))
         try:
             up = json.loads(p.stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
@@ -15154,9 +15124,9 @@ def _bg_ls_drain(env):
 def _ls_prep_once(app, me, env):
     t = time.time()
     name = 'lsprep-%s' % time.strftime('%Y%m%dT%H%M%S', time.gmtime())
-    p = subprocess.run(me + _up_run('--ephemeral', '--name', name, '--app', str(app),
-                             '--minutes', '10', '--ui-timeout', '400', '--timeout', '600', '--cpus', _bg_cpus(), '--variant', 'services'),
-                       capture_output=True, text=True, env=env, timeout=900)
+    p = _run_up(me, '--ephemeral', '--name', name, '--app', str(app),
+                '--minutes', '10', '--ui-timeout', '400', '--timeout', '600', '--cpus', _bg_cpus(), '--variant', 'services',
+                capture_output=True, env=env, timeout=900)
     try:
         up = json.loads(p.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
@@ -15176,17 +15146,15 @@ def _core_step_only(name, also=False):
         raise Fail('usage', 'unknown command %s' % name, next='frostline help')
 
 
-def cmd_down_step(a):
-    from frostline_commands import lifecycle
-
-    _core_step_only('_down-step')
-    return lifecycle.down_step(a, CommandHost(globals(), entry_file=CLI_FILE))
+_UP_STEP = ('_runtime', 'up')
 
 
-def _up_run(*argv: object) -> list[str]:
-    """the argv that runs the runtime's own launch (the shared-cache build, prewarm, the LaunchServices prep, the keyboard job) as
-    the `up` of this checkout, waiting: `_up-step run` (the installed `up` is the Go core's, which these processes do not call)"""
-    return ['_up-step', 'run', '--argv', json.dumps([str(x) for x in argv])]
+def _up_request(*argv: object) -> str:  # the runtime's own launch (cache build, prewarm, LS prep, keyboard job): `boot.run`
+    return json.dumps({'v': 1, 'method': 'boot.run', 'spec': {'words': [str(x) for x in argv]}})
+
+
+def _run_up(me: list[str], *argv: object, **kw: Any) -> subprocess.CompletedProcess[str]:  # noqa: ANN401
+    return subprocess.run([*me, *_UP_STEP], input=_up_request(*argv), text=True, **kw)
 
 
 def cmd_relaunch(a):
@@ -15204,18 +15172,10 @@ def cmd_host_step(a):
     return host_reads.host_step(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
-def cmd_up_step(a):
+def cmd_runtime(a):
     from frostline_commands import lifecycle
 
-    _core_step_only('_up-step', a.phase == 'run' and GATED)   # `run`: the runtime's own launches, children with the gate variable
-    return lifecycle.up_step(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
-def cmd_relaunch_step(a):
-    from frostline_commands import lifecycle
-
-    _core_step_only('_relaunch-step')
-    return lifecycle.relaunch_step(a, CommandHost(globals(), entry_file=CLI_FILE))
+    return lifecycle.serve(a, CommandHost(globals(), entry_file=CLI_FILE), sys.stdin)
 
 
 def _record_io(a, words):
@@ -15278,14 +15238,6 @@ def cmd_warm_app(a):
 
     _core_step_only('_warm-app')
     return lifecycle.warm_app(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
-class _Null:
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *a):
-        return False
 
 
 def warm_shots_dir(member=None):
@@ -15860,7 +15812,7 @@ def main(*, headless_tree=None):
             raise SystemExit('frostline: could not disable legacy process dumpability')
     argv = ['--help' if x == '--help-all' else x for x in ARGV]
     global CORE_STEP
-    CORE_STEP = os.environ.pop('FROSTLINE_CORE_STEP', '') == '1'   # only the core sets it, on the steps it runs itself (adapters/legacy Capture)
+    CORE_STEP = os.environ.pop('FROSTLINE_CORE_STEP', '') == '1'   # only the core sets it, on the steps it runs itself (adapters/pyruntime Capture)
     G.detach_stdin(argv)   # tooling lane: stdin is /dev/null unless this command reads it (no `< /dev/null` needed)
     # lab 4 L4-0228 (#438 review C3): the device name is checked before anything uses it (exec and test --headless run
     # before the parser, and --device ../x pointed STATE at a folder the caller made)
@@ -15873,7 +15825,7 @@ def main(*, headless_tree=None):
     if headless_tree is not None and (argv[:1] != ['test'] or '--headless' not in argv):
         sys.exit(EXIT['usage'])
     _member_child_env()   # L4-0240 (review #3 R4): before exec, test and every launch read them
-    if MULTI and not GATED and argv and not ((CORE_STEP or (argv[0] == '_record-capture' and os.environ.get('FROSTLINE_RECORD_WORKER') == '1')) and argv[0] in ('_down-step', '_test-step', '_up-step', '_relaunch-step', '_warm-app', '_host-step', '_record-capture')):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
+    if MULTI and not GATED and argv and not ((CORE_STEP or (argv[0] == '_record-capture' and os.environ.get('FROSTLINE_RECORD_WORKER') == '1')) and argv[0] in ('_runtime', '_test-step', '_warm-app', '_host-step', '_record-capture')):   # lab 4 L4-0228 (#438 review C2/H1): box-wide and runtime commands are an admin's
         refused = USERS.setup_check(argv[0], argv[1:], CALLER) or USERS.hidden_check(argv[0], CALLER)
         if refused:
             _refuse(argv[0], refused)
@@ -15993,7 +15945,7 @@ def main(*, headless_tree=None):
             sys.exit(EXIT['usage'])
     if a.cmd == 'net':
         CALL['argv'] = ['net', 'probe']
-    if SOLO and a.cmd in ('_up-step', '_relaunch-step'):   # REVIEW-1799 B1, 1799b N1: the core adds --solo to `_down-step` only; here it is the core's fault, refused before anything acts
+    if SOLO and a.cmd == '_runtime' and a.serves != 'down':   # REVIEW-1799 B1, 1799b N1: the core adds --solo to a stop only; here it is the core's fault, refused before anything acts
         emit({'ok': False, 'cmd': a.cmd, 'error': 'internal', 'message': 'a launch step was handed --solo, which the core never asks for'})
         sys.exit(EXIT['internal'])
     a.owner_force = force
@@ -16017,7 +15969,7 @@ def main(*, headless_tree=None):
                 _refuse(a.cmd, (denied, 'frostline devices'))
     if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG, a.cmd)):
         _refuse(a.cmd, refused)
-    gate_cmd = {'_up-step': 'up', '_relaunch-step': 'relaunch', '_test-step': 'test', '_record-capture': 'record'}.get(a.cmd, a.cmd)   # a step is gated as the verb it serves
+    gate_cmd = {'_runtime': getattr(a, 'serves', None), '_test-step': 'test', '_record-capture': 'record'}.get(a.cmd, a.cmd)   # a step is gated as the verb it serves
     if not read_command and a.dev_overlay is None and a.cmd != '_supervise' and not (gate_cmd == 'up' and _DEV_ARG == 'auto'):
         _owner_gate(gate_cmd, force, sub=getattr(a, 'action', None))
     if a.cmd == '_supervise' and not a.pool_refill:
@@ -16078,7 +16030,7 @@ def main(*, headless_tree=None):
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': core_only_verb,
                   'forward': core_only_verb, '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,
                   'net': core_only_verb, 'snapshot': core_only_verb, 'selftest': cmd_selftest,
-                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_record-capture': cmd_record_capture, '_down-step': cmd_down_step, '_host-step': cmd_host_step, '_test-step': cmd_test_step, '_up-step': cmd_up_step, '_relaunch-step': cmd_relaunch_step}[a.cmd]
+                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_record-capture': cmd_record_capture, '_runtime': cmd_runtime, '_host-step': cmd_host_step, '_test-step': cmd_test_step}[a.cmd]
             out = fn(a)
         action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
         if action_ok:

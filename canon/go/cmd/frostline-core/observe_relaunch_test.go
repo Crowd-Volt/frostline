@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"frostline/adapters/hostfacts"
-	"frostline/adapters/legacy"
+	"frostline/adapters/pyruntime"
 	"frostline/adapters/sqlite"
 	"frostline/api/local"
 	"frostline/api/wire"
@@ -101,7 +101,7 @@ func TestARelaunchingRecordReachesTheLookAndScreenshotReply(t *testing.T) {
 		store := testOwners(t)
 		seedSession(t, store, sqlite.SoloSession, body)
 		uid := uint32(os.Getuid()) //nolint:gosec // a process uid is not negative
-		handlers := observationHandlers(state, &legacyBridge{owners: store, r: &legacy.Runner{State: state}}, uid)
+		handlers := observationHandlers(state, &legacyBridge{owners: store, r: &pyruntime.Runner{State: state}}, uid)
 		for _, verb := range []string{"look", "screenshot"} {
 			args, decodeErr := service.SchemaDecoder(catalog(), verb)(json.RawMessage(`{}`))
 			if decodeErr != nil {

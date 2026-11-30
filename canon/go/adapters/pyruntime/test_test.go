@@ -1,4 +1,4 @@
-package legacy
+package pyruntime
 
 import (
 	"strings"
@@ -13,7 +13,7 @@ func TestTheTestStepsAreAskedPerPhaseOnTheTargetsDevice(t *testing.T) {
 	r := wrapper(t, `printf '{"argv":%s,"step":"%s","user":"%s"}\n' "$(printf '%s\n' "$@" | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read().split()))')" "$FROSTLINE_CORE_STEP" "$SUDO_USER"`)
 	tester := Tester{CLI: r}
 	in := &ports.TestIn{Argv: []string{"--minutes=5", "/p/Demo.xctestrun"}}
-	target := ports.StopTarget{Device: "u1002-d1", Account: "alice"}
+	target := ports.RunAs{Device: "u1002-d1", Account: "alice"}
 	for phase, call := range map[string]func() error{
 		"check": func() error { return tester.Check(t.Context(), target, in) },
 		"list": func() error {
@@ -43,7 +43,7 @@ func errOrNil(ports.StopAnswer, error) error { return nil }
 // A refusal the step printed as JSON (its class, its message and its own fields) is the step's answer, not a plain failure.
 func TestARefusedTestStepKeepsItsClassAndFields(t *testing.T) {
 	r := wrapper(t, `echo '{"ok":false,"cmd":"_test-step","error":"launch-failed","message":"boom","test_dir":"/runs/x.test","ms":1}'; exit 8`)
-	_, err := (Tester{CLI: r}).Run(t.Context(), ports.StopTarget{Device: "d1"}, &ports.TestIn{Argv: []string{"x"}})
+	_, err := (Tester{CLI: r}).Run(t.Context(), ports.RunAs{Device: "d1"}, &ports.TestIn{Argv: []string{"x"}})
 	failure := new(ports.StopFailure)
 	if err == nil || !asFailure(err, &failure) || failure == nil || failure.Class != "launch-failed" || failure.Message != "boom" || string(failure.Fields["test_dir"]) != `"/runs/x.test"` {
 		t.Fatalf("failure %v", err)

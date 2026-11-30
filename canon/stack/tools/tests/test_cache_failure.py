@@ -18,9 +18,9 @@ from frostline_commands import status as STATUS_STEP  # noqa: E402
 from test_wait import Clock, F
 
 
-def words(argv: list[str]) -> list[str]:
-    """the words of the launch a background build asked for: the runtime's `_up-step run --argv JSON` carries them"""
-    return json.loads(argv[argv.index('--argv') + 1]) if '_up-step' in argv else argv
+def words(argv: list[str], stdin: str | None = None) -> list[str]:
+    """the words of the launch a background build asked for: the runtime's `_runtime up` request (`boot.run`) carries them"""
+    return json.loads(stdin or '{}')['spec']['words'] if '_runtime' in argv else argv
 
 
 MEMBER = 'cache-fixture-member'
@@ -51,16 +51,16 @@ class CacheFailure(unittest.TestCase):
         runtime_run.mkdir()
         (runtime_run / 'dyld-cache-builder.log').write_text('builder started\n' + 'could not open kit inputs\n')
 
-        def launch(argv: list[str], env: dict[str, str], timeout: float) -> tuple:
+        def launch(argv: list[str], env: dict[str, str], timeout: float, stdin: str | None = None) -> tuple:
             if 'down' in argv:
                 if final_cache is not None:
                     (runtime_run / 'result.json').write_text(json.dumps({'dyld_cache': final_cache}))
                 return '', '', 0, None
             if check_app:
-                check_app(env, words(argv)[words(argv).index('--app') + 1])
+                check_app(env, words(argv, stdin)[words(argv, stdin).index('--app') + 1])
             build_session = self.root / 'devices' / F.BG_DEVICE / 'session.json'
             build_session.parent.mkdir(parents=True)
-            SSF.put(build_session, {'id': words(argv)[words(argv).index('--name') + 1]})
+            SSF.put(build_session, {'id': words(argv, stdin)[words(argv, stdin).index('--name') + 1]})
             return up
 
         with mock.patch.object(F, '_bg_launch', side_effect=launch), mock.patch.object(F, 'own_app_run', return_value=runtime_run), \
@@ -135,8 +135,8 @@ class CacheFailure(unittest.TestCase):
                 check()
             return live
 
-        def launch(argv: list[str], _env: dict[str, str], _timeout: float) -> tuple[str, str, int, None]:
-            if '_up-step' in argv:
+        def launch(argv: list[str], _env: dict[str, str], _timeout: float, stdin: str | None = None) -> tuple[str, str, int, None]:
+            if '_runtime' in argv:
                 SSF.put(session, prior)
                 return json.dumps(busy), '', 4, None
             return '', '', 0, None
@@ -194,7 +194,7 @@ class CacheFailure(unittest.TestCase):
         unanswered = [0]
         read = F.SS.read
 
-        def launch(argv: list[str], _env: dict[str, str], _timeout: float) -> tuple:
+        def launch(argv: list[str], _env: dict[str, str], _timeout: float, stdin: str | None = None) -> tuple:
             if 'down' in argv:
                 ran.append('down')
                 (runtime_run / 'result.json').write_text(json.dumps({'dyld_cache': {'state': 'admitted', 'key': 'k1'}}))
@@ -202,7 +202,7 @@ class CacheFailure(unittest.TestCase):
             ran.append('up')
             session = self.root / 'devices' / F.BG_DEVICE / 'session.json'
             session.parent.mkdir(parents=True)
-            SSF.put(session, {'id': words(argv)[words(argv).index('--name') + 1], 'state': 'ready'})
+            SSF.put(session, {'id': words(argv, stdin)[words(argv, stdin).index('--name') + 1], 'state': 'ready'})
             unanswered[0] = calls_unanswered
             return '{"ok":true}\n', '', 0, None
 

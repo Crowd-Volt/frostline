@@ -1,7 +1,7 @@
 """REVIEW-1799 probe. Goes in canon/stack/tools/tests/.
 Run: cd canon/stack/tools && python3 -m unittest tests.test_review1799_solo -v
 
-The Go `up` hands a device-less call to the step as `--solo _up-step ...` (adapters/legacy stepArgv). On a team box stock's
+The Go `up` hands a device-less call to the step as `--solo _runtime up` (adapters/pyruntime stepArgv). On a team box stock's
 plain `up` ran on the caller's default device (frostline_core: `_DEV_ARG = USERS.default_device(CALLER)` unless SOLO); with
 the core's --solo the step skips that, so a member is refused and an admin starts the whole-box solo session. Fixed: the core names no
 solo session to a launch step, and a --solo that reaches one is refused (test_up_steps_core_only)."""
@@ -63,7 +63,7 @@ def load(
         os.environ[USERS.GATE_ENV] = caller
     os.environ.pop(
         "FROSTLINE_DEVICE", None
-    )  # the core strips it from every step (adapters/legacy stripped)
+    )  # the core strips it from every step (adapters/pyruntime stripped)
     try:
         spec.loader.exec_module(core)
     finally:
@@ -106,11 +106,11 @@ class DevicelessUp(unittest.TestCase):
         self.assertFalse(core.SOLO)
         self.assertTrue(core._DEV_ARG)  # the member's own default device
 
-    # The core's step of a plain `up` (adapters/legacy stepArgv: no device and no --solo for a launch step, REVIEW-1799 B1): the
+    # The core's step of a plain `up` (adapters/pyruntime stepArgv: no device and no --solo for a launch step, REVIEW-1799 B1): the
     # step means the caller's own default device, as stock's plain `up` did. These two were the reviewer's probes of the bug (a member
     # refused, an admin on the whole box) while the adapter turned "no device" into --solo; the argv it sends now is this one.
     def test_the_cores_step_of_a_plain_up_is_a_members_default_device(self) -> None:
-        core = self.check(["_up-step", "launch", "--argv", '["Demo"]'], "alice", False)
+        core = self.check(["_runtime", "up"], "alice", False)
         self.assertFalse(core.SOLO)
         self.assertTrue(core._DEV_ARG)
         code, reply = self.run_gate(core)
@@ -121,9 +121,7 @@ class DevicelessUp(unittest.TestCase):
     def test_the_cores_step_of_a_plain_up_gives_an_admin_their_own_device_not_the_whole_box(
         self,
     ) -> None:
-        core = self.check(
-            ["_up-step", "launch", "--argv", '["Demo"]'], "root-ish", True
-        )
+        core = self.check(["_runtime", "up"], "root-ish", True)
         self.assertFalse(core.SOLO)
         code, _ = self.run_gate(core)
         self.assertIsNone(code)
@@ -141,8 +139,8 @@ class DevicelessUp(unittest.TestCase):
         self.assertIsNone(USERS.caller({}, euid=os.getuid()))  # no SUDO_USER: no person
         selected = []
         for argv in (
-            ["_up-step", "launch", "--argv", '["Demo"]'],
-            ["--solo", "_down-step", "begin", "--timeout", "240"],
+            ["_runtime", "up"],
+            ["--solo", "_runtime", "down"],
         ):
             core = self.check(argv, None, False)
             selected.append((core.CALLER, core._DEV_ARG, core.SS.key(core.DEVICE)))

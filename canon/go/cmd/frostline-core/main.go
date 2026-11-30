@@ -19,7 +19,7 @@ import (
 
 	"frostline/adapters/appstore"
 	"frostline/adapters/hostfacts"
-	"frostline/adapters/legacy"
+	"frostline/adapters/pyruntime"
 	"frostline/adapters/sqlite"
 	"frostline/api/local"
 	"frostline/api/signedmanifest"
@@ -76,7 +76,7 @@ func switching(lock string) error {
 // legacyBridge turns a service call into the adapter's request.
 type legacyBridge struct {
 	owners   hostfacts.StateBook
-	r        *legacy.Runner
+	r        *pyruntime.Runner
 	blobs    *blobStore
 	procRoot string
 	pages    service.PageSlot // find --scroll's swipe, set when the core serves one
@@ -136,10 +136,10 @@ func (b *legacyBridge) Run(ctx context.Context, c *service.Request) service.Repl
 	if c.TTY.Stdout {
 		cols = c.TTY.Cols
 	}
-	res, err := b.r.Run(ctx, &legacy.Request{Stdin: stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
+	res, err := b.r.Run(ctx, &pyruntime.Request{Stdin: stdin, Stdout: c.Stdout, Stderr: c.Stderr, Env: c.Env, Argv: argv,
 		Account: account, IODir: iodir, Output: string(c.Output), Cols: cols, Commit: c.Commit})
 	switch {
-	case errors.Is(err, legacy.ErrNotCommitted):
+	case errors.Is(err, pyruntime.ErrNotCommitted):
 		// The sender or its authorization changed between admission and the CLI's start: nothing started.
 		return service.Reply{Code: local.RefusedExit, Err: &wire.Error{Code: wire.CodeDenied, Message: local.RefusedMessage,
 			Effect: wire.EffectNone}}
@@ -225,8 +225,8 @@ func serve(args []string) error {
 		return fmt.Errorf("service account: %w", err)
 	}
 	svcHome, _ := os.UserHomeDir()
-	runner := &legacy.Runner{Wrapper: *wrapper, Home: *home, State: *state, SvcName: svcName, SvcHome: svcHome,
-		RuntimeDir: "/run/user/" + strconv.Itoa(os.Getuid()), Knobs: legacy.Knobs(os.Environ())}
+	runner := &pyruntime.Runner{Wrapper: *wrapper, Home: *home, State: *state, SvcName: svcName, SvcHome: svcHome,
+		RuntimeDir: "/run/user/" + strconv.Itoa(os.Getuid()), Knobs: pyruntime.Knobs(os.Environ())}
 	uid := uint32(os.Getuid()) //nolint:gosec // a uid
 	openCtx, openCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	store, err := openStateStore(openCtx, *state, *home, uid)
@@ -407,8 +407,8 @@ func coreNatives(ctx context.Context, bridge *legacyBridge, store *sqlite.Store,
 	}
 	natives := append(append([]service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
 		internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign)), (&observeverbs.Forward{Host: hostfacts.NewForwards(state, bridge.owners), Clock: observeverbs.RealClock()}).Native()}, //nolint:contextcheck // the scope stage answers a never-started device without a call context
-		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}, legacy.Launcher{CLI: bridge.r}, lifecycleverbs.TestHost{Runner: legacy.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, StageRoot: filepath.Join(state, "core-io")}, appstore.NewPusher(state, bridge.privateDir), lifecycleverbs.PushBudget{Reserve: func(ctx context.Context, account string, uid uint32, size int64, depth int, tree bool) (uint64, error) { return bridge.archives.reservePush(ctx, state, account, uid, size, depth, tree) }, Release: bridge.archives.release}, &bridge.pages, &lifecycleverbs.RuntimeReads{Steps: legacy.HostSteps{CLI: bridge.r}, Status: newStatusDeps(home, state, facts, store), Kit: hostfacts.KitFiles{Home: home}}, &lifecycleverbs.Record{Steps: legacy.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}})...)
-	natives = append(natives, (&lifecycleverbs.Flow{Runs: legacy.Flows{CLI: bridge.r, Private: bridge.privateDir}, Budget: lifecycleverbs.Budget{
+		gatedObservations(bridge, facts, home, state, uid)...), lifecycleverbs.Natives(lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid), appstore.NewStore(state), lifecycleverbs.WarmThrough(bridge.r), lifecycleverbs.Budget{Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) { return bridge.archives.reserve(ctx, state, account, uid, size) }, Resize: func(ctx context.Context, account string, hold uint64, size int64) error { return bridge.archives.resize(ctx, state, account, hold, size) }, Release: bridge.archives.release}, &lifecycleverbs.Down{Stopper: pyruntime.Runtime{CLI: bridge.r}, Sessions: &lifecycleverbs.Session{Store: store, State: state}, Claim: hostfacts.StandbyClaimer(state), Exit: hostfacts.WaitExit}, pyruntime.Runtime{CLI: bridge.r}, lifecycleverbs.TestHost{Runner: pyruntime.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, StageRoot: filepath.Join(state, "core-io")}, appstore.NewPusher(state, bridge.privateDir), lifecycleverbs.PushBudget{Reserve: func(ctx context.Context, account string, uid uint32, size int64, depth int, tree bool) (uint64, error) { return bridge.archives.reservePush(ctx, state, account, uid, size, depth, tree) }, Release: bridge.archives.release}, &bridge.pages, &lifecycleverbs.RuntimeReads{Steps: pyruntime.HostSteps{CLI: bridge.r}, Status: newStatusDeps(home, state, facts, store), Kit: hostfacts.KitFiles{Home: home}}, &lifecycleverbs.Record{Steps: pyruntime.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}})...)
+	natives = append(natives, (&lifecycleverbs.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Private: bridge.privateDir}, Budget: lifecycleverbs.Budget{
 		Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) {
 			return bridge.archives.reserve(ctx, state, account, uid, size)
 		}, Release: bridge.archives.release}}).Native())

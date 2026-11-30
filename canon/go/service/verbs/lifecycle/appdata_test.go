@@ -16,7 +16,7 @@ import (
 
 // asked is one step the verb asked of the device runtime, and as whom.
 type asked struct {
-	target ports.StopTarget
+	target ports.RunAs
 	phase  string
 	flags  []string
 }
@@ -28,7 +28,7 @@ type recorder struct {
 	got     []asked
 }
 
-func (r *recorder) Step(_ context.Context, t ports.StopTarget, phase string, flags ...string) (map[string]json.RawMessage, error) {
+func (r *recorder) Step(_ context.Context, t ports.RunAs, phase string, flags ...string) (map[string]json.RawMessage, error) {
 	r.got = append(r.got, asked{target: t, phase: phase, flags: flags})
 	if err := r.fail[phase]; err != nil {
 		return nil, err

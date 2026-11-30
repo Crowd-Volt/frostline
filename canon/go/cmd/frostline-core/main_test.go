@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"frostline/adapters/hostfacts"
-	"frostline/adapters/legacy"
+	"frostline/adapters/pyruntime"
 	"frostline/adapters/sqlite"
 	"frostline/api/local"
 	"frostline/api/wire"
@@ -224,7 +224,7 @@ func newBoxPark(t *testing.T, team bool, drain time.Duration, native, late map[s
 	verbs := service.NewManifest(rows, nil)
 	keep, err := service.ParseEnvKeep([]byte(`["FROSTLINE_DEVICE","FROSTLINE_CHILD_ENV_*","NO_COLOR"]`))
 	must(t, err)
-	runner := &legacy.Runner{Wrapper: cli, Home: dir, State: state, SvcName: name, SvcHome: dir, RuntimeDir: "/run/user/0"}
+	runner := &pyruntime.Runner{Wrapper: cli, Home: dir, State: state, SvcName: name, SvcHome: dir, RuntimeDir: "/run/user/0"}
 	reads := &countingPolicy{p: local.StaticPolicy(pol)}
 	bridge := &legacyBridge{procRoot: hostProcFixture(t), r: runner, owners: owners}
 	bridge.archives.sessions = owners

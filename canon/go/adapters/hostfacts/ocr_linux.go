@@ -15,13 +15,13 @@ import (
 	"syscall"
 	"time"
 
-	"frostline/adapters/legacy"
+	"frostline/adapters/pyruntime"
 	"frostline/domain/observe"
 	"frostline/ports"
 )
 
 // OCR reads the text drawn on a frame with Tesseract, as Python's frostline_ocr.read does for the CLI the core serves: the engine
-// on the wrapper's PATH (legacy.SecurePath), else the state's own copy (STATE/ocr), fetched there on first use; the frame's two
+// on the wrapper's PATH (pyruntime.SecurePath), else the state's own copy (STATE/ocr), fetched there on first use; the frame's two
 // images (domain/observe OCRImages) each read with page segmentations 3 and 11, four passes in parallel, 20 s each; their words
 // merged into lines (OCRLines). FROSTLINE_OCR_HOME never reaches that CLI (the service refuses it from a caller's environment and
 // the wrapper does not set it), so it is not looked at here either.
@@ -34,7 +34,7 @@ type OCR struct {
 
 // NewOCR is the OCR of the state folder state.
 func NewOCR(state string) *OCR {
-	return &OCR{home: filepath.Join(state, "ocr"), path: legacy.SecurePath, timeout: 20 * time.Second, run: runTool}
+	return &OCR{home: filepath.Join(state, "ocr"), path: pyruntime.SecurePath, timeout: 20 * time.Second, run: runTool}
 }
 
 var _ ports.TextReader = (*OCR)(nil)

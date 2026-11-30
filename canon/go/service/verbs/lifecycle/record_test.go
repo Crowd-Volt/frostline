@@ -68,15 +68,15 @@ type fakeRecordSteps struct {
 	got    *ports.RecordIn
 	answer ports.StopAnswer
 	phase  string
-	target ports.StopTarget
+	target ports.RunAs
 }
 
-func (f *fakeRecordSteps) Start(_ context.Context, t ports.StopTarget, in *ports.RecordIn) (ports.StopAnswer, error) {
+func (f *fakeRecordSteps) Start(_ context.Context, t ports.RunAs, in *ports.RecordIn) (ports.StopAnswer, error) {
 	f.phase, f.got, f.target = "start", in, t
 	return f.answer, f.err
 }
 
-func (f *fakeRecordSteps) Run(_ context.Context, t ports.StopTarget, in *ports.RecordIn) (ports.StopAnswer, error) {
+func (f *fakeRecordSteps) Run(_ context.Context, t ports.RunAs, in *ports.RecordIn) (ports.StopAnswer, error) {
 	f.phase, f.got, f.target = "run", in, t
 	return f.answer, f.err
 }

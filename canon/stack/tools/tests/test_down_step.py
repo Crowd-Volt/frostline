@@ -1,4 +1,4 @@
-"""`_down-step`: the host effects of `down`, one phase per process, asked by the Go verb (lifecycle.down_step)."""
+"""the host effects of `down`, one phase per request, asked by the Go verb through `_runtime down` (lifecycle.down_step)."""
 
 import argparse
 import json
@@ -260,10 +260,9 @@ class GuardLimitTests(unittest.TestCase):
     """lab 5 r17: the step's own flag named --deadline made the guard's wall limit 0.05 s for every phase"""
 
     def test_no_phase_flag_is_the_guards_deadline(self) -> None:
-        spec = json.loads((TOOLS / "verbs" / "_down-step.json").read_text())
-        text = json.dumps(spec)
-        self.assertIn("--finish-by", text)
-        self.assertNotIn("--deadline", text)
+        fields = lifecycle._STOP_FIELDS.split()
+        self.assertIn("finish_by", fields)
+        self.assertNotIn("deadline", fields)
 
     def test_the_guard_leaves_the_steps_own_timeout_alone(self) -> None:
         import argparse as ap
@@ -271,7 +270,7 @@ class GuardLimitTests(unittest.TestCase):
         import frostline_guard as guard
 
         self.assertIsNone(
-            guard.limit_s(ap.Namespace(cmd="_down-step", timeout=240.0, finish_by=0.0))
+            guard.limit_s(ap.Namespace(cmd="_runtime", timeout=240.0, finish_by=0.0))
         )
 
 

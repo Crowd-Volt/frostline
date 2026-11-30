@@ -62,11 +62,6 @@ def _redact_ip(m: re.Match[bytes]) -> bytes:
     return m.group(0)  # e.g. "127.0.0.1": keep loopback, drop the rest in _is_public_ip
 
 
-def _redact_assign(m: re.Match[bytes], value: bool = False) -> bytes:
-    """Redact the value that follows a key = / key: / key= assignment, keeping the key name."""
-    return m.group(0)
-
-
 # ------------------------------------------------------------------------------------------------ the shapes
 TOKEN_SHAPES = (
     rb"\bgh[pousr]_[A-Za-z0-9]{20,}\b",  # GitHub tokens

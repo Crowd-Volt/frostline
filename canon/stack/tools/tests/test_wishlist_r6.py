@@ -26,9 +26,10 @@ class UpApp(unittest.TestCase):
             env = dict({k: v for k, v in os.environ.items() if not k.startswith('FROSTLINE_')}, FROSTLINE_HOME=str(HERE.parent.parent),
                        FROSTLINE_STATE=d, FROSTLINE_OUTPUT='json', FROSTLINE_CORE_STEP='1')   # as the core starts its own step
             out = []
-            for words in (['--app', 'nosuchapp'], ['nosuchapp']):   # the words of `up`, as the core hands them to its launch step
-                argv = ['_up-step', 'launch', '--argv', json.dumps(words)]
-                p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py')] + argv, env=env, capture_output=True, timeout=120, cwd='/')
+            for spec in ({'words': ['--app=nosuchapp']}, {'words': ['--', 'nosuchapp']}):   # the launch of `up`, as the core hands it to the runtime
+                request = {'v': 1, 'method': 'boot.launch', 'spec': spec}
+                p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py'), '_runtime', 'up'], input=json.dumps(request).encode(), env=env,
+                                   capture_output=True, timeout=120, cwd='/')
                 o = json.loads(p.stdout.decode().strip().splitlines()[-1])
                 o.pop('ms', None)
                 out.append((p.returncode, o))

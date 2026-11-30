@@ -10,7 +10,7 @@ import (
 	"frostline/service"
 )
 
-// CLI runs the Python CLI for one internal step and returns what it printed (adapters/legacy).
+// CLI runs the Python CLI for one internal step and returns what it printed (adapters/pyruntime).
 type CLI interface {
 	Capture(ctx context.Context, argv []string, env map[string]string, account string) ([]byte, error)
 }

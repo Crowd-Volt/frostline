@@ -24,9 +24,9 @@ type RecordIn struct {
 // and answers; each call is one step, run as the caller. A step that fails answers *StopFailure.
 type RecordSteps interface {
 	// Start checks the take's sizing and space, starts the recorder detached from the call and returns once it is writing.
-	Start(ctx context.Context, t StopTarget, in *RecordIn) (StopAnswer, error)
+	Start(ctx context.Context, t RunAs, in *RecordIn) (StopAnswer, error)
 	// Run is a take run to its end inside the call.
-	Run(ctx context.Context, t StopTarget, in *RecordIn) (StopAnswer, error)
+	Run(ctx context.Context, t RunAs, in *RecordIn) (StopAnswer, error)
 }
 
 // ErrNoLive says a folder has no live.json: it is no take, or its recorder has not started.

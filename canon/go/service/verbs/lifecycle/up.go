@@ -1,7 +1,6 @@
 package lifecycleverbs
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,7 +23,7 @@ import (
 // reserve, stage and start the launch, waits for the supervisor to say the app is on screen (or that it is not coming), and
 // answers. The host's part is the Launcher's steps; the supervisor itself is still the runner's.
 type Up struct {
-	Launcher ports.DeviceLauncher
+	Runtime  ports.Booter
 	Sessions DownSessions
 	Add      *Add
 	Reads
@@ -39,8 +38,8 @@ func (h *Up) Native() service.Native {
 
 // Relaunch serves `frostline relaunch`: the app of the live session restarted by the runner, the record settled by the step.
 type Relaunch struct {
-	Launcher ports.DeviceLauncher
-	Add      *Add
+	Runtime ports.Booter
+	Add     *Add
 	Reads
 }
 
@@ -214,41 +213,54 @@ func (r *Reads) answerLaunch(c *service.Request, cmd string, started time.Time, 
 
 // launchTarget is who the steps run as: the caller (the service for the service's own call), with the call's environment. An
 // admin's --force (the owner gate: act on another account's device) goes to the steps beside the verb's own words.
-func launchTarget(c *service.Request, args service.Args) ports.StopTarget {
+func launchTarget(c *service.Request, args service.Args) ports.RunAs {
 	t := target(c, string(c.Device))
 	t.Env = c.Env
 	t.Force = args.Force()
 	return t
 }
 
-// stepArgv is the call's canonical argument vector as a step parses it: `--force` stays only where it is the verb's own (with
-// --clear-state, beside the keychain words), else it is the owner gate's and went with the target.
-func stepArgv(args service.Args, clearState bool, secrets bool) []string {
-	argv := slices.Clone(args.Argv())
-	if !clearState {
-		argv = slices.DeleteFunc(argv, func(a string) bool { return a == "--force" })
-	}
-	if secrets {
-		argv = append([]string{"--secrets=-"}, argv...)
-	}
-	return argv
-}
-
-// secretsInput is the launch secrets as the JSON object the step reads from its standard input, once (nil for none).
-func secretsInput(values map[string]string) (io.Reader, error) {
+// launchSecrets are the call's launch secrets, checked: the values the runtime reads once for --secret-env and --secret-arg (nil for none).
+func launchSecrets(values map[string]string) (map[string]string, error) {
 	if len(values) == 0 {
-		return nil, nil //nolint:nilnil // no secrets: no input
+		return nil, nil //nolint:nilnil // no secrets: none handed over
 	}
 	if err := wire.ValidateLaunchSecrets(values); err != nil {
 		return nil, fmt.Errorf("launch secrets: %w", err)
 	}
-	var body bytes.Buffer
-	enc := json.NewEncoder(&body)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(values); err != nil {
-		return nil, fmt.Errorf("launch secrets: %w", err)
+	return values, nil
+}
+
+// bootSpec is the call's typed arguments as the runtime's launch: `--force` stays only where it is the verb's own (with
+// --clear-state, beside the keychain words), else it is the owner gate's and went with the target.
+func bootSpec(a *schema.UpArgs, secrets map[string]string) ports.BootSpec {
+	spec := ports.BootSpec{App: a.App, Appearance: a.Appearance, AutoAllowAlerts: a.AutoAllowAlerts, Autocorrect: a.Autocorrect,
+		ClearState: a.ClearState, Cpus: a.Cpus, Deadline: a.Deadline, Dev: a.Dev, DeviceType: a.DeviceType, Doctor: a.Doctor,
+		Ephemeral: a.Ephemeral, ExecHost: a.ExecHost, FrameRate: a.FrameRate, FromDevice: a.FromDevice, FromLimitMib: a.FromLimitMib,
+		Idle: a.Idle, KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, Label: a.Label, Language: a.Language, Locale: a.Locale,
+		Location: a.Location, Minutes: a.Minutes, Name: a.Name, NoRecipe: a.NoRecipe, NoWait: a.NoWait, NoWarm: a.NoWarm,
+		NonBlinkingCursor: a.NonBlinkingCursor, Posture: a.Posture, Prediction: a.Prediction, Profile: a.Profile,
+		ReduceMotion: a.ReduceMotion, Scale: a.Scale, Sigtrace: a.Sigtrace, Slots: a.Slots, Standby: a.Standby,
+		StandbyIdle: a.StandbyIdle, StatusBar941: a.StatusBar941, StatusBarTime: a.StatusBarTime, TakeOverData: a.TakeOverData,
+		Target: a.Target, TimeScale: a.TimeScale, Timeout: a.Timeout, Timezone: a.Timezone, UITimeout: a.UiTimeout, Variant: a.Variant,
+		FixtureRoute: a.FixtureRoute, SecretEnv: a.SecretEnv, Secrets: secrets}
+	if isSet(a.ClearState) {
+		spec.Force = a.Force
 	}
-	return &body, nil
+	for _, arg := range a.AppArg {
+		spec.AppArg = append(spec.AppArg, ports.BootArg{Text: arg.Text, Secret: arg.Secret})
+	}
+	return spec
+}
+
+// relaunchSpec is the call's typed arguments as the runtime's relaunch (see bootSpec for --force).
+func relaunchSpec(a *schema.RelaunchArgs) ports.RelaunchSpec {
+	spec := ports.RelaunchSpec{App: a.App, AppOnly: a.AppOnly, ClearState: a.ClearState, Deadline: a.Deadline, KeepAllState: a.KeepAllState,
+		KeepKeychain: a.KeepKeychain, Keychain: a.Keychain, StateFrom: a.StateFrom, Timeout: a.Timeout, Until: a.Until, Reset: a.Reset}
+	if isSet(a.ClearState) {
+		spec.Force = a.Force
+	}
+	return spec
 }
 
 // Handle answers one up call.
@@ -259,40 +271,36 @@ func (h *Up) Handle(ctx context.Context, c *service.Request) (service.Reply, err
 		return service.Reply{}, failure(wire.CodeUsage, "up takes no arguments of that kind")
 	}
 	tgt := launchTarget(c, c.Args)
-	input, err := secretsInput(c.LaunchSecrets)
+	secrets, err := launchSecrets(c.LaunchSecrets)
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, stopFailure("usage", err.Error(), nil)), nil
 	}
-	in := &ports.LaunchIn{Argv: stepArgv(c.Args, isSet(args.ClearState), input != nil)}
+	spec := bootSpec(args, nil)
 	if c.InputFile != nil {
-		path, failed := h.Add.installUpload(ctx, c, tgt, h.Launcher, in, deref(args.App), deref(args.Target))
+		path, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &spec, deref(args.App), deref(args.Target))
 		if failed != nil {
 			return h.refuseLaunch(c, "up", started, failed), nil
 		}
-		in.AppPath = path
+		spec.AppPath = path
 	}
-	in.Secrets = input
-	begun, err := h.Launcher.Launch(ctx, tgt, in)
+	spec.Secrets = secrets // only the launch itself reads them, never the device check or the upload's install
+	begun, err := h.Runtime.Boot(ctx, tgt, &spec)
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
 	}
-	if begun.Reply != nil {
-		return h.answerLaunch(c, "up", started, plain(begun.Reply), upLines)
+	if begun.Done != nil {
+		return h.answerLaunch(c, "up", started, plain(begun.Done), upLines)
 	}
-	var carried struct {
-		Device *string `json:"device"`
-	}
-	_ = json.Unmarshal(begun.Carry, &carried)
 	key := soloKey
-	if carried.Device != nil && *carried.Device != "" {
-		key = *carried.Device
+	if begun.Device != "" {
+		key = begun.Device
 	}
-	running, transient := h.wait(ctx, key, begun, h.progress(c, args))
-	in.Secrets = nil
+	running, transient := h.wait(ctx, key, &begun, h.progress(c, args))
+	spec.Secrets = nil                          // the launch has read them
 	if tgt.Device == "auto" && key != soloKey { // `auto` was the launch's to resolve: the answer is read on the device it took (REVIEW-1799 N1)
 		tgt.Device = key
 	}
-	finished, err := h.Launcher.Finish(context.WithoutCancel(ctx), tgt, in, begun.Carry, running, transient)
+	finished, err := h.Runtime.Settle(context.WithoutCancel(ctx), tgt, &spec, &begun, ports.Observed{Running: running, Transient: transient})
 	if err != nil {
 		return h.refuseLaunch(c, "up", started, failureOf(err)), nil
 	}
@@ -352,7 +360,7 @@ func pollVerdict(doc map[string]any, sid string, running bool) string {
 
 // wait follows the launch's record until it is ready, over, or the host's time for it has run out (a ready that is being
 // confirmed is given its short grace). It reports whether the supervisor still ran at the end and the reads it ignored.
-func (h *Up) wait(ctx context.Context, key string, st ports.LaunchStarted, prog *launchProgress) (running bool, transient map[string]int) {
+func (h *Up) wait(ctx context.Context, key string, st *ports.Launch, prog *launchProgress) (running bool, transient map[string]int) {
 	defer prog.done()
 	transient = map[string]int{"orphan_reads": 0, "foreign_reads": 0}
 	deadline := h.now().Add(time.Duration(st.WaitS * float64(time.Second)))
@@ -475,15 +483,16 @@ func (h *Relaunch) Handle(ctx context.Context, c *service.Request) (service.Repl
 		return service.Reply{}, failure(wire.CodeUsage, "relaunch takes no arguments of that kind")
 	}
 	tgt := launchTarget(c, c.Args)
-	in := &ports.LaunchIn{Argv: stepArgv(c.Args, isSet(args.ClearState), false)}
+	spec := relaunchSpec(args)
 	if c.InputFile != nil {
-		path, failed := h.Add.installUpload(ctx, c, tgt, h.Launcher, in, deref(args.App), "")
+		upload := ports.BootSpec{App: args.App}
+		path, failed := h.Add.installUpload(ctx, c, tgt, h.Runtime, &upload, deref(args.App), "")
 		if failed != nil {
 			return h.refuseLaunch(c, "relaunch", started, failed), nil
 		}
-		in.AppPath = path
+		spec.AppPath = path
 	}
-	res, err := h.Launcher.Relaunch(ctx, tgt, in)
+	res, err := h.Runtime.Relaunch(ctx, tgt, &spec)
 	if err != nil {
 		return h.refuseLaunch(c, "relaunch", started, failureOf(err)), nil
 	}
@@ -502,9 +511,9 @@ var errUploadName = errors.New("the directory source must be an absolute .app pa
 // uploaded (`up` or `relaunch --app DIR`). It is filed under the caller's own name in the registry, replacing only an earlier
 // upload of the same name, never an app someone added. The device check goes first (the step's own, as the caller), then the
 // folder is staged, checked and filed, and the LaunchServices prep of the app is queued. It answers the registry path.
-func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.StopTarget, steps ports.DeviceLauncher, in *ports.LaunchIn,
+func (h *Add) installUpload(ctx context.Context, c *service.Request, tgt ports.RunAs, runtime ports.Booter, spec *ports.BootSpec,
 	app, named string) (path string, failed *ports.StopFailure) {
-	if err := steps.Check(ctx, tgt, in); err != nil {
+	if err := runtime.Admit(ctx, tgt, spec); err != nil {
 		return "", failureOf(err)
 	}
 	stage := func(why string) *ports.StopFailure {

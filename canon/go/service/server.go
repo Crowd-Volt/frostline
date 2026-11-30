@@ -121,7 +121,7 @@ type Request struct {
 	Team         bool
 }
 
-// LegacyRunner runs a verb through the Python CLI (adapters/legacy, wired by cmd/frostline-core).
+// LegacyRunner runs a verb through the Python CLI (adapters/pyruntime, wired by cmd/frostline-core).
 type LegacyRunner interface {
 	Run(ctx context.Context, c *Request) Reply
 }

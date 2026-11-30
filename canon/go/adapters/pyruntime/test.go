@@ -1,4 +1,4 @@
-package legacy
+package pyruntime
 
 import (
 	"context"
@@ -13,7 +13,7 @@ type Tester struct{ CLI Capturer }
 
 var _ ports.TestRunner = Tester{}
 
-func (s Tester) run(ctx context.Context, t ports.StopTarget, phase string, in *ports.TestIn) (map[string]json.RawMessage, error) {
+func (s Tester) run(ctx context.Context, t ports.RunAs, phase string, in *ports.TestIn) (map[string]json.RawMessage, error) {
 	argv, err := json.Marshal(nonNil(in.Argv))
 	if err != nil {
 		return nil, fmt.Errorf("the test %s step: %w", phase, err)
@@ -23,22 +23,22 @@ func (s Tester) run(ctx context.Context, t ports.StopTarget, phase string, in *p
 }
 
 // Check implements ports.TestRunner.
-func (s Tester) Check(ctx context.Context, t ports.StopTarget, in *ports.TestIn) error {
+func (s Tester) Check(ctx context.Context, t ports.RunAs, in *ports.TestIn) error {
 	_, err := s.run(ctx, t, "check", in)
 	return err
 }
 
 // List implements ports.TestRunner.
-func (s Tester) List(ctx context.Context, t ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+func (s Tester) List(ctx context.Context, t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 	return s.run(ctx, t, "list", in)
 }
 
 // Run implements ports.TestRunner.
-func (s Tester) Run(ctx context.Context, t ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+func (s Tester) Run(ctx context.Context, t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 	return s.run(ctx, t, "run", in)
 }
 
 // Headless implements ports.TestRunner.
-func (s Tester) Headless(ctx context.Context, t ports.StopTarget, in *ports.TestIn) (ports.StopAnswer, error) {
+func (s Tester) Headless(ctx context.Context, t ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
 	return s.run(ctx, t, "headless", in)
 }

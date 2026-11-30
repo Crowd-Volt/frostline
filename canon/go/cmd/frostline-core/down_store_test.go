@@ -18,6 +18,7 @@ import (
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/ports"
+	"frostline/ports/fake"
 	"frostline/schema"
 	"frostline/service"
 	lifecycleverbs "frostline/service/verbs/lifecycle"
@@ -32,26 +33,26 @@ const (
 type stopsOnly struct{ steps []string }
 
 func (f *stopsOnly) note(s string) error { f.steps = append(f.steps, s); return nil }
-func (f *stopsOnly) Begin(context.Context, ports.StopTarget, ports.StopWords) (ports.StopBegin, error) {
+func (f *stopsOnly) Begin(context.Context, ports.RunAs, ports.StopSpec) (ports.StopBegin, error) {
 	return ports.StopBegin{}, f.note("begin")
 }
-func (f *stopsOnly) Refuse(context.Context, ports.StopTarget, ports.StopWords, string) error {
+func (f *stopsOnly) Refuse(context.Context, ports.RunAs, ports.StopSpec, string) error {
 	return f.note("refuse")
 }
-func (f *stopsOnly) Ask(context.Context, ports.StopTarget, ports.StopWords, string) (ports.StopAsk, error) {
+func (f *stopsOnly) Ask(context.Context, ports.RunAs, ports.StopSpec, string) (ports.StopAsk, error) {
 	return ports.StopAsk{By: json.RawMessage(`{"why":"probe","verb":"down"}`)}, f.note("ask")
 }
-func (f *stopsOnly) Reap(context.Context, ports.StopTarget, ports.StopWords, string) (ports.StopAnswer, error) {
-	return nil, f.note("reap")
+func (f *stopsOnly) Reap(context.Context, ports.RunAs, ports.StopSpec, string) (ports.Teardown, error) {
+	return ports.Teardown{}, f.note("reap")
 }
-func (f *stopsOnly) Finish(context.Context, ports.StopTarget, ports.StopWords, string, *ports.StopFinish) (ports.StopAnswer, error) {
-	return ports.StopAnswer{"ok": json.RawMessage(`true`), "session": json.RawMessage(`"s1"`), "state": json.RawMessage(`"ended"`)}, f.note("finish")
+func (f *stopsOnly) Finish(context.Context, ports.RunAs, ports.StopSpec, string, *ports.StopFinish) (ports.Teardown, error) {
+	return fake.TeardownOf(`{"ok":true,"session":"s1","state":"ended"}`), f.note("finish")
 }
-func (f *stopsOnly) End(context.Context, ports.StopTarget) error { return f.note("end") }
-func (f *stopsOnly) AllBegin(context.Context, ports.StopTarget) (json.RawMessage, error) {
+func (f *stopsOnly) End(context.Context, ports.RunAs) error { return f.note("end") }
+func (f *stopsOnly) AllBegin(context.Context, ports.RunAs) (json.RawMessage, error) {
 	return nil, f.note("all-begin")
 }
-func (f *stopsOnly) AllEnd(context.Context, ports.StopTarget, ports.AllEnd) (ports.AllEnded, error) {
+func (f *stopsOnly) AllEnd(context.Context, ports.RunAs, ports.AllEnd) (ports.AllEnded, error) {
 	return ports.AllEnded{Settled: true}, f.note("all-end")
 }
 

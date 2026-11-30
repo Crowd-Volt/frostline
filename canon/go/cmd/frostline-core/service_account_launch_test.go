@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"frostline/adapters/hostfacts"
-	"frostline/adapters/legacy"
+	"frostline/adapters/pyruntime"
 	"frostline/api/local"
 	"frostline/domain/model"
 	"frostline/service"
@@ -37,11 +37,12 @@ func TestUpAndDownOfTheServiceAccountLandOnTheSoloSession(t *testing.T) {
 	steps := filepath.Join(dir, "steps")
 	wrapper := filepath.Join(dir, "frostline")
 	must(t, writeExec(wrapper, []byte(`#!/bin/sh
-printf '%s|%s\n' "${SUDO_USER-unset}" "$*" >> '`+steps+`'
-case "$*" in
-  *"_up-step launch"*) echo '{"launched":{"session":"s1","wait_s":0.2,"pid":1}}' ;;
-  *"_up-step finish"*) echo '{"ok":true,"session":"s1","state":"ready"}' ;;
-  *"_down-step finish"*) echo '{"ok":true,"session":"s1","state":"ended"}' ;;
+body=$(cat)
+printf '%s|%s|%s\n' "${SUDO_USER-unset}" "$*" "$body" >> '`+steps+`'
+case "$body" in
+  *'"method":"boot.launch"'*) echo '{"launch":{"session":"s1","wait_s":0.2,"pid":1,"token":{}}}' ;;
+  *'"method":"boot.settle"'*) echo '{"ok":true,"session":"s1","state":"ready"}' ;;
+  *'"method":"stop.finish"'*) echo '{"ok":true,"session":"s1","state":"ended"}' ;;
   *) echo '{}' ;;
 esac
 `), 0o700))
@@ -69,11 +70,11 @@ esac
 		cfg.Verbs = service.NewManifest(rows, nil)
 		decode := service.NativeDecoders(catalog())
 		cfg.Decoders = map[string]service.ArgsDecoder{"up": decode["up"], "down": decode["down"]}
-		runner := &legacy.Runner{Wrapper: wrapper, Home: dir, State: state, SvcName: name, SvcHome: dir, RuntimeDir: "/run/user/0"}
+		runner := &pyruntime.Runner{Wrapper: wrapper, Home: dir, State: state, SvcName: name, SvcHome: dir, RuntimeDir: "/run/user/0"}
 		sessions := &lifecycleverbs.Session{Store: stateStore(t, state), State: state}
 		reads := lifecycleverbs.Reads{Judge: func() service.Judge { return service.Judge{Procfs: t.TempDir(), Now: time.Now()} }, Now: time.Now}
-		up := &lifecycleverbs.Up{Launcher: legacy.Launcher{CLI: runner}, Sessions: sessions, Reads: reads}
-		down := &lifecycleverbs.Down{Stopper: legacy.Stopper{CLI: runner}, Sessions: sessions, Reads: reads,
+		up := &lifecycleverbs.Up{Runtime: pyruntime.Runtime{CLI: runner}, Sessions: sessions, Reads: reads}
+		down := &lifecycleverbs.Down{Stopper: pyruntime.Runtime{CLI: runner}, Sessions: sessions, Reads: reads,
 			Claim: func(context.Context, string, time.Duration) (func(), error) { return func() {}, nil },
 			Exit:  func(context.Context, int, time.Duration) (bool, error) { return true, nil }}
 		cfg.Natives, err = service.NewNatives(up.Native(), down.Native())
@@ -99,8 +100,8 @@ esac
 	// a launch step with no device and no account is the step's own CLI as the service user: the solo session
 	// (test_up_steps_core_only holds the CLI's half). A `down` step names the same session with --solo.
 	for _, tc := range []struct{ verb, args, step string }{
-		{"up", `{"target":"Demo"}`, "unset|_up-step "},
-		{"down", `{}`, "unset|--solo _down-step "},
+		{"up", `{"target":"Demo"}`, "unset|_runtime up|"},
+		{"down", `{}`, "unset|--solo _runtime down|"},
 	} {
 		got := run(tc.verb, tc.args)
 		for _, line := range got {
@@ -108,7 +109,7 @@ esac
 				t.Errorf("%s ran a step that is not the solo session's, as no person: %q", tc.verb, line)
 			}
 		}
-		if tc.verb == "down" && !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, "--sid=s1") }) {
+		if tc.verb == "down" && !slices.ContainsFunc(got, func(line string) bool { return strings.Contains(line, `"sid":"s1"`) }) {
 			t.Errorf("down did not stop the session recorded for the solo session: %q", got)
 		}
 	}

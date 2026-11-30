@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"frostline/adapters/legacy"
+	"frostline/adapters/pyruntime"
 	"frostline/api/local"
 	"frostline/api/wire"
 	"frostline/service"
@@ -31,7 +31,7 @@ func TestLookWithAnUntrustedControlSocketStaysAFailure(t *testing.T) {
 	hash := sha256.Sum256([]byte(`["s1","b",5,7]`))
 	must(t, os.WriteFile(filepath.Join(sockets, fmt.Sprintf("%x.sock", hash[:12])), nil, 0o600)) // a file, not a socket
 	uid := uint32(os.Getuid())                                                                   //nolint:gosec // a process uid is not negative
-	bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &legacy.Runner{State: state, Wrapper: "/bin/true"}}
+	bridge := &legacyBridge{procRoot: hostProcFixture(t), owners: stateStore(t, state), r: &pyruntime.Runner{State: state, Wrapper: "/bin/true"}}
 	args, decodeErr := service.SchemaDecoder(catalog(), "look")(json.RawMessage(`{}`))
 	must(t, decodeErr)
 	call := &service.Request{Verb: "look", Args: args, Reply: wire.ReplyText, Output: wire.OutputJSON, Stdout: &bytes.Buffer{}, Stderr: &bytes.Buffer{},

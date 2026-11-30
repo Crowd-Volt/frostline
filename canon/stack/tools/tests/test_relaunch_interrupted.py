@@ -1,5 +1,5 @@
 """W2-observe soak (lab 6) and REVIEW-1586: a relaunch stopped at any point must leave a true record, never `relaunching` with
-nobody working on it, and never a pending request for the runner to carry out later. The real `_relaunch-step` (the host part of the Go core's `relaunch`) runs in a child
+nobody working on it, and never a pending request for the runner to carry out later. The real relaunch step (the host part of the Go core's `relaunch`) runs in a child
 process (parsed by the real parser, armed with the caller's limit, run through its step) against a fixture
 session; the test plays the runner: it takes the request, archives frames/ and starts a new app on cue."""
 
@@ -92,8 +92,9 @@ F.ReadyWatch = F.HomeWatch = Watch
 F.control_dir = lambda app_run: (os.open(str(ctl), os.O_RDONLY), ctl)
 F.control_write = control_write
 ns = F.parser().parse_args(['relaunch', *argv])   # the caller's words, as the core hands them to the step
-step = F.parser().parse_args(['_relaunch-step', '--argv', json.dumps(argv)])
-disarm = F.G.arm(step.cmd, F.G.limit_s(ns, 1), True, ())   # the core's limit on the step is the caller's
+import argparse
+step = argparse.Namespace(argv=json.dumps(argv), app_path=None)
+disarm = F.G.arm('_runtime', F.G.limit_s(ns, 1), True, ())   # the core's limit on the step is the caller's
 try:
     lifecycle.relaunch_step(step, Host(vars(F), entry_file=F.CLI_FILE))
 except F.Fail as e:

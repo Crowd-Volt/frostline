@@ -1,5 +1,5 @@
-"""REVIEW-1787 B1 (the reviewer's probes, now regression tests): `_down-step` is the core's own step. Nobody can run it, and
-what it does is bounded by the store and by the caller it runs as, never by a word the caller chose.
+"""REVIEW-1787 B1 (the reviewer's probes, now regression tests): the stop requests of `_runtime down` are the core's own. Nobody can run them, and
+what they do is bounded by the store and by the caller it runs as, never by a word the caller chose.
 
 Run: cd canon/stack/tools && python3 -m unittest tests.test_review1787_down_step"""
 
@@ -21,7 +21,9 @@ from frostline_commands import lifecycle  # noqa: E402
 from test_down_step import _args, _host, _projection  # noqa: E402
 
 
-def _cli(*argv: str, step: bool, state: str) -> subprocess.CompletedProcess[str]:
+def _cli(
+    *argv: str, step: bool, state: str, request: dict | None = None
+) -> subprocess.CompletedProcess[str]:
     env = {
         k: v for k, v in os.environ.items() if not k.startswith(("SUDO_", "FROSTLINE_"))
     }
@@ -30,6 +32,7 @@ def _cli(*argv: str, step: bool, state: str) -> subprocess.CompletedProcess[str]
         env["FROSTLINE_CORE_STEP"] = "1"
     return subprocess.run(
         [sys.executable, "-B", str(TOOLS / "frostline.py"), *argv],
+        input=json.dumps(request) if request is not None else "",
         capture_output=True,
         text=True,
         env=env,
@@ -38,62 +41,85 @@ def _cli(*argv: str, step: bool, state: str) -> subprocess.CompletedProcess[str]
     )
 
 
+def _stop(method: str, **spec: object) -> dict:
+    return {"v": 1, "method": method, "spec": spec}
+
+
 class NobodyRunsTheStep(unittest.TestCase):
     def test_the_hidden_check_no_longer_lets_a_member_type_it(self) -> None:
         with mock.patch.object(USERS, "is_admin", return_value=False):
-            self.assertIsNotNone(USERS.hidden_check("_down-step", "alice"))
-        self.assertNotIn("_down-step", USERS.MEMBER_HIDDEN)
+            self.assertIsNotNone(USERS.hidden_check("_runtime", "alice"))
+        self.assertNotIn("_runtime", USERS.MEMBER_HIDDEN)
 
     def test_the_cli_refuses_it_without_the_cores_marker_whoever_calls(self) -> None:
         with tempfile.TemporaryDirectory() as state:
-            for argv in (
-                ["_down-step", "begin"],
-                ["_down-step", "all-begin"],
-                ["--device", "d1", "_down-step", "finish", "--sid", "x"],
-                ["--device", "d1", "_down-step", "ask", "--sid", "x", "--why=-x"],
+            for argv, request in (
+                (["_runtime", "down"], _stop("stop.begin", timeout=1)),
+                (["_runtime", "down"], _stop("stop.all-begin")),
+                (
+                    ["--device", "d1", "_runtime", "down"],
+                    _stop("stop.finish", sid="x", started=1, finish_by=2, timeout=1),
+                ),
+                (
+                    ["--device", "d1", "_runtime", "down"],
+                    _stop("stop.ask", sid="x", why="-x", timeout=1),
+                ),
             ):
-                out = _cli(*argv, step=False, state=state)
+                out = _cli(*argv, step=False, state=state, request=request)
                 self.assertEqual(out.returncode, 2, (argv, out.stdout, out.stderr))
                 answer = json.loads(out.stdout.strip().splitlines()[-1])
                 self.assertEqual(
                     (answer["error"], answer["message"]),
-                    ("usage", "unknown command _down-step"),
+                    ("usage", "unknown command _runtime"),
                     argv,
                 )
 
-    def test_the_step_itself_refuses_when_the_marker_was_not_there(self) -> None:
+    def test_the_entry_point_itself_refuses_when_the_marker_was_not_there(self) -> None:
+        import io
+
         import frostline_core as core
 
         with (
             mock.patch.object(core, "CORE_STEP", False),
+            mock.patch.object(
+                sys, "stdin", io.StringIO(json.dumps(_stop("stop.begin", timeout=1)))
+            ),
             self.assertRaises(core.Fail) as raised,
         ):
-            core.cmd_down_step(_args("begin"))
+            core.cmd_runtime(_args("begin", serves="down"))
         self.assertEqual(raised.exception.kind, "usage")
 
     def test_the_marker_is_not_passed_on_to_what_the_step_starts(self) -> None:
         with tempfile.TemporaryDirectory() as state:
-            out = _cli("--device", "d1", "_down-step", "bogus", step=True, state=state)
+            out = _cli("--device", "d1", "_runtime", "bogus", step=True, state=state)
         self.assertNotEqual(
             out.returncode, 0
         )  # past the marker check: the parser says what is wrong, not "unknown command"
-        self.assertNotIn("unknown command _down-step", out.stdout + out.stderr)
+        self.assertNotIn("unknown command _runtime", out.stdout + out.stderr)
 
     def test_it_takes_no_record_and_no_scope_from_the_caller(self) -> None:
         with tempfile.TemporaryDirectory() as state:
-            for flag in ("--record", "--member", "--team", "--superseded-by"):
+            for flag in ("record", "member", "team", "superseded_by"):
                 out = _cli(
                     "--device",
                     "d1",
-                    "_down-step",
-                    "finish",
-                    flag,
-                    "x",
+                    "_runtime",
+                    "down",
                     step=True,
                     state=state,
+                    request=_stop(
+                        "stop.finish",
+                        sid="s",
+                        started=1,
+                        finish_by=2,
+                        timeout=1,
+                        **{flag: "x"},
+                    ),
                 )
                 self.assertNotEqual(out.returncode, 0, flag)
-                self.assertIn("unrecognized arguments", out.stdout + out.stderr, flag)
+                self.assertIn(
+                    "is not asked with those fields", out.stdout + out.stderr, flag
+                )
 
 
 class TheStepActsOnTheStoresRecordOnly(unittest.TestCase):

@@ -1,11 +1,12 @@
 """The lab tree stops its own launch (lab_down.py), and the box service's `down` step cannot (canary 11-29, head c417a81f5: the
-warm session's supervisor watched the lab tree's state folder, `_down-step ask` wrote the stop file into the installed one, and
+warm session's supervisor watched the lab tree's state folder, a stop's `ask` wrote the stop file into the installed one, and
 `down` timed out after 240 s while the launch ran on to its 15 minute bound).
 
 The sequence here is the real one: a supervisor process (the command line `supervisor_alive` judges) watches the stop file in
-the tree's state folder, records `ended` in the session store and exits; `_down-step` and lab_down run the CLI's own code. Only
+the tree's state folder, records `ended` in the session store and exits; the stop phases and lab_down run the CLI's own code. Only
 the host effects that need root or a device are replaced."""
 
+import argparse
 import contextlib
 import io
 import json
@@ -137,13 +138,12 @@ class LabDownTests(unittest.TestCase):
             installed.mkdir(parents=True)
             # what `down` served by the core did: the same record, the step run on the installed state folder
             with mock.patch.multiple(core, INSTALLED=True, STATE=installed):
-                step = [
-                    "_down-step",
-                    "ask",
-                    "--sid=" + SID,
-                    "--session=" + SID,
-                ]
-                asked: Any = lifecycle.down_step(core.parser().parse_args(step), host())
+                step = argparse.Namespace(
+                    phase="ask", sid=SID, session=SID, started_before=None, unclaimed=False, timeout=240, no_refill=False, wait=False,
+                    why=None, message=None, execs=None, audio=None, alive_at_down=False, pool_epoch=None, prefixes="[]", meant="[]",
+                    started=0.0, finish_by=0.0,
+                )  # fmt: skip
+                asked: Any = lifecycle.down_step(step, host())
             self.assertEqual(asked["session"]["id"], SID)
             self.assertTrue((installed / ("stop-" + SID)).exists())
             time.sleep(0.5)

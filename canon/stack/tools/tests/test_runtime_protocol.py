@@ -1,0 +1,272 @@
+"""The runtime protocol (`_runtime up|relaunch|down`, lifecycle.serve): every request the Go core sends (adapters/pyruntime) is
+accepted, reaches the step it names with the values it carries, and nothing else is.
+
+Run: cd canon/stack/tools && python3 -m unittest tests.test_runtime_protocol"""
+
+import argparse
+import io
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
+import frostline_core as F  # noqa: E402
+from frostline_commands import lifecycle  # noqa: E402
+
+
+def host(**kw: object) -> mock.MagicMock:
+    h = mock.MagicMock()
+    h.Fail, h.CORE_STEP, h.GATED, h.SOLO = F.Fail, True, False, False
+    h.parser = F.parser
+    for key, value in kw.items():
+        setattr(h, key, value)
+    return h
+
+
+def ask(
+    serves: str, method: str, spec: dict, **kw: object
+) -> tuple[Any, mock.MagicMock]:
+    h = host(**kw)
+    out = lifecycle.serve(
+        argparse.Namespace(serves=serves),
+        h,
+        io.StringIO(json.dumps({"v": 1, "method": method, "spec": spec})),
+    )
+    return out, h
+
+
+class Stops(unittest.TestCase):
+    """every stop request the core sends reaches `down_step` as the phase it names (the first live run crashed on a repeated `timeout`)"""
+
+    BASE = {
+        "timeout": 240,
+        "why": "test",
+        "session": "s1",
+        "started_before": 1.5,
+        "unclaimed": True,
+        "no_refill": True,
+        "wait": True,
+    }
+    SPECS = {
+        "stop.begin": ("begin", BASE),
+        "stop.refuse": ("refuse", {**BASE, "message": "not that one"}),
+        "stop.ask": ("ask", {**BASE, "sid": "s1"}),
+        "stop.reap": ("reap", {**BASE, "sid": "s1"}),
+        "stop.finish": (
+            "finish",
+            {
+                **BASE,
+                "sid": "s1",
+                "started": 1.0,
+                "finish_by": 2.0,
+                "execs": [{"pid": 9}],
+                "alive_at_down": True,
+                "pool_epoch": 4,
+            },
+        ),
+        "stop.end": ("end", {}),
+        "stop.all-begin": ("all-begin", {}),
+        "stop.all-end": (
+            "all-end",
+            {"prefixes": ["/p"], "meant": [["d1", "s1"]], "timeout": 240, "wait": True},
+        ),
+    }
+
+    def test_each_request_reaches_its_phase(self) -> None:
+        for method, (phase, spec) in self.SPECS.items():
+            with (
+                self.subTest(method=method),
+                mock.patch.object(
+                    lifecycle, "down_step", return_value={"ok": True}
+                ) as step,
+            ):
+                ask("down", method, spec)
+                got = step.call_args.args[0]
+                self.assertEqual(got.phase, phase)
+                for key, value in spec.items():
+                    shown = (
+                        json.dumps(value)
+                        if key in ("execs", "audio", "prefixes", "meant")
+                        else value
+                    )
+                    self.assertEqual(getattr(got, key), shown, (method, key))
+
+    def test_begin_answers_the_epoch_and_the_overlay(self) -> None:
+        with mock.patch.object(
+            lifecycle,
+            "down_step",
+            return_value={"session": {"dev_overlay": True}, "pool_epoch": 7},
+        ):
+            self.assertEqual(
+                ask("down", "stop.begin", self.BASE)[0],
+                {"pool_epoch": 7, "overlay": True},
+            )
+
+    def test_a_request_of_another_verb_or_with_a_field_of_no_stop_is_refused(
+        self,
+    ) -> None:
+        for serves, method, spec in (
+            ("up", "stop.begin", self.BASE),
+            ("down", "boot.launch", {}),
+            ("down", "stop.begin", {**self.BASE, "record": {}}),
+            ("down", "stop.begin", {**self.BASE, "member": "x"}),
+        ):
+            with self.subTest(method=method, spec=spec), self.assertRaises(F.Fail):
+                ask(serves, method, spec)
+
+
+class Boots(unittest.TestCase):
+    def test_a_launch_is_its_words_its_path_and_its_secrets(self) -> None:
+        launched = {
+            "session": "s1",
+            "device": "d",
+            "pid": 7,
+            "wait_s": 1.0,
+            "standby": False,
+        }
+        with mock.patch.object(
+            lifecycle, "up_step", return_value={"launched": launched}
+        ) as step:
+            out, _ = ask(
+                "up",
+                "boot.launch",
+                {
+                    "words": ["--minutes=10", "--location=-33.86,151.2", "--", "Demo"],
+                    "app_path": "/r/x.app",
+                },
+            )
+        ns = step.call_args.args[0]
+        self.assertEqual((ns.phase, ns.app_path), ("launch", "/r/x.app"))
+        ua = F.parser().parse_args(
+            ["up", *json.loads(ns.argv)]
+        )  # the words are the `up` they stand for
+        self.assertEqual(
+            (ua.target, ua.minutes, ua.location), ("Demo", 10, "-33.86,151.2")
+        )
+        self.assertEqual(out["launch"]["token"]["session"], "s1")
+        self.assertEqual(out["launch"]["pid"], 7)
+
+    def test_an_early_end_is_answered_whole(self) -> None:
+        with mock.patch.object(
+            lifecycle, "up_step", return_value={"reply": {"ok": True}}
+        ):
+            self.assertEqual(
+                ask("up", "boot.launch", {"words": []})[0], {"done": {"ok": True}}
+            )
+
+    def test_secrets_are_read_once_from_the_request_as_if_from_stdin(self) -> None:
+        seen = {}
+
+        def up(ns: argparse.Namespace, _host: object) -> dict:
+            seen["words"], seen["stdin"] = json.loads(ns.argv), sys.stdin.read()
+            return {"reply": {"ok": True}}
+
+        with (
+            mock.patch.object(lifecycle, "up_step", side_effect=up),
+            mock.patch.object(sys, "stdin", sys.stdin),
+        ):
+            out, _ = ask(
+                "up",
+                "boot.launch",
+                {"words": ["--secret-env=A=b"], "secrets": {"b": "never-in-argv"}},
+            )
+        self.assertEqual(out, {"done": {"ok": True}})
+        self.assertEqual(seen["words"][0], "--secrets=-")
+        self.assertEqual(json.loads(seen["stdin"]), {"b": "never-in-argv"})
+        self.assertNotIn("never-in-argv", json.dumps(seen["words"]))
+
+    def test_a_settle_hands_back_the_token_and_what_the_wait_saw(self) -> None:
+        with mock.patch.object(lifecycle, "up_step", return_value={"ok": True}) as step:
+            ask(
+                "up",
+                "boot.settle",
+                {
+                    "spec": {"words": ["Demo"]},
+                    "token": {"session": "s1"},
+                    "running": True,
+                    "transient": {"orphan_reads": 2},
+                },
+            )
+        ns = step.call_args.args[0]
+        self.assertEqual(
+            (ns.phase, ns.running, json.loads(ns.carry), json.loads(ns.transient)),
+            ("finish", True, {"session": "s1"}, {"orphan_reads": 2}),
+        )
+
+    def test_a_relaunch_is_its_words(self) -> None:
+        with mock.patch.object(
+            lifecycle, "relaunch_step", return_value={"ok": True}
+        ) as step:
+            ask(
+                "relaunch",
+                "boot.relaunch",
+                {"words": ["--clear-state", "--reset=a", "--until=ready"]},
+            )
+        self.assertEqual(
+            json.loads(step.call_args.args[0].argv),
+            ["--clear-state", "--reset=a", "--until=ready"],
+        )
+        self.assertEqual(step.call_args.args[0].phase, None)
+
+    def test_the_words_the_core_writes_are_the_grammars_own(self) -> None:
+        """Go (adapters/pyruntime launchWords) writes `--` + the field name with dashes, `--from` for from_device, and flags a
+        switch only when true: every option of `up` and `relaunch` has the flag that rule gives"""
+        for verb in ("up", "relaunch"):
+            doc = json.loads((TOOLS / "verbs" / f"{verb}.json").read_text())
+            for arg in doc["grammar"]["arguments"]:
+                if not arg["flags"] or arg["name"] in ("help", "app_arg"):
+                    continue
+                expected = (
+                    "--from"
+                    if arg["name"] == "from_device"
+                    else "--" + arg["name"].replace("_", "-")
+                )
+                with self.subTest(verb=verb, option=arg["name"]):
+                    self.assertIn(expected, arg["flags"])
+
+    def test_what_is_not_a_launch_is_refused(self) -> None:
+        for spec in (
+            {"words": "x"},
+            {"words": [1]},
+            {"words": [], "app_path": 7},
+            {"words": [], "secrets": {"a": 1}},
+            {"words": [], "extra": 1},
+            {},
+        ):
+            with self.subTest(spec=spec), self.assertRaises(F.Fail):
+                ask("up", "boot.launch", spec)
+
+    def test_boot_run_takes_only_words_and_only_the_runtimes_own_may_send_it(
+        self,
+    ) -> None:
+        with mock.patch.object(lifecycle, "up_step", return_value={"ok": True}) as step:
+            ask(
+                "up",
+                "boot.run",
+                {"words": ["--app", "/x.app"]},
+                CORE_STEP=False,
+                GATED=True,
+            )
+        self.assertEqual(
+            (step.call_args.args[0].phase, json.loads(step.call_args.args[0].argv)),
+            ("run", ["--app", "/x.app"]),
+        )
+        for spec in ({"words": ["x"], "extra": {"a": "b"}}, {"words": "x"}, {}):
+            with self.subTest(spec=spec), self.assertRaises(F.Fail):
+                ask("up", "boot.run", spec, CORE_STEP=False, GATED=True)
+        with self.assertRaises(
+            F.Fail
+        ):  # a gated process is not the core: it may start only its own launches
+            ask("up", "boot.launch", {"words": []}, CORE_STEP=False, GATED=True)
+        with self.assertRaises(F.Fail):
+            ask("up", "boot.run", {"words": ["x"]}, CORE_STEP=False, GATED=False)
+
+
+if __name__ == "__main__":
+    unittest.main()
