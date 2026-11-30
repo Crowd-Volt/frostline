@@ -1272,6 +1272,11 @@ class Broker:
                         staged_path.unlink(missing_ok=True)
         kept = {'artifact': handles[0], 'artifacts': handles} if handles else {}
         self._expect_image(reply)
+        if 'no motion export in' in str(reply.get('message')):   # say where it looked, by the capture's name, and what is there
+            capture = options['pos'][1]
+            held = sorted(Path(artifact_path(root, capture)).glob('*'))[:6] if Path(artifact_path(root, capture)).is_dir() else []
+            reply.update(error='not-found', message=f'no motion export in {capture} ' + ('holds ' + ', '.join(p.name for p in held)
+                         if held else 'is missing or empty') + '. d.motion.stop() writes one; the readers take its capture, or the last stop')
         if not reply.get('ok'):
             error = reply.get('error')
             if not isinstance(error, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,39}', error):

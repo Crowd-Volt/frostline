@@ -157,20 +157,20 @@ interface FrostlineMotionNamespace {
    */
   stop(options?: { output?: string; maxMiB?: number }): FrostlineMotionCapture;
   /**
-   * Fit animation curves for a label or layer ID. Omit capture to use the latest stop on this device. Channel selects one curve, such as cx for horizontal center.
+   * Fit animation curves for a label or layer ID. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned. Channel selects one curve, such as cx for horizontal center.
    * Example: d.motion.analyze({"element": "EaseInOut"})
    * Example: d.motion.analyze({"element": "EaseInOut", "capture": "out/tap-motion", "channel": "cx", "plot": "out/curve.png"})
    */
   analyze(options: { element: string; capture?: string; channel?: MotionChannel; plot?: string }): FrostlineMotion;
   analyze(element: string, options?: { capture?: string; channel?: MotionChannel; plot?: string }): FrostlineMotion;
   /**
-   * Measure missed frames. Omit capture to use the latest stop on this device.
+   * Measure missed frames. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned.
    * Example: d.motion.stutter()
    * Example: d.motion.stutter({"capture": "out/tap-motion", "targetFps": 59.94, "element": "Badge"})
    */
   stutter(options?: { capture?: string; targetFps?: number; element?: string }): FrostlineMotion;
   /**
-   * Read sampled values for a label or layer ID. Omit capture to use the latest stop on this device. Every selects every Nth sample and t is always returned.
+   * Read sampled values for a label or layer ID. Omit capture to use the latest stop on this device, or pass what d.motion.stop() returned. Every selects every Nth sample and t is always returned.
    * Example: d.motion.timeline({"element": "Badge", "every": 1, "fields": ["t", "x"]})
    * Example: d.motion.timeline({"element": "Badge", "capture": "out/tap-motion"})
    */

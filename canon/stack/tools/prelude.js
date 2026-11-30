@@ -110,6 +110,8 @@ function shaped(path, given) {
         alias(path, args, "replace", "clear");
     }
     if (path === "logs") alias(path, args, "since_last", "sinceLast");
+    // d.motion.stop() answers a capture handle; the readers take its path or the reply itself
+    if (path.startsWith("motion.") && plainObject(args.capture) && typeof args.capture.capture === "string") args.capture = args.capture.capture;
     return args;
 }
 

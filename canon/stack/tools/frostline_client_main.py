@@ -889,7 +889,17 @@ def write_input_tar(root_fd, name, stream, *, preserve_links, wire_limit=None):
         add(root_fd, Path(name))
 
 
-def stage_copy(src, keep=False, skip_private=False, app_snapshot=False, test_input: bool = False):
+MOTION_EXPORT_FILES = frozenset(('motion.jsonl', 'frostline-motion.jsonl', 'frostline-motion.1.jsonl', 'tree-start.json',
+                                 'tree-stop.json', 'motion'))
+
+
+def _motion_export_only(_dirpath, names):
+    """copytree ignore for a motion export: only the files the readers open, whoever may read them (`motion stop` writes them
+    with the caller's umask, so a 077 umask leaves them owner-only, and the generic rule would drop every one)"""
+    return [n for n in names if n not in MOTION_EXPORT_FILES]
+
+
+def stage_copy(src, keep=False, skip_private=False, app_snapshot=False, test_input: bool = False, motion_export: bool = False):
     """copy SRC (a dir or a file) as you into a fresh dir under /var/tmp/frostline-stage-UID/, for you and the service user
     (L4-0228: share_tree); returns (the staged path, the stage dir to remove afterwards or None to keep). SKIP_PRIVATE (a
     flow's folder): files only you can read are left out, and your home itself (or /) is never copied whole."""
@@ -920,7 +930,12 @@ def stage_copy(src, keep=False, skip_private=False, app_snapshot=False, test_inp
         elif flow_snapshot:
             _copy_flow_tree(src, dst)
         elif src.is_dir():
-            shutil.copytree(src, dst, symlinks=not team_member(), ignore=_private_file if skip_private else None)
+            ignore = _motion_export_only if motion_export else _private_file if skip_private else None
+            shutil.copytree(src, dst, symlinks=not team_member(), ignore=ignore)
+            if motion_export:   # the copy is the caller's own and private to the caller and the service: the service must read it
+                for path in [dst, *dst.rglob('*')]:
+                    if not path.is_symlink():
+                        path.chmod(0o755 if path.is_dir() else 0o644)
         else:
             shutil.copy2(src, dst)
         if app_snapshot:
@@ -1763,7 +1778,7 @@ def motion_read_as_caller(head, rest, pos, opts, json_out, interactive):
     try:
         try:
             if caller_can_see(dp) and must_stage(dp):
-                staged, stage = stage_copy(dp)
+                staged, stage = stage_copy(dp, motion_export=True)
                 new_rest = _set_value(new_rest, k, None, str(staged))
             if plot is not None:
                 if not os.access(plot.parent, os.W_OK | os.X_OK):
