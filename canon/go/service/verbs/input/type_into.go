@@ -311,7 +311,7 @@ func (t *typed) referenced(ctx context.Context, before *seen, out *target) (*see
 	if call.Screen != nil {
 		// The target keeps the tree it resolved in for its next screen read. That read is the effect's "after" here: take it
 		// now, or the effect would compare the screen before the input with itself.
-		_, _ = call.Screen(ctx)
+		_, _ = call.Screen(ctx, model.Point{})
 	}
 	at := func(c []float64) bool {
 		return len(c) == 2 && abs(c[0]-point.X) <= 3 && abs(c[1]-point.Y) <= 3

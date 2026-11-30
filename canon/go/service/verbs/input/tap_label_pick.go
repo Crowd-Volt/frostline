@@ -97,7 +97,7 @@ func (w *labelView) receiverOf(i int) receiver {
 		for j := range w.raw {
 			if int64(w.raw[j].ID) == *h.By {
 				r := &w.raw[j]
-				out := receiver{Class: r.Class, Frame: r.Frame}
+				out := receiver{Class: observe.ReceiverName(r.Class), Frame: r.Frame}
 				if out.Class == "" {
 					out.Class = "unknown view"
 				}
@@ -110,7 +110,7 @@ func (w *labelView) receiverOf(i int) receiver {
 			}
 		}
 	}
-	out := receiver{Class: h.ByCls}
+	out := receiver{Class: observe.ReceiverName(h.ByCls)}
 	if out.Class == "" {
 		out.Class = "unknown view"
 	}

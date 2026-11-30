@@ -67,7 +67,7 @@ func readScreen(ctx context.Context, device *tapservice.Call) *tapservice.Screen
 	if device.Screen == nil {
 		return nil
 	}
-	screen, err := device.Screen(ctx)
+	screen, err := device.Screen(ctx, device.Args.Point)
 	if err != nil {
 		return nil
 	}

@@ -185,7 +185,7 @@ func (b *box) run(id string, argv ...string) *answer {
 			}
 		}
 		if b.field != nil {
-			admitted.Call.Screen = func(context.Context) (tap.Screen, error) {
+			admitted.Call.Screen = func(context.Context, model.Point) (tap.Screen, error) {
 				b.screenReads++
 				return tap.Screen{}, nil
 			}

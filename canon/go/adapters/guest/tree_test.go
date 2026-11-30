@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"frostline/adapters/guest/validated"
 	"frostline/domain/observe"
 )
 
@@ -398,5 +399,75 @@ func TestElementsNameWhatCoversThem(t *testing.T) {
 		if !e.CoveredAtPoint(201, 300) || e.CoveredAtPoint(110, 300) || e.CoveredAtPoint(201, 340) {
 			t.Errorf("covered at the centre %v, left of the overlay %v, below it %v", e.CoveredAtPoint(201, 300), e.CoveredAtPoint(110, 300), e.CoveredAtPoint(201, 340))
 		}
+	}
+}
+
+// A tree read without the hit pass, given the hit test's answers for the nodes under one point, says the same about what covers that
+// point as the tree the observer wrote with the whole pass: and only the nodes under the point need asking.
+func TestAHitAnswerForTheNodesUnderAPointIsTheWholePassForThatPoint(t *testing.T) {
+	plain := `{"status":"ok","nodes":[` +
+		`{"i":0,"p":-1,"label":"Target","button":true,"vis":true,"c":[201,300],"f":[101,270,200,60]},` +
+		`{"i":1,"p":-1,"label":"Gear","button":true,"vis":true,"c":[201,300],"f":[169,262,64,76]},` +
+		`{"i":2,"p":-1,"label":"Far","button":true,"vis":true,"c":[300,700],"f":[280,680,40,40]},` +
+		`{"i":3,"p":-1,"label":"Hidden","button":true,"vis":false,"c":[201,300],"f":[101,270,200,60]}]}`
+	whole := `{"status":"ok","nodes":[` +
+		`{"i":0,"p":-1,"label":"Target","button":true,"vis":true,"c":[201,300],"f":[101,270,200,60],"hit":false,"hit_by":1},` +
+		`{"i":1,"p":-1,"label":"Gear","button":true,"vis":true,"c":[201,300],"f":[169,262,64,76],"hit":true},` +
+		`{"i":2,"p":-1,"label":"Far","button":true,"vis":true,"c":[300,700],"f":[280,680,40,40],"hit":true},` +
+		`{"i":3,"p":-1,"label":"Hidden","button":true,"vis":false,"c":[201,300],"f":[101,270,200,60],"hit":true}]}`
+	read := func(data string) validated.Tree {
+		checked, err := ValidateTree([]byte(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree, _ := checked.Value()
+		return tree
+	}
+	tree, full := read(plain), read(whole)
+	ids := tree.NodesAt(201, 300)
+	if len(ids) != 2 || ids[0] != 0 || ids[1] != 1 {
+		t.Fatalf("the nodes under the point: %v (a node of another place and a hidden one are not asked about)", ids)
+	}
+	no, yes, by := false, true, int64(1)
+	annotated := tree.WithHits(map[observe.NodeID]validated.Hit{0: {Hit: &no, By: &by}, 1: {Hit: &yes}})
+	covered := func(tr validated.Tree) map[string][2]any {
+		out := map[string][2]any{}
+		for _, e := range tr.Elements() {
+			out[e.Name] = [2]any{e.Covered, e.CoveredBy}
+		}
+		return out
+	}
+	got, want := covered(annotated), covered(full)
+	for _, name := range []string{"Target", "Gear"} {
+		if got[name] != want[name] {
+			t.Errorf("%s: %v, the whole pass says %v", name, got[name], want[name])
+		}
+	}
+	if got["Target"] != [2]any{true, "Gear"} {
+		t.Errorf("Target: %v", got["Target"])
+	}
+	if got["Far"] != [2]any{false, ""} {
+		t.Errorf("a node nobody asked about is not covered: %v", got["Far"])
+	}
+	if again := annotated.NodesAt(201, 300); len(again) != 0 {
+		t.Errorf("a node that has its answer is asked about again: %v", again)
+	}
+	if tree.Nodes()[0].Hit != nil {
+		t.Error("WithHits changed the tree it was called on")
+	}
+}
+
+// Frostline's own status bar is named for what it is, not by the class it draws in.
+func TestTheStatusBarBandIsNamedForWhatItIs(t *testing.T) {
+	data := []byte(`{"status":"ok","nodes":[` +
+		`{"i":0,"p":-1,"label":"Top row","button":true,"vis":true,"c":[100,20],"f":[0,0,200,40],"hit":false,"hit_by_cls":"FSBBandWindow"}]}`)
+	checked, err := ValidateTree(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree, _ := checked.Value()
+	elements := tree.Elements()
+	if len(elements) != 1 || elements[0].CoveredBy != "the status bar" {
+		t.Fatalf("%+v", elements)
 	}
 }

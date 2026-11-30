@@ -178,7 +178,7 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 		return tap.Call{}, err
 	}
 	scope := ports.Scope{Session: snapshot.Session, AppEpoch: snapshot.AppEpoch}
-	watcher := &tapEvidence{native: n, device: device, session: session, client: client, identity: id,
+	watcher := &tapEvidence{native: n, device: device, session: session, client: client, identity: id, hitsOf: hostfacts.HitsOfDevice(n.state, n.uid, device, &session),
 		tapReady: call.Env["FROSTLINE_TAP_READY"] != "0", ready: &tap.Ready{}, displayPoints: call.Env["FROSTLINE_INTERFACE_COORDS"] == "0"}
 	session.Geometry.Orientation = watcher.adoptOrientation(ctx)
 	backend := &ctrl.TapDevice{Client: client, Scope: scope, Receiver: receiver,
@@ -265,20 +265,20 @@ func (n *nativeTap) admit(ctx context.Context, device model.DeviceID, owner mode
 
 // tapEvidence is built once per tap call; its field order follows the call, not pointer alignment.
 type tapEvidence struct { //nolint:govet // one value per call
-	native        *nativeTap
-	client        ctrl.Client
-	identity      ctrl.Identity
-	session       hostfacts.ControlSession
-	pixels        frames.Tiles
-	before        frames.Tiles
-	device        model.DeviceID
-	refGeneration uint64
-	ready         *tap.Ready
-	treeOf        func(context.Context) (validated.Tree, error)
-	quietOf       func(context.Context) (quietResult, error)
-	tapReady      bool
-	displayPoints bool
-	fresh         *tap.Screen // the tree the target was picked from, for the effect's "before" (taken once)
+	native                  *nativeTap
+	client                  ctrl.Client
+	identity                ctrl.Identity
+	session                 hostfacts.ControlSession
+	pixels                  frames.Tiles
+	before                  frames.Tiles
+	device                  model.DeviceID
+	refGeneration           uint64
+	ready                   *tap.Ready
+	treeOf                  func(context.Context) (validated.Tree, error)
+	hitsOf                  hostfacts.HitsOf
+	quietOf                 func(context.Context) (quietResult, error)
+	tapReady, displayPoints bool
+	fresh                   *tap.Screen // the tree the target was picked from, for the effect's "before" (taken once)
 }
 
 func (e *tapEvidence) open(ctx context.Context) (*guest.Directory, error) {

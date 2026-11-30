@@ -16,7 +16,7 @@ For the private alpha, release 4.37.9.1 (4.37.9 with newer tools and no runtime 
   The test is made at a node's centre, so a point beside the covering view, in the same node, reaches it and is not covered.
 - Not covering: the keyboard's windows (the keyboard rule owns them), hidden or transparent windows, windows that take no
   touches, and pass-through windows where they answer nothing. Frostline's status bar band (a tap in it scrolls to top, as on a
-  device) covers what is under it. The read costs one hit pass over the visible nodes (about 0.26 ms a node) on each tap's read.
+  device) covers what is under it. A tap's tree reads skip the hit pass over every visible node (about 0.26 ms a node); the hit test is asked only about the nodes under the point the tap aims at, and a covering status bar is named "the status bar" in `covered_by` and `occluded_tap`.
 
 ## New in 0.1: `swipe`, `key`, `back`, `type`, `tap-label` and `multitouch` are answered by the Go core
 

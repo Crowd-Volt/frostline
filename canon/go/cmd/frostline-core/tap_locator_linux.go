@@ -26,12 +26,12 @@ func (e *tapEvidence) resolveTarget(ctx context.Context, args *schema.TapArgs) (
 	if err != nil {
 		return model.Point{}, err
 	}
-	e.keepForBefore(&tree)
 	if args.Text != nil {
 		point, transient, targetErr := textTarget(&tree, args)
 		if targetErr != nil {
 			return model.Point{}, targetErr
 		}
+		e.keepForBefore(ctx, &tree, point)
 		if e.session.Geometry.Orientation != model.Portrait {
 			return model.Point{}, model.Fail(model.CodeUsage, model.StagePlan, model.EffectNone, "tap text needs a portrait observation")
 		}
@@ -105,8 +105,8 @@ func (e *tapEvidence) pickAfterWait(ctx context.Context, args *schema.TapArgs) (
 	if err != nil {
 		return model.Point{}, false, err
 	}
-	e.keepForBefore(&tree)
 	point, _, pickErr := textTarget(&tree, args)
+	e.keepForBefore(ctx, &tree, point) // a point of no element (the target is gone) asks the hit test nothing
 	return point, pickErr == nil, nil
 }
 
@@ -118,9 +118,9 @@ func (e *tapEvidence) recordReady(quiet *quietResult) {
 	*e.ready = tap.Ready{Waited: true, Quiet: quiet.Quiet, WaitMS: quiet.Wait.Milliseconds(), LastPresent: quiet.LastPresent}
 }
 
-// targetTree reads and validates the live accessibility tree, with the hit test (the effect says what covers the point aimed at).
+// targetTree reads and validates the live accessibility tree, without the hit pass over every node (26 to 30 ms, MEASURED t115).
 func (e *tapEvidence) targetTree(ctx context.Context) (validated.Tree, error) {
-	raw, err := e.client.Tree(ctx, e.identity, false, true)
+	raw, err := e.client.Tree(ctx, e.identity, false, false)
 	if err != nil {
 		return validated.Tree{}, fmt.Errorf("read tap target tree: %w", err)
 	}
@@ -186,21 +186,20 @@ func savedScreenOf(frame *observe.RefFrame) locator.SavedScreen {
 	return locator.SavedScreen{Rows: rows, Scope: frame.Scope, Generation: frame.Generation, Created: frame.Time, Active: frame.Active}
 }
 
-// screenReadLimit bounds one tree read for a tap's effect. A busy app answers late; five devices on one box have measured
-// more than two seconds.
+// screenReadLimit bounds one tree read for a tap's effect (a busy app answers late: more than 2 s with five devices on a box).
 const screenReadLimit = 10 * time.Second
 
-// keepForBefore keeps the tree the target was picked from: it is the screen the input lands on, so the effect's "before" does
-// not read the tree a second time (about 30 ms; MEASURED in taplat r1). It is taken once.
-func (e *tapEvidence) keepForBefore(tree *validated.Tree) {
+// keepForBefore keeps the tree the target was picked from, once: the effect's "before" does not read it again (about 30 ms, taplat r1).
+func (e *tapEvidence) keepForBefore(ctx context.Context, tree *validated.Tree, aim model.Point) {
 	if e.session.Geometry.Orientation != model.Portrait {
 		return
 	}
+	hostfacts.AnnotateHits(ctx, tree, aim, e.hitsOf) // what covers the point aimed at, asked of the nodes under it only
 	screen := screenOf(tree, e.session.Geometry, model.Portrait)
 	e.fresh = &screen
 }
 
-func (e *tapEvidence) readScreen(ctx context.Context) (tap.Screen, error) {
+func (e *tapEvidence) readScreen(ctx context.Context, aim model.Point) (tap.Screen, error) {
 	if fresh := e.fresh; fresh != nil {
 		e.fresh = nil
 		return *fresh, nil
@@ -211,6 +210,7 @@ func (e *tapEvidence) readScreen(ctx context.Context) (tap.Screen, error) {
 	if err != nil {
 		return tap.Screen{}, err
 	}
+	hostfacts.AnnotateHits(limited, &tree, aim, e.hitsOf)
 	return screenOf(&tree, e.session.Geometry, e.orientation(limited)), nil
 }
 

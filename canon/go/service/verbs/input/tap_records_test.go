@@ -80,7 +80,7 @@ func recordedTap(t *testing.T, records *fakeTapRecords, before *tap.Screen, tail
 	run := &recordedRun{records: records}
 	run.device = fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt}})
 	device := &settleScript{Device: run.device, clock: clock, show: stillAfter(3), log: new([]string)}
-	screen := func(context.Context) (tap.Screen, error) {
+	screen := func(context.Context, model.Point) (tap.Screen, error) {
 		if before == nil {
 			return tap.Screen{}, errors.New("the app is busy")
 		}

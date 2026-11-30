@@ -55,13 +55,13 @@ func (t Tree) receiver(n *observe.Node) (name string, frame *[4]float64) {
 		if len(other.Frame) == 4 {
 			frame = &[4]float64{other.Frame[0], other.Frame[1], other.Frame[2], other.Frame[3]}
 		}
-		for _, name := range []string{other.Label, other.Text, other.Class} {
+		for _, name := range []string{other.Label, other.Text, observe.ReceiverName(other.Class)} {
 			if name != "" {
 				return observe.TerminalText(name), frame
 			}
 		}
 	}
-	return observe.TerminalText(rec.Cls), frame
+	return observe.TerminalText(observe.ReceiverName(rec.Cls)), frame
 }
 
 // Signature is Python's _tree_signature: the visible elements, what they say and where they are, in any order. The system
@@ -126,4 +126,60 @@ func (t Tree) Interface(display model.Geometry, o model.Orientation) Tree {
 	}
 	t.nodes = nodes
 	return t
+}
+
+// Hit is the observer's answer to the hit test for one node: whether a touch at its centre reaches it, and, when it does not,
+// the node (index in the tree) or the class of the view that takes it.
+type Hit struct {
+	Hit   *bool
+	By    *int64
+	ByCls string
+}
+
+// NodesAt lists the visible nodes whose frame holds the point (x, y): the ones a touch there can land on, which is all the hit
+// test needs to be asked about to say what covers the point.
+func (t Tree) NodesAt(x, y float64) []observe.NodeID {
+	var ids []observe.NodeID
+	for i := range t.nodes {
+		n := &t.nodes[i]
+		if n.Visible == nil || !*n.Visible || len(n.Frame) != 4 || n.Synthetic != "" || n.Hit != nil {
+			continue
+		}
+		f := n.Frame
+		if x >= f[0] && x < f[0]+f[2] && y >= f[1] && y < f[1]+f[3] {
+			ids = append(ids, n.ID)
+		}
+	}
+	return ids
+}
+
+// WithHits is the tree with the hit test's answers set on its nodes as the observer's own hit pass writes them (hit, hit_by,
+// hit_by_cls), for a tree that was read without that pass. Nodes the answers do not name are left as they are.
+func (t Tree) WithHits(answers map[observe.NodeID]Hit) Tree {
+	out := t
+	out.nodes = slices.Clone(t.nodes)
+	for i := range out.nodes {
+		n := &out.nodes[i]
+		answer, ok := answers[n.ID]
+		if !ok || answer.Hit == nil {
+			continue
+		}
+		hit := *answer.Hit
+		n.Hit = &hit
+		fields := map[string]json.RawMessage{}
+		if len(n.Raw) > 0 && json.Unmarshal(n.Raw, &fields) != nil {
+			continue
+		}
+		fields["hit"], _ = json.Marshal(hit)
+		if answer.By != nil {
+			fields["hit_by"], _ = json.Marshal(*answer.By)
+		}
+		if answer.ByCls != "" {
+			fields["hit_by_cls"], _ = json.Marshal(answer.ByCls)
+		}
+		if raw, err := json.Marshal(fields); err == nil {
+			n.Raw = raw
+		}
+	}
+	return out
 }

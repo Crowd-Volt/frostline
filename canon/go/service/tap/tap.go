@@ -72,8 +72,10 @@ type Call struct {
 	Recheck      func(context.Context) error
 	Resolve      func(context.Context, *schema.TapArgs) (model.Point, error)
 	BeforeInject func(context.Context) error
-	// Screen reads the tree for the effect of a tap that waits. Nil, or an error, leaves the tree's part of the effect unknown.
-	Screen func(context.Context) (Screen, error)
+	// Screen reads the tree for the effect of a tap that waits. aim is the point the tap lands on (Space 0: it aims at no element), and
+	// the read tests only the elements under it for a window or sheet in front (what the effect's covered says). Nil, or an error, leaves
+	// the tree's part of the effect unknown.
+	Screen func(ctx context.Context, aim model.Point) (Screen, error)
 	// PixelsChanged compares the last captured pixels with those captured before the input, outside region (nil: everywhere).
 	// known is false when either capture is missing.
 	PixelsChanged func(region *model.Rect) (changed, known bool)

@@ -159,7 +159,7 @@ func (w *waitingRun) runAt(t *testing.T, x, y string) *settleRun {
 	device := &settleScript{Device: fake.NewDevice(clock, nil, []fake.ReceiptStep{{Receipt: receipt}}), clock: clock,
 		show: w.show, log: &run.log}
 	reads := 0
-	screen := func(context.Context) (tap.Screen, error) {
+	screen := func(context.Context, model.Point) (tap.Screen, error) {
 		run.log = append(run.log, "tree")
 		reads++
 		read := w.after
