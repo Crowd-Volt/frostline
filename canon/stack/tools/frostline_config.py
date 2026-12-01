@@ -111,10 +111,13 @@ def cpu_set(text):
     return out
 
 
+CGROUP_ROOT = Path('/sys/fs/cgroup')
+
+
 def _cgroup_dir():
     try:
         cg = Path('/proc/self/cgroup').read_text().strip().split('::')[-1]
-        return Path('/sys/fs/cgroup' + cg)
+        return Path(str(CGROUP_ROOT) + cg)
     except (OSError, IndexError):
         return None
 
@@ -206,6 +209,16 @@ def _bytes(text):
     return int(t)
 
 
+def _unit_cgroup_dir() -> Path | None:
+    """The cgroup a launch unit is created under: `systemd-run --user` puts it in the caller's user manager (app.slice),
+    beside the core's own unit, not inside the cgroup of the process that asked. The core's unit has its own MemoryMax (3 GiB,
+    its legacy process groups): a caller measured by its own cgroup read that as the host's limit and every launch unit got the
+    4 GiB floor, which a shared-cache build for a new key outgrew (lab 2, 12-01: mldr killed at 4 GiB, install red)."""
+    uid = os.geteuid()
+    manager = CGROUP_ROOT / f'user.slice/user-{uid}.slice/user@{uid}.service/app.slice'
+    return manager if manager.is_dir() else _cgroup_dir()
+
+
 def memory():
     total = None
     try:
@@ -215,15 +228,15 @@ def memory():
     except OSError:
         pass
     limit = None
-    d = _cgroup_dir()
-    while d and d != Path('/sys/fs/cgroup').parent:
+    d = _unit_cgroup_dir()
+    while d and d != CGROUP_ROOT.parent:
         try:
             v = (d / 'memory.max').read_text().strip()
             if v != 'max':
                 limit = min(limit or int(v), int(v))
         except (OSError, ValueError):
             pass
-        if d == Path('/sys/fs/cgroup'):
+        if d == CGROUP_ROOT:
             break
         d = d.parent
     return {'total': total, 'cgroup_max': limit}
