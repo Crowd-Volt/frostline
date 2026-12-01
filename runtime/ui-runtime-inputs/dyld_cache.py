@@ -32,6 +32,11 @@ import struct
 import subprocess
 import time
 
+import importlib.util as _ilu
+_ts = _ilu.spec_from_file_location('store_trust', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'store_trust.py'))
+store_trust = _ilu.module_from_spec(_ts)   # the shared-store trust rule (tenancy P2): one file, loaded beside this one
+_ts.loader.exec_module(store_trust)
+
 VERSION = 4
 # what a generation's bytes depend on in this module (input tree, identity rebinding, alias trie): change it whenever
 # generation output semantics change. Admission and prefix-link changes do not invalidate published generations.
@@ -388,7 +393,7 @@ def tools(directory, sha, runtime_receipt):
     the sealed base layer's receipt and the pinned manifest digests. Returns the verified tool digests."""
     d = Path(directory).resolve(strict=True)
     s = d.lstat()
-    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o022:
+    if not store_trust.protected_dir(s, d):
         raise ValueError('runtime tools directory is not protected')
     receipt = json.loads((d / 'receipt.json').read_text())
     if receipt.get('kind') != 'frostline-runtime-tools' or receipt.get('runtime_receipt_sha256') != runtime_receipt:
@@ -397,7 +402,7 @@ def tools(directory, sha, runtime_receipt):
         row = receipt['files'][name]
         p = d / name
         st = p.lstat()
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o222 or st.st_size != row['bytes']:
+        if not stat.S_ISREG(st.st_mode) or not store_trust.mine_or_shared(st, p) or st.st_mode & 0o222 or st.st_size != row['bytes']:
             raise ValueError('runtime tool is not an owned read-only file: ' + name)
         if sha(p) != row['sha256']:
             raise ValueError('runtime tool digest differs: ' + name)
@@ -458,7 +463,7 @@ def _identity(p):
 
 def _owned_read_only(p):
     s = p.lstat()
-    return stat.S_ISREG(s.st_mode) and s.st_uid == os.getuid() and not s.st_mode & 0o222
+    return stat.S_ISREG(s.st_mode) and store_trust.mine_or_shared(s, p) and not s.st_mode & 0o222
 
 
 HEAL_ENV = 'FROSTLINE_DYLD_HEAL'   # lab 3 v75 (L3-0385): '0' = refuse a cache file whose mode alone changed (as before)
@@ -480,11 +485,11 @@ def _read_only_or_healed(p, healed, *, read_only=False):
     same directory, fsync-ed, and renamed over the name, so the caller's digest check reads an inode no earlier descriptor can
     write. The old inode is left to its other hard links (another generation heals its own copy when it is admitted)."""
     s = p.lstat()
-    if not stat.S_ISREG(s.st_mode) or s.st_uid != os.getuid():
+    if not stat.S_ISREG(s.st_mode) or not store_trust.mine_or_shared(s, p):
         return False
     if not s.st_mode & 0o222:
         return True
-    if read_only or os.environ.get(HEAL_ENV, '1') == '0':
+    if s.st_uid != os.getuid() or read_only or store_trust.shared(p) or os.environ.get(HEAL_ENV, '1') == '0':   # the shared store is never healed
         return False
     src = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
     tmp = p.parent / ('.%s.heal-%d' % (p.name, os.getpid()))

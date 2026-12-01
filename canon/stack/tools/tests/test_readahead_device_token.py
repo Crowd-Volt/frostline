@@ -272,6 +272,10 @@ class SharedToken(unittest.TestCase):
             shutil.copy(
                 VERDICTS, kit / "frostline/runtime/ui-runtime-inputs/verdicts.py"
             )
+            shutil.copy(
+                VERDICTS.with_name("store_trust.py"),
+                kit / "frostline/runtime/ui-runtime-inputs/store_trust.py",
+            )
             installed = load("readahead_installed", kit / "stack/tools/readahead.py")
             function = installed._load_device_token()
             self.assertEqual(function.__name__, "device_token")

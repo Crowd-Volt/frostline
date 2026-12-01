@@ -424,6 +424,7 @@ class SudoersVerbCoverage(unittest.TestCase):
         'tools/frostline_errors.py',
         'tools/frostline_forward_lease.py',
         'tools/frostline_guard_uninstall.py',
+        'tools/frostline_launch.py',                               # the namespace holder's client of the mount verbs
         'tools/frostline_mount.py',
         'tools/frostline_nsguard.py',
         'kit/install.sh',                                          # the grants' own source (read by _grants())

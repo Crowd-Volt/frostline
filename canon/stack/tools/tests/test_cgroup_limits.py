@@ -498,7 +498,7 @@ class LaunchExecStopPost(unittest.TestCase):
     """P2: canon/stack/runner/launch.py attaches ExecStopPost to the collected unit so counters survive SIGKILL."""
     LAUNCH_PY = STACK / 'runner' / 'launch.py'
 
-    def _launch_ns(self, fl_home, fl_state, fake_run):
+    def _launch_ns(self, fl_home, fl_state, fake_run, personal: bool = False):
         import importlib.util
         import secrets
         import stat
@@ -507,7 +507,7 @@ class LaunchExecStopPost(unittest.TestCase):
         from frostline_tree import launch_prefix, launch_stable_view_key
 
         tree = ast.parse(self.LAUNCH_PY.read_text())
-        want_fns = {'_systemd_exec_arg', 'cgroup_stop_post_property', 'installed_launch', 'resident_worker_path', 'child_env_to_file', 'ksm_plan'}
+        want_fns = {'_systemd_exec_arg', '_ns_stop_post', 'cgroup_stop_post_property', 'installed_launch', 'resident_worker_path', 'child_env_to_file', 'ksm_plan'}
         want_vars = {'INSTALLED_WORKER', 'FLMSL', 'KSM_ROOT', 'KSM_OWNER'}
         keep = [n for n in tree.body
                 if (isinstance(n, ast.FunctionDef) and n.name in want_fns)
@@ -518,11 +518,12 @@ class LaunchExecStopPost(unittest.TestCase):
             'subprocess': fake_sub, 'sha': lambda p: '0' * 64, 'UNIT_MEMORY_MAX': 1 << 30,
             'FL_HOME': fl_home, 'FL_STATE': fl_state, 'FL_CACHE': fl_state / 'cache', 'launch_prefix': launch_prefix,
             'importlib': importlib, 'launch_stable_view_key': launch_stable_view_key,
+            'FC': types.SimpleNamespace(store_trust=lambda: types.SimpleNamespace(active=lambda: personal)),
         }
         exec(compile(ast.Module(body=keep, type_ignores=[]), str(self.LAUNCH_PY), 'exec'), ns)
         return ns
 
-    def _run_installed_launch(self, fl_home, fl_state, *, stable: bool = False):
+    def _run_installed_launch(self, fl_home, fl_state, *, stable: bool = False, personal: bool = False):
         fl_state.mkdir(parents=True, exist_ok=True)
         (fl_home / 'frostline').mkdir(parents=True, exist_ok=True)
         (fl_home / 'frostline' / 'PROVIDER-HEAD').write_text('deadbeef\n')
@@ -532,7 +533,7 @@ class LaunchExecStopPost(unittest.TestCase):
             captured.append(list(cmd))
             return subprocess.CompletedProcess(cmd, 0, '', '')
 
-        ns = self._launch_ns(fl_home, fl_state, fake_run)
+        ns = self._launch_ns(fl_home, fl_state, fake_run, personal)
         import hashlib
         build_record = fl_state / 'build.json'
         build_record.write_text(json.dumps({'prefix': str(fl_state / 'dn-12345678/p')}))
@@ -574,6 +575,19 @@ class LaunchExecStopPost(unittest.TestCase):
             host = cmd.index('host')
             self.assertEqual(cmd[host + 1:host + 5],
                              [str(state), str(state / 'dn-12345678/p'), stable_key, '/usr/bin/sudo'])
+
+    def test_launch_in_the_launchers_namespace_has_no_sudo_and_no_new_privs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fl_home, fl_state = Path(tmp) / 'home', Path(tmp) / 'state'
+            cmd, _ = self._run_installed_launch(fl_home, fl_state, personal=True)
+            launcher = str(fl_home / 'stack/tools/frostline_launch.py')
+            self.assertNotIn('sudo', ' '.join(cmd).replace('--property', ''))
+            self.assertIn('--property=NoNewPrivileges=yes', cmd)   # every process of the unit: the core's admission relies on it
+            self.assertFalse([a for a in cmd if a.startswith(('--property=WorkingDirectory=', '--property=StandardOutput='))])   # the supervisor makes them inside the namespace
+            self.assertEqual(cmd[cmd.index(launcher):cmd.index(launcher) + 2], [launcher, 'supervise'])
+            self.assertIn([launcher, 'tree', '--'], [cmd[i:i + 3] for i in range(len(cmd) - 2)])
+            for prop in (a for a in cmd if a.startswith('--property=ExecStopPost=')):
+                self.assertIn(launcher + ' enter --', prop)   # systemd runs these outside the namespace: each one joins it first
 
     def test_installed_launch_systemd_run_argv_carries_literal_exec_stop_post(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -38,6 +38,11 @@ import threading
 import time
 import urllib.parse
 
+import importlib.util as _ilu
+_ts = _ilu.spec_from_file_location('store_trust', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'store_trust.py'))
+store_trust = _ilu.module_from_spec(_ts)   # the shared-store trust rule (tenancy P2): one file, loaded beside this one
+_ts.loader.exec_module(store_trust)
+
 VERSION = 2   # v2: tree verdicts; coldstart: the device is device_token(st_dev), older entries just miss
 CONTENT_DB = 'content-verdicts-v3.sqlite'   # file verdicts, one row per (device, inode), read one row at a time
 LOCAL_FS = frozenset({'ext4', 'ext3', 'ext2', 'xfs', 'btrfs', 'tmpfs', 'f2fs'})
@@ -268,8 +273,8 @@ def protected(directory, writable_roots):
         s = d.lstat()
     except OSError as error:
         return 'protected directory unavailable: %r' % (error,)
-    if not stat.S_ISDIR(s.st_mode) or s.st_uid != os.getuid() or s.st_mode & 0o022:
-        return 'not a directory of this user without group/other write: %s' % d
+    if not store_trust.protected_dir(s, d):
+        return 'not a directory of this user (or the shared store) without group/other write: %s' % d
     if os.environ.get('FROSTLINE_PROTECTED_ROOT_FAST') == 'off':
         for root in writable_roots:
             try:

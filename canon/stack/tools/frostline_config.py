@@ -28,6 +28,7 @@ memory limit, MemTotal, the state file system):
 import os
 import shutil
 from pathlib import Path
+from types import ModuleType
 
 LAB_STATE = Path('/run/ios-linux-lab-1000')
 LAB_HOME = LAB_STATE / 'frostline-canon3'
@@ -258,6 +259,28 @@ def resources(cfg):
             'cgroup_memory_max_gib': round(m['cgroup_max'] / GIB, 1) if m['cgroup_max'] else None,
             'unit_memory_max_gib': round(unit_memory_max() / GIB, 1), 'state_free_gb': round(free, 1) if free is not None else None,
             'min_free_gb': min_free_gb(cfg)}
+
+
+# ------------------------------------------------------------------------------------------------ shared-store trust
+_STORE_TRUST = []
+
+
+def store_trust() -> ModuleType:
+    """The runtime's one rule for root's files and the shared store's (runtime/ui-runtime-inputs/store_trust.py), loaded once."""
+    if not _STORE_TRUST:
+        import importlib.util
+        here = Path(__file__).resolve()
+        for rel in (here.parents[2] / 'frostline/runtime/ui-runtime-inputs', here.parents[3] / 'runtime/ui-runtime-inputs'):
+            path = rel / 'store_trust.py'
+            spec = importlib.util.spec_from_file_location('store_trust', path) if path.is_file() else None
+            if spec is not None and spec.loader is not None:
+                module = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(module)
+                _STORE_TRUST.append(module)
+                break
+        else:
+            raise ImportError('store_trust.py is not in this kit')
+    return _STORE_TRUST[0]
 
 
 # ------------------------------------------------------------------------------------------------ app fixtures

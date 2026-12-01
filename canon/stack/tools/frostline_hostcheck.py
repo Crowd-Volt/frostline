@@ -156,6 +156,22 @@ def launch_namespace_check(cfg):
     nsg = Path(cfg.stack) / 'tools/frostline_nsguard.py'
     if not cfg.installed or not nsg.is_file():
         return None
+    import frostline_config
+    if frostline_config.store_trust().active():   # tenancy P2: the account's own namespace (frostline_launch.py): no sudo helper to find
+        try:
+            spec = importlib.util.spec_from_file_location('frostline_installed_nsguard', nsg)
+            if spec is None or spec.loader is None:
+                raise ImportError('cannot load the installed namespace helper')
+            helper = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(helper)
+            abi = helper.landlock_abi(helper.libc())
+        except Exception as error:   # noqa: BLE001 - reported
+            return _check('launch namespace', 'fail', f'the Landlock guard of the device tree is unavailable: {error}',
+                          'boot a Linux kernel with Landlock enabled')
+        if abi < 6:
+            return _check('launch namespace', 'warn', f"the account's own user namespace is up. Landlock ABI {abi}: signals to processes outside "
+                          'the device tree are not blocked', 'boot a Linux kernel with Landlock ABI 6 or later')
+        return _check('launch namespace', 'ok', f"the account's own user namespace (no sudo, no capability in a device tree). Landlock ABI {abi} scopes signals.")
     import pwd
     svc = pwd.getpwuid(os.geteuid()).pw_name
     try:
@@ -208,6 +224,9 @@ def guard_check(cfg):
     Only on an installed kit whose helper has the guard; the rules are read through the guard's own helper, the one
     command the service user may sudo, so an inspection that is not allowed says so instead of guessing."""
     if not getattr(cfg, 'installed', False):
+        return None
+    import frostline_config
+    if frostline_config.store_trust().active():   # tenancy P2: no root forward guard in the account's own namespace
         return None
     mount = Path(cfg.stack) / 'tools' / 'frostline_mount.py'
     try:
@@ -559,10 +578,14 @@ def run(cfg, read_session=None):
                       'Pillow and numpy present' if not miss else 'missing %s: frostline flow cannot check drawn content' % ' and '.join(miss),
                       None if not miss else 'sudo apt install python3-pil python3-numpy'))
     if cfg.installed:
-        p = subprocess.run(['sudo', '-n', '-l'], capture_output=True, text=True)
-        ok = 'killrun.py' in p.stdout
-        out.append(_check('teardown helper', 'ok' if ok else 'warn', 'sudo rule for killrun present' if ok else 'no sudo rule for killrun',
-                          None if ok else 'sudo ./install.sh --yes --kit KIT.tar   (writes /etc/sudoers.d/frostline)'))
+        import frostline_config
+        if frostline_config.store_trust().active():   # tenancy P2: teardown is this account's own killrun; no sudo rule exists or is needed
+            out.append(_check('teardown helper', 'ok', "this account's own processes (killrun.py runs as the account in its namespace)"))
+        else:
+            p = subprocess.run(['sudo', '-n', '-l'], capture_output=True, text=True)
+            ok = 'killrun.py' in p.stdout
+            out.append(_check('teardown helper', 'ok' if ok else 'warn', 'sudo rule for killrun present' if ok else 'no sudo rule for killrun',
+                              None if ok else 'sudo ./install.sh --yes --kit KIT.tar   (writes /etc/sudoers.d/frostline)'))
         # review 16 (lab 5 r24): the device-address forward guard's effective state (installed kits that ship it)
         try:
             guard = guard_check(cfg)

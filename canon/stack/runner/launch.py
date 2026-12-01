@@ -1798,6 +1798,14 @@ def _systemd_exec_arg(value):
     return text
 
 
+def _ns_stop_post(launcher, value):
+    """An ExecStopPost= property whose command first joins the account's namespace (systemd runs it outside the namespace, where
+    the state folder is not at the path the runtime uses): `-:CMD ARGS` becomes `-:LAUNCHER enter -- CMD ARGS`."""
+    head = '--property=ExecStopPost=-:'
+    assert value.startswith(head), value
+    return head + _systemd_exec_arg(launcher) + ' enter -- ' + value[len(head):]
+
+
 def cgroup_stop_post_property(tool_path, out_path):
     """ExecStopPost= property that captures unit cgroup memory/pids counters after the unit's main process ends
     (including SIGKILL / kernel OOM kill) and before systemd --collect removes the unit cgroup. Runs the read-only
@@ -1925,11 +1933,18 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     # lab 3 v142 (F1): the whole launch tree (worker, runner, app, DNS front, MSL service) runs in frostline_nsguard's mount
     # namespace: the service user's own unguarded listeners (user manager, session bus, agents, system bus, dispatcher,
     # viewer state) are not visible there. Through sudo (install.sh), never skipped: a box without the entry refuses here.
-    NSGUARD = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_nsguard.py'), 'tree', '--']
-    probe = subprocess.run(['/usr/bin/sudo', '-n', '-l'] + NSGUARD[2:] + ['/usr/bin/env', 'true'], capture_output=True, text=True, timeout=20)
-    if probe.returncode:
-        raise SystemExit('frostline: the launch namespace helper is not allowed through sudo on this box (%s); run the kit\'s '
-                         'install.sh again (it adds the sudoers entry for stack/tools/frostline_nsguard.py)' % (probe.stderr or probe.stdout).strip()[-200:])
+    # tenancy P2: inside the account's own launcher namespace (/etc/frostline/userns.json exists) there is no sudo: the unit's
+    # supervisor joins that namespace (frostline_launch.py supervise) and its child makes the tree's mount namespace (tree).
+    personal = FC.store_trust().active()
+    LAUNCHER = str(FL_HOME / 'stack/tools/frostline_launch.py')
+    if personal:
+        NSGUARD = [LAUNCHER, 'tree', '--']
+    else:
+        NSGUARD = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_nsguard.py'), 'tree', '--']
+        probe = subprocess.run(['/usr/bin/sudo', '-n', '-l'] + NSGUARD[2:] + ['/usr/bin/env', 'true'], capture_output=True, text=True, timeout=20)
+        if probe.returncode:
+            raise SystemExit('frostline: the launch namespace helper is not allowed through sudo on this box (%s); run the kit\'s '
+                             'install.sh again (it adds the sudoers entry for stack/tools/frostline_nsguard.py)' % (probe.stderr or probe.stdout).strip()[-200:])
     bg = []
     if os.environ.get('FROSTLINE_BACKGROUND_BUILD') == '1':   # canon4.16: the background shared-cache build yields to the user's apps
         bg = ['--property=CPUWeight=idle']   # MemoryHigh measured worse (build +8%, the shared runtime pages it charged were reclaimed)
@@ -1942,15 +1957,25 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
         cleanup = ['/usr/bin/python3', '-B', '-I', str(FL_HOME / 'stack/tools/frostline_overlay.py'),
                    'cleanup', str(ctl)]
         cgroup_post.append('--property=ExecStopPost=-:' + ' '.join(map(_systemd_exec_arg, cleanup)))
+    if personal:
+        # The user's systemd manager runs these outside the namespace, where the state folder is not at its usual path: each
+        # one joins the namespace first (and has no capability there).
+        cgroup_post = [_ns_stop_post(LAUNCHER, value) for value in cgroup_post]
+        # no_new_privs for the whole unit: the core's admission tells a device process from the account's own by it
+        unit_paths = ['--property=NoNewPrivileges=yes']
+        unit_start = [LAUNCHER, 'supervise', '--cwd', str(ctl), '--stdout', str(ctl / 'worker.stdout'),
+                      '--stderr', str(ctl / 'worker.stderr'), '--']
+        unit_cmd = unit_start + host_args + NSGUARD + ['/usr/bin/env', *['%s=%s' % kv for kv in env.items()], *tree_helper, 'tree', *worker, *worker_args]
+    else:
+        unit_paths = ['--property=WorkingDirectory=' + str(ctl), '--property=StandardOutput=append:' + str(ctl / 'worker.stdout'),
+                      '--property=StandardError=append:' + str(ctl / 'worker.stderr')]
+        unit_cmd = tree_helper + ['host', *host_args] + NSGUARD + ['/usr/bin/env', *['%s=%s' % kv for kv in env.items()],
+                                                                  *tree_helper, 'tree', *worker, *worker_args]
     # nsguard supplies its own clean environment. Keep its namespace and domain markers.
     run_unit = lambda extra: subprocess.run(
         ['systemd-run', '--user', '--unit=' + unit, '--collect', '--service-type=exec',
          '--property=RuntimeMaxSec=%d' % max(1620, args.app_seconds + 240), '--property=MemoryMax=%d' % UNIT_MEMORY_MAX,
-         '--property=TasksMax=4096', '--property=WorkingDirectory=' + str(ctl),
-         '--property=StandardOutput=append:' + str(ctl / 'worker.stdout'),
-         '--property=StandardError=append:' + str(ctl / 'worker.stderr')] + cgroup_post + extra +
-        tree_helper + ['host', *host_args] + NSGUARD + ['/usr/bin/env', *['%s=%s' % kv for kv in env.items()],
-                                           *tree_helper, 'tree', *worker, *worker_args],
+         '--property=TasksMax=4096'] + unit_paths + cgroup_post + extra + unit_cmd,
         capture_output=True, text=True, timeout=30, env=uenv)
     q = run_unit(bg)
     if q.returncode and bg:   # a systemd without CPUWeight=idle (< 252): the build runs as before
@@ -1974,7 +1999,7 @@ def frame_step_box_setting(path=None, owner_uid=0):
         return 'off'
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != owner_uid or info.st_mode & 0o022:
+        if not stat.S_ISREG(info.st_mode) or not (info.st_uid == owner_uid or (owner_uid == 0 and FC.store_trust().shared(path or FRAME_STEP_SETTING))) or info.st_mode & 0o022:
             return 'off'
         return 'auto' if os.read(fd, 64).strip() == b'auto' else 'off'
     except OSError:

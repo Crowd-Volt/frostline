@@ -34,6 +34,14 @@ LIST_KEYS = ("controlled_field_class_prefixes", "alert_classes", "app_log_prefix
 KIT_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _root_owned(st: os.stat_result, path: Path) -> bool:
+    if st.st_uid == 0:
+        return True
+    import frostline_config
+
+    return bool(frostline_config.store_trust().root_owned(st, path))
+
+
 def _read(path: Path, installed: bool) -> dict | None:
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -43,7 +51,7 @@ def _read(path: Path, installed: bool) -> dict | None:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_BYTES:
             return None
-        if installed and (st.st_uid != 0 or st.st_mode & 0o022):
+        if installed and (not _root_owned(st, path) or st.st_mode & 0o022):
             return None
         if not installed and st.st_uid not in (0, os.getuid()):
             return None

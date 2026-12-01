@@ -83,6 +83,20 @@ class Refused(Exception):
 CORE_RUN_DIR = '/run/frostline'   # frostline-core.socket's directory (tmpfiles and install.sh make it, root 0755)
 
 
+def hide_list_personal(uid: int, home: str, state: str) -> list[tuple[str, str, tuple[str, ...], int | None]]:
+    """The launcher's list (tenancy P2): the user manager and buses, the core's socket folder, the state's private folders. The
+    account's home folder and the core's staging were hidden by the supervisor (frostline_launch.py), whose namespace this one copies."""
+    out = [('dir', '/run/user', (str(uid),), uid),
+           ('dir', '/run', ('dbus',), None),
+           ('dir', '/run', ('frostline',), None),
+           ('sock', '/run', ('snapd.socket',), None),
+           ('sock', '/run', ('snapd-snap.socket',), None)]
+    if state:   # core-io is masked once, by the supervisor (frostline_launch.py supervise), before the tree's namespace is made
+        for rel in (('dispatch',), ('view',), ('control-socket',)):
+            out.append(('dir', state, rel, uid))
+    return out
+
+
 def hide_list(uid, home, state):
     """(kind, base, relative parts, owner) for every target. owner None = a system path (root-owned parents, not checked
     per component beyond O_NOFOLLOW); otherwise the caller must own the target."""
@@ -280,13 +294,13 @@ def landlock_abi(lc: ctypes.CDLL) -> int:
     return abi
 
 
-def isolate(lc: ctypes.CDLL, abi: int) -> None:
+def isolate(lc: ctypes.CDLL, abi: int, abstract_sockets: bool = False) -> None:
     """Apply the device domain while the namespace helper still has CAP_SYS_ADMIN."""
     # REFER is initially denied on each filesystem layer, including a scope
     # layer when the guest later stacks its own filesystem rules on top.
     rights = LANDLOCK_REFER if abi >= 2 else 0
     if abi >= 6:
-        attr = ScopeRuleset(rights, 0, LANDLOCK_SIGNAL_SCOPE)
+        attr = ScopeRuleset(rights, 0, LANDLOCK_SIGNAL_SCOPE | int(abstract_sockets))   # bit 0: abstract unix sockets
     else:
         rights |= LANDLOCK_READ_FILE
         attr = ctypes.c_uint64(rights)
@@ -336,7 +350,7 @@ def precreate(state, uid, gid, names=MANDATORY_STATE_HIDES):
     return made
 
 
-def hide(lc, uid, home, state):
+def hide(lc, uid, home, state, personal: bool = False):
     check_errno(lc.unshare(CLONE_NEWNS), 'unshare(CLONE_NEWNS)')
     # slave, not private: host mounts (the kit's frostline_mount.py makes the device's view/prefix mounts in the host
     # namespace) arrive here; nothing mounted here (the hiding mounts) goes back out.
@@ -344,11 +358,12 @@ def hide(lc, uid, home, state):
     hidden = []
     # The core's socket directory is masked in every guarded tree: made here (root's, empty) when it does not exist yet,
     # so a tree started before the core's socket unit created it can never see the socket appear later.
-    try:
-        os.mkdir(CORE_RUN_DIR, 0o755)
-    except FileExistsError:
-        pass
-    for kind, base, parts, owner in hide_list(uid, home, state):
+    if not personal:
+        try:
+            os.mkdir(CORE_RUN_DIR, 0o755)
+        except FileExistsError:
+            pass
+    for kind, base, parts, owner in (hide_list_personal if personal else hide_list)(uid, home, state):
         mandatory = (base == state and len(parts) == 1 and parts[0] in MANDATORY_STATE_HIDES)
         fd = open_target(base, parts, owner, kind == 'dir', mandatory=mandatory)
         if fd is None:

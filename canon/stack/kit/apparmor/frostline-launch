@@ -1,0 +1,18 @@
+# Frostline: lets the kit's launcher create the account's user namespace on Ubuntu 24.04+, where
+# kernel.apparmor_restrict_unprivileged_userns=1 gives a user namespace made by an unconfined program no capabilities.
+# install.sh (userns-setup.sh) fills @KITS@ with the kit directory (PREFIX-kits) and loads this with apparmor_parser -r.
+#
+# What it permits: `userns` for ONE file, the kit's frostline_launch.py, which is root's (the kit folder is root's and read-only to
+# everyone else). The launcher does fixed operations only; it is not a way to run a program of your choice with capabilities
+# (see its header). Hostile code that inherits this label (a device's processes) cannot use it: the namespace the launcher makes
+# refuses a nested user namespace (user.max_user_namespaces=0 inside), and a process without CAP_SYS_ADMIN there cannot join it again.
+# The local override file lets an admin narrow it further. Remove it (and this box needs the sysctl instead, see INSTALL.md) with:
+#   sudo apparmor_parser -R /etc/apparmor.d/frostline-launch && sudo rm /etc/apparmor.d/frostline-launch
+abi <abi/4.0>,
+include <tunables/global>
+
+profile frostline-launch @KITS@/*/stack/tools/frostline_launch.py flags=(unconfined) {
+  userns,
+
+  include if exists <local/frostline-launch>
+}

@@ -42,10 +42,17 @@ def pin(path):
         return None
 
 
+def _root_owned(st: os.stat_result, path: str | os.PathLike[str]) -> bool:
+    if st.st_uid == 0:
+        return True
+    import frostline_config
+    return frostline_config.store_trust().root_owned(st, path)
+
+
 def _root_file(fd, path):
     """go-device-worker r4: a file root execs (or trusts) must be root's and writable by no one else (checked on the fd)"""
     st = os.fstat(fd)
-    if st.st_uid != 0 or st.st_mode & 0o022:
+    if not _root_owned(st, path) or st.st_mode & 0o022:
         raise OSError('%s is not root-owned and closed to group/other writes' % path)
 
 

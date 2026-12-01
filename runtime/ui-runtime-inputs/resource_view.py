@@ -872,7 +872,9 @@ def install(directory, digest, prefix, runtime_root, *, glyph_directory=None, gl
                 os.link(source, q, follow_symlinks=False)
                 layer_hardlinks.append({'relative': rel, 'source': str(source), 'device': m.st_dev, 'inode': m.st_ino, 'size': m.st_size})
             except OSError as error:   # canon4.10 P102: the layer on another mount (EXDEV): a checked copy instead of a link
-                if error.errno != errno.EXDEV:
+                # tenancy P2: a layer file of root's (the shared store) cannot be linked by an account either: fs.protected_hardlinks
+                # answers EPERM, and the shared-store views the installer prebuilt are used instead; a key it did not build copies.
+                if error.errno not in (errno.EXDEV, errno.EPERM):
                     raise
                 if not _copy_layer_file(rel, m.st_size):
                     # canon4.26 P193: the layer as a read-only image would make every bundle file a copy (MEASURED: 7,296 files,

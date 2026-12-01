@@ -82,10 +82,21 @@ def _read_trusted(dir_fd, name, owners, limit):
         os.close(fd)
 
 
+def _owners_in_launcher_namespace(owners, path):
+    """Inside the account's launcher namespace root's files show as the overflow uid (65534): the kit is on a read-only mount the
+    launcher checked before it entered (ui-runtime-inputs/store_trust.py), so for a path there that uid stands for root."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('flmsl_store_trust', Path(__file__).resolve().parents[2] / 'ui-runtime-inputs/store_trust.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return tuple(owners) + (module.OVERFLOW_UID,) if module.shared(path) else owners
+
+
 def kit_plugin(home, msl_dir, owners=(0,)):
     """The kit's prebuilt plugin: an absolute link-free path whose every directory and the file itself are trusted (root),
     and whose bytes match the kit's meta.json digest for this plugin source. Raise Refused otherwise; never build one."""
     path = Path(os.path.realpath(Path(home) / 'prebuilt-native' / plugin_dir_name(msl_dir)))
+    owners = _owners_in_launcher_namespace(owners, path)
     fds = []
     try:
         fd = os.open('/', DIR_FLAGS); fds.append(fd)

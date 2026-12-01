@@ -46,6 +46,10 @@ def _umount_commands():
     out = []
     if os.environ.get('FROSTLINE_VIEW_UMOUNT'):
         out.append(json.loads(os.environ['FROSTLINE_VIEW_UMOUNT']))
+    if os.path.exists('/etc/frostline/userns.json'):   # tenancy P2: inside the account's launcher namespace: no sudo, the holder unmounts
+        if os.path.isfile(INSTALLED_HELPER):
+            out.append(['/usr/bin/python3', '-B', INSTALLED_HELPER, 'umount', '-l'])
+        return out
     if os.path.isfile(INSTALLED_HELPER):
         out.append(['sudo', '-n', '/usr/bin/python3', '-B', INSTALLED_HELPER, 'umount', '-l'])
     out.append(['sudo', '-n', 'umount', '-l'])

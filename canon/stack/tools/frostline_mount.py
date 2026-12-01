@@ -43,6 +43,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import NoReturn
 
 HEX8, HEX64 = re.compile(r'dn-[0-9a-f]{8}'), re.compile(r'[0-9a-f]{64}')
 SR8 = re.compile(r'sr-[0-9a-f]{8}')   # canon4.12 r18: lsd's stable simulator root (run.py --stable-simulator-root)
@@ -50,7 +51,7 @@ KEY = re.compile(r'ios-[0-9]+\.[0-9]+(\.[0-9]+)?-[0-9A-Z]+-arm64')   # canon4.26
 IMAGE_PINS = Path(__file__).resolve().parents[1] / 'setup' / 'images.json'   # the kit's own (root-owned) pin table
 
 
-def refuse(why):
+def refuse(why: str) -> NoReturn:
     print('frostline_mount: refused: ' + why, file=sys.stderr)
     sys.exit(2)
 
@@ -92,6 +93,7 @@ def is_mountpoint(p):
         return any(line.split()[4] == str(p) for line in f)
 
 
+IN_HOLDER: bool = False   # set by the launcher's holder (frostline_launch.py): mount(2) itself, no mount(8) child
 DIRF = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 
 
@@ -154,6 +156,7 @@ def libc():
     if _LIBC is None:
         _LIBC = ctypes.CDLL(None, use_errno=True)
         _LIBC.syscall.restype = ctypes.c_long
+        _LIBC.mount.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_ulong, ctypes.c_char_p]
     return _LIBC
 
 
@@ -495,7 +498,95 @@ def host_namespace():
     os.chdir('/')
 
 
+def mount_tmpfs_fd(pfd: int, size: int, uid: int, gid: int) -> int:
+    """a private tmpfs on the directory open on pfd (the target is the descriptor, not a name). Root's helper runs mount(8); the
+    account's launcher namespace (tenancy P2) calls mount(2) itself: its holder keeps the capability only in its own process, which a
+    child that execs mount(8) would lose."""
+    options = f'size={size},mode=0700,uid={uid},gid={gid}'
+    if IN_HOLDER:
+        rc = libc().mount(b'tmpfs', f'/proc/self/fd/{pfd}'.encode(), b'tmpfs', 2 | 4, options.encode())  # MS_NOSUID | MS_NODEV
+        if rc != 0:
+            print(f'frostline_mount: tmpfs: {os.strerror(ctypes.get_errno())}', file=sys.stderr)
+            return 32
+        return 0
+    return subprocess.run(['/usr/bin/mount', '--no-canonicalize', '-t', 'tmpfs', '-o', options + ',nosuid,nodev', 'tmpfs', f'/proc/self/fd/{pfd}'],
+                          stdin=subprocess.DEVNULL, pass_fds=(pfd,)).returncode
+
+
+def mount_verb(argv: list[str], state: Path, uid: int, gid: int) -> int:
+    """The three mount verbs, for the account uid/gid and the state root: `mount --bind -o ro VIEW TARGET`, `tmpfs PREFIX BYTES`,
+    `umount [-l] PATH`. The root helper (main, through sudo) and the launch supervisor (frostline_tree.py host, in the account's own
+    namespace with CAP_SYS_ADMIN, no sudo) run exactly this code. A refusal is SystemExit(2), as before."""
+    if argv[:4] == ['mount', '--bind', '-o', 'ro'] and len(argv) == 6:
+        view, target = canonical(argv[4]), canonical(argv[5])
+        views = state / 'protected' / 'views'
+        if not (view.name == 'runtime-resources' and view.parent.parent == views and HEX64.fullmatch(view.parent.name)):
+            refuse('view %s is not STATE/protected/views/<generation>/runtime-resources' % view)
+        if not is_view_target(target, state):
+            refuse('target %s is not STATE/dn-*/p/runtime-resources' % target)
+        stable = bool(SR8.fullmatch(target.parent.parent.name))
+        with contextlib.ExitStack() as stack:
+            if stable:
+                # This directory is masked in each tree. Serialize the check and
+                # attach in the helper so its lock outlives a dying supervisor.
+                lock_fd = open_walk(state, state / 'control-socket', uid)
+                stack.callback(os.close, lock_fd)
+                fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            vfd = open_walk(state, view, uid)
+            stack.callback(os.close, vfd)
+            tfd = open_walk(state, target, uid)
+            stack.callback(os.close, tfd)
+            if stable and fd_is_mount_root(tfd):
+                held, wanted = os.fstat(tfd), os.fstat(vfd)
+                if (held.st_dev, held.st_ino) == (wanted.st_dev, wanted.st_ino):
+                    return 0   # this very view is already the shared stable view (a launch that could not see the mount asked again)
+                refuse('the shared stable view already has a mount')   # another generation's view: never replaced by a launch
+            if os.listdir(tfd):
+                refuse('target %s is not empty' % target)
+            # mount(8)'s own `--bind -o ro` on a /proc/self/fd target left a WRITABLE bind (MEASURED lab 4 t81), and the t81 bind +
+            # remount had a window and a refusal path that left it writable (review #4 F6): the new mount API instead
+            rc = bind_ro_fd(vfd, tfd)   # L4-0243 (review #4 F6): read-only before it is attached
+            if rc is None:
+                refuse('this kernel has no mount_setattr (Linux 5.12 or newer is needed for a read-only view)')
+            return rc
+    elif argv[:1] == ['tmpfs'] and len(argv) == 3:
+        prefix = canonical(argv[1])
+        if not is_prefix(prefix, state):
+            refuse('prefix %s is not STATE/dn-*/p' % prefix)
+        if not re.fullmatch(r'[0-9]{1,15}', argv[2]):
+            refuse('size %r is not a byte count' % argv[2])
+        size = int(argv[2])
+        total = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
+        if not (256 << 20) <= size <= total // 4:
+            refuse('size %d outside 256 MiB .. 1/4 of memory' % size)
+        pfd = open_walk(state, prefix, uid)
+        try:
+            if os.listdir(pfd):
+                refuse('prefix %s is not empty' % prefix)
+            return mount_tmpfs_fd(pfd, size, uid, gid)
+        finally:
+            os.close(pfd)
+    elif argv[:1] == ['umount'] and (len(argv) == 2 or (len(argv) == 3 and argv[1] == '-l')):
+        path = canonical(argv[-1])
+        if not (is_prefix(path, state) or is_view_target(path, state)):
+            refuse('%s is not a frostline prefix or view mount point' % path)
+        if not os.path.isdir(path):
+            return 0
+        fd = open_walk(state, path, uid)   # a mount on the target is crossed: fd is that mount's root
+        try:
+            if not fd_is_mount_root(fd):
+                return 0
+            return umount_fd(fd)
+        finally:
+            os.close(fd)
+    else:
+        refuse('unsupported arguments %r' % (argv,))
+
+
 def main(argv):
+    if os.geteuid() != 0 and os.path.exists('/etc/frostline/userns.json'):   # tenancy P2: the account's namespace holder mounts
+        import frostline_launch
+        return frostline_launch.mount_client(argv)
     if os.geteuid() != 0:
         refuse('must run as root (sudo)')
     if argv == ['forward-guard', '--uninstall-units']:
@@ -568,71 +659,7 @@ def main(argv):
         if argv[0] == 'image-umount':
             return image_umount(state, key, uid)
         return image_remove(state, key, uid)
-    if argv[:4] == ['mount', '--bind', '-o', 'ro'] and len(argv) == 6:
-        view, target = canonical(argv[4]), canonical(argv[5])
-        views = state / 'protected' / 'views'
-        if not (view.name == 'runtime-resources' and view.parent.parent == views and HEX64.fullmatch(view.parent.name)):
-            refuse('view %s is not STATE/protected/views/<generation>/runtime-resources' % view)
-        if not is_view_target(target, state):
-            refuse('target %s is not STATE/dn-*/p/runtime-resources' % target)
-        stable = bool(SR8.fullmatch(target.parent.parent.name))
-        with contextlib.ExitStack() as stack:
-            if stable:
-                # This directory is masked in each tree. Serialize the check and
-                # attach in the helper so its lock outlives a dying supervisor.
-                lock_fd = open_walk(state, state / 'control-socket', uid)
-                stack.callback(os.close, lock_fd)
-                fcntl.flock(lock_fd, fcntl.LOCK_EX)
-            vfd = open_walk(state, view, uid)
-            stack.callback(os.close, vfd)
-            tfd = open_walk(state, target, uid)
-            stack.callback(os.close, tfd)
-            if stable and fd_is_mount_root(tfd):
-                held, wanted = os.fstat(tfd), os.fstat(vfd)
-                if (held.st_dev, held.st_ino) == (wanted.st_dev, wanted.st_ino):
-                    return 0   # this very view is already the shared stable view (a launch that could not see the mount asked again)
-                refuse('the shared stable view already has a mount')   # another generation's view: never replaced by a launch
-            if os.listdir(tfd):
-                refuse('target %s is not empty' % target)
-            # mount(8)'s own `--bind -o ro` on a /proc/self/fd target left a WRITABLE bind (MEASURED lab 4 t81), and the t81 bind +
-            # remount had a window and a refusal path that left it writable (review #4 F6): the new mount API instead
-            rc = bind_ro_fd(vfd, tfd)   # L4-0243 (review #4 F6): read-only before it is attached
-            if rc is None:
-                refuse('this kernel has no mount_setattr (Linux 5.12 or newer is needed for a read-only view)')
-            return rc
-    elif argv[:1] == ['tmpfs'] and len(argv) == 3:
-        prefix = canonical(argv[1])
-        if not is_prefix(prefix, state):
-            refuse('prefix %s is not STATE/dn-*/p' % prefix)
-        if not re.fullmatch(r'[0-9]{1,15}', argv[2]):
-            refuse('size %r is not a byte count' % argv[2])
-        size = int(argv[2])
-        total = os.sysconf('SC_PAGE_SIZE') * os.sysconf('SC_PHYS_PAGES')
-        if not (256 << 20) <= size <= total // 4:
-            refuse('size %d outside 256 MiB .. 1/4 of memory' % size)
-        pfd = open_walk(state, prefix, uid)
-        try:
-            if os.listdir(pfd):
-                refuse('prefix %s is not empty' % prefix)
-            return subprocess.run(['mount', '--no-canonicalize', '-t', 'tmpfs', '-o', 'size=%d,mode=0700,uid=%d,gid=%d,nosuid,nodev' % (size, uid, gid),
-                                   'tmpfs', '/proc/self/fd/%d' % pfd], stdin=subprocess.DEVNULL, pass_fds=(pfd,)).returncode
-        finally:
-            os.close(pfd)
-    elif argv[:1] == ['umount'] and (len(argv) == 2 or (len(argv) == 3 and argv[1] == '-l')):
-        path = canonical(argv[-1])
-        if not (is_prefix(path, state) or is_view_target(path, state)):
-            refuse('%s is not a frostline prefix or view mount point' % path)
-        if not os.path.isdir(path):
-            return 0
-        fd = open_walk(state, path, uid)   # a mount on the target is crossed: fd is that mount's root
-        try:
-            if not fd_is_mount_root(fd):
-                return 0
-            return umount_fd(fd)
-        finally:
-            os.close(fd)
-    else:
-        refuse('unsupported arguments %r' % (argv,))
+    return mount_verb(argv, state, uid, gid)
 
 
 if __name__ == '__main__':

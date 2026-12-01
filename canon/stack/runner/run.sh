@@ -5,6 +5,10 @@
 # additions from the canon3 recipe ($RECIPE, verified against $RECIPE_SHA). APP_SECONDS (600|1380),
 # CANON3_VARIANT and CANON3_CENSUS come from drive.py.
 set -u
+# tenancy P2: inside the account's own launcher namespace (/etc/frostline/userns.json) there is no sudo and no root helper: the same
+# command runs as the account (killrun signals the account's own processes, the mount helper asks the namespace's holder for the
+# same three verbs). Outside it, sudo is sudo.
+if [ -e /etc/frostline/userns.json ]; then sudo() { [ "${1:-}" != -n ] || shift; "$@"; }; fi
 RUN="$1"; BOUND="${2:-600}"; CACHE="${3:-off}"
 OVERLAY=()
 if [ -n "${4:-}" ]; then

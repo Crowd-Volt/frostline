@@ -4984,11 +4984,14 @@ def cmd_supervise(sid, step=None, resume_fd=None, resume_sha256=None, overlay_so
     # canon4.7 H09: stall snapshots (first plan/text timeout, no first UI at +90 s, relaunch without app, on request)
     # and the optional signal trace. Both are bounded by the session length and exit with run.sh.
     bound = str(s['app_seconds'] + 300)
-    subprocess.Popen(['sudo', '-n', 'python3', '-B', str(CANON / 'tools/stallsnap.py'), prefix, str(run), bound, str(proc.pid),
-                      env.get('APP_MATCH', 'DemoAppDev.app/DemoAppDev')],
-                     stdout=open(run / 'stallsnap.log', 'ab'), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                     start_new_session=True)
-    if s.get('sigtrace') or s.get('doctor'):   # lab 2 H11 --doctor also turns the signal trace on
+    # tenancy P2: stallsnap (ptrace of the device's processes) and sigtrace (bpftrace) are root diagnostics: an account in its own
+    # launcher namespace has neither the right nor sudo, so they do not run there (the stall snapshot files are simply absent)
+    if not in_namespace():
+        subprocess.Popen(['sudo', '-n', 'python3', '-B', str(CANON / 'tools/stallsnap.py'), prefix, str(run), bound, str(proc.pid),
+                          env.get('APP_MATCH', 'DemoAppDev.app/DemoAppDev')],
+                         stdout=open(run / 'stallsnap.log', 'ab'), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         start_new_session=True)
+    if (s.get('sigtrace') or s.get('doctor')) and not in_namespace():   # lab 2 H11 --doctor also turns the signal trace on
         sig = subprocess.Popen(['sudo', '-n', 'bash', str(CANON / 'tools/sigtrace.sh'), str(proc.pid), bound, str(run / 'sigtrace.txt')],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
         update(sigtrace_pid=sig.pid)
@@ -5998,11 +6001,32 @@ def reap_leftovers(s, *, extra_roots=()):
     return killrun(s, None, **kw), left
 
 
+def in_namespace():
+    """tenancy P2: inside the account's own launcher namespace (frostline_launch.py): there is no sudo and no root helper here"""
+    return FC.store_trust().active()
+
+
+def cgroup_kill_launch_unit(s):
+    """tenancy P2: stop everything in the session's launch unit at once (the supervisor, the tree, the app, darlingserver): its
+    cgroup.kill, which the account owns. Best effort; killrun below still signals what the launch's roots name."""
+    try:
+        unit = re.search(r'"unit": "([^"]+)"', (Path(s['run']) / 'run' / 'launch.stdout').read_text(errors='replace')).group(1)
+        rel = subprocess.run(['systemctl', '--user', 'show', '-p', 'ControlGroup', '--value', unit], capture_output=True, text=True,
+                             timeout=10).stdout.strip()
+        if rel.startswith('/') and unit in rel:
+            with open('/sys/fs/cgroup' + rel + '/cgroup.kill', 'w') as f:
+                f.write('1')
+    except (OSError, AttributeError, KeyError, subprocess.TimeoutExpired):
+        pass
+
+
 def killrun(s, sig, *, extra_roots=()):
     rs = roots(s) + list(extra_roots)
     if not rs:
         return []
-    argv = ['sudo', '-n', 'python3', '-B', str(CANON / 'tools/killrun.py')] + (['--state', str(R)] if INSTALLED else []) + (['--list', 'LIST'] if sig is None else [sig]) + rs
+    if sig == 'KILL' and in_namespace():
+        cgroup_kill_launch_unit(s)
+    argv = ([] if in_namespace() else ['sudo', '-n']) + ['python3', '-B', str(CANON / 'tools/killrun.py')] + (['--state', str(R)] if INSTALLED else []) + (['--list', 'LIST'] if sig is None else [sig]) + rs
     try:   # past killrun.py's own waits (140 s); a D-state process can block it under the device lock
         p = subprocess.run(argv, capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
@@ -6152,7 +6176,7 @@ def release_dead_mounts(s: dict) -> None:
     if not globals().get('INSTALLED', True):
         return
     import frostline_shutdown as shutdown
-    unmount = ['sudo', '-n', '/usr/bin/python3', '-B', str(CANON / 'tools/frostline_mount.py'), 'umount']
+    unmount = ([] if in_namespace() else ['sudo', '-n']) + ['/usr/bin/python3', '-B', str(CANON / 'tools/frostline_mount.py'), 'umount']
     shutdown.release_dead_mounts(R, s, unmount)
 
 

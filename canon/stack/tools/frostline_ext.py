@@ -143,6 +143,18 @@ def _fstat(fd, path=None):
     return os.fstat(fd)
 
 
+def _on_trusted_mount(path: Path | None) -> bool:
+    """True inside the launcher's namespace for a path on one of its read-only trusted mounts (the kit, the shared store): root's
+    files show as another uid there, so ownership cannot be read from them (runtime/ui-runtime-inputs/store_trust.py)."""
+    if path is None:
+        return False
+    try:
+        import frostline_config
+        return bool(frostline_config.store_trust().shared(path))
+    except (ImportError, OSError):
+        return False
+
+
 def _fd_executable_access(fd, metadata):
     proc_fd = f'/proc/self/fd/{fd}'
     if os.path.exists('/proc/self/fd'):
@@ -164,7 +176,7 @@ def _executable_fd(fd, *, shipped=False, path=None):
         return False
     if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & (stat.S_ISUID | stat.S_ISGID):
         return False
-    if shipped and (metadata.st_uid != 0 or metadata.st_mode & 0o022):
+    if shipped and ((metadata.st_uid != 0 and not _on_trusted_mount(path)) or metadata.st_mode & 0o022):
         return False
     if hasattr(os, 'getxattr'):
         try:
@@ -188,10 +200,11 @@ def _open_pinned_file(path, *, shipped=False, executable: bool = True):
     except OSError:
         return None
     cur = Path('/')
+    shared = shipped and _on_trusted_mount(path)   # the launcher checked every parent before it entered the namespace
     try:
         if shipped:
             st = _fstat(dfd, cur)
-            if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+            if not stat.S_ISDIR(st.st_mode) or (st.st_uid != 0 and not shared) or st.st_mode & 0o022:
                 return None
         for part in path.parts[1:-1]:
             cur = cur / part
@@ -204,7 +217,7 @@ def _open_pinned_file(path, *, shipped=False, executable: bool = True):
             st = _fstat(dfd, cur)
             if not stat.S_ISDIR(st.st_mode):
                 return None
-            if shipped and (st.st_uid != 0 or st.st_mode & 0o022):
+            if shipped and ((st.st_uid != 0 and not shared) or st.st_mode & 0o022):
                 return None
         try:
             fd = os.open(path.name, file_flags, dir_fd=dfd)
@@ -218,7 +231,7 @@ def _open_pinned_file(path, *, shipped=False, executable: bool = True):
         try:
             st = _fstat(fd, path)
             owners = (0,) if shipped else (0, os.geteuid())
-            valid = stat.S_ISREG(st.st_mode) and st.st_uid in owners and not st.st_mode & 0o022
+            valid = stat.S_ISREG(st.st_mode) and (st.st_uid in owners or _on_trusted_mount(path)) and not st.st_mode & 0o022
         except OSError:
             valid = False
     if not valid:
@@ -351,11 +364,12 @@ def _valid_wrapper_path(raw_path):
     try:
         st = _fstat(fd, target)
         uid = os.geteuid()
-        if st.st_uid not in (0, uid):
+        shared = _on_trusted_mount(target)
+        if st.st_uid not in (0, uid) and not shared:
             return None
         if st.st_mode & stat.S_IWOTH:
             return None
-        if st.st_uid == 0 and (st.st_mode & 0o022):
+        if (st.st_uid == 0 or shared) and (st.st_mode & 0o022):
             return None
         if os.path.exists('/proc/self/fd'):
             try:
@@ -369,11 +383,12 @@ def _valid_wrapper_path(raw_path):
             pst = _fstat(parent_fd, target.parent)
         finally:
             os.close(parent_fd)
-        if pst.st_uid not in (0, uid):
+        pshared = _on_trusted_mount(target.parent)
+        if pst.st_uid not in (0, uid) and not pshared:
             return None
         if (pst.st_mode & stat.S_IWOTH) and not (pst.st_mode & stat.S_ISVTX):
             return None
-        if pst.st_uid == 0 and (pst.st_mode & 0o022) and not (pst.st_mode & stat.S_ISVTX):
+        if (pst.st_uid == 0 or pshared) and (pst.st_mode & 0o022) and not (pst.st_mode & stat.S_ISVTX):
             return None
     except OSError:
         return None
