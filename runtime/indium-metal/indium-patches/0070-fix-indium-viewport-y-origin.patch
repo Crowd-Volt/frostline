@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:39:47 +0000
+Subject: [PATCH] fix(indium): a viewport with a non-zero origin is placed by
+ its lower edge (0070)
+
+Indium draws with a negative-height Vulkan viewport (the Y flip). Vulkan then takes y as the viewport's lower edge, which for a
+Metal viewport (origin at the upper-left corner) is originY + height. The code computed height - originY, which is the same only
+when originY is 0: any other origin drew the viewport in the wrong place. A letterboxed or split-screen pass, a SceneKit pass
+with vp=1,1 1022x1022 (shifted 2 px), a video or game with a bordered view all hit it.
+
+Test: lab/tests/viewport-origin (upstream's offscreen test: every viewport setter against a native Vulkan reference, with zero,
+positive, fractional and negative origins).
+
+From darlinghq/indium@20625f8598c40e9b11b957ee23814805254128d4 (0BSD).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/indium/render-command-encoder.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/indium/render-command-encoder.cpp b/src/indium/render-command-encoder.cpp
+index 61fc1fd..c13ea7c 100644
+--- a/src/indium/render-command-encoder.cpp
++++ b/src/indium/render-command-encoder.cpp
+@@ -347,7 +347,9 @@ void Indium::PrivateRenderCommandEncoder::setViewports(const Viewport* viewports
+ 		//       so we use a Vulkan 1.1 feature here and just flip the Y-axis of the viewport
+ 		//       (with a corresponding change in the origin).
+ 		vkViewport.x = viewport.originX;
+-		vkViewport.y = viewport.height - viewport.originY;
++		// A negative height places Vulkan's origin at the viewport's lower edge. Metal's origin is the upper-left corner, so
++		// the lower edge is originY + height (this was height - originY, right only for originY = 0).
++		vkViewport.y = viewport.originY + viewport.height;
+ 		vkViewport.width = viewport.width;
+ 		vkViewport.height = -viewport.height;
+ 		// the documentation for setViewport and setViewports states that znear and zfar must be between
