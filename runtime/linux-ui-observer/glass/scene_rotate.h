@@ -17,6 +17,13 @@ static int gh_panel_turn(long orientation, double w, double h) {
     return 1;
 }
 
+/* Windows DisplayHost hosts on the UNROTATED panel instead of in the turned scene layer: the keyboard window (UIWindowLevel 1e7;
+ * the band is the one genuine_ca_output.m's cvKeyboardPanelHosted uses, keep them equal). Such a window's layers are already in
+ * panel points (a landscape keyboard's window is the 208x874 strip at the panel's left edge, MEASURED lab 7 r15, Moonlight), so
+ * its hints take no scene turn: turned again they landed at -472,0 874x208, matched no capture box ("panel unhinted, left plain")
+ * and the keyboard's glass stayed an unblurred see-through backdrop (dark here, light on the Mac). */
+static int gh_window_panel_hosted(double level) { return level >= 1e6 && level < 1e8; }
+
 /* A rect in the scene (sw x sh points) to the same rect on the portrait panel. */
 static void gh_panel_rect(int turn, double sw, double sh, double *x, double *y, double *w, double *h) {
     double sx = *x, sy = *y, rw = *w, rh = *h;

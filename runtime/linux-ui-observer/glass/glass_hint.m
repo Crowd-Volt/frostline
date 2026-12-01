@@ -372,8 +372,26 @@ static gh_corner gh_view_corner(UIView *v, CALayer *root, CGRect r) {
     return c;
 }
 /* the pass's scene turn and size in points (gh_tick_work sets both; every other use of a rect stays in scene points) */
-static int gh_turn = 1;
+static int gh_turn = 1;         /* the turn for the group being written: gh_scene_turn, or 1 in a window hosted on the unrotated panel */
+static int gh_scene_turn = 1;   /* the key window's scene turn for this pass */
 static CGSize gh_scene;
+/* Every hint of a window is written in the space DisplayHost draws that window in: the turned scene, or (the keyboard's window, see
+ * gh_window_panel_hosted) the panel itself. gh_note_windows (once per pass) records which window layers are hosted on the panel;
+ * gh_use_root (before the first gh_panel/gh_corner_fmt/gh_highlight of a group) picks the turn of the group's window. */
+static NSMutableSet *gh_panel_roots;
+static CALayer *gh_root_of(CALayer *l);   /* defined below, where the hint pass uses it too */
+static void gh_note_windows(NSArray<UIWindow *> *wins) {
+    gh_panel_roots = [NSMutableSet set];
+    NSMutableString *sig = [NSMutableString string];
+    for (UIWindow *w in wins) {
+        if (!gh_window_panel_hosted(w.windowLevel)) continue;
+        CALayer *top = gh_root_of(w.layer);   /* a window's layers hang under a window layer of the scene: that top is every group's root */
+        [gh_panel_roots addObject:[NSValue valueWithNonretainedObject:top]];
+        [sig appendFormat:@" %s level=%.17g", object_getClassName(w), w.windowLevel];
+    }
+    static NSString *last; if (![sig isEqualToString:last ?: @""]) { last = [sig copy]; fprintf(stderr, "frostline-glass-hint panel-hosted windows (hints take no scene turn):%s\n", sig.length ? sig.UTF8String : " none"); }
+}
+static void gh_use_root(CALayer *root) { gh_turn = [gh_panel_roots containsObject:[NSValue valueWithNonretainedObject:root]] ? 1 : gh_scene_turn; }
 static CGRect gh_panel(CGRect r) {
     double x = r.origin.x, y = r.origin.y, w = r.size.width, h = r.size.height;
     gh_panel_rect(gh_turn, gh_scene.width, gh_scene.height, &x, &y, &w, &h);
@@ -1174,6 +1192,7 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
             for (UIWindow *w in ((UIWindowScene *)scene).windows) if (!w.hidden && (!key || w.isKeyWindow)) key = w;
         }
         NSArray<UIWindow *> *wins = gh_windows();   /* lab 2 C43 */
+        gh_note_windows(wins);
         /* lab 2 C174 (MEASURED t64 kpg3): a view service (the document picker's DocumentManager service) has no connected scene; its
          * one window is full screen at 0,0 (window points = screen points) and key. Without this the service's glass was never
          * lifted, its tab glyphs kept the backdrop-aware vibrancy the lens erases, and no hint reached DisplayHost: the picker's tab
@@ -1187,7 +1206,7 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
         if (!key) return NO;
         CALayer *root = key.layer;
         gh_scene = root.bounds.size;   /* no scene (a view service): orientation 0, no turn */
-        gh_turn = gh_panel_turn((long)key.windowScene.interfaceOrientation, gh_scene.width, gh_scene.height);
+        gh_scene_turn = gh_turn = gh_panel_turn((long)key.windowScene.interfaceOrientation, gh_scene.width, gh_scene.height);
         /* lab 2 glass phase M (MEASURED, GlassEffectContainer morph): SwiftUI replaces the group's backdrop at the transition's start
          * (scale 0.25); found only by the 1 s rescan, it stayed unlifted and DisplayHost skipped its glass for up to 1.6 s. While the
          * hints are changing (an animation in flight, gh_hot_until) the tree is rescanned every tick (100 ms); idle stays 1 s. */
@@ -1213,6 +1232,7 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
         for (CALayer *b in gh_backdrops) {
             if (!b || !b.superlayer || b.hidden) continue;
             CALayer *root = gh_root_of(b);   /* lab 2 C43: the backdrop's own window */
+            gh_use_root(root);
             CALayer *p = GH_PL(b) ?: b;
             CGRect r = [p convertRect:p.bounds toLayer:(GH_PL(root) ?: root)];
             CALayer *src = nil;
@@ -1231,6 +1251,7 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
         for (UIView *v in gh_glassviews) {
             if (!v || !gh_visible(v) || groups >= 24) continue;
             CALayer *root = gh_root_of(v.layer);   /* lab 2 C43 */
+            gh_use_root(root);
             CGRect r = gh_rect(v, root);
             if (r.size.width < 4 || r.size.height < 4) continue;
             id tint = nil;
@@ -1246,6 +1267,7 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
             for (UIView *v in gh_platters) {
                 if (!v || !gh_visible(v) || pn >= 4) continue;
                 CALayer *root = gh_root_of(v.layer);   /* lab 2 C43 */
+                gh_use_root(root);
                 CGRect r = gh_rect(v, root);
                 if (r.size.width < 4 || r.size.height < 4) continue;
                 CGRect q = gh_panel(r);
@@ -1261,6 +1283,7 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
         for (UIView *v in gh_lenses) {
             if (!v || !gh_visible(v)) continue;
             CALayer *root = gh_root_of(v.layer);   /* lab 2 C43 */
+            gh_use_root(root);
             CGRect r = gh_rect(v, root);
             if (r.size.width < 4 || r.size.height < 4) continue;
             CGRect q = gh_panel(r);
@@ -1269,6 +1292,7 @@ static BOOL gh_tick_work(BOOL force, BOOL dry, BOOL diag) {
         for (CALayer *b in gh_vblurs) {
             if (!b || !b.superlayer || b.hidden) continue;
             CALayer *root = gh_root_of(b);   /* lab 2 C43 */
+            gh_use_root(root);
             CALayer *p = GH_PL(b) ?: b;
             CGRect r = [p convertRect:p.bounds toLayer:(GH_PL(root) ?: root)];
             [out appendFormat:@"V %.2f %.2f %.2f %.2f %.3f\n", r.origin.x, r.origin.y, r.size.width, r.size.height, gh_vblur_radius(b)];

@@ -1688,10 +1688,10 @@ static BOOL cvAboveOverlay(double level) {
  * panel. Inside the rotated scene layer it was turned twice: a landscape keyboard drew upside down at the panel's top edge
  * (MEASURED lab 3 r10, Moonlight: hiding this host removes the keyboard, so this loop draws it; hosting it on the unrotated root
  * draws it upright at the bottom of the landscape screen, as Apple's simulator does; the accessibility frames were right all
- * along). FROSTLINE_KEYBOARD_PANEL_HOST=0 restores the old placement. */
+ * along). The glass hints of such a window are written unturned too (LinuxUIObserver scene_rotate.h gh_window_panel_hosted:
+ * keep the band equal). */
 static BOOL cvKeyboardPanelHosted(double level) {
-    static int on=-1;if(on<0){const char *e=getenv("FROSTLINE_KEYBOARD_PANEL_HOST");on=!(e&&!strcmp(e,"0"));}
-    return on && level>=1e6 && level<1e8;   /* the exact level prints as 1e+07 with %g; band, not ==: see the log line below */
+    return level>=1e6 && level<1e8;   /* the exact level prints as 1e+07 with %g; band, not ==: see the log line below */
 }
 - (CALayer *)newHostedRootForRecords:(const CVSceneLayerRecord *)records count:(NSUInteger)count bounds:(CGRect)bounds
     scale:(CGFloat)scale error:(NSError **)error {

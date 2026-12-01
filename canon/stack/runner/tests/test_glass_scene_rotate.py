@@ -28,6 +28,7 @@ static void box(int o, double x, double y, double w, double h) {
 }
 int main(int argc, char **argv) {
     if (argc < 3) return 2;
+    if (!strcmp(argv[1], "hosted")) { printf("%d\n", gh_window_panel_hosted(atof(argv[2]))); return 0; }
     if (!strcmp(argv[1], "turn")) { printf("%d\n", gh_panel_turn(atol(argv[2]), atof(argv[3]), atof(argv[4]))); return 0; }
     int o = atoi(argv[2]);
     if (!strcmp(argv[1], "rect") || !strcmp(argv[1], "compositor")) {
@@ -88,6 +89,16 @@ class SceneRotateTest(unittest.TestCase):
         for orientation, w, h, want in [(1, 402, 874, 1), (3, 874, 402, 3), (4, 874, 402, 4), (2, 402, 874, 2),
                                         (3, 402, 874, 1), (4, 402, 874, 1), (0, 402, 874, 1), (0, 874, 402, 1)]:
             self.assertEqual(self.drive('turn', orientation, w, h), [str(want)], (orientation, w, h))
+
+    def test_the_keyboard_window_is_hosted_on_the_panel_and_takes_no_turn(self):
+        # r15 (Moonlight): the keyboard window's hints were turned a second time and matched no capture box
+        for level, want in [(0, 0), (1, 0), (1000, 0), (10, 0), (1e7, 1), (10000001, 1), (1e6, 1), (1e8, 0)]:
+            self.assertEqual(self.drive('hosted', repr(float(level))), [str(want)], level)
+
+    def test_the_host_and_the_observer_agree_on_the_hosted_band(self):
+        host = (RUNTIME / 'arm-genuine-ca/genuine_ca_output.m').read_text()
+        self.assertIn('return level>=1e6 && level<1e8;', host)
+        self.assertIn('return level >= 1e6 && level < 1e8;', (GLASS / 'scene_rotate.h').read_text())
 
     def test_landscape_navigation_bar_lands_on_the_measured_capture_box(self):
         # Moonlight's 874x54 bar at 0,24; DisplayHost's capture box was 327,11,45x849 (the bar less its bleed)
