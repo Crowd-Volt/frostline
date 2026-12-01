@@ -89,7 +89,7 @@ func (c *Client) fetchOut(ctx context.Context, d Digest, size int64) (*os.File, 
 		if !isTransient(gerr) {
 			return fail(gerr)
 		}
-		if werr := budget.wait(ctx, gerr); werr != nil {
+		if werr := budget.spend(ctx, gerr); werr != nil {
 			return fail(werr)
 		}
 	}

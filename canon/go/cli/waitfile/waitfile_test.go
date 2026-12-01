@@ -28,12 +28,14 @@ func TestAFileThatAppearsAnswersWhatWasSeen(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "done.json")
 	polls := 0
-	sleep := func(context.Context, time.Duration) bool {
-		polls++
-		if polls == 2 {
-			_ = os.WriteFile(path, []byte("{}"), 0o600)
-		}
-		return true
+	sleep := func(context.Context, string) (func(context.Context, time.Duration) bool, func()) {
+		return func(context.Context, time.Duration) bool {
+			polls++
+			if polls == 2 {
+				_ = os.WriteFile(path, []byte("{}"), 0o600)
+			}
+			return true
+		}, func() {}
 	}
 	var out bytes.Buffer
 	code, ok := Run(t.Context(), []string{"wait", "--for", "file", path}, true, &out, &bytes.Buffer{}, sleep, false)
@@ -97,5 +99,24 @@ func TestTheServiceUserNeverLooksAtAFile(t *testing.T) {
 	var out bytes.Buffer
 	if _, taken := Run(t.Context(), []string{"wait", "--for", "file", path}, true, &out, &out, nil, true); taken || out.Len() != 0 {
 		t.Fatalf("taken %t: %q", taken, out.String())
+	}
+}
+
+// A file made in a folder that does not exist yet ends the wait the moment it is finished, not at the next look.
+func TestARealWaitIsWokenByTheFileItself(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "build", "out", "done.json")
+	go func() {
+		time.Sleep(120 * time.Millisecond)
+		_ = os.MkdirAll(filepath.Dir(path), 0o700)
+		time.Sleep(60 * time.Millisecond)
+		_ = os.WriteFile(path, []byte("{}"), 0o600)
+	}()
+	var out bytes.Buffer
+	began := time.Now()
+	code, ok := Run(t.Context(), []string{"wait", "--for", "file", path, "--timeout", "10"}, true, &out, &bytes.Buffer{}, nil, false)
+	took := time.Since(began)
+	if !ok || code != 0 || took < 150*time.Millisecond || took > 600*time.Millisecond {
+		t.Fatalf("code %d ok %v after %v: %s", code, ok, took, out.String())
 	}
 }

@@ -144,7 +144,7 @@ func TestRemoveNeverSignalsAPidWhoseLockIsFree(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = store.Save(store.StatePath("c", "d", "8081"), &State{ID: "8081", Context: "c", Device: "d", PID: bystander.Process.Pid})
-	_, _, fail := Remove(store, "c", "d", "8081", false, 50*time.Millisecond)
+	_, _, fail := Remove(t.Context(), store, "c", "d", "8081", false, 50*time.Millisecond)
 	if fail == nil || fail.Kind != "not-found" {
 		t.Fatalf("%+v", fail)
 	}
@@ -157,7 +157,7 @@ func TestRemoveStopsTheDaemonThatHoldsTheLock(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
 	daemon := sleeper(t)
 	lockedState(t, store, "8081", daemon.Process.Pid)
-	removed, running, fail := Remove(store, "c", "d", "8081", false, 200*time.Millisecond)
+	removed, running, fail := Remove(t.Context(), store, "c", "d", "8081", false, 200*time.Millisecond)
 	if fail != nil || len(removed) != 1 || removed[0] != "8081" {
 		t.Fatalf("%v %v %+v", removed, running, fail)
 	}
@@ -171,7 +171,7 @@ func TestRemoveStopsTheDaemonThatHoldsTheLock(t *testing.T) {
 
 func TestRemoveAllWithNothingIsQuiet(t *testing.T) {
 	store := Store{Root: privateRoot(t)}
-	if removed, running, fail := Remove(store, "c", "d", "", true, 10*time.Millisecond); fail != nil || len(removed)+len(running) != 0 {
+	if removed, running, fail := Remove(t.Context(), store, "c", "d", "", true, 10*time.Millisecond); fail != nil || len(removed)+len(running) != 0 {
 		t.Fatalf("%v %v %+v", removed, running, fail)
 	}
 }

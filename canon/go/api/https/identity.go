@@ -16,6 +16,8 @@ import (
 	"os"
 	"syscall"
 	"time"
+
+	"frostline/internal/lockwait"
 )
 
 const (
@@ -91,31 +93,12 @@ func LoadIdentity(ctx context.Context, dir string, now time.Time) (Identity, err
 	return Identity{Cert: cert, Pin: PinOf(leaf)}, nil
 }
 
-// flock takes the directory lock, polling so a competing start that hangs cannot outlive ctx.
+// flock takes the directory lock, waiting for its holder without polling and without outliving ctx.
 func flock(ctx context.Context, dir *os.File) error {
-	raw, err := dir.SyscallConn()
-	if err != nil {
+	if err := lockwait.File(ctx, dir, syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("https: lock: %w", err)
 	}
-	for {
-		var lerr error
-		if err := raw.Control(func(fd uintptr) {
-			lerr = syscall.Flock(int(fd), syscall.LOCK_EX|syscall.LOCK_NB) //nolint:gosec // G115: a descriptor
-		}); err != nil {
-			return fmt.Errorf("https: lock: %w", err)
-		}
-		if lerr == nil {
-			return nil
-		}
-		if !errors.Is(lerr, syscall.EWOULDBLOCK) && !errors.Is(lerr, syscall.EINTR) {
-			return fmt.Errorf("https: lock: %w", lerr)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("https: lock: %w", ctx.Err())
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
+	return nil
 }
 
 func generate(now time.Time) ([]byte, error) {

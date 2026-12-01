@@ -33,27 +33,8 @@ func (d *recordDirectory) Send(ctx context.Context, c *service.Request) error {
 	if c.Artifact == nil {
 		return errRecordArtifact
 	}
-	// The worker can still be closing its lease when the completion
-	// receipt becomes visible to the legacy stop command.
-	deadline := time.NewTimer(time.Second)
-	defer deadline.Stop()
-	poll := time.NewTicker(20 * time.Millisecond)
-	defer poll.Stop()
-	for {
-		idle, err := d.workerIdle()
-		if err != nil {
-			return err
-		}
-		if idle {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait for recording worker: %w", ctx.Err())
-		case <-deadline.C:
-			return errRecordArtifact
-		case <-poll.C:
-		}
+	if err := d.awaitWorkerIdle(ctx, time.Second); err != nil {
+		return err
 	}
 	reader, err := d.take.OpenFile(recordTarName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {

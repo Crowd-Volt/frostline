@@ -14,6 +14,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
 	"frostline/domain/status"
+	"frostline/internal/sampler"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -307,16 +308,7 @@ func (h *Up) wait(ctx context.Context, key string, st *ports.Launch, prog *launc
 	defer prog.done()
 	transient = map[string]int{"orphan_reads": 0, "foreign_reads": 0}
 	deadline := h.now().Add(time.Duration(st.WaitS * float64(time.Second)))
-	pause := func(d time.Duration) bool {
-		t := time.NewTimer(d)
-		defer t.Stop()
-		select {
-		case <-t.C:
-			return true
-		case <-ctx.Done():
-			return false
-		}
-	}
+	pause := func(d time.Duration) bool { return sampler.Pause(ctx, d) == nil }
 	for {
 		cur := h.read(ctx, key)
 		running = cur != nil && cur.rec.SupervisorPID > 0 && h.Judge().Judge(&cur.rec) == service.Alive

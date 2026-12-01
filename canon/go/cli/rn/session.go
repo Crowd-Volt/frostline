@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"frostline/internal/lockwait"
 )
 
 const (
@@ -290,32 +292,11 @@ func (s *session) lockSession(ctx context.Context) (*os.File, error) {
 			return nil, busy
 		}
 	}
-	done, abandoned, fd := make(chan error), make(chan struct{}), int(file.Fd()) // #nosec G115 -- a descriptor number
-	go func() {
-		lockErr := syscall.Flock(fd, syscall.LOCK_EX)
-		select {
-		case done <- lockErr:
-		case <-abandoned: // nobody waits any more: let go of the lock if it came, and of the file
-			if lockErr == nil {
-				_ = syscall.Flock(fd, syscall.LOCK_UN)
-			}
-			_ = file.Close()
-		}
-	}()
-	select {
-	case err = <-done:
-		if err == nil {
-			return file, nil
-		}
-	case <-time.After(lockWait):
-		close(abandoned)
-		return nil, busy
-	case <-ctx.Done():
-		close(abandoned)
+	if err = lockwait.Within(ctx, file, syscall.LOCK_EX, lockWait); err != nil { // woken by the holder letting go, for at most lockWait
+		_ = file.Close()
 		return nil, busy
 	}
-	_ = file.Close()
-	return nil, busy
+	return file, nil
 }
 
 // nextError is a failure with its own hint for the next step: the box's, for a forward it did not start, or ours.
@@ -584,18 +565,23 @@ func (s *session) serveControl(ctx context.Context, listener net.Listener) {
 			defer func() { _ = conn.Close() }()
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 			unix, _ := conn.(*net.UnixConn)
-			reply := s.control(unix, conn)
+			reply := s.control(ctx, unix, conn)
+			_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second)) // an answer that waited has the whole time it waited for
 			printJSON(conn, reply)
 		}()
 	}
 }
 
-func (s *session) control(unix *net.UnixConn, conn net.Conn) map[string]any {
+func (s *session) control(ctx context.Context, unix *net.UnixConn, conn net.Conn) map[string]any {
 	if unix == nil || !sameUser(unix) {
 		return map[string]any{"ok": false, "error": "permission"}
 	}
-	buf := make([]byte, 64)
+	buf := make([]byte, 96)
 	n, _ := conn.Read(buf)
+	words := strings.Fields(string(buf[:n]))
+	if len(words) == 3 && words[0] == "bundle" {
+		return s.awaitBundle(ctx, conn, words[1], words[2])
+	}
 	switch strings.TrimSpace(string(buf[:n])) {
 	case "status":
 		out := s.front.Status()
@@ -622,6 +608,30 @@ func (s *session) control(unix *net.UnixConn, conn net.Conn) map[string]any {
 	return map[string]any{"ok": false, "error": "usage"}
 }
 
+// awaitBundle is the control verb "bundle SINCE LIMIT": it answers with the status when the app's bundle request that began at or
+// after SINCE (Unix seconds) has ended, or with a timeout after LIMIT seconds. The wait is on the bundle record's own changes.
+func (s *session) awaitBundle(ctx context.Context, conn net.Conn, sinceText, limitText string) map[string]any {
+	since, err := strconv.ParseFloat(sinceText, 64)
+	limit, limitErr := strconv.ParseFloat(limitText, 64)
+	if err != nil || limitErr != nil || !(limit > 0 && limit <= maxBundleWaitS) {
+		return map[string]any{"ok": false, "error": "usage"}
+	}
+	_ = conn.SetDeadline(time.Time{})
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(limit*float64(time.Second)))
+	defer cancel()
+	status, done := s.front.WaitBundle(waitCtx, since)
+	if !done {
+		return map[string]any{"ok": false, "error": "timeout"}
+	}
+	s.mu.Lock()
+	status["session"], status["keeper_pid"] = nilIfEmpty(s.id), os.Getpid()
+	s.mu.Unlock()
+	return status
+}
+
+// maxBundleWaitS bounds one bundle wait on the control socket.
+const maxBundleWaitS = 600
+
 func nilIfEmpty(value string) any {
 	if value == "" {
 		return nil
@@ -633,6 +643,11 @@ var errNoSession = errors.New("no RN session is running for this device: start o
 
 // control asks the running session (its private control socket) for status or a reload.
 func (e *Env) control(ctx context.Context, dir, verb string) (map[string]any, error) {
+	return e.controlWithin(ctx, dir, verb, 10*time.Second)
+}
+
+// controlWithin is control for a verb that waits for an event in the session: the answer has up to `within` to come.
+func (e *Env) controlWithin(ctx context.Context, dir, verb string, within time.Duration) (map[string]any, error) {
 	socket := filepath.Join(dir, "control")
 	if _, err := os.Lstat(socket); errors.Is(err, os.ErrNotExist) {
 		return nil, errNoSession
@@ -645,7 +660,9 @@ func (e *Env) control(ctx context.Context, dir, verb string) (map[string]any, er
 		return nil, fmt.Errorf("rn: %w", err)
 	}
 	defer func() { _ = conn.Close() }()
-	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(within))
+	stop := context.AfterFunc(ctx, func() { _ = conn.SetDeadline(time.Unix(1, 0)) }) // an interrupt ends the wait for the answer
+	defer stop()
 	if unix, isUnix := conn.(*net.UnixConn); isUnix && !sameUser(unix) {
 		return nil, errors.New("the RN session belongs to another account")
 	}
@@ -654,6 +671,9 @@ func (e *Env) control(ctx context.Context, dir, verb string) (map[string]any, er
 	}
 	line, err := bufio.NewReaderSize(conn, 65536).ReadBytes('\n')
 	if err != nil && len(line) == 0 {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("rn: %w", err)
 	}
 	var reply map[string]any

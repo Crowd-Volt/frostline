@@ -222,6 +222,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/lforward/files.go:listNames",                                // host: the client's own private forward file
 		"cli/lforward/files.go:AcquireLock",                              // host: the client's own private forward file
 		"cli/lforward/files.go:LockHeld",                                 // host: the client's own private forward file
+		"cli/lforward/files.go:awaitLockFree",                            // host: the client's own private forward file
 		"cli/lforward/files.go:OpenLog",                                  // host: the client's own private forward file
 		"cli/serve/lock.go:lockState",                                    // host: the member's own private serve lock, and the pid in it
 		"cli/serve/forwardbroker.go:peerCgroup",                          // host: /proc cgroup of the connected peer (the member's serve unit)

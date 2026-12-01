@@ -227,30 +227,22 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 			"message": "the front holds no packager message socket: the reload was not sent"}, nil
 	}
 	deadline := time.Now().Add(timeout)
-	var bundle map[string]any
-	ticker := time.NewTicker(250 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		status, serr := e.control(ctx, dir, "status")
-		if serr != nil {
-			return nil, serr
-		}
-		app, _ := status["app"].(map[string]any)
-		bundle, _ = app["bundle"].(map[string]any)
-		started, _ := bundle["started"].(float64)
-		state, _ := bundle["state"].(string)
-		if started >= t0 && (state == "loaded" || state == "failed" || state == "error") {
-			break
-		}
-		if time.Now().After(deadline) {
-			return map[string]any{"ok": false, "reload_sent": sent["reload_sent"], "message": fmt.Sprintf("the app did not load a fresh bundle within %d s", int(timeout.Seconds()))}, nil
-		}
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
+	// The keeper answers when the app's bundle request after t0 has ended: it waits on the bundle record's own changes.
+	status, serr := e.controlWithin(ctx, dir, fmt.Sprintf("bundle %.6f %d", t0, int(timeout.Seconds())), timeout+10*time.Second)
+	if serr != nil {
+		return nil, serr
 	}
+	if !ok(status) {
+		if text(status, "error") == "usage" { // a keeper that predates the wait verb
+			return nil, errors.New("this RN session was started by an older frostline and cannot be waited on: frostline rn down, then frostline rn up again")
+		}
+		if text(status, "error") != "timeout" {
+			return nil, fmt.Errorf("the session refused the bundle wait: %s", text(status, "error"))
+		}
+		return map[string]any{"ok": false, "reload_sent": sent["reload_sent"], "message": fmt.Sprintf("the app did not load a fresh bundle within %d s", int(timeout.Seconds()))}, nil
+	}
+	app, _ := status["app"].(map[string]any)
+	bundle, _ := app["bundle"].(map[string]any)
 	started, _ := bundle["started"].(float64)
 	seconds, _ := bundle["seconds"].(float64)
 	state, _ := bundle["state"].(string)
@@ -269,7 +261,7 @@ func (e *Env) reloadWithProof(ctx context.Context, dir, expect string, settle, t
 		seen, serr := e.CLI.JSON(ctx, []string{"wait-for", expect, "--timeout", strconv.Itoa(left)}, 180*time.Second)
 		if serr != nil || !ok(seen) {
 			out["ok"], out["message"] = false, fmt.Sprintf("the expected label %q is not on screen after the reload", expect)
-			return out, nil
+			return out, nil //nolint:nilerr // the reload's answer says what failed; this is not the call's own error
 		}
 		out["ready_s"] = round(float64(time.Now().UnixNano())/1e9-t0, 3)
 	}

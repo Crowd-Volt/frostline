@@ -20,6 +20,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/domain/observe"
+	"frostline/internal/sampler"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -35,14 +36,10 @@ type Clock struct {
 // RealClock is the host's clock.
 func RealClock() Clock {
 	return Clock{Now: time.Now, Wait: func(ctx context.Context, d time.Duration) error {
-		timer := time.NewTimer(d)
-		defer timer.Stop()
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("wait: %w", ctx.Err())
-		case <-timer.C:
-			return nil
+		if err := sampler.Pause(ctx, d); err != nil {
+			return fmt.Errorf("wait: %w", err)
 		}
+		return nil
 	}}
 }
 

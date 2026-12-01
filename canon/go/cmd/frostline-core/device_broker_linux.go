@@ -18,6 +18,7 @@ import (
 	"frostline/adapters/hostfacts"
 	"frostline/api/local"
 	"frostline/api/wire"
+	"frostline/internal/sampler"
 	"frostline/internal/strictjson"
 )
 
@@ -80,7 +81,7 @@ func (b deviceBroker) serve(ctx context.Context, listener brokerAcceptor) error 
 	slots := make(chan struct{}, brokerConcurrency)
 	var workers sync.WaitGroup
 	defer workers.Wait()
-	var retry time.Duration
+	bo := sampler.Doubling(sampler.Retry, brokerRetryFirst, brokerRetryMax)
 	for {
 		select {
 		case slots <- struct{}{}:
@@ -96,17 +97,12 @@ func (b deviceBroker) serve(ctx context.Context, listener brokerAcceptor) error 
 			if !retryBrokerAccept(err) {
 				return fmt.Errorf("accept device broker connection: %w", err)
 			}
-			retry = min(max(brokerRetryFirst, 2*retry), brokerRetryMax)
-			timer := time.NewTimer(retry)
-			select {
-			case <-timer.C:
-			case <-ctx.Done():
-				timer.Stop()
+			if bo.Wait(ctx) != nil {
 				return ctx.Err()
 			}
 			continue
 		}
-		retry = 0
+		bo.Reset()
 		workers.Go(func() {
 			defer func() { <-slots }()
 			b.serveConn(ctx, conn)

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"frostline/cli/lforward"
+	"frostline/internal/sampler"
 )
 
 const (
@@ -86,7 +87,7 @@ func StartForward(ctx context.Context, cli CLI, port int, stderr io.Writer, back
 	f.out = out
 	go func() { _ = f.process.Wait(); close(f.waited) }()
 	go f.receive(ctx)
-	go f.ping()
+	go f.ping(ctx)
 	return f, nil
 }
 
@@ -96,19 +97,21 @@ func (f *Forward) Hello() <-chan Answer { return f.hello }
 // Closed is closed when the forward has ended.
 func (f *Forward) Closed() <-chan struct{} { return f.closed }
 
-func (f *Forward) ping() {
-	ticker := time.NewTicker(pingEvery)
-	defer ticker.Stop()
-	for {
+func (f *Forward) ping(parent context.Context) {
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	go func() { // the forward ending ends the pings
 		select {
 		case <-f.closed:
-			return
-		case <-ticker.C:
-			if f.mux.Send(lforward.FramePing, 0, nil) != nil {
-				return
-			}
+			stop()
+		case <-ctx.Done():
 		}
-	}
+	}()
+	sampler.Heartbeat(ctx, sampler.Keepalive, pingEvery, func() { // a keepalive: the period is the point
+		if f.mux.Send(lforward.FramePing, 0, nil) != nil {
+			stop()
+		}
+	})
 }
 
 func (f *Forward) setHello(value map[string]any) {

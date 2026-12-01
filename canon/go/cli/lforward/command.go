@@ -100,8 +100,8 @@ func Start(ctx context.Context, store Store, contextName, device string, spec Sp
 	}
 	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
-	tick := time.NewTicker(50 * time.Millisecond)
-	defer tick.Stop()
+	changed, endWatch := folderChanges(ctx, store.Dir())
+	defer endWatch()
 	for {
 		if data, rerr := readPrivate(statePath); rerr == nil {
 			var st State
@@ -109,7 +109,7 @@ func Start(ctx context.Context, store Store, contextName, device string, spec Sp
 				return st, nil
 			}
 		}
-		if data, rerr := readPrivate(errPath); rerr == nil {
+		if data, rerr := readPrivate(errPath); rerr == nil && json.Valid(data) { // a file just made and not yet written is not an answer: its close wakes the next look
 			removeAll(errPath)
 			var info struct {
 				Error, Message, Next string
@@ -118,6 +118,7 @@ func Start(ctx context.Context, store Store, contextName, device string, spec Sp
 			return State{}, &Failure{Kind: Clean(firstNonEmpty(info.Error, "forward")), Message: Clean(firstNonEmpty(info.Message, "the box refused the forward")), Next: Clean(info.Next), Code: 1}
 		}
 		select {
+		case <-changed:
 		case <-child.Exited:
 			return State{}, startFailure(logPath, "")
 		case <-deadline.C:
@@ -126,7 +127,6 @@ func Start(ctx context.Context, store Store, contextName, device string, spec Sp
 		case <-ctx.Done():
 			child.Stop()
 			return State{}, &Failure{Kind: "interrupted", Code: 130, Message: "interrupted before the forward started"}
-		case <-tick.C:
 		}
 	}
 }
@@ -139,10 +139,22 @@ func startFailure(logPath, fallback string) *Failure {
 	return &Failure{Kind: "forward", Code: 1, Message: "the forward did not start: " + firstNonEmpty(tail, fallback, "the daemon exited")}
 }
 
+// RemoveTarget reads the words of `forward rm`: the id of the forward, and whether it is all of them (--all).
+func RemoveTarget(args []string) (id string, all bool) {
+	for _, arg := range args {
+		if arg == "--all" {
+			all = true
+		} else {
+			id = arg
+		}
+	}
+	return id, all
+}
+
 // Remove ends one forward (by id) or all of them: it asks each daemon to stop with SIGTERM (the daemon says BYE to the box and
 // exits) and waits up to `wait` for it to let go of its lock. Only a pid whose lock is held is signalled, so a recycled pid is
 // never touched.
-func Remove(store Store, contextName, device, id string, all bool, wait time.Duration) (removed, running []string, fail *Failure) {
+func Remove(ctx context.Context, store Store, contextName, device, id string, all bool, wait time.Duration) (removed, running []string, fail *Failure) {
 	rows := store.List(contextName, device)
 	var pick []State
 	for i := range rows {
@@ -163,9 +175,11 @@ func Remove(store Store, contextName, device, id string, all bool, wait time.Dur
 		}
 		removed = append(removed, pick[i].ID)
 	}
-	end := time.Now().Add(wait)
-	for time.Now().Before(end) && anyHeld(store, contextName, device, pick) {
-		time.Sleep(100 * time.Millisecond)
+	// A daemon holds its lock until it exits: a blocking shared lock is granted the moment it lets go, so nothing looks again.
+	waitCtx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	for i := range pick {
+		awaitLockFree(waitCtx, lockPath(store.StatePath(contextName, device, pick[i].ID)))
 	}
 	for i := range pick {
 		if LockHeld(lockPath(store.StatePath(contextName, device, pick[i].ID))) {
@@ -173,10 +187,6 @@ func Remove(store Store, contextName, device, id string, all bool, wait time.Dur
 		}
 	}
 	return removed, running, nil
-}
-
-func anyHeld(store Store, contextName, device string, pick []State) bool {
-	return slices.ContainsFunc(pick, func(s State) bool { return LockHeld(lockPath(store.StatePath(contextName, device, s.ID))) })
 }
 
 // ErrNoBox reports a daemon that could not reach a box end at all.

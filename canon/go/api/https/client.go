@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/internal/sampler"
 )
 
 // Streams holds caller-side standard streams and the event hook for a call.
@@ -257,7 +258,7 @@ func (c *Client) send1(ctx context.Context, f *os.File, d Digest, size int64) er
 			err = fmt.Errorf("%w: the box did not advance %s", ErrBlobRange, d)
 		case isTransient(err) || errors.Is(err, ErrBlobRange):
 			// The write may have landed, or another upload moved the blob on: continue from what is durable.
-			if err = budget.wait(ctx, err); err == nil {
+			if err = budget.spend(ctx, err); err == nil {
 				if st, err = c.stat(ctx, d, budget); err == nil {
 					advanced(st)
 				}
@@ -312,7 +313,7 @@ func (c *Client) stat(ctx context.Context, d Digest, budget *retries) (BlobState
 		if err == nil || !isTransient(err) {
 			return st, err
 		}
-		if werr := budget.wait(ctx, err); werr != nil {
+		if werr := budget.spend(ctx, err); werr != nil {
 			return BlobState{}, werr
 		}
 	}
@@ -448,21 +449,17 @@ type retries struct{ waits []time.Duration }
 
 func (c *Client) retries() *retries { return &retries{waits: c.retry} }
 
-// wait spends one retry, or returns cause when none is left.
-func (r *retries) wait(ctx context.Context, cause error) error {
+// spend takes one retry, or returns cause when none is left.
+func (r *retries) spend(ctx context.Context, cause error) error {
 	if len(r.waits) == 0 {
 		return cause
 	}
 	wait := r.waits[0]
 	r.waits = r.waits[1:]
-	t := time.NewTimer(wait)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return fmt.Errorf("https: %w", ctx.Err())
-	case <-t.C:
-		return nil
+	if err := sampler.Pause(ctx, wait); err != nil { // a retry delay
+		return fmt.Errorf("https: %w", err)
 	}
+	return nil
 }
 
 // deadliner is a reader whose blocked Read can be woken.

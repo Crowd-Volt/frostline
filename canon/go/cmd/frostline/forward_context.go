@@ -86,7 +86,7 @@ func (app *frontend) forwardThroughContext(ctx context.Context, words []string, 
 		}
 		return app.forwardAllow(&store, rc.Name, words[1], args, lforward.AddedFrom(app.getenv(lforward.AddedByEnv)), jsonMode), true
 	case "rm":
-		return app.forwardRemove(&store, rc.Name, string(device), args, jsonMode), true
+		return app.forwardRemove(ctx, &store, rc.Name, string(device), args, jsonMode), true
 	}
 	if restrictedOrigin(app.lookupEnv) {
 		return fail(render.ClientPermission, "forward changes require a direct shell as your Unix account", "frostline forward status", 2)
@@ -174,15 +174,9 @@ func (app *frontend) forwardAllow(store *lforward.Store, contextName, word strin
 		"Allowed targets for "+lforward.Clean(contextName)+": "+store.Describe(contextName)+"\n")
 }
 
-func (app *frontend) forwardRemove(store *lforward.Store, contextName, device string, args []string, jsonMode bool) int {
-	all := slices.Contains(args, "--all")
-	id := ""
-	for _, arg := range args {
-		if arg != "--all" {
-			id = arg
-		}
-	}
-	removed, running, failure := lforward.Remove(*store, contextName, device, id, all, 5*time.Second)
+func (app *frontend) forwardRemove(ctx context.Context, store *lforward.Store, contextName, device string, args []string, jsonMode bool) int {
+	id, all := lforward.RemoveTarget(args)
+	removed, running, failure := lforward.Remove(ctx, *store, contextName, device, id, all, 5*time.Second)
 	if failure != nil {
 		return writeCommandError(app.stdout, app.stderr, "forward", jsonMode, render.ClientUsage, failure.Message, failure.Next, failure.Code)
 	}

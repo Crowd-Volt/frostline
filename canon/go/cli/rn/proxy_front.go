@@ -104,6 +104,7 @@ func (s *wsSink) close(code uint16) error {
 // frontApp is what the app's own requests came to.
 type frontApp struct {
 	manifest, bundle, prewarm *odict
+	changed                   chan struct{} // closed, and replaced, whenever the bundle record changes: what a reload waits on
 	bundleActive              int
 }
 
@@ -264,6 +265,46 @@ func (f *Front) event(level, message string) {
 	row := newOdict(kv{k: "t", v: pyRound(f.clock(), 3)}, kv{k: "level", v: level}, kv{k: "kind", v: "metro"},
 		kv{k: "message", v: cut(message, 1000)})
 	_ = appendPrivate(f.eventsPath, []byte(dumps(row)+"\n"))
+}
+
+// pulseBundle wakes everyone waiting on the bundle record. The caller holds logMu.
+func (f *Front) pulseBundle() {
+	if f.app.changed != nil {
+		close(f.app.changed)
+	}
+	f.app.changed = make(chan struct{})
+}
+
+// WaitBundle returns the control status once the app's bundle request that began at or after since has ended (loaded, failed
+// or error), or ok=false when ctx ends first. The bundle record's own changes wake it: nothing is polled.
+func (f *Front) WaitBundle(ctx context.Context, since float64) (Answer, bool) {
+	for {
+		f.logMu.Lock()
+		if f.app.changed == nil {
+			f.app.changed = make(chan struct{})
+		}
+		changed := f.app.changed
+		var started float64
+		var state string
+		if f.app.bundle != nil {
+			switch v := f.app.bundle.get("started").(type) {
+			case pyFloat:
+				started = float64(v)
+			case float64:
+				started = v
+			}
+			state = f.app.bundle.str("state")
+		}
+		f.logMu.Unlock()
+		if started >= since && (state == "loaded" || state == "failed" || state == "error") {
+			return f.Status(), true
+		}
+		select {
+		case <-changed:
+		case <-ctx.Done():
+			return nil, false
+		}
+	}
 }
 
 // appState is what the app's manifest and bundle requests came to, for the control status.

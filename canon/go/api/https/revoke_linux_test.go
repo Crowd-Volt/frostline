@@ -354,3 +354,59 @@ func TestRevokeCutsAnOutFetch(t *testing.T) {
 		t.Fatalf("the cut took %s", took)
 	}
 }
+
+// wakingRevocable says when its grants changed, as serve's token store does when another process replaces the token file.
+type wakingRevocable struct {
+	*revocable
+	changed chan struct{}
+	mu      sync.Mutex
+}
+
+func (w *wakingRevocable) Changed() <-chan struct{} {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.changed
+}
+
+func (w *wakingRevocable) revoke() {
+	w.revoked.Store(true)
+	w.mu.Lock()
+	close(w.changed)
+	w.changed = make(chan struct{})
+	w.mu.Unlock()
+}
+
+// With a wake source a revoke cuts the call at once, not at the next periodic check (here the check is three seconds away).
+func TestRevokeIsSeenAtOnceWhenTheStoreSaysItChanged(t *testing.T) {
+	auth, log := &wakingRevocable{revocable: newRevocable(Grant{Name: "laptop"}), changed: make(chan struct{})}, &auditLog{}
+	started := make(chan struct{})
+	h := newHarness(t, &harnessOpts{auth: auth, audit: log, limits: Limits{Revalidate: MaxRevalidate},
+		script: func(_ *testing.T, conn *wire.Conn, _ *wire.Call, _ []*os.File) {
+			_ = conn.Send(wire.Accepted{Call: "srv"})
+			close(started)
+			for {
+				if _, _, err := conn.Recv(); err != nil {
+					return
+				}
+			}
+		}})
+	done := make(chan error, 1)
+	go func() {
+		_, err := h.client.Call(context.Background(), testCall("alice"), nil, Streams{Stdout: io.Discard, Stderr: io.Discard}, nil, nil)
+		done <- err
+	}()
+	<-started
+	begin := time.Now()
+	auth.revoke()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a revoked token's call finished normally")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the revoke was not seen before the periodic check")
+	}
+	if took := time.Since(begin); took > time.Second {
+		t.Fatalf("the cut took %s although the store said it changed", took)
+	}
+}

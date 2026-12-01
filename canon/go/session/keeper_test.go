@@ -4,6 +4,7 @@ package session
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,12 +45,18 @@ func fakeTeardown(t *testing.T) (Teardown, string) {
 	return Teardown{Client: front}, log
 }
 
-// fakeClock advances only when the keeper sleeps or waits.
+// fakeClock advances only when the keeper waits: to the deadline it was given, or by a second when it had none.
 type fakeClock struct{ now time.Time }
 
-func (c *fakeClock) Now() time.Time                  { return c.now }
-func (c *fakeClock) Sleep(d time.Duration)           { c.now = c.now.Add(d) }
-func (c *fakeClock) Wait(_ *Record, d time.Duration) { c.now = c.now.Add(d) }
+func (c *fakeClock) Now() time.Time { return c.now }
+func (c *fakeClock) Await(_ context.Context, _ *Record, _ bool, deadline time.Time) error {
+	if deadline.After(c.now) {
+		c.now = deadline
+	} else {
+		c.now = c.now.Add(time.Second)
+	}
+	return nil
+}
 
 func TestKeeperTearsDownAfterTheGrace(t *testing.T) {
 	store := testStore(t)
@@ -72,7 +79,7 @@ func TestKeeperTearsDownAfterTheGrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
-	keeper := Keeper{Store: store, Teardown: teardown, Clock: clock.Now, Sleep: clock.Sleep, Wait: clock.Wait, Poll: time.Second}
+	keeper := Keeper{Store: store, Teardown: teardown, Clock: clock.Now, Await: clock.Await}
 	stop, err := keeper.Run(context.Background(), record.ID)
 	if err != nil || stop != StopLeft {
 		t.Fatalf("keeper stopped with %q, %v", stop, err)
@@ -91,7 +98,7 @@ func TestKeeperTearsDownAfterTheGrace(t *testing.T) {
 func TestKeeperStopsForKeptEndedAndUnwatchedSessions(t *testing.T) {
 	store := testStore(t)
 	teardown, _ := fakeTeardown(t)
-	keeper := Keeper{Store: store, Teardown: teardown, Sleep: func(time.Duration) {}, Wait: func(*Record, time.Duration) {}}
+	keeper := Keeper{Store: store, Teardown: teardown, Await: func(context.Context, *Record, bool, time.Time) error { return nil }}
 	if stop, _ := keeper.Run(context.Background(), "gone1"); stop != StopEnded {
 		t.Fatalf("missing session: %q", stop)
 	}
@@ -121,7 +128,7 @@ func TestKeeperClearsGoneWhenTheConnectionIsBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	keeper := Keeper{Store: store, Teardown: teardown, Wait: func(*Record, time.Duration) { cancel() }}
+	keeper := Keeper{Store: store, Teardown: teardown, Await: func(context.Context, *Record, bool, time.Time) error { cancel(); return nil }}
 	if _, err := keeper.Run(ctx, record.ID); err == nil {
 		t.Fatal("the keeper did not stop on cancellation")
 	}
@@ -178,13 +185,13 @@ func goneRecord(t *testing.T, store *Store, anonymous bool, goneAt float64) *Rec
 	return record
 }
 
-func runKeeperOnce(t *testing.T, store *Store, teardown Teardown, id ID, sleep func(time.Duration)) (Stop, error) {
+func runKeeperOnce(t *testing.T, store *Store, teardown Teardown, id ID, await func(context.Context, *Record, bool, time.Time) error) (Stop, error) {
 	t.Helper()
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}
-	if sleep == nil {
-		sleep = clock.Sleep
+	if await == nil {
+		await = clock.Await
 	}
-	keeper := Keeper{Store: store, Teardown: teardown, Clock: clock.Now, Sleep: sleep, Wait: clock.Wait, Poll: time.Second}
+	keeper := Keeper{Store: store, Teardown: teardown, Clock: clock.Now, Await: await}
 	return keeper.Run(context.Background(), id)
 }
 
@@ -241,8 +248,11 @@ func TestKeeperYieldsToAReconnect(t *testing.T) {
 	store := testStore(t)
 	teardown, log := fakeTeardown(t)
 	record := goneRecord(t, store, true, 1_799_999_000)
-	keeper := Keeper{Store: store, Teardown: teardown, Clock: func() time.Time { return time.Unix(1_800_000_000, 0) }, Sleep: func(time.Duration) {},
-		Wait: func(*Record, time.Duration) { _, _ = store.Update(record.ID, func(r *Record) { r.Keep = true }) }}
+	keeper := Keeper{Store: store, Teardown: teardown, Clock: func() time.Time { return time.Unix(1_800_000_000, 0) },
+		Await: func(context.Context, *Record, bool, time.Time) error {
+			_, _ = store.Update(record.ID, func(r *Record) { r.Keep = true })
+			return nil
+		}}
 	// The keeper sees the connection gone past the grace and waits for the record lock; the reconnect writes a live
 	// connection under that lock first. The keeper must re-read and leave the session alone.
 	unlock, err := store.Lock(record.ID)
@@ -372,5 +382,61 @@ func TestKeeperKeepsTheSessionWhenTheDownFailsWithoutAnAnswer(t *testing.T) {
 	}
 	if store.Read(record.ID) == nil {
 		t.Fatal("the session was ended although nothing is known about its device")
+	}
+}
+
+// TestKeeperWaitsOnEventsNotOnATimer runs the keeper with the kernel's events: the connection's process exits, the keeper notices
+// at once (a pidfd), and the device goes down when the grace ends (a deadline), not at the next look.
+func TestKeeperWaitsOnEventsNotOnATimer(t *testing.T) {
+	store := testStore(t)
+	teardown, _ := fakeTeardown(t)
+	child := exec.CommandContext(t.Context(), "sleep", "0.3")
+	if err := child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.StartAnonymous(StartOptions{Kind: KindMCP, PID: child.Process.Pid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	grace := 1 // below the front's own minimum, to keep the test short
+	if _, err = store.Update(record.ID, func(r *Record) { r.GraceS = &grace }); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = child.Wait() }()
+	began := time.Now()
+	stop, err := (&Keeper{Store: store, Teardown: teardown}).Run(t.Context(), record.ID)
+	took := time.Since(began)
+	if err != nil || stop != StopLeft {
+		t.Fatalf("keeper stopped with %q, %v", stop, err)
+	}
+	// 0.3 s of connection and the 1 s grace; a one-second look would make it 2 s.
+	if took < 1200*time.Millisecond || took > 1900*time.Millisecond {
+		t.Fatalf("the keeper took %v: a connection that left at 0.3 s and a 1 s grace end at about 1.3 s", took)
+	}
+}
+
+// TestKeeperSeesAReconnectAtOnce: the connection is back during the grace; the keeper notices when the record is written.
+func TestKeeperSeesAReconnectAtOnce(t *testing.T) {
+	store := testStore(t)
+	teardown, log := fakeTeardown(t)
+	record := goneRecord(t, store, true, float64(time.Now().UnixNano())/1e9) // gone just now: well inside the default grace
+	go func() {
+		time.Sleep(100 * time.Millisecond)
+		again := store.Read(record.ID)
+		again.PID = os.Getpid()
+		if _, started, ok := processStat(os.Getpid()); ok {
+			again.PIDStart = &started
+		}
+		again.GoneAt = nil
+		_, _ = store.write(again)
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 600*time.Millisecond)
+	defer cancel()
+	_, err := (&Keeper{Store: store, Teardown: teardown}).Run(ctx, record.ID)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the keeper should still be watching the live connection: %v", err)
+	}
+	if calls := readCalls(t, log); len(calls) > 0 && calls[0] != "" {
+		t.Fatalf("a device went down for a connection that came back: %q", calls)
 	}
 }

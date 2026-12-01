@@ -14,6 +14,7 @@ import (
 	"frostline/domain/logs"
 	"frostline/domain/observe"
 	"frostline/domain/status"
+	"frostline/internal/sampler"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -79,14 +80,7 @@ func (h *Wait) sleep(ctx context.Context, d time.Duration) bool {
 	if h.Sleep != nil {
 		return h.Sleep(ctx, d)
 	}
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-ctx.Done():
-		return false
-	}
+	return sampler.Pause(ctx, d) == nil
 }
 
 // waitUsage is a refusal of how `wait` was called.

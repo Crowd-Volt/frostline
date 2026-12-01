@@ -106,9 +106,9 @@ func (k *take) reap() { k.reaped.Do(func() { _ = k.process.Wait() }) }
 
 func fast(t *testing.T) {
 	t.Helper()
-	gone, poll := recordGoneWait, recordPoll
-	recordGoneWait, recordPoll = 150*time.Millisecond, 10*time.Millisecond
-	t.Cleanup(func() { recordGoneWait, recordPoll = gone, poll })
+	gone := recordGoneWait
+	recordGoneWait = 150 * time.Millisecond
+	t.Cleanup(func() { recordGoneWait = gone })
 }
 
 func text(t *testing.T, doc ports.StopAnswer, key string) string {

@@ -35,11 +35,8 @@ const (
 	recordVideoWait = 30 * time.Second
 )
 
-// How long a recorder that is gone without a summary is waited for, and how often a stop looks (tests shorten them).
-var (
-	recordGoneWait = 3 * time.Second        //nolint:gochecknoglobals // a fixed table
-	recordPoll     = 100 * time.Millisecond //nolint:gochecknoglobals // a fixed table
-)
+// How long a recorder that is gone without a summary is waited for (tests shorten it).
+var recordGoneWait = 3 * time.Second //nolint:gochecknoglobals // a fixed table
 
 // recordFile reads one regular file of the take's folder: no link, owned by the service, bounded.
 func recordFile(root *os.Root, name string, checkMode bool) ([]byte, error) {
@@ -312,6 +309,26 @@ func starting(root *os.Root) bool {
 	return err == nil && st != nil && time.Since(st.ModTime()) < recordStartWait
 }
 
+// startingUntil is when the take stops being "starting" (its recorder has published no identity and was spawned less than
+// recordStartWait ago), if it is starting now.
+func startingUntil(root *os.Root) (time.Time, bool) {
+	if !starting(root) {
+		return time.Time{}, false
+	}
+	st, err := root.Lstat("recorder.json")
+	if err != nil || st == nil {
+		return time.Time{}, false
+	}
+	return st.ModTime().Add(recordStartWait), true
+}
+
+func earlier(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
 // lastState is what the take's live.json said, for a message.
 func lastState(root *os.Root) string {
 	data, err := recordFile(root, "live.json", false)
@@ -379,6 +396,11 @@ func (Recordings) stop(ctx context.Context, dir string, wait time.Duration) (map
 		wasDone["already_ended"] = true
 		return wasDone, true, nil
 	}
+	wake, err := newTakeWake(root)
+	if err != nil {
+		return nil, false, err
+	}
+	defer wake.close()
 	end := time.Now().Add(wait)
 	var goneAt time.Time
 	for {
@@ -394,6 +416,9 @@ func (Recordings) stop(ctx context.Context, dir string, wait time.Duration) (map
 			if pid, convErr := strconv.Atoi(strings.TrimSpace(string(raw))); convErr == nil {
 				_, statErr := os.Stat("/proc/" + strconv.Itoa(pid))
 				alive = statErr == nil
+				if r == nil {
+					wake.watchPID(pid) // no receipt yet: the pid file's is the best there is
+				}
 			} else {
 				alive = starting(root)
 			}
@@ -403,6 +428,7 @@ func (Recordings) stop(ctx context.Context, dir string, wait time.Duration) (map
 		if r != nil {
 			actual, state, ierr := processIdentity(r.PID)
 			alive = ierr == nil && actual.same(r.procIdentity) && state != "Z" // a zombie has finished every write
+			wake.watchPID(r.PID)
 		}
 		hasSummary := recordHas(root, "summary.json")
 		switch {
@@ -431,10 +457,17 @@ func (Recordings) stop(ctx context.Context, dir string, wait time.Duration) (map
 		if !time.Now().Before(end) {
 			break
 		}
-		select {
-		case <-ctx.Done():
-			return nil, false, fmt.Errorf("stop: %w", ctx.Err())
-		case <-time.After(recordPoll):
+		// Woken by a change in the take or the recorder's exit; the deadlines are the stop's own, the gone window's end and the
+		// end of the start window (a recorder that has not published its identity is "starting" only for recordStartWait).
+		next := end
+		if !goneAt.IsZero() {
+			next = earlier(next, goneAt.Add(recordGoneWait))
+		}
+		if until, ok := startingUntil(root); ok {
+			next = earlier(next, until)
+		}
+		if werr := wake.awaitChange(ctx, next); werr != nil {
+			return nil, false, werr
 		}
 	}
 	waited := strconv.FormatFloat(wait.Seconds(), 'g', -1, 64)

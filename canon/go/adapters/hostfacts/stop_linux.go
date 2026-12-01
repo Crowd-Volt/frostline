@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"frostline/internal/lockwait"
 	"frostline/internal/statelayout"
 	"frostline/ports"
 )
@@ -33,31 +34,20 @@ func StandbyClaim(ctx context.Context, state, device string, within time.Duratio
 	if err != nil {
 		return nil, fmt.Errorf("the standby claim lock: %w", err)
 	}
-	locked := make(chan error)
-	abandoned := make(chan struct{})
-	go func() { // a blocking flock cannot be cancelled: it is left to finish and let go if nobody waits for it any more
-		err := unix.Flock(fd, unix.LOCK_EX)
-		select {
-		case locked <- err:
-		case <-abandoned:
-			_ = unix.Close(fd)
-		}
-	}()
-	timer := time.NewTimer(within)
-	defer timer.Stop()
-	select {
-	case err := <-locked:
-		if err != nil {
-			_ = unix.Close(fd)
-			return nil, fmt.Errorf("the standby claim lock: %w", err)
-		}
+	waitCtx, cancel := context.WithTimeout(ctx, within)
+	defer cancel()
+	switch err := lockwait.Lock(waitCtx, fd, unix.LOCK_EX); {
+	case err == nil:
 		return func() { _ = unix.Close(fd) }, nil
-	case <-timer.C:
-		close(abandoned)
-		return nil, ports.ErrClaimBusy
-	case <-ctx.Done():
-		close(abandoned)
+	case ctx.Err() != nil:
+		_ = unix.Close(fd)
 		return nil, fmt.Errorf("the standby claim lock: %w", ctx.Err())
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, lockwait.ErrBusy):
+		_ = unix.Close(fd)
+		return nil, ports.ErrClaimBusy
+	default:
+		_ = unix.Close(fd)
+		return nil, fmt.Errorf("the standby claim lock: %w", err)
 	}
 }
 

@@ -255,27 +255,23 @@ const (
 type Keeper struct {
 	Store *Store
 	Clock func() time.Time
-	Sleep func(time.Duration)
-	// Wait sleeps up to the poll interval while the connection lives, returning when its process ends.
-	Wait     func(record *Record, poll time.Duration)
+	// Await blocks until something the keeper decides on may have changed: the connection's process exits (live), the
+	// session's record changes (a reconnect, keep or end), the deadline passes (the end of the grace; the zero time is no
+	// deadline) or ctx ends. Nil is the kernel's: a pidfd, an inotify watch of the sessions folder and a deadline.
+	Await    func(ctx context.Context, record *Record, live bool, deadline time.Time) error
 	Teardown Teardown
-	Poll     time.Duration
 }
 
 // Run waits while the connection lives; when it has been gone for the grace, it tears down and ends the session.
 func (k *Keeper) Run(ctx context.Context, id ID) (Stop, error) {
-	clock, sleep, wait, poll := k.Clock, k.Sleep, k.Wait, k.Poll
+	clock, await := k.Clock, k.Await
 	if clock == nil {
 		clock = time.Now
 	}
-	if sleep == nil {
-		sleep = time.Sleep
-	}
-	if wait == nil {
-		wait = waitExit
-	}
-	if poll <= 0 {
-		poll = time.Second
+	if await == nil {
+		watcher := newWatcher(k.Store.Root())
+		defer watcher.close()
+		await = watcher.await
 	}
 	for {
 		if err := ctx.Err(); err != nil {
@@ -298,11 +294,13 @@ func (k *Keeper) Run(ctx context.Context, id ID) (Stop, error) {
 			if _, err := k.Store.Update(id, func(r *Record) { r.GoneAt = nil }); err != nil {
 				return "", err
 			}
+			continue // the record is changed: decide again on it, do not wait for the change to be told
 		case !live && record.GoneAt == nil:
 			gone := goneSince(record, now)
 			if _, err := k.Store.Update(id, func(r *Record) { r.GoneAt = &gone }); err != nil {
 				return "", err
 			}
+			continue
 		case !live && now-*record.GoneAt >= record.Grace():
 			left, err := k.leave(ctx, id)
 			if err != nil {
@@ -312,12 +310,20 @@ func (k *Keeper) Run(ctx context.Context, id ID) (Stop, error) {
 				return StopLeft, nil
 			}
 		}
-		if live {
-			wait(record, poll)
-		} else {
-			sleep(poll)
+		var deadline time.Time
+		if !live && record.GoneAt != nil {
+			deadline = graceEnd(record)
+		}
+		if err := await(ctx, record, live, deadline); err != nil {
+			return "", err
 		}
 	}
+}
+
+// graceEnd is the Unix time at which a connection that has been gone since record.GoneAt has been gone for the grace.
+func graceEnd(record *Record) time.Time {
+	end := *record.GoneAt + record.Grace()
+	return time.Unix(int64(end), int64((end-float64(int64(end)))*1e9))
 }
 
 // leave tears the session down under its lock, unless a reconnect won in this instant.

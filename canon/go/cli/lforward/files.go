@@ -1,6 +1,7 @@
 package lforward
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"frostline/internal/lockwait"
 )
 
 var tmpCounter atomic.Uint64
@@ -394,6 +397,16 @@ func LockHeld(path string) bool {
 	}
 	defer func() { _ = f.Close() }()
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil // #nosec G115 -- a file descriptor
+}
+
+// awaitLockFree returns when nobody holds the lock at path any more, or when ctx ends.
+func awaitLockFree(ctx context.Context, path string) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0) // #nosec G304 -- the client's own forward file
+	if err != nil {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	_ = lockwait.File(ctx, f, syscall.LOCK_SH)
 }
 
 // OpenLog opens a forward's log for the daemon's standard streams.

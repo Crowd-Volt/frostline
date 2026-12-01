@@ -485,6 +485,7 @@ func (f *Front) newTrack(kind string, path []byte) *track {
 	if kind == "bundle" {
 		f.app.bundle = t.rec
 		f.app.bundleActive++
+		f.pulseBundle()
 		pw = f.app.prewarm.str("path")
 	} else {
 		f.app.manifest = t.rec
@@ -512,6 +513,7 @@ func (t *track) end(state, errText string, extra ...kv) {
 	}
 	if t.kind == "bundle" {
 		t.f.app.bundleActive--
+		t.f.pulseBundle()
 	}
 	t.f.logMu.Unlock()
 	what := "the manifest"

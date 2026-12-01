@@ -1,0 +1,181 @@
+// Package sampler is the one place the Go core looks again later. Everything else waits on an event (a pidfd, an inotify watch, a
+// blocking flock, a channel, a reply on a pipe); a loop that sleeps or ticks anywhere else fails archtest
+// (ENGINE-DESIGN, addendum 12-01: events, not polls).
+//
+// Three things live here, and each makes its caller say what it is:
+//
+//   - Until samples a condition that has no event. The caller names one of the Reasons below, which is the written reason it is
+//     allowed to sample; a new reason is a change to this file and is reviewed as one.
+//   - Heartbeat is a keepalive or a flush on a fixed period: the thing waited for is the time itself.
+//   - Backoff and Pause are retry delays and one-shot waits.
+package sampler
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+// Reason is why a condition is sampled instead of waited for. Its fields are unexported, so every reason is declared in this
+// file: the list below is the complete list of things the core polls, with the reason each has no event.
+type Reason struct{ name, why string }
+
+// String is the reason's short name.
+func (r Reason) String() string { return r.name }
+
+// Why is the sentence that says why there is no event.
+func (r Reason) Why() string { return r.why }
+
+// The complete list.
+var (
+	// PixelStill: "the screen is still" is a duration of no events. The display's present count keeps counting for about two
+	// seconds after a touch that drew nothing (MEASURED, taplat r1), so only the pixels say whether anything moved; the
+	// sampler is woken by each present, and the quiet window is what is sampled.
+	PixelStill = Reason{"pixel-still", "stillness is a duration of no events; the present count over-counts after a touch that drew nothing"}
+	// ValueStill: a typed field's value has stopped changing. The app publishes no notification for a field's text settling.
+	ValueStill = Reason{"value-still", "the app announces no event when a field's text stops changing"}
+	// CPURate: "below X percent of a core" has no event; the kernel exposes counters, not thresholds.
+	CPURate = Reason{"cpu-rate", "the kernel has no event for a CPU rate falling under a threshold"}
+	// ForeignServer: a server we did not start (Metro) is asked whether it answers; there is nothing to wait on.
+	ForeignServer = Reason{"foreign-server", "a server we did not start has no event for being healthy"}
+	// Keepalive: a ping that keeps an idle connection open and finds a dead one: the period is the point, nothing is polled.
+	Keepalive = Reason{"keepalive", "a keepalive's period is the time itself: the peer announces nothing when it is merely idle"}
+	// WriteBehind: state written to a file at most every period, so that a burst of changes is one write.
+	WriteBehind = Reason{"write-behind", "changes are coalesced into one write per period; nothing waits for anything"}
+	// Watchdog: systemd's liveness ping while the process runs.
+	Watchdog = Reason{"watchdog", "systemd's watchdog wants a ping every period while the process lives"}
+	// Retry: a failed try is repeated later; the failure (no descriptors, a box that is not answering) has no event for "now it works".
+	Retry = Reason{"retry", "a failed try has no event for the failure having passed: it is tried again after a growing delay"}
+	// NoInotify: the user has no inotify instance left (or the platform has none), so a watch that would have woken the wait is replaced by looking again.
+	NoInotify = Reason{"no-inotify", "no inotify instance could be had for this wait; it looks again after a short pause instead"}
+	// RevokeCheck: a token revoked by another process (a file replaced) must cut live streams within the promised five seconds;
+	// the file watch makes that instant, and this sampler is the net under it for a lost or overflowed watch.
+	RevokeCheck = Reason{"revoke-check", "a lost or overflowed file watch must not stretch the promise that a revoke cuts streams within five seconds"}
+	// AXTree: the app's accessibility tree can change with no draw and the in-app hook does not push changes yet.
+	AXTree = Reason{"ax-tree", "the in-app observer does not push tree changes: a forced re-read stands in until it does"}
+	// Descendants: processes forked by a process set that is not in a cgroup have no exit event until they are known.
+	Descendants = Reason{"descendants", "a forked descendant has no event until it is found; a cgroup would give one"}
+	// NoDisplay: a device with no display record has no present count to wait for, so the wait is the period itself.
+	NoDisplay = Reason{"no-display", "no display record exists, so there is no present count to wake on"}
+	// ForeignFile: a file another tool writes in place on a filesystem without change notification (NFS, some overlays).
+	ForeignFile = Reason{"foreign-file", "the file system does not report changes (inotify unavailable); the fallback samples"}
+)
+
+// ErrNoReason is returned when Until is given the zero Reason.
+var ErrNoReason = errors.New("sampler: a sampled condition needs a Reason")
+
+// Pause waits d, or until ctx ends (then ctx's error). It is the one sleep: a retry delay or a one-shot wait, not a loop.
+func Pause(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Until calls probe at once, then every period, until it reports done, fails, or ctx ends (then ctx's error). Bound the wait
+// with context.WithTimeout. A probe that can be woken by something should be woken by it: use Wake for that.
+func Until(ctx context.Context, why Reason, period time.Duration, probe func(context.Context) (done bool, err error)) error {
+	return Wake(ctx, why, period, nil, probe)
+}
+
+// Wake is Until that also probes when an event says "look now": wake returns the channel to wait on before each wait (a
+// broadcast channel that is closed and replaced when it fires works), and the period is then only the longest the sampler goes
+// without looking. A nil wake, or one that returns nil, never fires.
+func Wake(ctx context.Context, why Reason, period time.Duration, wake func() <-chan struct{}, probe func(context.Context) (bool, error)) error {
+	if why == (Reason{}) {
+		return ErrNoReason
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var woken <-chan struct{} // taken before the look: an event that lands during it is not lost
+		if wake != nil {
+			woken = wake()
+		}
+		done, err := probe(ctx)
+		if err != nil || done {
+			return err
+		}
+		timer := time.NewTimer(period)
+		select {
+		case <-timer.C:
+		case <-woken:
+			timer.Stop()
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		}
+	}
+}
+
+// Heartbeat calls beat every period until ctx ends. It is for keepalives and write-behind flushes, where the wait is the time
+// itself and nothing is being polled; why says which. It returns when ctx ends.
+func Heartbeat(ctx context.Context, why Reason, period time.Duration, beat func()) {
+	if why == (Reason{}) {
+		return
+	}
+	ticker := time.NewTicker(period)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+			beat()
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// Backoff is the delay before the next try of something that failed. Steps are the delays in order; the last repeats. The
+// zero Backoff does not wait.
+type Backoff struct {
+	Steps []time.Duration
+	n     int
+}
+
+// Doubling is a Backoff that starts at first and doubles up to ceiling. why is what is being retried or rescanned.
+func Doubling(why Reason, first, ceiling time.Duration) *Backoff {
+	if why == (Reason{}) {
+		return &Backoff{}
+	}
+	steps := []time.Duration{first}
+	for next := first * 2; next < ceiling && first > 0; next *= 2 {
+		steps = append(steps, next)
+	}
+	if ceiling > first {
+		steps = append(steps, ceiling)
+	}
+	return &Backoff{Steps: steps}
+}
+
+// Steps is a Backoff over the given delays, the last repeating.
+func Steps(why Reason, steps ...time.Duration) *Backoff {
+	if why == (Reason{}) {
+		return &Backoff{}
+	}
+	return &Backoff{Steps: steps}
+}
+
+// Next is the delay of the next try and moves on.
+func (b *Backoff) Next() time.Duration {
+	if len(b.Steps) == 0 {
+		return 0
+	}
+	d := b.Steps[min(b.n, len(b.Steps)-1)]
+	b.n++
+	return d
+}
+
+// Wait pauses for Next, or until ctx ends.
+func (b *Backoff) Wait(ctx context.Context) error { return Pause(ctx, b.Next()) }
+
+// Reset starts the steps again, after a try that worked.
+func (b *Backoff) Reset() { b.n = 0 }

@@ -14,10 +14,10 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
-	"time"
 
 	"golang.org/x/sys/unix"
 
+	"frostline/internal/lockwait"
 	"frostline/ports"
 )
 
@@ -459,21 +459,11 @@ func lockStore(ctx context.Context, parent int, bundle string) (release func(), 
 		closeFD(fd)
 		return nil, errPushLock
 	}
-	for {
-		if err = unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err == nil {
-			return func() { closeFD(fd) }, nil
-		}
-		if !errors.Is(err, unix.EWOULDBLOCK) {
-			closeFD(fd)
-			return nil, fmt.Errorf("lock the saved data: %w", err)
-		}
-		select {
-		case <-ctx.Done():
-			closeFD(fd)
-			return nil, fmt.Errorf("lock the saved data: %w", ctx.Err())
-		case <-time.After(50 * time.Millisecond):
-		}
+	if err = lockwait.Lock(ctx, fd, unix.LOCK_EX); err != nil { // woken by the holder (Python's appdata.store_lock) letting go
+		closeFD(fd)
+		return nil, fmt.Errorf("lock the saved data: %w", err)
 	}
+	return func() { closeFD(fd) }, nil
 }
 
 // ensureHome makes the app's store and its home when they are not there (never over something that is not a folder).

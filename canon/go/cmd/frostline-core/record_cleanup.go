@@ -10,10 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
 	"frostline/adapters/hostfacts"
+	"frostline/internal/lockwait"
 	"frostline/internal/strictjson"
 )
 
@@ -164,21 +166,19 @@ func sweepTake(ctx context.Context, state string, sessions hostfacts.SessionBook
 	return nil
 }
 
-func (d *recordDirectory) workerIdle() (bool, error) {
-	worker, err := d.take.OpenFile("worker.lock", os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+func (d *recordDirectory) awaitWorkerIdle(ctx context.Context, within time.Duration) error {
+	w, err := d.take.OpenFile("worker.lock", os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return false, fmt.Errorf("inspect worker lock: %w", err)
+		return fmt.Errorf("worker lock: %w", err)
 	}
-	defer func() { _ = worker.Close() }()
-	info, statErr := worker.Stat()
-	if statErr != nil || !privateTakeMode(info, 0o600) {
-		return false, errRecordDirectory
+	defer func() { _ = w.Close() }()
+	if info, e := w.Stat(); e != nil || !privateTakeMode(info, 0o600) {
+		return errRecordDirectory
 	}
-	if err := syscall.Flock(int(worker.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return false, nil
-		}
-		return false, fmt.Errorf("inspect deferred worker: %w", err)
+	if err = lockwait.Within(ctx, w, syscall.LOCK_EX, within); errors.Is(err, lockwait.ErrTimeout) {
+		return errRecordArtifact
+	} else if err != nil {
+		return fmt.Errorf("wait for worker: %w", err)
 	}
-	return true, nil
+	return nil
 }

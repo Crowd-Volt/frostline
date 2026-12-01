@@ -11,9 +11,9 @@ import (
 	"io/fs"
 	"os"
 	"syscall"
-	"time"
 
 	"frostline/api/https"
+	"frostline/internal/lockwait"
 	"frostline/internal/strictjson"
 	"frostline/ports"
 )
@@ -155,29 +155,10 @@ func validLegacyFile(file *legacyTokenFile) bool {
 	return len(file.Tokens) <= maxTokens
 }
 
-// flock takes the directory lock, polling so a holder that hangs cannot outlive ctx.
+// flock takes the directory lock; a holder that hangs cannot outlive ctx (lockwait: a blocking flock woken by the holder's release).
 func flock(ctx context.Context, dir *os.File) error {
-	raw, err := dir.SyscallConn()
-	if err != nil {
+	if err := lockwait.File(ctx, dir, syscall.LOCK_EX); err != nil {
 		return fmt.Errorf("serve: lock: %w", err)
 	}
-	for {
-		var lerr error
-		if err := raw.Control(func(fd uintptr) {
-			lerr = syscall.Flock(int(fd), syscall.LOCK_EX|syscall.LOCK_NB) //nolint:gosec // G115: a descriptor
-		}); err != nil {
-			return fmt.Errorf("serve: lock: %w", err)
-		}
-		if lerr == nil {
-			return nil
-		}
-		if !errors.Is(lerr, syscall.EWOULDBLOCK) && !errors.Is(lerr, syscall.EINTR) {
-			return fmt.Errorf("serve: lock: %w", lerr)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("serve: lock: %w", ctx.Err())
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
+	return nil
 }

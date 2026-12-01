@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"frostline/internal/sampler"
 )
 
 // The first OCR call fetches Tesseract into the state, as Python's frostline_ocr.fetch does (the same lock, folder and packages, so
@@ -221,6 +223,7 @@ func (o *OCR) ocrPackages(ctx context.Context, closure string, env []string) ([]
 // unusable), else the pinned set.
 func (o *OCR) download(ctx context.Context, debs string, want, env []string) error {
 	var res toolResult
+	retry := sampler.Steps(sampler.Retry, 10*time.Second)
 	for range 3 {
 		var err error
 		res, err = o.tool(ctx, 10*time.Minute, debs, env, "apt-get", append([]string{"download", "-q"}, want...)...)
@@ -230,10 +233,8 @@ func (o *OCR) download(ctx context.Context, debs string, want, env []string) err
 		if res.Code == 0 {
 			return nil
 		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("ocr fetch: %w", ctx.Err())
-		case <-time.After(10 * time.Second):
+		if err := retry.Wait(ctx); err != nil { // a retry delay
+			return fmt.Errorf("ocr fetch: %w", err)
 		}
 	}
 	var errs []string

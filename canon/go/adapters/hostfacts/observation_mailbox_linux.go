@@ -12,6 +12,7 @@ import (
 
 	"frostline/adapters/ax"
 	"frostline/domain/model"
+	"frostline/internal/lockwait"
 )
 
 // textSequence is the device's text command numbering on the host's own state folder: the lock and the counter the CLI and
@@ -46,19 +47,11 @@ func (t *textSequence) Hold(ctx context.Context) (func(), error) {
 		_ = syscall.Close(fd)
 		return nil, errShotDirectory
 	}
-	locked := make(chan error, 1)
-	go func() { locked <- syscall.Flock(fd, syscall.LOCK_EX) }()
-	select {
-	case err := <-locked:
-		if err != nil {
-			_ = syscall.Close(fd)
-			return nil, fmt.Errorf("take the text lock: %w", err)
-		}
-		return func() { _ = syscall.Close(fd) }, nil
-	case <-ctx.Done():
-		go func() { <-locked; _ = syscall.Close(fd) }() // the lock is given back the moment it is won
-		return nil, fmt.Errorf("take the text lock: %w", ctx.Err())
+	if err := lockwait.Lock(ctx, fd, syscall.LOCK_EX); err != nil {
+		_ = syscall.Close(fd) // an abandoned wait gives the lock back when the file's last descriptor closes
+		return nil, fmt.Errorf("take the text lock: %w", err)
 	}
+	return func() { _ = syscall.Close(fd) }, nil
 }
 
 // Counter is the saved number, or 1 when there is none or it is not a number (as the legacy writer treats it).

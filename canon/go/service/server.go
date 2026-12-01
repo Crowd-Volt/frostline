@@ -173,6 +173,7 @@ type Server struct {
 	admitting  semaphore
 	box        *box
 	devices    *devices
+	listener   *net.UnixListener // the listener Serve accepts on, so Stop can wake it
 	stopped    chan struct{}
 	inflight   map[wire.CallID]*running
 	acceptDone chan struct{}
@@ -259,24 +260,23 @@ func (s *Server) Step(ev Event) error {
 // while the service drains wait in the kernel backlog for the next instance instead of being refused.
 func (s *Server) Serve(l *net.UnixListener) error {
 	s.mu.Lock()
-	s.serving = true
+	s.serving, s.listener = true, l
 	s.mu.Unlock()
 	defer close(s.acceptDone)
+	defer func() { // Stop's wake-up deadline is not the listener's next owner's: reset under the lock Stop sets it under
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		_ = l.SetDeadline(time.Time{})
+		s.listener = nil
+	}()
 	for {
 		select {
 		case <-s.stopped:
 			return nil
 		default:
 		}
-		if err := l.SetDeadline(time.Now().Add(200 * time.Millisecond)); err != nil {
-			return fmt.Errorf("listener: %w", err)
-		}
-		c, err := l.AcceptUnix()
+		c, err := l.AcceptUnix() // Stop ends this wait by putting a deadline in the past on the listener: an event, not a poll
 		if err != nil {
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
-				continue
-			}
 			select {
 			case <-s.stopped:
 				return nil
@@ -314,6 +314,9 @@ func (s *Server) Stop() {
 	// The accept loop ends first: every connection it took is enrolled in wg before Wait starts.
 	s.mu.Lock()
 	serving := s.serving
+	if s.listener != nil {
+		_ = s.listener.SetDeadline(time.Unix(1, 0)) // wakes the blocked accept now
+	}
 	s.mu.Unlock()
 	if serving {
 		<-s.acceptDone

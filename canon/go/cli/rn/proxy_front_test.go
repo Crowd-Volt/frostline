@@ -747,3 +747,50 @@ func TestProxyOwnMessageSocketRefusesBigAndFragmentedFrames(t *testing.T) {
 		})
 	}
 }
+
+// A reload waits for the app's bundle request to end on the bundle record's own changes: a request before the reload does not
+// count, one after it does, and the wait ends the moment the request does.
+func TestWaitBundleIsWokenByTheBundleRecord(t *testing.T) {
+	ln := pxListen(t)
+	f, _ := pxFront(t, ln.Addr().String(), false)
+	old := f.newTrack("bundle", []byte("/old.bundle"))
+	old.end("loaded", "")
+	time.Sleep(10 * time.Millisecond) // the record's time is rounded to the millisecond: the old request is clearly before since
+	since := f.clock()
+	time.Sleep(10 * time.Millisecond)
+
+	got := make(chan Answer, 1)
+	go func() {
+		status, done := f.WaitBundle(t.Context(), since)
+		if !done {
+			status = nil
+		}
+		got <- status
+	}()
+	select {
+	case status := <-got:
+		t.Fatalf("an old bundle ended the wait: %v", status)
+	case <-time.After(50 * time.Millisecond):
+	}
+	fresh := f.newTrack("bundle", []byte("/fresh.bundle"))
+	select {
+	case status := <-got:
+		t.Fatalf("a bundle still loading ended the wait: %v", status)
+	case <-time.After(50 * time.Millisecond):
+	}
+	fresh.end("loaded", "")
+	select {
+	case status := <-got:
+		bundle := pxMap(t, pxMap(t, status["app"])["bundle"])
+		if bundle["state"] != "loaded" {
+			t.Fatalf("status %v", status)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the end of the bundle request did not wake the wait")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	if _, done := f.WaitBundle(ctx, f.clock()+10); done {
+		t.Fatal("a wait for a later bundle finished")
+	}
+}

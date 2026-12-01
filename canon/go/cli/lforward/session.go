@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"frostline/internal/sampler"
 )
 
 // Channel is one stream to the box end of a forward: frames both ways, and what the box end said outside them.
@@ -133,25 +135,18 @@ func (d *Daemon) Run(ctx context.Context) int {
 		return 1
 	}
 	defer func() { _ = lock.Close() }()
-	flusher, flushed := make(chan struct{}), make(chan struct{})
+	flushCtx, endFlusher := context.WithCancel(ctx)
+	flushed := make(chan struct{})
 	go func() {
 		defer close(flushed)
-		tick := time.NewTicker(d.cfg.Timing.Flush)
-		defer tick.Stop()
-		for {
-			select {
-			case <-tick.C:
-				d.flush()
-			case <-flusher:
-				return
-			}
-		}
+		sampler.Heartbeat(flushCtx, sampler.WriteBehind, d.cfg.Timing.Flush, d.flush) // write-behind of the state file: the period is the point
 	}()
 	// The flusher has ended before the end is recorded and before Run returns: a write of its own still going then would put
 	// the removed state file back, or write into the store behind the caller.
-	stopFlusher := sync.OnceFunc(func() { close(flusher); <-flushed })
+	stopFlusher := sync.OnceFunc(func() { endFlusher(); <-flushed })
 	defer stopFlusher()
-	first, attempt := true, 0
+	first := true
+	reconnect := sampler.Steps(sampler.Retry, d.cfg.Timing.Steps...)
 	var downSince time.Time
 	for {
 		end := d.session(ctx, first)
@@ -173,7 +168,8 @@ func (d *Daemon) Run(ctx context.Context) int {
 		}
 		first = false
 		if end.wasUp && end.upFor >= d.cfg.Timing.Stable || downSince.IsZero() { // a channel that had been up for a while has dropped: a new outage starts now
-			downSince, attempt = time.Now(), 0
+			downSince = time.Now()
+			reconnect.Reset()
 		}
 		since := float64(downSince.UnixMilli()/100) / 10
 		d.update(func(s *State) {
@@ -186,14 +182,7 @@ func (d *Daemon) Run(ctx context.Context) int {
 			})
 			break
 		}
-		steps := d.cfg.Timing.Steps
-		wait := time.NewTimer(steps[min(attempt, len(steps)-1)])
-		select {
-		case <-wait.C:
-		case <-ctx.Done():
-			wait.Stop()
-		}
-		attempt++
+		_ = reconnect.Wait(ctx) // the reconnect delay; ctx ending is checked below
 		if ctx.Err() != nil {
 			break
 		}
@@ -414,7 +403,7 @@ func (d *Daemon) carry(ctx context.Context, mux *Mux, cut func(), over <-chan st
 			p.Close()
 		}
 	}
-	go d.pinger(mux, cut, over)
+	go d.pinger(ctx, mux, cut, over)
 	connect := func(cid uint32) {
 		fail := func(err error, boxReason string) { // the box is told the reason in general terms, never what or where the target is
 			lock.Lock()
@@ -563,37 +552,39 @@ func (d *Daemon) event(payload []byte) bool {
 // pinger keeps an idle relay entry alive and ends a channel that has gone silent, so the read loop returns and the channel is
 // replaced. Silence is checked before the ping is written and the write is bounded: a box that has stopped reading would
 // otherwise hold the write, and with it the check, forever.
-func (d *Daemon) pinger(mux *Mux, cut func(), over <-chan struct{}) {
-	tick := time.NewTicker(d.cfg.Timing.Ping)
-	defer tick.Stop()
-	for {
+func (d *Daemon) pinger(parent context.Context, mux *Mux, cut func(), over <-chan struct{}) {
+	ctx, stop := context.WithCancel(parent)
+	defer stop()
+	go func() {
 		select {
 		case <-over:
-			return
-		case <-tick.C:
+			stop()
+		case <-ctx.Done():
 		}
+	}()
+	sampler.Heartbeat(ctx, sampler.Keepalive, d.cfg.Timing.Ping, func() {
 		if mux.Silence() > d.cfg.Timing.Silence {
 			d.update(func(s *State) { s.LastError = "the box stopped answering" })
 			cut()
+			stop()
 			return
 		}
 		sent := make(chan error, 1)
 		go func() { sent <- mux.Send(FramePing, 0, []byte("k")) }()
-		wait := time.NewTimer(d.cfg.Timing.Silence)
+		writeCtx, endWrite := context.WithTimeout(ctx, d.cfg.Timing.Silence)
+		defer endWrite()
 		select {
 		case err := <-sent:
-			wait.Stop()
 			if err != nil {
 				cut()
-				return
+				stop()
 			}
-		case <-wait.C:
-			d.update(func(s *State) { s.LastError = "the box stopped reading" })
-			cut()
-			return
-		case <-over:
-			wait.Stop()
-			return
+		case <-writeCtx.Done():
+			if ctx.Err() == nil { // not the session ending: the write did not finish
+				d.update(func(s *State) { s.LastError = "the box stopped reading" })
+				cut()
+				stop()
+			}
 		}
-	}
+	})
 }

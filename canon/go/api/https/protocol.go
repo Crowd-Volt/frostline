@@ -88,6 +88,13 @@ type Revalidator interface {
 	Valid(ctx context.Context, grant Grant) bool
 }
 
+// Waker is implemented by a Revalidator that can say when its grants may have changed (a token file replaced by another
+// process). Changed returns a channel that is closed when something changed since the call; the server asks again after each
+// wake. Without it a revoke is seen at the next Limits.Revalidate; with it, at once, and Revalidate is only the net under it.
+type Waker interface {
+	Changed() <-chan struct{}
+}
+
 // Event is one finished request, as an Auditor records it. It carries names and numbers only: never arguments, typed
 // text, file names or the token secret.
 type Event struct {

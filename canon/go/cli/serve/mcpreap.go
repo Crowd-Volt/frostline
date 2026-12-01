@@ -4,6 +4,7 @@ package serve
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"strconv"
 	"strings"
@@ -11,11 +12,15 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"frostline/internal/events"
+	"frostline/internal/sampler"
 	"frostline/session"
 )
 
 const (
 	reapPoll = 50 * time.Millisecond
+	// reapRescanMax is the longest the set goes without being looked at again for new descendants.
+	reapRescanMax = 400 * time.Millisecond
 	// reapAfterKill bounds the wait for processes sent SIGKILL: one stuck in the kernel is reported, not waited for.
 	reapAfterKill = 2 * time.Second
 )
@@ -185,11 +190,11 @@ func signalAll(fds []int, signal unix.Signal) {
 
 // reap ends every process of the pipe id: those with its id, and their descendants that carry no other mark (a session
 // keeper, which outlives the pipe, carries its own).
-func reap(id string, grace time.Duration) int {
+func reap(ctx context.Context, id string, grace time.Duration) int {
 	return (&sweep{
 		root:   func(_ int, p proc) bool { return p.mark == id },
 		follow: func(p proc) bool { return p.mark == "" || p.mark == id },
-	}).end(grace)
+	}).end(ctx, grace)
 }
 
 // EndAccount ends the frostline processes of one account: every process of uid whose executable front accepts (its
@@ -205,12 +210,12 @@ func EndAccount(uid int, front func(executable string) bool, grace time.Duration
 			return err == nil && front(executable)
 		},
 		follow: func(p proc) bool { return p.uid == uid },
-	}).end(grace)
+	}).end(context.Background(), grace)
 }
 
 // end ends every process of the set: SIGTERM to each, then SIGKILL to what is left after grace. A process that appears
 // meanwhile gets the same. It returns how many were still running when it gave up.
-func (s *sweep) end(grace time.Duration) int {
+func (s *sweep) end(ctx context.Context, grace time.Duration) int {
 	s.held = map[procKey]int{}
 	defer func() {
 		for _, fd := range s.held {
@@ -222,22 +227,52 @@ func (s *sweep) end(grace time.Duration) int {
 		return 0 // a session that ended by itself, with nothing left behind
 	}
 	signalAll(first, unix.SIGTERM)
-	for deadline := time.Now().Add(grace); time.Now().Before(deadline); time.Sleep(reapPoll) {
-		added := s.collect()
-		signalAll(added, unix.SIGTERM)
-		if len(added) == 0 && len(s.running()) == 0 {
-			return 0
-		}
+	if s.drain(ctx, time.Now().Add(grace), unix.SIGTERM, 0) {
+		return 0
 	}
-	for deadline := time.Now().Add(reapAfterKill); ; time.Sleep(reapPoll) {
+	s.drain(ctx, time.Now().Add(reapAfterKill), unix.SIGKILL, unix.SIGKILL)
+	return len(s.running())
+}
+
+// drain waits until every process of the set has exited (true) or the deadline passes (false). A process that exits wakes it
+// at once (its pidfd). What has no event is a process forked since the last look, which is found by looking again: that is the
+// one sample left, and it backs off, because a set that is only waiting for its processes to die rarely grows. Each process found
+// meanwhile gets signal (none for 0, as the first round has signalled the processes it found).
+func (s *sweep) drain(ctx context.Context, deadline time.Time, signal, resend unix.Signal) bool {
+	waiter, err := events.New() // without one (no descriptors left) the set is looked at after each pause, as before the events
+	if err == nil {
+		defer waiter.Close()
+	}
+	rescan := sampler.Doubling(sampler.Descendants, reapPoll, reapRescanMax) // sampler.Descendants: a descendant has no exit event until it is found
+	for {
 		added := s.collect() // while their parents still live
+		signalAll(added, signal)
 		alive := s.running()
 		if len(added) == 0 && len(alive) == 0 {
-			return 0
+			return true
 		}
-		signalAll(alive, unix.SIGKILL)
+		if resend != 0 {
+			signalAll(alive, resend)
+		}
 		if !time.Now().Before(deadline) {
-			return len(s.running())
+			return false
+		}
+		next := time.Now().Add(rescan.Next())
+		if next.After(deadline) {
+			next = deadline
+		}
+		if waiter == nil { // no descriptors for a waiter: look again after the next rescan delay (sampler.NoInotify)
+			if sampler.Steps(sampler.NoInotify, time.Until(next)).Wait(ctx) != nil {
+				return false
+			}
+			continue
+		}
+		waiter.Reset()
+		for _, fd := range alive {
+			waiter.Add(fd, unix.POLLIN)
+		}
+		if _, err := waiter.Wait(ctx, next); err != nil {
+			return false
 		}
 	}
 }

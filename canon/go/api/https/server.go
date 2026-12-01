@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/internal/sampler"
 )
 
 // Limits bound concurrent requests and stalled streams. Zero values take the defaults.
@@ -327,32 +328,36 @@ func (s *Server) watch(ctx context.Context, cancel context.CancelCauseFunc, w ht
 	var closer atomic.Pointer[time.Timer]
 	done := make(chan struct{})
 	stopped := make(chan struct{})
+	var wake func() <-chan struct{}
+	if w, can := s.cfg.Auth.(Waker); can {
+		wake = w.Changed
+	}
+	watching, stopWatching := context.WithCancel(ctx)
 	go func() {
 		defer close(stopped)
-		tick := time.NewTicker(s.cfg.Limits.Revalidate)
-		defer tick.Stop()
-		for {
+		go func() { // done ends the watch like the request's own end does
 			select {
 			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				if rv.Valid(ctx, grant) {
-					continue
-				}
-				if ctx.Err() != nil {
-					return // the request ended on its own: that is not a revoke
-				}
-				cancel(errRevoked) // first: a write that sets its deadline after the next lines sees the cancel
-				_ = rc.SetReadDeadline(time.Now())
-				_ = rc.SetWriteDeadline(time.Now())
-				if conn != nil {
-					closer.Store(time.AfterFunc(revokeGrace, func() { _ = conn.Close() }))
-				}
-				return
+				stopWatching()
+			case <-watching.Done():
 			}
-		}
+		}()
+		_ = sampler.Wake(watching, sampler.RevokeCheck, s.cfg.Limits.Revalidate, wake, func(context.Context) (bool, error) {
+			if rv.Valid(ctx, grant) {
+				return false, nil
+			}
+			if err := ctx.Err(); err != nil {
+				return true, err // the request ended on its own: that is not a revoke
+			}
+			cancel(errRevoked) // first: a write that sets its deadline after the next lines sees the cancel
+			_ = rc.SetReadDeadline(time.Now())
+			_ = rc.SetWriteDeadline(time.Now())
+			if conn != nil {
+				closer.Store(time.AfterFunc(revokeGrace, func() { _ = conn.Close() }))
+			}
+			return true, nil
+		})
+		stopWatching()
 	}()
 	return func() {
 		close(done)

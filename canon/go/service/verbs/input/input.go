@@ -18,6 +18,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/gesture"
 	"frostline/domain/model"
+	"frostline/internal/sampler"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -128,14 +129,7 @@ func New(runner *tapservice.Runner, target Target, screens ports.ObserverOpener,
 		now: time.Now, pause: sleep}
 }
 
-func sleep(ctx context.Context, d time.Duration) {
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
-}
+func sleep(ctx context.Context, d time.Duration) { _ = sampler.Pause(ctx, d) }
 
 // delivery is a plan that may have reached the device: its failure is not "nothing was sent".
 type delivery struct {

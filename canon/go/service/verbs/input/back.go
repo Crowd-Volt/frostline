@@ -14,6 +14,7 @@ import (
 	"frostline/domain/locator"
 	"frostline/domain/model"
 	"frostline/domain/request"
+	"frostline/internal/sampler"
 	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
@@ -247,18 +248,13 @@ func (s *stepBack) repainted(ctx context.Context) {
 	s.share = math.Max(s.share, float64(differ)/float64(len(now)))
 }
 
-// pause returns once the display has presented, or after most. It never returns sooner than backSample.
-func (s *stepBack) pause(ctx context.Context, most time.Duration) {
+// awaitPresent returns once the display has presented, or after most. It never returns sooner than backSample.
+func (s *stepBack) awaitPresent(ctx context.Context, most time.Duration) {
 	began := time.Now()
 	if count, known := s.obs.Activity(ctx); known && most > backSample {
 		_ = s.obs.AwaitPresent(ctx, count, most) // a failed wait only means the next read comes after backSample
 	}
-	rest := time.NewTimer(max(0, min(backSample, most)-time.Since(began)))
-	defer rest.Stop()
-	select {
-	case <-rest.C:
-	case <-ctx.Done():
-	}
+	_ = sampler.Pause(ctx, max(0, min(backSample, most)-time.Since(began)))
 }
 
 // look reads the whole screen and says why it is another one than before, or "".
@@ -279,7 +275,7 @@ func (s *stepBack) until(ctx context.Context, deadline time.Time) (by string, lo
 		if err != nil || by != "" || !time.Now().Before(deadline) {
 			return by, looks, err
 		}
-		s.pause(ctx, min(s.app(backReadMS), time.Until(deadline)))
+		s.awaitPresent(ctx, min(s.app(backReadMS), time.Until(deadline)))
 		if err := ctx.Err(); err != nil {
 			return "", looks, fmt.Errorf("wait for the screen after back: %w", err)
 		}
@@ -301,7 +297,7 @@ func (s *stepBack) quiet(ctx context.Context, drew bool) {
 		if left <= 0 {
 			return
 		}
-		s.pause(ctx, min(left, time.Until(deadline)))
+		s.awaitPresent(ctx, min(left, time.Until(deadline)))
 		if now, ok := s.obs.Activity(ctx); known && ok && now != count {
 			count, since = now, time.Now()
 		}

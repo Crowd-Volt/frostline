@@ -12,10 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
-	"time"
 
 	"frostline/domain/model"
 	"frostline/domain/observe"
+	"frostline/internal/lockwait"
 	"frostline/internal/strictjson"
 )
 
@@ -83,24 +83,11 @@ func LockRefInput(ctx context.Context, session *ControlSession, device model.Dev
 		_ = syscall.Close(fd)
 		return nil, errShotDirectory
 	}
-	ticker := time.NewTicker(5 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		lockErr := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
-		if lockErr == nil {
-			return os.NewFile(uintptr(fd), "input.lock"), nil
-		}
-		if !errors.Is(lockErr, syscall.EWOULDBLOCK) {
-			_ = syscall.Close(fd)
-			return nil, fmt.Errorf("lock reference input: %w", lockErr)
-		}
-		select {
-		case <-ctx.Done():
-			_ = syscall.Close(fd)
-			return nil, fmt.Errorf("lock reference input: %w", ctx.Err())
-		case <-ticker.C:
-		}
+	if lockErr := lockwait.Lock(ctx, fd, syscall.LOCK_EX); lockErr != nil { // woken by the holder letting go, not looked at again and again
+		_ = syscall.Close(fd)
+		return nil, fmt.Errorf("lock reference input: %w", lockErr)
 	}
+	return os.NewFile(uintptr(fd), "input.lock"), nil
 }
 
 // openDeviceState pins the host's folder for one device under the state root (frostline-agent, or its devices/NAME): the

@@ -11,6 +11,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
+
+	"frostline/internal/events"
+	"frostline/internal/sampler"
 )
 
 // A member's served calls run as the service user, in the member's own slice of that user's systemd manager
@@ -22,7 +27,8 @@ const (
 	// servedWait is how long the processes of a killed slice have to be gone: SIGKILL ends them at once unless one is stuck
 	// in the kernel.
 	servedWait = 10 * time.Second
-	servedPoll = 50 * time.Millisecond
+	// servedLook is how often an account with no inotify instance left looks at the slice.
+	servedLook = 100 * time.Millisecond
 )
 
 // serviceAccount is Frostline's service user, whose systemd manager holds the members' served slices.
@@ -142,14 +148,14 @@ func killCgroup(dir string) error {
 
 // populated reports whether a process is left in the cgroup at dir or below it.
 func populated(dir string) (bool, error) {
-	events, err := os.ReadFile(filepath.Join(dir, "cgroup.events")) // #nosec G304 -- a cgroup file under a fixed path
+	doc, err := os.ReadFile(filepath.Join(dir, "cgroup.events")) // #nosec G304 -- a cgroup file under a fixed path
 	if gone(dir, err) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("read the state of %s: %w", filepath.Base(dir), err)
 	}
-	for line := range strings.Lines(string(events)) {
+	for line := range strings.Lines(string(doc)) {
 		switch strings.TrimSpace(line) {
 		case "populated 0":
 			return false, nil
@@ -160,7 +166,8 @@ func populated(dir string) (bool, error) {
 	return false, fmt.Errorf("read the state of %s: cgroup.events does not say whether it is populated", filepath.Base(dir))
 }
 
-// emptied waits, at most b.ServedWait, until no process is left in the cgroup at dir.
+// emptied waits, at most b.ServedWait, until no process is left in the cgroup at dir. The kernel says when the cgroup's
+// populated flag changes (a change of cgroup.events, which inotify reports), so nothing looks at it on a timer.
 func (b *Box) emptied(ctx context.Context, dir string) error {
 	wait := b.ServedWait
 	if wait == 0 {
@@ -168,17 +175,34 @@ func (b *Box) emptied(ctx context.Context, dir string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
-	tick := time.NewTicker(servedPoll)
-	defer tick.Stop()
+	watch, err := events.WatchPath(filepath.Join(dir, "cgroup.events"), events.Modified) // before the first read: no change is missed
+	if err != nil && gone(dir, errors.Unwrap(err)) {
+		return nil
+	}
+	var waiter *events.Waiter
+	if err == nil {
+		defer watch.Close()
+		if waiter, err = events.New(); err == nil {
+			defer waiter.Close()
+		}
+	}
+	again := sampler.Steps(sampler.NoInotify, servedLook)
 	for {
-		left, err := populated(dir)
-		if err != nil || !left {
-			return err
+		left, perr := populated(dir)
+		if perr != nil || !left {
+			return perr
 		}
-		select {
-		case <-ctx.Done():
+		if err != nil || watch == nil || waiter == nil { // no inotify instance to be had: look again after a pause
+			if again.Wait(ctx) != nil {
+				return fmt.Errorf("processes are still left in %s", dir)
+			}
+			continue
+		}
+		waiter.Reset()
+		waiter.Add(watch.Fd(), unix.POLLIN)
+		if _, werr := waiter.Wait(ctx, time.Time{}); werr != nil {
 			return fmt.Errorf("processes are still left in %s", dir)
-		case <-tick.C:
 		}
+		watch.Drain()
 	}
 }

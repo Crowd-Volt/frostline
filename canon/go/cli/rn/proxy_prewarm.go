@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"frostline/internal/sampler"
 )
 
 // readyWrite is the front's ready signal. `ready` means the manifest is held (a request is answered at once); `pass` and
@@ -226,35 +228,21 @@ func (f *Front) Prewarm(ctx context.Context, limit time.Duration) Answer {
 // project, another runtime): a check that does not answer, confirmed once a second later, drops every held copy. Every
 // tick also prunes copies past the staleness window, so `ready` never outlives the last servable copy.
 func (f *Front) HealthLoop(ctx context.Context) {
-	for {
-		if !wait(ctx, f.tun.health) {
-			return
-		}
+	// Heartbeat: Metro is a server we did not start, so nothing tells us when it stops answering (sampler.ForeignServer).
+	sampler.Heartbeat(ctx, sampler.ForeignServer, f.tun.health, func() {
 		f.pruneManifests()
 		ok := f.checkUpstream(ctx).Answering
 		f.manMu.Lock()
 		held := len(f.manifests)
 		f.manMu.Unlock()
 		if ok || held == 0 {
-			continue
+			return
 		}
-		if !wait(ctx, time.Second) { // confirm: one refused or timed-out check can be a busy blip
+		if sampler.Pause(ctx, time.Second) != nil { // confirm: one refused or timed-out check can be a busy blip
 			return
 		}
 		if !f.checkUpstream(ctx).Answering {
 			f.dropAll("Metro at " + f.UpstreamName() + " stopped answering (a restarted Metro may serve a different project)")
 		}
-	}
-}
-
-// wait is time.sleep(d) that ends early (false) with ctx.
-func wait(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-		return false
-	case <-t.C:
-		return true
-	}
+	})
 }

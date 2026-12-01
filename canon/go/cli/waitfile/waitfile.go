@@ -18,61 +18,51 @@ import (
 	"time"
 )
 
-const (
-	defaultTimeoutS = 300.0
-	period          = 250 * time.Millisecond
-	slowPolls       = 40
-)
+const defaultTimeoutS = 300.0
+
+// Arm starts watching a path and returns what waits for it to change: wait blocks until the path (or the nearest folder that
+// exists above it) changes, within passes, or ctx ends, and reports false only when ctx ended; done ends the watch. The watch is
+// made before the path is looked at, so a change between the look and the wait is not lost.
+type Arm func(ctx context.Context, path string) (wait func(ctx context.Context, within time.Duration) bool, done func())
 
 // Run answers the call when it is a wait for a file and reports false for any other wait or verb. jsonMode is the caller's
-// --json. sleep waits d or until ctx ends (nil: the real clock); it reports whether it ran its time. The service user never takes a file wait.
-func Run(ctx context.Context, tokens []string, jsonMode bool, stdout, stderr io.Writer, sleep func(context.Context, time.Duration) bool, asService bool) (int, bool) {
+// --json. arm starts a watch (nil: inotify). The service user never takes a file wait.
+func Run(ctx context.Context, tokens []string, jsonMode bool, stdout, stderr io.Writer, arm Arm, asService bool) (int, bool) {
 	arg, timeout, ok := parse(tokens)
 	if !ok || asService { // the service user sees every path of the box: its wait for a file is the core's, which confines a member
 		return 0, false
 	}
-	if sleep == nil {
-		sleep = realSleep
+	if arm == nil {
+		arm = armInotify
 	}
 	started := time.Now()
-	polls := 0
 	var seen map[string]any
 	for {
-		polls++
+		wait, endWatch := arm(ctx, expand(arg))
 		done, now, stop := check(arg)
 		seen = now
 		waited := time.Since(started).Seconds()
 		switch {
 		case stop != nil:
+			endWatch()
 			stop["ok"], stop["error"], stop["for"], stop["arg"], stop["cmd"], stop["waited_s"] = false, "stopped", "file", arg, "wait", round(waited, 2)
 			return finish(stop, jsonMode, stdout, stderr, 1), true
 		case done:
+			endWatch()
 			out := map[string]any{"ok": true, "for": "file", "waited_s": round(waited, 2), "seen": seen, "arg": arg, "cmd": "wait"}
 			return finish(out, jsonMode, stdout, stderr, 0), true
 		case waited >= timeout:
+			endWatch()
 			out := map[string]any{"ok": false, "error": "timeout", "for": "file", "waited_s": round(waited, 2), "timeout_s": timeout, "seen": seen,
 				"message": "file " + arg + " did not happen within " + g(timeout) + " s (wall time); last seen: " + brief(seen),
 				"next":    "ls -la " + arg + "   (who writes it?)", "arg": arg, "cmd": "wait"}
 			return finish(out, jsonMode, stdout, stderr, 5), true
 		}
-		wait := period
-		if polls >= slowPolls {
-			wait *= 4
-		}
-		if !sleep(ctx, min(wait, time.Duration((timeout-waited)*float64(time.Second)))) {
+		ran := wait(ctx, time.Duration((timeout-waited)*float64(time.Second)))
+		endWatch()
+		if !ran {
 			return 130, true
 		}
-	}
-}
-
-func realSleep(ctx context.Context, d time.Duration) bool {
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-t.C:
-		return true
-	case <-ctx.Done():
-		return false
 	}
 }
 

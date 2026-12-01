@@ -1,0 +1,135 @@
+package sampler_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"frostline/internal/sampler"
+)
+
+func TestUntilNeedsAReason(t *testing.T) {
+	err := sampler.Until(t.Context(), sampler.Reason{}, time.Millisecond, func(context.Context) (bool, error) { return true, nil })
+	if !errors.Is(err, sampler.ErrNoReason) {
+		t.Fatalf("a sampled condition with no reason: %v", err)
+	}
+}
+
+func TestEveryReasonSaysWhy(t *testing.T) {
+	for _, r := range []sampler.Reason{sampler.PixelStill, sampler.ValueStill, sampler.CPURate, sampler.ForeignServer,
+		sampler.AXTree, sampler.Descendants, sampler.NoDisplay, sampler.ForeignFile, sampler.RevokeCheck, sampler.Keepalive,
+		sampler.WriteBehind, sampler.Watchdog, sampler.Retry, sampler.NoInotify} {
+		if r.String() == "" || len(r.Why()) < 20 {
+			t.Errorf("reason %q has no written why", r)
+		}
+	}
+}
+
+func TestUntilProbesAtOnceAndThenEveryPeriod(t *testing.T) {
+	calls := 0
+	err := sampler.Until(t.Context(), sampler.PixelStill, time.Millisecond, func(context.Context) (bool, error) {
+		calls++
+		return calls == 3, nil
+	})
+	if err != nil || calls != 3 {
+		t.Fatalf("calls %d err %v", calls, err)
+	}
+}
+
+func TestUntilStopsOnAProbeError(t *testing.T) {
+	boom := errors.New("boom")
+	if err := sampler.Until(t.Context(), sampler.CPURate, time.Millisecond, func(context.Context) (bool, error) { return false, boom }); !errors.Is(err, boom) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestUntilEndsWithItsContext(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	err := sampler.Until(ctx, sampler.ForeignServer, time.Hour, func(context.Context) (bool, error) { return false, nil })
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err %v", err)
+	}
+}
+
+func TestWakeProbesWhenTheEventFiresNotAfterThePeriod(t *testing.T) {
+	wake := make(chan struct{})
+	probes := make(chan struct{}, 4)
+	done := make(chan error, 1)
+	go func() {
+		n := 0
+		done <- sampler.Wake(t.Context(), sampler.PixelStill, time.Hour, func() <-chan struct{} { return wake }, func(context.Context) (bool, error) {
+			probes <- struct{}{}
+			n++
+			return n == 2, nil
+		})
+	}()
+	<-probes // the probe at once
+	wake <- struct{}{}
+	<-probes
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBackoffStepsAndRepeatsTheLast(t *testing.T) {
+	b := sampler.Steps(sampler.Retry, 1, 2, 3)
+	got := make([]time.Duration, 0, 5)
+	for range 5 {
+		got = append(got, b.Next())
+	}
+	want := []time.Duration{1, 2, 3, 3, 3}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("steps %v want %v", got, want)
+		}
+	}
+	b.Reset()
+	if b.Next() != 1 {
+		t.Fatal("reset did not start again")
+	}
+	if (&sampler.Backoff{}).Next() != 0 {
+		t.Fatal("the zero backoff must not wait")
+	}
+}
+
+func TestDoublingStopsAtItsCeiling(t *testing.T) {
+	b := sampler.Doubling(sampler.Retry, 5*time.Millisecond, time.Second)
+	var last time.Duration
+	for range 20 {
+		d := b.Next()
+		if d > time.Second || d < last {
+			t.Fatalf("step %v after %v", d, last)
+		}
+		last = d
+	}
+	if last != time.Second {
+		t.Fatalf("ends at %v", last)
+	}
+}
+
+func TestPauseEndsWithItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := sampler.Pause(ctx, time.Hour); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err %v", err)
+	}
+	if err := sampler.Pause(t.Context(), time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHeartbeatBeatsUntilItsContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	beats := 0
+	sampler.Heartbeat(ctx, sampler.Keepalive, time.Millisecond, func() {
+		beats++
+		if beats == 3 {
+			cancel()
+		}
+	})
+	if beats != 3 {
+		t.Fatalf("beats %d", beats)
+	}
+}

@@ -27,6 +27,7 @@ import (
 	"frostline/api/wire"
 	"frostline/domain/model"
 	"frostline/domain/principal"
+	"frostline/internal/sampler"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/calllog"
@@ -288,23 +289,20 @@ func serve(args []string) error {
 	}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(l) }()
-	watchdog := time.NewTicker(10 * time.Second)
-	defer watchdog.Stop()
-	for {
-		select {
-		case <-sigs:
-			srv.Stop()
-			return nil
-		case err := <-served:
-			if err != nil && !errors.Is(err, net.ErrClosed) {
-				return err
-			}
-			return nil
-		case <-watchdog.C:
-			if notify != nil {
-				notify("WATCHDOG=1") // the main loop only: one stuck call never restarts the box
-			}
+	h, stop := context.WithCancel(context.Background())
+	defer stop()
+	if notify != nil {
+		go sampler.Heartbeat(h, sampler.Watchdog, 10*time.Second, func() { notify("WATCHDOG=1") })
+	}
+	select {
+	case <-sigs:
+		srv.Stop()
+		return nil
+	case err := <-served:
+		if err != nil && !errors.Is(err, net.ErrClosed) {
+			return err
 		}
+		return nil
 	}
 }
 
