@@ -343,7 +343,7 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	args, yes := *service.RecordArguments(c.Args), true
 	args.Background, args.Stop, args.Status = nil, nil, nil
 	args.Background, args.Stop = map[bool]*bool{true: &yes}[fresh], map[bool]*bool{false: &yes}[fresh]
-	scope, err := readRecordScope(ctx, t.b.owners, c.Device, c.Gen, fresh)
+	scope, err := readRecordScope(ctx, t.b.owners, c.Device, 0, fresh)
 	if err != nil {
 		return nil, lifecycleverbs.ErrTakeSession
 	}
@@ -366,7 +366,7 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	}
 	d.blobs = t.b.blobs
 	return recordTake{recordDirectory: d, b: t.b, check: func() error {
-		if latest, scopeErr := readRecordScope(ctx, t.b.owners, c.Device, c.Gen, fresh); scopeErr != nil || latest != scope {
+		if latest, scopeErr := readRecordScope(ctx, t.b.owners, c.Device, 0, fresh); scopeErr != nil || latest != scope {
 			return errRecordSession
 		}
 		return nil

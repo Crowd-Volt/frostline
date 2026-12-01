@@ -1,0 +1,498 @@
+package service
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"slices"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"frostline/api/wire"
+	"frostline/domain/device"
+	"frostline/domain/principal"
+)
+
+// fakeClock is the actors' time in tests: it moves only when the test advances it.
+type fakeClock struct {
+	now    time.Time
+	timers []*fakeTimer
+	mu     sync.Mutex
+}
+
+type fakeTimer struct {
+	at   time.Time
+	f    func()
+	done bool
+}
+
+func newFakeClock() *fakeClock { return &fakeClock{now: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)} }
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) AfterFunc(d time.Duration, f func()) func() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	t := &fakeTimer{at: c.now.Add(d), f: f}
+	c.timers = append(c.timers, t)
+	return func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		was := !t.done
+		t.done = true
+		return was
+	}
+}
+
+// Advance moves the clock and fires the timers that came due, in order, outside its lock.
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	var due []*fakeTimer
+	for _, t := range c.timers {
+		if !t.done && !t.at.After(c.now) {
+			t.done = true
+			due = append(due, t)
+		}
+	}
+	c.mu.Unlock()
+	slices.SortFunc(due, func(a, b *fakeTimer) int { return a.at.Compare(b.at) })
+	for _, t := range due {
+		t.f()
+	}
+}
+
+// crash makes a device's loop panic: the supervisor's test.
+type crash struct{}
+
+func (crash) deliver(*actor) { panic("the loop fails") }
+
+// inspection reads a device's state through its loop: consistent with every message sent before it.
+type inspection struct{ reply chan device.View }
+
+func (m inspection) deliver(a *actor) { m.reply <- a.state.View() }
+
+// inspect is the device as its loop sees it now; a device with no actor is idle.
+func (d *devices) inspect(id wire.DeviceID) device.View {
+	d.mu.Lock()
+	_, live := d.live[id]
+	d.mu.Unlock()
+	if !live {
+		return device.New(d.limits).View()
+	}
+	a := d.acquire(id) // raced with a retirement: a fresh actor is as idle
+	reply := make(chan device.View, 1)
+	a.inbox <- inspection{reply: reply}
+	d.release(a)
+	return <-reply
+}
+
+func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func testDevices(t *testing.T) (*devices, *fakeClock) {
+	t.Helper()
+	clock := newFakeClock()
+	return newDevices(clock, quiet()), clock
+}
+
+func dcall(class device.Class, uid uint32, screen bool) device.Call {
+	return device.Call{ID: rand.Text(), Sender: device.Sender{UID: uid, Account: "u" + strconv.Itoa(int(uid))},
+		Class: class, Screen: screen, Carries: screen}
+}
+
+func noCancel(error) {}
+
+func mustAdmit(t *testing.T, d *devices, id wire.DeviceID, c device.Call) *turn {
+	t.Helper()
+	place, err := d.admit(t.Context(), id, c, noCancel)
+	if err != nil {
+		t.Fatalf("admit %s: %v", c.ID, err)
+	}
+	return place
+}
+
+// settled waits until device d1's loop has taken every event sent so far and its view satisfies ok.
+func settled(t *testing.T, d *devices, ok func(device.View) bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		v := d.inspect("d1")
+		if ok(v) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the device never got there: %+v", v)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestAFullDeviceAnswersBusyAndAnotherDeviceIsNotAffected(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	held := make([]*turn, 0, QueueBound)
+	for i := range QueueBound {
+		held = append(held, mustAdmit(t, d, "d1", dcall(Shared, uint32(1000+i%3), false))) //nolint:gosec // small
+	}
+	_, err := d.admit(t.Context(), "d1", dcall(Shared, 2000, false), noCancel)
+	if err == nil || err.Code != wire.CodeBusy || err.Effect != wire.EffectNone || string(err.Data) != `{"reason":"queue-full"}` {
+		t.Fatalf("a full device admitted a call: %v", err)
+	}
+	mustAdmit(t, d, "d2", dcall(Shared, 2000, false)).finish()
+	held[0].finish()
+	held[0].finish() // idempotent
+	mustAdmit(t, d, "d1", dcall(Shared, 2000, false)).finish()
+	for _, h := range held[1:] {
+		h.finish()
+	}
+}
+
+func TestOneAccountHoldsAtMostItsShareOfADevice(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	for range MaxPerUIDPerDevice {
+		mustAdmit(t, d, "d1", dcall(Shared, 1001, false))
+	}
+	if _, err := d.admit(t.Context(), "d1", dcall(Shared, 1001, false), noCancel); err == nil {
+		t.Fatal("one account filled more than its share")
+	}
+	mustAdmit(t, d, "d1", dcall(Shared, 1002, false))
+}
+
+func TestExclusiveCallsRunOneAtATimeAndAWaiterThatLeavesFreesItsPlace(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	first := mustAdmit(t, d, "d1", dcall(Exclusive, 1000, true))
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	_, err := d.admit(ctx, "d1", dcall(Exclusive, 1000, true), noCancel)
+	if err == nil || err.Code != wire.CodeDeadline || err.Effect != wire.EffectNone || err.Message != "the call ended while it waited for its device; nothing was sent" {
+		t.Fatalf("a second exclusive call ran beside the first: %v", err)
+	}
+	got := make(chan *turn, 1)
+	go func() {
+		place, _ := d.admit(t.Context(), "d1", dcall(Exclusive, 1000, true), noCancel)
+		got <- place
+	}()
+	settled(t, d, func(v device.View) bool { return len(v.Waiting) == 1 })
+	first.finish()
+	select {
+	case place := <-got:
+		if place == nil {
+			t.Fatal("no turn")
+		}
+		place.finish()
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiter never got its turn")
+	}
+	settled(t, d, func(v device.View) bool { return len(v.Running) == 0 && len(v.Waiting) == 0 })
+}
+
+// A screen verb waits for a settle still running on its device; a verb that never touches the screen does not; and every verb
+// in the manifest is one or the other (REVIEW-1810 B1). The Python CLI's verbs wait on the hold file instead (TestAWatchHolds...).
+func TestEveryDeviceVerbWaitsForTheSettleUnlessItNeverTouchesTheScreen(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	tap := mustAdmit(t, d, "d1", dcall(Exclusive, 1000, true))
+	tap.tailBegan(func() {})
+	manifest, err := ManifestFromSchema(catalog(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, verb := range manifest.verbs {
+		want := settlesFirst(&verb)
+		wait := 5 * time.Second // a call that does not wait for the settle starts at once: never let a slow box fail it
+		if want {
+			wait = 30 * time.Millisecond
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), wait)
+		place, aerr := d.admit(ctx, "d1", deviceCallOf(wire.CallID("v-"+name), &verb, "", principal.Principal{UID: 1000}, Shared, time.Time{}), noCancel)
+		cancel()
+		if screen := verb.Guard.Screen; screen == nil || *screen != want {
+			t.Errorf("%s: guard.screen %v", name, screen)
+		}
+		ranOut := aerr != nil && aerr.Code == wire.CodeDeadline && aerr.Message == "the call ran out of time waiting for the previous input's screen to settle; nothing was sent"
+		if (place == nil) != want || ranOut != want {
+			t.Errorf("%s: waited for the settle = %v (%v); want %v", name, place == nil, aerr, want)
+		}
+		place.finish()
+	}
+	tap.tailEnded(nil)
+	tap.finish()
+}
+
+func deviceCallFor(verb string) device.Call {
+	v := &Verb{Name: verb, Impl: ImplGo}
+	return deviceCallOf(wire.CallID(verb), v, "", principal.Principal{}, Exclusive, time.Time{})
+}
+
+// The service account makes every delegated call with its own uid: alice's input result is hers alone, and bob's next call on
+// the same device, made by the same service uid for bob, does not take it (REVIEW-1810 B3). A result put back keeps its owner.
+func TestADelegatedCallsTailResultGoesToTheAccountItWasMadeFor(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	as := func(acct string) device.Sender {
+		return senderOf(principal.Principal{UID: svcUID, Account: acct, Delegated: true})
+	}
+	call := func(by device.Sender) device.Call {
+		return device.Call{ID: rand.Text(), Sender: by, Class: Shared, Screen: true, Carries: true}
+	}
+	in := mustAdmit(t, d, "shared", device.Call{ID: "in", Sender: as("alice"), Class: Exclusive, Screen: true})
+	in.tailBegan(func() {})
+	in.tailEnded(&Tail{JSON: json.RawMessage(`{"cmd":"tap","id":"alice-req"}`)})
+	in.finish()
+	for _, other := range []device.Sender{as("bob"), {UID: svcUID, Account: "svc"}, {UID: 1000, Account: "alice"}} {
+		place := mustAdmit(t, d, "shared", call(other))
+		if place.Previous != nil {
+			t.Fatalf("%+v took alice's previous_input", other)
+		}
+		place.finish()
+	}
+	mine := mustAdmit(t, d, "shared", call(as("alice")))
+	if mine.Previous == nil {
+		t.Fatal("alice's own result is gone after the others were refused")
+	}
+	mine.putBack(as("alice"), mine.Previous)
+	mine.finish()
+	if p := mustAdmit(t, d, "shared", call(as("bob"))); p.Previous != nil {
+		t.Fatal("a result put back lost its owner")
+	}
+	if p := mustAdmit(t, d, "shared", call(as("alice"))); p.Previous == nil {
+		t.Fatal("a result put back was lost")
+	}
+}
+
+func TestAStoppingCallEndsTheWatchAndAResultExpires(t *testing.T) {
+	t.Parallel()
+	d, clock := testDevices(t)
+	tap := mustAdmit(t, d, "d1", dcall(Exclusive, 1000, true))
+	stopped := make(chan struct{})
+	tap.tailBegan(func() { close(stopped) })
+	down := deviceCallFor("down")
+	go func() { mustAdmit(t, d, "d1", down).finish() }()
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("down did not end the watch")
+	}
+	tap.tailEnded(nil)
+	tap.finish()
+	settled(t, d, func(v device.View) bool { return len(v.Running) == 0 && v.Watcher == "" })
+	again := mustAdmit(t, d, "d1", dcall(Exclusive, 1000, true))
+	again.tailBegan(func() {})
+	again.tailEnded(&Tail{})
+	again.finish()
+	settled(t, d, func(v device.View) bool { return v.Kept })
+	clock.Advance(tailKeep)
+	if n := actorsLeft(t, d); n != 0 {
+		t.Fatalf("the expired result kept its device alive: %d actors", n)
+	}
+}
+
+// actorsLeft waits for every actor to retire and says how many are left.
+func actorsLeft(t *testing.T, d *devices) int {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for d.Len() != 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	return d.Len()
+}
+
+func TestAnOverdueCallWedgesItsDeviceUntilItEnds(t *testing.T) {
+	t.Parallel()
+	d, clock := testDevices(t)
+	c := dcall(Exclusive, 1000, true)
+	c.Deadline = clock.Now().Add(time.Minute)
+	stuck := mustAdmit(t, d, "d1", c)
+	clock.Advance(time.Minute + WatchdogGrace - time.Millisecond)
+	if v := d.inspect("d1"); v.Phase != "reachable" {
+		t.Fatal("wedged before its time")
+	}
+	clock.Advance(time.Millisecond)
+	settled(t, d, func(v device.View) bool { return v.Phase == "wedged" && v.WedgedBy == c.ID })
+	_, err := d.admit(t.Context(), "d1", dcall(Shared, 1002, false), noCancel)
+	if err == nil || err.Code != wire.CodeBusy || string(err.Data) != `{"reason":"wedged"}` {
+		t.Fatalf("a wedged device admitted a call: %v", err)
+	}
+	stuck.finish()
+	settled(t, d, func(v device.View) bool { return v.Phase == "reachable" })
+	mustAdmit(t, d, "d1", dcall(Shared, 1002, false)).finish()
+	// A call that ended before its watchdog fires wedges nothing.
+	c2 := dcall(Exclusive, 1000, true)
+	c2.Deadline = clock.Now().Add(time.Second)
+	mustAdmit(t, d, "d1", c2).finish()
+	clock.Advance(time.Hour)
+	if n := actorsLeft(t, d); n != 0 {
+		t.Fatal("a late watchdog brought the device back")
+	}
+}
+
+func TestIdleDevicesAreRetired(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	for i := range 2000 {
+		mustAdmit(t, d, wire.DeviceID("dev-"+strconv.Itoa(i)), dcall(Shared, 1000, false)).finish()
+	}
+	if n := actorsLeft(t, d); n != 0 {
+		t.Fatalf("%d actors held after 2k calls on distinct names", n)
+	}
+}
+
+// A full inbox is a busy answer, not a hang.
+func TestAFullInboxIsBusy(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	stalled := &actor{reg: d, id: "d1", inbox: make(chan message, inboxSize), done: make(chan struct{})}
+	d.live["d1"] = stalled // a loop that never reads
+	for range inboxBound {
+		go func() { _, _ = d.admit(t.Context(), "d1", dcall(Shared, 1000, false), noCancel) }()
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(stalled.inbox) < inboxBound && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	_, err := d.admit(t.Context(), "d1", dcall(Shared, 1000, false), noCancel)
+	if err == nil || err.Code != wire.CodeBusy || string(err.Data) != `{"reason":"inbox-full"}` {
+		t.Fatalf("%v", err)
+	}
+	for range inboxBound { // answer the stalled calls, so their callers end
+		if m, ok := (<-stalled.inbox).(*admission); ok {
+			m.verdict <- verdict{refused: device.QueueFull}
+		}
+	}
+	close(stalled.done)
+}
+
+// A caller that gives up while its call waits is answered at once, whatever the loop was doing: its leave never overtakes its
+// own admission (REVIEW-E0d-1 B1: on two channels it did, 20 of 40 times).
+func TestACallerThatGivesUpIsAnsweredAtOnce(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	holder := mustAdmit(t, d, "d1", dcall(Exclusive, 1000, true))
+	for range 200 {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		done := make(chan *Failure, 1)
+		go func() { _, e := d.admit(ctx, "d1", dcall(Exclusive, 1001, true), noCancel); done <- e }()
+		mustAdmit(t, d, "d1", dcall(Shared, 1002, false)).finish() // keep the loop busy beside it
+		select {
+		case e := <-done:
+			if e == nil || e.Code != wire.CodeDeadline {
+				t.Fatalf("%v", e)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a caller that gave up still waits")
+		}
+	}
+	holder.finish()
+	if n := actorsLeft(t, d); n != 0 {
+		t.Fatalf("%d actors left", n)
+	}
+}
+
+// The supervisor: a loop that panics answers what waited (nothing was sent), cancels what ran (so a started mutation ends
+// OutcomeUnknown), and lets nothing start beside a call that still runs.
+func TestACrashedLoopIsRebuiltAroundTheCallsStillRunning(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	var cause atomic.Value
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	mut, err := d.admit(ctx, "d1", device.Call{ID: "m1", Sender: device.Sender{UID: 1000}, Class: Exclusive, Screen: true},
+		func(c error) { cause.Store(c); cancel(c) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	var watchEnded atomic.Bool
+	mut.tailBegan(func() { watchEnded.Store(true) })
+	waited := make(chan *Failure, 1)
+	go func() { _, e := d.admit(t.Context(), "d1", dcall(Exclusive, 1001, true), noCancel); waited <- e }()
+	settled(t, d, func(v device.View) bool { return len(v.Waiting) == 1 })
+	a := d.acquire("d1")
+	a.inbox <- crash{}
+	d.release(a)
+	if e := <-waited; e == nil || e.Code != wire.CodeServiceRestarting || e.Effect != wire.EffectNone {
+		t.Fatalf("the waiter heard %v", e)
+	}
+	if got, _ := cause.Load().(error); !errors.Is(got, errDeviceRestarted) || !watchEnded.Load() {
+		t.Fatalf("the running call was not cancelled (%v) or its watch not ended", got)
+	}
+	after := d.inspect("d1")
+	if !slices.Equal(after.Running, []string{"m1"}) || len(after.Waiting) != 0 || after.Watcher != "m1" || after.Holder != "m1" {
+		t.Fatalf("the rebuilt device lost the running call: %+v", after)
+	}
+	s := &Server{}
+	out := s.settle(ctx, Reply{Started: true}, true)
+	if out.Err == nil || out.Err.Code != wire.CodeOutcomeUnknown {
+		t.Fatalf("a started mutation ended %v", out.Err)
+	}
+	if out := s.settle(ctx, Reply{}, false); out.Err == nil || out.Err.Code != wire.CodeServiceRestarting {
+		t.Fatalf("a read ended %v", out.Err)
+	}
+	short, stop := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer stop()
+	if _, e := d.admit(short, "d1", dcall(Exclusive, 1001, true), noCancel); e == nil || e.Code != wire.CodeDeadline {
+		t.Fatalf("an input started beside the call that still ran: %v", e)
+	}
+	mut.tailEnded(nil)
+	mut.finish()
+	mustAdmit(t, d, "d1", dcall(Exclusive, 1001, true)).finish()
+}
+
+// Many callers on two devices at once, under the race detector: an Exclusive call never runs beside another on its device,
+// and every call gets its turn.
+func TestConcurrentCallersNeverShareAnExclusiveTurn(t *testing.T) {
+	t.Parallel()
+	d, clock := testDevices(t)
+	var inside [2]atomic.Int32
+	var wg sync.WaitGroup
+	for g := range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 60 {
+				dev := (g + i) % 2
+				class := Shared
+				if (g+i)%3 != 0 {
+					class = Exclusive
+				}
+				c := dcall(class, uint32(1000+g), i%2 == 0) //nolint:gosec // small
+				place, err := d.admit(context.Background(), wire.DeviceID("d"+strconv.Itoa(dev)), c, noCancel)
+				if err != nil {
+					if err.Code == wire.CodeBusy {
+						continue
+					}
+					t.Error(err)
+					return
+				}
+				if class == Exclusive {
+					if inside[dev].Add(1) != 1 {
+						t.Error("two exclusive calls on one device")
+					}
+					if i%4 == 1 {
+						place.tailBegan(func() {})
+						place.tailEnded(&Tail{Line: c.ID})
+					}
+					inside[dev].Add(-1)
+				}
+				place.finish()
+			}
+		}()
+	}
+	wg.Wait()
+	clock.Advance(tailKeep)
+	if n := actorsLeft(t, d); n != 0 {
+		t.Fatalf("%d actors left", n)
+	}
+}

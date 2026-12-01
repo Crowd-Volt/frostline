@@ -189,7 +189,7 @@ func TestDeviceNamesAreValidatedBeforeAnythingIsQueued(t *testing.T) {
 			t.Fatalf("%s: %+v", d, r)
 		}
 	}
-	if n := b.srv.Scheduler().Len(); n != 0 {
+	if n := b.srv.DeviceActors(); n != 0 {
 		t.Fatalf("%d scheduler entries", n)
 	}
 }
@@ -230,7 +230,7 @@ func TestTenThousandSequentialCallsDoNotGrow(t *testing.T) {
 	if after := runtime.NumGoroutine(); after > before+5 {
 		t.Fatalf("goroutines %d → %d", before, after)
 	}
-	if n := b.srv.Scheduler().Len(); n != 0 {
+	if n := b.srv.DeviceActors(); n != 0 {
 		t.Fatalf("%d scheduler entries after 10k calls", n)
 	}
 }

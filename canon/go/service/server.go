@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"runtime/pprof"
 	"slices"
 	"strconv"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/device"
 	"frostline/domain/model"
 	"frostline/domain/principal"
 	"frostline/ports"
@@ -98,7 +98,6 @@ type Request struct {
 	// Caller is who the call is made as, built once by the permission stage (and promoted: c.Principal, c.Team, c.Origin).
 	Caller
 	TTY    wire.TTY
-	Gen    uint64
 	Remote bool
 }
 
@@ -135,9 +134,11 @@ type Config struct {
 	SettleHold func(device string, until time.Time) (release func())
 	// Release is told, when a call ends, which parked blobs it announced (by Park or by a handler that parked its own). The
 	// store holds each of them against eviction while the call runs and keeps them pinned for the pin window after this.
-	Release  func(p principal.Principal, shas []string)
-	Log      *slog.Logger
-	Notify   func(state string)
+	Release func(p principal.Principal, shas []string)
+	Log     *slog.Logger
+	Notify  func(state string)
+	// Clock is the device actors' time (actor.go); nil is the wall clock.
+	Clock    Clock
 	EnvKeep  EnvKeep
 	DrainCap time.Duration
 }
@@ -170,8 +171,8 @@ type Server struct {
 	callsUID   map[uint32]int // calls other than store calls, from the decoded verb to the end of the call
 	storesUID  map[uint32]int // store calls
 	admitting  semaphore
-	sched      *Scheduler
-	tails      *tails
+	box        *box
+	devices    *devices
 	stopped    chan struct{}
 	inflight   map[wire.CallID]*running
 	acceptDone chan struct{}
@@ -223,13 +224,16 @@ func NewServer(config *Config) (*Server, error) {
 	if cfg.Log == nil {
 		cfg.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads, Facts: cfg.Facts}, sched: NewScheduler(QueueBound), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
-		acceptDone: make(chan struct{}), tails: newTails(),
-		inflight: map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, storesUID: map[uint32]int{}, state: Starting}, nil
+	if cfg.Clock == nil {
+		cfg.Clock = wallClock{}
+	}
+	return &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads, Facts: cfg.Facts}, box: newBox(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
+		acceptDone: make(chan struct{}),
+		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, storesUID: map[uint32]int{}, state: Starting}, nil
 }
 
-// Scheduler exposes the device scheduler (tests).
-func (s *Server) Scheduler() *Scheduler { return s.sched }
+// DeviceActors is how many devices have a live actor (tests: idle devices are retired, so it does not grow with names seen).
+func (s *Server) DeviceActors() int { return s.devices.Len() }
 
 // State is the service's lifecycle state.
 func (s *Server) State() State {
@@ -824,10 +828,11 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 		// own lane, so one member's calls never fill another's queue.
 		device = wire.DeviceID("-" + strconv.FormatUint(uint64(p.UID), 10))
 	}
+	// A store call (`_session`, `_owner`) never reaches a device: it has its own lane in the box (box.go). Every other call is
+	// Shared or Exclusive on its device.
+	store := authz.StoreVerb(verb.Name)
 	class := Shared
-	if authz.StoreVerb(verb.Name) {
-		class = Store
-	} else if verb.Impl == ImplGo && !isRead(verb.Name) && verb.Guard.DeviceGate == "owner" && !s.concurrent(verb.Name) {
+	if verb.Impl == ImplGo && !isRead(verb.Name) && verb.Guard.DeviceGate == "owner" && !s.concurrent(verb.Name) {
 		class = Exclusive
 	}
 	// Read frames from the caller while the call waits and runs: stdin (for a verb that reads it), stdin_eof, cancel; a
@@ -849,21 +854,30 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 		_ = wc.Unix().CloseRead() // the reader, which never blocks on the handler, returns from Recv
 		<-readerDone
 	}()
-	if stopsSettle(verb.Name, args.Sub()) {
-		s.tails.cancel(device) // a settle watch on a device that stops or starts over means nothing, and must not hold its turn
-	}
-	ticket, berr := s.sched.Admit(ctx, device, p.UID, class)
+	s.mu.Lock()
+	s.seq++
+	id := wire.CallID(fmt.Sprintf("%s-%d", string(w.ID), s.seq))
+	s.mu.Unlock()
+	leave, berr := s.box.take(p.UID, store)
 	if berr != nil {
 		step(CeRefused)
 		s.refuse(c, string(w.Verb), w.Output, berr)
 		return
 	}
-	defer ticket.Release()
+	defer leave()
+	var place *turn
+	if !store {
+		// The device's actor decides when the call runs: a mutation's turn, the settle of the last input for a call that reads or
+		// changes the screen, and what that input left for this call to carry (actor.go, domain/device).
+		place, berr = s.devices.admit(ctx, device, deviceCallOf(id, &verb, args.Sub(), p, class, deadline), cancel)
+		if berr != nil {
+			step(CeRefused)
+			s.refuse(c, string(w.Verb), w.Output, berr)
+			return
+		}
+		defer place.finish()
+	}
 	step(CeQueued)
-	s.mu.Lock()
-	s.seq++
-	id := wire.CallID(fmt.Sprintf("%s-%d", string(w.ID), s.seq))
-	s.mu.Unlock()
 	if err := c.send(wire.Accepted{Call: id}); err != nil {
 		return
 	}
@@ -919,10 +933,13 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	}
 	call := &Request{Stages: &Stages{}, Commit: commit, Artifact: artifact, Remote: w.Origin == wire.OriginServe && s.cfg.Park != nil, Stdin: callStdin, InputFile: input, InputApp: inputApp, Inputs: inputs, InputKind: inputKind, Stdout: frameWriter{c: c}, Stderr: frameWriter{c: c, err: true}, Args: args, Env: env, FlowEnv: w.FlowEnv, LaunchSecrets: w.LaunchSecrets,
 		Caller: made, Deadline: deadline, ID: id, RequestID: model.RequestID(w.ID), Verb: wire.VerbName(verb.Name), Device: w.Device, Output: w.Output, Reply: w.Reply,
-		TTY: w.TTY, Gen: ticket.Gen}
+		TTY: w.TTY}
 	var tailEnd func()
-	call.Track = func(run func(ctx context.Context) *Tail) { tailEnd = s.track(call, run, device, deadline) }
-	carrier, ranOut := s.previousFor(ctx, call, &verb, device, class)
+	var carrier *carrier
+	if place != nil {
+		call.Track = func(run func(ctx context.Context) *Tail) { tailEnd = s.track(place, call, run, deadline) }
+		carrier = carry(call, place.Previous)
+	}
 	mut := !isRead(verb.Name)
 	s.mu.Lock()
 	s.inflight[id] = &running{cancel: cancel, call: call, mut: mut}
@@ -935,8 +952,6 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 		delete(s.inflight, id)
 		s.mu.Unlock()
 	}()
-	stopWatch := s.watch(ticket, device, id, deadline)
-	defer stopWatch()
 	// Admission is re-validated at dispatch: the sender may have sandboxed itself, exec'd or exited while queued, or the
 	// policy or its groups changed.
 	if err := s.admitSender(wc, peer); err != nil {
@@ -947,17 +962,12 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 	}
 	if err := ctx.Err(); err != nil {
 		step(CeCancelled)
-		failed := Fail(ClassTimeout, "the call ended before it ran; nothing was sent")
-		if ranOut {
-			failed.Message = "the call ran out of time waiting for the previous input's screen to settle; nothing was sent"
-			failed.Next = "repeat once the screen stops moving (that input's --settle-timeout bounds how long the watch runs), or frostline down"
-		}
-		s.refuse(c, string(w.Verb), w.Output, failed)
+		s.refuse(c, string(w.Verb), w.Output, Fail(ClassTimeout, "the call ended before it ran; nothing was sent"))
 		return
 	}
 	step(CeStarted)
 	out, stages := s.dispatch(ctx, &verb, call, mut, started)
-	s.carryPrevious(carrier, call, &out, device)
+	s.carryPrevious(carrier, call, &out, place)
 	switch {
 	case out.Err != nil && out.Err.Code == wire.CodeOutcomeUnknown:
 		step(CeLost)
@@ -977,6 +987,12 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, peer principal.Principal, tea
 		freeCall()
 		tailEnd() // the settle goes on after the reply, under the device's turn this call still holds
 	}
+}
+
+// deviceCallOf is the call as its device's actor sees it.
+func deviceCallOf(id wire.CallID, verb *Verb, sub string, p principal.Principal, class Share, deadline time.Time) device.Call {
+	return device.Call{ID: string(id), Sender: senderOf(p), Class: class, Deadline: deadline, Screen: settlesFirst(verb),
+		Carries: verb.Impl == ImplGo && carriesPrevious(verb.Name), Stops: stopsSettle(verb.Name, sub)}
 }
 
 const (
@@ -1025,6 +1041,10 @@ func (s *Server) settle(ctx context.Context, out Reply, mut bool) Reply { //noli
 	switch {
 	case cause == nil || errors.Is(cause, context.Canceled) && ctx.Err() == nil:
 		return out
+	case errors.Is(cause, errDeviceRestarted) && mut && out.Started:
+		return unknownOutcome("the device's event loop restarted while the call ran; it may have taken effect: look up its receipt")
+	case errors.Is(cause, errDeviceRestarted):
+		return Fail(ClassServiceRestarting, "the device's event loop restarted while the call ran; run it again").Outcome()
 	case errors.Is(cause, errRestarting) && mut && out.Started:
 		return unknownOutcome("the service restarted while the call ran; it may have taken effect: look up its receipt")
 	case errors.Is(cause, errRestarting):
@@ -1043,23 +1063,6 @@ func unknownOutcome(message string) Reply {
 	f := Fail(ClassOutcomeUnknown, message)
 	f.Effect = wire.EffectUnknown
 	return f.Outcome()
-}
-
-// watch is the stuck-call watchdog: a call still running WatchdogGrace past its deadline is logged with every goroutine's
-// stack and wedges its device until it ends.
-func (s *Server) watch(t *Ticket, device wire.DeviceID, id wire.CallID, deadline time.Time) func() {
-	if deadline.IsZero() {
-		return func() {}
-	}
-	timer := time.AfterFunc(time.Until(deadline)+WatchdogGrace, func() {
-		if !t.Wedge(id) {
-			return // the call ended meanwhile: nothing to wedge
-		}
-		var dump strings.Builder
-		_ = pprof.Lookup("goroutine").WriteTo(&dump, 2)
-		s.cfg.Log.Error("stuck call", "call", id, "device", device, "past_deadline", WatchdogGrace, "goroutines", dump.String())
-	})
-	return func() { timer.Stop() }
 }
 
 // readClient forwards the caller's frames for one call. It never waits on the handler: stdin is queued (bounded), so a

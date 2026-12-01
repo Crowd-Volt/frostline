@@ -12,20 +12,12 @@ import (
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/device"
 	"frostline/domain/principal"
 )
 
 // svcUID is the service account's uid in these tests.
 const svcUID = 990
-
-// member is the sender of a call a member makes as themselves; delegate is one the service account (uid svc) makes for acct.
-func member(uid uint32) sender {
-	return senderOf(principal.Principal{UID: uid, Account: "u" + string(rune('a'+uid%26))})
-}
-
-func delegate(acct string) sender {
-	return senderOf(principal.Principal{UID: svcUID, Account: acct, Role: principal.RoleMember, Delegated: true})
-}
 
 func TestPreviousInputIsAddedAsTheLastKeyOfTheReplyObject(t *testing.T) {
 	t.Parallel()
@@ -45,100 +37,6 @@ func TestPreviousInputIsAddedAsTheLastKeyOfTheReplyObject(t *testing.T) {
 		if got, ok := splicePrevious([]byte(in), []byte(`{}`)); ok {
 			t.Errorf("%s was spliced: %q", name, got)
 		}
-	}
-}
-
-func TestATailResultGoesToTheSameAccountOnceAndExpires(t *testing.T) {
-	t.Parallel()
-	tl := newTails()
-	device := wire.DeviceID("d1")
-	own := tl.begin(device, member(1000), func() {})
-	tl.finish(device, own, &Tail{JSON: json.RawMessage(`{}`)})
-	if tl.take(device, member(1001)) != nil {
-		t.Fatal("another account took the result")
-	}
-	if tl.take(device, member(1000)) == nil {
-		t.Fatal("the account's own result is gone")
-	}
-	if tl.take(device, member(1000)) != nil {
-		t.Fatal("a result was taken twice")
-	}
-	tl.putBack(device, member(1000), &Tail{})
-	held := tl.kept[device]
-	if held == nil {
-		t.Fatal("a result put back is not kept")
-	}
-	held.at = time.Now().Add(-2 * tailKeep)
-	if tl.take(device, member(1000)) != nil {
-		t.Fatal("a stale result was carried")
-	}
-}
-
-func TestANewInputEndsTheWatchOfTheOldOne(t *testing.T) {
-	t.Parallel()
-	tl := newTails()
-	device := wire.DeviceID("d1")
-	cancelled := false
-	old := tl.begin(device, member(1), func() { cancelled = true })
-	fresh := tl.begin(device, member(1), func() {})
-	if !cancelled {
-		t.Fatal("the old watch still runs")
-	}
-	tl.finish(device, old, &Tail{JSON: json.RawMessage(`{"old":true}`)})
-	if tl.take(device, member(1)) != nil {
-		t.Fatal("the old watch's result was kept over the new input")
-	}
-	tl.finish(device, fresh, nil)
-}
-
-func TestAwaitReturnsWhenTheWatchEndsOrTheCallDoes(t *testing.T) {
-	t.Parallel()
-	tl := newTails()
-	device := wire.DeviceID("d1")
-	own := tl.begin(device, member(1), func() {})
-	done := make(chan struct{})
-	go func() { tl.await(context.Background(), device); close(done) }()
-	select {
-	case <-done:
-		t.Fatal("await returned while the watch ran")
-	case <-time.After(50 * time.Millisecond):
-	}
-	tl.finish(device, own, nil)
-	<-done
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	tl.begin(device, member(1), func() {})
-	tl.await(ctx, device) // returns when the caller's own deadline does
-	tl.cancel(device)
-}
-
-// The service account makes every delegated call with its own uid: alice's input result is hers alone, and bob's next call on
-// the same device, made by the same service uid for bob, does not take it (REVIEW-1810 B3).
-func TestADelegatedCallsTailResultGoesToTheAccountItWasMadeFor(t *testing.T) {
-	t.Parallel()
-	tl := newTails()
-	device := wire.DeviceID("shared")
-	own := tl.begin(device, delegate("alice"), func() {})
-	tl.finish(device, own, &Tail{JSON: json.RawMessage(`{"cmd":"tap","id":"alice-req"}`)})
-	if tl.take(device, delegate("bob")) != nil {
-		t.Fatal("bob took alice's previous_input through the service route")
-	}
-	if tl.take(device, senderOf(principal.Principal{UID: svcUID, Account: "svc"})) != nil {
-		t.Fatal("the service's own call took the result made for alice")
-	}
-	if tl.take(device, member(1000)) != nil {
-		t.Fatal("a member's own call took a result made through the service")
-	}
-	if tl.take(device, delegate("alice")) == nil {
-		t.Fatal("alice's own result is gone after the others were refused")
-	}
-	if tl.take(device, delegate("alice")) != nil {
-		t.Fatal("a result was taken twice")
-	}
-	// a result put back keeps its owner
-	tl.putBack(device, delegate("alice"), &Tail{})
-	if tl.take(device, delegate("bob")) != nil || tl.take(device, delegate("alice")) == nil {
-		t.Fatal("a result put back lost its owner")
 	}
 }
 
@@ -233,7 +131,8 @@ func TestAWatchHoldsItsDeviceUntilItEnds(t *testing.T) {
 	t.Parallel()
 	var held, released atomic.Int32
 	var deviceHeld wire.DeviceID
-	s := &Server{tails: newTails(), stopped: make(chan struct{}), cfg: Config{
+	d, _ := testDevices(t)
+	s := &Server{devices: d, stopped: make(chan struct{}), cfg: Config{
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		SettleHold: func(device string, until time.Time) func() {
 			held.Add(1)
@@ -244,17 +143,21 @@ func TestAWatchHoldsItsDeviceUntilItEnds(t *testing.T) {
 			return func() { released.Add(1) }
 		}}}
 	call := &Request{Caller: Caller{Principal: principal.Principal{UID: 1000, Account: "alice"}}, Device: "d1"}
+	place := mustAdmit(t, d, "d1", device.Call{ID: "tap", Sender: senderOf(call.Principal), Class: Exclusive, Screen: true})
 	running := make(chan struct{})
-	end := s.track(call, func(context.Context) *Tail { close(running); return &Tail{} }, "d1", time.Now().Add(time.Minute))
+	end := s.track(place, call, func(context.Context) *Tail { close(running); return &Tail{} }, time.Now().Add(time.Minute))
 	if held.Load() != 1 || released.Load() != 0 || deviceHeld != "d1" {
 		t.Fatalf("held %d released %d on %q before the watch ran", held.Load(), released.Load(), deviceHeld)
 	}
+	settled(t, d, func(v device.View) bool { return v.Watcher != "" })
 	end()
 	<-running
 	if released.Load() != 1 {
 		t.Fatalf("the mark outlived its watch: released %d", released.Load())
 	}
-	if s.tails.take("d1", senderOf(call.Principal)) == nil {
+	place.finish()
+	next := mustAdmit(t, d, "d1", device.Call{ID: "look", Sender: senderOf(call.Principal), Class: Shared, Screen: true, Carries: true})
+	if next.Previous == nil {
 		t.Fatal("the watch's result is gone")
 	}
 }

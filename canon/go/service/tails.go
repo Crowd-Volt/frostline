@@ -1,151 +1,30 @@
 package service
 
-// A tail is what an input call leaves running after its reply: the watch of the screen settling. A verb that returns right after
-// delivery (the default for the input verbs; --settle keeps the wait inside the call) hands the rest of its settle to the server
-// with Request.Track. The server answers the call at once, runs the tail while the call still holds its device's turn (so the
-// next input queues behind it), and keeps what the tail found. The next call on that device that looks at the screen first waits
-// for the tail, bounded by the same deadline the settle had, and carries the result as `previous_input`: nobody reads or taps a
-// moving screen, and the settle overlaps with the caller's own time between calls.
+// A tail is what an input call leaves running after its reply: the watch of the screen settling. A verb that returns right
+// after delivery (the default for the input verbs; --settle keeps the wait inside the call) hands the rest of its settle to the
+// server with Request.Track. The server answers the call at once and runs the tail while the call still holds its device's turn
+// (so the next input queues behind it); the device's actor (actor.go, domain/device) keeps what the tail found. The next call
+// on that device that looks at the screen first waits for the tail, bounded by the same deadline the settle had, and carries
+// the result as `previous_input`: nobody reads or taps a moving screen, and the settle overlaps with the caller's own time
+// between calls.
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
 	"io"
-	"sync"
 	"time"
 
 	"frostline/api/wire"
+	"frostline/domain/device"
 	"frostline/domain/principal"
 )
-
-// Tail is what a settle left for the next call on the device.
-type Tail struct {
-	// Line is the line a human reads in its place.
-	Line string
-	// JSON is the `previous_input` object a JSON reply carries.
-	JSON json.RawMessage
-}
-
-// tailKeep is how long an unclaimed tail waits for a call that can carry it.
-const tailKeep = 2 * time.Minute
 
 // sender is who an input was sent for: the kernel's uid and the account the call acts for. A call the service account makes for
 // a member (api/local Policy.Delegate) keeps the service's uid and carries the member's account, so the uid alone would hand one
 // member's input result to another's next call on the same device.
-type sender struct {
-	account string
-	uid     uint32
-}
-
-func senderOf(p principal.Principal) sender { return sender{uid: p.UID, account: p.Account} }
-
-type tail struct {
-	done   chan struct{}
-	cancel context.CancelFunc
-	result *Tail
-	by     sender
-}
-
-type keptTail struct {
-	result *Tail
-	at     time.Time
-	by     sender
-}
-
-// tails is the server's table of the settles still running and the results nobody has taken yet, by device.
-type tails struct {
-	live map[wire.DeviceID]*tail
-	kept map[wire.DeviceID]*keptTail
-	mu   sync.Mutex
-}
-
-func newTails() *tails {
-	return &tails{live: map[wire.DeviceID]*tail{}, kept: map[wire.DeviceID]*keptTail{}}
-}
-
-// begin registers the tail of a call on device. An older one still running is cancelled: the new input made it moot.
-func (t *tails) begin(device wire.DeviceID, by sender, cancel context.CancelFunc) *tail {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if old := t.live[device]; old != nil {
-		old.cancel()
-	}
-	delete(t.kept, device)
-	fresh := &tail{done: make(chan struct{}), cancel: cancel, by: by}
-	t.live[device] = fresh
-	return fresh
-}
-
-// finish ends a tail and keeps its result for the next call.
-func (t *tails) finish(device wire.DeviceID, own *tail, result *Tail) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	own.result = result
-	close(own.done)
-	if t.live[device] != own {
-		return
-	}
-	delete(t.live, device)
-	if result != nil {
-		t.kept[device] = &keptTail{result: result, at: time.Now(), by: own.by}
-	}
-}
-
-// await waits for the settle still running on device, until ctx ends. It reports whether the call ran out of time while it waited.
-func (t *tails) await(ctx context.Context, device wire.DeviceID) (timedOut bool) {
-	t.mu.Lock()
-	running := t.live[device]
-	t.mu.Unlock()
-	if running == nil {
-		return false
-	}
-	select {
-	case <-running.done:
-		return false
-	case <-ctx.Done():
-		return true
-	}
-}
-
-// cancel ends the settle on device, for a call that stops or restarts it: there is no screen to wait for.
-func (t *tails) cancel(device wire.DeviceID) {
-	t.mu.Lock()
-	running := t.live[device]
-	delete(t.kept, device)
-	t.mu.Unlock()
-	if running != nil {
-		running.cancel()
-	}
-}
-
-// take is the result of the last settle on device, once: only to who sent the input (the same uid and the same account it acts
-// for), and only while it is fresh.
-func (t *tails) take(device wire.DeviceID, by sender) *Tail {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	held := t.kept[device]
-	if held == nil {
-		return nil
-	}
-	if time.Since(held.at) > tailKeep {
-		delete(t.kept, device)
-		return nil
-	}
-	if held.by != by {
-		return nil
-	}
-	delete(t.kept, device)
-	return held.result
-}
-
-// putBack returns a result a call could not carry.
-func (t *tails) putBack(device wire.DeviceID, by sender, result *Tail) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.live[device] == nil && t.kept[device] == nil {
-		t.kept[device] = &keptTail{result: result, at: time.Now(), by: by}
-	}
+func senderOf(p principal.Principal) device.Sender {
+	return device.Sender{UID: p.UID, Account: p.Account}
 }
 
 // settlesFirst says whether a call of verb waits for a settle still running on its device. Every verb that reads or changes the
@@ -227,16 +106,16 @@ func withPrevious(object, previous, trailer []byte) []byte {
 
 // track registers what a call's handler left to run after its reply and returns what runs it, to be called once the reply has
 // been sent. The tail ends by the call's own deadline (a minute when it has none), when the server stops, or when a call that
-// stops the device cancels it.
-func (s *Server) track(call *Request, run func(ctx context.Context) *Tail, device wire.DeviceID, deadline time.Time) func() {
+// stops the device makes the device's actor end it.
+func (s *Server) track(place *turn, call *Request, run func(ctx context.Context) *Tail, deadline time.Time) func() {
 	if deadline.IsZero() {
 		deadline = time.Now().Add(time.Minute)
 	}
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
-	own := s.tails.begin(device, senderOf(call.Principal), cancel)
+	place.tailBegan(cancel)
 	unhold := func() {}
 	if s.cfg.SettleHold != nil {
-		unhold = s.cfg.SettleHold(string(call.Device), deadline) // the device named (none: the solo folder Python reads), not the tails key (-UID)
+		unhold = s.cfg.SettleHold(string(call.Device), deadline) // the device named (none: the solo folder Python reads), not the actor's key (-UID)
 	}
 	return func() {
 		defer cancel()
@@ -255,7 +134,7 @@ func (s *Server) track(call *Request, run func(ctx context.Context) *Tail, devic
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					s.cfg.Log.Error("settle tail panicked", "device", device, "panic", r)
+					s.cfg.Log.Error("settle tail panicked", "device", call.Device, "panic", r)
 					result = nil
 				}
 			}()
@@ -264,46 +143,35 @@ func (s *Server) track(call *Request, run func(ctx context.Context) *Tail, devic
 		if ctx.Err() != nil {
 			result = nil // cancelled or out of time: what it found is not the end state
 		}
-		s.tails.finish(device, own, result)
+		place.tailEnded(result)
 	}
 }
 
-// previousFor makes the call wait for the settle still running on its device, and takes the last result for a reply that can
-// carry it. The returned carrier is nil when there is nothing to carry. ranOut is true when the call's own time ended while it
-// waited: nothing was sent, and the caller says so.
-func (s *Server) previousFor(ctx context.Context, call *Request, verb *Verb, device wire.DeviceID, class Share) (held *carrier, ranOut bool) {
-	if class == Reset || class == Store || !settlesFirst(verb) {
-		return nil, false
-	}
-	if s.tails.await(ctx, device) {
-		return nil, true
-	}
-	if verb.Impl != ImplGo || !carriesPrevious(verb.Name) {
-		return nil, false
-	}
-	prev := s.tails.take(device, senderOf(call.Principal))
+// carry prepares the call's reply to carry what the device's last input left (prev, taken for it by the actor), and returns the
+// carrier, nil when there is nothing to carry.
+func carry(call *Request, prev *Tail) *carrier {
 	if prev == nil {
-		return nil, false
+		return nil
 	}
 	call.Previous = prev
 	if call.Reply == wire.ReplyText && call.Output == wire.OutputHuman {
 		if prev.Line != "" {
 			_, _ = io.WriteString(call.Stdout, prev.Line+"\n")
 		}
-		return &carrier{attached: true}, false
+		return &carrier{attached: true}
 	}
 	if call.Reply == wire.ReplyText {
-		held = &carrier{out: call.Stdout, previous: prev.JSON}
+		held := &carrier{out: call.Stdout, previous: prev.JSON}
 		call.Stdout = held
-		return held, false
+		return held
 	}
-	return &carrier{previous: prev.JSON}, false
+	return &carrier{previous: prev.JSON}
 }
 
-// carryPrevious finishes what previousFor began: a typed reply gets the key, and a result no reply could carry is kept for the
-// next call.
-func (s *Server) carryPrevious(held *carrier, call *Request, out *Reply, device wire.DeviceID) {
-	if held == nil {
+// carryPrevious finishes what carry began: a typed reply gets the key, and a result no reply could carry goes back to the device
+// for the next call.
+func (s *Server) carryPrevious(held *carrier, call *Request, out *Reply, place *turn) {
+	if held == nil || place == nil {
 		return
 	}
 	if !held.attached && call.Reply == wire.ReplyTyped && len(out.Result) > 2 && out.Result[0] == '{' && json.Valid(out.Result) {
@@ -311,6 +179,6 @@ func (s *Server) carryPrevious(held *carrier, call *Request, out *Reply, device 
 		held.attached = true
 	}
 	if !held.attached {
-		s.tails.putBack(device, senderOf(call.Principal), call.Previous)
+		place.putBack(senderOf(call.Principal), call.Previous)
 	}
 }
