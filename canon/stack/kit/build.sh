@@ -56,27 +56,49 @@ if [ -n "$RECAPP" ]; then   # canon4.11 (fresh-VM K3): one pbrec launch per docu
   }
   # a recording's launch runs from this tree as this user, so the tree stops it itself (the box service's `down` cannot reach it)
   lab_down() { python3 -B "$CANON/stack/tools/lab_down.py" < /dev/null; }
+  # A recording launch is a way to make the build compile and record its launch configuration, not a check of the app: the app of a
+  # variant can die on a race of the runtime (canary 12-01 r16: Ice Cubes, `diagverbs`, SIGSEGV in libdispatch's worker thread 10 s
+  # after its first screen, one launch in some forty) after the entries were compiled. A launch that fails is stopped and made again,
+  # up to REC_TRIES times, and each failure is said in the log; a launch that fails every time still fails the build.
+  REC_TRIES=${FROSTLINE_REC_TRIES:-3}
+  rec_try() {   # rec_try NAME COMMAND...: the command, again after a failure (the tree's stop in between), its last status when out of tries
+    local what=$1 n=1 rc; shift
+    while :; do
+      rc=0; "$@" || rc=$?
+      lab_down | cut -c1-200
+      [ "$rc" != 0 ] || return 0
+      echo "RECORDING FLAKE $what: attempt $n of $REC_TRIES failed (status $rc)"
+      [ "$n" -lt "$REC_TRIES" ] || return "$rc"
+      n=$((n + 1))
+    done
+  }
+  rec_up() {   # rec_up VARIANT-ID TARGET: one `up` of a variant; every attempt has its own session name
+    $F up --ephemeral --name "kitrec-${1//_/-}-$(date +%s)" --minutes 10 --app "$RECAPP" --ui-timeout 240 --timeout 380 --variant "$2" < /dev/null | cut -c1-120   # canon4.12: stdin closed (a launch read the variant list)
+  }
   grep -v "^#" "$HERE/variants.txt" | sed "s/#.*//" | while read -r v; do [ -n "$v" ] || continue
     case "$v" in xct.*) continue ;; esac   # lab 3 0232: recorded by --record-xct below
     t=pbrec; [ "$v" = default ] || t="pbrec+$v"
-    $F up --ephemeral --name "kitrec-${v//_/-}-$(date +%s)" --minutes 10 --app "$RECAPP" --ui-timeout 240 --timeout 380 --variant "$t" < /dev/null | cut -c1-120   # canon4.12: stdin closed (a launch read the variant list)
-    lab_down | cut -c1-200
+    rec_try "variant $v" rec_up "$v" "$t"
   done
+  rec_xct() {   # rec_xct PRODUCTS-DIR [TARGET]
+    rec_test "$1" ${2:+--target "$2"} --name "kitrec-xct-$(date +%s)" --variant pbrec --max-iterations 1 --minutes 10 < /dev/null | cut -c1-160
+  }
   # lab 3 0232: XCTest launches run without the hosted services (launch.py: no services/share sheet for xct), so their observer
   # link differs from every `up` variant; an installed kit without these entries refuses every `frostline test` at observer-link
   # (MEASURED lab 3 v37 on canon4.15, logic and hosted bundles alike). launch.py labels the entries xct.logic / xct.hosted.
   for x in ${RECXCT[@]+"${RECXCT[@]}"}; do
     d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
-    rec_test "$d" ${tg:+--target "$tg"} --name "kitrec-xct-$(date +%s)" --variant pbrec --max-iterations 1 --minutes 10 < /dev/null | cut -c1-160
-    lab_down | cut -c1-200
+    rec_try "xct $d" rec_xct "$d" "$tg"
   done
+  rec_ui() {   # rec_ui PRODUCTS-DIR [TARGET]
+    FROSTLINE_UITEST_TARGET_JOB=1 FROSTLINE_UITEST_APP_SCENE=1 FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1 \
+      rec_test "$1" ${2:+--target "$2"} --name "kitrec-ui-$(date +%s)" --variant pbrec \
+        --max-iterations 1 --minutes 10 --test-hang 600 --stall 700 < /dev/null | cut -c1-160
+  }
   for x in ${RECUI[@]+"${RECUI[@]}"}; do
     d=${x%%:*}; tg=""; [ "$d" = "$x" ] || tg=${x#*:}
     rc=0
-    FROSTLINE_UITEST_TARGET_JOB=1 FROSTLINE_UITEST_APP_SCENE=1 FROSTLINE_CHILD_ENV_FROSTLINE_HOSTED_TREE=1 \
-      rec_test "$d" ${tg:+--target "$tg"} --name "kitrec-ui-$(date +%s)" --variant pbrec \
-        --max-iterations 1 --minutes 10 --test-hang 600 --stall 700 < /dev/null | cut -c1-160 || rc=$?
-    lab_down | cut -c1-200
+    rec_try "ui $d" rec_ui "$d" "$tg" || rc=$?
     [ "$rc" = 0 ] || { echo "UI prebuilt recording failed (test exit $rc)"; exit "$rc"; }
   done
   exit 0
