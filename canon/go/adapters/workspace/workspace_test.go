@@ -22,7 +22,7 @@ func TestEveryScratchKindIsMadeInThePrivateRootAndSweptAtStart(t *testing.T) {
 		if scratchErr != nil {
 			t.Fatalf("%s: %v", kind, scratchErr)
 		}
-		if want := root; filepath.Dir(dir) != want && kind != ports.ScratchHeadless {
+		if want := root; filepath.Dir(dir) != want && kind != ports.ScratchDevice {
 			t.Fatalf("%s: made %s outside %s", kind, dir, root)
 		}
 		if st, statErr := os.Stat(dir); statErr != nil || st.Mode().Perm() != 0o700 {

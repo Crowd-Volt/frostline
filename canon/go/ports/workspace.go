@@ -1,5 +1,10 @@
 package ports
 
+import (
+	"archive/tar"
+	"context"
+)
+
 // ScratchKind is what a private scratch folder holds. The adapter names a folder for its kind, so the sweep of a stopped core's
 // leftovers is one list of kinds, not a list of prefixes that each caller chose.
 type ScratchKind string
@@ -12,10 +17,11 @@ const (
 	ScratchPush ScratchKind = "push"
 	// ScratchReport is swept only: an older core made such folders for the doctor a report ran, and none is made now.
 	ScratchReport ScratchKind = "report"
-	// ScratchHeadless holds what a headless test run stages: the guarded worker and the device read the products where they are, so
-	// unlike every other kind it is made outside the private root the namespace guard hides (STATE/headless-io).
-	ScratchHeadless ScratchKind = "headless"
-	// ScratchTest holds the products a `test` call stages for the runner.
+	// ScratchDevice holds what a test run stages for the guarded worker and the device to read where it is (the products and the
+	// --same-path folders; a headless run's whole stage), so unlike every other kind it is made outside the private root the
+	// namespace guard hides (STATE/device-io).
+	ScratchDevice ScratchKind = "device"
+	// ScratchTest holds what a `test` call keeps from the device: the runner's evidence on its way back to the caller.
 	ScratchTest ScratchKind = "test"
 	// ScratchShot holds a screenshot the core hands back.
 	ScratchShot ScratchKind = "shot"
@@ -26,7 +32,7 @@ const (
 )
 
 // Kinds are every scratch kind, for the sweep.
-var Kinds = []ScratchKind{ScratchArchive, ScratchPush, ScratchReport, ScratchHeadless, ScratchTest, ScratchShot, ScratchGesture, ScratchTake} //nolint:gochecknoglobals // a fixed list
+var Kinds = []ScratchKind{ScratchArchive, ScratchPush, ScratchReport, ScratchDevice, ScratchTest, ScratchShot, ScratchGesture, ScratchTake} //nolint:gochecknoglobals // a fixed list
 
 // Workspace is where the core makes the private folders it stages a call's files in: only the core can read or write them, and a
 // stopped core leaves none behind. It is the one maker of such folders; nothing else creates a directory under the private root.
@@ -39,4 +45,14 @@ type Workspace interface {
 	Root() (string, error)
 	// Sweep removes every scratch folder a stopped core left.
 	Sweep() error
+	// Stamp records the files of the folders a run may write (test --same-path-rw) as they are before it.
+	Stamp(dirs []string) (Written, error)
+}
+
+// Written is what a run adds to or changes in the folders Stamp recorded. The device writes them: nothing outside them is
+// ever read, and only plain files of one name are.
+type Written interface {
+	// Add writes those files into out as prefix/N/..., N being the folder's place among Stamp's. It answers how many it
+	// wrote, and names the ones it left out, each with why.
+	Add(ctx context.Context, out *tar.Writer, prefix string) (files int, skipped []string, err error)
 }

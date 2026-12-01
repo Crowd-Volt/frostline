@@ -465,6 +465,21 @@
         "io_kind": "in-dir"
       },
       {
+        "name": "same_path_rw",
+        "flags": [
+          "--same-path-rw"
+        ],
+        "action": "storetrue",
+        "type": "str",
+        "choices": null,
+        "nargs": 0,
+        "default": false,
+        "required": false,
+        "help": "the test may write in the --same-path folders; the files it adds or changes come back in the test's folder (test_dir) under same-path/N/, N counting --same-path from 0. Your folders are not changed",
+        "metavar": null,
+        "const": true
+      },
+      {
         "name": "no_same_path",
         "flags": [
           "--no-same-path"
@@ -728,7 +743,8 @@
           33,
           34,
           35,
-          36
+          36,
+          37
         ]
       }
     ],

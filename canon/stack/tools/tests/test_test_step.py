@@ -106,18 +106,18 @@ class MembersNeverRunItDirectly(unittest.TestCase):
         self.assertIsNone(USERS.hidden_check("_test-step", None))
 
 
-class TheHeadlessStageIsVisibleToTheGuardedTree(unittest.TestCase):
-    """the guarded worker and the test it starts read the staged products and write the JUnit file there: a stage under
-    one of the namespace guard's hidden folders (STATE/core-io, where `test` stages) is empty in the tree"""
+class TheDeviceStageIsVisibleToTheGuardedTree(unittest.TestCase):
+    """the guarded worker, a hosted test's device and the test they start read the staged products and --same-path copies
+    there: a stage under one of the namespace guard's hidden folders (STATE/core-io) is empty in the tree"""
 
-    def test_the_cores_headless_stage_is_not_hidden(self) -> None:
+    def test_the_cores_device_stage_is_not_hidden(self) -> None:
         import frostline_nsguard as guard
 
         main = TOOLS.parents[1] / "go" / "adapters" / "workspace" / "workspace.go"
         if not main.is_file():
             self.skipTest("an installed kit carries no Go source")
         named = re.findall(
-            r'headlessRoot\(\) string \{ return filepath\.Join\(s\.State, "([^"]+)"\) \}',
+            r'deviceRoot\(\) string \{ return filepath\.Join\(s\.State, "([^"]+)"\) \}',
             main.read_text(),
         )
         self.assertEqual(len(named), 1, named)

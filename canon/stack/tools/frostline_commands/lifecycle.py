@@ -1634,6 +1634,8 @@ def _cmd_test(
         c = ft.configure(
             dict(cfg, only_identifiers=chunk) if chunk else cfg, skip, a.test_timeout
         )
+        if getattr(a, "same_path_rw", False):  # run.py grants writes in these
+            c["writable"] = [x.split("=", 1)[0] for x in a.same_path]
         cpath = out / (f"config-{int(i):d}.json")
         cpath.write_text(json.dumps(c, indent=1) + "\n")
         t0 = host.time.time()

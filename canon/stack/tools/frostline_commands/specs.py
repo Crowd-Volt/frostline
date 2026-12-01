@@ -3337,6 +3337,13 @@ class TestArgs:
         metavar="HOST[=GUEST]",
         help="lab 3 v58: also show this host directory at its own path inside the device (e.g. the project source a test reads)",
     )
+    same_path_rw: bool = flag(
+        False,
+        "--same-path-rw",
+        action="store_true",
+        help="the test may write in the --same-path folders; the files it adds or changes come back in the test's folder "
+        "(test_dir) under same-path/N/, N counting --same-path from 0. Your folders are not changed",
+    )
     no_same_path: bool = flag(
         False, "--no-same-path", action="store_true", help="lab 3 v58: no identity maps"
     )

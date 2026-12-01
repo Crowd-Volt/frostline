@@ -106,8 +106,14 @@ class SharedDNSSDTests(unittest.TestCase):
             and 'source_guard.py' not in ast.unparse(n)
             and "'--allow-output'" in ast.unparse(n))
         child_state = dict(APP_LIMITS=[], os=os, guest_guard=TOOL / 'arm-cpu-query/source_guard.py', overlay_mode=False, msl_requests=None,
-            run=self.run, workspace=self.workspace, dns_namespace=self.namespace, raw=['synthetic-mldr'])
-        exec(compile(ast.Module(body=[assignment], type_ignores=[]), '<app-argv-only>', 'exec'), child_state)
+            run=self.run, workspace=self.workspace, dns_namespace=self.namespace, raw=['synthetic-mldr'], xct=None)
+        code = compile(ast.Module(body=[assignment], type_ignores=[]), '<app-argv-only>', 'exec')
+        # `test --same-path-rw` adds exactly the folders its XCTest config names to this launch's grants.
+        writable = dict(child_state, xct={'writable': ['/state/device-io/test-1/same-0']})
+        exec(code, writable)
+        self.assertEqual([writable['argv'][i+1] for i, word in enumerate(writable['argv']) if word == '--allow-output'],
+            [str(self.run), str(self.tmp), '/state/device-io/test-1/same-0', str(self.namespace)])
+        exec(code, child_state)
         argv = child_state['argv']
         child_roots = [argv[i+1] for i, word in enumerate(argv) if word == '--allow-output']
         self.assertEqual(child_roots, list(map(str, (self.run, self.tmp, self.namespace))))

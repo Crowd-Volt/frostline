@@ -1,19 +1,33 @@
 package fake
 
 import (
+	"archive/tar"
+	"context"
+	"errors"
+	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"frostline/ports"
 )
 
 // Workspace is a ports.Workspace that makes its folders under Dir (a test's temporary folder).
 type Workspace struct {
-	Dir string
-	// Headless is where ScratchHeadless folders are made (Dir when empty): the root the namespace guard does not hide.
-	Headless string
+	// AddFails is what a Written answers after writing the header of a file it then cannot finish.
+	AddFails error
+	// Wrote is what each Written adds (name below the prefix -> content).
+	Wrote map[string]string
+	Dir   string
+	// Device is where ScratchDevice folders are made (Dir when empty): the root the namespace guard does not hide.
+	Device string
 	// Made is every folder Scratch made, in order.
 	Made []string
+	// Stamped is the folders of each Stamp.
+	Stamped [][]string
+	// LeftOut is the files a Written says it left out.
+	LeftOut []string
 }
 
 var _ ports.Workspace = (*Workspace)(nil)
@@ -21,8 +35,8 @@ var _ ports.Workspace = (*Workspace)(nil)
 // Scratch makes a folder of kind under Dir.
 func (w *Workspace) Scratch(kind ports.ScratchKind) (string, error) {
 	root := w.Dir
-	if kind == ports.ScratchHeadless && w.Headless != "" {
-		root = w.Headless
+	if kind == ports.ScratchDevice && w.Device != "" {
+		root = w.Device
 		if err := os.MkdirAll(root, 0o700); err != nil {
 			return "", err
 		}
@@ -39,3 +53,27 @@ func (w *Workspace) Root() (string, error) { return filepath.Clean(w.Dir), nil }
 
 // Sweep removes nothing: a test removes its own folder.
 func (w *Workspace) Sweep() error { return nil }
+
+// Stamp records dirs; what comes back adds Wrote.
+func (w *Workspace) Stamp(dirs []string) (ports.Written, error) {
+	w.Stamped = append(w.Stamped, dirs)
+	return written{w}, nil
+}
+
+type written struct{ w *Workspace }
+
+func (r written) Add(_ context.Context, out *tar.Writer, prefix string) (int, []string, error) {
+	if r.w.AddFails != nil {
+		return 0, nil, errors.Join(r.w.AddFails, out.WriteHeader(&tar.Header{Name: prefix + "/0/torn", Size: 9, Typeflag: tar.TypeReg}))
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.w.Wrote)) {
+		data := r.w.Wrote[name]
+		if err := out.WriteHeader(&tar.Header{Name: prefix + "/" + name, Mode: 0o600, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+			return 0, nil, err
+		}
+		if _, err := io.WriteString(out, data); err != nil {
+			return 0, nil, err
+		}
+	}
+	return len(r.w.Wrote), r.w.LeftOut, nil
+}

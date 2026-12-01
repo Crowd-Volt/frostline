@@ -32,8 +32,8 @@ func prefix(kind ports.ScratchKind) string {
 	if kind == ports.ScratchTake {
 		return ".take-stage-"
 	}
-	if kind == ports.ScratchHeadless {
-		return "test-" // the name a headless stage always had; it lives in its own root
+	if kind == ports.ScratchDevice {
+		return "test-" // it lives in its own root
 	}
 	return string(kind) + "-"
 }
@@ -75,15 +75,15 @@ func (s *Space) Check() (string, error) {
 	return root, nil
 }
 
-// headlessRoot is where a headless run stages, outside the private root: the guarded worker and the device read the products there,
-// so the namespace guard must not hide it.
-func (s *Space) headlessRoot() string { return filepath.Join(s.State, "headless-io") }
+// deviceRoot is where a test run stages what the guarded worker and the device read, outside the private root: the namespace
+// guard must not hide it.
+func (s *Space) deviceRoot() string { return filepath.Join(s.State, "device-io") }
 
-// Scratch makes a private folder of kind, once the private root is checked (Check). A headless folder is the exception: it is made
+// Scratch makes a private folder of kind, once the private root is checked (Check). A device folder is the exception: it is made
 // in a root of its own that only the core can write.
 func (s *Space) Scratch(kind ports.ScratchKind) (string, error) {
-	if kind == ports.ScratchHeadless {
-		root := s.headlessRoot()
+	if kind == ports.ScratchDevice {
+		root := s.deviceRoot()
 		if err := os.MkdirAll(root, 0o700); err != nil {
 			return "", fmt.Errorf("make the staging root: %w", err)
 		}
@@ -117,7 +117,7 @@ func (s *Space) Sweep() error {
 	}
 	for _, entry := range entries {
 		for _, kind := range ports.Kinds {
-			if kind == ports.ScratchHeadless || !strings.HasPrefix(entry.Name(), prefix(kind)) {
+			if kind == ports.ScratchDevice || !strings.HasPrefix(entry.Name(), prefix(kind)) {
 				continue
 			}
 			if removeErr := os.RemoveAll(filepath.Join(root, entry.Name())); removeErr != nil {
@@ -126,7 +126,7 @@ func (s *Space) Sweep() error {
 			break
 		}
 	}
-	return sweepFolders(s.headlessRoot(), prefix(ports.ScratchHeadless))
+	return sweepFolders(s.deviceRoot(), prefix(ports.ScratchDevice))
 }
 
 // sweepFolders removes the folders under root whose names start with prefix. A root that is not there has none.

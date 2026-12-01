@@ -40,7 +40,7 @@ type Test struct {
 	Runner   ports.TestRunner
 	Sessions DownSessions
 	Extract  ports.TreeExtractor
-	// Work makes the folders a call stages in: the core's private one, and the headless one the guarded worker and the device read.
+	// Work makes the folders a call stages in: the core's private one, and the one the guarded worker and the device read.
 	Work ports.Workspace
 	Reads
 }
@@ -68,13 +68,18 @@ func (h *Test) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 	return service.Reply{}, failure(wire.CodeUsage, "test takes no arguments of that kind")
 }
 
-// stage is one call's private folder: the products copy, the directories a test reads, and what goes back to the caller.
+// stage is one call's folders: what the device reads (the products copy and the --same-path folders) and the core's own, where
+// what goes back to the caller is collected.
 type stage struct {
-	release  func()            // gives back the staging room the call held, once the folder is gone
+	writable ports.Written     // the --same-path copies the test may write (--same-path-rw), nil when it may write none
+	release  func()            // gives back the staging room the call held, once the folders are gone
 	shown    map[string]string // the stage's folders by the caller's own names for them
-	root     string
+	root     string            // the folder of the call's kind: the evidence, and the archives made of it
+	seen     string            // the folder the device reads: root itself for a headless run, which stages everything there
 	products string
 	evidence string
+	skipped  []string // the written files that did not go back, each with why
+	written  int      // how many did
 }
 
 func (h *Test) newStage(kind ports.ScratchKind) (*stage, error) {
@@ -82,9 +87,18 @@ func (h *Test) newStage(kind ports.ScratchKind) (*stage, error) {
 	if err != nil {
 		return nil, fmt.Errorf("make the call's folder: %w", err)
 	}
-	s := &stage{root: root, products: filepath.Join(root, "products"), evidence: filepath.Join(root, "evidence")}
+	s := &stage{root: root, seen: root, evidence: filepath.Join(root, "evidence")}
+	if kind != ports.ScratchDevice {
+		// The launch tree's namespace guard hides the private root, so what the device reads cannot be staged in it: the
+		// products at their own paths and every --same-path folder would be empty inside the device.
+		if s.seen, err = h.Work.Scratch(ports.ScratchDevice); err != nil {
+			_ = os.RemoveAll(root)
+			return nil, fmt.Errorf("make the folder the device reads: %w", err)
+		}
+	}
+	s.products = filepath.Join(s.seen, "products")
 	if err := os.Mkdir(s.evidence, 0o700); err != nil {
-		_ = os.RemoveAll(root)
+		s.remove()
 		return nil, fmt.Errorf("make the evidence folder: %w", err)
 	}
 	return s, nil
@@ -99,7 +113,9 @@ func (s *stage) view(text string) string {
 }
 
 func (s *stage) remove() {
-	_ = os.RemoveAll(s.root)
+	for _, dir := range []string{s.seen, s.root} {
+		_ = os.RemoveAll(dir)
+	}
 	if s.release != nil {
 		s.release()
 		s.release = nil
@@ -276,7 +292,7 @@ func (h *Test) extractInputs(ctx context.Context, c *service.Request, s *stage, 
 		if !hasGuest {
 			guest = host
 		}
-		dir := filepath.Join(s.root, fmt.Sprintf("same-%d", i))
+		dir := filepath.Join(s.seen, fmt.Sprintf("same-%d", i))
 		if err := h.extract(ctx, c.Inputs[i].File, dir, admit); err != nil {
 			return products{}, nil, stagingFailure("could not stage "+host, err)
 		}
@@ -405,6 +421,9 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 			return h.refuse(c, started, cliFail("usage", "name must match [0-9A-Za-z.-]+", nil))
 		}
 	}
+	if isSet(args.SamePathRw) && len(args.SamePath) == 0 {
+		return h.refuse(c, started, cliFail("usage", "--same-path-rw goes with --same-path", nil))
+	}
 	if (isSet(args.Keychain) || isSet(args.KeepKeychain)) && !isSet(args.ClearState) {
 		return h.refuse(c, started, cliFail("usage", "--keychain / --keep-keychain / --force go with --clear-state", nil))
 	}
@@ -438,6 +457,18 @@ func (h *Test) run(ctx context.Context, c *service.Request, started time.Time, a
 	argv = append(argv, "--xctestrun="+xr, "--path-alias="+p.base+"="+p.tree, "--evidence-dir="+st.evidence)
 	for _, m := range same {
 		argv = append(argv, "--same-path="+m)
+	}
+	if isSet(args.SamePathRw) {
+		// stamped before any device sees them, so only what the run adds or changes comes back
+		dirs := make([]string, 0, len(same))
+		for _, m := range same {
+			dir, _, _ := strings.Cut(m, "=")
+			dirs = append(dirs, dir)
+		}
+		var stampErr error
+		if st.writable, stampErr = h.Work.Stamp(dirs); stampErr != nil {
+			return h.refuse(c, started, stageRefusal("could not stage the writable --same-path folders: "+stampErr.Error()))
+		}
 	}
 	if !list {
 		argv = append(argv, "--name="+name)
@@ -604,6 +635,12 @@ func (h *Test) answer(ctx context.Context, c *service.Request, started time.Time
 			}
 		}
 		out["test_dir"] = dest
+		if st.written > 0 {
+			out["same_path_written"] = filepath.Join(dest, writtenDir)
+		}
+		if len(st.skipped) > 0 {
+			out["same_path_skipped"] = st.skipped
+		}
 	} else {
 		delete(out, "evidence")
 		out["evidence_error"] = "No test evidence was published to your account."
@@ -690,7 +727,12 @@ func (h *Test) hand(ctx context.Context, c *service.Request, junit, dest *string
 	if len(have) == 0 {
 		return false
 	}
-	if err := sendTree(ctx, c, "evidence_dir", st.evidence); err != nil {
+	err := sendTree(ctx, c, "evidence_dir", st.evidence, func(w *tar.Writer) error { return st.addWritten(ctx, w) })
+	if errors.Is(err, errWritten) { // the summary, JUnit file and log still go back, and the answer says what did not
+		st.written, st.skipped = 0, []string{err.Error()}
+		err = sendTree(ctx, c, "evidence_dir", st.evidence)
+	}
+	if err != nil {
 		return false
 	}
 	if deref(junit) != "" && have["junit.xml"] {
@@ -699,11 +741,30 @@ func (h *Test) hand(ctx context.Context, c *service.Request, junit, dest *string
 	return true
 }
 
+// writtenDir is the folder of the evidence that holds what a test wrote in its --same-path folders: one folder per
+// --same-path, named by its place among them from 0.
+const writtenDir = "same-path"
+
+// addWritten puts the files the test wrote in its --same-path folders into the evidence archive.
+func (s *stage) addWritten(ctx context.Context, w *tar.Writer) error {
+	if s.writable == nil {
+		return nil
+	}
+	files, skipped, err := s.writable.Add(ctx, w, writtenDir)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errWritten, err)
+	}
+	s.written, s.skipped = files, skipped
+	return nil
+}
+
+var errWritten = errors.New("what the test wrote could not be handed back")
+
 var errNoTree = errors.New("the evidence folder is not a plain folder of files")
 
 // sendTree announces dir as the out-dir artifact slot: a tar of its regular files, which the front writes below the caller's
-// folder.
-func sendTree(ctx context.Context, c *service.Request, slot string, dir string) error {
+// folder. also writes what else goes into the same archive, none of it over the evidence's bound.
+func sendTree(ctx context.Context, c *service.Request, slot string, dir string, also ...func(*tar.Writer) error) error {
 	file, err := os.CreateTemp(filepath.Dir(dir), ".out-*.tar")
 	if err != nil {
 		return fmt.Errorf("make the archive: %w", err)
@@ -738,6 +799,11 @@ func sendTree(ctx context.Context, c *service.Request, slot string, dir string) 
 			return fmt.Errorf("write the archive: %w", copyErr)
 		}
 	}
+	for _, more := range also {
+		if moreErr := more(w); moreErr != nil {
+			return moreErr
+		}
+	}
 	if closeErr := w.Close(); closeErr != nil {
 		return fmt.Errorf("close the archive: %w", closeErr)
 	}
@@ -758,7 +824,7 @@ func (h *Test) headless(ctx context.Context, c *service.Request, started time.Ti
 	if err := h.Runner.Check(ctx, tgt, &ports.TestIn{}); err != nil {
 		return h.refuse(c, started, failureOf(err))
 	}
-	st, err := h.newStage(ports.ScratchHeadless)
+	st, err := h.newStage(ports.ScratchDevice)
 	if err != nil {
 		return service.Reply{}, failure(wire.CodeDeviceFailure, "could not stage the test products")
 	}

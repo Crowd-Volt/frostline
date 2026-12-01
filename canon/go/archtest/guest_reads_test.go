@@ -77,7 +77,9 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/hostfacts.go:passwd",                         // host: the host's passwd file
 		"api/local/peer.go:sameMountTable",                               // host: /proc/PID/mountinfo of a non-dumpable service peer and of the core
 		"adapters/sqlite/boot_linux.go:kernelBootID",                     // host: the kernel's boot id
-		"adapters/workspace/workspace.go:sweepFolders",                   // host: lists the core-owned headless root to remove what a stopped core left
+		"adapters/workspace/written.go:Stamp",                            // host: lists a --same-path copy the core staged, before any device sees it
+		"adapters/workspace/written.go:Add",                              // host: a staged copy the device wrote (test --same-path-rw), through os.Root: no link leads out, plain one-name files
+		"adapters/workspace/workspace.go:sweepFolders",                   // host: lists the core-owned device root to remove what a stopped core left
 		"adapters/workspace/workspace.go:Sweep",                          // host: lists the core-owned private root to remove what a stopped core left
 		"adapters/workspace/take_sizing.go:ReadTakeSizing",               // host: a take's own sizing note in the core-owned private folder
 		"adapters/workspace/take_sizing.go:PublishTake",                  // host: syncs the staged take folder the core owns before it is published

@@ -66,13 +66,17 @@ Since v58 `frostline test` (both modes) shows, read-only, at their own absolute 
   products' Mach-O files and exists on this machine;
 - anything you add with `--same-path DIR` (e.g. a project source folder a test reads), or `--same-path HOST=GUEST`.
 
-A `--same-path` directory that does not exist, or that the service user cannot read (a mode-750 home), is refused with
-the reason (v62; it used to be left out without a word). The Apple test frameworks (`XCTest.framework`, `Testing.framework`
-and the rest) and anything inside a platform `Developer` directory are never shown at their build path: the device's XCTest
-is always the one `frostline setup --derive` made (v62).
+The `frostline` command reads each of these as you and the device is shown a copy made when the run starts: a folder you
+cannot read is refused, and later changes to your folder do not reach the run. The copies are read-only.
 
-`--no-same-path` turns it off. When the `frostline` command had to stage your products (the service user cannot read
-your home), the staged copy is shown at the **original** path. Use `--same-path` on the logic-test command to add a directory the test needs.
+`--same-path-rw` lets the test write in the `--same-path` folders, as a simulator test writes into the Mac's (a snapshot
+test recording its references, a harness writing results). Your folders are never changed. The files the run added or
+changed come back with its evidence, under `same-path/N/` in the test's folder (`N` counts `--same-path` from 0); the
+`--json` answer names it as `same_path_written`. Links, files over 224 MB or 4,096 files in total, and names that cannot
+be copied back are left out and listed in `same_path_skipped`. Files the test deletes are not reported. A write into a
+`--same-path` folder without this flag fails.
+
+`--no-same-path` turns all of these off, your `--same-path` folders too.
 
 ## Which XCTest the runtime holds
 

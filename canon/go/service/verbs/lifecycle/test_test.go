@@ -90,20 +90,20 @@ func laidOut(t *testing.T, dirs ...string) ports.TreeExtractor {
 }
 
 type testStage struct {
-	handle   *Test
-	runner   *runnerStub
-	root     string
-	headless string
+	handle *Test
+	runner *runnerStub
+	root   string
+	device string
 }
 
 func newTestStage(t *testing.T) *testStage {
 	t.Helper()
 	root := t.TempDir()
 	r := &runnerStub{}
-	headless := filepath.Join(t.TempDir(), "headless-io")
-	h := &Test{Runner: r, Extract: laidOut(t), Work: &fake.Workspace{Dir: root, Headless: headless}, Sessions: emptySessions{}}
+	device := filepath.Join(t.TempDir(), "device-io")
+	h := &Test{Runner: r, Extract: laidOut(t), Work: &fake.Workspace{Dir: root, Device: device}, Sessions: emptySessions{}}
 	h.Judge = func() service.Judge { return service.Judge{Procfs: "/proc"} }
-	return &testStage{root: root, headless: headless, handle: h, runner: r}
+	return &testStage{root: root, device: device, handle: h, runner: r}
 }
 
 func testArgs(t *testing.T, raw string) service.Args {
@@ -244,13 +244,15 @@ func TestAPassingRunAnswersItsCountsAndHandsTheEvidenceOver(t *testing.T) {
 			t.Errorf("a word of the caller's own paths reached the runner: %q", w)
 		}
 	}
-	tree := filepath.Join(filepath.Dir(flagValue(words, "--evidence-dir")), "products")
-	if flagValue(words, "--xctestrun") != filepath.Join(tree, "Demo.xctestrun") || flagValue(words, "--path-alias") != "/home/a/Products="+tree ||
+	tree := filepath.Dir(flagValue(words, "--xctestrun"))
+	if filepath.Base(tree) != "products" || flagValue(words, "--xctestrun") != filepath.Join(tree, "Demo.xctestrun") || flagValue(words, "--path-alias") != "/home/a/Products="+tree ||
 		flagValue(words, "--name") != "first" || words[len(words)-1] != filepath.Join(tree, "Demo.xctestrun") {
 		t.Fatalf("runner words %v", words)
 	}
-	if _, err := os.Stat(filepath.Dir(tree)); !os.IsNotExist(err) {
-		t.Fatalf("the call's private folder was left behind: %v", err)
+	for _, dir := range []string{filepath.Dir(tree), filepath.Dir(flagValue(words, "--evidence-dir"))} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("the call's folder %s was left behind: %v", dir, err)
+		}
 	}
 }
 
@@ -685,7 +687,7 @@ func saidInStage(t *testing.T, s *testStage, in *ports.TestIn, stdout, stderr st
 		paths = append(paths, junit)
 	}
 	for _, p := range paths {
-		if !strings.HasPrefix(p, s.headless+"/") || strings.Contains(strings.Join(in.Argv, " "), s.root+"/") {
+		if !strings.HasPrefix(p, s.device+"/") || strings.Contains(strings.Join(in.Argv, " "), s.root+"/") {
 			t.Errorf("a headless path outside the visible stage root: %q in %v", p, in.Argv)
 		}
 	}
@@ -835,5 +837,198 @@ func TestTheAnswerNamesTheCallersFoldersNotTheServices(t *testing.T) {
 	}
 	if obj := answerOf(t, out); !slices.Equal(anyStrings(obj["same_paths"]), []string{"/p=/p", "/p=/p"}) {
 		t.Fatalf("the answer named the service's folder: %v", obj["same_paths"])
+	}
+}
+
+// The namespace guard of a launch tree hides the core's private root, so a hosted run's products and --same-path folders are
+// staged where the device can read them, and only the evidence stays private.
+func TestAHostedRunStagesWhatTheDeviceReadsOutsideThePrivateRoot(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	var words []string
+	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+		words = in.Argv
+		summaryOf(t, in, passing())
+		return ports.StopAnswer{"device": json.RawMessage(`"u1002-d1"`)}, nil
+	}
+	c, _, _ := s.request(t, `{"target":"/p/Demo.xctestrun","same_path":["/home/a/src","/home/a/data=/guest/data"],"evidence_dir":"/ev"}`, newArtifacts())
+	c.Inputs = sameInputs(t, 2)
+	if reply, err := s.handle.Handle(t.Context(), c); err != nil || reply.Code != 0 {
+		t.Fatalf("reply %+v, %v", reply, err)
+	}
+	var shown []string
+	for _, w := range words {
+		for _, flag := range []string{"--xctestrun=", "--path-alias=", "--same-path="} {
+			if v, ok := strings.CutPrefix(w, flag); ok {
+				if flag == "--path-alias=" {
+					_, v, _ = strings.Cut(v, "=")
+				}
+				shown = append(shown, v)
+			}
+		}
+	}
+	if len(shown) != 4 {
+		t.Fatalf("runner words %v", words)
+	}
+	for _, path := range shown {
+		if !strings.HasPrefix(path, s.device+"/") {
+			t.Errorf("the device cannot read %q: it is not under %s", path, s.device)
+		}
+	}
+	if evidence := flagValue(words, "--evidence-dir"); !strings.HasPrefix(evidence, s.root+"/") {
+		t.Errorf("the evidence left the private root: %q", evidence)
+	}
+	for _, root := range []string{s.root, s.device} {
+		if left, err := os.ReadDir(root); err != nil || len(left) != 0 {
+			t.Errorf("left behind in %s: %v %v", root, left, err)
+		}
+	}
+}
+
+// sameInputs is the archives of n --same-path folders, after the products'.
+func sameInputs(t *testing.T, n int) []service.Input {
+	t.Helper()
+	out := make([]service.Input, 0, n)
+	for i := range n {
+		path := filepath.Join(t.TempDir(), "same-"+strconv.Itoa(i)+".tar")
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(path) //nolint:gosec // a file this test made
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = f.Close() })
+		out = append(out, service.Input{File: f})
+	}
+	return out
+}
+
+// tarFiles is the files of an archive and what each holds.
+func tarFiles(t *testing.T, body []byte) map[string]string {
+	t.Helper()
+	tr := tar.NewReader(bytes.NewReader(body))
+	out := map[string]string{}
+	for {
+		head, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[head.Name] = string(data)
+	}
+}
+
+// --same-path-rw: the core's copies are stamped before the run, what the workspace says the run wrote in them goes back with
+// the evidence, and the answer names it by the caller's own path. A failing run hands it back too.
+func TestWhatATestWroteInItsSamePathsComesBackWithTheEvidence(t *testing.T) {
+	t.Parallel()
+	for name, failing := range map[string]bool{"passed": false, "failed": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s := newTestStage(t)
+			work := &fake.Workspace{Dir: s.root, Device: s.device, LeftOut: []string{`"0/big": over`}}
+			s.handle.Work = work
+			s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+				if !slices.Contains(in.Argv, "--same-path-rw") {
+					t.Errorf("the runner was not asked for writable folders: %v", in.Argv)
+				}
+				var shown []string
+				for _, w := range in.Argv {
+					if v, ok := strings.CutPrefix(w, "--same-path="); ok {
+						dir, _, _ := strings.Cut(v, "=")
+						shown = append(shown, dir)
+					}
+				}
+				if len(work.Stamped) != 1 || !slices.Equal(work.Stamped[0], shown) || len(shown) != 2 {
+					t.Errorf("stamped %v before showing %v", work.Stamped, shown)
+				}
+				work.Wrote = map[string]string{"0/out/App/steps.jsonl": "{}\n"}
+				doc := passing()
+				if failing {
+					doc["passed"], doc["failed"] = 2, 1
+				}
+				summaryOf(t, in, doc)
+				return ports.StopAnswer{"device": json.RawMessage(`"u1002-d1"`)}, nil
+			}
+			got := newArtifacts()
+			c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","same_path":["/home/a/par","/home/a/src"],"same_path_rw":true,"evidence_dir":"/home/a/ev"}`, got)
+			c.Inputs = sameInputs(t, 2)
+			if _, err := s.handle.Handle(t.Context(), c); err != nil {
+				t.Fatal(err)
+			}
+			obj := answerOf(t, out)
+			if obj["same_path_written"] != "/home/a/ev/same-path" || obj["test_dir"] != "/home/a/ev" ||
+				!slices.Equal(anyStrings(obj["same_path_skipped"]), []string{`"0/big": over`}) {
+				t.Fatalf("answer %v", obj)
+			}
+			if files := tarFiles(t, got.files["evidence_dir"]); len(files) != 4 || files["same-path/0/out/App/steps.jsonl"] != "{}\n" {
+				t.Fatalf("handed over %v", files)
+			}
+		})
+	}
+}
+
+// A run without --same-path-rw hands back nothing of its --same-path copies, which are never stamped.
+func TestWithoutSamePathRwNothingOfASamePathComesBack(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	work := &fake.Workspace{Dir: s.root, Device: s.device, Wrote: map[string]string{"0/new": "x"}}
+	s.handle.Work = work
+	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+		summaryOf(t, in, passing())
+		return ports.StopAnswer{}, nil
+	}
+	got := newArtifacts()
+	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","same_path":["/a"],"evidence_dir":"/ev"}`, got)
+	c.Inputs = sameInputs(t, 1)
+	if _, err := s.handle.Handle(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if files := tarFiles(t, got.files["evidence_dir"]); len(files) != 3 || len(work.Stamped) != 0 || answerOf(t, out)["same_path_written"] != nil {
+		t.Fatalf("handed over %v, stamped %v", files, work.Stamped)
+	}
+}
+
+// A written file that cannot be finished (a process that outlived the run cut it short) costs the written files, not the
+// summary, JUnit file and log.
+func TestWrittenFilesThatCannotBeReadDoNotLoseTheEvidence(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	s.handle.Work = &fake.Workspace{Dir: s.root, Device: s.device, AddFails: io.ErrUnexpectedEOF}
+	s.runner.run = func(_ ports.RunAs, in *ports.TestIn) (ports.StopAnswer, error) {
+		summaryOf(t, in, passing())
+		return ports.StopAnswer{}, nil
+	}
+	got := newArtifacts()
+	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","same_path":["/a"],"same_path_rw":true,"evidence_dir":"/ev"}`, got)
+	c.Inputs = sameInputs(t, 1)
+	if _, err := s.handle.Handle(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	obj := answerOf(t, out)
+	skipped := anyStrings(obj["same_path_skipped"])
+	if files := tarFiles(t, got.files["evidence_dir"]); len(files) != 3 || obj["summary"] != "/ev/summary.json" || obj["same_path_written"] != nil ||
+		len(skipped) != 1 || !strings.Contains(skipped[0], "could not be handed back") {
+		t.Fatalf("handed over %v, answer %v", files, obj)
+	}
+}
+
+func TestSamePathRwWithoutASamePathIsRefusedBeforeAnythingIsStaged(t *testing.T) {
+	t.Parallel()
+	s := newTestStage(t)
+	c, out, _ := s.request(t, `{"target":"/p/Demo.xctestrun","same_path_rw":true}`, nil)
+	reply, err := s.handle.Handle(t.Context(), c)
+	if err != nil || reply.Code == 0 || answerOf(t, out)["error"] != "usage" || messageOf(t, out) != "--same-path-rw goes with --same-path" {
+		t.Fatalf("reply %+v %v %v", reply, err, answerOf(t, out))
+	}
+	if len(s.runner.words) != 0 {
+		t.Fatalf("the runner was asked: %v", s.runner.words)
 	}
 }
