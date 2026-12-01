@@ -127,18 +127,6 @@ func (n *nativeTap) inputTarget(ctx context.Context, call *service.Request) (inp
 	}, ExpireRefs: hostfacts.RefsExpirer(&records.session, model.DeviceID(call.Device))}, nil
 }
 
-func (r *runRecords) HeldKeys(context.Context) []byte {
-	data, err := hostfacts.ReadRunFile(&r.session, hostfacts.HeldKeysRecord)
-	if err != nil {
-		return nil
-	}
-	return data
-}
-
-func (r *runRecords) KeepHeldKeys(_ context.Context, record []byte) error {
-	return hostfacts.WriteRunFile(&r.session, hostfacts.HeldKeysRecord, record)
-}
-
 func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func(ports.Hold) error) (tap.Call, error) {
 	device := model.DeviceID(call.Device)
 	session, err := hostfacts.ReadControlSession(ctx, n.state, n.uid, device, n.store)
@@ -214,7 +202,8 @@ func (n *nativeTap) open(ctx context.Context, call *service.Request, onHeld func
 	return tap.Call{Hold: hold, Ready: watcher.ready, Device: backend, Recheck: recheck, Resolve: watcher.resolveTarget, BeforeInject: watcher.consumeReference,
 		Screen: watcher.readScreen, PixelsChanged: watcher.pixelsChanged, Run: filepath.Base(session.Run), Owner: backend.Owner, Snapshot: snapshot,
 		Receiver: receiver, Geometry: session.Geometry, Mode: model.ModeControl, Render: ports.RenderOnDemand,
-		Budget: model.Budget{Deadline: budget.Add(n.clock.Now(), model.HostDurationNS(limit))}, Records: &runRecords{session: session}}, nil
+		Budget: model.Budget{Deadline: budget.Add(n.clock.Now(), model.HostDurationNS(limit))}, Records: &runRecords{session: session,
+			RunDocs: hostfacts.RunDocs{Book: n.store, Run: filepath.Base(session.Run)}}}, nil
 }
 
 func epochOf(key ctrl.SessionKey, generation model.Generation) model.AppEpoch {

@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"frostline/adapters/sqlite"
 	"frostline/api/wire"
 	"frostline/domain/principal"
 	"frostline/service"
@@ -148,67 +147,11 @@ func TestSessionHandlerTwoWritersOneWinner(t *testing.T) {
 	}
 }
 
-// An older kit's session.json files move into the store once, solo and device records alike; a corrupt file is dropped with
-// the rest; boot.json files are kept (the run's evidence) and imported; a file planted later is never read.
-func TestUpgradeImportsSessionJSONOnce(t *testing.T) {
-	state := t.TempDir()
-	uid := uint32(os.Getuid()) //nolint:gosec // a uid
-	agent := filepath.Join(state, "frostline-agent")
-	write := func(path, body string) string {
-		t.Helper()
-		must(t, os.MkdirAll(filepath.Dir(path), 0o700))
-		must(t, os.WriteFile(path, []byte(body), 0o600))
-		return path
-	}
-	solo := write(filepath.Join(agent, "session.json"), `{"id":"solo1","state":"ready","supervisor_pid":7,"future":{"k":[1]}}`)
-	dev := write(filepath.Join(agent, "devices", "alice", "session.json"), `{"id":"a1","state":"standby"}`)
-	corrupt := write(filepath.Join(agent, "devices", "bad", "session.json"), `{"id":`)
-	boot := write(filepath.Join(state, "runs", "agent-1", "boot.json"), `{"boot_s":9}`)
-
-	store, err := openStateStore(t.Context(), state, "/kit", uid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for key, want := range map[string]string{sqlite.SoloSession: `{"id":"solo1","state":"ready","supervisor_pid":7,"future":{"k":[1]}}`, "alice": `{"id":"a1","state":"standby"}`} {
-		if doc, found, gerr := store.SessionDoc(t.Context(), key); gerr != nil || !found || string(doc) != want {
-			t.Errorf("%s: %s %v %v", key, doc, found, gerr)
-		}
-	}
-	if _, found, _ := store.SessionDoc(t.Context(), "bad"); found {
-		t.Error("a corrupt record was imported")
-	}
-	if doc, found, _ := store.Boot(t.Context(), "agent-1"); !found || string(doc) != `{"boot_s":9}` {
-		t.Errorf("boot record %s %v", doc, found)
-	}
-	for _, p := range []string{solo, dev, corrupt} {
-		if _, lerr := os.Lstat(p); !os.IsNotExist(lerr) {
-			t.Errorf("%s still there: %v", p, lerr)
-		}
-	}
-	if _, lerr := os.Lstat(boot); lerr != nil {
-		t.Errorf("boot.json removed: %v", lerr)
-	}
-	must(t, store.Close())
-	write(filepath.Join(agent, "devices", "carol", "session.json"), `{"id":"c1","state":"ready"}`)
-	write(solo, `{"id":"planted","state":"ready"}`)
-	store, err = openStateStore(t.Context(), state, "/kit", uid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = store.Close() })
-	if _, found, _ := store.SessionDoc(t.Context(), "carol"); found {
-		t.Error("a planted session.json was read")
-	}
-	if doc, _, _ := store.SessionDoc(t.Context(), sqlite.SoloSession); string(doc) == `{"id":"planted","state":"ready"}` {
-		t.Error("a planted solo session.json replaced the record")
-	}
-}
-
 // An up that died between its launching record and starting a supervisor: the core's start-reconcile ends the record once; a
 // device whose supervisor is alive is left running.
 func TestCoreStartReconcileAfterACrashedUp(t *testing.T) {
 	state := t.TempDir()
-	store, err := openStateStore(t.Context(), state, "/kit", uint32(os.Getuid())) //nolint:gosec // a uid
+	store, err := openStateStore(t.Context(), state, uint32(os.Getuid())) //nolint:gosec // a uid
 	if err != nil {
 		t.Fatal(err)
 	}

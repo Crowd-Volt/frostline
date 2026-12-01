@@ -140,38 +140,6 @@ func TestBootRecords(t *testing.T) {
 	}
 }
 
-func TestImportLegacySessionsOnceAndNeverOverwrites(t *testing.T) {
-	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
-	ctx := t.Context()
-	if done, err := store.LegacySessionsImported(ctx); err != nil || done {
-		t.Fatalf("fresh store: %v %v", done, err)
-	}
-	_, err := store.PutSession(ctx, "bob", []byte(`{"id":"live","state":"booting"}`), nil)
-	must(t, err)
-	imported, err := store.ImportLegacySessions(ctx, []sqlite.SessionImport{
-		{Key: "bob", Doc: []byte(`{"id":"old","state":"ended"}`)},
-		{Key: sqlite.SoloSession, Doc: []byte(`{"id":"solo1","state":"ready"}`)},
-		{Run: "agent-1", Doc: []byte(`{"boot_s":1}`)},
-	})
-	must(t, err)
-	if !imported {
-		t.Fatal("import did not run")
-	}
-	doc, _, _, _ := store.Session(ctx, "bob")
-	if string(doc) != `{"id":"live","state":"booting"}` {
-		t.Fatalf("a stored record lost to a file: %s", doc)
-	}
-	if _, _, found, _ := store.Session(ctx, sqlite.SoloSession); !found {
-		t.Fatal("solo record not imported")
-	}
-	if again, err := store.ImportLegacySessions(ctx, []sqlite.SessionImport{{Key: "x", Doc: []byte(`{}`)}}); err != nil || again {
-		t.Fatalf("second import: %v %v", again, err)
-	}
-	if _, err := store.ImportLegacySessions(ctx, []sqlite.SessionImport{{Key: "x y", Doc: []byte(`{}`)}}); !errors.Is(err, sqlite.ErrSessionRecord) {
-		t.Fatalf("malformed record: %v", err)
-	}
-}
-
 // A schema-5 database gains the session tables on open and keeps its other rows.
 func TestSessionMigrationFromSchema5(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.sqlite")
@@ -186,7 +154,7 @@ func TestSessionMigrationFromSchema5(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{`DROP TABLE session_docs`, `DROP TABLE boot_records`, dropGesture, dropLaunchIndex,
-		dropLaunch, dropLaunchDevice, dropLaunchOwner, dropLaunched, `PRAGMA user_version = 5`} {
+		dropLaunch, dropLaunchDevice, dropLaunchOwner, dropLaunched, dropRunDocs, `PRAGMA user_version = 5`} {
 		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatal(err)
 		}
@@ -265,7 +233,7 @@ func TestSessionMigrationMovesTheFence(t *testing.T) {
 	for _, stmt := range []string{
 		`INSERT INTO session_docs VALUES ('fenced', 'a', '{"id":"a","state":"failed","generation":2,"app_epoch":1}', 1, 0)`,
 		`INSERT INTO session_docs VALUES ('frames', 'b', '{"id":"b","state":"ready","generation":3}', 1, 0)`,
-		dropGesture, dropLaunchIndex, dropLaunch, dropLaunchDevice, dropLaunchOwner, dropLaunched, `PRAGMA user_version = 6`,
+		dropGesture, dropLaunchIndex, dropLaunch, dropLaunchDevice, dropLaunchOwner, dropLaunched, dropRunDocs, `PRAGMA user_version = 6`,
 	} {
 		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatal(err)

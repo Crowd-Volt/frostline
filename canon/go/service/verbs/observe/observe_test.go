@@ -32,17 +32,17 @@ func (c *fakeClock) Clock() Clock {
 // fakeObserver answers reads from a script: the screen of read n is screens[min(n, last)], and the display presents one more time
 // after each read.
 type fakeObserver struct {
-	text     ports.TextReader // the OCR find --drawn asks when no match has ink
-	clock    *fakeClock
-	env      map[string]string // the caller's environment
-	files    map[string][]byte
-	hits     map[observe.NodeID]ports.Hit
-	screens  []ports.Screen
-	frames   [][]uint32
-	cells    [][]uint32             // each frame's cells, when the test draws on the cell grid
-	records  []observe.ActivityRead // the activity records the watch reads, one per read (the last one stays)
-	pixels   []byte
-	forwards []string
+	text       ports.TextReader // the OCR find --drawn asks when no match has ink
+	clock      *fakeClock
+	env        map[string]string // the caller's environment
+	lastAction []byte            // the run's last-action record
+	hits       map[observe.NodeID]ports.Hit
+	screens    []ports.Screen
+	frames     [][]uint32
+	cells      [][]uint32             // each frame's cells, when the test draws on the cell grid
+	records    []observe.ActivityRead // the activity records the watch reads, one per read (the last one stays)
+	pixels     []byte
+	forwards   []string
 	// readTakes is how long a read lasts on the clock; a read that a context deadline would cut fails.
 	readTakes time.Duration
 	age       time.Duration // how long ago the display changed
@@ -106,21 +106,10 @@ func (o *fakeObserver) Frame(context.Context) (ports.Pixels, error) {
 	return ports.Pixels{RGBA: make([]byte, 402*874*4), Width: 402, Height: 874}, nil
 }
 func (o *fakeObserver) PNG(context.Context) ([]byte, error) { return []byte("png"), nil }
-func (o *fakeObserver) RunFile(name string) ([]byte, error) {
-	if body, ok := o.files[name]; ok {
-		return body, nil
-	}
-	return nil, errMissing
-}
+func (o *fakeObserver) LastAction(context.Context) []byte   { return o.lastAction }
 func (o *fakeObserver) KeepEvidence(name string, _ []byte) (string, error) {
 	return "/run/expect/" + name, nil
 }
-
-var errMissing = &missing{}
-
-type missing struct{}
-
-func (*missing) Error() string { return "no such file" }
 
 func on(id int32, label string, x, y float64) observe.Node {
 	visible := true
@@ -272,12 +261,12 @@ func TestWaitForNewIgnoresWhatWasThereBeforeTheAction(t *testing.T) {
 	salt := "s"
 	before := map[string]int{observe.EvidenceKey("General", "UILabel", "", salt): 1}
 	record, _ := json.Marshal(map[string]any{"before": before, "salt": salt, "kind": "tap"})
-	o := &fakeObserver{files: map[string][]byte{lastActionRecord: record}, screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
+	o := &fakeObserver{lastAction: record, screens: []ports.Screen{screenOf(on(1, "General", 200, 300))}}
 	got := serve(t, o, "wait-for", `{"label":"General","new":true,"timeout":2}`)
 	if got.str("error") != "timeout" || !strings.Contains(got.str("message"), "no new visible node labelled 'General'") || got.str("new_since") != "tap" {
 		t.Fatalf("answer %s", got.stdout)
 	}
-	o = &fakeObserver{files: map[string][]byte{lastActionRecord: record}, screens: []ports.Screen{screenOf(on(1, "General", 200, 300), on(2, "General", 200, 340))}}
+	o = &fakeObserver{lastAction: record, screens: []ports.Screen{screenOf(on(1, "General", 200, 300), on(2, "General", 200, 340))}}
 	if got = serve(t, o, "wait-for", `{"label":"General","new":true,"timeout":2}`); !got.flag("ok") || got.str("new_since") != "tap" {
 		t.Fatalf("a second General is new, and the answer names the input it is new since: %s", got.stdout)
 	}

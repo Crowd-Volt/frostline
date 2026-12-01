@@ -107,6 +107,10 @@ func (h *worldHost) Session(context.Context, string) ([]byte, error) {
 	return h.w.Sessions[h.session], nil
 }
 
+func (h *worldHost) RunDoc(context.Context, string, ports.RunDocKind) ([]byte, bool, error) {
+	return nil, false, nil
+}
+
 func (h *worldHost) Sessions(context.Context) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for key, doc := range h.w.Stored {

@@ -7791,55 +7791,6 @@ def node_name(n):
     return n.get('label') or n.get('text') or n.get('id')
 
 
-def action_evidence_path(s):
-    return Path(s['run']) / 'last-action.json'
-
-
-def read_action_evidence(s):
-    try:
-        return json.loads(action_evidence_path(s).read_text())
-    except (KeyError, OSError, ValueError):
-        return None
-
-
-def evidence_digest(value, salt):
-    return hashlib.sha256((salt + value).encode()).hexdigest()
-
-
-def evidence_node_key(node, salt):
-    return evidence_digest(json.dumps([fold_label(node_name(node)), node.get('cls'), node.get('id')]), salt)
-
-
-def remember_action(s, nodes, *, carry_echo=False, target=None, kind=None):
-    """Keep only private fingerprints of the labels and input, scoped to this run."""
-    import tempfile
-
-    if s is None:
-        return
-    previous = read_action_evidence(s) if carry_echo else None
-    echo = previous.get('echo') if previous else None
-    salt = previous['salt'] if echo else os.urandom(16).hex()
-    fp = collections.Counter(evidence_node_key(n, salt) for n in (nodes or ()) if n.get('vis') and node_name(n))
-    record = {'before': fp if nodes is not None else None, 'salt': salt}
-    if echo:
-        record['echo'] = echo
-    if target is not None:
-        record['target'] = target
-    if kind is not None:
-        record['kind'] = kind
-    path = action_evidence_path(s)
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as f:
-            try:
-                json.dump(record, f)
-                f.flush()
-                os.replace(f.name, path)
-            finally:
-                Path(f.name).unlink(missing_ok=True)
-    except OSError:
-        pass
-
-
 def closest_labels(label: str, labels: Sequence[str], limit: int = 3) -> list[str]:
     """the on-screen labels nearest to one an expectation wanted: ones that contain it or that it contains first, then
     close spellings. labels are the public, redacted screen labels of the failure evidence."""
@@ -9697,16 +9648,6 @@ def _watch_screen_activity(s: dict[str, Any], quiet_s: float, limit_s: float, ba
                 out['uncertain'] = 'an animation is still running (animation-pending) and the screen sent no updates to prove it moved'
             return out
         time.sleep(max(0.0, min(poll, (limit_s - t) * n, max(0.005, (quiet_s - quiet) * n))))
-
-
-def action_target(out, orientation, size=None):
-    tap = out.get('tap') or (out.get('target') or {}).get('tap')
-    if tap:
-        return tap   # label, OCR and back targets use display coordinates
-    point = out.get('to') or out.get('at')
-    if point is None and out.get('x') is not None and out.get('y') is not None:
-        point = (out['x'], out['y'])
-    return to_display(orientation, *point, size=size) if isinstance(point, (list, tuple)) and len(point) == 2 else None
 
 
 def _point_target(nodes, x, y):
@@ -16016,17 +15957,6 @@ def main(*, headless_tree=None):
         if exp:
             exp.arm()
         settle = None if held else Settle.from_args(a)   # lab 5 r6: input verbs wait for "changed, then still" and report their effect
-        action_session = action_nodes = None
-        if settle:
-            action_session = settle.s
-            action_nodes = settle.nodes if settle.sig is not None else None
-        elif not held and (a.cmd in INPUT_COMMANDS or (a.cmd == 'flow' and not a.dry_run)):
-            try:
-                action_session = live_session()
-                if a.cmd in EXPECT_ACTIONS:
-                    action_nodes = get_tree(action_session).get('nodes')
-            except Fail:
-                pass
         if registered is not None:
             bound: Any = registered.bind(a)   # each command binds its own argument type; ty cannot pair them across the registry
             out = registered.handler(bound, CommandHost(globals(), entry_file=CLI_FILE))
@@ -16038,12 +15968,6 @@ def main(*, headless_tree=None):
                   'net': core_only_verb, 'snapshot': core_only_verb, 'selftest': cmd_selftest,
                   '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_record-capture': cmd_record_capture, '_runtime': cmd_runtime, '_host-step': cmd_host_step, '_test-step': cmd_test_step}[a.cmd]
             out = fn(a)
-        action_ok = action_session is not None and isinstance(out, dict) and out.get('ok', True)
-        if action_ok:
-            orientation = settle.orientation if settle else scene_orientation(action_session)
-            target = action_target(out, orientation, size=screen_size(action_session))
-            # Preserve action evidence even when a later settle assertion fails.
-            remember_action(action_session, action_nodes, carry_echo=a.cmd in EXPECT_ACTIONS, target=target, kind=a.cmd)
         if settle:
             out = settle.finish(out)
         if held and isinstance(out, dict):

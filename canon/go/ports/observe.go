@@ -113,8 +113,9 @@ type Observer interface {
 	Frame(ctx context.Context) (Pixels, error)
 	// PNG captures one frame upright, as a PNG.
 	PNG(ctx context.Context) ([]byte, error)
-	// RunFile reads a file of the session's run folder; a missing one matches os.ErrNotExist.
-	RunFile(name string) ([]byte, error)
+	// LastAction is the run's last-action record (what the screen showed before its last input), nil when it has none or the
+	// store cannot say: a read that wants it treats both as no baseline.
+	LastAction(ctx context.Context) []byte
 	// KeepEvidence writes a file under the run's expect folder and returns the path it has on the host.
 	KeepEvidence(name string, body []byte) (string, error)
 	// AppExited says the app of the session has exited.

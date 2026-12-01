@@ -35,15 +35,8 @@ import (
 )
 
 func main() {
-	if len(os.Args) >= 2 && os.Args[1] == "owners" {
-		if err := ownersCommand(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "frostline-core:", err)
-			os.Exit(1)
-		}
-		return
-	}
 	if len(os.Args) < 2 || os.Args[1] != "serve" {
-		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR] [--callers FILE]\n       frostline-core owners export [--state DIR]")
+		fmt.Fprintln(os.Stderr, "usage: frostline-core serve [--home DIR] [--state DIR] [--callers FILE]")
 		os.Exit(2)
 	}
 	if err := workspace.ProtectProcess(); err != nil {
@@ -227,7 +220,7 @@ func serve(args []string) error {
 		RuntimeDir: "/run/user/" + strconv.Itoa(os.Getuid()), Knobs: pyruntime.Knobs(os.Environ())}
 	uid := uint32(os.Getuid()) //nolint:gosec // a uid
 	openCtx, openCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	store, err := openStateStore(openCtx, *state, *home, uid)
+	store, err := openStateStore(openCtx, *state, uid)
 	openCancel()
 	if err != nil {
 		return err

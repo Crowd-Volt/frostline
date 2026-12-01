@@ -67,13 +67,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/workspace.go:Sweep",                          // host: lists the core-owned private root to remove what a stopped core left
 		"adapters/workspace/namespace_linux.go:CheckNamespaces",          // host: /proc of the core itself
 		"adapters/workspace/namespace_linux.go:checkCoreIOProcess",       // host: /proc of the core itself
-		"cmd/frostline-core/owner_export.go:exportOwners",                // host: lists the host devices and runs folders once, for a rollback
-		"cmd/frostline-core/owner_export.go:writeLegacyOwner",            // host: the older kit's owner record, O_NOFOLLOW, as the service user
-		"cmd/frostline-core/owner_store.go:importLegacyOwners",           // host: lists the host devices and runs folders once, at upgrade
-		"cmd/frostline-core/owner_store.go:lockDevice",                   // host: the device's host launch lock, O_NOFOLLOW
-		"cmd/frostline-core/session_import.go:importLegacySessions",      // host: lists the host devices and runs folders once, at upgrade
-		"cmd/frostline-core/session_import.go:supervises",                // host: /proc of an older kit's supervisor
-		"cmd/frostline-core/session_import.go:readStateFile",             // host: an older kit's session record, once, O_NOFOLLOW|O_NONBLOCK, regular, bounded
 		"service/verbs/lifecycle/session.go:projectRunFile",              // host: the run's projection, written under an os.Root of the state folder
 		"service/verbs/lifecycle/test.go:globRuns",                       // host: the .xctestrun files of the core's own copy of a caller's products
 		"service/verbs/lifecycle/test.go:readSummary",                    // host: the summary the test runner published in the call's private folder
@@ -81,7 +74,6 @@ func hostReadHelper(file, function string) bool {
 		"service/verbs/lifecycle/test.go:sendJunit",                      // host: the JUnit file the test runner published in the call's private folder
 		"service/verbs/lifecycle/test.go:sendTree",                       // host: the evidence files in the call's private folder, regular files only
 		"cli/callerio/transfer.go:testBase",                              // host: the caller's own products folder, for its .xctestrun files
-		"cmd/frostline-core/owner_store.go:readLegacyOwner",              // host: an older kit's owner record, once, O_NOFOLLOW|O_NONBLOCK, regular, 4 KiB
 		"cmd/frostline-core/record_cleanup.go:discard",                   // host: the core-owned recordings folder
 		"cmd/frostline-core/record_cleanup.go:sweepRecordings",           // host: the core-owned recordings folder
 		"cmd/frostline-core/record_directory.go:openRecordDirectory",     // host: the core-owned recordings folder
@@ -179,7 +171,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/status_kit_linux.go:readBounded",             // host: reads the installed kit's own files
 		"adapters/hostfacts/status_kit_linux.go:ReadProfiles",            // host: lists the kit's device profiles
 		"adapters/hostfacts/status_linux.go:readStatusRecord",            // host: host session and owner records, owner and mode checked
-		"adapters/hostfacts/run_records_linux.go:WriteRunFile",           // host: stages last-action.json in the pinned host run folder, O_EXCL|O_NOFOLLOW, then renames it
 		"adapters/hostfacts/saved_data_linux.go:SavedStores",             // host: names the stores of the service's saved app data for a refusal
 		"adapters/hostfacts/saved_data_linux.go:savedBytes",              // host: a store's meta.json, O_NOFOLLOW|O_NONBLOCK, bounded
 		"adapters/hostfacts/run_records_linux.go:ReadAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
@@ -199,8 +190,11 @@ func hostReadHelper(file, function string) bool {
 		"cmd/frostline-core/blob_assemble.go:pinInputs",                  // host: the core-owned member blob store
 		"cmd/frostline-core/blob_assemble.go:admitAssembly",              // host: the core-owned member blob store
 		"cmd/frostline-core/blob_assemble.go:createLocked",               // host: creates and flocks the assembly file under the cache lock
-		"cli/serve/tokens.go:current",                                    // host: the member's own private token directory
-		"cli/serve/tokens.go:update",                                     // host: the member's own token file, rewritten under its lock
+		"cli/serve/tokens.go:open",                                       // host: the member's own private token directory and database, checked private before every use
+		"cli/serve/tokens.go:createPrivate",                              // host: makes the member's database 0600 before SQLite sees it
+		"cli/serve/tokens.go:privateSidecars",                            // host: the database's write-ahead files, checked private
+		"cli/serve/tokens_legacy.go:importLegacyTokens",                  // host: an older kit's tokens.json, imported once under the directory lock
+		"cli/serve/tokens_legacy.go:readLegacyTokens",                    // host: the same file, opened without following a link, checked private
 		"cli/serve/audit.go:open",                                        // host: the member's own append-only audit log, checked private after opening
 		"cli/rn/backend_linux.go:readProcFile",                           // host: the caller's own view of /proc/net/tcp
 		"cli/rn/command.go:spawnSession",                                 // host: the caller's own RN keeper log, O_NOFOLLOW

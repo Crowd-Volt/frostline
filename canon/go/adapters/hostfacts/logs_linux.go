@@ -87,6 +87,18 @@ func (h *LogReads) Sessions(ctx context.Context) (map[string][]byte, error) {
 	return out, nil
 }
 
+// RunDoc is the store's document of that kind for a run.
+func (h *LogReads) RunDoc(ctx context.Context, run string, kind ports.RunDocKind) ([]byte, bool, error) {
+	if h.Book == nil {
+		return nil, false, ErrNoSessionBook
+	}
+	doc, found, err := h.Book.RunDoc(ctx, run, kind)
+	if err != nil {
+		return nil, false, fmt.Errorf("run %s of %s: %w", kind, run, err)
+	}
+	return doc, found, nil
+}
+
 // RunOwner is the recorded owner of a run.
 func (h *LogReads) RunOwner(ctx context.Context, run string) (string, error) {
 	if h.Book == nil {

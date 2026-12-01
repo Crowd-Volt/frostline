@@ -56,7 +56,7 @@ func TestRVB1690MemberUIDPushesFront(t *testing.T) {
 	evilFront := []byte("#!/bin/sh\necho owned\n")
 	evilKit, evilDigest := kitWith(t, evilFront, evilFront, []byte("#!/bin/sh\n"))
 	ready := make(chan net.Addr, 1)
-	opts := Options{Log: Discard(), Dirs: u.r.dirs, CoreSocket: fakeCore(t, func(*wire.Conn, wire.Call) {}), Kit: evilKit,
+	opts := Options{Log: Discard(), Tokens: sqliteBackend, Dirs: u.r.dirs, CoreSocket: fakeCore(t, func(*wire.Conn, wire.Call) {}), Kit: evilKit,
 		Listen: Listen{Addr: netip.MustParseAddrPort(u.r.addr.String())},
 		Ready:  func(addr net.Addr, _ https.Pin) { ready <- addr }}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -96,7 +96,7 @@ func TestRVB1690ImpostorSignsItself(t *testing.T) {
 		_ = conn.Send(wire.Exit{Code: 0, Result: raw})
 	})
 	ready := make(chan net.Addr, 1)
-	opts := Options{Log: Discard(), Dirs: u.r.dirs, CoreSocket: sock, Kit: evilKit,
+	opts := Options{Log: Discard(), Tokens: sqliteBackend, Dirs: u.r.dirs, CoreSocket: sock, Kit: evilKit,
 		Listen: Listen{Addr: netip.MustParseAddrPort(u.r.addr.String())},
 		Ready:  func(addr net.Addr, _ https.Pin) { ready <- addr }}
 	ctx, cancel := context.WithCancel(context.Background())

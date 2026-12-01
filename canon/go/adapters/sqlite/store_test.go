@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -453,5 +454,55 @@ func TestJournalWriteLatency(t *testing.T) {
 		n := len(sample.durations)
 		t.Logf("journal %s over %d: p50 %v p95 %v p99 %v max %v", sample.kind, n, sample.durations[n/2],
 			sample.durations[n*95/100], sample.durations[n*99/100], sample.durations[n-1])
+	}
+}
+
+// A path with URI metacharacters opens the file it names, not a URI parameter.
+func TestOpenEscapesThePath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a?mode=memory#b%20c")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "s.sqlite")
+	store := open(t, path, sqlite.Options{})
+	must(t, store.SetOwner(t.Context(), sqlite.OwnerDevice, "bob", "bob"))
+	must(t, store.Close())
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("the store is not the file named: %v", err)
+	}
+	again := open(t, path, sqlite.Options{})
+	if owner, found, err := again.Owner(t.Context(), sqlite.OwnerDevice, "bob"); err != nil || !found || owner != "bob" {
+		t.Fatalf("reopened: %q %v %v", owner, found, err)
+	}
+}
+
+// Two processes that open a new database at the same moment both get it, migrated once: a migration re-reads the schema version
+// inside its own transaction (the second opener found "table meta already exists" when it read the version first).
+func TestConcurrentFirstOpensMigrateOnce(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "s.sqlite")
+	var wg sync.WaitGroup
+	errs := make([]error, 8)
+	stores := make([]*sqlite.Store, 8)
+	for i := range errs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			stores[i], errs[i] = sqlite.Open(t.Context(), path, sqlite.Options{})
+		}()
+	}
+	wg.Wait()
+	for i := range errs {
+		if errs[i] != nil {
+			t.Fatalf("open %d: %v", i, errs[i])
+		}
+		t.Cleanup(func() { _ = stores[i].Close() })
+	}
+	db, err := sql.Open("sqlite", "file:"+path)
+	must(t, err)
+	defer func() { _ = db.Close() }()
+	var version int
+	must(t, db.QueryRowContext(t.Context(), `PRAGMA user_version`).Scan(&version))
+	if version != sqlite.SchemaVersion() {
+		t.Fatalf("user_version %d, want %d", version, sqlite.SchemaVersion())
 	}
 }

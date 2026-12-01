@@ -69,7 +69,7 @@ func TestRV1684OneServePerMember(t *testing.T) {
 	defer cancel()
 	ready := make(chan struct{})
 	done := make(chan error, 1)
-	opts := Options{Log: Discard(), Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
+	opts := Options{Log: Discard(), Tokens: sqliteBackend, Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
 		Ready: func(net.Addr, https.Pin) { close(ready) }}
 	go func() { done <- Run(ctx, &opts) }()
 	select {

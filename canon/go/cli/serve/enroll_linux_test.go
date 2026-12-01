@@ -24,7 +24,7 @@ func (r *running) invite() remote.Invite {
 
 func (r *running) tokenNames(t *testing.T) []string {
 	t.Helper()
-	list, err := NewTokens(r.dirs.Config, time.Now).List(context.Background())
+	list, err := testTokens(r.dirs.Config, time.Now).List(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestInviteLoginIssuesToken(t *testing.T) {
 			t.Fatalf("the core saw %s %s %s, want %s", seen.Verb, seen.Origin, seen.Args, action)
 		}
 	}
-	list, err := NewTokens(r.dirs.Config, time.Now).List(context.Background())
+	list, err := testTokens(r.dirs.Config, time.Now).List(context.Background())
 	if err != nil || len(list) != 1 {
 		t.Fatalf("tokens: %v %v", list, err)
 	}

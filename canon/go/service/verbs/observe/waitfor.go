@@ -16,8 +16,6 @@ import (
 	"frostline/service"
 )
 
-const lastActionRecord = "last-action.json"
-
 func deref(s *string) string {
 	if s == nil {
 		return ""
@@ -94,13 +92,13 @@ func (w *waiter) wait(ctx context.Context) (*object, *service.Failure) {
 		if w.gone {
 			return nil, fail("usage", "--new checks for an appearing label; use --appear-within with --gone")
 		}
-		w.evidence = w.lastAction()
+		w.evidence = w.lastAction(ctx)
 		if w.evidence == nil || w.evidence.Before == nil {
 			return nil, fail("expectation", "no pre-action tree is available to check for a new label").With("next", encode("frostline look"))
 		}
 		missing = "no new visible node labelled"
 	} else if !w.gone && !flag(w.args.IncludeTyped) {
-		if last := w.lastAction(); last != nil && last.Kind == "type" {
+		if last := w.lastAction(ctx); last != nil && last.Kind == "type" {
 			w.typed = last
 		}
 	}
@@ -274,9 +272,9 @@ func orEmpty(alerts []observe.Alert) []observe.Alert {
 	return alerts
 }
 
-func (w *waiter) lastAction() *observe.ActionEvidence {
-	body, err := w.obs.RunFile(lastActionRecord)
-	if err != nil {
+func (w *waiter) lastAction(ctx context.Context) *observe.ActionEvidence {
+	body := w.obs.LastAction(ctx)
+	if body == nil {
 		return nil
 	}
 	evidence, ok := observe.ParseActionEvidence(body)

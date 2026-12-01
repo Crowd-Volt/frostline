@@ -58,9 +58,7 @@ def snippet(name: str) -> str:
 def old_kit_fn() -> str:
     m = re.search(r'^stop_old_cache_session\(\) \{[^\n]*\n.*?^\}\n', install_text(), re.S | re.M)
     assert m, 'stop_old_cache_session not found in install.sh'
-    pick = re.search(r'^kit_session_source\(\)\{.*\n', install_text(), re.M)
-    assert pick, 'kit_session_source not found in install.sh'
-    return pick.group(0) + m.group(0)
+    return m.group(0)
 
 
 class StateDirs(unittest.TestCase):
@@ -343,7 +341,7 @@ class StopBackgroundJob(unittest.TestCase):
         script = install_text()
         start = script.index("    keep_cache_kit=''")
         end = script.index('    doit "Reconcile the background shared-cache job"', start)
-        reconcile = 'KITS=$1 recover_prev=$2 team_update=$3 FROSTLINE_RECOVERY_CANDIDATE=$4 KIT_ID=candidate crossing=\n'
+        reconcile = 'KITS=$1 recover_prev=$2 team_update=$3 FROSTLINE_RECOVERY_CANDIDATE=$4 KIT_ID=candidate\n'
         reconcile += script[start:end] + 'printf "%s" "$keep_cache_kit"'
         with subprocess.Popen([sys.executable, str(fake), '_cache-build']) as worker:
             try:
@@ -460,7 +458,7 @@ class StopOldCacheSession(unittest.TestCase):
                        ('bgcache', json.dumps(dict({'id': self.SID, 'state': 'ready', 'supervisor_pid': pid}, **extra))))
 
     def doc(self) -> str:
-        got = subprocess.run([sys.executable, '-I', '-c', snippet('BG_SESSION_DOC_PY'), str(self.state), 'store'], capture_output=True, text=True, timeout=20)
+        got = subprocess.run([sys.executable, '-I', '-c', snippet('BG_SESSION_DOC_PY'), str(self.state)], capture_output=True, text=True, timeout=20)
         self.assertEqual(got.returncode, 0, got.stderr)
         return got.stdout
 
@@ -630,11 +628,11 @@ class StopOldCacheSession(unittest.TestCase):
         (shims / 'sudo').chmod(0o755)
         roots = [self.kit.resolve()] if roots is None else roots
         script = (f'KIT_SWITCH_PY=\'import os; print(os.environ["TEST_ROOTS"], end="")\'\nSTOP_BG_SESSION_PY=$1\nBG_SESSION_DOC_PY=$5\n{old_kit_fn()}\n'
-                  'stop_old_cache_session "$2" "$3" "$4" "$6"')
+                  'stop_old_cache_session "$2" "$3" "$4"')
         env = dict(os.environ, PATH=f"{shims}:{os.environ['PATH']}", PREFIX='/unused', KITS='/unused', ROOT_UID=str(os.getuid()),
                    STATE=str(self.state), TEST_ROOTS='\n'.join(map(str, roots)),
                    FROSTLINE_HOME='/inherited/kit', SUDO_USER='admin', SUDO_UID='1000', FROSTLINE_CALLER='admin', FROSTLINE_DEVICE='dev1')
-        return subprocess.run(['bash', '-c', script, '_', snippet('STOP_BG_SESSION_PY'), str(self.agent), ME, keep, snippet('BG_SESSION_DOC_PY'), str(self.kit)],
+        return subprocess.run(['bash', '-c', script, '_', snippet('STOP_BG_SESSION_PY'), str(self.agent), ME, keep, snippet('BG_SESSION_DOC_PY')],
                               capture_output=True, text=True, timeout=30, env=env)
 
     def fake_cli(self) -> Path:
@@ -659,9 +657,8 @@ class StopOldCacheSession(unittest.TestCase):
         self.assertEqual(envlog.read_text().strip(),
                          f'home={self.kit.resolve()} state={self.state} out=json sudo=unset uid=unset caller=unset device=unset')
 
-    def test_a_file_left_by_a_rollback_does_not_hide_the_live_warm_up(self) -> None:
-        # REVIEW-1746b should-fix 2: rolled back (that kit's warm-up ran and left its file `ended`), upgraded again; the
-        # next update replaces a store kit, so the row is read and the warm-up is taken down
+    def test_a_session_file_beside_the_store_does_not_hide_the_live_warm_up(self) -> None:
+        # a session.json an older kit left (here `ended`) is never read: the store's row is, and the warm-up is taken down
         self.session(self.supervisor().pid)
         stale = self.state / 'frostline-agent/devices/bgcache/session.json'
         stale.parent.mkdir(parents=True)

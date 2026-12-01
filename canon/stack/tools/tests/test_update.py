@@ -129,10 +129,6 @@ class RollbackRefusal(unittest.TestCase):
         self.assertEqual(str(refused.exception), self.MESSAGE)
         self.assertEqual(os.readlink(root / 'prev'), 'old')   # nothing was switched
 
-    def test_install_sh_carries_the_same_words(self) -> None:
-        text = (Path(__file__).resolve().parents[2] / 'kit/install.sh').read_text()
-        self.assertIn(self.MESSAGE.replace('`', '\\`'), text)
-
 
 class DeviceUpRefusal(unittest.TestCase):
     def setUp(self):

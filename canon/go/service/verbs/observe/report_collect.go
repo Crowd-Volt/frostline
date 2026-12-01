@@ -13,12 +13,29 @@ import (
 
 	"frostline/domain/model"
 	"frostline/domain/report"
+	"frostline/ports"
 )
 
 // What a bundle takes of a run's own folder, by name: the call record and the supervisor's and the launcher's logs.
 func runFiles() []string {
 	return []string{"agent-calls.jsonl", "supervisor.log", "run-sh.log", "stallsnap.log", "sample.jsonl", "boot.json",
-		"readahead-record.json", "order-check.json", "relaunches.jsonl", "held-keys.json"}
+		"readahead-record.json", "order-check.json", "relaunches.jsonl", heldKeysRecord}
+}
+
+// heldKeysRecord is only the bundle's entry name for the keys a `key` call holds: the store keeps them (ports.RunHeldKeys), and the
+// run's folder has no such file.
+const heldKeysRecord = "held-keys.json"
+
+// runRecord is the run's record of that name, scrubbed-ready text: the keys held come from the store, the rest from the folder.
+func (f runFolder) runRecord(name string) (string, bool) {
+	if name != heldKeysRecord {
+		return f.tail(f.path(), name)
+	}
+	doc, found, err := f.rc.Logs.RunDoc(f.ctx, path.Base(f.dir), ports.RunHeldKeys)
+	if err != nil || !found {
+		return "", false
+	}
+	return report.Tail(doc, report.LogTailLines, report.LogMaxBytes), true
 }
 
 // Bounds of what one bundle reads: folders listed besides the run's own, files of a folder looked at, bytes of a picture or a report.
@@ -138,7 +155,7 @@ func (rc *reportCall) collect(ctx context.Context, run string, saved *record, b 
 
 	// the run's own records and logs, scrubbed excerpts
 	for _, name := range runFiles() {
-		text, ok := f.tail(f.path(), name)
+		text, ok := f.runRecord(name)
 		if !ok {
 			continue
 		}

@@ -59,7 +59,7 @@ func newBox(t *testing.T, hold bool, with ...func(*https.Config)) *box {
 			t.Fatal(err)
 		}
 	}
-	b.tokens = NewTokens(cfg, time.Now)
+	b.tokens = testTokens(cfg, time.Now)
 	audit, err := OpenAudit(logs, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +201,7 @@ func TestServeRevokeFromAShellCutsALiveCall(t *testing.T) {
 	go func() { _, err := run(drive, e2eCall("tap", "d1")); done <- err }()
 	<-b.core // the call is running on the core
 	begin := time.Now()
-	shell := NewTokens(b.tokens.dir, time.Now)
+	shell := testTokens(b.tokens.dir, time.Now)
 	if err := shell.Revoke(context.Background(), "laptop"); err != nil {
 		t.Fatal(err)
 	}

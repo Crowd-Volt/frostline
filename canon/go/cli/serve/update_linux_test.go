@@ -35,7 +35,7 @@ type updater struct {
 func newUpdater(t *testing.T, kit string, digest https.Digest) *updater {
 	t.Helper()
 	r := startRunKit(t, kit, digest)
-	secret, _, err := NewTokens(r.dirs.Config, time.Now).Create(context.Background(), CreateRequest{Name: "laptop", Scopes: []https.Scope{ScopeDrive}, TTL: time.Hour})
+	secret, _, err := testTokens(r.dirs.Config, time.Now).Create(context.Background(), CreateRequest{Name: "laptop", Scopes: []https.Scope{ScopeDrive}, TTL: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}

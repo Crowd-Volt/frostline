@@ -160,14 +160,49 @@ func migrations() []migration {
 				`CREATE INDEX owners_launch ON owners (launch) WHERE launch <> ''`,
 			},
 		},
+		{
+			// What the core keeps about a run and reads back (rundocs.go): the last-action and held-key records of the taps.
+			// Older cores never read the table, so the floor stays 3.
+			version:     10,
+			compatFloor: 3,
+			statements: []string{
+				`CREATE TABLE run_docs (
+					run_id TEXT NOT NULL CHECK (run_id <> ''),
+					kind TEXT NOT NULL CHECK (kind <> ''),
+					doc TEXT NOT NULL,
+					updated INTEGER NOT NULL,
+					PRIMARY KEY (run_id, kind)
+				) WITHOUT ROWID`,
+				`CREATE INDEX run_docs_updated ON run_docs (updated)`,
+			},
+		},
 	}
 }
 
-// SchemaVersion is the newest schema this core writes.
-func SchemaVersion() int {
-	all := migrations()
-	return all[len(all)-1].version
+// serveMigrations is the schema of a member's token database (OpenServeTokens): a chain of its own with one table. A member's
+// serve is a process of its own with its own file (cli/serve), not a second copy of the core's store.
+func serveMigrations() []migration {
+	return []migration{{
+		version:     1,
+		compatFloor: 1,
+		statements: []string{
+			`CREATE TABLE meta (key TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID`,
+			`CREATE TABLE serve_tokens (
+				digest TEXT NOT NULL PRIMARY KEY CHECK (length(digest) = 64),
+				name TEXT NOT NULL UNIQUE CHECK (name <> ''),
+				scopes TEXT NOT NULL,
+				devices TEXT NOT NULL,
+				created INTEGER NOT NULL,
+				expires INTEGER NOT NULL CHECK (expires > created)
+			) WITHOUT ROWID`,
+		},
+	}}
 }
+
+// SchemaVersion is the newest schema this core writes.
+func SchemaVersion() int { return newest(migrations()) }
+
+func newest(chain []migration) int { return chain[len(chain)-1].version }
 
 // ErrIncompatibleSchema means the database was migrated past what this core can use.
 var ErrIncompatibleSchema = errors.New("sqlite: database schema is newer than this core can use")
@@ -177,7 +212,8 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
 		return fmt.Errorf("sqlite: read schema version: %w", err)
 	}
-	latest := SchemaVersion()
+	chain := s.chain()
+	latest := newest(chain)
 	if version > latest {
 		var floor int
 		if err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = 'compat_floor'`).Scan(&floor); err != nil {
@@ -189,11 +225,20 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 		return nil
 	}
-	for _, m := range migrations() {
+	for _, m := range chain {
 		if m.version <= version {
 			continue
 		}
 		err := s.tx(ctx, func(tx *sql.Tx) error {
+			// Another process that opened the same database may have applied it since the version was read above: the
+			// transaction holds the write lock, so this read is the truth.
+			var current int
+			if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&current); err != nil {
+				return fmt.Errorf("sqlite: migration %d: %w", m.version, err)
+			}
+			if current >= m.version {
+				return nil
+			}
 			for _, stmt := range m.statements {
 				if _, err := tx.ExecContext(ctx, stmt); err != nil {
 					return fmt.Errorf("sqlite: migration %d: %w", m.version, err)

@@ -85,7 +85,7 @@ func TestTokenVerbsThroughTheFront(t *testing.T) {
 		t.Fatalf("create: %d %t %q", code, handled, out.String())
 	}
 	home, _ := app.home()
-	if _, err := os.Stat(filepath.Join(home, ".config", "frostline", "serve", "tokens.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(home, ".config", "frostline", "serve", "serve.sqlite")); err != nil {
 		t.Fatal(err)
 	}
 	out.Reset()
@@ -115,9 +115,8 @@ func TestTokenCreateKeepsItsDevicePin(t *testing.T) {
 		t.Fatalf("create: %d %q", code, out.String())
 	}
 	home, _ := app.home()
-	store, err := os.ReadFile(filepath.Join(home, ".config", "frostline", "serve", "tokens.json")) // #nosec G304 -- the test's own store
-	if err != nil || !strings.Contains(string(store), `"d1"`) {
-		t.Fatalf("the token is not pinned: %v %s", err, store)
+	if store := storedTokens(t, home); !strings.Contains(store, `"d1"`) {
+		t.Fatalf("the token is not pinned: %s", store)
 	}
 }
 

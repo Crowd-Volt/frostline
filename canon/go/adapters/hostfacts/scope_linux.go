@@ -11,12 +11,14 @@ import (
 
 	"frostline/domain/model"
 	"frostline/domain/status"
+	"frostline/ports"
 )
 
 // ScopeBook is the store API the scope stage reads sessions through.
 type ScopeBook interface {
 	SessionBook
 	OwnerBook
+	ports.RunDocBook
 	Sessions(ctx context.Context) (map[string]json.RawMessage, error)
 }
 

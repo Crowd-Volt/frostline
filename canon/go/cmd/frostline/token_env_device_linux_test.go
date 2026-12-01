@@ -4,10 +4,13 @@ package main
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+
+	"frostline/adapters/sqlite"
+	"frostline/cli/serve"
 )
 
 // REVIEW-1712b S4: the pin fix appends the front's device, and that device falls back to FROSTLINE_DEVICE
@@ -22,11 +25,8 @@ func TestTokenCreateIgnoresTheEnvironmentDevice(t *testing.T) {
 		t.Fatalf("create without --device, FROSTLINE_DEVICE=lap1: %d %q %q", code, out.String(), errs.String())
 	}
 	home, _ := app.home()
-	store, err := os.ReadFile(filepath.Join(home, ".config", "frostline", "serve", "tokens.json")) // #nosec G304 -- the test's own store
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(store), `"lap1"`) {
+	store := storedTokens(t, home)
+	if strings.Contains(store, `"lap1"`) {
 		t.Errorf("a token created without --device was pinned to FROSTLINE_DEVICE: %s", store)
 	}
 }
@@ -40,8 +40,24 @@ func TestTokenCreateKeepsTwoPins(t *testing.T) {
 		t.Fatalf("create: %d %q", code, out.String())
 	}
 	home, _ := app.home()
-	store, err := os.ReadFile(filepath.Join(home, ".config", "frostline", "serve", "tokens.json")) // #nosec G304 -- the test's own store
-	if err != nil || !strings.Contains(string(store), `"d1"`) || !strings.Contains(string(store), `"d2"`) {
-		t.Fatalf("both pins: %v %s", err, store)
+	store := storedTokens(t, home)
+	if !strings.Contains(store, `"d1"`) || !strings.Contains(store, `"d2"`) {
+		t.Fatalf("both pins: %s", store)
 	}
+}
+
+// storedTokens is the member's token store as `token ls` shows it.
+func storedTokens(t *testing.T, home string) string {
+	t.Helper()
+	store := serve.NewTokens(serve.DefaultDirs(home).Config, time.Now, sqlite.OpenServeTokens)
+	defer func() { _ = store.Close() }()
+	list, err := store.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }

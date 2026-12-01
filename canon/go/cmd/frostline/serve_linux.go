@@ -14,12 +14,13 @@ import (
 	"syscall"
 	"time"
 
+	"frostline/adapters/sqlite"
 	"frostline/api/https"
 	"frostline/cli/serve"
 	"frostline/render"
 )
 
-// serveHome is the member's home: where the token store, the TLS key, the audit log and the upload journal live.
+// serveHome is the member's home: where the tokens, the TLS key, the audit log and the upload journal live.
 func (app *frontend) serveHome() (string, error) {
 	if app.home != nil {
 		return app.home()
@@ -27,7 +28,6 @@ func (app *frontend) serveHome() (string, error) {
 	return os.UserHomeDir() //nolint:wrapcheck // the caller names the failure
 }
 
-// serveAccount is the account name of the calling uid.
 func (app *frontend) serveAccount() (string, error) {
 	uid := os.Getuid()
 	if app.uid != nil {
@@ -47,8 +47,8 @@ func (app *frontend) serveError(jsonMode bool, kind render.ClientErrorKind, mess
 	return writeCommandError(app.stdout, app.stderr, "serve", jsonMode, kind, message, next, code)
 }
 
-// runServe is `frostline serve [--listen IP:PORT] [--i-understand-public]` and `frostline serve token ...`, run by a member
-// (the caller already refused root and the service user). tokens starts at "serve". Its exit code is the process's.
+// runServe is `frostline serve [--listen IP:PORT] [--i-understand-public]` and `serve token ...`, run by a member. tokens starts at
+// "serve". Its exit code is the process's.
 func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, jsonMode bool) int {
 	home, err := app.serveHome()
 	if err != nil || home == "" {
@@ -57,7 +57,7 @@ func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, 
 	dirs := serve.DefaultDirs(home)
 	rest := tokens[1:]
 	if len(rest) > 0 && rest[0] == "token" {
-		return serve.TokenCommand(ctx, rest[1:], dirs, time.Now, app.stdout, app.stderr)
+		return serve.TokenCommand(ctx, rest[1:], dirs, time.Now, sqlite.OpenServeTokens, app.stdout, app.stderr)
 	}
 	var in serve.ListenInput
 	for i := 0; i < len(rest); i++ {
@@ -99,7 +99,7 @@ func (app *frontend) runServe(ctx context.Context, kit string, tokens []string, 
 		return app.serveError(jsonMode, render.ClientUsage, err.Error(), "frostline serve --listen 127.0.0.1:7400", 2)
 	}
 	log := slog.New(slog.NewTextHandler(app.stderr, nil))
-	opts := serve.Options{Log: log, Dirs: dirs, CoreSocket: app.client.Socket, Kit: kit, Listen: listen,
+	opts := serve.Options{Log: log, Dirs: dirs, Tokens: sqlite.OpenServeTokens, CoreSocket: app.client.Socket, Kit: kit, Listen: listen,
 		Ready: func(addr net.Addr, pin https.Pin) {
 			_, _ = fmt.Fprintf(app.stderr, "frostline serve: https://%s pin %s\n", addr, pin)
 		}}

@@ -186,7 +186,7 @@ func TapHandler(runner *tapservice.Runner, target TapTarget, options ...TapOptio
 			out.DeviceNS = int64(res.DeviceNS)
 			return out, nil
 		}
-		tapKeepAction(ctx, &device, &input, before) // last-action.json, which wait-for --new reads
+		tapKeepAction(ctx, &device, &input, before) // the last-action record, which wait-for --new reads
 		var watched *Watched
 		if later && res.Receipt != nil {
 			watched = settleTapLater(runner, call, &device, &input, res.Receipt, before, release)

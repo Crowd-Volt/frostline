@@ -22,9 +22,6 @@ const SoloSession = "@solo"
 // MaxSessionDoc bounds one stored document (a session record is a few KiB).
 const MaxSessionDoc = 256 << 10
 
-// legacySessionsImported is the meta key set once the session.json and boot.json files of an older kit are in the tables.
-const legacySessionsImported = "legacy_sessions_imported"
-
 var (
 	// ErrSessionRecord is a key or document the tables never hold.
 	ErrSessionRecord = errors.New("sqlite: invalid session record")
@@ -344,76 +341,4 @@ func (s *Store) Boot(ctx context.Context, run string) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("sqlite: boot %s: %w", run, err)
 	}
 	return []byte(doc), true, nil
-}
-
-// SessionImport is one legacy session.json (Key: device name or SoloSession) or boot.json (Run) to move in.
-type SessionImport struct {
-	Key string
-	Run string
-	Doc []byte
-}
-
-// LegacySessionsImported reports whether the one-time import of an older kit's session.json files has run.
-func (s *Store) LegacySessionsImported(ctx context.Context) (bool, error) {
-	var v int
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, legacySessionsImported).Scan(&v)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("sqlite: read %s: %w", legacySessionsImported, err)
-	}
-	return v == 1, nil
-}
-
-// ImportLegacySessions records an older kit's sessions (Key set) and boot records (Run set) and marks the import done, in
-// one transaction. A record already in a table wins over the file. It reports false when the import already ran.
-func (s *Store) ImportLegacySessions(ctx context.Context, records []SessionImport) (bool, error) {
-	for _, r := range records {
-		if _, err := objectDoc(r.Doc); err != nil {
-			return false, err
-		}
-		if r.Run != "" {
-			if err := ValidBootRun(r.Run); err != nil {
-				return false, err
-			}
-		} else if err := ValidSessionKey(r.Key); err != nil {
-			return false, err
-		}
-	}
-	done := false
-	now := s.opts.Now().UnixMilli()
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var v int
-		switch err := tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, legacySessionsImported).Scan(&v); {
-		case err == nil && v == 1:
-			return nil
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("sqlite: read %s: %w", legacySessionsImported, err)
-		}
-		for _, r := range records {
-			var err error
-			if r.Run != "" {
-				_, err = tx.ExecContext(ctx, `INSERT INTO boot_records (run_id, doc, updated) VALUES (?, ?, ?)
-					ON CONFLICT (run_id) DO NOTHING`, r.Run, string(r.Doc), now)
-			} else {
-				m, _ := objectDoc(r.Doc)
-				_, err = tx.ExecContext(ctx, `INSERT INTO session_docs (device, session_id, doc, doc_rev, updated) VALUES (?, ?, ?, 1, ?)
-					ON CONFLICT (device) DO NOTHING`, r.Key, sessionID(m), string(r.Doc), now)
-			}
-			if err != nil {
-				return fmt.Errorf("sqlite: import session record: %w", err)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, 1)
-			ON CONFLICT (key) DO UPDATE SET value = 1`, legacySessionsImported); err != nil {
-			return fmt.Errorf("sqlite: mark %s: %w", legacySessionsImported, err)
-		}
-		done = true
-		return nil
-	})
-	if err != nil {
-		return false, err
-	}
-	return done, nil
 }

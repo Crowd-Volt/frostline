@@ -62,36 +62,6 @@ func TestOwnersRefuseMalformedRecords(t *testing.T) {
 	}
 }
 
-func TestImportLegacyOwnersRunsOnce(t *testing.T) {
-	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
-	ctx := t.Context()
-	must(t, store.SetOwner(ctx, sqlite.OwnerDevice, "bob", "bob")) // recorded by this core before the import ran
-	done, err := store.ImportLegacyOwners(ctx, []sqlite.OwnerRecord{
-		{Kind: sqlite.OwnerDevice, Name: "bob", Owner: "alice"}, // the table wins over a file
-		{Kind: sqlite.OwnerDevice, Name: "alice", Owner: "alice"},
-		{Kind: sqlite.OwnerRun, Name: "r1", Owner: "alice"},
-	})
-	if err != nil || !done {
-		t.Fatalf("first import: done=%v err=%v", done, err)
-	}
-	if imported, merr := store.LegacyOwnersImported(ctx); merr != nil || !imported {
-		t.Fatalf("marker: %v %v", imported, merr)
-	}
-	// A file planted after the import is never read again.
-	done, err = store.ImportLegacyOwners(ctx, []sqlite.OwnerRecord{{Kind: sqlite.OwnerDevice, Name: "carol", Owner: "alice"}})
-	if err != nil || done {
-		t.Fatalf("second import: done=%v err=%v", done, err)
-	}
-	devices, err := store.Owners(ctx, sqlite.OwnerDevice)
-	must(t, err)
-	if want := map[string]string{"alice": "alice", "bob": "bob"}; !reflect.DeepEqual(devices, want) {
-		t.Fatalf("device owners %v, want %v", devices, want)
-	}
-	if _, ierr := store.ImportLegacyOwners(ctx, []sqlite.OwnerRecord{{Kind: sqlite.OwnerDevice, Name: "x/y", Owner: "a"}}); !errors.Is(ierr, sqlite.ErrOwnerRecord) {
-		t.Fatalf("malformed import record: %v", ierr)
-	}
-}
-
 // A database a schema-3 core made gains the owners table on open; its sessions and journal stay as they were.
 func TestOwnersMigrationFromSchema3(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "s.sqlite")
@@ -102,7 +72,7 @@ func TestOwnersMigrationFromSchema3(t *testing.T) {
 	must(t, first.Close())
 	raw, err := sql.Open("sqlite", "file:"+path)
 	must(t, err)
-	for _, stmt := range []string{`DROP TABLE owners`, `DROP TABLE enroll_codes`, `DROP TABLE session_docs`, `DROP TABLE boot_records`, dropGesture, `PRAGMA user_version = 3`,
+	for _, stmt := range []string{`DROP TABLE owners`, `DROP TABLE enroll_codes`, `DROP TABLE session_docs`, `DROP TABLE boot_records`, dropRunDocs, dropGesture, `PRAGMA user_version = 3`,
 		`UPDATE meta SET value = 3 WHERE key = 'compat_floor'`} {
 		if _, err := raw.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatal(err)
@@ -111,14 +81,11 @@ func TestOwnersMigrationFromSchema3(t *testing.T) {
 	must(t, raw.Close())
 	store := open(t, path, sqlite.Options{})
 	ctx := t.Context()
-	if imported, err := store.LegacyOwnersImported(ctx); err != nil || imported {
-		t.Fatalf("an upgraded database has not imported yet: %v %v", imported, err)
-	}
 	must(t, store.SetOwner(ctx, sqlite.OwnerDevice, "bob", "bob"))
 	if o, found, err := store.Owner(ctx, sqlite.OwnerDevice, "bob"); err != nil || !found || o != "bob" {
 		t.Fatalf("owner after migration: %q %v %v", o, found, err)
 	}
-	if sqlite.SchemaVersion() != 9 {
+	if sqlite.SchemaVersion() != 10 {
 		t.Fatalf("schema version %d", sqlite.SchemaVersion())
 	}
 }

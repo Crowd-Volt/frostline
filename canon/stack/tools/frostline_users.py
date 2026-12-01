@@ -337,13 +337,6 @@ class OwnerStoreError(OSError):
         return self.wire_code in (None, 'service_restarting', 'busy', 'deadline')
 
 
-class _PreStoreCore(OwnerStoreError):
-    """the running frostline-core predates the store (it answers `unknown command _owner`): a lab or dev tree's tools
-    against an installed 4.38 core, e.g. the canary's build smoke or pr_proof_box tools-swap. FALLBACK, listed in
-    ROOT-RULING-no-dual-tax-1126: owner.json exactly as 4.38 kept it. REMOVE at the 4.39 seal, when no supported
-    installed core lacks _owner. A kit install always ships core and tools together, so an installed box never uses it."""
-
-
 def _owner_kind(path: str | Path | None) -> tuple[str, str] | None:
     """(kind, name) of the ownership record a device or run directory stands for; None for anything else (the solo
     session, a runtime folder): those have no owner."""
@@ -419,8 +412,7 @@ def core_call(verb: str, args: dict[str, Any], store: str, what: str) -> dict[st
     if frame.get('code') != 0 or error:
         message = error.get('message') if isinstance(error, dict) else None
         why = message or f"exit {frame.get('code')}"
-        old = f'unknown command {verb}' in why
-        refused = _PreStoreCore(errno.ENOSYS, why) if old else OwnerStoreError(errno.EIO, f'{store} refused {what}: {why}')
+        refused = OwnerStoreError(errno.EIO, f'{store} refused {what}: {why}')
         refused.wire_code = (isinstance(error, dict) and error.get('code')) or 'refused'
         raise refused
     result = frame.get('result')
@@ -433,13 +425,7 @@ def read_owner(devdir: str | Path | None) -> str | None:
     rec = _owner_kind(devdir)
     if rec is None or not multi_user():
         return None
-    try:
-        o = owner_call('get', *rec).get('owner')
-    except _PreStoreCore:   # remove at the 4.39 seal (see _PreStoreCore)
-        try:
-            o = json.loads((Path(str(devdir)) / 'owner.json').read_text()).get('owner')
-        except (OSError, ValueError, AttributeError):
-            o = None
+    o = owner_call('get', *rec).get('owner')
     return o if isinstance(o, str) and re.fullmatch(OWNER_RE, o) else None
 
 
@@ -501,14 +487,7 @@ def claim(devdir, user):
     rec = _owner_kind(devdir)
     if rec is None or user is None:
         return
-    try:
-        owner_call('set', *rec, owner=user)
-    except _PreStoreCore:   # remove at the 4.39 seal (see _PreStoreCore): 4.38's owner.json write
-        p = Path(devdir) / 'owner.json'
-        p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_name('owner.json.%d' % os.getpid())
-        tmp.write_text(json.dumps({'owner': user}) + '\n')
-        os.replace(tmp, p)
+    owner_call('set', *rec, owner=user)
 
 
 def device_check(cmd, device, devdir, user, live, force, sub=None):

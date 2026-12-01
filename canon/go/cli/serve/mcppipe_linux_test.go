@@ -192,7 +192,7 @@ wait
 `)
 	for name, cut := range map[string]func(cancel context.CancelFunc){
 		"revoked": func(context.CancelFunc) {
-			if err := NewTokens(b.tokens.dir, time.Now).Revoke(context.Background(), "revoked"); err != nil {
+			if err := testTokens(b.tokens.dir, time.Now).Revoke(context.Background(), "revoked"); err != nil {
 				t.Error(err)
 			}
 		},

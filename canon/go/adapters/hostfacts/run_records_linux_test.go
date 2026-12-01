@@ -1,7 +1,6 @@
 package hostfacts
 
 import (
-	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,26 +12,10 @@ import (
 	"frostline/domain/model"
 )
 
-func TestRunFilesAreWrittenWholeAppendedAndReadBack(t *testing.T) {
+func TestRunTranscriptIsAppendedOneLinePerCall(t *testing.T) {
 	f := newRefFixture(t, "s1", "run-a")
-	if _, err := ReadRunFile(&f.session, "last-action.json"); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("a missing file: %v", err)
-	}
-	for _, body := range []string{`{"before": null}`, `{"before": {}, "kind": "tap"}`} {
-		if err := WriteRunFile(&f.session, "last-action.json", []byte(body)); err != nil {
-			t.Fatal(err)
-		}
-		got, err := ReadRunFile(&f.session, "last-action.json")
-		if err != nil || string(got) != body {
-			t.Fatalf("read %q: %v", got, err)
-		}
-	}
-	info, err := os.Stat(filepath.Join(f.run, "last-action.json"))
-	if err != nil || info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode %v, %v: Python's file is 0600", info, err)
-	}
 	for _, line := range []string{`{"a":1}`, `{"b":2}`} {
-		if err = AppendRunFile(&f.session, "agent-calls.jsonl", []byte(line)); err != nil {
+		if err := AppendRunFile(&f.session, "agent-calls.jsonl", []byte(line)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -40,12 +23,12 @@ func TestRunFilesAreWrittenWholeAppendedAndReadBack(t *testing.T) {
 		t.Fatalf("transcript %q", got)
 	}
 	entries, _ := os.ReadDir(f.run)
-	if len(entries) != 2 {
+	if len(entries) != 1 {
 		t.Fatalf("staging files left behind: %v", entries)
 	}
 }
 
-func TestRunFilesRefuseLinksNamesAndPipes(t *testing.T) {
+func TestRunTranscriptRefusesLinksNamesAndPipes(t *testing.T) {
 	f := newRefFixture(t, "s1", "run-a")
 	other := filepath.Join(t.TempDir(), "elsewhere")
 	if err := os.WriteFile(other, []byte("keep"), 0o600); err != nil {
@@ -57,14 +40,14 @@ func TestRunFilesRefuseLinksNamesAndPipes(t *testing.T) {
 	if AppendRunFile(&f.session, "agent-calls.jsonl", []byte("x")) == nil {
 		t.Fatal("appended through a link")
 	}
-	if err := unix.Mkfifo(filepath.Join(f.run, "last-action.json"), 0o600); err != nil {
+	if err := unix.Mkfifo(filepath.Join(f.run, "relaunches.jsonl"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadRunFile(&f.session, "last-action.json"); err == nil {
-		t.Fatal("read a FIFO")
+	if AppendRunFile(&f.session, "relaunches.jsonl", []byte("x")) == nil {
+		t.Fatal("appended to a FIFO")
 	}
 	for _, name := range []string{"", ".", "..", "a/b", "../x"} {
-		if _, _ = ReadRunFile(&f.session, name); WriteRunFile(&f.session, name, nil) == nil || AppendRunFile(&f.session, name, nil) == nil {
+		if AppendRunFile(&f.session, name, nil) == nil {
 			t.Errorf("name %q was accepted", name)
 		}
 	}

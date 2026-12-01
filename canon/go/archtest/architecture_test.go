@@ -61,6 +61,11 @@ func TestArchitecture(t *testing.T) {
 			if dir == "service/verbs/observe" && path == "service/verbs/observe/media_frame_test.go" && importPath == "frostline/adapters/pyruntime" {
 				continue
 			}
+			// The member's token store is tested on a real SQLite file (modes, write-ahead files, a second process): the other place a test
+			// outside cmd may use an adapter.
+			if dir == "cli/serve" && strings.HasSuffix(path, "_test.go") && importPath == "frostline/adapters/sqlite" {
+				continue
+			}
 			if !allowedImport(dir, importPath, stdlib[importPath]) {
 				t.Errorf("%s: %s cannot import %s", files.Position(spec.Pos()), dir, importPath)
 			}

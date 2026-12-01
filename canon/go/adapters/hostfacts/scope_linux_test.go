@@ -11,6 +11,7 @@ import (
 )
 
 type scopeBook struct {
+	noRunDocs
 	records map[string]json.RawMessage
 	owners  map[string]string
 }

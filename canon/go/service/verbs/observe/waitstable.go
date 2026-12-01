@@ -383,7 +383,7 @@ func (w *stillWait) movement(ctx context.Context, res *stillResult) *movement {
 	case res.settled || res.regional:
 		m.still = w.regions.StillRects(rect, w.watch)
 	}
-	if body, err := w.obs.RunFile(lastActionRecord); err == nil {
+	if body := w.obs.LastAction(ctx); body != nil {
 		if evidence, ok := observe.ParseActionEvidence(body); ok && len(evidence.Target) == 2 {
 			covered := slices.ContainsFunc(moved, func(r [4]int) bool { return inRect(evidence.Target, r) })
 			m.covers = &covered

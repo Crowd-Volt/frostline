@@ -3,7 +3,6 @@ package hostfacts
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -64,46 +63,9 @@ func (l RunCalls) RecordCall(ctx context.Context, device model.DeviceID, row fun
 	return AppendRunFile(&ControlSession{Run: session.Run, Endpoint: ControlEndpoint{Root: l.State, UID: l.UID}}, transcriptRecord, line)
 }
 
-// The run records a tap keeps beside its input (Python's last-action.json and agent-calls.jsonl): both are host-owned files of
-// the run folder, which refFrameDir pins under Endpoint.Root/runs the way the reference frame's folder is.
-
-// HeldKeysRecord is the name of a run's held-key record, as Python wrote it; `report` collects it.
-const HeldKeysRecord = "held-keys.json"
-
-// ReadRunFile reads one file of the session's run folder: bounded, never through a link, and only a regular file of the service
-// user. A file that is not there matches os.ErrNotExist.
-func ReadRunFile(session *ControlSession, name string) ([]byte, error) {
-	if !plainName(name) {
-		return nil, errShotDirectory
-	}
-	return readRunRecord(session, name, session.Endpoint.UID)
-}
-
-// WriteRunFile replaces one file of the session's run folder whole, as Python's remember_action does: a private staging file
-// (mode 0600) in the same folder is renamed over it, and is removed on any failure.
-func WriteRunFile(session *ControlSession, name string, body []byte) error {
-	dir, err := openRunFolder(session, name)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = dir.Close() }()
-	fd := int(dir.Fd())
-	stage := "." + name + "-" + rand.Text()
-	staged, err := syscall.Openat(fd, stage, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0o600)
-	if err != nil {
-		return fmt.Errorf("stage run record: %w", err)
-	}
-	defer func() { _ = syscall.Unlinkat(fd, stage) }()
-	file := os.NewFile(uintptr(staged), stage)
-	_, writeErr := file.Write(body)
-	if err = errors.Join(writeErr, file.Close()); err != nil {
-		return fmt.Errorf("stage run record: %w", err)
-	}
-	if err = syscall.Renameat(fd, stage, fd, name); err != nil {
-		return fmt.Errorf("publish run record: %w", err)
-	}
-	return nil
-}
+// The run record a tap keeps beside its input is the call log's (agent-calls.jsonl): both are host-owned files of the run folder,
+// which refFrameDir pins under Endpoint.Root/runs the way the reference frame's folder is. What the core reads back, the
+// last-action and held-key records, is in the store (ports.RunDocKind).
 
 // AppendRunFile adds one line to a file of the session's run folder, as Python's transcript does. The file is created when it is
 // missing (mode 0644); one that is a link, a FIFO or another user's is refused. The line is written in one call, so concurrent

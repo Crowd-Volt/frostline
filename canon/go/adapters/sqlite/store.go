@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -48,6 +49,7 @@ type Options struct {
 type Store struct {
 	db       *sql.DB
 	load     *sql.Stmt
+	chain    func() []migration // the schema this database is migrated to: the core's, or a member's token database's
 	opts     Options
 	appended atomic.Int64
 }
@@ -56,6 +58,26 @@ const selectSnapshot = `SELECT revision, generation, owner, phase, app_epoch, ti
 
 // Open opens or creates the database at path and migrates it.
 func Open(ctx context.Context, path string, opts Options) (*Store, error) {
+	s, err := openDB(ctx, path, &opts, migrations)
+	if err != nil {
+		return nil, err
+	}
+	if verifyErr := s.verify(ctx); verifyErr != nil {
+		return nil, errors.Join(verifyErr, s.db.Close())
+	}
+	if bootErr := s.reconcileBoot(ctx); bootErr != nil {
+		return nil, errors.Join(bootErr, s.db.Close())
+	}
+	load, err := s.db.PrepareContext(ctx, selectSnapshot)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("sqlite: prepare: %w", err), s.db.Close())
+	}
+	s.load = load
+	return s, nil
+}
+
+// openDB opens the database at path in WAL mode and migrates it along chain.
+func openDB(ctx context.Context, path string, opts *Options, chain func() []migration) (*Store, error) {
 	if opts.Capacity <= 0 {
 		opts.Capacity = 512
 	}
@@ -68,7 +90,8 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	dsn := "file:" + path + "?_txlock=immediate&_pragma=busy_timeout(2000)&_pragma=journal_mode(WAL)" +
+	// The path is escaped: a `?` or `#` in it must not become a URI parameter (mode=memory would open an empty, unshared store).
+	dsn := "file:" + (&url.URL{Path: path}).EscapedPath() + "?_txlock=immediate&_pragma=busy_timeout(2000)&_pragma=journal_mode(WAL)" +
 		"&_pragma=synchronous(NORMAL)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -78,24 +101,13 @@ func Open(ctx context.Context, path string, opts Options) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(0)
-	s := &Store{db: db, opts: opts}
+	s := &Store{db: db, opts: *opts, chain: chain}
 	if migrateErr := s.migrate(ctx); migrateErr != nil {
 		return nil, errors.Join(migrateErr, db.Close())
 	}
 	if checkErr := s.checkDurability(ctx); checkErr != nil {
 		return nil, errors.Join(checkErr, db.Close())
 	}
-	if verifyErr := s.verify(ctx); verifyErr != nil {
-		return nil, errors.Join(verifyErr, db.Close())
-	}
-	if bootErr := s.reconcileBoot(ctx); bootErr != nil {
-		return nil, errors.Join(bootErr, db.Close())
-	}
-	load, err := db.PrepareContext(ctx, selectSnapshot)
-	if err != nil {
-		return nil, errors.Join(fmt.Errorf("sqlite: prepare: %w", err), db.Close())
-	}
-	s.load = load
 	return s, nil
 }
 
@@ -128,7 +140,11 @@ func (s *Store) Durability(ctx context.Context) (mode string, synchronous int, e
 
 // Close closes the database.
 func (s *Store) Close() error {
-	if err := errors.Join(s.load.Close(), s.db.Close()); err != nil {
+	var load error
+	if s.load != nil { // a token database prepares none
+		load = s.load.Close()
+	}
+	if err := errors.Join(load, s.db.Close()); err != nil {
 		return fmt.Errorf("sqlite: close: %w", err)
 	}
 	return nil

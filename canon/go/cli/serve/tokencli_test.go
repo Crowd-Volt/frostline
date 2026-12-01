@@ -12,7 +12,7 @@ import (
 func tokenRun(t *testing.T, dirs Dirs, args ...string) (int, string, string) {
 	t.Helper()
 	var out, errs bytes.Buffer
-	code := TokenCommand(context.Background(), args, dirs, time.Now, &out, &errs)
+	code := TokenCommand(context.Background(), args, dirs, time.Now, sqliteBackend, &out, &errs)
 	return code, out.String(), errs.String()
 }
 
@@ -26,7 +26,7 @@ func TestTokenCommand(t *testing.T) {
 	if code != 0 || !tokenText.MatchString(secret) || strings.Count(out, "\n") != 1 || strings.Contains(errs, secret) {
 		t.Fatalf("create: %d %q %q", code, out, errs)
 	}
-	if _, err := NewTokens(dirs.Config, time.Now).Authenticate(context.Background(), secret); err != nil {
+	if _, err := testTokens(dirs.Config, time.Now).Authenticate(context.Background(), secret); err != nil {
 		t.Fatalf("the created token does not authenticate: %v", err)
 	}
 
@@ -60,7 +60,7 @@ func TestTokenCommand(t *testing.T) {
 			t.Errorf("%s: exit %d, stdout %q", name, c, o)
 		}
 	}
-	if list, _ := NewTokens(dirs.Config, time.Now).List(context.Background()); len(list) != 1 {
+	if list, _ := testTokens(dirs.Config, time.Now).List(context.Background()); len(list) != 1 {
 		t.Fatalf("a refused create left %d tokens", len(list))
 	}
 
@@ -68,7 +68,7 @@ func TestTokenCommand(t *testing.T) {
 	if code != 0 || !strings.Contains(out, `"revoked": "ci"`) {
 		t.Fatalf("revoke: %d %q", code, out)
 	}
-	if _, err := NewTokens(dirs.Config, time.Now).Authenticate(context.Background(), secret); err == nil {
+	if _, err := testTokens(dirs.Config, time.Now).Authenticate(context.Background(), secret); err == nil {
 		t.Fatal("a revoked token authenticates")
 	}
 	if code, out, _ = tokenRun(t, dirs, "ls"); code != 0 || strings.TrimSpace(out) != "[]" {

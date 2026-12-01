@@ -1,7 +1,6 @@
 package serve
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,21 +8,20 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
-	"sort"
 	"sync"
 	"syscall"
 	"time"
 
 	"frostline/api/https"
 	"frostline/api/wire"
-	"frostline/internal/strictjson"
+	"frostline/ports"
 )
 
 // Token scopes (design §6). Admin is everything the member may do.
@@ -35,12 +33,9 @@ const (
 )
 
 const (
-	tokensFile   = "tokens.json"
-	tokensTemp   = ".tokens.json.tmp" // #nosec G101 -- a file name, not a credential
-	tokenPrefix  = "flt_"
-	maxTokens    = 256
-	maxTokenFile = 1 << 20
-	tokenSettle  = 2 * time.Second // a token file younger than this is re-read on every request
+	tokensStore = "serve.sqlite" // #nosec G101 -- a file name, not a credential
+	tokenPrefix = "flt_"
+	maxTokens   = ports.MaxServeTokens
 	// DefaultTokenTTL is a token's lifetime when its creator names none.
 	DefaultTokenTTL = 30 * 24 * time.Hour
 	// MaxTokenTTL bounds every token's lifetime.
@@ -48,9 +43,9 @@ const (
 )
 
 var (
-	// ErrTokenFile reports a token file that is not private to this account or not well formed. Serve refuses every token
+	// ErrTokenFile reports a token store that is not private to this account or not well formed. Serve refuses every token
 	// until it is fixed; it never repairs one.
-	ErrTokenFile = errors.New("serve: the token file is not private or not valid")
+	ErrTokenFile = errors.New("serve: the token store is not private or not valid")
 	// ErrTokenRequest reports an invalid token name, scope, device list or lifetime, or a name already in use.
 	ErrTokenRequest = errors.New("serve: invalid token request")
 	// ErrNoToken reports a revoke of a name the store does not hold.
@@ -70,29 +65,138 @@ type TokenInfo struct {
 	Expires int64           `json:"expires"`
 }
 
-type tokenFile struct {
-	Tokens map[string]TokenInfo `json:"tokens"` // sha256 hex of the secret → token
-	V      int                  `json:"v"`
-}
-
-// fileKey identifies one version of the token file, so Authenticate re-reads it only after a change.
-type fileKey struct {
-	ino, size, mtime int64
-}
-
-// Tokens is the member's token store: dir/tokens.json, mode 0600 in a 0700 directory, both owned by this account. It
-// holds sha256 digests of the secrets, never the secrets. Writers take an exclusive lock on dir and replace the file
-// atomically; Authenticate re-reads the file whenever it changed, so a revoke applies to the next request.
+// Tokens is the member's token store: dir/serve.sqlite (adapters/sqlite, table serve_tokens), mode 0600 in a 0700 directory,
+// both owned by this account. It holds sha256 digests of the secrets, never the secrets. Every call reads the database, so a
+// revoke from another process applies to the next request; the store is opened on first use and checked again on every call.
 type Tokens struct {
-	now   func() time.Time
-	cache map[string]TokenInfo
-	dir   string
-	key   fileKey
-	mu    sync.Mutex
+	now     func() time.Time
+	backend TokenBackend
+	store   ports.ServeTokenBook
+	// fileInfo is the database file as it was opened.
+	fileInfo fs.FileInfo
+	dir      string
+	mu       sync.Mutex
 }
 
-// NewTokens returns the store in dir. now is the clock for expiry.
-func NewTokens(dir string, now func() time.Time) *Tokens { return &Tokens{dir: dir, now: now} }
+// TokenBackend opens the token table of the database file at path (adapters/sqlite: only cmd wires an adapter in).
+type TokenBackend func(ctx context.Context, path string) (ports.ServeTokenBook, error)
+
+// NewTokens returns the store in dir. now is the clock for expiry; backend opens the database.
+func NewTokens(dir string, now func() time.Time, backend TokenBackend) *Tokens {
+	return &Tokens{dir: dir, now: now, backend: backend}
+}
+
+// Close closes the database if it was opened.
+func (t *Tokens) Close() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.store == nil {
+		return nil
+	}
+	store := t.store
+	t.store = nil
+	if err := store.Close(); err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+	return nil
+}
+
+// open returns the database after the checks every call makes: the directory and the file are this account's and private,
+// and the file is the regular file that was opened (a replaced one is refused, never followed).
+func (t *Tokens) open(ctx context.Context) (ports.ServeTokenBook, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("serve: %w", err)
+	}
+	if err := privateDir(t.dir); err != nil {
+		return nil, err
+	}
+	path := filepath.Join(t.dir, tokensStore)
+	info, err := os.Lstat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		if t.store != nil { // deleted under a running serve: the store it holds is not the one on disk
+			return nil, fmt.Errorf("%w: %s is gone", ErrTokenFile, tokensStore)
+		}
+		if err = createPrivate(path); err != nil && !errors.Is(err, fs.ErrExist) { // another process made it first
+			return nil, err
+		}
+		if info, err = os.Lstat(path); err != nil {
+			return nil, fmt.Errorf("serve: %w", err)
+		}
+		if perr := privateInfo(path, info, false); perr != nil {
+			return nil, perr
+		}
+	case err != nil:
+		return nil, fmt.Errorf("serve: %w", err)
+	default:
+		if perr := privateInfo(path, info, false); perr != nil {
+			return nil, perr
+		}
+		if perr := privateSidecars(path); perr != nil {
+			return nil, perr
+		}
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("%w: %s is not a regular file", ErrTokenFile, tokensStore)
+		}
+		if t.store != nil && !sameFile(t.fileInfo, info) {
+			return nil, fmt.Errorf("%w: %s was replaced", ErrTokenFile, tokensStore)
+		}
+	}
+	if t.store != nil {
+		return t.store, nil
+	}
+	store, err := t.backend(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrTokenFile, err)
+	}
+	if err = privateSidecars(path); err != nil { // before anything is imported: a store that is not private takes nothing in
+		return nil, errors.Join(err, store.Close())
+	}
+	if err = importLegacyTokens(ctx, t.dir, store); err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+	if after, serr := os.Lstat(path); serr == nil {
+		t.fileInfo = after
+	}
+	t.store = store
+	return store, nil
+}
+
+// createPrivate makes the database file mode 0600 before SQLite sees it: SQLite gives its -wal and -shm files the mode of
+// the main file, and a narrower umask than the default must not matter.
+func createPrivate(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // the member's own private directory, checked by the caller
+	if err != nil {
+		return fmt.Errorf("serve: create %s: %w", tokensStore, err)
+	}
+	cerr := f.Chmod(0o600)
+	if err = errors.Join(cerr, f.Close()); err != nil {
+		_ = os.Remove(path)
+		return fmt.Errorf("serve: create %s: %w", tokensStore, err)
+	}
+	return nil
+}
+
+// privateSidecars checks the write-ahead files SQLite keeps beside the database: private and owned by this account.
+func privateSidecars(path string) error {
+	for _, suffix := range []string{"-wal", "-shm"} {
+		info, err := os.Lstat(path + suffix)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("serve: %w", err)
+		}
+		if perr := privateInfo(path+suffix, info, false); perr != nil {
+			return perr
+		}
+	}
+	return nil
+}
+
+func sameFile(a, b fs.FileInfo) bool { return a != nil && os.SameFile(a, b) }
 
 // Authenticate maps a secret to its grant. An unknown, malformed or expired secret is https.ErrAuth. Every stored digest
 // is compared in constant time.
@@ -100,37 +204,38 @@ func (t *Tokens) Authenticate(ctx context.Context, secret string) (https.Grant, 
 	if !tokenText.MatchString(secret) {
 		return https.Grant{}, https.ErrAuth
 	}
-	tokens, err := t.current(ctx)
+	rows, err := t.rows(ctx)
 	if err != nil {
 		return https.Grant{}, err
 	}
 	sum := sha256.Sum256([]byte(secret))
 	want := hex.EncodeToString(sum[:])
-	var found *TokenInfo
-	for digest, info := range tokens {
-		if subtle.ConstantTimeCompare([]byte(digest), []byte(want)) == 1 {
-			found = &info
+	var found *ports.ServeToken
+	for i := range rows {
+		if subtle.ConstantTimeCompare([]byte(rows[i].Digest), []byte(want)) == 1 {
+			found = &rows[i]
 		}
 	}
 	if found == nil || t.now().Unix() >= found.Expires {
 		return https.Grant{}, https.ErrAuth
 	}
-	return https.Grant{Name: found.Name, Key: grantKey(sum[:]), Devices: found.Devices, Scopes: found.Scopes}, nil
+	info := tokenInfo(found)
+	return https.Grant{Name: info.Name, Key: grantKey(sum[:]), Devices: info.Devices, Scopes: info.Scopes}, nil
 }
 
-// Valid reports whether grant still stands: the token it came from is in the file, under the same name, and has not
-// expired. A revoke applies on the next call, since the file is re-read whenever it changed; a token revoked and made
-// again under the same name has a new digest, so the old grant is withdrawn. An unreadable store withdraws every grant:
-// serve refuses every token in that state too.
+// Valid reports whether grant still stands: the token it came from is in the store, under the same name, and has not
+// expired. A revoke applies on the next call, since every call reads the database; a token revoked and made again under
+// the same name has a new digest, so the old grant is withdrawn. An unreadable store withdraws every grant: serve refuses
+// every token in that state too.
 func (t *Tokens) Valid(ctx context.Context, grant https.Grant) bool {
-	tokens, err := t.current(ctx)
+	rows, err := t.rows(ctx)
 	if err != nil {
 		return false
 	}
-	for digest, info := range tokens {
-		raw, err := hex.DecodeString(digest)
-		if err == nil && grantKey(raw) == grant.Key && info.Name == grant.Name {
-			return t.now().Unix() < info.Expires
+	for i := range rows {
+		raw, err := hex.DecodeString(rows[i].Digest)
+		if err == nil && grantKey(raw) == grant.Key && https.TokenName(rows[i].Name) == grant.Name {
+			return t.now().Unix() < rows[i].Expires
 		}
 	}
 	return false
@@ -145,41 +250,57 @@ func grantKey(digest []byte) uint64 {
 	return binary.BigEndian.Uint64(digest[:8])
 }
 
-// current returns the parsed file, re-reading it only when its inode, size or mtime changed. A missing file is an empty
-// store.
-func (t *Tokens) current(ctx context.Context) (map[string]TokenInfo, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, fmt.Errorf("serve: %w", err)
-	}
-	if err := privateDir(t.dir); err != nil {
-		return nil, err
-	}
-	info, err := os.Lstat(t.dir + "/" + tokensFile)
-	if errors.Is(err, fs.ErrNotExist) {
-		t.cache, t.key = nil, fileKey{}
-		return map[string]TokenInfo{}, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("serve: %w", err)
-	}
-	// A file changed within the last 2 s is re-read even with an unchanged key: two quick rewrites can reuse an inode with
-	// the same size inside the filesystem's mtime granularity (REVIEW-1599-r1 N1).
-	if key := keyOf(info); t.cache != nil && key == t.key && time.Since(info.ModTime()) > tokenSettle {
-		return t.cache, nil
-	}
-	root, err := os.OpenRoot(t.dir)
-	if err != nil {
-		return nil, fmt.Errorf("serve: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-	file, key, err := readTokens(root)
+func (t *Tokens) rows(ctx context.Context) ([]ports.ServeToken, error) {
+	store, err := t.open(ctx)
 	if err != nil {
 		return nil, err
 	}
-	t.cache, t.key = file.Tokens, key
-	return t.cache, nil
+	rows, err := store.ServeTokens(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrTokenFile, err)
+	}
+	for i := range rows {
+		if cerr := checkRow(&rows[i]); cerr != nil {
+			return nil, cerr
+		}
+	}
+	return rows, nil
+}
+
+// checkRow holds a stored token to the rules Create holds a new one to (a hand-edited or damaged row never becomes a grant):
+// known scopes, devices of the right shape, and no admin token pinned to devices.
+func checkRow(row *ports.ServeToken) error {
+	bad := func(what string) error { return fmt.Errorf("%w: token %s: %s", ErrTokenFile, row.Name, what) }
+	if !tokenName.MatchString(row.Name) || len(row.Scopes) == 0 {
+		return bad("name or scopes")
+	}
+	admin := false
+	for _, s := range row.Scopes {
+		if !validScope(https.Scope(s)) {
+			return bad("unknown scope " + s)
+		}
+		admin = admin || https.Scope(s) == ScopeAdmin
+	}
+	for _, d := range row.Devices {
+		if !deviceRe.MatchString(d) {
+			return bad("device " + d)
+		}
+	}
+	if admin && len(row.Devices) > 0 {
+		return bad("an admin token is pinned to devices")
+	}
+	return nil
+}
+
+func tokenInfo(row *ports.ServeToken) TokenInfo {
+	info := TokenInfo{Name: https.TokenName(row.Name), Created: row.Created, Expires: row.Expires}
+	for _, s := range row.Scopes {
+		info.Scopes = append(info.Scopes, https.Scope(s))
+	}
+	for _, d := range row.Devices {
+		info.Devices = append(info.Devices, wire.DeviceID(d))
+	}
+	return info
 }
 
 // CreateRequest names a new token. TTL zero is DefaultTokenTTL.
@@ -202,20 +323,24 @@ func (t *Tokens) Create(ctx context.Context, req CreateRequest) (string, TokenIn
 	}
 	secret := tokenPrefix + base64.RawURLEncoding.EncodeToString(raw[:])
 	sum := sha256.Sum256([]byte(secret))
-	err = t.update(ctx, func(file *tokenFile) error {
-		if len(file.Tokens) >= maxTokens {
-			return fmt.Errorf("%w: the store holds %d tokens; revoke one first", ErrTokenRequest, maxTokens)
-		}
-		for _, other := range file.Tokens {
-			if other.Name == info.Name {
-				return fmt.Errorf("%w: a token named %s exists", ErrTokenRequest, info.Name)
-			}
-		}
-		file.Tokens[hex.EncodeToString(sum[:])] = info
-		return nil
-	})
+	store, err := t.open(ctx)
 	if err != nil {
 		return "", TokenInfo{}, err
+	}
+	row := ports.ServeToken{Digest: hex.EncodeToString(sum[:]), Name: string(info.Name), Created: info.Created, Expires: info.Expires}
+	for _, s := range info.Scopes {
+		row.Scopes = append(row.Scopes, string(s))
+	}
+	for _, d := range info.Devices {
+		row.Devices = append(row.Devices, string(d))
+	}
+	switch err = store.AddServeToken(ctx, &row); {
+	case errors.Is(err, ports.ErrServeTokenLimit):
+		return "", TokenInfo{}, fmt.Errorf("%w: the store holds %d tokens; revoke one first", ErrTokenRequest, maxTokens)
+	case errors.Is(err, ports.ErrServeTokenName):
+		return "", TokenInfo{}, fmt.Errorf("%w: a token named %s exists", ErrTokenRequest, info.Name)
+	case err != nil:
+		return "", TokenInfo{}, fmt.Errorf("serve: %w", err)
 	}
 	return secret, info, nil
 }
@@ -271,179 +396,31 @@ func validScope(s https.Scope) bool {
 
 // Revoke removes the named token. The next request that presents it is refused.
 func (t *Tokens) Revoke(ctx context.Context, name https.TokenName) error {
-	return t.update(ctx, func(file *tokenFile) error {
-		for digest, info := range file.Tokens {
-			if info.Name == name {
-				delete(file.Tokens, digest)
-				return nil
-			}
-		}
+	store, err := t.open(ctx)
+	if err != nil {
+		return err
+	}
+	found, err := store.RevokeServeToken(ctx, string(name))
+	if err != nil {
+		return fmt.Errorf("serve: %w", err)
+	}
+	if !found {
 		return fmt.Errorf("%w: %s", ErrNoToken, name)
-	})
+	}
+	return nil
 }
 
 // List returns the tokens by name, without secrets or digests.
 func (t *Tokens) List(ctx context.Context) ([]TokenInfo, error) {
-	tokens, err := t.current(ctx)
+	rows, err := t.rows(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := make([]TokenInfo, 0, len(tokens))
-	for _, info := range tokens {
-		out = append(out, info)
+	out := make([]TokenInfo, 0, len(rows))
+	for i := range rows {
+		out = append(out, tokenInfo(&rows[i]))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
-}
-
-// update reads, changes and atomically replaces the file under the directory lock.
-func (t *Tokens) update(ctx context.Context, change func(*tokenFile) error) error {
-	if err := privateDir(t.dir); err != nil {
-		return err
-	}
-	root, err := os.OpenRoot(t.dir)
-	if err != nil {
-		return fmt.Errorf("serve: %w", err)
-	}
-	defer func() { _ = root.Close() }()
-	if info, serr := root.Stat("."); serr != nil || privateInfo(t.dir, info, true) != nil {
-		return fmt.Errorf("%w: %s changed while opening", ErrTokenFile, t.dir)
-	}
-	lock, err := root.Open(".")
-	if err != nil {
-		return fmt.Errorf("serve: %w", err)
-	}
-	defer func() { _ = lock.Close() }() // closing releases the lock
-	if lerr := flock(ctx, lock); lerr != nil {
-		return lerr
-	}
-	file, _, err := readTokens(root)
-	if errors.Is(err, fs.ErrNotExist) {
-		file, err = tokenFile{V: 1, Tokens: map[string]TokenInfo{}}, nil
-	}
-	if err != nil {
-		return err
-	}
-	if cerr := change(&file); cerr != nil {
-		return cerr
-	}
-	data, err := json.Marshal(file)
-	if err != nil {
-		return fmt.Errorf("serve: encode tokens: %w", err)
-	}
-	if werr := replacePrivate(root, lock, data); werr != nil {
-		return werr
-	}
-	t.mu.Lock()
-	t.cache = nil // the next Authenticate re-reads the file
-	t.mu.Unlock()
-	return nil
-}
-
-// readTokens opens tokens.json without following a symlink or blocking on a FIFO, checks the descriptor's owner and mode,
-// and parses it strictly.
-func readTokens(root *os.Root) (tokenFile, fileKey, error) {
-	// os.Root follows a relative symlink that stays inside the directory even with O_NOFOLLOW, so check the name first;
-	// only this account can change the 0700 directory between the check and the open.
-	if link, lerr := root.Lstat(tokensFile); lerr == nil && !link.Mode().IsRegular() {
-		return tokenFile{}, fileKey{}, fmt.Errorf("%w: %s is not a regular file", ErrTokenFile, tokensFile)
-	}
-	f, err := root.OpenFile(tokensFile, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return tokenFile{}, fileKey{}, err //nolint:wrapcheck // callers test for fs.ErrNotExist
-		}
-		return tokenFile{}, fileKey{}, fmt.Errorf("%w: %w", ErrTokenFile, err)
-	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return tokenFile{}, fileKey{}, fmt.Errorf("serve: %w", err)
-	}
-	if perr := privateInfo(tokensFile, info, false); perr != nil {
-		return tokenFile{}, fileKey{}, perr
-	}
-	if info.Size() > maxTokenFile {
-		return tokenFile{}, fileKey{}, fmt.Errorf("%w: %s is too large", ErrTokenFile, tokensFile)
-	}
-	data := make([]byte, info.Size())
-	if _, err = f.ReadAt(data, 0); err != nil {
-		return tokenFile{}, fileKey{}, fmt.Errorf("serve: read %s: %w", tokensFile, err)
-	}
-	var file tokenFile
-	if err = strictjson.Validate(data); err != nil {
-		return tokenFile{}, fileKey{}, fmt.Errorf("%w: %w", ErrTokenFile, err)
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&file); err != nil || file.V != 1 || file.Tokens == nil || !validFile(&file) {
-		return tokenFile{}, fileKey{}, fmt.Errorf("%w: %s", ErrTokenFile, tokensFile)
-	}
-	return file, keyOf(info), nil
-}
-
-func validFile(file *tokenFile) bool {
-	names := map[https.TokenName]bool{}
-	for digest, info := range file.Tokens {
-		raw, err := hex.DecodeString(digest)
-		if err != nil || len(raw) != sha256.Size || hex.EncodeToString(raw) != digest || names[info.Name] ||
-			!tokenName.MatchString(string(info.Name)) || len(info.Scopes) == 0 || info.Expires <= info.Created {
-			return false
-		}
-		names[info.Name] = true
-		for _, s := range info.Scopes {
-			if !validScope(s) {
-				return false
-			}
-		}
-		for _, d := range info.Devices {
-			if !deviceRe.MatchString(string(d)) {
-				return false
-			}
-		}
-	}
-	return len(file.Tokens) <= maxTokens
-}
-
-// replacePrivate writes data to a fresh temporary file, syncs it, renames it over tokens.json and syncs the directory.
-// The caller holds the directory lock, so a leftover temporary file is a crashed writer's.
-func replacePrivate(root *os.Root, dir *os.File, data []byte) error {
-	if err := root.Remove(tokensTemp); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("serve: remove %s: %w", tokensTemp, err)
-	}
-	f, err := root.OpenFile(tokensTemp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return fmt.Errorf("serve: create %s: %w", tokensTemp, err)
-	}
-	err = f.Chmod(0o600) // a narrower umask would fail the mode check on the next read
-	if err == nil {
-		_, err = f.Write(data)
-	}
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = root.Rename(tokensTemp, tokensFile)
-	}
-	if err != nil {
-		_ = root.Remove(tokensTemp)
-		return fmt.Errorf("serve: write %s: %w", tokensFile, err)
-	}
-	if err = dir.Sync(); err != nil {
-		return fmt.Errorf("serve: sync the token directory: %w", err)
-	}
-	return nil
-}
-
-func keyOf(info fs.FileInfo) fileKey {
-	key := fileKey{size: info.Size(), mtime: info.ModTime().UnixNano()}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		key.ino = int64(st.Ino) //nolint:gosec // G115: an inode number fits
-	}
-	return key
 }
 
 // privateDir checks owner and mode without following a final symlink.
@@ -465,31 +442,4 @@ func privateInfo(path string, info fs.FileInfo, dir bool) error {
 		return fmt.Errorf("%w: %s is %v", ErrTokenFile, path, info.Mode())
 	}
 	return nil
-}
-
-// flock takes the directory lock, polling so a writer that hangs cannot outlive ctx.
-func flock(ctx context.Context, dir *os.File) error {
-	raw, err := dir.SyscallConn()
-	if err != nil {
-		return fmt.Errorf("serve: lock: %w", err)
-	}
-	for {
-		var lerr error
-		if err := raw.Control(func(fd uintptr) {
-			lerr = syscall.Flock(int(fd), syscall.LOCK_EX|syscall.LOCK_NB) //nolint:gosec // G115: a descriptor
-		}); err != nil {
-			return fmt.Errorf("serve: lock: %w", err)
-		}
-		if lerr == nil {
-			return nil
-		}
-		if !errors.Is(lerr, syscall.EWOULDBLOCK) && !errors.Is(lerr, syscall.EINTR) {
-			return fmt.Errorf("serve: lock: %w", lerr)
-		}
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("serve: lock: %w", ctx.Err())
-		case <-time.After(20 * time.Millisecond):
-		}
-	}
 }

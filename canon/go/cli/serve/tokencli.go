@@ -27,14 +27,15 @@ func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
 //
 // create prints the secret alone on stdout, once; it is never stored. The scopes are drive (the device verbs), install
 // (add/remove apps), forward (a tunnel) and admin (everything the member may do, never pinned to devices).
-func TokenCommand(ctx context.Context, args []string, dirs Dirs, now func() time.Time, stdout, stderr io.Writer) int {
+func TokenCommand(ctx context.Context, args []string, dirs Dirs, now func() time.Time, backend TokenBackend, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		return usage(stderr, "token needs create, ls or revoke")
 	}
 	if err := dirs.Ensure(); err != nil {
 		return fail(stderr, 1, err)
 	}
-	store := NewTokens(dirs.Config, now)
+	store := NewTokens(dirs.Config, now, backend)
+	defer func() { _ = store.Close() }()
 	switch args[0] {
 	case "create":
 		return tokenCreate(ctx, args[1:], store, stdout, stderr)

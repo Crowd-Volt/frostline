@@ -8,11 +8,12 @@ import (
 	"frostline/service/tap"
 )
 
-// The name of the run's last-action record, as Python writes it (frostline_core.action_evidence_path).
-const lastActionRecord = "last-action.json"
-
-// runRecords is where one tap keeps its run records: files of the run folder its session record names.
-type runRecords struct{ session hostfacts.ControlSession }
+// runRecords is where one tap keeps its run records: the app's exit is read from the run folder its session record names; the
+// last-action and held-key records are documents of the core's store, under the run's id (hostfacts.RunDocs).
+type runRecords struct {
+	hostfacts.RunDocs
+	session hostfacts.ControlSession
+}
 
 func (r *runRecords) AppExit(ctx context.Context) *tap.AppExit {
 	exit, gone := hostfacts.ReadAppExit(ctx, &r.session)
@@ -24,16 +25,4 @@ func (r *runRecords) AppExit(ctx context.Context) *tap.AppExit {
 		out.Record = json.RawMessage(exit.Record)
 	}
 	return out
-}
-
-func (r *runRecords) LastAction(context.Context) []byte {
-	data, err := hostfacts.ReadRunFile(&r.session, lastActionRecord)
-	if err != nil {
-		return nil
-	}
-	return data
-}
-
-func (r *runRecords) KeepAction(_ context.Context, record []byte) error {
-	return hostfacts.WriteRunFile(&r.session, lastActionRecord, record)
 }

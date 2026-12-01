@@ -224,22 +224,19 @@ else:
         with self.assertRaisesRegex(M.ExprError, 'traversal limit'):
             M.names_used([None] * 50_001)
 
-    def test_dry_run_never_collects_or_writes_action_evidence(self) -> None:
+    def test_dry_run_never_reads_the_live_session_for_evidence(self) -> None:
         words = ['flow', '--dry-run', '/fixture.yml']
         bounds = []
         with mock.patch.object(F, 'ARGV', words), mock.patch.object(F, 'READ_GATE', False), \
                 mock.patch.object(F, 'RUN_OWNER_ONLY', False), mock.patch.object(F, '_owner_gate'), \
                 mock.patch.object(F, '_member_io'), mock.patch.object(F, 'read_session', return_value={}), \
-                mock.patch.object(F, 'live_session') as live, mock.patch.object(F, 'scene_orientation') as orientation, \
-                mock.patch.object(F, 'remember_action') as remember, mock.patch.object(F, 'emit'), \
+                mock.patch.object(F, 'live_session') as live, mock.patch.object(F, 'emit'), \
                 mock.patch.object(F, 'flow_load', return_value=({'_stats': {'files': 1, 'commands': {}}, '_alias': None}, [])), \
                 mock.patch.object(F.G, 'arm', side_effect=lambda cmd, limit, *unused: bounds.append((cmd, limit)) or (lambda: None)), \
                 self.assertRaises(SystemExit) as finished:
             F.main()
         self.assertEqual(finished.exception.code, 0)
         live.assert_not_called()
-        orientation.assert_not_called()
-        remember.assert_not_called()
         self.assertEqual(bounds, [('flow', 30.0)])
 
     def test_yaml_feature_refusals_are_usage_errors(self) -> None:

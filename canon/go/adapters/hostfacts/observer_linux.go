@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -239,7 +240,9 @@ func (o observer) PNG(ctx context.Context) ([]byte, error) {
 	return body, nil
 }
 
-func (o observer) RunFile(name string) ([]byte, error) { return ReadRunFile(&o.session.session, name) }
+func (o observer) LastAction(ctx context.Context) []byte {
+	return RunDocs{Book: o.session.owners, Run: filepath.Base(o.session.session.Run)}.LastAction(ctx)
+}
 
 // KeepEvidence writes name under the run's expect folder (created when it is missing) and returns its path on the host.
 func (o observer) KeepEvidence(name string, body []byte) (string, error) {

@@ -19,9 +19,9 @@ import (
 	tapservice "frostline/service/tap"
 )
 
-// What the Python tap leaves in the run besides its input, and that other verbs read: last-action.json (frostline_core.
-// remember_action: wait-for --new and the typed-echo filter read it) and the answer for a device whose app has exited
-// (frostline_core._raise_if_app_exited). The tap handler calls tapAppExited before it injects and tapKeepAction after. The
+// What the tap leaves in the run besides its input, and that other verbs read: the run's last-action record (a document of the
+// store, ports.RunLastAction; it was Python's remember_action: wait-for --new and the typed-echo filter read it) and the answer
+// for a device whose app has exited (frostline_core._raise_if_app_exited). The tap handler calls tapAppExited before it injects and tapKeepAction after. The
 // run's call record, agent-calls.jsonl, is the call log's (service/calllog): one row per tap, from the reply the handler sets
 // in service.Reply.Row.
 

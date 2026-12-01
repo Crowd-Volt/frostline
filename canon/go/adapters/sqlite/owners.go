@@ -18,10 +18,6 @@ const (
 	OwnerRun    OwnerKind = "run"    // a run (runs/ID), recorded by the up that started it
 )
 
-// legacyImported is the meta key set once the owner.json files of an older kit are in the table. A file written after
-// that is never read: the service, not the device tree, owns ownership.
-const legacyImported = "legacy_owners_imported"
-
 var (
 	ownerRE   = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,63}$`) // frostline_users.OWNER_RE
 	deviceRE  = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z-]{0,63}$`)
@@ -149,108 +145,6 @@ func (s *Store) Owners(ctx context.Context, kind OwnerKind) (out map[string]stri
 		return nil, fmt.Errorf("sqlite: list %s owners: %w", kind, err)
 	}
 	return out, nil
-}
-
-// OwnerRecord is one ownership row.
-type OwnerRecord struct {
-	Kind  OwnerKind
-	Name  string
-	Owner string
-}
-
-// LegacyOwnersImported reports whether the one-time import of an older kit's owner.json files has run.
-func (s *Store) LegacyOwnersImported(ctx context.Context) (bool, error) {
-	var v int
-	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, legacyImported).Scan(&v)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		return false, nil
-	case err != nil:
-		return false, fmt.Errorf("sqlite: read %s: %w", legacyImported, err)
-	}
-	return v == 1, nil
-}
-
-// ImportLegacyOwners records an older kit's owners and marks the import done, in one transaction. A record already in
-// the table wins over the file. It reports false (and writes nothing) when the import already ran.
-func (s *Store) ImportLegacyOwners(ctx context.Context, records []OwnerRecord) (bool, error) {
-	for _, r := range records {
-		if r.Owner == "" {
-			return false, fmt.Errorf("%w: empty owner", ErrOwnerRecord)
-		}
-		if err := ValidOwnerRecord(r.Kind, r.Name, r.Owner); err != nil {
-			return false, err
-		}
-	}
-	done := false
-	now := s.opts.Now().UnixMilli()
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var v int
-		switch err := tx.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, legacyImported).Scan(&v); {
-		case err == nil && v == 1:
-			return nil
-		case err != nil && !errors.Is(err, sql.ErrNoRows):
-			return fmt.Errorf("sqlite: read %s: %w", legacyImported, err)
-		}
-		for _, r := range records {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO owners (kind, name, owner, updated) VALUES (?, ?, ?, ?)
-				ON CONFLICT (kind, name) DO NOTHING`, string(r.Kind), r.Name, r.Owner, now); err != nil {
-				return fmt.Errorf("sqlite: import owner of %s %s: %w", r.Kind, r.Name, err)
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, 1)
-			ON CONFLICT (key) DO UPDATE SET value = 1`, legacyImported); err != nil {
-			return fmt.Errorf("sqlite: mark %s: %w", legacyImported, err)
-		}
-		done = true
-		return nil
-	})
-	if err != nil {
-		return false, err
-	}
-	return done, nil
-}
-
-// ReleaseOwners hands every row to publish, then deletes the rows and the import marker, all in one transaction: a
-// rollback to a kit that keeps ownership in owner.json files writes them from publish, and the next start of this
-// kit imports whatever those files hold then (the rows are gone, so a file wins). A publish error leaves the table as it
-// was. It returns how many rows it released.
-func (s *Store) ReleaseOwners(ctx context.Context, publish func([]OwnerRecord) error) (int, error) {
-	released := 0
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT kind, name, owner FROM owners ORDER BY kind, name`)
-		if err != nil {
-			return fmt.Errorf("sqlite: list owners: %w", err)
-		}
-		var records []OwnerRecord
-		for rows.Next() {
-			var r OwnerRecord
-			var kind string
-			if err := rows.Scan(&kind, &r.Name, &r.Owner); err != nil {
-				return errors.Join(fmt.Errorf("sqlite: scan owner: %w", err), rows.Close())
-			}
-			r.Kind = OwnerKind(kind)
-			if err := ValidOwnerRecord(r.Kind, r.Name, r.Owner); err != nil {
-				return errors.Join(corrupt("owner row %s %s", kind, r.Name), rows.Close())
-			}
-			records = append(records, r)
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return fmt.Errorf("sqlite: list owners: %w", err)
-		}
-		if err := publish(records); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM owners`); err != nil {
-			return fmt.Errorf("sqlite: clear owners: %w", err)
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM meta WHERE key = ?`, legacyImported); err != nil {
-			return fmt.Errorf("sqlite: clear %s: %w", legacyImported, err)
-		}
-		released = len(records)
-		return nil
-	})
-	return released, err
 }
 
 // DeviceOwner is Owner for a device (hostfacts.OwnerBook).

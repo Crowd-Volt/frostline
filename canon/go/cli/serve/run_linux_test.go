@@ -152,7 +152,7 @@ func startRunKit(t *testing.T, kit string, digest https.Digest, change ...func(*
 		_ = conn.Send(wire.Exit{Code: 0})
 	})
 	ready := make(chan struct{})
-	opts := Options{Log: Discard(), Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
+	opts := Options{Log: Discard(), Tokens: sqliteBackend, Dirs: r.dirs, CoreSocket: sock, Kit: kit, Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")},
 		Ready: func(addr net.Addr, pin https.Pin) { r.addr, r.pin = addr, pin; close(ready) }}
 	for _, c := range change {
 		c(&opts)
@@ -173,7 +173,7 @@ func startRunKit(t *testing.T, kit string, digest https.Digest, change ...func(*
 
 func (r *running) client(t *testing.T, build https.Build, scopes ...https.Scope) *https.Client {
 	t.Helper()
-	secret, _, err := NewTokens(r.dirs.Config, time.Now).Create(context.Background(), CreateRequest{Name: https.TokenName("t" + rand.Text()[:8]), Scopes: scopes, TTL: time.Hour})
+	secret, _, err := testTokens(r.dirs.Config, time.Now).Create(context.Background(), CreateRequest{Name: https.TokenName("t" + rand.Text()[:8]), Scopes: scopes, TTL: time.Hour})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestRunServesPinnedTLSAndStops(t *testing.T) {
 		path string
 		mode os.FileMode
 	}{{r.dirs.Config, os.ModeDir | 0o700}, {filepath.Join(r.dirs.Config, "tls"), os.ModeDir | 0o700}, {r.dirs.State, os.ModeDir | 0o700},
-		{filepath.Join(r.dirs.Config, "tls", "tls-identity.pem"), 0o600}, {filepath.Join(r.dirs.Config, tokensFile), 0o600},
+		{filepath.Join(r.dirs.Config, "tls", "tls-identity.pem"), 0o600}, {filepath.Join(r.dirs.Config, tokensStore), 0o600},
 		{filepath.Join(r.dirs.State, auditFile), 0o600}, {filepath.Join(r.dirs.State, journalFile), 0o600}} {
 		info, lerr := os.Lstat(p.path)
 		if lerr != nil || info.Mode() != p.mode {
@@ -252,7 +252,7 @@ func TestRunRefusesNonPrivateStores(t *testing.T) {
 				t.Fatal(err)
 			}
 			kit, _ := kitWithPin(t)
-			err := Run(context.Background(), &Options{Log: Discard(), Dirs: dirs, CoreSocket: "/nonexistent", Kit: kit,
+			err := Run(context.Background(), &Options{Log: Discard(), Tokens: sqliteBackend, Dirs: dirs, CoreSocket: "/nonexistent", Kit: kit,
 				Listen: Listen{Addr: netip.MustParseAddrPort("127.0.0.1:0")}})
 			if err == nil || !strings.Contains(err.Error(), path) {
 				t.Fatalf("serve started on a %s that is not private: %v", name, err)
@@ -294,7 +294,7 @@ func TestRunSecondServeOnTheSamePortFails(t *testing.T) {
 	port := r.addr.(*net.TCPAddr).AddrPort() //nolint:forcetypeassert // a TCP listener
 	kit, _ := kitWithPin(t)
 	other := DefaultDirs(t.TempDir())
-	err := Run(context.Background(), &Options{Log: Discard(), Dirs: other, CoreSocket: "/nonexistent", Kit: kit, Listen: Listen{Addr: port}})
+	err := Run(context.Background(), &Options{Log: Discard(), Tokens: sqliteBackend, Dirs: other, CoreSocket: "/nonexistent", Kit: kit, Listen: Listen{Addr: port}})
 	if err == nil || !strings.Contains(err.Error(), "listen") {
 		t.Fatalf("a second serve on %s: %v", port, err)
 	}

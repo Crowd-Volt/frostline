@@ -53,6 +53,8 @@ type LogHost interface {
 	Sessions(ctx context.Context) (map[string][]byte, error)
 	// RunOwner is the recorded owner of a run, "" when it has none.
 	RunOwner(ctx context.Context, run string) (string, error)
+	// RunDocReader is the store's documents about a run (the keys it holds, ...).
+	RunDocReader
 	// RunLaunch is the recorded launch of a run. found is false when none is recorded for the run's present owner, or its app-run
 	// folder is gone or is a later one of the same name.
 	RunLaunch(ctx context.Context, run string) (launch RunLaunch, found bool, err error)

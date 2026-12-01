@@ -327,7 +327,6 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
             pass
         HC.merge_check(r, HC.codemode_check(host.CFG))
         HC.merge_check(r, HC.service_group_check())
-        HC.merge_check(r, HC.session_records_check(host.AGENT_ROOT))
         return dict(r, cmd="doctor", mode="host")
     if USERS.multi_user():
         _, selected_run, _, s = host._run_arg(run or "last")
