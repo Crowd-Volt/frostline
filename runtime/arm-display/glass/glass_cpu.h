@@ -53,6 +53,11 @@ typedef struct {
     /* lab 2 t128: the group's own shadow inputs (glassBackground inputSDRShadowOpacity, inputShadowRadius; glass_hint.m "P"). 0 = not
      * known: fg_tuning shadow_opacity and a 24 pt radius (the values every UIKit and SwiftUI glass reported on 26.5, MEASURED t128). */
     float pm_shadow, pm_shadow_r;
+    /* parityfix-B r15: the group's backdrop layer rect (glass_hint.m "G x y w h"), in the shapes' units; cap = 0: not known. The backdrop
+     * the glass samples ends there: what lies beyond it in the capture region (the margin fg_render adds for the outer lens) is not
+     * the layer's backdrop, so taps past the rect read its edge pixel (MEASURED Moonlight: the glass at the top of the landscape
+     * navigation bar took the black band above it into its rim, a 7 px dark ramp the Mac does not have). */
+    int cap; float capx, capy, capw, caph;
 } fg_shape;
 
 typedef struct {

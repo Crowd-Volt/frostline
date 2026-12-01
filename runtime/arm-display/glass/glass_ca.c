@@ -1182,6 +1182,11 @@ static void fg_gb_render(const void *self, const void *filter, const void *layer
             sh.x[q] = g->sx[q] + mvx; sh.y[q] = g->sy[q] + mvy; sh.w[q] = g->sw[q]; sh.h[q] = g->sh[q];
             memcpy(sh.cr[q], g->sr[q], sizeof(sh.cr[q])); sh.ccont[q] = (unsigned char)g->scont[q];
         }
+        /* r15: the group's backdrop rect (fg_shape.cap) for small glass: bars, capsules, discs, platters. Not for panel-sized glass (sheets,
+         * menus, the keyboard: fg_panel_recall fills its shape on frames whose hint lags, which carry no rect, and the fast path reads
+         * its capture whole), so the rule never differs between two frames of one glass. */
+        sh.cap = g->w > 0 && g->h > 0 && !(g->n == 1 && fminf(g->sw[0], g->sh[0]) > H + 4);
+        if (sh.cap) { sh.capx = g->x + mvx; sh.capy = g->y + mvy; sh.capw = g->w; sh.caph = g->h; }
         if (!moved && sh.n == 1 && fg_rounded(&sh, 0) && fminf(sh.w[0], sh.h[0]) > H + 4) fg_panel_remember(cx0, cy0, cw, ch, &sh);
     } else if ((prc = fg_panel_recall(cx0, cy0, cw, ch, H, &sh)) != 0) {
         /* phase I: a panel whose hint lags (sheet presentation: the hint file is written every 100 ms) keeps the

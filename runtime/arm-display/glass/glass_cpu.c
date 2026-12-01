@@ -631,12 +631,31 @@ static void fg_scale_inputs(const fg_shape *s, const fg_tuning *t, float k, fg_s
         so->x[i] *= k; so->y[i] *= k; so->w[i] *= k; so->h[i] *= k;
         for (int c = 0; c < 4; c++) if (so->cr[i][c] > 0) so->cr[i][c] *= k;
     }
+    so->capx *= k; so->capy *= k; so->capw *= k; so->caph *= k;
     so->hh *= k; so->smooth *= k;
     if (so->pm_blur > 0) so->pm_blur *= k;
     so->pm_shadow_r = (s->pm_shadow_r > 0 ? s->pm_shadow_r : 24.f) * k;
     for (int j = 0; j < 2; j++) { so->lights[j].height *= k; so->lights[j].height_offset *= k; }
     to->rim_band_pt *= k; to->sharp_band_pt *= k; to->half_band_pt *= k; to->shadow_off_pt *= k; to->pm_sig0 *= k;
 }
+/* parityfix-B r15 (see fg_shape.cap): the region-local pixel range of the group's backdrop rect, the shapes' union included. Backdrop
+ * taps and the blur's source read inside it (the pixel at its edge stands for what lies beyond); the pixels the glass leaves to the
+ * backdrop (the lens's outer ring, the shadow) are still the capture as it was. Whole region when no rect is known. */
+static int fg_cap_lx, fg_cap_hx, fg_cap_ly, fg_cap_hy;
+static void fg_capture_rect(const fg_shape *s, int rx, int ry, int rw, int rh) {
+    fg_cap_lx = 0; fg_cap_hx = rw; fg_cap_ly = 0; fg_cap_hy = rh;
+    if (!s->cap) return;
+    float bx0 = s->capx, by0 = s->capy, bx1 = s->capx + s->capw, by1 = s->capy + s->caph;
+    for (int i = 0; i < s->n; i++) {
+        bx0 = fminf(bx0, s->x[i]); by0 = fminf(by0, s->y[i]); bx1 = fmaxf(bx1, s->x[i] + s->w[i]); by1 = fmaxf(by1, s->y[i] + s->h[i]);
+    }
+    int lx = (int)floorf(bx0 + 0.5f) - rx, hx = (int)floorf(bx1 + 0.5f) - rx, ly = (int)floorf(by0 + 0.5f) - ry, hy = (int)floorf(by1 + 0.5f) - ry;
+    if (hx <= lx || hy <= ly || hx <= 0 || hy <= 0 || lx >= rw || ly >= rh) return;   /* does not meet the region: leave it whole */
+    fg_cap_lx = lx < 0 ? 0 : lx; fg_cap_ly = ly < 0 ? 0 : ly; fg_cap_hx = hx > rw ? rw : hx; fg_cap_hy = hy > rh ? rh : hy;
+}
+static inline float fg_cap_u(float u) { return u < fg_cap_lx ? (float)fg_cap_lx : u > fg_cap_hx - 1 ? (float)(fg_cap_hx - 1) : u; }
+static inline float fg_cap_v(float v) { return v < fg_cap_ly ? (float)fg_cap_ly : v > fg_cap_hy - 1 ? (float)(fg_cap_hy - 1) : v; }
+
 void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
                const fg_shape *s, const fg_tuning *t, fg_state *st, uint64_t now_ns, fg_stats *stats) {
     double t0 = fg_ms();
@@ -656,6 +675,7 @@ void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
     if (rx < dx0) rx = dx0; if (ry < dy0) ry = dy0; if (rx1 > dx0 + dw) rx1 = dx0 + dw; if (ry1 > dy0 + dh) ry1 = dy0 + dh;
     int rw = rx1 - rx, rh = ry1 - ry;
     if (rw < 2 || rh < 2) return;
+    fg_capture_rect(s, rx, ry, rw, rh);
     if (stats) stats->region_px = rw * rh;
     {   /* lab 2 t128: which window edges cut the shadow (soft clip: a window into a larger output) */
         float sx0, sy0, sx1, sy1; fg_shadow_box(s, t, &sx0, &sy0, &sx1, &sy1);
@@ -715,6 +735,7 @@ void fg_render(uint8_t *dst, ptrdiff_t stride, int dx0, int dy0, int dw, int dh,
             for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
                 int xx = 2 * x + i, yy = 2 * y + j;
                 if (xx >= rw || yy >= rh) continue;
+                xx = xx < fg_cap_lx ? fg_cap_lx : xx >= fg_cap_hx ? fg_cap_hx - 1 : xx; yy = yy < fg_cap_ly ? fg_cap_ly : yy >= fg_cap_hy ? fg_cap_hy - 1 : yy;
                 const float *p = fg_sharp + ((size_t)yy * rw + xx) * 4;
                 acc[0] += p[0]; acc[1] += p[1]; acc[2] += p[2]; acc[3] += p[3]; k++;
             }
@@ -912,9 +933,10 @@ luma_done:;
             float b0f[4]; const float *b0 = b0f;
             if (fast) { const uint8_t *q = fg_snap + i * 4; b0f[0] = q[ri] * (1.f / 255); b0f[1] = q[1] * (1.f / 255); b0f[2] = q[bi] * (1.f / 255); b0f[3] = q[3] * (1.f / 255); }
             else b0 = fg_sharp + i * 4;
-#define FG_SHARP_TAP(u, v, o) do { if (fast) fg_bilinear_u8(fg_snap, rw, rh, (u), (v), ri, bi, (o)); else fg_bilinear(fg_sharp, rw, rh, (u), (v), (o)); } while (0)
+#define FG_SHARP_TAP(u, v, o) do { if (fast) fg_bilinear_u8(fg_snap, rw, rh, incap ? fg_cap_u(u) : (u), incap ? fg_cap_v(v) : (v), ri, bi, (o)); else fg_bilinear(fg_sharp, rw, rh, incap ? fg_cap_u(u) : (u), incap ? fg_cap_v(v) : (v), (o)); } while (0)
             float out[4] = {b0[0], b0[1], b0[2], b0[3]};
             float lx = x + 0.5f, ly = y + 0.5f;   /* region-local pixel centre */
+            const int incap = x >= fg_cap_lx && x < fg_cap_hx && y >= fg_cap_ly && y < fg_cap_hy;   /* r15: only pixels of the backdrop rect read clamped taps; the margin outside keeps the capture */
             if (S < 0.5f) {
                 float qx = lx + nx * d, qy = ly + ny * d;
                 float c[4], sp[4];
