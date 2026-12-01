@@ -862,6 +862,24 @@ static Class wkb_subclass(Class genuine) {
     return c;
 }
 
+/* The helper's file in the resource view is a link whose text is Darling's form of a host path, /Volumes/SystemRoot/<host path>,
+ * when the view's builder could not hard link the layer file (the layer and the view are different mounts of the shared store:
+ * EXDEV on a one-person box, canary 12-01 r16: every web launch, "Cannot open ...: No such file or directory"). The Darwin side
+ * follows such a link; the raw open() of mldr does not, so the final link is resolved here, the way the Darwin side reads it
+ * (a few hops at most; a link of any other form is the kernel's to follow). */
+static NSString *wkb_host_target(NSString *host) {
+    for (int hop = 0; hop < 8; hop++) {
+        char text[PATH_MAX];
+        long n = wkb_linux(WKB_L_READLINKAT, -100, (long)host.fileSystemRepresentation, (long)text, sizeof(text) - 1, 0);
+        if (n <= 0 || n >= (long)sizeof(text) - 1) break;   /* not a link (EINVAL), or nothing sensible */
+        text[n] = 0;
+        NSString *target = @(text);
+        if ([target hasPrefix:@"/Volumes/SystemRoot/"]) host = [target substringFromIndex:19];
+        else break;
+    }
+    return host;
+}
+
 static void wkb_launch(Class genuine, NSString *bundleID, id interruption, id completion) {
     void (^done)(id, NSError *) = completion;
     NSString *path = wkb_appex_for(bundleID);
@@ -882,6 +900,7 @@ static void wkb_launch(Class genuine, NSString *bundleID, id interruption, id co
          * NULL in both helpers). The resolved path is outside the prefix and mldr presents it as /Volumes/SystemRoot/...,
          * the form the app and every framework already use. */
         host = [path hasPrefix:@"/Volumes/SystemRoot/"] ? [path substringFromIndex:19] : path;   /* mldr opens a host path */
+        host = wkb_host_target(host);
         long pfd = wkb_linux(WKB_L_OPENAT, -100, (long)host.fileSystemRepresentation, 0x200000 /* O_PATH */, 0, 0);
         if (pfd >= 0) {   /* the kernel's canonical path of the opened file (Darwin realpath stays inside the vchroot) */
             char link[64], rp[PATH_MAX]; snprintf(link, sizeof(link), "/proc/self/fd/%ld", pfd);
