@@ -383,6 +383,18 @@ cmd = sys.argv[1]
 out = {"cmd": cmd, "ok": True}
 if cmd == "kits":            # kits KITS OWNER: check (and make, 0755) the kit folder
     check_kits(sys.argv[2], int(sys.argv[3]), create=True)
+elif cmd == "roots":         # roots PREFIX KITS OWNER: the kit directories the installer lists as owned by root, one per line
+    prefix, kits, owner = sys.argv[2], sys.argv[3], int(sys.argv[4])
+    if not good_path(prefix):
+        fail("%r is not an allowed prefix" % prefix)
+    if os.path.isdir(prefix) and not os.path.islink(prefix):   # an unversioned kit (before its adoption): PREFIX itself
+        if not owned_dir(prefix, owner):
+            fail("%s is not a directory owned by uid %d and closed to group and others" % (prefix, owner))
+        print(prefix)
+        raise SystemExit(0)
+    for r in kit_dirs(kits, owner) if check_kits(kits, owner) else []:
+        print(r)
+    raise SystemExit(0)
 elif cmd == "adopt":         # adopt PREFIX KITS ID OWNER: an unversioned PREFIX directory becomes KITS/ID, PREFIX a link
     prefix, kits, kid, owner = sys.argv[2], sys.argv[3], sys.argv[4], int(sys.argv[5])
     if not NAME_RE.match(kid):
@@ -496,7 +508,7 @@ elif cmd == "held":          # held, a prune answer on stdin: one line for each 
         print("%s stays: %s" % (path, why))
     sys.exit(0)
 else:
-    fail("usage: kits|adopt|kept|place|activate|prev-id|prune|held")
+    fail("usage: kits|roots|adopt|kept|place|activate|prev-id|prune|held")
 print(json.dumps(out))
 '
 STOP_BG_PY='
@@ -672,7 +684,10 @@ prune_retired_kits() {   # prune_retired_kits KEEP_PREV [KEEP_ID]: removes the r
 stop_old_cache_session() {   # stop_old_cache_session AGENT_DIR SVC_USER KEEP_KIT   (STATE, PREFIX, KITS, ROOT_UID from the installer)
   local out line bin sid kit
   local -a roots
-  mapfile -t roots < <(python3 -I -c "$KIT_SWITCH_PY" roots "$PREFIX" "$KITS" "$ROOT_UID") || roots=()
+  # a helper that fails prints its error as JSON: that is no kit directory (an unknown verb once turned it into the only "root", and the
+  # installer left every old warm-up running: canary 12-01 r16, check 4w), so the status is read, not the lines
+  local root_list; root_list=$(python3 -I -c "$KIT_SWITCH_PY" roots "$PREFIX" "$KITS" "$ROOT_UID") || root_list=""
+  [ -z "$root_list" ] || mapfile -t roots <<< "$root_list"
   [ "${#roots[@]}" -gt 0 ] || { echo "warning: no root-owned kit directory to take the old warm-up from: left to end by itself"; return 0; }
   local doc; doc=$(sudo -n -u "$2" -H python3 -I -c "$BG_SESSION_DOC_PY" "${OLD_STATE:-$STATE}") || { echo "warning: could not read the shared-cache warm-up session"; return 0; }
   out=$(printf '%s' "$doc" | python3 -I -c "$STOP_BG_SESSION_PY" "$1" "$2" "$3" "$ROOT_UID" "${roots[@]}") || { echo "warning: could not read the shared-cache warm-up session"; return 0; }

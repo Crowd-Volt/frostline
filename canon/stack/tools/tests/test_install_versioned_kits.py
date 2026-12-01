@@ -99,6 +99,50 @@ class Switch(unittest.TestCase):
         self.assertEqual(out["prev"], os.path.join(self.kits, "old-1"))
         self.assertFalse(os.path.exists(os.path.join(self.kits, "new-2.partial")))
 
+    # canary 12-01 r16, check 4w: the verb `roots` went with the sudo rules, and stop_old_cache_session still called it. The helper
+    # answered "usage" as JSON, which the installer took for the only kit directory, so it never stopped an old warm-up again.
+    def test_roots_lists_the_kit_directories_that_are_the_owners_and_closed(
+        self,
+    ) -> None:
+        self.install("a-1", "a")
+        self.install("b-2", "b")
+        out = run("roots", self.prefix, self.kits, str(ME))
+        self.assertEqual(
+            out["lines"],
+            [os.path.join(self.kits, "a-1"), os.path.join(self.kits, "b-2")],
+        )
+        os.chmod(os.path.join(self.kits, "b-2"), 0o777)
+        self.assertEqual(
+            run("roots", self.prefix, self.kits, str(ME))["lines"],
+            [os.path.join(self.kits, "a-1")],
+        )
+        os.chmod(os.path.join(self.kits, "b-2"), 0o755)
+        run(
+            "roots", self.prefix, self.kits, str(ME + 1), ok=False
+        )  # the kit folder is not that owner's
+        run(
+            "roots", "/not allowed", self.kits, str(ME), ok=False
+        )  # a prefix with a space
+
+    def test_every_verb_the_installer_asks_of_the_kit_switch_helper_is_one_it_has(
+        self,
+    ) -> None:
+        verbs = set(re.findall(r'"\$KIT_SWITCH_PY"\s+([a-z-]+)', INSTALL))
+        self.assertIn("roots", verbs)
+        for verb in sorted(verbs):
+            p = subprocess.run(
+                [sys.executable, "-I", "-c", switch_py(), verb],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+            self.assertNotIn(
+                "usage:",
+                p.stdout,
+                f"install.sh asks the kit switch helper for {verb!r}, which it does not have",
+            )
+
     # F1: a kit folder that is a link, or writable by others, is refused; a kit dir of another owner is not authorized
     def test_the_kit_folder_and_kit_dirs_are_checked(self) -> None:
         self.install("a-1", "a")
