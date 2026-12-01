@@ -10778,8 +10778,8 @@ def _doctor_bisect(a):
     """DJ trace audit 2026-11-18 (item T6): after a failed launch, find which option it was by launching: Settings, this app with default
     options, then one option of the failed launch at a time (ERR.bisect_launch). Each launch is ended again, a kept failed session first."""
     s = read_session()
-    run = Path(a.run).resolve() if a.run else (Path(s['run']) if s and s.get('run') else None)
-    run = _run_arg(a.run or 'last')[1] if USERS.multi_user() else run   # a team box: read-gated as `doctor RUN` is (bisect launches its app)
+    run = _run_arg(a.run)[1] if a.run else (Path(s['run']) if s and s.get('run') else None)   # a run of this box's runs folder, never any other directory
+    run = _run_arg('last')[1] if USERS.multi_user() and not a.run else run   # a team box: read-gated as `doctor RUN` is (bisect launches its app)
     try:
         import frostline_sessions as SS
 
@@ -14973,13 +14973,6 @@ def cmd_relaunch(a):
     return lifecycle.relaunch(a, CommandHost(globals(), entry_file=CLI_FILE))
 
 
-def cmd_host_step(a):
-    from frostline_commands import host_reads
-
-    _core_step_only('_host-step')
-    return host_reads.host_step(a, CommandHost(globals(), entry_file=CLI_FILE))
-
-
 def cmd_runtime(a):
     from frostline_commands import lifecycle
 
@@ -15769,15 +15762,13 @@ def main(*, headless_tree=None):
     global READ_GATE, OUTS
     read_verb = 'record' if a.cmd == '_record-capture' else a.cmd   # the capture step is read as the verb it serves (a device read)
     state_read = a.cmd == '_runtime' and a.serves == 'state'   # the runtime's read-only records of a device, asked by the core's read verbs
-    READ_GATE = (read_verb in USERS.DEVICE_READS and not _app_data_snapshot) or (a.cmd == 'control' and a.action == 'status') or a.cmd == '_host-step' or state_read
+    READ_GATE = (read_verb in USERS.DEVICE_READS and not _app_data_snapshot) or (a.cmd == 'control' and a.action == 'status') or state_read
     read_command = READ_GATE or read_verb in USERS.RESOLVED_READS
-    if a.cmd == 'doctor' and a.bisect:
-        read_command = False
     READ_SOURCES.clear()
     if read_command:
         if USERS.multi_user() and USERS.read_actor()[0] is None:
             _refuse(a.cmd, ('Frostline could not resolve the account requesting this read.', 'frostline devices'))
-        if READ_GATE and read_verb not in ('logs', 'record', 'audio', 'status', 'snapshot', '_host-step') and not state_read:
+        if READ_GATE and read_verb not in ('logs', 'record', 'audio', 'status', 'snapshot') and not state_read:
             if denied := USERS.read_denial(AGENT_ROOT, DEVICE, read_session()):
                 _refuse(a.cmd, (denied, 'frostline devices'))
     if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG, a.cmd)):
@@ -15833,7 +15824,7 @@ def main(*, headless_tree=None):
                   'find': core_only_verb, 'ocr': cmd_ocr, 'audio': core_only_verb,
                   'forward': core_only_verb, '_forward-agent': cmd_forward_agent, '_forward-ended': cmd_forward_ended, '_scrub': cmd_scrub,
                   'net': core_only_verb, 'snapshot': core_only_verb, 'selftest': cmd_selftest,
-                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_record-capture': cmd_record_capture, '_runtime': cmd_runtime, '_host-step': cmd_host_step, '_test-step': cmd_test_step}[a.cmd]
+                  '_cache-build': cmd_cache_build, '_cache-kick': cmd_cache_kick, '_views-gc': cmd_views_gc, '_warm-wait': cmd_warm_wait, 'ls-prep': cmd_ls_prep, '_ls-prep': cmd_ls_prep, '_order-check': cmd_order_check, '_warm-app': cmd_warm_app, '_record-capture': cmd_record_capture, '_runtime': cmd_runtime, '_test-step': cmd_test_step}[a.cmd]
             out = fn(a)
         if settle:
             out = settle.finish(out)

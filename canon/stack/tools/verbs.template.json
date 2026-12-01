@@ -368,7 +368,6 @@
     "_runtime": "@@verb:_runtime@@",
     "_forward-agent": "@@verb:_forward-agent@@",
     "_forward-ended": "@@verb:_forward-ended@@",
-    "_host-step": "@@verb:_host-step@@",
     "_record-capture": "@@verb:_record-capture@@",
     "_test-step": "@@verb:_test-step@@",
     "_read-run": "@@verb:_read-run@@",

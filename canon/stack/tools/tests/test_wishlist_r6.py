@@ -250,7 +250,8 @@ class AppGone(unittest.TestCase):
                        FROSTLINE_STATE=state, FROSTLINE_OUTPUT='json', FL_FAKE_SESSIONS=os.environ['FL_FAKE_SESSIONS'],
                        PYTHONPATH=str(Path(__file__).resolve().parent / 'fake_core'))
             env['FROSTLINE_CORE_STEP'] = '1'   # the core's own hidden step asks the doctor for the CLI's words
-            p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py'), '_host-step', 'doctor', '--arg', '["--last", "--stdout"]'], env=env,
+            request = json.dumps({'v': 1, 'method': 'state.doctor', 'spec': {'last': True, 'stdout': True}})
+            p = subprocess.run([sys.executable, '-B', str(HERE / 'frostline.py'), '_runtime', 'state'], env=env, input=request.encode(),
                                capture_output=True, timeout=60, cwd='/')
             o = json.loads(p.stdout.decode().strip().splitlines()[-1])
             self.assertEqual(o.get('outcome'), want % pid if '%d' in want else want, p.stderr.decode()[-400:])

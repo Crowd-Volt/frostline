@@ -1803,7 +1803,7 @@ DOCTOR = Command[DoctorArgs, Host, Result](
     routes=frozenset((Route.LOCAL, Route.MEMBER, Route.REMOTE)),
     examples=(
         "frostline doctor            check this machine (no app running) or explain the last launch",
-        "frostline doctor RUN_DIR",
+        "frostline doctor RUN",
     ),
     manifest_routes={
         "doctor": {

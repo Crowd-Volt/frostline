@@ -128,7 +128,7 @@ func setupLook(verb, flag string) (isSetupVerb, ok bool) {
 func memberHidden(v string) bool { return schema.MemberHidden(v) }
 
 // InternalStep reports the steps the core runs itself, as the caller, for one of its own verbs (`up`, `relaunch` and `down` run `_runtime`, `test` runs `_test-step`,
-// `add` runs `_warm-app`; status, stats and wait run `_host-step`; `record` runs `_record-capture`). Each declares core_role
+// `add` runs `_warm-app`; status, stats and wait ask `_runtime state`; `record` runs `_record-capture`). Each declares core_role
 // "step" in its manifest, and that is the whole list. No call
 // from any route may name one: the service answers it as an unknown command to a member, an admin, the service and root alike,
 // and the step itself refuses to run unless the core started it. They are not in MEMBER_HIDDEN: that list is what a member may

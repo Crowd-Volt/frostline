@@ -14,30 +14,31 @@ import (
 	"frostline/service"
 )
 
-// asked is one step the verb asked of the device runtime, and as whom.
+// asked is one question the verb asked of the device runtime, and as whom.
 type asked struct {
 	target ports.RunAs
 	phase  string
-	flags  []string
+	query  ports.DoctorQuery
 }
 
-// recorder answers each step from a table and remembers what it was asked.
+// recorder answers the doctor from a table and remembers what it was asked: a ports.Reader that serves only that question.
 type recorder struct {
+	stepReader
 	answers map[string]map[string]json.RawMessage
 	fail    map[string]error
 	got     []asked
 }
 
-func (r *recorder) Step(_ context.Context, t ports.RunAs, phase string, flags ...string) (map[string]json.RawMessage, error) {
-	r.got = append(r.got, asked{target: t, phase: phase, flags: flags})
-	if err := r.fail[phase]; err != nil {
+func (r *recorder) Doctor(_ context.Context, t ports.RunAs, q *ports.DoctorQuery) (ports.Report, error) {
+	r.got = append(r.got, asked{target: t, phase: "doctor", query: *q})
+	if err := r.fail["doctor"]; err != nil {
 		return nil, err
 	}
-	return r.answers[phase], nil
+	return r.answers["doctor"], nil
 }
 
-func readsWith(steps ports.HostSteps) Reads {
-	return Reads{Steps: steps, Now: time.Now}
+func readsWith(r ports.Reader) Reads {
+	return Reads{State: r, Now: time.Now}
 }
 
 func memberCall(t *testing.T, verb, args string, role principal.Role, account string, out *statusOut, output wire.OutputMode) *service.Request {
@@ -111,5 +112,25 @@ func TestDoctorAsTheServiceReadsTheMachineAndExplainsARun(t *testing.T) {
 	if err != nil || reply.Code != 1 || !strings.Contains(got, "Launch r1: crashed") || !strings.Contains(got, "· the app aborted") ||
 		!strings.Contains(got, "Disk    state tmp /s/tmp: 3.50 GB free, 90% of inodes") || !strings.Contains(got, "Report  /r/doctor.md") {
 		t.Fatalf("%+v %v %q", reply, err, got)
+	}
+}
+
+// The words of a doctor call reach the runtime as typed values: the run it names, and which form it is.
+func TestDoctorAsksTheRuntimeWithTheCallsOwnWords(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{answers: map[string]map[string]json.RawMessage{"doctor": hostAnswer(t, "ok")}}
+	h := &Doctor{Reads: readsWith(rec)}
+	var out statusOut
+	c := memberCall(t, "doctor", `{"run":"agent-1","stdout":true,"bisect":true,"max_launches":5}`, principal.RoleMember, "alice", &out, wire.OutputJSON)
+	if _, err := h.Handle(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	want := ports.DoctorQuery{Run: "agent-1", Stdout: true, Bisect: true, MaxLaunches: 5}
+	if len(rec.got) != 1 || rec.got[0].query != want {
+		t.Fatalf("%+v", rec.got)
+	}
+	out.Reset()
+	if _, err := h.Handle(t.Context(), memberCall(t, "doctor", `{"last":true}`, principal.RoleMember, "alice", &out, wire.OutputJSON)); err != nil || !rec.got[1].query.Last || rec.got[1].query.Host {
+		t.Fatalf("%v %+v", err, rec.got)
 	}
 }

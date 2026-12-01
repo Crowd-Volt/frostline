@@ -3,43 +3,33 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"frostline/domain/status"
+	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/authz"
 )
 
-// verbStep runs one of the verb's own words as the caller through `_host-step` (the engine that clones, erases and explains stays
-// in the device runtime). The core has already checked the call: the words are the validated, canonical argv. force is the
-// call's --force, which an admin uses on another member's device.
-func (r *Reads) verbStep(ctx context.Context, c *service.Request, phase string, force bool) (map[string]json.RawMessage, error) {
-	if r.Steps == nil {
-		return nil, fmt.Errorf("no host steps")
+// answer is the runtime's document for a doctor call as the verb's own: the document, or the runtime's refusal as the CLI made it.
+func (r *Reads) answer(ctx context.Context, c *service.Request, started time.Time, q *ports.DoctorQuery) (map[string]any, *service.Reply, error) {
+	if r.State == nil {
+		reply, err := r.stepFailure(c, "doctor", started, errors.New("no runtime state"))
+		return map[string]any{}, &reply, err
 	}
-	words, err := json.Marshal(append([]string{}, c.Args.Argv()...))
+	doc, err := r.State.Doctor(ctx, r.asker(c), q)
 	if err != nil {
-		return nil, fmt.Errorf("the %s words: %w", phase, err)
-	}
-	t := target(c, string(c.Device))
-	t.Force, t.RunOwnerOnly = force, c.RunOwnerOnly
-	return r.Steps.Step(ctx, t, phase, "--arg", string(words))
-}
-
-// answer is a step's answer as the verb's own: the answer, or the step's refusal as the CLI made it.
-func (r *Reads) answer(ctx context.Context, c *service.Request, cmd, phase string, started time.Time, force bool) (map[string]any, *service.Reply, error) {
-	obj, err := r.verbStep(ctx, c, phase, force)
-	if err != nil {
-		reply, ferr := r.stepFailure(c, cmd, started, err)
+		reply, ferr := r.stepFailure(c, "doctor", started, err)
 		return map[string]any{}, &reply, ferr
 	}
-	res, err := stepAnswerOf(obj)
+	res, err := stepAnswerOf(doc)
 	if err != nil {
-		reply, ferr := r.stepFailure(c, cmd, started, err)
+		reply, ferr := r.stepFailure(c, "doctor", started, err)
 		return map[string]any{}, &reply, ferr
 	}
 	return res, nil, nil

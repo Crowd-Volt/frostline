@@ -44,6 +44,7 @@ type Runtime struct {
 	StatsFn      func(as ports.RunAs, seconds float64) (ports.Report, error)
 	RunDoneFn    func(as ports.RunAs, run string) (ports.RunEnd, error)
 	ThreadsFn    func(as ports.RunAs, seconds float64) (ports.Report, error)
+	DoctorFn     func(as ports.RunAs, q *ports.DoctorQuery) (ports.Report, error)
 
 	calls []Call
 	mu    sync.Mutex
@@ -247,4 +248,20 @@ func (r *Runtime) Threads(_ context.Context, as ports.RunAs, seconds float64) (p
 		return r.ThreadsFn(as, seconds)
 	}
 	return ports.Report{}, nil
+}
+
+// Doctor implements ports.Reader.
+func (r *Runtime) Doctor(_ context.Context, as ports.RunAs, q *ports.DoctorQuery) (ports.Report, error) {
+	r.note(&Call{Method: "state.doctor", As: as, Run: runOf(q)})
+	if r.DoctorFn != nil {
+		return r.DoctorFn(as, q)
+	}
+	return ports.Report{}, nil
+}
+
+func runOf(q *ports.DoctorQuery) string {
+	if q == nil {
+		return ""
+	}
+	return q.Run
 }

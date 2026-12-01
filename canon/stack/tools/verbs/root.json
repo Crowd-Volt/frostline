@@ -122,7 +122,6 @@
         "_runtime",
         "_record-capture",
         "_test-step",
-        "_host-step",
         "_order-check",
         "_supervise"
       ],

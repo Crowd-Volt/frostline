@@ -2,21 +2,12 @@ package ports
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 
 	"frostline/domain/limits"
 	"frostline/domain/model"
 	"frostline/domain/status"
 )
-
-// HostSteps is the device runtime's own records, read as the caller, for the read verbs the core serves (status, stats, wait):
-// what the core does not read itself because only the runtime knows how (the guest's frames, the shared cache, the background
-// job, the run's processes). Each call is one step and answers the JSON object it printed; a step that refuses answers
-// *StopFailure with the refusal as the CLI made it.
-type HostSteps interface {
-	Step(ctx context.Context, t RunAs, phase string, flags ...string) (map[string]json.RawMessage, error)
-}
 
 // ErrStatusOwner means the named caller does not own the selected run.
 var ErrStatusOwner = errors.New("device status is private to its owner")

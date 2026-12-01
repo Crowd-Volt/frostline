@@ -39,6 +39,7 @@ STATE_METHODS = {
     "state.stats": {"seconds"},
     "state.run-done": {"run"},
     "state.threads": {"seconds"},
+    "state.doctor": {"run", "host", "last", "stdout", "bisect", "max_launches"},
 }
 
 
@@ -53,6 +54,8 @@ def state(method: str, spec: dict[str, Any], host: Host) -> Result:
     if allowed is None or set(spec) - allowed:
         raise host.Fail("usage", f"no state request {method!r} with those fields")
     H = host
+    if method == "state.doctor":
+        return _doctor_request(spec, H)
     if method == "state.status":
         return status.extras(H)
     if method == "state.background":
@@ -135,14 +138,22 @@ def _threads(H: Host, seconds: float) -> Result:
     )
 
 
-def host_step(a: argparse.Namespace, host: Host) -> Result:
-    """`_host-step doctor` (core-only): the verb's own words, run for the caller."""
-    H = host
-    try:
-        ns = H.parser().parse_args(["doctor", *json.loads(a.arg or "[]")])
-    except SystemExit:
-        bad = "frostline doctor: those arguments are not valid"
-        raise H.Fail("usage", bad, next="frostline doctor --help") from None
+def _doctor_request(spec: dict[str, Any], H: Host) -> Result:
+    """`state.doctor`: the verb's typed words (the run it names, --host, --last, --stdout, --bisect and its bound), run for the caller."""
+    run = spec.get("run")
+    flags = {k: spec.get(k, False) for k in ("host", "last", "stdout", "bisect")}
+    bound = spec.get("max_launches")
+    if (
+        run is not None
+        and not isinstance(run, str)
+        or any(not isinstance(v, bool) for v in flags.values())
+        or (
+            bound is not None
+            and (isinstance(bound, bool) or not isinstance(bound, int))
+        )
+    ):
+        raise H.Fail("usage", "the runtime's doctor request is not as expected")
+    ns = argparse.Namespace(run=run, max_launches=bound, **flags)
     if ns.bisect:
         H._owner_gate("doctor", H.OWNER_FORCE, sub=None)
     return doctor(ns, H)
@@ -370,7 +381,9 @@ def doctor(a: DoctorArgs | argparse.Namespace, host: Host) -> Result:
         HC.merge_check(r, HC.codemode_check(host.CFG))
         HC.merge_check(r, HC.service_group_check())
         return dict(r, cmd="doctor", mode="host")
-    if USERS.multi_user():
+    if run or USERS.multi_user():
+        # a run of this box's runs folder, named as every run verb names one (a name, or the folder's own path): never any other
+        # directory, whoever the caller is
         _, selected_run, _, s = host._run_arg(run or "last")
         run = str(selected_run)
         live = (

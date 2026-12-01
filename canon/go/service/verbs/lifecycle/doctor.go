@@ -9,16 +9,17 @@ import (
 
 	"frostline/api/wire"
 	"frostline/domain/status"
+	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 )
 
 // Doctor serves `frostline doctor` (frostline_commands/host_reads.doctor): check this machine when nothing ran, or explain the
-// last launch or one run from its logs. The device runtime reads the run and the machine for the caller (`_host-step doctor`: the
-// service account, with the caller named, as every step runs). The check of the contained worker as the member is not part of it.
+// last launch or one run from its logs. The device runtime reads the run and the machine for the caller (ports.Reader.Doctor: the
+// service account, with the caller named, as every request runs). The check of the contained worker as the member is not part of it.
 type Doctor struct{ Reads }
 
-// Native is doctor, ready to register: it reads and changes nothing (--bisect launches, and the step gates it as a launch).
+// Native is doctor, ready to register: it reads and changes nothing (--bisect launches, and the runtime gates it as a launch).
 func (h *Doctor) Native() service.Native {
 	return service.Native{Name: "doctor", Handle: h.Handle, Repeat: service.ReadOnly, Gate: service.LateRead, Read: service.ReadOwn}
 }
@@ -26,10 +27,15 @@ func (h *Doctor) Native() service.Native {
 // Handle answers one doctor call.
 func (h *Doctor) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
-	if _, ok := typedArgs[schema.DoctorArgs](c.Args); !ok {
+	args, ok := typedArgs[schema.DoctorArgs](c.Args)
+	if !ok {
 		return h.refuseUsage(c, "doctor", started, "doctor takes no arguments of that kind", "frostline doctor --help"), nil
 	}
-	res, refused, err := h.answer(ctx, c, "doctor", "doctor", started, false)
+	q := &ports.DoctorQuery{Run: deref0(args.Run), Host: isSet(args.Host), Last: isSet(args.Last), Stdout: isSet(args.Stdout), Bisect: isSet(args.Bisect)}
+	if args.MaxLaunches != nil {
+		q.MaxLaunches = *args.MaxLaunches
+	}
+	res, refused, err := h.answer(ctx, c, started, q)
 	if refused != nil || err != nil {
 		return replyOr(refused), err
 	}

@@ -75,7 +75,7 @@ func TestStatsAnswersTheRuntimesWindowAndItsRefusals(t *testing.T) {
 	var flags []string
 	h := &Stats{Reads: Reads{State: stepReader(func(p string, f []string) (map[string]json.RawMessage, error) {
 		phase, flags = p, f
-		return map[string]json.RawMessage{"ok": json.RawMessage(`true`), "cmd": json.RawMessage(`"_host-step"`), "ms": json.RawMessage(`1`),
+		return map[string]json.RawMessage{"ok": json.RawMessage(`true`), "cmd": json.RawMessage(`"_runtime"`), "ms": json.RawMessage(`1`),
 			"seconds": json.RawMessage(`2.5`), "time_scale": json.RawMessage(`8`), "app_fps": json.RawMessage(`{"fps":null,"why":"w","how":"h"}`),
 			"display": json.RawMessage(`{}`), "processes": json.RawMessage(`[]`), "total_rss_mb": json.RawMessage(`0`), "total_cpu_pct": json.RawMessage(`0`)}, nil
 	})}}

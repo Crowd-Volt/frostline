@@ -63,3 +63,7 @@ func (f stepReader) RunDone(_ context.Context, _ ports.RunAs, run string) (ports
 func (f stepReader) Threads(_ context.Context, _ ports.RunAs, seconds float64) (ports.Report, error) {
 	return f("threads", []string{"--seconds", strconv.FormatFloat(seconds, 'g', -1, 64)})
 }
+
+func (f stepReader) Doctor(_ context.Context, _ ports.RunAs, _ *ports.DoctorQuery) (ports.Report, error) {
+	return f("doctor", nil)
+}

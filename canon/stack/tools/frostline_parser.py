@@ -440,15 +440,6 @@ def build_parser(
         )  # (core-only): the XCTest runner behind `frostline test`, one phase per process, asked by the Go verb (service/verbs/lifecycle/test.go)
         ts.add_argument("phase", choices=["check", "list", "run", "headless"])
         ts.add_argument("--argv", required=True)
-    if wanted("_host-step"):
-        hs = sub.add_parser(
-            "_host-step"
-        )  # (core-only): the device runtime's own records for the verbs the Go core serves (doctor), one phase per process, asked by the Go verbs (service/verbs/lifecycle/hoststep.go)
-        hs.add_argument(
-            "phase",
-            choices=["doctor"],
-        )
-        hs.add_argument("--arg", default=None)
     if wanted("_order-check"):
         oc = sub.add_parser(
             "_order-check"

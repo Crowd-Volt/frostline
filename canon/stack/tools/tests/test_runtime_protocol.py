@@ -10,7 +10,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -367,6 +367,46 @@ class State(unittest.TestCase):
         ):
             with self.subTest(method=method, spec=spec), self.assertRaises(F.Fail):
                 ask("state", method, spec)
+
+    def test_doctor_names_a_run_of_the_runs_folder_never_any_directory(self) -> None:
+        """doctor RUN_DIR read any directory on a single-user box, and `doctor --bisect RUN` skipped the run-name check"""
+        from frostline_commands import host_reads
+
+        seen: list[str] = []
+
+        def run_arg(name: str) -> NoReturn:
+            seen.append(name)
+            raise F.Fail("not-found", f"no run named {name}")
+
+        with (
+            mock.patch.object(F.USERS, "multi_user", return_value=False),
+            mock.patch.object(F, "read_session", return_value=None),
+            mock.patch.object(F, "_run_arg", run_arg),
+        ):
+            with self.assertRaises(F.Fail):
+                host_reads.doctor(
+                    argparse.Namespace(
+                        run="/etc", host=False, last=False, stdout=True, bisect=False
+                    ),
+                    host(read_session=lambda: None, _run_arg=run_arg),
+                )
+            with self.assertRaises(F.Fail):
+                F._doctor_bisect(argparse.Namespace(run="/etc", max_launches=None))
+        self.assertEqual(seen, ["/etc", "/etc"])
+
+    def test_doctor_bisect_launches_only_for_the_owner(self) -> None:
+        from frostline_commands import host_reads
+
+        def refused(*_: object, **__: object) -> NoReturn:
+            raise F.Fail("permission", "not yours")
+
+        h = host(_owner_gate=refused)
+        with (
+            mock.patch.object(host_reads, "doctor") as report,
+            self.assertRaises(F.Fail),
+        ):
+            host_reads._doctor_request({"run": "r1", "bisect": True}, h)
+        report.assert_not_called()
 
     def test_up_down_and_relaunch_refuse_a_state_question(self) -> None:
         for serves in ("up", "relaunch", "down"):

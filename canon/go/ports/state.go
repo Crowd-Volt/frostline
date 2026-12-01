@@ -26,6 +26,20 @@ type Reader interface {
 	// Threads asks the device's supervisor for a snapshot of the threads and microthreads of the running session and waits at most
 	// seconds for it. The document names the snapshot and what it found.
 	Threads(ctx context.Context, as RunAs, seconds float64) (Report, error)
+	// Doctor is the compatibility report of one run, or the check of this machine, as the runtime's tools make it. The core has
+	// already resolved the run (a run of the box's runs folder the caller may read) and decided the mode.
+	Doctor(ctx context.Context, as RunAs, q *DoctorQuery) (Report, error)
+}
+
+// DoctorQuery is one `doctor` call: the run it explains (Run, as the core resolved it; "" for the machine or the device's last run),
+// and which of its forms it is. MaxLaunches bounds a bisect's launches (0: the default).
+type DoctorQuery struct {
+	Run         string `json:"run,omitempty"`
+	MaxLaunches int64  `json:"max_launches,omitempty"`
+	Host        bool   `json:"host"`
+	Last        bool   `json:"last"`
+	Stdout      bool   `json:"stdout"`
+	Bisect      bool   `json:"bisect"`
 }
 
 // Background is what the runtime knows of the box's shared-cache job: the job and the shared cache as documents the runtime names

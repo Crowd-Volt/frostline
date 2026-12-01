@@ -96,3 +96,8 @@ func (r Runtime) Threads(ctx context.Context, as ports.RunAs, seconds float64) (
 		Seconds float64 `json:"seconds"`
 	}{seconds}))
 }
+
+// Doctor implements ports.Reader.
+func (r Runtime) Doctor(ctx context.Context, as ports.RunAs, q *ports.DoctorQuery) (ports.Report, error) {
+	return r.report(r.state(ctx, as, "state.doctor", q))
+}

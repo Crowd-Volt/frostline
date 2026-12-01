@@ -40,7 +40,7 @@
   "grammar": {
     "prog": "frostline doctor",
     "description": null,
-    "epilog": "examples:\n  frostline doctor            check this machine (no app running) or explain the last launch\n  frostline doctor RUN_DIR",
+    "epilog": "examples:\n  frostline doctor            check this machine (no app running) or explain the last launch\n  frostline doctor RUN",
     "usage": null,
     "formatter": "RawDescriptionHelpFormatter",
     "allow_abbrev": true,

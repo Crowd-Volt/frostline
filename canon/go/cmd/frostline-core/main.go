@@ -453,7 +453,6 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 			Host: &lv.RuntimeReads{
 				State:  runtime,
 				Files:  hostfacts.FileWatch{State: state},
-				Steps:  pyruntime.HostSteps{CLI: bridge.r},
 				Status: newStatusDeps(home, state, facts, store),
 				Kit:    hostfacts.KitFiles{Home: home},
 			},

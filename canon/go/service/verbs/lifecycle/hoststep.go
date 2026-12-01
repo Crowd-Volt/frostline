@@ -41,7 +41,7 @@ func (r *Reads) stepFailure(c *service.Request, cmd string, started time.Time, e
 	var step *ports.StopFailure
 	if errors.As(err, &step) {
 		refused := stepFailureOf(step)
-		if strings.HasPrefix(refused.Text("next"), "frostline _host-step") { // the step's own name is nobody's to type
+		if strings.HasPrefix(refused.Text("next"), "frostline _runtime") { // the step's own name is nobody's to type
 			refused.SetText("next", "frostline "+cmd+" --help")
 		}
 		return r.refuseLaunch(c, cmd, started, refused), nil

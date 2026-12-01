@@ -10,7 +10,7 @@ re-derives every manifest from the code and requires the files to match.
 
 `manifest.core_role` is hand-written, and it is the only place the core's own machinery is declared:
 
-- `"step"`: a step the core runs itself for one of its verbs (`_runtime`, `_test-step`, `_warm-app`, `_host-step`,
+- `"step"`: a step the core runs itself for one of its verbs (`_runtime`, `_test-step`, `_warm-app`,
   `_record-capture`). No caller may name it, whoever they are: the service answers it as an unknown command and the CLI
   refuses a process the core did not start. A new step is a new verb file with this field and nothing else to edit.
 - `"store"`: the core's own session and owner stores (`_session`, `_owner`), which get a lane of their own.

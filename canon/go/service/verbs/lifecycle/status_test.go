@@ -96,6 +96,10 @@ func (f fakeSteps) AppPID(ctx context.Context, as ports.RunAs) (int, error) {
 	return stepReader(f.step).AppPID(ctx, as)
 }
 
+func (f fakeSteps) Doctor(ctx context.Context, as ports.RunAs, q *ports.DoctorQuery) (ports.Report, error) {
+	return stepReader(f.step).Doctor(ctx, as, q)
+}
+
 func (f fakeSteps) Threads(ctx context.Context, as ports.RunAs, seconds float64) (ports.Report, error) {
 	return stepReader(f.step).Threads(ctx, as, seconds)
 }
@@ -249,7 +253,7 @@ func TestTheStatusHandlerMergesWhatTheDeviceRuntimeReports(t *testing.T) {
 		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
 	}
 	steps := fakeSteps{"status": {"config": json.RawMessage(`{"cpus":4}`), "state": json.RawMessage(`"app-exited"`),
-		"app_pid": json.RawMessage(`null`), "ok": json.RawMessage(`true`), "cmd": json.RawMessage(`"_host-step"`), "ms": json.RawMessage(`999`)}}
+		"app_pid": json.RawMessage(`null`), "ok": json.RawMessage(`true`), "cmd": json.RawMessage(`"_runtime"`), "ms": json.RawMessage(`999`)}}
 	run := func(steps ports.Reader) map[string]any {
 		h := statusHandlerOf(host, statusFacts{}, steps, func() time.Time { return time.Unix(200, 0) }, nil)
 		c := statusCall(t, "", false, "")
@@ -531,9 +535,9 @@ func TestAStepsOwnNameIsNeverTheNextStepAUserIsTold(t *testing.T) {
 	var out statusOut
 	c := &service.Request{Args: decoded(t, "data", `{"action":"list"}`), Stdout: &out, Stderr: &statusOut{}, Output: wire.OutputJSON}
 	failure := &ports.StopFailure{Class: "usage", Message: "the target already has saved data",
-		Fields: map[string]json.RawMessage{"next": json.RawMessage(`"frostline _host-step --help"`)}}
+		Fields: map[string]json.RawMessage{"next": json.RawMessage(`"frostline _runtime --help"`)}}
 	reply, err := r.stepFailure(c, "snapshot", time.Now(), failure)
-	if err != nil || reply.Code != 2 || strings.Contains(out.String(), "_host-step") || !strings.Contains(out.String(), "frostline snapshot --help") {
+	if err != nil || reply.Code != 2 || strings.Contains(out.String(), "_runtime") || !strings.Contains(out.String(), "frostline snapshot --help") {
 		t.Fatalf("%+v %v %q", reply, err, out.String())
 	}
 }

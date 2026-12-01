@@ -20,7 +20,7 @@ func RoleOf(verb string) (VerbRole, bool) {
 	return role, ok
 }
 
-// CoreStep reports a step of the core's own verbs (`_runtime`, `_host-step`, ...): the service answers it as an unknown command.
+// CoreStep reports a step of the core's own verbs (`_runtime`, `_test-step`, ...): the service answers it as an unknown command.
 func CoreStep(verb string) bool { return verbRoles[verb].CoreRole == "step" }
 
 // StoreVerb reports the core's own session and owner stores.

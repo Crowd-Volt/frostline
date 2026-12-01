@@ -16,7 +16,7 @@ import (
 // testdata/status_human_golden.json.
 
 // pendingKeys are the keys the real status reported from guest evidence, box resources and host readers the device runtime still
-// owns (`_host-step status` supplies them): a Python key outside both these and the Go answer fails the test.
+// owns (`_runtime state` supplies them): a Python key outside both these and the Go answer fails the test.
 var pendingKeys = []string{ //nolint:gochecknoglobals // a test table
 	"config", "forwards", "forwards_ended", "forwards_note", "runtime_base", "runtime_base_in_use",
 	"url_schemes", "fixture_routes", "shared_cache", "background", "orphaned_raw", "progress", "app_pid", "app_alive",
