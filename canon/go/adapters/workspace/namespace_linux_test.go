@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -482,7 +483,8 @@ func TestDeviceProcessesInTheLauncherNamespace(t *testing.T) { //nolint:parallel
 	must(t, os.WriteFile(record, []byte(`{"real_state": "`+realState+`"}`), 0o600))
 	old := userNamespaceRecord
 	userNamespaceRecord = record
-	t.Cleanup(func() { userNamespaceRecord = old })
+	vouchRoot := t.TempDir()
+	t.Cleanup(func() { userNamespaceRecord = old; standInPaths.Store(nil) })
 	for _, tc := range []struct {
 		name, mounts, capEff string
 		unreadable, allow    bool
@@ -492,7 +494,8 @@ func TestDeviceProcessesInTheLauncherNamespace(t *testing.T) { //nolint:parallel
 		{"only the real path masked", host + "31 24 0:21 / " + realState + "/core-io ro,nosuid,nodev,noexec - tmpfs frostline-nsguard ro\n", "0000000000000000", false, false},
 		{"a stacked second mask", both + mask(target), "0000000000000000", false, false},
 		{"no mask at all", host, "0000000000000000", false, false},
-		{"the launcher's supervisor, unmasked yet", host, "0000000000200000", false, true},
+		{"a stand-in the service vouches for", host, "0000000000000000", false, true},
+		{"a process that only has the supervisor's capability bit", host, "0000000000200000", false, false},
 		{"a process the core may not read", "", "0000000000000000", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -505,13 +508,21 @@ func TestDeviceProcessesInTheLauncherNamespace(t *testing.T) { //nolint:parallel
 			must(t, os.Symlink("user:[1]", filepath.Join(self, "ns", "user")))
 			must(t, os.Mkdir(filepath.Join(self, "root"), 0o700))
 			must(t, os.WriteFile(filepath.Join(self, "mountinfo"), []byte(host), 0o600))
-			must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid:\t1000\t1000\t1000\t1000\nCapEff:\t"+tc.capEff+"\n"), 0o600))
+			must(t, os.WriteFile(filepath.Join(peer, "status"), []byte("Uid:\t1000\t1000\t1000\t1000\nTgid:\t123\nCapEff:\t"+tc.capEff+"\n"), 0o600))
+			must(t, os.MkdirAll(filepath.Join(vouchRoot, strconv.Itoa(os.Getuid())), 0o700))
+			must(t, os.MkdirAll(filepath.Join(proc, "123"), 0o700))
+			must(t, os.WriteFile(filepath.Join(proc, "123", "stat"), []byte("123 (python3) S 1 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 4242 0 0\n"), 0o600))
+			must(t, os.RemoveAll(filepath.Join(vouchRoot, strconv.Itoa(os.Getuid()), "123")))
+			if tc.name == "a stand-in the service vouches for" {
+				must(t, os.WriteFile(filepath.Join(vouchRoot, strconv.Itoa(os.Getuid()), "123"), []byte("4242\n"), 0o600))
+			}
 			must(t, os.WriteFile(filepath.Join(peer, "cgroup"), []byte(deviceCgroupText), 0o600))
 			mountinfo := filepath.Join(peer, "mountinfo")
 			must(t, os.WriteFile(mountinfo, []byte(tc.mounts), 0o000))
 			if !tc.unreadable {
 				must(t, os.Chmod(mountinfo, 0o600))
 			}
+			standInPaths.Store(&[2]string{vouchRoot, proc})
 			err := CheckNamespaces(proc, target, 1000)
 			if (tc.allow && err != nil) || (!tc.allow && !errors.Is(err, errUnmaskedCoreIO)) {
 				t.Fatalf("allow=%t, got %v", tc.allow, err)

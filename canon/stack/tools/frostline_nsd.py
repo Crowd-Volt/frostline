@@ -728,7 +728,13 @@ def build_namespace(
     mount(
         "none", "/", None, MS_REC | MS_SHARED
     )  # a peer group of its own: the mounts of a launch reach the trees made from this
-    trusted = sorted([os.path.join(STATE_TARGET, rel) for rel, _ in parts] + [kit, ETC])
+    trusted = sorted(
+        [os.path.join(STATE_TARGET, rel) for rel, _ in parts]
+        + [
+            os.path.join(STATE_TARGET, rel) for rel in STORE_KEYED
+        ]  # keys published later are mounted below these
+        + [kit, ETC]
+    )
     record = {
         "version": 1,
         "uid": uid,
@@ -737,6 +743,7 @@ def build_namespace(
         "real_state": state,
         "kit": kit,
         "trusted": trusted,
+        "parts": [rel for rel, _ in parts],
         "store": root,
         "pid": 0,
     }
@@ -790,6 +797,57 @@ def build_namespace(
     ready(record)
 
 
+def refresh_ns(uid: int, gid: int, name: str) -> int:
+    """Mount into the account's live namespace what was published into its store folder since it was built (a view, a dyld cache): its
+    running core and devices see the new keys at once (the namespace is a shared peer group) and nothing is replaced. -> how many."""
+    rec = read_record(uid)
+    root = store_root()
+    if rec is None or holder_of(uid, rec) is None or not root or rec.get("kit") != KIT:
+        return 0
+    rows = mountinfo_rows()
+    parts = store_parts(
+        store_view(root, uid, rows), store_view(root, uid, rows, own=True)
+    )
+    known = set(rec.get("parts") or [])
+    new = [(rel, src) for rel, src in parts if rel not in known]
+    if not new:
+        return 0
+    prepare_as_account(
+        uid, gid, name, str(rec["real_state"]), new
+    )  # the mount points, in the account's own state folder
+    pid = os.fork()
+    if pid == 0:
+        status = 1
+        try:
+            join_ns(uid)
+            become(uid, gid, name, groups=True, caps=(CAP_SYS_ADMIN, CAP_SETPCAP))
+            for rel, src in new:
+                tfd = pin_below(STATE_TARGET, rel, want_dir=not os.path.isfile(src))
+                try:
+                    attach_clone(src, tfd, nosuid_nodev=os.path.isfile(src))
+                finally:
+                    os.close(tfd)
+            status = 0
+        except BaseException as e:  # noqa: BLE001
+            print(
+                f"frostline-nsd: refresh of uid {uid}: {e}", file=sys.stderr, flush=True
+            )
+        finally:
+            os._exit(status)
+    _, st = os.waitpid(pid, 0)
+    if st != 0:
+        raise Refused(
+            "the service could not mount the account's new views (journalctl -u frostline-nsd)",
+            "build",
+        )
+    rec["parts"] = sorted(known | {rel for rel, _ in new})
+    tmp = record_file(uid) + ".new"
+    with open(tmp, "w") as f:
+        json.dump(rec, f)
+    os.replace(tmp, record_file(uid))
+    return len(new)
+
+
 def ensure_ns(
     uid: int, gid: int, name: str, state_arg: str, wrapper: str = WRAPPER
 ) -> dict[str, Any]:
@@ -810,7 +868,8 @@ def ensure_ns(
             and same_state
             and ns_alive(uid)
         ):
-            return rec
+            refresh_ns(uid, gid, name)  # views published since it was built
+            return read_record(uid) or rec
         down_ns(uid)
         return _build_and_bind(uid, gid, name, want, wrapper)
 
@@ -1516,6 +1575,25 @@ def op_down(
     return {"ok": True}
 
 
+def op_refresh(
+    conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
+) -> Reply:
+    """Mount what was published for the account since its namespace was built (the installer's `publish`, as root, names the uid)."""
+    uid = peer.uid
+    if peer.uid == 0:
+        uid = req.get("uid")
+        if not isinstance(uid, int) or uid <= 0:
+            raise Refused("root names the account: {uid: N}")
+    try:
+        pw = pwd.getpwuid(uid)
+    except KeyError as e:
+        raise Refused(f"uid {uid} has no passwd entry") from e
+    make_account_dir(uid)
+    with open(os.path.join(account_dir(uid), "lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return {"ok": True, "mounted": refresh_ns(uid, pw.pw_gid, pw.pw_name)}
+
+
 def op_selftest(
     conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
 ) -> Reply:
@@ -1746,6 +1824,7 @@ OPS: dict[str, Op] = {
     "hello": Op(op_hello, lambda p: True),
     "ns.up": Op(op_up, lambda p: _not_root(p) and not p.device),
     "ns.down": Op(op_down, lambda p: p.uid == 0 or not p.device),
+    "ns.refresh": Op(op_refresh, lambda p: p.uid == 0 or not p.device),
     "ns.selftest": Op(op_selftest, lambda p: _not_root(p) and not p.device),
     "mount": Op(op_mount, _not_root),
     "spawn": Op(op_spawn, _not_root, fds=True),  # the kind-specific rule is in op_spawn

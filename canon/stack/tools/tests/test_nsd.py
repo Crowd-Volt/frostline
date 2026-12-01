@@ -233,11 +233,19 @@ class Who(unittest.TestCase):
         return bool(N.OPS[op].who(p))
 
     def test_an_account_may_ask_for_its_own_things(self) -> None:
-        for op in ("hello", "ns.up", "ns.down", "ns.selftest", "mount", "spawn"):
+        for op in (
+            "hello",
+            "ns.up",
+            "ns.down",
+            "ns.refresh",
+            "ns.selftest",
+            "mount",
+            "spawn",
+        ):
             self.assertTrue(self.allowed(op, peer()), op)
 
     def test_a_device_process_may_not_make_or_end_a_namespace(self) -> None:
-        for op in ("ns.up", "ns.down", "ns.selftest"):
+        for op in ("ns.up", "ns.down", "ns.refresh", "ns.selftest"):
             self.assertFalse(self.allowed(op, peer(device=True)), op)
         self.assertTrue(
             self.allowed("mount", peer(device=True))
@@ -247,6 +255,7 @@ class Who(unittest.TestCase):
         root = peer(uid=0)
         self.assertTrue(self.allowed("hello", root))
         self.assertTrue(self.allowed("ns.down", root))
+        self.assertTrue(self.allowed("ns.refresh", root))
         for op in ("ns.up", "ns.selftest", "mount", "spawn"):
             self.assertFalse(self.allowed(op, root), op)
 

@@ -462,14 +462,13 @@ def ensure_own(store: Path, uid: int) -> None:
     os.chown(stage, 0, 0)
 
 
-def forget_namespace(uid: int) -> None:
-    """The account's namespace was made before this change: its mounts name the old views. Ask the namespace service (best effort:
-    it may not run, e.g. at boot) to forget it; the next `frostline_launch.py up` builds it again. Processes inside keep the old one
-    until they end (the installer has the account's devices and core down)."""
+def refresh_namespace(uid: int) -> None:
+    """What was published or attached for the account is mounted into its live namespace: its core and devices, which run in it, see the new
+    keys at once and nothing is replaced. Best effort: the service may not run (boot, a box without it)."""
     try:
         import frostline_nsproto
 
-        frostline_nsproto.call("ns.down", {"uid": uid}, timeout=10)
+        frostline_nsproto.call("ns.refresh", {"uid": uid}, timeout=60)
     except Exception:  # noqa: BLE001
         pass
 
@@ -608,7 +607,7 @@ def publish(args: argparse.Namespace) -> int:
         )
     )
     if moved and not args.dry_run:
-        forget_namespace(uid)
+        refresh_namespace(uid)
     return 1 if refused else 0
 
 
@@ -728,7 +727,7 @@ def attach(args: argparse.Namespace) -> int:
             stderr=subprocess.DEVNULL,
         )
     if args.no_unit is False:  # the installer's call, not the boot unit's
-        forget_namespace(uid)
+        refresh_namespace(uid)
     print(json.dumps({"ok": True, "views": views}))
     return 0
 

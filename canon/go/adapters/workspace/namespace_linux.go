@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	"frostline/internal/devicecg"
 
@@ -523,23 +524,59 @@ func readLauncherRecord() (*launcherRecord, error) {
 	return &rec, nil
 }
 
-// capSysAdmin is bit 21 of the capability sets.
-const capSysAdmin = 1 << 21
+// standInRoot is where the namespace service (root) vouches for the stand-ins of the processes it starts for a unit: the client of a
+// unit's `supervise` or `enter`, and the supervisor's own `tree` client. A stand-in is in the unit's cgroup and the host's mount
+// namespace by construction (systemd starts it there); the process it stands for is masked inside the account's namespace.
+const standInRootDefault = "/run/frostline-nsd/standin"
 
-// inspect holds a device-unit process to the launcher's masks. The core runs capless inside the holder, so it cannot read the
-// namespace links of a process that is not dumpable, and the mount-alias analysis does not hold: the state is bind-mounted at a
-// fixed path, so the root file system always offers a second path to it. What the launcher guarantees instead: every process of
-// a launch tree has, in its own mount table, exactly one tmpfs mask (frostline-nsguard) at core-io under both paths of the
-// state, and cannot make a mount or a user namespace of its own (no capability, user.max_user_namespaces=0 in the holder).
-// The launcher's supervisor alone holds CAP_SYS_ADMIN (ambient, which makes it not dumpable): kit code that masks both paths
-// itself. A process the core may not read at all is one of those launcher or kit processes: it cannot have left the masks.
-func (l *launcherRecord) inspect(dir, status, target string) error {
+// standInPaths is {vouch folder, procfs root}; only a test points it elsewhere (atomically: other tests run in parallel).
+var standInPaths atomic.Pointer[[2]string] //nolint:gochecknoglobals // a test points it elsewhere
+
+func standInLocations() (string, string) {
+	if p := standInPaths.Load(); p != nil {
+		return p[0], p[1]
+	}
+	return standInRootDefault, "/proc"
+}
+
+// standInVouched reports whether the service wrote this process's start time under this account's folder: the file is root's, so
+// only the service can vouch, and a reused pid has another start time. status is the thread's /proc status (its Tgid names the process).
+func standInVouched(status string) bool {
+	tgid := ""
 	for line := range strings.SplitSeq(status, "\n") {
-		if fields, ok := strings.CutPrefix(line, "CapEff:"); ok {
-			if eff, err := strconv.ParseUint(strings.TrimSpace(fields), 16, 64); err == nil && eff&capSysAdmin != 0 {
-				return nil
-			}
+		if value, ok := strings.CutPrefix(line, "Tgid:"); ok {
+			tgid = strings.TrimSpace(value)
 		}
+	}
+	if _, err := strconv.ParseUint(tgid, 10, 32); err != nil {
+		return false
+	}
+	vouchRoot, procRoot := standInLocations()
+	vouch, err := os.ReadFile(filepath.Join(vouchRoot, strconv.Itoa(os.Getuid()), tgid)) //nolint:gosec // the account's own folder under the service's
+	if err != nil {
+		return false
+	}
+	stat, err := os.ReadFile(filepath.Join(procRoot, tgid, "stat")) //nolint:gosec // fixed procfs entry
+	if err != nil {
+		return false
+	}
+	_, after, found := strings.Cut(string(stat), ") ")
+	if !found {
+		return false
+	}
+	fields := strings.Fields(after)
+	return len(fields) > 19 && strings.TrimSpace(string(vouch)) == fields[19]
+}
+
+// inspect holds a device-unit process to the launcher's masks. The namespace service builds a mount namespace for the account (no
+// user namespace), so the core can read every mount table of its own account's processes. What the service guarantees: every
+// process of a launch tree has, in its own mount table, exactly one tmpfs mask (frostline-nsguard) at core-io under both paths of
+// the state, and holds no capability. The exceptions are the stand-ins systemd starts in the unit's cgroup (the clients of
+// `supervise`, `tree` and `enter`): the service vouches for them by name and start time (standInVouched). A process the core may not
+// read at all (the resident worker makes itself non-dumpable) is kit code that cannot have left the masks.
+func (l *launcherRecord) inspect(dir, status, target string) error {
+	if standInVouched(status) {
+		return nil
 	}
 	mounts, err := os.ReadFile(filepath.Join(dir, "mountinfo")) //nolint:gosec // fixed procfs entry in a numeric process directory
 	if processGone(err) || errors.Is(err, unix.EINVAL) || errors.Is(err, os.ErrPermission) {

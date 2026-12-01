@@ -77,6 +77,7 @@ func hostReadHelper(file, function string) bool {
 		"cli/local/namespace.go:InNamespace",                             // host: the account's own core unit, to see whether it runs under the launcher
 		"adapters/workspace/namespace_linux.go:readLauncherRecord",       // host: the launcher's own record in the core's namespace
 		"adapters/workspace/namespace_linux.go:inspect",                  // host: /proc mount table of a device process, by pinned directory
+		"adapters/workspace/namespace_linux.go:standInVouched",           // host: the namespace service's vouch file and /proc of a device-unit process
 		"adapters/workspace/written.go:Stamp",                            // host: lists a --same-path copy the core staged, before any device sees it
 		"adapters/workspace/written.go:Add",                              // host: a staged copy the device wrote (test --same-path-rw), through os.Root: no link leads out, plain one-name files
 		"adapters/workspace/workspace.go:sweepFolders",                   // host: lists the core-owned device root to remove what a stopped core left
