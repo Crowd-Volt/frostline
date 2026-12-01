@@ -10,9 +10,11 @@ kernel (SO_PEERCRED, SO_PEERPIDFD, /proc of that pidfd's process), never from th
   account  everything else of a non-root uid
 FIXED OPERATIONS (frostline_nsproto.py has the table). Nothing here mounts, execs or opens a path because a message names it:
   the namespace is built from the kit this service runs from, the store pointer root wrote (/etc/frostline/store), the account's
-  own views in the store, and the account's own state folder (a folder it owns, 0700); the programs are the kit's own:
-  libexec/frostline-core, python3 + a tool under <kit>/stack/tools. The account supplies arguments and an environment for
-  them, and they start as the account with no capability (a device's supervisor and tree: no supplementary group either).
+  own views in the store, and the account's own state folder (a folder it owns, 0700); the programs are a fixed table of the
+  kit's own: libexec/frostline-core, python3 + frostline_tree.py (a device's supervisor `host` and tree `tree`), and python3 + a
+  tool under <kit>/stack/tools (`enter`). The account supplies arguments and an environment for them (a tree: only the worker
+  script it supervises, its arguments and a typed environment), and they start as the account with no capability (a device's
+  supervisor and tree: no supplementary group either). A mount request runs as the account too (CAP_SYS_ADMIN only), never as root.
 
 WHAT A WORKER IS. The accept loop forks one worker per connection (no threads: setns needs a single-threaded caller). The worker
 forks the child that becomes the account's process: it joins the account's mount namespace as root, moves itself into the
@@ -100,7 +102,6 @@ LANDLOCK_SCOPES_ABI = (
     6  # the first Landlock ABI that scopes signals and abstract unix sockets
 )
 MOUNT_ATTR_RDONLY, AT_RECURSIVE, AT_FDCWD = 1, 1 << 15, -100
-MNT_DETACH = 2
 SYS_OPEN_TREE, SYS_MOVE_MOUNT, SYS_MOUNT_SETATTR = 428, 429, 442
 OPEN_TREE_CLONE, AT_EMPTY_PATH, MOVE_F_EMPTY, MOVE_T_EMPTY = 1, 0x1000, 4, 0x40
 MOUNT_ATTR_NOSUID, MOUNT_ATTR_NODEV = 2, 4
@@ -798,101 +799,6 @@ def build_namespace(
     ready(record)
 
 
-def stale_published_mounts(text: str, own: str, base: str) -> list[tuple[str, int]]:
-    """[(mount point relative to `base`, mount id)] of the mounts of a namespace (mountinfo `text`) that show a published key of the
-    account WITHOUT the idmap. A stable simulator root (`<state>/sr-XXXXXXXX/p/runtime-resources`) outlives its devices and is made
-    from the view the account built in its own state. `publish` then renames that view into the store folder (root's, 0700): the
-    mount follows the folder, shows it as root's and the account cannot enter it any more (EACCES for every file: "CoreEmoji
-    framework bundle could not be found", `up` exit 8). The idmapped view of the same folder, which the account can read, is a
-    different mount: such a mount is stale and a launch must make its own. `own` is the account's published folder
-    (`<store>.a/<uid>`). Only `base` (the state's in-namespace path) is listed: the same mount is also visible at the real path of the
-    state, as a peer, and goes with it."""
-    out = []
-    for line in text.splitlines():
-        fields = line.split()
-        try:
-            fields.index("-")  # a mountinfo row has the separator
-            mount_id = int(fields[0])
-        except ValueError:
-            continue
-        point, root, options = unescape(fields[4]), unescape(fields[3]), fields[5]
-        if "idmapped" in options.split(",") or not (
-            root == own or root.startswith(own + "/")
-        ):
-            continue
-        if point.startswith(base.rstrip("/") + "/"):
-            out.append((point[len(base.rstrip("/")) + 1 :], mount_id))
-    return sorted(out, key=lambda m: -m[0].count("/"))  # the deepest first
-
-
-def mount_id_of(fd: int) -> int | None:
-    """The id of the mount a descriptor lives on (`mnt_id` in its fdinfo, as mountinfo's first field)."""
-    try:
-        with open(f"/proc/self/fdinfo/{fd}") as f:
-            for line in f:
-                if line.startswith("mnt_id:"):
-                    return int(line.split()[1])
-    except (OSError, ValueError):
-        pass
-    return None
-
-
-def drop_stale_published(uid: int, gid: int, name: str, rec: dict[str, Any]) -> int:
-    """Detach, in the account's live namespace, every mount that shows a key the account published without the idmap (see
-    stale_published_mounts). With the account's own file rights and CAP_SYS_ADMIN, through descriptors opened without following a
-    link, and only the mount the list named (its id is read again from the descriptor): all it can unmount is what is already mounted
-    on the account's own state folder. -> how many."""
-    root, holder = store_root(), holder_of(uid, rec)
-    if not root or holder is None:
-        return 0
-    try:
-        with open(f"/proc/{holder}/mountinfo") as f:
-            text = f.read()
-    except OSError:
-        return 0
-    stale = stale_published_mounts(text, f"{root}.a/{uid}", STATE_TARGET)
-    if not stale:
-        return 0
-    pid = os.fork()
-    if pid == 0:
-        status = 1
-        try:
-            join_ns(uid)
-            become(uid, gid, name, groups=True, caps=(CAP_SYS_ADMIN, CAP_SETPCAP))
-            for rel, want in stale:
-                try:
-                    tfd = pin_below(STATE_TARGET, rel, want_dir=True)
-                except (OSError, Refused):
-                    continue  # gone, or no longer a folder
-                try:
-                    if mount_id_of(tfd) != want:
-                        continue  # something else is mounted there now: not what was listed
-                    if _libc.umount2(f"/proc/self/fd/{tfd}".encode(), MNT_DETACH):
-                        print(
-                            f"frostline-nsd: stale view {rel} of uid {uid} not detached: {os.strerror(ctypes.get_errno())}",
-                            file=sys.stderr,
-                            flush=True,
-                        )
-                finally:
-                    os.close(tfd)
-            status = 0
-        except BaseException as e:  # noqa: BLE001
-            print(
-                f"frostline-nsd: dropping stale views of uid {uid}: {e}",
-                file=sys.stderr,
-                flush=True,
-            )
-        finally:
-            os._exit(status)
-    _, st = os.waitpid(pid, 0)
-    if st != 0:
-        raise Refused(
-            "the service could not drop the account's stale views (journalctl -u frostline-nsd)",
-            "build",
-        )
-    return len(stale)
-
-
 def refresh_ns(uid: int, gid: int, name: str) -> int:
     """Mount into the account's live namespace what was published into its store folder since it was built (a view, a dyld cache): its
     running core and devices see the new keys at once (the namespace is a shared peer group) and nothing is replaced. -> how many."""
@@ -900,7 +806,6 @@ def refresh_ns(uid: int, gid: int, name: str) -> int:
     root = store_root()
     if rec is None or holder_of(uid, rec) is None or not root or rec.get("kit") != KIT:
         return 0
-    drop_stale_published(uid, gid, name, rec)
     rows = mountinfo_rows()
     parts = store_parts(
         store_view(root, uid, rows), store_view(root, uid, rows, own=True)
@@ -1242,6 +1147,56 @@ def allowed_program(prog: list[str]) -> list[str]:
     raise Refused("program not allowed: %s" % (prog[0] if prog else ""))
 
 
+MAX_TREE_ENV, MAX_TREE_ENV_BYTES = 256, 1 << 17
+TREE_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def tree_argv(worker: list[str]) -> list[str]:
+    """-> argv of a device tree. The program is the service's own (the kit's frostline_tree.py in its `tree` mode, run by the host's
+    python3); the caller names only the worker it supervises: its script (an absolute .py path, resolved by the tree in the
+    account's namespace, where this service cannot) and the arguments. python3 and its flags are fixed here: nothing a client
+    sends is ever the program the service executes."""
+    if not worker or not worker[0].startswith("/") or not worker[0].endswith(".py"):
+        raise Refused(
+            "a tree runs a worker script (an absolute .py path) and its arguments"
+        )
+    return [
+        "/usr/bin/python3",
+        "-B",
+        "-E",  # the caller's environment (tree_env) is for the worker: no PYTHON* variable changes what the service's program loads
+        kit_tool(os.path.join(HERE, "frostline_tree.py")),
+        "tree",
+        "/usr/bin/python3",
+        "-B",
+        "-I",
+        *worker,
+    ]
+
+
+def tree_environment(raw: object) -> dict[str, str]:
+    """The environment the caller asks for its worker (over the service's default `PATH` and `LANG`; its own `FROSTLINE_NSGUARD*`
+    markers always win): names only, no loader variable and nothing that names a sudo caller, a bounded number and size."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict) or len(raw) > MAX_TREE_ENV:
+        raise Refused(f"tree_env must be a map of at most {MAX_TREE_ENV} strings")
+    size = 0
+    for k, v in raw.items():
+        if (
+            not isinstance(k, str)
+            or not isinstance(v, str)
+            or not TREE_ENV_NAME.fullmatch(k)
+            or "\0" in v
+        ):
+            raise Refused("tree_env must map names to strings")
+        if k.startswith(("LD_", "SUDO_", "FROSTLINE_NSGUARD")):
+            raise Refused(f"tree_env may not set {k}")
+        size += len(k) + len(v) + 2
+    if size > MAX_TREE_ENV_BYTES:
+        raise Refused("tree_env is too large")
+    return dict(raw)
+
+
 def mask(path: str, flags: int = MS_RDONLY) -> None:
     """An empty tmpfs named frostline-nsguard over `path` (the name and flags the core looks for in a device process's mounts)."""
     os.makedirs(path, mode=0o700, exist_ok=True)
@@ -1466,6 +1421,7 @@ class Spawn:
     ) -> None:
         self.kind, self.peer, self.fds = kind, peer, fds
         self.grouplist: list[int] = []
+        self.tree_env: dict[str, str] = {}
         argv, env = req.get("argv"), req.get("env") or {}
         if not isinstance(argv, list) or not all(
             isinstance(a, str) and "\0" not in a for a in argv
@@ -1528,9 +1484,8 @@ class Spawn:
                 "host",
             ] + argv
         elif kind == "tree":
-            if not argv or argv[0] not in ("/usr/bin/python3", "/usr/bin/env"):
-                raise Refused(f"program not allowed: {argv[0] if argv else ''}")
-            self.argv = argv
+            self.argv = tree_argv(argv)
+            self.tree_env = tree_environment(req.get("tree_env"))
         else:
             raise Refused(f"unknown kind {kind!r}")
 
@@ -1590,6 +1545,7 @@ class Spawn:
             env = {
                 "PATH": "/usr/bin:/bin",
                 "LANG": "C",
+                **self.tree_env,
                 **{k: v for k, v in extra.items() if k.startswith("FROSTLINE_NSGUARD")},
             }
         for var in ("LISTEN_PID", "WATCHDOG_PID"):
@@ -1752,7 +1708,7 @@ def op_mount(
         or not all(isinstance(a, str) and "\0" not in a for a in argv)
     ):
         raise Refused("unsupported mount request")
-    uid, gid, _, _ = account_of(peer)
+    uid, gid, name, _ = account_of(peer)
     if not ns_alive(uid):
         raise Refused("the account's namespace is not up", "no-namespace")
     r, w = os.pipe()
@@ -1762,6 +1718,10 @@ def op_mount(
         try:
             os.close(r)
             join_ns(uid)
+            # as every other path that mounts for an account: its ids and no supplementary group (every path is opened with its own file
+            # rights, so a folder it cannot reach is not reachable here) and CAP_SYS_ADMIN, the one capability a mount needs; never root.
+            # Nothing is executed after this, so CAP_SETPCAP (which the paths that exec keep to clear the bounding set) is not kept
+            become(uid, gid, name, groups=False, caps=(CAP_SYS_ADMIN,))
             frostline_mount.IN_HOLDER = True  # mount(2) itself: the helper's mount(8) child would need the capability too
             err = io.StringIO()
             with contextlib.redirect_stderr(err):

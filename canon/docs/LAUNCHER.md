@@ -9,12 +9,13 @@ How a device runs for an ordinary account that has no sudo rules, and what the h
 **One root service, started by systemd on the first connection** (`frostline-nsd.socket` listens on `/run/frostline-nsd/nsd.sock`, mode
 0666; `frostline-nsd.service` is `python3 -IB <kit>/stack/tools/frostline_nsd.py serve`). Every account connects; the service learns who it
 is from the kernel (`SO_PEERCRED`, `SO_PEERPIDFD`, `/proc` of that pidfd's process), never from the message. It does a fixed list of
-operations. Nothing a client sends is a path to mount or a program to run:
+operations. Nothing a client sends is a path to mount or a program to run (a `tree` is told a worker script for the fixed interpreter, its arguments and its
+environment; the program the service executes is its own, from the table below):
 
 - the namespace is built from the kit the service runs from, the store pointer root wrote (`/etc/frostline/store`), the account's own
   views in the store, and the account's own state folder (a folder it owns with mode 700; made with the account's own file rights);
-- the programs are the kit's: `libexec/frostline-core`, `python3 -B <kit>/stack/tools/frostline_tree.py host`, and `python3` plus a file under
-  `<kit>/stack/tools`.
+- the programs are a fixed table of the kit's own: `libexec/frostline-core`, `python3 -B <kit>/stack/tools/frostline_tree.py host`,
+  `python3 -B -E <kit>/stack/tools/frostline_tree.py tree`, and `python3` plus a file under `<kit>/stack/tools` (`enter`).
 
 There is **no AppArmor profile, no user namespace and no `kernel.apparmor_restrict_unprivileged_userns` change** anywhere. (Round 1 had a
 label on a launcher script any account could run: `LD_PRELOAD` or `ptrace` of it gave any account a capable user namespace. That file is
@@ -47,9 +48,9 @@ mount the service recorded as trusted.
 | `hello` | the caller as the service sees it, the kit it serves, whether the account's namespace is up | anyone |
 | `ns.up {state}` | make (or find) the account's namespace; idempotent. A different kit or state folder replaces it | an account, not a device process |
 | `ns.down {uid?}` | forget the namespace (processes inside keep it until they exit); root names a uid (the installer, at a kit switch) | an account, root |
-| `ns.refresh {uid?}` | mount into the live namespace what was published for the account since it was built (a view, a dyld cache), so its running core sees it, and detach the account's mounts of a published key that are not idmapped (a stable simulator root made from the view before `publish` moved it into the store shows root's 0700 files: EACCES on every launch); `up` does the same when it finds the namespace for this kit. `frostline_store.py publish` and `attach` ask for it | an account, root |
+| `ns.refresh {uid?}` | mount into the live namespace what was published for the account since it was built (a view, a dyld cache), so its running core sees it; `up` does the same when it finds the namespace for this kit. `frostline_store.py publish` and `attach` ask for it. It replaces and detaches nothing | an account, root |
 | `ns.selftest` | make a throwaway namespace, mount in it, drop to the account, check no capability is left (the installer's check) | an account |
-| `mount {argv}` | one of `mount --bind -o ro VIEW TARGET`, `tmpfs PREFIX BYTES`, `umount PATH`, made inside the account's namespace by `frostline_mount.mount_verb` (the root helper's checks: paths below the state, a launch's own folders, the account as owner, no link components) | an account or a device unit's process |
+| `mount {argv}` | one of `mount --bind -o ro VIEW TARGET`, `tmpfs PREFIX BYTES`, `umount PATH`, made inside the account's namespace by `frostline_mount.mount_verb` (the root helper's checks: paths below the state, a launch's own folders, the account as owner, no link components), run by a child that has become the account (no supplementary group) with `CAP_SYS_ADMIN` only, so every path is opened with the account's own file rights, never as root | an account or a device unit's process |
 | `spawn {kind, argv, env, nfds}` | start a process in the account's namespace, as the account; the connection is its handle (below) | see the kinds |
 
 **Peer classes.** `root` (uid 0), `device` (a process of a launch unit: a cgroup with a component `ios-linux-app-*`, or any thread with
@@ -67,9 +68,9 @@ umask and `oom_score_adj` are copied), then becomes the account:
 | `core` | `<kit>/libexec/frostline-core ARGS` | kept | none | no (the core refuses callers that have it) | the socket-activation descriptors (fd 3...), `LISTEN_PID` and `WATCHDOG_PID` renamed for the new pid; `FROSTLINE_HOME`/`FROSTLINE_STATE` set |
 | `enter` | `python3 [-B -I -S] <kit tool> ARGS` | kept | none | no | the Python verbs the core does not serve; a unit's `ExecStopPost` |
 | `supervise` | `python3 -B <kit>/stack/tools/frostline_tree.py host ARGS` | **none** | none | yes | its own mount namespace: the core's private staging masked at both paths of the state, the home folder hidden |
-| `tree` | `python3` or `env` + ARGS (the supervisor's child) | **none** | none | yes | its own mount, IPC and devpts namespaces, the session hidden, Landlock (needs ABI 6, Linux 6.12), the cgroup files read-only, private `/tmp`, `/var/tmp`, `/dev/shm` |
+| `tree` | `python3 -B -E <kit>/stack/tools/frostline_tree.py tree python3 -B -I WORKER.py ARGS` (the supervisor's child): the program is the service's; the client sends only the worker script (an absolute `.py` path), its arguments and a typed environment (`tree_env`: names and strings, no `LD_*`, `SUDO_*` or `FROSTLINE_NSGUARD*`) | **none** | none | yes | its own mount, IPC and devpts namespaces, the session hidden, Landlock (needs ABI 6, Linux 6.12), the cgroup files read-only, private `/tmp`, `/var/tmp`, `/dev/shm` |
 
-Every environment variable the caller sends is passed on except `LD_*` and `PYTHON*`; a `tree` gets only `PATH`, `LANG` and its own markers.
+Every environment variable the caller sends is passed on except `LD_*`, `PYTHON*` and `SUDO_*`; a `tree` gets `PATH`, `LANG`, the environment it asked for (`tree_env`, checked as above) and its own markers.
 Descriptors 0, 1, 2 and the `nfds` more are the caller's own, passed over the socket; nothing else is inherited. The client
 (`frostline_launch.py`) stays as the unit's main process: it relays signals and exit status, and for the core it relays the unit's
 notifications (the core is given a socket of the client as `NOTIFY_SOCKET`; a `Type=notify` unit listens for its main process). It is
@@ -148,7 +149,7 @@ service's own folder and the container sockets (`docker`, `podman`, `containerd`
   `st_dev` test no longer tells them apart: `connect_in` should then compare the resolved path with the device's own prefix (security note FROM-sec-flake.md).
 
 An upgrade needs the service restarted (the installer does it) and, for a changed store, `frostline_store.py attach` run again once; a launch
-before that is refused with the command to run. `publish` and `attach` ask the service to mount the new views into the account's live namespace (`ns.refresh`); nothing is replaced, except a mount of a key the account published that was made before it was published (not idmapped): that is detached, and the next launch mounts the idmapped view.
+before that is refused with the command to run. `publish` and `attach` ask the service to mount the new views into the account's live namespace (`ns.refresh`); nothing is replaced or detached. `publish` itself refuses a key that a stable simulator root or a launch of the account has mounted in its namespace (a mount follows the rename into root's folder and then shows root's 0700 files, so every launch on it would die on EACCES): it names the mount and says to end what uses it first; the installer does that (it releases the account's unused stable roots) before it publishes.
 
 ## What the host needs
 

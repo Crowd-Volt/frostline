@@ -1549,7 +1549,23 @@ if [ "$RUN_SETUP" = 1 ] && [ "$PHASE" = apply ]; then
     [ "$(cat "$LOG.metal.rc" 2>/dev/null)" = ok ] && ok "Metal libraries" "${mm[*]}" || warn "Metal libraries" "not installed (Flutter apps launch without Metal): sudo apt install ${mm[*]}"; rm -f "$LOG.metal.rc"; fi
   doit "Self-test" sudo -n -u "$ACCOUNT" -H "$WRAP" selftest --json
   if [ "$USERNS_OK" = 1 ]; then   # the views and shared caches the account's first launches built move into the store (root's, read-only to it)
-    doit "The account's own views in the store" sh -c 'python3 -B "$1" publish --account "$2" && python3 -B "$1" attach --account "$2"' _ "$PREFIX/stack/tools/frostline_store.py" "$ACCOUNT"
+    # `publish` refuses a key the account's namespace still has mounted: a mount follows the rename into root's folder and then shows
+    # root's 0700 files (every launch on it dies on EACCES). A stable simulator root outlives its device by design, and it is in that
+    # namespace, not in this one: release the account's unused ones there (through the launcher, as the account, no sudo identity)
+    # and publish; a launch of this install that still holds a key (a warm-up ending) is waited for a little, never ended here.
+    publish_views() {
+      local i out rc
+      for i in 1 2 3 4 5 6; do
+        sudo -n -u "$ACCOUNT" -H env -u SUDO_USER -u SUDO_UID -u SUDO_GID -u SUDO_COMMAND "$PREFIX/stack/tools/frostline_launch.py" enter -- /usr/bin/python3 -B "$PREFIX/stack/tools/frostline_views.py" --release-stable || true
+        out=$(python3 -B "$PREFIX/stack/tools/frostline_store.py" publish --account "$ACCOUNT"); rc=$?
+        printf '%s\n' "$out"
+        [ "$rc" = 0 ] && break
+        case "$out" in *"in use in the account's namespace"*) [ "$i" = 6 ] || { sleep 10; continue; } ;; esac
+        return "$rc"
+      done
+      [ "$rc" = 0 ] && python3 -B "$PREFIX/stack/tools/frostline_store.py" attach --account "$ACCOUNT"
+    }
+    doit "The account's own views in the store" publish_views
   fi
   if [ $(( ${#sm[@]} + ${#vm[@]} + ${#bm[@]} )) -gt 0 ]; then optional_after_install   # canon4.35 r8: detached, after everything above
     printf '  %s%s%s %-30s %sstarted (%s); log: %s%s\n' "$G" "$OKM" "$N" "Shader compiler, video, gcc" "$D" "${sm[*]} ${vm[*]} ${bm[*]}" "$LOG.optional" "$N"; fi

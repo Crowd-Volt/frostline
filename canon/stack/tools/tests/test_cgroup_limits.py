@@ -585,7 +585,15 @@ class LaunchExecStopPost(unittest.TestCase):
             self.assertIn('--property=NoNewPrivileges=yes', cmd)   # every process of the unit: the core's admission relies on it
             self.assertFalse([a for a in cmd if a.startswith(('--property=WorkingDirectory=', '--property=StandardOutput='))])   # the supervisor makes them inside the namespace
             self.assertEqual(cmd[cmd.index(launcher):cmd.index(launcher) + 2], [launcher, 'supervise'])
-            self.assertIn([launcher, 'tree', '--'], [cmd[i:i + 3] for i in range(len(cmd) - 2)])
+            tree = cmd.index(launcher, cmd.index(launcher) + 1)
+            self.assertEqual(cmd[tree:tree + 2], [launcher, 'tree'])
+            rest = cmd[tree + 2:]   # the tree is the service's own program: the launcher passes it the worker script, its arguments and --env pairs
+            self.assertNotIn('/usr/bin/env', cmd)
+            sep = rest.index('--')
+            pairs = rest[:sep]
+            self.assertTrue(pairs and pairs[::2] == ['--env'] * (len(pairs) // 2), pairs)
+            self.assertIn('FROSTLINE_STATE=' + str(fl_state), pairs[1::2])
+            self.assertTrue(rest[sep + 1].endswith('/worker.py') and not rest[sep + 1].startswith('-'), rest[sep:])
             for prop in (a for a in cmd if a.startswith('--property=ExecStopPost=')):
                 self.assertIn(launcher + ' enter --', prop)   # systemd runs these outside the namespace: each one joins it first
 

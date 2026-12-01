@@ -1925,7 +1925,8 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
         plan['resident_worker'] = resident_worker_path(plan)
     (ctl / 'launch.json').write_text(json.dumps(plan, indent=2) + '\n')
     (ctl / 'worker.py').write_text(INSTALLED_WORKER)
-    worker = ['/usr/bin/python3', '-B', '-I', str(ctl / 'worker.py')]
+    worker_script = str(ctl / 'worker.py')
+    worker = ['/usr/bin/python3', '-B', '-I', worker_script]
     unit = 'ios-linux-app-h85-I-' + name[len('app-h85-I-'):]
     uenv = dict(os.environ)
     if not uenv.get('XDG_RUNTIME_DIR') and Path('/run/user/%d' % os.getuid()).is_dir():
@@ -1938,7 +1939,7 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
     personal = FC.store_trust().active()
     LAUNCHER = str(FL_HOME / 'stack/tools/frostline_launch.py')
     if personal:
-        NSGUARD = [LAUNCHER, 'tree', '--']
+        NSGUARD = [LAUNCHER, 'tree']
     else:
         NSGUARD = ['/usr/bin/sudo', '-n', '/usr/bin/python3', '-B', str(FL_HOME / 'stack/tools/frostline_nsguard.py'), 'tree', '--']
         probe = subprocess.run(['/usr/bin/sudo', '-n', '-l'] + NSGUARD[2:] + ['/usr/bin/env', 'true'], capture_output=True, text=True, timeout=20)
@@ -1965,7 +1966,9 @@ def installed_launch(args, recipe, flags, runner, runner_sha, core_path, core_sh
         unit_paths = ['--property=NoNewPrivileges=yes']
         unit_start = [LAUNCHER, 'supervise', '--cwd', str(ctl), '--stdout', str(ctl / 'worker.stdout'),
                       '--stderr', str(ctl / 'worker.stderr'), '--']
-        unit_cmd = unit_start + host_args + NSGUARD + ['/usr/bin/env', *['%s=%s' % kv for kv in env.items()], *tree_helper, 'tree', *worker, *worker_args]
+        # the tree is the service's own program (frostline_tree.py tree): the launcher passes it only the worker script, its arguments
+        # and its environment
+        unit_cmd = unit_start + host_args + NSGUARD + [a for kv in env.items() for a in ('--env', '%s=%s' % kv)] + ['--', worker_script, *worker_args]
     else:
         unit_paths = ['--property=WorkingDirectory=' + str(ctl), '--property=StandardOutput=append:' + str(ctl / 'worker.stdout'),
                       '--property=StandardError=append:' + str(ctl / 'worker.stderr')]

@@ -4,13 +4,15 @@ test (trust rules, the wire format, who may ask for what, what a spawn request m
 Run: python3 -m unittest canon/stack/tools/tests/test_nsd.py"""
 
 import contextlib
+import io
+import json
 import os
 import socket
 import sys
 import tempfile
 import threading
 import unittest
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -196,95 +198,6 @@ class Mounts(unittest.TestCase):
             self.assertIn(name, sys.modules)
 
 
-class StaleViews(unittest.TestCase):
-    """lab 5, 12-01: the installer's prewarm leaves a stable simulator root mounted from the view the account built; `publish` then
-    moves that view into the root-owned store folder, and the mount (not idmapped) shows root's 0700 files: every later launch died
-    on EACCES ("CoreEmoji framework bundle could not be found", `up` exit 8, `look` timeout)."""
-
-    OWN = "/var/lib/frostline-store.a/1000"
-    KEY = OWN + "/protected/views/" + "a" * 64
-
-    def line(self, mid: int, root: str, point: str, options: str) -> str:
-        return f"{mid} 590 8:1 {root} {point} {options} master:295 - ext4 /dev/root rw"
-
-    def text(self) -> str:
-        return "\n".join(
-            [
-                # the stable root a launch made before publish: same folder, no idmap; and its peer at the state's real path
-                self.line(
-                    550,
-                    self.KEY + "/runtime-resources",
-                    "/var/lib/frostline/sr-5386547c/p/runtime-resources",
-                    "ro,nosuid,nodev,relatime",
-                ),
-                self.line(
-                    551,
-                    self.KEY + "/runtime-resources",
-                    "/home/u/.local/state/frostline/sr-5386547c/p/runtime-resources",
-                    "ro,nosuid,nodev,relatime",
-                ),
-                # a device's own view, made from the account's idmapped view: fine
-                self.line(
-                    556,
-                    self.KEY + "/runtime-resources",
-                    "/var/lib/frostline/dn-22cde608/p/runtime-resources",
-                    "ro,nosuid,nodev,relatime,idmapped",
-                ),
-                # the idmapped store folders themselves, and another account's keys
-                self.line(
-                    627,
-                    self.KEY,
-                    "/var/lib/frostline/protected/views/" + "a" * 64,
-                    "ro,relatime,idmapped",
-                ),
-                self.line(
-                    628,
-                    "/var/lib/frostline-store.a/1001/protected/views/" + "b" * 64,
-                    "/var/lib/frostline/sr-11111111/p/runtime-resources",
-                    "ro",
-                ),
-                self.line(
-                    629, "/home/u/.local/state/frostline", "/var/lib/frostline", "rw"
-                ),
-                "garbage",
-            ]
-        )
-
-    def test_only_the_mounts_of_the_accounts_published_keys_without_the_idmap_are_stale(
-        self,
-    ) -> None:
-        got = N.stale_published_mounts(self.text(), self.OWN, "/var/lib/frostline")
-        self.assertEqual(got, [("sr-5386547c/p/runtime-resources", 550)])
-
-    def test_a_mount_outside_the_state_folder_is_left_alone(self) -> None:
-        text = self.line(7, self.KEY + "/runtime-resources", "/mnt/x", "ro")
-        self.assertEqual(
-            N.stale_published_mounts(text, self.OWN, "/var/lib/frostline"), []
-        )
-
-    def test_the_deepest_mount_goes_first_and_a_stack_lists_each_layer(self) -> None:
-        text = "\n".join(
-            [
-                self.line(1, self.KEY, "/var/lib/frostline/a", "ro"),
-                self.line(2, self.KEY + "/x", "/var/lib/frostline/a/b/c", "ro"),
-                self.line(3, self.KEY, "/var/lib/frostline/a", "ro"),
-            ]
-        )
-        got = N.stale_published_mounts(text, self.OWN, "/var/lib/frostline")
-        self.assertEqual([rel for rel, _ in got], ["a/b/c", "a", "a"])
-        self.assertEqual({mid for _, mid in got}, {1, 2, 3})
-
-    def test_a_descriptors_mount_id_is_read_from_its_fdinfo(self) -> None:
-        with scratch_dir() as d:
-            fd = os.open(d, os.O_PATH | os.O_DIRECTORY)
-            try:
-                mid = N.mount_id_of(fd)
-                rows = open("/proc/self/mountinfo").read().splitlines()
-                self.assertIn(str(mid), [r.split()[0] for r in rows])
-            finally:
-                os.close(fd)
-
-
 class Wire(unittest.TestCase):
     def test_a_message_and_its_descriptors_arrive(self) -> None:
         a, b = socket.socketpair()
@@ -421,8 +334,6 @@ class Programs(unittest.TestCase):
             N.Refused
         ):  # stdin, stdout, stderr and exactly nfds more
             N.Spawn("core", {"argv": [], "nfds": 1}, [0, 1, 2], p)
-        with self.assertRaises(N.Refused):  # a tree runs python3 or env, nothing else
-            N.Spawn("tree", {"argv": ["/bin/sh"], "nfds": 0}, [0, 1, 2], p)
         spawn = N.Spawn("core", {"argv": ["serve"], "nfds": 0}, [0, 1, 2], p)
         self.assertTrue(
             spawn.argv[0].endswith("/libexec/frostline-core")
@@ -431,6 +342,72 @@ class Programs(unittest.TestCase):
             N.Spawn("supervise", {"argv": ["a"], "nfds": 0}, [0, 1, 2], p).argv[-2:],
             ["host", "a"],
         )
+
+    TOOL = str(TOOLS / "frostline_tree.py")
+
+    def tree(self, argv: list[str], **extra: object) -> N.Spawn:
+        return N.Spawn("tree", {"argv": argv, "nfds": 0, **extra}, [0, 1, 2], peer())
+
+    def test_a_tree_runs_the_services_own_program_whatever_the_client_names(
+        self,
+    ) -> None:
+        """REVIEW-tenancy-arch-1201 1b: `spawn tree` took /usr/bin/env or python3 and any argv. The program is now fixed here (the kit's
+        frostline_tree.py `tree`, by python3), and the client names only a worker script and its arguments."""
+        spawn = self.tree(["/var/lib/frostline/controller-runs/x/worker.py", "a", "b"])
+        self.assertEqual(
+            spawn.argv,
+            [
+                "/usr/bin/python3",
+                "-B",
+                "-E",
+                self.TOOL,
+                "tree",
+                "/usr/bin/python3",
+                "-B",
+                "-I",
+                "/var/lib/frostline/controller-runs/x/worker.py",
+                "a",
+                "b",
+            ],
+        )
+        for bad in (
+            ["/usr/bin/env", "true"],
+            ["/usr/bin/env", "A=B", "/bin/sh"],
+            ["/bin/sh", "-c", "id"],
+            ["/usr/bin/python3", "-c", "import os"],
+            ["/usr/bin/python3", "-B", "-I", "/tmp/x.py"],
+            ["relative.py"],
+            ["/tmp/not-python"],
+            ["-c", "/x.py"],
+            [],
+        ):
+            with self.assertRaises(N.Refused, msg=bad):
+                self.tree(bad)
+
+    def test_a_tree_environment_is_typed_and_bounded(self) -> None:
+        worker = ["/w.py"]
+        self.assertEqual(self.tree(worker).tree_env, {})
+        self.assertEqual(
+            self.tree(worker, tree_env={"PATH": "/usr/bin", "TMPDIR": "/t"}).tree_env,
+            {"PATH": "/usr/bin", "TMPDIR": "/t"},
+        )
+        for bad in (
+            {"LD_PRELOAD": "/x.so"},
+            {"LD_LIBRARY_PATH": "/x"},
+            {"SUDO_UID": "0"},
+            {"FROSTLINE_NSGUARD": "0"},
+            {"FROSTLINE_NSGUARD_HIDDEN": "/"},
+            {"A=B": "x"},
+            {"1A": "x"},
+            {"": "x"},
+            {"A": 1},
+            {"A": "x\0y"},
+            ["A=B"],
+            {f"V{i}": "x" for i in range(N.MAX_TREE_ENV + 1)},
+            {"BIG": "x" * (N.MAX_TREE_ENV_BYTES + 1)},
+        ):
+            with self.assertRaises(N.Refused, msg=bad):
+                self.tree(worker, tree_env=bad)
 
     def test_the_callers_loader_variables_are_dropped(self) -> None:
         env = N.clean_env(
@@ -457,6 +434,190 @@ class Programs(unittest.TestCase):
             {},
         )
         self.assertEqual(env, {"HOME": "/h"})
+
+
+class MountDrop(unittest.TestCase):
+    """REVIEW-tenancy-arch-1201 1b: `op_mount` ran frostline_mount.mount_verb as root with every capability after the join (the safety of
+    a mount rested on open_walk's owner checks in a tree the account writes). It now becomes the account with only CAP_SYS_ADMIN
+    (and CAP_SETPCAP, which the other paths keep until they exec) first, as every other path that mounts."""
+
+    def run_mount(
+        self, become_raises: bool = False
+    ) -> tuple[dict[str, Any], list[list[Any]]]:
+        with scratch_dir() as d:
+            log = os.path.join(d, "log")
+
+            def note(what: str, raises: bool = False) -> Callable[..., int]:
+                def call(*args: object, **kwargs: object) -> int:
+                    with open(log, "a") as handle:
+                        handle.write(
+                            json.dumps([what, args, kwargs], default=str) + "\n"
+                        )
+                    if raises:
+                        raise N.Refused("no")
+                    return 0
+
+                return call
+
+            with (
+                mock.patch.object(
+                    N, "account_of", lambda p: (1000, 1001, "acct", "/h")
+                ),
+                mock.patch.object(N, "ns_alive", lambda uid: True),
+                mock.patch.object(N, "join_ns", note("join")),
+                mock.patch.object(N, "become", note("become", become_raises)),
+                mock.patch.object(N.frostline_mount, "mount_verb", note("mount_verb")),
+            ):
+                reply = N.op_mount(
+                    mock.Mock(),
+                    peer(),
+                    {"argv": ["umount", "/var/lib/frostline/dn-12345678/p"]},
+                    [],
+                )
+            events = []
+            if os.path.exists(log):
+                with open(log) as handle:
+                    events = [json.loads(line) for line in handle]
+            return reply, events
+
+    def test_the_mount_runs_as_the_account_with_only_cap_sys_admin(self) -> None:
+        reply, events = self.run_mount()
+        self.assertEqual(reply["rc"], 0, reply)
+        self.assertEqual(
+            [e[0] for e in events], ["join", "become", "mount_verb"]
+        )  # joined, dropped, only then mounted
+        become = events[1]
+        self.assertEqual(become[1], [1000, 1001, "acct"])
+        self.assertIs(become[2]["groups"], False)  # no supplementary group
+        self.assertEqual(become[2]["caps"], [N.CAP_SYS_ADMIN])
+        self.assertEqual(
+            events[2][1][2:], [1000, 1001]
+        )  # mount_verb gets the account's uid and gid
+
+    def test_a_drop_that_fails_runs_no_mount(self) -> None:
+        reply, events = self.run_mount(become_raises=True)
+        self.assertEqual(reply["rc"], 2)
+        self.assertIn("no", reply["err"])
+        self.assertEqual([e[0] for e in events], ["join", "become"])
+
+
+@unittest.skipUnless(os.geteuid() == 0, "needs root (the privileges are real)")
+class MountDropAsRoot(unittest.TestCase):
+    """The same property with real ids, in a mount namespace of the test's own: the drop closes folders the account cannot reach, and
+    the three mount verbs still work with only CAP_SYS_ADMIN."""
+
+    ACCOUNT = 65534
+
+    def as_account(self, work: Callable[[], object]) -> dict[str, Any]:
+        """Run `work` in a child that has its own mount namespace and has become the account the way op_mount does; -> what it
+        returned (JSON) or raised, and what it wrote to stderr."""
+        r, w = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            out: dict[str, Any] = {}
+            err = io.StringIO()
+            try:
+                os.unshare(N.CLONE_NEWNS)
+                N.mount("none", "/", None, N.MS_REC | N.MS_PRIVATE)
+                N.become(
+                    self.ACCOUNT,
+                    self.ACCOUNT,
+                    "nobody",
+                    groups=False,
+                    caps=(N.CAP_SYS_ADMIN,),
+                )
+                with contextlib.redirect_stderr(err):
+                    try:
+                        out["value"] = work()
+                    except SystemExit as stop:
+                        out["exit"] = stop.code
+            except BaseException as e:  # noqa: BLE001
+                out["error"] = repr(e)
+            finally:
+                out["stderr"] = err.getvalue()
+                os.write(w, json.dumps(out, default=str).encode())
+                os._exit(0)
+        os.close(w)
+        os.waitpid(pid, 0)
+        data = os.read(r, 1 << 16)
+        os.close(r)
+        return dict(json.loads(data))
+
+    def state(self, d: str) -> tuple[str, str]:
+        os.chmod(d, 0o755)
+        private = os.path.join(d, "dn-12345678")
+        prefix = os.path.join(private, "p")
+        os.mkdir(private, 0o700)
+        os.mkdir(prefix, 0o700)
+        os.chown(prefix, self.ACCOUNT, self.ACCOUNT)  # the account's own folder
+        return private, prefix
+
+    def test_a_root_only_folder_on_the_way_is_not_reachable_as_the_account(
+        self,
+    ) -> None:
+        import frostline_mount as fm
+
+        with scratch_dir() as d:
+            private, prefix = self.state(
+                d
+            )  # private: root's, closed, with the account's folder inside
+            fd = fm.open_walk(
+                Path(d), Path(prefix), self.ACCOUNT
+            )  # root reaches it: this is what the drop closes
+            os.close(fd)
+            got = self.as_account(
+                lambda: fm.mount_verb(
+                    ["tmpfs", prefix, str(256 << 20)],
+                    Path(d),
+                    self.ACCOUNT,
+                    self.ACCOUNT,
+                )
+            )
+            self.assertEqual(got.get("exit"), 2, got)
+            self.assertIn("Permission denied", got["stderr"])
+            self.assertFalse(any(point == prefix for point, *_ in N.mountinfo_rows()))
+
+    def test_the_verbs_still_work_as_the_account_with_only_cap_sys_admin(self) -> None:
+        import frostline_mount as fm
+
+        fm.IN_HOLDER = True
+        try:
+            with scratch_dir() as d:
+                private, prefix = self.state(d)
+                os.chmod(
+                    private, 0o755
+                )  # reachable: the way the account's own state is
+
+                def mount_then_umount() -> list[object]:
+                    rc1 = fm.mount_verb(
+                        ["tmpfs", prefix, str(256 << 20)],
+                        Path(d),
+                        self.ACCOUNT,
+                        self.ACCOUNT,
+                    )
+                    mounted = any(point == prefix for point, *_ in N.mountinfo_rows())
+                    rc2 = fm.mount_verb(
+                        ["umount", prefix], Path(d), self.ACCOUNT, self.ACCOUNT
+                    )
+                    gone = not any(point == prefix for point, *_ in N.mountinfo_rows())
+                    return [rc1, mounted, rc2, gone]
+
+                got = self.as_account(mount_then_umount)
+                self.assertEqual(got.get("value"), [0, True, 0, True], got)
+        finally:
+            fm.IN_HOLDER = False
+
+    def test_the_drop_keeps_exactly_the_mount_capability(self) -> None:
+        got = self.as_account(
+            lambda: [
+                os.geteuid(),
+                N.cap_sets()["CapEff"],
+                N.cap_sets()["CapPrm"],
+                N.cap_sets()["CapInh"],
+            ]
+        )
+        want = 1 << N.CAP_SYS_ADMIN
+        self.assertEqual(got.get("value"), [self.ACCOUNT, want, want, 0], got)
 
 
 class Cgroups(unittest.TestCase):

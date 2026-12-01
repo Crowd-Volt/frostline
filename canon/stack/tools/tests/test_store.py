@@ -4,6 +4,8 @@ Run: python3 -m unittest canon/stack/tools/tests/test_store.py"""
 
 import contextlib
 import importlib.util
+import io
+import json
 import os
 import stat
 import sys
@@ -16,6 +18,11 @@ from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
+sys.path.insert(
+    0, str(TOOLS)
+)  # publish asks frostline_nsd for the account's namespace, as the installed tool does (it runs from here)
+import frostline_nsd as nsd  # noqa: E402
+
 spec = importlib.util.spec_from_file_location(
     "frostline_store_t", TOOLS / "frostline_store.py"
 )
@@ -187,6 +194,149 @@ class Remove(unittest.TestCase):
                 os.close(fd)
             self.assertFalse((d / "gone").exists())
             self.assertTrue((d / "keep/f").exists())
+
+
+class Published(unittest.TestCase):
+    """ROOT-RULING-tenancy-1201 (REVIEW-tenancy-arch-1201 3, #1926 bug 2): `publish` renames an account's view into root's 0700 folder;
+    a stable simulator root (or a launch) of the account's namespace that has the view mounted follows the rename and shows root's
+    files, so every launch dies on EACCES. publish refuses such a key instead of a later repair of the mounts."""
+
+    ROOTS = "30 1 8:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n"
+
+    def here(self) -> list[tuple[str, str, list[str], str]]:
+        return nsd.mountinfo_rows(self.ROOTS)
+
+    def test_a_stable_root_and_a_launch_that_show_the_key_are_named(self) -> None:
+        key = "/home/u/.local/state/frostline/protected/views/" + "a" * 64
+        view = key + "/runtime-resources"
+        mounts = [
+            ("/var/lib/frostline/sr-5386547c/p/runtime-resources", view, "8:1"),
+            ("/var/lib/frostline/dn-22cde608/p/runtime-resources", view, "8:1"),
+            ("/var/lib/frostline/odd", key, "8:1"),
+            (
+                "/var/lib/frostline/other",
+                "/home/u/.local/state/frostline/protected/views/" + "b" * 64,
+                "8:1",
+            ),
+            (
+                "/var/lib/frostline/near",
+                key + "x",
+                "8:1",
+            ),  # a folder whose name only starts like the key's
+            (
+                "/var/lib/frostline/dn-33333333/p/runtime-resources",
+                view,
+                "8:2",
+            ),  # the same path on another file system
+        ]
+        got = S.namespace_users(key, mounts, self.here(), os.makedev(8, 1))
+        self.assertEqual(
+            got,
+            [
+                "stable simulator root sr-5386547c at /var/lib/frostline/sr-5386547c/p/runtime-resources",
+                "device launch dn-22cde608 at /var/lib/frostline/dn-22cde608/p/runtime-resources",
+                "mount at /var/lib/frostline/odd",
+            ],
+        )
+        self.assertEqual(S.namespace_users(key, [], self.here(), os.makedev(8, 1)), [])
+
+    def test_the_key_is_matched_by_its_root_in_its_file_system(self) -> None:
+        rows = nsd.mountinfo_rows(
+            "30 1 8:1 / / rw - ext4 /dev/root rw\n31 30 8:2 / /home rw - ext4 /dev/home rw\n"
+        )
+        key = "/home/u/state/protected/views/" + "c" * 64
+        on_home = "/u/state/protected/views/" + "c" * 64 + "/runtime-resources"
+        self.assertEqual(
+            len(
+                S.namespace_users(key, [("/m", on_home, "8:2")], rows, os.makedev(8, 2))
+            ),
+            1,
+        )
+
+    def test_an_account_without_a_namespace_has_no_users(self) -> None:
+        with mock.patch.object(nsd, "holder_of", lambda uid: None):
+            self.assertEqual(S.namespace_mounts(1000), [])
+        with (
+            mock.patch.object(
+                nsd, "holder_of", lambda uid: 2**22 + 5
+            ),  # a holder that ended since
+        ):
+            self.assertEqual(S.namespace_mounts(1000), [])
+
+    def test_the_holders_mountinfo_is_the_source(self) -> None:
+        text = "40 30 8:1 /a/b /var/lib/frostline/sr-aaaaaaaa/p/runtime-resources ro - ext4 /dev/root rw\n"
+        opened: list[str] = []
+
+        def fake_open(path: str, *args: object, **kwargs: object) -> io.StringIO:
+            opened.append(path)
+            return io.StringIO(text)
+
+        with (
+            mock.patch.object(nsd, "holder_of", lambda uid: 4242),
+            mock.patch("builtins.open", fake_open),
+        ):
+            got = S.namespace_mounts(1000)
+        self.assertEqual(opened, ["/proc/4242/mountinfo"])
+        self.assertEqual(
+            got,
+            [("/var/lib/frostline/sr-aaaaaaaa/p/runtime-resources", "/a/b", "8:1")],
+        )
+
+    @unittest.skipUnless(
+        os.geteuid() == 0, "needs root (publish renames into root's folders)"
+    )
+    def test_publish_refuses_a_key_a_stable_root_uses_and_leaves_it_where_it_is(
+        self,
+    ) -> None:
+        with scratch() as d, mock.patch.object(S, "POINTER", d / "pointer"):
+            store, state = d / "store", d / "home/state"
+            key = "e" * 64
+            view = state / "protected/views" / key
+            (view / "runtime-resources").mkdir(parents=True)
+            (view / "runtime-resources/f").write_text("x")
+            (state / "protected/dyld").mkdir(parents=True)
+            for path in (
+                d / "home",
+                d / "home/state",
+                state / "protected",
+                state / "protected/views",
+                view,
+                view / "runtime-resources",
+                view / "runtime-resources/f",
+                state / "protected/dyld",
+            ):
+                os.chown(path, 65534, 65534)
+            os.chmod(d, 0o755)
+            want = nsd.expected_root(str(view), nsd.mountinfo_rows())
+            device = os.stat(view).st_dev
+            live = [
+                (
+                    "/var/lib/frostline/sr-5386547c/p/runtime-resources",
+                    want + "/runtime-resources",
+                    f"{os.major(device)}:{os.minor(device)}",
+                )
+            ]
+            out = io.StringIO()
+            args = S.argparse.Namespace(
+                account="x", state=str(state), store=str(store), dry_run=False
+            )
+            with (
+                mock.patch.object(S, "namespace_mounts", lambda uid: live),
+                mock.patch.object(S, "store_dir", lambda arg=None: store),
+                contextlib.redirect_stdout(out),
+            ):
+                rc = S.publish(args)
+            report = json.loads(out.getvalue())
+            self.assertEqual(rc, 1)
+            self.assertFalse(report["ok"])
+            self.assertEqual(report["published"], [])
+            why = report["refused"]["protected/views/" + key]
+            self.assertIn("stable simulator root sr-5386547c", why)
+            self.assertIn("frostline down --all", why)
+            self.assertTrue((view / "runtime-resources/f").exists())  # not renamed
+            self.assertFalse(
+                (store.parent / "store.a/65534/protected/views" / key).exists()
+            )
 
 
 if __name__ == "__main__":

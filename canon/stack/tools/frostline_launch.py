@@ -12,8 +12,11 @@ by systemd on the first connection to /run/frostline-nsd/nsd.sock), which takes 
                                           namespace of its own (the core's private staging and the home folder hidden), no
                                           capability, no supplementary group, no_new_privs. Only the first and only process of a
                                           device unit may ask.
-  tree    -- PROGRAM ARGS                 (the supervisor's child) one device tree: its own mount, IPC and devpts namespaces, the
-                                          account's session hidden, Landlock, no capability, no supplementary group, no_new_privs
+  tree    [--env NAME=VALUE]... -- WORKER.py ARGS
+                                          (the supervisor's child) one device tree running a worker script: its own mount, IPC and
+                                          devpts namespaces, the account's session hidden, Landlock, no capability, no supplementary
+                                          group, no_new_privs. The program is the service's (frostline_tree.py tree); only the
+                                          worker script, its arguments and its environment are the caller's
   enter   [--cwd D --stdout F --stderr F] -- PROGRAM ARGS
                                           a kit tool (python3 + a file under <kit>/stack/tools) in the account's namespace, as the
                                           account, with no capability: the Python verbs the core does not serve, a unit's ExecStopPost
@@ -285,9 +288,21 @@ def op_enter(args: list[str]) -> int:
 
 
 def op_tree(args: list[str]) -> int:
-    if args[:1] != ["--"] or len(args) < 2:
-        raise Refused("usage: tree -- PROGRAM ARGS")
-    return run_through_service("tree", args[1:])
+    env: dict[str, str] = {}
+    i = 0
+    while args[i : i + 1] == [
+        "--env"
+    ]:  # the worker's environment: NAME=VALUE, as many as it needs
+        name, sep, value = (
+            args[i + 1 : i + 2][0].partition("=") if len(args) > i + 1 else ("", "", "")
+        )
+        if not sep or not name:
+            raise Refused("usage: tree [--env NAME=VALUE]... -- WORKER.py ARGS")
+        env[name] = value
+        i += 2
+    if args[i : i + 1] != ["--"] or len(args) < i + 2:
+        raise Refused("usage: tree [--env NAME=VALUE]... -- WORKER.py ARGS")
+    return run_through_service("tree", args[i + 1 :], tree_env=env)
 
 
 def op_selftest() -> int:

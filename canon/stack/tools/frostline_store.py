@@ -11,6 +11,8 @@ folder, at the paths the seals and cache keys were made for.
              the derived trees and machine.json are built IN PLACE, owned by root, with the umask the builders were written for (002).
   publish    move the views and dyld caches an account's own first launches built (inode and mode kept: a seal covers them) into
              <store>.a/<uid> and make them root's; no other account's namespace mounts them. `--account NAME` (its state: ~NAME/.local/state/frostline, or --state DIR).
+             A key a stable simulator root or a launch still has mounted in the account's namespace is refused (the mount would
+             follow the rename and show root's files): the installer ends those first.
   attach     the account's views: <store>.d/<uid> (the store) and <store>.d/<uid>.own (its published layers), idmapped read-only bind mounts (root -> the account's ids). Inside
              it every file shows as the account's own, with the mode it was built with: the runtime's checks of its layers
              (owned by the user, receipts 0600, views 0700) hold unchanged, while nothing can be written through it by anyone. One
@@ -426,6 +428,57 @@ def mounts_under(prefix: str) -> list[str]:
     ]
 
 
+def namespace_mounts(uid: int) -> list[tuple[str, str, str]]:
+    """[(mount point, root within its file system, major:minor)] of the account's live namespace (what its holder sees: the mounts the
+    service and the launches made there are not in this one), [] when the account has none."""
+    import frostline_nsd as nsd
+
+    holder = nsd.holder_of(uid)
+    if holder is None:
+        return []
+    try:
+        with open(f"/proc/{holder}/mountinfo") as handle:
+            text = handle.read()
+    except OSError:  # the holder ended: its namespace is gone
+        return []
+    devices = {}
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) > 4 and fields[0].isdigit():
+            devices[nsd.unescape(fields[4])] = fields[2]
+    return [
+        (point, root, devices.get(point, ""))
+        for point, root, _, _ in nsd.mountinfo_rows(text)
+    ]
+
+
+def namespace_users(
+    source: str,
+    mounts: list[tuple[str, str, str]],
+    here: list[tuple[str, str, list[str], str]],
+    device: int,
+) -> list[str]:
+    """What shows the folder `source` (a key in this namespace) in the account's namespace: its mount points, named by what they are
+    (a stable simulator root, a device's launch). `publish` renames the key into root's folder; a mount follows the rename and then
+    shows root's 0700 files, so every launch on it dies on EACCES. `here` is this namespace's mountinfo (to name the folder's root);
+    a mount counts only when it is on the same file system (major:minor) as the folder."""
+    import frostline_nsd as nsd
+
+    want = nsd.expected_root(source, here)
+    same = f"{os.major(device)}:{os.minor(device)}"
+    out = []
+    for point, root, dev in mounts:
+        if dev == same and (root == want or root.startswith(want + "/")):
+            named = re.search(r"/(sr|dn)-[0-9a-f]{8}(?=/)", point)
+            kind = {"sr": "stable simulator root", "dn": "device launch"}.get(
+                named.group(1) if named else "", "mount"
+            )
+            out.append(
+                f"{kind} {named.group(0).lstrip('/') + ' ' if named else ''}at {point}"
+            )
+    return out
+
+
 def own_dir(store: Path, uid: int) -> Path:
     """Where the views and dyld caches an account built are kept once published: a folder of its own beside the store, mounted into
     that account's namespace only (never another's: what one account built is not something another account's devices may run)."""
@@ -500,6 +553,9 @@ def publish(args: argparse.Namespace) -> int:
 
     lock = os.open(f"{store}.a/.lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX)  # two publishes must not meet
+    import frostline_nsd
+
+    live, here = namespace_mounts(uid), frostline_nsd.mountinfo_rows()
     stagefd = os.open(f"{store}.a/.stage", DIRFLAGS)
     for leftover in os.listdir(stagefd):
         remove_tree(stagefd, leftover)
@@ -539,6 +595,15 @@ def publish(args: argparse.Namespace) -> int:
                     source = os.path.realpath(f"/proc/self/fd/{kfd}") + "/" + name
                     if mounts_under(source):
                         refused[key] = "a mount inside the key"
+                        continue
+                    users = namespace_users(source, live, here, os.stat(source).st_dev)
+                    if users:
+                        refused[key] = (
+                            "in use in the account's namespace by "
+                            + "; ".join(users)
+                            + ": a mount follows the rename and would then "
+                            "show root's files. End what uses it (frostline down --all, as the account) and publish again"
+                        )
                         continue
                     try:
                         os.lstat(name, dir_fd=dfd)

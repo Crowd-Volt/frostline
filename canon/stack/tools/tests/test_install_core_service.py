@@ -276,7 +276,7 @@ class TheAccountsDeviceNamespace(unittest.TestCase):
         build = INSTALL.index('frostline_store.py" build')
         setup = INSTALL.index('log "RUN frostline setup"')
         selftest = INSTALL.index('doit "Self-test"')
-        publish = INSTALL.index("publish --account", selftest)
+        publish = INSTALL.index('publish --account "$ACCOUNT"', selftest)
         self.assertLess(build, setup)
         attach = INSTALL.index('frostline_store.py" attach --account "$ACCOUNT"')
         self.assertLess(
@@ -286,7 +286,15 @@ class TheAccountsDeviceNamespace(unittest.TestCase):
             attach, INSTALL.index('doit "Frostline core service (user unit')
         )
         self.assertLess(selftest, publish)
-        self.assertIn("attach --account", INSTALL[publish : publish + 120])
+        self.assertIn("attach --account", INSTALL[publish : publish + 900])
+        # a stable simulator root is released in the account's namespace first, and publish is retried only for "in use", never by
+        # ending a launch
+        release = INSTALL.index("--release-stable", selftest)
+        self.assertLess(release, publish)
+        self.assertIn(
+            "in use in the account's namespace", INSTALL[publish : publish + 900]
+        )
+        self.assertNotIn(" down --all", INSTALL[selftest : publish + 900])
 
 
 if __name__ == "__main__":
