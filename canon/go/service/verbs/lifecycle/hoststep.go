@@ -1,7 +1,6 @@
 package lifecycleverbs
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,18 +13,14 @@ import (
 	"frostline/service"
 )
 
-// step asks the device runtime one question as the caller (`_host-step`). A refusal of the step (the CLI's own: no session, a
-// device that is private) is a *service.Failure; any other error is the step itself failing.
-func (r *Reads) step(ctx context.Context, c *service.Request, phase string, flags ...string) (map[string]json.RawMessage, error) {
-	if r.Steps == nil {
-		return nil, errors.New("no host steps")
-	}
+// asker is who the runtime's read-only questions are asked as: the caller, on the device the call names.
+func (r *Reads) asker(c *service.Request) ports.RunAs {
 	t := target(c, string(c.Device))
 	t.RunOwnerOnly = c.RunOwnerOnly
-	return r.Steps.Step(ctx, t, phase, flags...)
+	return t
 }
 
-// stepAnswerOf is a step's object as the verb's answer: the step's own name and clock are not the verb's.
+// stepAnswerOf is a runtime document as the verb's answer: the document's own name and clock are not the verb's.
 func stepAnswerOf(obj map[string]json.RawMessage) (map[string]any, error) {
 	out := make(map[string]any, len(obj))
 	for k, v := range obj {

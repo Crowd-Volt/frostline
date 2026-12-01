@@ -30,7 +30,7 @@ import (
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/calllog"
-	lifecycleverbs "frostline/service/verbs/lifecycle"
+	lifeverbs "frostline/service/verbs/lifecycle"
 	observeverbs "frostline/service/verbs/observe"
 )
 
@@ -308,7 +308,7 @@ func serve(args []string) error {
 	}
 }
 
-// recordTakes is the record verb's custody of recordings (lifecycleverbs.Takes) in the core's private tree; recordTake is one of them.
+// recordTakes is the record verb's custody of recordings (lifeverbs.Takes) in the core's private tree; recordTake is one of them.
 type recordTakes struct{ b *legacyBridge }
 type recordTake struct {
 	*recordDirectory
@@ -325,20 +325,20 @@ func (t recordTake) Discard(ctx context.Context) error {
 	return t.discard(ctx)
 }
 
-func (t recordTakes) Begin(ctx context.Context, c *service.Request) (lifecycleverbs.Take, error) {
+func (t recordTakes) Begin(ctx context.Context, c *service.Request) (lifeverbs.Take, error) {
 	return t.take(ctx, c, true)
 }
-func (t recordTakes) Open(ctx context.Context, c *service.Request) (lifecycleverbs.Take, error) {
+func (t recordTakes) Open(ctx context.Context, c *service.Request) (lifeverbs.Take, error) {
 	return t.take(ctx, c, false)
 }
 
-func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (lifecycleverbs.Take, error) {
+func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (lifeverbs.Take, error) {
 	args, yes := *service.RecordArguments(c.Args), true
 	args.Background, args.Stop, args.Status = nil, nil, nil
 	args.Background, args.Stop = map[bool]*bool{true: &yes}[fresh], map[bool]*bool{false: &yes}[fresh]
 	scope, err := readRecordScope(ctx, t.b.owners, c.Device, 0, fresh)
 	if err != nil {
-		return nil, lifecycleverbs.ErrTakeSession
+		return nil, lifeverbs.ErrTakeSession
 	}
 	if _, checkErr := t.b.work().Check(); checkErr != nil {
 		return nil, errRecordDirectory
@@ -351,9 +351,9 @@ func (t recordTakes) take(ctx context.Context, c *service.Request, fresh bool) (
 	}
 	switch {
 	case errors.Is(err, errArchiveSpace):
-		return nil, lifecycleverbs.ErrTakeSpace
+		return nil, lifeverbs.ErrTakeSpace
 	case errors.Is(err, errRecordDirectory):
-		return nil, map[bool]error{true: lifecycleverbs.ErrTakeExists, false: lifecycleverbs.ErrTakeNone}[fresh]
+		return nil, map[bool]error{true: lifeverbs.ErrTakeExists, false: lifeverbs.ErrTakeNone}[fresh]
 	case err != nil:
 		return nil, err
 	}
@@ -402,8 +402,8 @@ func observations(bridge *legacyBridge, facts hostfacts.Host, home, state string
 }
 
 // archiveReservation is the reservation of archive space the verbs that stage or return files share.
-func archiveReservation(bridge *legacyBridge, state string) lifecycleverbs.Budget {
-	return lifecycleverbs.Budget{
+func archiveReservation(bridge *legacyBridge, state string) lifeverbs.Budget {
+	return lifeverbs.Budget{
 		Reserve: func(ctx context.Context, account string, uid uint32, size int64) (uint64, error) {
 			return bridge.archives.reserve(ctx, state, account, uid, size)
 		},
@@ -424,40 +424,43 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 	internal := func(name string, handle service.Handler) service.Native {
 		return service.Native{Name: name, Handle: handle, Repeat: service.Converges, Gate: service.GrantRequired}
 	}
+	runtime := pyruntime.Runtime{CLI: bridge.r}
 	forward := &observeverbs.Forward{Host: hostfacts.NewForwards(state, bridge.owners), Clock: observeverbs.RealClock()}
 	families := []service.Family{
 		{Name: "internal", Verbs: []service.Native{internal("_blob", blobHandler(blobs)), internal("_owner", ownerHandler(store, facts)),
 			internal("_session", sessionHandler(store, facts, state)), internal("_enroll", enrollHandler(store, member, sign)),
 			forward.Native()}}, //nolint:contextcheck // the scope stage answers a never-started device without a call context
 		observations(bridge, facts, home, state, uid),
-		(&lifecycleverbs.Deps{
-			Reads:  lifecycleverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid),
+		(&lifeverbs.Deps{
+			Reads:  lifeverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid),
 			Store:  appstore.NewStore(state),
-			Warm:   lifecycleverbs.WarmThrough(pyruntime.Runtime{CLI: bridge.r}),
+			Warm:   lifeverbs.WarmThrough(runtime),
 			Budget: archiveReservation(bridge, state),
-			Down: &lifecycleverbs.Down{
-				Stopper:  pyruntime.Runtime{CLI: bridge.r},
-				Sessions: &lifecycleverbs.Session{Store: store, State: state},
+			Down: &lifeverbs.Down{
+				Stopper:  runtime,
+				Sessions: &lifeverbs.Session{Store: store, State: state},
 				Claim:    hostfacts.StandbyClaimer(state),
 				Exit:     hostfacts.WaitExit,
 			},
-			Runtime: pyruntime.Runtime{CLI: bridge.r},
-			Tests:   lifecycleverbs.TestHost{Runner: pyruntime.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, Work: space},
+			Runtime: runtime,
+			Tests:   lifeverbs.TestHost{Runner: pyruntime.Tester{CLI: bridge.r}, Extract: appstore.ExtractTree, Work: space},
 			Files:   appstore.NewPusher(state, space),
-			Push: lifecycleverbs.PushBudget{
+			Push: lifeverbs.PushBudget{
 				Reserve: func(ctx context.Context, account string, uid uint32, size int64, depth int, tree bool) (uint64, error) {
 					return bridge.archives.reservePush(ctx, state, account, uid, size, depth, tree)
 				},
 				Release: bridge.archives.release,
 			},
 			Lent: &bridge.pages,
-			Host: &lifecycleverbs.RuntimeReads{
+			Host: &lifeverbs.RuntimeReads{
+				State:  runtime,
+				Files:  hostfacts.FileWatch{State: state},
 				Steps:  pyruntime.HostSteps{CLI: bridge.r},
 				Status: newStatusDeps(home, state, facts, store),
 				Kit:    hostfacts.KitFiles{Home: home},
 			},
-			Record: &lifecycleverbs.Record{Steps: pyruntime.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}},
-			Flow:   &lifecycleverbs.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state)},
+			Record: &lifeverbs.Record{Steps: pyruntime.Recorder{CLI: bridge.r}, Folders: hostfacts.Recordings{}, Takes: recordTakes{bridge}},
+			Flow:   &lifeverbs.Flow{Runs: pyruntime.Flows{CLI: bridge.r, Work: space}, Budget: archiveReservation(bridge, state)},
 		}).Family(),
 	}
 	input, closeInput, err := nativeInput(ctx, bridge, catalog, store, home, state, uid, owner, &bridge.pages)

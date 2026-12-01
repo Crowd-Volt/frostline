@@ -427,7 +427,7 @@ def build_parser(
         rt = sub.add_parser(
             "_runtime"
         )  # (core-only): the Go core's one way into the runtime (ports.Runtime): one typed request on standard input, one answer. See frostline_commands/lifecycle.py `serve`
-        rt.add_argument("serves", choices=["up", "relaunch", "down"])
+        rt.add_argument("serves", choices=["up", "relaunch", "down", "state"])
     if wanted("_record-capture"):
         rc = sub.add_parser(
             "_record-capture"
@@ -443,23 +443,12 @@ def build_parser(
     if wanted("_host-step"):
         hs = sub.add_parser(
             "_host-step"
-        )  # (core-only): the device runtime's own records for the verbs the Go core serves (status, stats, wait, data, snapshot, doctor), one phase per process, asked by the Go verbs (service/verbs/lifecycle/hoststep.go)
+        )  # (core-only): the device runtime's own records for the verbs the Go core serves (data, snapshot, doctor), one phase per process, asked by the Go verbs (service/verbs/lifecycle/hoststep.go)
         hs.add_argument(
             "phase",
-            choices=[
-                "status",
-                "background",
-                "app-pid",
-                "file",
-                "run-done",
-                "stats",
-                "data",
-                "snapshot",
-                "doctor",
-            ],
+            choices=["data", "snapshot", "doctor"],
         )
         hs.add_argument("--arg", default=None)
-        hs.add_argument("--seconds", type=float, default=3.0)
     if wanted("_order-check"):
         oc = sub.add_parser(
             "_order-check"

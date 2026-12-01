@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -18,7 +19,7 @@ import (
 const statsDefaultSeconds = 5.0
 
 // Stats serves `frostline stats` (frostline_commands/observation.stats): one measured window of the app's frame rate, what the
-// screen showed and the memory and CPU of every process of the device. The device runtime measures it (`_host-step stats`:
+// screen showed and the memory and CPU of every process of the device. The device runtime measures it (`_runtime state`:
 // it reads the guest's present record and the app's log); the verb checks the window, answers and renders.
 type Stats struct{ Reads }
 
@@ -32,7 +33,10 @@ func (h *Stats) Handle(ctx context.Context, c *service.Request) (service.Reply, 
 	if !(seconds >= 0.2 && seconds <= 600) { // a NaN is refused too
 		return h.refuseLaunch(c, "stats", started, cliFail("usage", "--seconds takes 0.2 to 600 (wall seconds)", nil)), nil
 	}
-	obj, err := h.step(ctx, c, "stats", "--seconds", strconv.FormatFloat(seconds, 'g', -1, 64))
+	if h.State == nil {
+		return h.stepFailure(c, "stats", started, errors.New("no runtime state"))
+	}
+	obj, err := h.State.Stats(ctx, h.asker(c), seconds)
 	if err != nil {
 		return h.stepFailure(c, "stats", started, err)
 	}

@@ -35,10 +35,11 @@ func newWaitRig(t *testing.T, session map[string]any, sessErr error, steps map[s
 		liveness: func(int, string) status.Liveness { return status.Liveness{BootID: "b", Matches: true} },
 	}
 	r.h = &Wait{
+		Files: &fakeFileWatch{},
 		Reads: Reads{
 			Facts: statusFacts{owners: map[string]string{"alice": "alice"}, members: []string{"alice", "bob"}}, StatusHost: host,
 			Now: func() time.Time { return r.clock },
-			Steps: stepFunc(func(phase string, flags []string) (map[string]json.RawMessage, error) {
+			State: stepReader(func(phase string, flags []string) (map[string]json.RawMessage, error) {
 				r.asked = append(r.asked, phase+" "+strings.Join(flags, " "))
 				return steps[phase], nil
 			}),
@@ -243,25 +244,18 @@ func TestWaitStopsAtOnceOnAJobThatWillNotFinish(t *testing.T) {
 	}
 }
 
-// A file or a run is the device runtime's to look at, as the caller; what it refuses is the wait's refusal.
-func TestWaitForAFileOrARunAsksTheRuntime(t *testing.T) {
+// A run is the device runtime's to look at, as the caller; what it refuses is the wait's refusal.
+func TestWaitForARunAsksTheRuntime(t *testing.T) {
 	t.Parallel()
-	denied := map[string]map[string]json.RawMessage{"file": {"stop": json.RawMessage(`{"message":"wait --for file looks only inside your own devices on a shared box (an admin may look anywhere)","why":"denied"}`)}}
-	r := newWaitRig(t, nil, os.ErrNotExist, denied)
-	o, obj, text := r.run(t, "", false, "", `{"cond":["file","/etc/passwd"]}`)
-	if o.Code != 1 || obj["original_error"] != "error" || obj["why"] != "denied" || obj["arg"] != "/etc/passwd" ||
-		obj["next"] != "wait --for file PATH   (PATH inside one of your own devices)" && !strings.Contains(obj["next"].(string), "PATH inside one of your own devices") { //nolint:forcetypeassert // a test reads the JSON it asked for
-		t.Fatalf("%+v %q", o, text)
-	}
-	if len(r.asked) != 1 || r.asked[0] != "file --arg=/etc/passwd" {
-		t.Fatalf("asked %v", r.asked)
-	}
 	ok := map[string]map[string]json.RawMessage{"run-done": {"done": json.RawMessage(`true`), "seen": json.RawMessage(`{"run":"agent-1","state":"ended","cause":"down"}`)}}
-	r = newWaitRig(t, nil, os.ErrNotExist, ok)
-	o, obj, text = r.run(t, "", false, "", `{"cond":["run-done","agent-1"]}`)
+	r := newWaitRig(t, nil, os.ErrNotExist, ok)
+	o, obj, text := r.run(t, "", false, "", `{"cond":["run-done","agent-1"]}`)
 	seen, _ := obj["seen"].(map[string]any)
 	if o.Err != nil || obj["arg"] != "agent-1" || seen["state"] != "ended" {
 		t.Fatalf("%+v %q", o, text)
+	}
+	if len(r.asked) != 1 || r.asked[0] != "run-done --arg=agent-1" {
+		t.Fatalf("asked %v", r.asked)
 	}
 	gone := map[string]map[string]json.RawMessage{"run-done": {"stop": json.RawMessage(`{"message":"run agent-1 has no session record, so its end cannot be seen","why":"no-session-record"}`), "run": json.RawMessage(`"agent-1"`)}}
 	r = newWaitRig(t, nil, os.ErrNotExist, gone)

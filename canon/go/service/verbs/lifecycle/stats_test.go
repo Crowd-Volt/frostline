@@ -28,12 +28,6 @@ func decoded(t *testing.T, verb, args string) service.Args {
 	return a
 }
 
-type stepFunc func(phase string, flags []string) (map[string]json.RawMessage, error)
-
-func (f stepFunc) Step(_ context.Context, _ ports.RunAs, phase string, flags ...string) (map[string]json.RawMessage, error) {
-	return f(phase, flags)
-}
-
 // stats.go renders the lines frostline_stats.render printed: testdata/stats_render_golden.json holds the Python's, for four answers.
 func TestStatsLinesMatchThePythonGolden(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "stats_render_golden.json"))
@@ -58,7 +52,7 @@ func TestStatsRefusesAWindowOutsideItsRange(t *testing.T) {
 	t.Parallel()
 	for _, seconds := range []string{"0.1", "601", "-1"} {
 		asked := false
-		h := &Stats{Reads: Reads{Steps: stepFunc(func(string, []string) (map[string]json.RawMessage, error) {
+		h := &Stats{Reads: Reads{State: stepReader(func(string, []string) (map[string]json.RawMessage, error) {
 			asked = true
 			return map[string]json.RawMessage{}, nil
 		})}}
@@ -79,7 +73,7 @@ func TestStatsAnswersTheRuntimesWindowAndItsRefusals(t *testing.T) {
 	t.Parallel()
 	var phase string
 	var flags []string
-	h := &Stats{Reads: Reads{Steps: stepFunc(func(p string, f []string) (map[string]json.RawMessage, error) {
+	h := &Stats{Reads: Reads{State: stepReader(func(p string, f []string) (map[string]json.RawMessage, error) {
 		phase, flags = p, f
 		return map[string]json.RawMessage{"ok": json.RawMessage(`true`), "cmd": json.RawMessage(`"_host-step"`), "ms": json.RawMessage(`1`),
 			"seconds": json.RawMessage(`2.5`), "time_scale": json.RawMessage(`8`), "app_fps": json.RawMessage(`{"fps":null,"why":"w","how":"h"}`),
@@ -98,7 +92,7 @@ func TestStatsAnswersTheRuntimesWindowAndItsRefusals(t *testing.T) {
 	if phase != "stats" || !reflect.DeepEqual(flags, []string{"--seconds", "2.5"}) {
 		t.Fatalf("asked %q %v", phase, flags)
 	}
-	refused := &Stats{Reads: Reads{Steps: stepFunc(func(string, []string) (map[string]json.RawMessage, error) {
+	refused := &Stats{Reads: Reads{State: stepReader(func(string, []string) (map[string]json.RawMessage, error) {
 		return nil, &ports.StopFailure{Class: "no-session", Message: "no app is running: nothing has been started on this box",
 			Fields: map[string]json.RawMessage{"why": json.RawMessage(`"never-started"`), "next": json.RawMessage(`"frostline up NAME"`)}}
 	})}}

@@ -31,7 +31,7 @@ const (
 	waitSlowPolls       = 40
 	waitGraceS          = 8.0
 	// waitStepPeriod is how often a condition that asks the device runtime (a file, a run, the shared cache) is polled: each ask
-	// is a process.
+	// is a process (a file is the core's own look, polled with the rest).
 	waitStepPeriod = time.Second
 	stallQuietS    = 120.0 // a job that is overdue and used no CPU for this long is reported as stalled
 	stallMinOverS  = 300.0
@@ -59,10 +59,12 @@ var waitNext = map[string]string{ //nolint:gochecknoglobals // a constant table
 // Wait serves `frostline wait --for CONDITION` (frostline_commands/conditions.wait): block until something is true, answer what
 // was seen, fail on a timeout with the last thing seen and what to run next. The session's own conditions are read from the
 // core's records; the ones that ask the device runtime (a file as the caller, a run, the shared cache and the background job)
-// ask `_host-step`.
+// ask the runtime's state (ports.Reader); a file is the core's own to look at.
 type Wait struct {
 	Sleep func(ctx context.Context, d time.Duration) bool
 	Clock func() time.Time
+	// Files looks at the path of `--for file`.
+	Files ports.FileWatch
 	Reads
 }
 
@@ -304,6 +306,9 @@ type waitReport struct {
 // Handle answers one wait call.
 func (h *Wait) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	started := h.now()
+	if h.State == nil || h.Files == nil {
+		return service.Reply{}, failure(wire.CodeDeviceFailure, "the device runtime's records for wait could not be read")
+	}
 	var words []string
 	timeout, holdArg := waitDefaultTimeoutS, (*float64)(nil)
 	if args, ok := typedArgs[schema.WaitArgs](c.Args); ok {
@@ -360,7 +365,7 @@ func (h *Wait) Handle(ctx context.Context, c *service.Request) (service.Reply, e
 		if polls >= waitSlowPolls {
 			period *= 4
 		}
-		if cond == "file" || cond == "run-done" || cond == "cache-ready" || cond == "background-idle" || cond == "quiet" {
+		if cond == "run-done" || cond == "cache-ready" || cond == "background-idle" || cond == "quiet" {
 			period = max(period, waitStepPeriod)
 		}
 		if !h.sleep(ctx, min(period, time.Duration((timeout-waited)*float64(time.Second)))) {
@@ -442,9 +447,9 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	rep := &waitReport{}
 	switch r.cond {
 	case "file":
-		return r.stepProbe(ctx, rep, "file")
+		return r.fileProbe(ctx, rep)
 	case "run-done":
-		return r.stepProbe(ctx, rep, "run-done")
+		return r.runDoneProbe(ctx, rep)
 	case "cache-ready", "background-idle", "quiet":
 		return r.background(ctx, rep)
 	}
@@ -460,12 +465,14 @@ func (r *waitRun) probe(ctx context.Context, loopStart time.Time) *waitReport {
 	if r.cond == "device-gone" {
 		var pid any
 		if s != nil && s.alive && s.doc["frames"] != nil && s.doc["frames"] != "" {
-			got, serr := r.step(ctx, "app-pid")
+			got, serr := h.State.AppPID(ctx, r.as())
 			if serr != nil {
 				rep.refusal = stepRefusal(serr)
 				return rep
 			}
-			_ = json.Unmarshal(got["app_pid"], &pid)
+			if got != 0 {
+				pid = got
+			}
 		}
 		gone := s == nil || terminal(s.state) || !s.alive
 		st := "none"
@@ -526,38 +533,30 @@ func stepRefusal(err error) *service.Failure {
 	return cliFail("device-failed", "the device runtime's records for wait could not be read", nil)
 }
 
-func (r *waitRun) step(ctx context.Context, phase string, flags ...string) (map[string]json.RawMessage, error) {
-	return r.h.step(ctx, r.c, phase, flags...)
-}
+// as is who the runtime's questions are asked as: the caller, on the device the wait reads.
+func (r *waitRun) as() ports.RunAs { return r.h.asker(r.c) }
 
-// stepProbe is a file or a run, as the caller sees it: the device runtime answers done or a stop.
-func (r *waitRun) stepProbe(ctx context.Context, rep *waitReport, phase string) *waitReport {
-	got, err := r.step(ctx, phase, "--arg="+r.arg)
+// runDoneProbe is a run, as the caller sees it: the runtime answers done or a stop.
+func (r *waitRun) runDoneProbe(ctx context.Context, rep *waitReport) *waitReport {
+	got, err := r.h.State.RunDone(ctx, r.as(), r.arg)
 	if err != nil {
 		rep.refusal = stepRefusal(err)
 		return rep
 	}
-	if raw, ok := got["stop"]; ok {
-		var extra map[string]any
-		_ = json.Unmarshal(raw, &extra)
-		if extra == nil {
-			extra = map[string]any{}
+	if got.Stop != nil {
+		rep.stop = &waitStop{message: got.Stop.Message, extra: map[string]any{"why": got.Stop.Why, "next": "frostline run list"}}
+		if got.Run != "" {
+			rep.stop.extra["next"] = "frostline run show " + got.Run
 		}
-		message, _ := extra["message"].(string)
-		delete(extra, "message")
-		if name, ok := got["run"]; ok {
-			var run string
-			_ = json.Unmarshal(name, &run)
-			extra["next"] = "frostline run show " + run
-		} else if why, _ := extra["why"].(string); why == "denied" {
-			extra["next"] = "frostline wait --for file PATH   (PATH inside one of your own devices)"
-		}
-		rep.stop = &waitStop{message: message, extra: extra}
 		return rep
 	}
-	_ = json.Unmarshal(got["done"], &rep.done)
-	var seen map[string]any
-	decodeNumbers(got["seen"], &seen)
+	rep.done = got.Done
+	seen := make(map[string]any, len(got.Seen))
+	for k, v := range got.Seen { // each value as the runtime printed it
+		var x any
+		decodeNumbers(v, &x)
+		seen[k] = x
+	}
 	for _, k := range sortedKeys(seen) {
 		rep.seen.set(k, seen[k])
 	}
@@ -579,14 +578,14 @@ func sortedKeys(m map[string]any) []string {
 
 // background is the three conditions that read the background job and the shared cache.
 func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
-	got, err := r.step(ctx, "background")
+	got, err := r.h.State.Background(ctx, r.as())
 	if err != nil {
 		rep.refusal = stepRefusal(err)
 		return rep
 	}
 	var bg, sc map[string]any
-	decodeNumbers(got["background"], &bg)
-	decodeNumbers(got["shared_cache"], &sc)
+	decodeNumbers(got.Job, &bg)
+	decodeNumbers(got.Cache, &sc)
 	if bg == nil {
 		bg = map[string]any{}
 	}
@@ -609,8 +608,7 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 	running, _ := bg["running"].(bool)
 	queued, _ := bg["queued"].(bool)
 	if r.cond == "cache-ready" {
-		var ready *bool
-		_ = json.Unmarshal(got["ready"], &ready)
+		ready := got.Ready
 		if ready == nil {
 			rep.stop = &waitStop{message: "this is the lab route: it has no shared-cache background build to wait for", extra: map[string]any{"why": "lab-route"}}
 			return rep
@@ -650,8 +648,7 @@ func (r *waitRun) background(ctx context.Context, rep *waitReport) *waitReport {
 	case "background-idle":
 		rep.done = !running && !queued
 	case "quiet":
-		var up float64
-		_ = json.Unmarshal(got["devices_up"], &up)
+		up := float64(got.DevicesUp)
 		var busy []string
 		if running {
 			busy = append(busy, "background job: "+pyS(bg["job"]))

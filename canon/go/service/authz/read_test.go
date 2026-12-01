@@ -125,3 +125,25 @@ func TestAFreeDeviceIsNoSessionAndAnotherMembersIsPermission(t *testing.T) {
 		t.Errorf("the verb gate's refusal: %+v", d)
 	}
 }
+
+func TestAMemberMayNameAPathOnlyInsideADeviceTheyOwn(t *testing.T) {
+	t.Parallel()
+	trees := map[string]string{"alice": "/s/devices/alice", "bob": "/s/devices/bob"}
+	owners := map[string]string{"alice": "alice", "bob": "bob"}
+	member := Caller{Account: "alice", Team: true}
+	for path, want := range map[string]bool{
+		"/s/devices/alice/frames/x": true,
+		"/s/devices/bob/frames/x":   false,
+		"/s/devices/alice":          false, // the folder itself is no file inside it
+		"/s/devices/alicex/y":       false,
+		"/etc/passwd":               false,
+	} {
+		if got := MayLookInside(member, false, path, trees, owners); got != want {
+			t.Errorf("%s: %v", path, got)
+		}
+	}
+	if !MayLookInside(member, true, "/etc/passwd", trees, owners) || !MayLookInside(Caller{Account: "alice"}, false, "/etc/passwd", trees, owners) ||
+		!MayLookInside(Caller{Team: true}, false, "/etc/passwd", trees, owners) {
+		t.Error("an admin, a box with no accounts and the service look anywhere")
+	}
+}

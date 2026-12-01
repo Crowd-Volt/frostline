@@ -3,6 +3,7 @@ package lifecycleverbs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -10,13 +11,14 @@ import (
 	"frostline/domain/limits"
 	"frostline/domain/observe"
 	"frostline/domain/status"
+	"frostline/ports"
 	"frostline/service"
 	"frostline/service/authz"
 )
 
 // Status serves `frostline status` from host-owned facts: the selected session and its run owner, the supervisor's /proc entry,
 // the kit's device profiles and release. What only the device runtime knows (the guest's frames, the forwards, the shared cache
-// and the background job, the processes and mounts of the launch) is asked of it (`_host-step status`) and merged over the
+// and the background job, the processes and mounts of the launch) is asked of it (`_runtime state`) and merged over the
 // answer. It applies status's late read gate itself (authz.StatusRead).
 type Status struct{ Reads }
 
@@ -112,7 +114,13 @@ func (h *Status) withHostRecords(ctx context.Context, c *service.Request, body [
 	if json.Unmarshal(body, &answer) != nil || answer == nil {
 		return body
 	}
-	extras, err := h.step(ctx, c, "status")
+	var extras ports.Report
+	var err error
+	if h.State == nil {
+		err = errors.New("no runtime state")
+	} else {
+		extras, err = h.State.Status(ctx, h.asker(c))
+	}
 	if err != nil {
 		answer["host_records_error"] = rawString("the device runtime's records could not be read")
 	}

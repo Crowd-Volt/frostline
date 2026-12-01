@@ -70,21 +70,41 @@ func (f fakeHost) Limits(ctx context.Context, run string, appRun, frames model.G
 }
 func (f fakeHost) Kit() *string { return nil }
 
-// fakeSteps answers the device runtime's steps from a table.
+// fakeSteps answers the device runtime's state from a table.
 type fakeSteps map[string]map[string]json.RawMessage
 
-func (f fakeSteps) Step(_ context.Context, _ ports.RunAs, phase string, _ ...string) (map[string]json.RawMessage, error) {
+func (f fakeSteps) step(phase string, _ []string) (map[string]json.RawMessage, error) {
 	if r, ok := f[phase]; ok {
 		return r, nil
 	}
 	return map[string]json.RawMessage{}, nil
 }
 
+func (f fakeSteps) Status(ctx context.Context, as ports.RunAs) (ports.Report, error) {
+	return stepReader(f.step).Status(ctx, as)
+}
+
+func (f fakeSteps) Stats(ctx context.Context, as ports.RunAs, seconds float64) (ports.Report, error) {
+	return stepReader(f.step).Stats(ctx, as, seconds)
+}
+
+func (f fakeSteps) Background(ctx context.Context, as ports.RunAs) (ports.Background, error) {
+	return stepReader(f.step).Background(ctx, as)
+}
+
+func (f fakeSteps) AppPID(ctx context.Context, as ports.RunAs) (int, error) {
+	return stepReader(f.step).AppPID(ctx, as)
+}
+
+func (f fakeSteps) RunDone(ctx context.Context, as ports.RunAs, run string) (ports.RunEnd, error) {
+	return stepReader(f.step).RunDone(ctx, as, run)
+}
+
 type statusOut struct{ strings.Builder }
 
-func statusHandlerOf(host ports.StatusHost, facts authz.Facts, steps ports.HostSteps, now func() time.Time, installed func(string) bool) *Status {
+func statusHandlerOf(host ports.StatusHost, facts authz.Facts, steps ports.Reader, now func() time.Time, installed func(string) bool) *Status {
 	return &Status{Reads: Reads{
-		Facts: facts, StatusHost: host, Steps: steps, Now: now,
+		Facts: facts, StatusHost: host, State: steps, Now: now,
 		Profiles: func() ([]status.Profile, error) { return nil, nil },
 		Marks: func(c *service.Request) status.Marks {
 			locale := ""
@@ -226,7 +246,7 @@ func TestTheStatusHandlerMergesWhatTheDeviceRuntimeReports(t *testing.T) {
 	}
 	steps := fakeSteps{"status": {"config": json.RawMessage(`{"cpus":4}`), "state": json.RawMessage(`"app-exited"`),
 		"app_pid": json.RawMessage(`null`), "ok": json.RawMessage(`true`), "cmd": json.RawMessage(`"_host-step"`), "ms": json.RawMessage(`999`)}}
-	run := func(steps ports.HostSteps) map[string]any {
+	run := func(steps ports.Reader) map[string]any {
 		h := statusHandlerOf(host, statusFacts{}, steps, func() time.Time { return time.Unix(200, 0) }, nil)
 		c := statusCall(t, "", false, "")
 		var out statusOut
@@ -514,19 +534,11 @@ func TestAStepsOwnNameIsNeverTheNextStepAUserIsTold(t *testing.T) {
 	}
 }
 
-type targetSteps struct{ got *ports.RunAs }
-
-func (s targetSteps) Step(_ context.Context, t ports.RunAs, _ string, _ ...string) (map[string]json.RawMessage, error) {
-	*s.got = t
-	return map[string]json.RawMessage{}, nil
-}
-
 func TestACodeModeCallCarriesItsMarkIntoTheStep(t *testing.T) {
 	t.Parallel()
-	var got ports.RunAs
-	r := &Reads{Steps: targetSteps{&got}, Now: time.Now}
+	r := &Reads{Now: time.Now}
 	c := &service.Request{Caller: service.Caller{RunOwnerOnly: true}, Device: "d1"}
-	if _, err := r.step(t.Context(), c, "run-done"); err != nil || !got.RunOwnerOnly || got.Device != "d1" {
-		t.Fatalf("%+v %v", got, err)
+	if got := r.asker(c); !got.RunOwnerOnly || got.Device != "d1" {
+		t.Fatalf("%+v", got)
 	}
 }

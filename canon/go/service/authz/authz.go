@@ -764,3 +764,18 @@ func readDenial(c Caller, sub StatusSubject, runOwnerOnly bool, v *view) *Denial
 	}
 	return &Denial{Message: fmt.Sprintf("Device %s is private to its owner.", sub.Device)}
 }
+
+// MayLookInside is whether account may name path (links resolved) in a call that reads the box as the service user: a member, on a
+// shared box, only inside the folder of a device they own; an admin, and a box with no accounts, anywhere. trees are the box's device
+// folders (links resolved) by device name, owners the recorded owner of each device.
+func MayLookInside(c Caller, admin bool, path string, trees, owners map[string]string) bool {
+	if !c.Team || c.Account == "" || admin {
+		return true
+	}
+	for device, tree := range trees {
+		if owners[device] == c.Account && strings.HasPrefix(path, strings.TrimRight(tree, "/")+"/") {
+			return true
+		}
+	}
+	return false
+}

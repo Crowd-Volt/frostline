@@ -11,7 +11,7 @@ from .specs import StatusArgs as StatusArgs
 
 
 def extras(host: Host) -> Result:
-    """What `frostline status` reports from the device runtime's own records (`_host-step status`; the Go handler builds the rest and
+    """What `frostline status` reports from the device runtime's own records (`_runtime state`, `state.status`; the Go handler builds the rest and
     merges this over it): the guest's frames, the forwards, the shared cache, the background job, the launch's processes and mounts."""
     s = host.require_read(host.read_session(), host.DEVICE)
     out: dict = {"config": host.cmd_status_config()}

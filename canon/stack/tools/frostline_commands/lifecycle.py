@@ -134,7 +134,7 @@ _BOOT = {
 
 
 def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
-    """`_runtime up|relaunch|down`: the one request on `stdin`; core-only, but `boot.run` is also the runtime's own launch."""
+    """`_runtime up|relaunch|down|state`: the one request on `stdin`; core-only, but `boot.run` is also the runtime's own launch."""
     refusal = host.Fail("usage", "unknown command _runtime", next="frostline help")
     if not (host.CORE_STEP or host.GATED):  # before anything is read
         raise refusal
@@ -148,6 +148,12 @@ def serve(a: argparse.Namespace, host: Host, stdin: TextIO) -> Result:
         ) from None
     if not (host.CORE_STEP or method == "boot.run"):
         raise refusal
+    if (
+        a.serves == "state"
+    ):  # the runtime's read-only records of a device (ports.Reader)
+        from . import host_reads
+
+        return host_reads.state(method, spec, host)
     verb = (
         "down" if method in _STOP else "relaunch" if method == "boot.relaunch" else "up"
     )

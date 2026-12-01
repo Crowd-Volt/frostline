@@ -14,6 +14,7 @@ import (
 type Runtime interface {
 	Booter
 	Stopper
+	Reader
 }
 
 // RunAs is who a runtime call runs as and on which device: the caller's account ("" for the service), the device ("" is the solo

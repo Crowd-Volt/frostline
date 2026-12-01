@@ -39,7 +39,9 @@ type Reads struct {
 	LaunchAlias func() (internal, public string)
 	Forwards    func(device string) []lifecycle.Forward
 	Sessions    func(ctx context.Context) (map[string]json.RawMessage, error)
-	// Steps and StatusHost are the device runtime's records and the host's status facts (status, stats and wait).
+	// State is the device runtime's read-only records (status, stats and wait); StatusHost the host's status facts; Steps the runtime's
+	// own words for data, snapshot and doctor.
+	State      ports.Reader
 	Steps      ports.HostSteps
 	StatusHost ports.StatusHost
 	Marks      func(c *service.Request) status.Marks

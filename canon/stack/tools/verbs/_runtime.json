@@ -61,7 +61,8 @@
         "choices": [
           "up",
           "relaunch",
-          "down"
+          "down",
+          "state"
         ],
         "nargs": null,
         "default": null,

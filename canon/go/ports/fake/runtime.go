@@ -14,8 +14,11 @@ type Call struct {
 	Boot     *ports.BootSpec
 	Relaunch *ports.RelaunchSpec
 	Stop     *ports.StopSpec
-	Method   string
-	As       ports.RunAs
+	// Method is the request's name as the protocol writes it, Run the run a state question names and Seconds a stats window.
+	Method  string
+	Run     string
+	As      ports.RunAs
+	Seconds float64
 }
 
 // Runtime is ports.Runtime without a runtime: every method records its call and answers what its hook says, or a plain success
@@ -34,6 +37,12 @@ type Runtime struct {
 	EndFn      func(as ports.RunAs) error
 	AllBeginFn func(as ports.RunAs) (json.RawMessage, error)
 	AllEndFn   func(as ports.RunAs, in ports.AllEnd) (ports.AllEnded, error)
+
+	StatusFn     func(as ports.RunAs) (ports.Report, error)
+	BackgroundFn func(as ports.RunAs) (ports.Background, error)
+	AppPIDFn     func(as ports.RunAs) (int, error)
+	StatsFn      func(as ports.RunAs, seconds float64) (ports.Report, error)
+	RunDoneFn    func(as ports.RunAs, run string) (ports.RunEnd, error)
 
 	calls []Call
 	mu    sync.Mutex
@@ -183,4 +192,49 @@ func (r *Runtime) AllEnd(_ context.Context, as ports.RunAs, in ports.AllEnd) (po
 		return r.AllEndFn(as, in)
 	}
 	return ports.AllEnded{Settled: true}, nil
+}
+
+// Status implements ports.Reader.
+func (r *Runtime) Status(_ context.Context, as ports.RunAs) (ports.Report, error) {
+	r.note(&Call{Method: "state.status", As: as})
+	if r.StatusFn != nil {
+		return r.StatusFn(as)
+	}
+	return ports.Report{}, nil
+}
+
+// Background implements ports.Reader.
+func (r *Runtime) Background(_ context.Context, as ports.RunAs) (ports.Background, error) {
+	r.note(&Call{Method: "state.background", As: as})
+	if r.BackgroundFn != nil {
+		return r.BackgroundFn(as)
+	}
+	return ports.Background{}, nil
+}
+
+// AppPID implements ports.Reader.
+func (r *Runtime) AppPID(_ context.Context, as ports.RunAs) (int, error) {
+	r.note(&Call{Method: "state.app-pid", As: as})
+	if r.AppPIDFn != nil {
+		return r.AppPIDFn(as)
+	}
+	return 0, nil
+}
+
+// Stats implements ports.Reader.
+func (r *Runtime) Stats(_ context.Context, as ports.RunAs, seconds float64) (ports.Report, error) {
+	r.note(&Call{Method: "state.stats", As: as, Seconds: seconds})
+	if r.StatsFn != nil {
+		return r.StatsFn(as, seconds)
+	}
+	return ports.Report{}, nil
+}
+
+// RunDone implements ports.Reader.
+func (r *Runtime) RunDone(_ context.Context, as ports.RunAs, run string) (ports.RunEnd, error) {
+	r.note(&Call{Method: "state.run-done", As: as, Run: run})
+	if r.RunDoneFn != nil {
+		return r.RunDoneFn(as, run)
+	}
+	return ports.RunEnd{Run: run}, nil
 }

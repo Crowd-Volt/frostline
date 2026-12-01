@@ -300,5 +300,79 @@ class Boots(unittest.TestCase):
             ask("up", "boot.run", {"words": ["x"]}, CORE_STEP=False, GATED=False)
 
 
+class State(unittest.TestCase):
+    """the read-only questions (`_runtime state`, ports.Reader): each reaches the read it names with the values it carries"""
+
+    def test_each_question_reaches_its_read(self) -> None:
+        from frostline_commands import host_reads, status
+
+        h = host()
+        with mock.patch.object(status, "extras", return_value={"config": {}}) as extras:
+            out, _ = ask("state", "state.status", {})
+        self.assertEqual((out, extras.call_count), ({"config": {}}, 1))
+        h.require_read.return_value = {"frames": "/f"}
+        h.supervisor_alive.return_value = True
+        h.app_pid.return_value = 77
+        out, _ = ask(
+            "state",
+            "state.app-pid",
+            {},
+            require_read=h.require_read,
+            supervisor_alive=h.supervisor_alive,
+            app_pid=h.app_pid,
+            read_session=lambda: {"frames": "/f"},
+        )
+        self.assertEqual(out, {"app_pid": 77})
+        run = mock.MagicMock()
+        run.name = "r1"
+        out, _ = ask(
+            "state",
+            "state.run-done",
+            {"run": "r1"},
+            _run_arg=lambda name: (
+                None,
+                run,
+                "named",
+                {"state": "ended", "reason": "down"},
+            ),
+            supervisor_alive=lambda s: False,
+        )
+        self.assertEqual(
+            out,
+            {"done": True, "seen": {"run": "r1", "state": "ended", "cause": "down"}},
+        )
+        out, _ = ask(
+            "state",
+            "state.run-done",
+            {"run": "r1"},
+            _run_arg=lambda name: (None, run, "named", None),
+        )
+        self.assertEqual(out["stop"]["why"], "no-session-record")
+        self.assertEqual(host_reads.STATE_METHODS["state.stats"], {"seconds"})
+
+    def test_a_question_with_a_field_of_no_question_or_no_such_question_is_refused(
+        self,
+    ) -> None:
+        for method, spec in (
+            ("state.status", {"x": 1}),
+            ("state.app-pid", {"seconds": 1}),
+            ("state.stats", {"run": "r"}),
+            ("state.stats", {"seconds": "1"}),
+            ("state.stats", {"seconds": 0.1}),
+            ("state.stats", {"seconds": float("nan")}),
+            ("state.run-done", {}),
+            ("state.run-done", {"run": 3}),
+            ("state.nothing", {}),
+            ("boot.launch", {"words": []}),
+        ):
+            with self.subTest(method=method, spec=spec), self.assertRaises(F.Fail):
+                ask("state", method, spec)
+
+    def test_up_down_and_relaunch_refuse_a_state_question(self) -> None:
+        for serves in ("up", "relaunch", "down"):
+            with self.subTest(serves=serves), self.assertRaises(F.Fail):
+                ask(serves, "state.status", {})
+
+
 if __name__ == "__main__":
     unittest.main()

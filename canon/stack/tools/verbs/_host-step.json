@@ -59,12 +59,6 @@
         "action": "store",
         "type": "str",
         "choices": [
-          "status",
-          "background",
-          "app-pid",
-          "file",
-          "run-done",
-          "stats",
           "data",
           "snapshot",
           "doctor"
@@ -90,21 +84,6 @@
         "help": null,
         "metavar": null,
         "const": null
-      },
-      {
-        "name": "seconds",
-        "flags": [
-          "--seconds"
-        ],
-        "action": "store",
-        "type": "float",
-        "choices": null,
-        "nargs": null,
-        "default": 3.0,
-        "required": false,
-        "help": null,
-        "metavar": null,
-        "const": null
       }
     ],
     "groups": [
@@ -120,8 +99,7 @@
         "description": null,
         "members": [
           0,
-          2,
-          3
+          2
         ]
       }
     ],

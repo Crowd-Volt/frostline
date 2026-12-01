@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+from typing import Any
 
 import frostline_config as FC
 import frostline_users as USERS
@@ -31,39 +32,43 @@ def served_by_core(_a: object, host: Host) -> Result:
     )
 
 
-def host_step(a: argparse.Namespace, host: Host) -> Result:
-    """`_host-step PHASE` (core-only): the device runtime's own records, read as the caller, for the read verbs the Go core serves
-    (status, stats, wait). The Go verb decides what is asked and shown; a refusal is the step's own."""
+STATE_METHODS = {
+    "state.status": set(),
+    "state.background": set(),
+    "state.app-pid": set(),
+    "state.stats": {"seconds"},
+    "state.run-done": {"run"},
+}
+
+
+def state(method: str, spec: dict[str, Any], host: Host) -> Result:
+    """`_runtime state` (ports.Reader): the runtime's own records of one device, read as the caller; nothing here changes anything."""
     import frostline_sessions as S
     import frostline_stats as ST
-    import frostline_wait as FW
 
     from . import status
 
-    ph, H = a.phase, host
-    if ph == "status":
+    allowed = STATE_METHODS.get(method)
+    if allowed is None or set(spec) - allowed:
+        raise host.Fail("usage", f"no state request {method!r} with those fields")
+    H = host
+    if method == "state.status":
         return status.extras(H)
-    if ph == "background":
+    if method == "state.background":
         sc = H._shared_cache_state()
         r = dict(
             background=H._background_state(), shared_cache=sc, ready=H._cache_ready(sc)
         )
         return dict(r, devices_up=len(S.live(include_internal=False)))
-    if ph == "app-pid":
+    if method == "state.app-pid":
         s = H.require_read(H.read_session(), H.DEVICE)
         alive = bool(s) and H.supervisor_alive(s)
         return {"app_pid": H.app_pid(s) if s and s.get("frames") and alive else None}
-    if ph == "file":
-        real = os.path.realpath(os.path.expanduser(a.arg))  # judged = looked at
-        if (refusal := H.file_wait_refusal(real)) is not None:
-            return {"stop": {"message": refusal, "why": "denied"}}
-        try:
-            done, seen = FW.check_file(real)
-        except FW.Stop as stop:
-            return {"stop": dict(stop.extra, message=stop.message)}
-        return {"done": done, "seen": seen}
-    if ph == "run-done":
-        _, d, _, s = H._run_arg(a.arg)
+    if method == "state.run-done":
+        run = spec.get("run")
+        if not isinstance(run, str):
+            raise host.Fail("usage", "state.run-done names a run")
+        _, d, _, s = H._run_arg(run)
         if not s:
             why = f"run {d.name} has no session record, so its end cannot be seen"
             return {"stop": {"message": why, "why": "no-session-record"}, "run": d.name}
@@ -72,38 +77,45 @@ def host_step(a: argparse.Namespace, host: Host) -> Result:
             st = "orphaned"
         seen = {"run": d.name, "state": st, "cause": s.get("reason")}
         return {"done": st in ("ended", "failed", "orphaned"), "seen": seen}
-    if ph == "stats":
-        s = H.live_session(need_ready=False)
-        px, pid = str(s.get("prefix") or ""), H.app_pid(s)
-        pids = sorted(r["pid"] for r in S.scan() if px and r.get("prefix") == px)
-        if pid and pid not in pids:
-            pids.append(pid)
-        if not pids:
-            none = "no process of this device is running"
-            raise H.Fail("gone", none, next="frostline status")
-        log = os.path.join(s["app_run"], "stderr.log") if s.get("app_run") else None
-        on = bool(s.get("framestats"))
-        return ST.measure(s, pids, pid, a.seconds, H.frames(s), log, enabled=on)
-    if ph in ("data", "snapshot", "doctor"):  # the verb's own words, run for the caller
-        try:
-            ns = H.parser().parse_args([ph, *json.loads(a.arg or "[]")])
-        except SystemExit:
-            bad = f"frostline {ph}: those arguments are not valid"
-            raise H.Fail("usage", bad, next=f"frostline {ph} --help") from None
-        if ph != "doctor" or ns.bisect:
-            H._owner_gate(ph, H.OWNER_FORCE, sub=getattr(ns, "action", None))
-        if (
-            ph != "doctor"
-        ):  # the app is the registry's, never a path; the thread snapshot writes nowhere the caller names
-            ns._core_registry_app = ph
-            if getattr(ns, "out", None):
-                raise H.Fail("usage", f"frostline {ph} takes no --out here")
-        if ph == "doctor":
-            return doctor(ns, H)
-        from . import lifecycle
+    seconds = spec.get("seconds")
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        raise host.Fail("usage", "state.stats names its window in seconds")
+    if not 0.2 <= seconds <= 600:  # a NaN is refused too
+        raise host.Fail("usage", "state.stats takes 0.2 to 600 wall seconds")
+    s = H.live_session(need_ready=False)
+    px, pid = str(s.get("prefix") or ""), H.app_pid(s)
+    pids = sorted(r["pid"] for r in S.scan() if px and r.get("prefix") == px)
+    if pid and pid not in pids:
+        pids.append(pid)
+    if not pids:
+        none = "no process of this device is running"
+        raise H.Fail("gone", none, next="frostline status")
+    log = os.path.join(s["app_run"], "stderr.log") if s.get("app_run") else None
+    on = bool(s.get("framestats"))
+    return ST.measure(s, pids, pid, float(seconds), H.frames(s), log, enabled=on)
 
-        return lifecycle.data(ns, H) if ph == "data" else H.cmd_snapshot(ns)
-    raise H.Fail("usage", f"_host-step has no phase {ph!r}")
+
+def host_step(a: argparse.Namespace, host: Host) -> Result:
+    """`_host-step PHASE` (core-only): the verb's own words (data, snapshot, doctor), run for the caller."""
+    ph, H = a.phase, host
+    try:
+        ns = H.parser().parse_args([ph, *json.loads(a.arg or "[]")])
+    except SystemExit:
+        bad = f"frostline {ph}: those arguments are not valid"
+        raise H.Fail("usage", bad, next=f"frostline {ph} --help") from None
+    if ph != "doctor" or ns.bisect:
+        H._owner_gate(ph, H.OWNER_FORCE, sub=getattr(ns, "action", None))
+    if (
+        ph != "doctor"
+    ):  # the app is the registry's, never a path; the thread snapshot writes nowhere the caller names
+        ns._core_registry_app = ph
+        if getattr(ns, "out", None):
+            raise H.Fail("usage", f"frostline {ph} takes no --out here")
+    if ph == "doctor":
+        return doctor(ns, H)
+    from . import lifecycle
+
+    return lifecycle.data(ns, H) if ph == "data" else H.cmd_snapshot(ns)
 
 
 def gc(a: GcArgs | argparse.Namespace, host: Host) -> Result:

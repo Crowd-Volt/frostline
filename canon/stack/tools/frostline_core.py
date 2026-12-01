@@ -11029,21 +11029,6 @@ def _selector(cmd, value, where, depth: int = 0):
 import frostline_maestro as MAE   # noqa: E402  lab 4 L4-0220
 
 
-def file_wait_refusal(path: str) -> str | None:
-    """`wait --for file` runs as the service user, which sees every box path: a member may only look inside a device tree they
-    own (links resolved), so the verb is no way to probe another member's files or the box's. Admins and a solo box: no limit."""
-    if not _member_quiet():
-        return None
-    real = os.path.realpath(os.path.expanduser(path))
-    for dev in sorted((STATE / 'devices').glob('*')):
-        try:
-            if real.startswith(os.path.realpath(dev) + os.sep) and USERS.read_owner(dev) == CALLER:
-                return None
-        except Exception:   # noqa: BLE001
-            continue
-    return 'wait --for file looks only inside your own devices on a shared box (an admin may look anywhere)'
-
-
 def _member_quiet():
     """lab 4 L4-0233 (#438 second review N6): a member's flow errors name places (line, column), never file contents"""
     return MULTI and not GATED and not USERS.is_admin(CALLER)
@@ -15902,7 +15887,8 @@ def main(*, headless_tree=None):
         _sessionless_device(a.cmd)
     global READ_GATE, OUTS
     read_verb = 'record' if a.cmd == '_record-capture' else a.cmd   # the capture step is read as the verb it serves (a device read)
-    READ_GATE = (read_verb in USERS.DEVICE_READS and not _app_data_snapshot) or (a.cmd == 'control' and a.action == 'status') or a.cmd == '_host-step'
+    state_read = a.cmd == '_runtime' and a.serves == 'state'   # the runtime's read-only records of a device, asked by the core's read verbs
+    READ_GATE = (read_verb in USERS.DEVICE_READS and not _app_data_snapshot) or (a.cmd == 'control' and a.action == 'status') or a.cmd == '_host-step' or state_read
     read_command = READ_GATE or read_verb in USERS.RESOLVED_READS
     if a.cmd == 'doctor' and a.bisect:
         read_command = False
@@ -15910,7 +15896,7 @@ def main(*, headless_tree=None):
     if read_command:
         if USERS.multi_user() and USERS.read_actor()[0] is None:
             _refuse(a.cmd, ('Frostline could not resolve the account requesting this read.', 'frostline devices'))
-        if READ_GATE and read_verb not in ('logs', 'record', 'audio', 'status', 'snapshot', '_host-step'):
+        if READ_GATE and read_verb not in ('logs', 'record', 'audio', 'status', 'snapshot', '_host-step') and not state_read:
             if denied := USERS.read_denial(AGENT_ROOT, DEVICE, read_session()):
                 _refuse(a.cmd, (denied, 'frostline devices'))
     if RUN_OWNER_ONLY and (refused := run_owner_refusal(_DEV_ARG, a.cmd)):

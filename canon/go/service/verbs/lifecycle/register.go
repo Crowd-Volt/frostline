@@ -53,9 +53,11 @@ type TestHost struct {
 	Work    ports.Workspace
 }
 
-// RuntimeReads is what the read verbs that ask the device runtime take beyond the stored records: its steps, the host facts status
-// reads, and the kit's files.
+// RuntimeReads is what the read verbs that ask the device runtime take beyond the stored records: its state, its steps, the host
+// facts status reads, and the kit's files.
 type RuntimeReads struct {
+	State  ports.Reader
+	Files  ports.FileWatch
 	Steps  ports.HostSteps
 	Status ports.StatusHost
 	Kit    render.KitFiles
@@ -91,7 +93,7 @@ type Deps struct {
 func (d *Deps) Family() service.Family {
 	store, warm, budget, down, rt, tests, files, push, lend, host, record := d.Store, d.Warm, d.Budget, d.Down, d.Runtime, d.Tests, d.Files, d.Push, d.Lent, d.Host, d.Record
 	reads := *d.Reads // the verbs share one copy that knows the device runtime's steps
-	reads.Steps, reads.StatusHost = host.Steps, host.Status
+	reads.State, reads.Steps, reads.StatusHost = host.State, host.Steps, host.Status
 	add := &Add{Reads: reads, Store: store, Warm: warm, Budget: budget}
 	remove := &Remove{Reads: reads, Store: store}
 	pushFile := &Push{Reads: reads, Files: files, Budget: push}
@@ -107,7 +109,7 @@ func (d *Deps) Family() service.Family {
 	verbs := []service.Native{(&Claim{Reads: reads}).Native(), up.Native(), relaunch.Native(), record.Native(), test.Native(), pushFile.Native(), {Name: "add", Handle: add.Handle, Repeat: service.Converges, Gate: service.GrantRequired},
 		{Name: "remove", Handle: remove.Handle, Repeat: service.Converges, Gate: service.GrantRequired}, down.Native(),
 		read("apps", (&Apps{Reads: reads}).Handle), read("devices", (&Devices{Reads: reads}).Handle), read("ps", (&Ps{Reads: reads}).Handle),
-		(&Status{Reads: reads}).Native(), (&Stats{Reads: reads}).Native(), (&Wait{Reads: reads}).Native(), (&Version{Kit: host.Kit}).Native(), (&Data{Reads: reads}).Native(),
+		(&Status{Reads: reads}).Native(), (&Stats{Reads: reads}).Native(), (&Wait{Reads: reads, Files: host.Files}).Native(), (&Version{Kit: host.Kit}).Native(), (&Data{Reads: reads}).Native(),
 		(&Snapshot{Reads: reads}).Native(), (&Doctor{Reads: reads}).Native()}
 	if d.Flow != nil {
 		verbs = append(verbs, d.Flow.Native())

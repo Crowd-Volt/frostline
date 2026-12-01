@@ -1,0 +1,91 @@
+package pyruntime
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"frostline/ports"
+)
+
+var _ ports.Reader = Runtime{}
+
+// state asks the runtime one read-only question about the device the caller means.
+func (r Runtime) state(ctx context.Context, as ports.RunAs, method string, spec any) (map[string]json.RawMessage, error) {
+	obj, err := r.call(ctx, as, "state", method, spec)
+	for _, key := range []string{"cmd", "ms"} { // the CLI's own name and clock are nobody's answer (ok is: the verbs answer it)
+		delete(obj, key)
+	}
+	return obj, err
+}
+
+// Status implements ports.Reader.
+func (r Runtime) Status(ctx context.Context, as ports.RunAs) (ports.Report, error) {
+	return r.report(r.state(ctx, as, "state.status", struct{}{}))
+}
+
+// Background implements ports.Reader.
+func (r Runtime) Background(ctx context.Context, as ports.RunAs) (ports.Background, error) {
+	obj, err := r.state(ctx, as, "state.background", struct{}{})
+	if err != nil {
+		return ports.Background{}, err
+	}
+	out := ports.Background{Job: obj["background"], Cache: obj["shared_cache"]}
+	if err := field(obj, "ready", &out.Ready); err != nil {
+		return ports.Background{}, err
+	}
+	return out, field(obj, "devices_up", &out.DevicesUp)
+}
+
+// AppPID implements ports.Reader.
+func (r Runtime) AppPID(ctx context.Context, as ports.RunAs) (int, error) {
+	obj, err := r.state(ctx, as, "state.app-pid", struct{}{})
+	if err != nil {
+		return 0, err
+	}
+	var pid *int
+	if err := field(obj, "app_pid", &pid); err != nil {
+		return 0, err
+	}
+	if pid == nil {
+		return 0, nil
+	}
+	return *pid, nil
+}
+
+// Stats implements ports.Reader.
+func (r Runtime) Stats(ctx context.Context, as ports.RunAs, seconds float64) (ports.Report, error) {
+	return r.report(r.state(ctx, as, "state.stats", struct {
+		Seconds float64 `json:"seconds"`
+	}{seconds}))
+}
+
+// RunDone implements ports.Reader.
+func (r Runtime) RunDone(ctx context.Context, as ports.RunAs, run string) (ports.RunEnd, error) {
+	obj, err := r.state(ctx, as, "state.run-done", struct {
+		Run string `json:"run"`
+	}{run})
+	if err != nil {
+		return ports.RunEnd{}, err
+	}
+	var out ports.RunEnd
+	if err := field(obj, "run", &out.Run); err != nil {
+		return ports.RunEnd{}, err
+	}
+	if _, stopped := obj["stop"]; stopped {
+		out.Stop = &ports.RunStop{}
+		return out, field(obj, "stop", out.Stop)
+	}
+	if _, ok := obj["done"]; !ok {
+		return ports.RunEnd{}, fmt.Errorf("the runtime answered a run's end with neither done nor stop")
+	}
+	if err := field(obj, "done", &out.Done); err != nil {
+		return ports.RunEnd{}, err
+	}
+	if len(obj["seen"]) > 0 {
+		if err := json.Unmarshal(obj["seen"], &out.Seen); err != nil {
+			return ports.RunEnd{}, fmt.Errorf("the runtime's seen is not as expected: %w", err)
+		}
+	}
+	return out, nil
+}

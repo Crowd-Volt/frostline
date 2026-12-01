@@ -1,40 +1,10 @@
-"""The device runtime's side of `frostline wait`: what a file and the background job look like to the verb the Go core serves
-(service/verbs/lifecycle/wait.go decides what is waited for, polls, and answers; `_host-step` asks this module).
+"""The device runtime's side of `frostline wait`: what the background job looks like to the verb the Go core serves
+(service/verbs/lifecycle/wait.go decides what is waited for, polls, and answers; `_runtime state` asks this module).
 
-  check_file(PATH)   (done, seen) for --for file: exists and is not empty
   background(...)    the background job as `status` and `wait` show it: {job, running, since_s, eta_s, queued}
   holder_info(...)   who runs the background job: {holder_pid, holder_alive, holder_cpu_s}"""
 import os
 import time
-
-
-class Stop(Exception):
-    """the condition can no longer come true"""
-    def __init__(self, message, **extra):
-        super().__init__(message)
-        self.message, self.extra = message, extra
-
-
-def check_file(path):
-    """(done, seen) for --for file: exists and is not empty"""
-    try:
-        st = os.stat(os.path.expanduser(path))
-    except FileNotFoundError:
-        return False, {'exists': False}
-    except PermissionError:
-        raise Stop('cannot look at %s as %s (permission denied)' % (path, _me()), why='permission',
-                   next='pick a path you can read, or fix its folder: chmod a+rX %s' % (os.path.dirname(path) or '.'))
-    except OSError as e:
-        return False, {'exists': False, 'errno': e.errno}
-    return st.st_size > 0, {'exists': True, 'bytes': st.st_size}
-
-
-def _me():
-    try:
-        import pwd
-        return pwd.getpwuid(os.geteuid()).pw_name
-    except (ImportError, KeyError):
-        return str(os.geteuid())
 
 
 def background(holder, busy, record, want, now=None):
