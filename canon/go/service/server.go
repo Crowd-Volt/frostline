@@ -937,7 +937,7 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 // deviceCallOf is the call as its device's actor sees it.
 func deviceCallOf(id wire.CallID, verb *Verb, sub string, p principal.Principal, class Share, deadline time.Time) device.Call {
 	return device.Call{ID: string(id), Sender: senderOf(p), Class: class, Deadline: deadline, Screen: settlesFirst(verb),
-		Carries: verb.Impl == ImplGo && carriesPrevious(verb.Name), Stops: stopsSettle(verb.Name, sub)}
+		Carries: verb.Impl == ImplGo && carriesPrevious(verb.Name), Stops: stopsSettle(verb.Name, sub), Ends: verb.Name == "down"}
 }
 
 const (

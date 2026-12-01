@@ -82,12 +82,12 @@ func TestAWaiterThatLeavesFreesItsPlaceAndSaysWhatItWaitedFor(t *testing.T) {
 	s := New(Limits{Queue: 3, PerUID: 6, Keep: time.Minute})
 	s.On(t0, Admit{tap("a", alice)})
 	s.On(t0, Admit{tap("b", alice)})
-	if !has(s.On(t0, Leave{ID: "b"}), Left{ID: "b", Settling: false}) {
+	if !has(s.On(t0, Leave{ID: "b"}), Left{ID: "b", For: ForTurn}) {
 		t.Fatal("a caller that waited for its turn is not told so")
 	}
 	s.On(t0, TailBegin{ID: "a"})
 	s.On(t0, Admit{look("l", alice)})
-	if !has(s.On(t0, Leave{ID: "l"}), Left{ID: "l", Settling: true}) {
+	if !has(s.On(t0, Leave{ID: "l"}), Left{ID: "l", For: ForSettle}) {
 		t.Fatal("a caller that waited for the settle is not told so")
 	}
 	for _, id := range []string{"x", "y"} {
@@ -132,9 +132,12 @@ func TestAScreenCallWaitsForTheSettleAndCarriesItsResultOnce(t *testing.T) {
 	}
 	result := &Tail{JSON: json.RawMessage(`{"settled":true}`)}
 	at := t0.Add(time.Second)
-	effects := s.On(at, TailEnd{ID: "a", Result: result})
+	if effects := s.On(at, TailEnd{ID: "a", Result: result}); started(effects, "l") != nil || !has(effects, Keep{At: at.Add(limits.Keep)}) {
+		t.Fatalf("the look ran before the tap ended: %v", effects)
+	}
+	effects := s.On(at, Finish{ID: "a"})
 	got := started(effects, "l")
-	if got == nil || got.Previous != result || !has(effects, Keep{At: at.Add(limits.Keep)}) {
+	if got == nil || got.Previous != result {
 		t.Fatalf("the look did not start with the result: %v", effects)
 	}
 	if p := started(s.On(at, Admit{look("l2", alice)}), "l2"); p == nil || p.Previous != nil {
@@ -189,7 +192,7 @@ func TestACallThatStopsTheDeviceEndsTheWatchAndDropsTheResult(t *testing.T) {
 	s := New(limits)
 	s.On(t0, Admit{tap("a", alice)})
 	s.On(t0, TailBegin{ID: "a"})
-	down := Call{ID: "down", Sender: alice, Class: Exclusive, Screen: true, Stops: true}
+	down := Call{ID: "down", Sender: alice, Class: Exclusive, Screen: true, Stops: true, Ends: true}
 	effects := s.On(t0, Admit{down})
 	if !has(effects, StopTail{ID: "a"}) || started(effects, "down") != nil {
 		t.Fatalf("%v", effects)
@@ -296,6 +299,8 @@ type sim struct {
 	ran      []string // exclusive calls in start order
 	fired    map[string]bool
 	stopped  map[string]bool // watchers told to stop
+	order    map[string]int  // arrival order, as the callers see it
+	passes   map[string]int  // how often a lifecycle call started while the call waited behind it
 	now      time.Time
 	trace    []string
 	crashed  bool
@@ -320,6 +325,8 @@ func (m *sim) clone() *sim {
 	c.ran = slices.Clone(m.ran)
 	c.fired = maps.Clone(m.fired)
 	c.stopped = maps.Clone(m.stopped)
+	c.order = maps.Clone(m.order)
+	c.passes = maps.Clone(m.passes)
 	c.trace = slices.Clone(m.trace)
 	return &c
 }
@@ -398,7 +405,8 @@ func (m *sim) apply(t *testing.T, scripts map[string]script, st step) {
 	switch ev := st.ev.(type) {
 	case Admit:
 		m.pos[ev.Call.ID] = waiting
-		if ev.Call.Class == Exclusive {
+		m.order[ev.Call.ID] = len(m.order) + 1
+		if ev.Call.Class == Exclusive && !ev.Call.Stops { // a lifecycle call may pass queued inputs
 			m.admitted = append(m.admitted, ev.Call.ID)
 		}
 	case TailBegin:
@@ -417,16 +425,53 @@ func (m *sim) apply(t *testing.T, scripts map[string]script, st step) {
 		}
 	case Leave, Expire:
 	}
+	ran := map[string]bool{} // what ran before this event, and what started earlier in it
+	for id, e := range m.s.calls {
+		ran[id] = e.phase != Waiting
+	}
 	for _, eff := range m.s.On(m.now, st.ev) {
 		switch eff := eff.(type) {
 		case Started:
+			ran[eff.ID] = true
 			sc := scripts[eff.ID]
 			m.answered[eff.ID]++
 			m.pos[eff.ID] = running
 			if sc.call.Screen && m.s.watcher != "" {
 				m.fail(t, "screen call %s started while a watch ran", eff.ID)
 			}
-			if sc.call.Class == Exclusive {
+			// Observable properties, whatever the arrival order: no input or screen read starts beside a running lifecycle
+			// call; no lifecycle call starts beside a running input; a read starts after every input admitted before it ended.
+			for id, o := range m.s.calls {
+				if id != eff.ID && !ran[id] { // o waits
+					if !sc.call.Stops && (sc.call.Class == Exclusive || sc.call.Screen) && o.call.Stops && m.order[id] < m.order[eff.ID] {
+						m.fail(t, "%s started ahead of the lifecycle call %s that arrived first", eff.ID, id)
+					}
+					if sc.call.Stops && !o.call.Stops && m.order[id] < m.order[eff.ID] {
+						if m.passes[id]++; m.passes[id] > 1 {
+							m.fail(t, "the lifecycle call %s passed %s, which one had passed already", eff.ID, id)
+						}
+					}
+				}
+				if id != eff.ID && ran[id] && sc.call.Stops && !sc.call.Ends && o.call.Stops {
+					m.fail(t, "the lifecycle call %s started beside the running lifecycle call %s", eff.ID, id)
+				}
+				if id == eff.ID || !ran[id] {
+					if id != eff.ID && !sc.call.Stops && sc.call.Screen && o.call.Class == Exclusive && o.call.Carries && m.order[id] < m.order[eff.ID] {
+						m.fail(t, "the read %s started before the input %s admitted ahead of it", eff.ID, id)
+					}
+					continue
+				}
+				if !sc.call.Stops && (sc.call.Class == Exclusive || sc.call.Screen) && o.call.Stops {
+					m.fail(t, "%s started beside the running lifecycle call %s", eff.ID, id)
+				}
+				if sc.call.Stops && o.call.Class == Exclusive && o.call.Carries {
+					m.fail(t, "the lifecycle call %s started beside the running input %s", eff.ID, id)
+				}
+				if !sc.call.Stops && sc.call.Screen && o.call.Class == Exclusive && o.call.Carries && m.order[id] < m.order[eff.ID] {
+					m.fail(t, "the read %s started beside the input %s admitted ahead of it", eff.ID, id)
+				}
+			}
+			if sc.call.Class == Exclusive && !sc.call.Stops {
 				m.ran = append(m.ran, eff.ID)
 			}
 			if eff.Previous != nil {
@@ -575,7 +620,7 @@ func explore(t *testing.T, scripts []script) int {
 		}
 	}
 	walk(&sim{s: New(limits), pos: map[string]pos{}, answered: map[string]int{}, carried: map[*Tail]string{}, took: map[string]*Tail{},
-		fired: map[string]bool{}, stopped: map[string]bool{}, now: t0})
+		fired: map[string]bool{}, stopped: map[string]bool{}, order: map[string]int{}, passes: map[string]int{}, now: t0})
 	return len(seen)
 }
 
@@ -589,7 +634,7 @@ func TestEveryInterleavingOfTwoInputsAndALook(t *testing.T) {
 }
 
 func TestEveryInterleavingOfTwoAccountsAndAStop(t *testing.T) {
-	down := Call{ID: "down", Sender: bob, Class: Exclusive, Screen: true, Stops: true}
+	down := Call{ID: "down", Sender: bob, Class: Exclusive, Screen: true, Stops: true, Ends: true}
 	n := explore(t, []script{
 		{call: tap("tap", alice), tail: true, overdue: true},
 		{call: look("look", bob), leaves: true},
@@ -635,4 +680,128 @@ func TestARecoveredDeviceKeepsItsWedge(t *testing.T) {
 	if !s.Idle() {
 		t.Fatalf("%+v", s.View())
 	}
+}
+
+func TestAnInputWaitsForALaunchThatArrivedBeforeIt(t *testing.T) {
+	s := New(limits)
+	up := Call{ID: "up", Sender: alice, Class: Shared, Screen: true, Stops: true}
+	s.On(t0, Admit{up})
+	if started(s.On(t0, Admit{tap("tap", alice)}), "tap") != nil || started(s.On(t0, Admit{look("look", alice)}), "look") != nil {
+		t.Fatal("an input or a read raced the launch")
+	}
+	if started(s.On(t0, Admit{host("status", alice)}), "status") == nil {
+		t.Fatal("a read that never touches the screen waited for the launch")
+	}
+	down := Call{ID: "down", Sender: alice, Class: Exclusive, Screen: true, Stops: true, Ends: true}
+	if started(s.On(t0, Admit{down}), "down") == nil {
+		t.Fatal("down waited for the launch or for the tap queued behind it")
+	}
+	if effects := s.On(t0, Finish{ID: "up"}); started(effects, "tap") != nil || started(effects, "look") != nil {
+		t.Fatalf("an input ran beside the teardown: %v", effects)
+	}
+	effects := s.On(t0, Finish{ID: "down"})
+	if started(effects, "tap") == nil || started(effects, "look") != nil {
+		t.Fatalf("the teardown's end did not let the tap run, or let the look read beside it: %v", effects)
+	}
+	if effects := s.On(t0, Finish{ID: "tap"}); started(effects, "look") == nil {
+		t.Fatalf("%v", effects)
+	}
+}
+
+// A relaunch waits for the input that runs (a tap is never cut in half), but not for the inputs queued behind it; they wait for
+// the relaunch.
+func TestARelaunchWaitsForTheRunningInputOnly(t *testing.T) {
+	s := New(limits)
+	s.On(t0, Admit{tap("t0", alice)})
+	s.On(t0, Admit{tap("t1", alice)})
+	relaunch := Call{ID: "relaunch", Sender: alice, Class: Shared, Screen: true, Stops: true}
+	if started(s.On(t0, Admit{relaunch}), "relaunch") != nil {
+		t.Fatal("the relaunch cut a running tap in half")
+	}
+	effects := s.On(t0, Finish{ID: "t0"})
+	if started(effects, "relaunch") == nil || started(effects, "t1") != nil {
+		t.Fatalf("%v", effects)
+	}
+	if effects := s.On(t0, Finish{ID: "relaunch"}); started(effects, "t1") == nil {
+		t.Fatalf("%v", effects)
+	}
+}
+
+func TestEveryInterleavingOfInputsAroundARelaunchAndADown(t *testing.T) {
+	relaunch := Call{ID: "relaunch", Sender: alice, Class: Shared, Screen: true, Stops: true}
+	down := Call{ID: "down", Sender: bob, Class: Exclusive, Screen: true, Stops: true, Ends: true}
+	n := explore(t, []script{
+		{call: tap("tap", alice), tail: true, overdue: true},
+		{call: relaunch},
+		{call: look("look", alice), leaves: true},
+		{call: down, leaves: true},
+		{call: tap("tap2", bob), leaves: true},
+	})
+	t.Logf("%d states", n)
+}
+
+// A down never waits for the launch it is there to stop.
+func TestADownDoesNotWaitForALaunch(t *testing.T) {
+	s := New(limits)
+	s.On(t0, Admit{Call{ID: "up", Sender: alice, Class: Shared, Screen: true, Stops: true}})
+	if started(s.On(t0, Admit{Call{ID: "down", Sender: alice, Class: Exclusive, Screen: true, Stops: true, Ends: true}}), "down") == nil {
+		t.Fatal("down waited for the launch")
+	}
+}
+
+// A look that arrives while a tap runs sees the tap's whole effect: it waits for the tap's answer and its settle.
+func TestALookWaitsForTheInputBeforeIt(t *testing.T) {
+	s := New(limits)
+	s.On(t0, Admit{tap("tap", alice)})
+	if started(s.On(t0, Admit{look("look", alice)}), "look") != nil {
+		t.Fatal("the look read a half-applied input")
+	}
+	if started(s.On(t0, Admit{host("status", alice)}), "status") == nil {
+		t.Fatal("a read that never touches the screen waited")
+	}
+	s.On(t0, TailBegin{ID: "tap"})
+	s.On(t0, TailEnd{ID: "tap", Result: &Tail{}})
+	if effects := s.On(t0, Finish{ID: "tap"}); started(effects, "look") == nil {
+		t.Fatalf("%v", effects)
+	}
+	s.On(t0, Admit{look("first", alice)})
+	if started(s.On(t0, Admit{tap("later", alice)}), "later") == nil {
+		t.Fatal("an input waited for a read that arrived before it")
+	}
+}
+
+// A read that arrives after a teardown that waits (behind an Exclusive call that is not an input) waits for the teardown too.
+func TestAReadWaitsForATeardownQueuedBeforeIt(t *testing.T) {
+	s := New(limits)
+	s.On(t0, Admit{Call{ID: "motion", Sender: alice, Class: Exclusive, Screen: true}})
+	s.On(t0, Admit{Call{ID: "down", Sender: alice, Class: Exclusive, Screen: true, Stops: true, Ends: true}})
+	if started(s.On(t0, Admit{look("look", alice)}), "look") != nil {
+		t.Fatal("a read passed the teardown queued before it")
+	}
+}
+
+// A read behind a waiting input that itself waits behind an Exclusive call that is not an input (motion).
+func TestEveryInterleavingOfAReadBehindAQueuedInput(t *testing.T) {
+	n := explore(t, []script{
+		{call: Call{ID: "motion", Sender: alice, Class: Exclusive, Screen: true}, overdue: true},
+		{call: tap("tap", alice), tail: true, leaves: true},
+		{call: look("look", bob), leaves: true},
+	})
+	t.Logf("%d states", n)
+}
+
+// Lifecycle calls one after another around a queued input: none overlaps another (but a teardown), and none passes the input
+// twice.
+func TestEveryInterleavingOfLifecycleCallsAroundAnInput(t *testing.T) {
+	up := Call{ID: "up", Sender: alice, Class: Shared, Screen: true, Stops: true}
+	clearData := Call{ID: "clear", Sender: alice, Class: Exclusive, Screen: true, Stops: true}
+	relaunch := Call{ID: "relaunch", Sender: bob, Class: Shared, Screen: true, Stops: true}
+	n := explore(t, []script{
+		{call: tap("tap", alice), tail: true},
+		{call: up},
+		{call: clearData},
+		{call: relaunch},
+		{call: tap("tap2", bob), leaves: true},
+	})
+	t.Logf("%d states", n)
 }

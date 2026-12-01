@@ -340,6 +340,22 @@ func busyAnswer(reason device.Busy, id wire.DeviceID) *Failure {
 	return busy(string(device.QueueFull), "device "+string(id)+" already has its limit of calls queued; nothing was sent")
 }
 
+// leftAnswer is the answer of a call whose caller gave up while it waited (its deadline, a cancel): nothing was sent.
+func leftAnswer(waited device.Wait) *Failure {
+	switch waited {
+	case device.ForSettle:
+		f := Fail(ClassTimeout, "the call ran out of time waiting for the previous input's screen to settle; nothing was sent")
+		f.Next = "repeat once the screen stops moving (that input's --settle-timeout bounds how long the watch runs), or frostline down"
+		return f
+	case device.ForLifecycle:
+		return Fail(ClassTimeout, "the call ran out of time waiting for the device's launch, relaunch or teardown to end; nothing was sent")
+	case device.ForInput:
+		return Fail(ClassTimeout, "the call ran out of time waiting for the input sent before it to end; nothing was sent")
+	case device.ForTurn:
+	}
+	return Fail(ClassTimeout, "the call ended while it waited for its device; nothing was sent")
+}
+
 // turn is a started call's place on its device.
 type turn struct {
 	a        *actor
@@ -379,12 +395,8 @@ func (d *devices) admit(ctx context.Context, id wire.DeviceID, call device.Call,
 		return &turn{a: a, id: call.ID, Previous: v.started.Previous}, nil
 	case v.restarted:
 		return nil, Fail(ClassServiceRestarting, "the device's event loop restarted while the call waited; nothing was sent")
-	case v.left != nil && v.left.Settling:
-		f := Fail(ClassTimeout, "the call ran out of time waiting for the previous input's screen to settle; nothing was sent")
-		f.Next = "repeat once the screen stops moving (that input's --settle-timeout bounds how long the watch runs), or frostline down"
-		return nil, f
 	case v.left != nil:
-		return nil, Fail(ClassTimeout, "the call ended while it waited for its device; nothing was sent")
+		return nil, leftAnswer(v.left.For)
 	}
 	return nil, busyAnswer(v.refused, id)
 }

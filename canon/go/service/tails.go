@@ -46,7 +46,8 @@ func carriesPrevious(verb string) bool {
 }
 
 // stopsSettle are the calls after which a settle watch means nothing: the device or its app goes away, starts over or loses its
-// data. sub is the verb's action ("restore" of snapshot, "clear" of data); the manifest names a verb by its first word.
+// data. They are the device's lifecycle calls: the inputs and screen reads that arrive after one wait for it (domain/device).
+// sub is the verb's action ("restore" of snapshot, "clear" of data); the manifest names a verb by its first word.
 func stopsSettle(verb, sub string) bool {
 	switch verb {
 	case "down", "up", "relaunch":

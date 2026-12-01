@@ -221,7 +221,12 @@ func TestEveryDeviceVerbWaitsForTheSettleUnlessItNeverTouchesTheScreen(t *testin
 		if screen := verb.Guard.Screen; screen == nil || *screen != want {
 			t.Errorf("%s: guard.screen %v", name, screen)
 		}
-		ranOut := aerr != nil && aerr.Code == wire.CodeDeadline && aerr.Message == "the call ran out of time waiting for the previous input's screen to settle; nothing was sent"
+		// A lifecycle call waits for the running input itself; any other screen verb for that input's settle.
+		reason := leftAnswer(device.ForSettle).Message
+		if stopsSettle(name, "") {
+			reason = leftAnswer(device.ForTurn).Message
+		}
+		ranOut := aerr != nil && aerr.Code == wire.CodeDeadline && aerr.Message == reason
 		if (place == nil) != want || ranOut != want {
 			t.Errorf("%s: waited for the settle = %v (%v); want %v", name, place == nil, aerr, want)
 		}
@@ -494,5 +499,28 @@ func TestConcurrentCallersNeverShareAnExclusiveTurn(t *testing.T) {
 	clock.Advance(tailKeep)
 	if n := actorsLeft(t, d); n != 0 {
 		t.Fatalf("%d actors left", n)
+	}
+}
+
+// An input that arrives while a launch runs waits for it instead of racing it.
+func TestAnInputWaitsForTheLaunch(t *testing.T) {
+	t.Parallel()
+	d, _ := testDevices(t)
+	up := deviceCallFor("up")
+	up.Class = Shared
+	launch := mustAdmit(t, d, "d1", up)
+	got := make(chan *turn, 1)
+	go func() { p, _ := d.admit(t.Context(), "d1", dcall(Exclusive, 1000, true), noCancel); got <- p }()
+	settled(t, d, func(v device.View) bool { return len(v.Waiting) == 1 })
+	select {
+	case <-got:
+		t.Fatal("the tap raced the launch")
+	default:
+	}
+	launch.finish()
+	if p := <-got; p == nil {
+		t.Fatal("the tap never ran")
+	} else {
+		p.finish()
 	}
 }

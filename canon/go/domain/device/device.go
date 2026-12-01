@@ -17,6 +17,15 @@
 //     before anything is sent.
 //   - A running call past its deadline plus Limits.Grace wedges the device (CallOverdue): every new call is refused busy until
 //     the wedging call ends (StuckCallEnded), and then the next overdue call, if any, wedges it again.
+//   - A screen read sees no half-applied input that arrived before it: it waits for every earlier input (an Exclusive call that
+//     carries a result) until that input has answered and its settle watch ended, `--expect-*` waits included. An input that
+//     arrives after a read does not wait for it: arrival order decides.
+//   - A lifecycle call (Call.Stops) is a barrier: no input or screen read starts while one runs, or while one waits that arrived
+//     before it, so nothing races a launch, a relaunch or a teardown. A lifecycle call waits for the Exclusive call that runs (an
+//     input is never cut in half) and for a running lifecycle call, except a teardown (Call.Ends: down), which stops a launch.
+//     It does not wait for queued calls, but passes a waiting call at most once: a call it passed goes before any later
+//     lifecycle call, so a stream of relaunches cannot starve an input. Running reads (look, flow, test, record) are not waited
+//     for. A wedged device refuses every call, down included, until the wedging call ends.
 package device
 
 import (
@@ -67,8 +76,10 @@ type Call struct {
 	// Carries: the call takes what the last watch found, when it was its sender's.
 	Carries bool
 	// Stops: the call stops or starts the device over (down, up, relaunch, snapshot restore, data clear): a watch means nothing
-	// after it.
+	// after it, and the inputs and screen reads behind it wait for it.
 	Stops bool
+	// Ends: the call tears the device down (down): it does not wait for a running launch.
+	Ends bool
 }
 
 // Limits bound one device.
@@ -208,10 +219,10 @@ type (
 		ID     string
 		Reason Busy
 	}
-	// Left acknowledges a Leave. Settling says the call was waiting for a settle watch (and not for its turn).
+	// Left acknowledges a Leave and says what the call was waiting for.
 	Left struct {
-		ID       string
-		Settling bool
+		ID  string
+		For Wait
 	}
 	// StopTail ends the settle watch the call began.
 	StopTail struct{ ID string }
@@ -230,6 +241,21 @@ type (
 	Unwedged struct{ ID string }
 )
 
+// Wait is what a waiting call waits for, the first of them in this order.
+type Wait uint8
+
+// The waits.
+const (
+	// ForTurn: an Exclusive call waits for the one that runs or waits ahead of it.
+	ForTurn Wait = iota + 1
+	// ForLifecycle: an input or a screen read waits for a launch, relaunch or teardown.
+	ForLifecycle
+	// ForSettle: a screen call waits for a settle watch.
+	ForSettle
+	// ForInput: a screen read waits for an input that arrived before it and has not answered.
+	ForInput
+)
+
 func (Started) isEffect()  {}
 func (Refused) isEffect()  {}
 func (Left) isEffect()     {}
@@ -242,8 +268,10 @@ func (Unwedged) isEffect() {}
 
 type entry struct {
 	call    Call
+	seq     uint64 // arrival order on the device
 	phase   CallPhase
 	overdue bool // orthogonal to the phase: its watchdog fired
+	passed  bool // a lifecycle call started while it waited: no later one passes it again
 }
 
 type kept struct {
@@ -262,7 +290,8 @@ type State struct {
 	wedgedBy string   // the overdue call that wedged the device
 	waiting  []string // calls in phase Waiting, in arrival order
 	limits   Limits
-	faults   int // transitions a table refused: a bug in this package, never a caller's doing
+	seq      uint64 // the last arrival number
+	faults   int    // transitions a table refused: a bug in this package, never a caller's doing
 	phase    lifecycle.DeviceState
 }
 
@@ -282,7 +311,8 @@ func Recovered(at time.Time, limits Limits, running []Call, watcher string) (*St
 		if _, dup := s.calls[c.ID]; dup {
 			continue
 		}
-		e := entry{call: c, phase: Running}
+		s.seq++
+		e := entry{call: c, phase: Running, seq: s.seq}
 		s.perUID[c.Sender.UID]++
 		if c.Class == Exclusive && s.holder == "" {
 			s.holder = c.ID
@@ -363,46 +393,113 @@ func (s *State) admit(at time.Time, c *Call) []Effect {
 	case dup || len(s.calls) >= s.limits.Queue || s.perUID[c.Sender.UID] >= s.limits.PerUID:
 		return append(out, Refused{ID: c.ID, Reason: QueueFull})
 	}
-	s.calls[c.ID] = entry{call: *c, phase: Waiting}
+	s.seq++
+	s.calls[c.ID] = entry{call: *c, phase: Waiting, seq: s.seq}
 	s.perUID[c.Sender.UID]++
 	s.waiting = append(s.waiting, c.ID)
 	return append(out, s.pump(at)...)
 }
 
-// pump starts every waiting call that may run now, in arrival order. An Exclusive call never passes an earlier one.
+// pump starts every waiting call that may run now: lifecycle calls first (they pass queued inputs), then the rest in arrival
+// order. An Exclusive call never passes an earlier one.
 func (s *State) pump(at time.Time) []Effect {
 	var out []Effect
-	exclusiveAhead := false
-	still := s.waiting[:0]
-	for _, id := range s.waiting {
-		e := s.calls[id]
-		if s.blocked(e, exclusiveAhead) {
-			still = append(still, id)
-			exclusiveAhead = exclusiveAhead || e.call.Class == Exclusive
-			continue
+	for _, lifecycleOnly := range []bool{true, false} {
+		exclusiveAhead := false
+		still := make([]string, 0, len(s.waiting))
+		for _, id := range s.waiting {
+			e := s.calls[id]
+			if lifecycleOnly && !e.call.Stops || s.blocked(e, exclusiveAhead) {
+				still = append(still, id)
+				exclusiveAhead = exclusiveAhead || e.call.Class == Exclusive && !lifecycleOnly
+				continue
+			}
+			var started []Effect
+			e, started = s.start(at, e)
+			s.calls[id] = e
+			out = append(out, started...)
 		}
-		var started []Effect
-		e, started = s.start(at, e)
-		s.calls[id] = e
-		out = append(out, started...)
+		s.waiting = still
 	}
-	clear(s.waiting[len(still):])
-	s.waiting = still
 	return out
 }
 
-// blocked reports whether the call must wait: for its turn (an Exclusive call while another runs or waits ahead of it) or for the
-// settle watch (a screen call while one runs).
+// blocked reports whether the call must wait.
 func (s *State) blocked(e entry, exclusiveAhead bool) bool { //nolint:gocritic // entries are values: a pointer into the map is what nilaway cannot follow
-	return s.waitsTurn(e, exclusiveAhead) || e.call.Screen && s.watcher != ""
+	return s.waitsFor(e, exclusiveAhead) != 0
 }
 
-func (s *State) waitsTurn(e entry, exclusiveAhead bool) bool { //nolint:gocritic // as blocked
-	return e.call.Class == Exclusive && (s.holder != "" || exclusiveAhead)
+// waitsFor is what the call waits for, 0 for nothing. exclusiveAhead says an Exclusive call waits ahead of it.
+func (s *State) waitsFor(e entry, exclusiveAhead bool) Wait { //nolint:gocritic // as blocked
+	switch {
+	case e.call.Stops && s.holder != "":
+		return ForTurn // a lifecycle call waits for the Exclusive call that runs
+	case e.call.Stops && s.passedAhead(e):
+		return ForTurn // and for a call a lifecycle call already passed
+	case e.call.Stops && !e.call.Ends && s.lifecycleRuns():
+		return ForLifecycle // and, unless it is a teardown, for a running launch, relaunch or clear
+	case !e.call.Stops && e.call.Class == Exclusive && (s.holder != "" || exclusiveAhead):
+		return ForTurn
+	case !e.call.Stops && (e.call.Class == Exclusive || e.call.Screen) && s.lifecycleAhead(e):
+		return ForLifecycle
+	case e.call.Screen && s.watcher != "":
+		return ForSettle
+	case !e.call.Stops && e.call.Screen && s.inputAhead(e):
+		return ForInput
+	}
+	return 0
+}
+
+// lifecycleAhead reports a lifecycle call that runs, or that waits and arrived before e.
+func (s *State) lifecycleAhead(e entry) bool { //nolint:gocritic // as blocked
+	for _, o := range s.calls {
+		if o.call.Stops && (o.phase != Waiting || o.seq < e.seq) {
+			return true
+		}
+	}
+	return false
+}
+
+// lifecycleRuns reports a lifecycle call that runs.
+func (s *State) lifecycleRuns() bool {
+	for _, o := range s.calls {
+		if o.call.Stops && o.phase != Waiting {
+			return true
+		}
+	}
+	return false
+}
+
+// passedAhead reports a waiting call, arrived before e, that a lifecycle call already passed.
+func (s *State) passedAhead(e entry) bool { //nolint:gocritic // as blocked
+	for _, o := range s.calls {
+		if o.passed && o.phase == Waiting && o.seq < e.seq {
+			return true
+		}
+	}
+	return false
+}
+
+// inputAhead reports an input (an Exclusive call that carries a result) still on the device that arrived before e.
+func (s *State) inputAhead(e entry) bool { //nolint:gocritic // as blocked
+	for _, o := range s.calls {
+		if o.call.Class == Exclusive && o.call.Carries && o.seq < e.seq {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *State) start(at time.Time, e entry) (entry, []Effect) { //nolint:gocritic // as blocked
 	e.phase = s.move(e.phase, CallStart)
+	if e.call.Stops {
+		for _, id := range s.waiting {
+			if o := s.calls[id]; o.seq < e.seq && !o.call.Stops {
+				o.passed = true
+				s.calls[id] = o
+			}
+		}
+	}
 	if e.call.Class == Exclusive {
 		s.holder = e.call.ID
 	}
@@ -429,9 +526,9 @@ func (s *State) leave(at time.Time, id string) []Effect {
 	}
 	i := slices.Index(s.waiting, id)
 	ahead := slices.ContainsFunc(s.waiting[:max(i, 0)], func(other string) bool { return s.calls[other].call.Class == Exclusive })
-	settling := !s.waitsTurn(e, ahead)
+	waited := s.waitsFor(e, ahead)
 	s.drop(id)
-	return append([]Effect{Left{ID: id, Settling: settling}}, s.pump(at)...)
+	return append([]Effect{Left{ID: id, For: waited}}, s.pump(at)...)
 }
 
 func (s *State) tailBegin(id string) []Effect {
