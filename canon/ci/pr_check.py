@@ -2165,7 +2165,7 @@ RUNNER_SSH = ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15',
               '-o', 'ServerAliveInterval=20', '-o', 'ServerAliveCountMax=4']
 # Variables that decide what a check compares against travel with it: a frozen release line sets FROSTLINE_CLI_QUALITY_BASE to its
 # base so the CLI quality baseline and the entry-point ratchet compare with that, not with a main that moved on after the freeze.
-RUNNER_FORWARD_ENV = ('FROSTLINE_CLI_QUALITY_BASE', 'FROSTLINE_KIT_RELEASE')
+RUNNER_FORWARD_ENV = ('FROSTLINE_CLI_QUALITY_BASE', 'FROSTLINE_KIT_RELEASE', 'FROSTLINE_PORT_RANGE')
 
 
 def runner_env(environ=None):

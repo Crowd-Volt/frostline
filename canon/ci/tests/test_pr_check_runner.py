@@ -234,6 +234,8 @@ class T(unittest.TestCase):
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         self.assertEqual(mod.runner_env({'FROSTLINE_CLI_QUALITY_BASE': '6fe0be4fc'}), ['FROSTLINE_CLI_QUALITY_BASE=6fe0be4fc'])
+        # the canary's check asks for the PORT ratchet over a range of merges (port_loc FROSTLINE_PORT_RANGE): the runner must hear it too
+        self.assertEqual(mod.runner_env({'FROSTLINE_PORT_RANGE': '1'}), ['FROSTLINE_PORT_RANGE=1'])
         self.assertEqual(mod.runner_env({'FROSTLINE_CLI_QUALITY_BASE': 'x; rm -rf ~'}), [])
         self.assertEqual(mod.runner_env({}), [])
 
