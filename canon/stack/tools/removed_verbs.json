@@ -1,6 +1,10 @@
 {
  "about": "Verbs this kit removed on purpose. The release canary runs the sealed kit's user checks against a new kit (no breaking changes); a check whose verbs are all listed here is exempt and its report names the removing PR. Add a verb only in the PR that removes it, with the ruling that allows it.",
  "verbs": {
+  "bench": {
+   "pr": 1833,
+   "ruling": "`frostline bench` is a dev script of the canary and the PR proof now (canary/bench.py), not a verb; the sealed kit's `bench --help` user check is exempt"
+  },
   "explore": {
    "pr": 1657,
    "ruling": "removed on purpose by a ruled PR (#1657 surface purge), so the sealed kit's user check for it is exempt"

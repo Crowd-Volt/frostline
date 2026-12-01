@@ -220,7 +220,9 @@ func (t *Transfer) prepareFlowTree(ctx context.Context, name, target, suffix, ho
 	}
 	stage, root, _, err := StageFlowTree(ctx, target, home)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", &InputRefusal{Message: "no flow file at " + target}
+		// frostline_errors.flow_read_error's words: check 5 (#942) holds "no such file" and where a flow path lives
+		return "", &InputRefusal{Message: "cannot read flow " + filepath.Base(target) + ": no such file (a flow path is a file on the Frostline machine, in your own " +
+			"folder when the box is shared; to run a check file on your machine: frostline run FILE, or MCP execute({file: PATH}))"}
 	}
 	if err != nil {
 		return "", &InputRefusal{Message: err.Error()}

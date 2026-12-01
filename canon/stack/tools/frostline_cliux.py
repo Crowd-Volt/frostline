@@ -179,6 +179,7 @@ REPLACED = {
     'double-tap': 'Use `frostline tap X Y --count 2`.',
     'hold': 'Press and hold: `frostline tap X Y --hold MS`. Drag after a hold: `frostline swipe X1 Y1 X2 Y2 MS --hold MS`.',
     'client': 'On the box run `sudo frostline team add NAME` (a team box); on the laptop run the install line it prints, which runs `frostline login INVITE`.',
+    'bench': 'It is a dev script of the release canary now: python3 canon/valtools/release-driver/canary/bench.py (the cells are tap, tree and shot).',
 }
 
 
