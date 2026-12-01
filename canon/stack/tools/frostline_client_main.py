@@ -1648,14 +1648,14 @@ def run_device(device, cli):
         raise ValueError('could not verify device ownership for run (%s)' % inventory.get('why', 'devices reported a failure'))
     rows = [row for row in inventory.get('devices', []) if isinstance(row, dict)]
     record = next((row for row in rows if row.get('device') == chosen), None)
-    if record is None or record.get('owner') != account:
+    if record is None or record.get('owner') not in (None, account):
         # a member's own names live in their namespace (frostline_users.member_device): "b" is u<uid>-b, theirs to start
         mapped = users.member_device(account, chosen, Path('/nonexistent')) or chosen
         if mapped != chosen:
             chosen, record = mapped, next((row for row in rows if row.get('device') == mapped), None)
     uid = users.user_uid(account)
     if record is not None:
-        owned = record.get('owner') == account and not record.get('internal')
+        owned = record.get('owner') in (None, account) and not record.get('internal')   # no owner: a one-person box's device is the account's
     else:
         owned = (chosen in users.own_devices(account) or chosen == users.tool_device(account)
                  or (uid is not None and chosen.startswith(users.member_space(uid)))

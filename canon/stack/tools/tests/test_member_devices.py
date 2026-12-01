@@ -545,6 +545,17 @@ class RunDevice(unittest.TestCase):
             str(refused.exception),
         )
 
+    def test_a_device_with_no_owner_record_is_the_accounts_own_on_a_one_person_box(
+        self,
+    ) -> None:
+        # tenancy P1: no owner rows any more; `devices` lists none, and every device is the account's (canary r15, check 5: every
+        # `mcp execute` row answered permission for the check's own device)
+        inventory = {
+            "ok": True,
+            "devices": [{"device": "a-fc7841", "owner": None, "state": "ready"}],
+        }
+        self.assertEqual(client.run_device("a-fc7841", lambda: inventory), "a-fc7841")
+
 
 if __name__ == "__main__":
     unittest.main()
