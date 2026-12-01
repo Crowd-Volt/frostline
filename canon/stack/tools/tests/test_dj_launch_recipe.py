@@ -6,7 +6,6 @@ the next `up DJ` replays it."""
 
 import argparse
 import importlib.util
-import json
 import os
 import plistlib
 import sys
@@ -15,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import session_store_fake as SSF
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
@@ -27,6 +27,7 @@ fl = importlib.util.module_from_spec(spec)
 with mock.patch.object(sys, "argv", ["frostline"]):
     spec.loader.exec_module(fl)
 H = fl.H
+SSF.install()  # the registry's records are the core's: a fake of its _session verb answers
 
 WORKED = {"variant": "indiummetal", "minutes": 60, "timezone": "America/New_York"}
 
@@ -90,9 +91,9 @@ class Store(unittest.TestCase):
         (self.apps / "DJ.app").mkdir(parents=True)
         self.app = self.apps / "DJ.app"
 
-    def test_the_recipe_is_read_from_a_legacy_launch_file(self) -> None:
-        (self.apps / "DJ.launch.json").write_text(
-            json.dumps({"metro_url": "127.0.0.1:8081", "metro_bundle_sha256": None})
+    def test_the_recipe_is_kept_beside_the_options_add_stored(self) -> None:
+        SSF.put_app(
+            "DJ", launch={"metro_url": "127.0.0.1:8081", "metro_bundle_sha256": None}
         )
         r = H.save_recipe(self.cfg, self.app, WORKED, now=100)
         self.assertEqual(r, dict(WORKED, at=100))
@@ -121,6 +122,14 @@ class Store(unittest.TestCase):
             mine.mkdir()
             self.assertIsNone(H.save_recipe(self.cfg, mine, WORKED))
             self.assertEqual(os.listdir(d), ["Mine.app"])
+            self.assertEqual(SSF.STORE.apps, {})
+
+    def test_the_recipe_is_a_record_of_the_store_never_a_file_beside_the_app(
+        self,
+    ) -> None:
+        H.save_recipe(self.cfg, self.app, WORKED, now=100)
+        self.assertEqual(sorted(os.listdir(self.apps)), ["DJ.app"])
+        self.assertEqual(SSF.STORE.apps["DJ"]["launch"]["recipe"]["minutes"], 60)
 
     def test_second_member_cannot_select_the_app_nor_read_or_overwrite_its_recipe(
         self,

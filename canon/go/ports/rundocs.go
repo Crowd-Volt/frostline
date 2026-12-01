@@ -27,4 +27,15 @@ const (
 	RunLastAction RunDocKind = "last_action"
 	// RunHeldKeys is the keys a `key` call holds down between calls.
 	RunHeldKeys RunDocKind = "held_keys"
+	// RunSession is the run's own copy of the device's session record as it last stood while the run was the device's
+	// current one (`run show`, doctor and report read it after a later `up` replaced the device's record).
+	RunSession RunDocKind = "session"
+	// RunBoot is the run's boot record: how the launch went, written by the launch itself (`up`).
+	RunBoot RunDocKind = "boot"
 )
+
+// RunDocRow is one run's document of a kind, with the run it belongs to.
+type RunDocRow struct {
+	Run string
+	Doc []byte
+}

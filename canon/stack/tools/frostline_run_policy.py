@@ -26,7 +26,7 @@ SCOPES = ("drive", "install", "admin")
 # token's area (or an app bundle its own flb built); PO an output path in the area; PO- the same, or '-' (stdout).
 # T+ text that may be given more than once (action='append'); COND a `wait --for` condition (first-ui | ready | device-gone |
 # cache-ready | background-idle, or run-done RUN, or file PI); RUN a run record name (last or a name): the run must be one of
-# the call's own device (checked against RUN/session.json through the CLI before the call, then pinned by name).
+# the call's own device (checked against the run's record in the core's store through the CLI before the call, then pinned by name).
 _DRIVE_WAIT = {"--timeout": "N"}
 # lab 5 r5 (#685): every action can say what must happen after it
 EXPECT_ACTIONS = (
@@ -793,12 +793,14 @@ def _same_device(a: object, b: object) -> bool:
 
 
 def run_device(path: object) -> str | None | Literal[False]:
-    """the device a run record was made on (RUN/session.json 'device'; the default device has none), or False when the record
-    cannot be read (then it is nobody's: fail closed)"""
+    """the device a run record was made on (the 'device' of the run's own copy of its session record, which the core keeps in its
+    store; the default device has none), or False when the record cannot be read (then it is nobody's: fail closed)"""
+    import frostline_sessions as SS
+
     try:
         if not isinstance(path, str) or not path.startswith('/'):
             return False
-        s = json.loads((Path(path) / 'session.json').read_text())
+        s = SS.run_session(Path(path).name)
         return s.get('device') if isinstance(s, dict) else False
     except (OSError, ValueError):
         return False

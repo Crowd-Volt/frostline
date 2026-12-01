@@ -10904,9 +10904,13 @@ def _doctor_bisect(a):
     run = Path(a.run).resolve() if a.run else (Path(s['run']) if s and s.get('run') else None)
     run = _run_arg(a.run or 'last')[1] if USERS.multi_user() else run   # a team box: read-gated as `doctor RUN` is (bisect launches its app)
     try:
-        rec = json.loads((run / 'session.json').read_text()) if run else None
+        import frostline_sessions as SS
+
+        rec = SS.run_session(run.name) if run else None
     except (OSError, ValueError):
-        rec = s if (s and run and str(run) == s.get('run')) else None
+        rec = None
+    if rec is None and s and run and str(run) == s.get('run'):
+        rec = s
     if not rec:
         raise Fail('no-session', 'no launch record to bisect', next='frostline up NAME   (then frostline doctor --bisect when it fails)')
     failed_ui = rec.get('ui') is False or rec.get('state') == 'failed'

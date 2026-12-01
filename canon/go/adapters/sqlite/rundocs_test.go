@@ -68,3 +68,22 @@ func TestRunDocsAreBounded(t *testing.T) {
 		t.Errorf("the newest was forgotten: %v %v", found, err)
 	}
 }
+
+func TestRecentRunDocsAreNewestFirstAndBounded(t *testing.T) {
+	var tick int64
+	store := open(t, filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{Now: func() time.Time { tick++; return time.UnixMilli(tick) }})
+	ctx := t.Context()
+	for i := range 5 {
+		must(t, store.PutRunDoc(ctx, fmt.Sprintf("run-%d", i), ports.RunSession, []byte(`{}`)))
+	}
+	must(t, store.PutRunDoc(ctx, "run-0", ports.RunLastAction, []byte(`{}`))) // another kind never shows
+	must(t, store.PutRunDoc(ctx, "run-1", ports.RunSession, []byte(`{"again":true}`)))
+	rows, err := store.RecentRunDocs(ctx, ports.RunSession, 3)
+	must(t, err)
+	if len(rows) != 3 || rows[0].Run != "run-1" || rows[1].Run != "run-4" || rows[2].Run != "run-3" || string(rows[0].Doc) != `{"again":true}` {
+		t.Fatalf("recent %+v", rows)
+	}
+	if rows, err = store.RecentRunDocs(ctx, ports.RunSession, 1000); err != nil || len(rows) != 5 {
+		t.Fatalf("all %d %v", len(rows), err)
+	}
+}

@@ -17,6 +17,7 @@ sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "tests"))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
 import frostline_users as USERS  # noqa: E402
+import session_store_fake as SSF  # noqa: E402
 from frostline_commands import lifecycle  # noqa: E402
 from test_down_step import _args, _host, _projection  # noqa: E402
 
@@ -194,43 +195,29 @@ class TheStepActsOnTheStoresRecordOnly(unittest.TestCase):
                 )
             self.assertTrue(victim.exists())
 
-    def test_a_run_folders_copy_is_read_only_as_the_core_wrote_it(self) -> None:
+    def test_the_stored_copy_is_used_only_when_it_names_this_session_run_and_device(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as d:
             state = Path(d)
             host = _host(state, None)
             doc = _projection(state, "s1", {"state": "ended"})
-            run = state / "runs" / "s1"
             self.assertEqual(lifecycle._stopped_record(host, "s1"), doc)
-            elsewhere = state / "elsewhere.json"
-            elsewhere.write_text(json.dumps(doc))
-            link = run / "session.json"
-            link.unlink()
-            link.symlink_to(elsewhere)  # a link in its place
-            self.assertIsNone(lifecycle._stopped_record(host, "s1"))
-            link.unlink()
-            elsewhere.replace(link)
-            os.chmod(link, 0o666)  # writable by anyone
-            self.assertIsNone(lifecycle._stopped_record(host, "s1"))
-            os.chmod(link, 0o644)
-            os.chmod(run, 0o775)  # a folder others write into
-            self.assertIsNone(lifecycle._stopped_record(host, "s1"))
-            os.chmod(run, 0o755)
-            self.assertEqual(lifecycle._stopped_record(host, "s1"), doc)
+            self.assertIsNone(
+                lifecycle._stopped_record(host, "s2")
+            )  # no copy under that run
             for wrong in (
                 {"id": "s2"},
                 {"run": "/elsewhere"},
                 {"device": "bob1"},
             ):  # names another session, run or device
-                link.write_text(json.dumps({**doc, **wrong}))
+                SSF.put_run(state / "runs" / "s1", {**doc, **wrong})
                 self.assertIsNone(lifecycle._stopped_record(host, "s1"), wrong)
-            link.write_text("x" * ((1 << 18) + 1))
-            self.assertIsNone(lifecycle._stopped_record(host, "s1"))
-            link.write_text("not json")
-            self.assertIsNone(lifecycle._stopped_record(host, "s1"))
-            run.rename(state / "runs" / "moved")
-            (state / "runs" / "s1").symlink_to(
-                state / "runs" / "moved"
-            )  # the run folder behind a link
+            SSF.put_run(state / "runs" / "s1", doc)
+            self.assertEqual(lifecycle._stopped_record(host, "s1"), doc)
+            SSF.STORE.fail = (
+                True  # the core does not answer: there is no record to go by
+            )
             self.assertIsNone(lifecycle._stopped_record(host, "s1"))
 
 

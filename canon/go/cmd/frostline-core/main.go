@@ -417,7 +417,7 @@ func archiveReservation(bridge *legacyBridge, state string) lifeverbs.Budget {
 	}
 }
 
-// coreFamilies is every Go verb the core serves, by family, for the registry. The closer ends the input verbs' connections.
+// coreFamilies is every Go verb the core serves, by family. The closer ends the input verbs' connections.
 func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store, catalog *schema.Catalog, facts hostfacts.Host,
 	member enrollAccount, sign manifestSigner, blobs *blobStore, home, state string, uid uint32, owner model.Owner) ([]service.Family, func() error, error) {
 	space := &workspace.Space{State: state, Proc: bridge.procRoot}
@@ -433,7 +433,7 @@ func coreFamilies(ctx context.Context, bridge *legacyBridge, store *sqlite.Store
 		observations(bridge, facts, home, state, uid),
 		(&lifeverbs.Deps{
 			Reads:  lifeverbs.ReadsOf(hostfacts.NewLifecycle(store, home, state), &facts, uid),
-			Store:  appstore.NewStore(state),
+			Store:  appstore.NewStore(ctx, state, store),
 			Warm:   lifeverbs.WarmThrough(runtime),
 			Budget: archiveReservation(bridge, state),
 			Down: &lifeverbs.Down{

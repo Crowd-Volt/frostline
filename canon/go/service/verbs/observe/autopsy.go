@@ -58,6 +58,9 @@ func (l *logsCall) autopsy(ctx context.Context, engine ports.AutopsyEngine, name
 			req.ForwardDir = l.forwardDir(state)
 		}
 	}
+	if saved, found, err := l.Logs.RunDoc(ctx, run, ports.RunSession); err == nil && found {
+		req.Saved = saved
+	}
 	if err := l.c.Commit(); err != nil {
 		return nil, nil, fail("permission", "autopsy authorization changed")
 	}

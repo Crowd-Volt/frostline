@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"frostline/adapters/sqlite"
 	"frostline/domain/lifecycle"
 	"frostline/ports"
 )
@@ -115,7 +116,7 @@ func refusal(t *testing.T, err error) *ports.AppError {
 }
 
 func TestAFolderTarIsStagedCheckedAndFiled(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	st, err := stage(t, s, tarOf(t, goodApp()), "Demo.app")
 	if err != nil {
 		t.Fatal(err)
@@ -138,13 +139,16 @@ func TestAFolderTarIsStagedCheckedAndFiled(t *testing.T) {
 	if err != nil || mode.Mode().Perm() != 0o700 {
 		t.Fatalf("an executable keeps its bit as 0700: %v %v", mode, err)
 	}
-	raw, err := os.ReadFile(filepath.Join(s.State, "apps", "alice", "Demo.source.json"))
-	if err != nil {
-		t.Fatal(err)
+	stored, found, err := s.Book.AppRecord(t.Context(), "alice/Demo")
+	if err != nil || !found {
+		t.Fatalf("the app's record: %v %v", found, err)
 	}
 	var rec struct{ Sig, Copy string }
-	if json.Unmarshal(raw, &rec) != nil || rec.Sig != "tree:abc" || len(rec.Copy) != 32 {
-		t.Fatalf("source record %s", raw)
+	if json.Unmarshal(stored.Source, &rec) != nil || rec.Sig != "tree:abc" || len(rec.Copy) != 32 {
+		t.Fatalf("source record %s", stored.Source)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(s.State, "apps", "alice")); len(entries) != 1 {
+		t.Fatalf("a record was left beside the app: %v", entries)
 	}
 	if kept := s.Kept("alice/Demo", "tree:abc"); kept == nil || kept.Name != "Demo" {
 		t.Fatalf("an untouched copy of the same build is kept: %+v", kept)
@@ -161,7 +165,7 @@ func TestAFolderTarIsStagedCheckedAndFiled(t *testing.T) {
 }
 
 func TestAnAddOverAnOldCopyExchangesItAndRemovesNoOtherApp(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	for _, body := range []string{"one", "two"} {
 		st, err := stage(t, s, tarOf(t, append(goodApp()[:3], entry{name: "Res/a.txt", body: body})), "Demo.app")
 		if err != nil {
@@ -185,7 +189,7 @@ func TestAnAddOverAnOldCopyExchangesItAndRemovesNoOtherApp(t *testing.T) {
 }
 
 func TestTheOwnershipRuleRunsUnderTheLockBeforeAnythingIsReplaced(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	st := mustStage(t, s, tarOf(t, goodApp()))
 	if _, err := s.Install(st, &ports.AppPlan{Owner: "alice"}); err != nil {
 		t.Fatal(err)
@@ -216,7 +220,7 @@ func TestTheOwnershipRuleRunsUnderTheLockBeforeAnythingIsReplaced(t *testing.T) 
 func ptr(s string) *string { return &s }
 
 func TestAnAppIsFiledSharedWithItsAdder(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	st := mustStage(t, s, tarOf(t, goodApp()))
 	defer func() { _ = st.Close() }()
 	added, err := s.Install(st, &ports.AppPlan{Owner: "root", Shared: true, AddedBy: "root"})
@@ -246,7 +250,7 @@ func TestRefusedBundles(t *testing.T) {
 			"Demo.app is a device build (iPhoneOS), not a simulator build."},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := Store{State: t.TempDir()}
+			s := testStore(t)
 			st, err := stage(t, s, tarOf(t, c.entries), "Demo.app")
 			if err != nil {
 				t.Fatal(err)
@@ -264,7 +268,7 @@ func TestRefusedBundles(t *testing.T) {
 }
 
 func TestAFolderWithNoInfoPlistHoldsNoApp(t *testing.T) {
-	_, err := stage(t, Store{State: t.TempDir()}, tarOf(t, []entry{{name: "Demo", body: "x"}}), "Demo.app")
+	_, err := stage(t, testStore(t), tarOf(t, []entry{{name: "Demo", body: "x"}}), "Demo.app")
 	if e := refusal(t, err); e.Class != "usage" || e.What != "No .app inside Demo.app." || e.Next != "frostline add path/to/MyApp.app" {
 		t.Fatalf("got %+v", e)
 	}
@@ -283,7 +287,7 @@ func TestAMachOLongerThanItsSignatureIsRefused(t *testing.T) {
 		binary.LittleEndian.PutUint32(cmd[12:], 32) // datasize: the signature ends at 96
 		return append(append(head, cmd...), make([]byte, 96-48+extra)...)
 	}
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	for extra, want := range map[int]string{0: "", 7: "Demo.app: Demo is 7 bytes longer than its code signature says (103 bytes on disk, the signature ends at 96)."} {
 		app := []entry{{name: "Info.plist", body: plistXML}, {name: "Demo", body: string(macho(extra)), mode: 0o755}}
 		st, err := stage(t, s, tarOf(t, app), "Demo.app")
@@ -319,7 +323,7 @@ func TestRefusedArchives(t *testing.T) {
 		"link loop":            {{name: "a", typeflag: tar.TypeSymlink, link: "b"}, {name: "b", typeflag: tar.TypeSymlink, link: "a"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := Store{State: t.TempDir()}
+			s := testStore(t)
 			_, err := stage(t, s, tarOf(t, entries), "Demo.app")
 			if e := refusal(t, err); e.Class != "stage" {
 				t.Fatalf("got %+v", e)
@@ -332,19 +336,19 @@ func TestRefusedArchives(t *testing.T) {
 	t.Run("data after the end", func(t *testing.T) {
 		f := tarOf(t, goodApp())
 		_, _ = f.WriteAt([]byte("junk"), mustSize(t, f)+1024)
-		_, err := stage(t, Store{State: t.TempDir()}, f, "Demo.app")
+		_, err := stage(t, testStore(t), f, "Demo.app")
 		if e := refusal(t, err); e.Class != "stage" {
 			t.Fatalf("got %+v", e)
 		}
 	})
 	t.Run("a link inside the tree is fine", func(t *testing.T) {
-		_, err := stage(t, Store{State: t.TempDir()}, tarOf(t, append(goodApp(), entry{name: "ok", typeflag: tar.TypeSymlink, link: "Res/a.txt"})), "Demo.app")
+		_, err := stage(t, testStore(t), tarOf(t, append(goodApp(), entry{name: "ok", typeflag: tar.TypeSymlink, link: "Res/a.txt"})), "Demo.app")
 		if err != nil {
 			t.Fatal(err)
 		}
 	})
 	t.Run("a link that leaves the bundle once staged", func(t *testing.T) {
-		_, err := stage(t, Store{State: t.TempDir()}, tarOf(t, append(goodApp(), entry{name: "Res/up", typeflag: tar.TypeSymlink, link: "../../.."})), "Demo.app")
+		_, err := stage(t, testStore(t), tarOf(t, append(goodApp(), entry{name: "Res/up", typeflag: tar.TypeSymlink, link: "../../.."})), "Demo.app")
 		if e := refusal(t, err); e.Class != "stage" && !strings.Contains(e.What, "must stay inside the app") {
 			t.Fatalf("got %+v", e)
 		}
@@ -400,7 +404,7 @@ func TestAnArchiveFileIsUnpackedAndItsOneAppFound(t *testing.T) {
 	_ = zw.Close()
 	for name, body := range map[string][]byte{"Demo.tar.gz": tgz.Bytes(), "Demo.zip": zipped.Bytes()} {
 		t.Run(name, func(t *testing.T) {
-			s := Store{State: t.TempDir()}
+			s := testStore(t)
 			st, err := s.Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, body)), Shown: name})
 			if err != nil {
 				t.Fatal(err)
@@ -422,7 +426,7 @@ func TestAnArchiveFileIsUnpackedAndItsOneAppFound(t *testing.T) {
 		})
 	}
 	t.Run("not an archive", func(t *testing.T) {
-		_, err := Store{State: t.TempDir()}.Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, []byte("not a tar at all"))), Shown: "x.bin"})
+		_, err := testStore(t).Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, []byte("not a tar at all"))), Shown: "x.bin"})
 		if e := refusal(t, err); e.What != "x.bin isn't an app Frostline can read." {
 			t.Fatalf("got %+v", e)
 		}
@@ -436,13 +440,13 @@ func TestAnArchiveFileIsUnpackedAndItsOneAppFound(t *testing.T) {
 			_, _ = w.Write([]byte("x"))
 		}
 		_ = w.Close()
-		_, err := Store{State: t.TempDir()}.Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, b.Bytes())), Shown: "two.tar"})
+		_, err := testStore(t).Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, b.Bytes())), Shown: "two.tar"})
 		if e := refusal(t, err); e.What != "two.tar holds 2 apps: A.app, B.app." {
 			t.Fatalf("got %+v", e)
 		}
 	})
 	t.Run("a folder holding the app", func(t *testing.T) {
-		s := Store{State: t.TempDir()}
+		s := testStore(t)
 		var entries []entry
 		entries = append(entries, entry{name: "Demo.app", typeflag: tar.TypeDir, mode: 0o755})
 		for _, e := range goodApp() {
@@ -502,7 +506,7 @@ func TestNativeChanged(t *testing.T) {
 }
 
 func TestAResourcesOnlyAddRefusesANativeChange(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	st := mustStage(t, s, tarOf(t, goodApp()))
 	if _, err := s.Install(st, &ports.AppPlan{ResourcesOnly: true}); refusal(t, err).What != "native files changed → build and add" {
 		t.Fatalf("a resources-only add with nothing installed: %v", err)
@@ -523,7 +527,7 @@ func TestAResourcesOnlyAddRefusesANativeChange(t *testing.T) {
 // The review of #1783 (N1): a shared add filed in STATE/apps itself and set that folder to 0755, widening the 0700 the install
 // lock made it on a fresh box. A member's own folder is still set to 0755.
 func TestAnAddLeavesTheRegistryFolderModeAlone(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	apps := filepath.Join(s.State, "apps")
 	if err := os.Mkdir(apps, 0o700); err != nil {
 		t.Fatal(err)
@@ -548,7 +552,7 @@ func TestAnAddLeavesTheRegistryFolderModeAlone(t *testing.T) {
 
 // The review of #1783 (N3): a core killed in the middle of an add left its staging folder, and nothing removed it.
 func TestAStaleStagingFolderIsSweptAtStart(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	tmp := filepath.Join(s.State, "tmp")
 	old := time.Now().Add(-3 * time.Hour)
 	for _, name := range []string{"add-dead", "add-live", "other-dead", "add-link"} {
@@ -583,15 +587,26 @@ func TestAStaleStagingFolderIsSweptAtStart(t *testing.T) {
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatalf("a link was followed: %v", err)
 	}
-	if err := (Store{State: t.TempDir()}).Sweep(time.Hour); err != nil {
+	if err := (testStore(t)).Sweep(time.Hour); err != nil {
 		t.Fatalf("no tmp folder: %v", err)
 	}
 	// opening the registry at start sweeps what a dead add left
 	if err := os.Chtimes(filepath.Join(tmp, "add-live"), old, old); err != nil {
 		t.Fatal(err)
 	}
-	NewStore(s.State)
+	NewStore(t.Context(), s.State, s.Book)
 	if _, err := os.Lstat(filepath.Join(tmp, "add-live")); err == nil {
 		t.Fatal("a stale staging folder survived the start")
 	}
+}
+
+// testStore is a registry in a fresh state folder, its records in a real store.
+func testStore(t *testing.T) Store {
+	t.Helper()
+	book, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "s.sqlite"), sqlite.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = book.Close() })
+	return Store{State: t.TempDir(), Book: book}
 }

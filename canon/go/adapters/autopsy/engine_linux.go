@@ -65,6 +65,8 @@ func (e *Engine) Analyze(ctx context.Context, req *ports.AutopsyRequest) (ports.
 	switch {
 	case verified != nil:
 		session = verified
+	case inRuns && len(req.Saved) > 0:
+		session, _ = activeSession(req.Saved) // the core's copy; a run an older kit left has the file
 	case inRuns:
 		session = domain.ReadSession(run, opt)
 	}

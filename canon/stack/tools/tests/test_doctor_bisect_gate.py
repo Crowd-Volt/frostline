@@ -1,6 +1,5 @@
 """`doctor --bisect RUN` opens a run's record and launches that record's app: on a team box the run is read-gated first."""
 
-import json
 import os
 import sys
 import tempfile
@@ -8,6 +7,10 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+import session_store_fake as SSF
+
+SSF.install()  # the run copy of a session record is the core's: a fake of its _session verb answers
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
@@ -30,7 +33,9 @@ class BisectReadsOnlyReadableRuns(unittest.TestCase):
                 "ui": False,
                 "app": {"source": str(self.state / app)},
             }
-            (self.runs / run / "session.json").write_text(json.dumps(record))
+            SSF.put_run(
+                self.runs / run, record
+            )  # the core keeps each run's copy of its session record in its store
         with (
             mock.patch.dict(
                 os.environ,
@@ -87,9 +92,7 @@ class BisectReadsOnlyReadableRuns(unittest.TestCase):
     def test_a_folder_outside_the_runs_is_refused(self) -> None:
         outside = self.state / "elsewhere"
         outside.mkdir()
-        (outside / "session.json").write_text(
-            (self.runs / "agent-alice" / "session.json").read_text()
-        )
+        SSF.put_run(outside, SSF.STORE.runs["agent-alice"])
         kind, launched = self.bisect(str(outside))
         self.assertIn(kind, ("not-found", "permission"))
         self.assertEqual(launched, [])

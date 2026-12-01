@@ -30,7 +30,7 @@ Short file names used below:
 1. **`frostline add SRC`** (`fl:cmd_add`, `flh:add_app`)
    - Unpacks SRC: a `.app`, a folder holding exactly one `.app`, or a zip/tar holding one (`flh:unpack_source`).
    - Checks it (`flh:check_build`) and moves it to `STATE/apps/<Name>.app`.
-   - Writes the `<Name>.source.json` sidecar.
+   - Records the build it came from (`{sig, copy, at}`) in the state store (table `app_records`; before alpha-4.39 a `<Name>.source.json` file).
    - Unless `--no-warm` is given, runs a traced warm-up `up`, takes a screenshot and runs `down`. Then one more launch records the first-touch order (`fl:_prewarm_order`).
    - If the app needs the hosted services, queues a LaunchServices prep in the background (`fl:_bg_ls_queue`). M
 2. **`frostline up NAME|PATH`** (`fl:cmd_up`)
@@ -116,8 +116,8 @@ Consequences for the build stream:
 | field | who computes it | where stored | required or derivable | code |
 |---|---|---|---|---|
 | The added copy | `add` (replaces an earlier one of the same name) | `STATE/apps/<Name>.app`. Name = `--name`, else the bundle's stem. | the source of truth for `up NAME` | M `flh:295-336` |
-| Add identity | `add`: `source_sig` (a `.app`: tree of relpath, size, mtime_ns, mode, link; an archive: size, mtime and first/last MiB) and a digest of the copy's tree | `STATE/apps/<Name>.source.json` `{sig, copy, at}` | derivable. When it matches and the copy is untouched, `add` returns `unchanged` (no copy, no warm-up), so the order records stay current. | M `flh:247-292`, `fl:5120-5144` |
-| Saved launch recipe | `up` | `STATE/apps/<Name>.launch.json` | optional | M `flh:217-224` |
+| Add identity | `add`: `source_sig` (a `.app`: tree of relpath, size, mtime_ns, mode, link; an archive: size, mtime and first/last MiB) and a digest of the copy's tree | state store, `app_records.source` `{sig, copy, at}` | derivable. When it matches and the copy is untouched, `add` returns `unchanged` (no copy, no warm-up), so the order records stay current. | M `flh:247-292`, `fl:5120-5144` |
+| Saved launch recipe | `up` | state store, `app_records.launch` | optional | M `flh:217-224` |
 | Name mapping | `up NAME` matches an exact name, then normalised name, display name or bundle id, then a unique substring; also `settings` | - | derived on each call | M `flh:120-142` |
 | Staged input | every `up` (`stage_app`): receipt = kind, source path, app_name, bundle_id, executable, version, minimum_os, platforms, entries, embedded_js_bundle. Dir = sanitised bid + first 12 hex of sha256(receipt). An identical receipt reuses the dir; otherwise it is rebuilt. | `STATE/frostline-apps/<bid>-<d12>/{receipt.json, expanded/<Name>.app}`. **Never pruned** (no deleting code found). | derivable. `launch.py` and `run.py` assert the receipt sha256. | M `fl:775-838`, `launch:603-605`, `run.py:1466-1478` |
 | LaunchServices registration | `frostline-lsregister` (a provider helper with its own `__TEXT,__entitlements`), spawned by DisplayHost: `registerApplicationDictionary` with `ApplicationType=User`, `CFBundleIdentifier`, `Path=/Volumes/SystemRoot<staged path>`, `IsContainerized=NO`, `SignerIdentity="Apple Development"`, `CodeInfoIdentifier=bid`, `_LSBundlePlugins`. The app waits for `frames/lsregister.ready` for up to 30 s (120 s on a seed launch), retried once. | inside lsd's store | derivable. Runs whenever the `lsd` token is set: the default generic route (C72: share group plus the LaunchServices half) and the services route. `nolsd`/`noshare`/`noservices` turn it off. | M `launch:242-251`, `launch:444-446,488-499`, `run.py:2557-2600`, `ls_register.m:316-383` |
@@ -159,7 +159,7 @@ The case: one app is installed and running, the build changes only the main exec
 | item | key or check | after an executable-only (or one-framework) edit | code |
 |---|---|---|---|
 | Staged copy `STATE/frostline-apps/<bid>-<d12>/` | d12 = sha256 of the receipt, which lists every entry's sha256 and the source path | **a new directory and a full copy of the bundle on every edit**. Old directories are never deleted, so disk use grows by one bundle per edit. M (no deleting code). | M `fl:stage_app` (`fl:775-838`) |
-| `STATE/apps/<Name>.app` (only when going through `add`) | `.source.json` tree sig (relpath, size, mtime_ns, mode, link) | changed, so `add` copies the build again. The old copy is removed (rename, then rmtree), so it does not grow. | M `flh:add_app`, `flh:added_unchanged` |
+| `STATE/apps/<Name>.app` (only when going through `add`) | the stored tree sig (`app_records.source`: relpath, size, mtime_ns, mode, link) | changed, so `add` copies the build again. The old copy is removed (rename, then rmtree), so it does not grow. | M `flh:add_app`, `flh:added_unchanged` |
 | Content verdicts | (dev, inode, size, mtime_ns, ctime_ns) per file | only the changed files are hashed again | M `verdict_store.py:1-7` |
 | First-touch order record | key = sha256(resolved app path, sha256(`runtime-base.json`), variant). **No executable identity or hash.** | The same record is still **replayed**, not rejected. Its app entries name files in the previous staged directory. That directory still exists with the same identities, so the replay reads the **old** copy's pages, and the new copy gets no prefetch (its pages are freshly written, so it is mostly resident anyway: I). `freshness()` reports `files` only when under 75% of the record's bytes still match. The app is usually a small share next to the runtime and shared cache (I), so the record stays "current" and is not recorded again. | M `fl:readahead_order_key` (`fl:1106-1114`), `ra:replay_order`, `ra:freshness` |
 | Kept LaunchServices registration | key = (store key, **resolved staged path**, sha256(Info.plist), executable size/mtime_ns/**inode**) | **missed on every edit** (new staged path and new inode). The registration helper runs again, and the app waits for `lsregister.ready` (up to 30 s). The `run.py` comment measured 4.0-6.8 s per registration. A new `PROT/lsd-store/app-<key>/` copy of the store is written each time and never pruned. | M `run.py:530-543`, `run.py:2235-2248`, `run.py:2585-2587` |
@@ -335,7 +335,7 @@ Build-side practice that keeps today's checks happy (no hint files needed):
 
 - **Re-add without new inodes.** `add` keeps a build as `unchanged` only when the tree's relpath, size, **mtime_ns**, mode and link targets all match (`flh:_tree_rows`). Copy builds with preserved mtimes (`cp -p`, `rsync -a`) and keep `--name` stable. The order key also contains the resolved app path, so a temporary `up --app /tmp/x.app` path gets a new key every time, and no `missing` record is queued for a path outside `STATE/apps`. M `fl:1264-1269`
 - **Bundle shape:** a thin or fat arm64 Mach-O with `LC_BUILD_VERSION` platform iOS simulator. Entitlements in `__TEXT,__entitlements` when the app needs groups or keychain sharing. Symlinks that stay inside the bundle. `CFBundleSupportedPlatforms` containing `iPhoneSimulator` (or absent).
-- **Deletion test** (proves the hints are optional): remove `PROT/readahead/o*.order.marshal`, `PROT/lsd-store/app-*`, `STATE/apps/<Name>.source.json` and `STATE/frostline-apps/<bid>-*`. The next `add`/`up` derives all of them again (sections 2 and 3).
+- **Deletion test** (proves the hints are optional): remove `PROT/readahead/o*.order.marshal`, `PROT/lsd-store/app-*`, the app's `source` record in the state store and `STATE/frostline-apps/<bid>-*`. The next `add`/`up` derives all of them again (sections 2 and 3).
 
 ## 6. Version differences that matter here
 

@@ -10,6 +10,7 @@ import (
 	"frostline/domain/lifecycle"
 	"frostline/domain/status"
 	"frostline/internal/statelayout"
+	"frostline/ports"
 )
 
 // LifecycleBook is the core's store as the lifecycle reads ask of it.
@@ -18,6 +19,7 @@ type LifecycleBook interface {
 	DeviceOwners(ctx context.Context) (map[string]string, error)
 	ClaimDeviceOwner(ctx context.Context, device, owner string) (bool, error)
 	RunOwners(ctx context.Context) (map[string]string, error)
+	ports.AppBook
 }
 
 // Lifecycle is ports.LifecycleHost on a Linux host: the store for sessions and owners, the kit and state folders for the rest.
@@ -79,7 +81,14 @@ func (l *Lifecycle) Profiles() ([]status.Profile, error) { return ReadProfiles(l
 func (l *Lifecycle) DeviceTypes() ([]lifecycle.DeviceType, error) { return ReadDeviceTypes(l.Home) }
 
 // Apps implements ports.LifecycleHost.
-func (l *Lifecycle) Apps(caller string) ([]lifecycle.App, error) { return ReadApps(l.State, caller) }
+func (l *Lifecycle) Apps(caller string) ([]lifecycle.App, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), appRecordTimeout)
+	defer cancel()
+	return ReadApps(ctx, l.Book, l.State, caller)
+}
+
+// appRecordTimeout bounds the read of the registry's records (a busy database answers within its own busy timeout).
+const appRecordTimeout = 10 * time.Second
 
 // AppsDir implements ports.LifecycleHost.
 func (l *Lifecycle) AppsDir() string { return filepath.Join(l.State, "apps") }

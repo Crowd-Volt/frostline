@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -56,13 +57,21 @@ func TestSessionHandlerRolesAndOperations(t *testing.T) {
 	if out, res := sessionCall(t, h, serviceUser, args(map[string]string{"action": "put", "device": "d1", "doc": doc})); out.Code != 0 || string(res["wrote"]) != "true" {
 		t.Fatalf("put: %+v %v", out, res)
 	}
-	// the run mirror is written by the core, without the secrets file path
-	mirror, err := os.ReadFile(filepath.Join(state, "runs", "s1", "session.json")) //nolint:gosec // a file the test just had the handler write
-	must(t, err)
+	// the run's copy is kept by the core, in the store and not in the run folder, without the secrets file path
+	if _, err := os.Lstat(filepath.Join(state, "runs", "s1", "session.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a session.json projection was written to the run folder: %v", err)
+	}
+	_, copied := sessionCall(t, h, serviceUser, args(map[string]string{"action": "run-get", "device": "s1"}))
 	var projected map[string]any
-	must(t, json.Unmarshal(mirror, &projected))
+	must(t, json.Unmarshal(copied["doc"], &projected))
 	if projected["id"] != "s1" || projected["secrets"].(map[string]any)["file"] != nil { //nolint:forcetypeassert // the test's own document
-		t.Fatalf("projection %s", mirror)
+		t.Fatalf("run copy %s", copied["doc"])
+	}
+	if _, none := sessionCall(t, h, serviceUser, args(map[string]string{"action": "run-get", "device": "other"})); string(none["doc"]) != "null" {
+		t.Fatalf("a run with no copy: %s", none["doc"])
+	}
+	if _, recent := sessionCall(t, h, serviceUser, args(map[string]string{"action": "run-recent", "device": "5"})); !strings.Contains(string(recent["runs"]), `"run":"s1"`) {
+		t.Fatalf("recent runs: %s", recent["runs"])
 	}
 	// merge: a stale expect writes nothing; a matching one writes only the named fields
 	if _, res := sessionCall(t, h, serviceUser, args(map[string]string{"action": "merge", "device": "d1", "doc": `{"id":"s1","state":"ready"}`,
@@ -79,13 +88,12 @@ func TestSessionHandlerRolesAndOperations(t *testing.T) {
 	if got["state"] != "ready" || got["run"] != filepath.Join(state, "runs", "s1") {
 		t.Fatalf("after merge %v", got)
 	}
-	// boot records: the store and the run's boot.json projection
+	// boot records: the store only
 	if out, _ := sessionCall(t, h, serviceUser, args(map[string]string{"action": "boot-put", "device": "s1", "doc": `{"boot_s":12.5}`})); out.Code != 0 {
 		t.Fatalf("boot-put: %+v", out)
 	}
-	b, rerr := os.ReadFile(filepath.Join(state, "runs", "s1", "boot.json")) //nolint:gosec // a file the test just had the handler write
-	if rerr != nil || !json.Valid(b) {
-		t.Fatalf("boot.json projection: %q %v", b, rerr)
+	if _, err := os.Lstat(filepath.Join(state, "runs", "s1", "boot.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a boot.json projection was written to the run folder: %v", err)
 	}
 	if _, res = sessionCall(t, h, serviceUser, args(map[string]string{"action": "boot-get", "device": "s1"})); string(res["doc"]) != `{"boot_s":12.5}` {
 		t.Fatalf("boot-get %s", res["doc"])
@@ -225,5 +233,83 @@ func TestSessionListPagesFitOneFrame(t *testing.T) {
 	}
 	if len(seen) != records || pages < 3 {
 		t.Fatalf("%d records in %d pages", len(seen), pages)
+	}
+}
+
+// The Python `up` reads who added a shared app and its stored recipe, and saves a recipe, through _session: the registry's records
+// are rows of the store, and nothing of them is a file beside the app.
+func TestSessionServesTheAppRegistrysRecords(t *testing.T) {
+	store := testOwners(t)
+	h := sessionHandler(store, fixedAdmins{}, t.TempDir())
+	args := func(m map[string]string) string { return jsonArg(t, m) }
+	by := "alice"
+	must(t, store.PutAppAdded(t.Context(), "Demo", &by, nil))
+	if out, _ := sessionCall(t, h, serviceUser, args(map[string]string{"action": "app-launch-put", "device": "Demo", "doc": `{"recipe":{"minutes":5,"_owner":"alice"}}`})); out.Code != 0 {
+		t.Fatalf("app-launch-put: %+v", out)
+	}
+	_, res := sessionCall(t, h, serviceUser, args(map[string]string{"action": "app-list"}))
+	var listed struct {
+		Apps map[string]struct {
+			By     *string         `json:"by"`
+			Launch json.RawMessage `json:"launch"`
+		} `json:"apps"`
+	}
+	must(t, json.Unmarshal(mustMarshal(t, res), &listed))
+	if got := listed.Apps["Demo"]; got.By == nil || *got.By != "alice" || string(got.Launch) != `{"recipe":{"minutes":5,"_owner":"alice"}}` {
+		t.Fatalf("app-list: %+v", listed)
+	}
+	// no document clears the recipe; a name that is no entry is a usage error; a member never calls it
+	if out, _ := sessionCall(t, h, serviceUser, args(map[string]string{"action": "app-launch-put", "device": "Demo"})); out.Code != 0 {
+		t.Fatalf("clear: %+v", out)
+	}
+	if rec, _, _ := store.AppRecord(t.Context(), "Demo"); rec.Launch != nil {
+		t.Fatalf("the recipe is still stored: %s", rec.Launch)
+	}
+	if out, _ := sessionCall(t, h, serviceUser, args(map[string]string{"action": "app-launch-put", "device": "../x", "doc": `{}`})); out.Code == 0 {
+		t.Fatal("an entry outside the registry was accepted")
+	}
+	if out, _ := sessionCall(t, h, principal.Principal{Account: "mallory", Role: principal.RoleMember}, args(map[string]string{"action": "app-list"})); out.Code == 0 {
+		t.Fatal("a member read the registry's records")
+	}
+}
+
+func mustMarshal(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	must(t, err)
+	return b
+}
+
+// A direct admin's write of a recipe is held to the registry's rule: their own app, or a shared one they added, and a recipe marked
+// as theirs.
+func TestAnAdminWritesOnlyTheirOwnRecipes(t *testing.T) {
+	store := testOwners(t)
+	h := sessionHandler(store, fixedAdmins{in: []string{"ada"}}, t.TempDir())
+	ada := principal.Principal{Account: "ada", Role: principal.RoleAdmin}
+	args := func(entry, doc string) string { return jsonArg(t, map[string]string{"action": "app-launch-put", "device": entry, "doc": doc}) }
+	adder := "ada"
+	other := "bob"
+	must(t, store.PutAppAdded(t.Context(), "Mine", &adder, nil))
+	must(t, store.PutAppAdded(t.Context(), "Theirs", &other, nil))
+	must(t, store.PutAppAdded(t.Context(), "NoAdder", nil, nil))
+	for _, c := range []struct {
+		entry, doc string
+		allowed    bool
+	}{
+		{"Mine", `{"recipe":{"minutes":5,"_owner":"ada"}}`, true},
+		{"ada/Own", `{"recipe":{"minutes":5}}`, true},
+		{"Theirs", `{"recipe":{"minutes":5,"_owner":"ada"}}`, false},
+		{"bob/Own", `{"recipe":{}}`, false},
+		{"NoAdder", `{"recipe":{}}`, false},
+		{"Mine", `{"recipe":{"_owner":"bob"}}`, false},
+		{"Nowhere", `{"recipe":{}}`, false},
+	} {
+		out, _ := sessionCall(t, h, ada, args(c.entry, c.doc))
+		if (out.Code == 0) != c.allowed {
+			t.Errorf("%s %s: code %d, allowed %v", c.entry, c.doc, out.Code, c.allowed)
+		}
+	}
+	if out, _ := sessionCall(t, h, serviceUser, args("Theirs", `{"recipe":{"_owner":"bob"}}`)); out.Code != 0 {
+		t.Fatalf("the service writes what Python checked: %+v", out)
 	}
 }

@@ -3,7 +3,6 @@
 package lifecycleverbs
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -12,17 +11,16 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"frostline/api/wire"
 	"frostline/domain/lifecycle"
+	"frostline/ports"
 	"frostline/schema"
 	"frostline/service"
 	"frostline/service/authz"
@@ -42,6 +40,13 @@ type Store interface {
 	RunOwner(ctx context.Context, run string) (string, bool, error)
 	PutBoot(ctx context.Context, run string, doc []byte) error
 	Boot(ctx context.Context, run string) ([]byte, bool, error)
+	// PutRunDoc, RunDoc and RecentRunDocs keep the run's own copy of its session record (ports.RunSession).
+	PutRunDoc(ctx context.Context, run string, kind ports.RunDocKind, doc []byte) error
+	RunDoc(ctx context.Context, run string, kind ports.RunDocKind) ([]byte, bool, error)
+	RecentRunDocs(ctx context.Context, kind ports.RunDocKind, limit int) ([]ports.RunDocRow, error)
+	// AppRecords, PutAppLaunch: the app registry's records, which the Python `up` reads and writes through _session.
+	AppRecords(ctx context.Context) (map[string]ports.AppRecord, error)
+	PutAppLaunch(ctx context.Context, entry string, launch []byte) error
 	// IsRecordError reports a refusal of a malformed key, run id or document (a usage error, not a store failure).
 	IsRecordError(err error) bool
 	// ValidRun reports whether run is a run id a record can name.
@@ -72,7 +77,7 @@ var (
 // soloKey is the store key of the solo session, which no device record owns.
 const soloKey = "@solo"
 
-var errSessionUsage = errors.New("usage: _session get|put|merge|list DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get RUN [--doc JSON]")
+var errSessionUsage = errors.New("usage: _session get|put|merge|list DEVICE [--doc JSON] [--fields JSON] [--expect JSON] | _session boot-put|boot-get|run-get RUN [--doc JSON] | _session run-recent N | _session app-list | _session app-launch-put ENTRY [--doc JSON]")
 
 // Native is _session, ready to register. A put or a merge converges (a replace; a compare-and-set that a repeat finds already
 // done), and a get or a list reads.
@@ -89,12 +94,15 @@ func (h *Session) Native() service.Native {
 //	                                       snapshot, or {"expired": true}: the snapshot is gone, list again
 //	_session boot-put RUN --doc D        → {"wrote": true}
 //	_session boot-get RUN                → {"doc": {...}|null}
+//	_session run-get RUN                 → {"doc": {...}|null}          the run's own copy of its session record
+//	_session run-recent N                → {"runs": [{"run": ID, "doc": {...}}]}   the N runs written last, newest first
+//	_session app-list                    → {"apps": {ENTRY: {"by": ACCOUNT|null, "launch": {...}|null}}}   the registry's records
+//	_session app-launch-put ENTRY --doc D → {"wrote": true}              replace an app's stored launch recipe (no doc clears it)
 //
 // DEVICE is a device name or "@solo". The service account, root and a frostline-admin's direct shell may call it
 // (directAdmin: the lab and dev route runs the CLI as that admin); members and restricted origins are refused. That admin
-// reads every record (ps, devices and doctor need it) and writes under _owner's rule (mayWrite). The core
-// writes RUN/session.json and RUN/boot.json after a put, merge or boot-put as projections for `run show`, report and doctor:
-// never read back as authority.
+// reads every record (ps, devices and doctor need it) and writes under _owner's rule (mayWrite). After a put or a merge the core
+// keeps the run's own copy of the record (run-get, run-recent): `run show`, report and doctor read it, never as authority.
 func (h *Session) Handle(ctx context.Context, c *service.Request) (service.Reply, error) {
 	box := c.Box()
 	if !box && !h.DirectAdmin(c) {
@@ -180,7 +188,7 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		if err != nil {
 			return nil, err
 		}
-		h.projectSession(doc)
+		h.keepRunCopy(ctx, doc)
 		return map[string]any{"wrote": true, "rev": rev}, nil
 	case "merge":
 		var fields []string
@@ -198,10 +206,6 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 		if err := store.PutBoot(ctx, key, doc); err != nil {
 			return nil, err
 		}
-		var pretty bytes.Buffer
-		if json.Indent(&pretty, doc, "", " ") == nil {
-			h.projectRunFile(key, "boot.json", pretty.Bytes())
-		}
 		return map[string]any{"wrote": true}, nil
 	case "boot-get":
 		got, found, err := store.Boot(ctx, key)
@@ -209,6 +213,21 @@ func (h *Session) run(ctx context.Context, action, key string, args *schema.Inte
 			return nil, err
 		}
 		return map[string]any{"doc": rawOrNull(got, found)}, nil
+	case "run-get":
+		got, found, err := store.RunDoc(ctx, key, ports.RunSession)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"doc": rawOrNull(got, found)}, nil
+	case "run-recent":
+		return h.recentRuns(ctx, key)
+	case "app-list":
+		return h.appList(ctx)
+	case "app-launch-put":
+		if err := store.PutAppLaunch(ctx, key, orNil(doc)); err != nil {
+			return nil, err
+		}
+		return map[string]any{"wrote": true}, nil
 	}
 	return nil, errSessionUsage
 }
@@ -221,7 +240,7 @@ func (h *Session) merge(ctx context.Context, key string, doc []byte, fields []st
 	}
 	if wrote {
 		if merged, _, found, gerr := h.Store.Session(ctx, key); gerr == nil && found {
-			h.projectSession(merged)
+			h.keepRunCopy(ctx, merged)
 		}
 	}
 	return wrote, rev, nil
@@ -263,6 +282,8 @@ func (h *Session) mayWrite(ctx context.Context, account, action, key string, doc
 	var runs []string
 	var device string
 	switch action {
+	case "app-launch-put":
+		return h.mayWriteRecipe(ctx, account, key, doc)
 	case "boot-put":
 		runs = []string{key}
 	case "put", "merge":
@@ -311,6 +332,38 @@ func (h *Session) mayWrite(ctx context.Context, account, action, key string, doc
 	}
 	return nil
 }
+
+// mayWriteRecipe holds a person's write of an app's launch recipe to the registry's rule: the account's own `OWNER/NAME`, or a shared
+// app that account added, and a recipe marked as that account's (the service's own calls are not asked: Python has already
+// checked recipe_allowed).
+func (h *Session) mayWriteRecipe(ctx context.Context, account, entry string, doc []byte) error {
+	owner, _, namespaced := strings.Cut(entry, "/")
+	if !namespaced {
+		records, err := h.Store.AppRecords(ctx)
+		if err != nil {
+			return err
+		}
+		by := records[entry].AddedBy
+		if by == nil {
+			return errSessionApp
+		}
+		owner = *by
+	}
+	if owner != account {
+		return errSessionApp
+	}
+	var recipe struct {
+		Recipe map[string]json.RawMessage `json:"recipe"`
+	}
+	if len(doc) > 0 && json.Unmarshal(doc, &recipe) == nil {
+		if mark, ok := recipe.Recipe["_owner"]; ok && string(mark) != strconv.Quote(account) {
+			return errSessionApp
+		}
+	}
+	return nil
+}
+
+var errSessionApp = errors.New("_session: an app's launch recipe is its adder's (an admin's direct shell writes only their own)")
 
 // errSessionRunKey refuses a record whose keys spell `run` in another case. encoding/json matches struct keys
 // case-insensitively (the last one wins), while the store and every reader use the exact key, so such a record could
@@ -430,9 +483,10 @@ func parseExpect(text string) (map[string]json.RawMessage, error) {
 	return expect, nil
 }
 
-// projectSession writes the run mirror RUN/session.json for a session record (frostline_runs.mirror_session): the record
-// minus the secrets file path. Advisory, like the mirror it replaces: a run that is gone or not writable is logged, not an error.
-func (h *Session) projectSession(doc []byte) {
+// keepRunCopy keeps the run's own copy of a session record (frostline_runs.mirror_session): the record minus the secrets file
+// path, a document of the store under the run's id. `run show`, doctor and report read it after a later `up` has replaced the
+// device's record. Advisory, like the mirror it replaces: a copy that cannot be kept is logged, not an error.
+func (h *Session) keepRunCopy(ctx context.Context, doc []byte) {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(doc, &m) != nil || m == nil {
 		return
@@ -448,45 +502,56 @@ func (h *Session) projectSession(doc []byte) {
 	} else {
 		delete(m, "secrets")
 	}
-	out, err := json.MarshalIndent(m, "", " ")
+	out, err := json.Marshal(m)
 	if err != nil {
 		return
 	}
-	if name := filepath.Base(run); run == filepath.Join(h.State, "runs", name) {
-		h.projectRunFile(name, "session.json", out)
+	name := filepath.Base(run)
+	if run != filepath.Join(h.State, "runs", name) || h.Store.ValidRun(name) != nil {
+		return
+	}
+	if err = h.Store.PutRunDoc(ctx, name, ports.RunSession, out); err != nil {
+		slog.Warn("run copy of the session record not kept", "run", name, "err", err)
 	}
 }
 
-// projectRunFile atomically writes runs/RUN/NAME under the state root, never through a link out of it.
-func (h *Session) projectRunFile(run, name string, body []byte) {
-	if h.Store.ValidRun(run) != nil {
-		return
+// recentRuns is `run-recent N`: the copies of the session records of the N runs written last, newest first.
+func (h *Session) recentRuns(ctx context.Context, count string) (any, error) {
+	limit, err := strconv.Atoi(count)
+	if err != nil || limit < 1 {
+		return nil, fmt.Errorf("%w: run-recent takes a number of runs", errSessionUsage)
 	}
-	root, err := os.OpenRoot(h.State)
+	rows, err := h.Store.RecentRunDocs(ctx, ports.RunSession, limit)
 	if err != nil {
-		slog.Warn("run projection skipped", "run", run, "file", name, "err", err)
-		return
+		return nil, fmt.Errorf("recent runs: %w", err)
 	}
-	defer func() { _ = root.Close() }()
-	dir := filepath.Join("runs", run)
-	if info, serr := root.Lstat(dir); serr != nil || !info.IsDir() {
-		return
+	runs := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		runs = append(runs, map[string]any{"run": row.Run, "doc": json.RawMessage(row.Doc)})
 	}
-	tmp := filepath.Join(dir, "."+name+"."+strconv.Itoa(os.Getpid()))
-	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o644)
-	if err == nil {
-		_, werr := f.Write(append(body, '\n'))
-		err = errors.Join(werr, f.Close())
-		if err == nil {
-			err = root.Rename(tmp, filepath.Join(dir, name))
-		}
-		if err != nil {
-			_ = root.Remove(tmp)
-		}
-	}
+	return map[string]any{"runs": runs}, nil
+}
+
+// appList is `app-list`: what the registry knows of each app besides its files, by entry: {"by": ACCOUNT|null, "launch": {...}|null}.
+// The Python `up` reads who may replay and save a recipe, and the stored recipe, from it.
+func (h *Session) appList(ctx context.Context) (any, error) {
+	records, err := h.Store.AppRecords(ctx)
 	if err != nil {
-		slog.Warn("run projection not written", "run", run, "file", name, "err", err)
+		return nil, fmt.Errorf("app records: %w", err)
 	}
+	out := make(map[string]map[string]any, len(records))
+	for entry, rec := range records {
+		out[entry] = map[string]any{"by": rec.AddedBy, "launch": rawOrNull(rec.Launch, rec.Launch != nil)}
+	}
+	return map[string]any{"apps": out}, nil
+}
+
+// orNil is nil for an empty document: the record is cleared.
+func orNil(doc []byte) []byte {
+	if len(doc) == 0 {
+		return nil
+	}
+	return doc
 }
 
 // Get is a session record as the store holds it, for the verbs that read and write one themselves.

@@ -73,7 +73,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/workspace/workspace.go:Sweep",                          // host: lists the core-owned private root to remove what a stopped core left
 		"adapters/workspace/namespace_linux.go:CheckNamespaces",          // host: /proc of the core itself
 		"adapters/workspace/namespace_linux.go:checkCoreIOProcess",       // host: /proc of the core itself
-		"service/verbs/lifecycle/session.go:projectRunFile",              // host: the run's projection, written under an os.Root of the state folder
 		"service/verbs/lifecycle/test.go:globRuns",                       // host: the .xctestrun files of the core's own copy of a caller's products
 		"service/verbs/lifecycle/test.go:readSummary",                    // host: the summary the test runner published in the call's private folder
 		"service/verbs/lifecycle/test.go:openPlain",                      // host: one file of the call's private folder, O_NOFOLLOW|O_NONBLOCK, regular, one link
@@ -177,6 +176,8 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/status_kit_linux.go:readBounded",             // host: reads the installed kit's own files
 		"adapters/hostfacts/status_kit_linux.go:ReadProfiles",            // host: lists the kit's device profiles
 		"adapters/hostfacts/status_linux.go:readStatusRecord",            // host: host session and owner records, owner and mode checked
+		"adapters/appstore/legacy.go:legacyFiles",                        // host: an older kit's sidecar files beside the apps, listed to be imported once
+		"adapters/appstore/legacy.go:readLegacyRecord",                   // host: one of them, opened without following a link, checked a plain file of this account
 		"adapters/hostfacts/saved_data_linux.go:SavedStores",             // host: names the stores of the service's saved app data for a refusal
 		"adapters/hostfacts/saved_data_linux.go:savedBytes",              // host: a store's meta.json, O_NOFOLLOW|O_NONBLOCK, bounded
 		"adapters/hostfacts/run_records_linux.go:ReadAppExit",            // host: /proc/PID/stat of the app's process (its pid is a candidate the device wrote, never a path)
@@ -277,8 +278,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/hostfacts/lifecycle_host_linux.go:pidStart",            // host: /proc/PID/stat of a forward agent
 		"adapters/hostfacts/lifecycle_host_linux.go:ReadBgFrozen",        // host: the background build pause record in the agent folder
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadApps",           // host: the app registry folder (STATE/apps), bundle names only
-		"adapters/hostfacts/lifecycle_reads_linux.go:readApp",            // host: the .added.json of a registry app
-		"adapters/hostfacts/lifecycle_reads_linux.go:launchSettings",     // host: the .launch.json stored beside a registry app
 		"adapters/hostfacts/lifecycle_reads_linux.go:readRegistryPlist",  // host: a registry app Info.plist: no link, regular, at most 1 MiB, parsed by observe.ParseAppInfo (ruling 38 bounded parse)
 		"adapters/hostfacts/lifecycle_reads_linux.go:ReadDeviceTypes",    // host: the kit own device profiles
 		"adapters/hostfacts/settle_hold_linux.go:SettleHolder",           // host: the lock file a settle watch holds in its device's folder (the Python CLI waits on it)

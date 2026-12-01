@@ -21,6 +21,9 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import frostline_errors as ERR   # noqa: E402
 import frostline_runs as FRU   # noqa: E402
+import session_store_fake as SSF   # noqa: E402
+
+SSF.install()   # the run copy of a session record is the core's: a fake of its _session verb answers
 
 spec = importlib.util.spec_from_file_location('fl_doctor_djlf', HERE / 'frostline_doctor.py')
 D = importlib.util.module_from_spec(spec)
@@ -122,10 +125,9 @@ class Doctor(unittest.TestCase):
         bad, good = runs / 'dj-cards-4', runs / 'dj-cards-5'
         for p, s in ((bad, session(bad, 180, False)), (good, session(good, good_minutes, True))):
             (p / 'run').mkdir(parents=True)
-            (p / 'session.json').write_text(json.dumps(s))
+            SSF.put_run(p, s)   # the core keeps each run's copy of its session record in its store: the good run is the newer
         (bad / 'frames-logs').mkdir()
         (bad / 'frames-logs' / 'dns-sd.stderr').write_text(DAEMON_LINE + '\n')
-        os.utime(good / 'session.json', (2e9, 2e9))
         return bad, good
 
     def test_doctor_after_the_failed_launch_says_so_with_a_finding(self):
@@ -167,8 +169,7 @@ class Doctor(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             bad, good = self.make(d, good_minutes=180)
             self.assertIn('not a setting', D.analyze(str(bad))['findings'][0]['details']['compared']['sentence'])
-            s = json.loads((good / 'session.json').read_text())
-            (good / 'session.json').write_text(json.dumps(dict(s, recipe_sha256='k2')))
+            SSF.put_run(good, dict(SSF.STORE.runs[good.name], recipe_sha256='k2'))
             self.assertNotIn('compared', D.analyze(str(bad))['findings'][0]['details'])
 
     def test_the_one_line_answer_carries_the_failure_and_a_good_run_is_unchanged(self):

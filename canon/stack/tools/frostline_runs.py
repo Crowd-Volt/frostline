@@ -34,6 +34,12 @@ def _json(path):
         return None
 
 
+def _stored(action, run_dir):
+    import frostline_sessions as SS
+
+    return SS.run_doc(action, Path(run_dir).name)   # the run's copy of its session record or its boot record
+
+
 def _iso(t):
     try:
         return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(float(t)))
@@ -87,12 +93,13 @@ def resolve(name, runs_dir, session=None, owner=None, read_owner=None):
 
 
 def session_of(run_dir, candidates=()):
-    """the session record of RUN: a stored record (CANDIDATES) that still names it, else its own copy (RUN/session.json, written by the core)"""
+    """the session record of RUN: a stored record (CANDIDATES) that still names it, else its own copy (the core keeps one under the
+    run's id in its store)"""
     want = str(run_dir).rstrip('/')
     for s in candidates:   # a stored record that still names this run is the freshest
         if isinstance(s, dict) and str(s.get('run') or '').rstrip('/') == want:
             return s, 'session record'
-    s = _json(Path(run_dir) / 'session.json')
+    s = _stored('run-get', run_dir)
     if isinstance(s, dict) and s.get('run'):
         return s, 'run record'
     return None, None
@@ -424,7 +431,7 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
                      'up_s': round(s['ready_at'] - s['t_up'], 1) if s.get('ready_at') and s.get('t_up') else res0.get('up_s'),
                      'lived_s': round((s.get('ended') or now) - s['t_up'], 1) if s.get('t_up') else None,
                      'remaining_s': round(s['bound_end'] - now, 1) if s.get('bound_end') and state == 'ready' else None},
-           'boot': s.get('boot') or _json(run_dir / 'boot.json') or res0.get('boot'),
+           'boot': s.get('boot') or _stored('boot-get', run_dir) or res0.get('boot'),
            'end': None, 'runtime': None, 'calls': _calls(run_dir), 'logs': _log_files(run_dir, app_run, s.get('frames'))}
     if state in ('ended', 'failed', 'orphaned'):
         # the reason of a failed launch quotes the launcher's last lines (failure_detail): free text, so through the scrubber
@@ -454,8 +461,8 @@ def show(run_dir, session, how, kit, route, cli, device=None, alive=None, now=No
                     **{k: death.get(k) for k in ('pid', 'exit_status', 'exit_signal', 't_run_s', 'generation', 'kept', 'app_pid', 'log')},
                     **tails)}, **out)
     if not session:
-        out['note'] = ('this run has no session record of its own (it predates RUN/session.json, and a later `up` replaced the '
-                       'session file): state, times and end cause are not known; boot and calls come from the run\'s own files')
+        out['note'] = ('this run has no session record of its own (it predates the core\'s copy of its record, and a later `up` replaced the '
+                       'device\'s record): state, times and end cause are not known; boot and calls come from the run\'s own files')
     out['next'] = ('frostline logs --run %s --native --tail 40   (the app\'s last lines); frostline doctor %s   (what went wrong)'
                    % (run_dir.name, run_dir.name))
     if s.get('app_exit'):

@@ -1,9 +1,11 @@
 """The one Python client of the session store (root ruling 11-26 "one state store"; design DESIGN-lifecycle-go.md section 4).
 
 Who is up, in which state, whose, which prefix and supervisor pid lives only in frostline-core's SQLite store (the internal verb
-_session, canon/go/cmd/frostline-core). Nothing in the state tree is a session authority: RUN/session.json and RUN/boot.json are
-projections the core writes for `run show`, report and doctor. A store that cannot answer raises SessionStoreError, never "no
-session". The supervisor alone buffers its writes while the core is down (root ruling 1: core down != devices down)."""
+_session, canon/go/cmd/frostline-core). Nothing in the state tree is a session authority: the run's own copy of its record
+(run_session, recent_runs) and its boot record are documents of the same store, for `run show`, report and doctor. A store that
+cannot answer raises SessionStoreError, never "no session". The app registry's records (who added an app, its launch recipe)
+are in the store too. The supervisor alone buffers its writes while the core is down (root ruling 1: core down != devices
+down)."""
 
 import contextlib
 import errno
@@ -145,6 +147,44 @@ def list_all() -> dict[str, dict[str, Any]]:
                 return out
             got = _call("list", got["next"])
     raise SessionStoreError(errno.EAGAIN, "the session list changed under every read")
+
+
+# The run's own copy of its session record, its boot record and the app registry's records are advisory (run show, doctor, an app's
+# adder and recipe): a store that cannot answer is no record, which every reader treats as nobody's and nothing known (fail closed).
+
+
+def run_doc(action: str, run_id: str) -> dict[str, Any] | None:
+    """the run's own copy of its session record ('run-get') or its boot record ('boot-get'), None when there is none"""
+    try:
+        doc = _call(action, run_id).get("doc")
+    except OSError:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def run_session(run_id: str) -> dict[str, Any] | None:
+    return run_doc("run-get", run_id)
+
+
+def recent_runs(limit: int = 60) -> list[tuple[str, dict[str, Any]]]:
+    """the copies of the session records of the LIMIT runs written last, newest first: (run id, record)"""
+    try:
+        got = _call("run-recent", str(limit)).get("runs") or []
+    except OSError:
+        return []
+    return [(r["run"], r["doc"]) for r in got if isinstance(r.get("doc"), dict)]
+
+
+def app_records() -> dict[str, dict[str, Any]]:
+    """the app registry's records by entry ('NAME' or 'OWNER/NAME'): {'by': who added a shared app, 'launch': its stored recipe}"""
+    try:
+        return _call("app-list").get("apps") or {}
+    except OSError:
+        return {}
+
+
+def app_launch_write(entry: str, launch: Mapping[str, Any] | None) -> None:
+    _call("app-launch-put", entry, **({} if launch is None else {"doc": launch}))
 
 
 def boot_write(run_id: str, doc: Mapping[str, Any]) -> None:

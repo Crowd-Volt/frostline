@@ -12,7 +12,10 @@ from unittest import mock
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 os.environ.setdefault("FROSTLINE_HOME", str(TOOLS.parent))
+import session_store_fake as SSF  # noqa: E402
 from frostline_commands import lifecycle  # noqa: E402
+
+SSF.install()  # the run's copy of its session record is the core's: a fake of its _session verb answers
 
 
 def _args(phase: str, **kw: object) -> argparse.Namespace:
@@ -44,13 +47,12 @@ class _Fail(Exception):
 
 
 def _projection(state: Path, sid: str, fields: dict) -> dict:
-    """the copy of session SID's record the core wrote to its run folder (runs/SID/session.json), as the core writes it"""
+    """the copy of session SID's record the core keeps in its store under the session's run, as the core keeps it"""
     run = state / "runs" / sid
     run.mkdir(parents=True, mode=0o755, exist_ok=True)
     os.chmod(run, 0o755)
     doc = {"id": sid, "device": "d1", "run": str(run), **fields}
-    (run / "session.json").write_text(json.dumps(doc, indent=1) + "\n")
-    os.chmod(run / "session.json", 0o644)
+    SSF.put_run(run, doc)
     return doc
 
 

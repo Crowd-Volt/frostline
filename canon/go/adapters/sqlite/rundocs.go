@@ -18,7 +18,7 @@ var ErrRunDoc = errors.New("sqlite: invalid run document")
 
 func validRunDoc(kind ports.RunDocKind, run string, doc []byte) error {
 	switch kind {
-	case ports.RunLastAction, ports.RunHeldKeys:
+	case ports.RunLastAction, ports.RunHeldKeys, ports.RunSession, ports.RunBoot:
 	default:
 		return fmt.Errorf("%w: kind %q", ErrRunDoc, kind)
 	}
@@ -37,6 +37,9 @@ func validRunDoc(kind ports.RunDocKind, run string, doc []byte) error {
 func (s *Store) PutRunDoc(ctx context.Context, run string, kind ports.RunDocKind, doc []byte) error {
 	if err := validRunDoc(kind, run, doc); err != nil {
 		return err
+	}
+	if kind == ports.RunBoot { // the boot record is a table of its own: a core of an older kit reads it there
+		return s.PutBoot(ctx, run, doc)
 	}
 	now := s.opts.Now().UnixMilli()
 	return s.tx(ctx, func(tx *sql.Tx) error {
@@ -69,6 +72,9 @@ func (s *Store) RunDoc(ctx context.Context, run string, kind ports.RunDocKind) (
 	if verr := validRunDoc(kind, run, nil); verr != nil {
 		return nil, false, verr
 	}
+	if kind == ports.RunBoot {
+		return s.Boot(ctx, run)
+	}
 	var text string
 	err = s.db.QueryRowContext(ctx, `SELECT doc FROM run_docs WHERE run_id = ? AND kind = ?`, run, string(kind)).Scan(&text)
 	switch {
@@ -78,4 +84,30 @@ func (s *Store) RunDoc(ctx context.Context, run string, kind ports.RunDocKind) (
 		return nil, false, fmt.Errorf("sqlite: run %s %s: %w", kind, run, err)
 	}
 	return []byte(text), true, nil
+}
+
+// RecentRunDocs returns the documents of that kind of the runs written last, newest first, at most limit of them (at most 200).
+func (s *Store) RecentRunDocs(ctx context.Context, kind ports.RunDocKind, limit int) (out []ports.RunDocRow, err error) {
+	if verr := validRunDoc(kind, "x", nil); verr != nil {
+		return nil, verr
+	}
+	limit = max(1, min(limit, 200))
+	rows, err := s.db.QueryContext(ctx, `SELECT run_id, doc FROM run_docs WHERE kind = ? ORDER BY updated DESC, run_id DESC LIMIT ?`, string(kind), limit)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: recent run %s documents: %w", kind, err)
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+	for rows.Next() {
+		var row ports.RunDocRow
+		var doc string
+		if err = rows.Scan(&row.Run, &doc); err != nil {
+			return nil, fmt.Errorf("sqlite: recent run %s documents: %w", kind, err)
+		}
+		row.Doc = []byte(doc)
+		out = append(out, row)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("sqlite: recent run %s documents: %w", kind, err)
+	}
+	return out, nil
 }

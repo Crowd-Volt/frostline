@@ -2,6 +2,7 @@ package hostfacts
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -16,15 +17,20 @@ import (
 
 	"frostline/domain/lifecycle"
 	"frostline/domain/observe"
+	"frostline/ports"
 )
 
 // appPlistBytes bounds one Info.plist (frostline_human.APP_PLIST_BYTES).
 const appPlistBytes = 1 << 20
 
 // ReadApps lists STATE/apps: the shared apps at the top and each account's own under apps/<account>/, in Python's order
-// (sorted names), reading each bundle's Info.plist and its launch recipe as caller may see it (caller "" is a single-user
-// box or the service).
-func ReadApps(state, caller string) ([]lifecycle.App, error) {
+// (sorted names), reading each bundle's Info.plist, and its adder and launch recipe from the store's records, as caller may see
+// it (caller "" is a single-user box or the service).
+func ReadApps(ctx context.Context, book ports.AppBook, state, caller string) ([]lifecycle.App, error) {
+	records, err := book.AppRecords(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read the app records: %w", err)
+	}
 	root := filepath.Join(state, "apps")
 	top, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
@@ -35,7 +41,7 @@ func ReadApps(state, caller string) ([]lifecycle.App, error) {
 	}
 	out := []lifecycle.App{}
 	add := func(owner, dir string) {
-		if app, ok := readApp(owner, dir, caller); ok {
+		if app, ok := readApp(owner, dir, caller, records); ok {
 			out = append(out, app)
 		}
 	}
@@ -59,7 +65,7 @@ func ReadApps(state, caller string) ([]lifecycle.App, error) {
 	return out, nil
 }
 
-func readApp(owner, dir, caller string) (lifecycle.App, bool) {
+func readApp(owner, dir, caller string, records map[string]ports.AppRecord) (lifecycle.App, bool) {
 	info, ok := readRegistryPlist(dir)
 	if !ok {
 		return lifecycle.App{}, false
@@ -73,36 +79,29 @@ func readApp(owner, dir, caller string) (lifecycle.App, bool) {
 		app.Display = *info.Name
 	}
 	adder := ""
+	entry := stem
 	if owner != "" {
 		app.Name, app.Owner = owner+"/"+stem, &owner
 		adder = owner
+		entry = owner + "/" + stem
 	} else {
-		var added struct {
-			By *string `json:"by"`
-		}
-		if b, err := os.ReadFile(strings.TrimSuffix(dir, ".app") + ".added.json"); err == nil && json.Unmarshal(b, &added) == nil {
-			app.Owner = added.By
-		}
+		app.Owner = records[entry].AddedBy
 		app.Shared = true
 		if app.Owner != nil {
 			adder = *app.Owner
 		}
 	}
-	app.Launch = launchSettings(dir, caller, adder)
+	app.Launch = launchSettings(records[entry].Launch, caller, adder)
 	return app, true
 }
 
-// launchSettings is frostline_human.launch_settings: the recipe `add` stored beside the app, shown only to the app's own
+// launchSettings is frostline_human.launch_settings: the recipe the store keeps for the app, shown only to the app's own
 // adder (recipe_allowed), without its _owner key; nil otherwise.
-func launchSettings(dir, caller, adder string) json.RawMessage {
-	b, err := os.ReadFile(strings.TrimSuffix(dir, ".app") + ".launch.json")
-	if err != nil {
-		return nil
-	}
+func launchSettings(stored []byte, caller, adder string) json.RawMessage {
 	var doc struct {
 		Recipe map[string]json.RawMessage `json:"recipe"`
 	}
-	if json.Unmarshal(b, &doc) != nil || doc.Recipe == nil {
+	if json.Unmarshal(stored, &doc) != nil || doc.Recipe == nil {
 		return nil
 	}
 	if caller != "" && adder != caller {

@@ -21,9 +21,6 @@ import (
 // removedPrefix starts the name an app is moved to while it is deleted. It does not end in ".app", so no listing shows it.
 const removedPrefix = ".removed-"
 
-// sidecars are the records the registry keeps beside an app, named after its stem (`up` writes the first, add the other two).
-func sidecars() []string { return []string{".launch.json", ".source.json", ".added.json"} }
-
 // Remove takes an app out of the registry (frostline_commands.lifecycle.remove). Under the install lock it picks the app,
 // asks the caller's two checks, and moves the app, whole, to a name nothing lists, in the folder it was in: that rename is the
 // removal, so a reader sees the app or not, and an add of the same name made after it files a new app. The records follow, and
@@ -77,12 +74,11 @@ func (s Store) takeOut(plan *ports.AppRemoval) (takenOut, error) {
 	if renErr := os.Rename(dest, old); renErr != nil {
 		return takenOut{}, fmt.Errorf("take the app out of the registry: %w", renErr)
 	}
-	stem := strings.TrimSuffix(dest, ".app")
 	var failed error
-	for _, suffix := range sidecars() {
-		if rmErr := os.Remove(stem + suffix); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
-			failed = errors.Join(failed, fmt.Errorf("remove a record of the app: %w", rmErr))
-		}
+	ctx, cancel := recordContext()
+	defer cancel()
+	if rmErr := s.Book.DeleteApp(ctx, s.entryOf(dest)); rmErr != nil {
+		failed = fmt.Errorf("remove the records of the app: %w", rmErr)
 	}
 	if dir := filepath.Dir(dest); dir != s.apps() {
 		// an owner's folder with nothing left in it; a folder with anything in it is kept, and so is a link (rmdir never unlinks

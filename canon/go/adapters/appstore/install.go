@@ -23,17 +23,24 @@ import (
 	"frostline/ports"
 )
 
-// Store is STATE/apps, the registry of added apps.
-type Store struct{ State string }
+// Store is STATE/apps, the registry of added apps: their trees are folders of State/apps, what is known about each besides its files
+// (who added it, the build it came from, its launch recipe) is Book's.
+type Store struct {
+	Book  ports.AppBook
+	State string
+}
 
 // staleStaging is how long a staging folder may go untouched before the core, starting, takes it for a dead add's.
 const staleStaging = time.Hour
 
 // NewStore opens the registry at state and clears the staging folders a core killed in the middle of an add left behind. The
 // sweep is a courtesy: a folder it cannot remove is tried again at the next start, and does not keep the core from starting.
-func NewStore(state string) Store {
-	s := Store{State: state}
+func NewStore(ctx context.Context, state string, book ports.AppBook) Store {
+	s := Store{State: state, Book: book}
 	_ = s.Sweep(staleStaging)
+	ctx, cancel := context.WithTimeout(ctx, importTimeout)
+	defer cancel()
+	logImport(s.ImportLegacy(ctx)) // the files of a kit from before the records
 	return s
 }
 
@@ -242,9 +249,29 @@ func (s Store) Install(staged ports.StagedApp, p *ports.AppPlan) (*ports.AppAdde
 	return added, nil
 }
 
+// importTimeout bounds the import of an older kit's files when the core starts.
+const importTimeout = 30 * time.Second
+
+// recordTimeout bounds one read or write of the registry's records (a busy database answers within its own busy timeout).
+const recordTimeout = 10 * time.Second
+
+func recordContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), recordTimeout)
+}
+
+// entryOf is the registry entry of the app at dest ("NAME" or "OWNER/NAME"), as the records name it.
+func (s Store) entryOf(dest string) string {
+	rel, err := filepath.Rel(s.apps(), dest)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSuffix(filepath.ToSlash(rel), ".app")
+}
+
+// records files what `add` knows of the app just installed at dest: for a shared app who added it, and the build it was copied
+// from. Nothing is kept beside the app's tree.
 func (s Store) records(dest string, p *ports.AppPlan) error {
-	stem := strings.TrimSuffix(dest, ".app")
-	source := stem + ".source.json"
+	var source []byte
 	if p.Sig != "" {
 		rows, err := apptree.Rows(os.DirFS(dest))
 		if err != nil {
@@ -254,38 +281,18 @@ func (s Store) records(dest string, p *ports.AppPlan) error {
 		if p.Via != "" {
 			doc["via"] = p.Via
 		}
-		if err := writeRecord(source, doc); err != nil {
-			return err
+		if source, err = json.Marshal(doc); err != nil {
+			return fmt.Errorf("encode a record: %w", err)
 		}
-	} else if err := os.Remove(source); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the source record: %w", err)
 	}
-	added := stem + ".added.json"
-	if filepath.Dir(dest) != s.apps() {
-		return nil
+	var by *string
+	if filepath.Dir(dest) == s.apps() && p.AddedBy != "" { // only a shared app has an adder: an account's own is under its folder
+		by = &p.AddedBy
 	}
-	if p.AddedBy != "" {
-		return writeRecord(added, map[string]any{"by": p.AddedBy})
-	}
-	if err := os.Remove(added); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove the added-by record: %w", err)
-	}
-	return nil
-}
-
-// writeRecord writes a sidecar as json.dumps(sort_keys=True) plus a newline, through a temporary name and one rename.
-func writeRecord(path string, doc map[string]any) error {
-	body, err := json.Marshal(doc) // map keys are sorted
-	if err != nil {
-		return fmt.Errorf("encode a record: %w", err)
-	}
-	tmp := fmt.Sprintf("%s.%d", path, os.Getpid())
-	if err := os.WriteFile(tmp, append(body, '\n'), 0o644); err != nil { //nolint:gosec // read by the service's own readers
-		return fmt.Errorf("write a record: %w", err)
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("write a record: %w", err)
+	ctx, cancel := recordContext()
+	defer cancel()
+	if err := s.Book.PutAppAdded(ctx, s.entryOf(dest), by, source); err != nil {
+		return fmt.Errorf("record the app: %w", err)
 	}
 	return nil
 }
@@ -341,11 +348,10 @@ func (s Store) installed(dest string) lifecycle.InstalledApp {
 		app.Owner, app.Namespaced = parts[0], true
 		return app
 	}
-	var by struct {
-		By *string `json:"by"`
-	}
-	if raw, readErr := os.ReadFile(strings.TrimSuffix(dest, ".app") + ".added.json"); readErr == nil && json.Unmarshal(raw, &by) == nil && by.By != nil { //nolint:gosec // a registry record
-		app.Owner = *by.By
+	ctx, cancel := recordContext()
+	defer cancel()
+	if rec, found, err := s.Book.AppRecord(ctx, s.entryOf(dest)); err == nil && found && rec.AddedBy != nil {
+		app.Owner = *rec.AddedBy
 	}
 	return app
 }
@@ -366,8 +372,8 @@ func (s Store) Kept(rel, sig string) *lifecycle.AppInfo {
 		return nil
 	}
 	dest := filepath.Join(s.apps(), rel+".app")
-	raw, err := os.ReadFile(strings.TrimSuffix(dest, ".app") + ".source.json") //nolint:gosec // a registry record
-	if err != nil {
+	raw := s.source(rel)
+	if raw == nil {
 		return nil
 	}
 	var rec struct {
@@ -389,8 +395,8 @@ func (s Store) Kept(rel, sig string) *lifecycle.AppInfo {
 
 // AddedVia is frostline_human.added_via: how the app filed as rel arrived, from its source record.
 func (s Store) AddedVia(rel string) string {
-	raw, err := os.ReadFile(filepath.Join(s.apps(), rel+".source.json")) //nolint:gosec // a registry record
-	if err != nil {
+	raw := s.source(rel)
+	if raw == nil {
 		return ""
 	}
 	var rec struct {
@@ -402,11 +408,21 @@ func (s Store) AddedVia(rel string) string {
 	return rec.Via
 }
 
+// source is the stored build identity of the app filed as rel, nil when it has none or the store cannot say.
+func (s Store) source(rel string) []byte {
+	ctx, cancel := recordContext()
+	defer cancel()
+	rec, found, err := s.Book.AppRecord(ctx, rel)
+	if err != nil || !found {
+		return nil
+	}
+	return rec.Source
+}
+
 // MarkAdded is frostline_human.mark_added: an `add` of the same bytes drops the upload mark of the app filed as rel.
 func (s Store) MarkAdded(rel string) {
-	source := filepath.Join(s.apps(), rel+".source.json")
-	raw, err := os.ReadFile(source) //nolint:gosec // a registry record
-	if err != nil {
+	raw := s.source(rel)
+	if raw == nil {
 		return
 	}
 	var rec map[string]any
@@ -417,7 +433,13 @@ func (s Store) MarkAdded(rel string) {
 		return
 	}
 	delete(rec, "via")
-	_ = writeRecord(source, rec)
+	doc, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	ctx, cancel := recordContext()
+	defer cancel()
+	_ = s.Book.PutAppSource(ctx, rel, doc)
 }
 
 // Path is where the app filed as rel lives.

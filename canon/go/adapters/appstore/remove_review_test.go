@@ -17,7 +17,7 @@ import (
 // An owner folder that is a link (an admin put a member's apps on another disk): removing the last app reached through it
 // must not unlink the folder while other things live behind it. Stock: Path.rmdir() on a link is ENOTDIR, kept.
 func TestProbeOwnerFolderLinkIsNotUnlinked(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	fileApp(t, s, "alice", &ports.AppPlan{})
 	apps := filepath.Join(s.State, "apps")
 	disk := filepath.Join(t.TempDir(), "alice-disk")
@@ -40,7 +40,7 @@ func TestProbeOwnerFolderLinkIsNotUnlinked(t *testing.T) {
 
 // A sidecar that cannot be removed: the error path deletes the moved tree anyway.
 func TestProbeSidecarFailureStillDeletesTheTree(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	rel := fileApp(t, s, "alice", &ports.AppPlan{})
 	launch := filepath.Join(s.State, "apps", "alice", "Demo.launch.json")
 	if err := os.MkdirAll(filepath.Join(launch, "x"), 0o750); err != nil {
@@ -56,7 +56,7 @@ func TestProbeSidecarFailureStillDeletesTheTree(t *testing.T) {
 
 // Concurrent removes of one app: exactly one wins, the others find none; nothing outside goes.
 func TestProbeConcurrentRemoves(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	rel := fileApp(t, s, "alice", &ports.AppPlan{})
 	fileApp(t, s, "bob", &ports.AppPlan{})
 	var wg sync.WaitGroup
@@ -91,7 +91,7 @@ func TestProbeConcurrentRemoves(t *testing.T) {
 // The sweep: a dead `.removed-*` holding a link out and a hard-to-reach tree; nothing outside is followed; an owner's folder
 // and a non-dot dir with the prefix inside an owner folder are left.
 func TestProbeSweepStaysInside(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	fileApp(t, s, "alice", &ports.AppPlan{})
 	apps := filepath.Join(s.State, "apps")
 	outside := filepath.Join(t.TempDir(), "keep")
@@ -107,7 +107,7 @@ func TestProbeSweepStaysInside(t *testing.T) {
 	for _, p := range []string{dead, inOwner, filepath.Join(apps, "alice")} {
 		_ = os.Chtimes(p, old, old)
 	}
-	NewStore(s.State)
+	NewStore(t.Context(), s.State, s.Book)
 	if _, err := os.Lstat(dead); err == nil {
 		t.Errorf("dead tree kept")
 	}
@@ -126,7 +126,7 @@ func TestProbeSweepStaysInside(t *testing.T) {
 
 // A removed app keeps its own mtime after the rename (the sweep's premise), on this fs.
 func TestProbeRenameKeepsMtime(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	rel := fileApp(t, s, "alice", &ports.AppPlan{})
 	app := filepath.Join(s.State, "apps", "alice", "Demo.app")
 	old := time.Now().Add(-3 * time.Hour)
@@ -151,7 +151,7 @@ func TestProbeRenameKeepsMtime(t *testing.T) {
 
 // Locate: a link named X.app to an owner folder names a different registry entry (apps/OWNER.app).
 func TestProbeLocateOwnerFolderLink(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	fileApp(t, s, "alice", &ports.AppPlan{})
 	link := filepath.Join(t.TempDir(), "x.app")
 	_ = os.Symlink(filepath.Join(s.State, "apps", "alice"), link)
@@ -161,7 +161,7 @@ func TestProbeLocateOwnerFolderLink(t *testing.T) {
 
 // Same, with a second app behind the link: removing one app must not take the member's other app out of the registry.
 func TestProbeOwnerFolderLinkKeepsOtherApps(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	fileApp(t, s, "alice", &ports.AppPlan{})
 	apps := filepath.Join(s.State, "apps")
 	disk := filepath.Join(t.TempDir(), "alice-disk")

@@ -17,6 +17,7 @@ import (
 	"frostline/domain/lifecycle"
 	"frostline/domain/principal"
 	"frostline/domain/status"
+	"frostline/ports"
 	"frostline/service"
 	lifecycleverbs "frostline/service/verbs/lifecycle"
 )
@@ -122,8 +123,10 @@ func fixtureReads(t *testing.T, sessions map[string]json.RawMessage, now float64
 		Facts:     fixtureFacts{},
 		Profiles:  func() ([]status.Profile, error) { return hostfacts.ReadProfiles(kit) },
 		Types:     func() ([]lifecycle.DeviceType, error) { return hostfacts.ReadDeviceTypes(kit) },
-		Apps:      func(caller string) ([]lifecycle.App, error) { return hostfacts.ReadApps(state, caller) },
-		AppsDir:   filepath.Join(state, "apps"), Now: func() time.Time { return at },
+		Apps: func(caller string) ([]lifecycle.App, error) {
+			return hostfacts.ReadApps(context.Background(), fixtureApps{}, state, caller)
+		},
+		AppsDir: filepath.Join(state, "apps"), Now: func() time.Time { return at },
 		HostCPUs: func() []int { return []int{0, 1, 2, 5} },
 		Forwards: func(string) []lifecycle.Forward { return nil },
 	}
@@ -274,4 +277,14 @@ func devicesArgs(t *testing.T, raw string) service.Args {
 		t.Fatal(err)
 	}
 	return args
+}
+
+// fixtureApps is the registry's records for the fixture state: Wikipedia was added by amelia, with a launch recipe she stored.
+// (They were Wikipedia.added.json and Wikipedia.launch.json beside the app, before the records were rows of the store.)
+type fixtureApps struct{ ports.AppBook }
+
+func (fixtureApps) AppRecords(context.Context) (map[string]ports.AppRecord, error) {
+	by := "amelia"
+	return map[string]ports.AppRecord{"Wikipedia": {Entry: "Wikipedia", AddedBy: &by,
+		Launch: []byte(`{"recipe": {"variant": "lean", "minutes": 5, "_owner": "amelia"}}`)}}, nil
 }

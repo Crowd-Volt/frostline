@@ -46,27 +46,33 @@ func names(t *testing.T, dir string) []string {
 }
 
 func TestRemoveTakesTheAppItsRecordsAndAnEmptiedOwnerFolder(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	rel := fileApp(t, s, "alice", &ports.AppPlan{Sig: "tree:abc"})
 	apps := filepath.Join(s.State, "apps")
-	if err := os.WriteFile(filepath.Join(apps, "alice", "Demo.launch.json"), []byte(`{"recipe":{}}`), 0o600); err != nil {
+	if err := s.Book.PutAppLaunch(t.Context(), "alice/Demo", []byte(`{"recipe":{}}`)); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(apps, "alice", "Other.launch.json"), []byte(`{}`), 0o600); err != nil { // another app's record stays
+	if err := s.Book.PutAppLaunch(t.Context(), "alice/Other", []byte(`{}`)); err != nil { // another app's record stays
 		t.Fatal(err)
 	}
 	got, err := s.Remove(picks(rel))
 	if err != nil || got.Path != filepath.Join(apps, "alice", "Demo.app") {
 		t.Fatalf("removed %+v, %v", got, err)
 	}
-	if left := names(t, filepath.Join(apps, "alice")); len(left) != 1 || left[0] != "Other.launch.json" {
-		t.Fatalf("the owner's folder holds %v", left)
+	if _, err = os.Stat(filepath.Join(apps, "alice")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the owner's emptied folder is still there: %v", err)
 	}
-	if left := names(t, apps); len(left) != 2 || left[0] != ".app-install.lock" {
+	if _, found, _ := s.Book.AppRecord(t.Context(), "alice/Demo"); found {
+		t.Fatal("a removed app keeps its records")
+	}
+	if _, found, _ := s.Book.AppRecord(t.Context(), "alice/Other"); !found {
+		t.Fatal("another app's record went with it")
+	}
+	if left := names(t, apps); len(left) != 1 || left[0] != ".app-install.lock" {
 		t.Fatalf("the registry holds %v: no moved tree may be left", left)
 	}
 	// the owner's last app takes its folder
-	if err = os.Remove(filepath.Join(apps, "alice", "Other.launch.json")); err != nil {
+	if err = s.Book.DeleteApp(t.Context(), "alice/Other"); err != nil {
 		t.Fatal(err)
 	}
 	rel = fileApp(t, s, "alice", &ports.AppPlan{})
@@ -82,11 +88,14 @@ func TestRemoveTakesTheAppItsRecordsAndAnEmptiedOwnerFolder(t *testing.T) {
 }
 
 func TestASharedAppsRecordsGoWithIt(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	rel := fileApp(t, s, "root", &ports.AppPlan{Shared: true, AddedBy: "root", Sig: "tree:abc"})
 	apps := filepath.Join(s.State, "apps")
-	if len(names(t, apps)) != 4 { // lock, app, source and added records
+	if len(names(t, apps)) != 2 { // lock and app: the records are rows
 		t.Fatalf("filed %v", names(t, apps))
+	}
+	if rec, found, err := s.Book.AppRecord(t.Context(), "Demo"); err != nil || !found || rec.AddedBy == nil || *rec.AddedBy != "root" || rec.Source == nil {
+		t.Fatalf("records %+v %v %v", rec, found, err)
 	}
 	if _, err := s.Remove(picks(rel)); err != nil {
 		t.Fatal(err)
@@ -94,10 +103,13 @@ func TestASharedAppsRecordsGoWithIt(t *testing.T) {
 	if left := names(t, apps); len(left) != 1 {
 		t.Fatalf("the registry holds %v", left)
 	}
+	if _, found, _ := s.Book.AppRecord(t.Context(), "Demo"); found {
+		t.Fatal("a removed app keeps its records")
+	}
 }
 
 func TestARefusalOrABusyAppChangesNothing(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	rel := fileApp(t, s, "alice", &ports.AppPlan{Sig: "tree:abc"})
 	before := names(t, filepath.Join(s.State, "apps", "alice"))
 	plan := picks(rel)
@@ -135,7 +147,7 @@ func TestARefusalOrABusyAppChangesNothing(t *testing.T) {
 
 // A link inside the app is unlinked, never followed: what it points at stays.
 func TestRemoveNeverFollowsALink(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	rel := fileApp(t, s, "alice", &ports.AppPlan{})
 	outside := filepath.Join(t.TempDir(), "keep")
 	if err := os.MkdirAll(outside, 0o750); err != nil {
@@ -158,7 +170,7 @@ func TestRemoveNeverFollowsALink(t *testing.T) {
 
 // The registry entry itself may be a link: the link goes, what it points at stays.
 func TestRemoveOfALinkedEntryUnlinksIt(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	elsewhere := filepath.Join(t.TempDir(), "Real.app")
 	if err := os.MkdirAll(elsewhere, 0o750); err != nil {
 		t.Fatal(err)
@@ -186,7 +198,7 @@ func TestRemoveOfALinkedEntryUnlinksIt(t *testing.T) {
 // An add of the same name made while a remove holds the lock waits for it, and is whole: the remove never takes a half of the new
 // app, and the new app's records are never taken with the old one's.
 func TestAnAddOfTheSameNameWaitsAndIsNotHalfRemoved(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	rel := fileApp(t, s, "alice", &ports.AppPlan{Sig: "tree:old"})
 	inside, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	plan := picks(rel)
@@ -227,8 +239,8 @@ func TestAnAddOfTheSameNameWaitsAndIsNotHalfRemoved(t *testing.T) {
 	if err != nil || string(body) != "new" {
 		t.Fatalf("the new app is %q, %v", body, err)
 	}
-	if raw, rerr := os.ReadFile(filepath.Join(s.State, "apps", "alice", "Demo.source.json")); rerr != nil || !strings.Contains(string(raw), "tree:new") {
-		t.Fatalf("the new app's source record is %q, %v", raw, rerr)
+	if rec, found, rerr := s.Book.AppRecord(t.Context(), "alice/Demo"); rerr != nil || !found || !strings.Contains(string(rec.Source), "tree:new") {
+		t.Fatalf("the new app's source record is %q, %v", rec.Source, rerr)
 	}
 	if left := names(t, filepath.Join(s.State, "apps")); len(left) != 2 {
 		t.Fatalf("the registry holds %v", left)
@@ -236,7 +248,7 @@ func TestAnAddOfTheSameNameWaitsAndIsNotHalfRemoved(t *testing.T) {
 }
 
 func TestLocateIsTheRegistryEntryAFolderIs(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	fileApp(t, s, "alice", &ports.AppPlan{})
 	fileApp(t, s, "root", &ports.AppPlan{Shared: true})
 	apps := filepath.Join(s.State, "apps")
@@ -265,7 +277,7 @@ func TestLocateIsTheRegistryEntryAFolderIs(t *testing.T) {
 }
 
 func TestAMovedAppAStoppedCoreLeftIsSweptAtStart(t *testing.T) {
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	apps := filepath.Join(s.State, "apps")
 	old := time.Now().Add(-3 * time.Hour)
 	for _, name := range []string{".removed-dead", "Keep.app"} {
@@ -279,7 +291,7 @@ func TestAMovedAppAStoppedCoreLeftIsSweptAtStart(t *testing.T) {
 	if err := os.Symlink(s.State, filepath.Join(apps, ".removed-link")); err != nil {
 		t.Fatal(err)
 	}
-	NewStore(s.State)
+	NewStore(t.Context(), s.State, s.Book)
 	for name, want := range map[string]bool{".removed-dead": false, "Keep.app": true, ".removed-link": true} {
 		if _, err := os.Lstat(filepath.Join(apps, name)); (err == nil) != want {
 			t.Errorf("%s present=%v, want %v", name, err == nil, want)

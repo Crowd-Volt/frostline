@@ -197,22 +197,27 @@ def _app_dirs(d):
                     yield p.name, q
 
 
+def app_records() -> dict:
+    """what the core's store knows of each registry app besides its files (who added a shared app, its stored recipe), by entry"""
+    import frostline_sessions as SS
+
+    return SS.app_records()
+
+
 def list_apps(cfg):
     d = apps_dir(cfg)
     out = []
     if d.is_dir():
+        records = app_records()
         for owner, p in _app_dirs(d):
             i = app_info(p)
             if i:
                 if owner:   # lab 4 L4-0224: a caller's app is launched as owner/name
                     i['name'], i['owner'] = '%s/%s' % (owner, p.stem), owner
                 else:
-                    try:
-                        by = json.loads(p.with_name(p.stem + '.added.json').read_text()).get('by')
-                    except (OSError, ValueError, AttributeError):
-                        by = None
-                    i['owner'], i['shared'] = by, True
-                if settings := launch_settings(p, cfg):
+                    by = (records.get(p.stem) or {}).get('by')
+                    i['owner'], i['shared'] = by if isinstance(by, str) else None, True
+                if settings := launch_settings(p, cfg, records):
                     i['launch'] = settings
                 out.append(i)
     return out
@@ -322,14 +327,15 @@ def bundle_path(root, relative):
     return path
 
 
-def _launch_settings(path: str | Path) -> dict:
-    """canon4.16: the launch settings `frostline add` stored beside an added app (APP.launch.json), or {}."""
-    p = Path(path)
-    try:
-        d = json.loads(p.with_name(p.stem + '.launch.json').read_text())
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
+def _launch_settings(cfg: Config | SimpleNamespace, path: str | Path, records: dict | None = None) -> dict:
+    """canon4.16: the launch settings `frostline up` stored for an added app (the store's launch record), or {}."""
+    entry = USERS.app_entry(apps_dir(cfg), path)
+    if entry is None:
         return {}
+    if records is None:
+        records = app_records()
+    d = (records.get(entry) or {}).get('launch')
+    return d if isinstance(d, dict) else {}
 
 
 RECIPE_KEYS = ('variant', 'minutes', 'timezone')
@@ -346,9 +352,11 @@ def recipe_allowed(cfg: Config | SimpleNamespace, path: str | Path) -> bool:
     )
 
 
-def launch_settings(path: str | Path, cfg: Config | SimpleNamespace | None = None) -> dict:
-    recipe = _launch_settings(path).get('recipe')
-    if isinstance(recipe, dict) and cfg is not None and recipe_allowed(cfg, path) and recipe.get('_owner') == CALLER:
+def launch_settings(path: str | Path, cfg: Config | SimpleNamespace | None = None, records: dict | None = None) -> dict:
+    if cfg is None:
+        return {}
+    recipe = _launch_settings(cfg, path, records).get('recipe')
+    if isinstance(recipe, dict) and recipe_allowed(cfg, path) and recipe.get('_owner') == CALLER:
         return {'recipe': {k: v for k, v in recipe.items() if k != '_owner'}}
     return {}
 
@@ -383,7 +391,7 @@ def up_recipe(a: argparse.Namespace, stored: dict | None, argv: list[str]) -> tu
 
 
 def save_recipe(cfg: Config | SimpleNamespace, app_path: str | Path, given: dict, now: float | None = None) -> dict | None:
-    import tempfile
+    import frostline_sessions as SS
 
     if not recipe_allowed(cfg, app_path):
         return None
@@ -393,23 +401,12 @@ def save_recipe(cfg: Config | SimpleNamespace, app_path: str | Path, given: dict
     if not recipe or (prior and {k: v for k, v in prior.items() if k != 'at'} == recipe):
         return prior
     recipe['at'] = int(now if now is not None else time.time())
-    cur = _launch_settings(p)
+    cur = _launch_settings(cfg, p)
     cur['recipe'] = dict(recipe, _owner=CALLER)
-    side = p.with_name(p.stem + '.launch.json')
-    tmp = None
     try:
-        with tempfile.NamedTemporaryFile(mode='w', dir=side.parent, delete=False) as f:
-            tmp = Path(f.name)
-            f.write(json.dumps(cur, sort_keys=True) + '\n')
-        os.replace(tmp, side)
+        SS.app_launch_write(USERS.app_entry(apps_dir(cfg), p), cur)
     except OSError:
         return None
-    finally:
-        if tmp:
-            try:
-                tmp.unlink(missing_ok=True)
-            except OSError:
-                pass
     return recipe
 
 
@@ -600,11 +597,6 @@ def r_gc(ui, o, cfg):   # tooling lane (audit row 12)
     if o.get('next'):
         lines.append('Next:  %s' % o['next'])
     return lines
-
-
-def _device_with_label(row: dict) -> str:
-    device = row.get('device') or 'solo'
-    return f"{device} ({row['label']})" if row.get('label') else device
 
 
 RENDER = {'screenshot': r_screenshot, 'tap': r_point,

@@ -14,6 +14,9 @@ type AutopsyRequest struct {
 	// Active is the device's session record as stored, nil when it has none. Only a run that is this session's own may name its
 	// app-run and frames folders as evidence.
 	Active []byte
+	// Saved is the core's copy of the run's own session record (ports.RunSession), nil when the store has none: a run of an older
+	// kit left it as RUN/session.json instead, which the engine reads then.
+	Saved []byte
 	// Secrets are the known secret values the answer redacts.
 	Secrets [][]byte
 	// Human asks for the readable lines too.

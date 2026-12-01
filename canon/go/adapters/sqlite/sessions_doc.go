@@ -85,7 +85,9 @@ func isNull(raw json.RawMessage) bool {
 }
 
 // IsRecordError reports a refusal of a malformed session key, run id or document.
-func (s *Store) IsRecordError(err error) bool { return errors.Is(err, ErrSessionRecord) }
+func (s *Store) IsRecordError(err error) bool {
+	return errors.Is(err, ErrSessionRecord) || errors.Is(err, ErrRunDoc) || errors.Is(err, ErrAppRecord)
+}
 
 // ValidRun is ValidBootRun (the handler's projection checks the run id it writes under).
 func (s *Store) ValidRun(run string) error { return ValidBootRun(run) }

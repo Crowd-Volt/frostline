@@ -322,7 +322,7 @@ func TestATarThatListsAFolderTwiceIsAccepted(t *testing.T) {
 // The review's N1: on a fresh box the first add makes the registry folder 0700 at once, shared or a member's.
 func TestAFreshBoxRegistryFolderIsMadePrivate(t *testing.T) {
 	for _, plan := range []*ports.AppPlan{{Shared: true, AddedBy: "alice"}, {Owner: "alice"}} {
-		s := Store{State: t.TempDir()}
+		s := testStore(t)
 		st, err := stage(t, s, tarOf(t, goodApp()), "Demo.app")
 		if err != nil {
 			t.Fatal(err)

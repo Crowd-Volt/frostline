@@ -154,7 +154,7 @@ func TestSessionMigrationFromSchema5(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{`DROP TABLE session_docs`, `DROP TABLE boot_records`, dropGesture, dropLaunchIndex,
-		dropLaunch, dropLaunchDevice, dropLaunchOwner, dropLaunched, dropRunDocs, `PRAGMA user_version = 5`} {
+		dropLaunch, dropLaunchDevice, dropLaunchOwner, dropLaunched, dropRunDocs, dropAppRecords, `PRAGMA user_version = 5`} {
 		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatal(err)
 		}
@@ -233,7 +233,7 @@ func TestSessionMigrationMovesTheFence(t *testing.T) {
 	for _, stmt := range []string{
 		`INSERT INTO session_docs VALUES ('fenced', 'a', '{"id":"a","state":"failed","generation":2,"app_epoch":1}', 1, 0)`,
 		`INSERT INTO session_docs VALUES ('frames', 'b', '{"id":"b","state":"ready","generation":3}', 1, 0)`,
-		dropGesture, dropLaunchIndex, dropLaunch, dropLaunchDevice, dropLaunchOwner, dropLaunched, dropRunDocs, `PRAGMA user_version = 6`,
+		dropGesture, dropLaunchIndex, dropLaunch, dropLaunchDevice, dropLaunchOwner, dropLaunched, dropRunDocs, dropAppRecords, `PRAGMA user_version = 6`,
 	} {
 		if _, err := db.ExecContext(t.Context(), stmt); err != nil {
 			t.Fatal(err)

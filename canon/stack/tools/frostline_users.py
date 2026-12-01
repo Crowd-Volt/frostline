@@ -1462,19 +1462,24 @@ class Outputs:
         return problems
 
 
-def app_owner(apps_dir, path):
-    """the owner of an added app: its namespace folder (apps/<owner>/X.app), the added_by of a shared app, else None"""
-    p = Path(path)
+def app_entry(apps_dir, path):
+    """the registry entry of an app ('NAME' shared, 'OWNER/NAME' an account's own), None for a path outside the registry"""
     try:
-        rel = p.resolve().relative_to(Path(apps_dir).resolve())
+        rel = Path(path).resolve().relative_to(Path(apps_dir).resolve())
     except (OSError, ValueError):
         return None
-    if len(rel.parts) == 2:
-        return rel.parts[0]
-    try:
-        return json.loads(p.with_name(p.stem + '.added.json').read_text()).get('by')
-    except (OSError, ValueError, AttributeError):
-        return None
+    return '/'.join(rel.parts).removesuffix('.app') if len(rel.parts) in (1, 2) else None
+
+
+def app_owner(apps_dir, path):
+    """the owner of an added app: its namespace folder (apps/<owner>/X.app), the account the store says added a shared app, else None"""
+    entry = app_entry(apps_dir, path)
+    if entry is None or '/' in entry:
+        return entry.split('/', 1)[0] if entry else None
+    import frostline_sessions as SS
+
+    by = (SS.app_records().get(entry) or {}).get('by')   # a store that cannot say: nobody's, which is no right to anything
+    return by if isinstance(by, str) else None
 
 
 def denial_kind(text: str | None) -> str:   # a device nobody has started has no session: no right is missing

@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(HERE))
 sys.dont_write_bytecode = True
 import frostline_users as U  # noqa: E402
+import session_store_fake as SSF  # noqa: E402  # noqa: E402
 from owner_store_fake import owner_store  # noqa: E402
 
 spec = importlib.util.spec_from_file_location('frostline_client_u', HERE / 'frostline_client_main.py')
@@ -146,7 +147,8 @@ class Apps(unittest.TestCase):
         self.t = Path(scratch_dir(self.addCleanup))
         (self.t / 'alice' / 'Foo.app').mkdir(parents=True)
         (self.t / 'Shared.app').mkdir()
-        (self.t / 'Shared.added.json').write_text('{"by": "alice"}')
+        SSF.install()
+        SSF.put_app('Shared', by='alice')
         (self.t / 'Old.app').mkdir()
         self.p = mock.patch.object(U, 'is_admin', lambda u: u in (None, 'root', 'carol'))
         self.p.start()

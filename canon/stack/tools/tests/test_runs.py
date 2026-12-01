@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import session_store_fake as SSF
 from _scratch import scratch_dir
 
 HERE = Path(__file__).resolve().parent.parent
@@ -28,9 +29,12 @@ from _names import STATE_RUN_DIR
 SECRET = 'Fl-' + 'abcdefABCDEF' + '0123456789'   # joined at run time
 
 
+SSF.install()
+
+
 def mirror(session: dict[str, Any]) -> None:
-    """RUN/session.json as frostline-core writes it on every session write (a projection for `run show`)"""
-    (Path(session['run']) / 'session.json').write_text(json.dumps(session, indent=1) + '\n')
+    """the run's own copy of the session record, as frostline-core keeps it in its store on every session write"""
+    SSF.put_run(session['run'], session)
 
 
 class Box(unittest.TestCase):

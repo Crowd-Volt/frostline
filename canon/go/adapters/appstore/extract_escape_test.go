@@ -28,7 +28,7 @@ const victimBody = "bob's binary"
 // bobState is a state holding bob's app Victim.app.
 func bobState(t *testing.T) (Store, string) {
 	t.Helper()
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	victim := filepath.Join(s.State, "apps", "bob", "Victim.app")
 	for _, dir := range []string{victim, filepath.Join(s.State, "tmp")} {
 		if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // a fixture
@@ -260,7 +260,7 @@ func TestAnArchiveWithLinksInsideItsAppStillUnpacks(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	st, err := s.Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, b.Bytes())), Shown: "Demo.tar"})
 	if err != nil {
 		t.Fatal(err)

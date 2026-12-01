@@ -129,3 +129,29 @@ type AppStore interface {
 	AppInstaller
 	AppRemover
 }
+
+// AppRecord is what the app registry (STATE/apps) knows about one entry besides its files: who added a shared app, the identity
+// of the build it was copied from and its stored launch recipe. They are rows of the core's store (adapters/sqlite), never files
+// beside the app, which a device or another account could swap.
+type AppRecord struct {
+	AddedBy *string // the account that added a shared app; nil when none is recorded
+	Entry   string  // "NAME" for a shared app, "OWNER/NAME" for an account's own
+	Source  []byte  // {"sig":..., "copy":..., "at":..., "via"?:...}; nil when the app was not added from a signed build
+	Launch  []byte  // {"recipe": {...}}; nil when none is stored
+}
+
+// AppBook is the registry's records in the core's store.
+type AppBook interface {
+	AppRecord(ctx context.Context, entry string) (rec AppRecord, found bool, err error)
+	AppRecords(ctx context.Context) (map[string]AppRecord, error)
+	PutAppAdded(ctx context.Context, entry string, addedBy *string, source []byte) error
+	PutAppSource(ctx context.Context, entry string, source []byte) error
+	PutAppLaunch(ctx context.Context, entry string, launch []byte) error
+	DeleteApp(ctx context.Context, entry string) error
+	// LegacyAppsImported says whether an older kit's sidecar files were already taken in: after that a file is never read again (a
+	// device that can write the registry's folder could plant one).
+	LegacyAppsImported(ctx context.Context) (bool, error)
+	// ImportApps takes the records an older kit's files held (a field that is set replaces the row's, one that is not leaves it) and
+	// marks the import done, in one transaction, even for no records.
+	ImportApps(ctx context.Context, records []AppRecord) error
+}

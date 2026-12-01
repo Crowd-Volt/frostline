@@ -29,6 +29,12 @@ class FakeSessions:
     def __init__(self) -> None:
         self.docs: dict[str, dict[str, Any]] = {}
         self.boots: dict[str, dict[str, Any]] = {}
+        self.runs: dict[
+            str, dict[str, Any]
+        ] = {}  # the run's own copy of its session record, oldest first
+        self.apps: dict[
+            str, dict[str, Any]
+        ] = {}  # the app registry's records: entry -> {'by': ..., 'launch': ...}
         self.rev: dict[str, int] = {}
         self.calls: list[tuple[str, str | None]] = []
         self.fail = False  # the core does not answer
@@ -57,12 +63,19 @@ class FakeSessions:
                 got.get("rev", {}),
                 got.get("boots", {}),
             )
+            self.runs, self.apps = got.get("runs", {}), got.get("apps", {})
             try:
                 yield
             finally:
                 Path(path).write_text(
                     json.dumps(
-                        {"docs": self.docs, "rev": self.rev, "boots": self.boots}
+                        {
+                            "docs": self.docs,
+                            "rev": self.rev,
+                            "boots": self.boots,
+                            "runs": self.runs,
+                            "apps": self.apps,
+                        }
                     )
                 )
 
@@ -74,6 +87,19 @@ class FakeSessions:
     def get(self, device: str) -> dict[str, Any] | None:
         with self._shared():
             return copy.deepcopy(self.docs.get(device))
+
+    def put_run(self, run: str, doc: dict[str, Any]) -> None:
+        """the core's copy of a session record under its run (what RUN/session.json was)"""
+        with self._shared():
+            self.runs.pop(run, None)
+            self.runs[run] = copy.deepcopy(doc)
+
+    def put_app(
+        self, entry: str, by: str | None = None, launch: dict[str, Any] | None = None
+    ) -> None:
+        """a registry app's records (what NAME.added.json and NAME.launch.json were)"""
+        with self._shared():
+            self.apps[entry] = {"by": by, "launch": copy.deepcopy(launch)}
 
     def call(
         self, verb: str, args: dict[str, Any], store: str, what: str
@@ -145,6 +171,17 @@ class FakeSessions:
             return {"wrote": True}
         if action == "boot-get":
             return {"doc": self.boots.get(device)}
+        if action == "run-get":
+            return {"doc": copy.deepcopy(self.runs.get(device))}
+        if action == "run-recent":
+            newest = list(self.runs.items())[::-1][: int(device)]
+            return {"runs": [{"run": r, "doc": copy.deepcopy(d)} for r, d in newest]}
+        if action == "app-list":
+            return {"apps": copy.deepcopy(self.apps)}
+        if action == "app-launch-put":
+            rec = self.apps.setdefault(device, {"by": None, "launch": None})
+            rec["launch"] = copy.deepcopy(arg.get("doc"))
+            return {"wrote": True}
         raise U.OwnerStoreError(5, f"{store} refused {what}: unknown action")
 
 
@@ -268,3 +305,13 @@ def get(folder: str | os.PathLike[str]) -> dict[str, Any]:
 
 
 install()
+
+
+def put_run(run: str | os.PathLike[str], doc: dict[str, Any]) -> None:
+    STORE.put_run(Path(str(run)).name, doc)
+
+
+def put_app(
+    entry: str, by: str | None = None, launch: dict[str, Any] | None = None
+) -> None:
+    STORE.put_app(entry, by, launch)

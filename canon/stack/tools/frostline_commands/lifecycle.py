@@ -10,7 +10,6 @@ import os
 import re
 import shutil
 import signal
-import stat
 import sys
 import threading
 import time
@@ -584,46 +583,21 @@ def down_step(a: argparse.Namespace, host: Host) -> Result:
 
 def _stopped_record(host: Host, sid: str | None) -> dict[str, Any] | None:
     """the last record of session SID, which the device's record no longer is (a newer session replaced it): the copy the core
-    wrote into the session's run folder (runs/SID/session.json). Read only as the core wrote it (a regular file this user owns and
-    nobody else may write, in a folder of that kind, never through a link) and only when it names this session, this run folder
-    and this device."""
+    keeps in its store under the session's run (the run's folder holds none: a device can write there). Used only when it names
+    this session, this run folder and this device."""
+    import frostline_sessions as S
+
     if (
         not sid
         or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", sid)
         or ".." in sid
     ):
         return None
-    run, me, fds = host.RUNS / sid, os.geteuid(), []
-
-    def own(fd: int, kind: Callable[[int], bool]) -> bool:
-        st = os.fstat(fd)
-        return (
-            kind(st.st_mode)
-            and st.st_uid == me
-            and not st.st_mode & 0o022
-            and st.st_size < 1 << 18
-        )
-
-    try:
-        fds.append(os.open(run, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW))
-        fds.append(
-            os.open(
-                "session.json",
-                os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
-                dir_fd=fds[0],
-            )
-        )
-        doc = (
-            json.loads(os.read(fds[1], 1 << 18))
-            if own(fds[0], stat.S_ISDIR) and own(fds[1], stat.S_ISREG)
-            else None
-        )
-    except (OSError, ValueError):
-        doc = None
-    finally:
-        for fd in fds:
-            os.close(fd)
-    ours = isinstance(doc, dict) and (doc.get("id"), doc.get("run")) == (sid, str(run))
+    doc = S.run_session(sid)
+    ours = isinstance(doc, dict) and (doc.get("id"), doc.get("run")) == (
+        sid,
+        str(host.RUNS / sid),
+    )
     return (
         doc if ours and (doc.get("device") or None) == (host.DEVICE or None) else None
     )

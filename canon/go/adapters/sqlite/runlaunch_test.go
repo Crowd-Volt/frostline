@@ -18,6 +18,7 @@ const (
 	dropLaunchOwner  = `ALTER TABLE owners DROP COLUMN launch_owner`
 	dropLaunched     = `ALTER TABLE owners DROP COLUMN launched`
 	dropRunDocs      = `DROP TABLE run_docs`
+	dropAppRecords   = `DROP TABLE app_records`
 )
 
 const boxState = lifecycle.BoxState("/st")

@@ -57,7 +57,7 @@ func TestAnArchiveThatExpandsPastTheBudgetIsRefusedEarly(t *testing.T) {
 			if len(body) > 64<<10 {
 				t.Fatalf("the archive is %d bytes: it should be small", len(body))
 			}
-			s := Store{State: t.TempDir()}
+			s := testStore(t)
 			l := &ledger{cap: 4 << 20}
 			_, err := s.Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, body)), Shown: shown, Grow: l.grow})
 			e := refusal(t, err)
@@ -84,7 +84,7 @@ func TestATarBombIsRefusedAtTheEntryThatCrossesTheLine(t *testing.T) {
 	body := gzipped(t, tarBytes(t, entries))
 	l := &ledger{cap: 3 << 20}
 	var seen int64
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	grow := func(b int64) error { seen += b; return l.grow(b) }
 	_, err := s.Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, body)), Shown: "bomb.tgz", Grow: grow})
 	if e := refusal(t, err); e.Class != "usage" || !strings.Contains(e.What, "unpacks to more than this box has room for") {
@@ -102,7 +102,7 @@ func TestAGoodArchiveIsCountedAtItsExpandedSize(t *testing.T) {
 	zipped, tgz := zeros(t, "Demo", 2)
 	for shown, body := range map[string][]byte{"ok.zip": zipped, "ok.tar.gz": tgz} {
 		t.Run(shown, func(t *testing.T) {
-			s := Store{State: t.TempDir()}
+			s := testStore(t)
 			l := &ledger{cap: 1 << 30}
 			st, err := s.Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, body)), Shown: shown, Grow: l.grow})
 			if err != nil {
@@ -120,7 +120,7 @@ func TestAGoodArchiveIsCountedAtItsExpandedSize(t *testing.T) {
 func TestABudgetFailureThatIsNotLackOfRoomIsNotTheCallers(t *testing.T) {
 	_, tgz := zeros(t, "Demo", 1)
 	boom := errors.New("statfs failed")
-	_, err := Store{State: t.TempDir()}.Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, tgz)), Shown: "x.tgz", Grow: func(int64) error { return boom }})
+	_, err := testStore(t).Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, tgz)), Shown: "x.tgz", Grow: func(int64) error { return boom }})
 	var refused *ports.AppError
 	if errors.As(err, &refused) || !errors.Is(err, boom) {
 		t.Fatalf("got %v", err)
@@ -156,7 +156,7 @@ func TestAZipEntryLongerThanItSaidIsRefused(t *testing.T) {
 			}
 		}
 	}
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	l := &ledger{cap: 1 << 30}
 	_, err = s.Stage(t.Context(), ports.AppStage{Copy: copyOf(fileOf(t, raw)), Shown: "liar.zip", Grow: l.grow})
 	if err == nil {
@@ -170,7 +170,7 @@ func TestAZipEntryLongerThanItSaidIsRefused(t *testing.T) {
 func TestATreeUploadIsNotCountedTwice(t *testing.T) {
 	// A folder tar is bounded by its own size (the host reserved it): Grow is for archive files only.
 	l := &ledger{cap: 0}
-	s := Store{State: t.TempDir()}
+	s := testStore(t)
 	st, err := s.Stage(t.Context(), ports.AppStage{Copy: copyOf(tarOf(t, goodApp())), Root: "Demo.app", Shown: "Demo.app", Tree: true, Grow: l.grow})
 	if err != nil {
 		t.Fatal(err)

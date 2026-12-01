@@ -176,6 +176,21 @@ func migrations() []migration {
 				`CREATE INDEX run_docs_updated ON run_docs (updated)`,
 			},
 		},
+		{
+			// The app registry's records (apps.go): who added a shared app, the build it was copied from and its launch recipe,
+			// replacing the three sidecar files beside each app. Older cores never read the table, so the floor stays 3.
+			version:     11,
+			compatFloor: 3,
+			statements: []string{
+				`CREATE TABLE app_records (
+					entry TEXT NOT NULL PRIMARY KEY CHECK (entry <> ''),
+					added_by TEXT,
+					source TEXT,
+					launch TEXT,
+					updated INTEGER NOT NULL
+				) WITHOUT ROWID`,
+			},
+		},
 	}
 }
 

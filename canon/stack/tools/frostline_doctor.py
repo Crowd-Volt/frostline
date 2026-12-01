@@ -3384,7 +3384,7 @@ LIVE_APP_GONE = None   # set by `frostline doctor` for the live session's own ru
 
 # DJ trace audit 2026-11-18 (section 4 row 6): right after five `up` calls failed with launch-failed, `doctor` answered ok,
 # outcome "alive at end of logs", findings 0: the device never started, so no log held a fault. The run's own session
-# record (RUN/session.json) says the launch failed and why; doctor reads it, and compares the launch with the last one on
+# record (the run's own copy in the core's store) says the launch failed and why; doctor reads it, and compares the launch with the last one on
 # this box that reached its first UI (the agent found "180 minutes fails, 60 works" by hand in 5.25 minutes).
 LAUNCH_KEYS = (('minutes', lambda s: (round(s['app_seconds'] / 60) if s.get('app_seconds') else None)),
                ('variant', lambda s: s.get('variant') or ''),
@@ -3395,6 +3395,14 @@ LAUNCH_FLAG = {'minutes': '--minutes %s', 'variant': '--variant %s', 'time_scale
 
 
 def _session_of(run_dir):
+    """the run's session record: its own copy in the core's store, else the session.json a pulled copy of the run brings (a report
+    bundle's); a live run's folder holds none"""
+    import frostline_sessions as SS
+
+    name = os.path.basename(os.path.abspath(run_dir).rstrip('/'))
+    s = SS.run_session(name)
+    if s and os.path.basename(str(s.get('run') or '').rstrip('/')) == name:   # the copy of this run, not of one named alike
+        return s
     try:
         with open(os.path.join(run_dir, 'session.json')) as f:
             s = json.load(f)
@@ -3420,20 +3428,11 @@ def launch_params(s):
 
 def last_good_launch(run_dir, me, limit=60):
     """the newest other run beside RUN whose launch reached its first UI: (name, session), same app first; else (None, None)"""
-    parent = os.path.dirname(os.path.abspath(run_dir).rstrip('/'))
+    import frostline_sessions as SS
+
+    here = os.path.basename(os.path.abspath(run_dir).rstrip('/'))
     rows = []
-    try:
-        names = [n for n in os.listdir(parent) if n != os.path.basename(os.path.abspath(run_dir).rstrip('/'))]
-    except OSError:
-        return None, None
-    stamped = []
-    for n in names:
-        try:
-            stamped.append((os.stat(os.path.join(parent, n, 'session.json')).st_mtime, n))
-        except OSError:
-            continue
-    for _, n in sorted(stamped, reverse=True)[:limit]:
-        s = _session_of(os.path.join(parent, n))
+    for n, s in [r for r in SS.recent_runs(limit + 1) if r[0] != here][:limit]:
         if not s or session_failed(s) or not s.get('ready_at') or s.get('ui') is False:
             continue
         if s.get('recipe_sha256') and me.get('recipe_sha256') and s['recipe_sha256'] != me['recipe_sha256']:

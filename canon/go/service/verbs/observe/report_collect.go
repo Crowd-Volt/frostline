@@ -19,19 +19,29 @@ import (
 // What a bundle takes of a run's own folder, by name: the call record and the supervisor's and the launcher's logs.
 func runFiles() []string {
 	return []string{"agent-calls.jsonl", "supervisor.log", "run-sh.log", "stallsnap.log", "sample.jsonl", "boot.json",
-		"readahead-record.json", "order-check.json", "relaunches.jsonl", heldKeysRecord}
+		"readahead-record.json", "order-check.json", "relaunches.jsonl", "held-keys.json"}
 }
 
-// heldKeysRecord is only the bundle's entry name for the keys a `key` call holds: the store keeps them (ports.RunHeldKeys), and the
-// run's folder has no such file.
-const heldKeysRecord = "held-keys.json"
+// storedRecords are the run's records the store keeps, by the name the bundle gives them: only the bundle's entry names, the run's
+// folder has no such files.
+func storedRecords(name string) (ports.RunDocKind, bool) {
+	switch name {
+	case "held-keys.json":
+		return ports.RunHeldKeys, true
+	case "boot.json":
+		return ports.RunBoot, true
+	}
+	return "", false
+}
 
-// runRecord is the run's record of that name, scrubbed-ready text: the keys held come from the store, the rest from the folder.
+// runRecord is the run's record of that name, scrubbed-ready text: the keys it holds and its boot record come from the store, the
+// rest from the folder.
 func (f runFolder) runRecord(name string) (string, bool) {
-	if name != heldKeysRecord {
+	kind, stored := storedRecords(name)
+	if !stored {
 		return f.tail(f.path(), name)
 	}
-	doc, found, err := f.rc.Logs.RunDoc(f.ctx, path.Base(f.dir), ports.RunHeldKeys)
+	doc, found, err := f.rc.Logs.RunDoc(f.ctx, path.Base(f.dir), kind)
 	if err != nil || !found {
 		return "", false
 	}
