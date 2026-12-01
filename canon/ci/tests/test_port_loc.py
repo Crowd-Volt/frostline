@@ -25,6 +25,7 @@ class Ratchet(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.git('init', '-q', '-b', 'main')
+        self.range = False
         self.write(BIG, 100)
         self.write(SMALL, 10)
         self.write(OPS, 5)
@@ -53,7 +54,9 @@ class Ratchet(unittest.TestCase):
 
     def run_tool(self, *args):
         out = io.StringIO()
+        # the canary's check runs these tests with FROSTLINE_PORT_RANGE set: only the test that asks for a range may have it
         with mock.patch.dict(os.environ, FROSTLINE_CLI_QUALITY_BASE=self.base), contextlib.redirect_stdout(out):
+            os.environ.pop('FROSTLINE_PORT_RANGE', None) if not self.range else os.environ.__setitem__('FROSTLINE_PORT_RANGE', '1')
             code = port_loc.main(list(args), root=self.root)
         return code, out.getvalue()
 
@@ -146,14 +149,13 @@ class Ratchet(unittest.TestCase):
         # the canary's check runs on a base that is a release's seal (FROSTLINE_PORT_RANGE): each merge in between met the cap in its own
         # pr_check, and a raise still has to be written and bought line for line
         self.raised(200, 'fix')
-        with mock.patch.dict(os.environ, FROSTLINE_PORT_RANGE='1'):
-            self.check(0)
+        self.range = True
+        self.check(0)
         ledger = self.ledger()
         ledger['port'][BIG] += 5   # a higher number the raises do not buy: still refused in a range
         self.save(ledger)
         self.write(BIG, 305)
-        with mock.patch.dict(os.environ, FROSTLINE_PORT_RANGE='1'):
-            self.check(1, 'raises')
+        self.check(1, 'raises')
 
     def test_a_security_fix_has_no_cap_and_an_old_raise_buys_nothing(self):
         self.raised(60, 'security')

@@ -96,8 +96,10 @@ class Runner(unittest.TestCase):
         return subprocess.run(['git', 'status', '--porcelain'], cwd=self.repo, capture_output=True, text=True, env=self.env).stdout
 
     def check(self, *args, **env):
+        # a check run by the canary has FROSTLINE_PORT_RANGE set, and forwards it: the tests here name what they forward
+        base = {k: v for k, v in self.env.items() if k != 'FROSTLINE_PORT_RANGE'}
         r = subprocess.run([sys.executable, '-B', str(self.repo / 'canon/ci/pr_check.py')] + list(args), cwd=self.repo,
-                           env=dict(self.env, **env), capture_output=True, text=True, timeout=180)
+                           env=dict(base, **env), capture_output=True, text=True, timeout=180)
         return r.returncode, r.stdout + r.stderr
 
     def test_the_check_runs_on_the_runner_with_the_worktree_as_it_is(self):
