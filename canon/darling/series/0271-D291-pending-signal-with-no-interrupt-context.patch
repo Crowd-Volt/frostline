@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:31:43 +0000
+Subject: [PATCH] fix(darlingserver): a pending signal with no interrupt
+ context is not an error (D291)
+
+What: Thread::setPendingSignal with no interrupt context answers 0 (no previous pending signal) and logs the anomaly once instead of
+throwing; Thread::processSignal clears the interrupt marker's signal only when there is a marker.
+
+Why: ptrace_thupdate and the duct-tape signal path reach setPendingSignal on a thread whose interrupt stack is empty. The throw
+became -EINVAL for the guest, whose sigexc handler read the failure and aborted (SIGILL), so the fork child never checked in. The
+same class already treats the state as legal: pendingSignal() answers 0 for an empty stack and both callers ignore the return value.
+processSignal read top() of the empty stack, which is undefined behaviour reachable by one sigprocess RPC with no interrupt_enter.
+
+Evidence: real-server probe dserver_safety_probe.c sends sigprocess on a checked-in thread that has no interrupt context: before, the
+call fails or the server dies; after, it answers and the server keeps serving.
+
+From darlinghq/darlingserver@86fa03d182c346b3a9423e0c6a6a8dc6ad17793d, also x86sim/darlingserver@86fa03d1 (processSignal's guard is Frostline's own: its tree has no guard
+there).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/external/darlingserver/src/thread.cpp | 21 +++++++++++++++------
+ 1 file changed, 15 insertions(+), 6 deletions(-)
+
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index f0aa406..2049860 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -1367,13 +1367,19 @@ int DarlingServer::Thread::pendingSignal() const {
+ 
+ int DarlingServer::Thread::setPendingSignal(int signal) {
+ 	std::unique_lock lock(_rwlock);
+-	int pendingSignal;
+ 	if (_interrupts.empty()) {
+-		throw std::runtime_error("Can't set pending signal with no active interrupts");
+-	} else {
+-		pendingSignal = _interrupts.top().signal;
+-		_interrupts.top().signal = signal;
++		// D291: no interrupt marker to set is not an error. A sigprocess on a thread with no interrupt context made this throw
++		// "Can't set pending signal with no active interrupts"; the call's exception guard mapped the plain exception to -EINVAL,
++		// the guest's sigexc handler saw the failure and aborted, and the fork child never checked in. pendingSignal() already
++		// answers 0 for this state and both callers ignore the return value, so report the anomaly once and answer 0.
++		static std::atomic<bool> reportedMissingInterrupt{false};
++		if (!reportedMissingInterrupt.exchange(true)) {
++			threadLog.error() << "[set-pending-signal-no-interrupt] setting a pending signal without an interrupt context tid=" << _tid << " nstid=" << _nstid << threadLog.endLog;
++		}
++		return 0;
+ 	}
++	int pendingSignal = _interrupts.top().signal;
++	_interrupts.top().signal = signal;
+ 	return pendingSignal;
+ };
+ 
+@@ -1382,7 +1388,10 @@ void DarlingServer::Thread::processSignal(int bsdSignalNumber, int linuxSignalNu
+ 
+ 	{
+ 		std::unique_lock lock(_rwlock);
+-		_interrupts.top().signal = 0;
++		// D291: a sigprocess with no interrupt context has no marker of this thread's to clear (top() on an empty stack is undefined)
++		if (!_interrupts.empty()) {
++			_interrupts.top().signal = 0;
++		}
+ 		_processingSignal = true;
+ 	}
+ 

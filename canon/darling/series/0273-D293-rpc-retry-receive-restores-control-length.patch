@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:32:12 +0000
+Subject: [PATCH] fix(darlingserver): restore the control buffer capacity
+ before every RPC receive (D293)
+
+What: the generated RPC client wrappers restore msg_controllen to the size of their control buffer before every receive, including the
+retry after a pushed unknown reply (the label retry_receive). The generator (generate-rpc-wrappers.py) emits the assignment, and
+build_canon3.py regenerates the wrappers when the generator changed.
+
+Why: recvmsg shrinks msg_controllen to what the message it received carried. interrupt_enter pushes a reply that belongs to another
+call and receives again with the shrunken length, so descriptors passed with the next reply are cut off (MSG_CTRUNC; the kernel
+closes what does not fit). The assignment is two lines and every call function gets it.
+
+Evidence: host test run_rpc_retry_controllen_test.sh generates the wrappers, compiles the real interrupt_enter wrapper against a
+scripted receive hook that shrinks msg_controllen on a pushed reply: before, the retried receive is offered a zero-length control
+buffer; after, the full capacity.
+
+From darlinghq/darlingserver@659e4478c313c3ebbeabcc39113a919402973a0c, also x86sim/darlingserver@659e4478
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/external/darlingserver/scripts/generate-rpc-wrappers.py | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/external/darlingserver/scripts/generate-rpc-wrappers.py b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+index f60f29f..fc60401 100755
+--- a/src/external/darlingserver/scripts/generate-rpc-wrappers.py
++++ b/src/external/darlingserver/scripts/generate-rpc-wrappers.py
+@@ -1597,6 +1597,9 @@ for call in calls:
+ 	library_source.write("\t}\n\n")
+ 
+ 	library_source.write("retry_receive:\n")
++	# D293: a pushed unknown reply's recvmsg shrinks msg_controllen to what that message carried; restore the capacity before
++	# receiving again, or the next reply's passed descriptors are cut off
++	library_source.write("\treplymsg.msg_controllen = sizeof(controlbuf);\n")
+ 	library_source.write("\tlong_status = dserver_rpc_hooks_receive_message(server_socket, &replymsg);\n\n")
+ 
+ 	library_source.write("\tif (long_status == dserver_rpc_hooks_get_interrupt_status()) {\n")

@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:32:12 +0000
+Subject: [PATCH] fix(darlingserver): every BSD call starts with a zero return
+ value (D292)
+
+What: every BSD syscall call starts with a return value of 0. Thread::makePendingCallActive resets _bsdReturnValue as the call becomes
+active.
+
+Why: Darwin's BSD dispatch gives each call a fresh `int32_t retval = 0` (syscalls.master) and a trap body may leave it untouched when
+it has nothing to report. _bsdReturnValue is that value but was a persistent per-thread field with no reset, so a body that writes
+it only on some paths answered the guest with the previous call's value on success. x86sim saw libplatform's unlock slow path
+receive a stale -1 from ulock_wake and execute its ud2. The ulock_wake that triggered it is an in-process futex here, so the
+exposure is the psynch and other traps that run in darlingserver through bsdReturnValuePointer(); the reset sits in the one place
+every BSD call passes. Only a call that is itself a BSD trap resets it: interrupt calls (interrupt_enter, sigprocess)
+run on a thread whose interrupted trap may already have stored its value and parked before replying (psynch continuations),
+and wiping it there would answer 0 (Opus security review of this series).
+
+Evidence: real-server probe dserver_safety_probe.c sends a BSD trap that writes a non-zero return value, then one that writes none,
+and compares the second answer with 0 (the probe says so when the first trap does not produce a non-zero value, instead of passing).
+
+From darlinghq/darlingserver@3f988a01aabc7436ad60fa58c7144e19cd2dbea5, also x86sim/darlingserver@3f988a01
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/external/darlingserver/src/thread.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/src/external/darlingserver/src/thread.cpp b/src/external/darlingserver/src/thread.cpp
+index 2049860..9d61e5d 100644
+--- a/src/external/darlingserver/src/thread.cpp
++++ b/src/external/darlingserver/src/thread.cpp
+@@ -569,6 +569,15 @@ void DarlingServer::Thread::makePendingCallActive() {
+ 	std::unique_lock lock(_rwlock);
+ 	_activeCall = _pendingCall;
+ 	_pendingCall = nullptr;
++	// D292: Darwin's BSD syscall dispatch gives every call a fresh `int32_t retval = 0` (syscalls.master), and a trap body is free
++	// to leave it untouched when there is nothing to report. _bsdReturnValue is that per-call value, but it was a per-thread field
++	// with no reset, so a body that writes it only on some paths handed the guest the PREVIOUS call's value on success. Resetting
++	// here, not in one handler, keeps every trap on the Darwin contract. Only a call that is itself a BSD trap starts a new value:
++	// the interrupt calls (interrupt_enter, sigprocess) run on a thread whose interrupted BSD trap may already have stored its
++	// value and parked before replying (psynch continuations), and its reply must still carry it.
++	if (_activeCall && _activeCall->isBSDTrap()) {
++		_bsdReturnValue = 0;
++	}
+ };
+ 
+ void DarlingServer::Thread::_deactivateCallLocked(std::shared_ptr<Call> expectedCall) {

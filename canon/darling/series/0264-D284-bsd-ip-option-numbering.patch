@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:21:43 +0000
+Subject: [PATCH] fix(sockopt): number the BSD IP options as netinet/in.h does
+ (D284)
+
+What: BSD_IP_RECVDSTADDR (netinet/in.h: 7) joins the BSD IP option enum between IP_RECVRETOPTS and IP_RETOPTS, so IP_RETOPTS is 8 and
+the multicast options are IP_MULTICAST_IF 9, IP_MULTICAST_TTL 10, IP_MULTICAST_LOOP 11, IP_ADD_MEMBERSHIP 12 and IP_DROP_MEMBERSHIP 13.
+IP_RECVDSTADDR itself is refused (ENOTSUP) as every unmapped IP option is; it is no longer taken for IP_RETOPTS.
+
+Why: the enum had no value 7, so every BSD IP option from IP_RETOPTS on was numbered one too low and mapped to the neighbouring Linux
+option: a guest's IP_ADD_MEMBERSHIP (12) landed on IP_DROP_MEMBERSHIP, IP_MULTICAST_LOOP (11) on IP_ADD_MEMBERSHIP, and
+IP_MULTICAST_TTL (10) on IP_MULTICAST_LOOP. Multicast sockets (mDNS, Bonjour-style discovery, game lobbies) joined nothing and set
+the wrong option.
+
+Evidence: host test run_sockopt_ip_numbering_test.sh compiles the real sockopt_bsd_to_linux and enum and compares every Darwin number
+with the host's own Linux option values: it fails at IP_RETOPTS without this patch and passes with it. Guest probe
+xnu_wrong_answers reads each option back through the guest's own setsockopt/getsockopt.
+
+From darlinghq/darling-xnu@8128604b4634e792a34feeb119fef3bd56baaea5, also x86sim/darling-xnu@8128604b (enum numbering only: the rest of that commit, the SO_TRAFFIC_CLASS
+family, MCAST_* group options and IP_RECVDSTADDR delivery, is not taken).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../emulation/include/conversion/network/getsockopt.h          | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h
+index 103940c..31b6514 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/include/conversion/network/getsockopt.h
+@@ -110,6 +110,9 @@ enum
+ 	BSD_IP_TTL,
+ 	BSD_IP_RECVOPTS,
+ 	BSD_IP_RECVRETOPTS,
++	/* D284: netinet/in.h numbers IP_RECVDSTADDR 7. Without it IP_RETOPTS and every option after it (IP_MULTICAST_IF 9,
++	 * TTL 10, LOOP 11, ADD_MEMBERSHIP 12, DROP_MEMBERSHIP 13) were numbered one too low. */
++	BSD_IP_RECVDSTADDR,
+ 	BSD_IP_RETOPTS,
+ 	BSD_IP_MULTICAST_IF,
+ 	BSD_IP_MULTICAST_TTL,

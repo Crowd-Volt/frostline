@@ -1,0 +1,233 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:23:49 +0000
+Subject: [PATCH] fix(getdirentries): seek back past records that did not fit
+ instead of dropping them (D287)
+
+What: getdirentries and getdirentries64 put the host directory offset back on the first record they did not return, return EINVAL
+when not even the first record fits, count the round-up to 4 bytes in the fit test, and read through a fixed 2 KB host buffer (at
+least the longest Linux record, 280 bytes). The two copies of the conversion loop keep their own record layouts.
+
+Why: the host read was sized from the caller's buffer, but a Linux record converts to a BSD record of a different size (a
+getdirentries64 record is ALIGN4(22 + namelen), the Linux one ALIGN8(20 + namelen)), so the host could return more records than the
+caller's buffer held. The loop stopped at the first one that did not fit and the host's offset had already moved past the rest: every
+read that ended mid-batch dropped entries (the report's example: a 112-byte buffer with four short names returned three). The fit
+test also ignored the round-up to 4, so a record could end up to 3 bytes past the buffer and the returned count could exceed it. A
+normal 8 KB readdir buffer stayed safe because the old read size capped the host read at 20 records.
+
+Evidence: host test run_getdirentries_test.sh compiles the real code against real directories (short names, names up to 255 bytes) and
+reads them through buffers of 32 bytes to 32 KB with 64 guard bytes behind each: before, entries are missing (34 of 42 at 40 bytes);
+after, every entry returns exactly once, nothing is written or counted past the buffer, and a buffer too small for the next record
+fails instead of dropping it. Guest probe xnu_wrong_answers reads a directory through getdirentries64 with small buffers.
+
+From darlinghq/darling-xnu@ef12069ad0856d050295206325515b592cf18e90, also x86sim/darling-xnu@ef12069a (adapted: Frostline's loop, record sizes and D280's size_t
+count; the x86sim test is replaced by the host probe above).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../bsd/impl/dirent/getdirentries.c           | 113 +++++++++++-------
+ 1 file changed, 71 insertions(+), 42 deletions(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c
+index 9f45e00..d1f9acf 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/dirent/getdirentries.c
+@@ -5,6 +5,7 @@
+ #include <darling/emulation/common/base.h>
+ #include <darling/emulation/conversion/dirent/getdirentries.h>
+ #include <darling/emulation/conversion/errno.h>
++#include <darling/emulation/conversion/duct_errno.h>
+ #include <darling/emulation/linux_premigration/linux-syscalls/linux.h>
+ 
+ #define LINUX_SEEK_SET 0
+@@ -19,36 +20,68 @@ extern int strcmp(const char* str1, const char* str2);
+ #endif
+ 
+ #define ALIGN(x, alignment) (((x) + (alignment - 1)) & ~(alignment - 1))
+-#define BSD_DIRENT_MIN_SIZE ALIGN(sizeof(struct bsd_dirent) + 2, 4)
+-#define BSD_DIRENT64_MIN_SIZE ALIGN(sizeof(struct bsd_dirent64) + 2, 4)
+-#define LINUX_DIRENT64_MIN_SIZE ALIGN(sizeof(struct linux_dirent64) + 2, 8)
+ 
+-static inline void round_to_4(unsigned short* reclen)
++/*
++ * D287: both calls read Linux records into a host buffer, convert them, and stop at the first converted record that does not
++ * fit the caller's buffer. A converted record can be larger than the Linux record it comes from (a bsd_dirent64 is
++ * ALIGN4(22 + namelen), a Linux record ALIGN8(20 + namelen)), and the host read must be able to return the longest Linux
++ * record (a 255-byte name) even when the caller's buffer is smaller. The host read can therefore return records that do not
++ * fit. They used to be dropped: the host's directory offset had already moved past them. The offset is now put back on the
++ * first record that was not returned, so the next call returns it and no entry is lost or repeated. The fit test also counts
++ * the round-up to 4 bytes (it used to test the unrounded size, so a record could end up to 3 bytes beyond the buffer).
++ */
++#define LINUX_DIRENT64_LARGEST_RECORD 280
++#define BSD_DIRENT_LARGEST_RECORD 280
++#define GETDIRENTRIES_HOST_BUF_MAX 2048
++
++static inline size_t getdirentries_host_len(size_t len)
+ {
+-	if (*reclen & 3)
++	if (len < LINUX_DIRENT64_LARGEST_RECORD)
++		return LINUX_DIRENT64_LARGEST_RECORD;
++	if (len > GETDIRENTRIES_HOST_BUF_MAX)
++		return GETDIRENTRIES_HOST_BUF_MAX;
++	return len;
++}
++
++// The host's current directory offset, read only when the caller's buffer may be too small for the first record. -1: unknown.
++static inline long long getdirentries_start(int fd, size_t len)
++{
++	if (len >= BSD_DIRENT_LARGEST_RECORD)
++		return -1;
++	long long off = LINUX_SYSCALL(__NR_lseek, fd, 0, LINUX_SEEK_CUR);
++	return off < 0 ? -1 : off;
++}
++
++// Records were read but not all of them returned. resume is the d_off of the last returned record; with none returned the
++// offset goes back to where the read started and the call fails: the first record does not fit the buffer.
++static long getdirentries_unread(int fd, size_t opos, long long resume, long long start)
++{
++	if (opos == 0)
+ 	{
+-		*reclen += 3;
+-		*reclen /= 4;
+-		*reclen *= 4;
++		if (start < 0)
++			return errno_linux_to_bsd(-LINUX_EINVAL);
++		resume = start;
+ 	}
++
++	long ret = LINUX_SYSCALL(__NR_lseek, fd, resume, LINUX_SEEK_SET);
++	if (opos == 0)
++		return errno_linux_to_bsd(ret < 0 ? ret : -LINUX_EINVAL);
++	return opos;
+ }
+ 
+ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
+ {
+-	int ret, bpos = 0, opos = 0;
+-
+-	unsigned int max_entry_count = len / BSD_DIRENT_MIN_SIZE;
+-
+-	// don't want to blow up the stack
+-	if (max_entry_count > 20)
+-		max_entry_count = 20;
++	int ret, bpos = 0;
++	size_t opos = 0;
++	long long resume = 0, start = getdirentries_start(fd, len);
+ 
+-	char buf[max_entry_count * LINUX_DIRENT64_MIN_SIZE];
++	// bounded, so this doesn't blow up the stack
++	char buf[GETDIRENTRIES_HOST_BUF_MAX];
+ 
+ 	if (basep)
+ 		*basep = 0;
+ 
+-	ret = LINUX_SYSCALL(__NR_getdents64, fd, buf, sizeof(buf));
++	ret = LINUX_SYSCALL(__NR_getdents64, fd, buf, getdirentries_host_len(len));
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+@@ -56,28 +89,31 @@ long sys_getdirentries(int fd, char* ibuf, unsigned int len, long* basep)
+ 	{
+ 		struct linux_dirent64* l64;
+ 		struct bsd_dirent* bsd;
+-		int slen;
++		size_t slen, reclen;
+ 
+ 		l64 = (struct linux_dirent64*) (buf + bpos);
+ 		bsd = (struct bsd_dirent*) (ibuf + opos);
+ 		slen = strlen(l64->d_name);
++		reclen = ALIGN(sizeof(struct bsd_dirent) + slen + 1, 4);
+ 
+-		if (len-opos < sizeof(struct bsd_dirent) + slen + 1)
++		if (len - opos < reclen)
+ 			break;
+ 
+ 		bsd->d_ino = l64->d_ino;
+ 		bsd->d_type = l64->d_type;
+ 		strcpy(bsd->d_name, l64->d_name);
+ 
+-		bsd->d_reclen = sizeof(struct bsd_dirent) + slen + 1;
++		bsd->d_reclen = reclen;
+ 		bsd->d_namlen = slen;
+ 
+-		round_to_4(&bsd->d_reclen);
+-
+-		opos += bsd->d_reclen;
++		opos += reclen;
+ 		bpos += l64->d_reclen;
++		resume = l64->d_off;
+ 	}
+ 
++	if (bpos < ret)
++		return getdirentries_unread(fd, opos, resume, start);
++
+ 	return opos;
+ }
+ 
+@@ -87,19 +123,15 @@ long sys_getdirentries64(int fd, char* ibuf, size_t len, long* basep)
+ {
+ 	int ret, bpos = 0;
+ 	size_t opos = 0;
++	long long resume = 0, start = getdirentries_start(fd, len);
+ 
+-	size_t max_entry_count = len / BSD_DIRENT64_MIN_SIZE;
+-
+-	// don't want to blow up the stack
+-	if (max_entry_count > 20)
+-		max_entry_count = 20;
+-
+-	char buf[max_entry_count * LINUX_DIRENT64_MIN_SIZE];
++	// bounded, so this doesn't blow up the stack
++	char buf[GETDIRENTRIES_HOST_BUF_MAX];
+ 
+ 	if (basep)
+ 		*basep = 0;
+ 
+-	ret = LINUX_SYSCALL(__NR_getdents64, fd, buf, sizeof(buf));
++	ret = LINUX_SYSCALL(__NR_getdents64, fd, buf, getdirentries_host_len(len));
+ 	if (ret < 0)
+ 		return errno_linux_to_bsd(ret);
+ 
+@@ -107,34 +139,31 @@ long sys_getdirentries64(int fd, char* ibuf, size_t len, long* basep)
+ 	{
+ 		struct linux_dirent64* l64;
+ 		struct bsd_dirent64* bsd;
+-		int slen;
++		size_t slen, reclen;
+ 
+ 		l64 = (struct linux_dirent64*) (buf + bpos);
+ 		bsd = (struct bsd_dirent64*) (ibuf + opos);
+ 		slen = strlen(l64->d_name);
++		reclen = ALIGN(sizeof(struct bsd_dirent64) + slen + 1, 4);
+ 
+-		if (len-opos < sizeof(struct bsd_dirent64) + slen + 1)
++		if (len - opos < reclen)
+ 			break;
+ 
+ 		bsd->d_ino = l64->d_ino;
+ 		bsd->d_type = l64->d_type;
+ 		strcpy(bsd->d_name, l64->d_name);
+ 
+-		bsd->d_reclen = sizeof(struct bsd_dirent64) + slen + 1;
++		bsd->d_reclen = reclen;
+ 		bsd->d_namlen = slen;
+ 		bsd->d_seekoff = 0;
+ 
+-		round_to_4(&bsd->d_reclen);
+-
+-		opos += bsd->d_reclen;
++		opos += reclen;
+ 		bpos += l64->d_reclen;
++		resume = l64->d_off;
+ 	}
+ 
+-	/*
+-	if (bpos < ret) {
+-		__simple_printf("bpos < ret; %d < %d", bpos, ret);
+-	}
+-	*/
++	if (bpos < ret)
++		return getdirentries_unread(fd, opos, resume, start);
+ 
+ 	return opos;
+ }

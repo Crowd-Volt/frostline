@@ -1,0 +1,419 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:27:31 +0000
+Subject: [PATCH] fix(libkqueue): a directory's NOTE_WRITE fires on entries
+ added, removed and renamed (D288)
+
+What: EVFILT_VNODE with NOTE_WRITE on a directory fires when an entry is added, removed or renamed (inotify IN_CREATE, IN_DELETE,
+IN_MOVED_FROM, IN_MOVED_TO on the directory's watch), and a child's own data or attributes changing no longer counts. No
+watch asks for IN_CLOSE (a regular file's did: it fired whenever ANY process closed the file, and copyout then deleted the knote; with
+watches registering at last a daemon could believe it still watched and miss every later change), a disabled knote keeps its watch (an EV_DISPATCH source between its event and its re-enable loses
+nothing), and kqueue_closed_fd deletes the vnode knote of a descriptor the process closes (it
+already did so for EVFILT_READ and EVFILT_WRITE). An event reports what happened, not every flag the knote asked for (kevent_int_to_64 copied the requested fflags: an attribute change on a file
+watched for NOTE_DELETE | NOTE_WRITE reported both, Logseq read its graph as deleted and listed none, MEASURED on the golden board: W1-Logseq
+00-first and 07-graphs diverged in 4 of 4 runs after watches began to register); NOTE_EXTEND needs NOTE_EXTEND requested. copyout reads every pending inotify event, not only the first of a read, from a
+non-blocking descriptor. The watch is added by the raw Linux call on /proc/self/fd/<n> of the HOST: a Frostline prefix has no
+/proc, so the old readlink of /proc/<pid>/fd/<n> (expanded into the prefix, as libc inotify_add_watch also expands its path) failed and
+no vnode watch, of a file or a directory, ever registered (kevent answered EBADF); guest probe kqueue_dirwatch found it. With watches registering at last, closing a watched descriptor became slow: each knote has its own
+inotify instance and closing an instance waits for a kernel grace period (about 4 ms): the dyld shared-cache builder, which
+watches and closes many descriptors, stalled for minutes (MEASURED, kit install with --warm, lab 3). The instances are pooled
+(32): a deleted knote's watch is removed, the instance drained and kept; guest probe kqueue_closestress holds the cost down.
+
+Why: a directory's mask was IN_MODIFY | IN_ATTRIB | IN_CLOSE, so adding, removing or renaming a file in a watched folder produced no
+event at all (only a child's content change did, which XNU does not report as a write of the directory). Document and Files-style
+apps that watch a folder (DispatchSource.makeFileSystemObjectSource on an O_EVTONLY descriptor) never saw a change. The IN_CLOSE
+bit would have ended the watch anyway: it fires whenever any process closes the directory, so the first listing of the directory
+after an event deleted the knote. copyout also used only the first event of each read and discarded the rest, so a noise event
+could hide the real one behind it.
+
+Evidence: host test run_libkqueue_dirwatch_test.sh compiles the real vnode.c against a real inotify instance and directory: before,
+creating an entry raises nothing; after, create, unlink and rename each raise NOTE_WRITE, a listing of the directory leaves the
+watch alive, a child's data change raises nothing, and an event hidden behind a noise event is not lost. A regular file's watch
+keeps its behaviour. Guest probe kqueue_dirwatch runs the same through the guest's own kqueue and checks that closing the
+descriptor ends the watch.
+
+From x86sim/darling-libkqueue@74b8001b48292c2b1b53e321f81f8929f20eb3ab (directory mask and entry events). The IN_CLOSE and
+close-hook changes and the multi-event read follow x86sim/darling-libkqueue@e6330a8f (its one-inotify-instance-per-kqueue rewrite is
+not taken).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/external/libkqueue/src/common/kqueue.c |   8 +-
+ src/external/libkqueue/src/linux/vnode.c   | 222 ++++++++++++++++-----
+ 2 files changed, 182 insertions(+), 48 deletions(-)
+
+diff --git a/src/external/libkqueue/src/common/kqueue.c b/src/external/libkqueue/src/common/kqueue.c
+index 4694250..d0526c1 100644
+--- a/src/external/libkqueue/src/common/kqueue.c
++++ b/src/external/libkqueue/src/common/kqueue.c
+@@ -256,7 +256,7 @@ kqueue_closed_fd(int fd)
+ 	if (kqmap == NULL)
+ 		return;
+ 
+-	struct kevent64_s ev[2];
++	struct kevent64_s ev[3];
+ 
+ 	ev[0].ident = fd;
+ 	ev[0].flags = EV_DELETE | EV_RECEIPT;
+@@ -264,6 +264,11 @@ kqueue_closed_fd(int fd)
+ 	ev[1].ident = fd;
+ 	ev[1].flags = EV_DELETE | EV_RECEIPT;
+ 	ev[1].filter = EVFILT_WRITE;
++	// D288: a closed descriptor ends its vnode knote, as in XNU. A directory watch no longer asks inotify for IN_CLOSE
++	// (any process closing the directory fired it, and the watch died the first time something listed the directory).
++	ev[2].ident = fd;
++	ev[2].flags = EV_DELETE | EV_RECEIPT;
++	ev[2].filter = EVFILT_VNODE;
+ 
+ 	// we know it's not a kqueue FD (since kqueue_close() takes care of those),
+ 	// but it could be a fd inside a kqueue. Since we're creating duplicates of all fd's,
+@@ -294,6 +299,7 @@ kqueue_closed_fd(int fd)
+ 		// we don't care whether these operations succeed or not
+ 		kevent_copyin_one(kq, &ev[0]);
+ 		kevent_copyin_one(kq, &ev[1]);
++		kevent_copyin_one(kq, &ev[2]);
+ 		kqueue_unlock(kq);
+ 	}
+ 
+diff --git a/src/external/libkqueue/src/linux/vnode.c b/src/external/libkqueue/src/linux/vnode.c
+index 58b1544..d139198 100644
+--- a/src/external/libkqueue/src/linux/vnode.c
++++ b/src/external/libkqueue/src/linux/vnode.c
+@@ -14,6 +14,10 @@
+  * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+  */
+ 
++#include <fcntl.h>
++#include <pthread.h>
++#include <sys/stat.h>
++
+ #include "private.h"
+ 
+ #ifndef NDEBUG
+@@ -59,27 +63,102 @@ inotify_event_dump(struct inotify_event *evt)
+ #endif /* !NDEBUG */
+ 
+ 
+-/* TODO: USE this to get events with name field */
+-int
+-get_one_event(struct inotify_event *dst, int inofd)
++/*
++ * D288: read every pending inotify event, not one. The old read took a buffer of one event with the longest name but
++ * used only the first event it held, so any further events in the same read were consumed and lost. The inotify
++ * descriptor is non-blocking: epoll said it was readable, but another thread's kevent() may have taken the events.
++ * Returns the number of bytes read, 0 when nothing is pending, -1 on error.
++ */
++static ssize_t
++read_events(char *buf, size_t size, int inofd)
+ {
+     ssize_t n;
+ 
+-    dbg_puts("reading one inotify event");
++    dbg_puts("reading inotify events");
+     for (;;) {
+-        n = read(inofd, dst, sizeof(*dst) + 255 + 1);
++        n = read(inofd, buf, size);
+         if (n < 0) {
+             if (errno == EINTR)
+                 continue;
++            if (errno == EAGAIN)
++                return (0);
+             dbg_perror("read");
+             return (-1);
+-        } else {
+-            break;
+         }
++        break;
+     }
+     dbg_printf("read(2) from inotify wd: %ld bytes", (long) n);
+ 
+-    return (0);
++    return (n);
++}
++
++#if defined(__aarch64__) || defined(__arm64__)
++# define VN_NR_INOTIFY_ADD_WATCH 27
++#else
++# define VN_NR_INOTIFY_ADD_WATCH 254
++#endif
++
++#if defined(__aarch64__) || defined(__arm64__)
++# define VN_NR_INOTIFY_RM_WATCH 28
++#else
++# define VN_NR_INOTIFY_RM_WATCH 255
++#endif
++
++/*
++ * D288: inotify instances are pooled. Closing an inotify instance waits for a kernel grace period (about 4 ms, more under
++ * load), and every knote has its own instance, so a process that watches and closes many descriptors (a tool walking
++ * directories) stalled for as long as it took to close them all. A deleted knote's instance gets its watch removed, is drained
++ * and goes back to a small pool; only a full pool closes one.
++ */
++#define VN_POOL 32
++static pthread_mutex_t vn_pool_mtx = PTHREAD_MUTEX_INITIALIZER;
++static int vn_pool[VN_POOL];
++static int vn_pool_n;
++
++static int
++vn_inotify_get(void)
++{
++    int ifd = -1;
++
++    pthread_mutex_lock(&vn_pool_mtx);
++    if (vn_pool_n > 0)
++        ifd = vn_pool[--vn_pool_n];
++    pthread_mutex_unlock(&vn_pool_mtx);
++    if (ifd >= 0)
++        return (ifd);
++    ifd = inotify_init();
++    if (ifd >= 0)
++        (void) fcntl(ifd, F_SETFL, O_NONBLOCK);
++    return (ifd);
++}
++
++static void
++vn_inotify_put(int ifd, long wd)
++{
++    char buf[4096];
++    long r = syscall(VN_NR_INOTIFY_RM_WATCH, (long) ifd, wd, 0L, 0L, 0L, 0L);
++
++    /* -EINVAL (22): the kernel already dropped the watch (the file went away, or IN_ONESHOT fired). Anything else: do not reuse */
++    if (r == 0 || r == -22) {
++        while (read(ifd, buf, sizeof(buf)) > 0)
++            ;
++        pthread_mutex_lock(&vn_pool_mtx);
++        if (vn_pool_n < VN_POOL) {
++            vn_pool[vn_pool_n++] = ifd;
++            ifd = -1;
++        }
++        pthread_mutex_unlock(&vn_pool_mtx);
++    }
++    if (ifd >= 0)
++        (void) __close_for_kqueue(ifd);
++}
++
++static int
++is_directory(int fd)
++{
++    struct stat sb;
++
++    return (fstat(fd, &sb) == 0 && S_ISDIR(sb.st_mode));
+ }
+ 
+ static int
+@@ -90,15 +169,30 @@ add_watch(struct filter *filt, struct knote *kn)
+     char path[PATH_MAX];
+     uint32_t mask;
+ 
+-    /* Convert the fd to a pathname */
+-    if (linux_fd_to_path(&path[0], sizeof(path), kn->kev.ident) < 0)
+-        return (-1);
++    /*
++     * D288: name the watched file by its descriptor in the HOST's /proc. A Frostline prefix has no /proc, so the old
++     * readlink("/proc/<pid>/fd/<n>") (expanded into the prefix) failed and no vnode watch ever registered (kevent answered
++     * EBADF); inotify_add_watch() of the libc layer would expand the path into the prefix as well. The raw Linux call takes the
++     * path as it is, and /proc/self/fd/<n> follows the open file itself, so a renamed directory is still watched.
++     */
++    snprintf(path, sizeof(path), "/proc/self/fd/%d", (int) kn->kev.ident);
+ 
+     /* Convert the fflags to the inotify mask */
+-    mask = IN_CLOSE;
++    mask = 0;
++    /*
++     * D288: on a directory XNU's NOTE_WRITE means an entry was added, removed or renamed; inotify reports those as
++     * IN_CREATE, IN_DELETE, IN_MOVED_FROM and IN_MOVED_TO on the directory's watch. A child's own data or attributes
++     * changing (IN_MODIFY, IN_ATTRIB with a name) is not a write of the directory, so a directory watch asks for neither.
++     * Never IN_CLOSE: the watch is on the inode, so it fired whenever ANY process closed the file or directory (a daemon
++     * reading the plist another one watches), and copyout then deleted the knote; the watcher believed it was still watching and
++     * missed every later change (preferences went stale). A closed descriptor drops its vnode knotes in kqueue_closed_fd,
++     * as XNU does.
++     */
++    if ((kn->kev.fflags & NOTE_WRITE) && is_directory(kn->kev.ident))
++        mask |= IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO;
+     if (kn->kev.fflags & NOTE_DELETE)
+         mask |= IN_ATTRIB | IN_DELETE_SELF;
+-    if (kn->kev.fflags & NOTE_WRITE)      
++    if ((kn->kev.fflags & NOTE_WRITE) && !(mask & IN_CREATE))
+         mask |= IN_MODIFY | IN_ATTRIB;
+     if (kn->kev.fflags & NOTE_EXTEND)
+         mask |= IN_MODIFY | IN_ATTRIB;
+@@ -111,7 +205,7 @@ add_watch(struct filter *filt, struct knote *kn)
+         mask |= IN_ONESHOT;
+ 
+     /* Create an inotify descriptor */
+-    ifd = inotify_init();
++    ifd = vn_inotify_get();
+     if (ifd < 0) {
+         dbg_perror("inotify_init(2)");
+         return (-1);
+@@ -120,9 +214,11 @@ add_watch(struct filter *filt, struct knote *kn)
+     /* Add the watch */
+     dbg_printf("inotify_add_watch(2); inofd=%d, %s, path=%s", 
+             ifd, inotify_mask_dump(mask), path);
+-    kn->kev.data = inotify_add_watch(ifd, path, mask);
++    kn->kev.data = syscall(VN_NR_INOTIFY_ADD_WATCH, (long) ifd, (long) path, (long) mask, 0L, 0L, 0L);
+     if (kn->kev.data < 0) {
+-        dbg_perror("inotify_add_watch(2)");
++        /* the raw call answers -errno; these four have the same number on Linux and in BSD */
++        long e = -kn->kev.data;
++        errno = (e == ENOENT || e == EACCES || e == ENOMEM || e == ENOSPC) ? (int) e : EINVAL;
+         goto errout;
+     }
+ 
+@@ -152,11 +248,11 @@ delete_watch(struct filter *filt, struct knote *kn)
+ 
+     if (ifd < 0)
+         return (0);
+-    if (epoll_ctl(filter_epfd(filt), EPOLL_CTL_DEL, ifd, NULL) < 0) {
++    if (epoll_ctl(filter_epfd(filt), EPOLL_CTL_DEL, ifd, NULL) < 0 && errno != ENOENT) {
+         dbg_perror("epoll_ctl(2)");
+         return (-1);
+     }
+-    (void) __close_for_kqueue(ifd);
++    vn_inotify_put(ifd, (long) kn->kev.data);
+     kn->kdata.kn_inotifyfd = -1;
+ 
+     return (0);
+@@ -165,67 +261,85 @@ delete_watch(struct filter *filt, struct knote *kn)
+ int
+ evfilt_vnode_copyout(struct kevent64_s *dst, struct knote *src, void *ptr UNUSED)
+ {
+-    struct inotify_event* evt = (struct inotify_event*) __builtin_alloca(sizeof(struct inotify_event) + 255 + 1);
++    char buf[4096] __attribute__((aligned(__alignof__(struct inotify_event))));
++    uint32_t self = 0, child = 0;
++    ssize_t n;
+     struct stat sb;
+ 
+-    if (get_one_event(evt, src->kdata.kn_inotifyfd) < 0)
++    /*
++     * D288: take every pending event. Events about the watched file itself carry no name; events about an entry of a
++     * watched directory carry the entry's name.
++     */
++    n = read_events(buf, sizeof(buf), src->kdata.kn_inotifyfd);
++    if (n < 0)
+         return (-1);
++    for (char *p = buf; p + sizeof(struct inotify_event) <= buf + n; ) {
++        struct inotify_event *evt = (struct inotify_event *) p;
+ 
+-    dbg_printf("inotify event: %s", inotify_event_dump(evt));
+-    if (evt->mask & IN_IGNORED) {
++        p += sizeof(*evt) + evt->len;
++        dbg_printf("inotify event: %s", inotify_event_dump(evt));
++        if (evt->len > 0) {
++            child |= evt->mask;
++        } else {
++            self |= evt->mask;
++        }
++    }
++
++    if (self & IN_IGNORED) {
+         /* TODO: possibly return error when fs is unmounted */
+         dst->filter = EVFILT_DROP;
+         return (0);
+     }
+ 
+-    /* Check if the watched file has been closed, and 
+-       XXX-this may not exactly match the kevent() behavior if multiple file de
+-scriptors reference the same file.
+-    */
+-    if (evt->mask & IN_CLOSE_WRITE || evt->mask & IN_CLOSE_NOWRITE) {
+-        src->kn_flags |= EV_ONESHOT; /* KLUDGE: causes the knote to be deleted */
+-        dst->filter = EVFILT_DROP_POSTPROCESS; /* KLUDGE: causes the event to be discarded */
++    /* an entry of a watched directory added, removed or renamed is a write of the directory (XNU's NOTE_WRITE) */
++    if (!(child & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO)) || !(src->kev.fflags & NOTE_WRITE))
++        child = 0;
++    if (self == 0 && child == 0) {
++        /* nothing a requested flag covers (a child's data or attributes changing, or the events were already taken) */
++        dst->filter = EVFILT_DROP;
+         return (0);
+     }
+ 
+     kevent_int_to_64(&src->kev, dst);
+     dst->data = 0;
++    /* what happened, not every requested flag: kevent_int_to_64 copied the REQUESTED fflags, so an attribute change on a file
++       watched for NOTE_DELETE | NOTE_WRITE | NOTE_RENAME reported all three, and a watcher treated its file as deleted */
++    dst->fflags = 0;
++    if (self == 0) {
++        /* only entry events: report exactly what happened, not every requested flag */
++        dst->fflags = NOTE_WRITE;
++        return (0);
++    }
+ 
+     /* No error checking because fstat(2) should rarely fail */
+     //FIXME: EINTR
+-    if ((evt->mask & IN_ATTRIB || evt->mask & IN_MODIFY) 
++    if ((self & IN_ATTRIB || self & IN_MODIFY)
+         && fstat(src->kev.ident, &sb) == 0) {
+-        if (sb.st_nlink == 0 && src->kev.fflags & NOTE_DELETE) 
++        if (sb.st_nlink == 0 && src->kev.fflags & NOTE_DELETE)
+             dst->fflags |= NOTE_DELETE;
+-        if (sb.st_nlink != src->data.vnode.nlink && src->kev.fflags & NOTE_LINK) 
++        if (sb.st_nlink != src->data.vnode.nlink && src->kev.fflags & NOTE_LINK)
+             dst->fflags |= NOTE_LINK;
+ #if HAVE_NOTE_TRUNCATE
+-        if (sb.st_nsize == 0 && src->kev.fflags & NOTE_TRUNCATE) 
++        if (sb.st_nsize == 0 && src->kev.fflags & NOTE_TRUNCATE)
+             dst->fflags |= NOTE_TRUNCATE;
+ #endif
+-        if (sb.st_size > src->data.vnode.size && src->kev.fflags & NOTE_WRITE) 
++        if (sb.st_size > src->data.vnode.size && src->kev.fflags & NOTE_EXTEND)
+             dst->fflags |= NOTE_EXTEND;
+        src->data.vnode.nlink = sb.st_nlink;
+        src->data.vnode.size = sb.st_size;
+     }
+ 
+-    if (evt->mask & IN_MODIFY && src->kev.fflags & NOTE_WRITE) 
++    if (self & IN_MODIFY && src->kev.fflags & NOTE_WRITE)
+         dst->fflags |= NOTE_WRITE;
+-    if (evt->mask & IN_ATTRIB && src->kev.fflags & NOTE_ATTRIB) 
++    if (self & IN_ATTRIB && src->kev.fflags & NOTE_ATTRIB)
+         dst->fflags |= NOTE_ATTRIB;
+-    if (evt->mask & IN_MOVE_SELF && src->kev.fflags & NOTE_RENAME) 
++    if (self & IN_MOVE_SELF && src->kev.fflags & NOTE_RENAME)
+         dst->fflags |= NOTE_RENAME;
+-    if (evt->mask & IN_DELETE_SELF && src->kev.fflags & NOTE_DELETE) 
++    if (self & IN_DELETE_SELF && src->kev.fflags & NOTE_DELETE)
+         dst->fflags |= NOTE_DELETE;
+ 
+-    if (evt->mask & IN_MODIFY && src->kev.fflags & NOTE_WRITE) 
++    if (child)
+         dst->fflags |= NOTE_WRITE;
+-    if (evt->mask & IN_ATTRIB && src->kev.fflags & NOTE_ATTRIB) 
+-        dst->fflags |= NOTE_ATTRIB;
+-    if (evt->mask & IN_MOVE_SELF && src->kev.fflags & NOTE_RENAME) 
+-        dst->fflags |= NOTE_RENAME;
+-    if (evt->mask & IN_DELETE_SELF && src->kev.fflags & NOTE_DELETE) 
+-        dst->fflags |= NOTE_DELETE;
+ 
+     return (0);
+ }
+@@ -265,13 +379,27 @@ evfilt_vnode_knote_delete(struct filter *filt, struct knote *kn)
+ int
+ evfilt_vnode_knote_enable(struct filter *filt, struct knote *kn)
+ {
+-    return add_watch(filt, kn);
++    struct epoll_event ev;
++
++    if (kn->kdata.kn_inotifyfd < 0)
++        return add_watch(filt, kn);
++    /* disabled with its watch kept: what happened meanwhile is queued in the inotify instance and wakes the epoll set now */
++    memset(&ev, 0, sizeof(ev));
++    ev.events = EPOLLIN;
++    ev.data.ptr = kn;
++    if (epoll_ctl(filter_epfd(filt), EPOLL_CTL_ADD, kn->kdata.kn_inotifyfd, &ev) < 0 && errno != EEXIST)
++        return (-1);
++    return (0);
+ }
+ 
+ int
+ evfilt_vnode_knote_disable(struct filter *filt, struct knote *kn)
+ {
+-    return delete_watch(filt, kn);
++    /* only out of the epoll set: the watch stays, so a change while disabled (an EV_DISPATCH source between its event and
++       its re-enable) is not lost */
++    if (kn->kdata.kn_inotifyfd >= 0 && epoll_ctl(filter_epfd(filt), EPOLL_CTL_DEL, kn->kdata.kn_inotifyfd, NULL) < 0 && errno != ENOENT)
++        return (-1);
++    return (0);
+ }
+ 
+ const struct filter evfilt_vnode = {

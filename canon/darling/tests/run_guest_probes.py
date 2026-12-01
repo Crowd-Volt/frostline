@@ -19,6 +19,10 @@ PROBES = (
     "ulock_wait2",
     "mach_msg2_aux_receive",
     "sysctl_kern_proc",
+    "xnu_wrong_answers",
+    "kqueue_dirwatch",
+    "mach_stub_calls",
+    "kqueue_closestress",
 )
 
 
@@ -81,7 +85,9 @@ def main():
     parser.add_argument("runtime_root", type=Path)
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--apple-cache", type=Path)
+    parser.add_argument("--only", nargs="+", choices=PROBES, help="run just these probes (diagnosis; the build gate runs all)")
     args = parser.parse_args()
+    probes = tuple(args.only) if args.only else PROBES
     hello = load_hello()
     build = json.loads(args.core_receipt.read_text())["build"]
     runtime = {"runtime_root": str(args.runtime_root.resolve(strict=True))}
@@ -98,14 +104,14 @@ def main():
         work = Path(directory)
         failed = []
         try:
-            for name in PROBES:
+            for name in probes:
                 try:
                     run_probe(hello, build, runtime, work / name, name, environment)
                 except (RuntimeError, subprocess.CalledProcessError) as error:
                     print(f"Darling guest probe {name}: FAIL {error}", flush=True)
                     failed.append(name)
         finally:
-            for name in PROBES:
+            for name in probes:
                 evidence = args.evidence / name
                 evidence.mkdir(exist_ok=True)
                 for log in (work / name).glob("guest.*"):
@@ -114,7 +120,7 @@ def main():
                     (evidence / log.name).write_bytes(log.read_bytes())
     if failed:
         raise SystemExit(f"Darling guest probes FAIL {' '.join(failed)}")
-    print(f"Darling guest probes PASS scripts={len(PROBES)}")
+    print(f"Darling guest probes PASS scripts={len(probes)}")
 
 
 if __name__ == "__main__":

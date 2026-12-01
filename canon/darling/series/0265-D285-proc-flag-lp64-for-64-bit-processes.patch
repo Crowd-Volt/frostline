@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:21:43 +0000
+Subject: [PATCH] fix(proc_info): report a 64-bit process with PROC_FLAG_LP64
+ (D285)
+
+What: the short BSD process info (PROC_PIDT_SHORTBSDINFO, and PROC_PIDTBSDINFO which copies its flags) sets PROC_FLAG_LP64 (0x10) for a
+64-bit process, not P_LP64 (0x4).
+
+Why: P_LP64 is the kernel's p_flag bit; in pbsi_flags the bit 0x4 is PROC_FLAG_INEXIT. Every 64-bit process therefore read as 32-bit
+and "working its way in exit()". logd writes the bit into the tracev3 catalog (bit 0 of a process entry's flags: "32bits") and
+LoggingSupport's decoder then takes long as 4 bytes: an 8-byte %ld argument decodes as undefined (OSLogStore message components).
+
+Evidence: host test run_proc_lp64_flag_test.sh compiles the real _proc_pidinfo_shortbsdinfo and stat tokenizer against a canned
+/proc/<pid>/stat: without the patch the LP64 bit is missing (the INEXIT bit set instead), with it the bit is 0x10 and 0x4 is clear.
+Guest probe xnu_wrong_answers reads the flags through proc_pidinfo.
+
+From x86sim/darling-xnu@169d4bfd37d086fa9a243d4f84fa485ee1840b57
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c      | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+index 548b48d..bb74e7c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/misc/proc_info.c
+@@ -474,8 +474,11 @@ static long _proc_pidinfo_shortbsdinfo(int32_t pid, void* buffer, int32_t bufsiz
+ 	if (dserver_rpc_task_is_64_bit(pid, &is_64_bit) < 0) {
+ 		is_64_bit = false;
+ 	}
++	// D285: PROC_FLAG_LP64 (0x10), as XNU's proc_info.c sets it. P_LP64 (0x4) is the kernel's p_flag bit; in pbsi_flags 0x4 is
++	// PROC_FLAG_INEXIT, so every 64-bit process read as 32-bit and exiting. logd writes the flag into the tracev3 catalog and
++	// LoggingSupport then decodes a %ld argument as 4 bytes.
+ 	if (is_64_bit)
+-		info->pbsi_flags |= P_LP64;
++		info->pbsi_flags |= PROC_FLAG_LP64;
+ 
+ 	// lab 2 C21: the size, as XNU (was 1: every caller that checks "== sizeof(struct proc_bsdshortinfo)" failed, e.g.
+ 	// RunningBoard/ExtensionKit "Unable to get short BSD proc info for <pid>", MEASURED lab 2 fq3 once the read worked).

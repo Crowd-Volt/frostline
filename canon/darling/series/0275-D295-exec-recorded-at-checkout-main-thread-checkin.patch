@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Tue, 1 Dec 2026 00:09:39 +0000
+Subject: [PATCH] fix(darlingserver): an exec is recorded at its checkout and
+ completed by the main thread's check-in (D295)
+
+What: an exec is recorded when the old image checks out (Process::noteExecCheckout, before the reply that lets the client exec), and only
+a check-in from the process's MAIN thread completes it; a failed exec (the exec pipe's failure byte) takes the record back
+(noteExecFailed). The exec pipe's hang-up no longer sets a flag for the next check-in.
+
+Why: the pipe's hang-up handler ran after the new image's main thread had already checked in (the server handles queued messages
+before the hang-up), so the flag stayed set and the process's first extra thread took the exec branch of notifyCheckin: every other
+thread, the caller included, was declared dead and the caller's reply dropped. That thread waited forever (x86sim saw SurfBoard
+spinning at mldr threads.c:229 and launchd_sim dying).
+
+Evidence: real-server probe dserver_safety_probe.c, scenario exec_checkin: checkout with an exec pipe, the new image's main-thread
+check-in while the pipe is still open, then the hang-up, then the first extra thread's check-in. On the unpatched server (control
+core, D283 tree) that check-in gets no reply; with this patch it is answered. MEASURED on lab 3.
+
+From x86sim/darlingserver@1c3ff3bbe106c0f311ef55308e63d967b5268391 (adapted: this tree's notifyCheckin has no isFork). The second half of
+the report's item (87d2bad, the pre-exec task's disposal retiring the replacement) is not taken: no reproduction here.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../darlingserver/process.hpp                 | 13 ++++++---
+ src/external/darlingserver/src/call.cpp       | 20 +++++++++-----
+ src/external/darlingserver/src/process.cpp    | 27 +++++++++++++++----
+ 3 files changed, 46 insertions(+), 14 deletions(-)
+
+diff --git a/src/external/darlingserver/internal-include/darlingserver/process.hpp b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+index 97f841d..6b4fd75 100644
+--- a/src/external/darlingserver/internal-include/darlingserver/process.hpp
++++ b/src/external/darlingserver/internal-include/darlingserver/process.hpp
+@@ -97,7 +97,9 @@ namespace DarlingServer {
+ 		dtape_task_t* _dtapeTask;
+ 		std::weak_ptr<Process> _parentProcess;
+ 		bool _startSuspended = false;
+-		bool _pendingReplacement = false;
++		// execs announced at checkout and not yet completed by the new image's main-thread check-in or by a failure report
++		// (see noteExecCheckout)
++		unsigned int _execsInFlight = 0;
+ 		std::unordered_map<uintptr_t, std::shared_ptr<Kqchan>> _kqchannels;
+ 		std::unordered_map<uintptr_t, std::weak_ptr<Kqchan::Process>> _listeningKqchannels;
+ 		dtape_semaphore_t* _dtapeForkWaitSemaphore;
+@@ -175,11 +177,16 @@ namespace DarlingServer {
+ 		bool readMemory(uintptr_t remoteAddress, void* localBuffer, size_t length, int* errorCode = nullptr) const;
+ 		bool writeMemory(uintptr_t remoteAddress, const void* localBuffer, size_t length, int* errorCode = nullptr) const;
+ 
+-		void notifyCheckin(Architecture architecture);
++		// `fromMainThread`: the checking-in thread is the process's main thread; only such a check-in can be the one an exec'd
++		// image makes.
++		void notifyCheckin(Architecture architecture, bool fromMainThread);
+ 		// Darling D264: declared here as in the lab-only o2 server overlay the shipped server was built with (call.cpp and
+ 		// process.cpp use both); the tree alone now compiles darlingserver
+ 		void registerS2CHelperThread(std::shared_ptr<Thread> thread);
+-		void setPendingReplacement();
++		// an execve of a Darling image is about to happen (its checkout, before the reply that lets it go ahead)
++		void noteExecCheckout();
++		// an execve announced by noteExecCheckout() failed (its exec pipe got the failure byte)
++		void noteExecFailed();
+ 
+ 		void registerKqchan(std::shared_ptr<Kqchan> kqchan);
+ 		void unregisterKqchan(std::shared_ptr<Kqchan> kqchan);
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index ceb019e..a831180 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -494,7 +494,7 @@ void DarlingServer::Call::Checkin::processCall() {
+ 		if (auto process = thread->process()) {
+ 			// the process needs to know when the checkin occurs, in case it has a pending replacement
+ 			// and also to notify its parent about when the fork is complete
+-			process->notifyCheckin(static_cast<Process::Architecture>(_header.architecture));
++			process->notifyCheckin(static_cast<Process::Architecture>(_header.architecture), thread->nsid() == process->nsid());
+ 		} else {
+ 			code = -ESRCH;
+ 		}
+@@ -601,6 +601,12 @@ void DarlingServer::Call::Checkout::processCall() {
+ 
+ 						auto replacingWithDarlingProcess = _body.executing_macho;
+ 
++						// D295: record it before the reply lets the client exec, so the new image's main-thread check-in always
++						// finds it, however late the pipe's hang-up is handled (Process::notifyCheckin)
++						if (replacingWithDarlingProcess) {
++							process->noteExecCheckout();
++						}
++
+ 						std::weak_ptr<Process> weakProcess = process;
+ 						Server::sharedInstance().addMonitor(std::make_shared<Monitor>(fd, Monitor::Event::HangUp, false, true, [fd, weakProcess, replacingWithDarlingProcess](std::shared_ptr<Monitor> monitor, Monitor::Event events) {
+ 							Server::sharedInstance().removeMonitor(monitor);
+@@ -622,16 +628,18 @@ void DarlingServer::Call::Checkout::processCall() {
+ 
+ 							if (result == 0) {
+ 								// the execve succeeded
+-								if (replacingWithDarlingProcess) {
+-									process->setPendingReplacement();
+-								} else {
++								if (!replacingWithDarlingProcess) {
+ 									// the Darling process was replaced with a non-Darling process
+ 									// treat it like death
+ 									process->notifyDead();
+ 								}
++								// a Darling image's exec was recorded at the checkout; its main-thread check-in completes it (it
++								// may have done so already)
+ 							} else {
+-								// the execve failed
+-								// do nothing in this case
++								// the execve failed (the old image goes on)
++								if (replacingWithDarlingProcess) {
++									process->noteExecFailed();
++								}
+ 							}
+ 						}));
+ 					}
+diff --git a/src/external/darlingserver/src/process.cpp b/src/external/darlingserver/src/process.cpp
+index 27f5ec4..a9a414f 100644
+--- a/src/external/darlingserver/src/process.cpp
++++ b/src/external/darlingserver/src/process.cpp
+@@ -406,10 +406,16 @@ bool DarlingServer::Process::writeMemory(uintptr_t remoteAddress, const void* lo
+ 	return _readOrWriteMemory(true, remoteAddress, const_cast<void*>(localBuffer), length, errorCode);
+ };
+ 
+-void DarlingServer::Process::notifyCheckin(Architecture architecture) {
++void DarlingServer::Process::notifyCheckin(Architecture architecture, bool fromMainThread) {
+ 	std::unique_lock lock(_rwlock);
+ 
+-	bool didExec = _pendingReplacement;
++	// D295: an exec'd image checks in on its main thread before it creates any other thread, so that check-in, and only that
++	// one, completes an exec recorded at its checkout. The exec pipe's hang-up used to set a flag that the NEXT check-in
++	// consumed; the server handles queued messages before the hang-up, so when the new image's main-thread check-in came first
++	// the flag outlived it and the process's first extra thread took this exec branch: every other thread, the caller
++	// included, was declared dead and the caller's reply dropped, so it waited forever (the new image's threads, or
++	// launchd_sim, hung).
++	bool didExec = fromMainThread && _execsInFlight > 0;
+ 
+ 	if (didExec) {
+ 		// exec case
+@@ -487,7 +493,9 @@ void DarlingServer::Process::notifyCheckin(Architecture architecture) {
+ 		}
+ 	}
+ 
+-	_pendingReplacement = false;
++	if (didExec) {
++		_execsInFlight = 0;
++	}
+ 
+ 	lock.unlock();
+ 
+@@ -503,12 +511,21 @@ void DarlingServer::Process::notifyCheckin(Architecture architecture) {
+ 	}
+ };
+ 
+-void DarlingServer::Process::setPendingReplacement() {
++void DarlingServer::Process::noteExecCheckout() {
+ 	std::unique_lock lock(_rwlock);
+ 
+ 	processLog.info() << "Process " << id() << " (" << nsid() << ") is now pending replacement" << processLog.endLog;
+ 
+-	_pendingReplacement = true;
++	++_execsInFlight;
++};
++
++void DarlingServer::Process::noteExecFailed() {
++	std::unique_lock lock(_rwlock);
++
++	// the new image may have checked in already (then it was a later exec that succeeded, and the count is 0)
++	if (_execsInFlight > 0) {
++		--_execsInFlight;
++	}
+ };
+ 
+ void DarlingServer::Process::registerKqchan(std::shared_ptr<Kqchan> kqchan) {

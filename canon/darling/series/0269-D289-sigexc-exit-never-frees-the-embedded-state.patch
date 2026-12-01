@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:31:43 +0000
+Subject: [PATCH] fix(darlingserver): never free the thread's embedded sigexc
+ default state (D289)
+
+What: dtape_thread_sigexc_exit pops the first entry of the thread's user-state list only when it is a state a sigexc enter allocated,
+never the thread's embedded default_state, and frees only what it popped.
+
+Why: thread creation installs &thread->default_state as the list's first element, and that state lives INSIDE the dtape_thread_t
+allocation. An exit with no matching enter (one guest RPC: interrupt_exit) removed it and passed the interior pointer to free(), so
+glibc aborted darlingserver ("free(): invalid pointer") and every process of the prefix lost its server. enter2 pushes a malloc'd
+state and exit pops it, so an exit with nothing pushed has nothing to free.
+
+Evidence: real-server probe dserver_safety_probe.c (run_dserver_safety_test.sh) sends interrupt_exit from a checked-in thread: the
+server dies before this patch and answers after it. x86sim measured the same failure with gdb stopped at malloc_printerr.
+
+From darlinghq/darlingserver@75239f94f28040703a8bdfef297a2bef5c9098a0, also x86sim/darlingserver@75239f94
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/external/darlingserver/duct-tape/src/thread.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/thread.c b/src/external/darlingserver/duct-tape/src/thread.c
+index 14cefd1..8fc498b 100644
+--- a/src/external/darlingserver/duct-tape/src/thread.c
++++ b/src/external/darlingserver/duct-tape/src/thread.c
+@@ -792,7 +792,15 @@ void dtape_thread_sigexc_exit(dtape_thread_t* thread) {
+ 
+ 	thread_lock(&thread->xnu_thread);
+ 	user_state = LIST_FIRST(&thread->user_states);
+-	LIST_REMOVE(user_state, link);
++	// D289: the list's first element may be the thread's embedded default_state (LIST_INSERT_HEAD at thread creation), which
++	// lives inside the dtape_thread_t allocation and must never be freed. enter2 pushes a malloc'd state and exit pops it, so
++	// an exit with nothing pushed has nothing to free; leave the embedded state in place. free() of that interior pointer
++	// aborted the server ("free(): invalid pointer") and with it every process of the prefix.
++	if (user_state != NULL && user_state != &thread->default_state) {
++		LIST_REMOVE(user_state, link);
++	} else {
++		user_state = NULL;
++	}
+ 	thread_unlock(&thread->xnu_thread);
+ 
+ 	free(user_state);

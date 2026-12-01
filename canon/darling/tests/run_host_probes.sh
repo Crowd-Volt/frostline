@@ -13,6 +13,12 @@ probes=(
     run_sim_host_identity_test.sh
     run_connectx_test.py
     run_sysctl_proc_test.sh
+    run_sockopt_ip_numbering_test.sh
+    run_proc_lp64_flag_test.sh
+    run_madvise_zero_test.sh
+    run_getdirentries_test.sh
+    run_libkqueue_dirwatch_test.sh
+    run_rpc_retry_controllen_test.sh
 )
 for probe in "${probes[@]}"; do
     case "$probe" in

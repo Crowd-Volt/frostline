@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:32:12 +0000
+Subject: [PATCH] fix(darlingserver): answer the guest-reachable task name,
+ suspension token and pager stubs (D294)
+
+What: three Mach routines that a guest message reaches through MIG destructors and conversions answer instead of aborting
+darlingserver: task_name_deallocate and task_suspension_token_deallocate drop their task reference (as task_policy_get_deallocate does)
+and convert_port_to_memory_object answers MEMORY_OBJECT_NULL, as there are no pager ports.
+
+Why: all three were dtape_stub_unsafe(), which logs and aborts. mach_task_is_self on a task name port (destructor
+task_name_deallocate), task_resume2 (its token argument is consumed by task_suspension_token_deallocate) and mach_memory_object_memory_entry(_64) (the
+pager argument's conversion) each took the server and every process of the prefix down with one guest call. x86sim's call graph of
+its built objects found these among 77 guest-reachable stubs; the report's check of this tree found these three still unsafe and
+reachable (PE_i_can_has_debugger is not: host_info's HOST_CAN_HAS_DEBUGGER answers KERN_NOT_SUPPORTED here, and
+convert_suid_cred_to_port is an outtran of a call that never succeeds).
+
+Evidence: guest probe mach_stub_calls makes each of the three calls and then a plain Mach call: before the patch the server dies at
+the first call, after it every call answers. Not exercised: a successful task_suspend2 (its outtran, now reachable, hands the guest a
+resume right; task_suspension_notify is a stub, so a token dropped without a resume leaves the target suspended, where XNU resumes it).
+From darlinghq/darlingserver@4e5187980b509a84102c2bdda267d5e398e88006, also x86sim/darlingserver@4e518798 (only these three of its 77 routines; the rest are answered
+already in this tree or are not reachable).
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/external/darlingserver/duct-tape/src/memory.c | 4 +++-
+ src/external/darlingserver/duct-tape/src/task.c   | 8 ++++++--
+ 2 files changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/src/external/darlingserver/duct-tape/src/memory.c b/src/external/darlingserver/duct-tape/src/memory.c
+index 6eedef7..a634418 100644
+--- a/src/external/darlingserver/duct-tape/src/memory.c
++++ b/src/external/darlingserver/duct-tape/src/memory.c
+@@ -2160,7 +2160,9 @@ kern_return_t vm32_region_info_64(vm_map_t map, vm32_offset_t address, vm_info_r
+ };
+ 
+ memory_object_t convert_port_to_memory_object(mach_port_t port) {
+-	dtape_stub_unsafe();
++	// D294: the MIG conversion of the pager argument of mach_memory_object_memory_entry(_64). There are no memory object (pager)
++	// ports here, so no port converts to one (was dtape_stub_unsafe: the call aborted the server, whatever port it passed)
++	return MEMORY_OBJECT_NULL;
+ };
+ 
+ kern_return_t mach_vm_behavior_set(vm_map_t map, mach_vm_offset_t start, mach_vm_size_t size, vm_behavior_t new_behavior) {
+diff --git a/src/external/darlingserver/duct-tape/src/task.c b/src/external/darlingserver/duct-tape/src/task.c
+index 42f5209..6e460a5 100644
+--- a/src/external/darlingserver/duct-tape/src/task.c
++++ b/src/external/darlingserver/duct-tape/src/task.c
+@@ -588,7 +588,9 @@ kern_return_t task_map_corpse_info_64(task_t task, task_t corpse_task, mach_vm_a
+ };
+ 
+ void task_name_deallocate(task_name_t task_name) {
+-	dtape_stub_unsafe();
++	// D294: the MIG destructor of every routine that takes a task_name_t (mach_task_is_self); it drops the reference
++	// convert_port_to_task_name took, as task_policy_get_deallocate does (was dtape_stub_unsafe: one guest call aborted the server)
++	task_deallocate((task_t)task_name);
+ };
+ 
+ // Darling D166 (lab 3 v69): Bugsnag's BSGRunContextInit asks for TASK_CATEGORY_POLICY (lab 4 t61: Rocket.Chat, darlingserver
+@@ -687,7 +689,9 @@ kern_return_t task_set_state(task_t task, int flavor, thread_state_t state, mach
+ };
+ 
+ void task_suspension_token_deallocate(task_suspension_token_t token) {
+-	dtape_stub_unsafe();
++	// D294: a suspension token is a task reference (task_suspend2 took it, task_resume2 and the MIG destructor of both routines
++	// drop it); was dtape_stub_unsafe: task_resume2 aborted the server
++	task_deallocate((task_t)token);
+ };
+ 
+ kern_return_t task_terminate(task_t task) {

@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:31:43 +0000
+Subject: [PATCH] fix(darlingserver): an interrupt exit with no interrupt
+ context restores nothing (D290)
+
+What: InterruptExit::processCall checks that the thread has an interrupt context before it moves the top of the interrupt stack. With
+none it logs the imbalance (the first sixteen times) and returns; the reply has already been sent.
+
+Why: std::stack::top() on an empty container is undefined behaviour. An interrupt exit with no matching enter (one guest RPC) moved
+from a non-object and darlingserver died with SIGSEGV inside Message's copy of the optional saved reply, taking every process of the
+prefix with it. The exit has already answered, so an imbalance has nothing to restore.
+
+Evidence: real-server probe dserver_safety_probe.c sends interrupt_exit from a checked-in thread twice (the first with D289, so only
+this fault is left): the server dies without the patch and survives with it. x86sim reproduced the SIGSEGV in the optional's move
+constructor from the server's own crash record.
+
+From darlinghq/darlingserver@5f42edcc75a5acb66779700c71be433475a4dd21, also x86sim/darlingserver@5f42edcc
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ src/external/darlingserver/src/call.cpp | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/src/external/darlingserver/src/call.cpp b/src/external/darlingserver/src/call.cpp
+index bfa8848..ceb019e 100644
+--- a/src/external/darlingserver/src/call.cpp
++++ b/src/external/darlingserver/src/call.cpp
+@@ -1039,6 +1039,17 @@ void DarlingServer::Call::InterruptExit::processCall() {
+ 	{
+ 		std::unique_lock lock(thread->_rwlock);
+ 
++		// D290: an interrupt exit with no matching enter has nothing to restore. std::stack::top() on an empty container is
++		// undefined behaviour (the move constructor read a non-object and the server died with SIGSEGV), and the reply has
++		// already been sent, so report the imbalance (the first few times) and return.
++		if (thread->_interrupts.empty()) {
++			static std::atomic<int> interruptImbalanceReported{0};
++			if (interruptImbalanceReported.fetch_add(1) < 16) {
++				callLog.error() << *thread << ": interrupt exit with no matching enter; nothing to restore" << callLog.endLog;
++			}
++			return;
++		}
++
+ 		auto tmp = std::move(thread->_interrupts.top());
+ 
+ 		thread->_interrupts.pop();

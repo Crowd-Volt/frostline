@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Frostline Darling ports <darling-ports@frostline.invalid>
+Date: Mon, 30 Nov 2026 23:22:08 +0000
+Subject: [PATCH] fix(madvise): MADV_ZERO fails with ENOTSUP instead of
+ reporting a zeroing that did not happen (D286)
+
+What: madvise(MADV_ZERO) (11) fails with ENOTSUP. It used to fall into the "advice >= 5 is BSD-specific" branch and return 0.
+
+Why: XNU's MADV_ZERO (macOS 15 / iOS 18) zero-fills the range or fails with ENOTSUP where it cannot, and callers (libpas' zero fill,
+libmalloc) zero the range themselves when it fails. A success that zeroed nothing leaves stale pointers in memory the caller treats as
+zero. Linux has no call that zeroes a range whatever backs it (MADV_DONTNEED re-reads a file-backed private page), so the call fails
+honestly instead of guessing the mapping type.
+
+Evidence: host test run_madvise_zero_test.sh compiles the real sys_madvise with the Linux syscall stubbed: MADV_ZERO returned 0 and
+reached no syscall before, and returns -ENOTSUP after; the neighbouring hints keep their answers. Guest probe xnu_wrong_answers fills a
+mapping with a pattern, calls madvise(MADV_ZERO) and accepts only "zeroed" or "ENOTSUP".
+
+From darlinghq/darling-xnu@16148328b5a95c9f0535c529b35f794a2983d16f, also x86sim/darling-xnu@16148328b
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../emulation/src/xnu_syscall/bsd/impl/mman/madvise.c     | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c
+index 10c412b..5c4f67c 100644
+--- a/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c
++++ b/src/external/xnu/darling/src/libsystem_kernel/emulation/src/xnu_syscall/bsd/impl/mman/madvise.c
+@@ -9,6 +9,7 @@
+ #define MADV_FREE 5
+ #define MADV_FREE_REUSABLE 7
+ #define MADV_FREE_REUSE 8
++#define MADV_ZERO 11
+ 
+ long sys_madvise(void* addr, unsigned long len, int advice)
+ {
+@@ -17,6 +18,13 @@ long sys_madvise(void* addr, unsigned long len, int advice)
+ 	if (advice == MADV_FREE_REUSABLE || advice == MADV_FREE_REUSE)
+ 		advice = MADV_FREE;
+ 
++	// D286: MADV_ZERO (macOS 15 / iOS 18) zero-fills the range, or fails with ENOTSUP where it cannot; callers (libpas' zero
++	// fill, libmalloc) then zero the range themselves. Answering 0 without zeroing left stale data in memory the caller treats as
++	// zero. Linux has no call that zeroes a range whatever backs it (MADV_DONTNEED re-reads a file-backed private page), so fail
++	// honestly.
++	if (advice == MADV_ZERO)
++		return -ENOTSUP;
++
+ 	// advice < 0 are identical between OS X and Linux
+ 	// advice >= 5 are specific to OS X/BSD
+ 	if (advice >= 5)

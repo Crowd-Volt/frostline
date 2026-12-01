@@ -123,6 +123,144 @@
    "repository": "x86sim/darling-xnu",
    "commit": "00fec64df7663cca0416f131dd2f393e7a7e2b15",
    "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D284",
+   "repository": "darlinghq/darling-xnu",
+   "commit": "8128604b4634e792a34feeb119fef3bd56baaea5",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D284",
+   "repository": "x86sim/darling-xnu",
+   "commit": "8128604b4634e792a34feeb119fef3bd56baaea5",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D285",
+   "repository": "x86sim/darling-xnu",
+   "commit": "169d4bfd37d086fa9a243d4f84fa485ee1840b57",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D286",
+   "repository": "darlinghq/darling-xnu",
+   "commit": "16148328b5a95c9f0535c529b35f794a2983d16f",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D286",
+   "repository": "x86sim/darling-xnu",
+   "commit": "16148328b5a95c9f0535c529b35f794a2983d16f",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D287",
+   "repository": "darlinghq/darling-xnu",
+   "commit": "ef12069ad0856d050295206325515b592cf18e90",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D287",
+   "repository": "x86sim/darling-xnu",
+   "commit": "ef12069ad0856d050295206325515b592cf18e90",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D288",
+   "repository": "x86sim/darling-libkqueue",
+   "commit": "74b8001b48292c2b1b53e321f81f8929f20eb3ab",
+   "licence": "ISC"
+  },
+  {
+   "patch": "D288",
+   "repository": "x86sim/darling-libkqueue",
+   "commit": "e6330a8f1cda3a06b24047739cd1021f89a1eba7",
+   "licence": "ISC"
+  },
+  {
+   "patch": "D289",
+   "repository": "darlinghq/darlingserver",
+   "commit": "75239f94f28040703a8bdfef297a2bef5c9098a0",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D289",
+   "repository": "x86sim/darlingserver",
+   "commit": "75239f94f28040703a8bdfef297a2bef5c9098a0",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D290",
+   "repository": "darlinghq/darlingserver",
+   "commit": "5f42edcc75a5acb66779700c71be433475a4dd21",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D290",
+   "repository": "x86sim/darlingserver",
+   "commit": "5f42edcc75a5acb66779700c71be433475a4dd21",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D291",
+   "repository": "darlinghq/darlingserver",
+   "commit": "86fa03d182c346b3a9423e0c6a6a8dc6ad17793d",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D291",
+   "repository": "x86sim/darlingserver",
+   "commit": "86fa03d182c346b3a9423e0c6a6a8dc6ad17793d",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D292",
+   "repository": "darlinghq/darlingserver",
+   "commit": "3f988a01aabc7436ad60fa58c7144e19cd2dbea5",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D292",
+   "repository": "x86sim/darlingserver",
+   "commit": "3f988a01aabc7436ad60fa58c7144e19cd2dbea5",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D293",
+   "repository": "darlinghq/darlingserver",
+   "commit": "659e4478c313c3ebbeabcc39113a919402973a0c",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D293",
+   "repository": "x86sim/darlingserver",
+   "commit": "659e4478c313c3ebbeabcc39113a919402973a0c",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D294",
+   "repository": "darlinghq/darlingserver",
+   "commit": "4e5187980b509a84102c2bdda267d5e398e88006",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D294",
+   "repository": "x86sim/darlingserver",
+   "commit": "4e5187980b509a84102c2bdda267d5e398e88006",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D295",
+   "repository": "darlinghq/darlingserver",
+   "commit": "1c3ff3bbe106c0f311ef55308e63d967b5268391",
+   "licence": "GPL-3.0"
+  },
+  {
+   "patch": "D295",
+   "repository": "x86sim/darlingserver",
+   "commit": "1c3ff3bbe106c0f311ef55308e63d967b5268391",
+   "licence": "GPL-3.0"
   }
  ]
 }
