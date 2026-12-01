@@ -58,6 +58,42 @@ int main(int argc, char **argv) {
 }
 '''
 
+# r14: which output surfaces already hold the page under a native blur's rect (Damus 06-eula's black page)
+HELD_PROGRAM = r'''
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "glass/native_space.h"
+/* a W x H BGRA surface: every pixel `a` alpha, rgb 0 */
+static unsigned char *surf(int w, int h, int a) {
+    unsigned char *p = calloc((size_t)w * h, 4);
+    for (long i = 0; i < (long)w * h; i++) p[i * 4 + 3] = (unsigned char)a;
+    return p;
+}
+int main(void) {
+    int w = 1208, h = 2625;                       /* the capture, 1 px outside the screen at 3x */
+    unsigned char *cap = surf(w, h, 0);           /* the layer's own content: blobs over a transparent layer */
+    for (int y = 900; y < 1700; y++) for (int x = 200; x < 1000; x++) cap[((long)y * w + x) * 4 + 3] = 255;
+    unsigned char *page = surf(1206, 2622, 255);  /* the output holds the opaque page */
+    unsigned char *none = surf(1206, 2622, 0);    /* a fresh intermediate */
+    unsigned char *own = calloc((size_t)1206 * 2622, 4);   /* an intermediate that holds this filter's earlier result */
+    for (int y = 0; y < 2622; y++) memcpy(own + (long)y * 1206 * 4, cap + ((long)(y + 1) * w + 1) * 4, 1206 * 4);
+    printf("%d\n", fg_dest_holds_page(page, 1206 * 4, 0, 0, 1206, 2622, cap, (long)w * 4, -1, -1, w, h));
+    printf("%d\n", fg_dest_holds_page(none, 1206 * 4, 0, 0, 1206, 2622, cap, (long)w * 4, -1, -1, w, h));
+    printf("%d\n", fg_dest_holds_page(own, 1206 * 4, 0, 0, 1206, 2622, cap, (long)w * 4, -1, -1, w, h));
+    /* a backdrop capture of an opaque page into an output that holds that page: the same pixels, not "more" */
+    unsigned char *opaque = surf(w, h, 255);
+    printf("%d\n", fg_dest_holds_page(page, 1206 * 4, 0, 0, 1206, 2622, opaque, (long)w * 4, -1, -1, w, h));
+    /* a translucent full-screen layer (an overlay at alpha 0.8) over the page: no pixel rule fires, the output's size does */
+    unsigned char *veil = surf(w, h, 205);
+    printf("%d\n", fg_dest_holds_page(page, 1206 * 4, 0, 0, 1206, 2622, veil, (long)w * 4, -1, -1, w, h));
+    printf("%d %d %d %d\n", fg_output_is_page(1206, 2622, 1206, 2622), fg_output_is_page(1206, 1311, 1206, 2622),
+           fg_output_is_page(278 * 3, 72 * 3, 1206, 2622), fg_output_is_page(278, 72, 0, 0));
+    free(cap); free(page); free(none); free(own); free(opaque); free(veil);
+    return 0;
+}
+'''
+
 PROGRAM = r'''
 #include <stdio.h>
 #include <stdlib.h>
@@ -99,6 +135,15 @@ class NativeSpaceTest(unittest.TestCase):
     def test_only_a_blur_output_of_its_own_is_redrawn(self):
         got = self.drive(BLUR_PROGRAM, [str(v) for case in BLUR_OUTPUTS for v in case[:8]])
         self.assertEqual([int(g) for g in got], [case[8] for case in BLUR_OUTPUTS])
+
+    @unittest.skipUnless(shutil.which('cc'), 'no host cc')
+    @unittest.skipUnless((DISPLAY / 'glass/native_space.h').is_file(), 'runtime sources are outside this copy')
+    def test_a_blur_over_the_page_is_not_redrawn_from_its_capture(self):
+        got = [int(g) for g in self.drive(HELD_PROGRAM, [])]
+        # the layer filter onto the page: held; a fresh intermediate, the filter's own earlier result, an opaque backdrop: not; a
+        # translucent veil escapes the pixel rule (0), so the size rule: a screen-sized output is the page (1), one of exactly half the screen
+        # is not (0: the rule is more than half), nor is a card's (0), and with no destination size nothing is (0)
+        self.assertEqual(got, [1, 0, 0, 0, 0, 1, 0, 0, 0])
 
 
 if __name__ == '__main__':

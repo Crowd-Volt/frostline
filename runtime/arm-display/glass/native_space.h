@@ -38,4 +38,35 @@ static inline int fg_own_blur_output(int sx, int sy, int sw, int sh, int dx, int
     return dw > 0 && dh > 0 && l >= 0 && l <= 2 && t >= 0 && t <= 2 && r >= 0 && r <= 2 && b >= 0 && b <= 2;
 }
 
+/* r14: 1 when the output surface already holds the page under the rect a native blur would redraw from its capture. A layer
+ * filter (a SwiftUI .blur on a full-screen layer) renders onto the surface its layer is drawn into, with the page already in it;
+ * the capture is the layer's own content, mostly transparent. Redrawing the output from that capture replaced the page with the
+ * layer's transparent pixels: a black page (MEASURED r14, Damus 06-eula, radius 70, capture 1208x2625 at -1,-1, output
+ * 1206x2622 at 0,0: 60 % of the capture is alpha 0, the output is opaque). A backdrop blur's output is an intermediate of its own:
+ * empty, or the filter's earlier result over the same capture. Both rects are in px, rows `st` bytes apart, BGRA; the sampled
+ * output pixels that are opaque where the capture is not are counted: more than 2 % means the page is there. */
+static inline int fg_dest_holds_page(const unsigned char *dp, long dst, int dx0, int dy0, int dw, int dh,
+                                     const unsigned char *sp, long sst, int sx, int sy, int sw, int sh) {
+    long n = 0, held = 0;
+    for (int y = 0; y < dh; y += 4) {
+        int sy1 = y + dy0 - sy;
+        if (sy1 < 0 || sy1 >= sh) continue;
+        for (int x = 0; x < dw; x += 4) {
+            int sx1 = x + dx0 - sx;
+            if (sx1 < 0 || sx1 >= sw) continue;
+            unsigned da = dp[(long)y * dst + (long)x * 4 + 3], sa = sp[(long)sy1 * sst + (long)sx1 * 4 + 3];
+            n++;
+            if (da >= 250 && sa + 64 <= da) held++;
+        }
+    }
+    return n > 0 && held * 50 > n;
+}
+
+/* r14: 1 when a blur's output is most of the render's top-level destination (tw x th px): a layer filter on a full-screen layer
+ * draws onto the page; a card or button backdrop's output is a small rect. Checked without reading pixels, so a translucent
+ * layer (an overlay at alpha 0.8, a scrim) that fg_dest_holds_page's per-pixel rule would pass is still left to CA. */
+static inline int fg_output_is_page(int dw, int dh, int tw, int th) {
+    return tw > 0 && th > 0 && (long)dw * dh * 2 > (long)tw * th;
+}
+
 #endif

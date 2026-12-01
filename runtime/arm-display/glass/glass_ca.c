@@ -1457,6 +1457,16 @@ static int fg_native_gauss(const void *filter, void *ctx, void *s0, float backdr
     fg_dst d; int seeded = 0;
     if (!(r > 0 && r < 512) || !sp || sw > 8192 || sh > 8192 || sst < (long)sw * 4 || !fg_out_dest(ctx, s0, &d, &seeded, -1, -1, 0) ||
         d.px == sp || !fg_own_blur_output(sx, sy, sw, sh, d.x0, d.y0, d.w, d.h)) return 0;
+    /* a layer filter's output is the surface its layer is drawn into, with the page already in it (MEASURED r14, Damus 06-eula: a
+     * SwiftUI .blur(radius: 70), capture 1208x2625 at -1,-1, output 1206x2622 at 0,0; redrawing it from the capture left a black
+     * page): leave to CA an output that is most of the screen, or that holds opaque pixels where the capture does not */
+    static int left_log;
+    if (fg_output_is_page(d.w, d.h, RD(int, ctx, 0xa10), RD(int, ctx, 0xa14)) ||
+        fg_dest_holds_page(d.px, d.st, d.x0, d.y0, d.w, d.h, sp, sst, sx, sy, sw, sh)) {
+        if (left_log++ < 8) fprintf(stderr, "frostline-glass-ca native gauss left to CA: its output is or holds the page, radius=%.2f capture %dx%d at %d,%d out %dx%d at %d,%d\n",
+                                    r, sw, sh, sx, sy, d.w, d.h, d.x0, d.y0);
+        return 0;
+    }
     /* the output's rect of the capture, blurred with clamped edges. The ring outside it stays out: blurred with the rest
      * (sigma 88 px on a 110 px capture) it left BackyardBirds' button backgrounds faint (MEASURED r4, mean alpha 245) */
     for (int y = 0; y < d.h; y++)
