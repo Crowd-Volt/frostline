@@ -1,159 +1,67 @@
-"""tenancy P2: frostline_launch.py, the no-root launcher. Refusals are unit tests; the namespace itself is built for real
-(a user + mount namespace of this account, folders of its own) and skipped where the kernel or the host's AppArmor refuses one.
+"""tenancy P2 round 2: frostline_launch.py, the account's client of the namespace service. It holds no privilege: these tests run it against
+a fake service (a thread speaking frostline_nsproto) and check what it sends, what it exits with and what it relays.
 Run: python3 -m unittest canon/stack/tools/tests/test_launch.py"""
 
-import contextlib
-import importlib.util
-import json
 import os
+import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
-from collections.abc import Generator
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-
-
-@contextlib.contextmanager
-def scratch_dir() -> Generator[str]:
-    with tempfile.TemporaryDirectory() as d:
-        yield d
-
+from unittest import mock
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
-spec = importlib.util.spec_from_file_location(
-    "frostline_launch_t", TOOLS / "frostline_launch.py"
-)
-assert spec is not None and spec.loader is not None
-L: Any = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(L)
+sys.path.insert(0, str(TOOLS))
+import frostline_launch as L  # noqa: E402
+import frostline_nsproto as proto  # noqa: E402
+
+Script = Callable[["FakeService", socket.socket, dict[str, Any]], None]
 
 
-def userns_allowed() -> bool:
-    q = subprocess.run(
-        [sys.executable, "-c", "import os; os.unshare(os.CLONE_NEWUSER)"],
-        capture_output=True,
-    )
-    return q.returncode == 0
+class FakeService:
+    """Listens where the client looks; for each connection it records the request (and descriptor count) and answers with `script`."""
+
+    def __init__(self, script: Script) -> None:
+        self.dir = tempfile.mkdtemp(prefix="nsd-test-")
+        self.path = os.path.join(self.dir, "nsd.sock")
+        self.requests: list[tuple[dict[str, Any], int]] = []
+        self.signals: list[int] = []
+        self.script = script
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.bind(self.path)
+        self.sock.listen(4)
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+        self.patch = mock.patch.object(proto, "SOCKET", self.path)
+        self.patch.start()
+
+    def serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            with conn:
+                req, fds = proto.recv_frame(conn, want_fds=True)
+                self.requests.append((req, len(fds)))
+                for fd in fds:
+                    os.close(fd)
+                self.script(self, conn, req)
+
+    def close(self) -> None:
+        self.sock.close()
+        self.patch.stop()
+        shutil.rmtree(self.dir, ignore_errors=True)
 
 
-class Paths(unittest.TestCase):
-    def test_root_chain_refused_when_a_parent_is_writable_or_foreign(self) -> None:
-        with scratch_dir() as d:
-            d = os.path.realpath(d)
-            sub = os.path.join(d, "a", "b")
-            os.makedirs(sub)
-            os.chmod(os.path.join(d, "a"), 0o777)
-            me = os.getuid()
-            with self.assertRaises(L.Refused):
-                L.check_root_path(sub, owners=(0, me))  # a parent anyone may write
-            os.chmod(os.path.join(d, "a"), 0o755)
-            os.chmod(d, 0o755)
-            with self.assertRaises(L.Refused):
-                L.check_root_path(sub, owners=(0,))  # not root's
-            self.assertEqual(L.check_root_path("/usr", owners=(0,)), "/usr")
-
-    def test_link_and_relative_paths_refused(self) -> None:
-        with scratch_dir() as d:
-            d = os.path.realpath(d)
-            os.symlink("/usr", os.path.join(d, "l"))
-            with self.assertRaises(L.Refused):
-                L.check_root_path(os.path.join(d, "l"), owners=(0, os.getuid()))
-            with self.assertRaises(L.Refused):
-                L.check_root_path("usr", owners=(0,))
-
-    def test_state_folder_must_be_mine_and_private(self) -> None:
-        with scratch_dir() as d:
-            d = os.path.realpath(d)
-            s = os.path.join(d, "state")
-            self.assertEqual(L.account_state(s, os.getuid()), s)  # made, 0700
-            os.chmod(s, 0o755)
-            with self.assertRaises(L.Refused):
-                L.account_state(s, os.getuid())
-            with self.assertRaises(L.Refused):
-                L.account_state("relative", os.getuid())
-
-    def test_store_parts_take_only_fixed_names_and_hex_keys(self) -> None:
-        with scratch_dir() as d:
-            d = os.path.realpath(d)
-            for rel in (
-                "cache/runtimes",
-                "derived",
-                "protected/views/" + "a" * 64,
-                "protected/views/not-a-key",
-                "protected/dyld/" + "b" * 64,
-                "other",
-            ):
-                os.makedirs(os.path.join(d, rel))
-            Path(d, "machine.json").write_text("{}")
-            self.assertEqual(
-                sorted(rel for rel, _ in L.store_parts(d)),
-                ["cache/runtimes", "derived", "machine.json"],
-            )  # without the account's own folder no key is mounted: a store's own keys are nobody's
-            got = [rel for rel, _ in L.store_parts(d, d)]
-            self.assertEqual(
-                sorted(got),
-                sorted(
-                    [
-                        "cache/runtimes",
-                        "derived",
-                        "machine.json",
-                        "protected/views/" + "a" * 64,
-                        "protected/dyld/" + "b" * 64,
-                    ]
-                ),
-            )
-
-    MOUNTINFO = (
-        "30 1 8:1 / / rw,relatime shared:1 - ext4 /dev/root rw\n"
-        "443 30 8:1 /var/lib/store /var/lib/store.d/1006 ro,relatime,idmapped shared:1 - ext4 /dev/root rw\n"
-        "444 30 8:1 /var/lib/store /var/lib/store.d/1007 rw,relatime,idmapped shared:1 - ext4 /dev/root rw\n"
-        "445 30 8:1 /var/lib/store /var/lib/store.d/1008 ro,relatime shared:1 - ext4 /dev/root rw\n"
-        "446 30 8:1 /var/lib/other /var/lib/store.d/1009 ro,relatime,idmapped shared:1 - ext4 /dev/root rw\n"
-        "447 30 8:1 /var/lib/store.a/1006 /var/lib/store.d/1006.own ro,relatime,idmapped shared:1 - ext4 /dev/root rw\n"
-        "448 30 8:1 /var/lib/store.a/1007 /var/lib/store.d/1008.own ro,relatime,idmapped shared:1 - ext4 /dev/root rw\n"
-    )
-
-    def test_the_account_s_view_is_a_read_only_idmapped_bind_of_the_store_and_nothing_else(
-        self,
-    ) -> None:
-        rows = L.mountinfo_rows(self.MOUNTINFO)
-        L_check = L.check_root_parent
-        L.check_root_parent = lambda v: v  # the folder above is root's on a real box
-        try:
-            self.assertEqual(
-                L.store_view("/var/lib/store", 1006, rows), "/var/lib/store.d/1006"
-            )
-            self.assertEqual(
-                L.store_view("/var/lib/store", 1006, rows, own=True),
-                "/var/lib/store.d/1006.own",
-            )
-            with self.assertRaises(
-                L.Refused
-            ):  # another account's folder behind this account's name
-                L.store_view("/var/lib/store", 1008, rows, own=True)
-            for uid in (
-                1007,
-                1008,
-                1009,
-                1010,
-            ):  # writable / not idmapped / another source / absent
-                with self.assertRaises(L.Refused):
-                    L.store_view("/var/lib/store", uid, rows)
-        finally:
-            L.check_root_parent = L_check
-
-    def test_expected_root_follows_the_mount_the_store_lives_on(self) -> None:
-        rows = L.mountinfo_rows(
-            "30 1 8:1 / / rw - ext4 /dev/root rw\n31 30 8:2 /data /srv rw - ext4 /dev/sdb rw\n"
-        )
-        self.assertEqual(L.expected_root("/var/lib/store", rows), "/var/lib/store")
-        self.assertEqual(L.expected_root("/srv/store", rows), "/data/store")
-
-
-class Arguments(unittest.TestCase):
+class Client(unittest.TestCase):
     def test_options_are_a_closed_list(self) -> None:
         self.assertEqual(
             L.parse_opts(["--cwd", "/x", "--", "a", "b"], ("cwd",)),
@@ -167,121 +75,206 @@ class Arguments(unittest.TestCase):
         with self.assertRaises(L.Refused):
             L.abs_opt({"cwd": "rel"}, "cwd")
 
-    def test_only_the_kits_python_tools_run(self) -> None:
-        tool = str(TOOLS / "frostline_tree.py")
-        self.assertEqual(
-            L.allowed_program(["/usr/bin/python3", "-B", tool, "cleanup"])[:2],
-            ["/usr/bin/python3", "-B"],
-        )
-        for bad in (
-            ["/bin/sh", "-c", "id"],
-            ["/usr/bin/python3", "-c", "import os"],
-            ["/usr/bin/python3", "-B", "/tmp/x.py"],
-            ["/usr/bin/env", "true"],
-            ["/usr/bin/python3"],
-            [],
-        ):
-            with self.assertRaises(L.Refused):
-                L.allowed_program(bad)
-
-    def test_mount_verbs_are_the_three(self) -> None:
-        self.assertEqual(L.BROKER_VERBS, ("mount", "tmpfs", "umount"))
-
     def test_unknown_operation_refused(self) -> None:
         self.assertEqual(L.main(["shell"]), 2)
         self.assertEqual(L.main([]), 2)
 
+    def test_the_client_has_no_way_to_name_a_program_for_the_core(self) -> None:
+        self.assertEqual(L.main(["core", "--", "serve"]), 2)  # --state is required
+        self.assertEqual(L.main(["tree"]), 2)
 
-@unittest.skipUnless(
-    userns_allowed(), "no unprivileged user namespace here (kernel or AppArmor)"
-)
-class Namespace(unittest.TestCase):
-    """A real namespace in a child process: it maps one id, refuses a nested user namespace, makes /etc read-only, and the
-    holder answers the three mount verbs for this account only."""
+    def test_a_missing_service_is_one_clear_line(self) -> None:
+        with mock.patch.object(proto, "SOCKET", "/nonexistent/nsd.sock"):
+            self.assertEqual(L.main(["selftest"]), 2)
 
-    def run_child(self, code: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
-            [sys.executable, "-B", "-c", code],
-            capture_output=True,
-            text=True,
-            timeout=60,
+    def test_up_asks_for_the_state_and_names_the_kit(self) -> None:
+        svc = FakeService(
+            lambda s, c, r: proto.send_frame(c, {"ok": True, "real_state": "/x"})
         )
+        try:
+            self.assertEqual(
+                L.main(["up", "--state", "/home/a/.local/state/frostline"]), 0
+            )
+            ((req, nfds),) = svc.requests
+            self.assertEqual(
+                (req["op"], req["state"], req["v"], nfds),
+                ("ns.up", "/home/a/.local/state/frostline", 1, 0),
+            )
+            self.assertEqual(
+                os.path.realpath(req["kit"]),
+                os.path.dirname(os.path.dirname(str(TOOLS))),
+            )
+        finally:
+            svc.close()
 
-    def test_namespace_and_broker(self) -> None:
-        with scratch_dir() as d:
-            d = os.path.realpath(d)
-            for n in ("real", "target", "etc", "kit", "run"):
-                os.makedirs(
-                    os.path.join(d, n), mode=0o700 if n in ("real", "run") else 0o755
+    def test_a_refusal_comes_back_as_exit_2(self) -> None:
+        svc = FakeService(
+            lambda s, c, r: proto.send_frame(
+                c, {"ok": False, "err": "no", "code": "permission"}
+            )
+        )
+        try:
+            self.assertEqual(L.main(["selftest"]), 2)
+        finally:
+            svc.close()
+
+    def test_a_mount_verb_returns_the_services_answer(self) -> None:
+        svc = FakeService(
+            lambda s, c, r: proto.send_frame(
+                c, {"ok": True, "rc": 32, "err": "refused: x\n"}
+            )
+        )
+        try:
+            self.assertEqual(L.mount_request(["umount", "/p"]), (32, "refused: x\n"))
+            self.assertEqual(
+                L.mount_client(["bind", "/", "/mnt"]), 2
+            )  # never sent: only the three verbs
+            self.assertEqual(len(svc.requests), 1)
+        finally:
+            svc.close()
+
+
+class Proxy(unittest.TestCase):
+    """The stand-in for a process the service started: exit status, signals, descriptors."""
+
+    def run_proxy(self, script: Script, args: list[str]) -> tuple[int, FakeService]:
+        svc = FakeService(script)
+        try:
+            return L.main(args), svc
+        finally:
+            svc.close()
+
+    def test_the_exit_status_of_the_process_is_ours(self) -> None:
+        def script(s: FakeService, c: socket.socket, r: dict[str, Any]) -> None:
+            proto.send_frame(c, {"ok": True, "pid": 4242})
+            proto.send_frame(c, {"exit": 7})
+
+        code, svc = self.run_proxy(
+            script, ["enter", "--cwd", "/work", "--", "/usr/bin/python3", "-B", "x.py"]
+        )
+        self.assertEqual(code, 7)
+        ((req, nfds),) = svc.requests
+        self.assertEqual(
+            (req["op"], req["kind"], req["argv"], req["cwd"]),
+            ("spawn", "enter", ["/usr/bin/python3", "-B", "x.py"], "/work"),
+        )
+        self.assertEqual(nfds, 3)  # stdin, stdout, stderr
+        self.assertTrue(all(isinstance(v, str) for v in req["env"].values()))
+
+    def test_a_refused_spawn_is_exit_2_and_runs_nothing(self) -> None:
+        code, _ = self.run_proxy(
+            lambda s, c, r: proto.send_frame(
+                c,
+                {
+                    "ok": False,
+                    "err": "a device process may not ask",
+                    "code": "permission",
+                },
+            ),
+            ["supervise", "--", "x"],
+        )
+        self.assertEqual(code, 2)
+
+    def test_core_passes_the_socket_activation_descriptors_and_relays_notifications(
+        self,
+    ) -> None:
+        seen: dict[str, Any] = {}
+
+        def script(s: FakeService, c: socket.socket, r: dict[str, Any]) -> None:
+            seen["notify"] = r["env"].get("NOTIFY_SOCKET")
+            proto.send_frame(c, {"ok": True, "pid": 1})
+            if seen["notify"]:
+                tell = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+                tell.sendto(b"READY=1", seen["notify"])
+                tell.close()
+            for _ in range(100):  # the client relays it to the unit's own socket
+                if seen.get("relayed"):
+                    break
+                threading.Event().wait(0.02)
+            proto.send_frame(c, {"exit": 0})
+
+        listen = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        keep3 = os.dup(3) if os.path.exists("/proc/self/fd/3") else None
+        os.dup2(
+            listen.fileno(), 3
+        )  # fd 3: what the unit would hand over (before the sockets below take the next free numbers)
+        with tempfile.TemporaryDirectory() as d:
+            unit = os.path.join(d, "systemd-notify")
+            real = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            real.bind(unit)
+            real.settimeout(5)
+            env = {
+                "LISTEN_PID": str(os.getpid()),
+                "LISTEN_FDS": "1",
+                "NOTIFY_SOCKET": unit,
+                "XDG_RUNTIME_DIR": d,
+            }
+            keep = {k: os.environ.get(k) for k in env}
+            os.environ.update(env)
+            try:
+                got: list[bytes] = []
+
+                def read() -> None:
+                    got.append(real.recv(64))
+                    seen["relayed"] = True
+
+                t = threading.Thread(target=read, daemon=True)
+                t.start()
+                code, svc = self.run_proxy(
+                    script, ["core", "--state", "/s", "--", "serve"]
                 )
-            os.makedirs(os.path.join(d, "real", "dn-12345678", "p"))
-            code = f"""
-import json, os, socket, sys, threading, time
-sys.path.insert(0, {str(TOOLS)!r})
-import frostline_launch as L
-d = {d!r}
-os.environ['XDG_RUNTIME_DIR'] = d + '/run'
-lay = L.Layout(state_target=d + '/target', etc=d + '/etc')
-rec = L.build_namespace(d + '/real', d + '/kit', os.getuid(), os.getgid(), 'tester', layout=lay)
-out = {{'uid_map': open('/proc/self/uid_map').read().split(), 'max': open('/proc/sys/user/max_user_namespaces').read().strip()}}
-try:
-    os.unshare(L.CLONE_NEWUSER); out['nested'] = 'allowed'
-except OSError as e:
-    out['nested'] = e.errno
-try:
-    open(d + '/etc/x', 'w'); out['etc_rw'] = True
-except OSError as e:
-    out['etc_rw'] = False
-out['trusted'] = rec['trusted']
-out['record_in_ns'] = L.inside_namespace(d + '/etc/userns.json')
-# the broker, on the account's own socket, in this process (a thread), for the real verbs
-os.makedirs(d + '/run/frostline-ns', exist_ok=True)
-t = threading.Thread(target=L.serve_mounts, args=(os.getuid(), os.getgid(), d + '/target'), daemon=True)
-t.start()
-for _ in range(100):
-    if os.path.exists(L.broker_path(os.getuid())):
-        break
-    time.sleep(0.05)
-pre = d + '/target/dn-12345678/p'
-out['tmpfs'] = L.mount_request(['tmpfs', pre, str(300 << 20)])[0]
-out['mounted'] = any(l.split()[4] == pre for l in open('/proc/self/mountinfo'))
-out['refused_etc'] = L.mount_request(['umount', '/etc'])[0]
-out['refused_shell'] = L.mount_request(['bind', '/', '/mnt'])[0]
-out['umount'] = L.mount_request(['umount', pre])[0]
-out['unmounted'] = not any(l.split()[4] == pre for l in open('/proc/self/mountinfo'))
-print(json.dumps(out))
-"""
-            q = self.run_child(code)
-            self.assertEqual(q.returncode, 0, q.stderr[-2000:])
-            out = json.loads(q.stdout.strip().splitlines()[-1])
-            self.assertEqual(out["uid_map"][2], "1")
-            self.assertEqual(out["max"], "0")
-            self.assertEqual(out["nested"], 28)  # ENOSPC: no nested user namespace
-            self.assertFalse(out["etc_rw"])
-            self.assertTrue(out["record_in_ns"])
-            self.assertIn(d + "/etc", out["trusted"])
-            self.assertEqual(out["tmpfs"], 0)
-            self.assertTrue(out["mounted"])
-            self.assertEqual(out["refused_etc"], 2)
-            self.assertEqual(out["refused_shell"], 2)
-            self.assertEqual(out["umount"], 0)
-            self.assertTrue(out["unmounted"])
+                t.join(5)
+            finally:
+                for k, v in keep.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+                real.close()
+                if keep3 is not None:
+                    os.dup2(keep3, 3)
+                    os.close(keep3)
+                listen.close()
+        self.assertEqual(code, 0)
+        self.assertEqual(got, [b"READY=1"])
+        ((req, nfds),) = svc.requests
+        self.assertEqual(
+            (req["kind"], req["state"], req["nfds"], nfds), ("core", "/s", 1, 4)
+        )
+        self.assertNotEqual(
+            seen["notify"], unit
+        )  # the core talks to the stand-in, which speaks for the unit
 
-    def test_capabilities_dropped_before_exec(self) -> None:
-        code = f"""
-import sys, os
-sys.path.insert(0, {str(TOOLS)!r})
-import frostline_launch as L
-uid, gid = os.getuid(), os.getgid()
-os.unshare(L.CLONE_NEWUSER | L.CLONE_NEWNS); L.write_maps(uid, gid)
-assert L.cap_sets()['CapEff'] != 0
-L.drop_all_caps()
-c = L.cap_sets()
-print(c['CapEff'], c['CapPrm'], c['CapInh'], c['CapAmb'], c['CapBnd'])
-"""
-        q = self.run_child(code)
-        self.assertEqual(q.returncode, 0, q.stderr[-1500:])
-        self.assertEqual(q.stdout.split(), ["0"] * 5)
+    def test_a_signal_is_forwarded_and_a_killed_process_kills_the_proxy_the_same_way(
+        self,
+    ) -> None:
+        sent: list[int] = []
+
+        def script(s: FakeService, c: socket.socket, r: dict[str, Any]) -> None:
+            proto.send_frame(c, {"ok": True, "pid": 1})
+            threading.Event().wait(
+                0.3
+            )  # the client installs its handlers after the reply
+            os.kill(
+                os.getpid(), signal.SIGUSR1
+            )  # the test process is the client: it relays this one
+            msg, _ = proto.recv_frame(c)
+            sent.append(msg["signal"])
+            proto.send_frame(c, {"exit": 0})
+
+        before = signal.signal(
+            signal.SIGUSR1, lambda *_: None
+        )  # never fatal to the test run, whatever the order
+        try:
+            code, _ = self.run_proxy(
+                script, ["enter", "--", "/usr/bin/python3", "x.py"]
+            )
+        finally:
+            signal.signal(signal.SIGUSR1, before)
+        self.assertEqual((code, sent), (0, [int(signal.SIGUSR1)]))
+        code = f"import sys; sys.path.insert(0, {str(TOOLS)!r}); import frostline_launch as L; L.finish({{'signal': 15}})"
+        out = subprocess.run([sys.executable, "-B", "-c", code], capture_output=True)
+        self.assertEqual(out.returncode, -signal.SIGTERM)
 
 
 if __name__ == "__main__":

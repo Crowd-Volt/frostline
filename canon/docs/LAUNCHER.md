@@ -1,69 +1,93 @@
-# The launcher, the account's namespace and the shared store
+# The namespace service, the account's namespace and the shared store
 
 How a device runs for an ordinary account that has no sudo rules, and what the host has to allow. Design: `DESIGN-tenancy.md`
-(§4 P2). Code: `stack/tools/frostline_launch.py` (the launcher), `frostline_store.py` (the store), `runtime/ui-runtime-inputs/store_trust.py`
-(the one trust rule).
+(§4 P2). Code: `stack/tools/frostline_nsd.py` (the service, root), `frostline_launch.py` (the account's client),
+`frostline_nsproto.py` (the wire format), `frostline_store.py` (the store), `runtime/ui-runtime-inputs/store_trust.py` (the one trust rule).
 
 ## What it is
 
-One user and mount namespace per account ("the holder", unit `frostline-ns.service` in the account's own systemd manager). It maps
-only the account's own uid and gid, so nothing in it can touch another account's files. Inside it the box looks like the installed
-layout the runtime already assumes:
+**One root service, started by systemd on the first connection** (`frostline-nsd.socket` listens on `/run/frostline-nsd/nsd.sock`, mode
+0666; `frostline-nsd.service` is `python3 -IB <kit>/stack/tools/frostline_nsd.py serve`). Every account connects; the service learns who it
+is from the kernel (`SO_PEERCRED`, `SO_PEERPIDFD`, `/proc` of that pidfd's process), never from the message. It does a fixed list of
+operations. Nothing a client sends is a path to mount or a program to run:
+
+- the namespace is built from the kit the service runs from, the store pointer root wrote (`/etc/frostline/store`), the account's own
+  views in the store, and the account's own state folder (a folder it owns with mode 700; made with the account's own file rights);
+- the programs are the kit's: `libexec/frostline-core`, `python3 -B <kit>/stack/tools/frostline_tree.py host`, and `python3` plus a file under
+  `<kit>/stack/tools`.
+
+There is **no AppArmor profile, no user namespace and no `kernel.apparmor_restrict_unprivileged_userns` change** anywhere. (Round 1 had a
+label on a launcher script any account could run: `LD_PRELOAD` or `ptrace` of it gave any account a capable user namespace. That file is
+now a client with no privilege at all; `userns-setup.sh` removes the profile and the sysctl fallback when it finds them.) Ubuntu's restriction
+applies to root too (a root-made user namespace has no capabilities there), which is why the service makes only a **mount** namespace: no
+user namespace exists, so there is nothing to restrict and nothing for a device to turn into one.
+
+## The account's namespace
+
+One mount namespace per account, made by the service (a child that becomes the account and keeps `CAP_SYS_ADMIN` only until the last mount is
+made), kept alive by an idle `sleep` that lives in it (`frostline-ns-holder`; the kernel does not let a mount namespace file be bound from a
+namespace of a newer age, so a file cannot hold it). Inside it the box looks like the installed layout every Python and Go path already
+assumes:
 
 | Path inside | What it is |
 |---|---|
 | `/var/lib/frostline` | the account's real state folder (`~/.local/state/frostline`), bound there. Cache keys and seals contain this path, so it is the same for every account and the shared store can be used by all |
-| `/opt/frostline-kits/<id>` | the kit, a read-only bind of itself, listed as trusted |
+| `<kit>` | the kit, a read-only bind of itself |
 | `/var/lib/frostline/{cache/runtimes,derived,machine.json}` | the shared store's folders, read-only, from the account's idmapped view of the store |
 | `/var/lib/frostline/{protected/views/KEY,protected/dyld/KEY}` | the views and dyld caches this account built and the administrator published: read-only, from the account's own idmapped view `<store>.d/<uid>.own` of `<store>.a/<uid>`, which no other account's namespace mounts |
-| `/etc/frostline/*` | a read-only tmpfs the launcher writes: `state`, `home`, `user`, `wrapper`, `userns.json` (the record of what is trusted), and the admin's `run`, `frame-step`, `ksm` when root-owned |
+| `/etc/frostline/*` | a read-only tmpfs of root's files: `state`, `home`, `user`, `wrapper`, `userns.json` (the record of what is trusted and where the real state is), and the administrator's `run`, `frame-step`, `ksm` when root-owned. Nothing that runs in the namespace has a capability, so nothing can make it writable |
 
-`user.max_{user,net,ipc,uts,cgroup,time,pid}_namespaces` are `0` inside it: nothing in the namespace, a device or anything else, can create
-another user namespace or any other kind except a **mount** namespace, which a device tree needs.
+The root-owned files of the kit and the store show as uid 0 inside (there is no user namespace), so `store_trust` keeps both rules: root's, or on a
+mount the service recorded as trusted.
 
-## The launcher's operations (all fixed; nothing is mounted or run because an argument names it)
+## The operations and who may ask
 
-| Operation | What it does |
-|---|---|
-| `up --state DIR` | starts the holder (a transient unit of the account's manager), idempotent |
-| `hold` | the holder itself: builds the namespace, then serves the three mount verbs below on `$XDG_RUNTIME_DIR/frostline-ns/mount.sock` (0600, the account's uid only) |
-| `core --state DIR -- ARGS` | joins, drops every capability, execs the kit's `libexec/frostline-core` in place (socket-activation fds and pid survive; no `no_new_privs`) |
-| `supervise … -- ARGS` | a device launch unit's first process: joins, makes a mount namespace of its own in which it masks the core's private staging at both paths of the state and hides the home folder (the state's second path is made inside the hidden home, so the core can read the mask's whole mount chain), keeps `CAP_SYS_ADMIN` as an *ambient* capability for one program (`frostline_tree.py host`), which starts only the launcher's `tree` |
-| `tree -- PROGRAM` | the supervisor's child: a private mount namespace and its own IPC namespace (SysV shared memory and queues of the account's session are not the device's) and its own `devpts` instance (the account's terminals are not in it) for one device tree; hides `/run/user/UID`, the user manager and buses, the state's private folders; private `/tmp`, `/var/tmp`, `/dev/shm`; cgroup files read-only (a tree cannot move itself out of its unit); Landlock (needs ABI 6, Linux 6.12: signals and abstract unix sockets are scoped); drops every capability and sets `no_new_privs`; its environment is `PATH`, `LANG` and the launch's own variables, nothing of the account's session |
-| `enter … -- PROGRAM` | joins, drops every capability, execs a kit tool (for a unit's `ExecStopPost`) |
-| `selftest`, `status`, `down` | the installer's check, a report, a stop |
+| Operation | What it does | Who |
+|---|---|---|
+| `hello` | the caller as the service sees it, the kit it serves, whether the account's namespace is up | anyone |
+| `ns.up {state}` | make (or find) the account's namespace; idempotent. A different kit or state folder replaces it | an account, not a device process |
+| `ns.down {uid?}` | forget the namespace (processes inside keep it until they exit); root names a uid (the installer, after `publish`) | an account, root |
+| `ns.selftest` | make a throwaway namespace, mount in it, drop to the account, check no capability is left (the installer's check) | an account |
+| `mount {argv}` | one of `mount --bind -o ro VIEW TARGET`, `tmpfs PREFIX BYTES`, `umount PATH`, made inside the account's namespace by `frostline_mount.mount_verb` (the root helper's checks: paths below the state, a launch's own folders, the account as owner, no link components) | an account or a device unit's process |
+| `spawn {kind, argv, env, nfds}` | start a process in the account's namespace, as the account; the connection is its handle (below) | see the kinds |
 
-The mount verbs (`mount --bind -o ro VIEW TARGET`, `tmpfs PREFIX BYTES`, `umount PATH`) are the three the root helper
-`frostline_mount.py` made through sudo, with the same checks (paths below the state folder, names of the launch's own folders, the
-account as owner, no link components): `run.sh` and the supervisor call that helper as a client, which asks the holder.
+**Peer classes.** `root` (uid 0), `device` (a process of a launch unit: a cgroup with a component `ios-linux-app-*`, or any thread with
+`no_new_privs`) and `account` (everything else). A device process may ask for `mount` and `tree`, and, **when it is the only process of its
+unit's cgroup** (the unit's first process, or its `ExecStopPost`), `supervise` and `enter`; nothing else. A hostile app inside a running
+unit is never alone in it (the supervisor outside its domain is there too), and a tree's mount namespace does not show the socket
+(`/run/frostline-nsd` is covered).
 
-## Why the AppArmor permission is narrow
+**The kinds of `spawn`**, each a child of the service's worker that joins the account's mount namespace as root, moves itself into the caller's
+cgroup (below `/user.slice`, the caller's own: the unit that asked owns it, its limits, its `cgroup.kill`, its journal; the caller's rlimits,
+umask and `oom_score_adj` are copied), then becomes the account:
 
-Ubuntu 24.04 (`kernel.apparmor_restrict_unprivileged_userns=1`) gives a user namespace made by an unconfined program no
-capabilities. `install/apparmor/frostline-launch` gives `userns` to one file, the kit's root-owned `frostline_launch.py`.
+| Kind | Program | Account's groups | Capabilities | `no_new_privs` | What else |
+|---|---|---|---|---|---|
+| `core` | `<kit>/libexec/frostline-core ARGS` | kept | none | no (the core refuses callers that have it) | the socket-activation descriptors (fd 3...), `LISTEN_PID` and `WATCHDOG_PID` renamed for the new pid; `FROSTLINE_HOME`/`FROSTLINE_STATE` set |
+| `enter` | `python3 [-B -I -S] <kit tool> ARGS` | kept | none | no | the Python verbs the core does not serve; a unit's `ExecStopPost` |
+| `supervise` | `python3 -B <kit>/stack/tools/frostline_tree.py host ARGS` | **none** | none | yes | its own mount namespace: the core's private staging masked at both paths of the state, the home folder hidden |
+| `tree` | `python3` or `env` + ARGS (the supervisor's child) | **none** | none | yes | its own mount, IPC and devpts namespaces, the session hidden, Landlock (needs ABI 6, Linux 6.12), the cgroup files read-only, private `/tmp`, `/var/tmp`, `/dev/shm` |
 
-- The launcher does fixed operations; it has no way to run a program of the caller's choice with a capability.
-- Device code inherits the label but cannot use it: the namespace refuses a nested user namespace, and a process without
-  `CAP_SYS_ADMIN` in the holder's namespace cannot join it again (`setns` needs it).
-- Before it enters, the holder checks that the kit is root's and that no parent of it can be written by anyone else.
+Every environment variable the caller sends is passed on except `LD_*` and `PYTHON*`; a `tree` gets only `PATH`, `LANG` and its own markers.
+Descriptors 0, 1, 2 and the `nfds` more are the caller's own, passed over the socket; nothing else is inherited. The client
+(`frostline_launch.py`) stays as the unit's main process: it relays signals and exit status, and for the core it relays the unit's
+notifications (the core is given a socket of the client as `NOTIFY_SOCKET`; a `Type=notify` unit listens for its main process). It is
+non-dumpable, so the core reads no mount table of it (the core's check of device processes treats an unreadable one as the launcher's
+stand-in or the resident worker).
 
-Known residual, stated plainly: any local account can run the world-executable launcher under the profile's label, and so create a
-capable user namespace of its own, on a host where the profile is installed. Two ways were found: `LD_PRELOAD` (AppArmor does not set
-`AT_SECURE` when an unconfined program execs a profiled file, so the dynamic loader honours it), and ptrace (a parent that calls
-`PTRACE_TRACEME` and then execs the launcher steers it, which Yama scope 1 allows). The effect is the same as the sysctl fallback below
-for every account of the box, not only the one the install is for; what a namespace like that can do is what `kernel.apparmor_restrict_unprivileged_userns=0`
-already allows on hosts that never had the restriction. A statically linked first stage does not close the ptrace way. The fix
-that does is a root-owned socket-activated service that builds the namespace for the peer's uid (no profile on a user-runnable file);
-it is tracked in FROM-tenancy-p2.md. Install the profile on a host only when that trade is acceptable; otherwise leave the
-restriction on and use a dedicated box. The launcher clears `LD_*` and `PYTHON*` before it execs anything.
+**Capabilities in the service's workers.** A child that must still make mounts (a supervisor's or a tree's namespace, the namespace
+builder) first becomes the account's user and group with `CAP_SYS_ADMIN` and `CAP_SETPCAP` kept, so every path it opens is opened with the
+account's own file rights (a path the account cannot reach is not mounted for it), then clears every capability set, the bounding set too,
+sets `no_new_privs`, and execs. The account's code never runs with a capability.
 
-Where the profile cannot cover a host, `userns-setup.sh` writes the one documented fallback,
-`/etc/sysctl.d/61-frostline-userns.conf` with `kernel.apparmor_restrict_unprivileged_userns = 0`. That is a box-wide switch that lets
-any program create a capable user namespace; reverse it with `rm /etc/sysctl.d/61-frostline-userns.conf` and
-`sysctl -w kernel.apparmor_restrict_unprivileged_userns=1`. Remove the profile with `apparmor_parser -R /etc/apparmor.d/frostline-launch`.
+## For the arbiter (P3): how to extend the service
 
-The launch unit itself carries `NoNewPrivileges=yes`: every process of a device, the supervisor included, has `no_new_privs`, which is how
-the core tells a device process from the account's own (it refuses a caller that has it).
+The operation table is `frostline_nsd.OPS` (name, who may ask, whether descriptors are allowed); the wire format is `frostline_nsproto.py`
+(length-prefixed JSON, descriptors on the first message). A new operation is one handler and one row. Device slots are a lease on a
+connection: `slot.acquire` replies when a slot is free and holds it until the connection closes (the same pidfd rule frees a slot whose
+holder died); `slot.list` is a root operation. The service already keeps no state in its accept loop that a worker needs: a worker is a
+forked child per connection, so slots live in the accept loop (an inline operation) or a state file under `/run/frostline-nsd`.
+Per-uid limits (`MAX_WORKERS_PER_UID`) are the first quota. The forward lease (`frostline_forward_lease.py`) moves here the same way.
 
 ## The shared store
 
@@ -86,45 +110,60 @@ Root builds it once, in place; accounts read it, nobody writes it through their 
   own published layers, nobody else's.
 - `frostline_store.py attach --account NAME` makes `<store>.a/<uid>` (root's, 0700, tied to the account's name: a uid that a new account reuses after the old one was removed gets a fresh folder, the old one is moved aside) and `<store>.d/<uid>` (the store) and `<store>.d/<uid>.own` (its published folder), read-only **idmapped** binds (root → the
   account's ids). Inside it every file shows as the account's own with the mode it was built with, which is what the runtime's checks
-  of its layers (owned by the user, receipts 0600, views 0700) were written for: they hold unchanged. The launcher refuses a view that mountinfo does not show as read-only, idmapped and a bind of the right source.
-- The kit and `/etc/frostline` (root's files, which cannot be idmapped to uid 0 in a one-uid namespace) are checked with
-  `store_trust`: inside the namespace root's files show as uid 65534, so "root's" means "on a read-only mount the launcher recorded in
-  `/etc/frostline/userns.json` after it checked, before it entered, that the path and every parent are root's and closed to others".
-  Outside the namespace the old rule (`st_uid == 0`) is unchanged.
+  of its layers (owned by the user, receipts 0600, views 0700) were written for: they hold unchanged. The service refuses a view that mountinfo does not show as read-only, idmapped and a bind of the right source.
+- The kit and `/etc/frostline` are root's files: they show as uid 0 inside the namespace (there is no user namespace), and the service checks
+  before it builds that the path and every parent are root's and closed to others, mounts them read-only, and lists them in
+  `/etc/frostline/userns.json`. `store_trust` accepts a file that is root's or lies on a mount that record lists (the store's folders show
+  as the account's own because of the idmap, so the listed mounts are how they are told from the account's writable ones).
 
 ## What a device can and cannot reach (and the residuals)
 
-A device tree runs as the account's uid inside the namespace, with no capability, `no_new_privs`, Landlock (filesystem, signals and
-abstract sockets scoped), the home folder, `/run/user/UID`, the system bus, the state's private folders and the container sockets
-(`docker`, `podman`, `containerd`, `libvirt`, `lxd`, `incus`) hidden, private `/tmp`, `/var/tmp`, `/dev/shm`, its own IPC namespace and pty
-instance and POSIX queue mount. What it still shares with the account, by design or because a user namespace cannot change it:
+A device tree runs as the account's uid, in the host's user namespace, with **no capability and an empty bounding set**, `no_new_privs`, **no
+supplementary group** (round 1 could not drop them inside a one-uid user namespace), Landlock (filesystem, signals and abstract sockets
+scoped; mounting is refused to a Landlocked process), the home folder, `/run/user/UID`, the system bus, the state's private folders, the
+service's own folder and the container sockets (`docker`, `podman`, `containerd`, `libvirt`, `lxd`, `incus`) hidden, private `/tmp`, `/var/tmp`,
+`/dev/shm`, its own IPC namespace and pty instance and POSIX queue mount. What it still shares with the account:
 
-- **Supplementary groups.** A one-uid namespace cannot drop the account's groups (`setgroups` is denied), so a device keeps the file access
-  they give. The sockets above are covered; `/dev/input` is hidden; other group-owned devices (`kvm`, `video`, `render`, `adm` logs) are
-  not. Do not put an account that runs devices in a group whose files it should not hand to an app.
 - **The network.** The device shares the host network namespace (it needs Metro and the forwards on 127.0.0.1): it can connect to the
-  account's other localhost services and to other accounts' (a browser debugging port, a dev server). A Landlock connect allowlist is
-  the planned fix (needs ABI 4 or newer).
-- **`/proc`.** `cmdline` and `status` of the host's processes stay readable (a PID namespace is refused with the other kinds).
+  account's other localhost services and to other accounts' (a browser debugging port, a dev server). **Decision for 0.1: shared**, documented here.
+  Options for P3 (the service is root, so each is now possible): (a) a network namespace per device with a veth pair and a forward through the
+  arbiter (the forward lease already owns the `127.100.x.y` addresses); every device then sees only its own loopback and the forwards it was
+  given; Metro and the DNS front move to the veth address. Cost: the forward and DNS-front plumbing changes, app network latency to
+  measure. (b) Landlock network rules (ABI 4): they allow or refuse TCP ports, not addresses, so they cannot say "only Metro's port" for apps that
+  connect to arbitrary ports; not usable as an allowlist. (c) an nftables rule on the device cgroup (`socket cgroupv2`) refusing loopback
+  except the leased addresses: the forward guard's family; no plumbing change, nothing for UDP/abstract sockets. Recommendation: (a) with the arbiter.
+- **`/proc`.** `cmdline` and `status` of the host's processes stay readable, and an app can open `/proc/<pid of another account process>/root`
+  (Landlock limits what it can read through it to what the domain allows, which includes the state folder). A PID namespace per tree is
+  now possible (the service is root) and is the fix; it changes every pid the runtime reports across the boundary and needs an audit first.
 - **Group sockets made later.** The folders of those daemons are covered when they exist at start; `/run/docker.sock` sits in `/run` itself, so a
-  docker daemon that restarts after a device started makes a socket the device can reach. An account in the `docker` group is root on
-  the host whatever the device does: keep device accounts out of it.
+  docker daemon that restarts after a device started makes a socket the device can reach. An account in the `docker` group is root on the host
+  whatever the device does: keep device accounts out of it. (With no supplementary group the device's own access through the `docker` group is
+  gone; the socket is also reachable by `other` only if the daemon made it so.)
 - **Open descriptors of a published tree**, above.
+- **Sockets of two devices of one account.** `frostline_fwdnames.connect_in` refuses a hard link to another device's socket by `st_dev`, which holds
+  while each device prefix (`<state>/dn-*/p`) is its own tmpfs: the `tmpfs` mount verb of this service makes exactly that (`storage.prefix_tmpfs: true`
+  in every launch measured), and the store's layers (read-only, no sockets) are the only shared file system a prefix sees besides the account's state.
+  A launch that falls back to a disk prefix (not enough memory for the tmpfs) shares the state's file system with the account's other devices, and the
+  `st_dev` test no longer tells them apart: `connect_in` should then compare the resolved path with the device's own prefix (security note FROM-sec-flake.md).
 
-An upgrade restarts the holders (`up` replaces a holder made for another kit) and needs `frostline_store.py attach` run again once, for the account's
-own folder; a launch before that is refused with the command to run.
+An upgrade needs the service restarted (the installer does it) and, for a changed store, `frostline_store.py attach` run again once; a launch
+before that is refused with the command to run. `publish` and `attach` ask the service to forget the account's namespace, so its next `up`
+mounts the new views; the account's core and devices are down while they run.
 
 ## What the host needs
 
 | Need | How | Reverse |
 |---|---|---|
-| AppArmor profile (Ubuntu 24.04) | `userns-setup.sh` loads `/etc/apparmor.d/frostline-launch` | `apparmor_parser -R`, delete the file |
-| fallback if the profile cannot do it | `/etc/sysctl.d/61-frostline-userns.conf` | delete, `sysctl -w kernel.apparmor_restrict_unprivileged_userns=1` |
+| the namespace service | `userns-setup.sh` writes `frostline-nsd.socket` and `.service` (system units) and enables the socket | `systemctl disable --now frostline-nsd.socket frostline-nsd.service`, delete the units |
 | mount points `/var/lib/frostline`, `/etc/frostline` | made by `userns-setup.sh` (empty, root's) | remove |
 | privileged ports | `net.ipv4.ip_unprivileged_port_start=80` in `/etc/sysctl.d/62-frostline-ports.conf` (box-wide; 1-79 stay root's; `--no-low-ports` skips it) | delete, `sysctl -w net.ipv4.ip_unprivileged_port_start=1024` |
-| many devices | the installer's existing floors: `fs.inotify.max_user_instances=8192`, `max_user_watches=262144` (the namespace inherits them) | |
+| many devices | the installer's existing floors: `fs.inotify.max_user_instances=8192`, `max_user_watches=262144` | |
 | the store view per account | `frostline_store.py attach` and `frostline-store@UID.service` | `detach`, disable the unit |
+| Linux 6.12 (Landlock ABI 6), 6.5 (`SO_PEERPIDFD`), 5.12 (idmapped mounts), systemd | the kernel | |
 
-Ports: measured on a lab as an ordinary account in the namespace, `127.100.9.9:80` and `:443` bind with the sysctl above and refuse
-without it; port 79 still refuses. Forwarding itself (the root `forward-run` supervisor, `SO_MARK` and the nftables guard) is not part
-of the launcher: the single-account listener belongs to the core, and the team arbiter keeps the marks (design §3.5 R2).
+**Not needed any more:** the AppArmor profile, `kernel.apparmor_restrict_unprivileged_userns=0`, and any user-namespace setting
+(`user.max_user_namespaces` may be 0). `userns-setup.sh` removes what round 1 wrote.
+
+Ports: measured on a lab as an ordinary account, `127.100.9.9:80` and `:443` bind with the sysctl above and refuse without it; port 79 still
+refuses. Forwarding itself (the root `forward-run` supervisor, `SO_MARK` and the nftables guard) is not part of the service yet: the
+single-account listener belongs to the core, and the team arbiter keeps the marks (design §3.5 R2).

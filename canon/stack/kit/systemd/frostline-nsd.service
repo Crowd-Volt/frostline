@@ -1,0 +1,20 @@
+# Frostline: the namespace service (root, socket-activated). It makes each account's mount namespace and starts the processes that
+# run inside it (the core, a device's supervisor and tree, the Python verbs) as the account; see canon/docs/LAUNCHER.md.
+# install.sh/userns-setup.sh fills @PREFIX@ (the kit's stable path) and restarts the service when it switches kits.
+# Nothing here changes how it sees the host or what its children may do: no ProtectSystem, PrivateMounts or ProtectKernel*: the account's namespace is made from this
+# service's own mount namespace and must be the host's. KillMode=process: stopping or restarting the service leaves the processes it
+# started (they are in their callers' cgroups and belong to their units).
+[Unit]
+Description=Frostline namespace service
+Requires=frostline-nsd.socket
+After=frostline-nsd.socket
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -IB @PREFIX@/stack/tools/frostline_nsd.py serve
+KillMode=process
+Restart=on-failure
+TasksMax=8192
+LimitNOFILE=65536
+# No CapabilityBoundingSet, RestrictAddressFamilies, SystemCallFilter, LockPersonality or RestrictRealtime: they would be inherited by the
+# core and every device the service starts (a device needs AF_INET, the account's own tools need the file capabilities of the host).

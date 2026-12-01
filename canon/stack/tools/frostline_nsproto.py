@@ -1,0 +1,122 @@
+"""frostline_nsproto.py: the wire format of the namespace service (frostline_nsd.py) and its clients (frostline_launch.py).
+
+One unix stream socket, `/run/frostline-nsd/nsd.sock` (made by the systemd socket unit, mode 0666: every account may connect, the
+service learns who it is from the kernel, never from the message). A message is a 4-byte big-endian length and a JSON object of at
+most 64 KiB; file descriptors ride (SCM_RIGHTS) on the first message of a connection only.
+
+Request   {"v": 1, "op": "<name>", ...fields}
+Reply     {"ok": true, ...} or {"ok": false, "err": "<one line>", "code": "<class>"}
+
+Operations of version 1 (frostline_nsd.OPS is the table; a new operation is one row there and one section in LAUNCHER.md):
+  hello                                  who the service thinks you are, which kit it serves, whether your namespace is up
+  ns.up      {state}                     make (or find) the account's mount namespace; idempotent
+  ns.down    {uid?}                      forget the namespace (root may name a uid); processes inside keep it until they exit
+  ns.selftest                            make a throwaway namespace and mount in it; the installer's check
+  mount      {argv}                      one of the three mount verbs, made inside the account's namespace (a launch's own folders)
+  spawn      {kind, argv, env, cwd, stdout, stderr, nfds}
+                                         start a process in the account's namespace, as the account. fds: stdin, stdout, stderr,
+                                         then nfds more (the socket-activation fds, 3..). The connection is the process's handle:
+                                         after {"ok": true, "pid": N} the service sends {"exit": CODE} or {"signal": N} when it ends;
+                                         the client may send {"signal": N}; closing the connection kills the process.
+                                         kind: core | enter | supervise | tree (what each one gets: LAUNCHER.md)
+Extension point for the arbiter (tenancy P3): device slots are operations of the same table, held as leases on a connection
+(`slot.acquire` replies when a slot is free and keeps it until the connection closes; the same pidfd rule the namespace
+operations use frees a slot whose holder died); the service's peer classes decide who may ask.
+"""
+
+import json
+import os
+import socket
+import struct
+from typing import Any
+
+PROTOCOL = 1
+RUN_DIR = "/run/frostline-nsd"
+SOCKET: str = RUN_DIR + "/nsd.sock"
+MAX_FRAME = 1 << 20
+MAX_FDS = 16
+HEADER = struct.Struct(">I")
+
+
+class ProtocolError(Exception):
+    pass
+
+
+def send_frame(
+    sock: socket.socket, obj: dict[str, Any], fds: list[int] | None = None
+) -> None:
+    data = json.dumps(obj, separators=(",", ":")).encode()
+    if len(data) > MAX_FRAME:
+        raise ProtocolError("message too large")
+    payload = HEADER.pack(len(data)) + data
+    if fds:
+        socket.send_fds(sock, [payload], fds)
+    else:
+        sock.sendall(payload)
+
+
+def _read_exact(sock: socket.socket, n: int, got: bytes = b"") -> bytes:
+    while len(got) < n:
+        chunk = sock.recv(n - len(got))
+        if not chunk:
+            raise EOFError("connection closed")
+        got += chunk
+    return got
+
+
+def recv_frame(
+    sock: socket.socket, want_fds: bool = False
+) -> tuple[dict[str, Any], list[int]]:
+    """One message (and the descriptors that came with its first bytes). EOFError on a closed connection."""
+    fds: list[int] = []
+    if want_fds:
+        data, fds, _, _ = socket.recv_fds(sock, HEADER.size, MAX_FDS)
+        if not data:
+            raise EOFError("connection closed")
+        head = _read_exact(sock, HEADER.size, data)
+    else:
+        head = _read_exact(sock, HEADER.size)
+    try:
+        (size,) = HEADER.unpack(head)
+        if size > MAX_FRAME:
+            raise ProtocolError("message too large")
+        body = _read_exact(sock, size)
+        obj = json.loads(body.decode())
+    except (ValueError, UnicodeDecodeError, struct.error) as e:
+        for fd in fds:
+            os.close(fd)
+        raise ProtocolError("malformed message") from e
+    if not isinstance(obj, dict):
+        for fd in fds:
+            os.close(fd)
+        raise ProtocolError("a message is a JSON object")
+    return obj, fds
+
+
+def connect(path: str | None = None, timeout: float = 30.0) -> socket.socket:
+    path = path or SOCKET
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(path)
+    except OSError as e:
+        sock.close()
+        raise ProtocolError(
+            f"the namespace service is not reachable at {path} ({e.strerror}); "
+            "systemctl status frostline-nsd.socket (the installer starts it)"
+        ) from e
+    return sock
+
+
+def call(
+    op: str,
+    fields: dict[str, object] | None = None,
+    *,
+    path: str | None = None,
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """One request, one reply (no descriptors, no long-lived connection)."""
+    with connect(path, timeout) as sock:
+        send_frame(sock, {"v": PROTOCOL, "op": op, **(fields or {})})
+        reply, _ = recv_frame(sock)
+        return reply

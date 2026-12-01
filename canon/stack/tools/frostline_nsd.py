@@ -1,0 +1,1928 @@
+#!/usr/bin/python3 -IB
+"""frostline_nsd.py: the namespace service (tenancy P2 round 2). Root's, socket-activated (frostline-nsd.socket), the one place
+that makes mount namespaces and starts processes inside them. It replaces the label-carrying launcher of round 1: no file an
+account can run carries a privilege, there is no AppArmor allowance and no user namespace anywhere.
+
+WHO MAY ASK. Every account connects to /run/frostline-nsd/nsd.sock (0666). The service takes the caller's identity from the
+kernel (SO_PEERCRED, SO_PEERPIDFD, /proc of that pidfd's process), never from the message, and sorts it into a class:
+  root     uid 0 (the installer): may drop an account's namespace
+  device   a process of a device's launch unit (cgroup ios-linux-app-*, or any thread with no_new_privs)
+  account  everything else of a non-root uid
+FIXED OPERATIONS (frostline_nsproto.py has the table). Nothing here mounts, execs or opens a path because a message names it:
+  the namespace is built from the kit this service runs from, the store pointer root wrote (/etc/frostline/store), the account's
+  own views in the store, and the account's own state folder (a folder it owns, 0700); the programs are the kit's own:
+  libexec/frostline-core, python3 + a tool under <kit>/stack/tools. The account supplies arguments and an environment for
+  them, and they start as the account with no capability (a device's supervisor and tree: no supplementary group either).
+
+WHAT A WORKER IS. The accept loop forks one worker per connection (no threads: setns needs a single-threaded caller). The worker
+forks the child that becomes the account's process: it joins the account's mount namespace as root, moves itself into the
+caller's cgroup (so the unit that asked owns it: limits, cgroup.kill, journal), then drops to the account. Where it must still make
+mounts (a supervisor's or a tree's namespace) it drops only the user id and keeps CAP_SYS_ADMIN and CAP_SETPCAP until the last
+mount is made, so every path it opens is opened with the account's own file rights; then it clears every capability, sets
+no_new_privs and execs. The account's own code never runs with a capability.
+
+The account's namespace (kept alive by an idle root-owned `sleep` that lives in it, `frostline-ns-holder`, with no capability) holds what the runtime's
+installed layout assumes: /var/lib/frostline is the account's real state folder, the kit and the shared store's folders are
+read-only mounts, /etc/frostline is a read-only tmpfs of root's files ending in `userns.json` (the record of what is trusted).
+"""
+
+import ctypes
+import errno
+import fcntl
+import json
+import os
+import pwd
+import re
+import resource
+import select
+import signal
+import socket
+import stat
+import struct
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from types import ModuleType
+from typing import Any, NoReturn
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+KIT = os.path.dirname(os.path.dirname(HERE))  # <kit>/stack/tools/frostline_nsd.py
+
+
+def _root_chain(path: str) -> None:
+    """Before anything else is imported: this file's folder and every folder above it is root's and closed to others (python -I
+    leaves the script's folder off sys.path; it is added below, so what it holds must be root's)."""
+    cur = ""
+    for part in [""] + [p for p in path.split("/") if p]:
+        cur += part + "/" if part else "/"
+        st = os.lstat(cur)
+        if st.st_uid != 0 or st.st_mode & 0o022 or stat.S_ISLNK(st.st_mode):
+            raise SystemExit(
+                f"frostline-nsd: refused: {cur} is not root's or is writable by others"
+            )
+
+
+if __name__ == "__main__" and os.geteuid() == 0:
+    _root_chain(HERE)
+sys.path.insert(0, HERE)
+
+# Everything a worker will import is imported NOW, from the host's file system: after a worker has joined an account's mount namespace
+# a lazy import would read whatever that namespace shows at those paths. (check_kit_mounts below is the second guard.)
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+import frostline_mount  # noqa: E402
+import frostline_nsguard as ng  # noqa: E402
+import frostline_nsproto as proto  # noqa: E402
+
+CLONE_NEWNS, CLONE_NEWIPC = os.CLONE_NEWNS, os.CLONE_NEWIPC
+MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC, MS_REMOUNT, MS_BIND, MS_REC = (
+    1,
+    2,
+    4,
+    8,
+    32,
+    4096,
+    16384,
+)
+MS_PRIVATE, MS_SLAVE, MS_SHARED = 1 << 18, 1 << 19, 1 << 20
+CAP_SETPCAP, CAP_SYS_ADMIN = 8, 21
+PR_CAPBSET_DROP, PR_SET_KEEPCAPS, PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL = (
+    24,
+    8,
+    47,
+    4,
+)
+PR_SET_NO_NEW_PRIVS, PR_SET_DUMPABLE = 38, 4
+SO_PEERCRED, SO_PEERPIDFD = 17, 77
+LANDLOCK_SCOPES_ABI = (
+    6  # the first Landlock ABI that scopes signals and abstract unix sockets
+)
+MOUNT_ATTR_RDONLY, AT_RECURSIVE, AT_FDCWD = 1, 1 << 15, -100
+SYS_OPEN_TREE, SYS_MOVE_MOUNT, SYS_MOUNT_SETATTR = 428, 429, 442
+OPEN_TREE_CLONE, AT_EMPTY_PATH, MOVE_F_EMPTY, MOVE_T_EMPTY = 1, 0x1000, 4, 0x40
+MOUNT_ATTR_NOSUID, MOUNT_ATTR_NODEV = 2, 4
+LINUX_CAPABILITY_VERSION_3 = int("20080522", 16)
+
+STATE_TARGET = "/var/lib/frostline"  # where the account's state shows inside its namespace (cache keys and seals contain this path)
+ETC = "/etc/frostline"
+RECORD = ETC + "/userns.json"
+STORE_POINTER = (
+    ETC + "/store"
+)  # root's, written by install.sh: the shared store's root, one line
+# the front the runtime's own steps call to reach the core (/etc/frostline/wrapper): this kit's own, which is what /usr/local/bin/frostline runs
+WRAPPER = os.path.join(KIT, "libexec", "frostline-client", "frostline-linux-arm64")
+ADMIN_FILES = (
+    "run",
+    "frame-step",
+    "ksm",
+)  # root's settings, copied (when root-owned and 0644-or-tighter) into the namespace
+HEX64 = re.compile(r"[0-9a-f]{64}")
+STORE_FIXED = ("cache/runtimes", "derived")
+STORE_FILES = ("machine.json",)
+STORE_KEYED = ("protected/views", "protected/dyld")
+HIDE_DEVICE_DIRS = (
+    ("/run", ("frostline-nsd",)),
+)  # a device tree must not reach this service (the supervisor's namespace keeps it)
+MAX_WORKERS_PER_UID, MAX_WORKERS = 96, 2048
+SIGNALS = {
+    signal.SIGTERM,
+    signal.SIGINT,
+    signal.SIGHUP,
+    signal.SIGQUIT,
+    signal.SIGUSR1,
+    signal.SIGUSR2,
+}
+
+_libc = ctypes.CDLL(None, use_errno=True)
+_libc.mount.argtypes = [
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_char_p,
+    ctypes.c_ulong,
+    ctypes.c_char_p,
+]
+_libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+_libc.syscall.restype = ctypes.c_long
+_libc.prctl.argtypes = [
+    ctypes.c_int,
+    ctypes.c_ulong,
+    ctypes.c_ulong,
+    ctypes.c_ulong,
+    ctypes.c_ulong,
+]
+
+
+class Refused(Exception):
+    """A request the service will not carry out: the message is for the caller."""
+
+    def __init__(self, why: str, code: str = "refused") -> None:
+        super().__init__(why)
+        self.code = code
+
+
+def _err(what: str) -> Refused:
+    return Refused(f"{what}: {os.strerror(ctypes.get_errno())}", "os")
+
+
+def mount(
+    src: str | None, dst: str, fstype: str | None, flags: int, data: str | None = None
+) -> None:
+    rc = _libc.mount(
+        src.encode() if src else None,
+        dst.encode(),
+        fstype.encode() if fstype else None,
+        flags,
+        data.encode() if data else None,
+    )
+    if rc:
+        raise _err(f"mount {src} -> {dst} ({fstype} {flags:#x})")
+
+
+def set_ro_recursive(path: str) -> None:
+    attr = (ctypes.c_uint64 * 4)(MOUNT_ATTR_RDONLY, 0, 0, 0)
+    if (
+        _libc.syscall(
+            ctypes.c_long(SYS_MOUNT_SETATTR),
+            ctypes.c_int(AT_FDCWD),
+            ctypes.c_char_p(path.encode()),
+            ctypes.c_uint(AT_RECURSIVE),
+            ctypes.byref(attr),
+            ctypes.c_size_t(32),
+        )
+        < 0
+    ):
+        raise _err("mount_setattr ro " + path)
+
+
+# ---- trust, checked as root before anything is mounted ------------------------------------------------------------------------
+
+
+def check_root_path(path: str, owners: tuple[int, ...] = (0,)) -> str:
+    """path is canonical (no link components), and it and every parent are directories (the last one may be a file) owned by one
+    of owners (root) and not writable by group or other. A sticky or setgid bit does not excuse a writable folder."""
+    if not path.startswith("/") or os.path.realpath(path) != path:
+        raise Refused(f"{path} is not a canonical path")
+    chain, cur = ["/"], ""
+    for p in path.split("/"):
+        if p:
+            cur += "/" + p
+            chain.append(cur)
+    for i, p in enumerate(chain):
+        st = os.lstat(p)
+        if st.st_uid not in owners or st.st_mode & 0o022:
+            raise Refused(f"{p} is not owned by root or is writable by others")
+        if i < len(chain) - 1 and not stat.S_ISDIR(st.st_mode):
+            raise Refused(f"{p} is not a directory")
+        if stat.S_ISLNK(st.st_mode):
+            raise Refused(f"{p} is a link")
+    return path
+
+
+def account_state(state: str, uid: int) -> str:
+    """The account's real state folder: canonical, a directory it owns, 0700 (made when missing, but only as a child of an
+    existing folder it can write: the caller runs this with the account's own file rights)."""
+    if not state.startswith("/") or "\0" in state:
+        raise Refused("--state must be an absolute path")
+    state = os.path.normpath(state)
+    try:
+        os.mkdir(state, 0o700)
+    except FileExistsError:
+        pass
+    except OSError as e:
+        raise Refused(f"state folder {state}: {e.strerror}") from e
+    real = os.path.realpath(state)
+    st = os.lstat(real)
+    if (
+        not stat.S_ISDIR(st.st_mode)
+        or st.st_uid != uid
+        or stat.S_IMODE(st.st_mode) & 0o077
+    ):
+        raise Refused(f"state folder {real} must be a directory of yours with mode 700")
+    return real
+
+
+def store_root() -> str | None:
+    try:
+        with open(STORE_POINTER) as f:
+            root = f.read().strip()
+    except OSError:
+        return None
+    return check_root_path(root) if root else None
+
+
+def store_parts(root: str, own: str | None = None) -> list[tuple[str, str]]:
+    """[(relative path, source)]: the store folders that exist (under the account's view of the store, see store_view; the keyed
+    ones, views and dyld caches, from the account's own published folder). Only fixed names and 64-hex keys."""
+    out = []
+    for rel in STORE_FIXED:
+        src = os.path.join(root, rel)
+        if os.path.isdir(src):
+            out.append((rel, src))
+    for rel in STORE_FILES:
+        src = os.path.join(root, rel)
+        if os.path.isfile(src):
+            out.append((rel, src))
+    for rel in STORE_KEYED if own else ():
+        base = os.path.join(own or root, rel)
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            continue
+        for name in names:
+            if HEX64.fullmatch(name) and os.path.isdir(os.path.join(base, name)):
+                out.append((os.path.join(rel, name), os.path.join(base, name)))
+    return out
+
+
+def unescape(text: str) -> str:
+    """mountinfo writes space, tab, newline and backslash as octal escapes."""
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), text)
+
+
+def mountinfo_rows(text: str | None = None) -> list[tuple[str, str, list[str], str]]:
+    """[(mount point, root within its file system, options, fs type)] of this mount namespace."""
+    if text is None:
+        with open("/proc/self/mountinfo") as f:
+            text = f.read()
+    rows = []
+    for line in text.splitlines():
+        fields = line.split()
+        try:
+            dash = fields.index("-")
+        except ValueError:
+            continue
+        rows.append(
+            (
+                unescape(fields[4]),
+                unescape(fields[3]),
+                fields[5].split(","),
+                fields[dash + 1],
+            )
+        )
+    return rows
+
+
+def expected_root(path: str, rows: list[tuple[str, str, list[str], str]]) -> str:
+    """The `root` field a bind mount of the folder `path` shows in mountinfo (its path inside the file system it lives on)."""
+    best = None
+    for point, root, _, _ in rows:
+        if path == point or path.startswith(point.rstrip("/") + "/"):
+            if best is None or len(point) > len(best[0]):
+                best = (point, root)
+    if best is None:
+        raise Refused(f"{path} is on no mount")
+    rel = path[len(best[0]) :].lstrip("/")
+    return (best[1].rstrip("/") + "/" + rel).rstrip("/") or "/"
+
+
+def store_view(
+    root: str,
+    uid: int,
+    rows: list[tuple[str, str, list[str], str]] | None = None,
+    own: bool = False,
+) -> str:
+    """The account's view of the store: `<root>.d/<uid>`, an idmapped read-only bind mount of the store the installer made as root
+    (frostline_store.py attach). Inside it every file shows as the account's own with the mode it was built with, which is what the
+    runtime's checks of the layers (owned by the user, 0600 receipts, 0700 views) were written for; nothing there can be written,
+    by anyone, through it. Refused unless mountinfo says exactly that. `own` is the account's own published layers (its views and
+    dyld caches, `<root>.a/<uid>`, never another account's): `<root>.d/<uid>.own`."""
+    view = f"{root}.d/{uid}" + (".own" if own else "")
+    rows = mountinfo_rows() if rows is None else rows
+    want = expected_root(f"{root}.a/{uid}" if own else root, rows)
+    for point, mroot, options, _ in rows:
+        if (
+            point == view
+            and "ro" in options
+            and "idmapped" in options
+            and mroot == want
+        ):
+            check_root_path(
+                os.path.dirname(view)
+            )  # the folder that holds the account's mount points: root's, closed to others
+            return view
+    raise Refused(
+        f"{view} is not a read-only idmapped mount of {root} (installer: frostline_store.py attach --account NAME)"
+    )
+
+
+def admin_files() -> dict[str, str]:
+    """{name: text} of root's settings files that are root-owned, 0644 or tighter, regular, small."""
+    out = {}
+    for name in ADMIN_FILES:
+        p = os.path.join(ETC, name)
+        try:
+            st = os.lstat(p)
+            if (
+                not stat.S_ISREG(st.st_mode)
+                or st.st_uid != 0
+                or st.st_mode & 0o022
+                or st.st_size > 4096
+            ):
+                continue
+            check_root_path(ETC)
+            with open(p) as f:
+                out[name] = f.read()
+        except (OSError, Refused):
+            continue
+    return out
+
+
+# ---- privileges ---------------------------------------------------------------------------------------------------------------
+
+
+class CapHdr(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+
+
+class CapData(ctypes.Structure):
+    _fields_ = [
+        ("effective", ctypes.c_uint32),
+        ("permitted", ctypes.c_uint32),
+        ("inheritable", ctypes.c_uint32),
+    ]
+
+
+def _capset(effective: tuple[int, ...], permitted: tuple[int, ...]) -> None:
+    hdr, data = CapHdr(LINUX_CAPABILITY_VERSION_3, 0), (CapData * 2)()
+    for cap in effective:
+        data[cap // 32].effective |= 1 << (cap % 32)
+    for cap in permitted:
+        data[cap // 32].permitted |= 1 << (cap % 32)
+    if _libc.capset(ctypes.byref(hdr), data):
+        raise _err("capset")
+
+
+def drop_bounding() -> None:
+    for cap in range(64):
+        if (
+            _libc.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0) != 0
+            and ctypes.get_errno() != errno.EINVAL
+        ):
+            raise _err(f"PR_CAPBSET_DROP {cap}")
+
+
+def drop_all_caps(bounding: bool = True) -> None:
+    """Every capability set empty (the bounding set too, which needs CAP_SETPCAP: the sandwich keeps it until here)."""
+    _libc.prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0)
+    if bounding:
+        drop_bounding()
+    _capset((), ())
+
+
+def become(
+    uid: int, gid: int, name: str, groups: bool | list[int], caps: tuple[int, ...] = ()
+) -> None:
+    """Root to the account. `groups`: its supplementary groups from the group database; otherwise none at all. `caps`: capabilities
+    kept (effective and permitted, nothing inheritable or ambient) while the process works as the account (file access checks use
+    the account's ids); everything else is cleared by the change of user id."""
+    if isinstance(
+        groups, list
+    ):  # looked up before the namespace was joined: no NSS lookup runs inside an account's namespace
+        os.setgroups(groups)
+    elif groups:
+        os.initgroups(name, gid)
+    else:
+        os.setgroups([])
+    if caps:
+        _libc.prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0)
+    os.setresgid(gid, gid, gid)
+    os.setresuid(uid, uid, uid)
+    if caps:
+        _capset(caps, caps)
+        _libc.prctl(PR_SET_KEEPCAPS, 0, 0, 0, 0)
+    _libc.prctl(
+        PR_SET_DUMPABLE, 0, 0, 0, 0
+    )  # the account's other processes may not trace a process that still holds a capability
+    if os.getresuid() != (uid, uid, uid) or os.getresgid() != (gid, gid, gid):
+        raise Refused("the switch to the account did not hold")
+    if not caps:
+        try:
+            os.setuid(0)
+        except PermissionError:
+            pass
+        else:
+            raise Refused("setuid(0) still works after the switch")
+
+
+def cap_sets() -> dict[str, int]:
+    out = {}
+    with open("/proc/self/status") as f:
+        for line in f:
+            if line.startswith("Cap"):
+                k, v = line.split(":")
+                out[k] = int(v, 16)
+    return out
+
+
+# ---- the account's namespace ----------------------------------------------------------------------------------------------------
+
+
+def account_dir(uid: int) -> str:
+    return os.path.join(proto.RUN_DIR, str(uid))
+
+
+def record_file(uid: int) -> str:
+    return os.path.join(account_dir(uid), "record.json")
+
+
+def make_account_dir(uid: int) -> str:
+    os.makedirs(proto.RUN_DIR, mode=0o755, exist_ok=True)
+    d = account_dir(uid)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    st = os.lstat(d)
+    if (
+        st.st_uid != 0
+        or stat.S_IMODE(st.st_mode) != 0o700
+        or not stat.S_ISDIR(st.st_mode)
+    ):
+        raise Refused(f"{d} is not root's private folder")
+    return d
+
+
+def start_time(pid: int) -> int | None:
+    """Field 22 of /proc/PID/stat: with the pid it names one process for good (a pid is reused, this is not)."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rsplit(") ", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def read_record(uid: int) -> dict[str, Any] | None:
+    try:
+        with open(record_file(uid)) as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def holder_of(uid: int, rec: dict[str, Any] | None = None) -> int | None:
+    """The pid of the process that keeps the account's namespace alive (an idle `sleep` that lives in it, root's with no capability,
+    so the account cannot trace it), when it is that process still: same start time, root's, named as the service named it. (The kernel does not let a mount namespace file be
+    bound from another namespace of a newer age, so a file cannot hold it; a process can.)"""
+    rec = rec if rec is not None else read_record(uid)
+    if rec is None:
+        return None
+    try:
+        pid, start = int(rec["holder"]), int(rec["holder_start"])
+        if start_time(pid) != start or os.stat(f"/proc/{pid}").st_uid != 0:
+            return None
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            if not f.read().startswith(b"frostline-ns-holder\0"):
+                return None
+        return pid
+    except (TypeError, KeyError, ValueError, OSError):
+        return None
+
+
+STANDIN_DIR = os.path.join(proto.RUN_DIR, "standin")
+
+
+def parent_pid(pid: int) -> int | None:
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            return int(f.read().rsplit(") ", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def supervisor_file(uid: int, pid: int) -> str:
+    return os.path.join(account_dir(uid), "supervisors", str(pid))
+
+
+def is_supervisor(uid: int, pid: int) -> bool:
+    """`pid` is a supervisor this service started for the account (same start time): the one parent a tree's stand-in may have."""
+    try:
+        with open(supervisor_file(uid, pid)) as f:
+            return int(f.read()) == start_time(pid)
+    except (OSError, ValueError):
+        return False
+
+
+def register_standin(uid: int, pid: int, start: int | None) -> str | None:
+    """Say, where the account's core can read it, that `pid` is the stand-in of a process the service started (the client of a unit's
+    `supervise`, `tree` or `enter`): it sits in the unit's cgroup and the host's mount namespace by construction, while the process it
+    stands for is masked inside the account's namespace. The file holds the stand-in's start time, so a reused pid is not vouched for."""
+    if start is None:
+        return None
+    try:
+        os.makedirs(os.path.join(STANDIN_DIR, str(uid)), mode=0o755, exist_ok=True)
+        path = os.path.join(STANDIN_DIR, str(uid), str(pid))
+        with open(path, "w") as f:
+            f.write(f"{start}\n")
+        os.chmod(path, 0o644)
+        return path
+    except OSError:
+        return None
+
+
+def ns_alive(uid: int) -> bool:
+    return holder_of(uid) is not None
+
+
+def down_ns(uid: int) -> None:
+    """Forget the account's namespace. Processes inside keep it until they exit."""
+    pid = holder_of(uid)
+    try:
+        os.unlink(record_file(uid))
+    except OSError:
+        pass
+    if pid is not None:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def pin_below(base: str, rel: str, want_dir: bool) -> int:
+    """An O_PATH descriptor of base/rel, opened one component at a time without following a link (the account owns the folders
+    below its state: a path string would be resolved again by the mount and could by then lead anywhere)."""
+    fd = os.open(base, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        parts = rel.split("/")
+        for i, part in enumerate(parts):
+            if part in ("", ".", ".."):
+                raise Refused(f"bad mount point {rel}")
+            flags = (
+                os.O_PATH
+                | os.O_NOFOLLOW
+                | os.O_CLOEXEC
+                | (os.O_DIRECTORY if want_dir or i < len(parts) - 1 else 0)
+            )
+            nfd = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        return fd
+    except OSError as e:
+        os.close(fd)
+        raise Refused(
+            f"mount point {os.path.join(base, rel)}: {e.strerror} (a link, or not what the service made)"
+        ) from e
+
+
+def attach_clone(src: str, tfd: int, nosuid_nodev: bool = False) -> None:
+    """The tree at src (every mount below it too), read-only before it is attached, onto the directory or file pinned by tfd: open_tree
+    makes a detached copy, mount_setattr sets the flags on it, move_mount puts it there. No path of the account's is resolved again."""
+    tree = _libc.syscall(
+        ctypes.c_long(SYS_OPEN_TREE),
+        ctypes.c_int(AT_FDCWD),
+        ctypes.c_char_p(src.encode()),
+        ctypes.c_uint(OPEN_TREE_CLONE | AT_RECURSIVE | os.O_CLOEXEC),
+    )
+    if tree < 0:
+        raise _err(f"open_tree {src}")
+    try:
+        attr = (ctypes.c_uint64 * 4)(
+            MOUNT_ATTR_RDONLY
+            | (MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV if nosuid_nodev else 0),
+            0,
+            0,
+            0,
+        )
+        if (
+            _libc.syscall(
+                ctypes.c_long(SYS_MOUNT_SETATTR),
+                ctypes.c_int(tree),
+                ctypes.c_char_p(b""),
+                ctypes.c_uint(AT_EMPTY_PATH | AT_RECURSIVE),
+                ctypes.byref(attr),
+                ctypes.c_size_t(32),
+            )
+            < 0
+        ):
+            raise _err(f"mount_setattr {src}")
+        if (
+            _libc.syscall(
+                ctypes.c_long(SYS_MOVE_MOUNT),
+                ctypes.c_int(tree),
+                ctypes.c_char_p(b""),
+                ctypes.c_int(tfd),
+                ctypes.c_char_p(b""),
+                ctypes.c_uint(MOVE_F_EMPTY | MOVE_T_EMPTY),
+            )
+            < 0
+        ):
+            raise _err(f"move_mount {src}")
+    finally:
+        os.close(tree)
+
+
+def prepare_as_account(
+    uid: int, gid: int, name: str, state_arg: str, parts: list[tuple[str, str]]
+) -> str:
+    """The account's state folder and the mount points the store goes on, made by a child that has dropped to the account (no
+    capability): every path is the account's own business. -> the state's real path."""
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        status = 1
+        try:
+            os.close(r)
+            become(uid, gid, name, groups=True)
+            state = account_state(state_arg, uid)
+            for (
+                rel,
+                src,
+            ) in parts:  # the mount points inside the account's own state: a folder, or an empty file for a file
+                dst = os.path.join(state, rel)
+                if os.path.realpath(dst) != dst:
+                    raise Refused(f"{dst} is a link or has a link in its path")
+                if os.path.isfile(src):
+                    if os.path.lexists(dst) and not os.path.isfile(dst):
+                        raise Refused(f"{dst} is in the way of the store file")
+                    open(dst, "a").close()
+                else:
+                    os.makedirs(dst, mode=0o700, exist_ok=True)
+            os.write(w, b"R" + state.encode())
+            status = 0
+        except BaseException as e:  # noqa: BLE001
+            os.write(w, b"E" + str(e).encode()[:500])
+        finally:
+            os._exit(status)
+    os.close(w)
+    data = b""
+    while chunk := os.read(r, 65536):
+        data += chunk
+    os.close(r)
+    os.waitpid(pid, 0)
+    if data[:1] != b"R":
+        raise Refused(
+            data[1:].decode(errors="replace")
+            or "the state folder could not be prepared"
+        )
+    return data[1:].decode()
+
+
+def build_namespace(
+    uid: int,
+    gid: int,
+    name: str,
+    state_arg: str,
+    wrapper: str,
+    ready: Callable[[dict[str, Any]], None],
+) -> None:
+    """Run in the builder (a child of the worker, root): everything the namespace holds. `ready(record)` is called when it is
+    complete; the builder then becomes the namespace's holder (a `sleep` that lives in it) and does not return."""
+    kit = check_root_path(KIT)
+    root = store_root()
+    parts = []
+    if root:
+        rows = mountinfo_rows()
+        parts = store_parts(
+            store_view(root, uid, rows), store_view(root, uid, rows, own=True)
+        )
+    admin = admin_files()
+    if not os.path.isdir(STATE_TARGET) or not os.path.isdir(ETC):
+        raise Refused(
+            f"{STATE_TARGET} and {ETC} must exist: the installer makes them (only mount points)",
+            "install",
+        )
+    state = prepare_as_account(uid, gid, name, state_arg, parts)
+    os.unshare(CLONE_NEWNS)
+    mount(
+        "none", "/", None, MS_REC | MS_SLAVE
+    )  # host mounts come in, nothing made here goes out
+    mount(
+        "none", "/", None, MS_REC | MS_SHARED
+    )  # a peer group of its own: the mounts of a launch reach the trees made from this
+    trusted = sorted([os.path.join(STATE_TARGET, rel) for rel, _ in parts] + [kit, ETC])
+    record = {
+        "version": 1,
+        "uid": uid,
+        "gid": gid,
+        "state": STATE_TARGET,
+        "real_state": state,
+        "kit": kit,
+        "trusted": trusted,
+        "store": root,
+        "pid": 0,
+    }
+    # /etc/frostline: root's files in a tmpfs made read-only for good (nothing that runs in the namespace holds CAP_SYS_ADMIN)
+    mount(
+        "frostline-etc",
+        ETC,
+        "tmpfs",
+        MS_NOSUID | MS_NODEV | MS_NOEXEC,
+        "size=1m,mode=0755",
+    )
+    files = {
+        "state": STATE_TARGET + "\n",
+        "home": kit + "\n",
+        "user": name + "\n",
+        "wrapper": wrapper + "\n",
+    }
+    files.update(admin)
+    files["userns.json"] = json.dumps(record, sort_keys=True) + "\n"
+    for fname, text in files.items():
+        p = os.path.join(ETC, fname)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, 0o644)
+    mount(
+        None,
+        ETC,
+        None,
+        MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+    )
+    # the binds, with the account's own file rights (a path it cannot reach is not mounted for it) and the one capability they need
+    become(uid, gid, name, groups=True, caps=(CAP_SYS_ADMIN, CAP_SETPCAP))
+    sfd = os.open(state, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    sst = os.fstat(sfd)
+    if (
+        sst.st_uid != uid or stat.S_IMODE(sst.st_mode) & 0o077
+    ):  # the folder the descriptor holds, not the name it was found by
+        raise Refused(
+            f"state folder {state} must be a directory of yours with mode 700"
+        )
+    mount(f"/proc/self/fd/{sfd}", STATE_TARGET, None, MS_BIND | MS_REC)
+    os.close(sfd)
+    for rel, src in parts:
+        tfd = pin_below(STATE_TARGET, rel, want_dir=not os.path.isfile(src))
+        try:
+            attach_clone(src, tfd, nosuid_nodev=os.path.isfile(src))
+        finally:
+            os.close(tfd)
+    mount(kit, kit, None, MS_BIND | MS_REC)
+    set_ro_recursive(kit)
+    ready(record)
+
+
+def ensure_ns(
+    uid: int, gid: int, name: str, state_arg: str, wrapper: str = WRAPPER
+) -> dict[str, Any]:
+    """The account's namespace: the one that exists for this kit and state, else a new one. -> the record."""
+    make_account_dir(uid)
+    with open(os.path.join(account_dir(uid), "lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # two callers must not both build one
+        rec = read_record(uid)
+        want = os.path.normpath(state_arg)
+        same_state = rec is not None and (
+            rec.get("state_arg") == want
+            or rec.get("real_state") == os.path.realpath(want)
+        )
+        if (
+            rec
+            and rec.get("kit") == KIT
+            and rec.get("name") == name
+            and same_state
+            and ns_alive(uid)
+        ):
+            return rec
+        down_ns(uid)
+        return _build_and_bind(uid, gid, name, want, wrapper)
+
+
+def _build_and_bind(
+    uid: int, gid: int, name: str, state_arg: str, wrapper: str
+) -> dict[str, Any]:
+    ready_r, ready_w = (
+        os.pipe()
+    )  # builder -> worker: "R" and the record, or "E" and the reason
+    ack_r, ack_w = (
+        os.pipe()
+    )  # worker -> builder: the namespace has its holder; the builder ends
+    pid = os.fork()
+    if pid == 0:
+        status = 1
+        try:
+            os.close(ready_r)
+            os.close(ack_w)
+
+            def ready(record: dict[str, Any]) -> None:
+                os.write(ready_w, b"R" + json.dumps(record).encode())
+                os.read(ack_r, 1)
+
+            build_namespace(uid, gid, name, state_arg, wrapper, ready)
+            status = 0
+        except BaseException as e:  # noqa: BLE001  (a builder reports everything)
+            try:
+                os.write(ready_w, b"E" + str(e).encode()[:500])
+            except OSError:
+                pass
+        finally:
+            os._exit(status)
+    os.close(ready_w)
+    os.close(ack_r)
+    try:
+        data = b""
+        while chunk := os.read(ready_r, 65536):
+            data += chunk
+            if data[:1] == b"R" and data.endswith(b"}"):
+                break
+        if data[:1] != b"R":
+            raise Refused(
+                (data[1:].decode(errors="replace") or "the namespace builder died"),
+                "build",
+            )
+        record = json.loads(data[1:].decode())
+        holder = start_holder(pid)
+        record.update(
+            name=name,
+            state_arg=state_arg,
+            created=int(time.time()),
+            holder=holder,
+            holder_start=start_time(holder),
+        )
+        tmp = record_file(uid) + ".new"
+        with open(tmp, "w") as f:
+            json.dump(record, f)
+        os.replace(tmp, record_file(uid))
+        os.write(ack_w, b"K")
+        return record
+    finally:
+        os.close(ready_r)
+        os.close(ack_w)
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+
+
+def start_holder(builder: int) -> int:
+    """A process of root's, in the builder's mount namespace, with no capability, that does nothing: the namespace lives as long as it
+    does. Root's, so no account can trace it or change what it has mounted (a holder that was the account's own could be made to unshare
+    into a namespace of the account's making, which root would then join). -> its pid."""
+    sleeper = os.open(
+        "/usr/bin/sleep", os.O_RDONLY | os.O_CLOEXEC
+    )  # opened here, executed there: the path is not looked up in the namespace
+    pid = os.fork()
+    if pid == 0:
+        try:
+            ns = os.open(f"/proc/{builder}/ns/mnt", os.O_RDONLY | os.O_CLOEXEC)
+            os.setns(ns, CLONE_NEWNS)
+            os.chdir("/")
+            null = os.open("/dev/null", os.O_RDWR)
+            for fd in (0, 1, 2):
+                os.dup2(null, fd)
+            drop_all_caps()
+            _libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+            close_other_fds({0, 1, 2, sleeper})
+            os.execve(sleeper, ["frostline-ns-holder", "infinity"], {})
+        except BaseException as e:  # noqa: BLE001
+            print(
+                f"frostline-nsd: the namespace holder did not start: {e}",
+                file=sys.stderr,
+                flush=True,
+            )
+        finally:
+            os._exit(1)
+    os.close(sleeper)
+    for _ in range(300):
+        if holder_name(pid) == "frostline-ns-holder":
+            return pid
+        time.sleep(0.01)
+    os.kill(pid, signal.SIGKILL)
+    raise Refused("the namespace holder did not start", "build")
+
+
+def holder_name(pid: int) -> str:
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            return f.read().split(b"\0")[0].decode(errors="replace")
+    except OSError:
+        return ""
+
+
+def check_kit_mounts() -> None:
+    """After a join, before anything of the kit is read as root: the kit is exactly the one read-only bind the service made, with no
+    mount under it (a path an account could steer a mount onto would put its own files where root reads the kit's code)."""
+    rows = [
+        r
+        for r in mountinfo_rows()
+        if r[0] == KIT or r[0].startswith(KIT.rstrip("/") + "/")
+    ]
+    if len(rows) != 1 or rows[0][0] != KIT or "ro" not in rows[0][2]:
+        raise Refused(
+            "the kit is not the one read-only mount the service made in this namespace",
+            "namespace",
+        )
+
+
+def join_ns(uid: int) -> None:
+    """setns into the account's mount namespace (root, before it becomes the account)."""
+    pid = holder_of(uid)
+    if pid is None:
+        raise Refused(
+            "the account's namespace is not up (frostline_launch.py up --state DIR)",
+            "no-namespace",
+        )
+    start = start_time(pid)
+    try:
+        fd = os.open(f"/proc/{pid}/ns/mnt", os.O_RDONLY | os.O_CLOEXEC)
+    except OSError as e:
+        raise Refused(
+            "the account's namespace is not up (frostline_launch.py up --state DIR)",
+            "no-namespace",
+        ) from e
+    try:
+        if (
+            start_time(pid) != start
+        ):  # the holder ended while the file was opened: not its namespace
+            raise Refused("the account's namespace went away", "no-namespace")
+        os.setns(fd, CLONE_NEWNS)
+    finally:
+        os.close(fd)
+    os.chdir("/")
+    check_kit_mounts()
+
+
+# ---- the callers --------------------------------------------------------------------------------------------------------------
+
+
+class Peer:
+    """Who is on the other end of a connection, as the kernel says."""
+
+    def __init__(self, pid: int, uid: int, gid: int, pidfd: int) -> None:
+        self.pid, self.uid, self.gid, self.pidfd = pid, uid, gid, pidfd
+        self.cgroup = ""
+        self.start: int | None = None
+        self.nnp = False
+        self.device = False
+        self.alone = False
+
+    @property
+    def klass(self) -> str:
+        return "root" if self.uid == 0 else "device" if self.device else "account"
+
+    def alive(self) -> bool:
+        return not select.select([self.pidfd], [], [], 0)[
+            0
+        ]  # a pidfd becomes readable when its process has exited
+
+    def describe(self) -> str:
+        return f"{self.klass} uid {self.uid} pid {self.pid}"
+
+
+def peer_of(conn: socket.socket) -> Peer:
+    pid, uid, gid = struct.unpack(
+        "3i", conn.getsockopt(socket.SOL_SOCKET, SO_PEERCRED, struct.calcsize("3i"))
+    )
+    try:
+        pidfd = struct.unpack("i", conn.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD, 4))[
+            0
+        ]
+    except OSError as e:
+        raise Refused(
+            f"the kernel gives no pidfd for the peer ({e.strerror}); Linux 6.5 or newer is needed",
+            "kernel",
+        ) from e
+    peer = Peer(pid, uid, gid, pidfd)
+    peer.start = start_time(pid)  # read while the pidfd can still say it is the caller
+    if uid == 0:
+        return peer
+    # fail closed: a process is a device process until every fact that says otherwise has been read
+    peer.device = True
+    try:
+        with open(f"/proc/{pid}/cgroup") as f:
+            for line in f.read().splitlines():
+                if line.startswith("0::"):
+                    peer.cgroup = line[3:]
+        nnp = False
+        for tid in sorted(os.listdir(f"/proc/{pid}/task")):
+            try:
+                with open(f"/proc/{pid}/task/{tid}/status") as f:
+                    for line in f:
+                        if line.startswith("NoNewPrivs:") and line.split()[1] == "1":
+                            nnp = True
+            except FileNotFoundError:
+                continue  # a thread that ended while the list was read
+        peer.nnp = nnp
+        peer.device = nnp or any(
+            c.startswith("ios-linux-app-") for c in peer.cgroup.split("/")
+        )
+        if peer.device and peer.cgroup:
+            with open(cgroup_dir(peer.cgroup) + "/cgroup.procs") as f:
+                peer.alone = f.read().split() == [str(pid)]
+    except OSError:
+        peer.alone = False  # whatever could not be read: a device process, not alone
+        peer.device = True
+    if not peer.alive():
+        raise Refused("the caller has already exited")
+    return peer
+
+
+def cgroup_dir(path: str) -> str:
+    p = os.path.normpath("/sys/fs/cgroup/" + path.lstrip("/"))
+    if p != "/sys/fs/cgroup" and not p.startswith("/sys/fs/cgroup/"):
+        raise Refused("bad cgroup path")
+    return p
+
+
+def cgroup_procs_of(peer: Peer) -> str:
+    """The file that puts a process in the caller's own cgroup: only below /user.slice, the caller's cgroup, never another one."""
+    path = peer.cgroup
+    if not path.startswith("/user.slice/") or ".." in path.split("/"):
+        raise Refused(
+            f"your processes are in {path or 'no cgroup'}, not a user session (log in through systemd)",
+            "cgroup",
+        )
+    return cgroup_dir(path) + "/cgroup.procs"
+
+
+# ---- what a process of each kind gets -------------------------------------------------------------------------------------------
+
+
+def kit_tool(path: str) -> str:
+    """The kit's own file (a resolved path under <kit>/stack/tools) or refused."""
+    real = os.path.realpath(path)
+    tools = os.path.join(KIT, "stack", "tools") + "/"
+    if not real.startswith(tools) or not real.endswith(".py"):
+        raise Refused(f"{path} is not a kit tool")
+    return real
+
+
+def allowed_program(prog: list[str]) -> list[str]:
+    """-> argv. python3 [-B] [-I] <kit tool> ARGS."""
+    if prog and prog[0] == "/usr/bin/python3":
+        i = 1
+        while i < len(prog) and prog[i] in ("-B", "-I", "-S"):
+            i += 1
+        if i >= len(prog):
+            raise Refused("no script after python3")
+        return ["/usr/bin/python3"] + prog[1:i] + [kit_tool(prog[i])] + prog[i + 1 :]
+    raise Refused("program not allowed: %s" % (prog[0] if prog else ""))
+
+
+def mask(path: str, flags: int = MS_RDONLY) -> None:
+    """An empty tmpfs named frostline-nsguard over `path` (the name and flags the core looks for in a device process's mounts)."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    mount(
+        "frostline-nsguard",
+        path,
+        "tmpfs",
+        flags | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+        "size=4k,nr_inodes=2,mode=0700",
+    )
+
+
+def hide_state_and_home(home: str, real_state: str) -> None:
+    """The core's private staging is masked at both paths of the state, and the home folder is hidden. When the state lives under the
+    home folder its second path is made INSIDE the hidden home (a tmpfs the masks are mounted on), so every mount covering it is
+    part of the mask's own chain; the core's check of a device process reads exactly that."""
+    mask(os.path.join(STATE_TARGET, "core-io"))
+    if not (real_state + "/").startswith(home.rstrip("/") + "/"):
+        for name in ("core-io", "dispatch", "view", "control-socket"):
+            mask(os.path.join(real_state, name))
+    if home and home != "/" and os.path.isdir(home):
+        mount(
+            "frostline-nsguard",
+            home,
+            "tmpfs",
+            MS_NOSUID | MS_NODEV | MS_NOEXEC,
+            "size=64k,mode=0700",
+        )
+        if (real_state + "/").startswith(home.rstrip("/") + "/"):
+            mask(os.path.join(real_state, "core-io"))
+        set_ro_recursive(home)
+
+
+# The device keeps no supplementary group (setgroups([]) before the switch), so these cover what an unconfined root-run daemon of
+# the host could still offer to ANY process of the account: sockets the group database does not decide.
+GROUP_SOCKETS = (("/run", ("docker.sock",)),)
+GROUP_DIRS = (
+    ("/dev", ("input",)),
+    ("/run", ("containerd",)),
+    ("/run", ("libvirt",)),
+    ("/run", ("podman",)),
+    ("/var/snap/lxd/common", ("lxd",)),
+    ("/var/lib", ("lxd",)),
+    ("/var/lib", ("incus",)),
+) + HIDE_DEVICE_DIRS
+INACCESSIBLE_SOCK = "/run/systemd/inaccessible/sock"
+
+
+def hide_group_access(ng: ModuleType) -> list[str]:
+    covered = []
+    for kind, targets in (("sock", GROUP_SOCKETS), ("dir", GROUP_DIRS)):
+        for base, parts in targets:
+            fd = ng.open_target(base, parts, None, kind == "dir")
+            if fd is None:
+                continue
+            try:
+                target = f"/proc/self/fd/{fd}"
+                if kind == "dir":
+                    mount(
+                        "frostline-nsguard",
+                        target,
+                        "tmpfs",
+                        MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC,
+                        "size=4k,nr_inodes=2,mode=0555",
+                    )
+                else:
+                    mount(INACCESSIBLE_SOCK, target, None, MS_BIND)
+                covered.append(os.path.join(base, *parts))
+            finally:
+                os.close(fd)
+    return covered
+
+
+def mount_private_ptys() -> None:
+    """The device gets a devpts and a mqueue of its own: the account's terminals and its POSIX message queues are not in it."""
+    if os.path.isdir("/dev/mqueue"):
+        mount("mqueue", "/dev/mqueue", "mqueue", MS_NOSUID | MS_NODEV | MS_NOEXEC)
+    mount(
+        "devpts",
+        "/dev/pts",
+        "devpts",
+        MS_NOSUID | MS_NOEXEC,
+        "newinstance,ptmxmode=0666,mode=0620",
+    )
+    if os.path.exists("/dev/ptmx") and not os.path.islink("/dev/ptmx"):
+        mount("/dev/pts/ptmx", "/dev/ptmx", None, MS_BIND)
+
+
+def prepare_tree(uid: int, home: str) -> list[str]:
+    """In the tree's own mount namespace, as the account with CAP_SYS_ADMIN: hide what a device must not see, scope the domain.
+    -> the hidden paths (the tree's environment names them). The caller clears the capabilities and sets no_new_privs after."""
+    lc = ng.libc()
+    abi = ng.landlock_abi(lc)
+    if abi < LANDLOCK_SCOPES_ABI:
+        raise Refused(
+            f"Landlock ABI {abi} cannot scope signals and abstract sockets: a device needs Linux 6.12 or newer",
+            "kernel",
+        )
+    for (
+        name
+    ) in ng.MANDATORY_STATE_HIDES:  # made now so a tree never starts without them
+        try:
+            os.mkdir(os.path.join(STATE_TARGET, name), 0o700)
+        except FileExistsError:
+            pass
+    os.unshare(
+        CLONE_NEWIPC
+    )  # the account session's SysV shared memory and queues (X, a browser) are not the device's
+    hidden = ng.hide(lc, uid, home, STATE_TARGET, personal=True)
+    hidden = hidden + hide_group_access(ng)
+    mount_private_ptys()
+    for private in (
+        "/tmp",
+        "/var/tmp",
+        "/dev/shm",
+    ):  # the account's own sockets and scratch files live here
+        if os.path.isdir(private):
+            mount(
+                "frostline-private",
+                private,
+                "tmpfs",
+                MS_NOSUID | MS_NODEV,
+                "size=64m,mode=1777",
+            )
+    homed = home == "/" or any(point == home for point, _, _, _ in mountinfo_rows())
+    required = {
+        f"/run/user/{uid}",
+        STATE_TARGET + "/view",
+        STATE_TARGET + "/control-socket",
+        proto.RUN_DIR,
+    }
+    if required - set(hidden) or not homed:
+        raise Refused(
+            f"the tree's hides are incomplete: {sorted(required - set(hidden))} home hidden: {homed}"
+        )
+    # no cgroup file is writable in a device tree: it could not move itself out of its unit's cgroup (where the core's admission
+    # and the device-process checks look for it) or make cgroups of its own
+    set_ro_recursive("/sys/fs/cgroup")
+    ng.isolate(lc, abi, abstract_sockets=True)
+    return hidden
+
+
+def read_limits(pid: int) -> dict[int, tuple[int, int]]:
+    """The rlimits of the caller's process (its unit's, set by the account's own manager)."""
+    out = {}
+    for name in dir(resource):
+        if name.startswith("RLIMIT_"):
+            res = getattr(resource, name)
+            try:
+                out[res] = resource.prlimit(pid, res)
+            except (OSError, ValueError, ProcessLookupError):
+                pass
+    return out
+
+
+def read_oom_adjust(pid: int) -> str | None:
+    """The caller's oom_score_adj (this service's own is not the account's to inherit)."""
+    try:
+        with open(f"/proc/{pid}/oom_score_adj") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def peer_umask(pid: int) -> int:
+    try:
+        with open(f"/proc/{pid}/status") as f:
+            for line in f:
+                if line.startswith("Umask:"):
+                    return int(line.split()[1], 8)
+    except (OSError, ValueError):
+        pass
+    return 0o022
+
+
+def apply_redirects(cwd: str | None, stdout: str | None, stderr: str | None) -> None:
+    if cwd:
+        os.chdir(cwd)
+    for path, fd in ((stdout, 1), (stderr, 2)):
+        if path:
+            f = os.open(
+                path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o644
+            )
+            os.dup2(f, fd)
+            os.close(f)
+
+
+def clean_env(env: dict[str, str], extra: dict[str, str]) -> dict[str, str]:
+    """The caller's environment minus what changes how the next program loads code (LD_*: the dynamic loader; PYTHON*), plus ours."""
+    out = {k: v for k, v in env.items() if not k.startswith(("LD_", "PYTHON"))}
+    out.update(extra)
+    return out
+
+
+def close_other_fds(keep: set[int]) -> None:
+    for name in os.listdir("/proc/self/fd"):
+        fd = int(name)
+        if fd not in keep:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def place_fds(fds: list[int], errfd: int) -> None:
+    """The caller's descriptors to 0, 1, 2, 3...: first out of the way (above every target), then into place; the rest closed."""
+    hi = [fcntl.fcntl(fd, fcntl.F_DUPFD, 100) for fd in fds]
+    for target, fd in enumerate(hi):
+        os.dup2(fd, target)
+        os.set_inheritable(target, True)
+    close_other_fds(set(range(len(hi))) | {errfd})
+
+
+class Spawn:
+    """One validated `spawn` request, the process it will start and what that process gets."""
+
+    def __init__(
+        self, kind: str, req: dict[str, Any], fds: list[int], peer: Peer
+    ) -> None:
+        self.kind, self.peer, self.fds = kind, peer, fds
+        self.grouplist: list[int] = []
+        argv, env = req.get("argv"), req.get("env") or {}
+        if not isinstance(argv, list) or not all(
+            isinstance(a, str) and "\0" not in a for a in argv
+        ):
+            raise Refused("argv must be a list of strings")
+        if not isinstance(env, dict) or not all(
+            isinstance(k, str)
+            and isinstance(v, str)
+            and k
+            and "=" not in k
+            and "\0" not in k + v
+            for k, v in env.items()
+        ):
+            raise Refused("env must be a map of strings")
+        nfds = req.get("nfds", 0)
+        if not isinstance(nfds, int) or nfds < 0 or len(fds) != 3 + nfds:
+            raise Refused(
+                "a spawn carries stdin, stdout, stderr and nfds more descriptors"
+            )
+        self.nfds, self.env = nfds, env
+        # what the caller's process looks like now, read once and while the pidfd says it is still the caller: a pid read later could be
+        # another process's (these values would then be a stranger's, and root writes oom_score_adj)
+        self.limits, self.oom, self.umask = (
+            read_limits(peer.pid),
+            read_oom_adjust(peer.pid),
+            peer_umask(peer.pid),
+        )
+        try:
+            self.origin = os.readlink(f"/proc/{peer.pid}/ns/mnt")
+        except OSError:
+            self.origin = ""
+        if not peer.alive():
+            raise Refused("the caller has already exited")
+        hint = req.get("cwd_hint")
+        self.cwd_hint = (
+            hint
+            if isinstance(hint, str) and hint.startswith("/") and "\0" not in hint
+            else None
+        )
+        paths: dict[str, str | None] = {}
+        for key in ("cwd", "stdout", "stderr"):
+            v = req.get(key)
+            if v is not None and (
+                not isinstance(v, str) or not v.startswith("/") or "\0" in v
+            ):
+                raise Refused(f"{key} must be an absolute path")
+            paths[key] = v
+        self.cwd: str | None = paths["cwd"]
+        self.stdout: str | None = paths["stdout"]
+        self.stderr: str | None = paths["stderr"]
+        if kind == "core":
+            self.argv = [os.path.join(KIT, "libexec", "frostline-core")] + argv
+        elif kind == "enter":
+            self.argv = allowed_program(argv)
+        elif kind == "supervise":
+            self.argv = [
+                "/usr/bin/python3",
+                "-B",
+                kit_tool(os.path.join(HERE, "frostline_tree.py")),
+                "host",
+            ] + argv
+        elif kind == "tree":
+            if not argv or argv[0] not in ("/usr/bin/python3", "/usr/bin/env"):
+                raise Refused(f"program not allowed: {argv[0] if argv else ''}")
+            self.argv = argv
+        else:
+            raise Refused(f"unknown kind {kind!r}")
+
+    def run(self, uid: int, gid: int, name: str, home: str, errfd: int) -> NoReturn:
+        """In the child, as root, before anything of the account's runs: join, become the account, exec."""
+        peer = self.peer
+        procs = cgroup_procs_of(peer)
+        with open(procs, "w") as f:
+            f.write(
+                str(os.getpid())
+            )  # the caller's unit owns this process from here: its limits, its cgroup.kill, its journal
+        for res, lim in self.limits.items():
+            try:
+                resource.setrlimit(res, lim)
+            except (OSError, ValueError):
+                pass
+        if self.oom is not None:
+            try:
+                with open("/proc/self/oom_score_adj", "w") as f:
+                    f.write(self.oom)
+            except OSError:
+                pass
+        umask, origin = self.umask, self.origin
+        join_ns(uid)
+        rec = read_record(uid) or {}
+        extra = {"FROSTLINE_ORIGIN_MNT_NS": origin}
+        if self.kind in ("supervise", "tree"):
+            os.unshare(CLONE_NEWNS)
+            mount(
+                "none", "/", None, MS_REC | MS_SLAVE
+            )  # the launch's mounts reach this namespace; nothing made here goes back
+            become(uid, gid, name, groups=False, caps=(CAP_SYS_ADMIN, CAP_SETPCAP))
+            real_state = str(rec["real_state"])
+            hide_state_and_home(os.path.realpath(home), real_state)
+            if self.kind == "tree":
+                hidden = prepare_tree(uid, os.path.realpath(home))
+                extra.update(
+                    FROSTLINE_NSGUARD="1", FROSTLINE_NSGUARD_HIDDEN=":".join(hidden)
+                )
+            else:
+                extra["FROSTLINE_LAUNCH_SUPERVISOR"] = "1"
+            drop_all_caps(bounding=True)
+            _libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+            if any(
+                cap_sets()[k]
+                for k in ("CapInh", "CapPrm", "CapEff", "CapAmb", "CapBnd")
+            ):
+                raise Refused("capabilities left after the drop")
+        else:
+            become(uid, gid, name, groups=self.grouplist)
+            if self.kind == "core":
+                extra.update(FROSTLINE_HOME=KIT, FROSTLINE_STATE=STATE_TARGET)
+        os.umask(umask)
+        place_fds(self.fds, errfd)
+        env = clean_env(self.env, extra)
+        if self.kind == "tree":
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "LANG": "C",
+                **{k: v for k, v in extra.items() if k.startswith("FROSTLINE_NSGUARD")},
+            }
+        for var in ("LISTEN_PID", "WATCHDOG_PID"):
+            if var in env:
+                env[var] = str(
+                    os.getpid()
+                )  # named for the process systemd started (the proxy); the program is this one
+        apply_redirects(self.cwd, self.stdout, self.stderr)
+        if (
+            self.cwd is None
+        ):  # where the caller was, when that folder exists for the account in its namespace
+            try:
+                os.chdir(self.cwd_hint or "/")
+            except OSError:
+                os.chdir("/")
+        os.execve(self.argv[0], self.argv, env)
+
+
+# ---- the operations -------------------------------------------------------------------------------------------------------------
+
+Reply = dict[str, Any]
+
+
+def account_of(peer: Peer) -> tuple[int, int, str, str]:
+    try:
+        pw = pwd.getpwuid(peer.uid)
+    except KeyError as e:
+        raise Refused(f"uid {peer.uid} has no passwd entry") from e
+    return (
+        peer.uid,
+        pw.pw_gid,
+        pw.pw_name,
+        pw.pw_dir,
+    )  # the account's own group, never the one a setgid caller connected with
+
+
+def check_kit(req: dict[str, Any]) -> None:
+    kit = req.get("kit")
+    if kit is not None and os.path.realpath(str(kit)) != KIT:
+        raise Refused(
+            f"this service runs the kit {KIT}, not {kit}: the installer restarts frostline-nsd.service when it switches kits",
+            "kit",
+        )
+
+
+def op_hello(
+    conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
+) -> Reply:
+    return {
+        "ok": True,
+        "v": proto.PROTOCOL,
+        "kit": KIT,
+        "uid": peer.uid,
+        "class": peer.klass,
+        "up": peer.uid != 0 and ns_alive(peer.uid),
+    }
+
+
+def op_up(
+    conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
+) -> Reply:
+    check_kit(req)
+    uid, gid, name, _ = account_of(peer)
+    state = req.get("state")
+    if not isinstance(state, str):
+        raise Refused("ns.up needs state")
+    rec = ensure_ns(uid, gid, name, state)
+    return {"ok": True, "real_state": rec.get("real_state")}
+
+
+def op_down(
+    conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
+) -> Reply:
+    uid = peer.uid
+    if peer.uid == 0:
+        uid = req.get("uid")
+        if not isinstance(uid, int) or uid <= 0:
+            raise Refused("root names the account: {uid: N}")
+    make_account_dir(uid)
+    with open(os.path.join(account_dir(uid), "lock"), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        down_ns(uid)
+    return {"ok": True}
+
+
+def op_selftest(
+    conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
+) -> Reply:
+    """What the installer asks: can the service make a namespace for this account, mount in it, and drop to the account?"""
+    uid, gid, name, _ = account_of(peer)
+    make_account_dir(uid)
+    probe = os.path.join(
+        proto.RUN_DIR, "selftest.d"
+    )  # root's, 0755: the account can reach it, nothing is ever written there
+    os.makedirs(probe, mode=0o755, exist_ok=True)
+    pid = os.fork()
+    if pid == 0:
+        status = 1
+        try:
+            os.unshare(CLONE_NEWNS)
+            mount("none", "/", None, MS_REC | MS_SLAVE)
+            become(uid, gid, name, groups=False, caps=(CAP_SYS_ADMIN, CAP_SETPCAP))
+            os.chdir("/")
+            mount(
+                "frostline-selftest", probe, "tmpfs", MS_NOSUID | MS_NODEV, "size=64k"
+            )
+            open(os.path.join(probe, "x"), "w").close()
+            drop_all_caps()
+            if any(
+                cap_sets()[k]
+                for k in ("CapInh", "CapPrm", "CapEff", "CapAmb", "CapBnd")
+            ):
+                raise Refused("capabilities left")
+            status = 0
+        except BaseException as e:  # noqa: BLE001
+            print(
+                f"frostline-nsd: selftest for uid {uid}: {e}",
+                file=sys.stderr,
+                flush=True,
+            )
+        finally:
+            os._exit(status)
+    _, st = os.waitpid(pid, 0)
+    if st != 0:
+        raise Refused(
+            "the service could not make a namespace and mount in it for you here (journalctl -u frostline-nsd)",
+            "host",
+        )
+    return {"ok": True, "uid": uid}
+
+
+def op_mount(
+    conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
+) -> Reply:
+    argv = req.get("argv")
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or argv[0] not in ("mount", "tmpfs", "umount")
+        or len(argv) > 8
+        or not all(isinstance(a, str) and "\0" not in a for a in argv)
+    ):
+        raise Refused("unsupported mount request")
+    uid, gid, _, _ = account_of(peer)
+    if not ns_alive(uid):
+        raise Refused("the account's namespace is not up", "no-namespace")
+    r, w = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        code, text = 2, ""
+        try:
+            os.close(r)
+            join_ns(uid)
+            frostline_mount.IN_HOLDER = True  # mount(2) itself: the helper's mount(8) child would need the capability too
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                try:
+                    code = int(
+                        frostline_mount.mount_verb(argv, Path(STATE_TARGET), uid, gid)
+                        or 0
+                    )
+                except SystemExit as stop:
+                    code = stop.code if isinstance(stop.code, int) else 2
+            text = err.getvalue()[-2000:]
+        except BaseException as e:  # noqa: BLE001
+            text = f"frostline-nsd: {e}"
+        finally:
+            try:
+                os.write(w, json.dumps({"rc": code, "err": text}).encode())
+            finally:
+                os._exit(0)
+    os.close(w)
+    data = b""
+    while chunk := os.read(r, 65536):
+        data += chunk
+    os.close(r)
+    os.waitpid(pid, 0)
+    out = json.loads(data.decode() or '{"rc":2,"err":"the mount worker died"}')
+    return {"ok": True, "rc": out["rc"], "err": out["err"]}
+
+
+def op_spawn(
+    conn: socket.socket, peer: Peer, req: dict[str, Any], fds: list[int]
+) -> Reply | None:
+    kind = req.get("kind")
+    if kind in ("core", "enter", "supervise", "tree"):
+        pass
+    else:
+        raise Refused(f"unknown kind {kind!r}")
+    if peer.device:  # a process of a device unit
+        if kind == "tree":
+            pass  # a supervisor's own child, or an app asking for a sandbox of its own: no more than it has
+        elif not (kind in ("enter", "supervise") and peer.alone):
+            raise Refused(
+                f"a device process may not ask for {kind}", "permission"
+            )  # the unit's first and only process (or its ExecStopPost)
+    check_kit(req)
+    uid, gid, name, home = account_of(peer)
+    if kind == "core":
+        state = req.get("state")
+        if not isinstance(state, str):
+            raise Refused("core needs state")
+        ensure_ns(uid, gid, name, state)
+    elif not ns_alive(uid):
+        raise Refused(
+            "the account's namespace is not up (frostline_launch.py up --state DIR)",
+            "no-namespace",
+        )
+    spawn = Spawn(kind, req, fds, peer)
+    spawn.grouplist = os.getgrouplist(name, gid)
+    # the core may be told this stand-in is ours, so it does not look for masks in it: a unit's first process (supervise), an
+    # ExecStopPost (enter), and the child of a supervisor this service started (tree). Not an app that asks for a sandbox.
+    ppid = parent_pid(peer.pid)
+    vouch = kind in ("supervise", "enter") or (
+        kind == "tree" and ppid is not None and is_supervisor(uid, ppid)
+    )
+    vouched = (
+        register_standin(uid, peer.pid, peer.start) if vouch and peer.alive() else None
+    )
+    if (
+        vouched and not peer.alive()
+    ):  # it ended while the file was written: its pid may be another process's by now
+        os.unlink(vouched)
+        vouched = None
+    errr, errw = os.pipe2(os.O_CLOEXEC)
+    pid = os.fork()
+    if pid == 0:
+        status = 127
+        try:
+            os.close(errr)
+            conn.close()
+            spawn.run(uid, gid, name, home, errw)
+        except BaseException as e:  # noqa: BLE001
+            try:
+                os.write(errw, f"{type(e).__name__}: {e}".encode()[:500])
+            except OSError:
+                pass
+        finally:
+            os._exit(status)
+    os.close(errw)
+    for fd in fds:
+        os.close(fd)
+    fds.clear()
+    sup = None
+    if kind == "supervise":
+        os.makedirs(
+            os.path.dirname(supervisor_file(uid, pid)), mode=0o700, exist_ok=True
+        )
+        sup = supervisor_file(uid, pid)
+        with open(sup, "w") as f:
+            f.write(str(start_time(pid)))
+    why = os.read(errr, 1024)  # EOF when the child execs
+    os.close(errr)
+    try:
+        if why:
+            os.waitpid(pid, 0)
+            raise Refused(why.decode(errors="replace"), "spawn")
+        watch = os.pidfd_open(pid)
+        proto.send_frame(conn, {"ok": True, "pid": pid})
+        status = relay(conn, pid, watch)
+        proto.send_frame(conn, status)
+    finally:
+        for gone in (vouched, sup):
+            if gone:
+                try:
+                    os.unlink(gone)
+                except OSError:
+                    pass
+    return None
+
+
+def relay(conn: socket.socket, pid: int, watch: int) -> dict[str, Any]:
+    """The connection is the process's handle: signals in, the exit status out; a closed connection kills it."""
+    conn.setblocking(True)
+    while True:
+        ready, _, _ = select.select([conn, watch], [], [])
+        if watch in ready:
+            _, st = os.waitpid(pid, 0)
+            return (
+                {"signal": os.WTERMSIG(st)}
+                if os.WIFSIGNALED(st)
+                else {"exit": os.WEXITSTATUS(st)}
+            )
+        try:
+            msg, _ = proto.recv_frame(conn)
+        except (EOFError, OSError, proto.ProtocolError):
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
+            return {"signal": int(signal.SIGKILL)}
+        sig = msg.get("signal")
+        if isinstance(sig, int) and sig in SIGNALS:
+            try:
+                os.kill(pid, sig)
+            except ProcessLookupError:
+                pass
+
+
+class Op:
+    def __init__(
+        self,
+        handler: Callable[..., Reply | None],
+        who: Callable[[Peer], bool],
+        fds: bool = False,
+    ) -> None:
+        self.handler, self.who, self.fds = handler, who, fds
+
+
+def _not_root(p: Peer) -> bool:
+    return p.uid != 0
+
+
+OPS: dict[str, Op] = {
+    "hello": Op(op_hello, lambda p: True),
+    "ns.up": Op(op_up, lambda p: _not_root(p) and not p.device),
+    "ns.down": Op(op_down, lambda p: p.uid == 0 or not p.device),
+    "ns.selftest": Op(op_selftest, lambda p: _not_root(p) and not p.device),
+    "mount": Op(op_mount, _not_root),
+    "spawn": Op(op_spawn, _not_root, fds=True),  # the kind-specific rule is in op_spawn
+}
+
+
+# ---- the server -----------------------------------------------------------------------------------------------------------------
+
+
+def handle(conn: socket.socket) -> None:
+    """One connection, in its own worker process."""
+    fds: list[int] = []
+    try:
+        try:
+            peer = peer_of(conn)
+            conn.settimeout(10)
+            signal.alarm(
+                10
+            )  # a request is sent at once: ten seconds in all, however slowly it comes (the default action ends this worker)
+            req, fds = proto.recv_frame(conn, want_fds=True)
+            signal.alarm(0)
+            conn.settimeout(None)
+            if req.get("v") != proto.PROTOCOL:
+                raise Refused(
+                    f"protocol {req.get('v')!r} is not served (this is {proto.PROTOCOL})",
+                    "protocol",
+                )
+            op = OPS.get(str(req.get("op")))
+            if op is None:
+                raise Refused(f"unknown operation {req.get('op')!r}", "protocol")
+            if not op.who(peer):
+                raise Refused(
+                    f"a {peer.klass} process may not ask for {req['op']}", "permission"
+                )
+            if fds and not op.fds:
+                raise Refused("this operation takes no descriptors")
+            reply = op.handler(conn, peer, req, fds)
+            if reply is not None:
+                proto.send_frame(conn, reply)
+        except Refused as e:
+            proto.send_frame(conn, {"ok": False, "err": str(e), "code": e.code})
+        except (EOFError, proto.ProtocolError, OSError, BrokenPipeError):
+            pass
+        except Exception as e:  # noqa: BLE001  (a bug in a worker never reaches the service or another caller)
+            print(
+                f"frostline-nsd: worker error: {type(e).__name__}: {e}",
+                file=sys.stderr,
+                flush=True,
+            )
+            try:
+                proto.send_frame(
+                    conn,
+                    {
+                        "ok": False,
+                        "err": "internal error (journalctl -u frostline-nsd)",
+                        "code": "internal",
+                    },
+                )
+            except OSError:
+                pass
+    finally:
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def listening_socket(path: str | None) -> socket.socket:
+    if (
+        os.environ.get("LISTEN_PID") == str(os.getpid())
+        and os.environ.get("LISTEN_FDS", "0") != "0"
+    ):
+        sock = socket.socket(fileno=3)
+        for var in ("LISTEN_PID", "LISTEN_FDS", "LISTEN_FDNAMES"):
+            os.environ.pop(var, None)
+        return sock
+    if path is None:
+        raise Refused("not started by its socket unit and no --socket given")
+    os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(path)
+    os.chmod(path, 0o666)
+    sock.listen(64)
+    return sock
+
+
+def serve(path: str | None = None) -> int:
+    check_root_path(
+        KIT
+    )  # the kit this service runs from is root's, and so is every folder above it (the imports above were its)
+    if os.geteuid() != 0:
+        raise Refused("the namespace service runs as root")
+    listener = listening_socket(path)
+    workers: dict[int, int] = {}  # worker pid -> uid
+
+    def reap(*_signal_args: object) -> None:
+        while True:
+            try:
+                pid, _status = os.waitpid(-1, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if pid == 0:
+                return
+            workers.pop(pid, None)
+
+    signal.signal(signal.SIGCHLD, reap)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    print(f"frostline-nsd: serving kit {KIT}", flush=True)
+    while True:
+        try:
+            conn, _ = listener.accept()
+        except InterruptedError:
+            continue
+        uid = -1
+        try:
+            uid = struct.unpack(
+                "3i",
+                conn.getsockopt(socket.SOL_SOCKET, SO_PEERCRED, struct.calcsize("3i")),
+            )[1]
+        except OSError:
+            conn.close()
+            continue
+        signal.pthread_sigmask(
+            signal.SIG_BLOCK, {signal.SIGCHLD}
+        )  # reap() changes `workers`: not while it is counted
+        try:
+            busy = (
+                len(workers) >= MAX_WORKERS
+                or sum(1 for u in workers.values() if u == uid) >= MAX_WORKERS_PER_UID
+            )
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
+        if busy:
+            try:
+                proto.send_frame(
+                    conn, {"ok": False, "err": "too many open requests", "code": "busy"}
+                )
+            except OSError:
+                pass
+            conn.close()
+            continue
+        signal.pthread_sigmask(
+            signal.SIG_BLOCK, {signal.SIGCHLD}
+        )  # a worker that ends at once is recorded before it is reaped
+        try:
+            pid = os.fork()
+            if pid == 0:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
+                signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+                signal.signal(signal.SIGTERM, signal.SIG_DFL)
+                listener.close()
+                try:
+                    handle(conn)
+                finally:
+                    os._exit(0)
+            workers[pid] = uid
+        finally:
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGCHLD})
+        conn.close()
+
+
+def main(argv: list[str]) -> int:
+    try:
+        if argv[:1] == ["serve"]:
+            path = argv[2] if argv[1:2] == ["--socket"] and len(argv) > 2 else None
+            return serve(path)
+        print("usage: frostline_nsd.py serve [--socket PATH]", file=sys.stderr)
+        return 2
+    except Refused as e:
+        print(f"frostline-nsd: refused: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -96,23 +96,38 @@ def build(args: argparse.Namespace) -> int:
     )
     for name in ("SUDO_USER", "SUDO_UID", "SUDO_GID", "SUDO_COMMAND"):
         env.pop(name, None)
-    cmd = (
+    base = [
+        "/usr/bin/python3",
+        "-B",
+        str(kit / "stack/tools/frostline.py"),
+        "setup",
+        "--cache-dir",
+        STATE_TARGET + "/cache",
+        "--no-prewarm",
+    ]
+    # `setup` says "already set up" and stops when the runtime is there, so an update's new launch inputs (the derived trees and
+    # machine.json for THIS kit) are made by an explicit derive, always: the account cannot make them (the store is read-only to it)
+    steps = [
+        base
+        + (["--min-free-gb", str(args.min_free_gb)] if args.min_free_gb else [])
+        + list(args.setup_args),
         [
             "/usr/bin/python3",
             "-B",
             str(kit / "stack/tools/frostline.py"),
             "setup",
-            "--cache-dir",
-            STATE_TARGET + "/cache",
-            "--no-prewarm",
-        ]
-        + (["--min-free-gb", str(args.min_free_gb)] if args.min_free_gb else [])
-        + list(args.setup_args)
-    )
-    script = f'set -e; mount --bind "$1" {STATE_TARGET}; umask {BUILD_UMASK:03o}; cd /; exec "${{@:2}}"'
-    rc = subprocess.run(
-        ["/usr/bin/unshare", "-m", "bash", "-c", script, "_", str(store)] + cmd, env=env
-    ).returncode
+            "--derive",
+        ],
+    ]
+    script = f'set -e; mount --bind "$1" {STATE_TARGET}; umask {BUILD_UMASK:03o}; cd /; "${{@:2}}"'
+    rc = 0
+    for cmd in steps:
+        rc = subprocess.run(
+            ["/usr/bin/unshare", "-m", "bash", "-c", script, "_", str(store)] + cmd,
+            env=env,
+        ).returncode
+        if rc:
+            break
     if rc:
         die(f"setup failed (rc {rc})", rc)
     normalize(store)
@@ -447,6 +462,18 @@ def ensure_own(store: Path, uid: int) -> None:
     os.chown(stage, 0, 0)
 
 
+def forget_namespace(uid: int) -> None:
+    """The account's namespace was made before this change: its mounts name the old views. Ask the namespace service (best effort:
+    it may not run, e.g. at boot) to forget it; the next `frostline_launch.py up` builds it again. Processes inside keep the old one
+    until they end (the installer has the account's devices and core down)."""
+    try:
+        import frostline_nsproto
+
+        frostline_nsproto.call("ns.down", {"uid": uid}, timeout=10)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def publish(args: argparse.Namespace) -> int:
     """Move the views and caches an account built into ITS OWN published folder (own_dir). Root acts on a tree the account (and any
     device code that runs as it) could write a moment ago, so each key is renamed into a folder only root can enter, made root's there
@@ -580,6 +607,8 @@ def publish(args: argparse.Namespace) -> int:
             }
         )
     )
+    if moved and not args.dry_run:
+        forget_namespace(uid)
     return 1 if refused else 0
 
 
@@ -698,6 +727,8 @@ def attach(args: argparse.Namespace) -> int:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+    if args.no_unit is False:  # the installer's call, not the boot unit's
+        forget_namespace(uid)
     print(json.dumps({"ok": True, "views": views}))
     return 0
 

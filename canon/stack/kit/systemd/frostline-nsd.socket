@@ -1,0 +1,13 @@
+# Frostline: the namespace service's socket (a system unit; userns-setup.sh installs it). Every account may connect: the service
+# takes the caller's identity from the kernel (SO_PEERCRED and the peer's pidfd), never from what the caller says.
+[Unit]
+Description=Frostline namespace service socket
+
+[Socket]
+ListenStream=/run/frostline-nsd/nsd.sock
+SocketMode=0666
+DirectoryMode=0755
+Accept=no
+
+[Install]
+WantedBy=sockets.target
