@@ -176,11 +176,16 @@ const (
 )
 
 // Watch is an inotify watch of one file or folder.
+//
+// Its descriptor is closed once, and nothing uses the number after that: the number is free again at once, and whatever opens
+// next may get it. A Changes that came after Close once wrapped such a reused number in a File of its own, whose finalizer
+// later closed another owner's descriptor (seen as testing.T.Chdir's "chdir .: bad file descriptor").
 type Watch struct {
 	changes chan struct{}
 	file    *os.File
 	fd      int
-	mu      sync.Mutex // guards changes and file: Close may come from another goroutine than Changes
+	closed  bool
+	mu      sync.Mutex // guards changes, file and closed: Close may come from another goroutine than the other methods
 }
 
 // WatchPath starts watching path for the events in mask (unix.IN_CREATE ...). The watch is on the path as it is now.
@@ -198,7 +203,7 @@ func WatchPath(path string, mask uint32) (*Watch, error) {
 
 // Changes is a channel that receives when something changed since it was last received from, for a caller that selects on
 // channels (the process's own, a context, a timer) and cannot hand the descriptor to a Waiter. A Watch is read through one or the
-// other, never both: after Changes, Fd and Drain are not used.
+// other, never both: after Changes, Fd and Drain are not used. On a closed watch the channel is closed.
 func (w *Watch) Changes() <-chan struct{} {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -206,6 +211,10 @@ func (w *Watch) Changes() <-chan struct{} {
 		return w.changes
 	}
 	w.changes = make(chan struct{}, 1)
+	if w.closed {
+		close(w.changes)
+		return w.changes
+	}
 	if err := unix.SetNonblock(w.fd, true); err != nil {
 		close(w.changes)
 		return w.changes
@@ -234,11 +243,23 @@ func WatchOpen(file *os.File, mask uint32) (*Watch, error) {
 	return WatchPath("/proc/self/fd/"+strconv.Itoa(int(file.Fd())), mask) //nolint:gosec // the magic link of a descriptor we hold
 }
 
-// Fd is the descriptor to add to a Waiter (POLLIN).
-func (w *Watch) Fd() int { return w.fd }
+// Fd is the descriptor to add to a Waiter (POLLIN), or -1 (which a Waiter never reports ready) once the watch is closed.
+func (w *Watch) Fd() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed {
+		return -1
+	}
+	return w.fd
+}
 
 // Drain forgets the events that arrived: the caller re-reads what it waits for.
 func (w *Watch) Drain() {
+	w.mu.Lock() // held over the reads, which never block (IN_NONBLOCK): a Close cannot free the number under them
+	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
 	var buf [4096]byte
 	for {
 		n, err := unix.Read(w.fd, buf[:])
@@ -248,10 +269,14 @@ func (w *Watch) Drain() {
 	}
 }
 
-// Close ends the watch (and the goroutine that serves Changes).
+// Close ends the watch (and the goroutine that serves Changes). A second Close does nothing.
 func (w *Watch) Close() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.closed {
+		return
+	}
+	w.closed = true
 	if w.file != nil {
 		_ = w.file.Close()
 		return

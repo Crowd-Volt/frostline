@@ -32,6 +32,28 @@ def nfds():
     return n
 
 
+def connections_from_this_process(listener: socket.socket) -> int:
+    """how many of the connections waiting on listener this process made. The hook's threads are this process. Any other
+    process of the box can find a listening socket and connect to it: the Go jail suite's one-layer probes connected to
+    every one in /proc/net/unix, and a check that ran them beside this file failed here with a connection that was not
+    the hook's. (A hook that one day connected from a child process would need that child counted here.)"""
+    listener.setblocking(False)  # a connect is queued by the time it returns: nothing is waited for
+    mine = 0
+    while True:
+        try:
+            c, _ = listener.accept()
+        except BlockingIOError:
+            return mine
+        with c:
+            cred = c.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+            mine += struct.unpack("3i", cred)[0] == os.getpid()
+
+
+def connect_from_another_process(path: str) -> None:
+    code = "import socket,sys; socket.socket(socket.AF_UNIX).connect(sys.argv[1])"
+    subprocess.run([sys.executable, "-I", "-c", code, path], check=True, timeout=30)
+
+
 def lookup(path, name=b"x.example"):
     c = socket.socket(socket.AF_UNIX)
     c.settimeout(3)
@@ -151,29 +173,60 @@ class Links(Base):
             .split("def _alive")[0],
         )
 
-    def test_the_kept_socket_swapped_for_a_link_is_never_connected_to(self):
+    def victim(self) -> tuple[str, socket.socket]:
+        """a listening socket outside the device folder, which the hook must never connect to"""
+        path = os.path.join(self.tmp.name, "elsewhere.sock")
+        s = socket.socket(socket.AF_UNIX)
+        self.addCleanup(s.close)
+        s.bind(path)
+        s.listen(socket.SOMAXCONN)  # outsiders never crowd out a connect of the hook's
+        return path, s
+
+    def swap_kept_for_a_link(self, to: str) -> None:
+        os.unlink(os.path.join(self.run, FN.REAL))
+        os.symlink(to, os.path.join(self.run, FN.REAL))
+
+    def test_the_kept_socket_swapped_for_a_link_is_never_connected_to(self) -> None:
         h = self.hook()
         self.assertIsNone(h.start())
-        elsewhere = os.path.join(self.tmp.name, "elsewhere.sock")
-        got = []
-        s = socket.socket(socket.AF_UNIX)
-        s.bind(elsewhere)
-        s.listen(1)
-        s.settimeout(1)
-        os.unlink(os.path.join(self.run, FN.REAL))
-        os.symlink(elsewhere, os.path.join(self.run, FN.REAL))
+        elsewhere, s = self.victim()
+        self.swap_kept_for_a_link(elsewhere)
+        connect_from_another_process(elsewhere)  # not the hook's: not counted
         self.assertIsNone(
             lookup(self.path)
         )  # a passed-on lookup fails; it does not leave the folder
-        try:
-            got.append(s.accept())
-        except OSError:
-            pass
-        self.assertEqual(got, [])
+        self.assertEqual(connections_from_this_process(s), 0)
+        with socket.socket(socket.AF_UNIX) as own:  # a connect made here is counted
+            own.connect(elsewhere)
+            self.assertEqual(connections_from_this_process(s), 1)
         h.stop()
         self.assertTrue(
             os.path.islink(os.path.join(self.run, FN.REAL))
         )  # not this hook's link: left alone
+
+    def test_a_swap_between_the_check_and_the_connect_reaches_the_checked_socket(
+        self,
+    ) -> None:
+        h = self.hook()
+        self.assertIsNone(h.start())
+        elsewhere, s = self.victim()
+        real_connect = socket.socket.connect
+        swapped = []
+
+        def swap_then_connect(sock: socket.socket, addr: str) -> None:
+            # the worst moment: the hook has opened and checked the kept socket and is about to connect to it
+            if str(addr).startswith("/proc/self/fd/") and not swapped:
+                swapped.append(addr)
+                self.swap_kept_for_a_link(elsewhere)
+            return real_connect(sock, addr)
+
+        with patch.object(socket.socket, "connect", swap_then_connect):
+            answer = lookup(self.path)
+        self.assertEqual(len(swapped), 1)  # the swap happened inside that window
+        self.assertEqual(
+            answer, "10.9.8.7"
+        )  # the daemon's socket, held by descriptor, not what the name says now
+        self.assertEqual(connections_from_this_process(s), 0)
 
     def test_stop_never_unlinks_a_kept_socket_it_did_not_make(self):
         h = self.hook()
@@ -288,7 +341,13 @@ class Descriptors(Base):
         self.assertEqual(self.h.limits.get("descriptors"), 1)
         self.assertEqual(self.daemon.seen, [])
 
-    def test_connections_are_capped_and_lookups_work_again(self):
+    def test_connections_are_capped_and_lookups_work_again(self) -> None:
+        end = time.time() + 20
+        while self.h.active and time.time() < end:
+            time.sleep(0.01)
+        self.assertEqual(
+            self.h.active, 0
+        )  # the warm-up connection no longer counts against the cap
         old, FN.MAX_CONNS = FN.MAX_CONNS, 8
         self.addCleanup(setattr, FN, "MAX_CONNS", old)
         held = []
@@ -297,14 +356,15 @@ class Descriptors(Base):
             c.connect(self.path)
             c.sendall(request(FN.OP_CONNECTION, b""))
             held.append(c)
-        end = time.time() + 3
+        end = time.time() + 20
         while self.h.active < 8 and time.time() < end:
             time.sleep(0.01)
+        self.assertEqual(self.h.active, 8)
         self.assertIsNone(lookup(self.path))
         self.assertGreaterEqual(self.h.limits.get("connections", 0), 1)
         for c in held:
             c.close()
-        end = time.time() + 3
+        end = time.time() + 20
         while self.h.active and time.time() < end:
             time.sleep(0.01)
         self.assertEqual(lookup(self.path, b"api.example.test"), "127.150.1.2")

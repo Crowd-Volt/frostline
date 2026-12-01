@@ -39,13 +39,19 @@ func hostTargets(t *testing.T) string {
 	os.Chtimes(fixture, time.Unix(1700000000, 0), time.Unix(1700000000, 0))
 	unix.Setxattr(fixture, "user.frostline_keep", []byte("k"), 0)
 	os.Symlink("/home/frostline-secret-target", dir+"/link")
-	suffix := strconv.Itoa(os.Getpid()) + "-" + strconv.FormatInt(time.Now().UnixNano(), 36)
-	for _, spec := range [][2]string{{"unix", "@frostline-probe-" + suffix}, {"unix", dir + "/core.sock"}, {"tcp", "127.0.0.1:0"}} {
+	// Both Unix stand-ins are named after the folder, and the TCP one's port is written in it: how the probe knows them.
+	for _, spec := range [][2]string{{"unix", "@frostline-probe-" + filepath.Base(dir)}, {"unix", dir + "/core.sock"}, {"tcp", "127.0.0.1:0"}} {
 		l, err := net.Listen(spec[0], spec[1])
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { l.Close() })
+		if spec[0] == "tcp" {
+			port := strconv.Itoa(l.Addr().(*net.TCPAddr).Port)
+			if err := os.WriteFile(dir+"/tcp-port", []byte(port), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 	shm, err := unix.SysvShmGet(unix.IPC_PRIVATE, 4096, unix.IPC_CREAT|0o600)
 	if err != nil {
@@ -211,8 +217,9 @@ func TestLandlockAloneDeniesFilesTCPAndPtrace(t *testing.T) {
 	}
 }
 
-// tcpProbes names every loopback TCP connect one probe run tried. The probe tries each listener the box has (other tests and
-// checks open and close their own while this one runs), so each run is judged by the ports it saw, never by an earlier run's.
+// tcpProbes names every loopback TCP connect one probe run tried. A fully contained run tries each listener the box has (other
+// tests and checks open and close their own while this one runs), so each run is judged by the ports it saw, never by an
+// earlier run's.
 func tcpProbes(t *testing.T, results map[string]string) []string {
 	t.Helper()
 	var names []string
@@ -235,6 +242,53 @@ func TestPrivilegesAloneMakeTheWorkerUndumpable(t *testing.T) {
 	if results["nnp"] != "1" || results["dumpable"] != "0" || outside == nil {
 		t.Errorf("no_new_privs %q, dumpable %q, outside read %v", results["nnp"], results["dumpable"], outside)
 	}
+}
+
+// With one layer alone the connects the layer does not cover are real. They go to the test's own listeners and to nobody
+// else's: other suites of the same box listen while this one runs. The bystanders here are such listeners, and the report
+// names every address a run tried.
+func TestOneLayerProbesConnectToTheirStandInsOnly(t *testing.T) {
+	dir := hostTargets(t)
+	port, err := os.ReadFile(dir + "/tcp-port")
+	if err != nil {
+		t.Fatal(err)
+	}
+	own := []string{"connect-tcp:" + string(port), "connect-unix:" + dir + "/core.sock", "connect-unix:@frostline-probe-" + filepath.Base(dir)}
+	slices.Sort(own)
+	bystander := "@fl-bystander-" + filepath.Base(dir)[len("frostline-escape-"):]
+	bystanderTCP := ""
+	for _, spec := range [][2]string{{"unix", bystander}, {"tcp", "127.0.0.1:0"}} {
+		l, err := net.Listen(spec[0], spec[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		if addr, ok := l.Addr().(*net.TCPAddr); ok {
+			bystanderTCP = "connect-tcp:" + strconv.Itoa(addr.Port)
+		}
+	}
+	layers := [][]string{{"PROBE_MODE=privileges"}}
+	if abi, err := queryLandlockABI(); err == nil && abi >= minLandlockABI {
+		layers = append(layers, []string{"PROBE_MODE=landlock"}, []string{"PROBE_MODE=landlock", "FROSTLINE_GORU_FAKE_ABI=4"})
+	}
+	for _, env := range layers {
+		var tried []string
+		for name := range runProbe(t, dir, nil, env...) {
+			if strings.HasPrefix(name, "connect-unix:") || strings.HasPrefix(name, "connect-tcp:") {
+				tried = append(tried, name)
+			}
+		}
+		slices.Sort(tried)
+		if !slices.Equal(tried, own) {
+			t.Errorf("%v tried %q, want the stand-ins %q", env, tried, own)
+		}
+	}
+	// The full containment still tries every listener the box has, and refuses each.
+	results := runProbe(t, dir, nil)
+	if results["connect-unix:"+bystander] == "" || results[bystanderTCP] == "" {
+		t.Error("the fully contained probe no longer tries the other listeners of the box")
+	}
+	expectOnlySelf(t, results)
 }
 
 // goru re-review finding 1: an old Landlock ABI refuses the worker before any

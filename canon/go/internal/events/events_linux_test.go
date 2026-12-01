@@ -162,3 +162,67 @@ func TestExitChanClosesWhenTheProcessExits(t *testing.T) {
 		t.Fatal("a process that is not there has not exited")
 	}
 }
+
+// A closed watch's number belongs to whoever opens next. Nothing the old owner calls may touch it: not a second Close, not
+// a late Changes (which made a File of the number, whose finalizer closed it), Fd or Drain.
+func TestAClosedWatchLeavesItsNumberAlone(t *testing.T) {
+	watch, err := events.WatchPath(t.TempDir(), events.FilesMade)
+	if err != nil {
+		t.Skip(err)
+	}
+	number := watch.Fd()
+	watch.Close()
+	if got := watch.Fd(); got != -1 {
+		t.Errorf("Fd of a closed watch is %d, want -1", got)
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = read.Close(); _ = write.Close() }()
+	// The next owner of the number: a read end with one byte to read, copied to that number only if it is free (the pipe
+	// itself may have taken it).
+	next := int(read.Fd()) //nolint:gosec // a descriptor
+	if next != number {
+		next, err = unix.FcntlInt(read.Fd(), unix.F_DUPFD_CLOEXEC, number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = unix.Close(next) }()
+		if next != number {
+			t.Skipf("something else took number %d", number)
+		}
+	}
+	if err = unix.SetNonblock(number, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = write.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if err = write.Close(); err != nil { // whoever reads the byte then sees the end, so a thief is reported and not waited for
+		t.Fatal(err)
+	}
+
+	watch.Drain()
+	select {
+	case _, open := <-watch.Changes():
+		if open {
+			t.Error("a closed watch reported a change")
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the channel of a closed watch stays open")
+	}
+	watch.Close()
+
+	flags, err := unix.FcntlInt(uintptr(number), unix.F_GETFL, 0) //nolint:gosec // a descriptor
+	if err != nil {
+		t.Fatalf("the next owner's descriptor was closed: %v", err)
+	}
+	if flags&unix.O_NONBLOCK != 0 {
+		t.Error("the next owner's descriptor was made non-blocking")
+	}
+	var one [2]byte
+	if n, err := unix.Read(number, one[:]); n != 1 || err != nil {
+		t.Errorf("the next owner's byte was taken: read %d, %v", n, err)
+	}
+}

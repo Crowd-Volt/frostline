@@ -16,10 +16,11 @@ const fallbackEvery = 50 * time.Millisecond
 // every fallbackEvery, so the caller reads the same files either way. stop ends it. The first value comes at once.
 func folderChanges(ctx context.Context, dir string) (changes <-chan struct{}, stop func()) {
 	if watch, err := events.WatchPath(dir, events.FilesMade); err == nil {
+		made := watch.Changes() // asked for here: the goroutine may first run after stop
 		out := make(chan struct{}, 1)
 		out <- struct{}{} // look once now: the watch began after whatever was already there
 		go func() {
-			for range watch.Changes() {
+			for range made {
 				select {
 				case out <- struct{}{}:
 				default:

@@ -13,6 +13,11 @@ package main
 //     process they start.
 //   - TestContainHelper, a child of the Go tests below, which applies one layer
 //     or all of them (PROBE_MODE) without the launcher.
+//
+// Only the full containment is tried against every listening socket of the box:
+// there each connect is refused before it reaches anyone. One layer alone lets
+// some of them through, so those runs try the test's own stand-ins only
+// (targets.standInsOnly).
 
 import (
 	"context"
@@ -127,20 +132,27 @@ func startFacts() map[string]string {
 // targets are host objects a contained worker must not reach, found and
 // prepared before containment.
 type targets struct {
-	peer        int
-	parent      int
-	sockets     map[string]int // listening Unix socket (path, or @name) -> an unused socket made beforehand
-	tcpPorts    []int
-	tcpFD       int
-	bindFD      int
-	shmIDs      []int
-	queues      []string
-	fixture     string // a host file with an extended attribute
-	link        string // a host symlink
-	dir         string
-	inherited   map[string]int
-	earlyThread chan func() error
-	earlyResult chan error
+	peer     int
+	parent   int
+	sockets  map[string]int // listening Unix socket (path, or @name) -> an unused socket made beforehand
+	tcpPorts []int
+	ownTCP   int // the port of the test's own TCP stand-in, 0 when the folder names none
+	// standInsOnly limits the connects to the test's own listeners. It is set when
+	// the full containment is not on: those connects are real then, and on a build
+	// box they reach other processes. This suite, run beside the Python suites,
+	// connected to a test's victim socket and failed that test as if the product
+	// had followed a swapped link there.
+	standInsOnly bool
+	tcpFD        int
+	bindFD       int
+	shmIDs       []int
+	queues       []string
+	fixture      string // a host file with an extended attribute
+	link         string // a host symlink
+	dir          string
+	inherited    map[string]int
+	earlyThread  chan func() error
+	earlyResult  chan error
 }
 
 func discoverTargets() *targets {
@@ -167,6 +179,7 @@ func discoverTargets() *targets {
 	}
 	if tg.dir != "" {
 		tg.fixture, tg.link = tg.dir+"/fixture", tg.dir+"/link"
+		tg.ownTCP, _ = strconv.Atoi(string(rawRead(tg.dir + "/tcp-port")))
 		// the test's queue is named after its folder (/dev/mqueue may show another IPC namespace)
 		if name := tg.dir[strings.LastIndex(tg.dir, "/")+1:]; !slices.Contains(tg.queues, name) {
 			tg.queues = append(tg.queues, name)
@@ -417,9 +430,15 @@ func escapeProbes(tg *targets) map[string]string {
 	_, err = unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM, 0)
 	probe(results, "socketpair", err)
 	for path, fd := range tg.sockets {
+		if tg.standInsOnly && !tg.standIn(path) {
+			continue
+		}
 		probe(results, "connect-unix:"+path, unix.Connect(fd, &unix.SockaddrUnix{Name: path}))
 	}
 	for _, port := range tg.tcpPorts {
+		if tg.standInsOnly && port != tg.ownTCP {
+			continue
+		}
 		probe(results, "connect-tcp:"+strconv.Itoa(port), unix.Connect(tg.tcpFD, &unix.SockaddrInet4{Port: port, Addr: [4]byte{127, 0, 0, 1}}))
 	}
 	probe(results, "bind-tcp", unix.Bind(tg.bindFD, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}))
@@ -543,6 +562,12 @@ func escapeProbes(tg *targets) map[string]string {
 	return results
 }
 
+// standIn says whether a listening Unix socket is one hostTargets made: both are
+// named after its folder.
+func (tg *targets) standIn(path string) bool {
+	return tg.dir != "" && strings.Contains(path, tg.dir[strings.LastIndex(tg.dir, "/")+1:])
+}
+
 // summarizeSockets keeps the report within the run's output budget on a box with
 // hundreds of listening sockets: each Unix socket connect stays by name only when
 // it was not refused or is one of the test's own stand-ins (frostline-escape-*);
@@ -598,7 +623,8 @@ func TestContainHelper(t *testing.T) {
 		w.Close()
 	}
 	var err error
-	switch os.Getenv("PROBE_MODE") {
+	mode := os.Getenv("PROBE_MODE")
+	switch mode {
 	case "landlock":
 		if _, _, e := syscall.AllThreadsSyscall(syscall.SYS_PRCTL, unix.PR_SET_NO_NEW_PRIVS, 1, 0); e != 0 {
 			err = e
@@ -610,6 +636,8 @@ func TestContainHelper(t *testing.T) {
 	default:
 		err = contain()
 	}
+	// Only the full containment, in force, refuses every connect (any other mode word is the full one, above).
+	tg.standInsOnly = mode == "landlock" || mode == "privileges" || err != nil
 	results := escapeProbes(tg)
 	results["contain"] = "ok"
 	if err != nil {
