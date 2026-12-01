@@ -385,7 +385,9 @@ func (w frameWriter) Write(p []byte) (int, error) {
 func (s *Server) refuse(c *conn, verb string, output wire.OutputMode, f *Failure) {
 	e := f.Wire()
 	switch {
-	case f.AsObject:
+	case f.AsObject || (output == wire.OutputJSON && len(f.Fields) > 0):
+		// a failure with fields of its own (a limit a caller reads: record's host_cap_s) answers with them in a script's JSON, as
+		// the pipeline's answer does; the usage stage (#1874) answered them with the public class alone
 		e = f.wire(f.Printed(verb))                              // the typed error carries the object too: a typed caller reads the same fields
 		_ = c.send(wire.Out{B64: append(f.Printed(verb), '\n')}) // the object the Python CLI prints, whatever the output mode
 	case output == wire.OutputJSON:

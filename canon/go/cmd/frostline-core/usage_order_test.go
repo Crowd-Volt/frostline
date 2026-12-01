@@ -85,3 +85,16 @@ func mergeArguments(t *testing.T, base json.RawMessage, extra string) string {
 	}
 	return string(out)
 }
+
+// The usage stage answers a bad call with the fields the refusal carries, as the handler's own answer did: record's refusal of a
+// take over the host limit names the limit (host_cap_s), which the user checks and agents read (canary r15, check 5).
+func TestUsageRefusalKeepsItsFields(t *testing.T) {
+	g := newGateBox(t)
+	args := mergeArguments(t, minimalArguments(t, "record"), `{"seconds":"wall:1201s"}`)
+	c := call("record", "a-usage2", args, nil)
+	r := g.send(t, "record", &c)
+	text := r.out + r.errText
+	if !strings.Contains(text, `"host_cap_s":1200`) && !strings.Contains(text, `"host_cap_s": 1200`) {
+		t.Errorf("the usage refusal lost its fields: %q", text)
+	}
+}
