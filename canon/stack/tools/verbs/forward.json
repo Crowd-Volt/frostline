@@ -12,6 +12,9 @@
       "screen": false,
       "shared_box": "member",
       "stdin": false,
+      "stdin_when": {
+        "action": "agent"
+      },
       "default_deadline_s": null,
       "serve_scope": [
         "forward"
