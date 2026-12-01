@@ -81,8 +81,10 @@ static NSString *readableImage(const char *path) {
 /* lab 2 C119: the scene's current interface orientation (1 Portrait, 2 PortraitUpsideDown, 3 LandscapeRight, 4 LandscapeLeft) for the
  * host tools: /frames/scene-orientation, rewritten (temp + rename) when a scene tree is bound with another orientation (launch, C98
  * runtime rotation). frostline turns screenshots, ui-tree frames and touch coordinates into that orientation. Display unchanged. */
+static volatile int cvAxOrient;   /* parityfix-B r14: read by the AX hit server (defined with it) */
 static void CVGCAPublishOrientation(long long o) {
     static long long last=-1;
+    cvAxOrient=(int)o;
     if(o==last)return;
     int fd=open("/frames/scene-orientation.tmp",O_WRONLY|O_CREAT|O_TRUNC,0644);
     if(fd<0)return;
@@ -1207,8 +1209,27 @@ int cv_gca_hit_test(double x,double y,uint32_t *context,int *pid) {
 #define CV_AXHIT_MAGIC 0x54484146u   /* "FAHT" */
 struct cv_axhit_req{uint32_t magic,seq;double x,y;};
 struct cv_axhit_ans{uint32_t magic,seq;int32_t rc;uint32_t context;int32_t pid;uint32_t pad;};
-static unsigned long long cvAxHitN;
+static unsigned long long cvAxHitN,cvAxHitTurned;
 static int cv_axhit_due(unsigned long long n){if(n<=64)return 1;while(n>=10&&n%10==0)n/=10;return n==1;}
+/* parityfix-B r14: the app's AX visible points are INTERFACE points (a landscape scene is 874x402, frostline's ui-tree and XCTest's
+ * isHittable use them as they are), while the output context this hit test descends into is the fixed PORTRAIT panel the scene
+ * layer is rotated onto. A landscape point with x >= the panel width (every element in the right 472 pt of an iPhone landscape
+ * screen: Moonlight's alert OK at (511,152)) lies outside the panel: no layer, ENOENT, no context, so XCTest found the element not
+ * hittable (MEASURED lab 7: 11 of 11 Moonlight steps; Cancel at x=363 hit by luck). A point that finds no layer as it is is
+ * asked again as the interface point it can be: turned onto the panel with the rotation the scene layer carries (the same
+ * quarter turn about the panel centre). A point that hits as it is keeps its answer (the keyboard window is hosted unrotated and
+ * reports panel points, so a point is ambiguous where both readings land on a layer: the left 402 pt of a landscape screen keep
+ * the old, by-luck answer; only the points no panel point can be are fixed). Orientation 1 is untouched.
+ * LINUX_DISPLAY_AX_HIT_INTERFACE=0 = off. */
+static int cv_axhit_interface_on(void){static int on=-1;if(on<0){const char *e=getenv("LINUX_DISPLAY_AX_HIT_INTERFACE");on=!(e&&!strcmp(e,"0"));}return on;}
+static volatile int cvAxOrient=1;
+static volatile double cvAxPanelW,cvAxPanelH;
+static int cv_axhit_interface_point(double x,double y,double *px,double *py){
+    int o=cvAxOrient;double W=cvAxPanelW,H=cvAxPanelH;
+    if(o<2||o>4||W<=0||H<=0)return 0;
+    if(o==3){*px=W-y;*py=x;}else if(o==4){*px=y;*py=H-x;}else{*px=W-x;*py=H-y;}   /* the scene layer's angle: +90, -90, 180 */
+    return *px>=0&&*px<W&&*py>=0&&*py<H;
+}
 static int cv_axhit_io(int fd,void *buf,size_t len,int out){
     size_t done=0;char *b=buf;
     while(done<len){ssize_t r=out?send(fd,b+done,len-done,0):recv(fd,b+done,len-done,0);
@@ -1229,7 +1250,12 @@ static void *cv_axhit_main(void *arg){
             struct cv_axhit_req q;
             if(cv_axhit_io(cl[i],&q,sizeof q,0)||q.magic!=CV_AXHIT_MAGIC){close(cl[i]);continue;}
             struct cv_axhit_ans a={.magic=CV_AXHIT_MAGIC,.seq=q.seq};uint32_t c=0;int pid=0;
-            a.rc=isfinite(q.x)&&isfinite(q.y)?cv_gca_hit_test(q.x,q.y,&c,&pid):EINVAL;a.context=c;a.pid=pid;
+            a.rc=isfinite(q.x)&&isfinite(q.y)?cv_gca_hit_test(q.x,q.y,&c,&pid):EINVAL;
+            if(a.rc==ENOENT&&cv_axhit_interface_on()){double px,py;uint32_t c2=0;int pid2=0;
+                if(cv_axhit_interface_point(q.x,q.y,&px,&py)&&!cv_gca_hit_test(px,py,&c2,&pid2)){a.rc=0;c=c2;pid=pid2;
+                    unsigned long long m2=__atomic_add_fetch(&cvAxHitTurned,1,__ATOMIC_RELAXED);
+                    if(cv_axhit_due(m2))fprintf(stderr,"frostline-axhit interface-point n=%llu x=%.1f y=%.1f -> panel x=%.1f y=%.1f context=%u pid=%d\n",m2,q.x,q.y,px,py,c,pid);}}
+            a.context=c;a.pid=pid;
             unsigned long long m=__atomic_add_fetch(&cvAxHitN,1,__ATOMIC_RELAXED);
             if(cv_axhit_due(m))fprintf(stderr,"frostline-axhit n=%llu x=%.1f y=%.1f rc=%d context=%u pid=%d\n",m,q.x,q.y,a.rc,c,pid);
             if(cv_axhit_io(cl[i],&a,sizeof a,1)){close(cl[i]);continue;}
@@ -1950,6 +1976,7 @@ static BOOL cvKeyboardPanelHosted(double level) {
     if(!root){fail(error,ENOMEM,@"No transparent owned portrait root.");return nil;}
     CGRect frame=CGRectMake(geometry.scene_frame.x,geometry.scene_frame.y,geometry.scene_frame.width,geometry.scene_frame.height);
     CGRect bounds=CGRectMake(geometry.scene_bounds.x,geometry.scene_bounds.y,geometry.scene_bounds.width,geometry.scene_bounds.height);
+    cvAxPanelW=frame.size.width;cvAxPanelH=frame.size.height;   /* parityfix-B r14: the portrait panel the AX hit server turns interface points onto */
     [CATransaction begin];
     @try {
         [CATransaction setDisableActions:YES];
