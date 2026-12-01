@@ -16,13 +16,11 @@ import (
 	"frostline/ports"
 )
 
-// ReportFacts is `report`'s view of the host (ports.ReportHost): what the kit and the machine are, and the doctor's findings.
+// ReportFacts is `report`'s view of the host (ports.ReportHost): what the kit and the machine are.
 type ReportFacts struct {
-	// Work makes the private folder the doctor writes in.
-	Work ports.Workspace
 	// Kit is the installed kit's folder, State the box's state folder.
 	Kit, State string
-	// Python runs the kit's own tools (the setup status and the doctor).
+	// Python runs the kit's own tools (the setup status).
 	Python string
 }
 
@@ -136,15 +134,6 @@ func (h *ReportFacts) host() []byte {
 // setup is the kit's `setup --status --json`, or why it gave none.
 func (h *ReportFacts) setup(ctx context.Context) []byte {
 	return pyruntime.Tools{Kit: h.Kit, Python: h.Python}.SetupStatus(ctx)
-}
-
-// Doctor runs the kit's doctor over a run folder and returns the doctor.json it wrote.
-func (h *ReportFacts) Doctor(ctx context.Context, run string) []byte {
-	runDir := filepath.Join(h.State, "runs", run)
-	if filepath.Base(runDir) != run || run == "" {
-		return nil
-	}
-	return pyruntime.Tools{Kit: h.Kit, Python: h.Python, Work: h.Work}.Doctor(ctx, runDir)
 }
 
 // Stage keeps data in a private file that is already unlinked, and returns a read-only descriptor of it.

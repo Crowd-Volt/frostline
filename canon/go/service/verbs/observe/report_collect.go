@@ -336,7 +336,8 @@ func (f runFolder) flow(b *report.Bundle, transcript string) {
 	}
 }
 
-// crash adds the crash reports the run folder holds and the doctor's findings.
+// crash adds the crash reports the run folder holds and the autopsy of the run: the analysis `frostline autopsy` gives of it, as
+// the same engine reads the same folder.
 func (f runFolder) crash(b *report.Bundle, run string) int {
 	n := 0
 	scan := func(sub string) {
@@ -357,8 +358,30 @@ func (f runFolder) crash(b *report.Bundle, run string) int {
 	for _, sub := range f.folders() {
 		scan(sub)
 	}
-	if findings := f.rc.Report.Doctor(f.ctx, run); len(findings) > 0 {
-		b.Text("crash/doctor.json", findings)
+	if doc := f.rc.autopsyDocument(f.ctx, run); doc != nil {
+		b.Text("crash/autopsy.json", doc)
 	}
 	return n
+}
+
+// autopsyDocument is the autopsy of the run, indented as the bundle's other documents are; nil when the box has no engine or the
+// engine could not read the run (a bundle of what the run left is worth having without it).
+func (rc *reportCall) autopsyDocument(ctx context.Context, run string) []byte {
+	if rc.Autopsy == nil {
+		return nil
+	}
+	req, f := rc.autopsyRequest(ctx, run, rc.unnamed)
+	if f != nil {
+		return nil
+	}
+	req.Secrets = rc.opts.secrets
+	answer, f := rc.ask(ctx, rc.Autopsy, req)
+	if f != nil {
+		return nil
+	}
+	var pretty bytes.Buffer
+	if json.Indent(&pretty, answer.Result, "", " ") != nil {
+		return nil
+	}
+	return pretty.Bytes()
 }

@@ -10,7 +10,7 @@ const (
 	ScratchArchive ScratchKind = "archive"
 	// ScratchPush holds the files a push-file call unpacks before they are put in an app's home.
 	ScratchPush ScratchKind = "push"
-	// ScratchReport holds what the doctor writes while a report reads a run.
+	// ScratchReport is swept only: an older core made such folders for the doctor a report ran, and none is made now.
 	ScratchReport ScratchKind = "report"
 	// ScratchHeadless holds what a headless test run stages: the guarded worker and the device read the products where they are, so
 	// unlike every other kind it is made outside the private root the namespace guard hides (STATE/headless-io).

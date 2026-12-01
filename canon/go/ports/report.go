@@ -17,12 +17,10 @@ type ReportFacts struct {
 	Setup []byte
 }
 
-// ReportHost is what `report` reads beyond the box's runs and logs (LogHost): facts the host keeps, and the doctor's findings.
+// ReportHost is what `report` reads beyond the box's runs and logs (LogHost): facts the host keeps. The crash section of a bundle is the autopsy engine's (AutopsyEngine), not a report tool's.
 type ReportHost interface {
 	// Facts reads the kit and host facts. It never fails: what cannot be read is left out.
 	Facts(ctx context.Context) ReportFacts
-	// Doctor runs the compatibility doctor over a run folder and returns the doctor.json it wrote, nil when it wrote none.
-	Doctor(ctx context.Context, run string) []byte
 	// Stage puts data in a file nobody else can open or change and returns a read-only descriptor of it; the file's name is gone
 	// already, so the holder can neither find it nor rewrite what was written.
 	Stage(data []byte) (*os.File, error)

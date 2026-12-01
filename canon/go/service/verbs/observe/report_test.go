@@ -21,12 +21,11 @@ import (
 	"frostline/service"
 )
 
-type fakeReport struct{ doctor []byte }
+type fakeReport struct{}
 
 func (f fakeReport) Facts(context.Context) ports.ReportFacts {
 	return ports.ReportFacts{Kit: []byte(`{"home":"/opt/frostline"}`), Host: []byte(`{"arch":"arm64"}`), Setup: []byte(`{"ok":true}`), RecipeSHA: "abc123"}
 }
-func (f fakeReport) Doctor(context.Context, string) []byte { return f.doctor }
 func (f fakeReport) Stage(data []byte) (*os.File, error) {
 	file, err := os.CreateTemp("", "fake-stage-")
 	if err != nil {
@@ -50,6 +49,12 @@ type reportRun struct {
 }
 
 func serveReport(t *testing.T, host ports.LogHost, w *oracleWorld, args string, who principal.Principal, team bool, redact string) reportRun {
+	t.Helper()
+	return serveReportWith(t, host, w, &fakeAutopsy{answer: ports.AutopsyAnswer{Result: []byte(autopsyResult)}}, args, who, team, redact)
+}
+
+// serveReportWith is serveReport with the autopsy engine the box has (nil: none).
+func serveReportWith(t *testing.T, host ports.LogHost, w *oracleWorld, engine ports.AutopsyEngine, args string, who principal.Principal, team bool, redact string) reportRun {
 	t.Helper()
 	cat, err := schema.Commands()
 	if err != nil {
@@ -95,7 +100,7 @@ func serveReport(t *testing.T, host ports.LogHost, w *oracleWorld, args string, 
 	}
 	clock := Clock{Now: func() time.Time { return time.Unix(1_700_000_000, 0) }}
 	facts := worldFacts{owners: w.Owners}
-	run.reply, _ = (&Verbs{Logs: host, Report: fakeReport{doctor: []byte(`{"verdict":"x"}`)}, Facts: facts, Clock: clock}).handler("report")(t.Context(), call)
+	run.reply, _ = (&Verbs{Logs: host, Report: fakeReport{}, Autopsy: engine, Facts: facts, Clock: clock}).handler("report")(t.Context(), call)
 	if err = json.Unmarshal(bytes.TrimSpace(out.Bytes()), &run.body); err != nil {
 		t.Fatalf("answer %q: %v", out.String(), err)
 	}
@@ -173,7 +178,7 @@ func TestReportBundlesWhatARunLeftAndHidesWhatItMust(t *testing.T) {
 		names = append(names, name)
 	}
 	slices.Sort(names)
-	want := []string{"r-live/", "r-live/crash/", "r-live/crash/0-crash.ips", "r-live/crash/doctor.json", "r-live/doctor/", "r-live/doctor/d.md",
+	want := []string{"r-live/", "r-live/crash/", "r-live/crash/0-crash.ips", "r-live/crash/autopsy.json", "r-live/doctor/", "r-live/doctor/d.md",
 		"r-live/flow/", "r-live/flow/flow-1.json", "r-live/flow/steps.jsonl", "r-live/logs/", "r-live/logs/app-stderr.txt", "r-live/logs/app-stdout.txt",
 		"r-live/logs/js-console.txt", "r-live/report.json", "r-live/run/", "r-live/run/agent-calls.jsonl", "r-live/run/extra.log",
 		"r-live/run/run-sh.log", "r-live/run/supervisor.log", "r-live/session.json", "r-live/shots/", "r-live/shots/00-c.png", "r-live/shots/01-b.png",

@@ -166,7 +166,6 @@ func hostReadHelper(file, function string) bool {
 		"adapters/pyruntime/folder_linux.go:Lock",                        // host: the control folder, pinned below the state folder, a link never followed
 		"adapters/pyruntime/folder_linux.go:Create",                      // host: the control folder, pinned below the state folder, a link never followed
 		"adapters/pyruntime/folder_linux.go:PNG",                         // host: the control folder, pinned below the state folder, a link never followed
-		"adapters/pyruntime/tools.go:readBounded",                        // host: the doctor's own output, in a folder this call made, never through a link
 		"adapters/pyruntime/flow.go:extractFlowTree",                     // host: the call's own private run folder, unpacked below an os.Root
 		"adapters/pyruntime/flow.go:openFlowPicture",                     // host: the run folder's failure picture, O_NOFOLLOW, regular, owned by the service
 		"adapters/pyruntime/flow.go:packFlowOutput",                      // host: the run folder's output folder, below an os.Root, plain files only

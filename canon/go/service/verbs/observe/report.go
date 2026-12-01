@@ -26,6 +26,9 @@ import (
 type reportCall struct {
 	*logsCall
 	opts reportOptions
+	// unnamed says the caller named no run: the autopsy in the bundle then names the device's forwards that went down, as `autopsy`
+	// without a run does.
+	unnamed bool
 }
 
 type reportOptions struct {
@@ -44,7 +47,7 @@ func (v *Verbs) serveReport(ctx context.Context, c *service.Request) (service.Re
 		return r.failed(fail("usage", "invalid report arguments")), nil
 	}
 	l := v.runCall(c, r)
-	rc := &reportCall{logsCall: l, opts: reportOptions{out: deref(args.Out), maxMB: report.DefaultMaxMB, shots: 6}}
+	rc := &reportCall{logsCall: l, opts: reportOptions{out: deref(args.Out), maxMB: report.DefaultMaxMB, shots: 6}, unnamed: deref(args.Run) == ""}
 	if args.MaxMb != nil {
 		rc.opts.maxMB = *args.MaxMb
 	}

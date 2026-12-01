@@ -43,37 +43,62 @@ func (l *logsCall) autopsy(ctx context.Context, engine ports.AutopsyEngine, name
 	if f != nil {
 		return nil, nil, f.With("next", encode("frostline run list"))
 	}
-	current, _, f := l.currentSession(ctx)
+	req, f := l.autopsyRequest(ctx, run, name == "")
 	if f != nil {
 		return nil, nil, f
 	}
+	req.Human = l.c.Reply == wire.ReplyText && l.c.Output == wire.OutputHuman
+	if err := l.c.Commit(); err != nil {
+		return nil, nil, fail("permission", "autopsy authorization changed")
+	}
+	return l.analysis(ctx, engine, req)
+}
+
+// autopsyRequest is the question to the engine about a run the core has resolved and checked: what `autopsy` and the crash section of
+// `report` both ask, so both answer from one analysis. unnamed says the caller named no run: the device's own run then also names the
+// forwards that went down.
+func (l *logsCall) autopsyRequest(ctx context.Context, run string, unnamed bool) (*ports.AutopsyRequest, *service.Failure) {
+	current, _, f := l.currentSession(ctx)
+	if f != nil {
+		return nil, f
+	}
 	state := l.Logs.StateDir()
-	req := &ports.AutopsyRequest{RunDir: path.Join(l.runsDir(), run), State: state, Runs: l.runsDir(), Device: l.device, Secrets: l.Logs.Secrets(),
-		Human: l.c.Reply == wire.ReplyText && l.c.Output == wire.OutputHuman}
+	req := &ports.AutopsyRequest{RunDir: path.Join(l.runsDir(), run), State: state, Runs: l.runsDir(), Device: l.device, Secrets: l.Logs.Secrets()}
 	if current != nil && path.Base(current.Run) == run {
 		// only the device's own run is its session's: another run, the caller's newest under "last" when the device's is not theirs,
 		// is read without that session's evidence or forwards
 		req.Active = current.raw
-		if name == "" {
+		if unnamed {
 			req.ForwardDir = l.forwardDir(state)
 		}
 	}
 	if saved, found, err := l.Logs.RunDoc(ctx, run, ports.RunSession); err == nil && found {
 		req.Saved = saved
 	}
-	if err := l.c.Commit(); err != nil {
-		return nil, nil, fail("permission", "autopsy authorization changed")
-	}
+	return req, nil
+}
+
+// ask puts the question to the engine: its answer, or the failure a refusal, an error or a missing tool is.
+func (l *logsCall) ask(ctx context.Context, engine ports.AutopsyEngine, req *ports.AutopsyRequest) (ports.AutopsyAnswer, *service.Failure) {
 	got, err := engine.Analyze(ctx, req)
 	if err != nil {
-		return nil, nil, fail("device-failed", "the autopsy could not be read: "+firstLine(err.Error())).With("next", encode("frostline doctor"))
+		return ports.AutopsyAnswer{}, fail("device-failed", "the autopsy could not be read: "+firstLine(err.Error())).With("next", encode("frostline doctor"))
 	}
 	switch got.Error {
 	case "":
 	case "permission", "not-found":
-		return nil, nil, fail(got.Error, got.Message).With("next", encode("frostline run list"))
+		return ports.AutopsyAnswer{}, fail(got.Error, got.Message).With("next", encode("frostline run list"))
 	default:
-		return nil, nil, fail("device-failed", "the autopsy tool refused: "+got.Error).With("next", encode("frostline doctor"))
+		return ports.AutopsyAnswer{}, fail("device-failed", "the autopsy tool refused: "+got.Error).With("next", encode("frostline doctor"))
+	}
+	return got, nil
+}
+
+// analysis asks the engine and reads its answer as an ordered object.
+func (l *logsCall) analysis(ctx context.Context, engine ports.AutopsyEngine, req *ports.AutopsyRequest) (*object, []string, *service.Failure) {
+	got, f := l.ask(ctx, engine, req)
+	if f != nil {
+		return nil, nil, f
 	}
 	reply, err := orderedObject(got.Result)
 	if err != nil {
