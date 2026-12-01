@@ -1400,7 +1400,7 @@ move_old_layout() {
 # but the admin's switches (run, ksm, probe-origins) and the switch lock: the account, its state and its socket are not recorded there.
 doit "The kit prefix in /etc/frostline/home" sh -c "install -d -o root -g root -m 0755 /etc/frostline && printf '%s\n' '$PREFIX' > /etc/frostline/home && chmod 0644 /etc/frostline/home"
 if [ "$OLD_LAYOUT" = 1 ] && [ "$PHASE" = apply ]; then doit "Move the service-user layout of $OLD_SVC to $ACCOUNT" move_old_layout; fi
-doit "State folders in $STATE" state_dirs "$STATE" "$STATE/cache" "$STATE/apps" "$STATE/logs" "$STATE/core-io"
+doit "State folders in $STATE" state_dirs "$STATE" "$STATE/cache" "$STATE/apps" "$STATE/logs" "$STATE/core-io" "$STATE/frostline-agent"
 WRAPPER="#!/bin/sh
 # frostline (install.sh): the active kit's pinned Go front. It talks to YOUR core, a user service.
 $WRAP_MARK
