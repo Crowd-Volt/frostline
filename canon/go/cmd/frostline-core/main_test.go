@@ -180,6 +180,7 @@ func newBoxPark(t *testing.T, drain time.Duration, native, late map[string]servi
 		{Name: "_supervise", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "runtime/admin"}},
 		{Name: "mcp", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member", Stdin: true}},
 		{Name: "status", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "owner", SharedBox: "member"}},
+		{Name: "doctor", Impl: service.ImplLegacy, Guard: service.Guard{DeviceGate: "exempt", SharedBox: "member"}},
 	}
 	for i := range rows {
 		if native[rows[i].Name] != nil || late[rows[i].Name] != nil {
@@ -521,6 +522,7 @@ func decoders(handlers ...map[string]service.Handler) map[string]service.ArgsDec
 	d["add"] = service.SchemaDecoder(catalog(), "add") // and of add, whose admission rules these boxes exercise
 	d["up"] = service.SchemaDecoder(catalog(), "up")   // and of up and relaunch: their admission of an app folder is the pipeline's
 	d["relaunch"] = service.SchemaDecoder(catalog(), "relaunch")
+	d["doctor"] = service.SchemaDecoder(catalog(), "doctor") // doctor's call share is the pipeline's
 	for _, native := range handlers {
 		for name := range native {
 			d[name] = service.SchemaDecoder(catalog(), name)

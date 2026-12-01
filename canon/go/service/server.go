@@ -29,6 +29,7 @@ import (
 const (
 	MaxPerUID     = 8                       // calls one uid may hold at once (root is exempt)
 	MaxStoreConns = 32                      // store calls (`_session`, `_owner`) one uid may hold besides, each made by a call above
+	MaxDiagCalls  = 4                       // `doctor` calls one uid may hold besides MaxPerUID: an account that runs its limit can still ask why
 	QueueBound    = 16                      // calls admitted per device, running or waiting
 	CallReadLimit = 5 * time.Second         // time a peer has to send its call frame after it connects
 	DrainCap      = 5 * time.Second         // how long a stop waits for calls in flight before it ends them
@@ -170,6 +171,7 @@ type Server struct {
 	perUID     map[uint32]int // connections, from accept to the end of the call
 	callsUID   map[uint32]int // calls other than store calls, from the decoded verb to the end of the call
 	storesUID  map[uint32]int // store calls
+	diagUID    map[uint32]int // diagnostic calls (authz.Diagnostic)
 	admitting  semaphore
 	box        *box
 	devices    *devices
@@ -229,7 +231,7 @@ func NewServer(config *Config) (*Server, error) {
 	}
 	return &Server{cfg: cfg, reads: &ReadGate{Host: cfg.Reads, Facts: cfg.Facts}, box: newBox(), devices: newDevices(cfg.Clock, cfg.Log), stopped: make(chan struct{}), admitting: make(semaphore, MaxAdmitting),
 		acceptDone: make(chan struct{}),
-		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, storesUID: map[uint32]int{}, state: Starting}, nil
+		inflight:   map[wire.CallID]*running{}, perUID: map[uint32]int{}, callsUID: map[uint32]int{}, storesUID: map[uint32]int{}, diagUID: map[uint32]int{}, state: Starting}, nil
 }
 
 // DeviceActors is how many devices have a live actor (tests: idle devices are retired, so it does not grow with names seen).
@@ -543,7 +545,7 @@ func (s *Server) reauthorize(p principal.Principal, verb *Verb, w *wire.Call, ar
 func (s *Server) takeSlot(uid uint32) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if uid != 0 && s.perUID[uid] >= MaxPerUID+MaxStoreConns {
+	if uid != 0 && s.perUID[uid] >= MaxPerUID+MaxStoreConns+MaxDiagCalls {
 		return false
 	}
 	s.perUID[uid]++
@@ -551,13 +553,18 @@ func (s *Server) takeSlot(uid uint32) bool {
 }
 
 // takeCall holds the account's share for a decoded call: MaxPerUID calls, and besides them MaxStoreConns store calls,
-// which the tools of a running call make (a call never fails to read its own session because the account runs other calls).
-func (s *Server) takeCall(uid uint32, store bool) (release func(), ok bool) {
+// which the tools of a running call make (a call never fails to read its own session because the account runs other calls),
+// and MaxDiagCalls diagnostic calls (`doctor` is what a user runs to learn why the box is busy, so it is never refused
+// because the account's own calls fill their share: 12-01 canary check 5, `doctor --host` with four devices running).
+func (s *Server) takeCall(uid uint32, store, diag bool) (release func(), ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	held, limit := s.callsUID, MaxPerUID
-	if store {
+	switch {
+	case store:
 		held, limit = s.storesUID, MaxStoreConns
+	case diag:
+		held, limit = s.diagUID, MaxDiagCalls
 	}
 	if uid != 0 && held[uid] >= limit {
 		return nil, false
@@ -587,6 +594,14 @@ func (s *Server) dropSlot(uid uint32) {
 	}
 }
 
+// callLimit is the share a refused call ran into, for the refusal's text.
+func callLimit(diag bool) int {
+	if diag {
+		return MaxDiagCalls
+	}
+	return MaxPerUID
+}
+
 func usage(msg string) *Failure { return Fail(ClassUsage, msg) }
 
 func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wire.Call, files []*os.File,
@@ -604,10 +619,10 @@ func (s *Server) serveCall(c *conn, wc *wire.Conn, p principal.Principal, w *wir
 		s.refuse(c, string(w.Verb), w.Output, usage("unknown command "+string(w.Verb)))
 		return
 	}
-	releaseCall, ok := s.takeCall(p.UID, authz.StoreVerb(verb.Name))
+	releaseCall, ok := s.takeCall(p.UID, authz.StoreVerb(verb.Name), authz.Diagnostic(verb.Name))
 	if !ok {
 		step(CeRefused)
-		s.refuse(c, string(w.Verb), w.Output, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", MaxPerUID)))
+		s.refuse(c, string(w.Verb), w.Output, busy("connections", fmt.Sprintf("this account already has %d Frostline calls open", callLimit(authz.Diagnostic(verb.Name)))))
 		return
 	}
 	var slotOnce sync.Once

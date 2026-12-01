@@ -70,3 +70,56 @@ func TestStoreCallsAreNotRefusedWhileTheAccountsCallsFillItsLane(t *testing.T) {
 		t.Fatalf("the account's %dth call was not refused: %+v", service.MaxPerUID+1, r)
 	}
 }
+
+// `doctor` is what a user runs to learn why the box is busy: an account that holds its whole share of calls can still run it, within
+// its own small share (12-01 canary check 5: `doctor --host` answered "this account already has 8 Frostline calls open" while the
+// registry check ran four devices).
+func TestDoctorIsNotRefusedWhileTheAccountHoldsItsCallShare(t *testing.T) {
+	t.Parallel()
+	uid, _, _ := me(t)
+	if uid == 0 {
+		t.Skip("root is exempt from the per-account call limit")
+	}
+	release := make(chan struct{})
+	defer close(release)
+	hold := func(ctx context.Context, _ *service.Request) (service.Reply, error) {
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return service.Reply{}, nil
+	}
+	b := newBoxWith(t, time.Second, map[string]service.Handler{"look": hold}) // doctor stays the legacy verb it is: the fake CLI holds it
+	for i := range service.MaxPerUID {
+		w := dial(t, b.sock)
+		must(t, w.Send(call("look", "d"+strconv.Itoa(i), `{}`, nil)))
+		frame, fds, err := w.Recv()
+		must(t, err)
+		for _, fd := range fds {
+			_ = fd.Close()
+		}
+		if _, ok := frame.(wire.Accepted); !ok {
+			t.Fatalf("call %d was not accepted: %+v", i, frame)
+		}
+	}
+	// the account's ordinary calls are at their limit
+	if r := roundTrip(t, b.sock, call("look", "dx", `{}`, nil)); r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeBusy {
+		t.Fatalf("the account's %dth call was not refused: %+v", service.MaxPerUID+1, r)
+	}
+	// doctor is admitted, up to its own share, and no further
+	for i := range service.MaxDiagCalls {
+		w := dial(t, b.sock)
+		must(t, w.Send(call("doctor", "sleep", `{}`, nil)))
+		frame, fds, err := w.Recv()
+		must(t, err)
+		for _, fd := range fds {
+			_ = fd.Close()
+		}
+		if _, ok := frame.(wire.Accepted); !ok {
+			t.Fatalf("doctor %d was refused while the account held %d calls: %+v", i, service.MaxPerUID, frame)
+		}
+	}
+	if r := roundTrip(t, b.sock, call("doctor", "sleep", `{}`, nil)); r.exit == nil || r.exit.Error == nil || r.exit.Error.Code != wire.CodeBusy {
+		t.Fatalf("doctor %d was not refused: %+v", service.MaxDiagCalls+1, r)
+	}
+}
